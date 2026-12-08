@@ -2,7 +2,9 @@
 //! the tree's expansion, and handed to its render object as immutable revisions.
 //!
 //! The rows are shared copy on write: a revision holds the rows as they were when it was taken,
-//! and the next edit copies them once if a revision still holds them. Each edit is numbered by
+//! and the next edit copies them once if a revision still holds them. The roster hands out one
+//! revision between two edits, so the builds between them share it and the index of its nodes.
+//! Each edit is numbered by
 //! the roster's own [`IdMint`] and kept in a log of the latest [`EDIT_LOG_LIMIT`], so a revision
 //! names the edits since any revision the log still reaches.
 //!
@@ -24,6 +26,8 @@ use std::rc::Rc;
 
 use flui_foundation::IdMint;
 use flui_objects::{ItemExtentDimensions, RosterEdit, RosterId, RosterRevision, TreeRowDelegate};
+
+use super::retired::Retired;
 
 /// How many of a roster's latest edits its log keeps. A render object that applied a revision
 /// older than the log reaches resets its offset index and asks every row again, and finds the
@@ -130,6 +134,8 @@ pub(super) struct Roster<N> {
     rows: Rc<Vec<Row<N>>>,
     log: Rc<VecDeque<(NonZeroU64, RosterEdit)>>,
     extent: TreeRowExtent<N>,
+    /// The revision of the rows as they are, taken by the first build after an edit.
+    current: OnceCell<Rc<RosterRevisionRows<N>>>,
 }
 
 impl<N: Clone + Eq + Hash + fmt::Debug + 'static> Roster<N> {
@@ -146,6 +152,7 @@ impl<N: Clone + Eq + Hash + fmt::Debug + 'static> Roster<N> {
             rows: Rc::new(rows),
             log: Rc::default(),
             extent,
+            current: OnceCell::new(),
         }
     }
 
@@ -174,21 +181,50 @@ impl<N: Clone + Eq + Hash + fmt::Debug + 'static> Roster<N> {
         at + 1..end
     }
 
+    /// Makes the rows this roster's alone, so the [`splice`](Self::splice) that follows runs
+    /// none of the application's code: the revision of the rows as they are is let go of, and
+    /// rows a revision still holds are copied, which clones their nodes.
+    ///
+    /// A `Clone` that panics leaves the rows as they were, and the copies made so far kept by
+    /// `retired`.
+    pub(super) fn unshare(&mut self, retired: &Retired) {
+        if let Some(current) = self.current.take() {
+            // The last holder of a revision drops the nodes of its index.
+            retired.keep(current);
+        }
+        if Rc::get_mut(&mut self.rows).is_some() {
+            return;
+        }
+        let mut copy = retired.hold(Vec::with_capacity(self.rows.len()));
+        for row in self.rows.iter() {
+            copy.push(row.clone());
+        }
+        self.rows = Rc::new(copy.take());
+    }
+
     /// Replaces the rows in `removed` with `inserted`, as one edit, and returns the rows it
     /// removed.
     ///
     /// The rows and the edit number change together, with no code the tree does not own between
     /// them: the removed rows are handed back rather than dropped, since a node's `Drop` is the
-    /// application's, and the caller releases them once its state is committed. Copying rows a
-    /// revision still holds clones nodes before anything changes.
+    /// application's, and the caller releases them once its state is committed. The rows are
+    /// [unshared](Self::unshare) first; a caller that has more to change with the rows unshares
+    /// them before its first change, so the edit itself cannot fail.
     #[must_use = "the removed rows are released once the tree's state is committed"]
-    pub(super) fn splice(&mut self, removed: Range<usize>, inserted: Vec<Row<N>>) -> Vec<Row<N>> {
+    pub(super) fn splice(
+        &mut self,
+        removed: Range<usize>,
+        inserted: Vec<Row<N>>,
+        retired: &Retired,
+    ) -> Vec<Row<N>> {
         let edit = RosterEdit::new(removed.start, removed.len(), inserted.len());
         if edit.removed == 0 && edit.inserted == 0 {
             return Vec::new();
         }
+        let inserted = retired.hold(inserted);
+        self.unshare(retired);
         let gone: Vec<Row<N>> = Rc::make_mut(&mut self.rows)
-            .splice(removed, inserted)
+            .splice(removed, inserted.take())
             .collect();
         if let Ok(number) = self.mint.next() {
             self.edit = number;
@@ -211,15 +247,18 @@ impl<N: Clone + Eq + Hash + fmt::Debug + 'static> Roster<N> {
         gone
     }
 
-    /// The current revision, which no later edit changes.
+    /// The revision of the rows as they are, which no later edit changes: the same one until
+    /// the next edit.
     pub(super) fn revision(&self) -> Rc<RosterRevisionRows<N>> {
-        Rc::new(RosterRevisionRows {
-            revision: RosterRevision::new(self.id, self.edit),
-            rows: Rc::clone(&self.rows),
-            log: Rc::clone(&self.log),
-            extent: self.extent.clone(),
-            index: OnceCell::new(),
-        })
+        Rc::clone(self.current.get_or_init(|| {
+            Rc::new(RosterRevisionRows {
+                revision: RosterRevision::new(self.id, self.edit),
+                rows: Rc::clone(&self.rows),
+                log: Rc::clone(&self.log),
+                extent: self.extent.clone(),
+                index: OnceCell::new(),
+            })
+        }))
     }
 }
 

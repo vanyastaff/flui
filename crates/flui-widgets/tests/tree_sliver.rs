@@ -637,26 +637,65 @@ fn collapses_that_settle_together_each_remove_their_rows() {
     t.finish();
 }
 
-/// What makes a [`FragileNode`] panic: the names whose `Drop` panics, once each, and the name
-/// whose `Clone` panics, once.
-#[derive(Debug, Default)]
+/// What makes a [`FragileNode`] or its source panic, and what a node's `Drop` asks.
+#[derive(Default)]
 struct Bombs {
+    /// The names whose `Drop` panics, once each.
     drops: RefCell<Vec<&'static str>>,
+    /// The name whose `Clone` panics, once and then `clone_again` more times.
     clone: Cell<Option<&'static str>>,
+    clone_again: Cell<usize>,
+    /// The name whose `Hash` panics after the given number of its hashes passed, once and then
+    /// `hash_again` more times.
+    hash: Cell<Option<(&'static str, usize)>>,
+    hash_again: Cell<usize>,
+    /// The name the source panics at, once, when asked whether it has children.
+    has_children: Cell<Option<&'static str>>,
+    /// The controller each node's `Drop` asks whether the node is expanded, while one is set,
+    /// with how many answered and how many of those answered `Busy`: a node dropped while the
+    /// tree changes its rows.
+    asked: RefCell<Option<TreeSliverController<FragileNode>>>,
+    answers: Cell<usize>,
+    busy: Cell<usize>,
 }
 
-/// A node of [`Fragile`]'s tree, named by `name`, whose `Drop` and `Clone` panic as `bombs`
-/// says.
-#[derive(Debug)]
+impl Bombs {
+    /// Has every node's `Drop` ask `controller` during `run`, and returns how many answered and
+    /// how many of those `Busy`.
+    fn asking<R>(
+        &self,
+        controller: &TreeSliverController<FragileNode>,
+        run: impl FnOnce() -> R,
+    ) -> (R, usize, usize) {
+        self.answers.set(0);
+        self.busy.set(0);
+        *self.asked.borrow_mut() = Some(controller.clone());
+        let ran = run();
+        *self.asked.borrow_mut() = None;
+        (ran, self.answers.get(), self.busy.get())
+    }
+}
+
+/// A node of [`Fragile`]'s tree, named by `name`, whose `Drop`, `Clone` and `Hash` panic as
+/// `bombs` says.
 struct FragileNode {
     name: &'static str,
     bombs: Rc<Bombs>,
 }
 
+impl fmt::Debug for FragileNode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "FragileNode({})", self.name)
+    }
+}
+
 impl Clone for FragileNode {
     fn clone(&self) -> Self {
         if self.bombs.clone.get() == Some(self.name) {
-            self.bombs.clone.set(None);
+            match self.bombs.clone_again.get() {
+                0 => self.bombs.clone.set(None),
+                more => self.bombs.clone_again.set(more - 1),
+            }
             panic!("{} panics in its Clone", self.name);
         }
         Self {
@@ -676,12 +715,32 @@ impl Eq for FragileNode {}
 
 impl std::hash::Hash for FragileNode {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        if let Some((name, pass)) = self.bombs.hash.get() {
+            if name == self.name {
+                if pass == 0 {
+                    match self.bombs.hash_again.get() {
+                        0 => self.bombs.hash.set(None),
+                        more => self.bombs.hash_again.set(more - 1),
+                    }
+                    panic!("{} panics in its Hash", self.name);
+                }
+                self.bombs.hash.set(Some((name, pass - 1)));
+            }
+        }
         self.name.hash(state);
     }
 }
 
 impl Drop for FragileNode {
     fn drop(&mut self) {
+        let asked = self.bombs.asked.borrow().clone();
+        if let Some(controller) = asked {
+            let answer = controller.is_expanded(self);
+            self.bombs.answers.set(self.bombs.answers.get() + 1);
+            if answer == Err(TreeCommandError::Busy) {
+                self.bombs.busy.set(self.bombs.busy.get() + 1);
+            }
+        }
         let armed = {
             let mut drops = self.bombs.drops.borrow_mut();
             let at = drops.iter().position(|name| *name == self.name);
@@ -691,18 +750,48 @@ impl Drop for FragileNode {
     }
 }
 
-/// Roots A and R1 to R9, A holding A1 to A4 and A1 holding A1a.
+/// Roots A and R1 to R9, A holding A1 to A4 and A1 holding A1a; before them, the roots
+/// `parents` names, each holding the one child named beside it.
 #[derive(Default)]
 struct Fragile {
     bombs: Rc<Bombs>,
+    parents: Vec<(&'static str, &'static str)>,
 }
 
 impl Fragile {
+    /// The tree with `count` more roots before A, P0 onward, each holding one child.
+    fn with_parents(count: usize) -> Self {
+        let name = |name: String| -> &'static str { Box::leak(name.into_boxed_str()) };
+        Self {
+            bombs: Rc::default(),
+            parents: (0..count)
+                .map(|index| (name(format!("P{index}")), name(format!("P{index}/c"))))
+                .collect(),
+        }
+    }
+
     fn node(&self, name: &'static str) -> FragileNode {
         FragileNode {
             name,
             bombs: Rc::clone(&self.bombs),
         }
+    }
+
+    /// The tree over `source`, toggled over `duration`, in a scroll view.
+    fn mounted_over(
+        source: &Rc<Self>,
+        controller: &TreeSliverController<FragileNode>,
+        scroll: &ScrollController,
+        duration: Duration,
+    ) -> flui_view::BoxedView {
+        scrolled(
+            TreeSliver::new(Rc::clone(source), TreeRowExtent::fixed(50.0), |row| {
+                Text::new(row.node.name).boxed()
+            })
+            .controller(controller.clone())
+            .duration(duration),
+            scroll,
+        )
     }
 
     /// The tree over `source`, toggled over the default duration, in a scroll view.
@@ -711,13 +800,7 @@ impl Fragile {
         controller: &TreeSliverController<FragileNode>,
         scroll: &ScrollController,
     ) -> flui_view::BoxedView {
-        scrolled(
-            TreeSliver::new(Rc::clone(source), TreeRowExtent::fixed(50.0), |row| {
-                Text::new(row.node.name).boxed()
-            })
-            .controller(controller.clone()),
-            scroll,
-        )
+        Self::mounted_over(source, controller, scroll, DEFAULT_TREE_TOGGLE_DURATION)
     }
 }
 
@@ -725,13 +808,18 @@ impl TreeNodeSource for Fragile {
     type Node = FragileNode;
 
     fn roots(&self) -> Vec<FragileNode> {
-        ["A", "R1", "R2", "R3", "R4", "R5", "R6", "R7", "R8", "R9"]
-            .into_iter()
+        self.parents
+            .iter()
+            .map(|&(parent, _)| parent)
+            .chain(["A", "R1", "R2", "R3", "R4", "R5", "R6", "R7", "R8", "R9"])
             .map(|name| self.node(name))
             .collect()
     }
 
     fn children(&self, node: &FragileNode) -> Vec<FragileNode> {
+        if let Some(&(_, child)) = self.parents.iter().find(|(parent, _)| *parent == node.name) {
+            return vec![self.node(child)];
+        }
         let names: &[&'static str] = match node.name {
             "A" => &["A1", "A2", "A3", "A4"],
             "A1" => &["A1a"],
@@ -741,7 +829,12 @@ impl TreeNodeSource for Fragile {
     }
 
     fn has_children(&self, node: &FragileNode) -> bool {
+        if self.bombs.has_children.get() == Some(node.name) {
+            self.bombs.has_children.set(None);
+            panic!("the source panics at {}", node.name);
+        }
         matches!(node.name, "A" | "A1")
+            || self.parents.iter().any(|(parent, _)| *parent == node.name)
     }
 }
 
@@ -772,8 +865,9 @@ fn a_node_whose_drop_panics_in_a_collapse_leaves_rows_and_expansion_in_step() {
         source.bombs.drops.borrow_mut().extend_from_slice(armed);
         let caught = flui_foundation::panic::catch(|| controller.collapse(&a))
             .expect_err("precondition: the node's Drop panics");
-        // The removed rows are released before the node that was expanded.
-        let expected = format!("{} panics in its Drop", armed[0]);
+        // The node that was expanded is released before the rows its collapse removes.
+        let first = if armed.contains(&"A") { "A" } else { armed[0] };
+        let expected = format!("{first} panics in its Drop");
         assert_eq!(caught.text(), Some(expected.as_str()), "{armed:?}");
         assert_eq!(
             *source.bombs.drops.borrow(),
@@ -798,12 +892,11 @@ fn a_node_whose_drop_panics_in_a_collapse_leaves_rows_and_expansion_in_step() {
     }
 }
 
-/// An expansion keeps a clone of each expanded node it walks, to show its children once. A1,
-/// expanded under A, is walked when A expands again: its clone's `Drop` panics, and the
-/// expansion commits before it runs. A is expanded with its five rows, and the panic reaches the
-/// caller after.
+/// An expansion walks the nodes it shows without keeping a copy of any. A1, expanded under A,
+/// is walked when A expands again, and the expansion drops no A1: the bomb armed on it is still
+/// armed when the expansion returns. A is expanded with its five rows.
 #[test]
-fn a_node_whose_drop_panics_in_an_expansion_leaves_rows_and_expansion_in_step() {
+fn an_expansion_drops_none_of_the_nodes_it_walks() {
     let source = Rc::new(Fragile::default());
     let controller = TreeSliverController::new();
     let scroll = ScrollController::new();
@@ -823,9 +916,12 @@ fn a_node_whose_drop_panics_in_an_expansion_leaves_rows_and_expansion_in_step() 
     t.pump();
     assert_eq!(row_count(&mut t), 10, "precondition: A is collapsed");
     source.bombs.drops.borrow_mut().push("A1");
-    let caught = flui_foundation::panic::catch(|| controller.expand(&a))
-        .expect_err("precondition: the clone's Drop panics");
-    assert_eq!(caught.text(), Some("A1 panics in its Drop"));
+    controller.expand(&a).expect("attached");
+    assert_eq!(
+        std::mem::take(&mut *source.bombs.drops.borrow_mut()),
+        ["A1"],
+        "the expansion dropped no A1"
+    );
     assert!(controller.is_expanded(&a).expect("attached"));
     t.pump();
     assert_eq!(row_count(&mut t), 15, "A, its four rows and A1's one");
@@ -834,8 +930,9 @@ fn a_node_whose_drop_panics_in_an_expansion_leaves_rows_and_expansion_in_step() 
 
 /// A block's rows are removed by the build that follows its collapse, which copies the rows a
 /// revision still holds: R1's `Clone` panics in that copy. The animation that ends the block
-/// stays with it, so the next build removes the rows, and the next expansion lists A's rows
-/// once.
+/// stays with it, and the tree asks for the build that ends it again: no clock runs any more,
+/// so nothing else would. The next frame removes the rows, and the next expansion lists A's
+/// rows once.
 #[test]
 fn a_node_whose_clone_panics_while_a_block_is_removed_leaves_the_block_to_the_next_build() {
     let source = Rc::new(Fragile::default());
@@ -856,12 +953,300 @@ fn a_node_whose_clone_panics_while_a_block_is_removed_leaves_the_block_to_the_ne
         None,
         "precondition: the build that removes the block copied R1"
     );
-    t.replace_root(Fragile::mounted(&source, &controller, &scroll));
     t.pump();
     assert_eq!(row_count(&mut t), 10, "the next build removes A's rows");
     controller.expand(&a).expect("attached");
     t.settle();
     assert_eq!(row_count(&mut t), 14, "A's rows are listed once");
+    t.finish();
+}
+
+/// A node's `Hash` that panics every time the tree looks for the blocks to end stops the tree
+/// asking for builds: the build that ends the block is asked for three more times and then no
+/// more, however many frames follow. The block stays with the animation that ends it, so the
+/// next command builds the tree again and, the `Hash` mended, shows A's rows.
+#[test]
+fn a_block_whose_removal_keeps_panicking_stops_asking_for_builds() {
+    let source = Rc::new(Fragile::default());
+    let controller = TreeSliverController::new();
+    let scroll = ScrollController::new();
+    let mut t = Tester::mount(Fragile::mounted(&source, &controller, &scroll));
+    t.pump();
+    let a = source.node("A");
+    controller.expand(&a).expect("attached");
+    t.settle();
+    controller.collapse(&a).expect("attached");
+    t.pump();
+    source.bombs.hash.set(Some(("A", 0)));
+    source.bombs.hash_again.set(50);
+    t.pump_for(DEFAULT_TREE_TOGGLE_DURATION * 2);
+    for _frame in 0..10 {
+        t.pump();
+    }
+    assert_eq!(
+        source.bombs.hash_again.get(),
+        50 - 4,
+        "the build that ends the block ran once, and three times more"
+    );
+    source.bombs.hash.set(None);
+    controller.expand(&a).expect("attached");
+    t.settle();
+    assert_eq!(row_count(&mut t), 14, "A's rows are listed once");
+    assert_eq!(top(&mut t, "R1"), 250.0);
+    t.finish();
+}
+
+/// A node's `Hash` that panics while its node collapses leaves the node, its rows and its
+/// clock as they were, at each hash the collapse runs and whether the block is revealing, shown
+/// or removed at once: the node is still expanded and its rows settle shown, and the next
+/// collapse removes them.
+#[test]
+fn a_node_whose_hash_panics_in_a_collapse_leaves_the_node_its_rows_and_its_clock_as_they_were() {
+    for (case, duration, revealing) in [
+        ("revealing", DEFAULT_TREE_TOGGLE_DURATION, true),
+        ("shown", DEFAULT_TREE_TOGGLE_DURATION, false),
+        ("at once", Duration::ZERO, false),
+    ] {
+        let mut panicked = 0;
+        for pass in 0.. {
+            let source = Rc::new(Fragile::default());
+            let controller = TreeSliverController::new();
+            let scroll = ScrollController::new();
+            let mut t = Tester::mount(Fragile::mounted_over(
+                &source,
+                &controller,
+                &scroll,
+                duration,
+            ));
+            t.pump();
+            let a = source.node("A");
+            controller.expand(&a).expect("attached");
+            if revealing {
+                t.pump();
+                t.pump_for(HALF);
+            } else {
+                t.settle();
+            }
+            source.bombs.hash.set(Some(("A", pass)));
+            let collapsed = flui_foundation::panic::catch(|| controller.collapse(&a));
+            source.bombs.hash.set(None);
+            let Err(caught) = collapsed else {
+                t.finish();
+                break;
+            };
+            panicked += 1;
+            assert_eq!(
+                caught.text(),
+                Some("A panics in its Hash"),
+                "{case}, {pass}"
+            );
+            assert!(
+                controller.is_expanded(&a).expect("attached"),
+                "{case}, hash {pass}: A is still expanded"
+            );
+            t.settle();
+            assert_eq!(row_count(&mut t), 14, "{case}, hash {pass}: A's rows");
+            assert_eq!(
+                top(&mut t, "R1"),
+                250.0,
+                "{case}, hash {pass}: A's rows are shown whole"
+            );
+            controller.collapse(&a).expect("attached");
+            t.settle();
+            assert_eq!(row_count(&mut t), 10, "{case}, hash {pass}: collapsed");
+            assert_eq!(top(&mut t, "R1"), 50.0, "{case}, hash {pass}");
+            t.finish();
+        }
+        assert!(panicked >= 2, "{case}: precondition, {panicked} hashes");
+    }
+}
+
+/// A node's `Clone` that panics while its node expands leaves the node collapsed with no rows
+/// under it: A's own, cloned to keep its expansion, and R1's, cloned when the rows a revision
+/// still holds are copied for the edit. The next expansion lists A's rows once.
+#[test]
+fn a_node_whose_clone_panics_in_an_expansion_leaves_the_node_collapsed() {
+    for armed in ["A", "R1"] {
+        let source = Rc::new(Fragile::default());
+        let controller = TreeSliverController::new();
+        let scroll = ScrollController::new();
+        let mut t = Tester::mount(Fragile::mounted_over(
+            &source,
+            &controller,
+            &scroll,
+            Duration::ZERO,
+        ));
+        t.pump();
+        let a = source.node("A");
+        source.bombs.clone.set(Some(armed));
+        let caught = flui_foundation::panic::catch(|| controller.expand(&a))
+            .expect_err("precondition: the expansion clones the node");
+        assert_eq!(
+            caught.text(),
+            Some(format!("{armed} panics in its Clone").as_str())
+        );
+        assert!(
+            !controller.is_expanded(&a).expect("attached"),
+            "{armed}: A is still collapsed"
+        );
+        t.pump();
+        assert_eq!(row_count(&mut t), 10, "{armed}: no row was added");
+        controller.expand(&a).expect("attached");
+        t.pump();
+        assert_eq!(row_count(&mut t), 14, "{armed}: A's rows are listed once");
+        t.finish();
+    }
+}
+
+/// A source that panics in the middle of a walk drops no node while the tree changes its rows.
+/// A expands and the source panics when asked about A3: A1 and A2 are walked, A3 is in hand
+/// and A4 is still to come. Each is dropped once the tree's state is released, where its
+/// `Drop` gets the controller's answer, and the source's panic reaches the caller after.
+#[test]
+fn a_source_that_panics_in_a_walk_drops_no_node_while_the_tree_changes_its_rows() {
+    let source = Rc::new(Fragile::default());
+    let controller = TreeSliverController::new();
+    let scroll = ScrollController::new();
+    let mut t = Tester::mount(Fragile::mounted_over(
+        &source,
+        &controller,
+        &scroll,
+        Duration::ZERO,
+    ));
+    t.pump();
+    let a = source.node("A");
+    source.bombs.has_children.set(Some("A3"));
+    let (caught, answers, busy) = source.bombs.asking(&controller, || {
+        flui_foundation::panic::catch(|| controller.expand(&a))
+    });
+    let caught = caught.expect_err("precondition: the source panics");
+    assert_eq!(caught.text(), Some("the source panics at A3"));
+    assert_eq!(
+        answers, 4,
+        "A1, A2, A3 and A4 were dropped by the expansion"
+    );
+    assert_eq!(
+        busy, 0,
+        "no node was dropped while the tree changed its rows"
+    );
+    assert!(!controller.is_expanded(&a).expect("attached"));
+    t.pump();
+    assert_eq!(row_count(&mut t), 10, "no row was added");
+    controller.expand(&a).expect("attached");
+    t.pump();
+    assert_eq!(row_count(&mut t), 14, "A's rows are listed once");
+    t.finish();
+}
+
+/// A toggle that needs room for its animation ends the oldest before it changes anything.
+/// Thirty-two blocks are hiding when P0 expands: ending the oldest copies the rows a revision
+/// holds, and R1's `Clone` panics in that copy. P0 is left collapsed with no animation, so the
+/// tree holds no more animations than its render object runs. The next expansion of P0 ends
+/// the oldest and reveals P0's row over its animation.
+#[test]
+fn a_toggle_that_fails_to_make_room_for_its_animation_changes_nothing() {
+    let source = Rc::new(Fragile::with_parents(33));
+    let controller = TreeSliverController::new();
+    let scroll = ScrollController::new();
+    let mut t = Tester::mount(Fragile::mounted(&source, &controller, &scroll));
+    t.pump();
+    let parents: Vec<FragileNode> = source
+        .parents
+        .iter()
+        .map(|&(parent, _)| source.node(parent))
+        .collect();
+    for parent in &parents[1..] {
+        controller.expand(parent).expect("attached");
+    }
+    t.settle();
+    assert_eq!(row_count(&mut t), 33 + 32 + 10, "precondition: expanded");
+    for parent in &parents[1..] {
+        controller.collapse(parent).expect("attached");
+    }
+    t.pump();
+    source.bombs.clone.set(Some("R1"));
+    let caught = flui_foundation::panic::catch(|| controller.expand(&parents[0]))
+        .expect_err("precondition: ending the oldest animation copies the rows");
+    assert_eq!(caught.text(), Some("R1 panics in its Clone"));
+    assert!(
+        !controller.is_expanded(&parents[0]).expect("attached"),
+        "P0 is still collapsed"
+    );
+    t.pump();
+    assert_eq!(top(&mut t, "P1"), 50.0, "P0 shows no row");
+    controller.expand(&parents[0]).expect("attached");
+    t.pump();
+    t.pump_for(HALF);
+    let revealing = top(&mut t, "P1");
+    assert!(
+        revealing > 50.0 && revealing < 100.0,
+        "P0's row is revealing, P1 at {revealing}"
+    );
+    t.settle();
+    assert_eq!(top(&mut t, "P1"), 100.0);
+    t.finish();
+}
+
+/// A node starts as its source says when it first gets a row, under an ancestor that was
+/// collapsed at mount too: A1 starts expanded under A, which starts collapsed, so nothing of
+/// A is asked at mount and A's expansion shows A1 with its row. What a command decided is kept
+/// over how the node starts: A1 collapsed, by a command given while A hides it or while it
+/// shows, stays collapsed when A expands again.
+#[test]
+fn a_node_under_a_collapsed_ancestor_starts_as_its_source_says_when_it_gets_a_row() {
+    let mounted = || {
+        let source = Folders::starting_expanded(
+            &["A", "B"],
+            &[("A", &["A1", "A2"]), ("A1", &["A1a"])],
+            &["A1"],
+        );
+        let controller = TreeSliverController::new();
+        let t = Tester::mount(scrolled(
+            tree(&source, &controller).duration(Duration::ZERO),
+            &ScrollController::new(),
+        ));
+        (source, controller, t)
+    };
+    let (a, a1) = ("A".to_owned(), "A1".to_owned());
+
+    let (source, controller, mut t) = mounted();
+    t.pump();
+    assert_eq!(row_count(&mut t), 2, "precondition: the roots");
+    assert_eq!(source.take_asked(), [] as [&str; 0], "nothing under A yet");
+    assert_eq!(controller.is_expanded(&a1), Ok(true), "as it starts");
+    controller.expand(&a).expect("attached");
+    t.pump();
+    assert_eq!(row_count(&mut t), 5, "A, A1, A1a, A2 and B");
+    assert_eq!(controller.is_expanded(&a1), Ok(true));
+    controller.collapse(&a1).expect("attached");
+    controller.collapse(&a).expect("attached");
+    controller.expand(&a).expect("attached");
+    t.pump();
+    assert_eq!(row_count(&mut t), 4, "A1 stays collapsed");
+    assert_eq!(controller.is_expanded(&a1), Ok(false));
+    t.finish();
+
+    let (_source, controller, mut t) = mounted();
+    t.pump();
+    controller.collapse(&a1).expect("attached");
+    controller.expand(&a).expect("attached");
+    t.pump();
+    assert_eq!(row_count(&mut t), 4, "A1 was collapsed before it had a row");
+    t.finish();
+}
+
+/// A node that starts expanded has its children asked once at mount.
+#[test]
+fn a_mount_asks_the_children_of_a_node_that_starts_expanded_once() {
+    let source = Folders::starting_expanded(&["A", "B"], &[("A", &["A1", "A2"])], &["A"]);
+    let controller = TreeSliverController::new();
+    let mut t = Tester::mount(scrolled(
+        tree(&source, &controller),
+        &ScrollController::new(),
+    ));
+    t.pump();
+    assert_eq!(row_count(&mut t), 4, "precondition: A starts expanded");
+    assert_eq!(source.take_asked(), ["A"]);
     t.finish();
 }
 

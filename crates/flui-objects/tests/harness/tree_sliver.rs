@@ -1234,11 +1234,19 @@ pub(super) fn harness_tree_sliver_lays_a_pinned_row_out_at_its_own_extent() {
     });
     assert_eq!(run.box_geometry(run.id("row0")), Size::new(300.0, 80.0));
     let times = |asked: Vec<usize>| asked.into_iter().filter(|row| *row == 5_000).count();
-    assert_eq!(times(take(&asked)), 1, "asked once by the layout that pinned it");
+    assert_eq!(
+        times(take(&asked)),
+        1,
+        "asked once by the layout that pinned it"
+    );
     update(&mut run, |sliver| {
         sliver.set_indentation(TreeIndentation::try_new(4.0).expect("a valid indentation"))
     });
-    assert_eq!(times(take(&asked)), 0, "held, and not asked by the next layout");
+    assert_eq!(
+        times(take(&asked)),
+        0,
+        "held, and not asked by the next layout"
+    );
     assert_eq!(run.box_geometry(run.id("row0")).height, 80.0);
 }
 
