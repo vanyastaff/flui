@@ -4,8 +4,10 @@
 //! An event is named as a method is, `group.name` (ADR-0403 §5): the group is the one whose read
 //! returns the state the event reports.
 //!
-//! Each subscriber's queue is bounded: one that overflows gets an `events.gap` saying how many
-//! events it missed, never a silently shortened stream.
+//! A subscription is one hold of one window's lease (ADR-0421 §1), and its events join that lease's
+//! one stream, which is bounded: one that overflows gets an `events.gap` saying how many events it
+//! missed, never a silently shortened stream. A subscription to the app's events holds nothing
+//! in a window: it is the conversation's cursor in the app's log.
 
 use crate::input::JournalEntry;
 use crate::log::LogEntryAdded;
@@ -100,21 +102,32 @@ pub struct SubscribeParams {
     pub events: Vec<EventFilter>,
 }
 
-/// A live subscription, which `events.unsubscribe` ends.
+/// A live subscription, which `events.unsubscribe` ends: the window whose events it selects and
+/// its number there, or the app's events and the conversation's number for them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[non_exhaustive]
 pub struct Subscription {
-    /// The subscription's number on this connection.
+    /// The window whose events it selects; absent for one that selects the app's events.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub window: Option<WindowId>,
+    /// The subscription's number: the window's for a window's subscription, the connection's
+    /// for the app's events.
     pub subscription: u64,
 }
 
 impl Subscription {
-    /// Subscription number `subscription`.
+    /// Subscription number `subscription` of `window`, or of the app's events when `None`.
     #[must_use]
-    pub const fn new(subscription: u64) -> Self {
-        Self { subscription }
+    pub const fn new(window: Option<WindowId>, subscription: u64) -> Self {
+        Self {
+            window,
+            subscription,
+        }
     }
 }
 

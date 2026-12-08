@@ -256,7 +256,7 @@ pub const BREAKING: &[Break] = &[
     },
     Break {
         version: ProtocolVersion::new(0, 41),
-        adr: "ADR-0403",
+        adr: "ADR-0403, ADR-0421",
         // A window's log reaches its agent as the `window.log_entry_added` event: `EventName` and
         // `Event` gain a value an older client has no fallback for, and would refuse a
         // subscription's line or a filter naming it whole.
@@ -266,13 +266,14 @@ pub const BREAKING: &[Break] = &[
     },
     Break {
         version: ProtocolVersion::new(0, 42),
-        adr: "ADR-0403",
+        adr: "ADR-0403, ADR-0421",
         // Every method is named `group.member` in a closed table of groups, and every event is
         // named as a method is: 20 methods and 9 events respelled, the types that carried the
         // old names republished under the new ones, `EventFilter`'s `kind` named `event`, a
         // window's `opened` flag split into two events, and the count of matches a locator left
-        // out named `omitted`. An app speaking 0.42 refuses older clients, which would call
-        // names it no longer serves.
+        // out named `omitted`. ADR-0421 §1 ships in the same version: a subscription, a recording
+        // and their stops name the window whose lease holds them. An app speaking 0.42 refuses
+        // older clients, which would call names it no longer serves.
         renamed: &[
             ("audit.a11y", "audit.accessibility"),
             ("build.report", "overlay.show_build_status"),
@@ -323,7 +324,13 @@ pub const BREAKING: &[Break] = &[
             "/$defs/WindowEvent/properties/opened",
             "/$defs/Matches/properties/truncated",
         ],
-        required: &["/$defs/EventFilter/required/event"],
+        required: &[
+            "/$defs/EventFilter/required/event",
+            // ADR-0421 §1: a recording is one hold of one window's lease, so its start answers
+            // and its stop names that window, and a subscription answers the window it selects.
+            "/$defs/Recording/required/window",
+            "/$defs/RecordStopParams/required/window",
+        ],
     },
 ];
 
