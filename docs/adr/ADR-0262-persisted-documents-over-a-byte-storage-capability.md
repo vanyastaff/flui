@@ -261,7 +261,7 @@ the router's stack restoration; web history, query and fragment belong to ADR-03
 ### Confirmation
 
 `Persisted<D>` is held by `crates/flui-view/tests/persist.rs`, a module of the crate's `view_it`
-suite, over `flui_testing::storage::MemoryStorage`:
+suite, over `flui_platform::testing::MemoryStorage`:
 
 - §3, loading: `a_load_reports_each_stored_state` is the table of what a load finds (nothing
   stored, a stored document, an older format that decodes, no header, another document's header,

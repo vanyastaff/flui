@@ -13,10 +13,10 @@ use std::time::Duration;
 use flui_foundation::Listenable;
 use flui_objects::RenderSizedBox;
 use flui_platform::StorageName;
+use flui_platform::testing::MemoryStorage;
 use flui_platform::{StorageError, UnsupportedReason};
 use flui_rendering::RenderUpdateImpact;
 use flui_rendering::protocol::BoxProtocol;
-use flui_testing::storage::MemoryStorage;
 use flui_testing::widgets::{
     LaidOut, lay_out, lay_out_with_provided_storage, lay_out_with_storage, tight,
 };

@@ -585,7 +585,7 @@ through a window's trait object, with no completion to settle. `testing::Scripte
 `Send + Sync` client whose futures run off the owner thread (ADR-0280); a URL nobody scripted
 fails with `HttpError::Connect` naming it and, once `report_to` attaches the client to a
 scenario's `FailureReport` (the headless host's own client is attached), is that scenario's
-`Unexpected` failure too. `flui_testing::storage::MemoryStorage` is a store behind the
+`Unexpected` failure too. `flui_platform::testing::MemoryStorage` is a store behind the
 `Send + Sync` storage contract: it keeps what was written and answers reads from it, so there
 is no request it could find unexpected.
 **Tests:** `deny_then_allow_then_revoke_at_three_seconds`,
