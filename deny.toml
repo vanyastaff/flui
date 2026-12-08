@@ -179,7 +179,6 @@ deny = [
         "flui-log",
         "flui-material",
         "flui-native",
-        "flui-objects",
         "flui-painting",
         "flui-platform",
         "flui-rendering",

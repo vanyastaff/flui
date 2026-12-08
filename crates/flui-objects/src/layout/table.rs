@@ -34,6 +34,10 @@
 //!   height, a row of only-`IntrinsicHeight` cells is as tall as its tallest
 //!   cell and every cell in it ends up that tall.
 
+#[expect(
+    clippy::disallowed_types,
+    reason = "keys are column indices the application authors"
+)]
 use std::collections::HashMap;
 
 use flui_foundation::TextDirection;
@@ -95,6 +99,10 @@ const EPSILON: f64 = 1e-6;
 #[derive(Debug, Clone)]
 pub struct RenderTable {
     column_count: usize,
+    #[expect(
+        clippy::disallowed_types,
+        reason = "keys are column indices the application authors"
+    )]
     column_widths: HashMap<usize, TableColumnWidth>,
     default_column_width: TableColumnWidth,
     default_vertical_alignment: TableCellVerticalAlignment,
@@ -138,6 +146,10 @@ impl RenderTable {
     pub fn new(column_count: usize) -> Self {
         Self {
             column_count,
+            #[expect(
+                clippy::disallowed_types,
+                reason = "keys are column indices the application authors"
+            )]
             column_widths: HashMap::new(),
             default_column_width: TableColumnWidth::Flex(1.0),
             default_vertical_alignment: TableCellVerticalAlignment::Top,
@@ -156,6 +168,10 @@ impl RenderTable {
 
     /// Builder: set per-column width overrides.
     #[must_use]
+    #[expect(
+        clippy::disallowed_types,
+        reason = "keys are column indices the application authors"
+    )]
     pub fn with_column_widths(mut self, column_widths: HashMap<usize, TableColumnWidth>) -> Self {
         self.column_widths = column_widths;
         self
@@ -237,6 +253,10 @@ impl RenderTable {
     }
 
     /// Updates the per-column width overrides and reports layout when changed.
+    #[expect(
+        clippy::disallowed_types,
+        reason = "keys are column indices the application authors"
+    )]
     pub fn set_column_widths(
         &mut self,
         column_widths: HashMap<usize, TableColumnWidth>,
@@ -1139,6 +1159,10 @@ mod tests {
 
     /// A table whose `column_widths` map assigns one `TableColumnWidth` per
     /// column index `0..widths.len()`.
+    #[expect(
+        clippy::disallowed_types,
+        reason = "the map is the application-authored argument of `with_column_widths`"
+    )]
     fn table_with(widths: &[TableColumnWidth]) -> RenderTable {
         let column_widths = widths
             .iter()
