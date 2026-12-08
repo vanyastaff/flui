@@ -20,7 +20,7 @@ use flui_sdk::platform::Brightness;
 use flui_sdk::view::environment::{MediaQuery, MediaQueryData};
 use flui_sdk::view::prelude::*;
 use flui_sdk::view::{BoxedView, RebuildHandle};
-use flui_sdk::widgets::SizedBox;
+use flui_sdk::widgets::{DefaultSelectionStyle, SelectionStyle, SizedBox};
 use flui_testing::scenario::{TestWindow, Tester};
 
 /// What a descendant of the shell observes: the effective brightness, the
@@ -34,6 +34,7 @@ struct Observed {
     label_resolved_here: Color,
     text_color: Option<Color>,
     action_color: Option<Color>,
+    selection: Option<SelectionStyle>,
 }
 
 #[derive(Clone, Debug, StatelessView)]
@@ -50,6 +51,7 @@ impl StatelessView for Probe {
             label_resolved_here: CupertinoColor::Dynamic(CupertinoColors::LABEL).resolve(ctx),
             text_color: theme.text_theme.text_style.color,
             action_color: theme.text_theme.action_text_style.color,
+            selection: DefaultSelectionStyle::maybe_of(ctx),
         });
         SizedBox::shrink()
     }
@@ -87,6 +89,13 @@ pub fn publishes_the_resolved_theme_to_descendants() {
     assert_eq!(
         seen.published_primary, SYSTEM_RED_LIGHT,
         "the caller's theme — not a default — must reach descendants, already resolved"
+    );
+    let highlight = SYSTEM_RED_LIGHT.with_opacity(0.2);
+    assert_eq!(
+        seen.selection,
+        Some(SelectionStyle::new(highlight, highlight)),
+        "a selection below is highlighted with the primary colour at 20 %, focused or not, \
+         as Flutter's CupertinoApp installs it"
     );
     t.finish();
 }
@@ -178,6 +187,12 @@ pub fn a_live_brightness_republish_re_resolves_the_theme() {
     assert_eq!(
         seen.published_primary, SYSTEM_BLUE_DARK,
         "a live platform-brightness change must re-materialize the published theme"
+    );
+    let highlight = SYSTEM_BLUE_DARK.with_opacity(0.2);
+    assert_eq!(
+        seen.selection,
+        Some(SelectionStyle::new(highlight, highlight)),
+        "the selection highlight follows the live brightness"
     );
     t.finish();
 }
