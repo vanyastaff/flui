@@ -37,8 +37,8 @@ use std::time::{Duration, Instant};
 
 use flui_foundation::IdMint;
 use flui_foundation::panic::FirstPanic;
+use flui_foundation::sync::CrossThreadMutex;
 use flui_platform::{Launch, MAX_OPENED_ITEMS, OpenTarget, Opened, OpenedFile};
-use parking_lot::Mutex;
 
 use super::intent::{Document, Opening};
 
@@ -360,20 +360,20 @@ pub(crate) struct Withdrawn<S> {
 }
 
 /// The queue of jobs between the owner and the workers that open them.
-pub(crate) struct Opener<S> {
-    shared: Mutex<Shared<S>>,
+pub(crate) struct Opener<S: CancelSignal> {
+    shared: CrossThreadMutex<Shared<S>>,
 }
 
-impl<S> std::fmt::Debug for Opener<S> {
+impl<S: CancelSignal> std::fmt::Debug for Opener<S> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Opener").finish_non_exhaustive()
     }
 }
 
-impl<S> Default for Opener<S> {
+impl<S: CancelSignal> Default for Opener<S> {
     fn default() -> Self {
         Self {
-            shared: Mutex::new(Shared {
+            shared: CrossThreadMutex::new(Shared {
                 queue: VecDeque::new(),
                 running: Vec::new(),
                 finished: Vec::new(),
@@ -522,13 +522,13 @@ pub(crate) type Spawn<S> = Box<dyn Fn(Arc<Opener<S>>) -> std::io::Result<()>>;
 
 /// The owner's documents: the intents waiting for them and the workers that
 /// open them. Owner thread.
-pub(crate) struct Documents<S> {
+pub(crate) struct Documents<S: CancelSignal> {
     openings: Openings,
     opener: Arc<Opener<S>>,
     spawn: Spawn<S>,
 }
 
-impl<S> std::fmt::Debug for Documents<S> {
+impl<S: CancelSignal> std::fmt::Debug for Documents<S> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Documents").finish_non_exhaustive()
     }

@@ -949,7 +949,7 @@ mod input {
     pub struct ViewInputMethod {
         /// The view's mirror, which each report is diffed against and each
         /// window's field installs its snapshots in, on the Java main thread.
-        mirror: Arc<parking_lot::Mutex<Mirror>>,
+        mirror: Arc<flui_foundation::sync::CrossThreadMutex<Mirror>>,
         /// The owner's half of the mirror, which every window's field
         /// publishes through and replays against ([`Ledger`]).
         ledger: Arc<Ledger>,
@@ -1131,7 +1131,7 @@ mod input {
     struct Publisher {
         window: ActivityWindowId,
         view: Arc<JavaView>,
-        mirror: Arc<parking_lot::Mutex<Mirror>>,
+        mirror: Arc<flui_foundation::sync::CrossThreadMutex<Mirror>>,
         ledger: Arc<Ledger>,
     }
 
@@ -1190,7 +1190,7 @@ mod input {
         env: &mut jni::Env<'_>,
         view: &jni::objects::JObject<'_>,
         bridge: &JavaView,
-        mirror: &parking_lot::Mutex<Mirror>,
+        mirror: &flui_foundation::sync::CrossThreadMutex<Mirror>,
         snapshot: &Snapshot,
         status: (i32, i32, bool),
     ) -> jni::errors::Result<bool> {
@@ -1274,7 +1274,7 @@ mod input {
             window: ActivityWindowId,
             view: Arc<JavaView>,
             api: AndroidApi,
-            mirror: Arc<parking_lot::Mutex<Mirror>>,
+            mirror: Arc<flui_foundation::sync::CrossThreadMutex<Mirror>>,
             ledger: Arc<Ledger>,
         ) -> Rc<Self> {
             Rc::new_cyclic(|this| Self {
@@ -1692,9 +1692,9 @@ pub(crate) mod sizing {
     };
     #[cfg(target_os = "android")]
     use android_activity::AndroidApp;
+    use flui_foundation::sync::CrossThreadMutex;
     #[cfg(target_os = "android")]
     use jni::{JavaVM, objects::JObject, refs::Global};
-    use parking_lot::Mutex;
     use std::sync::{
         Arc, Weak,
         atomic::{AtomicBool, Ordering},
@@ -1835,7 +1835,7 @@ pub(crate) mod sizing {
     }
 
     pub(crate) struct Acquisition {
-        state: Mutex<State>,
+        state: CrossThreadMutex<State>,
     }
 
     enum Admission {
@@ -1903,7 +1903,7 @@ pub(crate) mod sizing {
     impl Acquisition {
         pub(crate) fn new() -> Arc<Self> {
             Arc::new(Self {
-                state: Mutex::new(State {
+                state: CrossThreadMutex::new(State {
                     authority: Arc::new(AtomicBool::new(true)),
                     flight: None,
                     completed: None,

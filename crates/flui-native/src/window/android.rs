@@ -17,12 +17,12 @@ use std::sync::{
 use android_activity::AndroidApp;
 use android_activity::ndk::configuration::UiModeNight;
 use flui_foundation::geometry::{DevicePixelRatio, Size};
+use flui_foundation::sync::CrossThreadMutex;
 use flui_platform::input::regions::{InputRegion, InputRegionKind};
 use flui_platform::{
     AdmittedCommand, ApplyError, Brightness, FrameRateHint, Unsupported, UnsupportedReason,
     WindowCapabilities, WindowGeometry, WindowOptions, WindowState,
 };
-use parking_lot::Mutex;
 
 use crate::display::scale::{RefusedScale, ScaleStreak};
 use crate::host::{self, WindowFacets, WindowPositions};
@@ -72,7 +72,7 @@ pub struct AndroidWindow {
     owner: std::thread::ThreadId,
     owner_signal: Weak<crate::owner::signal::OwnerSignal>,
     geometry_live: Arc<AtomicBool>,
-    insets: Arc<Mutex<insets::Capture>>,
+    insets: Arc<CrossThreadMutex<insets::Capture>>,
     /// The exclusion rectangles last handed to the decor view, as projected.
     input_regions: Rc<RefCell<ProjectedInputRegions>>,
     /// What the table's positions made for the window: its actuator (the
@@ -167,7 +167,7 @@ impl AndroidWindow {
             owner,
             owner_signal,
             geometry_live: Arc::new(AtomicBool::new(true)),
-            insets: Arc::new(Mutex::new(insets::Capture::default())),
+            insets: Arc::new(CrossThreadMutex::new(insets::Capture::default())),
             input_regions: Rc::default(),
             java_view,
             drag_source,
@@ -919,7 +919,7 @@ impl PlatformWindow for AndroidWindow {
         Arc::new(AndroidSurface {
             app: self.app.clone(),
             looper: self.owner,
-            kept: Mutex::new(None),
+            kept: CrossThreadMutex::new(None),
             retirement: self.delivery.retirement(),
         })
     }
@@ -1080,7 +1080,7 @@ struct AndroidSurface {
     /// so the pointer in that handle stays valid, whatever the glue does
     /// with its own reference, until the target drops or hands out the
     /// window that replaced it.
-    kept: Mutex<Option<android_activity::ndk::native_window::NativeWindow>>,
+    kept: CrossThreadMutex<Option<android_activity::ndk::native_window::NativeWindow>>,
     retirement: crate::owner::window_delivery::Retirement,
 }
 

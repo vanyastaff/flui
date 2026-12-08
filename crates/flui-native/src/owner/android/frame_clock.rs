@@ -79,8 +79,8 @@ mod clock {
     use std::sync::atomic::{AtomicBool, Ordering};
 
     use android_activity::AndroidAppWaker;
+    use flui_foundation::sync::CrossThreadMutex;
     use flui_platform::FrameRequest;
-    use parking_lot::Mutex;
 
     use super::{FrameStamp, VsyncTick};
     use crate::owner::android::ndk::{
@@ -93,7 +93,7 @@ mod clock {
         /// A callback is posted and has not run.
         posted: AtomicBool,
         /// What the last callback that ran reported, until the loop takes it.
-        tick: Mutex<Option<VsyncTick>>,
+        tick: CrossThreadMutex<Option<VsyncTick>>,
         /// Ends the poll the callback ran in.
         waker: AndroidAppWaker,
         /// How a callback is posted, and how a vsync callback's data is read.
@@ -127,7 +127,7 @@ mod clock {
                 choreographer,
                 slot: Arc::new(Slot {
                     posted: AtomicBool::new(false),
-                    tick: Mutex::new(None),
+                    tick: CrossThreadMutex::new(None),
                     waker,
                     post: callbacks.post,
                 }),
