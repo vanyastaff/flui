@@ -1958,7 +1958,6 @@ dependencies = [
  "interprocess",
  "notify",
  "object 0.41.0",
- "parking_lot",
  "plist",
  "predicates",
  "proc-macro2",

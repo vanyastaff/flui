@@ -24,7 +24,7 @@
 //! terminal; commands are free functions and threading a context through
 //! every helper only for this would be noise.
 
-use parking_lot::Mutex;
+use flui_foundation::sync::CrossThreadMutex;
 use serde::Serialize;
 use std::fmt::Display;
 use std::io::{IsTerminal, Write};
@@ -356,9 +356,9 @@ pub(crate) fn spinner() -> Spinner {
         Spinner(None)
     } else {
         Spinner(Some(Active {
-            message: Arc::new(Mutex::new(String::new())),
+            message: Arc::new(CrossThreadMutex::new(String::new())),
             stop: Arc::new(AtomicBool::new(false)),
-            thread: Mutex::new(None),
+            thread: CrossThreadMutex::new(None),
         }))
     }
 }
@@ -371,9 +371,9 @@ pub(crate) fn spinner() -> Spinner {
 pub(crate) struct Spinner(Option<Active>);
 
 struct Active {
-    message: Arc<Mutex<String>>,
+    message: Arc<CrossThreadMutex<String>>,
     stop: Arc<AtomicBool>,
-    thread: Mutex<Option<std::thread::JoinHandle<()>>>,
+    thread: CrossThreadMutex<Option<std::thread::JoinHandle<()>>>,
 }
 
 impl std::fmt::Debug for Spinner {

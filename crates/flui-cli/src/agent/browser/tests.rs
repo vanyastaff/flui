@@ -2,7 +2,7 @@
 //! against a real browser where one is installed (`FLUI_TEST_CHROMIUM` and `FLUI_TEST_FIREFOX`
 //! name one that is not on `PATH`).
 
-use parking_lot::{Mutex, MutexGuard};
+use flui_foundation::sync::{CrossThreadMutex, CrossThreadMutexGuard};
 use std::collections::VecDeque;
 use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
@@ -226,9 +226,9 @@ struct Page {
 
 /// A tab of the test's own: its page defines an export that answers each line with
 /// `echo:<line>`.
-struct Tab(Arc<Mutex<Page>>);
+struct Tab(Arc<CrossThreadMutex<Page>>);
 
-fn page(page: &Mutex<Page>) -> MutexGuard<'_, Page> {
+fn page(page: &CrossThreadMutex<Page>) -> CrossThreadMutexGuard<'_, Page> {
     page.lock()
 }
 
@@ -435,7 +435,7 @@ impl Client {
 }
 
 /// Waits until `done` holds of the page.
-fn eventually(page: &Mutex<Page>, done: impl Fn(&Page) -> bool) {
+fn eventually(page: &CrossThreadMutex<Page>, done: impl Fn(&Page) -> bool) {
     let deadline = Instant::now() + WAIT;
     while !done(&self::page(page)) {
         assert!(Instant::now() < deadline, "the page never got there");
@@ -445,7 +445,7 @@ fn eventually(page: &Mutex<Page>, done: impl Fn(&Page) -> bool) {
 
 #[test]
 fn a_client_waits_for_the_page_export_and_is_carried_to_a_connection_of_its_own() {
-    let state = Arc::new(Mutex::new(Page {
+    let state = Arc::new(CrossThreadMutex::new(Page {
         absent_for: 3,
         ..Page::default()
     }));
@@ -479,7 +479,7 @@ fn a_client_waits_for_the_page_export_and_is_carried_to_a_connection_of_its_own(
 
 #[test]
 fn a_page_connection_ends_with_its_client_and_every_one_with_a_reload() {
-    let state = Arc::new(Mutex::new(Page::default()));
+    let state = Arc::new(CrossThreadMutex::new(Page::default()));
     let (_project, session, _relay) = relayed(Box::new(Tab(Arc::clone(&state))));
     let mut leaving = Client::connect(&session);
     leaving.send("hello");
@@ -532,7 +532,7 @@ fn a_page_connection_ends_with_its_client_and_every_one_with_a_reload() {
 /// until the page reloads.
 #[test]
 fn a_client_too_far_behind_is_closed_with_its_page_connection() {
-    let state = Arc::new(Mutex::new(Page::default()));
+    let state = Arc::new(CrossThreadMutex::new(Page::default()));
     let (_project, session, _relay) = relayed(Box::new(Tab(Arc::clone(&state))));
     let mut client = Client::connect(&session);
     client.send("hello");
@@ -555,7 +555,7 @@ fn a_client_too_far_behind_is_closed_with_its_page_connection() {
 /// page, the ones the page ended included, or lets go of their clients with lines unwritten.
 #[test]
 fn a_reload_releases_a_connection_the_page_ended_without_closing_it() {
-    let state = Arc::new(Mutex::new(Page::default()));
+    let state = Arc::new(CrossThreadMutex::new(Page::default()));
     let (_project, session, _relay) = relayed(Box::new(Tab(Arc::clone(&state))));
     let mut client = Client::connect(&session);
     client.send("hello");
@@ -587,7 +587,7 @@ fn a_reload_releases_a_connection_the_page_ended_without_closing_it() {
 /// open connection in the page, the ones the page ended included.
 #[test]
 fn a_stopping_relay_releases_a_connection_the_page_ended_without_closing_it() {
-    let state = Arc::new(Mutex::new(Page::default()));
+    let state = Arc::new(CrossThreadMutex::new(Page::default()));
     let (_project, session, relay) = relayed(Box::new(Tab(Arc::clone(&state))));
     let mut client = Client::connect(&session);
     client.send("hello");
@@ -618,7 +618,7 @@ fn a_stopping_relay_releases_a_connection_the_page_ended_without_closing_it() {
 
 /// A client carried to a page connection the page holds open, its first line answered and
 /// read: where the tests below start. Returns the client and its connection's ID.
-fn carried(state: &Arc<Mutex<Page>>, session: &Session) -> (Client, String) {
+fn carried(state: &Arc<CrossThreadMutex<Page>>, session: &Session) -> (Client, String) {
     let mut client = Client::connect(session);
     client.send("hello");
     assert_eq!(client.next().as_deref(), Some("echo:hello"));
@@ -632,7 +632,7 @@ fn carried(state: &Arc<Mutex<Page>>, session: &Session) -> (Client, String) {
 /// connection it opens would hold its place in the app's agent with nobody to close it.
 #[test]
 fn a_connect_the_page_does_not_answer_is_abandoned_by_its_id() {
-    let state = Arc::new(Mutex::new(Page {
+    let state = Arc::new(CrossThreadMutex::new(Page {
         connect_timeouts: 1,
         abandon_timeouts: 1,
         ..Page::default()
@@ -676,7 +676,7 @@ fn abandon_tries() -> usize {
 #[test]
 fn an_abandon_the_page_never_answers_blocks_no_client_past_its_deadline() {
     const BACKOFF: Duration = Duration::from_millis(10);
-    let state = Arc::new(Mutex::new(Page {
+    let state = Arc::new(CrossThreadMutex::new(Page {
         connect_timeouts: 1,
         abandon_timeouts: usize::MAX,
         abandon_blocks: true,
@@ -727,7 +727,7 @@ fn an_abandon_the_page_never_answers_blocks_no_client_past_its_deadline() {
 /// the older one its tries again.
 #[test]
 fn a_second_abandon_owed_mid_tries_keeps_its_own_count() {
-    let state = Arc::new(Mutex::new(Page {
+    let state = Arc::new(CrossThreadMutex::new(Page {
         connect_timeouts: 2,
         abandon_timeouts: usize::MAX,
         ..Page::default()
@@ -770,7 +770,7 @@ fn a_second_abandon_owed_mid_tries_keeps_its_own_count() {
 /// than the relay's upkeep may. Fails if a stop drops them untried, or tries each on its own.
 #[test]
 fn a_stopping_relay_tries_the_abandons_it_owes_once() {
-    let state = Arc::new(Mutex::new(Page {
+    let state = Arc::new(CrossThreadMutex::new(Page {
         connect_timeouts: 2,
         abandon_timeouts: usize::MAX,
         ..Page::default()
@@ -798,7 +798,7 @@ fn a_stopping_relay_tries_the_abandons_it_owes_once() {
 /// Fails if the relay goes on abandoning after the reload.
 #[test]
 fn a_reload_drops_the_abandons_owed() {
-    let state = Arc::new(Mutex::new(Page {
+    let state = Arc::new(CrossThreadMutex::new(Page {
         connect_timeouts: 1,
         abandon_timeouts: 1,
         ..Page::default()
@@ -825,7 +825,7 @@ fn a_reload_drops_the_abandons_owed() {
 /// error answer keeps the abandon due, which tries it again at every turn.
 #[test]
 fn an_abandon_the_page_answers_with_an_error_is_settled() {
-    let state = Arc::new(Mutex::new(Page {
+    let state = Arc::new(CrossThreadMutex::new(Page {
         connect_timeouts: 1,
         abandon_answer: Some(LinkError::Threw("closing 0 threw".into())),
         ..Page::default()
@@ -845,7 +845,7 @@ fn an_abandon_the_page_answers_with_an_error_is_settled() {
 /// that did not answer.
 #[test]
 fn a_browser_gone_during_an_abandon_ends_the_relay() {
-    let state = Arc::new(Mutex::new(Page {
+    let state = Arc::new(CrossThreadMutex::new(Page {
         connect_timeouts: 1,
         abandon_answer: Some(LinkError::Gone("the test closed the browser".into())),
         ..Page::default()
@@ -867,7 +867,7 @@ fn a_browser_gone_during_an_abandon_ends_the_relay() {
 /// client that stopped sending is let go of first, which drops the page's last lines.
 #[test]
 fn a_client_that_stops_sending_is_written_what_the_page_sent_before_it_broke() {
-    let state = Arc::new(Mutex::new(Page::default()));
+    let state = Arc::new(CrossThreadMutex::new(Page::default()));
     let (_project, session, _relay) = relayed(Box::new(Tab(Arc::clone(&state))));
     let (mut client, id) = carried(&state, &session);
     let (release_refusal, held) = mpsc::channel::<()>();
@@ -902,7 +902,7 @@ fn a_client_that_stops_sending_is_written_what_the_page_sent_before_it_broke() {
 /// it: one that broke in the page stays open there.
 #[test]
 fn a_refused_connection_whose_client_falls_too_far_behind_is_closed() {
-    let state = Arc::new(Mutex::new(Page::default()));
+    let state = Arc::new(CrossThreadMutex::new(Page::default()));
     let (_project, session, _relay) = relayed(Box::new(Tab(Arc::clone(&state))));
     let (mut client, id) = carried(&state, &session);
     {
@@ -921,7 +921,7 @@ fn a_refused_connection_whose_client_falls_too_far_behind_is_closed() {
 /// the page stays open there.
 #[test]
 fn a_refused_connection_a_reload_lets_go_of_is_closed() {
-    let state = Arc::new(Mutex::new(Page::default()));
+    let state = Arc::new(CrossThreadMutex::new(Page::default()));
     let (_project, session, _relay) = relayed(Box::new(Tab(Arc::clone(&state))));
     let (mut client, id) = carried(&state, &session);
     {
@@ -941,7 +941,7 @@ fn a_refused_connection_a_reload_lets_go_of_is_closed() {
 /// page.
 #[test]
 fn a_refused_connection_whose_client_goes_is_closed() {
-    let state = Arc::new(Mutex::new(Page::default()));
+    let state = Arc::new(CrossThreadMutex::new(Page::default()));
     let (_project, session, _relay) = relayed(Box::new(Tab(Arc::clone(&state))));
     let (mut client, id) = carried(&state, &session);
     page(&state).broken.push(id.clone());
@@ -955,7 +955,7 @@ fn a_refused_connection_whose_client_goes_is_closed() {
 /// its client. Fails if an unanswered line is taken for one that went.
 #[test]
 fn a_line_the_page_does_not_answer_closes_its_connection() {
-    let state = Arc::new(Mutex::new(Page::default()));
+    let state = Arc::new(CrossThreadMutex::new(Page::default()));
     let (_project, session, _relay) = relayed(Box::new(Tab(Arc::clone(&state))));
     let (mut client, id) = carried(&state, &session);
     page(&state).send_timeouts.push(id.clone());
@@ -971,7 +971,7 @@ fn a_line_the_page_does_not_answer_closes_its_connection() {
 /// last lines, and the page is asked to close what it ended.
 #[test]
 fn a_line_refused_by_a_connection_the_page_ended_leaves_it_ended() {
-    let state = Arc::new(Mutex::new(Page::default()));
+    let state = Arc::new(CrossThreadMutex::new(Page::default()));
     let (_project, session, _relay) = relayed(Box::new(Tab(Arc::clone(&state))));
     let (mut client, id) = carried(&state, &session);
     page(&state).end_on_send.push(id.clone());
@@ -987,7 +987,7 @@ fn a_line_refused_by_a_connection_the_page_ended_leaves_it_ended() {
 /// waits for an end that never comes.
 #[test]
 fn a_line_refused_by_a_broken_connection_closes_it() {
-    let state = Arc::new(Mutex::new(Page::default()));
+    let state = Arc::new(CrossThreadMutex::new(Page::default()));
     let (_project, session, _relay) = relayed(Box::new(Tab(Arc::clone(&state))));
     let (mut client, id) = carried(&state, &session);
     page(&state).broken.push(id.clone());
@@ -1003,7 +1003,7 @@ fn a_line_refused_by_a_broken_connection_closes_it() {
 /// unwritten.
 #[test]
 fn a_line_reported_after_the_end_is_dropped() {
-    let state = Arc::new(Mutex::new(Page::default()));
+    let state = Arc::new(CrossThreadMutex::new(Page::default()));
     let (_project, session, _relay) = relayed(Box::new(Tab(Arc::clone(&state))));
     let (mut client, id) = carried(&state, &session);
     {
@@ -1023,7 +1023,7 @@ fn a_line_reported_after_the_end_is_dropped() {
 
 #[test]
 fn the_relay_ends_with_its_browser() {
-    let state = Arc::new(Mutex::new(Page::default()));
+    let state = Arc::new(CrossThreadMutex::new(Page::default()));
     let (_project, session, relay) = relayed(Box::new(Tab(Arc::clone(&state))));
     let mut client = Client::connect(&session);
     client.send("hello");

@@ -48,7 +48,7 @@
 //! files from a local build does not need more, and the CLI's dependency
 //! graph stays where it is.
 
-use parking_lot::{Condvar, Mutex};
+use flui_foundation::sync::{CrossThreadCondvar, CrossThreadMutex};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::path::{Component, Path, PathBuf};
@@ -111,8 +111,8 @@ struct Shared {
     /// How long a response may take to write, all of it: `RESPONSE_WRITE`.
     response_write: Duration,
     generation: AtomicU64,
-    changed: Condvar,
-    lock: Mutex<()>,
+    changed: CrossThreadCondvar,
+    lock: CrossThreadMutex<()>,
     stop: AtomicBool,
     /// The connections being served now, at most `MAX_CONNECTIONS`.
     connections: AtomicUsize,
@@ -142,8 +142,8 @@ impl DevServer {
             base,
             response_write,
             generation: AtomicU64::new(1),
-            changed: Condvar::new(),
-            lock: Mutex::new(()),
+            changed: CrossThreadCondvar::new(),
+            lock: CrossThreadMutex::new(()),
             stop: AtomicBool::new(false),
             connections: AtomicUsize::new(0),
             refusals: AtomicUsize::new(0),
@@ -207,11 +207,10 @@ impl Shared {
             if since != Some(now) || self.stop.load(Ordering::SeqCst) {
                 return now;
             }
-            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
-            if remaining.is_zero() {
+            if Instant::now() >= deadline {
                 return now;
             }
-            let _timed_out = self.changed.wait_for(&mut guard, remaining);
+            let _timed_out = self.changed.wait_until(&mut guard, deadline);
         }
     }
 }
