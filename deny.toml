@@ -167,13 +167,11 @@ deny = [
         # The wrapper itself.
         "flui-foundation",
         # Not moved yet.
-        "flui-animation",
         "flui-app",
         "flui-cli",
         "flui-cupertino",
         "flui-desktop-mcp",
         "flui-devtools",
-        "flui-driver",
         "flui-engine",
         "flui-interaction",
         "flui-layer",
@@ -185,7 +183,6 @@ deny = [
         "flui-platform",
         "flui-rendering",
         "flui-runtime",
-        "flui-scheduler",
         "flui-semantics",
         "flui-system",
         "flui-testing",

@@ -38,9 +38,9 @@ use std::{
     cell::{Cell, RefCell},
     future::Future,
     pin::Pin,
-    rc::Rc,
+    rc::{Rc, Weak},
     sync::{
-        Arc, Weak,
+        Arc,
         atomic::{AtomicBool, AtomicU8, Ordering},
     },
     task::{Context, Poll, Waker},
@@ -48,7 +48,7 @@ use std::{
 
 use flui_foundation::IdMint;
 use flui_foundation::panic::FirstPanic;
-use parking_lot::Mutex;
+use flui_foundation::sync::CrossThreadMutex;
 use web_time::{Duration, Instant};
 
 use flui_foundation::{FrameCallbackId, Notifier, Subscription};
@@ -182,20 +182,23 @@ struct FrameCompletionState {
 /// This is returned by `UpdateScheduler::end_of_frame()` and allows awaiting
 /// the completion of the current or next frame.
 ///
+/// It is `!Send`, like the [`UpdateScheduler`] that returns it: only the
+/// scheduler's owner thread polls it (ADR-0323 §1).
+///
 /// # Cancellation
 ///
 /// Dropping this future is the cancellation: it holds the only long-lived
 /// strong reference to its shared state, so the drop frees the state and
-/// the stored [`Waker`] with it, immediately, taking no scheduler lock. The
-/// registry keeps only a [`Weak`] handle and skips a dead one on its next
-/// drain or compaction.
+/// the stored [`Waker`] with it, immediately. The future holds no handle on
+/// the registry, so the drop touches nothing else. The registry keeps only a
+/// [`Weak`] handle and skips a dead one on its next drain or compaction.
 ///
 /// One exception to "immediately", and it is bounded: while
 /// `notify_frame_completion` is servicing this entry it holds a temporary
-/// strong reference from its own `upgrade()`. A drop racing that window
+/// strong reference from its own `upgrade()`. A drop inside that window
 /// frees nothing until the notifier's loop iteration ends. The waker is
 /// already `take()`n out by then, so what that iteration finally drops is
-/// an empty state and never caller code under a lock.
+/// an empty state and never caller code under a borrow.
 ///
 /// # Fused: polling again after `Ready` repeats the same value
 ///
@@ -215,7 +218,7 @@ struct FrameCompletionState {
 /// waiter with `Err(SchedulerClosed)` and wakes it -- see that
 /// implementation's own doc for the one case it cannot reach (a live strong
 /// clone another owner still holds defers the drop, the same as any other
-/// `Arc`).
+/// `Rc`).
 ///
 /// # Example
 ///
@@ -249,13 +252,13 @@ struct FrameCompletionState {
 /// ```
 #[must_use = "an unbound FrameCompletionFuture drops immediately and cancels its wait"]
 pub struct FrameCompletionFuture {
-    state: Arc<Mutex<FrameCompletionState>>,
+    state: Rc<RefCell<FrameCompletionState>>,
 }
 
 impl std::fmt::Debug for FrameCompletionFuture {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        // `try_lock` so Debug never blocks (or deadlocks) on the shared state.
-        let completed = self.state.try_lock().map(|s| s.completed.is_some());
+        // `try_borrow` so Debug never panics on a state a poll still borrows.
+        let completed = self.state.try_borrow().ok().map(|s| s.completed.is_some());
         f.debug_struct("FrameCompletionFuture")
             .field("completed", &completed)
             .finish_non_exhaustive()
@@ -266,23 +269,22 @@ impl Future for FrameCompletionFuture {
     type Output = Result<FrameOutcome, SchedulerClosed>;
 
     fn poll(self: Pin<&mut Self>, ctx: &mut Context<'_>) -> Poll<Self::Output> {
-        // NO caller code runs under this guard, on either path -- which
+        // NO caller code runs under this borrow, on either path -- which
         // rests on a drop-order dependency named at the slow path below,
         // not on the structure alone. That is stronger than the registry's
-        // lock-order rule demands, and it is why this reads as two
-        // acquisitions rather than one: `Waker`'s
+        // borrow-order rule demands, and it is why this reads as two
+        // borrows rather than one: `Waker`'s
         // `clone`, `wake`, and `drop` are all vtable calls into executor
         // code, and any of them may re-enter this same future. `state` is a
-        // non-reentrant `parking_lot::Mutex`, so a re-entrant one under the
-        // guard hangs rather than returning. Same lock-then-caller-code
-        // trap as `set_on_frame_scheduled`.
+        // `RefCell`, so a re-entrant poll under the borrow panics with
+        // `BorrowMutError` rather than returning.
 
         // Fast path: already resolved, or the executor re-polled with the
         // very waker already stored. Neither needs a clone, so the common
         // case of a repeatedly-polled pending future does no executor-owned
         // work at all.
         {
-            let state = self.state.lock();
+            let state = self.state.borrow();
 
             // Peeked by copy, not `.take()`n: `Result<FrameOutcome,
             // SchedulerClosed>` is `Copy` (both arms are), so nothing is
@@ -303,23 +305,23 @@ impl Future for FrameCompletionFuture {
         }
 
         // Slow path: first poll, or the executor handed us a different
-        // waker. Clone outside the guard, then re-acquire to store it.
+        // waker. Clone outside the borrow, then borrow again to store it.
         //
         // `fresh_waker` outlives the block below, and on the early
         // `Poll::Ready` return inside it the clone is dropped on the way
-        // out. That drop is caller code, and it lands OUTSIDE the guard
+        // out. That drop is caller code, and it lands OUTSIDE the borrow
         // only because `state` is declared in that inner block: locals drop
-        // innermost-scope-first, so the guard goes before this binding
+        // innermost-scope-first, so the borrow ends before this binding
         // does. Hoisting `let mut state` to function scope in a later
         // refactor silently reverses that order and runs `Waker::drop`
-        // under the lock, a self-relock that never returns, by a change
+        // under the borrow, where a re-entrant poll panics, by a change
         // that looks like tidying.
         let fresh_waker = ctx.waker().clone();
 
         let displaced_waker = {
-            let mut state = self.state.lock();
+            let mut state = self.state.borrow_mut();
 
-            // Re-check, because the guard was released across the clone.
+            // Re-check, because the borrow was released across the clone.
             // The window is narrow and real: a frame completing in it has
             // already taken the OLD waker and woken it, and the executor
             // may have replaced that waker precisely because it is no
@@ -331,10 +333,9 @@ impl Future for FrameCompletionFuture {
             // Pinned by `a_frame_completing_while_poll_clones_the_waker_
             // still_resolves_it` in `tests/integration_tests.rs`, which
             // opens the window deterministically with a hand-rolled
-            // `RawWakerVTable` whose `clone` drives a frame. An ordinary
-            // safe waker can land a frame in the same window from another
-            // thread; the hand-built one only makes it happen on every run
-            // instead of occasionally. Delete these lines without that
+            // `RawWakerVTable` whose `clone` drives a frame, the only way a
+            // frame can run inside that window: the future is `!Send`, so
+            // no other thread polls it. Delete these lines without that
             // test and the whole suite stays green.
             if let Some(outcome) = state.completed {
                 return Poll::Ready(outcome);
@@ -355,12 +356,12 @@ impl FrameCompletionFuture {
     /// The returned future holds the only *lasting* strong reference to the
     /// shared state; the registry takes a [`Weak`] one through
     /// [`notifier`](Self::notifier). That asymmetry is what makes dropping
-    /// the future a complete, lock-free cancellation. The one other strong
+    /// the future a complete cancellation. The one other strong
     /// reference is the temporary `notify_frame_completion` upgrades for
     /// the length of a single loop iteration.
     fn new() -> Self {
         Self {
-            state: Arc::new(Mutex::new(FrameCompletionState {
+            state: Rc::new(RefCell::new(FrameCompletionState {
                 completed: None,
                 waker: None,
             })),
@@ -370,18 +371,18 @@ impl FrameCompletionFuture {
     /// The registry's handle on this future's shared state.
     fn notifier(&self) -> FrameCompletionNotifier {
         FrameCompletionNotifier {
-            state: Arc::downgrade(&self.state),
+            state: Rc::downgrade(&self.state),
         }
     }
 }
 
 /// Pending frame completion notifier.
 ///
-/// [`Weak`], never [`Arc`]: the registry must not keep a cancelled waiter's
+/// [`Weak`], never [`Rc`]: the registry must not keep a cancelled waiter's
 /// [`Waker`] alive, and an entry whose `upgrade()` fails means *cancelled*,
 /// never *error*.
 struct FrameCompletionNotifier {
-    state: Weak<Mutex<FrameCompletionState>>,
+    state: Weak<RefCell<FrameCompletionState>>,
 }
 
 /// Registrations left to compact before a push scans for dead entries, and
@@ -393,14 +394,14 @@ const COMPACTION_SLACK: usize = 8;
 
 /// The registry of pending [`FrameCompletionFuture`]s.
 ///
-/// # Lock order
+/// # Borrow order
 ///
 /// **`completion_waiters` strictly before [`FrameCompletionState`], never
-/// nested, and neither held across ANY [`Waker`] operation (`clone`,
+/// nested, and neither borrowed across ANY [`Waker`] operation (`clone`,
 /// `wake`, or drop) or across `request_frame_if_enabled()`.** Every one of
 /// those is a vtable call into caller code that may re-enter this
-/// scheduler, and both mutexes are non-reentrant `parking_lot` locks: a
-/// re-entry under either one hangs rather than returning.
+/// scheduler, and both are `RefCell`s: a re-entry under either borrow
+/// panics.
 ///
 /// `clone` belongs in that list beside `wake` and drop even though it looks
 /// inert, because `RawWakerVTable::clone` is as arbitrary as the other two.
@@ -410,8 +411,8 @@ const COMPACTION_SLACK: usize = 8;
 struct FrameCompletionRegistry {
     /// Live and cancelled registrations, in registration order.
     ///
-    /// Cancelled entries are tombstones: dropping a future takes no lock
-    /// and so cannot remove its own entry. They are reclaimed by the drain
+    /// Cancelled entries are tombstones: the future holds no handle on the
+    /// registry, so dropping it cannot remove its own entry. They are reclaimed by the drain
     /// (which empties the vec outright) or by `compact_if_due`.
     waiters: Vec<FrameCompletionNotifier>,
     /// Length at which the next push compacts.
@@ -426,7 +427,7 @@ struct FrameCompletionRegistry {
     /// would clear them does not arrive until `len` reaches a threshold an
     /// earlier, larger live population already raised. That is quadratic
     /// in an ordinary workload, not an adversarial one, and it runs under
-    /// this registry's mutex.
+    /// this registry's borrow.
     ///
     /// Reset to zero by anything that moves entries: `compact_if_due`'s
     /// `retain` and `drain` both leave it pointing at a vec whose entries
@@ -488,13 +489,13 @@ impl FrameCompletionRegistry {
     /// * Dropping a [`Weak`] whose strong count is already zero runs no
     ///   caller code. `FrameCompletionState::drop` ran when the count hit
     ///   zero; all that remains is freeing the allocation. So this `retain`
-    ///   does not violate the lock order above.
+    ///   does not violate the borrow order above.
     /// * `strong_count() == 0` is a **final** observation: `upgrade()`
     ///   already fails at zero and the count can never rise again, so this
-    ///   can never discard a live waiter. The inverse race — reading 1 for
-    ///   an entry that drops to zero immediately after — is harmless: that
-    ///   entry survives to the next scan, or to the drain, where
-    ///   `upgrade()` returns `None`.
+    ///   can never discard a live waiter. The scan runs no caller code, so no
+    ///   future is dropped during it: an entry read as live survives to the
+    ///   next scan, or to the drain, where `upgrade()` returns `None` if its
+    ///   future was dropped since.
     fn compact_if_due(&mut self) {
         if self.waiters.len() < self.next_compaction {
             return;
@@ -507,10 +508,10 @@ impl FrameCompletionRegistry {
 
         // Reset BEFORE the retain, not after. `retain` moves every
         // surviving entry, so the old cursor indexes nothing meaningful
-        // once it runs -- and `parking_lot` does not poison, so if anything
+        // once it runs -- and a `RefCell` borrow does not poison, so if anything
         // in that closure ever unwound (`Weak::strong_count` cannot today,
         // but a `tracing` call added there with a panicking subscriber
-        // could), the next lock would find a partially-retained vec behind
+        // could), the next borrow would find a partially-retained vec behind
         // a stale cursor pointing at LIVE entries. That silently skips a
         // live waiter and hangs its `end_of_frame` future, from a site neither
         // guarded path touches. Zero is unconditionally a valid cursor, so
@@ -610,7 +611,7 @@ struct FrameState {
     /// Frame counter
     frame_count: Cell<u64>,
     /// Pending frame completion futures. See
-    /// [`FrameCompletionRegistry`] for the lock order this field imposes on
+    /// [`FrameCompletionRegistry`] for the borrow order this field imposes on
     /// everything that touches it.
     completion_waiters: RefCell<FrameCompletionRegistry>,
 }
@@ -658,7 +659,7 @@ struct WakeShared {
     owner_thread: std::thread::ThreadId,
     frame_scheduled: AtomicBool,
     wake_delivery: crate::wake_delivery::WakeDelivery,
-    on_frame_scheduled: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+    on_frame_scheduled: CrossThreadMutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     closed: AtomicBool,
     /// Set when the frame's own thread asked for a visual update during
     /// [`SchedulerPhase::Frame`], where the request is not delivered (see
@@ -876,7 +877,7 @@ impl UpdateScheduler {
                 owner_thread: std::thread::current().id(),
                 frame_scheduled: AtomicBool::new(false),
                 wake_delivery: crate::wake_delivery::WakeDelivery::default(),
-                on_frame_scheduled: Mutex::new(None),
+                on_frame_scheduled: CrossThreadMutex::new(None),
                 closed: AtomicBool::new(false),
                 late_visual_update: AtomicBool::new(false),
             }),
@@ -1578,8 +1579,8 @@ impl UpdateScheduler {
             // `has_live_waiter` reads only the vec already under this
             // guard, and is amortized O(1) rather than O(len): it retires
             // the tombstones it walks past instead of re-walking them on
-            // every registration. The cost matters because this runs under
-            // the registry mutex, so it blocks registration AND completion.
+            // every registration. The cost matters because every registration
+            // pays it.
             //
             // What this buys is the ISSUANCE half of the invariant: after a
             // drain the vec is empty, so the first push demands, and every
@@ -1590,7 +1591,7 @@ impl UpdateScheduler {
             let had_live_waiter = registry.has_live_waiter();
 
             // Register BEFORE demanding, so the registration is the
-            // linearization point: demand-first would let a concurrent
+            // linearization point: demand-first would let an inline-driven
             // frame both begin and drain in between, leaving this waiter to
             // miss the frame it just paid for and buy a redundant next one.
             // The ordering is recorded in this crate's ARCHITECTURE.md.
@@ -1600,7 +1601,7 @@ impl UpdateScheduler {
         };
         // The guard is released HERE, before the demand. The hook
         // `request_frame_if_enabled` can reach must find every scheduler
-        // mutex free, `completion_waiters` included.
+        // lock and borrow free, `completion_waiters` included.
         if needs_demand {
             self.request_frame_if_enabled();
         }
@@ -1611,13 +1612,12 @@ impl UpdateScheduler {
     /// Internal: notify all frame completion waiters.
     ///
     /// Each waiter's [`Waker`] is taken out from under its own
-    /// `notifier.state` lock and called only after that lock is released.
-    /// An inline-polling waker — one whose `wake()` immediately re-polls
+    /// `notifier.state` borrow and called only after that borrow ends.
+    /// An inline-polling waker, one whose `wake()` immediately re-polls
     /// this SAME [`FrameCompletionFuture`], rather than merely scheduling a
-    /// later poll — calls `FrameCompletionFuture::poll`, which locks that
-    /// identical `Arc<Mutex<FrameCompletionState>>`; held across the
-    /// `wake()` call, that self-relock on the non-reentrant
-    /// `parking_lot::Mutex` never returns.
+    /// later poll, calls `FrameCompletionFuture::poll`, which borrows that
+    /// identical `Rc<RefCell<FrameCompletionState>>`; held across the
+    /// `wake()` call, that second borrow panics.
     ///
     /// A waker that panics is caught and traced rather than aborting the
     /// loop: every OTHER waiter still gets its `completed` value set and
@@ -1642,11 +1642,11 @@ impl UpdateScheduler {
         };
         for notifier in waiters {
             // `upgrade()` at loop-body scope, never inside the
-            // `completion_waiters` block above: the temporary `Arc` it
+            // `completion_waiters` block above: the temporary `Rc` it
             // produces may be the LAST strong reference by the time this
             // iteration ends, and dropping it then runs
             // `FrameCompletionState::drop` -- caller-owned `Waker` teardown,
-            // which the lock order forbids under either mutex.
+            // which the borrow order forbids under either borrow.
             //
             // A failed upgrade means the future was dropped, i.e. the wait
             // was CANCELLED. That is an ordinary outcome, not an error, and
@@ -1656,23 +1656,19 @@ impl UpdateScheduler {
             };
 
             let waker = {
-                let mut state = state.lock();
+                let mut state = state.borrow_mut();
                 state.completed = Some(Ok(outcome));
                 // Taken, not read: with the waker moved out, the temporary
-                // `Arc`'s own drop at the end of this iteration has no
+                // `Rc`'s own drop at the end of this iteration has no
                 // caller code left to run even when it is the last
                 // reference.
                 state.waker.take()
             };
             let Some(waker) = waker else { continue };
 
-            // A legal and deliberate interleaving: another thread may poll
-            // this future between the guard release just above and this
-            // `wake()`, observe `completed`, resolve, and drop the task --
-            // so this can wake a waker whose task is already gone. Waking
-            // after completion is explicitly permitted by `Waker`'s own
-            // contract. Do not "fix" it by holding the guard across the
-            // wake; that self-relock deadlocks.
+            // The borrow has ended before this `wake()`: a waker that
+            // re-polls this future inline borrows `state` again, and that
+            // borrow panics while the first is held.
             delivery.wake(waker);
         }
         delivery.finish(true);
@@ -2097,6 +2093,57 @@ mod tests {
         );
     }
 
+    /// The future's `Debug` reports whether its frame completed, and reads
+    /// `None` instead of panicking while a poll holds the state's borrow.
+    #[test]
+    fn frame_completion_future_debug_reports_completion_and_survives_a_held_borrow() {
+        let scheduler = UpdateScheduler::new();
+        let waiter = scheduler.end_of_frame();
+        assert_eq!(
+            format!("{waiter:?}"),
+            "FrameCompletionFuture { completed: Some(false), .. }"
+        );
+
+        {
+            let _polling = waiter.state.borrow_mut();
+            assert_eq!(
+                format!("{waiter:?}"),
+                "FrameCompletionFuture { completed: None, .. }"
+            );
+        }
+
+        crate::OwnerFrame::try_new(&scheduler)
+            .expect("the scheduler has no live owner frame")
+            .drive_frame(crate::Instant::now(), || {}, || {})
+            .expect("live owner frame");
+        assert_eq!(
+            format!("{waiter:?}"),
+            "FrameCompletionFuture { completed: Some(true), .. }"
+        );
+    }
+
+    /// Cancelled registrations are tombstones the next scan reclaims, so a
+    /// stream of register-then-drop leaves the registry within
+    /// `COMPACTION_SLACK` entries rather than one per registration.
+    #[test]
+    fn cancelled_registrations_are_compacted_out_of_the_registry() {
+        let scheduler = UpdateScheduler::new();
+        for _ in 0..10 * COMPACTION_SLACK {
+            drop(scheduler.end_of_frame());
+        }
+
+        let retained = scheduler
+            .inner
+            .frame
+            .completion_waiters
+            .borrow()
+            .waiters
+            .len();
+        assert!(
+            retained <= COMPACTION_SLACK,
+            "{retained} tombstones outlived their futures"
+        );
+    }
     // Idle Callback Tests
 
     // =========================================================================

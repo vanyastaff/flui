@@ -1763,6 +1763,10 @@ pub(crate) mod sizing {
     //! Java-main acquisition; owner-lane queries use only a private metrics copy.
 
     #[cfg(target_os = "android")]
+    use crate::android_sdk::android::content::Context;
+    #[cfg(target_os = "android")]
+    use crate::android_sdk::android::util::{DisplayMetrics, TypedValue};
+    #[cfg(target_os = "android")]
     use crate::owner::panic_boundary::{contain_os_entry, contain_owner_callback};
     use crate::{
         CapturedTextSizing, TextSizingCaptureError as Error, TextSizingCaptureState as Capture,
@@ -1771,7 +1775,7 @@ pub(crate) mod sizing {
     #[cfg(target_os = "android")]
     use android_activity::AndroidApp;
     #[cfg(target_os = "android")]
-    use jni::{JValue, JavaVM, jni_sig, jni_str, objects::JObject, refs::Global};
+    use jni::{JavaVM, objects::JObject, refs::Global};
     use parking_lot::Mutex;
     use std::sync::{
         Arc, Weak,
@@ -1819,17 +1823,8 @@ pub(crate) mod sizing {
                 .vm
                 .attach_current_thread(|env| -> jni::errors::Result<f32> {
                     let result = env
-                        .call_static_method(
-                            jni_str!("android/util/TypedValue"),
-                            jni_str!("applyDimension"),
-                            jni_sig!("(IFLandroid/util/DisplayMetrics;)F"),
-                            &[
-                                JValue::Int(2),
-                                JValue::Float(size),
-                                JValue::Object(self.metrics.as_ref()),
-                            ],
-                        )
-                        .and_then(jni::JValueOwned::f);
+                        .as_cast::<DisplayMetrics<'_>>(self.metrics.as_ref())
+                        .and_then(|metrics| TypedValue::apply_dimension(env, 2, size, &metrics));
                     if result.is_err() {
                         env.exception_clear();
                     }
@@ -1863,36 +1858,16 @@ pub(crate) mod sizing {
                     // SAFETY: borrow AndroidApp's global Activity; the temporary wrapper never deletes it.
                     let activity = unsafe { env.as_cast_raw::<Global<JObject<'_>>>(&raw)? };
                     let resources = env
-                        .call_method(
-                            activity.as_ref(),
-                            jni_str!("getResources"),
-                            jni_sig!("()Landroid/content/res/Resources;"),
-                            &[],
-                        )?
-                        .l()?;
-                    let live = env
-                        .call_method(
-                            &resources,
-                            jni_str!("getDisplayMetrics"),
-                            jni_sig!("()Landroid/util/DisplayMetrics;"),
-                            &[],
-                        )?
-                        .l()?;
-                    let copy = env.new_object(
-                        jni_str!("android/util/DisplayMetrics"),
-                        jni_sig!("()V"),
-                        &[],
-                    )?;
-                    env.call_method(
-                        &copy,
-                        jni_str!("setTo"),
-                        jni_sig!("(Landroid/util/DisplayMetrics;)V"),
-                        &[JValue::Object(&live)],
-                    )?;
-                    let density = env
-                        .get_field(&copy, jni_str!("density"), jni_sig!("F"))?
-                        .f()?;
-                    Ok((env.new_global_ref(&copy)?, f64::from(density)))
+                        .as_cast::<Context<'_>>(activity.as_ref())?
+                        .get_resources(env)?;
+                    let live = resources.get_display_metrics(env)?;
+                    let copy = DisplayMetrics::new(env)?;
+                    copy.set_to(env, &live)?;
+                    let density = copy.density(env)?;
+                    Ok((
+                        env.new_global_ref(AsRef::<JObject<'_>>::as_ref(&copy))?,
+                        f64::from(density),
+                    ))
                 })();
                 if result.is_err() {
                     env.exception_clear();

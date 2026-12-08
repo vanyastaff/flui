@@ -1,6 +1,6 @@
 //! A device scripted for the Android lane: [`ScriptedAdb`].
 
-use parking_lot::Mutex;
+use flui_foundation::sync::{CrossThreadMutex, CrossThreadMutexGuard};
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::Duration;
@@ -83,7 +83,7 @@ struct Script {
     rules: Vec<Rule>,
     streams: Vec<StreamRule>,
     pushes: Vec<Push>,
-    open: Vec<(String, Arc<Mutex<StreamState>>)>,
+    open: Vec<(String, Arc<CrossThreadMutex<StreamState>>)>,
     log: Vec<String>,
 }
 
@@ -92,10 +92,10 @@ struct Script {
 /// `adb`. Clones share one script and one log, so a test keeps one while the lane owns another.
 #[derive(Debug, Clone, Default)]
 pub struct ScriptedAdb {
-    script: Arc<Mutex<Script>>,
+    script: Arc<CrossThreadMutex<Script>>,
 }
 
-fn lock(script: &Mutex<Script>) -> parking_lot::MutexGuard<'_, Script> {
+fn lock(script: &CrossThreadMutex<Script>) -> CrossThreadMutexGuard<'_, Script> {
     script.lock()
 }
 
@@ -406,7 +406,7 @@ impl Adb for ScriptedAdb {
                 message: format!("scripted adb: no stream for `{text}`"),
             });
         };
-        let state = Arc::new(Mutex::new(StreamState {
+        let state = Arc::new(CrossThreadMutex::new(StreamState {
             records: rule.records.into_iter().collect(),
             late: rule.late.into_iter().collect(),
             timed: VecDeque::new(),
@@ -454,12 +454,12 @@ impl Drop for UnwindsOnDrop {
 /// A stream of a [`ScriptedAdb`].
 struct ScriptedStream {
     command: String,
-    state: Arc<Mutex<StreamState>>,
-    script: Arc<Mutex<Script>>,
+    state: Arc<CrossThreadMutex<StreamState>>,
+    script: Arc<CrossThreadMutex<Script>>,
 }
 
 impl ScriptedStream {
-    fn state(&self) -> parking_lot::MutexGuard<'_, StreamState> {
+    fn state(&self) -> CrossThreadMutexGuard<'_, StreamState> {
         self.state.lock()
     }
 }

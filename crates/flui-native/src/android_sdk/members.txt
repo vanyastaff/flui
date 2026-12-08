@@ -1,6 +1,7 @@
 # The Android SDK members flui-native calls, one DEX signature a line (`Lpkg/Class;->name(args)ret`
 # for a method or constructor, `Lpkg/Class;->NAME:type` for a field). `tools/android-sdk-bindings.sh`
 # generates the bindings beside this file from it; a member missing from `android.jar` stops it.
+Landroid/R$attr;->listPreferredItemHeight:I
 Landroid/app/Activity;->getWindow()Landroid/view/Window;
 Landroid/app/Activity;->getWindowManager()Landroid/view/WindowManager;
 Landroid/app/UiModeManager;->getContrast()F
@@ -21,10 +22,12 @@ Landroid/content/Context;->getContentResolver()Landroid/content/ContentResolver;
 Landroid/content/Context;->getDisplay()Landroid/view/Display;
 Landroid/content/Context;->getResources()Landroid/content/res/Resources;
 Landroid/content/Context;->getSystemService(Ljava/lang/String;)Ljava/lang/Object;
+Landroid/content/Context;->getTheme()Landroid/content/res/Resources$Theme;
 Landroid/content/res/Configuration;->fontWeightAdjustment:I
 Landroid/content/res/Configuration;->getLocales()Landroid/os/LocaleList;
 Landroid/content/res/Configuration;->locale:Ljava/util/Locale;
 Landroid/content/res/Configuration;->uiMode:I
+Landroid/content/res/Resources$Theme;->resolveAttribute(ILandroid/util/TypedValue;Z)Z
 Landroid/content/res/Resources;->getConfiguration()Landroid/content/res/Configuration;
 Landroid/content/res/Resources;->getDisplayMetrics()Landroid/util/DisplayMetrics;
 Landroid/graphics/Insets;->bottom:I
@@ -66,7 +69,11 @@ Landroid/util/DisplayMetrics;-><init>()V
 Landroid/util/DisplayMetrics;->density:F
 Landroid/util/DisplayMetrics;->densityDpi:I
 Landroid/util/DisplayMetrics;->heightPixels:I
+Landroid/util/DisplayMetrics;->setTo(Landroid/util/DisplayMetrics;)V
 Landroid/util/DisplayMetrics;->widthPixels:I
+Landroid/util/TypedValue;-><init>()V
+Landroid/util/TypedValue;->applyDimension(IFLandroid/util/DisplayMetrics;)F
+Landroid/util/TypedValue;->getDimension(Landroid/util/DisplayMetrics;)F
 Landroid/view/Display$Mode;->getRefreshRate()F
 Landroid/view/Display;->getDisplayId()I
 Landroid/view/Display;->getHighestHdrSdrRatio()F
@@ -81,6 +88,8 @@ Landroid/view/DisplayCutout;->getSafeInsetBottom()I
 Landroid/view/DisplayCutout;->getSafeInsetLeft()I
 Landroid/view/DisplayCutout;->getSafeInsetRight()I
 Landroid/view/DisplayCutout;->getSafeInsetTop()I
+Landroid/view/InputDevice;->getDevice(I)Landroid/view/InputDevice;
+Landroid/view/InputDevice;->getMotionRange(II)Landroid/view/InputDevice$MotionRange;
 Landroid/view/View;->getHeight()I
 Landroid/view/View;->getRootWindowInsets()Landroid/view/WindowInsets;
 Landroid/view/View;->getSystemUiVisibility()I
@@ -93,9 +102,11 @@ Landroid/view/ViewConfiguration;->get(Landroid/content/Context;)Landroid/view/Vi
 Landroid/view/ViewConfiguration;->getDoubleTapTimeout()I
 Landroid/view/ViewConfiguration;->getLongPressTimeout()I
 Landroid/view/ViewConfiguration;->getScaledDoubleTapSlop()I
+Landroid/view/ViewConfiguration;->getScaledHorizontalScrollFactor()F
 Landroid/view/ViewConfiguration;->getScaledMaximumFlingVelocity()I
 Landroid/view/ViewConfiguration;->getScaledMinimumFlingVelocity()I
 Landroid/view/ViewConfiguration;->getScaledTouchSlop()I
+Landroid/view/ViewConfiguration;->getScaledVerticalScrollFactor()F
 Landroid/view/Window;->getDecorView()Landroid/view/View;
 Landroid/view/Window;->getInsetsController()Landroid/view/WindowInsetsController;
 Landroid/view/Window;->setColorMode(I)V
@@ -113,6 +124,24 @@ Landroid/view/WindowInsets;->getSystemWindowInsetBottom()I
 Landroid/view/WindowInsetsController;->setSystemBarsAppearance(II)V
 Landroid/view/WindowManager;->getDefaultDisplay()Landroid/view/Display;
 Landroid/view/WindowManager;->isCrossWindowBlurEnabled()Z
+Ljava/io/Closeable;->close()V
+Ljava/io/InputStream;->read([B)I
+Ljava/io/OutputStream;->write([B)V
+Ljava/net/HttpURLConnection;->disconnect()V
+Ljava/net/HttpURLConnection;->getErrorStream()Ljava/io/InputStream;
+Ljava/net/HttpURLConnection;->getResponseCode()I
+Ljava/net/HttpURLConnection;->setFixedLengthStreamingMode(J)V
+Ljava/net/HttpURLConnection;->setRequestMethod(Ljava/lang/String;)V
+Ljava/net/URL;-><init>(Ljava/lang/String;)V
+Ljava/net/URL;->openConnection()Ljava/net/URLConnection;
+Ljava/net/URLConnection;->addRequestProperty(Ljava/lang/String;Ljava/lang/String;)V
+Ljava/net/URLConnection;->getHeaderField(I)Ljava/lang/String;
+Ljava/net/URLConnection;->getHeaderFieldKey(I)Ljava/lang/String;
+Ljava/net/URLConnection;->getInputStream()Ljava/io/InputStream;
+Ljava/net/URLConnection;->getOutputStream()Ljava/io/OutputStream;
+Ljava/net/URLConnection;->setConnectTimeout(I)V
+Ljava/net/URLConnection;->setDoOutput(Z)V
+Ljava/net/URLConnection;->setReadTimeout(I)V
 Ljava/util/ArrayList;-><init>(I)V
 Ljava/util/Calendar;->getFirstDayOfWeek()I
 Ljava/util/Calendar;->getInstance()Ljava/util/Calendar;
