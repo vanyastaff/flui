@@ -1243,6 +1243,135 @@ and `perf_a_texture_frame_republishes_the_held_version` in flui-widgets. It is n
 repaint boundary; the `Texture` widget puts one above it, so the texture is composited in
 a layer of its own.
 
+### Assistive activation is a semantics action of the detector, not a handler object
+
+Flutter's `RenderSemanticsGestureHandler`, which a `GestureDetector` builds around its child,
+turns the semantics actions it publishes into calls of the detector's callbacks, a scroll action into a
+synthesized drag update among them. FLUI has no such object. `GestureDetector` puts a
+`Semantics` annotation around its own recognizers whose `on_click` runs its tap callback and
+whose `on_show_context_menu` runs its long-press callback, each in the request's own event
+context (`GestureDetectorState::semantics_actions` in `flui-widgets`); a control assembles the
+same actions into its one node
+([ADR-0322](../../docs/adr/ADR-0322-a-control-mounts-one-element-for-its-behaviours.md) §6). A
+path gesture is not driven by assistive technology at all: a behavioural widget whose drag
+performs an operation offers it through `GestureAlternatives`, a visible control or a context
+menu that performs the same command
+([ADR-0216](../../docs/adr/ADR-0216-gesture-alternatives.md) §1). What FLUI does not reach,
+on purpose, is a bare drag detector that a screen reader's scroll action moves as a synthesized
+drag. `repeated_assistive_taps_run_once_each_in_their_dispatch`,
+`repeated_assistive_long_presses_run_once_each_in_their_dispatch` and
+`a_panicking_assistive_action_leaves_the_next_one_deliverable` pin the detector's actions, and
+the `gesture_alternatives` table (`dismissible_with_a_visible_control`,
+`interactive_viewer_with_pan_controls`, `page_view_with_page_controls`) the alternatives of the
+path gestures.
+
+### Nested scrolling is a connection chain, not an overlap pair
+
+Flutter's `NestedScrollView` lays its header slivers and its body out in one
+`RenderNestedScrollViewViewport`, coordinates an outer and an inner position, and passes the
+overlap of a pinned header to the body through a `RenderSliverOverlapAbsorber` and a
+`RenderSliverOverlapInjector` the application wires by hand. FLUI has none of the three.
+`CollapsingHeader` sits above its body, never over it: the body is laid out in what the header
+leaves, and the header is a participant of the nested scroll connection that every scrollable
+in its body reaches through its own ancestors
+([ADR-0209](../../docs/adr/ADR-0209-nested-scroll-connection.md) §1, §7). What FLUI does not
+reach is content that scrolls under a translucent pinned header. Flutter's tracker records six
+behaviours for this design; against ADR-0209 they stand as follows.
+
+- **Several inner scrollables under one header** (flutter/flutter#40740; the issue numbers
+  below are of the same tracker). Each scrollable
+  snapshots its chain from its own ancestors (§7), so the header decides by the scrollable that
+  moves, and a scroll of one leaves the others where they are:
+  `two_kept_alive_bodies_under_one_header_scroll_apart`, two lists kept in an `IndexedStack`
+  under one header. `shared_connection_hears_a_sequence_once` pins that a connection above two
+  scrollables a contact reaches hears its sequence once.
+- **A header that returns on an inner scroll, and its snap** (#17518). The connection sees each
+  step before the scrollable below it (§1), so a `CollapsingHeader` that expands
+  `BeforeContent` returns before the list moves (`collapsing_header_expands_first_or_last`), and
+  its `SnapPolicy` settles it once the sequence ends (§9,
+  `collapsing_header_snaps_to_an_extent`). A `SliverFloatingHeader` above a box holding a list
+  returns by the remainder the list leaves at its start and snaps open on the lift
+  (`a_floating_header_returns_on_a_scroll_of_its_nested_body`); it hears nothing while the list
+  is away from its start
+  ([gaps](../../docs/gaps.md#a-floating-header-hears-a-nested-scroll-only-once-the-nested-scrollable-reaches-its-start)).
+- **Overscroll at the boundary** (#54059). The inner scrollable's own physics answers a pull past
+  its edge, and what it leaves goes up the chain (§5); `Contain` keeps it (§6). A bouncing list at its start overscrolls itself and the list around it does not
+  move (`a_bouncing_list_at_its_edge_overscrolls_itself_and_not_the_list_around_it`),
+  `contained_scrollable_keeps_its_remainder` pins `Contain`, and a fling residual reaches a
+  bouncing scrollable at its extent, which overshoots (§4,
+  `nested_fling_bouncing_parent_at_extent_absorbs_before_grandparent`). A drag remainder never
+  takes a bouncing ancestor past its extent, and ADR-0209 does not say whether it should
+  ([gaps](../../docs/gaps.md#a-drag-at-a-nested-scrollables-edge-never-stretches-the-scrollable-around-it)).
+- **A fling handed across the boundary** (#59440). The leaf runs the fling and a participant
+  above takes part of each step, so a header's collapse and the list's motion are one run, and
+  a residual the list leaves at its edge goes on in the header or in the scrollable around it
+  under the same sequence (§4): `collapsing_header_inherits_the_fling_across_its_collapse`,
+  `fling_handoff_inherits_sequence_across_three_levels`. The residual is the run's speed at the
+  edge and the outer list's first moving frame goes at it
+  (`a_fling_handed_across_the_boundary_keeps_its_speed`), but neither list moves in the frame
+  after the crossing
+  ([gaps](../../docs/gaps.md#a-fling-handed-to-the-scrollable-around-it-stands-still-for-a-frame)).
+- **A snapping header under a pull to refresh** (#31898). `post_scroll` runs leaf to root, so a
+  pull at the list's start opens the header before it reaches the indicator, and both decide at
+  `released` (§1): the indicator refreshes past its threshold, the header settles by its policy
+  (§9). The contact that opens the header stays latched to it (§5), so the next contact pulls
+  the indicator, and under the mid-drag hand-off preset (§6) the same contact goes on to pull it:
+  `a_snapping_header_under_a_pull_to_refresh_settles_and_refreshes`.
+- **No pair of slivers wired by hand to pass an overlap** (#22393). There is no overlap to pass:
+  the body starts where the header ends (`collapsing_header_collapses_before_or_after_the_content`),
+  a focused or revealed row is brought out below the header
+  (`collapsing_header_reveals_focused_row_from_tab_and_assistive_request`), and each scrollable
+  joins the connection by where it is mounted (§7), with nothing for the application to wire.
+
+### The performance overlay is a node the runtime composes
+
+Flutter's `RenderPerformanceOverlay` is a render object an application places with a widget,
+and it draws the engine's frame-time bar charts. FLUI's overlay is not in the application's
+tree: the presentation draws a frame-statistics readout over its scene, turned on by
+`UiRuntime::set_performance_overlay` or `AppConfig::performance_overlay`, and publishes it as a
+scene node of its own, one chunk under a clip to its bounds, recorded again only when the
+readout changes
+([ADR-0304](../../docs/adr/ADR-0304-the-scene-is-retained-and-damage-is-the-footprint-of-its-patch.md)
+§9). Layout never places it, and it shows text, not a chart. `flui-runtime`'s
+`performance_overlay_matrix` holds it
+(`the_overlay_is_one_chunk_under_a_clip_to_its_bounds`,
+`an_overlay_frame_changes_no_other_chunk`, `the_overlay_off_publishes_nothing`), with
+`the_overlay_records_its_readout_only_when_it_changes` and
+`the_banner_and_the_performance_overlay_show_apart`.
+
+### A sibling barrier is a semantics annotation
+
+Flutter's `RenderBlockSemantics` drops the semantics of the siblings painted before its child.
+FLUI keeps that rule on `RenderSemanticsAnnotations` as the preceding-sibling barrier of
+[ADR-0226](../../docs/adr/ADR-0226-semantics-reading-order-and-sibling-barriers.md), which
+`Semantics::block_previous_siblings` authors and the `BlockSemantics` widget wraps around a
+child. Nothing of Flutter's behaviour is left out. `a_semantics_barrier_crosses_proxies_but_stops_at_its_boundary`
+pins the barrier and the refused click on covered content, and
+`block_semantics_hides_what_was_painted_before_it` and
+`removing_block_semantics_restores_earlier_siblings_with_their_ids_and_text` the widget.
+
+### Tap regions have no surface object
+
+Flutter's `RenderTapRegionSurface` wraps the application and collects the `TapRegion`s below
+it, so that a tap can be classified as inside or outside each. FLUI has no tap regions yet
+([gaps](../../docs/gaps.md#no-tap-regions)), and no surface object will wrap the application for
+them: every contact's down is hit-tested and routed by the presentation's gesture binding,
+which is where the regions on its path are known. What that leaves out is a second, nested
+surface with its own set of regions, for which no use was found. No test holds this until tap
+regions are built.
+
+### A proxy box is a one-child `RenderBox`, not a base object
+
+Flutter's `RenderProxyBox` is a base class that sizes itself to its child and forwards every
+query. FLUI has no such object to instantiate: a proxy is a type that implements `RenderBox` with `type Arity = Single` (`RenderOpacity`,
+`RenderClip`, `RenderIgnoreBaseline` and the rest of `src/proxy/`), and the queries it passes
+through unchanged go through `flui_rendering::context::proxy_queries`. Nothing of Flutter's
+behaviour is left out. What every box of the catalogue holds is a contract over its row of
+`tests/harness/configuration.rs`: `every_box_predicts_its_own_layout` (its intrinsics, dry
+layout and dry baseline agree with its layout), `every_frame_is_finite_and_the_next_one_is_idle`
+and `a_hit_names_only_boxes_under_the_point`; `harness_deep_proxy_nesting_preserves_live_baselines`
+pins a baseline read through 80 nested proxies.
+
 ## Thread safety
 
 No locks. Catalog objects are mutated on the UI runtime's layout/paint thread

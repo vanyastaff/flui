@@ -923,6 +923,29 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 - A scroll of a nested scrollable reaches the outer scroll view only as the remainder the nested one leaves at its edge (ADR-0209 §1, §5): the outer view takes part as a scrollable link, which is offered remainders and never a step before its child (`Participant::Scrollable` in `crates/flui-widgets/src/scroll/nested/chain.rs`). The remainder moves the outer view as a user scroll, in the user's direction, so the header returns by it and snaps when the sequence ends (`ScrollOwner::take_remainder`, `a_floating_header_returns_on_a_scroll_of_its_nested_body`).
 - The entry closes when a floating header can take a scroll toward the start before the scrollable nested after it, through a connection the outer view offers its children or a decision of ADR-0209 that lets a scrollable link take part before its child, with a row in `flui-widgets` where the header returns while the nested list is away from its start.
 
+### A drag at a nested scrollable's edge never stretches the scrollable around it
+
+> **Environments:** all · **Who it hurts:** Apps with a clamping list inside a bouncing scroll view: a drag past the inner list's start moves neither list, while a fling into the same edge bounces the outer view · **Parity:** [Quality bar](platform-parity.md#quality-bar)
+
+- A drag remainder moves an enclosing scrollable through `ScrollOwner::take_within_extents` (`crates/flui-widgets/src/scroll/scroll_owner.rs`), which stops at the scrollable's extents whatever its physics. A fling residual is run by the enclosing scrollable's own physics (`ScrollOwner::accept_fling`), so a bouncing one overshoots (`nested_fling_bouncing_parent_at_extent_absorbs_before_grandparent`), and a bouncing inner list overscrolls itself (`a_bouncing_list_at_its_edge_overscrolls_itself_and_not_the_list_around_it`). A clamping list at the start of a bouncing list at its own start, dragged down 120 px by touch or pen, leaves both at 0 on every frame; a fling there takes the outer list 24.6 px past its start.
+- ADR-0209 says how a remainder moves an ancestor already past an extent (§6a) and how a fling residual reaches a bouncing one (§4), and nothing about whether a drag remainder may take an ancestor past its extent. Flutter's `NestedScrollView` has the same shortfall open (flutter/flutter#54059: the outer view is assumed never to overscroll).
+- The entry closes when ADR-0209 decides whether a drag remainder may take a bouncing ancestor past its extent, with a row in `flui-widgets` for a clamping list at the start of a bouncing one.
+
+### A fling handed to the scrollable around it stands still for a frame
+
+> **Environments:** all · **Who it hurts:** Apps with a scrollable inside a scrollable: a fling that carries past the inner one's edge stops for a frame at the boundary before the outer one goes on · **Parity:** [Quality bar](platform-parity.md#quality-bar)
+
+- Measured on the `list_in_list` layout of `crates/flui-widgets/tests/nested_scroll.rs`, 16 ms frames, touch: the frame in which the inner run reaches its end moves the inner list by what was left (8.1 px, against 12.6 px the frame before), the next frame moves neither list, and the outer list moves from the frame after, at the residual's speed (757 px/s offered, 745 px/s in its first moving frame). ADR-0209 §4 offers the residual at the frame the bounded run completes, not when the run crosses the edge; which step costs the further frame (the completion of the inner run, or the first tick of the run the outer list starts in `ScrollOwner::accept_fling`) is not traced.
+- `a_fling_handed_across_the_boundary_keeps_its_speed` pins the residual's speed and the outer list's first moving frame, and asserts nothing about which frame that is.
+- The entry closes when the outer list moves in the frame after the one in which the inner run ends, with that test asserting it.
+
+### No tap regions
+
+> **Environments:** all · **Who it hurts:** Apps whose menus, popups and fields close or let go of focus on a tap outside them: no widget learns of a tap inside or outside its subtree (Flutter's `TapRegion` and `TextFieldTapRegion`), so a popup closes only through its route's dismissible barrier · **Parity:** [Quality bar](platform-parity.md#quality-bar)
+
+- `crates/flui-widgets` has no `TapRegion` and `crates/flui-objects` no `RenderTapRegion`; nothing in the gesture binding classifies a tap against the regions on its path. `crates/flui-objects/ARCHITECTURE.md` ("Tap regions have no surface object") records why no surface object will wrap the application for them.
+- The entry closes when a region hears the taps inside and outside it, classified by the hit path of the contact's down, with rows in `flui-widgets`. The plan is `docs/plans/specs/render-object-coverage/`.
+
 ### A floating persistent header starts its snap from the layout before the scroll's last step
 
 > **Environments:** all · **Who it hurts:** Apps with a floating `SliverPersistentHeader` that snaps: when a drag's last move and its lift reach the app in one frame, the snap starts from where the header showed before that move, so the header jumps back by that move's distance as the snap begins, and a settle that should snap it can start none · **Parity:** [Quality bar](platform-parity.md#quality-bar)
