@@ -141,7 +141,6 @@ fn resolve_theme(
 ///
 /// ## Deferred (named gaps, not silent ones)
 ///
-/// - **`DefaultSelectionStyle`** — the app does not install one yet.
 /// - **`MaterialScrollBehavior`** — the app installs no `ScrollConfiguration`,
 ///   so its scroll views follow `DefaultScrollBehavior` until the Material
 ///   behavior lands with its scrollbar and overscroll indicator.

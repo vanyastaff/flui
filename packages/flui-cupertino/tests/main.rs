@@ -36,6 +36,9 @@ mod page_control;
 #[path = "page_scaffold.rs"]
 mod page_scaffold;
 
+#[path = "refresh_indicator.rs"]
+mod refresh_indicator;
+
 #[path = "route.rs"]
 mod route;
 
@@ -244,6 +247,10 @@ fn theme_and_color_resolution() {
         (
             "cupertino_app::publishes the resolved theme to descendants",
             cupertino_app::publishes_the_resolved_theme_to_descendants,
+        ),
+        (
+            "refresh_indicator::a cupertino app refresh shows the activity indicator",
+            refresh_indicator::a_cupertino_app_refresh_shows_the_activity_indicator,
         ),
         (
             "cupertino_app::a live brightness republish re resolves the theme",
