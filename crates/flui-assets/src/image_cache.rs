@@ -74,10 +74,11 @@ impl ImageCacheConfig {
 
 /// The decoded images an application shows, and the loads that fill them.
 ///
-/// A completed image is served from a byte-budgeted LRU
-/// ([`ImageCacheConfig::budget`]); a request for an image already loading
-/// joins that load; a cold request reads its source on the IO lane of the
-/// caller's lanes and decodes it on their compute lane. The cache starts no
+/// One entry per source, at the largest size its requests asked for, is
+/// served from a byte-budgeted LRU ([`ImageCacheConfig::budget`]) to a
+/// request it covers; a request for a source already loading joins that
+/// load; a cold request reads its source on the IO lane of the caller's
+/// lanes and decodes it on their compute lane. The cache starts no
 /// runtime or thread of its own. Two sources are the same image only within
 /// one cache: each cache keeps its own decoded images.
 pub struct ImageCache {

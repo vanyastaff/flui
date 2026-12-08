@@ -1,7 +1,8 @@
 //! The decoded images a FLUI application shows, and the loads that fill them.
 //!
-//! An [`ImageCache`] keeps completed images within a byte budget, shares one
-//! load among every request for the same [`ImageSource`], reads an
+//! An [`ImageCache`] keeps one decoded entry per [`ImageSource`] within a byte
+//! budget, at the largest size an [`ImageRequest`] for it asked for, shares one
+//! load among every request for the same source, reads an
 //! application's asset through the host's asset bundle (ADR-0384) on
 //! the IO lane of the caller's lanes and decodes it on their compute lane
 //! (ADR-0279), and fetches network images with the host's HTTP client

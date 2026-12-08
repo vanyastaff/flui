@@ -1,9 +1,23 @@
 //! The decoded images a cache keeps, and the loads that fill them.
 //!
 //! [`ImageCache::load`](super::ImageCache::load), for an asset and a network
-//! source alike, goes through [`DecodedImages`]: a completed image is served
-//! from a byte-budgeted LRU, a request for an image already loading joins
-//! that load, and a cold request starts one on the caller's background lanes.
+//! source alike, goes through [`DecodedImages`]: a source's one [`Entry`] is
+//! served from a byte-budgeted LRU to a request it covers, a request for a
+//! source already loading joins that load, and any other request starts one
+//! on the caller's background lanes: the first load of the source, or an
+//! upgrade of its entry.
+//!
+//! # One entry per source
+//!
+//! An entry holds the source's largest decode and, while that decode is
+//! below the source, the encoded bytes it was decoded from (ADR-0422 §4). A
+//! load decodes at the per-axis largest size its waiters' requests need,
+//! read once the source has decoded ([`DecodedImages::decode_size`]), and an
+//! upgrade at least the entry's size. A waiter that joins after the decode
+//! read the requests is `late`: the load answers it with
+//! [`Delivery::Readmit`], and it is admitted again. Every request runs
+//! outside the lock: at admission on the requesting thread, in the decode on
+//! the compute lane.
 //!
 //! # The cache owns a load, a subscriber only waits for it
 //!

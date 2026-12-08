@@ -10,17 +10,19 @@ is the crate root:
 
 | Item | What it is |
 |------|------------|
-| `ImageCache` | The decoded images one owner keeps, and the loads that fill them: `load` and the synchronous probe `get`; `ReclaimMemory` gives them back under pressure. |
+| `ImageCache` | The decoded images one owner keeps, one entry per source, and the loads that fill them: `load` and the synchronous probe `get`, each for an `ImageRequest`; `ReclaimMemory` gives them back under pressure. |
+| `ImageRequest` | What size of a source a load keeps: `full()`, or a `Send + Sync` function of the source's size; `decode_size` clamps its answer to `1..=source`. |
 | `ImageCacheConfig` | The byte budget and the number of decodes at once. |
 | `ImageCacheCapability` | The cache of the acquiring widget's UI runtime; `per_runtime` is the provider every host registers. |
 | `ImageSource` | What a load reads: an asset key with the bundle that reads it (ADR-0384 §6), a URL with the HTTP client that fetches it (ADR-0386), encoded bytes the application holds, or a local file by its path. |
 | `EncodedImage` | Encoded bytes in memory, hashed once and compared by allocation, then by hash, length and content. |
 | `LoadServices` | The caller's lanes a load runs on. |
-| `ImageLoad` | The future one request awaits; dropping the last one cancels the load. |
+| `ImageLoad` | The future one request awaits, answering a `DecodedImage` (the pixels and the source's size); dropping the last one cancels the load. |
 | `ImageLoadError`, `ImageLoadErrorKind` | The source a load failed for, and why. |
 
-The crate has five private modules: `capability`, `error`, `image_cache` (the public types),
-`image_cache::encoded` (where `EncodedImage` is defined) and `image_cache::loads` (the LRU, the
+The crate has six private modules: `capability`, `error`, `image_cache` (the public types),
+`image_cache::encoded` (where `EncodedImage` is defined), `image_cache::request` (where
+`ImageRequest` is defined) and `image_cache::loads` (the LRU, the
 pending map, the load and decode slots and the load's run), with `image_cache::ordered_slots`
 beneath it.
 
@@ -29,7 +31,8 @@ beneath it.
 A failed load answers `ImageLoadError`: its source and a kind. An asset or a file answers `NotFound`,
 `NotAFile` (never opened), `TooLarge` (refused before it is read whole) or `Io`; a request
 `Http` or `HttpStatus`; bytes that do not decode `Decode`; lanes shutting down `LanesRefused`;
-a panic in the read, the request or the decode `Panicked`; and a load the lanes kept dropping
+a panic in the read, the request, the decode or an `ImageRequest` asked for its size `Panicked`;
+and a load the lanes kept dropping
 unfinished `Abandoned`. Every waiter of one load gets the same kind with its own source, and no
 failure is kept, so a later request loads again.
 
@@ -63,12 +66,42 @@ file only, opened without blocking, refused past `MAX_ENCODED_IMAGE_BYTES` befor
 whole, one chunk per poll (`a_file_the_reader_refuses_keeps_its_kind`). A file is kept under its
 path as given, so one that changes on disk keeps the image decoded first until it is evicted.
 
+## One entry per source, at the size its requests need
+
+A load is asked with an `ImageRequest`: the size to keep as a function of the source's size,
+which is known only once the source has decoded (ADR-0422 §3, §4). The cache keeps one entry
+per source, never one per size: the source's largest decode as a `DecodedImage` (the pixels and
+the source's size) and, while that decode is below the source, the encoded bytes it was decoded
+from. Those bytes count against the budget beside the pixels and are the first thing memory
+pressure takes; a source in memory keeps none, since its key holds its bytes already.
+
+- **A hit.** A request whose size, asked of the entry's source size on the requesting thread
+  outside the lock, the entry covers on both axes answers at once and reads nothing.
+- **One load per source.** Every request for a source joins its one load in flight. The decode
+  asks each joined request for its size once the source has decoded, on the compute lane and
+  outside the lock, and keeps the per-axis largest; a request joined after that is admitted
+  again once the load settles, and is served by the entry or starts the next load.
+- **An upgrade.** A request larger than the entry starts a load that decodes the kept bytes,
+  with no read, or reads the source again once pressure dropped them. It keeps at least the
+  entry's size on each axis, so every request the entry covered stays covered. Since a source has
+  one load in flight, it has at most one upgrade.
+- **Another source size.** An upgrade whose source now answers another size (a file rewritten, a
+  URL that answers another image) keeps the entry and answers it, as an entry keyed by its path
+  or URL already does until it is evicted.
+
+`image_requests_share_one_entry_per_source` pins the kept size and the source size, the joined
+decode, the hit, the upgrade from kept bytes and after pressure, the one upgrade in flight with
+a request joined during it before and after its size was chosen, an upgrade of another source
+size, and the budget counting the kept bytes.
+
 ## Decoded images are kept, shared and cancelled by their cache
 
-Each cache keeps the decoded images of its loads in its own LRU, bounded by pixel bytes
+Each cache keeps the decoded images of its loads in its own LRU, one entry per source, bounded by
+the bytes each entry holds (its pixels and the encoded bytes it keeps)
 (`ImageCacheConfig::budget`; 256 MiB, 64 MiB on Android, iOS and the web); an
-image larger than the budget is handed to its waiters and not kept.
-`get` is the synchronous probe a frame makes before it starts a load.
+entry larger than the budget is handed to its waiters and not kept.
+`get` is the synchronous probe a frame makes before it starts a load: it answers the entry when
+the entry covers the request.
 There is no process-wide image cache, so equal sources in two caches are two
 images (ADR-0250). Each UI runtime keeps one, made by `ImageCacheCapability::per_runtime` at
 its first acquisition and kept in `ProviderContext::runtime_cache`, so the runtime trims it
@@ -145,7 +178,8 @@ signals sent, loads spawned and evicted pixels freed after it is released: lanes
 that refuse a load drop it inside `spawn_io`, and that drop settles its entry
 through the same lock.
 
-Under memory pressure the cache trims decoded images to half the budget
+Under memory pressure the cache first drops the encoded bytes every entry keeps, then trims
+entries to half the budget
 (moderate) or drops them all (critical); loads in flight are left alone.
 
 `asset_images_share_their_runtimes_cache_until_memory_pressure` (in `flui-widgets`) pins one
