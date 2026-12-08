@@ -98,6 +98,7 @@ pub(crate) fn record(
     let mut file = Written {
         out,
         native,
+        window: started.window,
         ours,
         rows: 0,
         ended: false,
@@ -125,7 +126,7 @@ pub(crate) fn record(
 
     // The rows admitted before the stop, and the `end` row, come before its answer.
     let mut written = Ok(());
-    let stopped = call::<RecordingStop>(connection, &RecordStopParams::new(ours), |event| {
+    let stopped = call::<RecordingStop>(connection, &RecordStopParams::new(started.window, ours), |event| {
         if written.is_ok() {
             written = file.event(&event);
         }
@@ -149,6 +150,8 @@ struct Written<'a, W: Write> {
     out: &'a mut W,
     /// Where the native streams go, when the recording holds them.
     native: Option<&'a mut NativeFiles>,
+    /// The window the recording was started on: its number counts in that window alone.
+    window: flui_protocol::tree::WindowId,
     ours: u64,
     /// The rows written, as [`RecordSummary::rows`] counts them: the header, the `gap` rows
     /// and the `end` row aside.
@@ -171,7 +174,7 @@ impl<W: Write> Written<'_, W> {
     /// lines that come after the input's `end` row still are: they were admitted before it.
     fn take_native(&mut self, event: &RecordNativeEvent) -> Result<(), RecordFailure> {
         match &mut self.native {
-            Some(native) if event.recording == self.ours => native
+            Some(native) if event.window == self.window && event.recording == self.ours => native
                 .take(event.stream, &event.line)
                 .map_err(RecordFailure::Native),
             _ => Ok(()),
@@ -181,7 +184,7 @@ impl<W: Write> Written<'_, W> {
     /// Writes `event`'s row when it is one of this recording's and its `end` row is not
     /// written yet.
     fn take(&mut self, event: &RecordEvent) -> Result<(), RecordFailure> {
-        if event.recording != self.ours || self.ended {
+        if event.window != self.window || event.recording != self.ours || self.ended {
             return Ok(());
         }
         line(self.out, &event.row)?;

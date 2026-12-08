@@ -30,7 +30,8 @@ use flui_testing::host::{
 use flui_testing::widgets::SharedSignal;
 use flui_testing::window_commands::AdmitAndApply as _;
 use flui_view::background::BackgroundCapability;
-use flui_view::dev_agent::{AgentAnswer, AgentWindow, DevAgentHook};
+use flui_protocol::session::ClientRole;
+use flui_view::dev_agent::{AgentAnswer, AgentWindow, DevAgentHook, WindowLease};
 use flui_view::prelude::*;
 use flui_widgets::{ActivityIndicator, Column, IndexedStack, SizedBox};
 
@@ -56,6 +57,8 @@ struct Served {
     host: HeadlessHost,
     agent: HeadlessDevAgent,
     windows: Arc<CrossThreadMutex<Vec<AgentWindow>>>,
+    /// The observer leases its waits are asked through, one per window.
+    leases: Vec<WindowLease>,
     /// What the row keeps alive: a background task, a parked future's release.
     kept: Vec<Box<dyn std::any::Any>>,
 }
@@ -69,6 +72,7 @@ impl Served {
             host,
             agent,
             windows,
+            leases: Vec::new(),
             kept: Vec::new(),
         }
     }
@@ -89,16 +93,33 @@ impl Served {
             .expect("the host handed the agent its window")
     }
 
-    fn wait_settled(&self, timeout_ms: u64) -> AgentAnswer<WaitOutcome> {
+    /// The observer lease of `window`, opened at its first use and held as long as `self`:
+    /// ending it would answer its parked waits.
+    fn lease_of(&mut self, window: &AgentWindow) -> &WindowLease {
+        let at = match self.leases.iter().position(|lease| lease.window() == window.id()) {
+            Some(at) => at,
+            None => {
+                let lease = self
+                    .host
+                    .lease(window, ClientRole::Observer)
+                    .expect("an open window admits an observer");
+                self.leases.push(lease);
+                self.leases.len() - 1
+            }
+        };
+        &self.leases[at]
+    }
+
+    fn wait_settled(&mut self, timeout_ms: u64) -> AgentAnswer<WaitOutcome> {
         let window = self.window();
-        window
+        self.lease_of(&window)
             .call::<WaitSettled>(settled_params(window.id(), timeout_ms))
             .expect("the inbox has room")
     }
 
-    fn wait_until(&self, condition: Condition, timeout_ms: u64) -> AgentAnswer<WaitOutcome> {
+    fn wait_until(&mut self, condition: Condition, timeout_ms: u64) -> AgentAnswer<WaitOutcome> {
         let window = self.window();
-        window
+        self.lease_of(&window)
             .call::<WaitUntil>(WaitParams::new(window.id(), condition).timeout_ms(timeout_ms))
             .expect("the inbox has room")
     }
@@ -994,13 +1015,14 @@ fn wait_settled_counts_its_own_window_and_the_application_not_another_window() {
     let [still_window, animating] = windows.as_slice() else {
         panic!("the host handed the agent both windows: {}", windows.len());
     };
-    let settled = |window: &AgentWindow, timeout_ms| {
-        window
+    let settled = |served: &mut Served, window: &AgentWindow, timeout_ms| {
+        served
+            .lease_of(window)
             .call::<WaitSettled>(settled_params(window.id(), timeout_ms))
             .expect("the inbox has room")
     };
 
-    let mut answer = settled(still_window, 1_000);
+    let mut answer = settled(&mut served, still_window, 1_000);
     let _ = served.host.pump(Duration::ZERO);
     let outcome = answer
         .try_take()
@@ -1008,7 +1030,7 @@ fn wait_settled_counts_its_own_window_and_the_application_not_another_window() {
         .expect("a wait is an answer");
     assert_eq!(outcome.end, WaitEnd::Satisfied, "{outcome:?}");
 
-    let mut answer = settled(animating, 0);
+    let mut answer = settled(&mut served, animating, 0);
     let _ = served.host.pump(Duration::ZERO);
     let outcome = answer
         .try_take()
@@ -1077,7 +1099,8 @@ fn a_hidden_window_is_named_for_no_frame_whether_or_not_another_window_animates(
             named.is_empty(),
             "{phase}: the hidden window is named: {named:?}"
         );
-        let mut answer = hidden_window
+        let mut answer = served
+            .lease_of(&hidden_window)
             .call::<WaitSettled>(settled_params(hidden_id, 0))
             .expect("the inbox has room");
         let _ = served.host.pump(Duration::ZERO);
@@ -1350,7 +1373,8 @@ fn an_agent_frame_of_one_window_wakes_the_loop_beside_a_window_that_asks_none() 
         "timeout_ms": 60_000,
     }))
     .expect("the parameters a client writes");
-    let _wait = window
+    let _wait = served
+        .lease_of(&window)
         .call::<flui_protocol::method::WaitFrames>(params)
         .expect("the inbox has room");
     let _ = served.host.pump(Duration::ZERO);
@@ -1678,20 +1702,20 @@ fn a_parked_wait_and_a_held_act_wake_the_loop_at_the_sooner_deadline() {
             .host
             .pump_until_settled(FRAME, 8)
             .expect("a still root settles");
+        let window = served.window();
         let lease = served
-            .window()
-            .input_lease()
-            .expect("an open window leases its input");
+            .host
+            .lease(&window, ClientRole::Driver)
+            .expect("an open window admits its driver");
         // A wait for more frames than run before its deadline: it holds out to that deadline,
         // and is never idle.
-        let window = served.window();
         let params: flui_protocol::wait::FramesParams = serde_json::from_value(serde_json::json!({
             "window": window.id(),
             "frames": 1_000_000,
             "timeout_ms": row.wait_ms,
         }))
         .expect("the parameters a client writes");
-        let _wait = window
+        let _wait = lease
             .call::<flui_protocol::method::WaitFrames>(params)
             .expect("the inbox has room");
         let mut tap = TapParams::new(Target::Locator(Locator::named("Missing")));
@@ -1832,10 +1856,11 @@ fn an_act_the_agent_holds_asks_for_frames_as_a_wake_not_a_cause() {
         HeadlessWindow::new(200, 100),
         &RawButton::new(Text::new("Gated")),
     );
+    let window = served.window();
     let lease = served
-        .window()
-        .input_lease()
-        .expect("an open window leases its input");
+        .host
+        .lease(&window, ClientRole::Driver)
+        .expect("an open window admits its driver");
     served
         .host
         .pump_until_settled(FRAME, 8)

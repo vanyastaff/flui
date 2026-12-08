@@ -1,6 +1,6 @@
 //! Mounted drawer behavior through public handles, pointer input and painting.
 //!
-//! A drag is one touch contact the window's input lease holds between steps,
+//! A drag is one touch contact the window's driver lease holds between steps,
 //! so a test reads the drawer mid-drag and lifts or cancels the contact later.
 //! The window takes input at its frame boundaries, so a contact's samples are
 //! a frame ([`FRAME`]) apart and a drag's speed is its step per frame; the

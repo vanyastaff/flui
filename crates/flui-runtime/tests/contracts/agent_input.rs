@@ -1,4 +1,4 @@
-//! A driver injects input into a window through an input lease (ADR-0288): the input enters
+//! A driver injects input into a window through its driver lease (ADR-0421): the input enters
 //! the window's own input path one tick per frame boundary, what it leaves held is the lease's
 //! until it is released or the lease is dropped, and the answer comes once a frame has passed
 //! since its last tick.
@@ -1117,26 +1117,24 @@ fn assert_one_gesture_at_a_time(refused: &ErrorObject, sent: u32, total: u32, ca
     );
 }
 
-/// The agent's device is one for a window, whichever lease plays it. While a scroll gesture one
-/// lease opened is under way, another source's scroll fails at its tick with the device's
-/// reason, through the same lease and through a second one, and the gesture goes on. A lease
-/// that presses nothing lets go of nothing the window withdraws, so its release leaves the
-/// gesture under way. A contact the second lease lets go is cancelled, which withdraws the
-/// device's scroll in the window, so the gesture is taken back ahead of that cancel though the
-/// first lease began it, and the pointer that lease only moved does not stop that; the second
-/// lease's release counts no gesture, and the first's then finds none.
+/// The agent's device is one for a window, across the sources of its one driver lease and across
+/// two driver leases in turn. While a scroll gesture one source opened is under way, another
+/// source's scroll fails at its tick with the device's reason and the gesture goes on; a pointer
+/// that only moves lets go of nothing the window withdraws, so it leaves the gesture under way.
+/// The lease's end takes the gesture back, cancelled in the window, and the next driver lease
+/// finds the device free: a source of its own, named as the first lease's was, opens a gesture
+/// of its own, and its release counts that gesture.
 ///
-/// Fails if each lease keeps the rule for its own sources: a second lease's scroll would
-/// replace the first's latch in the window with nothing said, and its cancel would leave the
-/// first lease counting a gesture the window withdrew. Fails too if any release takes the
-/// gesture back, or only one whose every pointer is pressed.
+/// Fails if each source keeps the rule for itself: the second source's scroll would replace the
+/// first's latch in the window with nothing said. Fails too if a lease's end leaves its gesture
+/// with the device, which would refuse the next driver's scroll, or if a pointer that only moves
+/// takes the gesture back.
 #[test]
 fn the_agents_device_carries_one_gesture_across_the_leases_of_a_window() {
     use flui_protocol::input::{ScrollPhase, WheelAction};
 
     let (mut host, _agent, window, seen) = scrolls_shown();
     let first = host.lease(&window, ClientRole::Driver).expect("leased");
-    let second = host.lease(&window, ClientRole::Driver).expect("leased");
     let take = || -> Vec<String> { seen.borrow_mut().drain(..).collect() };
     let still = || WheelAction::Pause { duration_ms: 0 };
 
@@ -1158,33 +1156,27 @@ fn the_agents_device_carries_one_gesture_across_the_leases_of_a_window() {
         ["scroll Some(Began) by 0", "scroll Some(Changed) by 8"]
     );
 
-    let mut same_lease = inject(
+    let mut other_source = inject(
         &first,
         vec![wheel("other", vec![still(), scroll(4.0, None)])],
     );
-    let refused = answered(&mut host, &mut same_lease, 10)
+    let refused = answered(&mut host, &mut other_source, 10)
         .0
         .expect_err("another source of the lease that holds the gesture");
     assert_one_gesture_at_a_time(&refused, 1, 2, "another source, the same lease");
+    assert_eq!(take(), [] as [&str; 0], "the refused scroll did not go out");
 
-    let mut other_lease = inject(
-        &second,
-        vec![
-            pointer(vec![to(50.0, 50.0), down(), pause(0)]),
-            wheel("wheel", vec![still(), still(), scroll(4.0, None)]),
-            InputSource::Pointer {
-                id: "hover".to_owned(),
-                device: PointerDevice::Mouse,
-                actions: vec![to(150.0, 150.0)],
-            },
-        ],
+    let mut hovered = inject(
+        &first,
+        vec![InputSource::Pointer {
+            id: "hover".to_owned(),
+            device: PointerDevice::Mouse,
+            actions: vec![to(120.0, 120.0)],
+        }],
     );
-    let refused = answered(&mut host, &mut other_lease, 10)
+    answered(&mut host, &mut hovered, 10)
         .0
-        .expect_err("a source of a second lease, named as the first lease's is");
-    assert_one_gesture_at_a_time(&refused, 2, 3, "a second lease");
-    assert_eq!(take(), [] as [&str; 0], "neither refused scroll went out");
-
+        .expect("a pointer that only moves");
     let mut more = inject(
         &first,
         vec![wheel(
@@ -1195,52 +1187,41 @@ fn the_agents_device_carries_one_gesture_across_the_leases_of_a_window() {
     answered(&mut host, &mut more, 10)
         .0
         .expect("the source that began the gesture goes on with it");
-    assert_eq!(take(), ["scroll Some(Changed) by 2"]);
-
-    let idle = host.lease(&window, ClientRole::Driver).expect("leased");
-    let mut hovered = inject(
-        &idle,
-        vec![InputSource::Pointer {
-            id: "idle".to_owned(),
-            device: PointerDevice::Mouse,
-            actions: vec![to(120.0, 120.0)],
-        }],
-    );
-    answered(&mut host, &mut hovered, 10)
-        .0
-        .expect("a pointer that only moves");
-    let mut released = release(&idle);
-    let released = answered(&mut host, &mut released, 4)
-        .0
-        .expect("a lease that pressed nothing releases");
-    assert_eq!(counts(&released), (0, 0, 0), "{released:?}");
     assert_eq!(
         take(),
-        [] as [&str; 0],
-        "a lease that presses nothing leaves the device's gesture under way"
+        ["scroll Some(Changed) by 2"],
+        "a pointer that presses nothing leaves the device's gesture under way"
     );
 
+    first.end();
+    let _ = host.pump(Duration::from_millis(16));
+    assert_eq!(
+        take(),
+        ["scroll Some(Cancelled) by 0"],
+        "the lease's end takes its gesture back"
+    );
+
+    let second = host
+        .lease(&window, ClientRole::Driver)
+        .expect("the seat the first lease left");
+    let mut reopened = inject(
+        &second,
+        vec![wheel("wheel", vec![scroll(0.0, Some(ScrollPhase::Began))])],
+    );
+    answered(&mut host, &mut reopened, 10)
+        .0
+        .expect("the device the first lease left is free");
+    assert_eq!(take(), ["scroll Some(Began) by 0"]);
     let mut released = release(&second);
     let released = answered(&mut host, &mut released, 4)
         .0
-        .expect("the second lease lets go of its contact");
-    assert_eq!(
-        counts(&released),
-        (1, 0, 0),
-        "its contact, and no gesture it did not begin: {released:?}"
-    );
+        .expect("the second lease releases");
+    assert_eq!(counts(&released), (0, 1, 0), "{released:?}");
     assert_eq!(
         take(),
-        ["scroll Some(Cancelled) by 0", "cancel"],
-        "the device's gesture is taken back ahead of the cancel that withdraws it"
+        ["scroll Some(Cancelled) by 0"],
+        "its own gesture, cancelled once"
     );
-
-    let mut released = release(&first);
-    let released = answered(&mut host, &mut released, 4)
-        .0
-        .expect("the first lease releases");
-    assert_eq!(counts(&released), (0, 0, 0), "{released:?}");
-    assert_eq!(take(), [] as [&str; 0], "nothing is cancelled twice");
 }
 
 /// A scroll with no phase from the source whose gesture is under way moves where that gesture

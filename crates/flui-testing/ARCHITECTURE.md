@@ -184,7 +184,7 @@ Its frame driver is `HeadlessHost`, which pumps a
   that tests with this one.
 - **An application's test goes through the agent.** `tester::Tester` (`src/tester.rs`,
   deprecated for `scenario::Tester` below)
-  holds a `HeadlessHost`, its window's `AgentWindow` and one `InputLease`, and
+  holds a `HeadlessHost`, its window's `AgentWindow` and its driver `WindowLease`, and
   nothing else: it finds with `element.locate`, checks with
   `element.actionability` and delivers input with `input.inject`, so it
   hit-tests and walks no tree itself and proves what the driver would. The
@@ -214,7 +214,7 @@ Its frame driver is `HeadlessHost`, which pumps a
   (`src/scenario/`, ADR-0400) holds no host: each verb aimed through the agent is a protocol
   method sent through `Connection::call`, and the connection sets the depth.
   `Headless` (`Headless<Observed>`) is the in-process connection: a `HeadlessHost` with its agent,
-  the window's `AgentWindow` and one `InputLease`. A call is answered by an
+  the window's `AgentWindow` and its driver `WindowLease`. A call is answered by an
   owner turn (`HeadlessHost::owner_turn`, `UiRuntime::drain_owner_inbox` and
   no frame) or, when that turn did not answer it, by
   `HeadlessHost::run_until_answered` on the virtual clock and one more owner
@@ -423,7 +423,7 @@ Its frame driver is `HeadlessHost`, which pumps a
   `flui_protocol::input::plan`, the check every player makes; it refuses a
   pointer press it does not release and a release it did not press, and lets
   keys stay down (`a_gesture_refuses_an_unpaired_press_or_release`). On
-  `Observed`, `Tester::perform` sends it through the window's input lease as
+  `Observed`, `Tester::perform` sends it through the window's driver lease as
   one `input.inject`, and the lease keeps what it leaves held, a key, a
   pointer's position or a gesture under way, for the next step. On `Unobserved` the host plays it as
   host input (below), and a sequence that ends holding input is refused. On
@@ -450,7 +450,7 @@ Its frame driver is `HeadlessHost`, which pumps a
 - **A contact held between steps is the lease's, not the test's.**
   `scenario::HeldPointer` (`src/scenario/held_pointer.rs`) is a pointer's name
   and device and nothing else: each verb is one `Tester::perform` of a
-  one-source sequence under that name, and the window's input lease keeps the
+  one-source sequence under that name, and the window's driver lease keeps the
   press, the position and the buttons between them, so only `Observed` has
   one. The window reports a pointer once a frame and a step lasts a frame or
   two, so a stroke whose release speed a test reads is one step (`sweep`,

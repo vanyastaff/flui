@@ -7,7 +7,7 @@
 //! through the window's development agent ([`AgentWindow`]): it finds
 //! elements with `element.locate`, checks them with
 //! `element.actionability`, and delivers input with `input.inject` through
-//! the window's input lease, the synthetic path a driver takes. Nothing here
+//! the window's driver lease, the synthetic path a driver takes. Nothing here
 //! hit-tests, walks a tree or reads a render object itself, so what a test
 //! proves is what assistive technology, the driver and an agent see. The one
 //! exception is [`Tester::draw_commands`], which reads the scene the host
@@ -1559,7 +1559,7 @@ impl Tester {
         }])
     }
 
-    /// Deliver `sources` through the window's input lease and run the frame
+    /// Deliver `sources` through the window's driver lease and run the frame
     /// after the last tick.
     fn inject(&mut self, sources: Vec<InputSource>) -> Result<(), TestError> {
         let sequence = ActionSequence::new(sources);

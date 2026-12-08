@@ -22,7 +22,7 @@ scenario over another connection does not compile with; `Tester::perform` plays 
 `scenario::gesture::Gesture` (several pointers, keys, a press held for a stated time, a `Wheel`
 that names each scroll's precision and phase, a `Trackpad`'s pinch, rotation and pan;
 `gesture::tap_at` is a tap at a point no element names) on the window's own input path,
-through the agent, whose input lease keeps what the gesture leaves held for the next step, and a
+through the agent, whose driver lease keeps what the gesture leaves held for the next step, and a
 `scenario::HeldPointer` holds one contact across steps (`press`, `move_to`, `sweep`, `flick`,
 `release`, `cancel`) for an assertion between a press and its release; and
 `Tester::mount_unobserved` mounts with no agent, for a perf scenario that `Tester::measure`s its
@@ -1515,7 +1515,7 @@ Material in place of its `RawButton`.
 | 5. Assert | The shown count advanced | `Tester::expect(&find::text("1"), exists())`, and the text each `RenderParagraph` lays out through `Frame::read` |
 
 Steps 1, 3 and 4 are the driver's own path: `Tester` asks the window's development agent
-(`element.locate`, `element.actionability`, `input.inject` through the input lease), so a
+(`element.locate`, `element.actionability`, `input.inject` through the driver lease), so a
 scenario written against it runs unchanged where the driver supplies the target. The tree carries
 no explicit `Semantics` node: `RenderParagraph` publishes its text as a label, and every button
 `ButtonStyleButtonCore` composes is one container node of the button role, enabled when it has

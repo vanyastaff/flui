@@ -889,21 +889,30 @@ which is why this crate depends on that contract crate. An `AgentWindow` is buil
 the hidden `__runtime::agent_window`, over a `Weak<dyn __runtime::AgentPort>` the runtime
 implements, so a package can hold and use one but cannot forge one, and a handle never keeps a
 closed window alive. Flutter has no counterpart. Pinned by
-`a_window_answers_through_its_port_until_the_port_is_gone` and the runtime's
+`a_window_is_asked_through_the_lease_its_owner_delivered` and the runtime's
 `dev_agent_host_contains_its_hook`.
 
-A window takes every method one way: `AgentWindow::call::<M>` for any `M: WindowMethod`, the
+A window takes every method one way: through a `WindowLease` (ADR-0421 §1), which
+`AgentWindow::lease(role)` asks the owner for and the owner admits by delivering it, one driver
+and up to seven observers a window. `WindowLease::call::<M>` takes any `M: WindowMethod`, the
 protocol's own type for a row of its method table marked `Agent(window)`, so the seam has no
 method list of its own to fall behind the table. The call crosses to the owner as a
-`__runtime::WindowCall`, which erases the method's types behind its `TypeId` and is opened only
-as the method it was made for, and is answered on a `__runtime::Reply` the owner may clone and
-answer once. Params that address another window are refused `invalid_argument` before they
-are sent. Every failure is the protocol's `ErrorObject`, so a host relays it as it came.
+`__runtime::WindowCall`, which carries the lease's `LeaseId`, erases the method's types behind its
+`TypeId` and is opened only as the method it was made for, and is answered on a
+`__runtime::Reply` the owner may clone and answer once. Params that address another window are
+refused `invalid_argument` before they are sent. Every failure is the protocol's `ErrorObject`, so
+a host relays it as it came. A lease owns one stream (`LeaseStream`, over
+`__runtime::LeaseLines`, 1024 lines), where its subscriptions' events and its recordings' rows go,
+with an `events.gap` counted for what had no room. `WindowLease::end`, and its drop, send the
+lease's end through a `__runtime::LeaseEnd` the runtime made, with a place kept outside the inbox's
+bound, so an end never fails for room, follows every call the lease sent and never unwinds.
+Pinned by `a_window_is_asked_through_the_lease_its_owner_delivered` and
+`a_lease_stream_counts_a_gap_before_the_next_line_that_fits`.
 
-Nothing on the seam blocks to be read. `AgentAnswer::register` and `AgentEvents::register` keep
+Nothing on the seam blocks to be read. `AgentAnswer::register` and `LeaseStream::register` keep
 one `std::task::Waker` each, the last registered, woken once: a reply wakes it after its answer is
-in the channel and when its last clone drops unsent, and an event queue after the event is
-queued and the hub's borrow released (`__runtime::WakeSlot`). A waker is cloned, woken and
+in the channel and when its last clone drops unsent, and a stream after its line is queued and
+the owner's borrow released (`__runtime::WakeSlot`). A waker is cloned, woken and
 dropped with no lock held, and its panic is contained and traced, so the owner that sends goes
 on. There is no `impl Future`: an `.await` on the owner thread would wait for a drain that never
 comes (ADR-0288 §3). Pinned by the runtime's

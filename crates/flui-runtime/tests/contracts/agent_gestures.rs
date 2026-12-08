@@ -283,7 +283,7 @@ fn ask<M: Method<Output = ActOutcome> + flui_protocol::method::WindowMethod>(
     lease.call::<M>(params).expect("the inbox has room")
 }
 
-/// Each gesture the agent answers, asked through an input lease, is answered by the agent with
+/// Each gesture the agent answers, asked through a driver lease, is answered by the agent with
 /// what it ran: the input it injected (the kinds of the journal's entries it made), or the
 /// semantics action that does the same. A gesture the agent refused `not_supported` fails here.
 #[test]

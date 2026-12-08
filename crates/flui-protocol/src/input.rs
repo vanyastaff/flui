@@ -254,8 +254,8 @@ pub enum WheelAction {
         )]
         precision: ScrollPrecision,
         /// Where the scroll sits in a scroll gesture; absent for a wheel tick outside one. A
-        /// phase that opens a gesture leaves it held by the input lease, as a contact down is,
-        /// until [`ScrollPhase::Ended`], [`ScrollPhase::Cancelled`] or
+        /// phase that opens a gesture leaves it held by the window's driver lease, as a contact
+        /// down is, until [`ScrollPhase::Ended`], [`ScrollPhase::Cancelled`] or
         /// [`ScrollPhase::MomentumEnded`] closes it.
         #[cfg_attr(
             feature = "serde",

@@ -651,7 +651,9 @@ impl Driver {
         };
         let mut first = FirstPanic::new();
         let held =
-            first.contain(|| writer.hold_recording(started.recording, &started.header, native));
+            first.contain(|| {
+                writer.hold_recording(started.window, started.recording, &started.header, native)
+            });
         match held {
             Some(Ok(())) => {
                 self.trace = Some(writer);
@@ -660,7 +662,7 @@ impl Driver {
             held => {
                 // The recording the trace cannot hold is stopped, its answer of no use now; a
                 // panic in the stop is held behind the first failure, never in its place.
-                first.contain(|| self.stop_recording(started.recording));
+                first.contain(|| self.stop_recording(started.window, started.recording));
                 writer.abandon();
                 match held {
                     Some(Err(error)) => {
@@ -679,14 +681,19 @@ impl Driver {
         }
     }
 
-    /// Stop the app's recording `number`; called with no trace held, so it is no row of one.
-    fn stop_recording(&mut self, number: u64) -> Option<flui_protocol::record::RecordSummary> {
+    /// Stop the app's recording `number` of `window`; called with no trace held, so it is no row
+    /// of one.
+    fn stop_recording(
+        &mut self,
+        window: flui_protocol::tree::WindowId,
+        number: u64,
+    ) -> Option<flui_protocol::record::RecordSummary> {
         debug_assert!(
             self.trace.is_none(),
             "a trace's own stop is no command of it"
         );
         self.agent::<method::RecordingStop>(
-            flui_protocol::record::RecordStopParams::new(number),
+            flui_protocol::record::RecordStopParams::new(window, number),
             Duration::ZERO,
         )
         .ok()
@@ -759,7 +766,7 @@ impl Driver {
         // answers, are taken from the events after it.
         let stopped = writer
             .recording()
-            .and_then(|number| self.stop_recording(number));
+            .and_then(|(window, number)| self.stop_recording(window, number));
         self.drain_events(&mut writer);
         let dir = writer.dir().to_owned();
         let summary = writer.finish(stopped, report.verdict())?;

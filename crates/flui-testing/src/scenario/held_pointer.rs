@@ -3,7 +3,7 @@
 //!
 //! A [`Gesture`](super::gesture::Gesture) is one whole stroke and refuses a press it does not
 //! lift. A held pointer is the other shape: each of its verbs is one sequence played through
-//! [`Tester::perform`], and the window's input lease keeps the press, the position and the
+//! [`Tester::perform`], and the window's driver lease keeps the press, the position and the
 //! buttons between them, so the test holds nothing but the pointer's name and device. The
 //! counterpart in Flutter 3.50.1's `flutter_test` is `TestGesture` (`startGesture`, `moveTo`,
 //! `up`, `cancel`), in Compose `performTouchInput { down(); moveTo(); up() }`, in Playwright

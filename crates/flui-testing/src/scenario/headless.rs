@@ -78,7 +78,7 @@ pub struct Unobserved {
 /// (ADR-0400 §1).
 ///
 /// The connection owns a private [`HeadlessHost`] and, on [`Observed`], the window's development
-/// agent: every call goes to the agent through the window's one input lease, so a scenario's
+/// agent: every call goes to the agent through the window's one driver lease, so a scenario's
 /// finders, input and conditions are evaluated in the application, as on a device.
 ///
 /// - A read is one owner turn with no frame (`HeadlessHost::owner_turn`): it applies the
@@ -667,7 +667,7 @@ impl Ends for Headless<Unobserved> {
     /// dispatched to the window at its instant, a frame at the end of each tick. It ends as an
     /// act on the agent's path ends, with an owner turn that drains what its frames queued.
     ///
-    /// The host has no input lease, so each sequence starts with nothing held: one that ends
+    /// The host has no driver lease, so each sequence starts with nothing held: one that ends
     /// holding a key or a pointer is refused, as is one whose pointer goes down before a move of
     /// its own and one the agent refuses; the refusal is the error object the agent answers it
     /// with, and nothing of the sequence is played.

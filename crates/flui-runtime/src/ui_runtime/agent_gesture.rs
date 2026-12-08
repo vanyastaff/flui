@@ -13,7 +13,7 @@
 //!   that is no longer attached answers `gone`. A point the call names is ready at once.
 //! - **Path.** The call's `via`, synthetic when it names none. Synthetic input is composed by
 //!   [`gestures`] from where the act lands and injected through
-//!   the call's input lease, as `input.inject` is. The semantic path performs the semantics action
+//!   the call's driver lease, as `input.inject` is. The semantic path performs the semantics action
 //!   that does the same where the gesture has one (a primary tap invokes, a focus before typing
 //!   focuses), and otherwise falls back to synthetic input unless the call requires the semantic
 //!   path; `scroll_into_view`, which has only the semantics action, takes it unless the call
@@ -527,10 +527,10 @@ fn focus(ctx: &AttemptContext<'_>, element: ElementRef) -> Result<(), AgentError
     .map(|_| ())
 }
 
-/// Why a gesture that injects was asked without an input lease to inject through.
+/// Why a gesture that injects was asked without a driver lease to inject through.
 pub(super) fn unleased() -> AgentError {
     AgentError::InvalidArgument {
-        reason: "a gesture's synthetic input is asked through an input lease",
+        reason: "a gesture's synthetic input is asked through a driver lease",
     }
 }
 

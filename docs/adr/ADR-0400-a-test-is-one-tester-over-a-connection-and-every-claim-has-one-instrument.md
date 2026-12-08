@@ -235,7 +235,7 @@ its precision and its phase, trackpad and a virtual pointer, which `InputSource`
 drives a gesture through it. A gesture is one whole stroke. A contact a test holds between two
 steps, to read what the screen shows while it is down, is a `HeldPointer`: each of its verbs
 (`press`, `move_to`, `sweep`, `flick`, `release`, `cancel`) is one sequence of one named pointer,
-and the window's input lease keeps the press between them, so only a tester with its agent has
+and the window's driver lease (ADR-0421) keeps the press between them, so only a tester with its agent has
 one (Flutter's `TestGesture`, Compose's `performTouchInput`, Playwright's `mouse.down`).
 
 An action asked of a node by name is `Tester::semantics_action(&find, ActionName)`, and a value
@@ -262,7 +262,7 @@ boundaries until the locator resolves or the scroll extent ends (`scrollUntilVis
 `controller.dart:2416`).
 
 The input held between steps has one owner on each path: for synthetic and semantic input the
-window's input lease in the agent (keys down, pointers down) and the agent's device in that
+window's driver lease in the agent (keys down, pointers down, ADR-0421) and the agent's device in that
 window (a scroll or trackpad gesture under way, ADR-0410), and the lane's own record for `os`
 input. The `Tester` keeps no copy: a chord's keys that the path's owner already holds are not
 pressed again, whichever step pressed them, and `Device::release_input` and the teardown release
@@ -443,7 +443,7 @@ window's close retires the runtime the tester runs, which the end of the test do
 
 `Tester<Headless<S>>::perform` plans a sequence with `input::plan` and plays it on the window's own
 input path, lowered by the one function the agent's injection uses
-connection, and the window's input lease keeps what it leaves held (a key, a contact, a pointer's
+connection, and the window's driver lease (ADR-0421) keeps what it leaves held (a key, a contact, a pointer's
 position) for the next step, as the agent's device in the window keeps a scroll or trackpad
 gesture under way (ADR-0410). On `Unobserved` nothing resolves a locator, so a sequence there aims
 at points taken from a typed read (`Frame::read_all` tells the render objects of one type apart by

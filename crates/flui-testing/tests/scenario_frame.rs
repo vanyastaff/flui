@@ -279,7 +279,7 @@ fn a_gesture_held_past_the_long_press_delay_is_a_long_press_and_one_held_short_i
 }
 
 /// A gesture refuses a press it leaves down and a release of a press it did not make, so no
-/// contact stays with the window's input lease past the step. A key may stay down: the lease
+/// contact stays with the window's driver lease past the step. A key may stay down: the lease
 /// keeps it on a tester with an agent, and a tester without one refuses the gesture when it is
 /// performed. A sequence the protocol's plan refuses is refused by the builder, before any path
 /// plays it, a pinch or a pan split into more steps than a sequence plays among them, and one
@@ -1294,7 +1294,7 @@ fn played_unobserved(sequence: &ActionSequence) -> (Result<(), ErrorObject>, u32
     (answer, heard.get())
 }
 
-/// A tester with no agent has no input lease, so a gesture that ends holding a key is refused
+/// A tester with no agent has no driver lease, so a gesture that ends holding a key is refused
 /// with nothing of it played, and so are a trackpad gesture left begun and a scroll gesture a
 /// wheel's phase left open; a key the window cannot deliver is refused as the agent refuses it.
 /// Each refusal is the window's answer, with its code, its message and its retry advice, and
@@ -1343,7 +1343,7 @@ fn an_unobserved_gesture_left_holding_a_key_is_refused() {
         Gesture::new().wheel(wheel).build()
     };
     let gesture_left = "the sequence ends holding 0 pointer(s), 1 scroll or trackpad gesture(s) \
-                        under way and 0 key(s), and a host with no input lease keeps \
+                        under way and 0 key(s), and a host with no driver lease keeps \
                         nothing that lets them go";
     // Each refused sequence, its message, and the same gesture ended in its sequence with the
     // inputs the view hears of it.
@@ -1352,7 +1352,7 @@ fn an_unobserved_gesture_left_holding_a_key_is_refused() {
             "a key left down",
             tap_and_key(Keys::new().down("a")),
             "the sequence ends holding 0 pointer(s), 0 scroll or trackpad gesture(s) under way \
-             and 1 key(s), and a host with no input lease \
+             and 1 key(s), and a host with no driver lease \
              keeps nothing that lets them go",
             Some((tap_and_key(Keys::new().down("a").up("a")), 1)),
         ),

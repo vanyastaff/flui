@@ -116,6 +116,8 @@ pub struct TraceSummary {
 /// The app's recording a trace holds.
 #[derive(Debug)]
 struct Recorder {
+    /// The window it records, and its number there.
+    window: flui_protocol::tree::WindowId,
     number: u64,
     input: File,
     native: Option<NativeFiles>,
@@ -189,14 +191,15 @@ impl TraceWriter {
         })
     }
 
-    /// Hold the app's recording number `number`, which starts from `header`, with its native
-    /// layer when `native`.
+    /// Hold the app's recording number `number` of `window`, which starts from `header`, with
+    /// its native layer when `native`.
     ///
     /// # Errors
     ///
     /// [`Error::Io`] when its files cannot be made.
     pub(crate) fn hold_recording(
         &mut self,
+        window: flui_protocol::tree::WindowId,
         number: u64,
         header: &input_recording::Header,
         native: bool,
@@ -216,6 +219,7 @@ impl TraceWriter {
             None
         };
         self.recorder = Some(Recorder {
+            window,
             number,
             input,
             native,
@@ -249,9 +253,11 @@ impl TraceWriter {
         }
     }
 
-    /// The app's recording the trace holds, by its number.
-    pub(crate) fn recording(&self) -> Option<u64> {
-        self.recorder.as_ref().map(|recorder| recorder.number)
+    /// The app's recording the trace holds: its window and its number there.
+    pub(crate) fn recording(&self) -> Option<(flui_protocol::tree::WindowId, u64)> {
+        self.recorder
+            .as_ref()
+            .map(|recorder| (recorder.window, recorder.number))
     }
 
     /// Whether the trace keeps text.
@@ -371,7 +377,7 @@ impl TraceWriter {
         let Some(recorder) = self.recorder.as_mut() else {
             return false;
         };
-        if event.recording != recorder.number {
+        if event.window != recorder.window || event.recording != recorder.number {
             return false;
         }
         if !recorder.ended {
@@ -390,7 +396,7 @@ impl TraceWriter {
         let Some(recorder) = self.recorder.as_mut() else {
             return false;
         };
-        if event.recording != recorder.number {
+        if event.window != recorder.window || event.recording != recorder.number {
             return false;
         }
         if let Some(native) = recorder.native.as_mut() {

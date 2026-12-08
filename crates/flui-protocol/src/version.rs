@@ -256,7 +256,7 @@ pub const BREAKING: &[Break] = &[
     },
     Break {
         version: ProtocolVersion::new(0, 41),
-        adr: "ADR-0403, ADR-0421",
+        adr: "ADR-0403",
         // A window's log reaches its agent as the `window.log_entry_added` event: `EventName` and
         // `Event` gain a value an older client has no fallback for, and would refuse a
         // subscription's line or a filter naming it whole.

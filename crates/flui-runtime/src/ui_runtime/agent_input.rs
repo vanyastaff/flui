@@ -1,8 +1,8 @@
 //! Synthetic input an agent injects (`input.inject`, `input.release_actions`, and the gestures it answers
 //! on the synthetic path; ADR-0288 §9, ADR-0400 §2): the action sequence lowered once by
 //! [`crate::input_lowering`] into the events the window takes, played at frame boundaries through
-//! the entry native input takes ([`UiRuntime::handle_input_on`]), and what each input lease of
-//! the window holds.
+//! the entry native input takes ([`UiRuntime::handle_input_on`]), and what the window's driver
+//! lease holds.
 //!
 //! An injection plays the plan's ticks in order, on the plan's timeline: a tick starts at a frame
 //! boundary, each of its inputs goes out at the first boundary at or past its offset in the tick
@@ -13,13 +13,13 @@
 //! after the last tick, so `ran` means the window has presented what the input did. A window runs
 //! one injection at a time, in the order they came.
 //!
-//! What an injection leaves held (a contact down, a button or a key pressed) is its lease's
-//! ([`flui_view::dev_agent::InputLease`]) and stays held across injections, as the platform's
-//! input would. The scroll or trackpad gesture it leaves under way (a trackpad gesture begun, the
-//! scroll gesture a wheel opened with a phase and has not closed) is the agent's device's, one
-//! for the window and shared by its leases, which carries one at a time
-//! ([`AgentDevice`], ADR-0410). `input.release_actions`, or the lease going, lets go: the gesture under
-//! way is taken back when a source of this lease began it or when the release cancels a contact
+//! What an injection leaves held (a contact down, a button or a key pressed) is a hold of the
+//! window's driver lease ([`flui_view::dev_agent::WindowLease`], ADR-0421) and stays held across
+//! injections, as the platform's input would. The scroll or trackpad gesture it leaves under way
+//! (a trackpad gesture begun, the scroll gesture a wheel opened with a phase and has not closed)
+//! is the agent's device's, one for the window, which carries one at a time ([`AgentDevice`],
+//! ADR-0410). `input.release_actions`, or the lease going, lets go: the gesture under way is
+//! taken back when a source of this lease began it or when the release cancels a contact
 //! (a pointer's cancel withdraws the device's streams in the window), cancelled in each stream
 //! the window was told of (a trackpad's pan-zoom and its phased scroll, a wheel's scroll
 //! gesture); then contacts are cancelled, never lifted (a lift could click), then keys come up,
@@ -96,7 +96,7 @@ pub(crate) fn injected_pointers() -> Vec<PointerDevice> {
         .collect()
 }
 
-/// What a window's input leases hold, and the injections and releases it is running.
+/// What a window's driver lease holds, and the injections and releases it is running.
 #[derive(Default)]
 pub(crate) struct AgentInput {
     leases: BTreeMap<LeaseId, Held>,
