@@ -1,7 +1,7 @@
 //! The identity of an MSIX package: `Identity`'s `Name`, `Version`,
 //! `ProcessorArchitecture` and `Publisher`.
 
-use super::MsixError;
+use super::Error;
 use super::publisher::Publisher;
 
 /// The organization ID an unsigned package's publisher carries, which
@@ -34,13 +34,13 @@ impl Architecture {
     ///
     /// # Errors
     ///
-    /// [`MsixError::Architecture`] for a triple of another architecture.
-    pub(crate) fn of_triple(triple: &str) -> Result<Self, MsixError> {
+    /// [`Error::Architecture`] for a triple of another architecture.
+    pub(crate) fn of_triple(triple: &str) -> Result<Self, Error> {
         match triple.split('-').next() {
             Some("x86_64") => Ok(Self::X64),
             Some("aarch64") => Ok(Self::Arm64),
             Some("i686") => Ok(Self::X86),
-            _ => Err(MsixError::Architecture {
+            _ => Err(Error::Architecture {
                 triple: triple.to_owned(),
             }),
         }
@@ -93,7 +93,7 @@ impl Identity {
         version: [u64; 4],
         publisher: Option<&Publisher>,
         triple: &str,
-    ) -> Result<Self, MsixError> {
+    ) -> Result<Self, Error> {
         Ok(Self {
             name: identity_name(id)?,
             publisher: publisher.map_or(PackagePublisher::Test, |publisher| {
@@ -138,10 +138,10 @@ impl Identity {
 ///
 /// # Errors
 ///
-/// [`MsixError::IdentityName`] for any other character or length.
-pub(crate) fn identity_name(id: &str) -> Result<String, MsixError> {
+/// [`Error::IdentityName`] for any other character or length.
+pub(super) fn identity_name(id: &str) -> Result<String, Error> {
     let name = id.replace('_', "-");
-    let refuse = |reason: String| MsixError::IdentityName {
+    let refuse = |reason: String| Error::IdentityName {
         id: id.to_owned(),
         reason,
     };
@@ -167,13 +167,13 @@ pub(crate) fn identity_name(id: &str) -> Result<String, MsixError> {
 ///
 /// # Errors
 ///
-/// [`MsixError::VersionPart`] for a part of `[app] version` above 65535,
-/// [`MsixError::Revision`] for an `[app] build` above it.
-pub(crate) fn package_version(version: [u64; 4]) -> Result<String, MsixError> {
+/// [`Error::VersionPart`] for a part of `[app] version` above 65535,
+/// [`Error::Revision`] for an `[app] build` above it.
+pub(super) fn package_version(version: [u64; 4]) -> Result<String, Error> {
     let [major, minor, patch, revision] = version;
     for (part, value) in [("major", major), ("minor", minor), ("patch", patch)] {
         if value > MAX_VERSION_PART {
-            return Err(MsixError::VersionPart {
+            return Err(Error::VersionPart {
                 version: format!("{major}.{minor}.{patch}"),
                 part,
                 value,
@@ -181,7 +181,7 @@ pub(crate) fn package_version(version: [u64; 4]) -> Result<String, MsixError> {
         }
     }
     if revision > MAX_VERSION_PART {
-        return Err(MsixError::Revision { build: revision });
+        return Err(Error::Revision { build: revision });
     }
     Ok(format!("{major}.{minor}.{patch}.{revision}"))
 }

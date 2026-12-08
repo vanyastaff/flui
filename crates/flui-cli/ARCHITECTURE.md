@@ -284,7 +284,7 @@ schema's grammar, its relative names in any order with a `CN` of at most 256 cha
 (`a_publisher_is_a_distinguished_name_with_a_common_name`,
 `a_declared_publisher_reads_back_from_the_manifest`). Without one the package is a test package
 published as `CN=<name>` with the organization ID Windows requires of an unsigned package, and the
-build says so (`an_identity_msix_refuses_is_refused`). `MsixPlan::try_new` makes, before the
+build says so (`an_identity_msix_refuses_is_refused`). `msix::Plan::try_new` makes, before the
 application compiles, every refusal the project or the host decides: the identity, the signing
 key, the packager and `signtool`, the logos, the assets, the protocol and file type association
 names, and a directory at `<output>/msix` the build did not make; after the compile only a tool's

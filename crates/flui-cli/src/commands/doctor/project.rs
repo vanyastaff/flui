@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use super::{Check, Fix, Status};
 use crate::BuildTarget;
 use crate::build::android_manifest;
-use crate::build::msix::{DeclaredPackage, MsixError};
+use crate::build::msix::{self, DeclaredPackage};
 use crate::build::platform::Profile;
 use crate::config::Project;
 use crate::declarations::verify::{Manifest, ManifestKind, Missing};
@@ -238,7 +238,7 @@ fn windows_identity_check(dir: &Path) -> Option<Check> {
                 declared.identity().publisher()
             ),
         ),
-        Err(refusal @ MsixError::PasswordUnset) => {
+        Err(refusal @ msix::Error::PasswordUnset) => {
             Check::failing(ID, SECTION, TITLE, Status::Warn, refusal.to_string(), None)
         }
         Err(refusal) => {

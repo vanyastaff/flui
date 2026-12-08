@@ -26,12 +26,12 @@
 //! the user's (`desktop2:AllowSilentDefaultTakeOver`), the rule an
 //! unpackaged registration follows.
 //!
-//! [`MsixPlan::try_new`] makes, before the application compiles, every
+//! [`Plan::try_new`] makes, before the application compiles, every
 //! refusal that depends on the project and the host: the identity, the
 //! signing key, the packager and `signtool`, the logos, the assets, the
 //! protocol and file type association names, and a directory at
 //! `<output>/msix` the build did not make. After the compile only a tool's
-//! own failure, or the file system's, remains. [`MsixPlan::package`] stages
+//! own failure, or the file system's, remains. [`Plan::package`] stages
 //! the layout under `<output>/msix/layout/` and packs it with the Windows
 //! SDK's `makeappx` on a Windows host, or with `makemsix` (Microsoft's
 //! msix-packaging tools) on any other ([`tools`]); it signs only on Windows,
@@ -93,7 +93,7 @@ impl DeclaredPackage {
     ///
     /// # Errors
     ///
-    /// [`MsixError::Version`] for a release build of a pre-release without
+    /// [`Error::Version`] for a release build of a pre-release without
     /// `[app] build`, the identity's refusals ([`Identity::try_new`]) and
     /// the signing key's ([`Signer::resolve`]).
     pub(crate) fn try_new(
@@ -102,7 +102,7 @@ impl DeclaredPackage {
         triple: &str,
         windows_host: bool,
         env: &dyn Fn(&str) -> Option<OsString>,
-    ) -> Result<Self, MsixError> {
+    ) -> Result<Self, Error> {
         let app = &project.config.app;
         let signing = project.config.signing.windows.as_ref();
         let numbers = app.version.package_numbers(app.build, profile)?;
@@ -131,7 +131,7 @@ impl DeclaredPackage {
 /// An MSIX build of one project, every refusal the project or the host
 /// decides already made.
 #[derive(Debug, Clone)]
-pub(crate) struct MsixPlan {
+pub(crate) struct Plan {
     identity: Identity,
     shown_name: String,
     /// The signer and the `signtool` it runs.
@@ -145,7 +145,7 @@ pub(crate) struct MsixPlan {
 
 /// A package an MSIX build wrote.
 #[derive(Debug, Clone)]
-pub(crate) struct MsixPackage {
+pub(crate) struct Package {
     /// The `.msix` file.
     pub(crate) path: PathBuf,
     /// Its size in bytes.
@@ -156,28 +156,28 @@ pub(crate) struct MsixPackage {
     pub(crate) logos: Vec<(Logo, LogoSource)>,
 }
 
-impl MsixPlan {
+impl Plan {
     /// The build of `declared`, opening what `declarations` say, into
     /// `output_dir`, with the tools `search` finds.
     ///
     /// # Errors
     ///
-    /// [`MsixError::NoPackager`], [`MsixError::NoSigntool`] for a signed
-    /// package, a logo's refusal ([`MsixError::Logo`]), an asset's, a
-    /// protocol's or a file type's name ([`MsixError::ProtocolName`],
-    /// [`MsixError::FileTypeName`]), and [`MsixError::LayoutNotOurs`].
+    /// [`Error::NoPackager`], [`Error::NoSigntool`] for a signed
+    /// package, a logo's refusal ([`Error::Logo`]), an asset's, a
+    /// protocol's or a file type's name ([`Error::ProtocolName`],
+    /// [`Error::FileTypeName`]), and [`Error::LayoutNotOurs`].
     pub(crate) fn try_new(
         declared: DeclaredPackage,
         declarations: &Declarations,
         output_dir: &Path,
         search: &ToolSearch,
     ) -> BuildResult<Self> {
-        let packager = Packager::find(search).ok_or(MsixError::NoPackager)?;
+        let packager = Packager::find(search).ok_or(Error::NoPackager)?;
         let signing = match declared.signer {
             Some(signer) => {
                 let signtool = search
                     .windows_sdk_tool("signtool")
-                    .ok_or(MsixError::NoSigntool)?;
+                    .ok_or(Error::NoSigntool)?;
                 Some((signer, signtool))
             }
             None => None,
@@ -213,7 +213,7 @@ impl MsixPlan {
     /// # Errors
     ///
     /// The layout's and the tools' failures.
-    pub(crate) fn package(&self, executable: &Path) -> BuildResult<MsixPackage> {
+    pub(crate) fn package(&self, executable: &Path) -> BuildResult<Package> {
         let executable_name = executable
             .file_name()
             .map(OsStr::to_string_lossy)
@@ -251,7 +251,7 @@ impl MsixPlan {
         let size_bytes = std::fs::metadata(&partial)?.len();
         let path = self.output_dir.join(file_name);
         std::fs::rename(&partial, &path)?;
-        Ok(MsixPackage {
+        Ok(Package {
             path,
             size_bytes,
             signed: self.signing.is_some(),
@@ -274,7 +274,7 @@ fn claim_layout_dir(layout_dir: &Path) -> Result<bool, BuildError> {
     };
     match std::fs::symlink_metadata(layout_dir) {
         Ok(metadata) if ours(&metadata) => Ok(true),
-        Ok(_) => Err(MsixError::LayoutNotOurs {
+        Ok(_) => Err(Error::LayoutNotOurs {
             layout: layout_dir.to_path_buf(),
         }
         .into()),
@@ -291,8 +291,8 @@ fn claim_layout_dir(layout_dir: &Path) -> Result<bool, BuildError> {
 ///
 /// # Errors
 ///
-/// [`MsixError::LayoutNotOurs`], and the failure to copy or write a file.
-pub(crate) fn stage(
+/// [`Error::LayoutNotOurs`], and the failure to copy or write a file.
+fn stage(
     layout_dir: &Path,
     executable: &Path,
     assets: &[PackagedAsset],
@@ -325,7 +325,7 @@ pub(crate) fn stage(
 /// Why an MSIX package cannot be made.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
-pub(crate) enum MsixError {
+pub(crate) enum Error {
     /// `--msix` where the build runs without a `flui.toml`.
     #[error(
         "--msix packages the application flui.toml describes ([app] id and version), and {} \

@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
-use super::MsixError;
+use super::Error;
 use super::identity::{Identity, PackagePublisher};
 use super::logo::Logo;
 use crate::build::util::xml::xml_escape;
@@ -34,15 +34,15 @@ impl Extensions {
     ///
     /// # Errors
     ///
-    /// [`MsixError::ProtocolName`] for a URL scheme longer than a protocol's
-    /// name holds, [`MsixError::FileTypeName`] for an extension that is not
+    /// [`Error::ProtocolName`] for a URL scheme longer than a protocol's
+    /// name holds, [`Error::FileTypeName`] for an extension that is not
     /// a `FileTypeAssociation` name or that two file types share.
-    pub(crate) fn try_new(declarations: &Declarations) -> Result<Self, MsixError> {
+    pub(crate) fn try_new(declarations: &Declarations) -> Result<Self, Error> {
         let mut extensions = String::new();
         for (scheme, _) in declarations.url_schemes() {
             let scheme = scheme.as_str();
             if scheme.chars().count() > MAX_PROTOCOL_CHARS {
-                return Err(MsixError::ProtocolName {
+                return Err(Error::ProtocolName {
                     scheme: scheme.to_owned(),
                 });
             }
@@ -60,7 +60,7 @@ impl Extensions {
             let extension = file_type.extension();
             check_file_type_association_name(extension)?;
             if !names.insert(extension) {
-                return Err(MsixError::FileTypeName {
+                return Err(Error::FileTypeName {
                     name: extension.to_owned(),
                     reason: "two declared file types share it, and a package names each \
                              association once"
@@ -94,8 +94,8 @@ impl Extensions {
 
 /// Refuse `name` unless it is a `FileTypeAssociation` name: 1 to 64
 /// characters, none upper case or a space.
-fn check_file_type_association_name(name: &str) -> Result<(), MsixError> {
-    let refuse = |reason: &str| MsixError::FileTypeName {
+fn check_file_type_association_name(name: &str) -> Result<(), Error> {
+    let refuse = |reason: &str| Error::FileTypeName {
         name: name.to_owned(),
         reason: reason.to_owned(),
     };

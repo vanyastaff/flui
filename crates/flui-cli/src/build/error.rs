@@ -109,7 +109,7 @@ pub(crate) enum BuildError {
 
     /// An MSIX package cannot be made
     #[error("MSIX: {0}")]
-    Msix(#[from] crate::build::msix::MsixError),
+    Msix(#[from] crate::build::msix::Error),
 
     /// The application's version has no form a package can state
     #[error("flui.toml: [app] {0}")]

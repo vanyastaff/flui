@@ -7,9 +7,7 @@ use super::manifest::{Extensions, ManifestFacts, appx_manifest};
 use super::publisher::Publisher;
 use super::signing::{CERTIFICATE_PASSWORD_ENV, Signer, SigningKey, Thumbprint};
 use super::tools::{Packager, ToolSearch};
-use super::{
-    DeclaredPackage, Identity, LAYOUT_MARKER, Logo, LogoSource, MsixError, MsixPlan, stage,
-};
+use super::{DeclaredPackage, Error, Identity, LAYOUT_MARKER, Logo, LogoSource, Plan, stage};
 use crate::build::app_version::AppVersionError;
 use crate::build::assets::PackagedAsset;
 use crate::build::error::{BuildError, BuildResult};
@@ -262,7 +260,7 @@ fn a_publisher_is_a_distinguished_name_with_a_common_name() {
         "Example, Inc."
     );
     let reason = |publisher: &str| match Publisher::try_new(publisher) {
-        Err(MsixError::Publisher { reason, .. }) => reason,
+        Err(Error::Publisher { reason, .. }) => reason,
         other => panic!("{publisher}: {other:?}"),
     };
     assert!(reason("O=Example").contains("names no `CN`"));
@@ -302,7 +300,7 @@ fn an_identity_msix_refuses_is_refused() {
             if accepted {
                 named.is_ok()
             } else {
-                matches!(named, Err(MsixError::IdentityName { .. }))
+                matches!(named, Err(Error::IdentityName { .. }))
             },
             "{id}: {named:?}"
         );
@@ -321,14 +319,14 @@ fn an_identity_msix_refuses_is_refused() {
         assert!(
             matches!(
                 package_version(version),
-                Err(MsixError::VersionPart { part: refused, value: 65_536, .. }) if refused == part
+                Err(Error::VersionPart { part: refused, value: 65_536, .. }) if refused == part
             ),
             "{version:?}"
         );
     }
     assert_eq!(
         package_version([1, 0, 0, 65_536]),
-        Err(MsixError::Revision { build: 65_536 })
+        Err(Error::Revision { build: 65_536 })
     );
 
     let test_package = identity(None);
@@ -371,7 +369,7 @@ fn the_package_version_follows_the_other_packagers() {
     );
     assert!(matches!(
         file_name("version = \"1.4.2-beta.1\"\n", Profile::Release),
-        Err(MsixError::Version(
+        Err(Error::Version(
             AppVersionError::PreReleaseWithoutBuild { .. }
         ))
     ));
@@ -385,7 +383,7 @@ fn the_package_version_follows_the_other_packagers() {
     );
     assert_eq!(
         file_name("version = \"1.4.2\"\nbuild = 65536\n", Profile::Release),
-        Err(MsixError::Revision { build: 65_536 })
+        Err(Error::Revision { build: 65_536 })
     );
 }
 
@@ -402,7 +400,7 @@ fn the_architecture_is_the_targets() {
     }
     assert!(matches!(
         Architecture::of_triple("thumbv7a-pc-windows-msvc"),
-        Err(MsixError::Architecture { .. })
+        Err(Error::Architecture { .. })
     ));
 }
 
@@ -446,7 +444,7 @@ fn a_project_logo_is_a_png_file() {
         std::fs::write(&store, &bytes).expect("a logo");
         let refused = read_logos(project.path());
         assert!(
-            matches!(&refused, Err(MsixError::Logo { path, .. }) if *path == store),
+            matches!(&refused, Err(Error::Logo { path, .. }) if *path == store),
             "{case}: {refused:?}"
         );
     }
@@ -454,7 +452,7 @@ fn a_project_logo_is_a_png_file() {
     std::fs::create_dir(&store).expect("a directory in its place");
     let refused = read_logos(project.path());
     assert!(
-        matches!(&refused, Err(MsixError::Logo { reason, .. }) if reason.contains("not a file")),
+        matches!(&refused, Err(Error::Logo { reason, .. }) if reason.contains("not a file")),
         "{refused:?}"
     );
 }
@@ -515,7 +513,7 @@ fn the_layout_holds_the_package_and_replaces_only_its_own() {
     assert!(
         matches!(
             &refused,
-            Err(BuildError::Msix(MsixError::LayoutNotOurs { layout })) if *layout == foreign
+            Err(BuildError::Msix(Error::LayoutNotOurs { layout })) if *layout == foreign
         ),
         "{refused:?}"
     );
@@ -537,10 +535,7 @@ fn the_layout_holds_the_package_and_replaces_only_its_own() {
         std::os::unix::fs::symlink(&layout, &link).expect("a symbolic link");
         let refused = stage(&link, &executable, &[], "<Package/>", &logos);
         assert!(
-            matches!(
-                refused,
-                Err(BuildError::Msix(MsixError::LayoutNotOurs { .. }))
-            ),
+            matches!(refused, Err(BuildError::Msix(Error::LayoutNotOurs { .. }))),
             "{refused:?}"
         );
         assert!(layout.join(LAYOUT_MARKER).is_file());
@@ -607,13 +602,13 @@ fn without_a_packager_the_plan_is_refused() {
     let output = tempfile::tempdir().expect("a temporary directory");
     for windows in [false, true] {
         assert_eq!(Packager::find(&search_in(windows, empty.path())), None);
-        let refused = MsixPlan::try_new(
+        let refused = Plan::try_new(
             declared(&project(project_dir.path(), ""), windows, &|_| None),
             &Declarations::default(),
             output.path(),
             &search_in(windows, empty.path()),
         );
-        let Err(BuildError::Msix(error @ MsixError::NoPackager)) = refused else {
+        let Err(BuildError::Msix(error @ Error::NoPackager)) = refused else {
             panic!("no packager: {refused:?}");
         };
         let message = error.to_string();
@@ -637,7 +632,7 @@ fn the_plan_refuses_what_the_project_decides() {
     let project_dir = tempfile::tempdir().expect("a temporary directory");
     let output = tempfile::tempdir().expect("a temporary directory");
     let plan = |output: &Path| {
-        MsixPlan::try_new(
+        Plan::try_new(
             declared(&project(project_dir.path(), ""), false, &|_| None),
             &Declarations::default(),
             output,
@@ -651,7 +646,7 @@ fn the_plan_refuses_what_the_project_decides() {
     std::fs::write(foreign.join("mine.txt"), b"mine").expect("a file of its own");
     assert!(matches!(
         plan(output.path()),
-        Err(BuildError::Msix(MsixError::LayoutNotOurs { .. }))
+        Err(BuildError::Msix(Error::LayoutNotOurs { .. }))
     ));
     assert!(foreign.join("mine.txt").is_file());
 
@@ -661,7 +656,7 @@ fn the_plan_refuses_what_the_project_decides() {
     std::fs::write(own.join("StoreLogo.png"), b"GIF89a").expect("a logo");
     assert!(matches!(
         plan(other_output.path()),
-        Err(BuildError::Msix(MsixError::Logo { .. }))
+        Err(BuildError::Msix(Error::Logo { .. }))
     ));
 }
 
@@ -771,7 +766,7 @@ fn makemsix_on_path_packs_the_layout() {
     let output = tempfile::tempdir().expect("a temporary directory");
     let search = search_in(false, bin.path());
     assert_eq!(Packager::find(&search), Some(Packager::MakeMsix(script)));
-    let plan = MsixPlan::try_new(
+    let plan = Plan::try_new(
         declared(&project(project_dir.path(), ""), false, &|_| None),
         &opening_declarations(),
         output.path(),
@@ -843,7 +838,7 @@ fn a_failed_tool_keeps_the_earlier_package() {
         let output = tempfile::tempdir().expect("a temporary directory");
         let final_name = output.path().join("com.example.my-notes_1.4.2.0_x64.msix");
         std::fs::write(&final_name, b"older").expect("an earlier package");
-        let plan = MsixPlan::try_new(
+        let plan = Plan::try_new(
             declared(&project(project_dir.path(), extra), windows, &env),
             &Declarations::default(),
             output.path(),
@@ -997,21 +992,21 @@ fn the_signing_key_is_decided_before_the_build() {
     for (table, refusal) in [
         (
             "[signing.windows]\ncertificate = \"key.pfx\"\n",
-            MsixError::CertificateWithoutPublisher,
+            Error::CertificateWithoutPublisher,
         ),
         (
             "[signing.windows]\nthumbprint = \"0123456789abcdef0123456789abcdef01234567\"\n",
-            MsixError::CertificateWithoutPublisher,
+            Error::CertificateWithoutPublisher,
         ),
         (
             "[signing.windows]\npublisher = \"CN=Example\"\ncertificate = \"key.pfx\"\n\
              thumbprint = \"0123456789abcdef0123456789abcdef01234567\"\n",
-            MsixError::CertificateAndThumbprint,
+            Error::CertificateAndThumbprint,
         ),
         (
             "[signing.windows]\npublisher = \"CN=Example\"\n\
              timestamp_url = \"http://timestamp.example.com\"\n",
-            MsixError::TimestampWithoutKey,
+            Error::TimestampWithoutKey,
         ),
     ] {
         assert_eq!(resolve(table, true, &password), Err(refusal), "{table}");
@@ -1019,13 +1014,13 @@ fn the_signing_key_is_decided_before_the_build() {
     for table in [PFX, STORE] {
         assert_eq!(
             resolve(table, false, &password),
-            Err(MsixError::SigningNeedsWindows)
+            Err(Error::SigningNeedsWindows)
         );
     }
-    assert_eq!(resolve(PFX, true, &none), Err(MsixError::PasswordUnset));
+    assert_eq!(resolve(PFX, true, &none), Err(Error::PasswordUnset));
     assert_eq!(
         resolve(PFX, true, &empty_password),
-        Err(MsixError::PasswordUnset)
+        Err(Error::PasswordUnset)
     );
     let from_file = resolve(PFX, true, &password)
         .expect("a signer")
@@ -1050,7 +1045,7 @@ fn the_signing_key_is_decided_before_the_build() {
             true,
             &password
         ),
-        Err(MsixError::CertificateMissing {
+        Err(Error::CertificateMissing {
             certificate: dir.path().join("gone.pfx")
         })
     );
@@ -1078,7 +1073,7 @@ fn the_signing_key_is_decided_before_the_build() {
         &password,
     );
     assert!(
-        matches!(refused, Err(MsixError::SigningNeedsWindows)),
+        matches!(refused, Err(Error::SigningNeedsWindows)),
         "{refused:?}"
     );
 }

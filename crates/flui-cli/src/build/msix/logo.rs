@@ -4,7 +4,7 @@
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
-use super::MsixError;
+use super::Error;
 
 /// The directory of the layout, and of the project's `platforms/windows`,
 /// that holds the logos.
@@ -88,10 +88,10 @@ pub(crate) fn project_logo_dir(project_dir: &Path) -> PathBuf {
 ///
 /// # Errors
 ///
-/// [`MsixError::Logo`] for a project logo that is not a file, is larger than
+/// [`Error::Logo`] for a project logo that is not a file, is larger than
 /// 1 MiB, cannot be read, or does not start with a PNG's signature and its
 /// `IHDR` chunk.
-pub(crate) fn read_logos(project_dir: &Path) -> Result<Vec<LogoFile>, MsixError> {
+pub(crate) fn read_logos(project_dir: &Path) -> Result<Vec<LogoFile>, Error> {
     Logo::ALL
         .into_iter()
         .map(|logo| {
@@ -113,8 +113,8 @@ pub(crate) fn read_logos(project_dir: &Path) -> Result<Vec<LogoFile>, MsixError>
 }
 
 /// The checked bytes of the logo at `path`; `None` when there is none.
-fn read_project_logo(path: &Path) -> Result<Option<Vec<u8>>, MsixError> {
-    let refuse = |reason: String| MsixError::Logo {
+fn read_project_logo(path: &Path) -> Result<Option<Vec<u8>>, Error> {
+    let refuse = |reason: String| Error::Logo {
         path: path.to_path_buf(),
         reason,
     };

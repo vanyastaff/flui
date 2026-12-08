@@ -23,7 +23,8 @@ pub(crate) struct ToolSearch {
     pub(crate) windows: bool,
     /// The host's `PATH`.
     pub(crate) path: Option<OsString>,
-    /// `%ProgramFiles(x86)%`, read only on a Windows host.
+    /// `%ProgramFiles(x86)%`, read only on a Windows host: another host
+    /// has no Windows SDK to find under it.
     pub(crate) program_files_x86: Option<OsString>,
     /// The host's architecture, which picks the SDK's `bin` directory.
     pub(crate) host_architecture: Architecture,
@@ -36,7 +37,11 @@ impl ToolSearch {
         Self {
             windows: cfg!(windows),
             path: std::env::var_os("PATH"),
-            program_files_x86: std::env::var_os("ProgramFiles(x86)"),
+            program_files_x86: if cfg!(windows) {
+                std::env::var_os("ProgramFiles(x86)")
+            } else {
+                None
+            },
             host_architecture: match std::env::consts::ARCH {
                 "aarch64" => Architecture::Arm64,
                 "x86" => Architecture::X86,
@@ -124,15 +129,13 @@ impl Packager {
     /// The arguments that pack `layout` into `package`, replacing it.
     #[must_use]
     pub(crate) fn args(&self, layout: &Path, package: &Path) -> Vec<OsString> {
-        let mut args: Vec<OsString> = match self {
-            Self::MakeAppx(_) => vec!["pack".into(), "/o".into(), "/d".into()],
-            Self::MakeMsix(_) => vec!["pack".into(), "-d".into()],
+        let (leading, package_flag): (&[&str], &str) = match self {
+            Self::MakeAppx(_) => (&["pack", "/o", "/d"], "/p"),
+            Self::MakeMsix(_) => (&["pack", "-d"], "-p"),
         };
+        let mut args: Vec<OsString> = leading.iter().map(OsString::from).collect();
         args.push(layout.as_os_str().to_owned());
-        args.push(match self {
-            Self::MakeAppx(_) => "/p".into(),
-            Self::MakeMsix(_) => "-p".into(),
-        });
+        args.push(OsString::from(package_flag));
         args.push(package.as_os_str().to_owned());
         args
     }

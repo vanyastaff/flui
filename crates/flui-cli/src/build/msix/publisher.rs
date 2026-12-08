@@ -3,7 +3,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::MsixError;
+use super::Error;
 use crate::build::util::xml::is_xml_name_text;
 
 /// The most characters a publisher holds.
@@ -58,10 +58,10 @@ impl Publisher {
     ///
     /// # Errors
     ///
-    /// [`MsixError::Publisher`] naming the rule it breaks.
-    pub(crate) fn try_new(publisher: impl Into<String>) -> Result<Self, MsixError> {
+    /// [`Error::Publisher`] naming the rule it breaks.
+    pub(crate) fn try_new(publisher: impl Into<String>) -> Result<Self, Error> {
         let name = publisher.into();
-        let refuse = |reason: String| MsixError::Publisher {
+        let refuse = |reason: String| Error::Publisher {
             publisher: name.escape_debug().to_string(),
             reason,
         };

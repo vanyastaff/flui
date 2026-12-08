@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use super::MsixError;
+use super::Error;
 use super::publisher::Publisher;
 
 /// The environment variable holding a `.pfx` certificate's password.
@@ -176,34 +176,34 @@ impl Signer {
         project_dir: &Path,
         windows_host: bool,
         env: &dyn Fn(&str) -> Option<OsString>,
-    ) -> Result<Option<Self>, MsixError> {
+    ) -> Result<Option<Self>, Error> {
         let Some(signing) = signing else {
             return Ok(None);
         };
         let named = match (&signing.certificate, &signing.thumbprint) {
-            (Some(_), Some(_)) => return Err(MsixError::CertificateAndThumbprint),
+            (Some(_), Some(_)) => return Err(Error::CertificateAndThumbprint),
             (None, None) if signing.timestamp_url.is_some() => {
-                return Err(MsixError::TimestampWithoutKey);
+                return Err(Error::TimestampWithoutKey);
             }
             (None, None) => return Ok(None),
             (Some(certificate), None) => NamedKey::File(certificate),
             (None, Some(thumbprint)) => NamedKey::Store(thumbprint),
         };
         if signing.publisher.is_none() {
-            return Err(MsixError::CertificateWithoutPublisher);
+            return Err(Error::CertificateWithoutPublisher);
         }
         if !windows_host {
-            return Err(MsixError::SigningNeedsWindows);
+            return Err(Error::SigningNeedsWindows);
         }
         let key = match named {
             NamedKey::File(certificate) => {
                 let certificate = project_dir.join(certificate);
                 if !certificate.is_file() {
-                    return Err(MsixError::CertificateMissing { certificate });
+                    return Err(Error::CertificateMissing { certificate });
                 }
                 let password = env(CERTIFICATE_PASSWORD_ENV)
                     .filter(|password| !password.is_empty())
-                    .ok_or(MsixError::PasswordUnset)?;
+                    .ok_or(Error::PasswordUnset)?;
                 SigningKey::File {
                     certificate,
                     password: Password(password),
@@ -229,13 +229,13 @@ impl Signer {
     /// password replaced by the name of the variable that holds it, for a
     /// message.
     pub(super) fn signtool_args(&self, package: &Path) -> (Vec<OsString>, Vec<OsString>) {
-        let mut args: Vec<OsString> = vec!["sign".into(), "/fd".into(), "SHA256".into()];
+        let mut args: Vec<OsString> = ["sign", "/fd", "SHA256"].map(OsString::from).to_vec();
         if let Some(timestamp) = &self.timestamp {
             args.extend([
-                "/tr".into(),
+                OsString::from("/tr"),
                 OsString::from(&timestamp.0),
-                "/td".into(),
-                "SHA256".into(),
+                OsString::from("/td"),
+                OsString::from("SHA256"),
             ]);
         }
         let mut shown = args.clone();
@@ -245,14 +245,18 @@ impl Signer {
                 password,
             } => {
                 for list in [&mut args, &mut shown] {
-                    list.extend(["/f".into(), certificate.as_os_str().to_owned(), "/p".into()]);
+                    list.extend([
+                        OsString::from("/f"),
+                        certificate.as_os_str().to_owned(),
+                        OsString::from("/p"),
+                    ]);
                 }
                 args.push(password.0.clone());
-                shown.push(format!("%{CERTIFICATE_PASSWORD_ENV}%").into());
+                shown.push(OsString::from(format!("%{CERTIFICATE_PASSWORD_ENV}%")));
             }
             SigningKey::Store(thumbprint) => {
                 for list in [&mut args, &mut shown] {
-                    list.extend(["/sha1".into(), OsString::from(&thumbprint.0)]);
+                    list.extend([OsString::from("/sha1"), OsString::from(&thumbprint.0)]);
                 }
             }
         }

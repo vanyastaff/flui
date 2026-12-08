@@ -1,6 +1,6 @@
 use crate::BuildTarget;
 use crate::build::error::BuildError;
-use crate::build::msix::{DeclaredPackage, Logo, LogoSource, MsixError, MsixPlan, ToolSearch};
+use crate::build::msix::{self, DeclaredPackage, Logo, LogoSource, ToolSearch};
 use crate::build::platform::{BuildUnit as CargoBuildUnit, BuilderContext};
 use crate::build::{
     AndroidBuilder, AppBundle, BuilderContextBuilder, DesktopBuilder, IosBuilder, Platform,
@@ -748,10 +748,10 @@ fn build_specific_platform(
 /// whose `flui.toml` the build syncs and whose assets it packages, for
 /// `triple`: every refusal the project or the host decides, made before
 /// anything compiles. Says so when it will be a test package.
-fn msix_plan(ctx: &BuilderContext, triple: &str) -> CliResult<MsixPlan> {
+fn msix_plan(ctx: &BuilderContext, triple: &str) -> CliResult<msix::Plan> {
     let root = &ctx.workspace_root;
     let project = crate::config::project_at(root)?
-        .ok_or_else(|| BuildError::from(MsixError::NoProject { dir: root.clone() }))?;
+        .ok_or_else(|| BuildError::from(msix::Error::NoProject { dir: root.clone() }))?;
     let search = ToolSearch::of_this_host();
     let declared =
         DeclaredPackage::try_new(&project, ctx.profile, triple, search.windows, &|name| {
@@ -760,7 +760,7 @@ fn msix_plan(ctx: &BuilderContext, triple: &str) -> CliResult<MsixPlan> {
         .map_err(BuildError::from)?;
     let test_package = declared.identity().is_test_package();
     let declarations = block_on(DesktopBuilder::declarations_before_build(ctx, triple))?;
-    let plan = MsixPlan::try_new(declared, &declarations, &ctx.output_dir, &search)?;
+    let plan = msix::Plan::try_new(declared, &declarations, &ctx.output_dir, &search)?;
     if test_package {
         ui::remark(
             "No [signing.windows] publisher in flui.toml: the MSIX package is a test package, \
