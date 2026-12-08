@@ -12,24 +12,28 @@
 //! over as it grows. wasm32 has no thread to build on, and there the frame
 //! builds what it draws with.
 //!
-//! Nothing is shared between the two threads but the device: orders go down
-//! one channel and what was built comes back on another, so the frame's
-//! thread takes what is ready without waiting, and waits only for a set its
-//! own frame cannot draw without.
+//! Pipelines cross between the two threads by value: orders go down one
+//! channel and what was built comes back on another, so the frame's thread
+//! takes what is ready without waiting, and waits only for a set its own
+//! frame cannot draw without. What the threads share is the device, its
+//! domain's loss flag, which the worker reads before each deferred pipeline
+//! and each save, and the storage the pipeline cache is saved to.
 //!
 //! An order names what the worker answers it with ([`WarmupStart`]), and the
-//! worker answers every order that way whatever it already holds. So what
-//! the context waits for is what it asked for: the two sides keep no
-//! separate account of what is owed that could disagree.
+//! worker answers every order that way whatever it already holds. What to
+//! order is the context's to decide, each time from what it holds and what
+//! is on its way to it ([`PipelineWarmup::owes`]): the worker keeps every
+//! set it built, so a context that lost one orders it again and is
+//! answered with it.
 
 use std::{collections::VecDeque, sync::Arc, sync::mpsc};
 
-use flui_foundation::panic::{FirstPanic, discard_payload, payload_text};
+use flui_foundation::panic::{FirstPanic, discard_payload};
 
 use crate::{
     device::domain::DeviceDomain,
     pipelines::{
-        PipelineDevice, WarmupScope,
+        PipelineDevice, WarmupScope, discard_logged,
         set::{DeferredPipeline, PipelineLibrary, PipelineSet},
         store::PipelineStore,
     },
@@ -54,6 +58,10 @@ struct Order {
     start: WarmupStart,
     #[cfg(test)]
     panics: bool,
+    /// The last sender of the orders, which the worker drops as it starts
+    /// this order's set: the context going while a set is built.
+    #[cfg(test)]
+    closes: Option<mpsc::Sender<Order>>,
 }
 
 /// What the worker hands back.
@@ -91,12 +99,14 @@ pub(crate) struct PipelineWarmup {
     orders: Option<mpsc::Sender<Order>>,
     built: mpsc::Receiver<Warmed>,
     worker: Option<std::thread::JoinHandle<()>>,
-    /// The formats a [`WarmupStart::Set`] order asked for and no hand-over
+    /// The formats whose set an order asked for (a [`WarmupStart::Set`], or
+    /// the format a [`WarmupStart::Library`] is made over) and no hand-over
     /// has brought yet.
     owed: Vec<wgpu::TextureFormat>,
     /// Whether a [`WarmupStart::Library`] order is not yet answered.
     owes_library: bool,
-    /// The scope each format was ordered with, so an order is given once.
+    /// The widest scope each format was ordered with: what the worker holds
+    /// or is building, whatever the context has kept of it.
     ordered: Vec<(wgpu::TextureFormat, WarmupScope)>,
     /// How many orders the worker was given, and how many it has reported
     /// built.
@@ -147,30 +157,23 @@ impl PipelineWarmup {
     }
 
     /// Orders `format` built to `scope`, answered as `start` says, and
-    /// answers whether the worker was given the order. A format already
-    /// ordered to that scope or a wider one is not ordered again, and a
-    /// worker that has ended takes none: the next [`Self::poll`] or
-    /// [`Self::wait`] finds that out.
+    /// answers whether the worker was given the order. Whether there is
+    /// anything to order is the context's to decide, from what it holds
+    /// ([`Self::covers`], [`Self::owes`]). A worker that has ended takes no
+    /// order: the next [`Self::poll`] or [`Self::wait`] finds that out.
     pub(crate) fn order(
         &mut self,
         format: wgpu::TextureFormat,
         scope: WarmupScope,
         start: WarmupStart,
     ) -> bool {
-        match self
-            .ordered
-            .iter_mut()
-            .find(|(ordered, _)| *ordered == format)
-        {
-            Some((_, reached)) if *reached >= scope => return false,
-            Some((_, reached)) => *reached = scope,
-            None => self.ordered.push((format, scope)),
-        }
         let Some(orders) = self.orders.as_ref() else {
             return false;
         };
         let (owes_library, owes_set) = match &start {
-            WarmupStart::Library => (true, false),
+            // A library is owed with its format's set, so a frame of
+            // another format does not take an older hand-over for it.
+            WarmupStart::Library => (true, true),
             WarmupStart::Set => (false, true),
             WarmupStart::Held(_) => (false, false),
         };
@@ -180,6 +183,8 @@ impl PipelineWarmup {
             start,
             #[cfg(test)]
             panics: std::mem::take(&mut self.panic_in_next_order),
+            #[cfg(test)]
+            closes: None,
         };
         if orders.send(order).is_err() {
             return false;
@@ -187,6 +192,14 @@ impl PipelineWarmup {
         #[cfg(test)]
         {
             self.sent += 1;
+        }
+        match self
+            .ordered
+            .iter_mut()
+            .find(|(ordered, _)| *ordered == format)
+        {
+            Some((_, reached)) => *reached = (*reached).max(scope),
+            None => self.ordered.push((format, scope)),
         }
         self.owes_library |= owes_library;
         if owes_set && !self.owed.contains(&format) {
@@ -234,15 +247,9 @@ impl PipelineWarmup {
             Err(mpsc::TryRecvError::Empty) => None,
             Err(mpsc::TryRecvError::Disconnected) => {
                 if let Some(payload) = self.ended() {
-                    // The text is copied and the payload discarded before
-                    // the event: a subscriber is user code too.
-                    let text = payload_text(&*payload)
-                        .unwrap_or("<non-text payload>")
-                        .to_owned();
-                    discard_payload(payload);
-                    tracing::error!(
-                        panic = text,
-                        "the pipeline warm-up panicked; frames build the pipelines it had not reached"
+                    discard_logged(
+                        payload,
+                        "the pipeline warm-up panicked; frames build the pipelines it had not reached",
                     );
                 }
                 None
@@ -397,6 +404,8 @@ fn work(
                 taken += 1;
                 assert!(!order.panics, "injected panic in a pipeline warm-up");
             }
+            #[cfg(test)]
+            let closes = order.closes;
             // A pipeline a frame built since the last save reaches the
             // stored cache with this order.
             unsaved = true;
@@ -419,6 +428,8 @@ fn work(
                     sets.len() - 1
                 }
                 (None, None) => {
+                    #[cfg(test)]
+                    drop(closes);
                     sets.push((order.format, PipelineSet::new(gpu, order.format)));
                     // The context may have gone while the set was built.
                     if !take_orders(orders, &mut waiting) {
@@ -500,22 +511,7 @@ fn save(domain: &DeviceDomain, store: Option<&PipelineStore>) {
     let mut caught = FirstPanic::new();
     caught.contain(|| store.save());
     if let Some(payload) = caught.into_payload() {
-        // The text is copied and the payload discarded before the event: a
-        // subscriber is user code too, and its panic would end the worker.
-        let text = payload_text(&*payload)
-            .unwrap_or("<non-text payload>")
-            .to_owned();
-        discard_payload(payload);
-        let mut logged = FirstPanic::new();
-        logged.contain(|| {
-            tracing::error!(
-                panic = text,
-                "the storage panicked saving the pipeline cache"
-            );
-        });
-        if let Some(payload) = logged.into_payload() {
-            discard_payload(payload);
-        }
+        discard_logged(payload, "the storage panicked saving the pipeline cache");
     }
 }
 
@@ -629,9 +625,10 @@ mod tests {
             return;
         };
         assert!(warmup.order(FORMAT, WarmupScope::FirstFrame, WarmupStart::Library));
+        assert!(warmup.covers(FORMAT, WarmupScope::FirstFrame));
         assert!(
-            !warmup.order(FORMAT, WarmupScope::FirstFrame, WarmupStart::Set),
-            "a scope already ordered is not ordered again"
+            !warmup.covers(FORMAT, WarmupScope::EveryKey),
+            "the first set alone is ordered"
         );
         let Some(Warmed::Library(mut library)) = warmup.wait() else {
             panic!("the worker hands the library over first");
@@ -757,6 +754,7 @@ mod tests {
                     scope: WarmupScope::EveryKey,
                     start,
                     panics: false,
+                    closes: None,
                 })
                 .expect("the channel is open");
         }
@@ -766,6 +764,74 @@ mod tests {
             built.try_recv().is_err(),
             "the worker built nothing for a context that had gone"
         );
+    }
+
+    /// A context that goes while the worker builds a set gets no answer and
+    /// no save for it: the worker looks at its orders again once the set is
+    /// built, before it hands anything over.
+    ///
+    /// Red-check: drop the look at the orders that follows `PipelineSet::new`
+    /// in `work` and the library is handed over to nobody.
+    #[test]
+    fn a_context_that_goes_while_a_set_is_built_is_handed_nothing() {
+        let Some(domain) = domain_or_skip("warm-up closed under a set") else {
+            return;
+        };
+        let (orders, taken) = mpsc::channel();
+        let (hand_over, built) = mpsc::channel();
+        let last = orders.clone();
+        orders
+            .send(Order {
+                format: FORMAT,
+                scope: WarmupScope::EveryKey,
+                start: WarmupStart::Library,
+                panics: false,
+                // The worker drops the last sender as it starts the set.
+                closes: Some(last),
+            })
+            .expect("the channel is open");
+        drop(orders);
+        super::work(&domain, None, &taken, &hand_over);
+        assert!(
+            built.try_recv().is_err(),
+            "the set built for a context that had gone is handed to nobody"
+        );
+    }
+
+    /// A library is owed together with the set of the format it was ordered
+    /// for, so a frame of that format keeps waiting while older hand-overs
+    /// of another format arrive, and stops once its own library is taken.
+    ///
+    /// Red-check: record no format for a `WarmupStart::Library` order in
+    /// `PipelineWarmup::order` and the second format is owed nothing.
+    #[test]
+    fn a_library_is_owed_with_the_set_of_its_format() {
+        let Some((mut warmup, _domain)) = warmup_or_skip("warm-up library owed") else {
+            return;
+        };
+        assert!(warmup.order(FORMAT, WarmupScope::EveryKey, WarmupStart::Library));
+        assert!(warmup.owes(FORMAT), "the library is made over this format");
+        assert!(matches!(warmup.wait(), Some(Warmed::Library(_))));
+        // The first format's grown sets wait to be taken, and the context
+        // loses its library.
+        warmup.settle();
+        assert!(warmup.order(SECOND, WarmupScope::FirstFrame, WarmupStart::Library));
+        let mut older = 0;
+        loop {
+            assert!(warmup.owes(SECOND), "nothing of the second format came yet");
+            match warmup.wait() {
+                Some(Warmed::Library(library)) => {
+                    assert!(library.has(SECOND));
+                    break;
+                }
+                Some(Warmed::Set(FORMAT, _)) => older += 1,
+                Some(Warmed::Settled(_)) => {}
+                Some(Warmed::Set(..)) | None => panic!("the second order asks for a library"),
+            }
+        }
+        assert!(older > 0, "the first format's hand-overs came ahead of it");
+        assert!(!warmup.owes(SECOND));
+        assert!(!warmup.owes_library());
     }
 
     /// A device lost before a key space is built ends the list: the worker

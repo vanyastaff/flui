@@ -265,7 +265,8 @@ pub(crate) struct PipelineSet {
     // a tile-safe non-SrcOver mode (e.g. Plus, DstOver, Xor, DstOut).
     //
     // SrcOver uses `instanced_texture_premul` (pre-baked); other tile-safe
-    // modes are created on first use and cached here.  Only 6 variants exist.
+    // fixed-function modes are built by the pipeline worker for a window's
+    // format (ADR-0420 §2), or by the frame that first draws with one.
     /// Shared layout for the SSAA tile composite pipelines.
     ///
     /// Stored at construction so that on-demand pipeline creation in
@@ -356,7 +357,7 @@ impl PipelineSet {
     }
 
     /// Builds `program`'s `SrcOver` pipeline ahead of the frame that draws
-    /// with it, so that frame builds none (ADR-0420 §3).
+    /// with it, so that frame builds none (ADR-0420 §1).
     ///
     /// # Errors
     /// [`Error::InvalidFragmentShader`](crate::error::Error::InvalidFragmentShader)
@@ -1466,17 +1467,8 @@ impl PipelineLibrary {
         format: wgpu::TextureFormat,
     ) -> Self {
         let set = PipelineSet::on_frame(device, cache, format);
-        Self::over_on_frame(device, cache, format, set)
-    }
-
-    /// A library over `set`, made by the frame that draws with it: the
-    /// downsampler counts as that frame's build, beside what `set` counted.
-    pub(crate) fn over_on_frame(
-        device: &wgpu::Device,
-        cache: Option<&wgpu::PipelineCache>,
-        format: wgpu::TextureFormat,
-        set: PipelineSet,
-    ) -> Self {
+        // The downsampler counts as the frame's build, beside what `set`
+        // counted.
         let mipmaps = Cell::new(0);
         let library = Self::over(
             PipelineDevice::on_frame(device, cache, &mipmaps),
@@ -2335,23 +2327,17 @@ mod tests {
         assert_eq!(library.take_pipeline_builds(), 0);
     }
 
-    /// A library a frame makes over a set a warm-up built reports the
-    /// downsampler it builds and nothing of the set.
+    /// A library a frame builds reports the whole set and the downsampler.
     ///
-    /// Red-check: make the library in `PipelineLibrary::over_on_frame`
-    /// through `PipelineDevice::ahead` and the frame reports no build.
+    /// Red-check: make the library in `PipelineLibrary::on_frame` through
+    /// `PipelineDevice::ahead` and the frame reports one build fewer.
     #[test]
-    fn a_library_made_on_a_frame_over_a_warmed_set_reports_its_downsampler() {
+    fn a_library_a_frame_builds_reports_its_set_and_its_downsampler() {
         let Some((device, _queue)) =
-            crate::tests::support::try_test_device_and_queue("library over a warmed set")
+            crate::tests::support::try_test_device_and_queue("library built on a frame")
         else {
             return;
         };
-        let mut grown = PipelineSet::new(PipelineDevice::uncached(&device), FORMAT);
-        assert!(build_every_deferred(&mut grown, &device) > 0);
-        let library = PipelineLibrary::over_on_frame(&device, None, FORMAT, grown);
-        assert_eq!(library.take_pipeline_builds(), 1);
-
         let built = PipelineLibrary::on_frame(&device, None, FORMAT);
         assert_eq!(
             built.take_pipeline_builds(),

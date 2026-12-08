@@ -22,13 +22,13 @@ pub(super) struct TransformPipeline {
 }
 
 impl SurfaceBlitter {
-    pub(super) fn transform_pipeline(&mut self, format: wgpu::TextureFormat) -> &TransformPipeline {
+    pub(super) fn transform_pipeline(
+        &mut self,
+        format: wgpu::TextureFormat,
+        asked: super::Asked,
+    ) -> &TransformPipeline {
         let device = &self.device;
-        let gpu = crate::pipelines::PipelineDevice::on_frame(
-            device,
-            self.driver_cache.as_ref(),
-            &self.demanded,
-        );
+        let gpu = super::creator(device, self.driver_cache.as_ref(), &self.demanded, asked);
         self.transform_pipelines.entry(format).or_insert_with(|| {
             tracing::debug!(?format, "Creating colour-converting presentation pipeline");
             let bind_group_layout =
@@ -163,7 +163,7 @@ impl SurfaceBlitter {
         })?;
         let queue = Arc::clone(self.domain.queue());
         let device = Arc::clone(&self.device);
-        let blit = self.transform_pipeline(surface_format);
+        let blit = self.transform_pipeline(surface_format, super::Asked::ByFrame);
         // Written ahead of the frame's submission, and a frame has one blit.
         queue.write_buffer(
             &blit.params,

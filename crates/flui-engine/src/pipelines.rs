@@ -112,3 +112,21 @@ pub(crate) enum WarmupScope {
     /// window builds one.
     EveryKey,
 }
+/// Logs a caught panic that nobody resumes and discards its payload.
+///
+/// The text is copied and the payload discarded before the event, and the
+/// event is contained: a subscriber is user code, and its panic here would
+/// become the caller's, whose work the first panic was kept away from.
+pub(crate) fn discard_logged(payload: Box<dyn std::any::Any + Send>, what: &'static str) {
+    use flui_foundation::panic::{FirstPanic, discard_payload, payload_text};
+
+    let text = payload_text(&*payload)
+        .unwrap_or("<non-text payload>")
+        .to_owned();
+    discard_payload(payload);
+    let mut logged = FirstPanic::new();
+    logged.contain(|| tracing::error!(panic = text, "{what}"));
+    if let Some(payload) = logged.into_payload() {
+        discard_payload(payload);
+    }
+}

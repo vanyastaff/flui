@@ -18,7 +18,6 @@
 use flui_painting::paint::BlendMode;
 use flui_painting::styling::Color;
 
-pub(crate) use crate::pipelines::variants::PORTER_DUFF_MODES;
 use crate::pipelines::variants::blend_state_for;
 
 /// Byte tolerance per channel, absorbing `Rgba8Unorm` quantisation and the

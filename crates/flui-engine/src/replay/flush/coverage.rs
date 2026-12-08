@@ -7,14 +7,13 @@ use crate::{
     frame::RenderTarget,
     pipelines::effects::GradientKind,
     pipelines::set::PipelineSet,
+    pipelines::variants::needs_portable,
     record::command_ir::{DrawRun, DrawSegment, RecordedRun, ScissorRect},
     replay::portable_coverage::PreparedCoverage,
     resources::GpuResources,
 };
 use flui_painting::paint::BlendMode;
 use std::sync::Arc;
-
-pub(super) use crate::pipelines::variants::needs_portable;
 
 // Decoded image pipelines have one color output. Even on dual-source devices,
 // destination-sensitive image coverage uses the shared portable compositor.

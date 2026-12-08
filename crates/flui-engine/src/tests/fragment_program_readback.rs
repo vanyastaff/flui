@@ -120,7 +120,7 @@ fn image_shader_and_fragment_program_precompile_and_read_back() {
         "bounded `for` loop fragment program accumulates 4 * 0.25 = 1.0 green"
     );
 
-    // 3. With `precompile_fragment_program`, drawing incurs 0 mid-frame pipeline builds,
+    // 3. With `precompile_fragment_program`, the program's draw builds no pipeline,
     //    and both `Shader::Fragment` (top half) and `Shader::Image` (bottom half) read back.
     let custom_prog = FragmentProgram::try_new(
         "uv_tint_shader",

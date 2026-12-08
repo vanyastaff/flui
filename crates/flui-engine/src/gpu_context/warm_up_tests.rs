@@ -289,6 +289,10 @@ fn builds_of(context: &mut GpuContext, slot: SlotId, scene: &Scene) -> u32 {
 const FIRST_SET_PIPELINES: u32 = 33;
 const DEFERRED_PIPELINES: u32 = 111;
 const SCENE3D_PIPELINES: u32 = 12;
+/// The pipelines a set leaves to first use on a device that blends from one
+/// source: the 21 gradient pipelines of the seven replacing and masking
+/// modes are not built there, since those draws are isolated.
+const ONE_SOURCE_DEFERRED_PIPELINES: u32 = DEFERRED_PIPELINES - 21;
 
 /// Once a format's whole key space is warmed, the first frame that draws
 /// through every cache of the set builds no pipeline: clips, gradients,
@@ -474,27 +478,170 @@ fn a_worker_panic_fails_no_frame_that_waits_for_nothing() {
     );
 }
 
+/// Loses the context's library as a torn painter whose drop panics does:
+/// the frame of `slot` unwinds, and so does the drop of its painter.
+fn lose_the_library(context: &mut GpuContext, slot: SlotId) {
+    context.panic_in_next_frame();
+    context.panic_in_next_cleanup();
+    let mut caught = flui_foundation::panic::FirstPanic::new();
+    caught.contain(|| context.render(slot, drawn_frame(), &plain_scene(), full()));
+    flui_foundation::panic::discard_payload(
+        caught.into_payload().expect("the frame's panic is resumed"),
+    );
+    assert!(
+        context.painter.is_none() && context.pipelines.is_none(),
+        "the library went with the torn painter"
+    );
+}
+
+/// A library lost with a torn painter comes back from the worker at the
+/// scope its format was ordered to: the next frame orders it, waits for it
+/// and builds nothing, not even a pipeline the first set leaves to first
+/// use, since the worker answers with the set it grew.
+///
+/// Red-check: return from `GpuContext::warm_pipelines` for a format the
+/// worker covers, whatever the context holds, and the frame after the loss
+/// builds a library and the clip's pipeline itself; order nothing in
+/// `GpuContext::take_painter` and it does the same.
+#[test]
+fn a_library_lost_at_a_windows_scope_comes_back_grown_from_the_worker() {
+    let Some((mut context, slot, _mint)) = context_and_slot() else {
+        return;
+    };
+    context.warm_every_key(FORMAT);
+    assert_eq!(builds_of(&mut context, slot, &clipped_scene()), 0);
+    lose_the_library(&mut context, slot);
+
+    assert_eq!(
+        builds_of(&mut context, slot, &clipped_scene()),
+        0,
+        "the worker's library holds the set it grew"
+    );
+    assert_eq!(builds_of(&mut context, slot, &card_scene()), 0);
+    assert!(!context.is_warming_up(), "the frame took what it ordered");
+}
+
+/// After the library is lost, the first frame of another format waits for
+/// its own library, although hand-overs of the first format's grown set
+/// reach it first: those have no library to go into and are left to the
+/// worker, which answers with them when that format's frame orders it.
+///
+/// Red-check: order nothing in `GpuContext::take_painter` and the first
+/// format's frame, whose grown sets found no library to go into, builds
+/// the clip's pipeline itself.
+#[test]
+fn a_frame_waits_for_its_own_library_past_another_formats_grown_sets() {
+    let Some((mut context, rgba, mut mint)) = context_and_slot() else {
+        return;
+    };
+    assert_eq!(builds_of(&mut context, rgba, &plain_scene()), 0);
+    // The first format's grown sets wait to be taken when the library goes.
+    context.warm_every_key(FORMAT);
+    context.painter = None;
+    context.pipelines = None;
+
+    let bgra = mint.mint().expect("a slot id");
+    context
+        .attach_offscreen(bgra, (SIDE, SIDE), wgpu::TextureFormat::Bgra8Unorm)
+        .expect("the second slot attaches");
+    assert_eq!(
+        builds_of(&mut context, bgra, &plain_scene()),
+        0,
+        "the frame waited for the library the attach ordered"
+    );
+    assert_eq!(
+        builds_of(&mut context, rgba, &clipped_scene()),
+        0,
+        "and the first format's frame is answered with its grown set"
+    );
+}
+
+/// On a device that blends from one source the worker's list is shorter by
+/// the gradient pipelines of the modes that device draws isolated, and it
+/// is still every pipeline a frame can ask for: warmed, the frames through
+/// every cache build none, and unwarmed they build exactly that list.
+///
+/// Red-check: list `DeferredPipeline::GradientIsolation` in
+/// `PipelineSet::deferred` only for a device that blends from two sources
+/// and the warmed frame builds the pipelines this device isolates its
+/// gradients with.
+#[test]
+fn a_one_source_devices_key_space_is_every_pipeline_its_frames_ask_for() {
+    let Some(two_source) = context_or_skip() else {
+        return;
+    };
+    let one_source = || {
+        let mut context = pollster::block_on(two_source.twin(wgpu::Features::empty()))
+            .expect("the adapter gives a second device");
+        let slot = SlotMint::default().mint().expect("a slot id");
+        context
+            .attach_offscreen(slot, (SIDE, SIDE), FORMAT)
+            .expect("the slot attaches");
+        (context, slot)
+    };
+    let program = program();
+
+    let (mut warmed, slot) = one_source();
+    assert!(
+        !warmed
+            .domain
+            .device()
+            .features()
+            .contains(wgpu::Features::DUAL_SOURCE_BLENDING)
+    );
+    warmed.warm_every_key(FORMAT);
+    warmed
+        .precompile_fragment_program(&program)
+        .expect("the program compiles");
+    assert_eq!(
+        builds_of(&mut warmed, slot, &every_cache_scene(&program)),
+        0
+    );
+    assert_eq!(builds_of(&mut warmed, slot, &card_scene()), 0);
+
+    let (mut cold, slot) = one_source();
+    let unwarmed = builds_of(&mut cold, slot, &every_cache_scene(&program));
+    let cards = builds_of(&mut cold, slot, &card_scene());
+    assert_eq!(
+        unwarmed + cards,
+        ONE_SOURCE_DEFERRED_PIPELINES + 1,
+        "the unwarmed frames build the one-source list, and the program"
+    );
+}
+
 /// A lost device is ordered no pipelines: it refuses every create, and the
-/// device that replaces it orders its own when the context is rebuilt.
+/// device that replaces it orders its own when the context is rebuilt. Nor
+/// is a device still being installed, whose request is joined by no worker
+/// start: no worker names a pipeline while another thread creates a device.
 ///
 /// Red-check: drop the `is_lost` test from `GpuContext::warm_pipelines` and
-/// a worker starts on the lost device and owes its slot a set.
+/// a worker starts on the lost device and owes its slot a set; drop the
+/// `rebuilding` test and one starts on the device under installation.
 #[test]
 fn a_lost_device_is_ordered_no_pipelines() {
-    let Some((mut context, _slot, _mint)) = context_and_slot() else {
+    let Some((mut context, slot, _mint)) = context_and_slot() else {
         return;
     };
     context.join_warmup();
+    context.rebuilding = true;
+    context.warm_pipelines(wgpu::TextureFormat::Bgra8Unorm, WarmupScope::EveryKey);
+    context.warm_slot(slot);
+    assert!(
+        context.warmup.is_none(),
+        "no worker starts while a device is being installed"
+    );
+    context.rebuilding = false;
     context.domain.mark_lost();
     context.warm_pipelines(wgpu::TextureFormat::Bgra8Unorm, WarmupScope::EveryKey);
+    context.warm_slot(slot);
     assert!(
         context.warmup.is_none(),
         "no worker starts on a device that creates nothing"
     );
 }
 
-/// A library no warm-up built is the frame's own work, and the frame
-/// reports every pipeline of it.
+/// Where no worker answers (the OS refused its thread), the library is the
+/// frame's own work, and the frame reports every pipeline of it.
 ///
 /// Red-check: build the library in `GpuContext::take_painter` through
 /// `PipelineDevice::ahead` and the frame reports none.
@@ -503,8 +650,9 @@ fn a_frame_that_builds_its_own_library_reports_every_pipeline_of_it() {
     let Some((mut context, slot, _mint)) = context_and_slot() else {
         return;
     };
-    // The worker's library goes with the worker.
+    // The worker's library goes with the worker, and no other starts.
     context.join_warmup();
+    context.refuse_worker_thread();
     assert_eq!(
         builds_of(&mut context, slot, &plain_scene()),
         FIRST_SET_PIPELINES + 1,
