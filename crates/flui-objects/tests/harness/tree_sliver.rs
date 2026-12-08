@@ -28,7 +28,7 @@ use flui_objects::{
 use flui_rendering::constraints::{AxisDirection, BoxConstraints};
 use flui_rendering::parent_data::SliverMultiBoxAdaptorParentData;
 use flui_rendering::testing::{
-    FrameRun, ParentDataSeed, Probe, RenderTester, TreeNode, box_node, sliver_node,
+    FrameRun, ParentDataSeed, Probe, RenderTester, TreeNode, box_node, inspect, sliver_node,
 };
 use flui_rendering::traits::RenderSliver;
 use flui_rendering::view::ScrollPosition;
@@ -647,7 +647,8 @@ pub(super) fn harness_tree_sliver_reveal_clip_holds_under_a_scroll_offset() {
 
 /// A quarter-revealed block of two 50 px rows hides 75: a1 lies at -25..25 and a2 at 25..75,
 /// cut to 50..75. A tap on a1's rectangle reaches A, never a1, and a1 is not published; a tap
-/// inside the clip reaches a2, and one below it reaches B.
+/// inside the clip reaches a2, and one below it reaches B. Paint draws a2 under that clip and
+/// a1 not at all.
 pub(super) fn harness_tree_sliver_a_row_under_the_reveal_clip_takes_no_hit() {
     let rows = vec![(0, 50.0), (1, 50.0), (1, 50.0), (0, 50.0)];
     let mut run = frame(scrolled(
@@ -667,6 +668,34 @@ pub(super) fn harness_tree_sliver_a_row_under_the_reveal_clip_takes_no_hit() {
     assert!(hits(&run, "row2", 150.0, 60.0), "a2 inside the clip");
     assert!(!hits(&run, "row2", 150.0, 40.0), "a2 above the clip");
     assert!(hits(&run, "row3", 150.0, 80.0), "B below the block");
+
+    // Paint cuts the same: a1 is not drawn, and a2, drawn from 25 to 75, is the one picture
+    // under a clip layer of the block's uncovered 50..75, between A's picture and B's.
+    let drawn: Vec<Rect> = run
+        .draw_list()
+        .rects()
+        .into_iter()
+        .map(|(rect, _)| rect)
+        .collect();
+    assert_eq!(
+        drawn,
+        vec![
+            Rect::from_ltwh(0.0, 0.0, 300.0, 50.0),
+            Rect::from_ltwh(0.0, 25.0, 300.0, 50.0),
+            Rect::from_ltwh(0.0, 75.0, 300.0, 50.0),
+        ],
+        "A, a2 and B are drawn, a1 is not"
+    );
+    assert_eq!(
+        run.layer_tree().map_or_default(inspect::clip_rects),
+        vec![Rect::from_ltwh(0.0, 50.0, 300.0, 25.0)],
+        "one clip, the block's uncovered part"
+    );
+    assert_eq!(
+        run.structure(),
+        vec!["Offset", "Picture", "ClipRect", "Picture", "Picture"],
+        "a2 alone is drawn under the clip"
+    );
 }
 
 /// Rows A, a, x, y, b, B, each 50 px; the block of a's children x..y half revealed inside the
@@ -1204,11 +1233,12 @@ pub(super) fn harness_tree_sliver_lays_a_pinned_row_out_at_its_own_extent() {
         sliver.set_pinned_indices(&BTreeSet::from([5_000]))
     });
     assert_eq!(run.box_geometry(run.id("row0")), Size::new(300.0, 80.0));
-    assert!(take(&asked).contains(&5_000), "precondition: asked");
+    let times = |asked: Vec<usize>| asked.into_iter().filter(|row| *row == 5_000).count();
+    assert_eq!(times(take(&asked)), 1, "asked once by the layout that pinned it");
     update(&mut run, |sliver| {
         sliver.set_indentation(TreeIndentation::try_new(4.0).expect("a valid indentation"))
     });
-    assert!(!take(&asked).contains(&5_000), "asked once");
+    assert_eq!(times(take(&asked)), 0, "held, and not asked by the next layout");
     assert_eq!(run.box_geometry(run.id("row0")).height, 80.0);
 }
 
