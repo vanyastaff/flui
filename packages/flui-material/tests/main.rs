@@ -267,6 +267,18 @@ fn action_component_contracts() {
             ink_well::a_replaced_controller_keeps_no_disabled,
         ),
         (
+            "ink_well::each press of a well reaches its own handler",
+            ink_well::each_press_of_a_well_reaches_its_own_handler,
+        ),
+        (
+            "ink_well::a well with only another press is enabled",
+            ink_well::a_well_with_only_another_press_is_enabled,
+        ),
+        (
+            "ink_well::a rebuild changes the presses a well answers",
+            ink_well::a_rebuild_changes_the_presses_a_well_answers,
+        ),
+        (
             "ink_well::a control turned off or on builds each element once",
             ink_well::a_control_turned_off_or_on_builds_each_element_once,
         ),

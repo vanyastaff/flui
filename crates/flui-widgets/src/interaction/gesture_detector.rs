@@ -435,9 +435,9 @@ pub(super) struct PressCallbacks {
     pub(super) tap_down: Option<ValueCallback<TapDownDetails>>,
     pub(super) tap_up: Option<ValueCallback<TapUpDetails>>,
     pub(super) tap_cancel: Option<ValueCallback<TapDetails>>,
-    secondary_tap: Option<EventCallback>,
+    pub(super) secondary_tap: Option<EventCallback>,
     pub(super) long_press: Option<EventCallback>,
-    double_tap: Option<EventCallback>,
+    pub(super) double_tap: Option<EventCallback>,
     double_tap_down: Option<ValueCallback<DoubleTapDetails>>,
     /// Where the tap writes [`WidgetState::Pressed`](crate::WidgetState::Pressed): set at its down,
     /// cleared at its up or cancel, before the callback of that edge runs.
@@ -1318,11 +1318,10 @@ impl GestureRecognizerFactory for PressFactory {
 }
 
 /// The tap of a control that mounts its own recognizers instead of building
-/// a [`GestureDetector`]: the press group a detector with the same tap-family
-/// slots ([`on_tap`](GestureDetector::on_tap),
-/// [`on_tap_down`](GestureDetector::on_tap_down),
-/// [`on_tap_up`](GestureDetector::on_tap_up),
-/// [`on_tap_cancel`](GestureDetector::on_tap_cancel)) mounts, so the control
+/// a [`GestureDetector`]: the press group a detector with the same press
+/// slots (the tap family, [`on_secondary_tap`](GestureDetector::on_secondary_tap),
+/// [`on_long_press`](GestureDetector::on_long_press) and
+/// [`on_double_tap`](GestureDetector::on_double_tap)) mounts, so the control
 /// competes in the gesture arena exactly as that detector does.
 pub(super) struct TapSlot {
     live: Rc<TapLive>,
@@ -1356,8 +1355,8 @@ struct TapCallbacks {
 impl PressLive for TapLive {
     fn press(&self) -> PressRead<'_> {
         let live = self.0.borrow();
-        // Outside this module a source can only set the tap family and the
-        // long press, the slots of the group the slot mounts.
+        // Outside this module a source sets the tap family, the secondary tap,
+        // the long press and the double tap: the slots of the group it mounts.
         let mut press = live.tap.as_deref().map_or_default(PressSource::callbacks);
         press.pressed.clone_from(&live.pressed);
         PressRead::Owned(press)
@@ -1366,7 +1365,8 @@ impl PressLive for TapLive {
 
 impl TapLive {
     /// The group the source's slots make: the lone tap unless it also long
-    /// presses. Reading it clones the source's callbacks and runs none.
+    /// presses or double taps. Reading it clones the source's callbacks and
+    /// runs none.
     fn shape(&self) -> PressShape {
         self.0
             .borrow()
@@ -1487,7 +1487,7 @@ impl TapSlot {
     /// The recognizer to mount: the press group while there is a callback,
     /// none otherwise. The lone tap is named by the slot's type alone and
     /// allocates nothing; another shape is keyed by it, so a control that
-    /// gains or loses its long press replaces the group.
+    /// gains or loses its long press or double tap replaces the group.
     pub(super) fn factory(&self) -> Option<FactoryEntry> {
         self.is_set().then(|| {
             let factory = Rc::clone(&self.live) as Rc<dyn ErasedFactory>;

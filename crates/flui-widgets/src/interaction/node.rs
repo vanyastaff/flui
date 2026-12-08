@@ -310,7 +310,7 @@ impl std::fmt::Debug for ActionBindings {
     }
 }
 
-/// The tap family and the long press of a control on an
+/// The tap family, the secondary tap, the long press and the double tap of a control on an
 /// [`InteractiveNode`]: the slots of [`GestureDetector`](crate::GestureDetector)
 /// of those families, mounted as the same press group, so the control
 /// competes in the gesture arena exactly as a detector with these slots
@@ -331,6 +331,8 @@ impl std::fmt::Debug for ControlTap {
             .field("tap_up", &self.press.tap_up.is_some())
             .field("tap_cancel", &self.press.tap_cancel.is_some())
             .field("long_press", &self.press.long_press.is_some())
+            .field("double_tap", &self.press.double_tap.is_some())
+            .field("secondary_tap", &self.press.secondary_tap.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -398,6 +400,32 @@ impl ControlTap {
         self.press.long_press = Some(event_callback(callback));
         self
     }
+
+    /// As [`GestureDetector::on_double_tap`](crate::GestureDetector::on_double_tap):
+    /// the press group gains the double tap, so a lone tap waits for the
+    /// double-tap timeout before it fires, as it does on a detector with both.
+    #[must_use]
+    pub fn on_double_tap<F, R>(mut self, callback: F) -> Self
+    where
+        F: Fn(&mut EventContext<'_>) -> R + 'static,
+        R: EventOutcome,
+    {
+        self.press.double_tap = Some(event_callback(callback));
+        self
+    }
+
+    /// As [`GestureDetector::on_secondary_tap`](crate::GestureDetector::on_secondary_tap):
+    /// a press and release of the secondary button within the tap slop.
+    #[must_use]
+    pub fn on_secondary_tap<F, R>(mut self, callback: F) -> Self
+    where
+        F: Fn(&mut EventContext<'_>) -> R + 'static,
+        R: EventOutcome,
+    {
+        self.press.secondary_tap = Some(event_callback(callback));
+        self
+    }
+
     /// As [`Listener::on_pointer_up`].
     #[must_use]
     pub fn on_pointer_up<F, R>(mut self, callback: F) -> Self
