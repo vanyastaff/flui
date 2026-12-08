@@ -4,7 +4,8 @@ use std::time::Duration;
 
 use super::*;
 use crate::events::{
-    make_down_event, make_down_event_for_id, make_move_event, make_move_event_for_id, make_up_event,
+    make_down_event, make_down_event_for_id, make_move_event, make_move_event_for_id,
+    make_up_event, make_up_event_for_id,
 };
 
 #[derive(Debug, Default)]
@@ -930,4 +931,70 @@ fn an_exhausted_surface_mint_refuses_permanently() {
         Err(SurfaceIdsExhausted),
         "refusal is permanent, never a wrapped reissue"
     );
+}
+
+/// The map of embedded contacts' sequences keeps only the sequence dispatched
+/// last and those of live generations: presses whose contests ended leave at
+/// most the last one, a window press is never mapped, and a withdrawal
+/// forgets the surface's sequences.
+#[test]
+fn the_embedded_sequence_map_is_bounded_by_the_live_contests() {
+    let lane = InteractionLane::try_new().expect("lane");
+    let handle = lane.dispatch_handle();
+    let binding = GestureBinding::new();
+    let InputSurface::Embedded(id) = binding.embed_surface().expect("surface") else {
+        panic!("embed_surface mints an embedded surface")
+    };
+    let surface = InputSurface::Embedded(id);
+
+    lane.enter(|| {
+        let arena = binding.arena().clone();
+        let members = [
+            Rc::new(CountingArenaMember::default()),
+            Rc::new(CountingArenaMember::default()),
+        ];
+        let target = handle
+            .register_pointer(move |dispatch| {
+                if let PointerEvent::Down(down) = dispatch.local {
+                    for member in &members {
+                        arena.add(down.pointer.id, member);
+                    }
+                }
+            })
+            .expect("register hit target");
+        let result = hit_result(target);
+        let press = |on: InputSurface, pointer: u64| {
+            let pointer = PointerId::new(NonZeroU64::new(pointer).expect("nonzero"));
+            let down = make_down_event_for_id(pointer, Offset::ZERO, PointerKind::Touch)
+                .expect("finite input");
+            let _ = binding.dispatch_pointer_on(on, &down, |_| result.clone());
+            assert!(!binding.arena().is_empty(), "the Down opened a contest");
+            let up = make_up_event_for_id(pointer, Offset::ZERO, PointerKind::Touch)
+                .expect("finite input");
+            let _ = binding.dispatch_pointer_on(on, &up, |_| result.clone());
+            binding.drain_deferred_arena_resolutions();
+            assert!(binding.arena().is_empty(), "the Up ended the contest");
+        };
+
+        for pointer in 1..=64 {
+            press(InputSurface::Window, pointer);
+        }
+        assert_eq!(
+            binding.arena.embedded_sequences(),
+            0,
+            "a window press is not mapped"
+        );
+
+        for pointer in 1..=64 {
+            press(surface, pointer);
+            assert_eq!(
+                binding.arena.embedded_sequences(),
+                1,
+                "only the last press's sequence is left"
+            );
+        }
+
+        binding.withdraw_surface(id);
+        assert_eq!(binding.arena.embedded_sequences(), 0);
+    });
 }

@@ -227,19 +227,15 @@ mod mapping {
     ) -> Result<Vec<(String, String)>, ProviderPanicked> {
         let mut out = Vec::new();
         for (index, descriptor) in terms.indexed() {
-            #[expect(
-                clippy::disallowed_methods,
-                reason = "ADR-0287: a drag provider's panic is reported as a failed transfer"
-            )]
-            let served = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| provider(index)));
+            let served = flui_foundation::panic::catch(|| provider(index));
             match served {
                 Ok(Ok(payload)) => out.extend(stored(descriptor, &payload)),
                 Ok(Err(error)) => {
                     tracing::debug!(%error, index = index.0, "a representation could not be served");
                 }
-                Err(payload) => {
+                Err(failure) => {
                     // Discarded under containment (ADR-0281).
-                    flui_foundation::panic::discard_payload(payload);
+                    drop(failure);
                     crate::owner::panic_boundary::contain_owner_callback(|| {
                         tracing::error!("a drag's provider panicked");
                     });

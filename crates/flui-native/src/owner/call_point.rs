@@ -22,8 +22,9 @@
 use std::any::Any;
 #[cfg(any(target_os = "ios", all(test, not(target_arch = "wasm32"))))]
 use std::cell::RefCell;
-use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
+use std::panic::resume_unwind;
 
+use flui_foundation::panic::catch;
 use parking_lot::Mutex;
 
 use super::panic_boundary::contain_owner_callback;
@@ -171,16 +172,12 @@ where
     let Some(mut handler) = slot.take() else {
         return Called::Vacant;
     };
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "ADR-0287: the handler is restored after its call, whether or not it panicked"
-    )]
-    let outcome = catch_unwind(AssertUnwindSafe(|| body(&mut handler)));
+    let outcome = catch(|| body(&mut handler));
     let displaced = slot.restore(handler);
     retire(displaced);
     match outcome {
         Ok(value) => Called::Returned(value),
-        Err(payload) => Called::Panicked(Failure(Some(payload))),
+        Err(failure) => Called::Panicked(Failure(Some(failure.into_payload()))),
     }
 }
 

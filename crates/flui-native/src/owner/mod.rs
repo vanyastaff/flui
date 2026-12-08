@@ -599,20 +599,15 @@ impl WindowRequest {
         self,
     ) -> Result<(WindowOptions, Rc<dyn WindowHandler>), OpenWindowError> {
         let Self { options, handler } = self;
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "ADR-0287: a window builder's panic becomes a typed open error"
-        )]
-        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(handler)) {
+        match flui_foundation::panic::catch(handler) {
             Ok(handler) => Ok((options, handler)),
-            Err(payload) => {
+            Err(failure) => {
                 let message = format!(
                     "the window's handler factory panicked: {}",
-                    flui_foundation::panic::payload_text(&*payload)
-                        .unwrap_or("non-string panic payload")
+                    failure.text().unwrap_or("non-string panic payload")
                 );
                 panic_boundary::contain_owner_callback(|| tracing::error!("{message}"));
-                flui_foundation::panic::discard_payload(payload);
+                drop(failure);
                 Err(OpenWindowError::Backend { message })
             }
         }

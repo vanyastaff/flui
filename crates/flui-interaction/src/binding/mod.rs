@@ -124,6 +124,7 @@ mod pointer_frame;
 mod pointer_sequences;
 mod scroll_contact;
 mod scroll_sequences;
+mod surface_withdrawal;
 mod touchpad_swipes;
 
 use crate::containment::keep_first;
@@ -372,7 +373,7 @@ pub struct GestureBinding {
     /// Frame-paced clock that produces `(now, next)` pairs for the
     /// resamplers. Only consulted when `resampling_enabled` is true.
     sampling_clock: Cell<SamplingClock>,
-    clock: std::sync::Arc<dyn MonotonicClock>,
+    clock: Rc<dyn MonotonicClock>,
 
     /// Routes pointer events to registered handlers.
     pointer_router: PointerRouter,
@@ -419,13 +420,13 @@ impl GestureBinding {
     pub fn new() -> Self {
         Self::with_settings_and_clock(
             GestureSettings::default(),
-            std::sync::Arc::new(flui_foundation::SystemClock),
+            Rc::new(flui_foundation::SystemClock),
         )
     }
 
     /// Create with specific settings: one profile, or one per pointer kind.
     pub fn with_settings(settings: impl Into<GestureProfiles>) -> Self {
-        Self::with_settings_and_clock(settings, std::sync::Arc::new(flui_foundation::SystemClock))
+        Self::with_settings_and_clock(settings, Rc::new(flui_foundation::SystemClock))
     }
 
     /// Create against an explicit monotonic clock.
@@ -433,7 +434,7 @@ impl GestureBinding {
     /// This is the canonical constructor for deterministic runtimes such as
     /// a headless host's UI runtime: the binding, its arena, and every recognizer deadline
     /// observe the same clock instead of a test harness owning a second arena.
-    pub fn with_clock(clock: std::sync::Arc<dyn MonotonicClock>) -> Self {
+    pub fn with_clock(clock: Rc<dyn MonotonicClock>) -> Self {
         Self::with_settings_and_clock(GestureSettings::default(), clock)
     }
 
@@ -442,11 +443,11 @@ impl GestureBinding {
     /// (ADR-0212).
     pub fn with_settings_and_clock(
         settings: impl Into<GestureProfiles>,
-        clock: std::sync::Arc<dyn MonotonicClock>,
+        clock: Rc<dyn MonotonicClock>,
     ) -> Self {
         let default_profiles = GestureSettingsSource::new(settings);
         let sequences = Rc::new(IdMint::new());
-        let arena = GestureArena::binding_driven(std::sync::Arc::clone(&clock))
+        let arena = GestureArena::binding_driven(Rc::clone(&clock))
             .with_settings(default_profiles.provider());
         arena.share_sequence_mint(Rc::clone(&sequences));
         Self {
@@ -459,7 +460,7 @@ impl GestureBinding {
             touchpad_swipes: touchpad_swipes::TouchpadSwipes::default(),
             resampling_enabled: Cell::new(false),
             sampling_clock: Cell::new(SamplingClock::default()),
-            clock: std::sync::Arc::clone(&clock),
+            clock: Rc::clone(&clock),
             pointer_router: PointerRouter::new(),
             mouse_tracker: MouseTracker::new(),
             arena: ArenaDriver::new(arena),
@@ -478,18 +479,29 @@ impl GestureBinding {
         self.arena.arena().set_dispatched(Some(input));
     }
 
-    /// Publish the sequence of the contact being dispatched: a contest the
-    /// contact opens meanwhile decides it.
-    fn publish_contact_sequence(&self, pointer: PointerId, sequence: InputSequenceId) {
+    /// Publish the sequence of the contact being dispatched and the surface
+    /// that admitted its Down: a contest the contact opens meanwhile decides
+    /// it, and ends when that surface is withdrawn.
+    fn publish_contact_sequence(
+        &self,
+        pointer: PointerId,
+        sequence: InputSequenceId,
+        surface: InputSurface,
+    ) {
+        self.arena.note_contact(sequence, surface);
         self.publish_dispatched(DispatchedInput::Contact { pointer, sequence });
     }
 
-    /// Mint the identity of a surface embedded in this binding's window.
+    /// Mint the identity of a surface embedded in this binding's window: the
+    /// mint under `UiRuntime::embed_surface`, which an embedder calls, since
+    /// it also binds the render subtree the surface shows. An identity minted
+    /// here alone shows no subtree, and the UI runtime refuses its input.
     ///
-    /// Input the embedder routes through
-    /// [`dispatch_pointer_on`](Self::dispatch_pointer_on) with this
-    /// surface keeps its own hover, move coalescing and wheel and pan-zoom
-    /// latches, apart from the window's.
+    /// Input routed through [`dispatch_pointer_on`](Self::dispatch_pointer_on)
+    /// with this surface keeps its own hover, move coalescing and wheel and
+    /// pan-zoom latches, apart from the window's, and the hit tests it is given
+    /// answer in that surface's coordinates.
+    /// [`withdraw_surface`](Self::withdraw_surface) ends what it has open.
     ///
     /// # Errors
     ///
@@ -1473,7 +1485,7 @@ impl GestureBinding {
 
     /// The clock this binding's deadlines read, shared with the haptics queue
     /// so both run on one timeline.
-    pub(crate) fn clock(&self) -> &std::sync::Arc<dyn MonotonicClock> {
+    pub(crate) fn clock(&self) -> &Rc<dyn MonotonicClock> {
         &self.clock
     }
 
@@ -1611,9 +1623,9 @@ impl GestureBinding {
         if !matches!(
             event,
             PointerEvent::Down(_) | PointerEvent::Scroll(_) | PointerEvent::PanZoom(_)
-        ) && let Some(sequence) = self.contacts.sequence_of(pointer_id)
+        ) && let Some((sequence, admitted_on)) = self.contacts.admission_of(pointer_id)
         {
-            self.publish_contact_sequence(pointer_id, sequence);
+            self.publish_contact_sequence(pointer_id, sequence, admitted_on);
         }
         match event {
             // A fresh Down ends whatever refusal its pointer carried.
@@ -1744,7 +1756,7 @@ impl GestureBinding {
                     first_panic.resume();
                     return;
                 }
-                self.publish_contact_sequence(pointer_id, sequence.0);
+                self.publish_contact_sequence(pointer_id, sequence.0, surface);
 
                 let result = match first_click_path {
                     Some(result) => result,
@@ -2147,7 +2159,7 @@ impl GestureBinding {
             &admission
         {
             match crate::events::PointerEventExt::pointer_id(event) {
-                Some(pointer) => self.publish_contact_sequence(pointer, session.id),
+                Some(pointer) => self.publish_contact_sequence(pointer, session.id, surface),
                 None => self.publish_dispatched(DispatchedInput::Contactless(session.id)),
             }
         }
@@ -2562,7 +2574,7 @@ impl GestureBinding {
                     CancelReason::Superseded,
                 ));
                 // The cancellation belongs to the old contact's sequence.
-                self.publish_contact_sequence(pointer_id, cached.sequence.0);
+                self.publish_contact_sequence(pointer_id, cached.sequence.0, cached.surface);
                 let delivered = self.finish_terminal_sequence(&cancel, detached);
                 self.arena.arena().release_motion_latch(pointer_id);
                 delivered

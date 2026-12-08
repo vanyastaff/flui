@@ -68,7 +68,7 @@ pub fn key_value(name: &str) -> Option<String> {
 }
 
 /// The extended grapheme clusters of `text`, through ICU4X, FLUI's one Unicode source
-/// (ADR-0092 §6).
+/// (ADR-0416 §6).
 fn graphemes(text: &str) -> Vec<&str> {
     let segmenter = const { GraphemeClusterSegmenter::new() };
     let boundaries: Vec<usize> = segmenter.segment_str(text).collect();

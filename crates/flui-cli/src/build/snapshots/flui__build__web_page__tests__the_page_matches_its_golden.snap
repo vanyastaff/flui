@@ -1,6 +1,6 @@
 ---
 source: crates/flui-cli/src/build/web_page.rs
-expression: "render(\"Demo\", &page(\"/\"))"
+expression: "render(\"Demo\", &page(\"/\"), &bundle())"
 ---
 <!DOCTYPE html>
 <!-- Written by `flui build` on every build; edits here are lost. -->
@@ -14,9 +14,9 @@ expression: "render(\"Demo\", &page(\"/\"))"
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
     <title>Demo</title>
     <link rel="manifest" href="manifest.json">
-    <link rel="stylesheet" href="flui.css">
+    <link rel="stylesheet" href="pkg/0123456789abcdef/flui.css">
 </head>
 <body>
-    <script type="module" src="flui.js"></script>
+    <script type="module" src="pkg/0123456789abcdef/flui.js"></script>
 </body>
 </html>

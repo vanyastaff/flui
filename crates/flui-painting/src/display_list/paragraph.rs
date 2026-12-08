@@ -1,5 +1,5 @@
 //! [`ShapedParagraph`]: a shaped, line-broken paragraph as the display list
-//! carries it (ADR-0092 §4).
+//! carries it (ADR-0416 §4).
 //!
 //! It names no shaper. A run names its face by a [`FontBlob`] the paragraph
 //! holds, so a paragraph replayed from a retained picture frames later still

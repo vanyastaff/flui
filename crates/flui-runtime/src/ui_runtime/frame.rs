@@ -128,7 +128,7 @@ impl UiRuntime {
                 segment_start,
                 woken,
                 pending,
-                textures,
+                republish,
                 resuming,
                 completion,
             }) = operation.take_segment()
@@ -137,7 +137,7 @@ impl UiRuntime {
             };
 
             let scoped = self.scheduler.phase() == flui_scheduler::SchedulerPhase::Frame;
-            if scoped && completion && !pending && !woken && !textures && !resuming {
+            if scoped && completion && !pending && !woken && !republish && !resuming {
                 presentation.complete_segment();
                 continue;
             }
@@ -739,10 +739,13 @@ impl UiRuntime {
             phases.lap(FramePhase::Paint);
             // A frame with no patch (the pipeline painted nothing and the build banner holds
             // still) publishes nothing, unless the screen is owed the held
-            // version: the surface withheld it, or a texture update it owes a publication for
+            // version: the surface withheld it, a texture update it owes a publication for
             // waits for the raster host, which takes it with the publication and damages the
-            // texture's users alone (ADR-0304 §7, §8).
-            if held_retry != crate::presentation_scene::HeldRetry::Republish && !textures_republish
+            // texture's users alone (ADR-0304 §7, §8), or the window lost what it showed, and
+            // the submit draws the whole window (`PresentationState::carry_lost_content`).
+            if held_retry != crate::presentation_scene::HeldRetry::Republish
+                && !textures_republish
+                && !presentation.owes_lost_content()
             {
                 return Ok(FramePaintOutcome::Idle);
             }
@@ -1094,6 +1097,10 @@ impl UiRuntime {
                 // The stamp the sink settles this frame by, taken only once the sink is
                 // reached: a frame a subscriber stopped first takes no epoch.
                 let epoch = self.next_frame_epoch();
+                let mut publication = publication;
+                // A window that lost what it showed is drawn whole until a frame from the first
+                // one submitted since is shown.
+                producer.carry_lost_content(&mut publication, epoch);
                 submitted = Some((epoch, sink.submit(epoch, publication)));
             });
             let (epoch, render_verdict) = match (submitted, span_outcome) {
@@ -1346,18 +1353,15 @@ impl UiRuntime {
         // failure follows the hit tests' own.
         let mut refresh = FirstPanic::new();
         refresh.contain(|| {
-            presentation
-                .gestures()
-                .mouse_tracker()
-                .update_all_devices(|position, kind| {
+            presentation.gestures().mouse_tracker().update_all_devices(
+                |surface, position, kind| {
                     let mut result = flui_interaction::pointer::HitTestResult::new();
                     // A committed frame has published its layout, so the
                     // tree answers; a render object's panic is a miss and
-                    // reported after the refresh.
+                    // reported after the refresh. Each device is probed in
+                    // the tree of the surface it hovers.
                     if let ViewHitTest::Answered { panic } =
-                        presentation
-                            .renderer()
-                            .hit_test(&mut result, position, kind)
+                        presentation.hit_test_surface(surface, &mut result, position, kind)
                     {
                         let mut held = hit_panic.take();
                         if let Some(payload) = panic {
@@ -1366,7 +1370,8 @@ impl UiRuntime {
                         hit_panic.set(held);
                     }
                     result
-                });
+                },
+            );
         });
         let mut first = hit_panic.into_inner();
         first.absorb(refresh);

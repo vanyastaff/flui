@@ -6,7 +6,7 @@
 - **Superseded-by:** [ADR-0367](ADR-0367-a-post-frame-callback-asks-for-no-frame.md) in part
   (completion demand from a registration between segments)
 - **Related:** [ADR-0065](ADR-0065-painting-owns-shaping-text-crosses-the-display-list-shaped.md),
-  [ADR-0092](ADR-0092-per-realm-text-over-parley.md),
+  [ADR-0416](ADR-0416-text-shapes-per-ui-runtime-over-parley-and-crosses-the-display-list-as-neutral-runs.md) §3,
   [ADR-0172](ADR-0172-host-owned-system-preferences.md),
   [ADR-0181](ADR-0181-fallible-text-and-layout-measurement.md)
 

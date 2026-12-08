@@ -2,7 +2,7 @@
 
 - **Status:** Accepted (2026-10-09)
 - **Date:** 2026-10-09
-- **Related:** [ADR-0092](ADR-0092-per-realm-text-over-parley.md),
+- **Related:** [ADR-0416](ADR-0416-text-shapes-per-ui-runtime-over-parley-and-crosses-the-display-list-as-neutral-runs.md),
   [ADR-0054](ADR-0054-the-viewport-commits-one-result.md)
 
 Text requests can be invalid before shaping or overflow during backend arithmetic.

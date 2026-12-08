@@ -2248,8 +2248,8 @@ fn velocity_for_hardware_trace(producer: HardwareVelocityProducer, flush_each: b
         ids::PointerId,
         pointer::{HitTestResult, PointerDispatch},
     };
-    use std::{cell::RefCell, rc::Rc, sync::Arc};
-    let binding = GestureBinding::with_clock(Arc::new(ManualClock::new()));
+    use std::{cell::RefCell, rc::Rc};
+    let binding = GestureBinding::with_clock(Rc::new(ManualClock::new()));
     let velocities = Rc::new(RefCell::new(Vec::new()));
     let log = Rc::clone(&velocities);
     struct DragClient(Rc<RefCell<Vec<f64>>>);

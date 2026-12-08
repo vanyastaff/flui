@@ -7,7 +7,6 @@ use std::{
     fmt,
     num::NonZeroU64,
     rc::{Rc, Weak},
-    sync::Arc,
 };
 
 use flui_foundation::panic::FirstPanic;
@@ -394,7 +393,7 @@ pub(crate) struct ObserverHub {
     outgoing: RefCell<Vec<Rc<dyn GestureObserver>>>,
     wake: RefCell<Option<Weak<dyn PlatformWindow>>>,
     /// The arena's clock, read when a verdict is committed.
-    clock: Option<Arc<dyn MonotonicClock>>,
+    clock: Option<Rc<dyn MonotonicClock>>,
     /// The first failure of that clock, raised by the arena operation once
     /// the verdicts it committed are delivered.
     clock_failure: RefCell<FirstPanic>,
@@ -402,7 +401,7 @@ pub(crate) struct ObserverHub {
 
 impl ObserverHub {
     /// A hub stamping verdicts on `clock`'s event timeline.
-    pub(crate) fn with_clock(clock: Arc<dyn MonotonicClock>) -> Self {
+    pub(crate) fn with_clock(clock: Rc<dyn MonotonicClock>) -> Self {
         Self {
             clock: Some(clock),
             ..Self::default()
@@ -543,13 +542,12 @@ impl ObserverHub {
     fn request_wake(&self) {
         let window = self.wake.borrow().as_ref().and_then(Weak::upgrade);
         if let Some(window) = window {
+            // The wake may release the window's other owners, so this
+            // reference can be the last: its drop is contained too. Both
+            // failures are the window's, and `woke` discards them.
             let mut woke = FirstPanic::new();
-            if woke.contain(|| window.request_redraw()).is_some() {
-                drop(window);
-            } else {
-                // The wake's panic stays the one discarded with `woke`.
-                woke.retire(window);
-            }
+            let _: Option<()> = woke.contain(|| window.request_redraw());
+            woke.retire(window);
         }
     }
 }

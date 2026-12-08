@@ -328,6 +328,8 @@ mod presentation_forest_isolation;
 // instead (ADR-0043 §4).
 // ========================================================================
 mod addressed_input_routing;
+// An embedded surface hit-tests the subtree it shows (ADR-0207 §5).
+mod embedded_surface_input;
 
 // ========================================================================
 // Per-presentation redraw wake — a redraw request that
@@ -437,6 +439,13 @@ fn ui_runtime_and_presentation_isolation_matrix() {
             ("addressed_input_routing::host_pause_drops_a_held_open_contact_before_it_replays", addressed_input_routing::host_pause_drops_a_held_open_contact_before_it_replays as fn()),
             ("addressed_input_routing::focus_loss_keeps_a_held_complete_tap_for_replay", addressed_input_routing::focus_loss_keeps_a_held_complete_tap_for_replay as fn()),
             ("addressed_input_routing::a_held_embedded_hover_replays_to_its_surface", addressed_input_routing::a_held_embedded_hover_replays_to_its_surface as fn()),
+            ("embedded_surface_input::a_press_on_an_embedded_surface_hits_the_subtree_it_shows", embedded_surface_input::a_press_on_an_embedded_surface_hits_the_subtree_it_shows as fn()),
+            ("embedded_surface_input::a_still_mouse_on_an_embedded_surface_exits_a_region_a_frame_moves_away", embedded_surface_input::a_still_mouse_on_an_embedded_surface_exits_a_region_a_frame_moves_away as fn()),
+            ("embedded_surface_input::a_surface_binds_only_a_live_box_of_its_presentations_tree", embedded_surface_input::a_surface_binds_only_a_live_box_of_its_presentations_tree as fn()),
+            ("embedded_surface_input::rebinding_or_releasing_a_surface_ends_what_it_had_open", embedded_surface_input::rebinding_or_releasing_a_surface_ends_what_it_had_open as fn()),
+            ("embedded_surface_input::a_surface_call_names_a_hosted_presentation_and_a_bound_surface", embedded_surface_input::a_surface_call_names_a_hosted_presentation_and_a_bound_surface as fn()),
+            ("embedded_surface_input::ending_a_surfaces_input_asks_for_a_frame_and_raises_a_handler_panic", embedded_surface_input::ending_a_surfaces_input_asks_for_a_frame_and_raises_a_handler_panic as fn()),
+            ("embedded_surface_input::input_that_names_nothing_is_refused_before_it_is_held_or_routed", embedded_surface_input::input_that_names_nothing_is_refused_before_it_is_held_or_routed as fn()),
             ("addressed_input_routing::host_pause_cancels_a_routed_contact_with_a_delivered_cancel", addressed_input_routing::host_pause_cancels_a_routed_contact_with_a_delivered_cancel as fn()),
             ("addressed_input_routing::the_back_button_is_a_back_key", addressed_input_routing::the_back_button_is_a_back_key as fn()),
             ("addressed_input_routing::the_back_button_is_held_apart_from_the_back_key", addressed_input_routing::the_back_button_is_held_apart_from_the_back_key as fn()),
@@ -499,6 +508,7 @@ fn frame_pacing_and_pump_matrix() {
             ("presentation_text_input::a_failed_anchor_stays_owed_and_asks_for_a_wake", presentation_text_input::a_failed_anchor_stays_owed_and_asks_for_a_wake as fn()),
             ("presentation_text_input::a_failure_parked_by_a_platform_grant_reaches_the_next_owner_turn", presentation_text_input::a_failure_parked_by_a_platform_grant_reaches_the_next_owner_turn as fn()),
             ("presentation_text_input::a_press_outside_the_field_commits_the_composition_before_its_handlers", presentation_text_input::a_press_outside_the_field_commits_the_composition_before_its_handlers as fn()),
+            ("presentation_text_input::a_press_on_a_surface_the_composition_commit_releases_is_refused", presentation_text_input::a_press_on_a_surface_the_composition_commit_releases_is_refused as fn()),
             ("overlay_style::each_style_change_is_delivered_once", overlay_style::each_style_change_is_delivered_once as fn()),
             ("external_textures::a_fed_frame_republishes_the_held_version", external_textures::a_fed_frame_republishes_the_held_version as fn()),
             ("external_textures::a_texture_frame_not_taken_is_published_again", external_textures::a_texture_frame_not_taken_is_published_again as fn()),
@@ -559,7 +569,7 @@ fn frame_failure_containment_matrix() {
 
 // ========================================================================
 // Each ui_runtime owns one `TextContext` over the app's `FontCollection`
-// (ADR-0092 §3): built at construction, dropped with the ui_runtime, none per
+// (ADR-0416 §3): built at construction, dropped with the ui_runtime, none per
 // presentation.
 // ========================================================================
 mod text_context;
@@ -578,6 +588,6 @@ mod build_overlay;
 
 // ========================================================================
 // A face registered on the app's collection re-lays out every ui_runtime's text
-// at its next frame (ADR-0092 §10 step 3b).
+// at its next frame (ADR-0416 §2).
 // ========================================================================
 mod font_registration;

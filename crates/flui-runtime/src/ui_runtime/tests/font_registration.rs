@@ -1,5 +1,5 @@
 //! A face registered on the app's font collection, or fed into it from the
-//! host, reaches every UI runtime's layout at its next frame (ADR-0092 §2, §7).
+//! host, reaches every UI runtime's layout at its next frame (ADR-0416 §2, §7).
 //!
 //! The registration rows register on a collection fed from a scan of the
 //! host's fonts; the feed rows build the collection as the app does and feed

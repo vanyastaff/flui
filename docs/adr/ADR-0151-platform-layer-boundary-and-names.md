@@ -463,7 +463,7 @@ containment, the owner hearing committed text) stand. `InMemoryTextStore` moves 
   the Android and Web hosts read it). It stays in the contract, and the application's window
   configuration, its consumer, sets it in the same series.
 - **Dependencies.** The contract does not log: the caller of a contract function does, so
-  `tracing` goes and joins the contract's `reach-forbid`. Its locks are `parking_lot`'s ([ADR-0408](ADR-0408-a-lock-is-parking-lots-which-does-not-poison.md)),
+  `tracing` goes and joins the contract's `reach-forbid`. Its locks do not poison ([ADR-0408](ADR-0408-a-lock-is-parking-lots-which-does-not-poison.md)) and are `CrossThreadMutex`es where it has moved to them ([ADR-0418](ADR-0418-state-two-threads-share-is-a-cross-thread-lock.md)),
   which no public signature names.
 
 ### 8. The escape hatch is published, typed and cannot panic

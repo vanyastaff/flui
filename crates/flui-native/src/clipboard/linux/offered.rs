@@ -8,7 +8,7 @@
 
 use std::rc::Rc;
 
-use flui_foundation::panic::{FirstPanic, discard_payload};
+use flui_foundation::panic::{FirstPanic, catch};
 use flui_platform::{ClipboardRead, capability::Resolver};
 
 use crate::host::host_text;
@@ -44,24 +44,12 @@ pub(crate) fn ask(text: SelectionText) -> Option<String> {
 /// failure goes on; a second failure there is discarded and the first one
 /// stays the one that goes on (ADR-0281 §2).
 pub(crate) fn answer_with(text: SelectionText, answer: Resolver<ClipboardRead>) {
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "ADR-0287: a closure's panic still answers the read before it continues"
-    )]
-    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| ask(text))) {
+    match catch(|| ask(text)) {
         // An owner that retired has nobody left to answer.
         Ok(text) => drop(answer.resolve(text.map_or(Ok(None), host_text))),
         Err(failure) => {
-            #[expect(
-                clippy::disallowed_methods,
-                reason = "ADR-0287: the empty answer posts contained so the closure's failure stays first"
-            )]
-            let settled =
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| answer.resolve(Ok(None))));
-            if let Err(second) = settled {
-                discard_payload(second);
-            }
-            std::panic::resume_unwind(failure)
+            drop(catch(|| answer.resolve(Ok(None))));
+            failure.raise()
         }
     }
 }
