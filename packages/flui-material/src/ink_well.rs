@@ -593,7 +593,7 @@ pub struct InkWellState {
     /// the chain it layered them in across builds.
     bindings: ActionBindings,
     /// The tap and the wave it drives, made again only when the set of
-    /// presses beyond the tap changes: it reads the handlers from `core` at
+    /// presses with a handler changes: it reads the handlers from `core` at
     /// event time. The node is handed it while the well is enabled and has a
     /// handler.
     tap: Rc<ControlTap>,
@@ -870,7 +870,8 @@ impl ViewState<InkWell> for InkWellState {
 /// pointer's cancel. They arrive before the recognizer sees the same event,
 /// and only observe, so recognition is untouched.
 ///
-/// Made once per state: the tap reads the current handler from `core`.
+/// Made when the state is created and again when the set of presses with a
+/// handler changes: the tap reads the current handlers from `core`.
 fn press_feedback(core: &Rc<Core>, presses: PressSet) -> ControlTap {
     let (on_up, on_button_up, on_cancel) = (Rc::clone(core), Rc::clone(core), Rc::clone(core));
     let mut feedback = ControlTap::new()

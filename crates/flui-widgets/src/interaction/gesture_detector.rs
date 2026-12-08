@@ -1241,6 +1241,22 @@ impl PressMembers {
 }
 
 impl PressRecognizers {
+    /// A group of `shape` over `live`. A tap beside a double tap composes
+    /// its arena branch now, where a refused composition is reported; any
+    /// other group builds its members at its first contact.
+    fn create(shape: PressShape, live: Rc<dyn PressLive>, ctx: &RecognizerContext) -> Rc<Self> {
+        let recognizers = Rc::new(Self {
+            shape,
+            live,
+            ctx: ctx.clone(),
+            members: OnceCell::new(),
+        });
+        if shape.is_composed() {
+            recognizers.members();
+        }
+        recognizers
+    }
+
     /// The members, built now if no contact was offered before.
     fn members(&self) -> &PressMembers {
         self.members
@@ -1301,16 +1317,7 @@ impl GestureRecognizerFactory for PressFactory {
     type Recognizer = PressRecognizers;
 
     fn create(&self, ctx: &RecognizerContext) -> Rc<PressRecognizers> {
-        let recognizers = Rc::new(PressRecognizers {
-            shape: self.shape,
-            live: Rc::clone(&self.live),
-            ctx: ctx.clone(),
-            members: OnceCell::new(),
-        });
-        if self.shape.is_composed() {
-            recognizers.members();
-        }
-        recognizers
+        PressRecognizers::create(self.shape, Rc::clone(&self.live), ctx)
     }
 
     // The shape is in the key and the callbacks are read live.
@@ -1384,16 +1391,7 @@ impl ErasedFactory for TapLive {
     }
 
     fn create_live(self: Rc<Self>, ctx: &RecognizerContext) -> Rc<dyn LiveRecognizer> {
-        let recognizers = Rc::new(PressRecognizers {
-            shape: self.shape(),
-            live: self,
-            ctx: ctx.clone(),
-            members: OnceCell::new(),
-        });
-        if recognizers.shape.is_composed() {
-            recognizers.members();
-        }
-        recognizers
+        PressRecognizers::create(self.shape(), self, ctx)
     }
 
     // The callbacks are read live.
