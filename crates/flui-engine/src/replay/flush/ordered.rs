@@ -222,7 +222,7 @@ impl super::GpuReplay {
         ] {
             for run in runs {
                 if !super::coverage::needs_portable(device, run.blend) {
-                    pipelines.gradients.ensure(device, kind, run.blend);
+                    pipelines.ensure_gradient(device, kind, run.blend);
                 }
             }
         }

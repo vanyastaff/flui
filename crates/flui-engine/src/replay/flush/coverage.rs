@@ -425,8 +425,8 @@ impl GpuReplay {
                 let region = crop.region;
                 let scratch =
                     PreparedCoverage::prepare(device, resources, target, region, encoder)?;
+                pipelines.ensure_shape_isolation(device, batch.pipeline_key);
                 let cache = pipelines.shape_cache_mut();
-                cache.ensure_isolation(device, batch.pipeline_key);
                 let mapping = mapping_binding(
                     device,
                     cache.isolation_bind_group_layout(),
@@ -547,7 +547,7 @@ impl GpuReplay {
                 let region = crop.region;
                 let scratch =
                     PreparedCoverage::prepare(device, resources, target, region, encoder)?;
-                pipelines.gradients.ensure_isolation(device, kind);
+                pipelines.ensure_gradient_isolation(device, kind);
                 let mapping = image_isolation_binding(
                     device,
                     pipelines.gradients.isolation_bind_group_layout(),

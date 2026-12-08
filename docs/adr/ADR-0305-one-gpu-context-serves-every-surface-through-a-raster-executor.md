@@ -26,6 +26,9 @@
   [ADR-0375](ADR-0375-before-the-first-release-a-pull-request-runs-a-fixed-gate-and-no-api-contract-gate.md)
   for the `xtask send-positions` gate only (Confirmation): the rule stands and its reader confirms
   it.
+  [ADR-0419](ADR-0419-a-contexts-worker-builds-every-keyed-pipeline-ahead-of-the-frames.md)
+  for §1's warm-up and cache-save clauses only (which pipelines the worker builds, who builds a
+  second format and the keyed variants, and when the pipeline cache is saved).
 - **Amends:** [ADR-0091](ADR-0091-one-owner-thread-isolated-realms-raster-thread.md) §3, §4 and §7
   (their shape: the executor owns the context, and a slot per presentation holds what §4 calls
   its raster owner state and §7's external textures);
@@ -154,23 +157,18 @@ pub struct GpuContext {
   advances the recording cache's `ResourceEpoch` (ADR-0304 §9), and a painter that is dropped
   takes its recordings with it. The headless renderer and the benches draw with a
   `FramePainter` of their own, so the caches keep one owning form.
-- **The first format's pipelines are built while the first frame is.** The first slot to name a
-  target format starts that format's `PipelineLibrary` on a worker thread
-  (`crates/flui-engine/src/pipelines/warmup.rs`): a window slot at its attach, from the format its
+- **A format's pipelines are built ahead of its frames, on the context's worker**
+  (`crates/flui-engine/src/pipelines/warmup.rs`), as
+  [ADR-0419](ADR-0419-a-contexts-worker-builds-every-keyed-pipeline-ahead-of-the-frames.md)
+  decides: the set a first frame draws with, then, for a window's format, every keyed pipeline
+  the set leaves to first use. A window slot orders its format at its attach, from the format its
   surface's capabilities give before any size is known; an offscreen slot at its attach; the
-  headless renderer when it is made. The frame that first needs the library joins the worker, so
-  the driver's compilation overlaps the application's first build instead of following it. A
-  panic of the worker resumes on that frame, which settles `Retry` as any panicking frame does
-  (§7), and the next frame builds the library itself; a device rebuild drops a warm-up under way
-  (its library is the lost device's) and the first frame after it builds the new device's library
-  itself. A first frame in another format than the warm-up's (a colour
-  change before the first size, an offscreen slot of another format attached first) waits for the
-  warm-up and builds its own format too. A second format, and the variants the shape and gradient
-  caches build on demand, are built on the frame that first draws them. wasm32 has no thread to
-  build on, and there the frame builds the library. Flutter's counterpart is Impeller, which
-  creates its pipelines when its context starts, on its worker pool, where Skia's backend needed
-  an SkSL warm-up captured by hand for each application; FLUI takes Impeller's shape, so an
-  application captures nothing.
+  headless renderer when it is made. The frame that first needs a format's first set waits for
+  the worker, so the driver's compilation overlaps the application's first build instead of
+  following it. A panic of the worker resumes on that frame, which settles `Retry` as any
+  panicking frame does (§7), and the next frame builds what it needs itself; a device rebuild
+  drops the warm-up under way (its pipelines are the lost device's) and orders the new device's.
+  wasm32 has no thread to build on, and there the frame builds what it draws with.
 - **On Vulkan the pipelines are built through a `wgpu::PipelineCache` kept between runs.** A
   device is requested with `Features::PIPELINE_CACHE` where the adapter offers it, which wgpu
   implements on Vulkan alone (`wgpu-types/src/features.rs:1163-1172`), and every pipeline site
@@ -185,9 +183,11 @@ pub struct GpuContext {
   only the payload's header, so a truncated, extended or altered value, or another adapter's, is
   the envelope's to refuse; a refused value is emptied at once and the context starts cold,
   without failing, and a driver update is wgpu's and the driver's to refuse inside the payload.
-  The worker saves the cache after handing the warm-up's library over, off the frame path; the
+  The worker saves the cache after handing a format's first set over and again whenever it runs
+  out of work (ADR-0419 §2), off the frame path; the
   platform store stages and renames, so a crash mid-write leaves the previous value or none.
-  Pipelines built later (another format, effects, variants built on first use) are not saved:
+  A pipeline a frame builds after the worker went idle is not saved until the worker's next
+  order: nothing saves at retirement, since
   the runners stop admitting storage writes before the context retires. The load waits a bounded
   time on the owner thread and past it starts a cold cache, which the warm-up still saves, since
   an IO pool may run on that thread (an application whose pool the owner drives never loads
@@ -753,7 +753,7 @@ the facade. Every production use of `with_backend` becomes:
   - `a_device_rebuild_keeps_the_surfaces_and_redraws_every_slot_in_full`;
   - `the_first_slots_attach_builds_its_pipelines_on_a_worker_once`,
     `a_warm_up_that_panics_fails_the_frame_that_joins_it_and_the_next_builds_inline` and
-    `a_device_rebuild_drops_a_warm_up_under_way` and, in `headless.rs`,
+    `a_device_rebuild_drops_the_warm_up_under_way_and_orders_the_new_devices` and, in `headless.rs`,
     `a_new_renderer_warms_its_capture_pipelines_and_the_first_capture_takes_them` (the warm-up of
     §1), with the cold first frame timed by `crates/flui-engine/benches/first_frame.rs`;
   - the persisted cache of §1: `pipelines::store::tests::bytes_the_envelope_does_not_prove_are_refused_with_their_reason`,

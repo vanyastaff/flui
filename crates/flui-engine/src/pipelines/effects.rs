@@ -9,8 +9,6 @@
 //! All of them are specs over [`crate::pipelines::set::create_unit_quad_pipeline`],
 //! the shared unit-quad instanced constructor.
 
-use std::cell::Cell;
-
 use rustc_hash::FxHashMap;
 
 use flui_painting::paint::BlendMode;
@@ -75,7 +73,7 @@ pub(crate) enum GradientKind {
 }
 
 impl GradientKind {
-    const ALL: [Self; 3] = [Self::Linear, Self::Radial, Self::Sweep];
+    pub(crate) const ALL: [Self; 3] = [Self::Linear, Self::Radial, Self::Sweep];
 
     /// The folded, dual-source and isolation assemblies of this kind's shader.
     fn shader_sources(self) -> CoverageShaderSources {
@@ -105,6 +103,7 @@ impl GradientKind {
     }
 }
 
+#[derive(Clone)]
 struct CompiledGradientShaders {
     folded: wgpu::ShaderModule,
     second_source: Option<wgpu::ShaderModule>,
@@ -144,6 +143,7 @@ fn create_clip_and_isolation_bind_group_layout(device: &wgpu::Device) -> wgpu::B
 /// Instanced gradient pipelines across the 3 gradient kinds: `SrcOver` variants
 /// are compiled up front, while other Porter-Duff and isolation variants build
 /// on demand into `cache` and `isolation_cache`.
+#[derive(Clone)]
 pub(crate) struct GradientPipelines {
     layout: wgpu::PipelineLayout,
     surface_format: wgpu::TextureFormat,
@@ -154,8 +154,6 @@ pub(crate) struct GradientPipelines {
     isolation_bind_group_layout: Option<wgpu::BindGroupLayout>,
     isolation_viewport_layout: wgpu::BindGroupLayout,
     isolation_stops_layout: wgpu::BindGroupLayout,
-    driver_cache: Option<wgpu::PipelineCache>,
-    mid_frame_builds: Cell<u32>,
 }
 
 impl GradientPipelines {
@@ -236,12 +234,10 @@ impl GradientPipelines {
             isolation_bind_group_layout,
             isolation_viewport_layout: viewport_bind_group_layout.clone(),
             isolation_stops_layout: gradient_bind_group_layout.clone(),
-            driver_cache: gpu.owned_cache(),
-            mid_frame_builds: Cell::new(0),
         };
 
         for kind in GradientKind::ALL {
-            let p = pipelines.create(device, kind, BlendMode::SrcOver);
+            let p = pipelines.create(gpu, kind, BlendMode::SrcOver);
             pipelines.cache.insert((kind, BlendMode::SrcOver), p);
         }
 
@@ -256,12 +252,8 @@ impl GradientPipelines {
         }
     }
 
-    pub(crate) fn take_mid_frame_builds(&self) -> u32 {
-        self.mid_frame_builds.replace(0)
-    }
-
     /// Ensure the pipeline for `(kind, mode)` exists.
-    pub(crate) fn ensure(&mut self, device: &wgpu::Device, kind: GradientKind, mode: BlendMode) {
+    pub(crate) fn ensure(&mut self, gpu: PipelineDevice<'_>, kind: GradientKind, mode: BlendMode) {
         debug_assert!(
             !mode.is_advanced(),
             "advanced blend mode {mode:?} reached GradientPipelines; advanced \
@@ -270,10 +262,8 @@ impl GradientPipelines {
         if self.cache.contains_key(&(kind, mode)) {
             return;
         }
-        let pipeline = self.create(device, kind, mode);
+        let pipeline = self.create(gpu, kind, mode);
         self.cache.insert((kind, mode), pipeline);
-        self.mid_frame_builds
-            .set(self.mid_frame_builds.get().saturating_add(1));
     }
 
     /// The pipeline for `(kind, mode)`.
@@ -292,7 +282,8 @@ impl GradientPipelines {
             .expect("BUG: gradient isolation layout ensured before binding")
     }
 
-    pub(crate) fn ensure_isolation(&mut self, device: &wgpu::Device, kind: GradientKind) {
+    pub(crate) fn ensure_isolation(&mut self, gpu: PipelineDevice<'_>, kind: GradientKind) {
+        let device = gpu.device();
         if self.isolation_cache.contains_key(&kind) {
             return;
         }
@@ -324,7 +315,7 @@ impl GradientPipelines {
         }
         let targets = crate::pipelines::variants::isolation_targets(self.surface_format);
         let pipeline = create_unit_quad_pipeline_with_targets_from_module(
-            PipelineDevice::new(device, self.driver_cache.as_ref()),
+            gpu,
             self.isolation_layout
                 .as_ref()
                 .expect("BUG: isolation layout created above"),
@@ -342,8 +333,6 @@ impl GradientPipelines {
             },
         );
         self.isolation_cache.insert(kind, pipeline);
-        self.mid_frame_builds
-            .set(self.mid_frame_builds.get().saturating_add(1));
     }
 
     pub(crate) fn isolation(&self, kind: GradientKind) -> &wgpu::RenderPipeline {
@@ -352,9 +341,44 @@ impl GradientPipelines {
             .expect("BUG: gradient isolation pipeline ensured before replay")
     }
 
+    /// Takes the pipelines `other` built that this cache has not, `other`
+    /// being a clone of this cache a warm-up built further (ADR-0419 §2).
+    pub(crate) fn absorb(&mut self, other: Self) {
+        let Self {
+            shaders,
+            cache,
+            isolation_cache,
+            isolation_layout,
+            isolation_bind_group_layout,
+            // What `new` built, the same objects in both.
+            layout: _,
+            surface_format: _,
+            isolation_viewport_layout: _,
+            isolation_stops_layout: _,
+        } = other;
+        for (mine, theirs) in self.shaders.iter_mut().zip(shaders) {
+            if mine.isolation.is_none() {
+                mine.isolation = theirs.isolation;
+            }
+        }
+        for (key, pipeline) in cache {
+            self.cache.entry(key).or_insert(pipeline);
+        }
+        for (kind, pipeline) in isolation_cache {
+            self.isolation_cache.entry(kind).or_insert(pipeline);
+        }
+        // A layout made here and one the warm-up made have the same entries,
+        // so a pipeline built against either binds groups made against the
+        // other.
+        if self.isolation_layout.is_none() {
+            self.isolation_layout = isolation_layout;
+            self.isolation_bind_group_layout = isolation_bind_group_layout;
+        }
+    }
+
     fn create(
         &self,
-        device: &wgpu::Device,
+        gpu: PipelineDevice<'_>,
         kind: GradientKind,
         mode: BlendMode,
     ) -> wgpu::RenderPipeline {
@@ -362,7 +386,7 @@ impl GradientPipelines {
         let selection =
             select_coverage_blend(mode, &compiled.folded, compiled.second_source.as_ref());
         create_unit_quad_pipeline_from_module(
-            PipelineDevice::new(device, self.driver_cache.as_ref()),
+            gpu,
             self.surface_format,
             &self.layout,
             selection.blend_state,

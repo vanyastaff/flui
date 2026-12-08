@@ -12,13 +12,13 @@
 //! `wgpu::PipelineCache` is the driver's compiled-pipeline cache that
 //! `pipelines/store.rs` keeps between runs.
 
-use std::cell::Cell;
-
 use rustc_hash::FxHashMap;
 
 use flui_painting::paint::CoverageClass;
 use flui_painting::{paint::BlendMode, paint::Paint};
 use wgpu::RenderPipeline;
+
+use crate::pipelines::PipelineDevice;
 
 /// Pipeline key identifying a specific pipeline variant
 ///
@@ -96,6 +96,25 @@ impl PipelineKey {
         }
     }
 }
+
+/// Every fixed-function mode [`blend_state_for`] maps: the modes a pipeline
+/// is keyed by, which a warm-up builds each keyed cache for (ADR-0419 §2).
+pub(crate) const PORTER_DUFF_MODES: [BlendMode; 14] = [
+    BlendMode::Clear,
+    BlendMode::Src,
+    BlendMode::Dst,
+    BlendMode::SrcOver,
+    BlendMode::DstOver,
+    BlendMode::SrcIn,
+    BlendMode::DstIn,
+    BlendMode::SrcOut,
+    BlendMode::DstOut,
+    BlendMode::SrcAtop,
+    BlendMode::DstAtop,
+    BlendMode::Xor,
+    BlendMode::Plus,
+    BlendMode::Modulate,
+];
 
 /// Map a fixed-function Porter-Duff [`BlendMode`] to its premultiplied-alpha
 /// [`wgpu::BlendState`].
@@ -452,6 +471,7 @@ pub(crate) fn select_coverage_blend<S>(
 /// A key maps to one pipeline for the life of the device; a key whose blend
 /// mode reads the destination never reaches [`Self::get_or_create`] (the
 /// painter records it as an advanced shape instead).
+#[derive(Clone)]
 pub(crate) struct PipelineVariants {
     /// Pipelines created so far, indexed by key
     cache: FxHashMap<PipelineKey, RenderPipeline>,
@@ -484,12 +504,6 @@ pub(crate) struct PipelineVariants {
     /// Owned here rather than passed in, because every pipeline this cache
     /// builds uses it and there is exactly one shader module behind them all.
     clip_bind_group_layout: wgpu::BindGroupLayout,
-
-    /// The driver's pipeline cache every pipeline here is created through.
-    driver_cache: Option<wgpu::PipelineCache>,
-
-    /// Count of fallback pipelines compiled after [`Self::new`] completed.
-    mid_frame_builds: Cell<u32>,
 }
 
 impl PipelineVariants {
@@ -506,7 +520,7 @@ impl PipelineVariants {
     /// replay instead isolates source and coverage and composites against a
     /// destination snapshot; devices without that feature retain coverage fidelity.
     pub(crate) fn new(
-        gpu: crate::pipelines::PipelineDevice<'_>,
+        gpu: PipelineDevice<'_>,
         shader_sources: CoverageShaderSources,
         format: wgpu::TextureFormat,
         viewport_bind_group_layout: wgpu::BindGroupLayout,
@@ -565,17 +579,15 @@ impl PipelineVariants {
             format,
             viewport_bind_group_layout,
             clip_bind_group_layout,
-            driver_cache: gpu.owned_cache(),
-            mid_frame_builds: Cell::new(0),
         };
 
         // Pre-warm opaque and SrcOver 1x tessellated shape variants from the
         // pre-compiled ShaderModules; rarer Porter-Duff modes specialize on first use.
         let opaque_key = PipelineKey::opaque();
-        let opaque_pipeline = variants.create_pipeline(device, opaque_key);
+        let opaque_pipeline = variants.create_pipeline(gpu, opaque_key);
         variants.cache.insert(opaque_key, opaque_pipeline);
         let src_over_key = PipelineKey::with_blend(BlendMode::SrcOver);
-        let src_over_pipeline = variants.create_pipeline(device, src_over_key);
+        let src_over_pipeline = variants.create_pipeline(gpu, src_over_key);
         variants.cache.insert(src_over_key, src_over_pipeline);
 
         variants
@@ -587,7 +599,7 @@ impl PipelineVariants {
     /// one.
     pub(crate) fn get_or_create(
         &mut self,
-        device: &wgpu::Device,
+        gpu: PipelineDevice<'_>,
         key: PipelineKey,
     ) -> &RenderPipeline {
         // Invariant: advanced (dst-read) modes are NOT fixed-function and must never
@@ -607,36 +619,29 @@ impl PipelineVariants {
         // `self.format` / `self.viewport_bind_group_layout` — disjoint fields.
         // We pre-create on miss, then insert, to keep one logical lookup on hit.
         if !self.cache.contains_key(&key) {
-            let pipeline = self.create_pipeline(device, key);
+            let pipeline = self.create_pipeline(gpu, key);
             self.cache.insert(key, pipeline);
-            self.mid_frame_builds
-                .set(self.mid_frame_builds.get().saturating_add(1));
         }
         // Safety: just inserted above on miss path.
         &self.cache[&key]
-    }
-
-    pub(crate) fn take_mid_frame_builds(&self) -> u32 {
-        self.mid_frame_builds.replace(0)
     }
 
     pub(crate) fn isolation_bind_group_layout(&self) -> &wgpu::BindGroupLayout {
         &self.isolation_bind_group_layout
     }
 
-    pub(crate) fn ensure_isolation(&mut self, device: &wgpu::Device, key: PipelineKey) {
+    pub(crate) fn ensure_isolation(&mut self, gpu: PipelineDevice<'_>, key: PipelineKey) {
         if self.isolation_shader.is_none() {
-            self.isolation_shader =
-                Some(device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            self.isolation_shader = Some(gpu.device().create_shader_module(
+                wgpu::ShaderModuleDescriptor {
                     label: Some("Shape isolation shader"),
                     source: wgpu::ShaderSource::Wgsl(self.isolation_source.into()),
-                }));
+                },
+            ));
         }
         if !self.isolation_cache.contains_key(&key.msaa_samples()) {
-            let pipeline = self.create_pipeline_inner(device, key, true);
+            let pipeline = self.create_pipeline_inner(gpu, key, true);
             self.isolation_cache.insert(key.msaa_samples(), pipeline);
-            self.mid_frame_builds
-                .set(self.mid_frame_builds.get().saturating_add(1));
         }
     }
 
@@ -646,14 +651,41 @@ impl PipelineVariants {
             .expect("BUG: isolation pipeline ensured before replay")
     }
 
+    /// Takes the pipelines `other` built that this cache has not, `other`
+    /// being a clone of this cache a warm-up built further (ADR-0419 §2).
+    pub(crate) fn absorb(&mut self, other: Self) {
+        let Self {
+            cache,
+            isolation_cache,
+            isolation_shader,
+            // What `new` built, the same objects in both.
+            isolation_source: _,
+            isolation_bind_group_layout: _,
+            shader: _,
+            second_source_shader: _,
+            format: _,
+            viewport_bind_group_layout: _,
+            clip_bind_group_layout: _,
+        } = other;
+        for (key, pipeline) in cache {
+            self.cache.entry(key).or_insert(pipeline);
+        }
+        for (samples, pipeline) in isolation_cache {
+            self.isolation_cache.entry(samples).or_insert(pipeline);
+        }
+        if self.isolation_shader.is_none() {
+            self.isolation_shader = isolation_shader;
+        }
+    }
+
     /// Create a new specialized pipeline
-    fn create_pipeline(&self, device: &wgpu::Device, key: PipelineKey) -> RenderPipeline {
-        self.create_pipeline_inner(device, key, false)
+    fn create_pipeline(&self, gpu: PipelineDevice<'_>, key: PipelineKey) -> RenderPipeline {
+        self.create_pipeline_inner(gpu, key, false)
     }
 
     fn create_pipeline_inner(
         &self,
-        device: &wgpu::Device,
+        gpu: PipelineDevice<'_>,
         key: PipelineKey,
         isolation: bool,
     ) -> RenderPipeline {
@@ -668,11 +700,13 @@ impl PipelineVariants {
             bind_group_layouts.push(Some(&self.isolation_bind_group_layout));
         }
         // Create layout with viewport bind group
-        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("Shape Pipeline Layout"),
-            bind_group_layouts: &bind_group_layouts,
-            immediate_size: 0,
-        });
+        let layout = gpu
+            .device()
+            .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("Shape Pipeline Layout"),
+                bind_group_layouts: &bind_group_layouts,
+                immediate_size: 0,
+            });
 
         // Configure the shader module, blend state, and coverage constant
         // together — they are three parts of one decision, and a pipeline that
@@ -732,7 +766,7 @@ impl PipelineVariants {
         let msaa_samples = key.msaa_samples();
 
         // Create specialized pipeline
-        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        gpu.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("Specialized Shape Pipeline"),
             layout: Some(&layout),
             vertex: wgpu::VertexState {
@@ -766,7 +800,7 @@ impl PipelineVariants {
                 alpha_to_coverage_enabled: false,
             },
             multiview_mask: None,
-            cache: self.driver_cache.as_ref(),
+            cache: gpu.cache(),
         })
     }
 

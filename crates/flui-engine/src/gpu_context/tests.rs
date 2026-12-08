@@ -85,7 +85,7 @@ fn square_and_glyph() -> Scene {
     builder.build()
 }
 
-fn context_or_skip() -> Option<GpuContext> {
+pub(super) fn context_or_skip() -> Option<GpuContext> {
     match pollster::block_on(GpuContext::offscreen(wgpu::Features::DUAL_SOURCE_BLENDING)) {
         Ok(context) => Some(context),
         Err(error) => {
@@ -100,7 +100,7 @@ fn context_or_skip() -> Option<GpuContext> {
 
 /// The stamp of a frame a test draws straight into a window slot.
 #[cfg(feature = "testing")]
-fn drawn_frame() -> FrameStamp {
+pub(super) fn drawn_frame() -> FrameStamp {
     FrameStamp::new(
         PresentationAddress {
             ui_runtime_id: UiRuntimeId::new(1),
@@ -2062,14 +2062,16 @@ fn a_warm_up_that_panics_fails_the_frame_that_joins_it_and_the_next_builds_inlin
     );
 }
 
-/// A device rebuild drops a warm-up still under way: its library is the
-/// lost device's, and the next frame builds one on the new device.
+/// A device rebuild drops a warm-up still under way, whose library is the
+/// lost device's, and orders the new device's pipelines, which the next
+/// frame draws with.
 ///
-/// Red-check: keep the warm-up across `GpuContext::rebuild` and it is still
-/// under way after the rebuild, its library the lost device's.
+/// Red-check: keep the warm-up across `GpuContext::install` and it is still
+/// under way after the lost device's, the rebuild orders nothing, and the
+/// context has ordered one set, not two.
 #[test]
 #[cfg(not(target_arch = "wasm32"))]
-fn a_device_rebuild_drops_a_warm_up_under_way() {
+fn a_device_rebuild_drops_the_warm_up_under_way_and_orders_the_new_devices() {
     let Some(context) = context_or_skip() else {
         return;
     };
@@ -2091,8 +2093,8 @@ fn a_device_rebuild_drops_a_warm_up_under_way() {
     executor.backend_mut().await_device_request();
     let _ = executor.step();
     assert!(
-        !executor.backend().is_warming_up(),
-        "the rebuild dropped it"
+        executor.backend().is_warming_up(),
+        "the rebuild ordered the new device's pipelines"
     );
     let generation = sender
         .slot_status(slot)
@@ -2284,7 +2286,10 @@ fn a_device_rebuild_restarts_the_pipeline_cache_cold() {
         return;
     };
     // The first context's warm-up saves the cache the second is seeded from.
-    first.warm_pipelines(wgpu::TextureFormat::Rgba8Unorm);
+    first.warm_pipelines(
+        wgpu::TextureFormat::Rgba8Unorm,
+        crate::pipelines::WarmupScope::FirstFrame,
+    );
     first.join_warmup();
     drop(first);
     let Some((context, _)) = cached_context_or_skip(&storage) else {

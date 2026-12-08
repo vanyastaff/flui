@@ -1577,7 +1577,7 @@ fn lazy_pipeline_admission_recovers() {
                        resources: &mut GpuResources,
                        encoder: &mut crate::frame::encoder::FrameEncoder| {
             pipeline.prepare(
-                &device,
+                crate::pipelines::PipelineDevice::uncached(&device),
                 resources,
                 encoder,
                 &nodes,

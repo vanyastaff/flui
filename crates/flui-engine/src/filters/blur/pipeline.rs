@@ -41,6 +41,7 @@ const _GENERATED_BLUR_PASS_FLAGS_OFFSET_CHECK: () = {
 };
 
 /// AOT-compiled render pipelines for Gaussian and Dual Kawase blur passes.
+#[derive(Clone)]
 pub(crate) struct BlurPipeline {
     /// Separable Gaussian H/V render pipeline (`fs_main`).
     pub(crate) pipeline: wgpu::RenderPipeline,
@@ -74,7 +75,7 @@ impl BlurPipeline {
         });
 
         let build_variant = |label: &'static str, fs_entry: &'static str| {
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            gpu.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),
                 layout: Some(&pipeline_layout),
                 vertex: wgpu::VertexState {

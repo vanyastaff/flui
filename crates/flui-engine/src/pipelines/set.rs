@@ -60,8 +60,9 @@ use crate::{
     filters::resample::ResamplePipeline,
     pipelines::PipelineDevice,
     pipelines::effects::GradientPipelines,
-    pipelines::variants::{PipelineVariants, blend_state_for},
+    pipelines::variants::{PORTER_DUFF_MODES, PipelineVariants, blend_state_for},
     replay::ssaa::SsaaDownsamplePipeline,
+    resources::{mipmap::GpuMipmapGenerator, texture_cache::IMAGE_TEXTURE_FORMAT},
 };
 
 /// Texels in a row of the gradient stop texture: `GRADIENT_STOP_ROW_TEXELS` in
@@ -94,6 +95,7 @@ pub(crate) fn gradient_stop_rows(stops_bytes: usize, max_rows: u32) -> Option<u3
 // `wgpu::RenderPipeline` / `wgpu::BindGroup` are opaque GPU handles with no
 // useful `Debug` impl. The `#[allow]` avoids the compiler error while still
 // documenting the reason.
+#[derive(Clone)]
 pub(crate) struct PipelineSet {
     // ── On-demand shape pipeline cache ───────────────────────────────────────
     //
@@ -288,22 +290,31 @@ pub(crate) struct PipelineSet {
 }
 
 impl PipelineSet {
-    /// `device`, the device this set's pipelines are on, with the pipeline
-    /// cache they are created through: for a pipeline built on first use
-    /// outside the set (the replay's clip mask).
-    pub(crate) fn pipeline_device<'a>(&'a self, device: &'a wgpu::Device) -> PipelineDevice<'a> {
-        PipelineDevice::new(device, self.driver_cache.as_ref())
+    /// `device` for a pipeline a frame under way needs now: created through
+    /// this set's pipeline cache and counted as that frame's build
+    /// (ADR-0419 §1).
+    pub(crate) fn frame_device<'a>(&'a self, device: &'a wgpu::Device) -> PipelineDevice<'a> {
+        PipelineDevice::on_frame(device, self.driver_cache.as_ref(), &self.mid_frame_builds)
     }
 
-    fn take_pipeline_builds(&self) -> u32 {
-        self.mid_frame_builds
-            .replace(0)
-            .saturating_add(self.shape_cache.take_mid_frame_builds())
-            .saturating_add(self.gradients.take_mid_frame_builds())
-            .saturating_add(self.fragment_programs.as_ref().map_or(
-                0,
-                crate::pipelines::fragment_program::FragmentProgramPipelines::take_mid_frame_builds,
-            ))
+    /// The set for `surface_format`, built by the frame that draws with it:
+    /// every pipeline of it counts as that frame's build.
+    pub(crate) fn on_frame(
+        device: &wgpu::Device,
+        cache: Option<&wgpu::PipelineCache>,
+        surface_format: wgpu::TextureFormat,
+    ) -> Self {
+        let built = Cell::new(0);
+        let set = Self::new(
+            PipelineDevice::on_frame(device, cache, &built),
+            surface_format,
+        );
+        set.mid_frame_builds.set(built.get());
+        set
+    }
+
+    pub(crate) fn take_pipeline_builds(&self) -> u32 {
+        self.mid_frame_builds.replace(0)
     }
 
     pub(crate) fn clip_mask(&self) -> Option<&crate::replay::clip_mask::ClipMaskPipeline> {
@@ -325,7 +336,11 @@ impl PipelineSet {
         {
             self.fragment_programs = Some(
                 crate::pipelines::fragment_program::FragmentProgramPipelines::new(
-                    PipelineDevice::new(device, self.driver_cache.as_ref()),
+                    PipelineDevice::on_frame(
+                        device,
+                        self.driver_cache.as_ref(),
+                        &self.mid_frame_builds,
+                    ),
                     self.ssaa_tile_surface_format,
                     self.shape_cache.viewport_bind_group_layout(),
                     &self.clip_table_bind_group_layout,
@@ -333,6 +348,51 @@ impl PipelineSet {
             );
         }
         self.fragment_programs.as_mut()
+    }
+
+    /// Builds `program`'s `SrcOver` pipeline ahead of the frame that draws
+    /// with it, so that frame builds none (ADR-0419 §3).
+    ///
+    /// # Errors
+    /// [`Error::InvalidFragmentShader`](crate::error::Error::InvalidFragmentShader)
+    /// when `naga` refuses the program, or the device's limits rule fragment
+    /// programs out.
+    pub(crate) fn precompile(
+        &mut self,
+        device: &wgpu::Device,
+        program: &flui_painting::paint::FragmentProgram,
+    ) -> crate::error::Result<()> {
+        let limits = device.limits();
+        let Self {
+            fragment_programs,
+            driver_cache,
+            shape_cache,
+            clip_table_bind_group_layout,
+            ssaa_tile_surface_format,
+            ..
+        } = self;
+        let gpu = PipelineDevice::ahead(device, driver_cache.as_ref());
+        if fragment_programs.is_none()
+            && limits.max_bind_groups >= 3
+            && limits.max_uniform_buffers_per_shader_stage >= 3
+        {
+            *fragment_programs = Some(
+                crate::pipelines::fragment_program::FragmentProgramPipelines::new(
+                    gpu,
+                    *ssaa_tile_surface_format,
+                    shape_cache.viewport_bind_group_layout(),
+                    clip_table_bind_group_layout,
+                ),
+            );
+        }
+        let Some(programs) = fragment_programs.as_mut() else {
+            return Err(crate::error::Error::InvalidFragmentShader {
+                label: program.label().to_owned(),
+                reason: "fragment program pipelines unavailable for target format".to_owned(),
+            });
+        };
+        programs.ensure_fragment_program(gpu, program, BlendMode::SrcOver, false)?;
+        Ok(())
     }
 
     pub(crate) fn ensure_scene3d(
@@ -345,7 +405,11 @@ impl PipelineSet {
             && device.limits().max_color_attachments >= 2
         {
             self.scene3d = crate::scene3d::Scene3dPipelines::try_new(
-                PipelineDevice::new(device, self.driver_cache.as_ref()),
+                PipelineDevice::on_frame(
+                    device,
+                    self.driver_cache.as_ref(),
+                    &self.mid_frame_builds,
+                ),
                 self.ssaa_tile_surface_format,
             );
         }
@@ -365,15 +429,17 @@ impl PipelineSet {
         .is_none()
         {
             let built = create_image_isolation_pair(
-                PipelineDevice::new(device, self.driver_cache.as_ref()),
+                PipelineDevice::on_frame(
+                    device,
+                    self.driver_cache.as_ref(),
+                    &self.mid_frame_builds,
+                ),
                 self.ssaa_tile_surface_format,
                 self.viewport_bind_group_layout(),
                 &self.texture_bind_group_layout,
                 &self.image_filter_layout,
                 filtered,
             );
-            self.mid_frame_builds
-                .set(self.mid_frame_builds.get().saturating_add(1));
             if filtered {
                 self.filtered_image_isolation = Some(built);
             } else {
@@ -393,16 +459,268 @@ impl PipelineSet {
         &mut self,
         device: &wgpu::Device,
     ) -> &crate::replay::portable_coverage::PortableCoveragePipeline {
-        let mid_frame_builds = &self.mid_frame_builds;
-        let driver_cache = self.driver_cache.as_ref();
+        let gpu =
+            PipelineDevice::on_frame(device, self.driver_cache.as_ref(), &self.mid_frame_builds);
         let format = self.ssaa_tile_surface_format;
         self.portable_coverage.get_or_insert_with(|| {
-            mid_frame_builds.set(mid_frame_builds.get().saturating_add(1));
-            crate::replay::portable_coverage::PortableCoveragePipeline::new(
-                PipelineDevice::new(device, driver_cache),
-                format,
-            )
+            crate::replay::portable_coverage::PortableCoveragePipeline::new(gpu, format)
         })
+    }
+
+    /// The tessellated shape pipeline of `key`, built the first time a frame
+    /// draws with a key the warm-up has not reached.
+    pub(crate) fn shape_pipeline(
+        &mut self,
+        device: &wgpu::Device,
+        key: crate::pipelines::variants::PipelineKey,
+    ) -> &wgpu::RenderPipeline {
+        let gpu =
+            PipelineDevice::on_frame(device, self.driver_cache.as_ref(), &self.mid_frame_builds);
+        self.shape_cache.get_or_create(gpu, key)
+    }
+
+    /// Ensures the shape pipeline that isolates source and coverage for `key`.
+    pub(crate) fn ensure_shape_isolation(
+        &mut self,
+        device: &wgpu::Device,
+        key: crate::pipelines::variants::PipelineKey,
+    ) {
+        let gpu =
+            PipelineDevice::on_frame(device, self.driver_cache.as_ref(), &self.mid_frame_builds);
+        self.shape_cache.ensure_isolation(gpu, key);
+    }
+
+    /// Ensures the gradient pipeline of `(kind, mode)`, read back with
+    /// `self.gradients.get`.
+    pub(crate) fn ensure_gradient(
+        &mut self,
+        device: &wgpu::Device,
+        kind: crate::pipelines::effects::GradientKind,
+        mode: BlendMode,
+    ) {
+        let gpu =
+            PipelineDevice::on_frame(device, self.driver_cache.as_ref(), &self.mid_frame_builds);
+        self.gradients.ensure(gpu, kind, mode);
+    }
+
+    /// Ensures the gradient pipeline of `kind` that isolates source and
+    /// coverage.
+    pub(crate) fn ensure_gradient_isolation(
+        &mut self,
+        device: &wgpu::Device,
+        kind: crate::pipelines::effects::GradientKind,
+    ) {
+        let gpu =
+            PipelineDevice::on_frame(device, self.driver_cache.as_ref(), &self.mid_frame_builds);
+        self.gradients.ensure_isolation(gpu, kind);
+    }
+
+    /// The image-shader and fragment-program pipelines with the device a
+    /// frame builds one through, or `None` where the device's limits rule
+    /// them out.
+    pub(crate) fn fragment_programs_on<'a>(
+        &'a mut self,
+        device: &'a wgpu::Device,
+    ) -> Option<(
+        PipelineDevice<'a>,
+        &'a mut crate::pipelines::fragment_program::FragmentProgramPipelines,
+    )> {
+        self.ensure_fragment_programs(device)?;
+        let Self {
+            fragment_programs,
+            driver_cache,
+            mid_frame_builds,
+            ..
+        } = self;
+        Some((
+            PipelineDevice::on_frame(device, driver_cache.as_ref(), mid_frame_builds),
+            fragment_programs.as_mut()?,
+        ))
+    }
+
+    /// Every pipeline a frame can ask this set for that [`Self::new`] left
+    /// to first use, the likeliest to be drawn first (ADR-0419 §2): the
+    /// closed key space of the set, narrowed to what `device` can build.
+    pub(crate) fn deferred(&self, device: &wgpu::Device) -> Vec<DeferredPipeline> {
+        use crate::pipelines::effects::GradientKind;
+
+        let can_isolate =
+            crate::replay::portable_coverage::PortableCoveragePipeline::validate_device_limits(
+                device,
+                self.ssaa_tile_surface_format,
+            )
+            .is_ok();
+        let can_filter_image = self.filtered_texture_layout.is_some();
+        let mut deferred = vec![DeferredPipeline::ClipMasks];
+        if can_isolate {
+            deferred.push(DeferredPipeline::PortableCoverage);
+            deferred.push(DeferredPipeline::ShapeIsolation);
+            deferred.push(DeferredPipeline::ImageIsolation { filtered: false });
+            if can_filter_image {
+                deferred.push(DeferredPipeline::ImageIsolation { filtered: true });
+            }
+            deferred.extend(GradientKind::ALL.map(DeferredPipeline::GradientIsolation));
+        }
+        deferred.push(DeferredPipeline::ImageShaders);
+        // `Plus` first: it is the mode an additive glow or a cross-fade draws.
+        let modes = std::iter::once(BlendMode::Plus).chain(
+            PORTER_DUFF_MODES
+                .into_iter()
+                .filter(|mode| !matches!(mode, BlendMode::SrcOver | BlendMode::Plus)),
+        );
+        for mode in modes {
+            deferred.push(DeferredPipeline::Shape(mode));
+            deferred.push(DeferredPipeline::TextureComposite(mode));
+            deferred.extend(GradientKind::ALL.map(|kind| DeferredPipeline::Gradient(kind, mode)));
+            if can_filter_image {
+                deferred.push(DeferredPipeline::FilteredComposite(mode));
+            }
+        }
+        for mode in PORTER_DUFF_MODES {
+            deferred.push(DeferredPipeline::ImageShader { mode, mesh: false });
+            deferred.push(DeferredPipeline::ImageShader { mode, mesh: true });
+        }
+        deferred.push(DeferredPipeline::Scene3d);
+        deferred
+    }
+
+    /// Builds `which` unless this set holds it, through the same builder a
+    /// frame that draws with it first would use.
+    pub(crate) fn build_deferred(&mut self, device: &wgpu::Device, which: DeferredPipeline) {
+        use crate::pipelines::variants::PipelineKey;
+
+        match which {
+            DeferredPipeline::ClipMasks => {
+                if let Some(clip_mask) = &self.clip_mask {
+                    clip_mask.build_all(self.frame_device(device));
+                }
+            }
+            DeferredPipeline::PortableCoverage => {
+                let _ = self.portable_coverage(device);
+            }
+            DeferredPipeline::ShapeIsolation => {
+                self.ensure_shape_isolation(device, PipelineKey::opaque());
+            }
+            DeferredPipeline::ImageIsolation { filtered } => {
+                let _ = self.image_isolation(device, filtered);
+            }
+            DeferredPipeline::GradientIsolation(kind) => {
+                self.ensure_gradient_isolation(device, kind);
+            }
+            DeferredPipeline::ImageShaders => {
+                let _ = self.ensure_fragment_programs(device);
+            }
+            DeferredPipeline::Shape(mode) => {
+                let _ = self.shape_pipeline(device, PipelineKey::with_blend(mode));
+            }
+            DeferredPipeline::TextureComposite(mode) => {
+                self.ensure_texture_composite(device, mode);
+            }
+            DeferredPipeline::Gradient(kind, mode) => self.ensure_gradient(device, kind, mode),
+            DeferredPipeline::FilteredComposite(mode) => {
+                let _ = self.filtered_texture_composite(device, mode);
+            }
+            DeferredPipeline::ImageShader { mode, mesh } => {
+                if let Some((gpu, programs)) = self.fragment_programs_on(device) {
+                    let _ = programs.get_or_build_image_shader(gpu, mode, mesh);
+                }
+            }
+            DeferredPipeline::Scene3d => {
+                let _ = self.ensure_scene3d(device);
+            }
+        }
+    }
+
+    /// Takes every pipeline `other` holds that this set does not, `other`
+    /// being a clone of this set a warm-up built further (ADR-0419 §2).
+    ///
+    /// The destructuring names every field, so a cache added to the set is
+    /// absorbed here or does not compile.
+    pub(crate) fn absorb(&mut self, other: Self) {
+        let Self {
+            shape_cache,
+            gradients,
+            fragment_programs,
+            scene3d,
+            portable_coverage,
+            clip_mask,
+            image_isolation,
+            filtered_image_isolation,
+            filtered_texture_layout,
+            filtered_texture_composite_cache,
+            texture_composite_cache,
+            // The warm-up's builds are no frame's: its count is not taken.
+            mid_frame_builds: _,
+            // What `new` built, the same objects in both.
+            instanced_rect: _,
+            instanced_rect_unclipped: _,
+            instanced_rect_opaque_z: _,
+            instanced_rrect_unclipped_z: _,
+            instanced_circle: _,
+            instanced_circle_unclipped: _,
+            instanced_circle_unclipped_z: _,
+            instanced_arc: _,
+            instanced_texture: _,
+            instanced_texture_premul: _,
+            instanced_glyph: _,
+            instanced_glyph_unclipped: _,
+            instanced_glyph_unclipped_z: _,
+            linear_gradient_unclipped_z: _,
+            shadow: _,
+            texture_bind_group_layout: _,
+            glyph_atlas_bind_group_layout: _,
+            gradient_bind_group_layout: _,
+            advanced_blend: _,
+            color_matrix: _,
+            morphology: _,
+            resample: _,
+            mode: _,
+            gamma: _,
+            ssaa_downsample: _,
+            blur: _,
+            lut: _,
+            ssaa_tile_composite_layout: _,
+            ssaa_tile_surface_format: _,
+            clip_table_bind_group_layout: _,
+            image_filter_layout: _,
+            driver_cache: _,
+        } = other;
+        self.shape_cache.absorb(shape_cache);
+        self.gradients.absorb(gradients);
+        match (self.fragment_programs.as_mut(), fragment_programs) {
+            (Some(mine), Some(theirs)) => mine.absorb(theirs),
+            (None, Some(mut theirs)) => {
+                theirs.reclaim();
+                self.fragment_programs = Some(theirs);
+            }
+            (_, None) => {}
+        }
+        if let (Some(mine), Some(theirs)) = (self.clip_mask.as_ref(), clip_mask) {
+            mine.absorb(theirs);
+        }
+        if self.scene3d.is_none() {
+            self.scene3d = scene3d;
+        }
+        if self.portable_coverage.is_none() {
+            self.portable_coverage = portable_coverage;
+        }
+        if self.image_isolation.is_none() {
+            self.image_isolation = image_isolation;
+        }
+        if self.filtered_image_isolation.is_none() {
+            self.filtered_image_isolation = filtered_image_isolation;
+        }
+        if self.filtered_texture_layout.is_none() {
+            self.filtered_texture_layout = filtered_texture_layout;
+        }
+        for (mode, pipeline) in filtered_texture_composite_cache {
+            self.filtered_texture_composite_cache
+                .entry(mode)
+                .or_insert(pipeline);
+        }
+        for (mode, pipeline) in texture_composite_cache {
+            self.texture_composite_cache.entry(mode).or_insert(pipeline);
+        }
     }
 
     /// Construct the full pipeline set for `surface_format`.
@@ -898,11 +1216,13 @@ impl PipelineSet {
 
         // `FxHashMap::entry` does a single lookup on both miss and hit paths.
         self.texture_composite_cache.entry(mode).or_insert_with(|| {
-            self.mid_frame_builds
-                .set(self.mid_frame_builds.get().saturating_add(1));
             let blend_state = blend_state_for(mode);
             create_instanced_texture_with_blend_state(
-                PipelineDevice::new(device, self.driver_cache.as_ref()),
+                PipelineDevice::on_frame(
+                    device,
+                    self.driver_cache.as_ref(),
+                    &self.mid_frame_builds,
+                ),
                 self.ssaa_tile_surface_format,
                 &self.ssaa_tile_composite_layout,
                 blend_state,
@@ -958,14 +1278,16 @@ impl PipelineSet {
         self.filtered_texture_composite_cache
             .entry(mode)
             .or_insert_with(|| {
-                self.mid_frame_builds
-                    .set(self.mid_frame_builds.get().saturating_add(1));
                 let source = TextureSourceAlpha::Premultiplied {
                     blend: blend_state_for(mode),
                     replaces_destination: !mode.keeps_destination_under_transparent_source(),
                 };
                 create_unit_quad_pipeline(
-                    PipelineDevice::new(device, self.driver_cache.as_ref()),
+                    PipelineDevice::on_frame(
+                        device,
+                        self.driver_cache.as_ref(),
+                        &self.mid_frame_builds,
+                    ),
                     self.ssaa_tile_surface_format,
                     layout_ref,
                     &QuadPipelineSpec {
@@ -979,6 +1301,46 @@ impl PipelineSet {
                 )
             })
     }
+}
+
+/// A pipeline, or the few one builder makes together, that
+/// [`PipelineSet::new`] leaves to first use: a warm-up builds each ahead of
+/// the frames ([`PipelineSet::deferred`], ADR-0419 §2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DeferredPipeline {
+    /// The three membership pipelines of the clip mask.
+    ClipMasks,
+    /// The composite of an isolated source and its coverage.
+    PortableCoverage,
+    /// The tessellated shape drawn into the isolation targets.
+    ShapeIsolation,
+    /// A decoded image drawn into the isolation targets.
+    ImageIsolation {
+        /// Through the image-source filter.
+        filtered: bool,
+    },
+    /// A gradient of this kind drawn into the isolation targets.
+    GradientIsolation(crate::pipelines::effects::GradientKind),
+    /// The image-shader and fragment-program layouts, with the image-shader
+    /// pipelines their constructor builds.
+    ImageShaders,
+    /// The tessellated shape under this blend mode.
+    Shape(BlendMode),
+    /// A premultiplied texture composited under this blend mode.
+    TextureComposite(BlendMode),
+    /// A gradient of this kind under this blend mode.
+    Gradient(crate::pipelines::effects::GradientKind, BlendMode),
+    /// A filtered decoded image under this blend mode.
+    FilteredComposite(BlendMode),
+    /// An image shader under this blend mode.
+    ImageShader {
+        /// The blend mode of the draw.
+        mode: BlendMode,
+        /// Drawn over a mesh, not a quad.
+        mesh: bool,
+    },
+    /// Every pipeline of a 3D scene.
+    Scene3d,
 }
 
 /// The pipeline sets of one painter, one per target format it has drawn to
@@ -995,15 +1357,89 @@ pub(crate) struct PipelineLibrary {
     sets: Vec<(wgpu::TextureFormat, PipelineSet)>,
     /// Index into `sets` of the set the next frame draws with.
     current: usize,
+    /// The downsampler the image cache generates mip levels with. It draws
+    /// into the image format, whatever the target's, so the library holds one.
+    mipmaps: GpuMipmapGenerator,
 }
 
 impl PipelineLibrary {
     /// A library holding the set for `format`, its pipelines and those of
     /// every later set created through `gpu`'s cache.
+    #[cfg(any(test, feature = "testing"))]
     pub(crate) fn new(gpu: PipelineDevice<'_>, format: wgpu::TextureFormat) -> Self {
+        Self::over(gpu, format, PipelineSet::new(gpu, format))
+    }
+
+    /// A library over `set`, which was built for `format` through `gpu`'s
+    /// cache.
+    pub(crate) fn over(
+        gpu: PipelineDevice<'_>,
+        format: wgpu::TextureFormat,
+        set: PipelineSet,
+    ) -> Self {
         Self {
-            sets: vec![(format, PipelineSet::new(gpu, format))],
+            sets: vec![(format, set)],
             current: 0,
+            mipmaps: GpuMipmapGenerator::new(gpu, IMAGE_TEXTURE_FORMAT),
+        }
+    }
+
+    /// The downsampler a painter's image cache generates mip levels with.
+    pub(crate) fn mipmaps(&self) -> &GpuMipmapGenerator {
+        &self.mipmaps
+    }
+
+    /// The set this library holds for `format`.
+    pub(crate) fn set(&self, format: wgpu::TextureFormat) -> Option<&PipelineSet> {
+        self.sets
+            .iter()
+            .find_map(|(built, set)| (*built == format).then_some(set))
+    }
+
+    /// A library holding the set for `format`, built by the frame that
+    /// draws with it: every pipeline of it counts as that frame's build.
+    pub(crate) fn on_frame(
+        device: &wgpu::Device,
+        cache: Option<&wgpu::PipelineCache>,
+        format: wgpu::TextureFormat,
+    ) -> Self {
+        let set = PipelineSet::on_frame(device, cache, format);
+        let mipmaps = Cell::new(0);
+        let library = Self::over(
+            PipelineDevice::on_frame(device, cache, &mipmaps),
+            format,
+            set,
+        );
+        let builds = &library.sets[0].1.mid_frame_builds;
+        builds.set(builds.get().saturating_add(mipmaps.get()));
+        library
+    }
+
+    /// Whether this library holds a set for `format`.
+    pub(crate) fn has(&self, format: wgpu::TextureFormat) -> bool {
+        self.sets.iter().any(|(built, _)| *built == format)
+    }
+
+    /// Takes `set`, which a warm-up built for `format`: the set itself when
+    /// the library holds none for the format, and otherwise the pipelines
+    /// it holds that the library's set does not. The selected format stays.
+    pub(crate) fn adopt(&mut self, format: wgpu::TextureFormat, set: PipelineSet) {
+        match self.sets.iter_mut().find(|(built, _)| *built == format) {
+            Some((_, held)) => held.absorb(set),
+            None => {
+                // A warm-up built it ahead of the frames, whatever the
+                // worker's copy counted while it grew.
+                set.mid_frame_builds.set(0);
+                self.sets.push((format, set));
+            }
+        }
+    }
+
+    /// Takes every set of `other`, a library a warm-up built on the same
+    /// device, as [`Self::adopt`] takes one.
+    pub(crate) fn adopt_library(&mut self, other: Self) {
+        for (format, set) in other.sets {
+            self.adopt(format, set);
         }
     }
 
@@ -1014,7 +1450,7 @@ impl PipelineLibrary {
             self.current = index;
             return;
         }
-        let set = PipelineSet::new(self.sets[0].1.pipeline_device(device), format);
+        let set = PipelineSet::on_frame(device, self.sets[0].1.driver_cache.as_ref(), format);
         self.sets.push((format, set));
         self.current = self.sets.len() - 1;
     }
@@ -1259,42 +1695,41 @@ fn create_unit_quad_pipeline_with_depth(
         blend: Some(spec.blend),
         write_mask: wgpu::ColorWrites::ALL,
     })];
-    gpu.device()
-        .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some(spec.pipeline_label),
-            layout: Some(layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_main"),
-                buffers: &[
-                    Some(unit_quad_vertex_buffer_layout()),
-                    Some(spec.instance_layout.clone()),
-                ],
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
+    gpu.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some(spec.pipeline_label),
+        layout: Some(layout),
+        vertex: wgpu::VertexState {
+            module: &shader,
+            entry_point: Some("vs_main"),
+            buffers: &[
+                Some(unit_quad_vertex_buffer_layout()),
+                Some(spec.instance_layout.clone()),
+            ],
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: &shader,
+            entry_point: Some("fs_main"),
+            targets: &targets,
+            compilation_options: wgpu::PipelineCompilationOptions {
+                constants: spec.constants,
+                ..Default::default()
             },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_main"),
-                targets: &targets,
-                compilation_options: wgpu::PipelineCompilationOptions {
-                    constants: spec.constants,
-                    ..Default::default()
-                },
-            }),
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleList,
-                strip_index_format: None,
-                front_face: wgpu::FrontFace::Ccw,
-                cull_mode: None,
-                polygon_mode: wgpu::PolygonMode::Fill,
-                unclipped_depth: false,
-                conservative: false,
-            },
-            depth_stencil: Some(depth_stencil),
-            multisample: single_sample_multisample_state(),
-            multiview_mask: None,
-            cache: gpu.cache(),
-        })
+        }),
+        primitive: wgpu::PrimitiveState {
+            topology: wgpu::PrimitiveTopology::TriangleList,
+            strip_index_format: None,
+            front_face: wgpu::FrontFace::Ccw,
+            cull_mode: None,
+            polygon_mode: wgpu::PolygonMode::Fill,
+            unclipped_depth: false,
+            conservative: false,
+        },
+        depth_stencil: Some(depth_stencil),
+        multisample: single_sample_multisample_state(),
+        multiview_mask: None,
+        cache: gpu.cache(),
+    })
 }
 
 /// Pre-compiled shader module and specialization parameters for a unit-quad pipeline.
@@ -1327,34 +1762,33 @@ pub(crate) fn create_unit_quad_pipeline_with_targets_from_module(
     targets: &[Option<wgpu::ColorTargetState>],
     spec: ModuleQuadSpec<'_>,
 ) -> wgpu::RenderPipeline {
-    gpu.device()
-        .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some(spec.pipeline_label),
-            layout: Some(layout),
-            vertex: wgpu::VertexState {
-                module: spec.shader,
-                entry_point: Some(spec.vertex_entry),
-                buffers: &[
-                    Some(unit_quad_vertex_buffer_layout()),
-                    Some(spec.instance_layout),
-                ],
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
+    gpu.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some(spec.pipeline_label),
+        layout: Some(layout),
+        vertex: wgpu::VertexState {
+            module: spec.shader,
+            entry_point: Some(spec.vertex_entry),
+            buffers: &[
+                Some(unit_quad_vertex_buffer_layout()),
+                Some(spec.instance_layout),
+            ],
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: spec.shader,
+            entry_point: Some("fs_main"),
+            targets,
+            compilation_options: wgpu::PipelineCompilationOptions {
+                constants: spec.constants,
+                ..Default::default()
             },
-            fragment: Some(wgpu::FragmentState {
-                module: spec.shader,
-                entry_point: Some("fs_main"),
-                targets,
-                compilation_options: wgpu::PipelineCompilationOptions {
-                    constants: spec.constants,
-                    ..Default::default()
-                },
-            }),
-            primitive: instanced_quad_primitive_state(),
-            depth_stencil: None,
-            multisample: single_sample_multisample_state(),
-            multiview_mask: None,
-            cache: gpu.cache(),
-        })
+        }),
+        primitive: instanced_quad_primitive_state(),
+        depth_stencil: None,
+        multisample: single_sample_multisample_state(),
+        multiview_mask: None,
+        cache: gpu.cache(),
+    })
 }
 
 pub(crate) fn create_unit_quad_pipeline_with_targets(
@@ -1675,4 +2109,149 @@ pub(crate) fn premultiplied_source_override_matches_the_shader() {
     }
 }
 
-// ── Tests ──────────────────────────────────────────────────────────────────────
+#[cfg(all(test, feature = "testing"))]
+mod tests {
+    use super::{PipelineDevice, PipelineSet};
+
+    const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+
+    /// Builds every deferred pipeline of `set` as a frame would, and answers
+    /// how many pipelines that created.
+    fn build_every_deferred(set: &mut PipelineSet, device: &wgpu::Device) -> u32 {
+        for which in set.deferred(device) {
+            set.build_deferred(device, which);
+        }
+        set.take_pipeline_builds()
+    }
+
+    /// `PipelineSet::deferred` names each pipeline a set leaves to first use
+    /// once, and building them leaves none: a second pass creates nothing.
+    ///
+    /// Red-check: make an arm of `PipelineSet::build_deferred` build without
+    /// keeping its pipeline and the second pass creates it again.
+    #[test]
+    fn building_every_deferred_pipeline_leaves_none_to_build() {
+        let Some((device, _queue)) =
+            crate::tests::support::try_test_device_and_queue("deferred pipelines")
+        else {
+            return;
+        };
+        let mut set = PipelineSet::new(PipelineDevice::uncached(&device), FORMAT);
+        let deferred = set.deferred(&device);
+        for (index, which) in deferred.iter().enumerate() {
+            assert!(
+                !deferred[..index].contains(which),
+                "{which:?} is deferred twice"
+            );
+        }
+        let built = build_every_deferred(&mut set, &device);
+        assert!(
+            built as usize >= deferred.len(),
+            "each deferred entry creates a pipeline or more: {built} for {}",
+            deferred.len()
+        );
+        assert_eq!(build_every_deferred(&mut set, &device), 0);
+    }
+
+    /// A set absorbs every pipeline a clone of it built further, so a frame
+    /// that draws with the set builds none of them, and the clone's builds
+    /// are not counted as a frame's.
+    ///
+    /// Red-check: leave one cache out of `PipelineSet::absorb` (its
+    /// destructuring still names it) and the pass after the absorb creates
+    /// that cache's pipelines.
+    #[test]
+    fn a_set_absorbs_what_a_clone_of_it_built() {
+        let Some((device, _queue)) =
+            crate::tests::support::try_test_device_and_queue("absorbed pipelines")
+        else {
+            return;
+        };
+        let mut set = PipelineSet::new(PipelineDevice::uncached(&device), FORMAT);
+        let mut grown = set.clone();
+        assert!(build_every_deferred(&mut grown, &device) > 0);
+        set.absorb(grown);
+        assert_eq!(
+            set.take_pipeline_builds(),
+            0,
+            "the clone's builds are no frame's"
+        );
+        assert_eq!(build_every_deferred(&mut set, &device), 0);
+    }
+
+    /// A library that holds no set for a format takes the warm-up's grown
+    /// set whole, and none of what the worker built is reported as a
+    /// frame's build.
+    ///
+    /// Red-check: push the set in `PipelineLibrary::adopt` without starting
+    /// its count again and the library reports the worker's builds.
+    #[test]
+    fn a_library_adopts_a_grown_set_of_a_new_format_with_no_build_counted() {
+        const SECOND: wgpu::TextureFormat = wgpu::TextureFormat::Bgra8Unorm;
+        let Some((device, _queue)) =
+            crate::tests::support::try_test_device_and_queue("adopted pipelines")
+        else {
+            return;
+        };
+        let gpu = PipelineDevice::uncached(&device);
+        let mut library = super::PipelineLibrary::new(gpu, FORMAT);
+        let mut grown = PipelineSet::new(gpu, SECOND);
+        for which in grown.deferred(&device) {
+            grown.build_deferred(&device, which);
+        }
+        library.adopt(SECOND, grown);
+        assert!(library.has(SECOND));
+        assert_eq!(library.take_pipeline_builds(), 0);
+    }
+
+    /// Prints the key space's size and what it costs this driver to build.
+    #[test]
+    fn measure_the_key_space() {
+        use std::time::Instant;
+        let Some((device, _queue)) =
+            crate::tests::support::try_test_device_and_queue("measure")
+        else {
+            return;
+        };
+        let started = Instant::now();
+        let library = super::PipelineLibrary::on_frame(&device, None, FORMAT);
+        let first_ms = started.elapsed().as_secs_f64() * 1e3;
+        let first = library.take_pipeline_builds();
+        eprintln!("MEASURE library (first set + mipmaps): {first} pipelines, {first_ms:.1} ms");
+        let started = Instant::now();
+        let mut set = PipelineSet::on_frame(&device, None, FORMAT);
+        let set_ms = started.elapsed().as_secs_f64() * 1e3;
+        let in_set = set.take_pipeline_builds();
+        eprintln!("MEASURE first set alone (second build): {in_set} pipelines, {set_ms:.1} ms");
+        let mut total = 0;
+        let mut total_ms = 0.0;
+        let mut worst = 0.0_f64;
+        let deferred = set.deferred(&device);
+        let mut groups: Vec<(String, u32, f64)> = Vec::new();
+        for which in &deferred {
+            let started = Instant::now();
+            set.build_deferred(&device, *which);
+            let ms = started.elapsed().as_secs_f64() * 1e3;
+            let built = set.take_pipeline_builds();
+            total += built;
+            total_ms += ms;
+            worst = worst.max(ms);
+            let name = format!("{which:?}");
+            let name = name.split(['(', ' ', '{']).next().unwrap_or("").to_owned();
+            match groups.iter_mut().find(|(held, _, _)| *held == name) {
+                Some(group) => {
+                    group.1 += built;
+                    group.2 += ms;
+                }
+                None => groups.push((name, built, ms)),
+            }
+        }
+        for (name, built, ms) in &groups {
+            eprintln!("MEASURE   {name}: {built} pipelines, {ms:.1} ms");
+        }
+        eprintln!(
+            "MEASURE deferred: {} entries, {total} pipelines, {total_ms:.1} ms, worst entry {worst:.1} ms",
+            deferred.len()
+        );
+    }
+}

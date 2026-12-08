@@ -38,7 +38,7 @@ mod atlas;
 pub(crate) mod buffer_pool;
 pub(crate) mod external_textures;
 pub(crate) mod glyph_atlas;
-mod mipmap;
+pub(crate) mod mipmap;
 pub(crate) mod texture_cache;
 pub(crate) mod texture_pool;
 pub(crate) mod uniform_pool;
@@ -120,12 +120,27 @@ pub(crate) struct GpuResources {
 }
 
 impl GpuResources {
-    /// Construct all four resource managers.
+    /// The resource managers of a test that builds no pipeline library: the
+    /// mipmap downsampler is built here, outside the driver's cache.
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) fn new(domain: Arc<crate::device::domain::DeviceDomain>) -> Self {
+        let mipmaps = mipmap::GpuMipmapGenerator::new(
+            crate::pipelines::PipelineDevice::uncached(domain.device()),
+            texture_cache::IMAGE_TEXTURE_FORMAT,
+        );
+        Self::with_mipmaps(domain, mipmaps)
+    }
+
+    /// Construct all four resource managers; the image cache generates mip
+    /// levels with `mipmaps`, which the pipeline library built (ADR-0419 §2).
     ///
     /// `layer_texture_pool` is built **last** because it consumes `device` by
     /// value (`TexturePool::with_capacity(device, …)`); the other three clone
     /// the `Arc` first.
-    pub(crate) fn new(domain: Arc<crate::device::domain::DeviceDomain>) -> Self {
+    pub(crate) fn with_mipmaps(
+        domain: Arc<crate::device::domain::DeviceDomain>,
+        mipmaps: mipmap::GpuMipmapGenerator,
+    ) -> Self {
         let device = Arc::clone(domain.device());
         let queue = Arc::clone(domain.queue());
         let buffer_pool = BufferPool::new(Arc::clone(&device));
@@ -134,7 +149,7 @@ impl GpuResources {
         let uniform_pool = UniformPool::new(device.clone(), queue.clone());
         let scene3d = crate::scene3d::Scene3dResources::new(&device);
         let pass_profiler = crate::device::pass_profiler::GpuPassProfiler::new(&device, &queue);
-        let texture_cache = TextureCache::new(device.clone(), queue);
+        let texture_cache = TextureCache::new(device.clone(), queue, mipmaps);
         let external_texture_registry = ExternalTextureRegistry::new(&domain);
         let layer_texture_pool = TexturePool::with_capacity(device, 16);
 

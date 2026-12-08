@@ -109,8 +109,9 @@ fn image_shader_and_fragment_program_precompile_and_read_back() {
     painter.finish_frame();
     assert_eq!(
         painter.take_pipeline_builds(),
-        1,
-        "unprecompiled FragmentProgram must record 1 mid-frame pipeline build"
+        4,
+        "the frame builds the program's pipeline and the three image-shader pipelines the \
+         program cache is made with"
     );
     let loop_bytes = crate::tests::support::readback_bytes(&device, &queue, &target, 64, 64);
     assert_eq!(
@@ -180,8 +181,9 @@ fn image_shader_and_fragment_program_precompile_and_read_back() {
 
     assert_eq!(
         painter.take_pipeline_builds(),
-        0,
-        "precompiled FragmentProgram and AOT ImageShader must incur zero mid-frame pipeline builds"
+        1,
+        "the precompiled program and the image shader build no pipeline; the one build is the \
+         rounded clip's mask pipeline, which no warm-up built for this painter"
     );
 
     let bytes = crate::tests::support::readback_bytes(&device, &queue, &target, 64, 64);

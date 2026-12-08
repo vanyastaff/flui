@@ -18,26 +18,8 @@
 use flui_painting::paint::BlendMode;
 use flui_painting::styling::Color;
 
+pub(crate) use crate::pipelines::variants::PORTER_DUFF_MODES;
 use crate::pipelines::variants::blend_state_for;
-
-/// Every fixed-function mode [`blend_state_for`] maps, so a sweep over the
-/// Porter-Duff set cannot quietly skip one.
-pub(crate) const PORTER_DUFF_MODES: [BlendMode; 14] = [
-    BlendMode::Clear,
-    BlendMode::Src,
-    BlendMode::Dst,
-    BlendMode::SrcOver,
-    BlendMode::DstOver,
-    BlendMode::SrcIn,
-    BlendMode::DstIn,
-    BlendMode::SrcOut,
-    BlendMode::DstOut,
-    BlendMode::SrcAtop,
-    BlendMode::DstAtop,
-    BlendMode::Xor,
-    BlendMode::Plus,
-    BlendMode::Modulate,
-];
 
 /// Byte tolerance per channel, absorbing `Rgba8Unorm` quantisation and the
 /// R8 coverage quantisation and this file's arithmetic.

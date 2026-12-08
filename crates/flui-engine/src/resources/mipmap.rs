@@ -7,6 +7,7 @@
 
 use wgpu::util::DeviceExt;
 
+#[derive(Clone)]
 pub(crate) struct GpuMipmapGenerator {
     layout: wgpu::BindGroupLayout,
     pipeline: wgpu::RenderPipeline,
@@ -15,7 +16,11 @@ pub(crate) struct GpuMipmapGenerator {
 }
 
 impl GpuMipmapGenerator {
-    pub(crate) fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
+    pub(crate) fn new(
+        gpu: crate::pipelines::PipelineDevice<'_>,
+        format: wgpu::TextureFormat,
+    ) -> Self {
+        let device = gpu.device();
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("FLUI Mipmap Downsample Shader"),
             source: wgpu::ShaderSource::Wgsl(std::borrow::Cow::Borrowed(crate::shaders::BLIT)),
@@ -60,7 +65,7 @@ impl GpuMipmapGenerator {
             contents: bytemuck::cast_slice(&QUAD),
             usage: wgpu::BufferUsages::VERTEX,
         });
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let pipeline = gpu.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("FLUI Mipmap Downsample Pipeline"),
             layout: Some(&pipe_layout),
             vertex: wgpu::VertexState {

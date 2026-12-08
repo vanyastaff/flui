@@ -24,7 +24,11 @@ pub(super) struct TransformPipeline {
 impl SurfaceBlitter {
     pub(super) fn transform_pipeline(&mut self, format: wgpu::TextureFormat) -> &TransformPipeline {
         let device = &self.device;
-        let driver_cache = self.driver_cache.as_ref();
+        let gpu = crate::pipelines::PipelineDevice::on_frame(
+            device,
+            self.driver_cache.as_ref(),
+            &self.demanded,
+        );
         self.transform_pipelines.entry(format).or_insert_with(|| {
             tracing::debug!(?format, "Creating colour-converting presentation pipeline");
             let bind_group_layout =
@@ -86,7 +90,7 @@ impl SurfaceBlitter {
                     },
                 ],
             };
-            let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            let pipeline = gpu.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some("Present Transform Pipeline"),
                 layout: Some(&layout),
                 vertex: wgpu::VertexState {
@@ -111,7 +115,7 @@ impl SurfaceBlitter {
                 depth_stencil: None,
                 multisample: wgpu::MultisampleState::default(),
                 multiview_mask: None,
-                cache: driver_cache,
+                cache: gpu.cache(),
             });
             let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
                 label: Some("Present Transform Nearest Sampler"),

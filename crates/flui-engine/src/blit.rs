@@ -22,6 +22,9 @@ pub struct SurfaceBlitter {
     transform_pipelines: rustc_hash::FxHashMap<wgpu::TextureFormat, transform::TransformPipeline>,
     /// The driver's pipeline cache both kinds of pipeline are created through.
     driver_cache: Option<wgpu::PipelineCache>,
+    /// The pipelines a frame built because no attach had built them for its
+    /// format, until [`Self::take_pipeline_builds`] reports them.
+    demanded: std::cell::Cell<u32>,
 }
 
 impl std::fmt::Debug for SurfaceBlitter {
@@ -65,13 +68,24 @@ impl SurfaceBlitter {
             blit_pipelines: rustc_hash::FxHashMap::default(),
             transform_pipelines: rustc_hash::FxHashMap::default(),
             driver_cache,
+            demanded: std::cell::Cell::new(0),
         }
     }
 
-    /// Pre-build both identity and colour-transform presentation pipelines for `format`.
+    /// Builds both the identity and the colour-transform presentation
+    /// pipelines for `format` at a slot's attach, ahead of its first frame,
+    /// so they are no frame's build.
     pub(crate) fn warm_format(&mut self, format: wgpu::TextureFormat) {
+        let demanded = self.demanded.get();
         let _ = self.get_or_create_blit_pipeline(format);
         let _ = self.transform_pipeline(format);
+        self.demanded.set(demanded);
+    }
+
+    /// The pipelines frames built since this was last asked, which starts
+    /// the count again.
+    pub(crate) fn take_pipeline_builds(&self) -> u32 {
+        self.demanded.replace(0)
     }
 
     /// Release cached intermediate-texture bind groups under memory pressure.

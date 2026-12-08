@@ -132,6 +132,7 @@ pub(crate) fn blend_mode_to_u32(mode: BlendMode) -> u32 {
 ///
 /// `REPLACE` (no fixed-function blending): the fragment shader emits the full
 /// premultiplied blended texel directly.
+#[derive(Clone)]
 pub(crate) struct ModePipeline {
     /// The single render pipeline (format-parametric at construction time).
     pub(crate) pipeline: wgpu::RenderPipeline,
@@ -165,7 +166,7 @@ impl ModePipeline {
             source: wgpu::ShaderSource::Wgsl(std::borrow::Cow::Borrowed(crate::shaders::MODE)),
         });
 
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let pipeline = gpu.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("Mode Pipeline"),
             layout: Some(&pipeline_layout),
             vertex: wgpu::VertexState {

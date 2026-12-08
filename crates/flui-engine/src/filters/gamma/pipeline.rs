@@ -85,6 +85,7 @@ pub(crate) fn gamma_direction_to_u32(dir: GammaDirection) -> u32 {
 ///
 /// `REPLACE` (no fixed-function blending): the fragment shader emits the full
 /// premultiplied filtered texel directly.
+#[derive(Clone)]
 pub(crate) struct GammaPipeline {
     /// The single render pipeline (format-parametric at construction time).
     pub(crate) pipeline: wgpu::RenderPipeline,
@@ -118,7 +119,7 @@ impl GammaPipeline {
             source: wgpu::ShaderSource::Wgsl(std::borrow::Cow::Borrowed(crate::shaders::GAMMA)),
         });
 
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let pipeline = gpu.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("Gamma Pipeline"),
             layout: Some(&pipeline_layout),
             vertex: wgpu::VertexState {

@@ -48,6 +48,10 @@ disallowed-methods = [
     # begins and a texture copy is encoded through `FrameEncoder`, so neither escapes the count.
     { path = "wgpu::CommandEncoder::begin_render_pass", reason = "begin it through flui-engine's FrameEncoder, which tallies the frame's GPU work" },
     { path = "wgpu::CommandEncoder::copy_texture_to_texture", reason = "encode it through flui-engine's FrameEncoder, which tallies the frame's GPU work" },
+    # flui-engine creates a render pipeline through `PipelineDevice::create_render_pipeline`
+    # (ADR-0419 §1), which creates it through the driver's pipeline cache and counts a build a
+    # frame asked for, so no site escapes the cache or `RasterCounters::pipeline_builds`.
+    { path = "wgpu::Device::create_render_pipeline", reason = "ADR-0419: create it through flui-engine's PipelineDevice::create_render_pipeline, which uses the driver's pipeline cache and counts a frame's builds" },
 ]
 
 # A hash table on an owner or frame path hashes with `rustc_hash` (FxHashMap/FxHashSet); a
