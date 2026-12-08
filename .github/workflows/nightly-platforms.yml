@@ -462,7 +462,7 @@ jobs:
             echo "::group::$rev"
             git worktree add -q --detach "../at-$rev" "$rev"
             (cd "../at-$rev" && cargo test -p flui-engine --features testing --lib --locked \
-              tests::version_readback::scroll_one_row_under_fixed_clip -- --nocapture --test-threads 1) \
+              scroll_one_row_under_fixed_clip -- --nocapture --test-threads 1) \
               && echo "RESULT $rev: pass" || echo "RESULT $rev: FAIL"
             echo "::endgroup::"
           done
