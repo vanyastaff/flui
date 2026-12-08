@@ -161,6 +161,10 @@ impl CountedPass<'_> {
 
     /// A pass takes its scissor in texels of its own attachment, never a
     /// recorded rect.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the one call of wgpu's scissor setter: every other takes a `TexelRect` here"
+    )]
     pub(crate) fn set_scissor(&mut self, rect: crate::pixel_space::TexelRect) {
         self.pass
             .set_scissor_rect(rect.x, rect.y, rect.width, rect.height);
