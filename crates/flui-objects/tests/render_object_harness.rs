@@ -16887,6 +16887,30 @@ fn family_tree_sliver() {
                 tree_sliver::harness_tree_sliver_a_walk_that_fails_owes_what_its_answers_moved,
             ),
             (
+                "tree_sliver_a_correction_outlives_the_pass_that_asked_for_it",
+                tree_sliver::harness_tree_sliver_a_correction_outlives_the_pass_that_asked_for_it,
+            ),
+            (
+                "tree_sliver_a_change_in_a_frame_that_moves_the_offset_keeps_the_top_row",
+                tree_sliver::harness_tree_sliver_a_change_in_a_frame_that_moves_the_offset_keeps_the_top_row,
+            ),
+            (
+                "tree_sliver_a_replaced_roster_keeps_the_top_row_it_still_holds",
+                tree_sliver::harness_tree_sliver_a_replaced_roster_keeps_the_top_row_it_still_holds,
+            ),
+            (
+                "tree_sliver_a_replaced_roster_owes_nothing_of_the_rows_it_replaced",
+                tree_sliver::harness_tree_sliver_a_replaced_roster_owes_nothing_of_the_rows_it_replaced,
+            ),
+            (
+                "tree_sliver_a_removal_of_the_tail_with_the_top_row_lands_on_the_new_end",
+                tree_sliver::harness_tree_sliver_a_removal_of_the_tail_with_the_top_row_lands_on_the_new_end,
+            ),
+            (
+                "tree_sliver_forgets_a_pinned_rows_answer_with_the_rows_or_dimensions_it_was_for",
+                tree_sliver::harness_tree_sliver_forgets_a_pinned_rows_answer_with_the_rows_or_dimensions_it_was_for,
+            ),
+            (
                 "tree_sliver_animates_at_most_its_limit_of_blocks",
                 tree_sliver::harness_tree_sliver_animates_at_most_its_limit_of_blocks,
             ),

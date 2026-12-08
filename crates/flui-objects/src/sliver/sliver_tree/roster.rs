@@ -8,6 +8,7 @@
 //! and the new one are spliced into the index in order, so a row keeps its stored extent across
 //! rows inserted or removed elsewhere.
 
+use std::any::Any;
 use std::fmt;
 use std::num::NonZeroU64;
 
@@ -101,7 +102,7 @@ impl RosterEdit {
 /// A row's extent is asked once between two invalidations, as
 /// [`ItemExtentDelegate::extent`](crate::ItemExtentDelegate::extent) is, and an answer that is
 /// not finite or is negative fails the layout.
-pub trait TreeRowDelegate: fmt::Debug {
+pub trait TreeRowDelegate: Any + fmt::Debug {
     /// How many rows the revision holds: the count's one source.
     fn len(&self) -> usize;
 
@@ -129,4 +130,16 @@ pub trait TreeRowDelegate: fmt::Debug {
     /// itself, `None` when `since` is a revision of another roster, a later one, or one the
     /// bounded log no longer reaches.
     fn edits_since(&self, since: RosterRevision) -> Option<Vec<RosterEdit>>;
+
+    /// The row of this revision that holds what row `row` of `earlier` held, asked when this
+    /// revision's edits do not lead from `earlier`: another roster, or more edits than its log
+    /// keeps. The render object then asks every row again, and keeps the row at the top of the
+    /// viewport in place when this answers where it went.
+    ///
+    /// `None`, the default, keeps nothing in place: the new rows are shown from the scroll
+    /// offset the old ones were. An implementor whose rows have an identity (a tree's nodes)
+    /// reads `earlier` as its own type through [`Any`] and looks the row's identity up.
+    fn row_of(&self, _earlier: &dyn TreeRowDelegate, _row: usize) -> Option<usize> {
+        None
+    }
 }

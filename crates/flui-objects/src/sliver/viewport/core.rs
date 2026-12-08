@@ -492,6 +492,18 @@ impl<O: ViewportOffset + 'static, L: PassRecord> ViewportCore<O, L> {
         std::mem::swap(&mut self.layout, &mut self.spare_layout);
     }
 
+    /// Gives the offset itself `corrected`, the corrections of a pass whose proposal it does
+    /// not accept: a pass that read a stand-in, or one that failed.
+    ///
+    /// A sliver that returns a correction has moved its own record to the corrected offset and
+    /// does not return it again (ADR-0417 §2), so a correction is kept whatever becomes of the
+    /// pass that asked for it. No listener hears it (`ViewportOffset::correct_by`).
+    pub(super) fn keep_corrections(&mut self, corrected: f64) {
+        if corrected != 0.0 {
+            self.offset.correct_by(corrected);
+        }
+    }
+
     fn child_sliver_constraints(
         &self,
         main_axis_extent: f64,

@@ -25,7 +25,6 @@ use flui_objects::{
     RenderSliverToBoxAdapter, RenderTreeSliver, RenderViewport, RosterEdit, RosterId,
     RosterRevision, TreeIndentation, TreeReveal, TreeRowDelegate,
 };
-use flui_rendering::RenderUpdateImpact;
 use flui_rendering::constraints::{AxisDirection, BoxConstraints};
 use flui_rendering::parent_data::SliverMultiBoxAdaptorParentData;
 use flui_rendering::testing::{
@@ -33,6 +32,7 @@ use flui_rendering::testing::{
 };
 use flui_rendering::traits::RenderSliver;
 use flui_rendering::view::ScrollPosition;
+use flui_rendering::{RenderResult, RenderUpdateImpact};
 
 use super::sliver_testing::{FailingBox, Failure};
 
@@ -41,6 +41,12 @@ pub(super) type Asked = Rc<RefCell<Vec<usize>>>;
 
 /// The row of a [`Tree`] that answers a refused extent while set, and that answer.
 type Refusing = Rc<Cell<Option<(usize, f64)>>>;
+
+/// The row of a [`Tree`] whose extent panics while set.
+type Panicking = Rc<Cell<Option<usize>>>;
+
+/// Where a row of the roster a [`Tree`] replaces went among its own rows.
+type Follows = Rc<dyn Fn(usize) -> Option<usize>>;
 
 /// A tree's visible rows, each a depth and an extent, edited in place and handed over as
 /// immutable revisions ([`Tree::revision`]).
@@ -57,6 +63,10 @@ pub(super) struct Tree {
     reads_cross_extent: bool,
     /// A row that answers a refused extent while set: its index and the answer.
     refusing: Refusing,
+    /// A row whose extent panics while set.
+    panicking: Panicking,
+    /// Where each row of the roster this one replaces went, when it says.
+    follows: Option<Follows>,
 }
 
 impl Tree {
@@ -74,6 +84,8 @@ impl Tree {
             asked: Asked::default(),
             reads_cross_extent: false,
             refusing: Refusing::default(),
+            panicking: Panicking::default(),
+            follows: None,
         }
     }
 
@@ -104,6 +116,17 @@ impl Tree {
     /// The rows every revision of this roster records it was asked for.
     fn asked(&self) -> Asked {
         Rc::clone(&self.asked)
+    }
+
+    /// The same roster, which replaces another and says where each of that one's rows went.
+    fn following(mut self, follows: impl Fn(usize) -> Option<usize> + 'static) -> Self {
+        self.follows = Some(Rc::new(follows));
+        self
+    }
+
+    /// The cell that makes the extent of a row of every revision panic while it is set.
+    fn panicking(&self) -> Panicking {
+        Rc::clone(&self.panicking)
     }
 
     /// The cell that makes a row of every revision answer a refused extent while it is set.
@@ -140,6 +163,8 @@ impl Tree {
             asked: Rc::clone(&self.asked),
             reads_cross_extent: self.reads_cross_extent,
             refusing: Rc::clone(&self.refusing),
+            panicking: Rc::clone(&self.panicking),
+            follows: self.follows.clone(),
         })
     }
 }
@@ -152,6 +177,8 @@ struct Snapshot {
     asked: Asked,
     reads_cross_extent: bool,
     refusing: Refusing,
+    panicking: Panicking,
+    follows: Option<Follows>,
 }
 
 impl fmt::Debug for Snapshot {
@@ -170,6 +197,10 @@ impl TreeRowDelegate for Snapshot {
 
     fn extent(&self, index: usize, dimensions: &ItemExtentDimensions) -> f64 {
         self.asked.borrow_mut().push(index);
+        assert!(
+            self.panicking.get() != Some(index),
+            "the roster panics at row {index}"
+        );
         if let Some((refused, answer)) = self.refusing.get()
             && refused == index
         {
@@ -204,6 +235,10 @@ impl TreeRowDelegate for Snapshot {
         let next = since.edit().get() + 1;
         let first = self.log.iter().position(|(edit, _)| edit.get() == next)?;
         Some(self.log[first..].iter().map(|&(_, edit)| edit).collect())
+    }
+
+    fn row_of(&self, _earlier: &dyn TreeRowDelegate, row: usize) -> Option<usize> {
+        self.follows.as_ref().and_then(|follows| follows(row))
     }
 }
 
@@ -360,6 +395,25 @@ fn requested(run: &mut FrameRun) -> Vec<usize> {
     rows.sort_unstable();
     rows.dedup();
     rows
+}
+
+/// A sliver adapting one box 50 px long, labelled `failing`, that lays out as `failure` says.
+fn failing_adapter(failure: &Rc<Cell<Failure>>) -> TreeNode {
+    sliver_node(RenderSliverToBoxAdapter::new()).child(
+        box_node(FailingBox {
+            size: Size::new(300.0, 50.0),
+            failure: Rc::clone(failure),
+        })
+        .label("failing"),
+    )
+}
+
+/// Lays the box labelled `failing` out as `how` says, in a frame that may fail.
+fn fail(run: &mut FrameRun, failure: &Rc<Cell<Failure>>, how: Failure) -> RenderResult<()> {
+    failure.set(how);
+    let failing = run.id("failing");
+    run.update::<FailingBox>(failing, |_| {});
+    run.try_pump().map(|_| ())
 }
 
 /// A reveal of `rows` that shows the fraction `shown`.
@@ -763,7 +817,7 @@ pub(super) fn harness_tree_sliver_an_outrun_edit_log_resets_the_index() {
 /// visible row already asked, move it down by 200, and the edit's correction moves the scroll
 /// offset with it. A block inserted unrevealed moves nothing; revealed by half, it moves the
 /// offset by half its extent. A removal that takes the top row, a jump in the frame of an edit,
-/// an insert at the sliver's start, a pass the viewport stops with an edit before the next one,
+/// an insert at the sliver's start, a pass the viewport lays out over a failed sliver,
 /// and a viewport scrolled past the tree are the cases below.
 pub(super) fn harness_tree_sliver_a_toggle_above_the_viewport_keeps_the_top_row_in_place() {
     let mut tree = Tree::flat(100, 50.0);
@@ -813,17 +867,25 @@ pub(super) fn harness_tree_sliver_a_toggle_above_the_viewport_keeps_the_top_row_
     update(&mut run, |sliver| sliver.set_rows(revision));
     assert_eq!(tree_scroll_offset(&run), 900.0, "the row after the removal");
 
-    // A jump in the frame of an edit shows what the jump's offset holds.
-    let mut tree = Tree::flat(100, 50.0);
-    let mut run = frame(scrolled(1_000.0, tree_sliver(tree.revision(), 0.0, &[])));
-    tree.edit(5, 0, vec![(1, 50.0); 4]);
-    let revision = tree.revision();
-    let id = run.id("tree");
-    run.update::<RenderTreeSliver>(id, |sliver| {
-        let _impact = sliver.set_rows(revision);
-    });
-    scroll_to(&mut run, 2_000.0);
-    assert_eq!(tree_scroll_offset(&run), 2_000.0, "a jump owes nothing");
+    // An offset names a row of the rows as they were last laid out. A jump to 2,000 in the frame
+    // of the edit names row 40, which the four rows inserted above it moved by 200; a jump to
+    // 100 names row 2, above the edit, which did not move.
+    for (jump, lands) in [(2_000.0, 2_200.0), (100.0, 100.0)] {
+        let mut tree = Tree::flat(100, 50.0);
+        let mut run = frame(scrolled(1_000.0, tree_sliver(tree.revision(), 0.0, &[])));
+        tree.edit(5, 0, vec![(1, 50.0); 4]);
+        let revision = tree.revision();
+        let id = run.id("tree");
+        run.update::<RenderTreeSliver>(id, |sliver| {
+            let _impact = sliver.set_rows(revision);
+        });
+        scroll_to(&mut run, jump);
+        assert_eq!(
+            tree_scroll_offset(&run),
+            lands,
+            "a jump to {jump}: the row it named is at the top"
+        );
+    }
 
     // At the sliver's start nothing is kept in place: rows inserted at the top show.
     let mut tree = Tree::flat(20, 50.0);
@@ -833,66 +895,42 @@ pub(super) fn harness_tree_sliver_a_toggle_above_the_viewport_keeps_the_top_row_
     update(&mut run, |sliver| sliver.set_rows(revision));
     assert_eq!(tree_scroll_offset(&run), 0.0, "the inserted rows show");
 
-    // The correction returned in a pass the viewport stops over a failed sliver above the tree
-    // is owed until it is applied: the next layout at that offset returns it again.
+    // A pass the viewport lays out over a failed sliver above the tree applies the edit's
+    // correction and keeps it, though it publishes no dimensions: the tree returns a correction
+    // once, and the next frame finds the row where the correction put it.
     let failure = Rc::new(Cell::new(Failure::None));
     let mut tree = Tree::flat(100, 50.0);
-    let header = sliver_node(RenderSliverToBoxAdapter::new()).child(
-        box_node(FailingBox {
-            size: Size::new(300.0, 50.0),
-            failure: Rc::clone(&failure),
-        })
-        .label("failing"),
-    );
     let mut run = frame(viewport(
         AxisDirection::LeftToRight,
         1_050.0,
-        vec![header, tree_sliver(tree.revision(), 0.0, &[])],
+        vec![
+            failing_adapter(&failure),
+            tree_sliver(tree.revision(), 0.0, &[]),
+        ],
     ));
-    failure.set(Failure::Unrecoverable);
-    let failing = run.id("failing");
-    run.update::<FailingBox>(failing, |_| {});
-    run.pump();
+    fail(&mut run, &failure, Failure::Unrecoverable).expect("a stand-in fails no frame");
     // A layout after the failure serves the header the 50 px it last took.
     scroll_to(&mut run, 1_100.0);
     let stopped_at = tree_scroll_offset(&run);
-    tree.edit(5, 0, vec![(1, 50.0); 4]);
-    let revision = tree.revision();
-    update(&mut run, |sliver| sliver.set_rows(revision));
     let tree_id = run.id("tree");
-    assert_eq!(
-        run.sliver_geometry(tree_id).scroll_offset_correction,
-        Some(200.0),
-        "a stopped pass: precondition, the edit's correction is returned"
-    );
-    run.update::<RenderTreeSliver>(tree_id, |_| {});
-    run.pump();
-    assert_eq!(
-        tree_scroll_offset(&run),
-        stopped_at,
-        "a stopped pass: precondition, the viewport applied nothing"
-    );
-    assert_eq!(
-        run.sliver_geometry(tree_id).scroll_offset_correction,
-        Some(200.0),
-        "a stopped pass: the next layout at that offset returns it again"
-    );
-
-    // An edit made before the next layout at that offset moves the shown row again: two rows
-    // inserted above it owe their 100 beside the 200 still owed.
-    tree.edit(5, 0, vec![(1, 50.0); 2]);
-    let revision = tree.revision();
-    update(&mut run, |sliver| sliver.set_rows(revision));
-    assert_eq!(
-        tree_scroll_offset(&run),
-        stopped_at,
-        "a stopped pass, then an edit: precondition, the viewport applied nothing"
-    );
-    assert_eq!(
-        run.sliver_geometry(tree_id).scroll_offset_correction,
-        Some(300.0),
-        "a stopped pass, then an edit: both corrections are owed"
-    );
+    for (inserted, moved) in [(4, 200.0), (2, 300.0)] {
+        tree.edit(5, 0, vec![(1, 50.0); inserted]);
+        let revision = tree.revision();
+        update(&mut run, |sliver| sliver.set_rows(revision));
+        for when in ["the pass that returned it", "the next frame"] {
+            assert_eq!(
+                tree_scroll_offset(&run),
+                stopped_at + moved,
+                "a pass over a failed sliver, {when}: the top row stays after {inserted} rows"
+            );
+            assert_eq!(
+                run.sliver_geometry(tree_id).scroll_offset_correction,
+                None,
+                "a pass over a failed sliver, {when}: the correction is returned once"
+            );
+            update(&mut run, |_| RenderUpdateImpact::NONE);
+        }
+    }
 
     // Scrolled past the tree's 1,000 into a sliver after it, 200 below its top: four rows
     // removed from the tree shorten it by 200, and the correction keeps the sliver after it
@@ -1003,26 +1041,50 @@ pub(super) fn harness_tree_sliver_ignores_an_item_count_that_differs_from_its_re
     }
 }
 
-/// 20,000 rows of 100 px, above the eager limit, are estimated at 50 until a walk asks them. A
-/// tree mounted at 50,000 shows row 1,000 at the top by the estimate; the walk asks the rows
-/// around it, the estimate of every row not yet asked becomes 100, and the layout's correction
-/// puts row 1,000 back at the top, now at 100,000. With a block of rows 10 to 19 half revealed
-/// above it the top row is 1,005, and its place is its offset in the index less the 500 the
-/// block hides: the correction is taken on the rows as laid out, not in the index.
+/// 20,000 rows above the eager limit, the first hundred 50 px and the rest 100, are estimated
+/// at 50 until a walk asks them. A tree mounted at 50,000 has shown nothing, so it lays out
+/// there. A tree shown at its start and then scrolled to 50,000 names the row the estimate puts
+/// there; the walk asks the rows around it at 100, which moves it, and the layout's correction
+/// puts it back where the scroll put it. With a block of rows 10 to 19 half revealed above it, a
+/// row's place is its offset in the index less what the block hides: the correction is taken on
+/// the rows as laid out, not in the index.
 pub(super) fn harness_tree_sliver_keeps_the_top_row_in_place_when_rows_above_are_first_asked() {
-    for (reveals, top, hidden) in [
-        (Vec::new(), 1_000_usize, 0.0),
-        (vec![reveal(10..20, 0.5)], 1_005, 500.0),
-    ] {
-        let mut sliver =
-            RenderTreeSliver::new(Tree::flat(20_000, 100.0).revision(), TreeIndentation::NONE);
-        let _impact = sliver.set_reveals(&reveals);
-        let run = frame(scrolled(50_000.0, sliver_node(sliver).label("tree")));
-        let offset = read(&run, |sliver| sliver.row_offset(top)).expect("the row is in the tree");
+    for (reveals, shown) in [(Vec::new(), 1.0), (vec![reveal(10..20, 0.5)], 0.5)] {
+        // Where row `row`, past the block, lies in the sliver.
+        let place = |run: &FrameRun, row: usize| {
+            let at =
+                |row| read(run, |sliver| sliver.row_offset(row)).expect("the row is in the tree");
+            at(row) - (1.0 - shown) * (at(20) - at(10))
+        };
+        let mounted = |pixels: f64| {
+            let rows: Vec<(usize, f64)> = (0..20_000_usize)
+                .map(|row| (0, if row < 100 { 50.0 } else { 100.0 }))
+                .collect();
+            let mut sliver =
+                RenderTreeSliver::new(Tree::new(rows).revision(), TreeIndentation::NONE);
+            let _impact = sliver.set_reveals(&reveals);
+            frame(scrolled(pixels, sliver_node(sliver).label("tree")))
+        };
         assert_eq!(
-            tree_scroll_offset(&run),
-            offset - hidden,
-            "row {top} is at the top"
+            tree_scroll_offset(&mounted(50_000.0)),
+            50_000.0,
+            "shown {shown}: a tree mounted at an offset lays out there"
+        );
+
+        let mut run = mounted(0.0);
+        let top = (20..20_000_usize)
+            .find(|&row| place(&run, row + 1) > 50_000.0)
+            .expect("a row lies at 50,000");
+        let above = 50_000.0 - place(&run, top);
+        scroll_to(&mut run, 50_000.0);
+        assert!(
+            place(&run, top) > 60_000.0,
+            "shown {shown}: precondition, the walk's answers moved row {top}"
+        );
+        let drift = tree_scroll_offset(&run) - place(&run, top) - above;
+        assert!(
+            drift.abs() < 1e-6,
+            "shown {shown}: row {top} is as far above the top as the scroll put it, off by {drift}"
         );
     }
 }
@@ -1140,38 +1202,333 @@ pub(super) fn harness_tree_sliver_lays_a_pinned_row_out_at_its_own_extent() {
     assert_eq!(run.box_geometry(run.id("row0")).height, 80.0);
 }
 
-/// A walk that fails part-way at a new offset owes the move of the answers it stored. 20,000
-/// rows of 50 px jump to 300,000, row 6,000 on top by the estimate; rows 5,995 to 5,999 answer
-/// 100 (250 above row 6,000), rows 6,001 to 6,010 answer 25, so the band's mean stays 50, and
-/// row 6,011 refuses. Laid out again at 300,000 once it answers, row 6,000 is on top.
+/// A layout that fails part-way keeps the point it took before it changed anything, and the
+/// next layout returns what the stored answers moved it. 20,000 rows of 50 px jump to 300,000,
+/// row 6,000 on top by the estimate; rows 5,995 to 5,999 answer 100 (250 above row 6,000) and
+/// rows 6,001 to 6,010 answer 25, so the band's mean stays 50. The layout fails in its walk,
+/// where row 6,011 refuses or its extent panics, or after it, where row 15,000, pinned outside
+/// the band, refuses. Laid out again once the row answers, row 6,000 is on top.
 pub(super) fn harness_tree_sliver_a_walk_that_fails_owes_what_its_answers_moved() {
-    let rows: Vec<(usize, f64)> = (0..20_000_usize)
-        .map(|row| match row {
-            5_995..=5_999 => (0, 100.0),
-            6_001..=6_010 => (0, 25.0),
-            _ => (0, 50.0),
-        })
-        .collect();
-    let tree = Tree::new(rows);
-    let refusing = tree.refusing();
-    refusing.set(Some((6_011, f64::NAN)));
-    let mut run = frame(scrolled(0.0, tree_sliver(tree.revision(), 0.0, &[])));
-    scroll_to(&mut run, 300_000.0);
+    for failure in [
+        "a refusal in the walk",
+        "a panic in the walk",
+        "a refusal after it",
+    ] {
+        let rows: Vec<(usize, f64)> = (0..20_000_usize)
+            .map(|row| match row {
+                5_995..=5_999 => (0, 100.0),
+                6_001..=6_010 => (0, 25.0),
+                _ => (0, 50.0),
+            })
+            .collect();
+        let tree = Tree::new(rows);
+        let refusing = tree.refusing();
+        let panicking = tree.panicking();
+        let mut run = frame(scrolled(0.0, tree_sliver(tree.revision(), 0.0, &[15_000])));
+        let tree_id = run.id("tree");
+        match failure {
+            "a refusal in the walk" => refusing.set(Some((6_011, f64::NAN))),
+            "a panic in the walk" => panicking.set(Some(6_011)),
+            _ => {
+                refusing.set(Some((15_000, f64::NAN)));
+                run.update::<RenderTreeSliver>(tree_id, |sliver| {
+                    let _impact = sliver.set_pinned_indices(&BTreeSet::from([15_000]));
+                });
+            }
+        }
+        scroll_to(&mut run, 300_000.0);
+        assert!(
+            run.owner().is_layout_poisoned(tree_id),
+            "{failure}: precondition, the layout fails"
+        );
+        assert_eq!(
+            read(&run, |sliver| sliver.row_offset(6_000)),
+            Some(300_250.0),
+            "{failure}: precondition, the walk stored the answers above row 6,000"
+        );
+        refusing.set(None);
+        panicking.set(None);
+        update(&mut run, |_| RenderUpdateImpact::NONE);
+        assert!(
+            !run.owner().is_layout_poisoned(tree_id),
+            "{failure}: precondition, laid out"
+        );
+        assert_eq!(
+            read(&run, |sliver| sliver.row_offset(6_000)),
+            Some(tree_scroll_offset(&run)),
+            "{failure}: row 6,000 stays on top"
+        );
+    }
+}
+
+/// A correction the tree returned is kept whatever becomes of the pass that asked for it. Four
+/// rows inserted above row 20, on top at 1,000, return 200 in the pass's first attempt, which
+/// the viewport applies; the second attempt, at 1,200, reaches a sliver after the tree whose box
+/// fails. A box that serves its stand-in leaves the pass without dimensions, and one that hands
+/// its error back fails the frame: the next frame lays the tree out at 1,200 either way, and so
+/// does the frame after the box recovers.
+pub(super) fn harness_tree_sliver_a_correction_outlives_the_pass_that_asked_for_it() {
+    for how in [Failure::Unrecoverable, Failure::Recoverable] {
+        let failure = Rc::new(Cell::new(Failure::None));
+        let mut tree = Tree::flat(100, 50.0);
+        let mut run = frame(viewport(
+            AxisDirection::LeftToRight,
+            1_000.0,
+            vec![
+                tree_sliver(tree.revision(), 0.0, &[]),
+                failing_adapter(&failure),
+            ],
+        ));
+        tree.edit(5, 0, vec![(1, 50.0); 4]);
+        let revision = tree.revision();
+        let tree_id = run.id("tree");
+        run.update::<RenderTreeSliver>(tree_id, |sliver| {
+            let _impact = sliver.set_rows(revision);
+        });
+        let frame = fail(&mut run, &failure, how);
+        assert_eq!(
+            frame.is_err(),
+            how == Failure::Recoverable,
+            "{how:?}: precondition, the frame fails only on an error handed back"
+        );
+        if how == Failure::Unrecoverable {
+            assert!(
+                run.owner().is_layout_poisoned(run.id("failing")),
+                "{how:?}: precondition, the pass read a stand-in"
+            );
+            update(&mut run, |_| RenderUpdateImpact::NONE);
+            assert_eq!(
+                tree_scroll_offset(&run),
+                1_200.0,
+                "{how:?}: the next frame finds row 24 on top"
+            );
+        }
+        fail(&mut run, &failure, Failure::None).expect("the frame after the box recovers");
+        assert_eq!(
+            tree_scroll_offset(&run),
+            1_200.0,
+            "{how:?}: and so does the frame after the box recovers"
+        );
+        assert_eq!(
+            run.sliver_geometry(tree_id).scroll_offset_correction,
+            None,
+            "{how:?}: nothing is returned twice"
+        );
+    }
+}
+
+/// A change is measured from the row the layout's own offset names, so a frame that also moves
+/// the offset keeps that row. Over 50 px rows scrolled to 1,000: four rows inserted at row 5 in
+/// a frame that scrolls to 1,030 leave row 20, 30 px in, at 1,230; a block of rows 5 to 14
+/// revealed whole, then by half in a frame that scrolls to 1,030, at 780; and four rows inserted
+/// while a sliver above the tree grows from 50 to 80, which moves the tree's offset from 1,000
+/// to 970 with no scroll, leave row 19 at 1,170.
+pub(super) fn harness_tree_sliver_a_change_in_a_frame_that_moves_the_offset_keeps_the_top_row() {
+    let mut tree = Tree::flat(100, 50.0);
+    let mut run = frame(scrolled(1_000.0, tree_sliver(tree.revision(), 0.0, &[])));
+    tree.edit(5, 0, vec![(1, 50.0); 4]);
+    let revision = tree.revision();
     let tree_id = run.id("tree");
+    run.update::<RenderTreeSliver>(tree_id, |sliver| {
+        let _impact = sliver.set_rows(revision);
+    });
+    scroll_to(&mut run, 1_030.0);
+    assert_eq!(tree_scroll_offset(&run), 1_230.0, "an edit and a scroll");
+
+    let tree = Tree::flat(100, 50.0);
+    let mut run = frame(scrolled(1_000.0, tree_sliver(tree.revision(), 0.0, &[])));
+    update(&mut run, |sliver| sliver.set_reveals(&[reveal(5..15, 1.0)]));
+    assert_eq!(
+        tree_scroll_offset(&run),
+        1_000.0,
+        "a reveal tick and a scroll: precondition, a block shown whole moves nothing"
+    );
+    let tree_id = run.id("tree");
+    run.update::<RenderTreeSliver>(tree_id, |sliver| {
+        let _impact = sliver.set_reveals(&[reveal(5..15, 0.5)]);
+    });
+    scroll_to(&mut run, 1_030.0);
+    assert_eq!(
+        tree_scroll_offset(&run),
+        780.0,
+        "a reveal tick and a scroll"
+    );
+
+    let failure = Rc::new(Cell::new(Failure::None));
+    let mut tree = Tree::flat(100, 50.0);
+    let mut run = frame(viewport(
+        AxisDirection::LeftToRight,
+        1_050.0,
+        vec![
+            failing_adapter(&failure),
+            tree_sliver(tree.revision(), 0.0, &[]),
+        ],
+    ));
+    assert_eq!(
+        tree_scroll_offset(&run),
+        1_000.0,
+        "a sliver above that grows: precondition"
+    );
+    tree.edit(5, 0, vec![(1, 50.0); 4]);
+    let revision = tree.revision();
+    let tree_id = run.id("tree");
+    run.update::<RenderTreeSliver>(tree_id, |sliver| {
+        let _impact = sliver.set_rows(revision);
+    });
+    let above = run.id("failing");
+    run.update::<FailingBox>(above, |above| above.size = Size::new(300.0, 80.0));
+    run.pump();
+    assert_eq!(
+        tree_scroll_offset(&run),
+        1_170.0,
+        "a sliver above that grows"
+    );
+}
+
+/// A roster that replaces another, or whose edits outran its log, says where the row on top
+/// went, and the tree keeps it there. Over 50 px rows scrolled to 1,000, row 20 on top: a
+/// roster that holds it as row 24 lays out at 1,200; one whose rows are 60 px, row 20 still row
+/// 20, at 1,200; one whose log kept two of three inserts above it, row 23, at 1,150; and one
+/// that holds it nowhere shows what 1,000 holds.
+pub(super) fn harness_tree_sliver_a_replaced_roster_keeps_the_top_row_it_still_holds() {
+    let after_four_at_five = |row: usize| Some(if row < 5 { row } else { row + 4 });
+    for (case, second, lands) in [
+        (
+            "four rows more",
+            Tree::flat(104, 50.0).following(after_four_at_five),
+            1_200.0,
+        ),
+        ("rows of 60", Tree::flat(100, 60.0).following(Some), 1_200.0),
+        (
+            "a row it does not hold",
+            Tree::flat(104, 50.0).following(|_| None),
+            1_000.0,
+        ),
+    ] {
+        let first = Tree::flat(100, 50.0);
+        let mut run = frame(scrolled(1_000.0, tree_sliver(first.revision(), 0.0, &[])));
+        let revision = second.revision();
+        update(&mut run, |sliver| sliver.set_rows(revision));
+        assert_eq!(tree_scroll_offset(&run), lands, "{case}");
+    }
+
+    let mut tree = Tree::flat(100, 50.0)
+        .logging(2)
+        .following(|row| Some(if row < 5 { row } else { row + 3 }));
+    let asked = tree.asked();
+    let mut run = frame(scrolled(1_000.0, tree_sliver(tree.revision(), 0.0, &[])));
+    let _ = take(&asked);
+    for _ in 0..3 {
+        tree.edit(5, 0, vec![(1, 50.0)]);
+    }
+    let revision = tree.revision();
+    update(&mut run, |sliver| sliver.set_rows(revision));
+    assert_eq!(
+        take(&asked).len(),
+        103,
+        "an outrun log: precondition, the index is reset and every row asked"
+    );
+    assert_eq!(tree_scroll_offset(&run), 1_150.0, "an outrun log");
+}
+
+/// A roster that replaces another without saying where its rows went owes nothing of the old
+/// rows, also when a layout of the old rows failed and left its point. Row 5 of four rows
+/// inserted above the top refuses, so the layout fails with row 20 recorded at 1,000; a roster of
+/// 80 px rows then replaces it, and lays out at 1,000 with no correction.
+pub(super) fn harness_tree_sliver_a_replaced_roster_owes_nothing_of_the_rows_it_replaced() {
+    let mut first = Tree::flat(100, 50.0);
+    let refusing = first.refusing();
+    let mut run = frame(scrolled(1_000.0, tree_sliver(first.revision(), 0.0, &[])));
+    let tree_id = run.id("tree");
+    first.edit(5, 0, vec![(1, 50.0); 4]);
+    refusing.set(Some((5, f64::NAN)));
+    let revision = first.revision();
+    update(&mut run, |sliver| sliver.set_rows(revision));
     assert!(
         run.owner().is_layout_poisoned(tree_id),
-        "precondition: the walk fails at row 6,011"
+        "precondition: the layout of the edit fails"
     );
-    refusing.set(None);
-    update(&mut run, |_| RenderUpdateImpact::NONE);
+    let second = Tree::flat(100, 80.0).revision();
+    update(&mut run, |sliver| sliver.set_rows(second));
     assert!(
         !run.owner().is_layout_poisoned(tree_id),
-        "precondition: laid out"
+        "precondition: the new roster lays out"
     );
+    assert_eq!(tree_scroll_offset(&run), 1_000.0);
+    assert_eq!(run.sliver_geometry(tree_id).scroll_offset_correction, None);
+}
+
+/// A removal that takes the tail of the rows with the row on top lands the viewport on the
+/// rows' new end. Twenty 50 px rows scrolled to 900, row 18 on top and a sliver after the tree
+/// 100 below it: rows 10 to 19 removed leave 500 of rows, the tree lays out at 500, and the
+/// sliver after it starts at the viewport's top.
+pub(super) fn harness_tree_sliver_a_removal_of_the_tail_with_the_top_row_lands_on_the_new_end() {
+    let mut tree = Tree::flat(20, 50.0);
+    let after = sliver_node(RenderSliverToBoxAdapter::new())
+        .child(box_node(RenderColoredBox::red(300.0, 1_000.0)).label("after"));
+    let mut run = frame(viewport(
+        AxisDirection::LeftToRight,
+        900.0,
+        vec![tree_sliver(tree.revision(), 0.0, &[]), after],
+    ));
+    assert_eq!(in_window(&run, "after").dy, 100.0, "precondition");
+    tree.edit(10, 10, Vec::new());
+    let revision = tree.revision();
+    update(&mut run, |sliver| sliver.set_rows(revision));
+    assert_eq!(tree_scroll_offset(&run), 500.0);
+    assert_eq!(in_window(&run, "after").dy, 0.0);
+}
+
+/// The answer held for a pinned row outside the band is held by index and for the dimensions it
+/// was asked under, so it is forgotten when the rows under the indices change or the dimensions
+/// do. Row 5,000 of 10,001, pinned, answers 80: after two rows inserted at the start the row at
+/// 5,000 is another, of 50; a roster that replaces this one has a row of 30 there; and a row
+/// that is a tenth of the cross-axis extent is 30 in a 300 px window and 20 in one of 200.
+pub(super) fn harness_tree_sliver_forgets_a_pinned_rows_answer_with_the_rows_or_dimensions_it_was_for()
+ {
+    let pinned = |rows: Rc<dyn TreeRowDelegate>| {
+        let mut run = frame(scrolled(0.0, tree_sliver(rows, 0.0, &[5_000])));
+        update(&mut run, |sliver| {
+            sliver.set_pinned_indices(&BTreeSet::from([5_000]))
+        });
+        run
+    };
+    let mut rows = vec![(0, 50.0); EAGER_EXTENT_LIMIT + 1];
+    rows[5_000] = (0, 80.0);
+
+    let mut tree = Tree::new(rows.clone());
+    let mut run = pinned(tree.revision());
     assert_eq!(
-        read(&run, |sliver| sliver.row_offset(6_000)),
-        Some(tree_scroll_offset(&run)),
-        "row 6,000 stays on top"
+        run.box_geometry(run.id("row0")).height,
+        80.0,
+        "precondition"
+    );
+    tree.edit(0, 0, vec![(0, 50.0); 2]);
+    let revision = tree.revision();
+    update(&mut run, |sliver| sliver.set_rows(revision));
+    assert_eq!(run.box_geometry(run.id("row0")).height, 50.0, "an edit");
+
+    let mut run = pinned(Tree::new(rows).revision());
+    let second = Tree::flat(EAGER_EXTENT_LIMIT + 1, 30.0).revision();
+    update(&mut run, |sliver| sliver.set_rows(second));
+    assert_eq!(
+        run.box_geometry(run.id("row0")).height,
+        30.0,
+        "a replaced roster"
+    );
+
+    let tree = Tree::flat(EAGER_EXTENT_LIMIT + 1, 0.0).reading_the_cross_extent();
+    let mut run = pinned(tree.revision());
+    assert_eq!(
+        run.box_geometry(run.id("row0")).height,
+        30.0,
+        "other dimensions: precondition"
+    );
+    resize(&mut run, Size::new(200.0, 400.0));
+    assert_eq!(
+        run.box_geometry(run.id("row0")).height,
+        20.0,
+        "other dimensions"
     );
 }
 

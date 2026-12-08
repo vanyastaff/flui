@@ -305,7 +305,7 @@ fn takes_room(v: &Virtualizer, index: usize) -> bool {
 
 /// A window of no extent at `offset`, for asking the index which item covers
 /// a point.
-fn point(offset: f64) -> ScrollWindow {
+pub(super) fn point(offset: f64) -> ScrollWindow {
     ScrollWindow {
         offset,
         main_extent: 0.0,

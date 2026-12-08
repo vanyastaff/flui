@@ -32,7 +32,8 @@ use std::rc::Rc;
 use flui_animation::Animation;
 use flui_rendering::virtualization::{ScrollWindow, Virtualizer};
 
-use crate::sliver::virtualized_band::stored_extent;
+use crate::sliver::answer_settlement::LaidRows;
+use crate::sliver::virtualized_band::{point, stored_extent};
 
 /// The most blocks a tree sliver animates at once. A list of reveals longer than this keeps
 /// its first `MAX_TREE_REVEALS` and lays the rest out as shown whole; the widget that owns
@@ -321,5 +322,31 @@ fn span(from: f64, to: f64) -> f64 {
         f64::INFINITY
     } else {
         (to - from).max(0.0)
+    }
+}
+
+/// A tree's rows as one layout places them: the rows of an offset index, moved by the blocks
+/// of a [`RevealMap`] built over the extents that index holds.
+pub(super) struct RevealedRows<'a> {
+    pub(super) map: &'a RevealMap,
+    pub(super) virtualizer: &'a Virtualizer,
+}
+
+impl LaidRows for RevealedRows<'_> {
+    fn len(&self) -> usize {
+        self.virtualizer.len()
+    }
+
+    fn start(&self, row: usize) -> f64 {
+        self.map.row(self.virtualizer, row).start
+    }
+
+    fn total(&self) -> f64 {
+        self.map.total(self.virtualizer)
+    }
+
+    fn row_at(&self, position: f64) -> usize {
+        let index_offset = self.map.index_offset_at(self.virtualizer, position);
+        self.virtualizer.query(&point(index_offset)).first
     }
 }
