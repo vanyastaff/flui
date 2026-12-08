@@ -1443,13 +1443,13 @@ use rustc_hash::FxHashMap;
 #[cfg(target_os = "android")]
 use android_activity::input::{Axis, KeyAction, MotionAction as NdkAction, ToolType};
 #[cfg(target_os = "android")]
+use flui_foundation::sync::CrossThreadMutex;
+#[cfg(target_os = "android")]
 use flui_platform::input::keyboard::{Key, KeyEvent, KeyPress, KeyState};
 #[cfg(target_os = "android")]
 use flui_platform::{EventTime, input::keyboard::Modifiers as OwnedModifiers};
 #[cfg(target_os = "android")]
 use keyboard_types::{Modifiers, NamedKey as UpstreamNamedKey};
-#[cfg(target_os = "android")]
-use parking_lot::Mutex;
 
 #[cfg(target_os = "android")]
 use crate::{
@@ -1595,11 +1595,11 @@ fn motion_device(
 #[derive(Default)]
 #[cfg(target_os = "android")]
 pub(crate) struct AndroidInput {
-    state: Mutex<AndroidInputState>,
-    scroll_factors: Mutex<scroll::FactorCache>,
+    state: CrossThreadMutex<AndroidInputState>,
+    scroll_factors: CrossThreadMutex<scroll::FactorCache>,
     /// The accent a hardware dead key left pending, and the key each held key
-    /// was pressed as. A `Mutex` because `ActivityInput` is `Send + Sync`.
-    held_keys: Mutex<HeldKeys>,
+    /// was pressed as. A `CrossThreadMutex` because `ActivityInput` is `Send + Sync`.
+    held_keys: CrossThreadMutex<HeldKeys>,
 }
 
 #[cfg(target_os = "android")]

@@ -36,7 +36,7 @@
 
 use std::os::fd::OwnedFd;
 use std::rc::Rc;
-use std::sync::{Arc, Weak};
+use std::sync::Arc;
 
 use flui_platform::{ClipboardError, ClipboardRead, capability::Resolver};
 use wayland_client::protocol::wl_registry::WlRegistry;
@@ -50,11 +50,11 @@ use wayland_protocols::wp::primary_selection::zv1::client::{
 };
 use web_time::Instant;
 
-use super::{MAX_WRITERS, Shared, TRANSFER_TIMEOUT};
+use super::{MAX_WRITERS, TRANSFER_TIMEOUT, clipboard_of};
 use crate::clipboard::linux::offered::{SelectionText, answer_with, ask, drop_retired};
 use crate::clipboard::text::TextForm;
 use crate::owner::linux::wayland::WaylandState;
-use crate::transfer::linux::wayland::{DeviceOffers, OfferData, pipe};
+use crate::transfer::linux::wayland::{DeviceOffers, OfferData, ToldOffers, pipe};
 
 /// The primary selection's part of the clipboard's state, reached on the
 /// owner thread.
@@ -64,6 +64,8 @@ pub(super) struct Primary {
     manager: Option<(u32, ZwpPrimarySelectionDeviceManagerV1)>,
     queue: Option<QueueHandle<WaylandState>>,
     devices: Vec<PrimaryDevice>,
+    /// What the compositor told of the offers of the devices.
+    told: ToldOffers<ZwpPrimarySelectionOfferV1>,
     /// The application's selection.
     owned: Option<Owned>,
     /// The application's closures the dispatch retired, dropped at the
@@ -174,11 +176,7 @@ impl Primary {
     }
 
     /// Keep a device on each of `seats`; the devices of seats gone.
-    pub(super) fn seats(
-        &mut self,
-        seats: &[WlSeat],
-        shared: &Weak<Shared>,
-    ) -> Vec<PrimaryDeviceGone> {
+    pub(super) fn seats(&mut self, seats: &[WlSeat]) -> Vec<PrimaryDeviceGone> {
         let (kept, gone): (Vec<_>, Vec<_>) = std::mem::take(&mut self.devices)
             .into_iter()
             .partition(|device| seats.contains(&device.seat));
@@ -188,13 +186,7 @@ impl Primary {
                 if self.devices.iter().any(|device| device.seat == *seat) {
                     continue;
                 }
-                let device = manager.get_device(
-                    seat,
-                    queue,
-                    DeviceData {
-                        shared: Weak::clone(shared),
-                    },
-                );
+                let device = manager.get_device(seat, queue, DeviceData);
                 self.devices.push(PrimaryDevice {
                     seat: seat.clone(),
                     device,
@@ -208,6 +200,7 @@ impl Primary {
     /// Everything to let go of as the loop ends.
     pub(super) fn take(&mut self) -> Released {
         self.released = true;
+        self.told = ToldOffers::default();
         Released {
             devices: std::mem::take(&mut self.devices),
             owned: self.owned.take(),
@@ -265,12 +258,7 @@ impl super::SeatClipboard {
                     .devices
                     .iter()
                     .find(|device| device.seat == input.seat)?;
-                let source = manager.create_source(
-                    queue,
-                    SourceData {
-                        shared: Arc::downgrade(&self.shared),
-                    },
-                );
+                let source = manager.create_source(queue, SourceData);
                 for form in TextForm::OFFERED {
                     source.offer(form.name().to_owned());
                 }
@@ -322,7 +310,7 @@ impl super::SeatClipboard {
                     device
                         .and_then(|device| device.offers.selection())
                         .and_then(|offer| {
-                            let (form, mime) = super::preferred(offer.data::<OfferData>()?)?;
+                            let (form, mime) = super::preferred(primary.told.get(offer)?)?;
                             Some(Read::Offer(offer.clone(), form, mime))
                         })
                         .unwrap_or(Read::Now(Ok(None)))
@@ -410,14 +398,10 @@ impl super::SeatClipboard {
 // handler.
 
 /// A primary selection device's user data.
-pub(crate) struct DeviceData {
-    shared: Weak<Shared>,
-}
+pub(crate) struct DeviceData;
 
 /// A primary selection source's user data.
-pub(crate) struct SourceData {
-    shared: Weak<Shared>,
-}
+pub(crate) struct SourceData;
 
 impl Dispatch<ZwpPrimarySelectionDeviceManagerV1, ()> for WaylandState {
     fn event(
@@ -432,26 +416,16 @@ impl Dispatch<ZwpPrimarySelectionDeviceManagerV1, ()> for WaylandState {
     }
 }
 
-fn clipboard_of<'a>(
-    state: &'a WaylandState,
-    shared: &Weak<Shared>,
-) -> Option<&'a super::SeatClipboard> {
-    let shared = shared.upgrade()?;
-    let clipboard =
-        (&*state.clipboard as &dyn std::any::Any).downcast_ref::<super::SeatClipboard>()?;
-    Arc::ptr_eq(&shared, &clipboard.shared).then_some(clipboard)
-}
-
 impl Dispatch<ZwpPrimarySelectionDeviceV1, DeviceData> for WaylandState {
     fn event(
         state: &mut Self,
         device: &ZwpPrimarySelectionDeviceV1,
         event: zwp_primary_selection_device_v1::Event,
-        data: &DeviceData,
+        _: &DeviceData,
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        let Some(clipboard) = clipboard_of(state, &data.shared) else {
+        let Some(clipboard) = clipboard_of(state) else {
             return;
         };
         let unheld = {
@@ -500,21 +474,27 @@ impl Dispatch<ZwpPrimarySelectionDeviceV1, DeviceData> for WaylandState {
     }
 
     event_created_child!(WaylandState, ZwpPrimarySelectionDeviceV1, [
-        zwp_primary_selection_device_v1::EVT_DATA_OFFER_OPCODE => (ZwpPrimarySelectionOfferV1, OfferData::new()),
+        zwp_primary_selection_device_v1::EVT_DATA_OFFER_OPCODE => (ZwpPrimarySelectionOfferV1, OfferData),
     ]);
 }
 
 impl Dispatch<ZwpPrimarySelectionOfferV1, OfferData> for WaylandState {
     fn event(
-        _: &mut Self,
-        _: &ZwpPrimarySelectionOfferV1,
+        state: &mut Self,
+        offer: &ZwpPrimarySelectionOfferV1,
         event: zwp_primary_selection_offer_v1::Event,
-        data: &OfferData,
+        _: &OfferData,
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        if let zwp_primary_selection_offer_v1::Event::Offer { mime_type } = event {
-            data.offer(mime_type);
+        if let zwp_primary_selection_offer_v1::Event::Offer { mime_type } = event
+            && let Some(clipboard) = clipboard_of(state)
+        {
+            let mut primary = clipboard.primary.borrow_mut();
+            // After the loop's release no read asks an offer.
+            if !primary.released {
+                primary.told.tell(offer, |told| told.offer(mime_type));
+            }
         }
     }
 }
@@ -524,11 +504,11 @@ impl Dispatch<ZwpPrimarySelectionSourceV1, SourceData> for WaylandState {
         state: &mut Self,
         source: &ZwpPrimarySelectionSourceV1,
         event: zwp_primary_selection_source_v1::Event,
-        data: &SourceData,
+        _: &SourceData,
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        let Some(clipboard) = clipboard_of(state, &data.shared) else {
+        let Some(clipboard) = clipboard_of(state) else {
             if matches!(event, zwp_primary_selection_source_v1::Event::Cancelled) {
                 source.destroy();
             }
