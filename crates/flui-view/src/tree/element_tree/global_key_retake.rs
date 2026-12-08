@@ -43,26 +43,27 @@ pub(super) fn global_key_of(view: &dyn View) -> Option<&dyn ViewKey> {
 /// and the new element takes the key from them:
 ///
 /// - an *inactive* element, which left the tree and could not be retaken;
-/// - an old child of the same `parent` whose view has another concrete type:
-///   the parent's reconcile mounts its replacement before it removes the
-///   unclaimed old children (Flutter's `_registerGlobalKey` admits the same
-///   holder, `flutter/flutter@3.50.2`
+/// - an element whose view has another concrete type: it cannot be retaken,
+///   so its replacement mounts fresh, under its own parent or another one,
+///   before the old holder's parent rebuilds and lets it go (Flutter's
+///   `_registerGlobalKey` admits a holder of another `runtimeType` the same
+///   way, `flutter/flutter@3.50.2`
 ///   `packages/flutter/lib/src/widgets/framework.dart:3195`).
 ///
-/// The holder's finalization then leaves the key with the new element
-/// (`remove_finalized_inner` unregisters only a key still registered to the
-/// element it disposes).
+/// A holder of another type that stays live is a duplicate all the same: the
+/// frame boundary's reservation check reports it. The holder's finalization
+/// leaves the key with the new element (`remove_finalized_inner` unregisters
+/// only a key still registered to the element it disposes).
 pub(super) fn register_global_key_with_collision_check(
     tree: &ElementTree,
     owner: &mut crate::ElementOwner<'_>,
     key: &dyn ViewKey,
     id: ElementId,
-    parent: Option<ElementId>,
 ) {
     if let Some(existing) = owner.element_for_global_key(key)
         && existing != id
         && !owner.is_inactive(existing)
-        && !is_replaced_sibling(tree, existing, id, parent)
+        && !is_another_type(tree, existing, id)
     {
         tracing::error!(
             key = ?key,
@@ -81,19 +82,14 @@ pub(super) fn register_global_key_with_collision_check(
     owner.register_global_key(key, id);
 }
 
-/// Whether `existing` is an old child of `parent` whose view has another
-/// concrete type than the new element `id`'s: a replacement its parent's
-/// reconcile is about to remove.
-fn is_replaced_sibling(
-    tree: &ElementTree,
-    existing: ElementId,
-    id: ElementId,
-    parent: Option<ElementId>,
-) -> bool {
-    let (Some(parent), Some(old), Some(new)) = (parent, tree.get(existing), tree.get(id)) else {
+/// Whether the view of `existing` has another concrete type than the view of
+/// the new element `id`: a holder that cannot be retaken, which a replacement
+/// takes the key from.
+fn is_another_type(tree: &ElementTree, existing: ElementId, id: ElementId) -> bool {
+    let (Some(old), Some(new)) = (tree.get(existing), tree.get(id)) else {
         return false;
     };
-    old.parent() == Some(parent) && old.element().view_type_id() != new.element().view_type_id()
+    old.element().view_type_id() != new.element().view_type_id()
 }
 
 /// State-migration entry point. If `key` resolves to an existing element,

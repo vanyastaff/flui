@@ -152,7 +152,7 @@ impl ElementTree {
         // No reservation is recorded here: a reservation names the PARENT
         // that declared the key, and a root has none.
         if let Some(key) = global_key_of(view) {
-            register_global_key_with_collision_check(self, owner, key, id, None);
+            register_global_key_with_collision_check(self, owner, key, id);
             self.nodes[slab_index].registered_global_key = Some(key.clone_key());
         }
 
@@ -462,7 +462,7 @@ impl ElementTree {
         // Register the GlobalKey → id mapping, and record the declaration
         // for the frame boundary's duplicate check.
         if let Some(key) = global_key_of(view) {
-            register_global_key_with_collision_check(self, owner, key, id, Some(parent));
+            register_global_key_with_collision_check(self, owner, key, id);
             if let Some(node) = self.get_mut(id) {
                 node.registered_global_key = Some(key.clone_key());
             }

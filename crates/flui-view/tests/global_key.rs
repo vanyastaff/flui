@@ -481,3 +481,92 @@ fn a_parent_that_changes_its_keyed_childs_type_moves_the_key_to_the_replacement(
         "a replacement is no duplicate"
     );
 }
+
+/// Two live children of different view types that declare one `GlobalKey`
+/// are a duplicate even though neither mount panics (a holder of another
+/// type may be a replacement on its way out): the frame boundary reports it.
+#[cfg(debug_assertions)]
+#[test]
+fn two_live_holders_of_different_types_are_reported_at_the_frame_boundary() {
+    let (tree, owner) = fresh_tree();
+    let _registry = flui_view::testing::activate_global_key_registry(&tree, &owner);
+    let key = GlobalKey::<KeyedCounterState>::new();
+    let root = tree.borrow_mut().mount_root_with_pipeline_owner(
+        &DuplicateHost {
+            children: vec![
+                KeyedCounter {
+                    key: key.clone(),
+                    initial: 1,
+                }
+                .boxed(),
+                OtherKeyedCounter { key: key.clone() }.boxed(),
+            ],
+        }
+        .boxed(),
+        Some(PipelineCell::new(PipelineOwner::new(
+            flui_rendering::TextContextHandle::standalone(),
+        ))),
+        &mut owner.borrow_mut().element_owner_mut(),
+    );
+    owner
+        .borrow_mut()
+        .schedule_build_for(root, 0, flui_view::RebuildReason::InitialMount);
+    owner.borrow_mut().build_scope(&mut tree.borrow_mut());
+    owner.borrow_mut().finalize_tree(&mut tree.borrow_mut());
+
+    let reports = owner.borrow_mut().take_global_key_diagnostics();
+    assert_eq!(reports.len(), 1, "one key, two live holders: {reports:?}");
+    assert_eq!(reports[0].key_hash, key.id());
+}
+
+/// The replacement of another view type mounts under another parent before
+/// the old holder's parent rebuilds and lets it go: the mount is no
+/// duplicate whichever parent rebuilds first, and the key stays with the
+/// replacement once the old holder is removed.
+#[test]
+fn a_replacement_of_another_type_under_another_parent_takes_the_key() {
+    let (tree, owner) = fresh_tree();
+    let root = tree
+        .borrow_mut()
+        .mount_root(&Spacer.boxed(), &mut owner.borrow_mut().element_owner_mut());
+    let _registry = flui_view::testing::activate_global_key_registry(&tree, &owner);
+    let other_parent = tree.borrow_mut().insert(
+        &Spacer.boxed(),
+        root,
+        1,
+        &mut owner.borrow_mut().element_owner_mut(),
+    );
+
+    let key = GlobalKey::<KeyedCounterState>::new();
+    let old_id = tree.borrow_mut().insert(
+        &KeyedCounter {
+            key: key.clone(),
+            initial: 1,
+        }
+        .boxed(),
+        root,
+        0,
+        &mut owner.borrow_mut().element_owner_mut(),
+    );
+    let new_id = tree.borrow_mut().insert(
+        &OtherKeyedCounter { key: key.clone() }.boxed(),
+        other_parent,
+        0,
+        &mut owner.borrow_mut().element_owner_mut(),
+    );
+    assert_eq!(key.current_element(), KeyLookup::Mounted(new_id));
+
+    tree.borrow_mut()
+        .remove(old_id, &mut owner.borrow_mut().element_owner_mut());
+    owner.borrow_mut().finalize_tree(&mut tree.borrow_mut());
+
+    assert!(
+        tree.borrow().get(old_id).is_none(),
+        "the old holder is disposed"
+    );
+    assert_eq!(
+        key.current_element(),
+        KeyLookup::Mounted(new_id),
+        "the key stays with the replacement"
+    );
+}
