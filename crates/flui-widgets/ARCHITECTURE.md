@@ -2779,6 +2779,43 @@ stagger delay for its index. Rows `a_removed_item_plays_its_exit_and_then_drops`
 `a_staggered_list_mounts_its_items_one_after_another` and
 `a_panicking_item_drop_leaves_the_list_working` pin these through mounted trees.
 
+### A tree sliver owns its expansion, its rows and its reveals in one model
+
+`TreeSliver` (`scroll/tree_sliver/`) keeps the nodes the application wants
+expanded, the roster of visible rows and the animation of each block that is
+revealing or hiding in one `Model`, held by its state and reached by a
+`TreeSliverController` through a `Weak`. A command that finds the model gone is
+refused with `TreeCommandError::Detached`, and one that arrives from code the
+model runs while it holds itself (a `TreeNodeSource`, a node's `Drop`) with
+`Busy`.
+
+- **The source is asked when a node expands.** A toggle asks the node's
+  children before it changes any state, then edits the roster at once: an
+  expansion inserts the node's visible descendants, a collapse keeps them until
+  its block's animation settles. A second toggle while the block animates turns
+  its clock back from where it is. Without a duration, or without a `Vsync`
+  above the tree, a toggle changes the rows at once.
+- **Settling happens in `build`.** A clock that settles schedules a rebuild,
+  and `build` ends every settled block: a collapsed node's rows leave the
+  roster, and every animation of a block inside them is dropped with them. The
+  animations the model drops are released after its borrow ends, since a
+  driver's `Drop` runs code the tree does not own. At most `MAX_TREE_REVEALS`
+  blocks animate; a toggle past that finishes the oldest.
+- **The roster is copy on write.** Each revision handed to `RenderTreeSliver`
+  holds the rows as they were (`scroll/tree_sliver/roster.rs`); the next edit
+  copies them once, `O(n)` per batch of edits between two builds, and is
+  numbered in a log of the latest 64. A changed source, extent rule
+  (`TreeRowExtent::same_as`) or controller starts a new roster, which the render
+  object resets on, and drops every running animation; the expansion is kept.
+- **A row follows its node.** Each row is keyed by its node (`ValueKey`), and
+  the sliver finds a key's row through the revision's node index, so a row's
+  element and state move with it when rows are inserted or removed above it.
+  A row is a tree item whose level is its depth plus one, whose position is its
+  place among its siblings and which, with children, publishes whether it is
+  expanded ([gaps](../../docs/gaps.md#a-tree-sliver-publishes-a-list-of-unknown-size-not-a-tree)).
+
+The tests of `tests/tree_sliver.rs` pin these through mounted trees.
+
 ## Reorderable lists and swipe rows
 
 ### A reorderable row is a drag session over its own list's rows

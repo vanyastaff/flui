@@ -38,9 +38,12 @@ pub struct TreeRowExtent<N> {
     rule: ExtentRule<N>,
 }
 
+/// A row's extent as a function of its node and the list's dimensions.
+type ExtentAnswer<N> = Rc<dyn Fn(&N, &ItemExtentDimensions) -> f64>;
+
 enum ExtentRule<N> {
     Fixed(f64),
-    By(Rc<dyn Fn(&N, &ItemExtentDimensions) -> f64>),
+    By(ExtentAnswer<N>),
 }
 
 impl<N> Clone for TreeRowExtent<N> {
@@ -175,26 +178,23 @@ impl<N: Clone + Eq + Hash + fmt::Debug + 'static> Roster<N> {
             return;
         }
         Rc::make_mut(&mut self.rows).splice(removed, inserted);
-        match self.mint.next() {
-            Ok(number) => {
-                self.edit = number;
-                let log = Rc::make_mut(&mut self.log);
-                log.push_back((number, edit));
-                if log.len() > EDIT_LOG_LIMIT {
-                    log.pop_front();
-                }
+        if let Ok(number) = self.mint.next() {
+            self.edit = number;
+            let log = Rc::make_mut(&mut self.log);
+            log.push_back((number, edit));
+            if log.len() > EDIT_LOG_LIMIT {
+                log.pop_front();
             }
-            Err(_) => {
-                // Every edit number of this identity is spent: the rows go on under a new
-                // identity, which a render object meets as a replaced roster and resets.
-                self.id = fresh_id();
-                self.mint = IdMint::new();
-                self.edit = self
-                    .mint
-                    .next()
-                    .expect("BUG: a fresh mint issues its first number");
-                self.log = Rc::default();
-            }
+        } else {
+            // Every edit number of this identity is spent: the rows go on under a new identity,
+            // which a render object meets as a replaced roster and resets.
+            self.id = fresh_id();
+            self.mint = IdMint::new();
+            self.edit = self
+                .mint
+                .next()
+                .expect("BUG: a fresh mint issues its first number");
+            self.log = Rc::default();
         }
     }
 

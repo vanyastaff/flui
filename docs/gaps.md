@@ -728,7 +728,7 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 > **Environments:** all · **Who it hurts:** Anyone who reads an accepted ADR as the code's current shape · **Parity:** [Quality bar](platform-parity.md#quality-bar)
 
 - An accepted ADR is the rule; whether the code follows it yet is not its status ([`adr/README.md`](adr/README.md)). Where a section is not built, a bullet here names it as `ADR-NNNN §k` and the record's Status stays `Accepted (date)`; the pull request that builds the section removes its bullet, and the record becomes `Implemented (date)` when none is left.
-- **ADR-0051 decision 1.** No lazy sliver calls `Virtualizer::splice`, so no sliver applies a structural edit's correction before its walk queries: the tree sliver of `docs/plans/specs/render-object-coverage/` is its first caller, which applies each roster edit as a splice.
+- **ADR-0051 decision 1.** `RenderTreeSliver` splices each roster edit into its offset index (`Virtualizer::splice`) and returns the correction alone before its walk queries, but the correction is the move of the shown row measured on the rows as laid out, not the sum of the splices' corrections the decision names: the two agree once every reveal settles, and differ while one runs by what the blocks above the row hide ([flui-objects](../crates/flui-objects/ARCHITECTURE.md#a-tree-sliver-lays-out-a-rosters-rows-and-keeps-the-shown-row-in-place)). `crates/flui-rendering/ARCHITECTURE.md` still says no sliver calls `splice`; a change to `flui-rendering` builds a render-scaling task or fixes a defect while ADR-0304 to ADR-0306 have bullets here, and the next one corrects that line. The bullet closes when the decision names the correction taken on the rows as laid out, or the line is corrected and the decision's sum is shown to hold for every caller.
 - **ADR-0082.** `flui-native` keeps the thread-local `OWNER_VALUES` (`crates/flui-native/src/owner/slot.rs`): owner-thread storage of the shared backends' non-`Send` input callbacks, until each backend's owner context holds them as Win32's does.
 - **ADR-0083 §3.** Beside `APP_RUNTIME`, `flui-app` keeps three secondary-window thread-locals (`crates/flui-app/src/app/runner/secondary_window.rs`), which ADR-0083 removes.
 - **ADR-0085 §5.** A graph no element reads still pays the map lookups, since `begin_element_build` (`crates/flui-view/src/reactive/mod.rs`) looks the element up on every build.
@@ -868,6 +868,28 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 
 - `FocusableSliver::new` takes a sliver through the sealed `IntoFocusableSliver` (`crates/flui-widgets/src/scroll/focusable_sliver.rs`), implemented for `SliverList`, `SliverGrid` and `SliverFixedExtentList`; `SliverCarousel` is not in the set either. `RenderSliverVariedExtentList` already takes the pinned indices a focused row needs.
 - The entry closes when `IntoFocusableSliver` is implemented for `SliverVariedExtentList`, with a test that tabs into it in a `CustomScrollView` and reaches its last row.
+
+### A tree sliver has no keyboard traversal
+
+> **Environments:** all · **Who it hurts:** Keyboard users of a `TreeSliver`: its rows are separate Tab stops, no arrow key moves between them or expands and collapses a node, and an unbuilt row cannot be focused, where the focusable list (ADR-0265) makes a list one Tab stop whose arrow keys move between rows · **Parity:** [Quality bar](platform-parity.md#quality-bar)
+
+- `FocusableSliver::new` takes a sliver through the sealed `IntoFocusableSliver` (`crates/flui-widgets/src/scroll/focusable_sliver.rs`), which `TreeSliver` does not implement; `RenderTreeSliver` already takes the pinned indices a focused row needs (`harness_tree_sliver_publishes_its_pinned_child_without_painting_it`).
+- The entry closes when a `TreeSliver` is one Tab stop whose up and down arrows move between rows and whose left and right arrows collapse and expand the focused node, with a widget test that reaches an unbuilt row.
+
+### A tree sliver builds the rows a reveal hides
+
+> **Environments:** all · **Who it hurts:** Apps that expand or collapse a node with many visible descendants in a `TreeSliver` with a toggle duration: while the block animates, every row of it inside the cache window is built and laid out, the hidden ones too, and a block of more than a thousand rows cuts the band, so the rows after it are built only once it settles · **Parity:** [Quality bar](platform-parity.md#quality-bar)
+
+- `RenderTreeSliver` (`crates/flui-objects/src/sliver/sliver_tree/mod.rs`) maps the viewport's window to the offset index's coordinates and walks the rows the index puts in it (`BandRows::window`, `crates/flui-objects/src/sliver/virtualized_band.rs`). A row a block hides holds its extent in the index, so the walk builds it and counts it against `AUTHORED_BAND_LIMIT` (1,000 rows that take room), and the object then shows it to nobody (`harness_tree_sliver_a_row_under_the_reveal_clip_takes_no_hit`).
+- The entry closes when the walk steps over the rows a block hides whole, with a harness row that animates a block of more than a thousand rows and asserts the rows after it are built.
+
+### A tree sliver publishes a list of unknown size, not a tree
+
+> **Environments:** all · **Who it hurts:** Screen reader users in a `TreeSliver`: each row is a tree item with its level, its position among its siblings and, for a node with children, its expanded state, but the node holding the rows is a list of unknown size, and no row says how many siblings it has · **Parity:** [Quality bar](platform-parity.md#quality-bar)
+
+- `SemanticsCollectionKind` (`crates/flui-semantics/src/collection.rs`) has `List` and `Grid` and no tree kind, and a tree item's set is its siblings rather than the list's rows, so `TreeSliver` (`crates/flui-widgets/src/scroll/tree_sliver/mod.rs`) declares the list with `SetSize::Unknown`, makes no row a member of it, and publishes no set size on a row.
+- The development agent's outline carries a node's level only on a heading (`crates/flui-semantics/src/agent.rs`), so `a_tree_row_publishes_its_level_and_expanded_state` reads a row's level from its semantics configuration, not through `Tester`.
+- The entry closes when the semantics model has a tree collection whose members are the rows, a row publishes the size of its set, and the outline carries a tree item's level, with the widget test reading all three through `Tester`.
 
 ### A viewport keeps no row in place when a sliver above a list changes its extent
 

@@ -476,7 +476,6 @@ fn a_toggle_during_a_layout_builder_pass_keeps_rows_and_extents_in_step() {
     let toggled = Rc::new(Cell::new(false));
     let builder = {
         let source = Rc::clone(&source);
-        let controller = controller.clone();
         let toggled = Rc::clone(&toggled);
         SliverLayoutBuilder::new(move |_ctx, _dimensions| {
             let held = controller.clone();

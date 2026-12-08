@@ -95,7 +95,7 @@ impl Tree {
 
     /// The current revision, which no later edit changes.
     pub(super) fn revision(&self) -> Rc<dyn TreeRowDelegate> {
-        Rc::new(Revision {
+        Rc::new(Snapshot {
             revision: RosterRevision::new(self.id, self.edit),
             rows: self.rows.clone().into(),
             log: self.log.clone().into(),
@@ -104,24 +104,24 @@ impl Tree {
     }
 }
 
-/// One revision of a [`Tree`].
-struct Revision {
+/// One revision of a [`Tree`], as a snapshot no later edit changes.
+struct Snapshot {
     revision: RosterRevision,
     rows: Rc<[(usize, f64)]>,
     log: Rc<[(NonZeroU64, RosterEdit)]>,
     asked: Asked,
 }
 
-impl fmt::Debug for Revision {
+impl fmt::Debug for Snapshot {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Revision")
+        f.debug_struct("Snapshot")
             .field("revision", &self.revision)
             .field("rows", &self.rows.len())
             .finish_non_exhaustive()
     }
 }
 
-impl TreeRowDelegate for Revision {
+impl TreeRowDelegate for Snapshot {
     fn len(&self) -> usize {
         self.rows.len()
     }

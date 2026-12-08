@@ -92,7 +92,7 @@ pub enum TreeCommandError {
     #[error("no tree sliver holds this controller")]
     Detached,
     /// The tree was changing its rows when the command arrived: a command from code the tree
-    /// runs while it holds its state (a node source, a row's `Drop`).
+    /// runs while it holds its state (a node source, a node's `Drop`).
     #[error("the tree is changing its rows; the command arrived from code it runs")]
     Busy,
 }
@@ -436,6 +436,9 @@ impl<N: Clone + Eq + Hash + fmt::Debug + 'static> Model<N> {
     }
 }
 
+/// Builds the view of one row.
+type RowBuilder<N> = Rc<dyn Fn(&TreeRow<N>) -> BoxedView>;
+
 /// A lazy list of a tree's visible rows (see the module documentation).
 ///
 /// ```
@@ -468,7 +471,7 @@ impl<N: Clone + Eq + Hash + fmt::Debug + 'static> Model<N> {
 pub struct TreeSliver<S: TreeNodeSource> {
     source: Rc<S>,
     extent: TreeRowExtent<S::Node>,
-    row_builder: Rc<dyn Fn(&TreeRow<S::Node>) -> BoxedView>,
+    row_builder: RowBuilder<S::Node>,
     indentation: TreeIndentation,
     duration: Duration,
     controller: Option<TreeSliverController<S::Node>>,
@@ -558,9 +561,12 @@ impl<S: TreeNodeSource> StatefulView for TreeSliver<S> {
 
     fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
         let source: Rc<dyn TreeNodeSource<Node = S::Node>> = self.source.clone();
-        let roots = source.roots();
+        #[expect(
+            clippy::disallowed_types,
+            reason = "a set keyed by the application's tree nodes"
+        )]
         let mut expanded = HashSet::new();
-        let mut pending: Vec<S::Node> = roots.clone();
+        let mut pending: Vec<S::Node> = source.roots();
         // The nodes that start expanded, under roots and expanded nodes only: a node under a
         // collapsed one is asked when its parent expands.
         while let Some(node) = pending.pop() {

@@ -113,7 +113,11 @@ struct Unasked(Vec<Range<usize>>);
 impl Unasked {
     /// Every row of a reset index of `len` rows.
     fn all(len: usize) -> Self {
-        Self(if len == 0 { Vec::new() } else { vec![0..len] })
+        let mut ranges = Vec::with_capacity(1);
+        if len > 0 {
+            ranges.push(0..len);
+        }
+        Self(ranges)
     }
 
     /// The same rows after `edit`, and the rows it inserts.
@@ -354,26 +358,23 @@ impl RenderTreeSliver {
                 .iter()
                 .position(|held| Rc::ptr_eq(held.reveal.progress(), reveal.progress()))
                 .map(|at| old.swap_remove(at));
-            let entry = match reused {
-                Some(mut held) => {
-                    held.rows = reveal.rows();
-                    held.reveal = reveal.clone();
-                    held
+            let entry = if let Some(mut held) = reused {
+                held.rows = reveal.rows();
+                held.reveal = reveal.clone();
+                held
+            } else {
+                let mut sample = AnimationSample::new(
+                    ProxyAnimation::new(Rc::clone(reveal.progress())),
+                    1.0,
+                    finite_fraction,
+                );
+                if let Some(handle) = &self.handle {
+                    sample.attach(handle, RenderUpdateImpact::LAYOUT);
                 }
-                None => {
-                    let mut sample = AnimationSample::new(
-                        ProxyAnimation::new(Rc::clone(reveal.progress())),
-                        1.0,
-                        finite_fraction,
-                    );
-                    if let Some(handle) = &self.handle {
-                        sample.attach(handle, RenderUpdateImpact::LAYOUT);
-                    }
-                    RevealSample {
-                        rows: reveal.rows(),
-                        reveal: reveal.clone(),
-                        sample,
-                    }
+                RevealSample {
+                    rows: reveal.rows(),
+                    reveal: reveal.clone(),
+                    sample,
                 }
             };
             self.reveals.push(entry);
