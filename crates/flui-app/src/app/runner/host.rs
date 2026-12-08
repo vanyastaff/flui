@@ -41,7 +41,7 @@ pub(super) fn runtime_capabilities() -> flui_runtime::capability::CapabilityRegi
 }
 
 /// The app's font collection for [`crate::app::ui_runtime::UiRuntime::try_new`]'s
-/// `fonts` parameter (ADR-0092 §2). Same borrow rule as
+/// `fonts` parameter (ADR-0416 §2). Same borrow rule as
 /// [`runtime_wake_callback`]. The first call on a thread resolves the shared
 /// engine services.
 pub(crate) fn runtime_font_collection() -> flui_painting::FontCollection {

@@ -51,7 +51,7 @@ How does the fallback order take the host's own answer without putting OS types 
   `flui-painting` stays free of a host edge.
 - One fallback order for the collection, built off the owner thread by the existing feed. A
   change arrives as a collection generation, the same way a face registration does
-  (ADR-0092 §2).
+  (ADR-0416 §2).
 - Identity by typed key, not label. Where the platform names a file, the face is matched by its
   path, not by a family string.
 - The order is deterministic in tests: headless, the Web and the testing kit get the same order on
@@ -175,7 +175,7 @@ rises.
 
 Two installs never interleave their per-script writes. The type enforces this rather than a lock:
 there is one feed per collection, and so one `FallbackOrder`, and `set_system_fallback` takes
-`&mut self`. The text path takes no FLUI lock (ADR-0092 §3).
+`&mut self`. The text path takes no FLUI lock (ADR-0416 §3).
 
 The feed's thread keeps the `FallbackOrder` and serves locale requests from the owner. The app
 runtime takes the first locale of each preference snapshot it accepts and sends its BCP 47 tag

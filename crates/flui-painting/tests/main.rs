@@ -22,7 +22,7 @@
 mod caret_contract;
 
 /// Carets, selection boxes, hit-testing and word boundaries read the layout
-/// that measured and painted (ADR-0092 §10 step 5).
+/// that measured and painted (ADR-0416 §1).
 #[test]
 fn caret_contract() {
     use caret_contract as cc;
@@ -887,7 +887,7 @@ fn text_contract() {
 }
 
 /// A painter measures on Parley through the context it is lent, and its cache
-/// answers only for the fonts that measured it (ADR-0092 §10 steps 3a and 4a);
+/// answers only for the fonts that measured it (ADR-0416 §1, §3);
 /// UI runtimes' contexts over one collection shape in parallel and share its faces
 /// (§2–§3).
 #[test]

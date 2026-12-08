@@ -559,7 +559,7 @@ fn frame_failure_containment_matrix() {
 
 // ========================================================================
 // Each ui_runtime owns one `TextContext` over the app's `FontCollection`
-// (ADR-0092 §3): built at construction, dropped with the ui_runtime, none per
+// (ADR-0416 §3): built at construction, dropped with the ui_runtime, none per
 // presentation.
 // ========================================================================
 mod text_context;
@@ -578,6 +578,6 @@ mod build_overlay;
 
 // ========================================================================
 // A face registered on the app's collection re-lays out every ui_runtime's text
-// at its next frame (ADR-0092 §10 step 3b).
+// at its next frame (ADR-0416 §2).
 // ========================================================================
 mod font_registration;

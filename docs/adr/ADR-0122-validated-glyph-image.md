@@ -55,7 +55,7 @@ that image is individually valid. `None` and mismatched replay remove the
 cache entry and allow a later attempt. Allocations referenced by recorded
 draws remain retired until the frame ends, rather than being reused early.
 
-All unaffected decisions in ADR-0067 and ADR-0092 remain binding: painting
+All unaffected decisions in ADR-0067 and in ADR-0416 §4 and §5 (which superseded ADR-0092) remain binding: painting
 shapes into neutral runs, the engine shapes no text, the raster side owns its
 registry and atlas, keys carry font identity, and masks/color bitmaps retain
 their existing content interpretation. This change adds no shaper, renderer,

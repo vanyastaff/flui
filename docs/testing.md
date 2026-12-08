@@ -379,7 +379,7 @@ One scope for the whole suite:
 `--workspace --exclude flui-native --lib --bins --tests
 --features flui/material,flui/cupertino,flui/native,flui/serde`, run as the stages
 below. Text-size tests measure on Parley because the default build does
-(ADR-0092 §10 step 4a); no feature selects another measurement.
+(ADR-0416 §1); no feature selects another measurement.
 Two choices in it:
 
 - **One feature slice.** The facade turns no catalog on by default, so both

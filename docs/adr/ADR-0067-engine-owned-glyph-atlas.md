@@ -98,7 +98,7 @@ the engine's responsibility.
 
 Originally rasterization sat behind painting's font-system door to keep
 cosmic-text and its lock in one crate, the boundary retired ADR-0016 sought.
-The current ADR-0092 contract uses neutral run faces and a rasterizer-owned registry,
+The current ADR-0416 contract uses neutral run faces and a rasterizer-owned registry,
 outside shaping and without that font lock; it does not restore the old ambient door.
 
 ### The engine owns the atlas; glyphs are a batch of the segment

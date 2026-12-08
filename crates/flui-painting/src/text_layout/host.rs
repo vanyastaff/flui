@@ -1,5 +1,5 @@
 //! The host's installed fonts, found by one fontdb scan, with the generic
-//! families and the fallback lists FLUI picks for them (ADR-0092 §7).
+//! families and the fallback lists FLUI picks for them (ADR-0416 §7).
 //!
 //! [`HostFonts::scan`] is the only host discovery in FLUI. The app scans once
 //! and feeds its [`FontCollection`](super::FontCollection) from the result

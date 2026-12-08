@@ -49,10 +49,10 @@ use flui_runtime::execution::{ExecutionServices, HostExecutors};
 /// [`SharedEngineServices::resolve`] — never re-resolved on every access, and
 /// never reached ambiently from inside `UiRuntime`.
 ///
-/// Owns the app's one [`FontCollection`] (ADR-0092 §2), which every UI runtime builds its own
+/// Owns the app's one [`FontCollection`] (ADR-0416 §2), which every UI runtime builds its own
 /// `TextContext` from. The collection holds the bundled faces from the
 /// start; the host's are added off the owner thread by the feed it was
-/// built with ([`FontCollection::with_host_feed`], ADR-0092 §7), so text
+/// built with ([`FontCollection::with_host_feed`], ADR-0416 §7), so text
 /// measures, paints and places its carets in the host's faces wherever the
 /// bundled ones lack a family once that feed lands. "Per owner thread" is per app while
 /// ADR-0091 fixes one owner thread per process. Semantics state belongs
@@ -1755,8 +1755,8 @@ mod font_collection_tests {
     use super::*;
 
     /// Every UI runtime builds its `TextContext` over the app's one collection
-    /// (ADR-0092 §2), and the host's faces are fed into it once, off the
-    /// owner thread (ADR-0092 §7): repeated service and collection requests
+    /// (ADR-0416 §2), and the host's faces are fed into it once, off the
+    /// owner thread (ADR-0416 §7): repeated service and collection requests
     /// hand out clones of the same collection, the runtime launches one
     /// feed for it, and that collection is host-fed once the feed runs. The
     /// wake the feed is launched with is the runtime's own: calling it asks

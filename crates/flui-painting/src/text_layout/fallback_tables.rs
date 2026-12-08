@@ -4,7 +4,7 @@
 // unix,macos,other}.rs`, Copyright System76), which is MIT OR Apache-2.0.
 
 //! Each platform's font fallback lists: the families tried after a style's
-//! own, per script, then a common list (ADR-0092 §7).
+//! own, per script, then a common list (ADR-0416 §7).
 //!
 //! Plain data, keyed by ISO 15924 script code. Every platform's table is
 //! compiled on every target, so a test checks all four on any host
