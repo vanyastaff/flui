@@ -274,9 +274,8 @@ fn a_warmed_formats_first_frame_through_every_cache_builds_no_pipeline() {
 
     // The same frames on a context that warmed only the first set build
     // what they draw with, so the scene does reach the caches.
-    let Some((mut cold, slot, _mint)) = context_and_slot() else {
-        return;
-    };
+    let (mut cold, slot, _mint) =
+        context_and_slot().expect("the adapter that made the first context makes a second");
     let unwarmed = builds_of(&mut cold, slot, &every_cache_scene(&program));
     assert!(
         unwarmed >= 40,
