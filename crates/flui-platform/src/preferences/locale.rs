@@ -1,7 +1,7 @@
 //! Complete language identity for resource selection and platform observations.
 
 use language_tags::LanguageTag;
-use std::{collections::HashSet, fmt, str::FromStr};
+use std::{fmt, str::FromStr};
 
 /// A malformed language identifier or component combination.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -52,8 +52,16 @@ impl FromStr for Locale {
             return Err(InvalidLocale);
         }
         let parsed = LanguageTag::parse(&input).map_err(|_| InvalidLocale)?;
-        let mut variants = HashSet::new();
-        let mut extensions = HashSet::new();
+        #[expect(
+            clippy::disallowed_types,
+            reason = "keyed by subtags of a tag read from outside the process"
+        )]
+        let mut variants = std::collections::HashSet::new();
+        #[expect(
+            clippy::disallowed_types,
+            reason = "keyed by subtags of a tag read from outside the process"
+        )]
+        let mut extensions = std::collections::HashSet::new();
         if parsed.variant_subtags().any(|part| !variants.insert(part))
             || parsed
                 .extension_subtags()

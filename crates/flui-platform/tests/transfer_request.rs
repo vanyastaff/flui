@@ -1,9 +1,9 @@
 //! Public transport delivery, cancellation and executor recovery contracts.
+use flui_foundation::sync::CrossThreadMutex;
 use flui_foundation::testing::CountingWaker;
 use flui_platform::transfer::data::{
     TransferCompleter, TransferError, TransferPayload, TransferRequest,
 };
-use parking_lot::Mutex;
 use std::future::Future;
 use std::io::Read;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -74,7 +74,7 @@ fn cloning_waker(action: impl Fn() + Send + Sync + 'static) -> Waker {
 
 fn clone_reenters_completion() {
     let (mut request, completer) = TransferRequest::pending();
-    let owner = Arc::new(Mutex::new(Some(completer)));
+    let owner = Arc::new(CrossThreadMutex::new(Some(completer)));
     let clone_owner = Arc::clone(&owner);
     let waker = cloning_waker(move || {
         let completer = clone_owner.lock().take().expect("live owner");
@@ -196,7 +196,7 @@ fn cancellation_wake_failure_preserves_cancelled_state() {
     completer.complete(Ok(TransferPayload::Text("discarded".into())));
     next_request();
 }
-struct ReenterOnRetirement(Arc<Mutex<Option<TransferCompleter>>>);
+struct ReenterOnRetirement(Arc<CrossThreadMutex<Option<TransferCompleter>>>);
 impl Drop for ReenterOnRetirement {
     fn drop(&mut self) {
         assert!(!self.0.lock().as_ref().expect("producer").is_cancelled());
@@ -204,7 +204,7 @@ impl Drop for ReenterOnRetirement {
 }
 fn displaced_executor_retirement_reenters_producer() {
     let (mut request, completer) = TransferRequest::pending();
-    let owner = Arc::new(Mutex::new(Some(completer)));
+    let owner = Arc::new(CrossThreadMutex::new(Some(completer)));
     let previous = CountingWaker::new()
         .shared()
         .retiring_waker(|| {}, ReenterOnRetirement(Arc::clone(&owner)));
