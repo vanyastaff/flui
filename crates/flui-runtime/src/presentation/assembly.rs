@@ -129,6 +129,8 @@ impl PresentationState {
         } = window.into();
         let pipeline = PipelineCell::new(PipelineOwner::new(capabilities.text));
         pipeline.withdraw_layout();
+        let device_pixel_ratio =
+            device_pixel_ratio.unwrap_or(flui_foundation::geometry::DevicePixelRatio::ONE);
         let gestures = Self::build_gestures(id, &window, capabilities.clock, gesture_profiles);
         gestures
             .set_resampling_enabled(pointer_resampling == PointerResampling::FrameAligned)
@@ -325,7 +327,7 @@ impl PresentationState {
             ),
             media_query: Rc::new(crate::media_query_root::MediaQuerySource::from_window(
                 window.as_ref(),
-                pipeline.with(PipelineOwner::device_pixel_ratio).get(),
+                device_pixel_ratio.get(),
             )),
             window_visible: Cell::new(snapshot.is_seen()),
             window_focused: Cell::new(snapshot.focus.is_focused()),
@@ -413,9 +415,7 @@ impl PresentationState {
         };
         // The pipeline and the animation registry exist: both take the window's
         // ratio, or ONE when it reports none.
-        state.set_device_pixel_ratio(
-            device_pixel_ratio.unwrap_or(flui_foundation::geometry::DevicePixelRatio::ONE),
-        );
+        state.set_device_pixel_ratio(device_pixel_ratio);
         state.attach_surface();
         state.clock.set_hidden(!state.window_visible.get());
         // A window opened covered owes its surface from the start; a runtime that installs the
