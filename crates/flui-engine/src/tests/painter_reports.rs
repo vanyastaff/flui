@@ -151,6 +151,13 @@ fn consecutive_reports_count_each_build_and_eviction_once() {
     let Some((mut capture, plain)) = warm_capture() else {
         return;
     };
+    // The first program a painter draws also builds the image-shader
+    // pipelines its program cache is made with; a later one builds its own.
+    draw(&mut capture, &fragment_scene(0.125));
+    assert!(
+        capture.counters().pipeline_builds >= 1,
+        "the first program compiles"
+    );
     // A frame that compiles reports its builds.
     draw(&mut capture, &fragment_scene(0.25));
     let per_program = capture.counters().pipeline_builds;

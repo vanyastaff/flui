@@ -4,7 +4,6 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::sync::Arc;
 
 use rustc_hash::FxHashMap;
 
@@ -310,7 +309,7 @@ impl crate::host::Window<WindowsLoop> for WindowsWindow {
 
     fn open(
         owner: &WindowsLoop,
-        windows: &Arc<WindowSet>,
+        windows: &Rc<WindowSet>,
         options: WindowOptions,
         handler: Rc<dyn WindowHandler>,
     ) -> Result<Rc<dyn HostWindow>, OpenWindowError> {
@@ -336,10 +335,10 @@ impl crate::host::Window<WindowsLoop> for WindowsWindow {
             window_id,
             options,
             handler,
-            Arc::clone(windows),
+            Rc::clone(windows),
             shares,
             Rc::clone(&owner.apartment),
-            Arc::clone(&owner.drag),
+            Rc::clone(&owner.drag),
         )?;
         let hwnd_value = window.hwnd().0 as isize;
 

@@ -42,8 +42,10 @@
 
 #![forbid(unsafe_code)]
 
+use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::num::NonZeroU64;
+use std::rc::Rc;
 
 use rustc_hash::FxHashMap;
 use std::os::fd::AsFd as _;
@@ -69,7 +71,7 @@ use web_time::Instant;
 
 use crate::drag::offers::{Kind, OfferTable, representations, too_large};
 use crate::owner::linux::wayland::{DragWindow, LastInput, WaylandDrag};
-use crate::owner::slot::OwnerCell;
+use crate::owner::window_delivery::WindowDelivery;
 use crate::transfer::linux::wayland::pipe::{self, PipeError};
 use crate::transfer::linux::wayland::{DataDevices, DragListener, DragWire, OfferData};
 
@@ -224,7 +226,7 @@ struct Fetch {
 #[derive(Default)]
 struct State {
     table: OfferTable,
-    windows: Vec<DragWindow>,
+    windows: Vec<(WindowId, wayland_client::protocol::wl_surface::WlSurface)>,
     hover: Option<Hover>,
     offers: FxHashMap<DataTransferId, Offer>,
     /// The fetches reading, at most [`MAX_FETCHES`].
@@ -288,7 +290,11 @@ impl State {
             }
             Over::Offer(id) => {
                 if let Some(offer) = self.retire(id, after) {
-                    if self.windows.iter().any(|window| window.id == offer.window) {
+                    if self
+                        .windows
+                        .iter()
+                        .any(|(window, _)| *window == offer.window)
+                    {
                         after.dispatch = Some((offer.window, DragDropEvent::Exited { id }));
                     }
                     after.ended.push(offer);
@@ -304,8 +310,8 @@ impl State {
     ) -> Option<WindowId> {
         self.windows
             .iter()
-            .find(|window| window.surface == *surface)
-            .map(|window| window.id)
+            .find(|(_, held)| held == surface)
+            .map(|(id, _)| *id)
     }
 
     /// The live offer the drag is over, when it hovers over a window.
@@ -324,13 +330,18 @@ struct Shared {
     wake: Box<dyn Fn() + Send + Sync>,
     state: Mutex<State>,
     /// What the seats' devices recorded, delivered on the loop's turn.
-    wires: OwnerCell<VecDeque<(WlSeat, DragWire)>>,
+    wires: Mutex<VecDeque<(WlSeat, DragWire)>>,
     /// The seats' data devices, which start a session's drag.
     devices: DataDevices,
     /// The seats' pointer grabs, which a session starts under.
     last_input: LastInput,
-    /// The session the windows started, and what its source heard.
-    sources: OwnerCell<source::Sources>,
+    /// What a session's data source recorded, delivered on the loop's turn.
+    source_wires: Mutex<
+        VecDeque<(
+            wayland_client::protocol::wl_data_source::WlDataSource,
+            source::SourceWire,
+        )>,
+    >,
     /// The writes of a session's data under way.
     writers: pipe::Writers,
 }
@@ -339,6 +350,8 @@ struct Shared {
 /// sources of drag sessions. See the module docs.
 pub(crate) struct SeatDrag {
     shared: Arc<Shared>,
+    deliveries: RefCell<FxHashMap<WindowId, Rc<WindowDelivery>>>,
+    session: RefCell<Option<source::Session>>,
 }
 
 impl std::fmt::Debug for SeatDrag {
@@ -349,16 +362,76 @@ impl std::fmt::Debug for SeatDrag {
 
 impl DragListener for Shared {
     fn dragged(&self, seat: &WlSeat, wire: DragWire) {
-        self.wires.with(|wires| {
-            // Movements between two turns tell the last alone.
-            if let (DragWire::Motion { .. }, Some((held, DragWire::Motion { .. }))) =
-                (&wire, wires.back())
-                && held == seat
-            {
-                wires.pop_back();
+        let mut wires = self.wires.lock();
+        // Movements between two turns tell the last alone.
+        if let (DragWire::Motion { .. }, Some((held, DragWire::Motion { .. }))) =
+            (&wire, wires.back())
+            && held == seat
+        {
+            wires.pop_back();
+        }
+        wires.push_back((seat.clone(), wire));
+    }
+}
+
+impl Shared {
+    /// Start the waiting requests the fetches have room for.
+    fn start_waiting(self: &Arc<Self>, state: &mut State, after: &mut After) {
+        while state.fetches.len() < MAX_FETCHES {
+            let Some(wanted) = state.waiting.pop_front() else {
+                return;
+            };
+            if wanted.completer.is_cancelled() {
+                after.gone(wanted.completer);
+                continue;
             }
-            wires.push_back((seat.clone(), wire));
-        });
+            let Some(offer) = state.offers.get(&wanted.id) else {
+                after.gone(wanted.completer);
+                continue;
+            };
+            // Minted before the request goes out, so a source is never asked
+            // for bytes no fetch would read.
+            let Ok(ticket) = state.tickets.next().map(FetchTicket) else {
+                after.gone(wanted.completer);
+                continue;
+            };
+            let (reader, writer) = match rustix::pipe::pipe_with(rustix::pipe::PipeFlags::CLOEXEC) {
+                Ok(ends) => ends,
+                Err(error) => {
+                    tracing::warn!(%error, "no pipe for a drop's transfer");
+                    after.gone(wanted.completer);
+                    continue;
+                }
+            };
+            // The type as the source offered it.
+            offer.proxy.receive(wanted.mime.clone(), writer.as_fd());
+            // The source holds the write end once the request is sent.
+            drop(writer);
+            after.sent = true;
+            let shared = Arc::downgrade(self);
+            let (kind, limit) = (wanted.kind, wanted.limit);
+            let spawned = std::thread::Builder::new()
+                .name("flui-wayland-drop".to_owned())
+                .spawn(move || {
+                    let bytes = pipe::read(
+                        reader,
+                        Instant::now() + TRANSFER_TIMEOUT,
+                        usize::try_from(limit).unwrap_or(usize::MAX),
+                    );
+                    fetched(&shared, ticket, outcome(&kind, limit, bytes));
+                });
+            match spawned {
+                Ok(_) => state.fetches.push(Fetch {
+                    ticket,
+                    id: wanted.id,
+                    completer: Some(wanted.completer),
+                }),
+                Err(error) => {
+                    tracing::warn!(%error, "no thread for a drop's transfer");
+                    after.gone(wanted.completer);
+                }
+            }
+        }
     }
 }
 
@@ -370,19 +443,23 @@ impl SeatDrag {
         devices: &DataDevices,
         last_input: LastInput,
         wake: Box<dyn Fn() + Send + Sync>,
-    ) -> Arc<Self> {
+    ) -> Rc<Self> {
         let shared = Arc::new(Shared {
             wake,
             state: Mutex::new(State::default()),
-            wires: OwnerCell::new(),
+            wires: Mutex::default(),
             devices: devices.clone(),
             last_input,
-            sources: OwnerCell::new(),
+            source_wires: Mutex::default(),
             writers: pipe::Writers::new(source::MAX_WRITERS),
         });
         let listener: Weak<Shared> = Arc::downgrade(&shared);
         devices.listen_drags(listener);
-        Arc::new(Self { shared })
+        Rc::new(Self {
+            shared,
+            deliveries: RefCell::default(),
+            session: RefCell::new(None),
+        })
     }
 
     /// Do what a step left, with no lock held; a panic of the window's
@@ -398,14 +475,7 @@ impl SeatDrag {
         let mut failure = FirstPanic::new();
         failure.contain(|| {
             if let Some((window, event)) = after.dispatch {
-                let delivery = self
-                    .shared
-                    .state
-                    .lock()
-                    .windows
-                    .iter()
-                    .find(|held| held.id == window)
-                    .map(|held| Arc::clone(&held.delivery));
+                let delivery = self.deliveries.borrow().get(&window).cloned();
                 if let Some(delivery) = delivery {
                     delivery.dispatch_input(PlatformInput::DragDrop(event));
                 }
@@ -663,61 +733,7 @@ impl SeatDrag {
 
     /// Start the waiting requests the fetches have room for.
     fn start_waiting(&self, state: &mut State, after: &mut After) {
-        while state.fetches.len() < MAX_FETCHES {
-            let Some(wanted) = state.waiting.pop_front() else {
-                return;
-            };
-            if wanted.completer.is_cancelled() {
-                after.gone(wanted.completer);
-                continue;
-            }
-            let Some(offer) = state.offers.get(&wanted.id) else {
-                after.gone(wanted.completer);
-                continue;
-            };
-            // Minted before the request goes out, so a source is never asked
-            // for bytes no fetch would read.
-            let Ok(ticket) = state.tickets.next().map(FetchTicket) else {
-                after.gone(wanted.completer);
-                continue;
-            };
-            let (reader, writer) = match rustix::pipe::pipe_with(rustix::pipe::PipeFlags::CLOEXEC) {
-                Ok(ends) => ends,
-                Err(error) => {
-                    tracing::warn!(%error, "no pipe for a drop's transfer");
-                    after.gone(wanted.completer);
-                    continue;
-                }
-            };
-            // The type as the source offered it.
-            offer.proxy.receive(wanted.mime.clone(), writer.as_fd());
-            // The source holds the write end once the request is sent.
-            drop(writer);
-            after.sent = true;
-            let shared = Arc::downgrade(&self.shared);
-            let (kind, limit) = (wanted.kind, wanted.limit);
-            let spawned = std::thread::Builder::new()
-                .name("flui-wayland-drop".to_owned())
-                .spawn(move || {
-                    let bytes = pipe::read(
-                        reader,
-                        Instant::now() + TRANSFER_TIMEOUT,
-                        usize::try_from(limit).unwrap_or(usize::MAX),
-                    );
-                    fetched(&shared, ticket, outcome(&kind, limit, bytes));
-                });
-            match spawned {
-                Ok(_) => state.fetches.push(Fetch {
-                    ticket,
-                    id: wanted.id,
-                    completer: Some(wanted.completer),
-                }),
-                Err(error) => {
-                    tracing::warn!(%error, "no thread for a drop's transfer");
-                    after.gone(wanted.completer);
-                }
-            }
-        }
+        self.shared.start_waiting(state, after);
     }
 }
 
@@ -763,10 +779,9 @@ fn fetched(
     let Some(shared) = shared.upgrade() else {
         return;
     };
-    let drag = SeatDrag { shared };
     let mut after = After::default();
     {
-        let mut state = drag.shared.state.lock();
+        let mut state = shared.state.lock();
         let Some(at) = state
             .fetches
             .iter()
@@ -778,24 +793,39 @@ fn fetched(
         if let Some(completer) = fetch.completer {
             after.completions.push((completer, outcome));
         }
-        drag.start_waiting(&mut state, &mut after);
+        shared.start_waiting(&mut state, &mut after);
+    }
+    for offer in after.ended {
+        offer.end();
+    }
+    if after.sent {
+        (shared.wake)();
     }
     // No window hears anything here; a waker's panic stays on this thread.
-    if let Err(failure) = drag.try_finish(after) {
+    let mut failure = FirstPanic::new();
+    complete_all(&mut failure, after.completions);
+    if let Some(failure) = failure.into_payload() {
         discard_payload(failure);
     }
 }
 
 impl WaylandDrag for SeatDrag {
     fn attach(&self, window: DragWindow) {
-        self.shared.state.lock().windows.push(window);
+        self.deliveries
+            .borrow_mut()
+            .insert(window.id, window.delivery);
+        self.shared
+            .state
+            .lock()
+            .windows
+            .push((window.id, window.surface));
     }
 
     fn detach(&self, id: WindowId) {
         let mut after = After::default();
         let removed = {
             let mut state = self.shared.state.lock();
-            let Some(at) = state.windows.iter().position(|window| window.id == id) else {
+            let Some(at) = state.windows.iter().position(|(window, _)| *window == id) else {
                 return;
             };
             let removed = state.windows.remove(at);
@@ -818,20 +848,25 @@ impl WaylandDrag for SeatDrag {
             }
             removed
         };
-        drop(removed);
+        let delivery = self.deliveries.borrow_mut().remove(&id);
+        drop((removed, delivery));
         self.window_closed(id);
         self.finish(after);
     }
 
     fn deliver(&self) {
-        while let Some((seat, wire)) = self.shared.wires.with(VecDeque::pop_front).flatten() {
+        loop {
+            let next = self.shared.wires.lock().pop_front();
+            let Some((seat, wire)) = next else {
+                break;
+            };
             self.wire(seat, wire);
         }
         self.deliver_sources();
     }
 
-    fn source(self: Arc<Self>, window: WindowId) -> Arc<dyn PlatformDragSource> {
-        Arc::new(source::WindowDragSource { drag: self, window })
+    fn source(self: Rc<Self>, window: WindowId) -> Rc<dyn PlatformDragSource> {
+        Rc::new(source::WindowDragSource { drag: self, window })
     }
 
     fn release(&self) {
@@ -852,8 +887,9 @@ impl WaylandDrag for SeatDrag {
             }
             std::mem::take(&mut state.windows)
         };
-        self.shared.wires.with(VecDeque::clear);
-        drop(windows);
+        self.shared.wires.lock().clear();
+        let deliveries = std::mem::take(&mut *self.deliveries.borrow_mut());
+        drop((windows, deliveries));
         self.release_session();
         if let Err(failure) = self.try_finish(after) {
             discard_payload(failure);

@@ -65,7 +65,7 @@ pub struct AndroidWindow {
     /// The window's identity, by which features keep what they hold of it.
     id: ActivityWindowId,
     app: AndroidApp,
-    delivery: Arc<WindowDelivery>,
+    delivery: Rc<WindowDelivery>,
     redraw_requested: Arc<crate::owner::frame_demand::FrameDemand>,
     activity: Arc<ActivityFlags>,
     owner: std::thread::ThreadId,
@@ -83,7 +83,7 @@ pub struct AndroidWindow {
     /// source (ADR-0348).
     java_view: Arc<JavaView>,
     /// The system drag source the drag transport made for the window.
-    drag_source: Arc<dyn ActivityDragSource>,
+    drag_source: Rc<dyn ActivityDragSource>,
     /// The preference source the loop keeps: the night mode, the density and
     /// the touch geometry the window reports, as it reads them.
     preferences: Arc<dyn ActivityPreferences>,
@@ -124,10 +124,10 @@ impl AndroidWindow {
         activity: Arc<ActivityFlags>,
         displays: Arc<dyn crate::owner::android::HostDisplays>,
         preferences: Arc<dyn ActivityPreferences>,
-        drag_source: Arc<dyn ActivityDragSource>,
+        drag_source: Rc<dyn ActivityDragSource>,
         delivery: crate::owner::android::CountedDelivery,
     ) -> Self {
-        let delivery = Arc::new(delivery.into_inner());
+        let delivery = Rc::new(delivery.into_inner());
         let ActivityRef {
             id,
             app,
@@ -135,10 +135,11 @@ impl AndroidWindow {
             api,
             owner,
             signal: owner_signal,
+            turn,
         } = window.clone();
-        // What another thread raises for the window waits for a looper turn.
+        // What a read queues for the window waits for a looper turn.
         if let Some(signal) = owner_signal.upgrade() {
-            delivery.resume_through_signal(&signal);
+            delivery.resume_through_signal(&signal, &turn);
         }
         let appearance = night_mode(&app, preferences.as_ref());
         let snapshot = Arc::new(WindowStateCell::open(sample_state(
@@ -313,6 +314,10 @@ impl AndroidWindow {
 impl ActivityWindow for AndroidWindow {
     fn activity_id(&self) -> ActivityWindowId {
         self.id
+    }
+
+    fn window_text(&self) -> &dyn std::any::Any {
+        &*self.facets.text
     }
 
     /// The Activity reported a change: read its surface again, and raise
@@ -637,8 +642,8 @@ impl crate::host_window::HostWindow for AndroidWindow {
         flui_platform::OccludedSurface::Discarded
     }
 
-    fn accessibility(&self) -> Option<Arc<dyn flui_semantics::platform::PlatformAccessibility>> {
-        Some(Arc::clone(&self.facets.accessibility) as _)
+    fn accessibility(&self) -> Option<Rc<dyn flui_semantics::platform::PlatformAccessibility>> {
+        Some(Rc::clone(&self.facets.accessibility) as _)
     }
 
     fn capture_text_sizing(
@@ -683,7 +688,7 @@ impl host::Window<AndroidLoop> for AndroidWindow {
 
     fn open(
         owner: &AndroidLoop,
-        positions: &Arc<WindowPositions<ActivityRef>>,
+        positions: &Rc<WindowPositions<ActivityRef>>,
         options: WindowOptions,
         handler: Rc<dyn flui_platform::WindowHandler>,
     ) -> Result<Rc<dyn crate::host_window::HostWindow>, OpenWindowError> {
@@ -754,12 +759,13 @@ impl host::Window<AndroidLoop> for AndroidWindow {
             api: owner.api,
             owner: std::thread::current().id(),
             signal: Arc::downgrade(&owner.owner_signal),
+            turn: Rc::clone(&owner.turn),
         };
         let drag_source = owner
             .java_view
             .transfer()
             .drag_source(Arc::clone(&owner.java_view), owner.api);
-        let window = Arc::new(AndroidWindow::new(
+        let window = Rc::new(AndroidWindow::new(
             &reference,
             positions,
             Arc::clone(&owner.activity),
@@ -776,11 +782,11 @@ impl host::Window<AndroidLoop> for AndroidWindow {
         ));
         window
             .delivery
-            .publish_through(Arc::downgrade(&window), AndroidWindow::read_state);
+            .publish_through_owner(&window, AndroidWindow::read_state);
         let previous = owner
             .window
             .borrow_mut()
-            .replace(Arc::clone(&window) as Arc<dyn ActivityWindow>);
+            .replace(Rc::clone(&window) as Rc<dyn ActivityWindow>);
         if let Some(previous) = previous {
             previous.retire_java_view();
             previous.revoke_geometry();
@@ -789,9 +795,7 @@ impl host::Window<AndroidLoop> for AndroidWindow {
             }
         }
         tracing::info!("Android window created (wrapping ANativeWindow)");
-        // The application holds its own handle on the same window; the looper
-        // keeps this one.
-        Ok(Rc::new(AndroidWindow::clone(&window)))
+        Ok(window)
     }
 
     fn capabilities(owner: &AndroidLoop, _: &WindowPositions<ActivityRef>) -> WindowCapabilities {
@@ -885,11 +889,11 @@ impl PlatformWindow for AndroidWindow {
     /// defer.
     fn reveal_after_first_frame(&self) {}
 
-    fn system_chrome(&self) -> Option<Arc<dyn flui_platform::PlatformSystemChrome>> {
-        Some(Arc::clone(&self.facets.chrome))
+    fn system_chrome(&self) -> Option<Rc<dyn flui_platform::PlatformSystemChrome>> {
+        Some(Rc::clone(&self.facets.chrome))
     }
 
-    fn text_input(&self) -> Option<Arc<dyn flui_platform::PlatformTextInput>> {
+    fn text_input(&self) -> Option<Rc<dyn flui_platform::PlatformTextInput>> {
         self.facets
             .text
             .window_text_input()
@@ -975,16 +979,16 @@ impl PlatformWindow for AndroidWindow {
         Err(Unsupported::from(pointer_icon_absence(self.api)).into())
     }
 
-    fn haptics(&self) -> Option<Arc<dyn flui_platform::haptics::PlatformHaptics>> {
-        Some(Arc::clone(&self.facets.haptics))
+    fn haptics(&self) -> Option<Rc<dyn flui_platform::haptics::PlatformHaptics>> {
+        Some(Rc::clone(&self.facets.haptics))
     }
 
     /// `FluiView.startDragAndDrop`, once the view is installed, from API 24:
     /// what `InputCapabilities::outgoing_drag` claims.
-    fn drag_source(&self) -> Option<Arc<dyn flui_platform::transfer::drag::PlatformDragSource>> {
+    fn drag_source(&self) -> Option<Rc<dyn flui_platform::transfer::drag::PlatformDragSource>> {
         (self.java_view.is_ready() && self.api.since::<DragSource>().is_some()).then(|| {
-            Arc::clone(&self.drag_source)
-                as Arc<dyn flui_platform::transfer::drag::PlatformDragSource>
+            Rc::clone(&self.drag_source)
+                as Rc<dyn flui_platform::transfer::drag::PlatformDragSource>
         })
     }
 
@@ -1480,8 +1484,8 @@ pub(crate) mod system_chrome {
     impl crate::host::Chrome<crate::owner::android::ActivityRef> for AndroidSystemChrome {
         fn for_window(
             window: &crate::owner::android::ActivityRef,
-        ) -> std::sync::Arc<dyn PlatformSystemChrome> {
-            std::sync::Arc::new(Self {
+        ) -> std::rc::Rc<dyn PlatformSystemChrome> {
+            std::rc::Rc::new(Self {
                 app: window.app.clone(),
                 api: window.api,
             })

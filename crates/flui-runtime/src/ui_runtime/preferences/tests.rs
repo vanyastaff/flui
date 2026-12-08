@@ -27,7 +27,7 @@ fn invoke(slot: &'static std::thread::LocalKey<Callback>) {
 
 /// A headless window that plays its haptics on `haptics`.
 fn haptic_window(
-    haptics: &Arc<flui_platform::testing::FakeHaptics>,
+    haptics: &Rc<flui_platform::testing::FakeHaptics>,
 ) -> flui_platform::testing::MockWindow<flui_platform::testing::mock_window::Over> {
     flui_platform::testing::MockWindow::over(
         flui_native::headless_platform()
@@ -38,7 +38,7 @@ fn haptic_window(
             .expect("window"),
     )
     .with_gesture_geometry(Ok(None))
-    .with_haptics(Arc::clone(haptics) as Arc<dyn flui_platform::haptics::PlatformHaptics>)
+    .with_haptics(Rc::clone(haptics) as Rc<dyn flui_platform::haptics::PlatformHaptics>)
 }
 
 struct Diagnostics;
@@ -275,7 +275,7 @@ pub(crate) fn haptics_preference_suppresses_both_tiers() {
     use flui_platform::HapticFeedback;
     use flui_platform::haptics::{HapticOutcome, HapticPattern, HapticRequest, HapticTiming};
     use flui_platform::testing::FakeHaptics;
-    let haptics = Arc::new(FakeHaptics::new());
+    let haptics = Rc::new(FakeHaptics::new());
     let window = Rc::new(haptic_window(&haptics));
     let runtime = UiRuntime::try_new(
         crate::presentation::PresentationWindow::new(window.clone(), None),
@@ -362,7 +362,7 @@ pub(crate) fn frame_aligned_haptics_play_only_with_a_presented_frame() {
         SubmitVerdict::NotShown,
         SubmitVerdict::NoPresent,
     ] {
-        let haptics = Arc::new(FakeHaptics::new());
+        let haptics = Rc::new(FakeHaptics::new());
         let window = Rc::new(haptic_window(&haptics));
         let clock = ManualClock::new();
         let mut runtime = UiRuntime::try_new(

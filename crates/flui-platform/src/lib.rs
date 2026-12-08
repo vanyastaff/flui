@@ -52,24 +52,22 @@
 //! # Implementing a capability without a backend
 //!
 //! ```
-//! use flui_foundation::sync::CrossThreadMutex;
-//! use std::sync::Arc;
+//! use std::cell::RefCell;
+//! use std::rc::Rc;
 //!
 //! use flui_platform::{haptics::PlatformHaptics, PlatformTextInput};
 //! use flui_platform::HapticFeedback;
 //! use flui_foundation::geometry::{Bounds, Point, Size};
 //!
-//! // Both contracts are `Send + Sync`, so what they record is state two
-//! // threads share (ADR-0418).
 //! #[derive(Default)]
 //! struct Recorder {
-//!     ime_allowed: CrossThreadMutex<Vec<bool>>,
-//!     feedback: CrossThreadMutex<Vec<HapticFeedback>>,
+//!     ime_allowed: RefCell<Vec<bool>>,
+//!     feedback: RefCell<Vec<HapticFeedback>>,
 //! }
 //!
 //! impl PlatformTextInput for Recorder {
 //!     fn set_ime_allowed(&self, allowed: bool) {
-//!         self.ime_allowed.lock().push(allowed);
+//!         self.ime_allowed.borrow_mut().push(allowed);
 //!     }
 //!
 //!     fn set_ime_cursor_area(&self, _area: Bounds) {}
@@ -81,13 +79,13 @@
 //!
 //! impl PlatformHaptics for Recorder {
 //!     fn perform(&self, feedback: HapticFeedback) {
-//!         self.feedback.lock().push(feedback);
+//!         self.feedback.borrow_mut().push(feedback);
 //!     }
 //! }
 //!
-//! let recorder = Arc::new(Recorder::default());
-//! let text_input: Arc<dyn PlatformTextInput> = recorder.clone();
-//! let haptics: Arc<dyn PlatformHaptics> = recorder.clone();
+//! let recorder = Rc::new(Recorder::default());
+//! let text_input: Rc<dyn PlatformTextInput> = recorder.clone();
+//! let haptics: Rc<dyn PlatformHaptics> = recorder.clone();
 //!
 //! text_input.set_ime_allowed(true);
 //! text_input.set_ime_cursor_area(Bounds::new(
@@ -96,9 +94,9 @@
 //! ));
 //! haptics.perform(HapticFeedback::LightImpact);
 //!
-//! assert_eq!(*recorder.ime_allowed.lock(), [true]);
+//! assert_eq!(*recorder.ime_allowed.borrow(), [true]);
 //! assert_eq!(
-//!     *recorder.feedback.lock(),
+//!     *recorder.feedback.borrow(),
 //!     [HapticFeedback::LightImpact]
 //! );
 //! ```
@@ -136,6 +134,7 @@ pub mod capability;
 mod display;
 mod environment;
 pub mod executor;
+pub mod file;
 mod flag_set;
 pub mod haptics;
 pub mod http;

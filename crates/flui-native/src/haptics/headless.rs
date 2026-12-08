@@ -2,7 +2,7 @@
 //! is the host's receiver, not the scenario double: a test that asserts what
 //! played takes `flui_platform::testing::FakeHaptics` (ADR-0243 D4).
 
-use std::sync::Arc;
+use std::rc::Rc;
 
 use flui_platform::haptics::{HapticCapabilities, HapticOutcome, HapticPattern, HapticRequest};
 use flui_platform::{HapticFeedback, haptics::PlatformHaptics, input::pointer::DeviceId};
@@ -38,7 +38,7 @@ impl PlatformHaptics for HeadlessHaptics {
 
 /// Each headless window gets an actuator of its own.
 impl host::Haptics<()> for HeadlessHaptics {
-    fn for_window((): &()) -> Arc<dyn PlatformHaptics> {
-        Arc::new(Self)
+    fn for_window((): &()) -> Rc<dyn PlatformHaptics> {
+        Rc::new(Self)
     }
 }

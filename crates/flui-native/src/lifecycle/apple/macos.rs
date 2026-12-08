@@ -34,6 +34,7 @@ mod notices {
         reason = "the dispatch source type and the notification names are libdispatch's and AppKit's statics, which are read through `unsafe`"
     )]
 
+    use std::rc::{Rc, Weak as RcWeak};
     use std::sync::{Arc, Weak};
 
     use block2::RcBlock;
@@ -41,6 +42,7 @@ mod notices {
         _dispatch_source_type_memorypressure, DispatchObject, DispatchQueue, DispatchRetained,
         DispatchSource,
     };
+    use objc2::MainThreadMarker;
     use objc2::rc::Retained;
     use objc2_app_kit::{
         NSWorkspace, NSWorkspaceDidWakeNotification, NSWorkspaceWillPowerOffNotification,
@@ -51,6 +53,7 @@ mod notices {
     use flui_platform::SystemNotice;
 
     use super::memory_pressure::{SUBSCRIBED, level_of};
+    use crate::owner::apple::NativeOwner;
     use crate::owner::apple::macos::LoopControl;
     use crate::owner::apple::macos::NoticeSources;
     use crate::owner::apple::macos::observation::Observation;
@@ -71,7 +74,8 @@ mod notices {
     }
 
     impl MemoryPressureSource {
-        fn new(notices: Weak<dyn NoticeChannel>) -> Self {
+        fn new(notices: RcWeak<dyn NoticeChannel>, main: MainThreadMarker) -> Self {
+            let notices = NativeOwner::new(notices, main);
             let mask = SUBSCRIBED.iter().fold(0, |mask, state| mask | state);
             // SAFETY: the memory-pressure source type is a constant exported by
             // libdispatch; the handle is unused for it; the mask is a union of
@@ -94,8 +98,9 @@ mod notices {
                     (),
                     AfterPanic::Answer(|()| ()),
                     || {
-                        if let Some(level) = level_of(in_handler.data())
-                            && let Some(notices) = notices.upgrade()
+                        if let Some(main) = MainThreadMarker::new()
+                            && let Some(level) = level_of(in_handler.data())
+                            && let Some(notices) = notices.get(main).upgrade()
                         {
                             notices.dispatch(SystemNotice::MemoryPressure(level));
                         }
@@ -163,8 +168,9 @@ mod notices {
     /// loop's channel and tell its control a session end is announced, once
     /// the loop starts them.
     pub(crate) struct SystemNoticeSources {
-        notices: Weak<dyn NoticeChannel>,
+        notices: RcWeak<dyn NoticeChannel>,
         control: Weak<LoopControl>,
+        main: MainThreadMarker,
     }
 
     impl std::fmt::Debug for SystemNoticeSources {
@@ -177,25 +183,33 @@ mod notices {
     impl SystemNoticeSources {
         /// The sources for the loop whose channel is `notices` and whose
         /// control is `control`; nothing listens until the loop starts them.
-        pub(crate) fn new(notices: &Arc<dyn NoticeChannel>, control: &Arc<LoopControl>) -> Self {
+        pub(crate) fn new(
+            notices: &Rc<dyn NoticeChannel>,
+            control: &Arc<LoopControl>,
+            main: MainThreadMarker,
+        ) -> Self {
             Self {
-                notices: Arc::downgrade(notices),
+                notices: Rc::downgrade(notices),
                 control: Arc::downgrade(control),
+                main,
             }
         }
     }
 
     impl NoticeSources for SystemNoticeSources {
         fn listen(&self) -> Watch {
+            let main = self.main;
             let workspace = NSWorkspace::sharedWorkspace().notificationCenter();
             let distributed = NSDistributedNotificationCenter::defaultCenter();
             let delivery = DeliveryWhileInactive::ask_for(&distributed);
             let distributed: Retained<NSNotificationCenter> = distributed.into_super();
 
             let forward = |kind: SystemNotice| {
-                let notices = Weak::clone(&self.notices);
+                let notices = NativeOwner::new(RcWeak::clone(&self.notices), main);
                 move || {
-                    if let Some(notices) = notices.upgrade() {
+                    if let Some(main) = MainThreadMarker::new()
+                        && let Some(notices) = notices.get(main).upgrade()
+                    {
                         notices.dispatch(kind);
                     }
                 }
@@ -204,7 +218,7 @@ mod notices {
                 let control = Weak::clone(&self.control);
                 move || {
                     if let Some(control) = control.upgrade() {
-                        control.session_end_announced(objc2::MainThreadMarker::new().expect(
+                        control.session_end_announced(MainThreadMarker::new().expect(
                             "BUG: the workspace notification centre posts on the main thread",
                         ));
                     }
@@ -241,7 +255,7 @@ mod notices {
             };
             Watch::new(Listening {
                 _observations: observations,
-                _memory_pressure: MemoryPressureSource::new(Weak::clone(&self.notices)),
+                _memory_pressure: MemoryPressureSource::new(RcWeak::clone(&self.notices), main),
                 _delivery: delivery,
             })
         }

@@ -126,6 +126,7 @@ pub(crate) fn color_matrix_uniform_from_values(
 ///
 /// `REPLACE` (no fixed-function blending): the fragment shader emits the full
 /// premultiplied filtered texel directly.
+#[derive(Clone)]
 pub(crate) struct ColorMatrixPipeline {
     /// The single render pipeline (format-parametric at construction time).
     pub(crate) pipeline: wgpu::RenderPipeline,
@@ -161,7 +162,7 @@ impl ColorMatrixPipeline {
             )),
         });
 
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let pipeline = gpu.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("Color Matrix Pipeline"),
             layout: Some(&pipeline_layout),
             vertex: wgpu::VertexState {
@@ -199,7 +200,7 @@ impl ColorMatrixPipeline {
                 alpha_to_coverage_enabled: false,
             },
             multiview_mask: None,
-            cache: gpu.cache(),
+            cache: None,
         });
 
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {

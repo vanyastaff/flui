@@ -29,7 +29,7 @@ pub(super) type StagedTicket = (PanZoomRoute, PanZoomRetirement);
 pub(super) struct PanZoomSequence {
     /// The trackpad sequence this session serves (ADR-0207 §4).
     pub(super) id: InputSequenceId,
-    pub(super) route: Cell<Option<PanZoomRoute>>,
+    pub(super) route: RefCell<Option<PanZoomRoute>>,
     pointer: PointerId,
     staged: RefCell<Vec<StagedTicket>>,
     /// The hit path at the session's first packet (its Start focal point):
@@ -63,7 +63,7 @@ impl PanZoomSequence {
     }
 
     /// Whether `route` holds this session's newest actor generation.
-    pub(super) fn terminal_is_current(&self, route: PanZoomRoute) -> bool {
+    pub(super) fn terminal_is_current(&self, route: &PanZoomRoute) -> bool {
         // Repeated Start appends the newest actor generation to its retained route.
         let current = self
             .staged
@@ -136,11 +136,11 @@ impl PanZoomSequences {
         };
         let sequence = Rc::new(PanZoomSequence {
             id,
-            route: Cell::new(
+            route: RefCell::new(
                 prior
                     .as_ref()
                     .filter(|prior| prior.pointer == pointer.id)
-                    .and_then(|prior| prior.route.get()),
+                    .and_then(|prior| prior.route.borrow().clone()),
             ),
             pointer: pointer.id,
             staged: RefCell::new(Vec::new()),
@@ -151,12 +151,12 @@ impl PanZoomSequences {
         let mut retired = Vec::new();
         if let Some(prior) = prior {
             let tickets = prior.take_staged();
+            let winner = sequence.route.borrow().clone();
             let kept;
             (kept, retired) = tickets.into_iter().partition(|(route, _)| {
-                sequence
-                    .route
-                    .get()
-                    .is_some_and(|winner| winner.same_target(*route))
+                winner
+                    .as_ref()
+                    .is_some_and(|winner| winner.same_target(route))
             });
             *sequence.staged.borrow_mut() = kept;
         }
@@ -206,16 +206,17 @@ impl PanZoomSequences {
         }
         if sequence
             .route
-            .get()
-            .is_some_and(|winner| !winner.same_target(route))
+            .borrow()
+            .as_ref()
+            .is_some_and(|winner| !winner.same_target(&route))
         {
             return;
         }
-        sequence.route.set(Some(route));
+        *sequence.route.borrow_mut() = Some(route.clone());
         let tickets = sequence.take_staged();
         let (kept, retired): (Vec<_>, Vec<_>) = tickets
             .into_iter()
-            .partition(|(staged, _)| staged.same_target(route));
+            .partition(|(staged, _)| staged.same_target(&route));
         *sequence.staged.borrow_mut() = kept;
         retire_tickets(retired, preserving_failure);
     }
@@ -226,7 +227,7 @@ impl PanZoomSequences {
         self.sessions
             .borrow()
             .values()
-            .any(|session| session.route.get().is_some())
+            .any(|session| session.route.borrow().is_some())
     }
 
     /// End `source`'s sessions on every surface: the source cancelled or left.

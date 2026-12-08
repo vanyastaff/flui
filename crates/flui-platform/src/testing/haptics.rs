@@ -1,7 +1,7 @@
 //! A recording [`PlatformHaptics`] for scenarios: the double of the haptics
 //! contract (ADR-0210, ADR-0243 D4).
 
-use flui_foundation::sync::{CrossThreadMutex, CrossThreadMutexGuard};
+use std::cell::{RefCell, RefMut};
 
 use crate::haptics::{
     HapticCapabilities, HapticOutcome, HapticPattern, HapticRequest, PatternPlayback,
@@ -58,7 +58,7 @@ struct State {
 /// backend.
 #[derive(Debug)]
 pub struct FakeHaptics {
-    state: CrossThreadMutex<State>,
+    state: RefCell<State>,
 }
 
 impl Default for FakeHaptics {
@@ -81,7 +81,7 @@ impl FakeHaptics {
     #[must_use]
     pub fn with_capabilities(capabilities: HapticCapabilities) -> Self {
         Self {
-            state: CrossThreadMutex::new(State {
+            state: RefCell::new(State {
                 calls: Vec::new(),
                 devices: Vec::new(),
                 capabilities,
@@ -89,8 +89,8 @@ impl FakeHaptics {
         }
     }
 
-    fn state(&self) -> CrossThreadMutexGuard<'_, State> {
-        self.state.lock()
+    fn state(&self) -> RefMut<'_, State> {
+        self.state.borrow_mut()
     }
 
     /// This fake knowing `device` as an actuator of its own.

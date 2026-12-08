@@ -471,6 +471,13 @@ note = "On Vulkan the GPU context creates its pipelines through a `wgpu::Pipelin
 evidence = "`gpu_context::tests` on lavapipe: a finished warm-up saves an envelope for the adapter's key, the next context is seeded from it, a corrupt value is emptied and the context starts cold, a device rebuild starts a cold cache; `pipeline_store::tests` refuse a truncated, extended, altered, other-adapter or oversized value. lavapipe's cache data is the 96-byte header alone, so no launch has been timed."
 
 [[group.section.row]]
+id = "pipelines-built-ahead-of-a-windows-frames"
+feature = 'Pipelines built ahead of the frames of a window'
+status = { windows = "partial", macos = "partial", wayland = "partial", x11 = "partial", ios = "partial", android = "partial", web = "missing", headless = "na" }
+note = "A window's GPU context builds every keyed pipeline of its working format on a worker thread ahead of the frames that draw with them, ordered where the window comes to hold a surface and by each frame for itself, and creates the presentation pipelines of its swapchain format at its attach (ADR-0420 §2, which holds the counts and the lavapipe timings). The worker runs in the engine's suite on lavapipe and, nightly, on Metal and Direct3D 12, through offscreen slots and a scripted window: no run has a real window. Owed on each native host: a window's first seconds with `RasterCounters::pipeline_builds` read, at zero once the worker is done; the worker beside the application's first build on a hardware driver; the time of a window format's key space and the driver's memory for it; and on Vulkan a second launch from the saved cache. The web has no thread, so its frames build every keyed pipeline they draw with ([gaps](gaps.md#a-frame-can-still-build-a-pipeline))."
+evidence = "`gpu_context::warm_up_tests`, `gpu_context::tests` and `pipelines::warmup::tests` on lavapipe, 2026-12-08: the first frames of a warmed format through every cache build no pipeline, on a device with and without the second blend source; a second format's set is built ahead of its first frame; a library the context lost comes back from the worker; a scripted window on wgpu's no-op backend is ordered its working format and its presentation pipelines; a device rebuild orders the new device's pipelines."
+
+[[group.section.row]]
 id = "partial-frames-redrawn-by-their-damage-region"
 feature = 'Partial frames redrawn by their damage region'
 status = { windows = "partial", macos = "partial", wayland = "partial", x11 = "partial", ios = "partial", android = "partial", web = "partial", headless = "yes" }

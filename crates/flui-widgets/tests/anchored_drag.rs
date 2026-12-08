@@ -845,7 +845,7 @@ pub(crate) fn anchored_drag_is_no_drop_autoscroll_target() {
     let owner = DragOwner::new(
         ProcessNonce::from_raw(std::num::NonZeroU64::new(7).expect("nonzero")),
         UiRuntimeId::new(7),
-        Arc::new(flui_platform::transfer::data::NullDragTransport),
+        Rc::new(flui_platform::transfer::data::NullDragTransport),
         Arc::new(|| {}),
     );
     let representations: Arc<[RepresentationDescriptor]> =

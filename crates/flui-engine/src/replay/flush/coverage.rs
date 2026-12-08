@@ -7,26 +7,13 @@ use crate::{
     frame::RenderTarget,
     pipelines::effects::GradientKind,
     pipelines::set::PipelineSet,
+    pipelines::variants::needs_portable,
     record::command_ir::{DrawRun, DrawSegment, RecordedRun, ScissorRect},
     replay::portable_coverage::PreparedCoverage,
     resources::GpuResources,
 };
-use flui_painting::paint::{BlendMode, CoverageClass};
+use flui_painting::paint::BlendMode;
 use std::sync::Arc;
-
-/// Whether a tessellated draw with `mode` under anti-aliased coverage needs
-/// the portable compositor: `Plus` always, since no blend factor undoes its
-/// clamp, and the `Replacing` and `Masking` modes when the device has no
-/// second blend source to carry the coverage.
-pub(super) fn needs_portable(device: &wgpu::Device, mode: BlendMode) -> bool {
-    match mode.coverage_class() {
-        CoverageClass::Saturating => true,
-        CoverageClass::Replacing | CoverageClass::Masking => !device
-            .features()
-            .contains(wgpu::Features::DUAL_SOURCE_BLENDING),
-        CoverageClass::Absorbing | CoverageClass::Advanced => false,
-    }
-}
 
 // Decoded image pipelines have one color output. Even on dual-source devices,
 // destination-sensitive image coverage uses the shared portable compositor.
@@ -425,8 +412,8 @@ impl GpuReplay {
                 let region = crop.region;
                 let scratch =
                     PreparedCoverage::prepare(device, resources, target, region, encoder)?;
+                pipelines.ensure_shape_isolation(device, batch.pipeline_key);
                 let cache = pipelines.shape_cache_mut();
-                cache.ensure_isolation(device, batch.pipeline_key);
                 let mapping = mapping_binding(
                     device,
                     cache.isolation_bind_group_layout(),
@@ -547,7 +534,7 @@ impl GpuReplay {
                 let region = crop.region;
                 let scratch =
                     PreparedCoverage::prepare(device, resources, target, region, encoder)?;
-                pipelines.gradients.ensure_isolation(device, kind);
+                pipelines.ensure_gradient_isolation(device, kind);
                 let mapping = image_isolation_binding(
                     device,
                     pipelines.gradients.isolation_bind_group_layout(),

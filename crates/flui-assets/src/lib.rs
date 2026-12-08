@@ -46,4 +46,6 @@ mod image_cache;
 
 pub use crate::capability::ImageCacheCapability;
 pub use crate::error::{ImageLoadError, ImageLoadErrorKind};
-pub use crate::image_cache::{ImageCache, ImageCacheConfig, ImageLoad, ImageSource, LoadServices};
+pub use crate::image_cache::{
+    EncodedImage, ImageCache, ImageCacheConfig, ImageLoad, ImageSource, LoadServices,
+};

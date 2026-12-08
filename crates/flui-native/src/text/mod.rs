@@ -26,7 +26,6 @@
 //! `windows` for tests too, which check their pure halves on every host.
 
 use std::rc::Rc;
-use std::sync::Arc;
 
 use flui_platform::PlatformTextInput;
 use flui_platform::text::store::TextStoreHost;
@@ -104,7 +103,7 @@ pub(crate) mod windows;
 /// [`WindowTextInput`]'s variants; [`Absent`] hands out none. Where the text
 /// feature keeps a window's state itself, keyed by the window's identity, this
 /// is the window's handle to it.
-pub trait TextInput: Send + Sync + 'static {
+pub trait TextInput: std::any::Any {
     /// What the window hands out for text input; `None` where the platform
     /// has none. A store host is owner-thread state: read on that thread.
     fn window_text_input(&self) -> Option<WindowTextInput>;
@@ -136,14 +135,14 @@ pub trait TextInput: Send + Sync + 'static {
     /// The window's text as the Wayland seats' text inputs reach it;
     /// `None` for every other platform's.
     #[cfg(wayland_host)]
-    fn seat_text(self: Arc<Self>) -> Option<Arc<dyn crate::owner::linux::wayland::SeatWindowText>> {
+    fn seat_text(self: Rc<Self>) -> Option<Rc<dyn crate::owner::linux::wayland::SeatWindowText>> {
         None
     }
 
     /// The window's text as the X11 loop's input method reaches it; `None`
     /// for every other platform's.
     #[cfg(x11_host)]
-    fn x11_text(self: Arc<Self>) -> Option<Arc<dyn crate::owner::linux::x11::X11WindowText>> {
+    fn x11_text(self: Rc<Self>) -> Option<Rc<dyn crate::owner::linux::x11::X11WindowText>> {
         None
     }
 }
@@ -156,7 +155,7 @@ pub trait TextInput: Send + Sync + 'static {
 pub enum WindowTextInput {
     /// The field tells the input method whether it may compose and where its
     /// caret is: the headless host.
-    Ime(Arc<dyn PlatformTextInput>),
+    Ime(Rc<dyn PlatformTextInput>),
     /// The platform reads the field's store (TSF, AppKit, UIKit) or mirrors it into an
     /// editor of its own (Android's `FluiView`, the browser's `EditContext` or
     /// textarea), and the window serves the field through this host.
@@ -167,7 +166,7 @@ impl WindowTextInput {
     /// The IME requests' receiver, for `PlatformWindow::text_input`; `None`
     /// for a store host.
     #[must_use]
-    pub fn ime(self) -> Option<Arc<dyn PlatformTextInput>> {
+    pub fn ime(self) -> Option<Rc<dyn PlatformTextInput>> {
         match self {
             Self::Ime(input) => Some(input),
             Self::Store(_) => None,

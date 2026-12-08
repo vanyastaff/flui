@@ -34,8 +34,8 @@ pub(super) fn rejected_nested_pump_preserves_outer_commits_and_animation_time() 
     use flui_view::SignalWriteExt as _;
     use std::{cell::Cell, panic::AssertUnwindSafe, rc::Rc, sync::Arc, time::Duration};
 
-    let input: Arc<dyn flui_platform::PlatformTextInput> =
-        Arc::new(flui_native::testing::FakeTextInput::new());
+    let input: Rc<dyn flui_platform::PlatformTextInput> =
+        Rc::new(flui_native::testing::FakeTextInput::new());
     let runtime = Rc::new(UiRuntime::for_test_with_text_input(Some(input)));
     runtime
         .enter(|runtime| runtime.attach_root_widget(&flui_widgets::SizedBox::square(10.0)))

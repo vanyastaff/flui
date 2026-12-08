@@ -2955,11 +2955,10 @@ mod tests {
         }
     }
 
-    /// A member whose `reject_gesture` re-enters the arena — the real
+    /// A member whose `reject_gesture` re-enters the arena, matching the
     /// long-press / drag pattern (`reject_gesture -> state.reject() ->
-    /// arena.resolve`). Before member notifications were deferred out of the
-    /// locked region, this re-entry deadlocked on the non-reentrant per-entry
-    /// `Mutex`.
+    /// arena.resolve`). Member notifications run after the arena borrow ends,
+    /// so re-entry succeeds without a borrow conflict.
     struct ReentrantMember {
         arena: GestureArena,
         rejected: Rc<Cell<bool>>,
@@ -3018,36 +3017,25 @@ mod tests {
     }
 
     fn reject_gesture_reentering_arena_does_not_deadlock() {
-        use std::{sync::mpsc, time::Duration};
-
-        // Run the arena work on a worker thread; a deadlock manifests as the
-        // worker never reporting, caught by the receive timeout.
-        let (tx, rx) = mpsc::channel();
-        std::thread::spawn(move || {
-            let arena = GestureArena::new();
-            let pointer = PointerId::new(core::num::NonZeroU64::MIN);
-            let reentrant = Rc::new(ReentrantMember {
-                arena: arena.clone(),
-                rejected: Rc::new(Cell::new(false)),
-            });
-            let winner = Rc::new(MockMember::new());
-            arena.add(pointer, &reentrant);
-            arena.add(pointer, &winner);
-            arena.close(pointer);
-            // Resolve for `winner`; `reentrant` is rejected and its callback
-            // re-enters the arena. Must complete without hanging.
-            let candidate: Rc<dyn GestureArenaMember> = winner.clone();
-            arena.resolve(pointer, Some(&candidate));
-            let _ = tx.send((reentrant.rejected.get(), winner.was_accepted()));
+        let arena = GestureArena::new();
+        let pointer = PointerId::new(core::num::NonZeroU64::MIN);
+        let reentrant = Rc::new(ReentrantMember {
+            arena: arena.clone(),
+            rejected: Rc::new(Cell::new(false)),
         });
-
-        match rx.recv_timeout(Duration::from_secs(5)) {
-            Ok((rejected, accepted)) => {
-                assert!(rejected, "reentrant member should have been rejected");
-                assert!(accepted, "winner should have been accepted");
-            }
-            Err(err) => panic!("arena deadlocked on reentrant reject_gesture: {err}"),
-        }
+        let winner = Rc::new(MockMember::new());
+        arena.add(pointer, &reentrant);
+        arena.add(pointer, &winner);
+        arena.close(pointer);
+        // Resolve for `winner`; `reentrant` is rejected and its callback
+        // re-enters the arena without hitting an active borrow.
+        let candidate: Rc<dyn GestureArenaMember> = winner.clone();
+        arena.resolve(pointer, Some(&candidate));
+        assert!(
+            reentrant.rejected.get(),
+            "reentrant member should have been rejected"
+        );
+        assert!(winner.was_accepted(), "winner should have been accepted");
     }
 
     // Arena resolution rules: deferred lone default winner, first eager winner.

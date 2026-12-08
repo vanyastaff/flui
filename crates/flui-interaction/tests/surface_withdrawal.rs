@@ -520,7 +520,7 @@ mod wheel {
                 })
                 .expect("feed");
             handle
-                .declare_scroll_contact_feed(feed)
+                .declare_scroll_contact_feed(feed.clone())
                 .expect("declaration");
             let scroll = handle
                 .register_scroll(move |_| {

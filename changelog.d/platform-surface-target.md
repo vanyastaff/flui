@@ -9,8 +9,8 @@
 - `flui_platform::RedrawRequester` and `PlatformWindow::redraw_requester`: how a thread that is
   not the window's owner asks it for a frame. Any `Fn() + Send + Sync + 'static` closure is one.
 - `flui_native::OpenedWindow`, what a deferred window open resolves to: the window's identity on
-  any thread, and through `window()` an `OpenedWindowReach` that is the window on its owner
-  thread, `Closed` once it closed, and `OtherThread` elsewhere.
+  any thread, resolved back to its live `Rc<dyn HostWindow>` on the owner thread through
+  `OwnerPlatform::opened_window`.
 - `flui_platform::testing`, the module a test double's window is written with.
 
 ### Changed

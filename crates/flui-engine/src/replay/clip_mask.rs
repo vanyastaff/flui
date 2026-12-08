@@ -353,6 +353,12 @@ enum MembershipKind {
     General,
 }
 
+impl MembershipKind {
+    #[cfg(not(target_arch = "wasm32"))]
+    const ALL: [Self; 3] = [Self::Rect, Self::Curved, Self::General];
+}
+
+#[derive(Clone)]
 pub(crate) struct ClipMaskPipeline {
     layout: wgpu::BindGroupLayout,
     pipeline_layout: wgpu::PipelineLayout,
@@ -360,8 +366,6 @@ pub(crate) struct ClipMaskPipeline {
     // Rect-only, curves (with rectangles), general (including paths).
     // Bounded by geometry kind, never by tape contents or sample count.
     pipelines: [std::cell::OnceCell<wgpu::RenderPipeline>; 3],
-    /// The driver's pipeline cache the three pipelines are created through.
-    driver_cache: Option<wgpu::PipelineCache>,
 }
 
 fn limit(resource: &'static str, requested: usize, cap: usize) -> Error {
@@ -496,12 +500,45 @@ impl ClipMaskPipeline {
             pipeline_layout,
             shader,
             pipelines: std::array::from_fn(|_| std::cell::OnceCell::new()),
-            driver_cache: gpu.owned_cache(),
         }
     }
 
-    fn create_pipeline(&self, device: &wgpu::Device, kind: MembershipKind) -> wgpu::RenderPipeline {
-        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+    /// Builds the membership pipelines still to be built, one per kind of
+    /// geometry a mask holds, so no frame builds one (ADR-0420 §2).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn build_all(&self, gpu: crate::pipelines::PipelineDevice<'_>) {
+        for kind in MembershipKind::ALL {
+            if self.pipelines[kind as usize].get().is_none() {
+                let _ = self.pipelines[kind as usize].set(self.create_pipeline(gpu, kind));
+            }
+        }
+    }
+
+    /// The pipelines `other` built that this one has not.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn absorb(&self, other: Self) {
+        // Every field is named, so a cache added here is absorbed or does
+        // not compile.
+        let Self {
+            pipelines,
+            // What `new` built, the same objects in both.
+            layout: _,
+            pipeline_layout: _,
+            shader: _,
+        } = other;
+        for (mine, theirs) in self.pipelines.iter().zip(pipelines) {
+            if let Some(built) = theirs.into_inner() {
+                let _ = mine.set(built);
+            }
+        }
+    }
+
+    fn create_pipeline(
+        &self,
+        gpu: crate::pipelines::PipelineDevice<'_>,
+        kind: MembershipKind,
+    ) -> wgpu::RenderPipeline {
+        gpu.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("Clip Mask Resolve"),
             layout: Some(&self.pipeline_layout),
             vertex: wgpu::VertexState {
@@ -544,7 +581,7 @@ impl ClipMaskPipeline {
             depth_stencil: None,
             multisample: wgpu::MultisampleState::default(),
             multiview_mask: None,
-            cache: self.driver_cache.as_ref(),
+            cache: None,
         })
     }
 
@@ -554,7 +591,7 @@ impl ClipMaskPipeline {
     )]
     pub(crate) fn prepare(
         &self,
-        device: &wgpu::Device,
+        gpu: crate::pipelines::PipelineDevice<'_>,
         resources: &mut GpuResources,
         encoder: &mut crate::frame::encoder::FrameEncoder,
         nodes: &[MaskNode],
@@ -562,6 +599,7 @@ impl ClipMaskPipeline {
         mut mapping: MaskMapping,
         admitted_work: usize,
     ) -> Result<PreparedClipMask> {
+        let device = gpu.device();
         validate_device_limits(device)?;
         if nodes.len() > 64 {
             return Err(limit("clip mask nodes", nodes.len(), 64));
@@ -732,7 +770,7 @@ impl ClipMaskPipeline {
                 cpu_bytes: 0,
                 objects: 1,
             })?;
-            let _ = self.pipelines[kind as usize].set(self.create_pipeline(device, kind));
+            let _ = self.pipelines[kind as usize].set(self.create_pipeline(gpu, kind));
         }
         let node_bytes = bytemuck::cast_slice(nodes);
         let edge_bytes = bytemuck::cast_slice(edges);

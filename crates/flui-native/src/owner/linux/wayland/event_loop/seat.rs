@@ -34,7 +34,7 @@ pub(crate) struct SeatWindow {
     /// Its `wl_surface`.
     pub(crate) surface: WlSurface,
     /// What its input is delivered through.
-    pub(crate) delivery: Arc<WindowDelivery>,
+    pub(crate) delivery: Rc<WindowDelivery>,
     /// Its device pixels per logical pixel now, which a theme cursor
     /// over it is drawn at.
     pub(crate) scale: Arc<dyn Fn() -> f64 + Send + Sync>,
@@ -44,7 +44,7 @@ pub(crate) struct SeatWindow {
     pub(crate) frame: Rc<dyn FramePointer>,
     /// Its text, which a seat's `zwp_text_input_v3` in the window drives;
     /// `None` where its text input is no Wayland one.
-    pub(crate) text: Option<Arc<dyn SeatWindowText>>,
+    pub(crate) text: Option<Rc<dyn SeatWindowText>>,
 }
 
 /// A window's own frame as the seats' input reaches it: the window
@@ -129,14 +129,14 @@ pub(crate) trait TextRecorder: Send + Sync {
 /// feature's, which made it with the window. The window hands it to the
 /// seats' input with its surface, and the input passes it to
 /// [`SeatText::attach`] unopened.
-pub trait SeatWindowText: Any + Send + Sync {}
+pub trait SeatWindowText: Any {}
 
 /// The seats' text inputs: the text feature's (`text::linux::wayland`),
 /// which the table gives the seats' input. The input binds the manager
 /// and makes a text input per seat through it, and hands it each
 /// recorded [`TextWire`] in turn. Called on the owner thread, with no
 /// cell of the input borrowed.
-pub(crate) trait SeatText: Send + Sync {
+pub(crate) trait SeatText {
     /// Whether `interface` is the global the text inputs come from.
     fn speaks(&self, interface: &str) -> bool;
 
@@ -170,7 +170,7 @@ pub(crate) trait SeatText: Send + Sync {
     fn seat_removed(&self, seat: &WlSeat);
 
     /// Window `id` opened on `surface` with `text`.
-    fn attach(&self, id: WindowId, surface: &WlSurface, text: &Arc<dyn SeatWindowText>);
+    fn attach(&self, id: WindowId, surface: &WlSurface, text: &Rc<dyn SeatWindowText>);
 
     /// Window `id` closed.
     fn detach(&self, id: WindowId);
@@ -219,7 +219,7 @@ pub(crate) struct CursorGlobals {
 /// Reached on the owner thread. The dispatch of the input's objects
 /// records what they report and runs no handler; [`Self::deliver`] runs
 /// the handlers, with no lock of the loop held.
-pub(crate) trait WaylandInput: Send + Sync {
+pub(crate) trait WaylandInput: Any {
     /// The compositor announced global `name`: bind it if the input
     /// speaks its interface.
     fn global(
@@ -313,7 +313,7 @@ pub(crate) trait WaylandInput: Send + Sync {
 /// and a request for the application's primary selection waits for
 /// [`deliver`](Self::deliver).
 pub(crate) trait WaylandClipboard:
-    host::NativeClipboard + host::NativePrimarySelection + Send + Sync
+    host::NativeClipboard + host::NativePrimarySelection + Any
 {
     /// Whether the compositor has a primary selection the clipboard
     /// bound.
@@ -358,7 +358,7 @@ pub(crate) struct DragWindow {
     /// Its `wl_surface`, which a drag enters.
     pub(crate) surface: WlSurface,
     /// What it hears a drag through.
-    pub(crate) delivery: Arc<WindowDelivery>,
+    pub(crate) delivery: Rc<WindowDelivery>,
 }
 
 /// What the loop and its windows ask of drag and drop: the drag
@@ -368,7 +368,7 @@ pub(crate) struct DragWindow {
 /// Its windows' drags reach it through the seats' data devices, which
 /// record them; [`Self::deliver`] tells the windows, with no lock of the
 /// loop held.
-pub(crate) trait WaylandDrag: DragTransport + Send + Sync {
+pub(crate) trait WaylandDrag: DragTransport {
     /// A window opened: drags over it are offered to it from now on.
     fn attach(&self, window: DragWindow);
 
@@ -381,7 +381,7 @@ pub(crate) trait WaylandDrag: DragTransport + Send + Sync {
     fn deliver(&self);
 
     /// The window `window`'s way to start a drag session.
-    fn source(self: Arc<Self>, window: WindowId) -> Arc<dyn PlatformDragSource>;
+    fn source(self: Rc<Self>, window: WindowId) -> Rc<dyn PlatformDragSource>;
 
     /// The loop ends: the drags' offers, a running session and the
     /// windows go.

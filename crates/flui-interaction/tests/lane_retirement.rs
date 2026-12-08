@@ -81,7 +81,7 @@ fn register(handle: &InteractionDispatchHandle, family: Family, capture: Capture
             if matches!(family, Family::Route) {
                 handle
                     .resolve_pointer_route(&[
-                        HitTestEntry::new(RenderId::new(1)).pointer_target(target)
+                        HitTestEntry::new(RenderId::new(1)).pointer_target(target.clone())
                     ])
                     .expect("saved route");
                 handle
@@ -150,13 +150,15 @@ fn assert_surviving_lane(lane: &InteractionLane) {
             .register_pointer(move |_| count.set(count.get() + 1))
             .expect("survivor target");
         let token = handle
-            .resolve_pointer_route(&[HitTestEntry::new(RenderId::new(1)).pointer_target(target)])
+            .resolve_pointer_route(&[
+                HitTestEntry::new(RenderId::new(1)).pointer_target(target.clone())
+            ])
             .expect("survivor route")
             .token();
         let event = make_down_event(Offset::ZERO, PointerKind::Touch).expect("event");
         assert!(
             handle
-                .invoke_pointer_route(token, &event)
+                .invoke_pointer_route(token.clone(), &event)
                 .expect("dispatch")
                 .held()
                 .is_none()
@@ -424,17 +426,63 @@ pub(super) fn activation_restores_exact_owner() {
         Err(InteractionDispatchError::InactiveRuntime)
     );
     outer.enter(|| {
-        inner.enter(|| assert_eq!(inner_handle.check_ui_runtime(), Ok(())));
+        // Nested activation of the same lane preserves the outer activation
+        // across both normal return and unwind.
+        outer.enter(|| assert_eq!(outer_handle.check_ui_runtime(), Ok(())));
         assert_eq!(outer_handle.check_ui_runtime(), Ok(()));
-        let target = outer_handle.register_pointer(|_| {}).expect("outer target");
+        let same_lane_failure = catch_unwind(AssertUnwindSafe(|| {
+            outer.enter(|| {
+                assert_eq!(outer_handle.check_ui_runtime(), Ok(()));
+                std::panic::panic_any("same lane nested");
+            })
+        }))
+        .expect_err("same-lane nested failure");
+        assert_eq!(
+            same_lane_failure.downcast_ref::<&str>(),
+            Some(&"same lane nested")
+        );
+        assert_eq!(outer_handle.check_ui_runtime(), Ok(()));
+
+        let foreign_mouse = inner.enter(|| {
+            assert_eq!(inner_handle.check_ui_runtime(), Ok(()));
+            inner_handle
+                .register_mouse_region(MouseRegionCallbacks::default())
+                .expect("foreign mouse target")
+        });
+        assert_eq!(outer_handle.check_ui_runtime(), Ok(()));
+        let delivered = Rc::new(Cell::new(0));
+        let count = Rc::clone(&delivered);
+        let target = outer_handle
+            .register_pointer(move |_| count.set(count.get() + 1))
+            .expect("outer target");
+        let hover = flui_interaction::events::make_move_event(Offset::ZERO, PointerKind::Mouse)
+            .expect("hover move");
+        let binding = flui_interaction::binding::GestureBinding::new();
+        let _ = binding.dispatch_pointer_on(
+            flui_interaction::ids::InputSurface::Window,
+            &hover,
+            |_| {
+                let mut result = flui_interaction::pointer::HitTestResult::new();
+                result.add(
+                    HitTestEntry::new(RenderId::new(1))
+                        .pointer_target(target.clone())
+                        .mouse_annotation(MouseTrackerAnnotation::new(
+                            RenderId::new(1),
+                            foreign_mouse.clone(),
+                        )),
+                );
+                result
+            },
+        );
+        assert_eq!(
+            delivered.get(),
+            0,
+            "a foreign mouse annotation aborts the interleaved hover path cleanly"
+        );
         let failure = catch_unwind(AssertUnwindSafe(|| {
             inner.enter(|| {
                 assert_eq!(
-                    outer_handle.check_ui_runtime(),
-                    Err(InteractionDispatchError::WrongRuntime)
-                );
-                assert_eq!(
-                    inner_handle.unregister_pointer(target),
+                    inner_handle.unregister_pointer(target.clone()),
                     Err(InteractionDispatchError::WrongRuntime)
                 );
                 assert_eq!(inner_handle.check_ui_runtime(), Ok(()));
@@ -446,12 +494,16 @@ pub(super) fn activation_restores_exact_owner() {
         assert_eq!(outer_handle.check_ui_runtime(), Ok(()));
         assert_eq!(
             inner_handle.check_ui_runtime(),
-            Err(InteractionDispatchError::WrongRuntime)
+            Err(InteractionDispatchError::InactiveRuntime)
         );
         outer_handle
             .unregister_pointer(target)
             .expect("foreign attempt left target intact");
     });
+    assert_eq!(
+        outer_handle.check_ui_runtime(),
+        Err(InteractionDispatchError::InactiveRuntime)
+    );
     assert_eq!(
         inner_handle.check_ui_runtime(),
         Err(InteractionDispatchError::InactiveRuntime)
@@ -625,7 +677,7 @@ fn saved_routes_are_stale_after_exceptional_retirement() {
     assert_eq!(failure.downcast_ref::<&str>(), Some(&"first"));
     let event = make_down_event(Offset::ZERO, PointerKind::Touch).expect("event");
     assert!(matches!(
-        handle.invoke_pointer_route(token, &event),
+        handle.invoke_pointer_route(token.clone(), &event),
         Err(InteractionDispatchError::OwnerGone)
     ));
     survivor.enter(|| {

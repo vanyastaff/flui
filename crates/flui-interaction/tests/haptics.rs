@@ -5,7 +5,6 @@ use std::cell::{Cell, RefCell};
 use std::num::NonZeroU32;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
-use std::sync::Arc;
 use std::time::Duration;
 
 use flui_foundation::ManualClock;
@@ -39,7 +38,7 @@ type Delivered = Rc<RefCell<Vec<(HapticTicket, HapticOutcome)>>>;
 
 struct Fixture {
     clock: ManualClock,
-    fake: Arc<FakeHaptics>,
+    fake: Rc<FakeHaptics>,
     host: HapticsHost,
     handle: HapticsHandle,
     frames: Rc<Cell<u32>>,
@@ -51,12 +50,12 @@ struct Fixture {
 fn fixture_with(configure: impl FnOnce(HapticsHostBuilder) -> HapticsHostBuilder) -> Fixture {
     let clock = ManualClock::new();
     let binding = GestureBinding::with_clock(Rc::new(clock.clone()));
-    let fake = Arc::new(FakeHaptics::new());
-    let actuator: Arc<dyn PlatformHaptics> = fake.clone();
+    let fake = Rc::new(FakeHaptics::new());
+    let actuator: Rc<dyn PlatformHaptics> = fake.clone();
     let frames = Rc::new(Cell::new(0));
     let period = Rc::new(Cell::new(Some(PERIOD)));
     let host = configure(
-        HapticsHost::builder(&binding, move || Some(Arc::clone(&actuator)))
+        HapticsHost::builder(&binding, move || Some(Rc::clone(&actuator)))
             .frame_requester({
                 let frames = Rc::clone(&frames);
                 move || frames.set(frames.get() + 1)
@@ -830,11 +829,11 @@ fn sustained_requests_with_no_observer_degrade_to_immediate_when_the_mailbox_is_
 fn hiding_the_window_while_a_frame_plays_suppresses_the_request_once() {
     let clock = ManualClock::new();
     let binding = GestureBinding::with_clock(Rc::new(clock));
-    let fake = Arc::new(FakeHaptics::new());
+    let fake = Rc::new(FakeHaptics::new());
     let host_slot: Rc<std::cell::OnceCell<std::rc::Weak<HapticsHost>>> = Rc::default();
     let hide = Rc::new(Cell::new(false));
     let host = {
-        let (fake, host_slot, hide) = (Arc::clone(&fake), Rc::clone(&host_slot), Rc::clone(&hide));
+        let (fake, host_slot, hide) = (Rc::clone(&fake), Rc::clone(&host_slot), Rc::clone(&hide));
         Rc::new(
             HapticsHost::builder(&binding, move || {
                 if hide.replace(false)
@@ -842,7 +841,7 @@ fn hiding_the_window_while_a_frame_plays_suppresses_the_request_once() {
                 {
                     host.set_visible(false);
                 }
-                Some(Arc::clone(&fake) as Arc<dyn PlatformHaptics>)
+                Some(Rc::clone(&fake) as Rc<dyn PlatformHaptics>)
             })
             .refresh_period(|| Some(PERIOD))
             .build(),
@@ -884,12 +883,11 @@ fn hiding_the_window_while_a_frame_plays_suppresses_the_request_once() {
 fn closing_while_a_frame_plays_reports_every_outcome() {
     let clock = ManualClock::new();
     let binding = GestureBinding::with_clock(Rc::new(clock));
-    let fake = Arc::new(FakeHaptics::new());
+    let fake = Rc::new(FakeHaptics::new());
     let host_slot: Rc<std::cell::OnceCell<std::rc::Weak<HapticsHost>>> = Rc::default();
     let close = Rc::new(Cell::new(false));
     let host = {
-        let (fake, host_slot, close) =
-            (Arc::clone(&fake), Rc::clone(&host_slot), Rc::clone(&close));
+        let (fake, host_slot, close) = (Rc::clone(&fake), Rc::clone(&host_slot), Rc::clone(&close));
         Rc::new(
             HapticsHost::builder(&binding, move || {
                 if close.replace(false)
@@ -897,7 +895,7 @@ fn closing_while_a_frame_plays_reports_every_outcome() {
                 {
                     RecoveryScope::boundary(|recovery| host.close(recovery));
                 }
-                Some(Arc::clone(&fake) as Arc<dyn PlatformHaptics>)
+                Some(Rc::clone(&fake) as Rc<dyn PlatformHaptics>)
             })
             .refresh_period(|| Some(PERIOD))
             .build(),
@@ -983,11 +981,11 @@ impl PlatformHaptics for FailsOnCall {
 fn a_backend_panic_in_a_frame_keeps_every_other_request() {
     let clock = ManualClock::new();
     let binding = GestureBinding::with_clock(Rc::new(clock));
-    let backend: Arc<dyn PlatformHaptics> = Arc::new(FailsOnCall {
+    let backend: Rc<dyn PlatformHaptics> = Rc::new(FailsOnCall {
         calls: std::sync::atomic::AtomicUsize::new(0),
         failing: 2,
     });
-    let host = HapticsHost::builder(&binding, move || Some(Arc::clone(&backend)))
+    let host = HapticsHost::builder(&binding, move || Some(Rc::clone(&backend)))
         .refresh_period(|| Some(PERIOD))
         .build();
     let handle = host.handle();

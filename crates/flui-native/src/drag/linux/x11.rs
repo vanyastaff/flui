@@ -63,8 +63,9 @@ pub(crate) use source::X11DragSource;
 use std::collections::VecDeque;
 
 use rustc_hash::FxHashMap;
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::AtomicU32;
 use std::time::Duration;
 
 use flui_foundation::DataTransferId;
@@ -77,7 +78,6 @@ use flui_platform::transfer::data::{
 };
 use flui_platform::transfer::drag::PlatformDragSource;
 use flui_platform::{DragDropEvent, PlatformInput};
-use parking_lot::Mutex;
 use web_time::Instant;
 use x11rb::connection::Connection as _;
 use x11rb::errors::{ConnectionError, ReplyError, ReplyOrIdError};
@@ -95,7 +95,6 @@ use crate::drag::offers::{
 use crate::owner::linux::x11::{
     InputTarget, LoopDrag, PeerHeard, PeerInterest, PeerSelect, WindowRef, X11Connection,
 };
-use crate::owner::slot::OwnerCell;
 use model::{Message, MessageAtoms};
 
 /// How long a fetch waits for the source between answers.
@@ -1120,19 +1119,19 @@ pub(crate) struct X11Drag {
     connection: Arc<X11Connection>,
     atoms: Atoms,
     /// Wakes the owner's loop, which reads the deadline of a fetch a request
-    /// from another thread started.
+    /// started.
     wake: Box<dyn Fn() + Send + Sync>,
-    state: Mutex<State>,
+    state: RefCell<State>,
     /// The session a window started, on the thread that made the transfer.
-    session: OwnerCell<Option<source::Session>>,
+    session: RefCell<Option<source::Session>>,
     /// What the session's steps found, emitted once the session is back in
     /// its cell.
-    reports: OwnerCell<Vec<source::Report>>,
+    reports: RefCell<Vec<source::Report>>,
     /// The windows whose press a session took, for the loop to have their
     /// input end it.
-    taken: OwnerCell<Vec<xproto::Window>>,
+    taken: RefCell<Vec<xproto::Window>>,
     /// The server time of the last pointer or key event the loop heard.
-    last_time: AtomicU32,
+    last_time: Cell<u32>,
 }
 
 impl std::fmt::Debug for X11Drag {
@@ -1151,16 +1150,16 @@ impl X11Drag {
     pub(crate) fn try_new(
         connection: &Arc<X11Connection>,
         wake: Box<dyn Fn() + Send + Sync>,
-    ) -> Result<Arc<Self>, crate::PlatformError> {
-        Ok(Arc::new(Self {
+    ) -> Result<Rc<Self>, crate::PlatformError> {
+        Ok(Rc::new(Self {
             connection: Arc::clone(connection),
             atoms: Atoms::intern(connection)?,
             wake,
-            state: Mutex::new(State::default()),
-            session: OwnerCell::new(),
-            reports: OwnerCell::new(),
-            taken: OwnerCell::new(),
-            last_time: AtomicU32::new(0),
+            state: RefCell::new(State::default()),
+            session: RefCell::new(None),
+            reports: RefCell::new(Vec::new()),
+            taken: RefCell::new(Vec::new()),
+            last_time: Cell::new(0),
         }))
     }
 
@@ -1241,7 +1240,7 @@ impl X11Drag {
     /// yet, asked in one batch, each atom once.
     fn learn_names(&self, atoms: &[xproto::Atom]) {
         let mut unknown: Vec<xproto::Atom> = {
-            let state = self.state.lock();
+            let state = self.state.borrow();
             atoms
                 .iter()
                 .copied()
@@ -1271,7 +1270,7 @@ impl X11Drag {
                 (atom, name)
             })
             .collect();
-        let mut state = self.state.lock();
+        let mut state = self.state.borrow_mut();
         if state.names.len().saturating_add(named.len()) > MAX_NAMES {
             // Names are learned again as sources offer them.
             state.names.clear();
@@ -1318,7 +1317,7 @@ impl X11Drag {
     ) {
         let mut after = After::default();
         let entered = {
-            let mut state = self.state.lock();
+            let mut state = self.state.borrow_mut();
             state.end_hover(&self.wire(), &mut after);
             match state.windows.get(&window) {
                 Some(target) if version >= model::OLDEST => {
@@ -1357,7 +1356,7 @@ impl X11Drag {
                 SourceWatch::Abandoned => {
                     let mut after = After::default();
                     {
-                        let mut state = self.state.lock();
+                        let mut state = self.state.borrow_mut();
                         if state
                             .hover
                             .as_ref()
@@ -1427,7 +1426,7 @@ impl X11Drag {
         self.requestor_gone(window);
         let mut after = After::default();
         {
-            let mut state = self.state.lock();
+            let mut state = self.state.borrow_mut();
             if !state.names_source(window) {
                 return Ok(());
             }
@@ -1442,12 +1441,8 @@ impl X11Drag {
     /// windows is; a source a step off it released waits in
     /// [`State::released`] until then.
     fn release_sources(&self) {
-        debug_assert!(
-            self.session.with(|_| ()).is_some(),
-            "BUG: the loop's turn runs on the owner thread, where the peer table is"
-        );
         let released: Vec<xproto::Window> = {
-            let mut state = self.state.lock();
+            let mut state = self.state.borrow_mut();
             if state.released.is_empty() {
                 return;
             }
@@ -1478,7 +1473,7 @@ impl X11Drag {
             types
         };
         self.learn_names(&types);
-        let mut state = self.state.lock();
+        let mut state = self.state.borrow_mut();
         let named: Vec<(xproto::Atom, &str)> = types
             .iter()
             .filter_map(|atom| Some((*atom, state.names.get(atom)?.as_deref()?)))
@@ -1501,7 +1496,7 @@ impl X11Drag {
     ) {
         let ask = self.atoms.actions.is_ask(action);
         let entered = {
-            let state = self.state.lock();
+            let state = self.state.borrow();
             match (&state.hover, state.windows.get(&window)) {
                 (Some(hover), Some(target))
                     if hover.source == source && hover.window.xid == window =>
@@ -1526,7 +1521,7 @@ impl X11Drag {
         let position = self.position_in(&target, root);
         let mut after = After::default();
         let over = {
-            let mut state = self.state.lock();
+            let mut state = self.state.borrow_mut();
             let State {
                 table,
                 hover,
@@ -1611,7 +1606,7 @@ impl X11Drag {
         // gave none, and the source still waits for one: it hears a refusal
         // before the panic goes on.
         let answer = over.filter(|_| dispatched.is_ok()).and_then(|id| {
-            let state = self.state.lock();
+            let state = self.state.borrow();
             let hovering = state
                 .hover
                 .as_ref()
@@ -1636,7 +1631,7 @@ impl X11Drag {
     /// Whether a fetch converts into `window`.
     fn fetching(&self, window: xproto::Window) -> bool {
         self.state
-            .lock()
+            .borrow()
             .fetches
             .iter()
             .any(|fetch| fetch.requestor == window)
@@ -1652,7 +1647,7 @@ impl X11Drag {
     fn leave(&self, source: xproto::Window) {
         let mut after = After::default();
         {
-            let mut state = self.state.lock();
+            let mut state = self.state.borrow_mut();
             if state
                 .hover
                 .as_ref()
@@ -1670,7 +1665,7 @@ impl X11Drag {
     fn drop_on(&self, source: xproto::Window, time: xproto::Timestamp) {
         let mut after = After::default();
         let (refused, dropped) = {
-            let mut state = self.state.lock();
+            let mut state = self.state.borrow_mut();
             let Some(hover) = state.hover.as_ref().filter(|hover| hover.source == source) else {
                 return;
             };
@@ -1729,7 +1724,7 @@ impl X11Drag {
     fn abandon_drop(&self, id: DataTransferId) {
         let mut after = After::default();
         let finished = {
-            let mut state = self.state.lock();
+            let mut state = self.state.borrow_mut();
             if state
                 .offers
                 .get(&id)
@@ -1754,7 +1749,7 @@ impl X11Drag {
     fn fetched(&self, requestor: xproto::Window, read: Result<Read, TransferError>) {
         let mut after = After::default();
         {
-            let mut state = self.state.lock();
+            let mut state = self.state.borrow_mut();
             let Some(fetch) = state.fetch(requestor) else {
                 return;
             };
@@ -1810,7 +1805,7 @@ impl X11Drag {
     /// The source answered a conversion.
     fn selection_notify(&self, event: &SelectionNotifyEvent) {
         let limit = {
-            let mut state = self.state.lock();
+            let mut state = self.state.borrow_mut();
             let Some(fetch) = state.fetch(event.requestor) else {
                 return;
             };
@@ -1834,7 +1829,7 @@ impl X11Drag {
             return;
         }
         let found = {
-            let mut state = self.state.lock();
+            let mut state = self.state.borrow_mut();
             state.fetch(event.window).and_then(|fetch| {
                 let held = fetch.incremental.as_ref()?.len();
                 Some((held, fetch.wanted.limit))
@@ -1908,8 +1903,8 @@ impl X11Drag {
 }
 
 impl LoopDrag for X11Drag {
-    fn drag_source(self: Arc<Self>, window: WindowRef) -> Arc<dyn PlatformDragSource> {
-        Arc::new(X11DragSource::new(self, window))
+    fn drag_source(self: Rc<Self>, window: WindowRef) -> Rc<dyn PlatformDragSource> {
+        Rc::new(X11DragSource::new(self, window))
     }
 
     fn window_opened(&self, target: InputTarget) {
@@ -1923,7 +1918,7 @@ impl LoopDrag for X11Drag {
         ) {
             tracing::debug!(%error, "cannot mark an X11 window as an XDND target");
         }
-        let replaced = self.state.lock().windows.insert(xid, target);
+        let replaced = self.state.borrow_mut().windows.insert(xid, target);
         // The entry a window with the same X id left goes with no lock held.
         drop(replaced);
     }
@@ -1932,7 +1927,7 @@ impl LoopDrag for X11Drag {
         self.session_window_closed(window.xid);
         let mut after = After::default();
         let removed = {
-            let mut state = self.state.lock();
+            let mut state = self.state.borrow_mut();
             if state
                 .windows
                 .get(&window.xid)
@@ -1969,7 +1964,7 @@ impl LoopDrag for X11Drag {
                 ) else {
                     return false;
                 };
-                if !self.state.lock().windows.contains_key(&message.window) {
+                if !self.state.borrow().windows.contains_key(&message.window) {
                     return false;
                 }
                 let window = message.window;
@@ -2012,7 +2007,7 @@ impl LoopDrag for X11Drag {
     fn deadline(&self) -> Option<Instant> {
         let fetches = self
             .state
-            .lock()
+            .borrow()
             .fetches
             .iter()
             .map(|fetch| fetch.deadline)
@@ -2029,7 +2024,7 @@ impl LoopDrag for X11Drag {
         self.release_sources();
         let mut after = After::default();
         {
-            let mut state = self.state.lock();
+            let mut state = self.state.borrow_mut();
             let (ended, live): (Vec<Fetch>, Vec<Fetch>) = std::mem::take(&mut state.fetches)
                 .into_iter()
                 .partition(|fetch| fetch.deadline <= now || fetch.wanted.completer.is_cancelled());
@@ -2058,7 +2053,7 @@ impl DragTransport for X11Drag {
     ) -> TransferRequest {
         let mut after = After::default();
         let request = {
-            let mut state = self.state.lock();
+            let mut state = self.state.borrow_mut();
             let Some(offer) = state.offers.get(&id) else {
                 return TransferRequest::ready(Err(TransferError::StaleOffer(id)));
             };
@@ -2092,7 +2087,7 @@ impl DragTransport for X11Drag {
     fn update_drop_feedback(&self, id: DataTransferId, feedback: DropFeedback) {
         if let Some(offer) = self
             .state
-            .lock()
+            .borrow_mut()
             .offers
             .get_mut(&id)
             .filter(|offer| offer.dropped.is_none())
@@ -2104,7 +2099,7 @@ impl DragTransport for X11Drag {
     fn conclude_drop(&self, id: DataTransferId) {
         let mut after = After::default();
         let finished = {
-            let mut state = self.state.lock();
+            let mut state = self.state.borrow_mut();
             if let Some(hover) = state
                 .hover
                 .as_mut()

@@ -3,7 +3,7 @@
 //! FLUI has no standalone `services` layer (ADR-0031); haptics
 //! is a capability trait, [`PlatformHaptics`], reached through
 //! [`PlatformWindow::haptics`](crate::PlatformWindow::haptics), a fallible
-//! accessor returning `Option<Arc<dyn _>>`. A backend with no haptic hardware
+//! accessor returning `Option<Rc<dyn _>>`. A backend with no haptic hardware
 //! (desktop Linux) returns `None` instead of every window inheriting a
 //! method it cannot honor.
 //!
@@ -37,7 +37,7 @@
 //! performer and UIKit's view-bound generators address a window, and Windows
 //! routes haptics per thread to the window that received the input, so the
 //! capability is reached from a window. A backend with one device-global
-//! engine returns the same `Arc` from every window.
+//! engine returns the same `Rc` from every window.
 
 // The tier-1 kind is re-exported at the crate root, its one public path.
 pub(crate) mod feedback;
@@ -62,7 +62,7 @@ use crate::{HapticFeedback, input::pointer::DeviceId};
 /// when that frame is presented. A source device it does not know plays on the
 /// window's actuator (ADR-0210 §5). It never stretches a duration, raises an
 /// intensity, or plays for a hidden window.
-pub trait PlatformHaptics: std::any::Any + Send + Sync {
+pub trait PlatformHaptics: std::any::Any {
     /// Perform `feedback` on this window, best-effort and unaddressed.
     ///
     /// The Stable tier-1 entry point; [`perform_with`](Self::perform_with)

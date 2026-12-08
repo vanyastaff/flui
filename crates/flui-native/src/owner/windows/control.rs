@@ -39,9 +39,12 @@ use crate::{
 use flui_platform::WindowOptions;
 use parking_lot::Mutex;
 use std::{
-    cell::{Cell, RefCell},
-    rc::Rc,
-    sync::{Arc, OnceLock, Weak},
+    cell::RefCell,
+    rc::{Rc, Weak as RcWeak},
+    sync::{
+        Arc, OnceLock,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 use windows::{
     Win32::{
@@ -98,17 +101,17 @@ pub(crate) struct OwnerControlContext {
     /// of its creation.
     window_hooks: super::WindowHooks,
     /// Where system notices go; see [`NoticeChannel`].
-    notices: Arc<dyn NoticeChannel>,
+    notices: Rc<dyn NoticeChannel>,
     displays: Arc<dyn super::HostDisplays>,
     /// The platform's tracked top-level windows, read by the exit-policy
     /// check. Weak: the owner window does not keep the platform's state alive.
-    windows: Weak<dyn ClassWindows>,
+    windows: RcWeak<dyn ClassWindows>,
     /// Set while an [`EXIT_POLICY`] message is queued; see
     /// [`ExitPolicyRequest`].
-    exit_policy_pending: Rc<Cell<bool>>,
+    exit_policy_pending: Arc<AtomicBool>,
     /// The features' hooks on this window (OLE drag and drop, whose sessions
     /// run from it), in the order a message reaches them.
-    owner_hooks: Rc<[Arc<dyn OwnerMessages>]>,
+    owner_hooks: Rc<[Rc<dyn OwnerMessages>]>,
     /// The pacing of a modal loop run from this window (OLE's drag loop),
     /// whose clock sends this window [`MODAL_FRAME`].
     modal_pacing: Rc<ModalPacing>,
@@ -143,11 +146,10 @@ pub(crate) trait OwnerMessages {
     fn destroyed(&self);
 }
 
-/// Posts a message to the owner window while it exists. `Send + Sync`: the
-/// OLE transport that holds one is a `DragTransport`, which `flui-platform`
-/// still bounds `Send + Sync` (ADR-0323 §4). It carries only the window's
-/// address, read under the lock the owner control clears before it destroys
-/// the window.
+/// Posts a message to the owner window while it exists. `Send + Sync`: a
+/// single-instance inbox wakes the owner from its IO task through one. It
+/// carries only the window's address, read under the lock the owner control
+/// clears before it destroys the window.
 #[derive(Clone)]
 pub(crate) struct OwnerPost {
     address: Arc<Mutex<Option<isize>>>,
@@ -182,11 +184,11 @@ pub(crate) struct OwnerWindow {
     hwnd: HWND,
     pacing: std::rc::Weak<ModalPacing>,
     #[cfg(feature = "single-instance")]
-    signal: Weak<OwnerSignal>,
+    signal: std::sync::Weak<OwnerSignal>,
     #[cfg(feature = "single-instance")]
-    app: Weak<AppDelivery>,
+    app: RcWeak<AppDelivery>,
     #[cfg(feature = "single-instance")]
-    windows: Weak<dyn ClassWindows>,
+    windows: RcWeak<dyn ClassWindows>,
 }
 
 impl OwnerWindow {
@@ -198,14 +200,14 @@ impl OwnerWindow {
     /// The delivery to the application's handler, while the owner's state
     /// lives and the platform accepts work.
     #[cfg(feature = "single-instance")]
-    pub(crate) fn app(&self) -> Option<Arc<AppDelivery>> {
+    pub(crate) fn app(&self) -> Option<Rc<AppDelivery>> {
         self.signal.upgrade().filter(|signal| signal.accepting())?;
         self.app.upgrade()
     }
 
     /// The platform's windows, while they live.
     #[cfg(feature = "single-instance")]
-    pub(crate) fn windows(&self) -> Option<Arc<dyn ClassWindows>> {
+    pub(crate) fn windows(&self) -> Option<Rc<dyn ClassWindows>> {
         self.windows.upgrade()
     }
 
@@ -240,7 +242,7 @@ pub(crate) struct OwnerShares {
     #[cfg(test)]
     pub(crate) broadcast_receiver: HWND,
     /// Where the platform hands system notices to the host.
-    pub(crate) notices: Arc<dyn NoticeChannel>,
+    pub(crate) notices: Rc<dyn NoticeChannel>,
     /// The platform's monitors; a window invalidates them on a DPI change and
     /// names its display through them.
     pub(crate) displays: Arc<dyn super::HostDisplays>,
@@ -272,7 +274,7 @@ pub(crate) struct OwnerShares {
 pub(crate) struct ExitPolicyRequest {
     address: Arc<Mutex<Option<isize>>>,
     /// Set while an [`EXIT_POLICY`] message is queued.
-    pending: Rc<Cell<bool>>,
+    pending: Arc<AtomicBool>,
     queue: OwnerQueue,
     /// The owner window's identity, which the message names.
     identity: WindowIdentity,
@@ -280,7 +282,7 @@ pub(crate) struct ExitPolicyRequest {
 
 impl ExitPolicyRequest {
     pub(crate) fn post(&self) {
-        if self.pending.replace(true) {
+        if self.pending.swap(true, Ordering::AcqRel) {
             return;
         }
         let address = self.address.lock();
@@ -297,7 +299,7 @@ impl ExitPolicyRequest {
         {
             // No owner window takes it: nothing is queued, and the next
             // request posts again.
-            self.pending.set(false);
+            self.pending.store(false, Ordering::Release);
         }
     }
 }
@@ -310,8 +312,9 @@ impl ExitPolicyRequest {
 pub(crate) struct OwnerGate {
     address: Arc<Mutex<Option<isize>>>,
     identity: WindowIdentity,
-    exit_policy_pending: Rc<Cell<bool>>,
+    exit_policy_pending: Arc<AtomicBool>,
     queue: OwnerQueue,
+    _owner_affine: std::marker::PhantomData<*const ()>,
 }
 
 /// The owner's objects a host makes its broadcast subscribers from
@@ -338,9 +341,9 @@ pub(crate) struct OwnerSeeds<'a> {
     pub(crate) signal: &'a Arc<OwnerSignal>,
     /// The delivery to the application's handler, which the lifecycle asks at a
     /// session end.
-    pub(crate) app: &'a Arc<AppDelivery>,
+    pub(crate) app: &'a Rc<AppDelivery>,
     /// Where the lifecycle hands system notices.
-    pub(crate) notices: &'a Arc<dyn NoticeChannel>,
+    pub(crate) notices: &'a Rc<dyn NoticeChannel>,
     /// The door to the thread's modal loops, which the owner's queue knocks
     /// at.
     pub(crate) modal: &'a ModalWake,
@@ -412,11 +415,11 @@ impl OwnerControl {
     /// hooks `H` names and the owner window's `owner_hooks`.
     pub(crate) fn try_new<H: super::WindowsHost>(
         identity: WindowIdentity,
-        windows: Weak<dyn ClassWindows>,
-        owner_hooks: Vec<Arc<dyn OwnerMessages>>,
+        windows: RcWeak<dyn ClassWindows>,
+        owner_hooks: Vec<Rc<dyn OwnerMessages>>,
         displays: Arc<dyn super::HostDisplays>,
-        notices: Arc<dyn NoticeChannel>,
-        app: Arc<AppDelivery>,
+        notices: Rc<dyn NoticeChannel>,
+        app: Rc<AppDelivery>,
     ) -> Result<Self, PlatformError> {
         let registration = REGISTERED.get_or_init(|| {
             // SAFETY: class name lives forever; this exact procedure implements its ABI.
@@ -469,9 +472,9 @@ impl OwnerControl {
             knock.wake();
             posted
         }));
-        let exit_policy_pending = Rc::new(Cell::new(false));
+        let exit_policy_pending = Arc::new(AtomicBool::new(false));
         let app_hooks = Rc::new(RefCell::new(super::AppHooks::new(
-            Arc::clone(&app),
+            Rc::clone(&app),
             Arc::downgrade(&signal),
         )));
         let seeds = OwnerSeeds {
@@ -494,7 +497,7 @@ impl OwnerControl {
         .map_err(|error| PlatformError::Init {
             message: format!("the broadcast receiver: {error}"),
         })?;
-        let owner_hooks: Rc<[Arc<dyn OwnerMessages>]> = owner_hooks.into();
+        let owner_hooks: Rc<[Rc<dyn OwnerMessages>]> = owner_hooks.into();
         let queue_knock = modal_loops.wake().clone();
         let frames = Rc::new(FrameCount::default());
         let context = Box::new(OwnerControlContext {
@@ -510,7 +513,7 @@ impl OwnerControl {
             notices,
             displays,
             windows: windows.clone(),
-            exit_policy_pending: Rc::clone(&exit_policy_pending),
+            exit_policy_pending: Arc::clone(&exit_policy_pending),
             owner_hooks: Rc::clone(&owner_hooks),
             modal_pacing: ModalPacing::new(
                 ModalFrames::new(app, windows, frames, Arc::downgrade(&signal)),
@@ -562,6 +565,7 @@ impl OwnerControl {
                 identity,
                 exit_policy_pending,
                 queue,
+                _owner_affine: std::marker::PhantomData,
             },
         })
     }
@@ -624,7 +628,7 @@ impl OwnerGate {
     fn exit_policy_request(&self) -> ExitPolicyRequest {
         ExitPolicyRequest {
             address: Arc::clone(&self.address),
-            pending: Rc::clone(&self.exit_policy_pending),
+            pending: Arc::clone(&self.exit_policy_pending),
             queue: self.queue.clone(),
             identity: self.identity,
         }
@@ -677,7 +681,7 @@ impl OwnerGate {
                     window_hooks: Rc::clone(&context.window_hooks),
                     #[cfg(test)]
                     broadcast_receiver: context.broadcasts.hwnd_for_test(),
-                    notices: Arc::clone(&context.notices),
+                    notices: Rc::clone(&context.notices),
                     displays: Arc::clone(&context.displays),
                     exit_policy: self.exit_policy_request(),
                     modal_loops: Rc::clone(&context.modal_loops),
@@ -705,14 +709,19 @@ pub(crate) struct WindowsOwnerHooks {
 
 impl WindowsOwnerHooks {
     pub(crate) fn new(platform: Rc<dyn Platform>, control: &OwnerControl) -> Self {
+        let turn = control
+            .shares("windows_owner_hooks")
+            .map_or_else(|_| Rc::default(), |shares| shares.turn);
+        let exit = control.exit_policy_request();
         Self {
-            // The callback goes to the owner context's slot through the gate
-            // below; the direct hooks get a slot of their own, never
-            // registered into, so the context's slot dies with the context.
+            // `DirectOwnerHooks` holds the owner context's slot weakly so proxy
+            // window opens stash their windows there without outliving the
+            // context.
             direct: DirectOwnerHooks::with_signal(
                 platform,
                 Arc::clone(&control.signal),
-                Rc::default(),
+                &turn,
+                Arc::new(move || exit.post()),
             ),
             signal: Arc::clone(&control.signal),
             gate: control.gate(),
@@ -749,6 +758,13 @@ impl OwnerHooks for WindowsOwnerHooks {
         handler: std::rc::Rc<dyn flui_platform::WindowHandler>,
     ) -> Result<WindowOpen, OpenWindowError> {
         self.direct.open_owner_window(options, handler)
+    }
+
+    fn opened_window(
+        &self,
+        opened: &crate::OpenedWindow,
+    ) -> Option<Rc<dyn crate::host_window::HostWindow>> {
+        self.direct.opened_window(opened)
     }
 
     fn transport(&self) -> Arc<dyn ProxyTransport> {
@@ -795,7 +811,7 @@ fn quit_owner_loop(signal: &OwnerSignal, turn: &OwnerTurnSlot) {
 fn exit_policy_allows_exit(
     signal: &OwnerSignal,
     app: &AppDelivery,
-    windows: &Weak<dyn ClassWindows>,
+    windows: &RcWeak<dyn ClassWindows>,
 ) -> bool {
     let no_windows = || windows.upgrade().is_some_and(|windows| windows.is_empty());
     if !signal.accepting() || !no_windows() {
@@ -915,10 +931,10 @@ unsafe fn receive(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> L
         }
         if message == EXIT_POLICY && (*pointer).identity.halves() == (wparam.0, lparam.0) {
             let context = &*pointer;
-            context.exit_policy_pending.set(false);
+            context.exit_policy_pending.store(false, Ordering::Release);
             let signal = Arc::clone(&context.signal);
             let turn = Rc::clone(&context.turn);
-            let app = Arc::clone(&context.app_hooks.borrow().app);
+            let app = Rc::clone(&context.app_hooks.borrow().app);
             let windows = context.windows.clone();
             if exit_policy_allows_exit(&signal, &app, &windows) {
                 quit_owner_loop(&signal, &turn);
@@ -935,7 +951,7 @@ unsafe fn receive(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> L
                 #[cfg(feature = "single-instance")]
                 signal: Arc::downgrade(&context.signal),
                 #[cfg(feature = "single-instance")]
-                app: Arc::downgrade(&context.app_hooks.borrow().app),
+                app: Rc::downgrade(&context.app_hooks.borrow().app),
                 #[cfg(feature = "single-instance")]
                 windows: context.windows.clone(),
             };

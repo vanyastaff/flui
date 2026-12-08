@@ -1,6 +1,7 @@
 //! The hooks the host's table fills for the Wayland loop: the displays and the sources of the host's notices.
 
 use std::path::Path;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use flui_platform::DisplaySnapshot;
@@ -33,11 +34,11 @@ pub(crate) trait WaylandHost: 'static {
     /// The seats' input, made on the owner thread, which alone reaches
     /// it, recording each user input it reports in `last_input`, which
     /// the windows' activation tokens name.
-    fn input(last_input: LastInput) -> Arc<dyn WaylandInput>;
+    fn input(last_input: LastInput) -> Rc<dyn WaylandInput>;
 
     /// The clipboard, made on the owner thread, which sets its selection
     /// under the user input `last_input` records last.
-    fn clipboard(last_input: LastInput, devices: DataDevices) -> Arc<dyn WaylandClipboard>;
+    fn clipboard(last_input: LastInput, devices: DataDevices) -> Rc<dyn WaylandClipboard>;
 
     /// Drag and drop over and from the windows, made on the owner thread,
     /// hearing the drags through `devices`, starting sessions under the
@@ -47,10 +48,10 @@ pub(crate) trait WaylandHost: 'static {
         devices: DataDevices,
         last_input: LastInput,
         wake: Box<dyn Fn() + Send + Sync>,
-    ) -> Arc<dyn WaylandDrag>;
+    ) -> Rc<dyn WaylandDrag>;
 
     /// The channel the loop's system notices take to the application.
-    fn notices(app: &Arc<AppDelivery>) -> Arc<dyn NoticeChannel>;
+    fn notices(app: &Rc<AppDelivery>) -> Rc<dyn NoticeChannel>;
 
     /// The Settings portal's preferences, observed on `executor` and
     /// waking the owner behind `signal`; started as the loop runs.

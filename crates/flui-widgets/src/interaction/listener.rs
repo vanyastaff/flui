@@ -584,7 +584,7 @@ impl Listener {
         let handler = self.owner_handler(ctx)?;
         match ctx.register_pointer_handler(handler) {
             Ok(target) => {
-                self.sync_scroll_contact_feed(ctx, target);
+                self.sync_scroll_contact_feed(ctx, target.clone());
                 Some(target)
             }
             Err(error) => {
@@ -605,7 +605,7 @@ impl Listener {
         let claim = self.on_scroll_claim.clone()?;
         match ctx.register_scroll(move |event| claim(event)) {
             Ok(target) => {
-                self.sync_scroll_axis(ctx, target);
+                self.sync_scroll_axis(ctx, target.clone());
                 Some(target)
             }
             Err(error) => {
@@ -654,7 +654,7 @@ impl Listener {
         match (render_object.claimed_scroll_target(), &self.on_scroll_claim) {
             (Some(target), Some(claim)) => {
                 let claim = claim.clone();
-                if let Err(error) = ctx.replace_scroll(target, move |event| claim(event)) {
+                if let Err(error) = ctx.replace_scroll(target.clone(), move |event| claim(event)) {
                     tracing::warn!(?error, "Listener scroll-claim replacement failed");
                 }
                 self.sync_scroll_axis(ctx, target);
@@ -826,7 +826,7 @@ impl RenderView for Listener {
         match render_object.target() {
             Some(target) => {
                 if let Some(handler) = self.owner_handler(ctx)
-                    && let Err(error) = ctx.replace_pointer_handler(target, handler)
+                    && let Err(error) = ctx.replace_pointer_handler(target.clone(), handler)
                 {
                     tracing::warn!(?error, "Listener handler replacement failed");
                 }

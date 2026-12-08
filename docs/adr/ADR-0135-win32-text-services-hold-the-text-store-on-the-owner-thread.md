@@ -4,7 +4,10 @@
 - **Date:** 2026-10-06
 - **Superseded-by:** [ADR-0281](ADR-0281-a-destructor-that-panics-during-an-unwind-aborts-as-in-std.md)
   for §4's clause that the completed store is retained once the scope has failed: it is retired
-  under containment, as the host clone is
+  under containment, as the host clone is;
+  [ADR-0323](ADR-0323-a-value-stays-on-the-owner-thread-unless-its-signature-names-what-crosses.md) §4
+  and [ADR-0327](ADR-0327-the-native-host-is-owner-local-and-runs-its-io-on-the-runtime-its-creator-hands-it.md) §1
+  for §1's `Send + Sync` bound and `Arc` handle on `PlatformTextInput` only: it is owner-local (`Rc<dyn PlatformTextInput>`)
 - **Revised:** 2026-11-03 — §4's failure clause states ADR-0281's rule; which backends serve a
   text store host is [`docs/platform-parity.md`](../platform-parity.md)'s.
 - **Revised:** 2026-10-22 — following [ADR-0151](ADR-0151-platform-layer-boundary-and-names.md)

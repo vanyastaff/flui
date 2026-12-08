@@ -250,12 +250,13 @@ callbacks do not need a second raw-event adapter or input-mode switch.
 
 ## Ownership and threading
 
-Recognizers, their builders, arena, focus callbacks and executable pointer
-attachments are `!Send + !Sync`. Dispatch stays synchronous on their UI owner.
-Events, route identities and hit-test data retain the thread-safety needed by
-the rendering and embedding boundaries. Callback invocation and capture
-retirement happen outside internal borrows. Containment preserves the first
-failure and accepted delivery according to the subsystem's contract.
+Recognizers, their builders, arena, focus callbacks, hit-test paths, lane
+tickets and executable pointer attachments are `!Send + !Sync`. Dispatch stays
+synchronous on their UI owner; value events and typed IDs (`PointerId`,
+`FocusNodeId`) retain `Send + Sync` where platform or embedding boundaries cross
+threads. Callback invocation and capture retirement happen outside internal
+borrows. Containment preserves the first failure and accepted delivery
+according to the subsystem's contract.
 
 See [ARCHITECTURE.md](docs/ARCHITECTURE.md) for ownership decisions and named
 contract tests, and [PERFORMANCE.md](docs/PERFORMANCE.md) for cost bounds and

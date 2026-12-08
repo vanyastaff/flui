@@ -68,7 +68,7 @@ pub struct WebWindow {
     /// The hosts after the canvas, which the root keeps.
     slots: HostSlots,
     state: Arc<Mutex<WebWindowState>>,
-    delivery: Arc<WindowDelivery>,
+    delivery: Rc<WindowDelivery>,
     registration: RefCell<Option<Registration>>,
     retire_frame_slot: RefCell<Option<Box<dyn FnOnce()>>>,
     drag: RefCell<Option<Box<dyn crate::owner::web::CanvasDrag>>>,
@@ -95,7 +95,7 @@ pub(crate) struct StatePublisher {
     canvas: web_sys::HtmlCanvasElement,
     slots: HostSlots,
     state: Arc<Mutex<WebWindowState>>,
-    delivery: Arc<WindowDelivery>,
+    delivery: Rc<WindowDelivery>,
     displays: Arc<dyn HostDisplays>,
 }
 
@@ -578,7 +578,7 @@ impl WebWindow {
             root: RefCell::new(Some(root)),
             slots,
             state,
-            delivery: Arc::new(delivery),
+            delivery: Rc::new(delivery),
             displays,
             redraw: std::cell::OnceCell::new(),
             snapshot: Arc::new(WindowStateCell::open(initial)),
@@ -593,7 +593,7 @@ impl WebWindow {
             canvas: self.canvas.clone(),
             slots: self.slots.clone(),
             state: Arc::clone(&self.state),
-            delivery: Arc::clone(&self.delivery),
+            delivery: Rc::clone(&self.delivery),
             displays: Arc::clone(&self.displays),
         }
     }
@@ -609,7 +609,7 @@ impl WebWindow {
         LayoutSync {
             canvas: self.canvas.clone(),
             state: Arc::clone(&self.state),
-            delivery: Arc::clone(&self.delivery),
+            delivery: Rc::clone(&self.delivery),
             publisher: self.publisher(),
             observed: Cell::new(None),
         }
@@ -626,7 +626,7 @@ impl WebWindow {
     pub(crate) fn install(
         &self,
         input_latency: flui_platform::InputLatency,
-        transfer: &Arc<dyn crate::owner::web::HostDrag>,
+        transfer: &Rc<dyn crate::owner::web::HostDrag>,
         input: &dyn crate::owner::web::HostInput,
         positions: &WindowPositions<CanvasRef>,
         retire_frame_slot: impl FnOnce() + 'static,
@@ -636,8 +636,7 @@ impl WebWindow {
             .borrow_mut()
             .take()
             .expect("BUG: newly opened window owns its registration");
-        let drag =
-            Arc::clone(transfer).register(&self.canvas, &self.delivery, &mut registration)?;
+        let drag = Rc::clone(transfer).register(&self.canvas, &self.delivery, &mut registration)?;
         let pixel_ratio = {
             let state = Arc::clone(&self.state);
             Rc::new(move || state.lock().scale_factor)
@@ -807,7 +806,7 @@ impl WebWindow {
         let Some(query) = dark_scheme_query() else {
             return Ok(());
         };
-        let delivery = Arc::clone(&self.delivery);
+        let delivery = Rc::clone(&self.delivery);
         registration.listen(
             query.as_ref(),
             "change",
@@ -952,7 +951,7 @@ impl WebWindow {
                 flui_platform::SurfaceChange::Rebuild,
             ),
         ] {
-            let delivery = Arc::clone(&self.delivery);
+            let delivery = Rc::clone(&self.delivery);
             registration.listen(
                 self.canvas.as_ref(),
                 kind,
@@ -989,7 +988,7 @@ impl WebWindow {
     fn execution_sync(&self) -> ExecutionSync {
         ExecutionSync {
             state: Arc::clone(&self.state),
-            delivery: Arc::clone(&self.delivery),
+            delivery: Rc::clone(&self.delivery),
         }
     }
 
@@ -1131,7 +1130,7 @@ impl VisibilitySync {
 /// change once; see [`WebWindow::execution_sync`].
 pub(crate) struct ExecutionSync {
     state: Arc<Mutex<WebWindowState>>,
-    delivery: Arc<WindowDelivery>,
+    delivery: Rc<WindowDelivery>,
 }
 
 impl ExecutionSync {
@@ -1154,7 +1153,7 @@ impl ExecutionSync {
 pub(crate) struct LayoutSync {
     canvas: web_sys::HtmlCanvasElement,
     state: Arc<Mutex<WebWindowState>>,
-    delivery: Arc<WindowDelivery>,
+    delivery: Rc<WindowDelivery>,
     publisher: StatePublisher,
     /// The device-pixel size the `ResizeObserver` last reported, with the
     /// CSS box it was reported for.
@@ -1271,7 +1270,7 @@ impl WebWindow {
             .facets
             .borrow()
             .as_ref()
-            .map(|facets| Arc::clone(&facets.text))?;
+            .map(|facets| Rc::clone(&facets.text))?;
         // Read with no borrow held: the store host is the field's.
         text.window_text_input()
     }
@@ -1283,11 +1282,11 @@ impl crate::host_window::HostWindow for WebWindow {
         flui_platform::OccludedSurface::Discarded
     }
 
-    fn accessibility(&self) -> Option<Arc<dyn flui_semantics::platform::PlatformAccessibility>> {
+    fn accessibility(&self) -> Option<Rc<dyn flui_semantics::platform::PlatformAccessibility>> {
         self.facets
             .borrow()
             .as_ref()
-            .map(|facets| Arc::clone(&facets.accessibility) as _)
+            .map(|facets| Rc::clone(&facets.accessibility) as _)
     }
 
     /// The browser's text size is linear: nothing is captured.
@@ -1299,7 +1298,7 @@ impl crate::host_window::HostWindow for WebWindow {
             .facets
             .borrow()
             .as_ref()
-            .map(|facets| Arc::clone(&facets.text));
+            .map(|facets| Rc::clone(&facets.text));
         text.map_or(Ok(crate::TextSizingCaptureState::Unsupported), |text| {
             text.capture_sizing()
         })
@@ -1384,7 +1383,7 @@ impl host::Window<WebLoop> for WebWindow {
 
     fn open(
         owner: &WebLoop,
-        positions: &Arc<WindowPositions<CanvasRef>>,
+        positions: &Rc<WindowPositions<CanvasRef>>,
         options: WindowOptions,
         handler: Rc<dyn flui_platform::WindowHandler>,
     ) -> Result<Rc<dyn HostWindow>, OpenWindowError> {
@@ -1405,28 +1404,29 @@ impl host::Window<WebLoop> for WebWindow {
         // What waits in the window's FIFO (a revision a read published, the
         // state cell's diagnostics) is delivered in an owner turn the page
         // posts, not left for the window's next delivery.
-        window.delivery.resume_through_signal(&owner.signal);
+        window
+            .delivery
+            .resume_through_signal(&owner.signal, &owner.turn);
 
         // The RAF loop and the owner's wake reach the window's delivery
-        // through the loop's state.
-        let delivery = Arc::clone(&window.delivery);
-        let retiring = Arc::clone(&delivery);
-        let state = Arc::downgrade(&owner.state);
-        let transfer = Arc::clone(&owner.drag);
+        // through the loop's owner-local slot.
+        let delivery = Rc::clone(&window.delivery);
+        let retiring = Rc::clone(&delivery);
+        let window_slot = Rc::downgrade(&owner.window);
+        let transfer = Rc::clone(&owner.drag);
         window.install(
             options.input_latency,
             &transfer,
             &*owner.input,
             positions,
             move || {
-                let removed = state.upgrade().and_then(|state| {
-                    let mut state = state.lock();
-                    if state
-                        .window
+                let removed = window_slot.upgrade().and_then(|slot| {
+                    let mut slot = slot.borrow_mut();
+                    if slot
                         .as_ref()
-                        .is_some_and(|current| Arc::ptr_eq(current, &retiring))
+                        .is_some_and(|current| Rc::ptr_eq(current, &retiring))
                     {
-                        state.window.take()
+                        slot.take()
                     } else {
                         None
                     }
@@ -1434,9 +1434,7 @@ impl host::Window<WebLoop> for WebWindow {
                 drop(removed);
             },
         )?;
-        owner.with_state(|s| {
-            s.window = Some(delivery);
-        });
+        *owner.window.borrow_mut() = Some(delivery);
 
         let window = Rc::new(window);
         window
@@ -1611,25 +1609,25 @@ impl PlatformWindow for WebWindow {
         Err(Unsupported::new(UnsupportedReason::NotOnThisPlatform))
     }
 
-    fn drag_source(&self) -> Option<Arc<dyn flui_platform::transfer::drag::PlatformDragSource>> {
+    fn drag_source(&self) -> Option<Rc<dyn flui_platform::transfer::drag::PlatformDragSource>> {
         self.drag.borrow().as_ref().map(|drag| drag.source())
     }
 
-    fn haptics(&self) -> Option<Arc<dyn flui_platform::haptics::PlatformHaptics>> {
+    fn haptics(&self) -> Option<Rc<dyn flui_platform::haptics::PlatformHaptics>> {
         self.facets
             .borrow()
             .as_ref()
-            .map(|facets| Arc::clone(&facets.haptics))
+            .map(|facets| Rc::clone(&facets.haptics))
     }
 
-    fn system_chrome(&self) -> Option<Arc<dyn flui_platform::PlatformSystemChrome>> {
+    fn system_chrome(&self) -> Option<Rc<dyn flui_platform::PlatformSystemChrome>> {
         self.facets
             .borrow()
             .as_ref()
-            .map(|facets| Arc::clone(&facets.chrome))
+            .map(|facets| Rc::clone(&facets.chrome))
     }
 
-    fn text_input(&self) -> Option<Arc<dyn flui_platform::PlatformTextInput>> {
+    fn text_input(&self) -> Option<Rc<dyn flui_platform::PlatformTextInput>> {
         self.text_input_of().and_then(WindowTextInput::ime)
     }
 

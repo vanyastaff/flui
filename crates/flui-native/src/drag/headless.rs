@@ -16,6 +16,8 @@
 //! ([`OsDrags`]); the source, a window's drag source and the test's side all
 //! play over it.
 
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use flui_foundation::DataTransferId;
@@ -28,14 +30,12 @@ use flui_platform::transfer::drag::{
     DragError, OsDragParts, OsDragRequest, OsDragStart, PlatformDragSource,
 };
 use flui_platform::{Unsupported, UnsupportedReason};
-use parking_lot::Mutex;
 
 use crate::drag::offers::OfferTable;
 use crate::host;
 use crate::owner::headless::{
     HeadlessLoop, HeadlessState, HeldPresses, OsDragSession, OsDrags, SimulatedOffers,
 };
-use crate::owner::slot::OwnerSlot;
 // The test's side of the simulated system, built with `scripted`.
 #[cfg(feature = "scripted")]
 use {
@@ -66,7 +66,7 @@ impl SimulatedOffers for OfferTable {
 /// data-transfer source, over the drag state of the simulated system, which
 /// the loop holds.
 pub struct DragDouble {
-    drags: Arc<Mutex<OsDrags>>,
+    drags: Rc<RefCell<OsDrags>>,
 }
 
 impl std::fmt::Debug for DragDouble {
@@ -76,15 +76,15 @@ impl std::fmt::Debug for DragDouble {
 }
 
 impl host::Drag<HeadlessLoop> for DragDouble {
-    fn data_transfer(owner: &HeadlessLoop) -> Arc<dyn DragTransport> {
+    fn data_transfer(owner: &HeadlessLoop) -> Rc<dyn DragTransport> {
         // The headless backend's one source: it serves the drags the test plays
         // through `HeadlessDragAndDrop`; it has no clipboard transport yet.
         // Every handle reads the one state, so an id one minted stays
         // redeemable at every other.
         owner.with_state(|state| {
-            Arc::new(Self {
-                drags: Arc::clone(&state.drags),
-            }) as Arc<dyn DragTransport>
+            Rc::new(Self {
+                drags: Rc::clone(&state.drags),
+            }) as Rc<dyn DragTransport>
         })
     }
 }
@@ -96,23 +96,19 @@ impl DragTransport for DragDouble {
         representation: RepresentationIndex,
         limits: TransferLimits,
     ) -> TransferRequest {
-        let provider = self.drags.lock().open.get(&id).cloned();
+        let provider = self.drags.borrow().open.get(&id).cloned();
         let Some(provider) = provider else {
             return TransferRequest::ready(Err(TransferError::StaleOffer(id)));
         };
-        // The provider holds owner-thread state; off the owner thread, or
-        // asked from inside itself, it is not there.
-        let Some(mut serve) = provider.take() else {
+        // Asked from inside itself, the provider is already taken.
+        let Some(mut serve) = provider.borrow_mut().take() else {
             return TransferRequest::ready(Err(TransferError::SourceGone));
         };
         // A source's failure is contained as the OS contains it: the target
         // sees the transfer fail, and the provider stays for its next request.
         let served = catch(|| serve(representation));
-        if let Err(displaced) = provider.restore(serve) {
-            // The slot is the session's own, so nothing else fills it; a
-            // refused provider is dropped, contained (ADR-0281).
-            crate::owner::panic_boundary::contain_owner_callback(|| drop(displaced));
-        }
+        let displaced = provider.borrow_mut().replace(serve);
+        crate::owner::panic_boundary::contain_owner_callback(|| drop(displaced));
         // A failure's payload is discarded, contained, when it drops (ADR-0281).
         let result = served.unwrap_or_else(|_failure| {
             crate::owner::panic_boundary::contain_owner_callback(|| {
@@ -121,15 +117,15 @@ impl DragTransport for DragDouble {
             Err(TransferError::SourceGone)
         });
         // The last clone of `provider` may be this one, once the target
-        // concluded the drop meanwhile: it retires here, outside every lock.
-        drop(provider);
+        // concluded the drop meanwhile: it retires here, outside every borrow.
+        crate::owner::panic_boundary::contain_owner_callback(|| drop(provider));
         let result =
             result.and_then(|payload| limits.enforce(payload.byte_len()).map(|()| payload));
         TransferRequest::ready(result)
     }
 
     fn update_drop_feedback(&self, id: DataTransferId, feedback: DropFeedback) {
-        let mut inner = self.drags.lock();
+        let mut inner = self.drags.borrow_mut();
         if let Some(over) = inner
             .session
             .as_mut()
@@ -142,20 +138,20 @@ impl DragTransport for DragDouble {
 
     fn conclude_drop(&self, id: DataTransferId) {
         let concluded = {
-            let mut inner = self.drags.lock();
+            let mut inner = self.drags.borrow_mut();
             inner.table.retire(id);
             inner.open.remove(&id)
         };
         // After the session ended this is the provider's last clone: its
-        // captures are user code, so they retire with no lock held.
-        drop(concluded);
+        // captures are user code, so they retire with no borrow held.
+        crate::owner::panic_boundary::contain_owner_callback(|| drop(concluded));
     }
 }
 
 /// The drag source a headless window offers, once a test let the windows
 /// start sessions ([`HeadlessPlatform::with_os_drag`](crate::testing::HeadlessPlatform::with_os_drag)).
 pub(crate) struct HeadlessDragSource {
-    drags: Arc<Mutex<OsDrags>>,
+    drags: Rc<RefCell<OsDrags>>,
     timing: OsDragStart,
     /// The presses the window holds, as its injected input opened them.
     held: Arc<HeldPresses>,
@@ -168,10 +164,10 @@ impl HeadlessDragSource {
     pub(crate) fn of(
         state: &HeadlessState,
         held: Arc<HeldPresses>,
-    ) -> Option<Arc<dyn PlatformDragSource>> {
+    ) -> Option<Rc<dyn PlatformDragSource>> {
         let timing = state.os_drag_start?;
-        Some(Arc::new(Self {
-            drags: Arc::clone(&state.drags),
+        Some(Rc::new(Self {
+            drags: Rc::clone(&state.drags),
             timing,
             held,
         }))
@@ -198,24 +194,18 @@ impl PlatformDragSource for HeadlessDragSource {
         } = request.into_parts();
         let allowed = terms.allowed();
         let representations = terms.into_representations();
-        // The slots are filled, and dropped on a refusal, before the lock is
-        // taken: their values are user code.
-        let slot = Arc::new(OwnerSlot::new());
-        let on_end_slot = OwnerSlot::new();
-        if slot.replace(provider).is_err() || on_end_slot.replace(on_end).is_err() {
-            return Err(Unsupported::new(UnsupportedReason::Unavailable).into());
-        }
-        let mut inner = self.drags.lock();
+        let mut inner = self.drags.borrow_mut();
         if inner.session.is_some() {
             // One OS session at a time, as on a desktop.
             drop(inner);
+            crate::owner::panic_boundary::contain_owner_callback(|| drop((provider, on_end)));
             return Err(Unsupported::new(UnsupportedReason::Unavailable).into());
         }
         inner.session = Some(OsDragSession {
             representations: Arc::from(representations),
             allowed,
-            provider: slot,
-            on_end: Some(on_end_slot),
+            provider: Rc::new(RefCell::new(Some(provider))),
+            on_end: Some(on_end),
             over: None,
         });
         Ok(())
@@ -255,7 +245,7 @@ impl<H: Host<Loop = HeadlessLoop>> HostPlatform<H> {
 #[cfg(feature = "scripted")]
 #[derive(Clone)]
 pub struct HeadlessDragAndDrop {
-    drags: Arc<Mutex<OsDrags>>,
+    drags: Rc<RefCell<OsDrags>>,
     /// The system whose windows a step reaches.
     system: std::rc::Weak<std::cell::RefCell<HeadlessState>>,
 }
@@ -274,7 +264,7 @@ impl HeadlessDragAndDrop {
     /// The OS side of the simulated system whose state is `system`.
     pub(crate) fn of(system: &std::rc::Rc<std::cell::RefCell<HeadlessState>>) -> Self {
         Self {
-            drags: Arc::clone(&system.borrow_mut().drags),
+            drags: Rc::clone(&system.borrow().drags),
             system: std::rc::Rc::downgrade(system),
         }
     }
@@ -284,10 +274,10 @@ impl HeadlessDragAndDrop {
         let system = self.system.upgrade();
         // The windows are the window feature's, which the loop holds without
         // naming them: their callbacks are what the drag reaches.
-        let windows = system.map(|system| Arc::clone(&system.borrow_mut().windows));
+        let windows = system.map(|system| Rc::clone(&system.borrow().windows));
         let callbacks = windows.and_then(|windows| windows.delivery_of(window));
         if let Some(callbacks) = callbacks {
-            // No lock is held: the window's callback reenters the runtime.
+            // No borrow is held: the window's callback reenters the runtime.
             callbacks.dispatch_input(PlatformInput::DragDrop(event));
         }
     }
@@ -295,14 +285,14 @@ impl HeadlessDragAndDrop {
     /// Whether an OS drag session is running.
     #[must_use]
     pub fn is_active(&self) -> bool {
-        self.drags.lock().session.is_some()
+        self.drags.borrow().session.is_some()
     }
 
     /// The representations the running session offers.
     #[must_use]
     pub fn offered(&self) -> Option<Vec<RepresentationDescriptor>> {
         self.drags
-            .lock()
+            .borrow()
             .session
             .as_ref()
             .map(|session| session.representations.to_vec())
@@ -312,7 +302,7 @@ impl HeadlessDragAndDrop {
     #[must_use]
     pub fn advertised(&self) -> Option<TransferActions> {
         self.drags
-            .lock()
+            .borrow()
             .session
             .as_ref()
             .map(|session| session.allowed)
@@ -322,14 +312,14 @@ impl HeadlessDragAndDrop {
     /// every dropped one whose target has not concluded it yet.
     #[must_use]
     pub fn open_offers(&self) -> usize {
-        self.drags.lock().open.len()
+        self.drags.borrow().open.len()
     }
 
     /// The answer the window under the pointer cached for the OS.
     #[must_use]
     pub fn cached_feedback(&self) -> Option<DropFeedback> {
         self.drags
-            .lock()
+            .borrow()
             .session
             .as_ref()
             .and_then(|session| session.over.as_ref())
@@ -355,7 +345,6 @@ impl HeadlessDragAndDrop {
                 declared_len: Some(payload.byte_len()),
             })
             .collect();
-        let slot = Arc::new(OwnerSlot::new());
         let payloads: Vec<TransferPayload> =
             payloads.into_iter().map(|(_, payload)| payload).collect();
         let served: OsDragProvider = Box::new(move |RepresentationIndex(index)| {
@@ -364,18 +353,16 @@ impl HeadlessDragAndDrop {
                 .cloned()
                 .ok_or(TransferError::Cancelled)
         });
-        if slot.replace(served).is_err() {
-            // The slot was made on this thread: only exhausted slot keys refuse it.
-            return Err(Unsupported::new(UnsupportedReason::Unavailable).into());
-        }
-        let mut inner = self.drags.lock();
+        let mut inner = self.drags.borrow_mut();
         if inner.session.is_some() {
+            drop(inner);
+            drop(served);
             return Err(Unsupported::new(UnsupportedReason::Unavailable).into());
         }
         inner.session = Some(OsDragSession {
             representations: Arc::from(representations),
             allowed,
-            provider: slot,
+            provider: Rc::new(RefCell::new(Some(served))),
             on_end: None,
             over: None,
         });
@@ -390,7 +377,7 @@ impl HeadlessDragAndDrop {
     /// [`DragError::SessionClosed`] when no session is running.
     pub fn hover(&self, window: WindowId, position: Point<f64>) -> Result<(), DragError> {
         let (left, event) = {
-            let mut inner = self.drags.lock();
+            let mut inner = self.drags.borrow_mut();
             let OsDrags {
                 table,
                 session,
@@ -415,7 +402,7 @@ impl HeadlessDragAndDrop {
                         left = Some((previous.window, previous.offer));
                     }
                     let id = table.mint(Arc::clone(&session.representations));
-                    open.insert(id, Arc::clone(&session.provider));
+                    open.insert(id, Rc::clone(&session.provider));
                     session.over = Some(DragOver {
                         window,
                         offer: id,
@@ -440,7 +427,7 @@ impl HeadlessDragAndDrop {
     /// The pointer is over no window of the platform.
     pub fn leave(&self) {
         let left = {
-            let mut inner = self.drags.lock();
+            let mut inner = self.drags.borrow_mut();
             let OsDrags {
                 table,
                 session,
@@ -470,7 +457,7 @@ impl HeadlessDragAndDrop {
     /// [`DragError::SessionClosed`] when no session is running.
     pub fn drop_here(&self) -> Result<Option<TransferActions>, DragError> {
         let over = {
-            let inner = self.drags.lock();
+            let inner = self.drags.borrow();
             let session = inner.session.as_ref().ok_or(DragError::SessionClosed)?;
             session.over.as_ref().and_then(|over| {
                 let action = over.feedback.resolve(session.allowed)?;
@@ -501,11 +488,18 @@ impl HeadlessDragAndDrop {
     }
 
     fn finish(&self, end: OsDragEnd) {
-        let session = self.drags.lock().session.take();
-        let Some(OsDragSession { on_end, .. }) = session else {
+        let session = self.drags.borrow_mut().session.take();
+        let Some(OsDragSession {
+            representations,
+            provider,
+            on_end,
+            ..
+        }) = session
+        else {
             return;
         };
-        if let Some(hook) = on_end.and_then(|slot| slot.take()) {
+        crate::owner::panic_boundary::contain_owner_callback(|| drop((representations, provider)));
+        if let Some(hook) = on_end {
             hook(end);
         }
     }

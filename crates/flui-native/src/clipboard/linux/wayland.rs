@@ -48,11 +48,13 @@
 //! - **After the loop releases the clipboard** every read and write answers
 //!   [`ClipboardError::Gone`].
 
+use std::cell::RefCell;
 use std::os::fd::{BorrowedFd, OwnedFd};
 use std::rc::Rc;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
+use flui_foundation::sync::CrossThreadMutex as Mutex;
 use flui_platform::{
     ClipboardEntryId, ClipboardError, ClipboardRead, ClipboardWrite, ClipboardWritten, Concealment,
     ExpiryClearing, capability::Resolver,
@@ -73,7 +75,6 @@ use crate::host::{
     ExpiredClear, ExpiredEntry, MAX_TEXT, NativeClipboard, NativePrimarySelection, owned_text,
 };
 use crate::owner::linux::wayland::{LastInput, SeatInput, WaylandClipboard, WaylandState};
-use crate::owner::slot::OwnerCell;
 use crate::transfer::linux::wayland::pipe::{self, PipeError};
 use crate::transfer::linux::wayland::{DataDevices, DeviceListener, OfferData};
 
@@ -107,17 +108,17 @@ fn read_selection(reader: OwnedFd) -> Result<Vec<u8>, ClipboardError> {
 /// The seats' clipboard: the loop's clipboard hook. See the module docs.
 pub(crate) struct SeatClipboard {
     shared: Arc<Shared>,
+    /// The primary selection, beside the clipboard on devices of its own.
+    primary: RefCell<primary::Primary>,
 }
 
 /// What the clipboard holds, reached on the owner thread.
 struct Shared {
-    state: OwnerCell<State>,
+    state: Mutex<State>,
     /// The seats' data devices, the loop's.
     devices: DataDevices,
     /// The last user input, whose seat and serial a write is set under.
     last_input: LastInput,
-    /// The primary selection, beside the clipboard on devices of its own.
-    primary: OwnerCell<primary::Primary>,
     /// The `send`s being answered now.
     writers: pipe::Writers,
 }
@@ -141,17 +142,16 @@ type SelectionReads = Reads<ObjectId, Resolver<ClipboardRead>>;
 /// one, which `receive` asks the offer's owner for and a thread named
 /// `thread` reads. Past the most that wait, the read is refused at once.
 fn read_offer(
-    admitted: Option<Admitted<Resolver<ClipboardRead>>>,
+    admitted: Admitted<Resolver<ClipboardRead>>,
     form: TextForm,
     thread: &str,
     receive: impl FnOnce(BorrowedFd<'_>),
 ) {
     match admitted {
-        // Off the owner thread nothing was admitted, and the reader went
-        // with the attempt; a read that joined waits on the one under way.
-        None | Some(Admitted::Joined) => {}
-        Some(Admitted::Started(end)) => reads::start(end, form, thread, receive),
-        Some(Admitted::Refused(reader)) => {
+        // A read that joined waits on the one under way.
+        Admitted::Joined => {}
+        Admitted::Started(end) => reads::start(end, form, thread, receive),
+        Admitted::Refused(reader) => {
             // A retired owner has nobody left to answer. The read is settled
             // before the diagnostic, which runs user code.
             let _ = reader.resolve(Err(ClipboardError::Unavailable));
@@ -167,7 +167,7 @@ impl DeviceListener for Shared {
     /// Text kept in this process gives way to the first selection that
     /// arrives (see [`Owners`]).
     fn selection_arrived(&self) {
-        let replaced = self.state.with(|state| state.owned.take_kept()).flatten();
+        let replaced = self.state.lock().owned.take_kept();
         replaced.into_iter().for_each(Owned::release);
     }
 }
@@ -281,15 +281,17 @@ impl SeatClipboard {
     /// on `devices` under the inputs `last_input` records.
     pub(crate) fn new(last_input: LastInput, devices: DataDevices) -> Self {
         let shared = Arc::new(Shared {
-            state: OwnerCell::new(),
+            state: Mutex::default(),
             devices: devices.clone(),
             last_input,
-            primary: OwnerCell::new(),
             writers: pipe::Writers::new(MAX_WRITERS),
         });
         let listener: Weak<Shared> = Arc::downgrade(&shared);
         devices.listen(listener);
-        Self { shared }
+        Self {
+            shared,
+            primary: RefCell::default(),
+        }
     }
 }
 
@@ -302,17 +304,13 @@ impl WaylandClipboard for SeatClipboard {
         _: u32,
         queue: &QueueHandle<WaylandState>,
     ) {
-        self.shared
-            .primary
-            .with(|primary| primary.global(registry, name, interface, queue));
+        self.primary
+            .borrow_mut()
+            .global(registry, name, interface, queue);
     }
 
     fn global_removed(&self, name: u32) {
-        let primary_gone = self
-            .shared
-            .primary
-            .with(|primary| primary.global_removed(name))
-            .unwrap_or_default();
+        let primary_gone = self.primary.borrow_mut().global_removed(name);
         primary_gone
             .into_iter()
             .for_each(primary::PrimaryDeviceGone::release);
@@ -320,11 +318,7 @@ impl WaylandClipboard for SeatClipboard {
 
     fn seats(&self, seats: &[WlSeat]) {
         let weak = Arc::downgrade(&self.shared);
-        let primary_gone = self
-            .shared
-            .primary
-            .with(|primary| primary.seats(seats, &weak))
-            .unwrap_or_default();
+        let primary_gone = self.primary.borrow_mut().seats(seats, &weak);
         primary_gone
             .into_iter()
             .for_each(primary::PrimaryDeviceGone::release);
@@ -335,17 +329,11 @@ impl WaylandClipboard for SeatClipboard {
             released: true,
             ..State::default()
         };
-        let held = self
-            .shared
-            .state
-            .with(|state| std::mem::replace(state, released));
+        let State { owned, .. } = std::mem::replace(&mut *self.shared.state.lock(), released);
         // A read under way ends on its own thread, which holds its readers.
-        if let Some(State { owned, .. }) = held {
-            owned.into_items().into_iter().for_each(Owned::release);
-        }
-        if let Some(primary) = self.shared.primary.with(primary::Primary::take) {
-            primary.release();
-        }
+        owned.into_items().into_iter().for_each(Owned::release);
+        let primary = self.primary.borrow_mut().take();
+        primary.release();
     }
 
     #[cfg(any(test, feature = "testing"))]
@@ -358,10 +346,7 @@ impl WaylandClipboard for SeatClipboard {
     }
 
     fn has_primary_selection(&self) -> bool {
-        self.shared
-            .primary
-            .with(|primary| primary.has_manager())
-            .unwrap_or(false)
+        self.primary.borrow().has_manager()
     }
 
     fn deliver(&self) {
@@ -405,37 +390,32 @@ impl NativeClipboard for SeatClipboard {
         // The seat read: the last input's, or else the first holding a
         // selection.
         let selection = self.shared.devices.selection(last_seat.as_ref());
-        let read = self
-            .shared
-            .state
-            .with(|state| {
-                if state.released {
-                    return Read::Now(Err(ClipboardError::Gone));
-                }
+        let read = {
+            let state = self.shared.state.lock();
+            if state.released {
+                Read::Now(Err(ClipboardError::Gone))
+            } else {
                 let seat = selection.as_ref().map(|selection| &selection.seat);
                 if let Some(owned) = state.owned.read(seat) {
-                    return Read::Owned(Arc::clone(&owned.text));
+                    Read::Owned(Arc::clone(&owned.text))
+                } else {
+                    selection
+                        .as_ref()
+                        .and_then(|selection| selection.offer.as_ref())
+                        .and_then(|offer| {
+                            let (form, mime) = preferred(offer.data::<OfferData>()?)?;
+                            Some(Read::Offer(offer.clone(), form, mime))
+                        })
+                        .unwrap_or(Read::Now(Ok(None)))
                 }
-                selection
-                    .as_ref()
-                    .and_then(|selection| selection.offer.as_ref())
-                    .and_then(|offer| {
-                        let (form, mime) = preferred(offer.data::<OfferData>()?)?;
-                        Some(Read::Offer(offer.clone(), form, mime))
-                    })
-                    .unwrap_or(Read::Now(Ok(None)))
-            })
-            // Off the owner thread no read can reach the selections.
-            .unwrap_or(Read::Now(Err(ClipboardError::Gone)));
+            }
+        };
         match read {
             // A retired owner has nobody left to answer.
             Read::Now(text) => drop(answer.resolve(text)),
             Read::Owned(text) => drop(answer.resolve(owned_text(&text))),
             Read::Offer(offer, form, mime) => {
-                let admitted = self
-                    .shared
-                    .state
-                    .with(|state| state.reads.admit(offer.id(), answer));
+                let admitted = self.shared.state.lock().reads.admit(offer.id(), answer);
                 // The type as the owner offered it: an owner may match what
                 // it is asked for exactly.
                 read_offer(admitted, form, "flui-wayland-clipboard", |pipe| {
@@ -466,23 +446,19 @@ impl NativeClipboard for SeatClipboard {
     /// with the keyboard elsewhere. Text kept for the application alone is
     /// dropped the same way.
     fn clear_expired(&self, entry: ExpiredEntry, answer: Resolver<ExpiredClear>) {
-        let (released, cleared) = self
-            .shared
-            .state
-            .with(|state| {
-                if state.released {
-                    return (None, ExpiredClear::Failed(ClipboardError::Gone));
-                }
-                if state.owned.read(None).is_some_and(|kept| kept.holds(entry)) {
-                    return (state.owned.take_kept(), ExpiredClear::Cleared);
-                }
+        let (released, cleared) = {
+            let mut state = self.shared.state.lock();
+            if state.released {
+                (None, ExpiredClear::Failed(ClipboardError::Gone))
+            } else if state.owned.read(None).is_some_and(|kept| kept.holds(entry)) {
+                (state.owned.take_kept(), ExpiredClear::Cleared)
+            } else {
                 match state.owned.remove(|owned| owned.holds(entry)) {
                     Some(owned) => (Some(owned), ExpiredClear::Cleared),
                     None => (None, ExpiredClear::NotHeld),
                 }
-            })
-            // Off the owner thread no clear can reach the selections.
-            .unwrap_or((None, ExpiredClear::Failed(ClipboardError::Gone)));
+            }
+        };
         if let Some(owned) = released {
             owned.release();
         }
@@ -512,87 +488,92 @@ impl NativeClipboard for SeatClipboard {
         let entry = write.entry();
         let text: Arc<str> = write.into_text().into();
         let last = self.shared.last_input.latest_in_focus();
-        let outcome = self.shared.state.with(|state| {
+        let (previous, written): (Vec<Owned>, Result<(), ClipboardError>) = {
+            let mut state = self.shared.state.lock();
             if state.released {
-                return (Vec::new(), Err(ClipboardError::Gone));
-            }
-            let owned = &mut state.owned;
-            let input = last.as_ref();
-            // The seat's selection set under this input's serial, which a
-            // write may change in place (see the module docs).
-            let mut held = input.and_then(|input| {
-                owned
-                    .get_mut(&input.seat)
-                    .filter(|held| held.serial == Some(input.serial) && held.source.is_some())
-            });
-            let held_hint = held.as_ref().map(|held| {
-                held.source
-                    .as_ref()
-                    .and_then(|source| source.data::<SourceData>())
-                    .is_some_and(|data| data.offers_hint)
-            });
-            // The offered types change with concealment, and only a new
-            // source changes them.
-            let fresh = input
-                .filter(|_| held_hint != Some(concealed))
-                .and_then(|input| self.shared.place(&text, concealed, entry, input));
-            let effect = write_effect(input.is_some(), held_hint, concealed, fresh.is_some());
-            match (effect, fresh) {
-                // Nothing is kept: the window that holds the keyboard again
-                // has a serial.
-                (WriteEffect::Refuse(error), _) => (Vec::new(), Err(error)),
-                // No system clipboard on this seat: the text is kept for the
-                // application, never offered later.
-                (WriteEffect::KeepForApplication, _) => {
-                    let previous = owned.keep(Owned::kept(text, entry));
-                    (
-                        previous.into_iter().collect(),
-                        Err(ClipboardError::ApplicationOnly),
-                    )
-                }
-                (WriteEffect::ReplaceInPlace, _) => {
-                    if let Some(held) = held.as_mut() {
-                        held.replace(Arc::clone(&text), concealed, entry);
-                    }
-                    (owned.take_kept().into_iter().collect(), Ok(()))
-                }
-                // The current source keeps answering the new write in case
-                // the compositor keeps it, unless the write is concealed and
-                // it offers no hint.
-                (WriteEffect::SetOver, Some(source)) => {
-                    if let Some(held) = held.as_mut() {
-                        held.replace(Arc::clone(&text), concealed, entry);
-                        if let Some(current) = held.source.replace(source) {
-                            SelectionCheck::send(
-                                &current,
-                                Arc::downgrade(&self.shared),
-                                self.shared.devices.queue().as_ref(),
-                            );
-                            held.superseded.push(current);
-                        }
-                    }
-                    (owned.take_kept().into_iter().collect(), Ok(()))
-                }
-                // Only this seat's earlier selection is replaced: another
-                // seat keeps the source it reads.
-                (WriteEffect::SetFresh, Some(source)) => {
-                    let input = input.expect("BUG: a new source is set only under an input");
-                    let previous = owned
-                        .set(
-                            input.seat.clone(),
-                            Owned::seated(text, entry, source, input.serial),
+                (Vec::new(), Err(ClipboardError::Gone))
+            } else {
+                let owned = &mut state.owned;
+                let input = last.as_ref();
+                // The seat's selection set under this input's serial, which a
+                // write may change in place (see the module docs).
+                let mut held = input.and_then(|input| {
+                    owned
+                        .get_mut(&input.seat)
+                        .filter(|held| held.serial == Some(input.serial) && held.source.is_some())
+                });
+                let held_hint = held.as_ref().map(|held| {
+                    held.source
+                        .as_ref()
+                        .and_then(|source| source.data::<SourceData>())
+                        .is_some_and(|data| data.offers_hint)
+                });
+                // The offered types change with concealment, and only a new
+                // source changes them.
+                let fresh = input
+                    .filter(|_| held_hint != Some(concealed))
+                    .and_then(|input| self.shared.place(&text, concealed, entry, input));
+                let effect = write_effect(input.is_some(), held_hint, concealed, fresh.is_some());
+                match (effect, fresh) {
+                    // Nothing is kept: the window that holds the keyboard again
+                    // has a serial.
+                    (WriteEffect::Refuse(error), _) => (Vec::new(), Err(error)),
+                    // No system clipboard on this seat: the text is kept for the
+                    // application, never offered later.
+                    (WriteEffect::KeepForApplication, _) => {
+                        let previous = owned.keep(Owned::kept(text, entry));
+                        (
+                            previous.into_iter().collect::<Vec<Owned>>(),
+                            Err(ClipboardError::ApplicationOnly),
                         )
-                        .collect::<Vec<Owned>>();
-                    (previous, Ok(()))
-                }
-                (WriteEffect::SetOver | WriteEffect::SetFresh, None) => {
-                    unreachable!("BUG: a write sets a new source only once it is made")
+                    }
+                    (WriteEffect::ReplaceInPlace, _) => {
+                        if let Some(held) = held.as_mut() {
+                            held.replace(Arc::clone(&text), concealed, entry);
+                        }
+                        (
+                            owned.take_kept().into_iter().collect::<Vec<Owned>>(),
+                            Ok(()),
+                        )
+                    }
+                    // The current source keeps answering the new write in case
+                    // the compositor keeps it, unless the write is concealed and
+                    // it offers no hint.
+                    (WriteEffect::SetOver, Some(source)) => {
+                        if let Some(held) = held.as_mut() {
+                            held.replace(Arc::clone(&text), concealed, entry);
+                            if let Some(current) = held.source.replace(source) {
+                                SelectionCheck::send(
+                                    &current,
+                                    Arc::downgrade(&self.shared),
+                                    self.shared.devices.queue().as_ref(),
+                                );
+                                held.superseded.push(current);
+                            }
+                        }
+                        (
+                            owned.take_kept().into_iter().collect::<Vec<Owned>>(),
+                            Ok(()),
+                        )
+                    }
+                    // Only this seat's earlier selection is replaced: another
+                    // seat keeps the source it reads.
+                    (WriteEffect::SetFresh, Some(source)) => {
+                        let input = input.expect("BUG: a new source is set only under an input");
+                        let previous = owned
+                            .set(
+                                input.seat.clone(),
+                                Owned::seated(text, entry, source, input.serial),
+                            )
+                            .collect::<Vec<Owned>>();
+                        (previous, Ok(()))
+                    }
+                    (WriteEffect::SetOver | WriteEffect::SetFresh, None) => {
+                        unreachable!("BUG: a write sets a new source only once it is made")
+                    }
                 }
             }
-        });
-        // Off the owner thread no write can reach the selections.
-        let (previous, written) =
-            outcome.unwrap_or_else(|| (Vec::new(), Err(ClipboardError::Gone)));
+        };
         previous.into_iter().for_each(Owned::release);
         match written {
             Err(ClipboardError::ApplicationOnly) => tracing::debug!(
@@ -713,7 +694,7 @@ pub(crate) struct SourceData {
     /// What the source answers with now, read on the owner thread alone. A
     /// later write under the same serial replaces it (see
     /// [`SeatClipboard::write`](NativeClipboard::write)).
-    content: OwnerCell<Content>,
+    content: Mutex<Content>,
 }
 
 /// The write a source answers with.
@@ -738,31 +719,32 @@ impl SourceData {
         concealed: bool,
         entry: Option<ClipboardEntryId>,
     ) -> Self {
-        let data = Self {
+        Self {
             shared,
             offers_hint: concealed,
-            content: OwnerCell::new(),
-        };
-        data.replace(text, concealed, entry);
-        data
+            content: Mutex::new(Content {
+                text,
+                concealed,
+                entry,
+                encoded: Vec::new(),
+            }),
+        }
     }
 
     /// Answer with `text` from now on, a write `concealed` or not, which
     /// makes `entry` when it expires.
     fn replace(&self, text: Arc<str>, concealed: bool, entry: Option<ClipboardEntryId>) {
-        self.content.with(|content| {
-            *content = Content {
-                text,
-                concealed,
-                entry,
-                encoded: Vec::new(),
-            };
-        });
+        *self.content.lock() = Content {
+            text,
+            concealed,
+            entry,
+            encoded: Vec::new(),
+        };
     }
 
     /// The entry of the write the source answers with, when it expires.
     fn entry(&self) -> Option<ClipboardEntryId> {
-        self.content.with(|content| content.entry).flatten()
+        self.content.lock().entry
     }
 
     /// Whether the source can answer a write `concealed` or not: a concealed
@@ -773,8 +755,8 @@ impl SourceData {
     }
 
     /// The text the source answers with.
-    fn text(&self) -> Option<Arc<str>> {
-        self.content.with(|content| Arc::clone(&content.text))
+    fn text(&self) -> Arc<str> {
+        Arc::clone(&self.content.lock().text)
     }
 
     /// What a `send` of `mime` answers: the text in that form, the hint's
@@ -782,23 +764,22 @@ impl SourceData {
     /// type not offered.
     fn answer(&self, mime: &str) -> Option<Arc<[u8]>> {
         if mime == CONCEALED_HINT {
-            let concealed = self.content.with(|content| content.concealed)?;
+            let concealed = self.content.lock().concealed;
             return (self.offers_hint && concealed)
                 .then(|| Arc::<[u8]>::from(CONCEALED_HINT_VALUE));
         }
-        TextForm::named(mime).and_then(|form| self.bytes(form))
+        TextForm::named(mime).map(|form| self.bytes(form))
     }
 
     /// The text in `form`.
-    fn bytes(&self, form: TextForm) -> Option<Arc<[u8]>> {
-        self.content.with(|content| {
-            if let Some((_, bytes)) = content.encoded.iter().find(|(held, _)| *held == form) {
-                return Arc::clone(bytes);
-            }
-            let bytes: Arc<[u8]> = form.encode(&content.text).into();
-            content.encoded.push((form, Arc::clone(&bytes)));
-            bytes
-        })
+    fn bytes(&self, form: TextForm) -> Arc<[u8]> {
+        let mut content = self.content.lock();
+        if let Some((_, bytes)) = content.encoded.iter().find(|(held, _)| *held == form) {
+            return Arc::clone(bytes);
+        }
+        let bytes: Arc<[u8]> = form.encode(&content.text).into();
+        content.encoded.push((form, Arc::clone(&bytes)));
+        bytes
     }
 }
 
@@ -838,16 +819,15 @@ impl Dispatch<WlDataSource, SourceData> for WaylandState {
             }
             wl_data_source::Event::Cancelled => {
                 if let Some(shared) = data.shared.upgrade() {
-                    shared.state.with(|state| {
-                        // A superseded source cancelled: the compositor took
-                        // the one set over it, which goes on.
-                        if let Some(held) = state
-                            .owned
-                            .find_mut(|owned| owned.superseded.contains(source))
-                        {
-                            held.superseded.retain(|held| held != source);
-                            return;
-                        }
+                    let mut state = shared.state.lock();
+                    // A superseded source cancelled: the compositor took
+                    // the one set over it, which goes on.
+                    if let Some(held) = state
+                        .owned
+                        .find_mut(|owned| owned.superseded.contains(source))
+                    {
+                        held.superseded.retain(|held| held != source);
+                    } else {
                         // Only this source's seat lost its selection; it is
                         // destroyed below, not by the entry's release, and the
                         // sources it superseded go with it.
@@ -857,7 +837,7 @@ impl Dispatch<WlDataSource, SourceData> for WaylandState {
                         for superseded in lost.into_iter().flat_map(|lost| lost.superseded) {
                             superseded.destroy();
                         }
-                    });
+                    }
                 }
                 // After the clipboard's release the source is still the
                 // protocol's to destroy.
@@ -888,7 +868,8 @@ impl Dispatch<WlCallback, SelectionCheck> for WaylandState {
         // event reports. The selection's text is what the kept source
         // answers: a concealed write it cannot carry was not put on the
         // clipboard.
-        let dropped_write = shared.state.with(|state| {
+        let dropped_write = (|| {
+            let mut state = shared.state.lock();
             let held = state
                 .owned
                 .find_mut(|owned| owned.superseded.contains(&check.superseded))?;
@@ -903,14 +884,14 @@ impl Dispatch<WlCallback, SelectionCheck> for WaylandState {
                 dropped.destroy();
             }
             let data = kept.data::<SourceData>()?;
-            let text = data.text()?;
+            let text = data.text();
             let dropped_write = !Arc::ptr_eq(&text, &held.text);
             held.text = text;
             held.entry = data.entry();
             Some(dropped_write)
-        });
+        })();
         // The subscriber runs with the clipboard's state let go.
-        if dropped_write.flatten() == Some(true) {
+        if dropped_write == Some(true) {
             tracing::warn!(
                 target: "flui.clipboard.wayland",
                 "the compositor kept the selection set earlier under this input: the concealed \

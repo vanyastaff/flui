@@ -263,7 +263,7 @@ pub(crate) struct WindowContext {
     pub identity: WindowIdentity,
     /// The windows the platform tracks. Weak: tracking and cache access do
     /// not keep wrappers or their state alive.
-    pub windows: std::sync::Weak<WindowSet>,
+    pub windows: std::rc::Weak<WindowSet>,
     /// What the window honours and observes, fixed when it opens: the build
     /// it runs on does not change under it.
     pub(crate) capabilities: flui_platform::WindowCapabilities,
@@ -290,7 +290,7 @@ pub(crate) struct WindowContext {
     /// Per-window callbacks for event delivery, shared with the features the
     /// class's hooks announced the window to and released by the window's
     /// retirement (`WindowContext::retire`) on the owner thread.
-    pub delivery: Arc<WindowDelivery>,
+    pub delivery: Rc<WindowDelivery>,
     /// The hooks of the window's class, which the window tells of its steps.
     pub(crate) hooks: WindowHooks,
     /// The system preferences: the window's gesture geometry is measured with
@@ -1372,7 +1372,7 @@ impl WindowProc {
                         && ctx.identity.halves() == (wparam.0, lparam.0)
                     {
                         ctx.deliveries.taken();
-                        let delivery = Arc::clone(&ctx.delivery);
+                        let delivery = Rc::clone(&ctx.delivery);
                         delivery.deliver_queued();
                     }
                     LRESULT(0)

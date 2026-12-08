@@ -219,8 +219,7 @@ trait depends on `flui-platform` instead.
   (ADR-0151 §10).** `owner` holds the owner-thread capability (`OwnerPlatform`,
   `PlatformProxy`, `PendingWindow`, their errors, and the
   crate-private `OwnerHooks` and `ProxyTransport` a host implements),
-  `owner::signal` the coalesced owner turns and quit admission, `owner::slot`
-  the owner-thread storage for a value that is not `Send`, and
+  `owner::signal` the coalesced owner turns, owner-local `OwnerTurnSlot` registrations and quit admission, and
   `owner::panic_boundary` the containment a panic meets before it reaches the
   operating system (`os_entry`, `flui_foundation::panic`'s one boundary of
   every OS entry of FLUI, which the capability crates call too, below),
@@ -645,7 +644,7 @@ trait depends on `flui-platform` instead.
   alike. Every Android Activity window builds `accesskit_android`'s low-level
   adapter, which lives on the Java main thread in a `ProvidedTree`
   (`accessibility::provided_tree`), made there by the first call that reaches
-  it and held in an `OwnerSlot` of that thread: `FluiView`'s node provider
+  it and guarded on that thread: `FluiView`'s node provider
   answers from it there, a call made from inside another is `Busy`, and a
   publish is posted there and applied in order (`accessibility::android`).
   The view reaches it through a `BridgeSlot`
@@ -1023,11 +1022,11 @@ trait depends on `flui-platform` instead.
   `web::pinch`, `web::wheel`) are `pub(crate)` and tested beside them.
 - **The platform calls a handler at one point, with no lock or borrow held
   (ADR-0151 §10).** `owner::call_point::call` takes the handler out of its
-  `HandlerSlot` (the application's or a window's handler in an owner slot, the
-  keyboard layout callback in the `owner::layout_callback::LayoutCallback`
-  every loop keeps, the owner-turn callback in its `OwnerTurnSlot`, a UIKit
-  scene's consumer in a field of its state) under the slot's own lock or
-  borrow, releases it, runs the handler in
+  `HandlerSlot` (the application's handler in `AppDelivery`, a window's handler
+  in `WindowDelivery`, the keyboard layout callback in the
+  `owner::layout_callback::LayoutCallback` every loop keeps, the owner-turn
+  callback in its `OwnerTurnSlot`, a UIKit scene's consumer in a field of its
+  state) under the slot's own borrow, releases it, runs the handler in
   a panic boundary and puts it back unless one was installed meanwhile: the
   newer one stays and the one that ran is retired once the lock is released. A
   slot can refuse the handler back (a window that cleared, a loop that stopped
@@ -1093,16 +1092,15 @@ trait depends on `flui-platform` instead.
   `AppHandler` (in `platform.rs`) has one method per obligation:
   `ready(OwnerPlatform)`, `quit_requested`, `quit_asked`, `reopen`, `session_end`,
   `host_notice`, `exit_policy`, `wake_deadline` and `turn_deadline`, each
-  borrowing the owner capability. Every loop keeps one `owner::app_delivery::AppDelivery`, which
-  its sources report to from construction on: `run` binds the handler on the
-  owner thread in an owner slot, with the platform and the owner hooks held
+  borrowing the owner capability. Every loop keeps one `owner::app_delivery::AppDelivery`
+  (`!Send + !Sync`), which its sources report to on the owner thread from construction on: `run` binds the handler on the
+  owner thread in a `RefCell`, with the platform and the owner hooks held
   weakly (the platform owns the loop that owns the delivery), and each call
   mints the capability it borrows. A report (quit, reopen, notice) goes
   through one FIFO: accepted before the handler is bound, between the bind and
-  the call of `ready` (the bind holds the queue for it), while `ready` or
-  another method runs, or on another thread, it waits and is delivered in
-  order on the owner thread (an owner turn of the loop's signal for a report
-  from another thread); the quit is heard once per run. A question (session
+  the call of `ready` (the bind holds the queue for it), or while `ready` or
+  another method runs, it waits and is delivered in
+  order on the owner thread; the quit is heard once per run. A question (session
   end, quit, exit policy, wake deadline) is asked at once, re-entrantly if need be,
   and a report it raises is delivered right after its answer; the answer is
   kept beside the panic of a report delivered after it (`Asked`), and that
@@ -1232,8 +1230,9 @@ trait depends on `flui-platform` instead.
   owner thread (ADR-0254 §5).** `HostWindow: PlatformWindow` adds the one
   AccessKit-speaking accessor, `accessibility()`. `Platform::open_window` and
   `WindowOpen::Ready` return it; a deferred open (`PendingWindow`) resolves to
-  an `OpenedWindow`, whose identity any thread may hold and whose window only
-  the owner thread reaches. Every backend window implements it next to its
+  an `OpenedWindow`, whose owner-scoped identity any thread may hold and which
+  `OwnerPlatform::opened_window` resolves back to its live `Rc<dyn HostWindow>`
+  on the owning platform's thread while open. Every backend window implements it next to its
   `PlatformWindow` impl, and its accessibility bridge is fixed when the window
   is built, so a runner may read it once. Neither `dyn PlatformWindow` nor
   `dyn HostWindow` is `Send` or `Sync`; what other threads hold of a window
@@ -1313,14 +1312,10 @@ trait depends on `flui-platform` instead.
     frame: Win32 and Android ask the window system directly, AppKit
     hops to the owner lane, the headless host waits for an owner turn, UIKit
     and the web serve every frame from their display links.
-  A host table of open windows (the Win32 `WindowSet`, the Wayland
-  table and the X11 table) is `Rc`/`RefCell` state of the owner thread (ADR-0327 §5); the
-  AppKit registry still holds them in `owner::slot::{OwnerCell, OwnerMap}`,
-  which only the owner thread reaches; `OwnerWeak` is the `Send` weak reference a queued
-  close or state publisher carries. A cell or map belongs to the thread that
-  made it. A slot dropped on another thread leaves its value to the owner,
-  which drops it at its next use of any slot; values still held when the
-  owner thread exits are leaked, never dropped during thread-local teardown.
+  A host table of open windows (the Win32 `WindowSet`, the AppKit registry, the
+  Wayland table and the X11 table) is `Rc`/`RefCell` state of the owner thread
+  (ADR-0327 §5); on AppKit a cross-thread callback holds a `MainWeakWindow`
+  over `NativeOwner<Weak<MacOSWindow>>`, which only the main thread dereferences.
 - **A window publishes a state snapshot and takes commands (ADR-0237).** There
   is one window trait. `PlatformWindow::state` returns an immutable
   `WindowState` with a revision, and `apply` takes an `AdmittedCommand`
@@ -1372,8 +1367,7 @@ trait depends on `flui-platform` instead.
   `RuntimeEvent::of_state_change`). Whether a window is seen is
   `WindowState::is_seen`: shown, not minimized and not occluded. Each host sets a
   `StatePublisher` on the window's `WindowDelivery` when the window opens
-  (`publish_through_owner`, over an owner-thread weak reference to the window;
-  Android's looper-shared window uses `publish_through`). The publisher
+  (`publish_through_owner`, over an owner-thread weak reference to the window). The publisher
   reads the window again and answers `Publication` (changed, unchanged,
   held) without announcing anything; `publish_state` runs it and
   raises the handler's `state_changed` when the revision grew, so each fact the OS
@@ -3027,9 +3021,9 @@ a drag start the owner window cannot take is refused to its caller with
 the owner signal's own post (worker admission, reentrant continuation and quit
 through the actual native loop). `window_posts_under_a_full_queue` fills the
 thread's queue to its quota: a thousand frame requests on a hidden window from
-a worker are one frame, a delivery a worker raised reaches the window, and the
+a worker are one frame, a delivery queued without draining reaches the window, and the
 last window closed by a command or by a posted close still ends the loop.
-`a_burst_of_deliveries_from_another_thread_is_one_post_and_one_debt` and
+`a_burst_of_queued_deliveries_is_one_post_and_one_debt` and
 `a_burst_of_frame_requests_on_a_hidden_window_is_one_frame` show the folding,
 and `host_event_sources` shows a refused low-memory report sent from the
 owner's turn.
@@ -3221,7 +3215,7 @@ the expiring step of `wayland_clipboard`'s `the_selection_crosses_between_client
 registration, command and teardown they take runs on the thread that created
 them, and none of them carries a thread check or a cross-thread fallback of its
 own. What crosses a thread crosses by its type: the owner signal's wake and
-`OwnerPost` (behind the `Send + Sync` `DragTransport`), the frame and delivery
+`OwnerPost` (posting back from a transfer worker to the owner-local `OleTransfer`), the frame and delivery
 posts a window makes to itself, the surface target, the pacer of a modal loop.
 
 - **Storage.** A window's handler lives in its `WindowDelivery`, an
@@ -3368,10 +3362,10 @@ The headless loop is owner-local: its state, its windows and each window's
 model are `Rc`/`RefCell`, and a `HeadlessHostWindow` is not `Send`
 (`window_is_not_send`). What the simulated operating system changes from any
 thread, as a native source does (Linux's display thread, its portal
-preferences, logind's notices), keeps its own `Arc<Mutex<_>>` outside that
-state: `HeadlessDisplayControls`, `HeadlessPreferences` and
-`HeadlessHostEvents` are `Send + Sync`, commit there or to the shared delivery,
-and wake the owner.
+preferences), keeps its own shared lock outside that state:
+`HeadlessDisplayControls` and `HeadlessPreferences` are `Send + Sync`, commit
+there and wake the owner, while `HeadlessHostEvents` drives notices and session
+ends on the owner thread.
 
 ### Standalone AppKit stops its loop and returns through Rust cleanup
 
@@ -4081,8 +4075,9 @@ states (`LoopState`, `TerminateGate`) in `Cell`s, changed by pure transitions
 and stored before the application is told anything, so a callback that
 re-enters the control reads the state it left and nothing is found busy. The
 loop holds its `MainThreadMarker` instead of a thread check. What stays atomic
-crosses a thread and says so at its declaration (the window's `closed` flag,
-which `Send + Sync` surface targets and text inputs hold).
+crosses a thread or outlives the window and says so at its declaration (the
+window's `closed` flag, which `Send + Sync` surface targets and
+`ContentViewRef` hold).
 
 **A click into an inactive window (`acceptsFirstMouse:`).** The content view
 asks its input, which answers by the press model (`input::apple::title_bar`):
@@ -4475,21 +4470,13 @@ mutable cache or public parser. Browser execution establishes
 constructor-driven translation; it does not establish physical layouts or IME
 text commits.
 
-### Off-owner accessibility adapter retention precedes diagnostics
+### Accessibility adapters retire on the owner thread
 
-The Win32 and AppKit accessibility adapters cannot retire their native subclass
-state off its owner thread. Their existing exceptional retention fallback moves
-the adapter into permanent retention before attempting diagnostics. A subscriber
-failure is contained independently; it cannot restore a destructor obligation on
-the wrong thread or replace an unwind already in progress.
-
-The private shared `retain_off_owner_resource` seam is used by both adapter
-Drop paths. `an_off_owner_resource_stays_off_its_owner_whatever_its_report_does` exercises the same
-production boundary with an opaque aggregate resource surrogate: successful
-reporting, an opaque reporting failure, an earlier teardown failure alone and
-competing with reporting, and a subsequent callback. These rows do not execute real UIA or
-NSAccessibility adapters; they prove the shared boundary. Native wiring remains source-reviewed and subject to
-platform type-checking.
+The Win32 and AppKit accessibility adapters live in `Rc` facets on the owner
+thread (`PlatformAccessibility` carries no `Send` or `Sync`, ADR-0323 §4,
+ADR-0327 §5), so the compiler forbids dropping or detaching an adapter from
+another thread. Native wiring remains source-reviewed and subject to platform
+type-checking.
 
 ### Input processing has no unused platform-side duplicate
 
@@ -5502,7 +5489,7 @@ journaled at the store: in debug builds with `native-capture`,
 `OwnerPlatform::text_store_host`, the one place a host is handed out, wraps it
 in `journal::store_capture::JournaledHost` when a capture was installed as the
 window opened (otherwise the host is handed out as it is). Every host handed out
-for a window shares the window's `StoreJournal`, held in an `OwnerSlot` of its
+for a window shares the window's `StoreJournal`, held in `RefCell` on its
 delivery: the focused store and the `IdMint` of `RecordedStore` keys, never
 reissued, so a lock deferred past a focus change names the store it ran on. The
 wrapper serves a `JournaledStore` in place of each focused store and maps
@@ -5584,9 +5571,7 @@ a line opens no file, each row is admitted with the bytes its header grows by
 to declare the row's devices, a row the file cannot hold on its own becomes a
 `gap`, and the first line past a full bound becomes a `cut` that ends the file.
 A replay of a cut recording replays every row before the cut and returns
-`Replayed::Cut` with its line and reason, never plain success. When a window's store journal cannot be
-kept (no owner slot left), its stream is cut (`store_journal`) instead of a host
-keying stores on its own. `StoreLock::replay_on` replays a lock under a
+`Replayed::Cut` with its line and reason, never plain success. `StoreLock::replay_on` replays a lock under a
 synchronous lock of the recorded kind, restoring the found document first, and
 compares every answer: a read that answers otherwise is a
 `ReplayError::Diverged` naming the row. The reader treats a recording as
@@ -5688,9 +5673,9 @@ runs, and raised behind a running method (a `WM_CLOSE` sent from inside
 `input`) it keeps the window for now and is asked after the method returns,
 a granted one closing the window by the host's deferred close (Win32 posts
 `CLOSE_WINDOW`, headless closes by command, AppKit sends `close`).
-A delivery raised on another thread (a command applied from a worker
-publishes the window's state there) is queued and delivered in an owner turn
-the window asks for (`WindowDelivery::resume_through`: a posted `DELIVER_QUEUED` on
+A state change noticed during a read (`WindowDelivery::state_changed_after_read`)
+is queued and delivered in an owner turn the window asks for
+(`WindowDelivery::resume_through`: a posted `DELIVER_QUEUED` on
 Win32, the loop's owner signal on headless, AppKit, UIKit and Android).
 The host keeps no input for a handler still to come: a handler that cannot
 take its input yet keeps it itself (`flui-app`'s `WindowRoutes` holds what
@@ -5700,7 +5685,7 @@ answer gets the deferred form of its result (ADR-0207) and is delivered once,
 after the running method returns. A method's panic is contained at the call
 point, the tail behind it is still delivered in order, and the first payload
 is resurfaced afterwards; remaining work is resumed by an owner turn the
-backend's `OwnerSignal` schedules (`OwnerSignal::window_wake`), so an idle
+backend's `OwnerSignal` schedules (`OwnerSignal::owner_wake` into `OwnerTurnSlot`), so an idle
 application still drains it.
 The rows of `input_capabilities_contracts` in `tests/input_capabilities.rs` pin
 the order (`the_first_event_after_open_reaches_the_handler`,
@@ -5918,7 +5903,7 @@ registers an `IDropTarget` with `RegisterDragDrop` as it is created (after its
 text services, so OLE needs the apartment `OleInitialize` entered, not a bare
 `CoInitializeEx`) and revokes it in `WM_DESTROY`, leaving a drag still over it
 first. A drag entering a window mints an offer in the transfer's table, keeps
-the drag's `IDataObject` in an owner slot for lazy fetches until the target
+the drag's `IDataObject` in a `RefCell` on the owner thread for lazy fetches until the target
 concludes the drop or the drag leaves, and answers `DragEnter`/`DragOver` from
 the feedback the window cached, narrowed to one permitted action. The drop's
 action is that cached answer; a refused drop leaves instead. Formats map one to

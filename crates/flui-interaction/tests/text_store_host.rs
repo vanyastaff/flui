@@ -5,7 +5,6 @@
 use std::cell::{Cell, RefCell};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
-use std::sync::Arc;
 
 use flui_foundation::geometry::{Bounds, Point, Size};
 use flui_interaction::testing::InMemoryTextStore;
@@ -315,26 +314,26 @@ fn close_applies_a_queued_focus_change_before_its_completion() {
 
 /// A push platform that logs its calls.
 #[derive(Default)]
-struct Push(flui_foundation::sync::CrossThreadMutex<Vec<&'static str>>);
+struct Push(RefCell<Vec<&'static str>>);
 
 impl PlatformTextInput for Push {
     fn set_ime_allowed(&self, allowed: bool) {
         self.0
-            .lock()
+            .borrow_mut()
             .push(if allowed { "enable" } else { "disable" });
     }
     fn set_ime_cursor_area(&self, _: Bounds<f64>) {}
     fn set_field_status(&self, _status: flui_platform::text::store::TextStoreStatus) {}
 
     fn discard_composition(&self) {
-        self.0.lock().push("discard");
+        self.0.borrow_mut().push("discard");
     }
 }
 
 /// A push platform's composition is committed in place, and the platform is
 /// told to forget its own copy, so its input method never commits it again.
 fn push_and_storeless_backends_commit_in_place() {
-    let platform = Arc::new(Push::default());
+    let platform = Rc::new(Push::default());
     let owner = TextInputOwner::new(TextInputBackend::Push(platform.clone()));
     let handle = owner.handle();
     let store = composing_store();
@@ -349,7 +348,7 @@ fn push_and_storeless_backends_commit_in_place() {
         Ok(()),
         "a stale token is a no-op"
     );
-    assert_eq!(*platform.0.lock(), ["enable", "discard", "disable"]);
+    assert_eq!(*platform.0.borrow_mut(), ["enable", "discard", "disable"]);
 
     let none = TextInputOwner::new(TextInputBackend::Unsupported);
     assert_eq!(

@@ -139,7 +139,7 @@ impl HeadlessHost {
     /// owner inbox for the next pump to apply.
     #[must_use]
     pub fn accessibility_action_listener(&self) -> Option<AccessibilityActionListener> {
-        self.primary.accessibility.action.lock().clone()
+        self.primary.accessibility.action.borrow().clone()
     }
 
     /// Move the screen reader's cursor to `node` of the published tree, or
@@ -156,7 +156,7 @@ impl HeadlessHost {
             .primary
             .accessibility
             .assistive_focus
-            .lock()
+            .borrow()
             .clone()
             .expect("BUG: the UI runtime registers its cursor listener as the window opens");
         listener(node);

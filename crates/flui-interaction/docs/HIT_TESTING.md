@@ -46,9 +46,10 @@ the resolved route from Down through Up/Cancel:
 4. Cancel: invoke cached route so recognizers reject themselves, release route;
    the binding does not sweep and force a winner.
 
-Retaining the hit targets this way keeps render data
-`Send + Sync`. If a target unmounts after Down, new hit tests will miss it, but
-the active route keeps the owner-local handler cell alive until Up/Cancel.
+Retaining the hit targets through weak lane tickets keeps render hit-test
+entries decoupled from strong callback ownership on the owner thread. If a
+target unmounts after Down, new hit tests will miss it, but the active route
+keeps the owner-local handler cell alive until Up/Cancel.
 
 Recognizer attachments inside that handler are weak. Retaining a route keeps
 its dispatch infrastructure available, but does not keep an unmounted

@@ -52,11 +52,9 @@ fn a_seat_gone_in_a_dispatch_keeps_what_its_input_method_sent_first() {
         let surface = WlSurface::inert(backend.clone());
 
         let texts = SeatTexts::new();
-        texts.objects.with(|objects| {
-            objects.manager = Some((7, ZwpTextInputManagerV3::inert(backend.clone())));
-        });
+        texts.objects.borrow_mut().manager = Some((7, ZwpTextInputManagerV3::inert(backend)));
         texts.seat_added(&seat, &queue.handle(), &recorder);
-        let text = Arc::new(WindowText::new());
+        let text = Rc::new(WindowText::new());
         let store = InMemoryTextStore::new("");
         text.client()
             .expect("the window's client on its thread")
@@ -64,15 +62,13 @@ fn a_seat_gone_in_a_dispatch_keeps_what_its_input_method_sent_first() {
         texts.attach(
             WindowId::try_from_raw(1).expect("a nonzero window id"),
             &surface,
-            &(Arc::clone(&text) as Arc<dyn SeatWindowText>),
+            &(Rc::clone(&text) as Rc<dyn SeatWindowText>),
         );
-        let (input, wire) = texts
-            .objects
-            .with(|objects| {
-                let held = &objects.inputs[0];
-                (held.wire.object.id(), Rc::clone(&held.wire))
-            })
-            .expect("the seat's text input");
+        let (input, wire) = {
+            let objects = texts.objects.borrow();
+            let held = &objects.inputs[0];
+            (held.wire.object.id(), Rc::clone(&held.wire))
+        };
         texts.deliver(TextWire {
             input: input.clone(),
             event: TextEvent::Enter(surface),
@@ -103,8 +99,8 @@ fn a_seat_gone_in_a_dispatch_keeps_what_its_input_method_sent_first() {
             "manager_removed={manager_removed}: the commit reached the field"
         );
         assert_eq!(
-            texts.objects.with(|objects| objects.inputs.len()),
-            Some(0),
+            texts.objects.borrow().inputs.len(),
+            0,
             "manager_removed={manager_removed}: the text input is gone once delivered"
         );
     }

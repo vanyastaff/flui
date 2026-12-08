@@ -37,9 +37,7 @@ use super::view::{DragScope, DragView, InFlight, OwnerWake};
 use crate::close::ClosePanic;
 use crate::events::PointerKind;
 use crate::pointer::mouse_tracker::WeakMouseTracker;
-use crate::pointer::{
-    HitTestEntry, HitTestHandle, LocalPayloadTarget, PointerCapture, active_dispatch_handle,
-};
+use crate::pointer::{HitTestEntry, HitTestHandle, LocalPayloadTarget, PointerCapture};
 use flui_platform::CursorIcon;
 
 /// How a drag ended, as its source is told.
@@ -213,7 +211,7 @@ impl std::fmt::Debug for DragStart {
 /// The drag machinery of one UI runtime.
 pub struct DragOwner {
     shared: Shared,
-    source: Arc<dyn DragTransport>,
+    source: Rc<dyn DragTransport>,
     wake: OwnerWake,
 }
 
@@ -234,7 +232,7 @@ impl DragOwner {
     pub fn new(
         nonce: ProcessNonce,
         runtime: UiRuntimeId,
-        source: Arc<dyn DragTransport>,
+        source: Rc<dyn DragTransport>,
         wake: OwnerWake,
     ) -> Self {
         Self {
@@ -1075,7 +1073,7 @@ impl ViewParts {
 
     fn with_view<R>(
         &self,
-        source: &Arc<dyn DragTransport>,
+        source: &Rc<dyn DragTransport>,
         run: impl FnOnce(&DragView<'_>) -> R,
     ) -> R {
         let view = DragView {
@@ -1255,9 +1253,9 @@ impl DragHandle {
             }
             (slot, id, action, entry.tracker.clone(), parts)
         };
-        let lane = active_dispatch_handle().ok()?;
+        let lane = target.lane_handle().ok()?;
         let receiver = lane
-            .resolve_local_payload(target)
+            .resolve_local_payload(target.clone())
             .ok()?
             .downcast::<DropReceiverSlot>()
             .ok()?;
@@ -1567,8 +1565,8 @@ fn locate(shared: &Shared, running: &Running, global: Offset<f64>) -> Over {
 }
 
 /// A no-op view source: a window-scope view never asks the platform.
-fn no_source() -> Arc<dyn DragTransport> {
-    Arc::new(flui_platform::transfer::data::NullDragTransport)
+fn no_source() -> Rc<dyn DragTransport> {
+    Rc::new(flui_platform::transfer::data::NullDragTransport)
 }
 
 fn move_session(

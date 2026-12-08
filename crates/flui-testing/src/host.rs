@@ -350,7 +350,7 @@ impl HeadlessHost {
             .next()
             .expect("BUG: a fresh mint issues the primary window's id");
         let window = Rc::new(window);
-        let accessibility = Arc::new(HeadlessAccessibility::default());
+        let accessibility = Rc::new(HeadlessAccessibility::default());
         let scripted = scripted.unwrap_or_else(|| {
             ScriptedBuiltIns::on(
                 Scenario::new()
@@ -412,7 +412,7 @@ impl HeadlessHost {
         let ui_runtime = UiRuntime::try_new(
             PresentationWindow::new(
                 Rc::clone(&window) as Rc<dyn PlatformWindow>,
-                Some(Arc::clone(&accessibility) as Arc<dyn PlatformAccessibility>),
+                Some(Rc::clone(&accessibility) as Rc<dyn PlatformAccessibility>),
             )
             .with_text_store_host(
                 text_store_host
@@ -938,7 +938,7 @@ type CloseAsks = Rc<std::cell::RefCell<Vec<PresentationId>>>;
 struct HostWindow {
     id: PresentationId,
     window: Rc<HeadlessWindow>,
-    accessibility: Arc<HeadlessAccessibility>,
+    accessibility: Rc<HeadlessAccessibility>,
     text_store_host: Option<Rc<RecordingTextStoreHost>>,
 }
 
@@ -1095,7 +1095,7 @@ mod tests {
             focus: NodeId(1),
         });
 
-        let published = bridge.published.lock();
+        let published = bridge.published.borrow();
         let mut ids: Vec<_> = published
             .as_ref()
             .expect("a tree was published")

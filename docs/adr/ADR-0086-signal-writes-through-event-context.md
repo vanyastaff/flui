@@ -6,7 +6,10 @@
   without gaining `ctx`; they write through a captured `WriterSource`.
 - **Superseded-by:** [ADR-0161](ADR-0161-immutable-owner-local-gesture-recognizers.md),
   only §4's gesture extension signature compatibility promise; the signal write
-  boundary and widget-side `WriterSource` wrapping remain in force
+  boundary and widget-side `WriterSource` wrapping remain in force;
+  [ADR-0323](ADR-0323-a-value-stays-on-the-owner-thread-unless-its-signature-names-what-crosses.md) §1
+  for §3's `Copy + Send + Sync` bound on `LocalPayloadTarget` and hit-test route tickets only:
+  render hit-test entries and lane tickets stay on the owner thread (`!Send + !Sync`)
 - **Revised:** 2026-09-28 — the transitional `SignalWrite` callback is a retained `FnMut`
   envelope invoked at most once; success disposes captures after redraw demand is durable, and
   the `WriterSource` migration preserves that ownership contract.

@@ -19,12 +19,12 @@ use flui_platform::text::store::{
 
 #[derive(Default)]
 struct Platform {
-    allowed: flui_foundation::sync::CrossThreadMutex<Vec<bool>>,
+    allowed: RefCell<Vec<bool>>,
 }
 
 impl PlatformTextInput for Platform {
     fn set_ime_allowed(&self, allowed: bool) {
-        self.allowed.lock().push(allowed);
+        self.allowed.borrow_mut().push(allowed);
     }
 
     fn set_ime_cursor_area(&self, _: Bounds<f64>) {}
@@ -41,8 +41,8 @@ impl Drop for OnDrop {
     }
 }
 
-fn owner() -> (Rc<TextInputOwner>, Arc<Platform>) {
-    let platform = Arc::new(Platform::default());
+fn owner() -> (Rc<TextInputOwner>, Rc<Platform>) {
+    let platform = Rc::new(Platform::default());
     (
         TextInputOwner::new(TextInputBackend::Push(platform.clone())),
         platform,
@@ -69,7 +69,7 @@ fn replacement_destructor_may_replace_the_new_client() {
     let calls = platform.clone();
     handle
         .attach(callback_client(move || {
-            assert_eq!(*calls.allowed.lock(), [true]);
+            assert_eq!(*calls.allowed.borrow_mut(), [true]);
             observed.set(Some(reentrant.attach(client()).expect("reentrant attach")));
         }))
         .expect("initial attach");
@@ -77,7 +77,7 @@ fn replacement_destructor_may_replace_the_new_client() {
     assert!(!owner.is_attached(superseded));
     assert!(owner.is_attached(installed.get().expect("destructor ran")));
     owner.dispatch(&flui_platform::ImeEvent::Commit("ok".into()));
-    assert_eq!(*platform.allowed.lock(), [true]);
+    assert_eq!(*platform.allowed.borrow_mut(), [true]);
 }
 
 fn detached_destructor_can_open_the_next_connection() {
@@ -95,7 +95,7 @@ fn detached_destructor_can_open_the_next_connection() {
         .expect("initial attach");
     let _detached = handle.detach(token).expect("detach");
     assert!(owner.is_attached(installed.get().expect("destructor ran")));
-    assert_eq!(*platform.allowed.lock(), [true, false, true]);
+    assert_eq!(*platform.allowed.borrow_mut(), [true, false, true]);
 }
 
 fn frame_retirement_releases_callback_without_borrowing_the_owner() {
@@ -132,7 +132,7 @@ fn closed_owner_is_visible_during_callback_retirement() {
         .expect("initial attach");
     owner.close();
     assert!(observed.get());
-    assert_eq!(*platform.allowed.lock(), [true, false]);
+    assert_eq!(*platform.allowed.borrow_mut(), [true, false]);
     owner.close();
 }
 
@@ -154,7 +154,7 @@ fn retirement_can_release_the_last_external_owner() {
         .expect("replacement pins owner during retirement");
     assert!(external.borrow().is_none());
     assert_eq!(handle.ensure_open(), Err(TextInputError::OwnerGone));
-    assert_eq!(*platform.allowed.lock(), [true, false]);
+    assert_eq!(*platform.allowed.borrow_mut(), [true, false]);
 }
 
 struct DroppingStore<P = OnDrop> {
@@ -218,7 +218,7 @@ fn store_failure_wins_callback_failure_and_the_owner_recovers() {
     let next = handle.attach(client()).expect("recovery attach");
     assert!(owner.is_attached(next));
     owner.dispatch(&flui_platform::ImeEvent::Commit("recovered".into()));
-    assert_eq!(*platform.allowed.lock(), [true, false, true]);
+    assert_eq!(*platform.allowed.borrow_mut(), [true, false, true]);
 }
 
 /// A client whose store and session callback record their destruction.
@@ -489,7 +489,7 @@ fn closing_during_a_grant_cancels_the_tail_and_preserves_the_first_failure() {
 
 /// A platform capability that records whether its destructor ran during an
 /// unwind.
-struct UnwindProbePlatform(Arc<flui_foundation::sync::CrossThreadMutex<Option<bool>>>);
+struct UnwindProbePlatform(Rc<Cell<Option<bool>>>);
 
 impl PlatformTextInput for UnwindProbePlatform {
     fn set_ime_allowed(&self, _: bool) {}
@@ -501,7 +501,7 @@ impl PlatformTextInput for UnwindProbePlatform {
 
 impl Drop for UnwindProbePlatform {
     fn drop(&mut self) {
-        *self.0.lock() = Some(std::thread::panicking());
+        self.0.set(Some(std::thread::panicking()));
     }
 }
 
@@ -547,8 +547,8 @@ impl TextStore for ClosingStore {
 /// clone of its own across the store, so a failing rejection of the client
 /// cannot destroy the backend during its unwind.
 fn store_closing_its_owner_while_gated_releases_the_platform_outside_the_unwind() {
-    let released = Arc::new(flui_foundation::sync::CrossThreadMutex::new(None));
-    let platform: Arc<dyn PlatformTextInput> = Arc::new(UnwindProbePlatform(Arc::clone(&released)));
+    let released = Rc::new(Cell::new(None));
+    let platform: Rc<dyn PlatformTextInput> = Rc::new(UnwindProbePlatform(Rc::clone(&released)));
     let owner = TextInputOwner::new(TextInputBackend::Push(platform));
     let handle = owner.handle();
     let store = Rc::new(ClosingStore {
@@ -566,7 +566,7 @@ fn store_closing_its_owner_while_gated_releases_the_platform_outside_the_unwind(
         Some("rejected client retirement")
     );
     assert_eq!(
-        *released.lock(),
+        released.get(),
         Some(false),
         "the close released the platform, not the unwind"
     );
@@ -621,9 +621,9 @@ impl Drop for CloseOnDropStore {
 /// clone attach or detach held is left for that unwind to destroy.
 fn retired_store_closing_its_owner_releases_the_platform_outside_the_unwind() {
     for replace in [true, false] {
-        let released = Arc::new(flui_foundation::sync::CrossThreadMutex::new(None));
-        let platform: Arc<dyn PlatformTextInput> =
-            Arc::new(UnwindProbePlatform(Arc::clone(&released)));
+        let released = Rc::new(Cell::new(None));
+        let platform: Rc<dyn PlatformTextInput> =
+            Rc::new(UnwindProbePlatform(Rc::clone(&released)));
         let owner = TextInputOwner::new(TextInputBackend::Push(platform));
         let handle = owner.handle();
         let store = Rc::new(CloseOnDropStore {
@@ -649,7 +649,7 @@ fn retired_store_closing_its_owner_releases_the_platform_outside_the_unwind() {
         );
         flui_foundation::panic::discard_payload(failure);
         assert_eq!(
-            *released.lock(),
+            released.get(),
             Some(false),
             "replace={replace}: the close released the platform, not the unwind"
         );
@@ -1071,7 +1071,7 @@ fn callback_after_a_failed_store_is_destroyed() {
     );
     let next = handle.attach(client()).expect("recovery attach");
     assert!(owner.is_attached(next));
-    assert_eq!(*platform.allowed.lock(), [true, false, true]);
+    assert_eq!(*platform.allowed.borrow_mut(), [true, false, true]);
 }
 
 /// Closes its owner while the owner installs the commit gate.
@@ -1137,7 +1137,7 @@ fn client_rejected_by_a_closing_store_is_destroyed_after_its_failure() {
     );
     assert_eq!(handle.ensure_open(), Err(TextInputError::Closed));
     assert_eq!(handle.attach(client()), Err(TextInputError::Closed));
-    assert!(platform.allowed.lock().is_empty());
+    assert!(platform.allowed.borrow_mut().is_empty());
 }
 
 fn owner_dropped_during_an_unwind_destroys_its_store() {
@@ -1159,7 +1159,7 @@ fn owner_dropped_during_an_unwind_destroys_its_store() {
     flui_foundation::panic::discard_payload(failure);
     assert_eq!(drops.load(Ordering::Relaxed), 1, "the store is destroyed");
     assert_eq!(handle.ensure_open(), Err(TextInputError::OwnerGone));
-    assert_eq!(*platform.allowed.lock(), [true, false]);
+    assert_eq!(*platform.allowed.borrow_mut(), [true, false]);
 }
 
 /// A preserving close destroys the user's store and releases the platform
@@ -1175,9 +1175,9 @@ fn preserving_close_destroys_the_store_and_releases_the_platform() {
         .expect("initial attach");
     close_text_input(&owner, CloseMode::PreservingFailure);
     assert_eq!(drops.load(Ordering::Relaxed), 1, "the store is destroyed");
-    assert_eq!(*platform.allowed.lock(), [true, false]);
+    assert_eq!(*platform.allowed.borrow_mut(), [true, false]);
     assert_eq!(
-        Arc::strong_count(&platform),
+        Rc::strong_count(&platform),
         1,
         "the open owner no longer holds the platform"
     );
