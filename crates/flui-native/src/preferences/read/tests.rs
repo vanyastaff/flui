@@ -157,32 +157,30 @@ impl Rig {
         let delivered = Rc::new(RefCell::new(Vec::new()));
         let drops = Rc::new(Cell::new(0));
         let slot = OwnerTurnSlot::default();
-        signal
-            .register_in(&slot, {
-                let (source, delivered, drops) = (
-                    Arc::clone(&source),
-                    Rc::clone(&delivered),
-                    Rc::clone(&drops),
-                );
-                Box::new(move || {
-                    // The application's turn: read, deliver what differs from
-                    // what it holds, and confirm the delivery; or drop it.
-                    if let Ok(current) = source.sample() {
-                        if drops.get() > 0 {
-                            drops.set(drops.get() - 1);
-                            return;
-                        }
-                        {
-                            let mut delivered = delivered.borrow_mut();
-                            if delivered.last() != Some(&current) {
-                                delivered.push(current.clone());
-                            }
-                        }
-                        source.delivered(&current);
+        signal.register_in(&slot, {
+            let (source, delivered, drops) = (
+                Arc::clone(&source),
+                Rc::clone(&delivered),
+                Rc::clone(&drops),
+            );
+            Box::new(move || {
+                // The application's turn: read, deliver what differs from
+                // what it holds, and confirm the delivery; or drop it.
+                if let Ok(current) = source.sample() {
+                    if drops.get() > 0 {
+                        drops.set(drops.get() - 1);
+                        return;
                     }
-                })
+                    {
+                        let mut delivered = delivered.borrow_mut();
+                        if delivered.last() != Some(&current) {
+                            delivered.push(current.clone());
+                        }
+                    }
+                    source.delivered(&current);
+                }
             })
-            .expect("the owner takes its turn callback");
+        });
         let rig = Self {
             source,
             signal,

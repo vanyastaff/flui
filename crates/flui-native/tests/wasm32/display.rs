@@ -602,11 +602,9 @@ impl Running {
         let counted = Arc::clone(&wakes);
         let log = crate::app::AppLog::new();
         log.bootstrap(move |capability| {
-            capability
-                .on_wake(Box::new(move || {
-                    counted.fetch_add(1, Ordering::SeqCst);
-                }))
-                .expect("wake hook");
+            capability.on_wake(Box::new(move || {
+                counted.fetch_add(1, Ordering::SeqCst);
+            }));
             installed.replace(Some(capability));
             Ok(())
         });

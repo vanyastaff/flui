@@ -1131,7 +1131,7 @@ where
             move |owner| {
                 let mut application = application;
                 let proxy = owner.proxy();
-                install_owner_platform(owner)?;
+                install_owner_platform(owner);
                 APP_RUNTIME.with(|slot| {
                     let mut runtime = slot.borrow_mut();
                     runtime.main_host_lifecycle = flui_scheduler::AppLifecycleState::Resumed;
@@ -1517,7 +1517,7 @@ mod tests {
         observer: Option<WindowErrorObserver>,
     ) -> AppHandle {
         let proxy = owner.proxy();
-        install_owner_platform(owner).expect("owner signal");
+        install_owner_platform(owner);
         let ingress = Ingress::new(proxy, false);
         let handle = ingress.handle();
         APP_RUNTIME.with(|slot| {

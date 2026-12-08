@@ -190,7 +190,7 @@ impl HeadlessHostEvents {
     }
 
     /// How many times the host told the platform it released a session end it
-    /// had answered with a block (`Platform::release_session_end`).
+    /// had answered with a block (`OwnerPlatform::release_session_end`).
     #[must_use]
     pub fn session_end_releases(&self) -> usize {
         self.releases

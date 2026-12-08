@@ -394,7 +394,7 @@ fn runtime_over(
             &flui_painting::FontCollection::new(),
             flui_scheduler::ClockSource::Platform,
         )
-        .with_data_transfer(platform.data_transfer())
+        .with_data_transfer(flui_native::testing::data_transfer(platform))
         .with_process_nonce(nonce),
     )
     .expect("runtime")
