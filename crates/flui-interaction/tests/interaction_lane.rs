@@ -235,6 +235,115 @@ fn a_press_probe_asks_each_targets_own_handler() {
     );
 }
 
+/// A probe answers only for targets its own lane minted: target ids are
+/// minted per lane, so lane B holds a target with lane A's first target id,
+/// and B's probe asked about A's target refuses instead of consulting it.
+///
+/// Fails when the probe compares ids without the lane's identity, which makes
+/// it answer with lane B's own claiming handler.
+#[test]
+fn a_press_probe_refuses_a_target_of_another_lane() {
+    use flui_foundation::geometry::Offset;
+    use flui_interaction::events::PointerKind;
+
+    let lane_a = InteractionLane::try_new().expect("lane a");
+    let lane_b = InteractionLane::try_new().expect("lane b");
+    let handle_a = lane_a.dispatch_handle();
+    let handle_b = lane_b.dispatch_handle();
+    let target_a = lane_a.enter(|| {
+        handle_a
+            .register_pointer_handler(ClaimsLeftHalf)
+            .expect("a")
+    });
+    let target_b = lane_b.enter(|| {
+        handle_b
+            .register_pointer_handler(ClaimsLeftHalf)
+            .expect("b")
+    });
+    let (probe_a, probe_b) = (handle_a.press_probe(), handle_b.press_probe());
+    let at = Offset::new(10.0, 10.0);
+    let touch = PointerKind::Touch;
+
+    assert_eq!(
+        probe_a.claims_press_on(&hit_entry(target_a), at, touch),
+        Ok(true),
+        "the owning lane's own handler claims the press"
+    );
+    assert_eq!(
+        probe_b.claims_press_on(&hit_entry(target_b), at, touch),
+        Ok(true),
+        "so does the other lane's"
+    );
+    assert_eq!(
+        probe_b.claims_press_on(&hit_entry(target_a), at, touch),
+        Ok(false),
+        "a target another lane registered is not consulted"
+    );
+    assert_eq!(
+        probe_a.claims_press_on(&hit_entry(target_b), at, touch),
+        Ok(false),
+        "in either direction"
+    );
+}
+
+/// Counts its own drops.
+struct DropFlag(std::rc::Rc<std::cell::Cell<bool>>);
+
+impl Drop for DropFlag {
+    fn drop(&mut self) {
+        self.0.set(true);
+    }
+}
+
+/// Withdrawing a presentation's dispatch owner through the physical lane
+/// hands back its custody, which holds the owner's captured handlers until it
+/// retires; closing through the lane retires them at once.
+///
+/// Fails when the withdrawal hands back nothing: the handlers then stay on
+/// the lane, undropped, after the owner closed.
+#[test]
+fn withdrawing_a_dispatch_owner_in_its_lane_hands_back_its_captures() {
+    use flui_interaction::__runtime::{
+        CloseMode, close_dispatch_in, presentation_dispatch, retire_dispatch, withdraw_dispatch_in,
+    };
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    let lane = InteractionLane::try_new().expect("lane");
+    let owner = presentation_dispatch(&lane.dispatch_handle());
+    let register = |flag: &Rc<Cell<bool>>| {
+        let capture = DropFlag(Rc::clone(flag));
+        lane.enter(|| {
+            owner
+                .register_pointer(move |_| {
+                    let _ = &capture;
+                })
+                .expect("target")
+        });
+    };
+
+    let withdrawn = Rc::new(Cell::new(false));
+    register(&withdrawn);
+    let custody = withdraw_dispatch_in(&lane, &owner, CloseMode::Ordinary)
+        .expect("a presentation's owner hands back its custody");
+    assert!(!withdrawn.get(), "the custody holds the capture");
+    retire_dispatch(custody, CloseMode::Ordinary);
+    assert!(withdrawn.get(), "retiring the custody drops the capture");
+
+    let closed = Rc::new(Cell::new(false));
+    let second = presentation_dispatch(&lane.dispatch_handle());
+    let capture = DropFlag(Rc::clone(&closed));
+    lane.enter(|| {
+        second
+            .register_pointer(move |_| {
+                let _ = &capture;
+            })
+            .expect("target")
+    });
+    close_dispatch_in(&lane, &second, CloseMode::Ordinary);
+    assert!(closed.get(), "closing through the lane drops the capture");
+}
+
 /// Asks its probe about its target from its `Drop`, which runs while the
 /// lane that holds it is being dropped, and records the answer.
 struct AsksOnDrop {
