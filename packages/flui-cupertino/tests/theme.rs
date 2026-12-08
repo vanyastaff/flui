@@ -12,10 +12,8 @@
     reason = "a panic from `unwrap` is the test failure report (docs/PANIC-POLICY.md)"
 )]
 
-use parking_lot::Mutex;
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::sync::Arc;
 
 use flui_cupertino::{
     CupertinoColors, CupertinoTextThemeData, CupertinoTheme, CupertinoThemeData,
@@ -161,26 +159,26 @@ pub fn mounted_text_roles_paint_distinct_numeric_sizing_answers() {
 /// Captures `CupertinoTheme::of(ctx).primary_color` during `build()`.
 #[derive(Clone, Debug, StatelessView)]
 struct PrimaryColorCapture {
-    captured: Arc<Mutex<Option<Color>>>,
+    captured: Rc<RefCell<Option<Color>>>,
 }
 
 impl StatelessView for PrimaryColorCapture {
     fn build(&self, ctx: &dyn BuildContext) -> impl IntoView {
         let primary_color = CupertinoTheme::of(ctx).primary_color;
-        *self.captured.lock() = Some(primary_color);
+        *self.captured.borrow_mut() = Some(primary_color);
         SizedBox::shrink()
     }
 }
 
 fn mount_and_capture(root_builder: impl FnOnce(PrimaryColorCapture) -> BoxedView) -> Color {
-    let captured: Arc<Mutex<Option<Color>>> = Arc::new(Mutex::new(None));
+    let captured: Rc<RefCell<Option<Color>>> = Rc::new(RefCell::new(None));
     let capture = PrimaryColorCapture {
-        captured: Arc::clone(&captured),
+        captured: Rc::clone(&captured),
     };
     let root = root_builder(capture);
     let t = Tester::mount_unobserved(root, TestWindow::default());
     let primary = captured
-        .lock()
+        .borrow()
         .expect("build should have run and captured a primary color");
     t.finish();
     primary
@@ -200,19 +198,19 @@ pub fn an_unset_primary_follows_the_system_accent() {
         (None, Color::rgb(255, 45, 85)),
         (Some(Color::rgb(10, 20, 30)), Color::rgb(10, 20, 30)),
     ] {
-        let captured: Arc<Mutex<Option<Color>>> = Arc::new(Mutex::new(None));
+        let captured: Rc<RefCell<Option<Color>>> = Rc::new(RefCell::new(None));
         let mut theme = CupertinoThemeData::default();
         theme.primary_color = authored.map(Into::into);
         let mut t = Tester::mount_unobserved(
             CupertinoTheme::new(
                 theme,
                 PrimaryColorCapture {
-                    captured: Arc::clone(&captured),
+                    captured: Rc::clone(&captured),
                 },
             ),
             TestWindow::default(),
         );
-        let primary = || captured.lock().expect("the capture built");
+        let primary = || captured.borrow().expect("the capture built");
         let without_accent = authored.unwrap_or(SYSTEM_BLUE);
         assert_eq!(primary(), without_accent, "no accent");
         t.platform().set_system_preferences(accented.clone());
