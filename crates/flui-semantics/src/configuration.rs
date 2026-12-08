@@ -2366,12 +2366,15 @@ mod tests {
     /// blocks user actions adds none.
     #[test]
     fn a_forced_merge_keeps_custom_actions_with_their_handler() {
-        let ran = Arc::new(parking_lot::Mutex::new(Vec::new()));
+        let ran = Rc::new(std::cell::RefCell::new(Vec::new()));
         let source = |side: &'static str, labels: &[&'static str]| {
             let mut config = SemanticsConfiguration::new();
             for &label in labels {
-                let ran = Arc::clone(&ran);
-                config.add_custom_action(label, Rc::new(move |_| ran.lock().push((side, label))));
+                let ran = Rc::clone(&ran);
+                config.add_custom_action(
+                    label,
+                    Rc::new(move |_| ran.borrow_mut().push((side, label))),
+                );
             }
             config
         };
@@ -2403,7 +2406,7 @@ mod tests {
             "each action keeps the id its own configuration gave it"
         );
         assert_eq!(
-            *ran.lock(),
+            *ran.borrow(),
             [
                 ("receiver", "Archive"),
                 ("receiver", "Pin"),

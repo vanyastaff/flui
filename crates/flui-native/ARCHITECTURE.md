@@ -3248,7 +3248,25 @@ posts a window makes to itself, the surface target, the pacer of a modal loop.
   registration, its text services and its touchpad viewport
   (`a_window_that_outlives_its_platform_revokes_its_drop_target_inside_com`).
   A drag source holds none: its `DoDragDrop` runs from the owner window, which
-  lives no longer than the loop that holds its own `Rc`.
+  lives no longer than the loop that holds its own `Rc`. The COM objects the
+  host implements are the exception to `!Send` (ADR-0419): COM may call one,
+  and release it for the last time, on any thread, so every `#[implement]`
+  type of the crate's sources is `Send + Sync`, with a static assertion beside
+  it. What one holds of the owner thread's state (the drop target's cells, the
+  data object's provider, the text store's document) is a `ComState`
+  (`owner/windows/com_state.rs`), a key into the owner thread's table. A
+  method that asks for that state on another thread answers
+  `RPC_E_WRONG_THREAD` and reaches none of it
+  (`a_com_objects_state_answers_its_own_thread_and_refuses_another`,
+  `a_drag_object_called_on_another_thread_is_refused`, the text services'
+  "called on another thread" case); a method that needs none (the data
+  object's format questions, its identity) answers any thread. State released
+  on another thread runs no destructor there: the owner drops it the next time
+  it makes or reads a slot, and leaks it if it never does
+  (`state_released_on_another_thread_is_dropped_by_its_owner`). Plain data is
+  held thread-safe instead: the format enumerator's `Arc` and atomic index
+  (`a_format_list_hands_each_format_out_once`), the viewport handler's channel
+  sender (`a_handler_callback_queues_its_reading`).
 - **Refusal.** A registration on a window that is gone, or on a handle the OS
   recycled for another window, is refused, and the callback is dropped right
   there. Whether a handle still names its wrapper's window is
@@ -5789,9 +5807,9 @@ initialise reports `precise_scroll` and `trackpad_gestures` `Unavailable`
 (`input::availability::windows`), otherwise `Native`. The system offers a
 contact in `DM_POINTERHITTEST` to the window under it; only a `PT_TOUCHPAD`
 pointer is handed to the viewport, so touch and pen stay raw `WM_POINTER`
-contacts. The viewport's handler only appends a plain `ViewportReading`
-(status or content transform) to a queue; `Update` runs it synchronously and
-the window drains the queue afterwards, so no user code runs inside a COM
+contacts. The viewport's handler only sends a plain `ViewportReading`
+(status or content transform) over a channel; `Update` runs it synchronously and
+the window takes the readings afterwards, so no user code runs inside a COM
 callback. The viewport is shared as `Rc<ComViewport>` and every COM call runs
 with no `RefCell` borrow of the window's touchpad held. Delivery goes through
 a per-window outbox: an input callback that runs a nested message loop (a
@@ -5851,7 +5869,7 @@ viewport and sends it its messages, and the in-crate rows
 `the_window_pumps_paces_and_pauses_its_viewport` and
 `destroying_the_window_cancels_what_is_open_before_it_closes` drive a real
 window's pump, frame request, pacing timer, nested delivery, size-and-move
-pause and teardown with readings appended to the viewport's own queue. No
+pause and teardown with readings sent into the viewport's own channel. No
 precision touchpad has driven a manipulation: that run is
 `docs/platform-parity.md`'s condition for ✅.
 
@@ -5984,8 +6002,15 @@ named `…Api<N>` above the floor (`VibratorApi26`, `VibratorApi33`): `jni` look
 a binding when the binding is first used, so one binding holding a newer member would fail as a
 whole on an older device, where each type fails alone, with an error, as the hand-written
 call of its member did. `haptics::android`, `clipboard::android`, `preferences::android`,
-`display::android`, `window::android`, `input::android` and `text::android` call the SDK through
-them; the other Android files still write descriptors by hand
+`display::android`, `window::android`, `input::android`, `text::android`, `http::android` and
+`owner/android/`'s `launch`, `java_host`, `java_view` and `result_bridge` call the SDK through
+them. What those files still write by hand (`jni_str!`, `jni_sig!`) goes to FLUI's own Java
+classes (`FluiView`, `FluiHost`, `FluiActivity`), which are not in `android.jar`; `drag::android`
+calls only `FluiView` and the class of a `String` array. `accessibility::android` still writes
+the SDK calls of its window-state event (`AccessibilityEvent`, `View.getParent`,
+`ViewParent.requestSendAccessibilityEvent`) by hand: it runs on jni 0.21, the version
+`accesskit_android` is built on, and the generated bindings are jni 0.22. `flui-system`'s Android
+providers still write SDK descriptors by hand
 ([gaps](../../docs/gaps.md#jni-calls-are-hand-written-signature-strings)).
 
 ### Android's Java side is `FluiActivity`, its queue and `FluiView`, in the APK

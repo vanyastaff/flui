@@ -18,11 +18,13 @@ use flui_platform::http::{
     HeaderName, HeaderValue, Headers, HttpAuthority, HttpClient, HttpError, HttpFuture,
     HttpRequest, HttpResponse, StatusCode,
 };
-use jni::objects::{JByteArray, JObject, JString};
+use jni::objects::{JByteArray, JObject};
 use jni::refs::Global;
-use jni::{Env, JValue, JavaVM, jni_sig, jni_str};
+use jni::{Env, JavaVM};
 
 use super::blocking::{Abort, BlockingClient, Connection, Head, Stack};
+use crate::android_sdk::java::io::{Closeable, InputStream};
+use crate::android_sdk::java::net::{HttpURLConnection, URL, URLConnection};
 
 /// How long a connection may take to open, and a read to answer.
 const SOCKET_TIMEOUT_MS: i32 = 30_000;
@@ -148,48 +150,21 @@ impl Stack for UrlConnections {
 /// `new URL(url).openConnection()`, set up for `request` but not connected.
 fn open(env: &mut Env<'_>, request: &HttpRequest) -> jni::errors::Result<Global<JObject<'static>>> {
     let url = env.new_string(request.url.as_str())?;
-    let url = env.new_object(
-        jni_str!("java/net/URL"),
-        jni_sig!("(Ljava/lang/String;)V"),
-        &[JValue::Object(&url)],
-    )?;
-    let connection = env
-        .call_method(
-            &url,
-            jni_str!("openConnection"),
-            jni_sig!("()Ljava/net/URLConnection;"),
-            &[],
-        )?
-        .l()?;
+    let url = URL::new(env, &url)?;
+    let connection = url.open_connection(env)?;
     let method = env.new_string(request.method.as_str())?;
-    env.call_method(
-        &connection,
-        jni_str!("setRequestMethod"),
-        jni_sig!("(Ljava/lang/String;)V"),
-        &[JValue::Object(&method)],
-    )?
-    .v()?;
-    for (setter, value) in [
-        (jni_str!("setConnectTimeout"), SOCKET_TIMEOUT_MS),
-        (jni_str!("setReadTimeout"), SOCKET_TIMEOUT_MS),
-    ] {
-        env.call_method(&connection, setter, jni_sig!("(I)V"), &[JValue::Int(value)])?
-            .v()?;
-    }
+    env.as_cast::<HttpURLConnection<'_>>(&connection)?
+        .set_request_method(env, &method)?;
+    connection.set_connect_timeout(env, SOCKET_TIMEOUT_MS)?;
+    connection.set_read_timeout(env, SOCKET_TIMEOUT_MS)?;
     for (name, value) in request.headers.iter() {
         let name = env.new_string(name.as_str())?;
         // A header value is a byte string: one character per byte.
         let value: String = value.as_bytes().iter().copied().map(char::from).collect();
         let value = env.new_string(value)?;
-        env.call_method(
-            &connection,
-            jni_str!("addRequestProperty"),
-            jni_sig!("(Ljava/lang/String;Ljava/lang/String;)V"),
-            &[JValue::Object(&name), JValue::Object(&value)],
-        )?
-        .v()?;
+        connection.add_request_property(env, &name, &value)?;
     }
-    env.new_global_ref(&connection)
+    env.new_global_ref(AsRef::<JObject<'_>>::as_ref(&connection))
 }
 
 /// One request's `HttpURLConnection`, used from the request's thread.
@@ -241,13 +216,8 @@ impl Connection for UrlConnection {
                 }
                 let array = buffer.as_ref().expect("BUG: the read buffer was just made");
                 let read = env
-                    .call_method(
-                        stream,
-                        jni_str!("read"),
-                        jni_sig!("([B)I"),
-                        &[JValue::Object(array.as_ref())],
-                    )?
-                    .i()?;
+                    .as_cast::<InputStream<'_>>(stream.as_ref())?
+                    .read(env, array)?;
                 // `-1` at the end; never more than the array holds.
                 let Ok(read) = usize::try_from(read) else {
                     return Ok(None);
@@ -271,8 +241,7 @@ impl Drop for UrlConnection {
                 return;
             };
             let closed = self.vm.attach_current_thread(|env| {
-                env.call_method(stream, jni_str!("close"), jni_sig!("()V"), &[])?
-                    .v()
+                env.as_cast::<Closeable<'_>>(stream.as_ref())?.close(env)
             });
             if closed.is_ok() {
                 return;
@@ -300,63 +269,29 @@ fn send(
     connection: &Global<JObject<'static>>,
     request: &HttpRequest,
 ) -> jni::errors::Result<Answered> {
+    let http = env.as_cast::<HttpURLConnection<'_>>(AsRef::<JObject<'_>>::as_ref(connection))?;
+    let url_connection: &URLConnection<'_> = AsRef::<URLConnection<'_>>::as_ref(&*http);
     if !request.body.is_empty() {
-        env.call_method(
-            connection,
-            jni_str!("setDoOutput"),
-            jni_sig!("(Z)V"),
-            &[JValue::Bool(true)],
-        )?
-        .v()?;
+        url_connection.set_do_output(env, true)?;
         let length = i64::try_from(request.body.len()).unwrap_or(i64::MAX);
-        env.call_method(
-            connection,
-            jni_str!("setFixedLengthStreamingMode"),
-            jni_sig!("(J)V"),
-            &[JValue::Long(length)],
-        )?
-        .v()?;
-        let output = env
-            .call_method(
-                connection,
-                jni_str!("getOutputStream"),
-                jni_sig!("()Ljava/io/OutputStream;"),
-                &[],
-            )?
-            .l()?;
+        http.set_fixed_length_streaming_mode(env, length)?;
+        let output = url_connection.get_output_stream(env)?;
         let body = env.byte_array_from_slice(&request.body)?;
-        env.call_method(
-            &output,
-            jni_str!("write"),
-            jni_sig!("([B)V"),
-            &[JValue::Object(&body)],
-        )?
-        .v()?;
-        env.call_method(&output, jni_str!("close"), jni_sig!("()V"), &[])?
-            .v()?;
+        output.write(env, &body)?;
+        AsRef::<Closeable<'_>>::as_ref(&output).close(env)?;
     }
-    let code = env
-        .call_method(
-            connection,
-            jni_str!("getResponseCode"),
-            jni_sig!("()I"),
-            &[],
-        )?
-        .i()?;
-    let headers = read_headers(env, connection)?;
+    let code = http.get_response_code(env)?;
+    let headers = read_headers(env, url_connection)?;
     // A 4xx or 5xx body is the error stream; either may be null.
-    let getter = if code >= 400 {
-        jni_str!("getErrorStream")
+    let stream = if code >= 400 {
+        http.get_error_stream(env)?
     } else {
-        jni_str!("getInputStream")
+        url_connection.get_input_stream(env)?
     };
-    let stream = env
-        .call_method(connection, getter, jni_sig!("()Ljava/io/InputStream;"), &[])?
-        .l()?;
     let stream = if stream.is_null() {
         None
     } else {
-        Some(env.new_global_ref(&stream)?)
+        Some(env.new_global_ref(AsRef::<JObject<'_>>::as_ref(&stream))?)
     };
     let head = u16::try_from(code)
         .map_err(|_| HttpError::Protocol {
@@ -375,34 +310,20 @@ fn send(
 /// The response's headers, in order; the status line (a null key) left out.
 fn read_headers(
     env: &mut Env<'_>,
-    connection: &Global<JObject<'static>>,
+    connection: &URLConnection<'_>,
 ) -> jni::errors::Result<Result<Headers, HttpError>> {
     let mut headers = Headers::new();
     for index in 0..MAX_HEADERS {
-        let key = env
-            .call_method(
-                connection,
-                jni_str!("getHeaderFieldKey"),
-                jni_sig!("(I)Ljava/lang/String;"),
-                &[JValue::Int(index)],
-            )?
-            .l()?;
-        let value = env
-            .call_method(
-                connection,
-                jni_str!("getHeaderField"),
-                jni_sig!("(I)Ljava/lang/String;"),
-                &[JValue::Int(index)],
-            )?
-            .l()?;
+        let key = connection.get_header_field_key(env, index)?;
+        let value = connection.get_header_field(env, index)?;
         if value.is_null() {
             return Ok(Ok(headers));
         }
         if key.is_null() {
             continue;
         }
-        let key = env.cast_local::<JString<'_>>(key)?.try_to_string(env)?;
-        let value = env.cast_local::<JString<'_>>(value)?.try_to_string(env)?;
+        let key = key.try_to_string(env)?;
+        let value = value.try_to_string(env)?;
         // The stack decodes header bytes one character per byte.
         let Ok(value) = value
             .chars()
@@ -440,13 +361,8 @@ struct Disconnect {
 impl Abort for Disconnect {
     fn abort(&self) {
         let disconnected = self.vm.attach_current_thread(|env| {
-            env.call_method(
-                self.connection.as_ref(),
-                jni_str!("disconnect"),
-                jni_sig!("()V"),
-                &[],
-            )?
-            .v()
+            env.as_cast::<HttpURLConnection<'_>>(AsRef::<JObject<'_>>::as_ref(&*self.connection))?
+                .disconnect(env)
         });
         if let Err(error) = disconnected {
             tracing::debug!(
