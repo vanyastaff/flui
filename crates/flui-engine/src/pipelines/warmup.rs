@@ -465,12 +465,21 @@ mod tests {
         set.take_pipeline_builds()
     }
 
+    /// How many times the worker hands a set over while it builds every
+    /// deferred pipeline of it.
+    fn hand_overs_of_a_key_space(set: &PipelineSet, domain: &DeviceDomain) -> usize {
+        set.deferred(domain.device())
+            .len()
+            .div_ceil(super::HAND_OVER_EVERY)
+    }
+
     /// An order for a format's whole key space hands the first set over
     /// before anything else, so the first frame waits only for it, and then
     /// the set grown until nothing is left for a frame to build.
     ///
-    /// Red-check: grow the set before handing the first one over in `work`
-    /// and the first thing the worker hands over is no library.
+    /// Red-check: build the deferred pipelines in `work` before the first
+    /// hand-over and the library handed over first leaves none to first use;
+    /// hand a grown set over only when its list is done and it crosses once.
     #[test]
     fn the_first_set_is_handed_over_before_the_rest_of_the_key_space() {
         let Some((mut warmup, domain)) = warmup_or_skip("warm-up order") else {
@@ -482,6 +491,12 @@ mod tests {
             panic!("the worker hands the library over first");
         };
         assert!(!warmup.owes_library(), "the library is taken");
+        let first = library.set(FORMAT).expect("the library holds the set");
+        let expected = hand_overs_of_a_key_space(first, &domain);
+        assert!(
+            left_to_build(&mut first.clone(), &domain) > 0,
+            "the first hand-over waits for no deferred pipeline"
+        );
         let mut grown = 0;
         loop {
             match warmup.wait() {
@@ -498,7 +513,8 @@ mod tests {
                 None => panic!("the worker runs until it is dropped"),
             }
         }
-        assert!(grown >= 2, "the set crosses back as it grows: {grown}");
+        assert!(expected >= 2, "a key space is several hand-overs long");
+        assert_eq!(grown, expected, "the set crosses back as it grows");
         let mut set = library
             .set(FORMAT)
             .expect("the library holds the set")
@@ -510,7 +526,7 @@ mod tests {
     /// over: the worker builds no second first set.
     ///
     /// Red-check: forget `first_sets` in `work` and the second order hands
-    /// over a set that holds none of the deferred pipelines first.
+    /// a second first set over ahead of the grown ones.
     #[test]
     fn widening_a_formats_scope_grows_the_set_already_handed_over() {
         let Some((mut warmup, domain)) = warmup_or_skip("warm-up widening") else {
@@ -526,6 +542,7 @@ mod tests {
         };
         assert!(matches!(warmup.wait(), Some(Warmed::Settled(1))));
         let mut first = library.set(FORMAT).expect("the set").clone();
+        let expected = hand_overs_of_a_key_space(&first, &domain);
         assert!(
             left_to_build(&mut first, &domain) > 0,
             "a first set leaves pipelines to first use"
@@ -536,9 +553,13 @@ mod tests {
             !warmup.owes(FORMAT),
             "the context holds the format's first set"
         );
+        let mut grown = 0;
         loop {
             match warmup.wait() {
-                Some(Warmed::Set(format, set)) => library.adopt(format, *set),
+                Some(Warmed::Set(format, set)) => {
+                    library.adopt(format, *set);
+                    grown += 1;
+                }
                 Some(Warmed::Settled(orders)) => {
                     assert_eq!(orders, 2);
                     break;
@@ -546,6 +567,10 @@ mod tests {
                 Some(Warmed::Library(_)) | None => panic!("the worker grows the held set"),
             }
         }
+        assert_eq!(
+            grown, expected,
+            "only grown sets cross, no second first set"
+        );
         let mut set = library.set(FORMAT).expect("the set").clone();
         assert_eq!(left_to_build(&mut set, &domain), 0);
     }
