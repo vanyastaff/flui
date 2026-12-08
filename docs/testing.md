@@ -441,8 +441,9 @@ before diagnosing an intermittent leak. This command returns advisory exit code
   without the driver's `x11_desktop::` cases, which main runs; the perf binaries run in
   `perf.yml` on request; `test-nested` runs
   `-p flui -p flui-cli` with `-E 'group(nested-cargo)'` and `test-trybuild`
-  runs `-E 'group(trybuild)'` (ci.yml has the full lines). Beside the perf binaries, nothing is
-  dropped: the three filtersets and `binary(perf)` are the whole suite. A local run
+  runs `-E 'group(trybuild)'` (ci.yml has the full lines). On main nothing is
+  dropped: the three filtersets and `binary(perf)` are the whole suite; a pull request also
+  leaves out `x11_desktop::`. A local run
   that wants the quick loop passes the first filterset alone; one that wants
   the nested tests passes `-E 'group(nested-cargo)'`, or
   `-E 'group(nested-cargo) | group(trybuild)'` for both.

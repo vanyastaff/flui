@@ -661,10 +661,12 @@ jobs:
           cache-on-failure: true
           # The nested jobs keep their own entries: this job's runs never
           # build their nested target dirs.
-          shared-key: workspace-tests-v2
-          # One part saves the entry the four restore: the parts build
-          # different subsets, and the first to finish would win the key.
-          save-if: ${{ github.ref == 'refs/heads/main' && matrix.part == 'workspace-1' }}
+          # The native part builds flui-native with every feature, which the
+          # workspace parts never do, so it keeps an entry of its own. Of
+          # the parts sharing the workspace entry, workspace-1 saves it: the
+          # first part to finish would win the key with a smaller build.
+          shared-key: ${{ matrix.part == 'native' && 'workspace-tests-native-v1' || 'workspace-tests-v2' }}
+          save-if: ${{ github.ref == 'refs/heads/main' && (matrix.part == 'workspace-1' || matrix.part == 'native') }}
 
       - name: Install cargo-nextest
         uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11

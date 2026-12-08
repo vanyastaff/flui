@@ -76,7 +76,8 @@ setup = 'build-hot-reload-fixture'
 # CI's `test` job runs `-E 'not (group(nested-cargo) | group(trybuild) | binary(perf))'`,
 # its `test-nested` job `-E 'group(nested-cargo)'`, its `test-trybuild` job
 # `-E 'group(trybuild)'` and `perf.yml` (on request) `-E 'binary(perf)'`: complements by
-# construction, so no test runs twice or not at all. `test-trybuild` runs the trybuild group in three
+# construction, so no test runs twice, and on main none is left out (a pull request leaves out
+# the driver's `x11_desktop::` cases). `test-trybuild` runs the trybuild group in three
 # shards, whose binaries the job's matrix in .github/workflows/ci.yml lists;
 # together they must equal the group's filter, so a suite added here goes
 # into one shard there. `test-nested` builds only the packages its filter

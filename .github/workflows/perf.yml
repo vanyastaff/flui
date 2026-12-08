@@ -26,6 +26,7 @@ env:
   # job's (ci.yml says why each is set).
   RUSTUP_HOME: ${{ github.workspace }}/../flui-rustup
   CARGO_BUILD_WARNINGS: deny
+  RUSTDOCFLAGS: -D warnings
   CARGO_INCREMENTAL: 0
   CARGO_PROFILE_DEV_DEBUG: line-tables-only
   CARGO_PROFILE_TEST_DEBUG: line-tables-only
@@ -71,7 +72,7 @@ jobs:
           FLUI_PERF_OUT: ${{ runner.temp }}/perf-records
         run: >-
           cargo nextest run --workspace --exclude flui-native --locked --no-fail-fast
-          --lib --bins --tests --features "$TEST_FEATURES" -E 'binary(perf)'
+          --features "$TEST_FEATURES" --test perf
 
       # A record that differs from its file in a cost that fell passed the
       # step above; its diff is printed so a bless follows.
