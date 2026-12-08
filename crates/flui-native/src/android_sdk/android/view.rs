@@ -5,6 +5,44 @@
 use jni::bind_java_type;
 
 bind_java_type! {
+    pub Display => "android.view.Display",
+    type_map = {
+        crate::android_sdk::android::util::DisplayMetrics => "android.util.DisplayMetrics",
+        crate::android_sdk::android::view::DisplayMode => "android.view.Display$Mode",
+    },
+    methods {
+        fn get_display_id() -> jint,
+        fn get_mode() -> crate::android_sdk::android::view::DisplayMode,
+        fn get_name() -> JString,
+        fn get_real_metrics(arg0: crate::android_sdk::android::util::DisplayMetrics),
+        fn get_refresh_rate() -> jfloat,
+        fn get_supported_modes() -> crate::android_sdk::android::view::DisplayMode[],
+    },
+}
+
+bind_java_type! {
+    pub DisplayApi26 => "android.view.Display",
+    methods {
+        fn is_hdr() -> jboolean,
+        fn is_wide_color_gamut() -> jboolean,
+    },
+}
+
+bind_java_type! {
+    pub DisplayApi36 => "android.view.Display",
+    methods {
+        fn get_highest_hdr_sdr_ratio() -> jfloat,
+    },
+}
+
+bind_java_type! {
+    pub DisplayMode => "android.view.Display$Mode",
+    methods {
+        fn get_refresh_rate() -> jfloat,
+    },
+}
+
+bind_java_type! {
     pub View => "android.view.View",
     methods {
         fn perform_haptic_feedback(arg0: jint) -> jboolean,
@@ -14,11 +52,10 @@ bind_java_type! {
 bind_java_type! {
     pub ViewConfiguration => "android.view.ViewConfiguration",
     type_map = {
-        crate::android_sdk::android::content::Context => "android.content.Context",
         crate::android_sdk::android::view::ViewConfiguration => "android.view.ViewConfiguration",
     },
     methods {
-        static fn get(arg0: crate::android_sdk::android::content::Context) -> crate::android_sdk::android::view::ViewConfiguration,
+        static fn get(arg0: "android.content.Context") -> crate::android_sdk::android::view::ViewConfiguration,
         static fn get_double_tap_timeout() -> jint,
         static fn get_long_press_timeout() -> jint,
         fn get_scaled_double_tap_slop() -> jint,
@@ -35,5 +72,19 @@ bind_java_type! {
     },
     methods {
         fn get_decor_view() -> crate::android_sdk::android::view::View,
+    },
+}
+
+bind_java_type! {
+    pub WindowManager => "android.view.WindowManager",
+    methods {
+        fn get_default_display() -> "android.view.Display",
+    },
+}
+
+bind_java_type! {
+    pub WindowManagerApi31 => "android.view.WindowManager",
+    methods {
+        fn is_cross_window_blur_enabled() -> jboolean,
     },
 }

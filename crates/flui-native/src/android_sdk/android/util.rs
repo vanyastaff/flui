@@ -6,7 +6,13 @@ use jni::bind_java_type;
 
 bind_java_type! {
     pub DisplayMetrics => "android.util.DisplayMetrics",
+    constructors {
+        fn new(),
+    },
     fields {
         density: jfloat,
+        density_dpi: jint,
+        height_pixels: jint,
+        width_pixels: jint,
     },
 }

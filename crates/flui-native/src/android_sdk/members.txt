@@ -2,6 +2,7 @@
 # for a method or constructor, `Lpkg/Class;->NAME:type` for a field). `tools/android-sdk-bindings.sh`
 # generates the bindings beside this file from it; a member missing from `android.jar` stops it.
 Landroid/app/Activity;->getWindow()Landroid/view/Window;
+Landroid/app/Activity;->getWindowManager()Landroid/view/WindowManager;
 Landroid/app/UiModeManager;->getContrast()F
 Landroid/content/ClipData$Item;->getText()Ljava/lang/CharSequence;
 Landroid/content/ClipData;->getDescription()Landroid/content/ClipDescription;
@@ -14,8 +15,10 @@ Landroid/content/ClipboardManager;->clearPrimaryClip()V
 Landroid/content/ClipboardManager;->getPrimaryClip()Landroid/content/ClipData;
 Landroid/content/ClipboardManager;->getPrimaryClipDescription()Landroid/content/ClipDescription;
 Landroid/content/ClipboardManager;->setPrimaryClip(Landroid/content/ClipData;)V
+Landroid/content/Context;->DISPLAY_SERVICE:Ljava/lang/String;
 Landroid/content/Context;->checkSelfPermission(Ljava/lang/String;)I
 Landroid/content/Context;->getContentResolver()Landroid/content/ContentResolver;
+Landroid/content/Context;->getDisplay()Landroid/view/Display;
 Landroid/content/Context;->getResources()Landroid/content/res/Resources;
 Landroid/content/Context;->getSystemService(Ljava/lang/String;)Ljava/lang/Object;
 Landroid/content/res/Configuration;->fontWeightAdjustment:I
@@ -24,6 +27,7 @@ Landroid/content/res/Configuration;->locale:Ljava/util/Locale;
 Landroid/content/res/Configuration;->uiMode:I
 Landroid/content/res/Resources;->getConfiguration()Landroid/content/res/Configuration;
 Landroid/content/res/Resources;->getDisplayMetrics()Landroid/util/DisplayMetrics;
+Landroid/hardware/display/DisplayManager;->getDisplays()[Landroid/view/Display;
 Landroid/media/AudioAttributes$Builder;-><init>()V
 Landroid/media/AudioAttributes$Builder;->build()Landroid/media/AudioAttributes;
 Landroid/media/AudioAttributes$Builder;->setUsage(I)Landroid/media/AudioAttributes$Builder;
@@ -53,7 +57,21 @@ Landroid/provider/Settings$Secure;->getInt(Landroid/content/ContentResolver;Ljav
 Landroid/provider/Settings$System;->HAPTIC_FEEDBACK_ENABLED:Ljava/lang/String;
 Landroid/provider/Settings$System;->getInt(Landroid/content/ContentResolver;Ljava/lang/String;I)I
 Landroid/text/format/DateFormat;->is24HourFormat(Landroid/content/Context;)Z
+Landroid/util/DisplayMetrics;-><init>()V
 Landroid/util/DisplayMetrics;->density:F
+Landroid/util/DisplayMetrics;->densityDpi:I
+Landroid/util/DisplayMetrics;->heightPixels:I
+Landroid/util/DisplayMetrics;->widthPixels:I
+Landroid/view/Display$Mode;->getRefreshRate()F
+Landroid/view/Display;->getDisplayId()I
+Landroid/view/Display;->getHighestHdrSdrRatio()F
+Landroid/view/Display;->getMode()Landroid/view/Display$Mode;
+Landroid/view/Display;->getName()Ljava/lang/String;
+Landroid/view/Display;->getRealMetrics(Landroid/util/DisplayMetrics;)V
+Landroid/view/Display;->getRefreshRate()F
+Landroid/view/Display;->getSupportedModes()[Landroid/view/Display$Mode;
+Landroid/view/Display;->isHdr()Z
+Landroid/view/Display;->isWideColorGamut()Z
 Landroid/view/View;->performHapticFeedback(I)Z
 Landroid/view/ViewConfiguration;->get(Landroid/content/Context;)Landroid/view/ViewConfiguration;
 Landroid/view/ViewConfiguration;->getDoubleTapTimeout()I
@@ -63,6 +81,8 @@ Landroid/view/ViewConfiguration;->getScaledMaximumFlingVelocity()I
 Landroid/view/ViewConfiguration;->getScaledMinimumFlingVelocity()I
 Landroid/view/ViewConfiguration;->getScaledTouchSlop()I
 Landroid/view/Window;->getDecorView()Landroid/view/View;
+Landroid/view/WindowManager;->getDefaultDisplay()Landroid/view/Display;
+Landroid/view/WindowManager;->isCrossWindowBlurEnabled()Z
 Ljava/util/Calendar;->getFirstDayOfWeek()I
 Ljava/util/Calendar;->getInstance()Ljava/util/Calendar;
 Ljava/util/Locale;->getDefault()Ljava/util/Locale;
