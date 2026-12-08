@@ -152,6 +152,12 @@ name = "image_network"
 path = "tests/image_network.rs"
 harness = true
 
+# The compiler guards, each pinned by its exact diagnostic (trybuild): a
+# member of nextest's `trybuild` group by its `trybuild_ui::ui_tests` name.
+[[test]]
+name = "compiler_guards"
+path = "tests/compiler_guards.rs"
+
 # The `#[derive(Routable)]` trybuild suite: its own binary, because it runs a
 # nested cargo build (the `trybuild` test group in `.config/nextest.toml`).
 [[test]]
