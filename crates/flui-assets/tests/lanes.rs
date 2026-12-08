@@ -111,8 +111,7 @@ impl Executor for ThreadLanes {
 
 impl Drop for ThreadLanes {
     fn drop(&mut self) {
-        let runtime = self.io.lock().take();
-        if let Some(runtime) = runtime {
+        if let Some(runtime) = self.io.get_mut().take() {
             runtime.shutdown_background();
         }
     }
@@ -120,6 +119,10 @@ impl Drop for ThreadLanes {
 
 /// Lanes that queue what they accept and run it only in
 /// [`run_until_idle`](Self::run_until_idle), on the test's thread.
+///
+/// Its queues are locks although one thread reaches them: `Executor` is
+/// `Send + Sync`, so a lane's state crosses threads by its signature
+/// (ADR-0418 §2).
 #[derive(Default)]
 pub struct QueuedLanes {
     compute: CrossThreadMutex<VecDeque<ComputeJob>>,

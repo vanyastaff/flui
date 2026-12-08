@@ -135,14 +135,13 @@ impl Gate {
         self.decodes.fetch_add(1, Ordering::SeqCst);
         let deadline = Instant::now() + Duration::from_secs(5);
         let mut open = self.open.lock();
-        // The condition decides, not the wait's end: a wait can time out just
-        // as the gate opens, and one can end with no notification at all.
-        while !*open {
-            if self.opened.wait_until(&mut open, deadline) == WaitEnd::TimedOut && !*open {
-                return Err(std::io::Error::other("the gate never opened"));
-            }
+        match self
+            .opened
+            .wait_while_until(&mut open, |open| !*open, deadline)
+        {
+            WaitEnd::Woken => Ok(()),
+            WaitEnd::TimedOut => Err(std::io::Error::other("the gate never opened")),
         }
-        Ok(())
     }
 
     fn open(&self) {
