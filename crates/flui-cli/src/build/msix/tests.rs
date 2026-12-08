@@ -767,8 +767,10 @@ fn without_a_packager_the_plan_is_refused() {
 }
 
 /// Every refusal the project decides is made by the plan, before anything
-/// compiles: a logo that is not a PNG and a directory at `<output>/msix`
-/// the build did not make, which is kept.
+/// compiles, and nothing is staged: a directory at `<output>/msix` the
+/// build did not make, which is kept; a logo that is not a PNG; an asset
+/// directory the build refuses; a URL scheme longer than a protocol's
+/// name; and a signing key on a host without `signtool`.
 #[cfg(unix)]
 #[test]
 fn the_plan_refuses_what_the_project_decides() {
@@ -777,33 +779,75 @@ fn the_plan_refuses_what_the_project_decides() {
     let search = search_in(false, bin.path());
     let project_dir = tempfile::tempdir().expect("a temporary directory");
     let output = tempfile::tempdir().expect("a temporary directory");
-    let plan = |output: &Path| {
+    let plan = |output: &Path, declarations: &Declarations| {
         Plan::try_new(
             declared(&project(project_dir.path(), ""), false, &|_| None),
-            &Declarations::default(),
+            declarations,
             output,
             &search,
         )
     };
-    plan(output.path()).expect("a plan");
+    plan(output.path(), &Declarations::default()).expect("a plan");
 
     let foreign = output.path().join("msix");
     std::fs::create_dir_all(&foreign).expect("a directory");
     std::fs::write(foreign.join("mine.txt"), b"mine").expect("a file of its own");
     assert!(matches!(
-        plan(output.path()),
+        plan(output.path(), &Declarations::default()),
         Err(BuildError::Msix(Error::LayoutNotOurs { .. }))
     ));
     assert!(foreign.join("mine.txt").is_file());
 
-    let other_output = tempfile::tempdir().expect("a temporary directory");
+    let fresh = tempfile::tempdir().expect("a temporary directory");
+    let too_long = Declarations::of_table(
+        "notes",
+        &format!("schema = 3\nurl-schemes = [\"{}\"]\n", "a".repeat(2049)),
+    );
+    assert!(matches!(
+        plan(fresh.path(), &too_long),
+        Err(BuildError::Msix(Error::ProtocolName { .. }))
+    ));
+
     let own = project_logo_dir(project_dir.path());
     std::fs::create_dir_all(&own).expect("the logo directory");
     std::fs::write(own.join("StoreLogo.png"), b"GIF89a").expect("a logo");
     assert!(matches!(
-        plan(other_output.path()),
+        plan(fresh.path(), &Declarations::default()),
         Err(BuildError::Msix(Error::Logo { .. }))
     ));
+    std::fs::remove_file(own.join("StoreLogo.png")).expect("the logo goes");
+
+    // The assets are read from the project's `flui.toml` on disk.
+    std::fs::write(
+        project_dir.path().join("flui.toml"),
+        config("[assets]\ndirectories = [\"missing\"]\n"),
+    )
+    .expect("a flui.toml");
+    let refused = plan(fresh.path(), &Declarations::default());
+    assert!(
+        matches!(&refused, Err(BuildError::InvalidConfig { reason, .. }) if reason.contains("missing")),
+        "{refused:?}"
+    );
+    std::fs::remove_file(project_dir.path().join("flui.toml")).expect("the flui.toml goes");
+
+    // A key on a Windows host whose SDK has `makeappx` but no `signtool`.
+    let sdk = tempfile::tempdir().expect("a temporary directory");
+    stand_in(sdk.path(), "makeappx", "exit 0\n");
+    std::fs::write(project_dir.path().join("key.pfx"), b"pfx").expect("a certificate");
+    let signed = "[signing.windows]\npublisher = \"CN=Example\"\ncertificate = \"key.pfx\"\n";
+    let env = |name: &str| (name == CERTIFICATE_PASSWORD_ENV).then(|| OsString::from("pw"));
+    let refused = Plan::try_new(
+        declared(&project(project_dir.path(), signed), true, &env),
+        &Declarations::default(),
+        fresh.path(),
+        &search_in(true, sdk.path()),
+    );
+    assert!(
+        matches!(refused, Err(BuildError::Msix(Error::NoSigntool))),
+        "{refused:?}"
+    );
+
+    assert!(!fresh.path().join("msix").exists());
 }
 
 /// On a Windows host `makeappx` is found in the highest Windows SDK that
@@ -1071,10 +1115,77 @@ fn a_failed_tool_keeps_the_earlier_package() {
     }
 }
 
+/// A package `signtool` signed is reported signed, and moved over the
+/// final name like an unsigned one.
+#[cfg(unix)]
+#[test]
+fn a_package_signtool_signed_is_reported_signed() {
+    let bin = tempfile::tempdir().expect("a temporary directory");
+    stand_in(bin.path(), "makeappx", &packing_body("/p"));
+    stand_in(bin.path(), "signtool", "exit 0\n");
+    let project_dir = tempfile::tempdir().expect("a temporary directory");
+    let executable = project_dir.path().join("notes.exe");
+    std::fs::write(&executable, b"MZ").expect("the executable");
+    std::fs::write(project_dir.path().join("key.pfx"), b"pfx").expect("a certificate");
+    let signed = "[signing.windows]\npublisher = \"CN=Example\"\ncertificate = \"key.pfx\"\n";
+    let env = |name: &str| (name == CERTIFICATE_PASSWORD_ENV).then(|| OsString::from("pw"));
+    let output = tempfile::tempdir().expect("a temporary directory");
+    let plan = Plan::try_new(
+        declared(&project(project_dir.path(), signed), true, &env),
+        &Declarations::default(),
+        output.path(),
+        &search_in(true, bin.path()),
+    )
+    .expect("a plan");
+    let package = retrying_busy(|| plan.package(&executable)).expect("the package");
+    assert!(package.signed);
+    assert_eq!(
+        package.path,
+        output.path().join("com.example.my-notes_1.4.2.0_x64.msix")
+    );
+    assert!(package.path.is_file());
+}
+
+/// A packager that exits with success but writes no package is a failure
+/// of its own, naming where the package was to be.
+#[cfg(unix)]
+#[test]
+fn a_packager_that_writes_nothing_is_refused() {
+    let bin = tempfile::tempdir().expect("a temporary directory");
+    stand_in(bin.path(), "makemsix", "exit 0\n");
+    let project_dir = tempfile::tempdir().expect("a temporary directory");
+    let executable = project_dir.path().join("notes.exe");
+    std::fs::write(&executable, b"MZ").expect("the executable");
+    let output = tempfile::tempdir().expect("a temporary directory");
+    let plan = Plan::try_new(
+        declared(&project(project_dir.path(), ""), false, &|_| None),
+        &Declarations::default(),
+        output.path(),
+        &search_in(false, bin.path()),
+    )
+    .expect("a plan");
+    let failed = retrying_busy(|| plan.package(&executable));
+    assert!(
+        matches!(
+            &failed,
+            Err(BuildError::CommandFailed { exit_code: 0, stderr, .. })
+                if stderr.contains("wrote no package")
+        ),
+        "{failed:?}"
+    );
+    assert!(
+        !output
+            .path()
+            .join("com.example.my-notes_1.4.2.0_x64.msix")
+            .exists()
+    );
+}
+
 /// `signtool` is given `sign /fd SHA256`, the time-stamp server when one is
 /// named (`/tr <url> /td SHA256`), the key (`/f <pfx> /p <password>` or
 /// `/sha1 <thumbprint>`) and the package; the command a message shows, and
-/// what a failing `signtool` printed, never hold the password.
+/// what a failing `signtool` printed on stderr or stdout, never hold the
+/// password, however often it was echoed.
 #[cfg(unix)]
 #[test]
 fn signtool_is_given_the_key_and_the_time_stamp() {
@@ -1162,6 +1273,25 @@ fn signtool_is_given_the_key_and_the_time_stamp() {
         "{command}\n{stderr}"
     );
     assert!(command.contains(&format!("/p %{CERTIFICATE_PASSWORD_ENV}%")));
+
+    // A tool that echoes the password twice on stdout has both cut.
+    let echoing_twice = stand_in(
+        dir.path(),
+        "signtool-echoing",
+        "echo \"refused: $* and again $*\"\nexit 1\n",
+    );
+    let failed = retrying_busy(|| {
+        super::tools::sign(
+            &echoing_twice,
+            &signer("[signing.windows]\npublisher = \"CN=Example\"\ncertificate = \"key.pfx\"\n"),
+            &package,
+        )
+    });
+    let Err(BuildError::CommandFailed { stderr, .. }) = failed else {
+        panic!("signtool failed: {failed:?}");
+    };
+    assert!(!stderr.contains(password), "{stderr}");
+    assert_eq!(stderr.matches("<password>").count(), 2, "{stderr}");
 }
 
 /// A key is used only with the publisher it was issued to, on a Windows
