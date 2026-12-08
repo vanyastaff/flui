@@ -28,6 +28,7 @@ use flui_foundation::geometry::{
 };
 use flui_platform::MAX_SURFACE_EXTENT;
 
+use super::configure::protocol_extent;
 use crate::display::scale::{RefusedScale, ScaleStreak};
 use crate::host::ScreenBounds;
 use crate::owner::linux::wayland::outputs::OnOutputs;
@@ -133,10 +134,10 @@ pub(crate) struct FractionalScale {
 /// nothing drawn until a configure gives a size a surface can have. A side
 /// that the scale would round below one device pixel (a window far longer
 /// than it is wide, lowered to fit) is drawn one pixel across, so the
-/// window still draws. At a fraction the compositor named, a content of
-/// whole logical pixels is sized as the protocol sizes a buffer:
-/// `logical × numerator / 120` rounded half away from zero, in integers,
-/// where the product in `f64` can fall a hair short of the half.
+/// window still draws. At a fraction the compositor named, the buffer is
+/// sized as the protocol sizes it from the surface size the viewport is
+/// given: `surface × numerator / 120` rounded half away from zero, in
+/// integers, where the product in `f64` can fall a hair short of the half.
 pub(crate) fn metrics(content: Size<f64>, scale: BufferScale) -> Option<WindowMetrics> {
     let least = 1.0 / scale.get();
     let side = |logical: f64| {
@@ -161,17 +162,17 @@ pub(crate) fn metrics(content: Size<f64>, scale: BufferScale) -> Option<WindowMe
     (fits(physical.width) && fits(physical.height)).then_some(metrics)
 }
 
-/// `logical` surface pixels in buffer pixels at `per_120` over 120, rounded
-/// half away from zero as `wp_fractional_scale_v1` asks. `None` for a side
-/// that is not a whole number of pixels from one to `i32::MAX`, or whose
-/// buffer side `i32` does not hold.
+/// The buffer side of a surface side of `logical` pixels at `per_120` over
+/// 120, as `wp_fractional_scale_v1` sizes it: the surface side the viewport
+/// is given ([`protocol_extent`]) times the numerator over 120, rounded half
+/// away from zero, in integers. `None` where that surface side is no pixel
+/// or the buffer side passes `i32`.
 fn fraction_extent(logical: f64, per_120: u32) -> Option<i32> {
-    if !((1.0..=f64::from(i32::MAX)).contains(&logical) && logical.fract() == 0.0) {
-        return None;
-    }
+    let surface = u64::try_from(protocol_extent(logical))
+        .ok()
+        .filter(|&side| side >= 1)?;
     // A side below 2^31 times a numerator below 2^32 is below 2^63.
-    let product = (logical as u64) * u64::from(per_120);
-    i32::try_from((product + 60) / 120).ok()
+    i32::try_from((surface * u64::from(per_120) + 60) / 120).ok()
 }
 
 /// One scale the compositor tells a window after it opens, kept by the hosts'
@@ -229,6 +230,7 @@ impl ToldScale<u32> {
             .map(|(per_120, ratio)| FractionalScale { per_120, ratio })
     }
 }
+
 /// What the compositor said of the scale a surface is drawn at, each a ratio
 /// a screen can have by its type, and the outputs the surface is on.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -474,6 +476,23 @@ mod tests {
                 138,
                 (50.0, 20.0),
                 Some((58, 23, 1.15)),
+            ),
+            (
+                // The surface the viewport is given is 50 × 20; the buffer
+                // is sized from it, not from 49.6 × 1.15 (57.04).
+                "a buffer sized from the surface side the viewport is given",
+                true,
+                138,
+                (49.6, 20.0),
+                Some((58, 23, 1.15)),
+            ),
+            (
+                // 179 / 120 is 1.49...: a hair under the half stays down.
+                "a product under the half rounds down",
+                true,
+                179,
+                (1.0, 1.0),
+                Some((1, 1, 179.0 / 120.0)),
             ),
             (
                 "the widest content at the largest scale",
