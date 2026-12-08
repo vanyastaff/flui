@@ -521,7 +521,7 @@ impl RenderView for RawImage {
         // a caller can reserve space for a not-yet-loaded image — so the
         // widget layer drives that dimension explicitly rather than
         // inheriting a size from an image it is no longer showing.
-        impact |= render.set_intrinsic_size(match &self.image {
+        impact |= render.set_source_size(match &self.image {
             Some(decoded) => decoded.size(),
             None => Size::ZERO,
         });

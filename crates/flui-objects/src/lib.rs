@@ -24,7 +24,7 @@
 //!   region, hit slop, content shape, input region, interactive, press pass-through, offstage,
 //!   metadata)
 //! - `text` — [`RenderEditable`], [`RenderIcon`], [`RenderParagraph`]
-//! - `image` — [`RenderImage`], [`RenderTexture`]
+//! - `image`: [`RenderImage`] and the [`DisplayDemand`] its layout writes, [`RenderTexture`]
 //! - `sliver` — the `RenderSliver*` objects other than [`RenderSliverSubtreeAnchor`], and
 //!   [`RenderViewport`] and [`RenderShrinkWrappingViewport`] (the Box viewports that drive them)
 //!
@@ -114,7 +114,7 @@ pub use text::{
 };
 
 // --- flat re-exports (image) ---
-pub use image::{RenderImage, RenderTexture};
+pub use image::{DisplayDemand, RenderImage, RenderTexture};
 
 // --- flat re-exports (sliver) ---
 pub use sliver::{
