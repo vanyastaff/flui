@@ -98,7 +98,7 @@ const DEFAULT_DIRTY_CHANNEL_CAPACITY: usize = 256;
 /// - Stores the root render object
 /// - Tracks dirty nodes needing layout/paint/semantics
 /// - Coordinates phase work through the passes it lends ([`FramePass`])
-/// - Holds the layer tree produced by the most recent paint phase
+/// - Writes repaint-boundary patches into the retained scene through a [`SceneWriter`](flui_layer::SceneWriter)
 ///
 /// # Phase ordering
 ///

@@ -1,11 +1,11 @@
 //! GPU readback and wide-gamut precision tests for Display P3, `LinearRgba`,
 //! and `Rgba16Float` headless capture.
 
-use flui_foundation::geometry::{Offset, Rect};
+use flui_foundation::geometry::{Offset, RRect, Rect};
 use flui_layer::SceneBuilder;
 use flui_painting::{
     Canvas,
-    paint::{Paint, Shader},
+    paint::{BlendMode, Clip, ClipOp, Paint, Shader},
     styling::{Color, LinearRgba},
 };
 
@@ -57,4 +57,72 @@ fn display_p3_linear_rgba_and_rgba16f_capture_preserve_precision() {
         p_a > 0.0 && p_b > p_a && p_c > p_b && p_c < (2.5 / 255.0),
         "Rgba16Float ramp preserves sub-LSB monotonic float steps: {p_a} < {p_b} < {p_c}"
     );
+}
+
+#[test]
+fn rgba16f_plus_blend_under_antialias_clip_preserves_hdr_sum_above_one() {
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+
+    let backdrop = Color::rgba(192, 128, 64, 255);
+    let foreground = Color::rgba(192, 200, 64, 255);
+
+    let mut builder = SceneBuilder::new();
+    let mut canvas = Canvas::new();
+    canvas.draw_rect(
+        Rect::from_xywh(0.0, 0.0, 16.0, 16.0),
+        &Paint::fill(backdrop),
+    );
+    canvas.save();
+    canvas.clip_rrect_with(
+        RRect::from_rect_circular(Rect::from_xywh(2.0, 2.0, 12.0, 12.0), 3.0),
+        ClipOp::Intersect,
+        Clip::AntiAlias,
+    );
+    canvas.save_layer(
+        Some(Rect::from_xywh(2.0, 2.0, 12.0, 12.0)),
+        &Paint::fill(Color::WHITE).with_blend_mode(BlendMode::Plus),
+    );
+    canvas.draw_rect(
+        Rect::from_xywh(2.0, 2.0, 12.0, 12.0),
+        &Paint::fill(foreground),
+    );
+    canvas.restore();
+    canvas.restore();
+    builder.add_picture(canvas.finish());
+    let scene = builder.build();
+
+    let hdr = renderer
+        .render_scene_rgba16f(&scene, (16, 16))
+        .expect("Rgba16Float Plus under AA clip renders");
+    let center = hdr[(8 * 16 + 8) as usize];
+    let outside = hdr[0];
+
+    let expected_r = 384.0_f32 / 255.0;
+    let expected_g = 328.0_f32 / 255.0;
+    let expected_b = 128.0_f32 / 255.0;
+    assert!(
+        (center[0] - expected_r).abs() < 1e-3
+            && (center[1] - expected_g).abs() < 1e-3
+            && (center[2] - expected_b).abs() < 1e-3
+            && (center[3] - 1.0).abs() < 1e-3,
+        "HDR Plus under AA clip must preserve unclamped RGB > 1.0: got {center:?}, expected [{expected_r}, {expected_g}, {expected_b}, 1.0]"
+    );
+    assert!(
+        (outside[0] - 192.0 / 255.0).abs() < 1e-3
+            && (outside[1] - 128.0 / 255.0).abs() < 1e-3
+            && (outside[2] - 64.0 / 255.0).abs() < 1e-3
+            && (outside[3] - 1.0).abs() < 1e-3,
+        "outside AA clip must keep backdrop untouched: {outside:?}"
+    );
+
+    let sdr = renderer
+        .render_scene(&scene, (16, 16))
+        .expect("SDR Plus under AA clip renders");
+    let sdr_idx = (8 * 16 + 8) * 4;
+    assert_eq!(sdr[sdr_idx], 255);
+    assert_eq!(sdr[sdr_idx + 1], 255);
+    assert!(sdr[sdr_idx + 2].abs_diff(128) <= 1);
+    assert_eq!(sdr[sdr_idx + 3], 255);
 }

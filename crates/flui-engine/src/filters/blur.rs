@@ -264,7 +264,7 @@ pub(crate) fn apply_blur(
             encoder,
         );
     }
-    transients.release();
+    transients.release(pool);
 
     v_tex
 }
@@ -449,7 +449,7 @@ fn apply_dual_kawase_pyramid(
             encoder,
         );
     }
-    transients.release();
+    transients.release(pool);
 
     out_tex
 }

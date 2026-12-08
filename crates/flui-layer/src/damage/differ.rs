@@ -12,7 +12,7 @@ use flui_painting::paint::ImageFilter;
 use super::DamageMode;
 use super::closure::{Closure, Closures, close_over, filter_closure, is_projective};
 use crate::{
-    ContentToken, DamageRect, DamageRegion, FullReason, Layer, LayerTree, Region, ResyncReason,
+    ContentToken, DamageRect, DamageRegion, FullReason, Layer, Region, ResyncReason, StampedTree,
     resolve_follower_transform,
 };
 
@@ -26,10 +26,9 @@ use crate::{
 /// region), or kept with a different token or placement (both), or kept but
 /// painted in a different order relative to the other kept boundaries (both:
 /// every kept boundary outside the longest run still in its old order).
-/// Content that cannot be vouched for by a token — textures (a texture layer
-/// or a picture's texture draw), platform views, live canvases, performance
-/// overlays and anything under a follower — is damaged on every frame at its
-/// old and new positions. The damage then closes over the
+/// Content that cannot be vouched for by a token, such as a picture's
+/// external-texture draws or anything under a follower, is damaged on every
+/// frame at its old and new positions. The damage then closes over the
 /// [`read_closure`](super::closure::read_closure) of every effect of the
 /// current frame, and the backdrop groups of both, with [`close_over`]: a
 /// filter whose reads or writes meet it takes both, to a fixed point, a group
@@ -91,10 +90,9 @@ impl LayerDiffer {
             .map_or(0, |frame| frame.boundaries.len())
     }
 
-    /// The damage of `tree` (a version compares as its flattened tree) against
-    /// the tree this differ saw last, on a
-    /// surface of `surface` physical pixels `(width, height)`.
-    pub fn diff(&mut self, tree: &LayerTree, surface: (u32, u32)) -> DamageRegion {
+    /// The damage of `tree` against the stamped tree this differ saw last, on
+    /// a surface of `surface` physical pixels `(width, height)`.
+    pub fn diff(&mut self, tree: &StampedTree, surface: (u32, u32)) -> DamageRegion {
         let DamageMode::On { full_above } = self.mode else {
             self.previous = None;
             return DamageRegion::Full(FullReason::DamageOff);
@@ -189,7 +187,7 @@ struct Ctx {
 impl Frame {
     /// Walks `tree` once; `None` when its boundaries cannot be paired with
     /// another frame's (an unstamped root, or one boundary stamped twice).
-    fn capture(tree: &LayerTree, surface: (u32, u32)) -> Option<Self> {
+    fn capture(tree: &StampedTree, surface: (u32, u32)) -> Option<Self> {
         let root = tree.get(tree.root())?.render_id()?;
         let full = Rect::from_ltrb(0.0, 0.0, f64::from(surface.0), f64::from(surface.1));
         let mut frame = Self {
@@ -281,7 +279,7 @@ impl Frame {
                 });
             }
 
-            if let Some(stamp) = node.boundary() {
+            if let Some(stamp) = tree.stamp(id) {
                 let render_id = stamp.render_id();
                 if frame.boundaries.contains_key(&render_id) {
                     return None;

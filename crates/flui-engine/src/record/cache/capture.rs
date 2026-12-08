@@ -1,0 +1,816 @@
+//! Capturing a chunk's slice of a [`DrawSegment`] into an immutable
+//! [`ChunkRecording`].
+
+use crate::record::command_ir::{
+    CachedImageDraw, DrawRun, DrawSegment, GradientRun, RecordedRun, ScissorRegion,
+    TessellatedBatch,
+};
+use crate::record::effects::GradientStop;
+use crate::record::instancing::{
+    ArcInstance, CircleInstance, GlyphInstance, LinearGradientInstance, RadialGradientInstance,
+    RectInstance, ShadowInstance, SweepGradientInstance,
+};
+use crate::record::pixel_shift::{GridExtent, PixelOrigin};
+use crate::record::state_stack::ResolvedClip;
+use crate::record::vertex::Vertex;
+
+/// An arena's length where a chunk began, and the extent of its last
+/// element, which the chunk's first draw may have grown in place: a region's
+/// or gradient run's instance count, a run's range end, a tessellated
+/// batch's index count.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Tail {
+    pub(super) len: usize,
+    pub(super) extent: Option<usize>,
+}
+
+/// Where a chunk's recording began in a segment.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct SegmentMark {
+    pub(super) rects: usize,
+    pub(super) circles: usize,
+    pub(super) arcs: usize,
+    pub(super) shadows: usize,
+    pub(super) linear_gradients: usize,
+    pub(super) radial_gradients: usize,
+    pub(super) sweep_gradients: usize,
+    pub(super) glyphs: usize,
+    pub(super) stops: usize,
+    pub(super) mesh_vertices: usize,
+    pub(super) mesh_indices: usize,
+    pub(super) vertices: usize,
+    pub(super) indices: usize,
+    pub(super) tess_batches: Tail,
+    pub(super) glyph_scissors: Tail,
+    pub(super) rect_scissors: Tail,
+    pub(super) circle_scissors: Tail,
+    pub(super) arc_scissors: Tail,
+    pub(super) shadow_scissors: Tail,
+    pub(super) linear_gradient_runs: Tail,
+    pub(super) radial_gradient_runs: Tail,
+    pub(super) sweep_gradient_runs: Tail,
+    pub(super) cached_images: usize,
+    pub(super) external_images: usize,
+    pub(super) runs: Tail,
+}
+
+/// One chunk's slice of a segment, every range relative to where it began.
+#[derive(Debug)]
+pub(crate) struct ChunkRecording {
+    pub(super) rects: Vec<RectInstance>,
+    pub(super) circles: Vec<CircleInstance>,
+    pub(super) arcs: Vec<ArcInstance>,
+    pub(super) shadows: Vec<ShadowInstance>,
+    pub(super) linear_gradients: Vec<LinearGradientInstance>,
+    pub(super) radial_gradients: Vec<RadialGradientInstance>,
+    pub(super) sweep_gradients: Vec<SweepGradientInstance>,
+    pub(super) glyphs: Vec<GlyphInstance>,
+    pub(super) stops: Vec<GradientStop>,
+    pub(super) mesh_vertices: Vec<[f32; 2]>,
+    pub(super) mesh_indices: Vec<u32>,
+    pub(super) vertices: Vec<Vertex>,
+    pub(super) indices: Vec<u32>,
+    pub(super) tess_batches: Vec<TessellatedBatch>,
+    /// The first batch grew the batch before the chunk instead of starting
+    /// its own, so no run of the chunk names it.
+    pub(super) first_batch_grew: bool,
+    pub(super) glyph_scissors: Vec<ScissorRegion>,
+    pub(super) rect_scissors: Vec<ScissorRegion>,
+    pub(super) circle_scissors: Vec<ScissorRegion>,
+    pub(super) arc_scissors: Vec<ScissorRegion>,
+    pub(super) shadow_scissors: Vec<ScissorRegion>,
+    pub(super) linear_gradient_runs: Vec<GradientRun>,
+    pub(super) radial_gradient_runs: Vec<GradientRun>,
+    pub(super) sweep_gradient_runs: Vec<GradientRun>,
+    pub(super) cached_images: Vec<CachedImageDraw>,
+    pub(super) runs: Vec<DrawRun>,
+    /// The SDF clip every instance and batch was recorded under.
+    pub(super) clip: ResolvedClip,
+    /// The whole device pixels the chunk was recorded at, which every device
+    /// position it holds is relative to.
+    pub(super) origin: PixelOrigin,
+    /// The glyphs the recording placed, which a replay keeps placed.
+    pub(super) glyph_keys: Vec<flui_painting::glyphs::GlyphKey>,
+    /// What the glyphs it holds on the device grid cover, which a splice
+    /// tests against the entry scissor before it tests each glyph; `None`
+    /// when it holds none.
+    pub(super) glyph_extent: Option<GridExtent>,
+    pub(super) bytes: usize,
+}
+
+impl ChunkRecording {
+    pub(crate) fn glyph_keys(&self) -> &[flui_painting::glyphs::GlyphKey] {
+        &self.glyph_keys
+    }
+}
+
+/// Where each arena a run's range indexes begins: the segment's lengths at a
+/// mark or at a splice, which a range is made relative to or rebased by.
+#[derive(Clone, Copy)]
+pub(super) struct ArenaBases {
+    pub(super) rects: usize,
+    pub(super) circles: usize,
+    pub(super) arcs: usize,
+    pub(super) shadows: usize,
+    pub(super) linear_gradients: usize,
+    pub(super) radial_gradients: usize,
+    pub(super) sweep_gradients: usize,
+    pub(super) tess_batches: usize,
+    pub(super) cached_images: usize,
+    pub(super) external_images: usize,
+    pub(super) glyphs: usize,
+}
+
+impl ArenaBases {
+    /// The base of the arena `run` indexes.
+    pub(super) fn of(&self, run: &DrawRun) -> usize {
+        match run {
+            DrawRun::Rect(_) => self.rects,
+            DrawRun::Circle(_) => self.circles,
+            DrawRun::Arc(_) => self.arcs,
+            DrawRun::Shadow(_) => self.shadows,
+            DrawRun::LinearGradient(_) => self.linear_gradients,
+            DrawRun::RadialGradient(_) => self.radial_gradients,
+            DrawRun::SweepGradient(_) => self.sweep_gradients,
+            DrawRun::Tess(_) => self.tess_batches,
+            DrawRun::CachedImage(_) => self.cached_images,
+            DrawRun::ExternalImage(_) => self.external_images,
+            DrawRun::Glyph(_) => self.glyphs,
+        }
+    }
+}
+
+pub(super) fn range(run: &DrawRun) -> std::ops::Range<usize> {
+    match run {
+        DrawRun::Rect(range)
+        | DrawRun::Circle(range)
+        | DrawRun::Arc(range)
+        | DrawRun::Shadow(range)
+        | DrawRun::LinearGradient(range)
+        | DrawRun::RadialGradient(range)
+        | DrawRun::SweepGradient(range)
+        | DrawRun::Tess(range)
+        | DrawRun::CachedImage(range)
+        | DrawRun::ExternalImage(range)
+        | DrawRun::Glyph(range) => range.clone(),
+    }
+}
+
+pub(super) fn with_range(run: &DrawRun, range: std::ops::Range<usize>) -> DrawRun {
+    match run {
+        DrawRun::Rect(_) => DrawRun::Rect(range),
+        DrawRun::Circle(_) => DrawRun::Circle(range),
+        DrawRun::Arc(_) => DrawRun::Arc(range),
+        DrawRun::Shadow(_) => DrawRun::Shadow(range),
+        DrawRun::LinearGradient(_) => DrawRun::LinearGradient(range),
+        DrawRun::RadialGradient(_) => DrawRun::RadialGradient(range),
+        DrawRun::SweepGradient(_) => DrawRun::SweepGradient(range),
+        DrawRun::Tess(_) => DrawRun::Tess(range),
+        DrawRun::CachedImage(_) => DrawRun::CachedImage(range),
+        DrawRun::ExternalImage(_) => DrawRun::ExternalImage(range),
+        DrawRun::Glyph(_) => DrawRun::Glyph(range),
+    }
+}
+
+/// `range` moved down by `base`; `None` when it reaches below it.
+fn relative(range: std::ops::Range<usize>, base: usize) -> Option<std::ops::Range<usize>> {
+    Some(range.start.checked_sub(base)?..range.end.checked_sub(base)?)
+}
+
+/// Each of `items` through `rebase`, after `first` when there is one, in a
+/// vector of exactly their number: a recording holds no spare room, and an
+/// arena the chunk left alone allocates nothing. `None` when one does not
+/// rebase.
+fn rebased<T, U>(
+    first: Option<U>,
+    items: &[T],
+    rebase: impl Fn(&T) -> Option<U>,
+) -> Option<Vec<U>> {
+    let mut out = Vec::with_capacity(items.len() + usize::from(first.is_some()));
+    out.extend(first);
+    for item in items {
+        out.push(rebase(item)?);
+    }
+    Some(out)
+}
+
+/// What the chunk's first draw did to the last element before the mark.
+#[derive(Clone, Copy)]
+enum Growth {
+    /// Left it as it was, or there was none.
+    None,
+    /// Added `count` elements to it, the first at `start`.
+    Grew { start: u32, count: u32 },
+}
+
+/// What the chunk did to `last`, the start and count of the last element
+/// before the mark, which held `extent` there; `None` when it shrank or the
+/// sum overflows.
+fn growth(last: Option<(u32, u32)>, extent: Option<usize>) -> Option<Growth> {
+    let (Some((start, count)), Some(extent)) = (last, extent) else {
+        return Some(Growth::None);
+    };
+    let extent = u32::try_from(extent).ok()?;
+    let grown = count.checked_sub(extent)?;
+    if grown == 0 {
+        return Some(Growth::None);
+    }
+    Some(Growth::Grew {
+        start: start.checked_add(extent)?,
+        count: grown,
+    })
+}
+
+/// A region tail's elements from the mark on, the growth of the element
+/// before it first, each `start` relative to the instance arena's `mark`.
+fn capture_regions(
+    regions: &[ScissorRegion],
+    tail: Tail,
+    mark: usize,
+) -> Option<Vec<ScissorRegion>> {
+    let mark = u32::try_from(mark).ok()?;
+    let fresh = regions.get(tail.len..)?;
+    let last = match tail.len.checked_sub(1) {
+        Some(last) => Some(regions.get(last)?),
+        None => None,
+    };
+    let grown = match growth(last.map(|last| (last.start, last.count)), tail.extent)? {
+        Growth::Grew { start, count } => Some(ScissorRegion {
+            scissor: last?.scissor,
+            start: start.checked_sub(mark)?,
+            count,
+        }),
+        Growth::None => None,
+    };
+    rebased(grown, fresh, |region| {
+        Some(ScissorRegion {
+            scissor: region.scissor,
+            start: region.start.checked_sub(mark)?,
+            count: region.count,
+        })
+    })
+}
+
+/// [`capture_regions`] for gradient runs, whose mesh ranges are relative to
+/// the mesh index arena's `mesh_mark` too.
+fn capture_gradient_runs(
+    runs: &[GradientRun],
+    tail: Tail,
+    mark: usize,
+    mesh_mark: usize,
+) -> Option<Vec<GradientRun>> {
+    let mark = u32::try_from(mark).ok()?;
+    let mesh_mark = u32::try_from(mesh_mark).ok()?;
+    let fresh = runs.get(tail.len..)?;
+    let last = match tail.len.checked_sub(1) {
+        Some(last) => Some(runs.get(last)?),
+        None => None,
+    };
+    let grown = match growth(last.map(|last| (last.start, last.count)), tail.extent)? {
+        Growth::Grew { start, count } => {
+            let last = last?;
+            Some(GradientRun {
+                scissor: last.scissor,
+                blend: last.blend,
+                start: start.checked_sub(mark)?,
+                count,
+                mesh: None,
+            })
+        }
+        Growth::None => None,
+    };
+    rebased(grown, fresh, |run| {
+        let mesh = match &run.mesh {
+            Some(mesh) => {
+                Some(mesh.start.checked_sub(mesh_mark)?..mesh.end.checked_sub(mesh_mark)?)
+            }
+            None => None,
+        };
+        Some(GradientRun {
+            scissor: run.scissor,
+            blend: run.blend,
+            start: run.start.checked_sub(mark)?,
+            count: run.count,
+            mesh,
+        })
+    })
+}
+
+fn region_tail(regions: &[ScissorRegion]) -> Tail {
+    Tail {
+        len: regions.len(),
+        extent: regions.last().map(|region| region.count as usize),
+    }
+}
+
+fn gradient_tail(runs: &[GradientRun]) -> Tail {
+    Tail {
+        len: runs.len(),
+        extent: runs.last().map(|run| run.count as usize),
+    }
+}
+
+impl DrawSegment {
+    /// Where a chunk recorded from now on begins.
+    pub(crate) fn mark(&self) -> SegmentMark {
+        // Every arena, so a new one fails to compile until it is mirrored
+        // here, in `capture_since` and in `splice`.
+        let Self {
+            budget: _,
+            rect_batch,
+            circle_batch,
+            arc_batch,
+            shadow_batch,
+            linear_gradient_batch,
+            radial_gradient_batch,
+            sweep_gradient_batch,
+            current_gradient_stops,
+            gradient_mesh_vertices,
+            gradient_mesh_indices,
+            vertices,
+            indices,
+            tess_batches,
+            glyph_batch,
+            glyph_scissors,
+            rect_scissors,
+            circle_scissors,
+            arc_scissors,
+            shadow_scissors,
+            linear_gradient_runs,
+            radial_gradient_runs,
+            sweep_gradient_runs,
+            cached_images,
+            external_images,
+            attachment_to_root: _,
+            clip_table: _,
+            runs,
+            record_error: _,
+        } = self;
+        SegmentMark {
+            rects: rect_batch.instances.len(),
+            circles: circle_batch.instances.len(),
+            arcs: arc_batch.instances.len(),
+            shadows: shadow_batch.instances.len(),
+            linear_gradients: linear_gradient_batch.instances.len(),
+            radial_gradients: radial_gradient_batch.instances.len(),
+            sweep_gradients: sweep_gradient_batch.instances.len(),
+            glyphs: glyph_batch.instances.len(),
+            stops: current_gradient_stops.len(),
+            mesh_vertices: gradient_mesh_vertices.len(),
+            mesh_indices: gradient_mesh_indices.len(),
+            vertices: vertices.len(),
+            indices: indices.len(),
+            tess_batches: Tail {
+                len: tess_batches.len(),
+                extent: tess_batches.last().map(|batch| batch.index_count as usize),
+            },
+            glyph_scissors: region_tail(glyph_scissors),
+            rect_scissors: region_tail(rect_scissors),
+            circle_scissors: region_tail(circle_scissors),
+            arc_scissors: region_tail(arc_scissors),
+            shadow_scissors: region_tail(shadow_scissors),
+            linear_gradient_runs: gradient_tail(linear_gradient_runs),
+            radial_gradient_runs: gradient_tail(radial_gradient_runs),
+            sweep_gradient_runs: gradient_tail(sweep_gradient_runs),
+            cached_images: cached_images.len(),
+            external_images: external_images.len(),
+            runs: Tail {
+                len: runs.len(),
+                extent: runs.last().map(|run| range(&run.kind).end),
+            },
+        }
+    }
+
+    /// What was appended since `mark`, recorded under `clip` at `origin` and
+    /// placing `glyph_keys`; `None` when it cannot be replayed alone: an arena
+    /// below its mark (the segment was replaced) or an external image (its
+    /// allocation is leased at recording).
+    pub(crate) fn capture_since(
+        &self,
+        mark: &SegmentMark,
+        clip: ResolvedClip,
+        origin: PixelOrigin,
+        glyph_keys: Vec<flui_painting::glyphs::GlyphKey>,
+    ) -> Option<ChunkRecording> {
+        let Self {
+            budget: _,
+            rect_batch,
+            circle_batch,
+            arc_batch,
+            shadow_batch,
+            linear_gradient_batch,
+            radial_gradient_batch,
+            sweep_gradient_batch,
+            current_gradient_stops,
+            gradient_mesh_vertices,
+            gradient_mesh_indices,
+            vertices,
+            indices,
+            tess_batches,
+            glyph_batch,
+            glyph_scissors,
+            rect_scissors,
+            circle_scissors,
+            arc_scissors,
+            shadow_scissors,
+            linear_gradient_runs,
+            radial_gradient_runs,
+            sweep_gradient_runs,
+            cached_images,
+            external_images,
+            attachment_to_root: _,
+            clip_table: _,
+            runs,
+            record_error: _,
+        } = self;
+        if external_images.len() != mark.external_images {
+            return None;
+        }
+        let stops_mark = u32::try_from(mark.stops).ok()?;
+        let vertex_mark = u32::try_from(mark.vertices).ok()?;
+        let mesh_vertex_mark = u32::try_from(mark.mesh_vertices).ok()?;
+        let index_mark = u32::try_from(mark.indices).ok()?;
+
+        let linear_gradients = rebased(
+            None,
+            linear_gradient_batch
+                .instances
+                .get(mark.linear_gradients..)?,
+            |&instance: &LinearGradientInstance| {
+                let mut instance = instance;
+                instance.stop_offset = instance.stop_offset.checked_sub(stops_mark)?;
+                Some(instance)
+            },
+        )?;
+        let radial_gradients = rebased(
+            None,
+            radial_gradient_batch
+                .instances
+                .get(mark.radial_gradients..)?,
+            |&instance: &RadialGradientInstance| {
+                let mut instance = instance;
+                instance.stop_offset = instance.stop_offset.checked_sub(stops_mark)?;
+                Some(instance)
+            },
+        )?;
+        let sweep_gradients = rebased(
+            None,
+            sweep_gradient_batch.instances.get(mark.sweep_gradients..)?,
+            |&instance: &SweepGradientInstance| {
+                let mut instance = instance;
+                instance.stop_offset = instance.stop_offset.checked_sub(stops_mark)?;
+                Some(instance)
+            },
+        )?;
+        let mesh_indices = rebased(
+            None,
+            gradient_mesh_indices.get(mark.mesh_indices..)?,
+            |index: &u32| index.checked_sub(mesh_vertex_mark),
+        )?;
+        let new_indices = rebased(None, indices.get(mark.indices..)?, |index: &u32| {
+            index.checked_sub(vertex_mark)
+        })?;
+
+        let fresh_batches = tess_batches.get(mark.tess_batches.len..)?;
+        let last_batch = match mark.tess_batches.len.checked_sub(1) {
+            Some(last) => Some(tess_batches.get(last)?),
+            None => None,
+        };
+        let grown_batch = match growth(
+            last_batch.map(|last| (last.index_start, last.index_count)),
+            mark.tess_batches.extent,
+        )? {
+            Growth::Grew { start, count } => Some(TessellatedBatch {
+                index_start: start.checked_sub(index_mark)?,
+                index_count: count,
+                ..last_batch?.clone()
+            }),
+            Growth::None => None,
+        };
+        let first_batch_grew = grown_batch.is_some();
+        let batches = rebased(grown_batch, fresh_batches, |batch: &TessellatedBatch| {
+            Some(TessellatedBatch {
+                index_start: batch.index_start.checked_sub(index_mark)?,
+                ..batch.clone()
+            })
+        })?;
+
+        // Ranges index the recording's own arenas. Its first tessellated
+        // batch is the growth of the batch before the mark when that grew.
+        let bases = ArenaBases {
+            rects: mark.rects,
+            circles: mark.circles,
+            arcs: mark.arcs,
+            shadows: mark.shadows,
+            linear_gradients: mark.linear_gradients,
+            radial_gradients: mark.radial_gradients,
+            sweep_gradients: mark.sweep_gradients,
+            tess_batches: mark.tess_batches.len - usize::from(first_batch_grew),
+            cached_images: mark.cached_images,
+            external_images: mark.external_images,
+            glyphs: mark.glyphs,
+        };
+        let fresh_runs = runs.get(mark.runs.len..)?;
+        let grown_run = match (mark.runs.extent, mark.runs.len.checked_sub(1)) {
+            (Some(end), Some(last)) => {
+                let last = &runs.get(last)?.kind;
+                let now = range(last);
+                if now.end > end {
+                    Some(with_range(last, relative(end..now.end, bases.of(last))?))
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        };
+        let captured_runs = rebased(grown_run, fresh_runs, |run: &RecordedRun| {
+            Some(with_range(
+                &run.kind,
+                relative(range(&run.kind), bases.of(&run.kind))?,
+            ))
+        })?;
+
+        let mut recording = ChunkRecording {
+            rects: rect_batch.instances.get(mark.rects..)?.to_vec(),
+            circles: circle_batch.instances.get(mark.circles..)?.to_vec(),
+            arcs: arc_batch.instances.get(mark.arcs..)?.to_vec(),
+            shadows: shadow_batch.instances.get(mark.shadows..)?.to_vec(),
+            linear_gradients,
+            radial_gradients,
+            sweep_gradients,
+            glyphs: glyph_batch.instances.get(mark.glyphs..)?.to_vec(),
+            stops: current_gradient_stops.get(mark.stops..)?.to_vec(),
+            mesh_vertices: gradient_mesh_vertices.get(mark.mesh_vertices..)?.to_vec(),
+            mesh_indices,
+            vertices: vertices.get(mark.vertices..)?.to_vec(),
+            indices: new_indices,
+            tess_batches: batches,
+            first_batch_grew,
+            glyph_scissors: capture_regions(glyph_scissors, mark.glyph_scissors, mark.glyphs)?,
+            rect_scissors: capture_regions(rect_scissors, mark.rect_scissors, mark.rects)?,
+            circle_scissors: capture_regions(circle_scissors, mark.circle_scissors, mark.circles)?,
+            arc_scissors: capture_regions(arc_scissors, mark.arc_scissors, mark.arcs)?,
+            shadow_scissors: capture_regions(shadow_scissors, mark.shadow_scissors, mark.shadows)?,
+            linear_gradient_runs: capture_gradient_runs(
+                linear_gradient_runs,
+                mark.linear_gradient_runs,
+                mark.linear_gradients,
+                mark.mesh_indices,
+            )?,
+            radial_gradient_runs: capture_gradient_runs(
+                radial_gradient_runs,
+                mark.radial_gradient_runs,
+                mark.radial_gradients,
+                mark.mesh_indices,
+            )?,
+            sweep_gradient_runs: capture_gradient_runs(
+                sweep_gradient_runs,
+                mark.sweep_gradient_runs,
+                mark.sweep_gradients,
+                mark.mesh_indices,
+            )?,
+            cached_images: cached_images.get(mark.cached_images..)?.to_vec(),
+            runs: captured_runs,
+            clip,
+            origin,
+            glyph_keys,
+            glyph_extent: None,
+            bytes: 0,
+        };
+        recording.glyph_extent = grid_extent(&recording.glyphs);
+        shrink_to_fit(&mut recording);
+        recording.bytes = recording_bytes(&recording);
+        Some(recording)
+    }
+}
+
+/// Whether `glyph` is placed on the device grid (an identity linear part
+/// and no origin), the only placement the scissor culls.
+pub(super) fn on_grid(glyph: &GlyphInstance) -> bool {
+    glyph.transform == [1.0, 0.0, 0.0, 1.0] && glyph.origin[0] == 0.0 && glyph.origin[1] == 0.0
+}
+
+/// What the grid glyphs of `glyphs` cover; `None` when there are none.
+fn grid_extent(glyphs: &[GlyphInstance]) -> Option<GridExtent> {
+    let (left, top, right, bottom) = glyphs.iter().filter(|glyph| on_grid(glyph)).fold(
+        None,
+        |extent: Option<(f32, f32, f32, f32)>, glyph| {
+            let [x, y, w, h] = glyph.dst_rect;
+            Some(match extent {
+                None => (x, y, x + w, y + h),
+                Some((left, top, right, bottom)) => {
+                    (left.min(x), top.min(y), right.max(x + w), bottom.max(y + h))
+                }
+            })
+        },
+    )?;
+    Some(GridExtent([left, top, right - left, bottom - top]))
+}
+
+/// What a recording holds, in bytes, for the cache's budget.
+fn recording_bytes(recording: &ChunkRecording) -> usize {
+    // By capacity, which `shrink_to_fit` brings to the length at capture.
+    let ChunkRecording {
+        rects,
+        circles,
+        arcs,
+        shadows,
+        linear_gradients,
+        radial_gradients,
+        sweep_gradients,
+        glyphs,
+        stops,
+        mesh_vertices,
+        mesh_indices,
+        vertices,
+        indices,
+        tess_batches,
+        first_batch_grew: _,
+        glyph_scissors,
+        rect_scissors,
+        circle_scissors,
+        arc_scissors,
+        shadow_scissors,
+        linear_gradient_runs,
+        radial_gradient_runs,
+        sweep_gradient_runs,
+        cached_images,
+        runs,
+        clip: _,
+        origin: _,
+        glyph_keys,
+        glyph_extent: _,
+        bytes: _,
+    } = recording;
+    std::mem::size_of::<ChunkRecording>()
+        + held(rects)
+        + held(circles)
+        + held(arcs)
+        + held(shadows)
+        + held(linear_gradients)
+        + held(radial_gradients)
+        + held(sweep_gradients)
+        + held(glyphs)
+        + held(stops)
+        + held(mesh_vertices)
+        + held(mesh_indices)
+        + held(vertices)
+        + held(indices)
+        + held(tess_batches)
+        + held(glyph_scissors)
+        + held(rect_scissors)
+        + held(circle_scissors)
+        + held(arc_scissors)
+        + held(shadow_scissors)
+        + held(linear_gradient_runs)
+        + held(radial_gradient_runs)
+        + held(sweep_gradient_runs)
+        + held(cached_images)
+        + held(runs)
+        + held(glyph_keys)
+}
+
+/// The bytes `values` holds on the heap.
+fn held<T>(values: &Vec<T>) -> usize {
+    values.capacity().saturating_mul(std::mem::size_of::<T>())
+}
+
+/// Drops the spare capacity of every arena of `recording`.
+fn shrink_to_fit(recording: &mut ChunkRecording) {
+    let ChunkRecording {
+        rects,
+        circles,
+        arcs,
+        shadows,
+        linear_gradients,
+        radial_gradients,
+        sweep_gradients,
+        glyphs,
+        stops,
+        mesh_vertices,
+        mesh_indices,
+        vertices,
+        indices,
+        tess_batches,
+        first_batch_grew: _,
+        glyph_scissors,
+        rect_scissors,
+        circle_scissors,
+        arc_scissors,
+        shadow_scissors,
+        linear_gradient_runs,
+        radial_gradient_runs,
+        sweep_gradient_runs,
+        cached_images,
+        runs,
+        clip: _,
+        origin: _,
+        glyph_keys,
+        glyph_extent: _,
+        bytes: _,
+    } = recording;
+    rects.shrink_to_fit();
+    circles.shrink_to_fit();
+    arcs.shrink_to_fit();
+    shadows.shrink_to_fit();
+    linear_gradients.shrink_to_fit();
+    radial_gradients.shrink_to_fit();
+    sweep_gradients.shrink_to_fit();
+    glyphs.shrink_to_fit();
+    stops.shrink_to_fit();
+    mesh_vertices.shrink_to_fit();
+    mesh_indices.shrink_to_fit();
+    vertices.shrink_to_fit();
+    indices.shrink_to_fit();
+    tess_batches.shrink_to_fit();
+    glyph_scissors.shrink_to_fit();
+    rect_scissors.shrink_to_fit();
+    circle_scissors.shrink_to_fit();
+    arc_scissors.shrink_to_fit();
+    shadow_scissors.shrink_to_fit();
+    linear_gradient_runs.shrink_to_fit();
+    radial_gradient_runs.shrink_to_fit();
+    sweep_gradient_runs.shrink_to_fit();
+    cached_images.shrink_to_fit();
+    runs.shrink_to_fit();
+    glyph_keys.shrink_to_fit();
+}
+
+#[cfg(test)]
+impl DrawSegment {
+    /// The segment's IR as bytes, for a test that compares two recordings:
+    /// the instance arenas as they are uploaded, the other elements by value,
+    /// clip chains by their links' values.
+    pub(crate) fn ir_bytes(&self, out: &mut Vec<u8>) {
+        let Self {
+            budget: _,
+            rect_batch,
+            circle_batch,
+            arc_batch,
+            shadow_batch,
+            linear_gradient_batch,
+            radial_gradient_batch,
+            sweep_gradient_batch,
+            current_gradient_stops,
+            gradient_mesh_vertices,
+            gradient_mesh_indices,
+            vertices,
+            indices,
+            tess_batches,
+            glyph_batch,
+            glyph_scissors,
+            rect_scissors,
+            circle_scissors,
+            arc_scissors,
+            shadow_scissors,
+            linear_gradient_runs,
+            radial_gradient_runs,
+            sweep_gradient_runs,
+            cached_images,
+            external_images,
+            attachment_to_root,
+            clip_table,
+            runs,
+            record_error,
+        } = self;
+        out.extend_from_slice(clip_table.as_bytes());
+        for bytes in [
+            bytemuck::cast_slice::<RectInstance, u8>(&rect_batch.instances),
+            bytemuck::cast_slice(&circle_batch.instances),
+            bytemuck::cast_slice(&arc_batch.instances),
+            bytemuck::cast_slice(&shadow_batch.instances),
+            bytemuck::cast_slice(&linear_gradient_batch.instances),
+            bytemuck::cast_slice(&radial_gradient_batch.instances),
+            bytemuck::cast_slice(&sweep_gradient_batch.instances),
+            bytemuck::cast_slice(&glyph_batch.instances),
+            bytemuck::cast_slice(current_gradient_stops),
+            bytemuck::cast_slice(gradient_mesh_vertices),
+            bytemuck::cast_slice(gradient_mesh_indices),
+            bytemuck::cast_slice(vertices),
+            bytemuck::cast_slice(indices),
+        ] {
+            out.extend_from_slice(&(bytes.len() as u64).to_le_bytes());
+            out.extend_from_slice(bytes);
+        }
+        // By their elements: what a recording charged its budget follows
+        // the arenas' growth, which is not the IR.
+        let text = format!(
+            "{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{}{attachment_to_root:?}{record_error:?}",
+            &tess_batches[..],
+            &glyph_scissors[..],
+            &rect_scissors[..],
+            &circle_scissors[..],
+            &arc_scissors[..],
+            &shadow_scissors[..],
+            &linear_gradient_runs[..],
+            &radial_gradient_runs[..],
+            &sweep_gradient_runs[..],
+            &cached_images[..],
+            external_images.len(),
+        );
+        out.extend_from_slice(text.as_bytes());
+        for run in runs {
+            out.extend_from_slice(format!("{:?}{}", run.kind, run.clip.describe()).as_bytes());
+        }
+    }
+}

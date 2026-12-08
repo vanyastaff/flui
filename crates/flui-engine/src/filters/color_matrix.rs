@@ -38,9 +38,9 @@ mod pipeline;
 /// Apply a 5×4 color matrix to `source_tex`, writing filtered premultiplied
 /// RGBA into a freshly-acquired pooled texture returned to the caller.
 ///
-/// The caller must composite (or otherwise use) the returned texture before
-/// dropping it.  Dropping without compositing is not a correctness error —
-/// the texture returns to the pool — but produces an invisible layer.
+/// The caller composites (or otherwise uses) the returned texture, then hands
+/// it back with `TexturePool::release`: a texture dropped instead is freed,
+/// not pooled, and one never composited leaves the layer invisible.
 ///
 /// ## Parameters
 ///

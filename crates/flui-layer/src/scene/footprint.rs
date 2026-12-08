@@ -6,13 +6,13 @@ use std::cell::Cell;
 use std::cmp::Reverse;
 use std::sync::Arc;
 
+use flui_foundation::SlotSet;
 use flui_foundation::geometry::Rect;
 use smallvec::SmallVec;
 
 use super::content::{BoundaryContent, Bounds, Entry, EntryIndex, LinkRole};
 use super::geometry::{Geometry, Link, Links, Reach, Scope, Watch};
 use super::id::NodeKey;
-use super::owner::SlotMarks;
 use super::table::TableCost;
 use super::version::{Address, VersionInner};
 use crate::damage::closure::{Closure, Closures, close_over};
@@ -22,13 +22,9 @@ use crate::layer::Layer;
 /// What the damage pass reads of the patch.
 pub(crate) struct PatchFacts<'p> {
     /// Every node the patch published or retired, in first-touch order.
-    pub(crate) touched: &'p [NodeKey],
+    pub(crate) touched: &'p SlotSet<NodeKey>,
     /// Every node the patch placed, each once.
-    pub(crate) placed: &'p [NodeKey],
-    /// `touched` as a set.
-    pub(crate) touched_marks: &'p SlotMarks,
-    /// `placed` as a set.
-    pub(crate) placed_marks: &'p SlotMarks,
+    pub(crate) placed: &'p SlotSet<NodeKey>,
     /// A node whose operations leave no footprint: the planted defect the
     /// property test must catch.
     pub(crate) skip: Option<NodeKey>,
@@ -163,7 +159,7 @@ pub(crate) fn patch_damage(
 
     let (old, new) = (Geometry::new(base), Geometry::new(next));
     let mut footprints = Footprints::new(rects);
-    for &key in facts.touched {
+    for &key in facts.touched.as_slice() {
         if Some(key) == facts.skip {
             continue;
         }
@@ -185,7 +181,7 @@ pub(crate) fn patch_damage(
             facts,
         );
     }
-    for &key in facts.placed {
+    for &key in facts.placed.as_slice() {
         if Some(key) == facts.skip {
             continue;
         }
@@ -280,9 +276,7 @@ fn moved_followers(
     if base.links.len() == 0 && next.links.len() == 0 {
         return;
     }
-    let changed = |key: NodeKey| {
-        facts.touched_marks.contains(key.slot()) || facts.placed_marks.contains(key.slot())
-    };
+    let changed = |key: NodeKey| facts.touched.contains(key) || facts.placed.contains(key);
     let watch = Watch {
         resolutions: Cell::new(0),
         changed: &changed,
@@ -292,7 +286,12 @@ fn moved_followers(
         Geometry::watching(base, &watch),
         Geometry::watching(next, &watch),
     );
-    pairs.fill(base, next, facts.touched, &mut cost.pairing_reads);
+    pairs.fill(
+        base,
+        next,
+        facts.touched.as_slice(),
+        &mut cost.pairing_reads,
+    );
     for (_, users) in next.links.iter() {
         for &after in &users.followers {
             let Some(before) = pairs.before(base, next, after) else {
@@ -443,7 +442,7 @@ fn update_bounds(
     exact: &mut Vec<(Reverse<u32>, NodeKey)>,
 ) {
     exact.clear();
-    for &key in facts.touched {
+    for &key in facts.touched.as_slice() {
         if let Some(after) = next.record(key)
             && base
                 .record(key)
@@ -478,7 +477,7 @@ fn update_bounds(
     let grown = exact
         .iter()
         .map(|(_, key)| *key)
-        .chain(facts.placed.iter().copied());
+        .chain(facts.placed.as_slice().iter().copied());
     for key in grown {
         grow_ancestors(next, key, table);
     }
@@ -781,7 +780,7 @@ fn same_chain(
     new: Geometry<'_>,
     facts: &PatchFacts<'_>,
 ) -> bool {
-    if facts.placed_marks.contains(key.slot())
+    if facts.placed.contains(key)
         || after
             .links()
             .iter()
@@ -791,8 +790,8 @@ fn same_chain(
     }
     let mut at = key;
     while let Some(parent) = new.parent(at) {
-        if facts.touched_marks.contains(parent.slot())
-            || facts.placed_marks.contains(parent.slot())
+        if facts.touched.contains(parent)
+            || facts.placed.contains(parent)
             || new.holds_followers(parent)
         {
             return false;

@@ -85,3 +85,6 @@ mod owner_local;
 
 #[path = "os_boundary.rs"]
 mod os_boundary;
+
+// A frame's raster counters sum field by field.
+mod raster_counters;

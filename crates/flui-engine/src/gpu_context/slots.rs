@@ -14,6 +14,7 @@ pub(crate) struct OffscreenSlot {
     pub(crate) texture: Option<wgpu::Texture>,
     pub(crate) format: wgpu::TextureFormat,
     pub(crate) size: (u32, u32),
+    pub(crate) shown: bool,
 }
 
 impl OffscreenSlot {
@@ -34,6 +35,22 @@ impl OffscreenSlot {
 pub(crate) enum ContextSlot {
     Offscreen(OffscreenSlot),
     Window(Box<WindowSlot>),
+}
+
+impl ContextSlot {
+    pub(crate) fn is_shown(&self) -> bool {
+        match self {
+            Self::Offscreen(slot) => slot.shown,
+            Self::Window(slot) => slot.is_shown(),
+        }
+    }
+
+    pub(crate) fn set_shown(&mut self, shown: bool) {
+        match self {
+            Self::Offscreen(slot) => slot.shown = shown,
+            Self::Window(slot) => slot.set_shown(shown),
+        }
+    }
 }
 
 /// The slots of one context, by the index of the id the owner minted.
