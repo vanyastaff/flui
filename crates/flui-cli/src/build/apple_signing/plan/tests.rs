@@ -3,7 +3,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use super::{
-    BundlePlatform, Clock, MAX_PROFILE_BYTES, Mode, Plan, ProfileFile, Request, read_profile,
+    BundlePlatform, Clock, MAX_PROFILE_BYTES, Mode, Plan, ProfileFile, Request, prefixed_platform,
+    read_profile,
 };
 use crate::build::apple_opening::ApplePlatform;
 use crate::build::apple_signing::codesign::{CodeItem, shell_line, sign_args, verify_args};
@@ -685,10 +686,43 @@ fn each_plan_says_what_it_signs() {
         Some(
             "The profile's App ID prefix is PREFIX6789, not the team ABCDE12345: the \
              apple-app-site-association of notes.example.com names the application as \
-             PREFIX6789.com.example.notes, and `flui doctor --domains`, which looks for the \
-             team, reports that entry as another team's"
+             PREFIX6789.com.example.notes, the entry `flui doctor --domains` looks for on a Mac, \
+             where it reads the profile"
         )
     );
+}
+
+/// A plan names the App ID prefix of the profile it decoded, the one
+/// `flui doctor --domains` compares with; a plan whose profile was not
+/// decoded, or that signs without one, names none. The iOS profile names
+/// the prefix of an application built for both platforms.
+#[test]
+fn a_plan_names_the_app_id_prefix_of_its_decoded_profile() {
+    let none = Declarations::default();
+    let full = settings(Some(CERTIFICATE), Some("ABCDE12345"), true, false);
+    let other_prefix = ios_profile("").replace(
+        "<string>ABCDE12345.com.example.notes</string>",
+        "<string>PREFIX6789.com.example.notes</string>",
+    );
+    let prefixed = Host::mac(other_prefix)
+        .resolve(BundlePlatform::Ios, &full, &none, Mode::DryRun)
+        .expect("a plan under another prefix");
+    assert_eq!(prefixed.app_id_prefix(), Some("PREFIX6789"));
+    let undecoded = Host::linux()
+        .resolve(BundlePlatform::Ios, &full, &none, Mode::DryRun)
+        .expect("a dry run off macOS");
+    assert_eq!(undecoded.app_id_prefix(), None);
+    assert_eq!(
+        Plan::unconfigured(BundlePlatform::Ios).app_id_prefix(),
+        None
+    );
+
+    let both = settings(Some(CERTIFICATE), Some("ABCDE12345"), true, true);
+    let mac_only = settings(Some(CERTIFICATE), Some("ABCDE12345"), false, true);
+    let neither = settings(Some(CERTIFICATE), Some("ABCDE12345"), false, false);
+    assert_eq!(prefixed_platform(&both), Some(BundlePlatform::Ios));
+    assert_eq!(prefixed_platform(&mac_only), Some(BundlePlatform::Macos));
+    assert_eq!(prefixed_platform(&neither), None);
 }
 
 /// A dry run lists the profile's decoding before the compile, the places

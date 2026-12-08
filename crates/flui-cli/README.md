@@ -99,7 +99,7 @@ it. Inside the FLUI checkout, generate against the local source instead:
 | `flui format` | `cargo fmt --all` (`--check` exits 4 when unformatted). |
 | `flui clean` | Cargo artifacts and every platform's build output; `--platform <android\|ios\|web\|desktop>` cleans one platform's output instead, and `--deep` adds what platform build tools write in `platforms/`. A directory given to `flui build --output` is yours to clean. |
 | `flui add <capability>` | Link a capability crate (`flui add system`): enables its facade feature, prints the `.plugin(…)` line that registers it and what it declares for the manifests. |
-| `flui doctor` | Environment and project checks with fix hints; `--fix` installs missing `rustup` targets, `--manifest` checks a manifest FLUI does not write, `--domains` fetches what each associated domain serves. |
+| `flui doctor` | Environment and project checks with fix hints; `--fix` installs missing `rustup` targets, `--manifest` checks a manifest FLUI does not write, `--domains` fetches what each associated domain serves, of the member `--package` or `--example` names. |
 | `flui devices` | Desktop, Android (`adb`), iOS simulators and browsers, with the ids `--device` takes. |
 | `flui emulators list|launch` | List and start Android AVDs and iOS simulators. |
 | `flui platform add|remove|list` | Manage the platforms declared in `flui.toml` (`remove --yes` for scripts). |
@@ -549,12 +549,20 @@ Android (`/.well-known/assetlinks.json`) read to verify the application's
 do: one `project.apple-app-site-association` and one `project.assetlinks`
 check per domain, the address in the event's `url`. It is the only network
 `flui doctor` touches, so it runs only when asked. The domains are those of
-the application `flui build` compiles, the member it selects in a workspace.
-When `flui.toml` names `[signing.apple] team`, the Apple file must name the
-application under that team, and a passing check notes that the App ID prefix
-is taken to be the team, not read from the profile; without it the note says
-the team was not compared. The Android certificate fingerprints are not
-compared with the signing key.
+the application `flui build` compiles, read with `cargo metadata` and `cargo
+tree` as the build reads them (which writes `Cargo.lock` when the project has
+none): `--package` and `--example` name the member as they do for `flui
+build`. Without them, in a workspace where no one binary is selectable, every
+member's domains are checked, joined, under a `project.domains` warning.
+
+The Apple file must name the application under the App ID prefix `flui build`
+signs it with. On a Mac, with `ios_profile` (else `macos_profile`) named in
+`[signing.apple]`, that is the profile's prefix, read, decoded and checked as
+`flui build --dry-run` does. Elsewhere, or when that plan is refused, it is
+taken to be `[signing.apple] team`, and each Apple check, passing or failing,
+carries a note saying so; without a team the note says the team was not
+compared. The Android certificate fingerprints are not compared with the
+signing key.
 
 ## Devices and emulators
 

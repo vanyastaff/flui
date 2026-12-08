@@ -320,17 +320,9 @@ enum Commands {
         #[arg(long)]
         universal: bool,
 
-        /// Build a named example instead of the current package's binary.
-        ///
-        /// Needed inside the FLUI source tree, where the runnable entry points
-        /// are examples (`counter`, ...) rather than
-        /// one application package.
-        #[arg(long)]
-        example: Option<String>,
-
-        /// Build a named workspace package's binary.
-        #[arg(long)]
-        package: Option<String>,
+        // `--example` and `--package`, shared with `flui doctor`.
+        #[command(flatten)]
+        unit: commands::build::UnitSelection,
 
         /// iOS and macOS: print how the bundle would be signed (its entitlements,
         /// the commands for the bundle as staged and where its nested code is
@@ -423,6 +415,11 @@ enum Commands {
         /// that they open the application
         #[arg(long)]
         domains: bool,
+
+        // `--example` and `--package` select the member whose domains
+        // `--domains` checks, as `flui build` selects it.
+        #[command(flatten)]
+        unit: commands::build::UnitSelection,
     },
 
     /// List available devices
@@ -933,8 +930,7 @@ fn main() {
             release,
             output,
             universal,
-            example,
-            package,
+            unit,
             library,
             simulator,
             dry_run,
@@ -945,8 +941,7 @@ fn main() {
                 universal,
                 library,
                 simulator,
-                example,
-                package,
+                unit,
                 dry_run,
             },
             output,
@@ -985,6 +980,7 @@ fn main() {
             fix,
             manifests,
             domains,
+            unit,
         } => commands::doctor::execute(commands::doctor::DoctorOptions {
             verbose: doctor_verbose || verbose,
             android,
@@ -993,6 +989,7 @@ fn main() {
             fix,
             manifests,
             domains,
+            unit,
         }),
 
         Commands::Devices { details, platform } => commands::devices::execute(details, platform),

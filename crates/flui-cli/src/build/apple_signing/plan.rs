@@ -391,6 +391,23 @@ impl Plan {
         Ok(plan)
     }
 
+    /// The App ID prefix of the profile this plan decoded, the one its
+    /// entitlements and each domain's `apple-app-site-association` name the
+    /// application under; `None` without a decoded profile.
+    #[must_use]
+    pub(crate) fn app_id_prefix(&self) -> Option<&str> {
+        match &self.signer {
+            Signer::Certificate {
+                profile: Some(profile),
+                ..
+            } => profile
+                .decoded
+                .as_ref()
+                .map(|decoded| decoded.profile.app_id_prefix()),
+            _ => None,
+        }
+    }
+
     /// How a bundle signed by this plan is reported.
     #[must_use]
     pub(crate) fn signing(&self) -> Signature {
@@ -445,8 +462,8 @@ impl Plan {
                     format!(
                         "The profile's App ID prefix is {prefix}, not the team {}: the \
                          apple-app-site-association of {} names the application as \
-                         {prefix}.{bundle_identifier}, and `flui doctor --domains`, which \
-                         looks for the team, reports that entry as another team's",
+                         {prefix}.{bundle_identifier}, the entry `flui doctor --domains` looks \
+                         for on a Mac, where it reads the profile",
                         profile.team,
                         domains.join(", ")
                     )
@@ -897,6 +914,63 @@ impl BundlePlan {
         self.plan
             .remark(&self.bundle.identifier, &self.declarations)
     }
+}
+
+/// The App ID prefix of a decoded profile, with the `[signing.apple]` key
+/// that names the profile.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ProfilePrefix {
+    /// `ios_profile` or `macos_profile`.
+    pub(crate) key: &'static str,
+    /// The prefix of the profile's App ID.
+    pub(crate) prefix: String,
+}
+
+/// The bundle whose profile names the App ID prefix of an application
+/// built for both: the iOS one when `settings` names `ios_profile`, else
+/// the Mac one when it names `macos_profile`.
+fn prefixed_platform(settings: &Settings) -> Option<BundlePlatform> {
+    if settings.ios_profile.is_some() {
+        Some(BundlePlatform::Ios)
+    } else if settings.macos_profile.is_some() {
+        Some(BundlePlatform::Macos)
+    } else {
+        None
+    }
+}
+
+/// The App ID prefix `flui build` signs `bundle_identifier` of the project
+/// in `project_dir` under: that of the profile `settings` names
+/// ([`prefixed_platform`]), read, decoded and checked by [`Plan::resolve`]
+/// as a dry run on this host resolves it. `None` without a profile, off a
+/// Mac, which decodes none, and when the plan is refused, which `flui build
+/// --dry-run` reports.
+#[must_use]
+pub(crate) fn profile_app_id_prefix(
+    settings: &Settings,
+    project_dir: &Path,
+    bundle_identifier: &str,
+    declarations: &Declarations,
+) -> Option<ProfilePrefix> {
+    let platform = prefixed_platform(settings)?;
+    let plan = Plan::resolve(&Request {
+        platform,
+        settings: Some(settings),
+        project_dir,
+        bundle_identifier,
+        declarations,
+        mode: Mode::DryRun,
+        host_signs: cfg!(target_os = "macos"),
+        read_profile: &read_profile,
+        decode: &decode_profile,
+        list_identities: &list_identities,
+        clock: Clock::System,
+    })
+    .ok()?;
+    Some(ProfilePrefix {
+        key: platform.profile_key(),
+        prefix: plan.app_id_prefix()?.to_owned(),
+    })
 }
 
 /// What is at `path`: at most [`MAX_PROFILE_BYTES`] and one more byte of the

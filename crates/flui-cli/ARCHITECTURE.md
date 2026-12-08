@@ -202,9 +202,15 @@ before the compile, refused for any other target
 `a_dry_run_prints_the_signing_plan_and_builds_nothing`,
 `a_dry_run_is_refused_where_no_bundle_is_signed`). The `--json` artifact's `signing` is
 `signed`, `ad-hoc` or `unsigned` (`the_json_result_says_how_a_package_was_signed`), and
-`flui doctor --domains` reads the domains of the member the build selects and compares the
-`apple-app-site-association` app IDs with `[signing.apple] team` when it is set
+`flui doctor --domains` reads the domains of the member the build selects, taking the build's own
+`--package` and `--example` (`commands::build::UnitSelection`), and every member's, joined under
+a warning, when nothing is named and no one binary is selectable
 (`the_domains_checked_are_those_of_the_member_the_build_selects`,
+`a_workspace_of_applications_is_checked_by_the_member_named_or_every_member`). It compares the
+`apple-app-site-association` app IDs with the prefix `profile_app_id_prefix` reads through
+`Plan::resolve`, as a dry run on this host resolves it (on a Mac, the profile's), and otherwise
+with `[signing.apple] team`, each such check noting that the prefix was taken to be the team
+(`a_plan_names_the_app_id_prefix_of_its_decoded_profile`,
 `an_apple_association_names_the_team_flui_toml_signs_with`).
 
 ### Manifests declare what the linked crates declare

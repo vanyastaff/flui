@@ -11,6 +11,42 @@ use console::style;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
+/// Which binary of the project a command reads: `flui build`'s `--example`
+/// and `--package`, which `flui doctor --domains` takes too, so both read
+/// the same member.
+#[derive(Debug, Clone, PartialEq, Eq, Default, clap::Args)]
+pub(crate) struct UnitSelection {
+    /// A named example instead of the current package's binary.
+    ///
+    /// Needed inside the FLUI source tree, where the runnable entry points
+    /// are examples (`counter`, ...) rather than one application package.
+    #[arg(long, conflicts_with = "package")]
+    pub(crate) example: Option<String>,
+
+    /// A named workspace package's binary.
+    #[arg(long)]
+    pub(crate) package: Option<String>,
+}
+
+impl UnitSelection {
+    /// The cargo unit selected: the example, the package's binary, or the
+    /// current directory's own binary when neither is named.
+    #[must_use]
+    pub(crate) fn binary(&self) -> CargoBuildUnit {
+        match (&self.example, &self.package) {
+            (Some(example), _) => CargoBuildUnit::Example(example.clone()),
+            (None, Some(package)) => CargoBuildUnit::Package(package.clone()),
+            (None, None) => CargoBuildUnit::DefaultBinary,
+        }
+    }
+
+    /// Whether `--example` or `--package` is given.
+    #[must_use]
+    pub(crate) fn is_named(&self) -> bool {
+        self.example.is_some() || self.package.is_some()
+    }
+}
+
 /// Build options collected into a struct to avoid excessive bool parameters.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(crate) struct BuildOptions {
@@ -22,10 +58,9 @@ pub(crate) struct BuildOptions {
     pub(crate) library: bool,
     /// Exact iOS simulator UDID (resolved before compilation).
     pub(crate) simulator: Option<String>,
-    /// Build a named example rather than the current package's binary.
-    pub(crate) example: Option<String>,
-    /// Build a named workspace package's binary.
-    pub(crate) package: Option<String>,
+    /// The example or workspace package built, or the current package's
+    /// binary.
+    pub(crate) unit: UnitSelection,
     /// iOS and macOS: resolve how the bundle is signed and print it: its
     /// entitlements, the commands for the bundle as staged, and where the
     /// nested code they sign first is looked for; compile, stage and sign
@@ -36,28 +71,24 @@ pub(crate) struct BuildOptions {
 impl BuildOptions {
     /// Resolve the cargo unit this build selects.
     ///
-    /// `--example` and `--package` are mutually exclusive (rejected by
-    /// `validate_options`); neither given is the generated-project default:
-    /// the current directory's own binary.
+    /// `--example` and `--package` are mutually exclusive (clap's
+    /// `conflicts_with` on [`UnitSelection`]); neither given is the
+    /// generated-project default: the current directory's own binary.
     fn cargo_target(&self) -> CargoBuildUnit {
         if self.library {
             return CargoBuildUnit::Library {
-                package: self.package.clone(),
+                package: self.unit.package.clone(),
             };
         }
-        match (&self.example, &self.package) {
-            (Some(example), _) => CargoBuildUnit::Example(example.clone()),
-            (None, Some(package)) => CargoBuildUnit::Package(package.clone()),
-            (None, None) => CargoBuildUnit::DefaultBinary,
-        }
+        self.unit.binary()
     }
 
     /// The cargo unit's kind and name, for the `build.start` JSON event.
     fn unit_descriptor(&self) -> (&'static str, Option<String>) {
         if self.library {
-            return ("lib", self.package.clone());
+            return ("lib", self.unit.package.clone());
         }
-        match (&self.example, &self.package) {
+        match (&self.unit.example, &self.unit.package) {
             (Some(example), _) => ("example", Some(example.clone())),
             (None, Some(package)) => ("package", Some(package.clone())),
             (None, None) => ("bin", None),
@@ -230,12 +261,12 @@ pub(crate) fn execute(
 /// Reject conflicting selectors before any environment probing or build
 /// work starts. Each message names the exact flags in conflict.
 ///
-/// `--lib`/`--example` and `--universal`/`--simulator` are *not* checked
-/// here: clap's own `conflicts_with` on those arguments (see `main.rs`)
+/// `--lib`/`--example`, `--example`/`--package` and `--universal`/`--simulator`
+/// are *not* checked here: clap's own `conflicts_with` on those arguments (`main.rs`, [`UnitSelection`])
 /// already rejects them, before this function ever runs. Duplicating that
 /// check here would be dead code.
 fn validate_options(target: BuildTarget, options: &BuildOptions) -> CliResult<()> {
-    if target == BuildTarget::Android && (options.example.is_some() || options.package.is_some()) {
+    if target == BuildTarget::Android && options.unit.is_named() {
         return Err(CliError::Usage(
             "Android APK builds select the current package's library; --example and --package are unsupported".into(),
         ));
@@ -263,11 +294,6 @@ fn validate_options(target: BuildTarget, options: &BuildOptions) -> CliResult<()
             "--dry-run shows how an application bundle is signed; --lib and --universal build \
              none"
                 .into(),
-        ));
-    }
-    if options.example.is_some() && options.package.is_some() {
-        return Err(CliError::Usage(
-            "--example and --package are mutually exclusive: choose one build unit".into(),
         ));
     }
     if options.universal && !options.library && target == BuildTarget::Ios {

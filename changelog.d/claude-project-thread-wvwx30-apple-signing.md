@@ -23,5 +23,7 @@
   `"dry_run": true`. The `--json` artifact of an Apple bundle states `signing` as `signed`,
   `ad-hoc` or `unsigned`.
 - **`flui-cli`**: `flui doctor --domains` checks the associated domains of the member `flui build`
-  selects, and that the `apple-app-site-association` names the application under
-  `[signing.apple] team` when `flui.toml` sets it.
+  selects, taking its `--package` and `--example`, or of every workspace member, under a warning,
+  when no one binary is selectable. The `apple-app-site-association` must name the application
+  under the App ID prefix the build signs with: the provisioning profile's on a Mac, otherwise
+  `[signing.apple] team`, with a note on each check that compares with the team.

@@ -48,7 +48,9 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 pub(crate) use identity::{Identity, TeamId};
-pub(crate) use plan::{BundlePlan, BundlePlatform, Mode, Plan};
+pub(crate) use plan::{
+    BundlePlan, BundlePlatform, Mode, Plan, ProfilePrefix, profile_app_id_prefix,
+};
 
 /// `[signing.apple]` in `flui.toml`.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
