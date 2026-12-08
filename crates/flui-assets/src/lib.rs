@@ -9,7 +9,8 @@
 //! names the lanes a load runs on, and a network source the client that
 //! fetches it.
 //!
-//! `flui-widgets` resolves `Image::asset` and `Image::network` through it: each
+//! `flui-widgets` resolves `Image::memory`, `Image::file`, `Image::asset` and
+//! `Image::network` through it: each
 //! UI runtime keeps one, which a widget acquires as [`ImageCacheCapability`]
 //! and the runtime trims under memory pressure (ADR-0387).
 //!

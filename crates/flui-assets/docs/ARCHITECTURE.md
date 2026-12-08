@@ -2,8 +2,8 @@
 
 `flui-assets` is the decoded-image cache of FLUI
 ([ADR-0385](../../../docs/adr/ADR-0385-flui-assets-is-the-decoded-image-cache.md)).
-`flui-widgets` resolves `Image::asset` and `Image::network` through the `ImageCache` each UI
-runtime keeps
+`flui-widgets` resolves `Image::memory`, `Image::file`, `Image::asset` and `Image::network`
+through the `ImageCache` each UI runtime keeps
 ([ADR-0387](../../../docs/adr/ADR-0387-each-ui-runtime-keeps-one-image-cache.md)); nothing
 else in the framework loads through it, and it holds no generic asset type. Its public surface
 is the crate root:
