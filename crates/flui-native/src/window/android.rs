@@ -1426,9 +1426,10 @@ mod gesture_exclusion {
             let decor = env.as_cast::<Window<'_>>(&window)?.get_decor_view(env)?;
             let capacity = i32::try_from(rects.len()).unwrap_or(i32::MAX);
             let list = ArrayList::new(env, capacity)?;
+            let collection = env.as_cast::<Collection<'_>>(&list)?;
             for &[left, top, right, bottom] in rects {
                 let rect = Rect::new(env, left, top, right, bottom)?;
-                env.as_cast::<Collection<'_>>(&list)?.add(env, &rect)?;
+                collection.add(env, &rect)?;
             }
             let list = env.as_cast::<JList<'_>>(&list)?;
             env.as_cast::<ViewApi29<'_>>(&decor)?
