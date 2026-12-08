@@ -105,11 +105,7 @@ impl SeatDrag {
         let data = SourceData {
             shared: std::sync::Arc::downgrade(&self.shared),
         };
-        let source = self
-            .shared
-            .devices
-            .create_source(data)
-            .ok_or_else(refused)?;
+        let source = self.devices.create_source(data).ok_or_else(refused)?;
         // A version 1 or 2 source hears no drop or finish, so its session
         // could not end: none starts.
         if source.version() < ACTIONS_VERSION {
@@ -133,7 +129,6 @@ impl SeatDrag {
         }
         source.set_actions(offered(terms.allowed()));
         if !self
-            .shared
             .devices
             .start_drag(&grab.seat, &source, &grab.surface, grab.serial)
         {

@@ -34,7 +34,9 @@
 //! The dispatch records what the compositor said and runs no handler; a
 //! listener hears it with nothing of the devices held.
 
-use std::sync::{Arc, Weak};
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::sync::Weak;
 use std::thread::ThreadId;
 
 use flui_foundation::sync::CrossThreadMutex as Mutex;
@@ -57,7 +59,7 @@ pub(crate) mod pipe;
 const MANAGER_VERSION: u32 = 3;
 
 /// What a feature hears of the devices.
-pub(crate) trait DeviceListener: Send + Sync {
+pub(crate) trait DeviceListener {
     /// A seat's device was told a selection offer: another client's, or the
     /// application's own as the compositor holds it.
     fn selection_arrived(&self);
@@ -88,7 +90,7 @@ pub(crate) enum DragWire {
 /// What the drag feature hears of the devices: called by a dispatch on the
 /// owner thread, with nothing of the devices held. It records what it hears
 /// and runs no handler.
-pub(crate) trait DragListener: Send + Sync {
+pub(crate) trait DragListener {
     /// `seat`'s device was told `wire`.
     fn dragged(&self, seat: &WlSeat, wire: DragWire);
 }
@@ -97,15 +99,17 @@ pub(crate) trait DragListener: Send + Sync {
 /// handles reach the same devices. See the module docs.
 #[derive(Clone)]
 pub(crate) struct DataDevices {
-    shared: Arc<Shared>,
+    shared: Rc<Shared>,
 }
 
-/// What the devices hold, reached on the owner thread.
+/// What the devices hold, owner-local. A listener is called with no cell of
+/// it borrowed. The listeners are the features' `Arc`s, which their pipe
+/// threads share; the devices hold them weakly.
 struct Shared {
-    state: Mutex<State>,
-    listeners: Mutex<Vec<Weak<dyn DeviceListener>>>,
+    state: RefCell<State>,
+    listeners: RefCell<Vec<Weak<dyn DeviceListener>>>,
     /// The drag feature, which takes the offers of the drags.
-    drags: Mutex<Option<Weak<dyn DragListener>>>,
+    drags: RefCell<Option<Weak<dyn DragListener>>>,
 }
 
 #[derive(Default)]
@@ -247,10 +251,10 @@ impl DataDevices {
     /// yet.
     pub(crate) fn new() -> Self {
         Self {
-            shared: Arc::new(Shared {
-                state: Mutex::default(),
-                listeners: Mutex::default(),
-                drags: Mutex::default(),
+            shared: Rc::new(Shared {
+                state: RefCell::default(),
+                listeners: RefCell::default(),
+                drags: RefCell::default(),
             }),
         }
     }
@@ -258,13 +262,13 @@ impl DataDevices {
     /// `listener` hears what the devices are told from now on, while it
     /// lives.
     pub(crate) fn listen(&self, listener: Weak<dyn DeviceListener>) {
-        self.shared.listeners.lock().push(listener);
+        self.shared.listeners.borrow_mut().push(listener);
     }
 
     /// `listener` hears the drags over the client's surfaces from now on,
     /// while it lives, and takes their offers.
     pub(crate) fn listen_drags(&self, listener: Weak<dyn DragListener>) {
-        *self.shared.drags.lock() = Some(listener);
+        *self.shared.drags.borrow_mut() = Some(listener);
     }
 
     /// The compositor announced global `name`: bind it if it is the data
@@ -280,7 +284,7 @@ impl DataDevices {
         if interface != WlDataDeviceManager::interface().name {
             return;
         }
-        let mut state = self.shared.state.lock();
+        let mut state = self.shared.state.borrow_mut();
         // A second announcement would bind an object nothing destroys.
         if state.manager.is_some() {
             return;
@@ -299,7 +303,7 @@ impl DataDevices {
     /// manager.
     pub(crate) fn global_removed(&self, name: u32) {
         let gone = {
-            let mut state = self.shared.state.lock();
+            let mut state = self.shared.state.borrow_mut();
             if state
                 .manager
                 .as_ref()
@@ -318,7 +322,7 @@ impl DataDevices {
     /// gone lets go of its own.
     pub(crate) fn seats(&self, seats: &[WlSeat]) {
         let gone = {
-            let mut state = self.shared.state.lock();
+            let mut state = self.shared.state.borrow_mut();
             let (kept, gone) = std::mem::take(&mut state.devices)
                 .into_iter()
                 .partition(|device| seats.contains(&device.seat));
@@ -330,13 +334,7 @@ impl DataDevices {
                     if state.devices.iter().any(|device| device.seat == *seat) {
                         continue;
                     }
-                    let device = manager.get_data_device(
-                        seat,
-                        &queue,
-                        DeviceData {
-                            shared: Arc::downgrade(&self.shared),
-                        },
-                    );
+                    let device = manager.get_data_device(seat, &queue, ());
                     state.devices.push(SeatDevice {
                         seat: seat.clone(),
                         device,
@@ -351,14 +349,14 @@ impl DataDevices {
 
     /// The loop ends: let go of the devices and the offers they hold.
     pub(crate) fn release(&self) {
-        let State { devices, .. } = std::mem::take(&mut *self.shared.state.lock());
+        let State { devices, .. } = std::mem::take(&mut *self.shared.state.borrow_mut());
         devices.into_iter().for_each(SeatDevice::release);
     }
 
     /// The selection a read reads: `seat`'s, or else the first seat's that
     /// holds one; `None` with no device.
     pub(crate) fn selection(&self, seat: Option<&WlSeat>) -> Option<SeatSelection> {
-        let state = self.shared.state.lock();
+        let state = self.shared.state.borrow();
         let device = state
             .devices
             .iter()
@@ -379,7 +377,7 @@ impl DataDevices {
     /// test.
     #[cfg(any(test, feature = "testing"))]
     pub(crate) fn selection_of(&self, seat: &WlSeat) -> Option<WlDataOffer> {
-        let state = self.shared.state.lock();
+        let state = self.shared.state.borrow();
         state
             .devices
             .iter()
@@ -396,7 +394,7 @@ impl DataDevices {
         U: Send + Sync + 'static,
         WaylandState: Dispatch<WlDataSource, U>,
     {
-        let state = self.shared.state.lock();
+        let state = self.shared.state.borrow();
         let (_, manager) = state.manager.as_ref()?;
         Some(manager.create_data_source(state.queue.as_ref()?, data))
     }
@@ -404,7 +402,7 @@ impl DataDevices {
     /// Set `source` as `seat`'s selection under the input `serial`; `false`
     /// when the seat has no device.
     pub(crate) fn set_selection(&self, seat: &WlSeat, source: &WlDataSource, serial: u32) -> bool {
-        let state = self.shared.state.lock();
+        let state = self.shared.state.borrow();
         let Some(device) = state.devices.iter().find(|device| device.seat == *seat) else {
             return false;
         };
@@ -421,7 +419,7 @@ impl DataDevices {
         origin: &WlSurface,
         serial: u32,
     ) -> bool {
-        let state = self.shared.state.lock();
+        let state = self.shared.state.borrow();
         let Some(device) = state.devices.iter().find(|device| device.seat == *seat) else {
             return false;
         };
@@ -431,17 +429,12 @@ impl DataDevices {
 
     /// The queue the devices report to, once the manager is bound.
     pub(crate) fn queue(&self) -> Option<QueueHandle<WaylandState>> {
-        self.shared.state.lock().queue.clone()
+        self.shared.state.borrow().queue.clone()
     }
 }
 
 // ---- The dispatch of the devices' objects on the owner's queue: each
 // records what the compositor said, and runs no handler.
-
-/// A data device's user data.
-pub(crate) struct DeviceData {
-    shared: Weak<Shared>,
-}
 
 /// A data offer's user data: the MIME types it offers, as its `offer`
 /// events name them, read on the owner thread alone.
@@ -533,19 +526,20 @@ impl Dispatch<WlDataDeviceManager, ()> for WaylandState {
     }
 }
 
-impl Dispatch<WlDataDevice, DeviceData> for WaylandState {
+/// A data device has no user data: its dispatch reaches the devices through
+/// the state of the queue it runs on, which holds the loop's one
+/// [`DataDevices`], the one that made it.
+impl Dispatch<WlDataDevice, ()> for WaylandState {
     fn event(
-        _: &mut Self,
+        wayland: &mut Self,
         device: &WlDataDevice,
         event: wl_data_device::Event,
-        data: &DeviceData,
+        (): &(),
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        let Some(shared) = data.shared.upgrade() else {
-            return;
-        };
-        let drags = shared.drags.lock().as_ref().and_then(Weak::upgrade);
+        let shared = Rc::clone(&wayland.devices.shared);
+        let drags = shared.drags.borrow().as_ref().and_then(Weak::upgrade);
         let wire = match (&drags, event) {
             (
                 Some(_),
@@ -571,7 +565,7 @@ impl Dispatch<WlDataDevice, DeviceData> for WaylandState {
         let event = match wire {
             Ok(wire) => {
                 let seat = {
-                    let mut state = shared.state.lock();
+                    let mut state = shared.state.borrow_mut();
                     state
                         .devices
                         .iter_mut()
@@ -607,7 +601,7 @@ impl Dispatch<WlDataDevice, DeviceData> for WaylandState {
         };
         let selection = matches!(&event, wl_data_device::Event::Selection { id: Some(_) });
         let unheld = {
-            let mut state = shared.state.lock();
+            let mut state = shared.state.borrow_mut();
             if let Some(held) = state.devices.iter_mut().find(|held| held.device == *device) {
                 match event {
                     wl_data_device::Event::DataOffer { id } => held.offers.introduce(id),
@@ -636,7 +630,7 @@ impl Dispatch<WlDataDevice, DeviceData> for WaylandState {
             // Heard with nothing of the devices held: a listener may read
             // them.
             let listeners = {
-                let mut listeners = shared.listeners.lock();
+                let mut listeners = shared.listeners.borrow_mut();
                 listeners.retain(|listener| listener.strong_count() > 0);
                 listeners.clone()
             };

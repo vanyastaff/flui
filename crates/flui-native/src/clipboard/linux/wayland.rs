@@ -112,13 +112,13 @@ pub(crate) struct SeatClipboard {
     primary: RefCell<primary::Primary>,
     /// The last user input, whose seat and serial a write is set under.
     last_input: LastInput,
+    /// The seats' data devices, the loop's.
+    devices: DataDevices,
 }
 
 /// What the clipboard holds, reached on the owner thread.
 struct Shared {
     state: Mutex<State>,
-    /// The seats' data devices, the loop's.
-    devices: DataDevices,
     /// The `send`s being answered now.
     writers: pipe::Writers,
 }
@@ -172,19 +172,19 @@ impl DeviceListener for Shared {
     }
 }
 
-impl Shared {
+impl SeatClipboard {
     /// A source answering with `text`, set as `input.seat`'s selection under
     /// its serial; `None` with no data device manager or no device on the
     /// seat, which leaves every selection as it was.
     fn place(
-        self: &Arc<Self>,
+        &self,
         text: &Arc<str>,
         concealed: bool,
         entry: Option<ClipboardEntryId>,
         input: &SeatInput,
     ) -> Option<WlDataSource> {
         let source = self.devices.create_source(SourceData::new(
-            Arc::downgrade(self),
+            Arc::downgrade(&self.shared),
             Arc::clone(text),
             concealed,
             entry,
@@ -282,7 +282,6 @@ impl SeatClipboard {
     pub(crate) fn new(last_input: LastInput, devices: DataDevices) -> Self {
         let shared = Arc::new(Shared {
             state: Mutex::default(),
-            devices: devices.clone(),
             writers: pipe::Writers::new(MAX_WRITERS),
         });
         let listener: Weak<Shared> = Arc::downgrade(&shared);
@@ -291,6 +290,7 @@ impl SeatClipboard {
             shared,
             primary: RefCell::default(),
             last_input,
+            devices,
         }
     }
 }
@@ -339,7 +339,7 @@ impl WaylandClipboard for SeatClipboard {
     #[cfg(any(test, feature = "testing"))]
     fn selection_offers_hint(&self) -> Option<bool> {
         let seat = self.last_input.latest()?.seat;
-        let offer = self.shared.devices.selection_of(&seat)?;
+        let offer = self.devices.selection_of(&seat)?;
         offer
             .data::<OfferData>()?
             .types(|types| types.iter().any(|mime| mime == CONCEALED_HINT))
@@ -389,7 +389,7 @@ impl NativeClipboard for SeatClipboard {
         let last_seat = self.last_input.latest().map(|input| input.seat);
         // The seat read: the last input's, or else the first holding a
         // selection.
-        let selection = self.shared.devices.selection(last_seat.as_ref());
+        let selection = self.devices.selection(last_seat.as_ref());
         let read = {
             let state = self.shared.state.lock();
             if state.released {
@@ -512,7 +512,7 @@ impl NativeClipboard for SeatClipboard {
                 // source changes them.
                 let fresh = input
                     .filter(|_| held_hint != Some(concealed))
-                    .and_then(|input| self.shared.place(&text, concealed, entry, input));
+                    .and_then(|input| self.place(&text, concealed, entry, input));
                 let effect = write_effect(input.is_some(), held_hint, concealed, fresh.is_some());
                 match (effect, fresh) {
                     // Nothing is kept: the window that holds the keyboard again
@@ -546,7 +546,7 @@ impl NativeClipboard for SeatClipboard {
                                 SelectionCheck::send(
                                     &current,
                                     Arc::downgrade(&self.shared),
-                                    self.shared.devices.queue().as_ref(),
+                                    self.devices.queue().as_ref(),
                                 );
                                 held.superseded.push(current);
                             }
