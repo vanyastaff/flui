@@ -1,5 +1,6 @@
 //! The frame driver's side of a root registry.
 
+use std::cell::Cell;
 use std::fmt;
 use std::rc::Rc;
 
@@ -86,8 +87,20 @@ impl VsyncDriver {
     /// a length resolves its rest distance against it at admission, and a run
     /// in flight re-plans its rest at its next tick (ADR-0415 §4). A driver
     /// whose ratio was never set answers [`DevicePixelRatio::ONE`].
+    ///
+    /// Writes the cell the driver holds: its own until
+    /// [`share_device_pixel_ratio`](Self::share_device_pixel_ratio) hands it
+    /// the presentation's, and that one afterwards.
     pub fn set_device_pixel_ratio(&self, ratio: DevicePixelRatio) {
         self.root.set_device_pixel_ratio(ratio);
+    }
+
+    /// Read the ratio from `ratio`, the one cell the presentation stores it in
+    /// (ADR-0415 §3), in place of the driver's own: every write to that cell,
+    /// by whichever owner makes it, is the ratio the registry answers at its
+    /// next read. The value the driver held before is dropped.
+    pub fn share_device_pixel_ratio(&self, ratio: Rc<Cell<DevicePixelRatio>>) {
+        self.root.share_device_pixel_ratio(ratio);
     }
 
     /// Advance the registry's live controllers, and its attached registries',

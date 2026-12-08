@@ -521,3 +521,32 @@ fn a_vsync_reads_the_ratio_of_its_presentation() {
     assert_eq!(host.vsync().device_pixel_ratio(), DevicePixelRatio::ONE);
     assert_eq!(attached.device_pixel_ratio(), DevicePixelRatio::ONE);
 }
+
+#[test]
+fn a_driver_reads_the_ratio_from_the_cell_it_shares() {
+    let presentation = VsyncDriver::new();
+    presentation.set_device_pixel_ratio(ratio(2.0));
+    let store = std::rc::Rc::new(std::cell::Cell::new(ratio(3.0)));
+    presentation.share_device_pixel_ratio(std::rc::Rc::clone(&store));
+    assert_eq!(
+        presentation.vsync().device_pixel_ratio(),
+        ratio(3.0),
+        "the shared cell's value, not the driver's own"
+    );
+
+    let subtree = Vsync::new();
+    presentation.vsync().attach_child(&subtree).expect("attach");
+    store.set(ratio(1.5));
+    assert_eq!(
+        subtree.device_pixel_ratio(),
+        ratio(1.5),
+        "a write to the cell by another owner reaches the registry"
+    );
+
+    presentation.set_device_pixel_ratio(ratio(2.5));
+    assert_eq!(
+        store.get(),
+        ratio(2.5),
+        "the driver writes the cell it shares"
+    );
+}

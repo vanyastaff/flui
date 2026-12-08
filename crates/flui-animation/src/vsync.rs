@@ -281,9 +281,10 @@ struct VsyncInner {
     /// The build phase of the presentation this registry ticks for, set on
     /// the root; nested registries read their root's.
     build_phase: Option<BuildPhase>,
-    /// The device pixel ratio of the presentation this registry ticks for,
-    /// set by its [`VsyncDriver`]; a registry without one reads its parent's.
-    device_pixel_ratio: Option<DevicePixelRatio>,
+    /// The device pixel ratio of the presentation this registry ticks for:
+    /// the cell its [`VsyncDriver`] shares with the presentation (ADR-0415
+    /// §3), read at each use; a registry without one reads its parent's.
+    device_pixel_ratio: Option<Rc<Cell<DevicePixelRatio>>>,
     request_frame: Option<Rc<dyn Fn()>>,
     next_id: u64,
     closed: bool,
@@ -595,6 +596,15 @@ impl Vsync {
 
     /// See [`VsyncDriver::set_device_pixel_ratio`].
     pub(crate) fn set_device_pixel_ratio(&self, ratio: DevicePixelRatio) {
+        let mut inner = self.inner.borrow_mut();
+        match &inner.device_pixel_ratio {
+            Some(cell) => cell.set(ratio),
+            None => inner.device_pixel_ratio = Some(Rc::new(Cell::new(ratio))),
+        }
+    }
+
+    /// See [`VsyncDriver::share_device_pixel_ratio`].
+    pub(crate) fn share_device_pixel_ratio(&self, ratio: Rc<Cell<DevicePixelRatio>>) {
         self.inner.borrow_mut().device_pixel_ratio = Some(ratio);
     }
 
@@ -622,8 +632,8 @@ impl Vsync {
                 if inner.closed {
                     return DevicePixelRatio::ONE;
                 }
-                if let Some(ratio) = inner.device_pixel_ratio {
-                    return ratio;
+                if let Some(ratio) = &inner.device_pixel_ratio {
+                    return ratio.get();
                 }
                 inner.parent.as_ref().and_then(|seat| seat.owner.upgrade())
             };
