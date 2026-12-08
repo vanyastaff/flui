@@ -164,6 +164,9 @@ pub(crate) struct RecordingCache {
     by_slot: TalliedMap<ChunkSlot, ContentVersion>,
     by_node: TalliedMap<SceneNodeId, NodeRecordings>,
     retired_seen: FxHashMap<Lineage, u64>,
+    /// The retired nodes [`Self::evict_retired_nodes`] found, empty between
+    /// calls; kept for its room.
+    retired_scan: Vec<SceneNodeId>,
     recency: RecencyList<Box<Entry>>,
     /// What the kept recordings hold, each with [`ENTRY_OVERHEAD`].
     bytes: usize,
@@ -195,6 +198,7 @@ impl RecordingCache {
             by_slot: TalliedMap::new(),
             by_node: TalliedMap::new(),
             retired_seen: FxHashMap::default(),
+            retired_scan: Vec::new(),
             recency: RecencyList::new(),
             bytes: 0,
             budget,
@@ -383,7 +387,12 @@ impl RecordingCache {
     }
 
     /// Evicts cached recordings of scene nodes retired on `scene`'s lineage
-    /// since the last check. Costs one integer read when no node retired.
+    /// since the last check: once the lineage's retirement count grew, every
+    /// node this cache keeps for the lineage that `scene` no longer holds.
+    /// Costs one integer read when no node retired, and otherwise one lookup
+    /// per node kept, a number the byte budget bounds. The nodes found go
+    /// through a buffer the cache keeps, so a retiring frame allocates only
+    /// when it finds more than any frame before it.
     pub(crate) fn evict_retired_nodes(&mut self, scene: &SceneVersion) {
         let total = scene.retired_count();
         if total == 0 {
@@ -395,25 +404,17 @@ impl RecordingCache {
             return;
         }
         self.retired_seen.insert(lineage, total);
-        let delta = total - seen;
-        let log = scene.retired_nodes();
-        if let Ok(delta) = usize::try_from(delta)
-            && delta <= log.len()
-        {
-            for &node in &log[log.len() - delta..] {
-                self.drop_node(node);
-            }
-        } else {
-            let gone: Vec<SceneNodeId> = self
-                .by_node
+        let mut gone = std::mem::take(&mut self.retired_scan);
+        gone.extend(
+            self.by_node
                 .keys()
                 .copied()
-                .filter(|node| node.lineage() == lineage && scene.node(*node).is_none())
-                .collect();
-            for node in gone {
-                self.drop_node(node);
-            }
+                .filter(|node| node.lineage() == lineage && scene.node(*node).is_none()),
+        );
+        for node in gone.drain(..) {
+            self.drop_node(node);
         }
+        self.retired_scan = gone;
     }
 
     /// Synchronises `node`'s cached chunk slots with a republished `content`,
@@ -1409,10 +1410,10 @@ mod tests {
     }
 
     /// Every node retired since the cache last looked loses its recordings,
-    /// whether the version's retired-node log still holds it or so many
-    /// nodes retired since that the log no longer reaches back to it.
+    /// one retired by the last patch or an earlier one, and however many
+    /// nodes retired beside it.
     #[test]
-    fn retirements_since_the_last_check_evict_inside_and_past_the_log_window() {
+    fn retirements_since_the_last_check_evict_every_retired_node() {
         const LEAVES: usize = 600;
         let surface = SurfaceKey {
             size: (64, 64),
@@ -1498,7 +1499,7 @@ mod tests {
         assert_eq!(cache.len(), 3, "nothing retired yet");
 
         // Two patches before the next look: the earlier one's node is not the
-        // log's last entry.
+        // last retired.
         let live: Vec<SceneNodeId> = all
             .iter()
             .copied()
@@ -1512,21 +1513,24 @@ mod tests {
         patch(&mut owner, &without_early, &[nodes[1]]);
         patch(&mut owner, &live, &[leaves[0]]);
         cache.evict_retired_nodes(owner.current());
-        assert!(cache.get(&keys[1]).is_none(), "a node in the log window");
+        assert!(
+            cache.get(&keys[1]).is_none(),
+            "a node an earlier patch retired"
+        );
         assert!(cache.get(&keys[0]).is_some() && cache.get(&keys[2]).is_some());
 
-        // More retirements since the last look than the log keeps, the
-        // recorded node first, so the log no longer names it.
+        // A patch that retires nothing leaves the kept recordings alone.
+        patch(&mut owner, &live, &[]);
+        cache.evict_retired_nodes(owner.current());
+        assert_eq!(cache.len(), 2, "no retirement, no eviction");
+
+        // Hundreds of retirements in one patch, the recorded node first.
         let retired: Vec<SceneNodeId> = std::iter::once(nodes[2])
             .chain(leaves[1..].iter().copied())
             .collect();
         patch(&mut owner, &[nodes[0]], &retired);
-        assert!(
-            !owner.current().retired_nodes().contains(&nodes[2]),
-            "the log no longer reaches the recorded node"
-        );
         cache.evict_retired_nodes(owner.current());
-        assert!(cache.get(&keys[2]).is_none(), "a node past the log window");
+        assert!(cache.get(&keys[2]).is_none(), "a node among many retired");
         assert!(
             cache.get(&keys[0]).is_some(),
             "the live node keeps its recording"

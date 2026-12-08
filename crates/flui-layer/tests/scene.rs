@@ -853,16 +853,15 @@ pub(crate) fn a_content_is_not_truncated_to_a_mark_of_another_content() {
     content.truncate(mark);
 }
 
-/// A version counts every retirement of its lineage and names the newest of
-/// them, oldest first, up to the log's bound: a patch that retires more than
-/// the bound keeps only its own newest, and a patch that retires nothing
-/// carries the log on.
-pub(crate) fn the_retired_log_names_the_newest_retirements_in_order() {
-    const LEAVES: usize = 600;
+/// A version counts every retirement of its lineage, a patch that retires
+/// nothing carries the count on, and a retired node is one the version no
+/// longer finds: the count tells a cache keyed by node to look, and the
+/// version's nodes tell it which to drop.
+pub(crate) fn a_version_counts_every_retirement_of_its_lineage() {
+    const LEAVES: usize = 6;
     let (mut owner, leaves) = owner_with_leaves(LEAVES);
     let root = owner.current().root();
     assert_eq!(owner.current().retired_count(), 0);
-    assert_eq!(owner.current().retired_nodes(), &[]);
 
     let retire = |owner: &mut SceneOwner, keep: &[SceneNodeId], gone: &[SceneNodeId]| {
         apply(
@@ -875,35 +874,39 @@ pub(crate) fn the_retired_log_names_the_newest_retirements_in_order() {
 
     retire(&mut owner, &leaves[3..], &leaves[..3]);
     assert_eq!(owner.current().retired_count(), 3);
-    assert_eq!(owner.current().retired_nodes(), &leaves[..3]);
-
-    // A patch that retires nothing keeps the count and the log.
-    apply(&mut owner, [publish(leaves[3], empty())]).expect("a republish applies");
-    assert_eq!(owner.current().retired_count(), 3);
-    assert_eq!(owner.current().retired_nodes(), &leaves[..3]);
-
-    // Retiring the rest overflows the log: it keeps the newest it can hold.
-    retire(&mut owner, &[], &leaves[3..]);
-    assert_eq!(owner.current().retired_count(), LEAVES as u64);
-    let log = owner.current().retired_nodes();
-    assert!(log.len() < LEAVES, "the log is bounded");
-    assert_eq!(
-        log,
-        &leaves[LEAVES - log.len()..],
-        "the newest, oldest first"
+    assert!(
+        leaves[..3]
+            .iter()
+            .all(|node| owner.current().node(*node).is_none()),
+        "a retired node is gone from the version"
+    );
+    assert!(
+        leaves[3..]
+            .iter()
+            .all(|node| owner.current().node(*node).is_some()),
+        "a kept node stays"
     );
 
-    // The next retirement joins the log's tail, and its head moves on.
+    // A patch that retires nothing keeps the count.
+    apply(&mut owner, [publish(leaves[3], empty())]).expect("a republish applies");
+    assert_eq!(owner.current().retired_count(), 3);
+
+    retire(&mut owner, &[], &leaves[3..]);
+    assert_eq!(owner.current().retired_count(), LEAVES as u64);
+
+    // A node minted into a retired node's slot is another node: the retired
+    // id stays absent while the new one is found.
     let mut writer = owner.writer();
     let late = writer.mint_node();
     writer.push(publish(late, empty()));
     writer.push(publish(root, slots(&[late])));
     owner.apply(SURFACE).expect("a fresh leaf publishes");
-    let before = owner.current().retired_nodes().to_vec();
+    assert!(owner.current().node(late).is_some());
+    assert!(
+        leaves
+            .iter()
+            .all(|node| owner.current().node(*node).is_none())
+    );
     retire(&mut owner, &[], &[late]);
-    let log = owner.current().retired_nodes();
     assert_eq!(owner.current().retired_count(), LEAVES as u64 + 1);
-    assert_eq!(log.len(), before.len(), "the bound holds");
-    assert_eq!(&log[..log.len() - 1], &before[1..]);
-    assert_eq!(log.last(), Some(&late));
 }

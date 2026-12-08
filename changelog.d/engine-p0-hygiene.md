@@ -23,9 +23,9 @@
   frame it presents, as a sink over a raster backend does.
 - **`flui-devtools`**: `ProducedFrame::raster`, and the timeline's produced-frame event carries
   each counter as an arg.
-- **`flui-layer`**: `SceneVersion::retired_count` and `SceneVersion::retired_nodes`, how many
-  nodes the lineage retired and the newest of them, so a cache keyed by node drops an unmounted
-  node's entries. Under the `testing` feature, `StampedTree` and `StampedNode` carry each
+- **`flui-layer`**: `SceneVersion::retired_count`, how many nodes the lineage retired, so a
+  cache keyed by node drops the entries of the nodes the version no longer holds once it grows;
+  a retiring patch allocates nothing for it. Under the `testing` feature, `StampedTree` and `StampedNode` carry each
   boundary's `BoundaryStamp` beside the tree.
 
 ### Changed

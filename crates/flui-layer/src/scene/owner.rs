@@ -26,10 +26,6 @@ use super::version::{NodeRecord, SceneVersion, VersionInner};
 use crate::damage::{DamageRegion, FullReason, NonFiniteError, ResyncReason};
 use crate::layer::Effect;
 
-/// Maximum number of retired scene-node records carried on a [`SceneVersion`]
-/// for targeted cache eviction on the raster side.
-const MAX_RETIRED_LOG: usize = 512;
-
 /// A node's offset in its parent's slot space; finite by construction.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Placement(Offset<f64>);
@@ -289,7 +285,6 @@ impl SceneOwner {
             textures: Table::default(),
             filtered: Table::default(),
             retired_total: 0,
-            retired_nodes: None,
         })
     }
 
@@ -639,28 +634,13 @@ impl SceneOwner {
         let id = SceneVersionId::new(self.lineage, seq);
         next.id = id;
         let retired = self.scratch.retired.as_slice();
-        if !retired.is_empty() {
-            next.retired_total = next.retired_total.saturating_add(retired.len() as u64);
-            let lineage = self.lineage;
-            let prior = next.retired_nodes.as_deref().unwrap_or(&[]);
-            let added = retired.len();
-            // The newest `MAX_RETIRED_LOG` ids: the prior log's tail, then
-            // this patch's. Both parts are exact-size, so the log is one
-            // allocation of its final length.
-            let kept_prior = &prior[prior
-                .len()
-                .saturating_sub(MAX_RETIRED_LOG.saturating_sub(added))..];
-            let newest = &retired[added.saturating_sub(MAX_RETIRED_LOG)..];
-            let log: Arc<[SceneNodeId]> = kept_prior
-                .iter()
-                .copied()
-                .chain(newest.iter().map(|&key| SceneNodeId::new(lineage, key)))
-                .collect();
-            next.retired_nodes = Some(log);
-            for key in retired {
-                self.slots.state[key.slot() as usize] = SlotState::Free;
-                self.slots.free.push(key.slot());
-            }
+        // The count alone tells a raster cache that nodes retired; it finds
+        // which ones among the nodes it keeps that the version no longer
+        // holds, so a retiring patch allocates nothing for it.
+        next.retired_total = next.retired_total.saturating_add(retired.len() as u64);
+        for key in retired {
+            self.slots.state[key.slot() as usize] = SlotState::Free;
+            self.slots.free.push(key.slot());
         }
         let Slots {
             state: states,

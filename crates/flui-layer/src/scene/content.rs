@@ -418,9 +418,9 @@ fn level_ends(entries: usize) -> SmallVec<[usize; 8]> {
     ends
 }
 
-/// The [`ChunkBlocks`] of a content as its entries are read, reusing a
-/// stream's retained block vector: [`Self::push`] each entry's own block
-/// in order, then [`Self::finish`].
+/// The [`ChunkBlocks`] of a content as its entries are read, into a
+/// stream's retained block vector when it has room for every level:
+/// [`Self::push`] each entry's own block in order, then [`Self::finish`].
 struct ChunkBlocksBuilder {
     blocks: Vec<ChunkBlock>,
     ends: SmallVec<[usize; 8]>,
@@ -432,7 +432,10 @@ impl ChunkBlocksBuilder {
         let ends = level_ends(entries);
         let needed = ends.last().copied().unwrap_or(0);
         if blocks.capacity() < needed {
-            blocks.reserve(needed - blocks.len());
+            // One allocation of the exact size the levels take: growing the
+            // emptied vector would copy nothing worth keeping and round its
+            // room up past what the content needs.
+            blocks = Vec::with_capacity(needed);
         }
         Self { blocks, ends }
     }
