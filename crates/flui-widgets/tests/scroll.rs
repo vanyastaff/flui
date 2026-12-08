@@ -2016,7 +2016,7 @@ pub(crate) fn replacing_a_scroll_position_cancels_its_contact_and_recovers() {
         );
         assert!(
             observed
-                .borrow_mut()
+                .borrow()
                 .contains(&(true, ScrollDirection::Reverse)),
             "fresh movement reaches the real activity consumer"
         );
@@ -2892,7 +2892,7 @@ pub(crate) fn cancelling_bouncing_overscroll_settles_without_release_velocity() 
 /// Clamping physics that records the metrics each release hands it.
 #[derive(Debug, Default)]
 struct RecordingPhysics {
-    ratios: flui_foundation::sync::CrossThreadMutex<Vec<DevicePixelRatio>>,
+    ratios: std::cell::RefCell<Vec<DevicePixelRatio>>,
 }
 
 impl flui_widgets::ScrollPhysics for RecordingPhysics {
@@ -2909,7 +2909,7 @@ impl flui_widgets::ScrollPhysics for RecordingPhysics {
         metrics: &flui_widgets::ScrollMetrics,
         velocity_px_per_sec: f64,
     ) -> Option<Box<dyn flui_animation::Simulation>> {
-        self.ratios.lock().push(metrics.device_pixel_ratio);
+        self.ratios.borrow_mut().push(metrics.device_pixel_ratio);
         ClampingScrollPhysics::new().create_ballistic_simulation(metrics, velocity_px_per_sec)
     }
 }
@@ -2936,7 +2936,7 @@ pub(crate) fn scroll_fling_rest_scales_with_device_pixel_ratio() {
     let mut t = Tester::mount_in(framed(300.0, 300.0, widget), TestWindow::new(dense));
     stroke(&mut t, &[(150.0, 250.0), (150.0, 180.0), (150.0, 150.0)]);
     assert_eq!(
-        *recording.ratios.lock(),
+        *recording.ratios.borrow(),
         [two],
         "the release reads the presentation's device pixel ratio"
     );

@@ -691,7 +691,7 @@ pub(crate) mod local_history {
 
 /// A panic in a route lifecycle hook must not brick the navigator.
 ///
-/// The history lock does not poison, so it survives an unwind, but the
+/// The history cell survives an unwind, but the
 /// `flushing` flag used to be cleared by the statement *after* the walk, which an
 /// unwind skips. Every later flush then tripped `assert!(!self.flushing)`, so one
 /// panicking `did_pop` disabled the navigator permanently.
