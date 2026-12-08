@@ -96,22 +96,21 @@ impl Served {
     /// The observer lease of `window`, opened at its first use and held as long as `self`:
     /// ending it would answer its parked waits.
     fn lease_of(&mut self, window: &AgentWindow) -> &WindowLease {
-        let at = match self
+        if !self
             .leases
             .iter()
-            .position(|lease| lease.window() == window.id())
+            .any(|lease| lease.window() == window.id())
         {
-            Some(at) => at,
-            None => {
-                let lease = self
-                    .host
-                    .lease(window, ClientRole::Observer)
-                    .expect("an open window admits an observer");
-                self.leases.push(lease);
-                self.leases.len() - 1
-            }
-        };
-        &self.leases[at]
+            let lease = self
+                .host
+                .lease(window, ClientRole::Observer)
+                .expect("an open window admits an observer");
+            self.leases.push(lease);
+        }
+        self.leases
+            .iter()
+            .find(|lease| lease.window() == window.id())
+            .expect("BUG: the lease of the window was just opened")
     }
 
     fn wait_settled(&mut self, timeout_ms: u64) -> AgentAnswer<WaitOutcome> {
@@ -1050,7 +1049,7 @@ fn wait_settled_counts_its_own_window_and_the_application_not_another_window() {
 
     served.host.hold_background();
     let _task = background.compute(|| 1);
-    let mut answer = settled(still_window, 0);
+    let mut answer = settled(&mut served, still_window, 0);
     let _ = served.host.pump(Duration::ZERO);
     let outcome = answer
         .try_take()

@@ -101,6 +101,7 @@ pub(crate) fn record(
         window: started.window,
         ours,
         rows: 0,
+        lost_rows: 0,
         ended: false,
     };
     for event in early {
@@ -118,11 +119,16 @@ pub(crate) fn record(
             }
         }
     }
-    let ending = if file.ended {
-        Ending::ByApp
-    } else {
-        Ending::Stopped
-    };
+    if file.ended {
+        // The app ended the recording (its window closed, or the runtime went), and the lease
+        // that held it went with it: a stop would be answered `gone`. The `end` row carries
+        // what the summary would.
+        return Ok(Recorded {
+            summary: RecordSummary::new(file.rows, file.lost_rows, true),
+            ending: Ending::ByApp,
+        });
+    }
+    let ending = Ending::Stopped;
 
     // The rows admitted before the stop, and the `end` row, come before its answer.
     let mut written = Ok(());
@@ -160,6 +166,8 @@ struct Written<'a, W: Write> {
     /// The rows written, as [`RecordSummary::rows`] counts them: the header, the `gap` rows
     /// and the `end` row aside.
     rows: u64,
+    /// The rows the tap lost, as the `end` row counts them.
+    lost_rows: u64,
     /// Whether the `end` row was written.
     ended: bool,
 }
@@ -193,7 +201,10 @@ impl<W: Write> Written<'_, W> {
         }
         line(self.out, &event.row)?;
         match event.row {
-            Row::End { .. } => self.ended = true,
+            Row::End { lost_rows } => {
+                self.lost_rows = lost_rows;
+                self.ended = true;
+            }
             Row::Gap { .. } => {}
             _ => self.rows += 1,
         }

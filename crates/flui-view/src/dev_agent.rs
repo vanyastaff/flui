@@ -617,8 +617,8 @@ mod tests {
     }
 
     /// A window is asked through a lease the owner delivered; a call naming another window is
-    /// refused before it is sent; dropping the lease sends its end once; a lease nobody took is
-    /// withdrawn with no end; a closed window refuses a lease `gone`.
+    /// refused before it is sent; ending the lease sends its end once, and so does dropping an
+    /// answer that holds a delivered lease; a closed window refuses a lease `gone`.
     #[test]
     fn a_window_is_asked_through_the_lease_its_owner_delivered() {
         let id = WindowId::from_u64(3).expect("non-zero");
@@ -654,13 +654,16 @@ mod tests {
             "the end is sent once"
         );
 
-        // An open whose answer nobody takes is withdrawn: no end is sent for it.
+        // An answer dropped untaken holds the lease the owner delivered into it, whose end is
+        // sent as it drops: the owner admitted it. (An asker gone before the delivery is the
+        // owner's to withdraw, which the runtime's `an_open_whose_asker_went_is_not_admitted`
+        // holds.)
         drop(
             window
                 .lease(ClientRole::Observer)
                 .expect("the window is open"),
         );
-        assert_eq!(leasing.ends.load(Ordering::Acquire), 1);
+        assert_eq!(leasing.ends.load(Ordering::Acquire), 2);
 
         leasing.closed.store(true, Ordering::Release);
         assert!(!window.is_open());
