@@ -102,7 +102,7 @@ Option 3, with downscale b in premultiplied alpha.
    waits for the first layout: one frame later than today, and one load where a request before
    layout could be clamped by the parent and load twice. `Image::full_resolution()` requests the
    source whatever the layout, for content shown under a zoom.
-3. **The size kept.** On the compute lane, once the source's dimensions are read from its header,
+3. **The size kept.** On the compute lane, once the source has decoded and its dimensions are known,
    `ImageRequest::decode_size(source)` runs `RenderImage::box_size`, the associated function
    `RenderImage::compute_size` itself calls, to get the box (the request is built in
    `flui-widgets`, which sees `flui-objects`, and `flui-assets` holds it as a `Send` closure, as
