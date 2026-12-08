@@ -180,6 +180,9 @@ mod com_object {
         /// The locale's BCP 47 name, in UTF-16 with its terminator.
         pub(super) locale: Vec<u16>,
     }
+
+    // COM may call or release an object on any thread (ADR-0419).
+    static_assertions::assert_impl_all!(Sample: Send, Sync);
 }
 use com_object::{Sample, Sample_Impl};
 

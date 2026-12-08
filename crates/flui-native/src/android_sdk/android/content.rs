@@ -72,6 +72,7 @@ bind_java_type! {
     },
     methods {
         fn check_self_permission(arg0: JString) -> jint,
+        fn get_class_loader() -> JClassLoader,
         fn get_content_resolver() -> "android.content.ContentResolver",
         fn get_resources() -> crate::android_sdk::android::content::res::Resources,
         fn get_system_service(arg0: JString) -> JObject,
@@ -83,5 +84,15 @@ bind_java_type! {
     pub ContextApi30 => "android.content.Context",
     methods {
         fn get_display() -> "android.view.Display",
+    },
+}
+
+bind_java_type! {
+    pub Intent => "android.content.Intent",
+    constructors {
+        fn new(),
+    },
+    methods {
+        fn get_string_extra(arg0: JString) -> JString,
     },
 }

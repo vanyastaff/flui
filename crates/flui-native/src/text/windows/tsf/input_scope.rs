@@ -133,6 +133,9 @@ mod com_object {
     pub(super) struct SingleScope {
         pub(super) scope: InputScope,
     }
+
+    // COM may call or release an object on any thread (ADR-0419).
+    static_assertions::assert_impl_all!(SingleScope: Send, Sync);
 }
 use com_object::{SingleScope, SingleScope_Impl};
 
