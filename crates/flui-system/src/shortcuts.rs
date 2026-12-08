@@ -415,6 +415,10 @@ impl ShortcutFeed {
     /// The most presses and releases a binding holds that nobody took.
     pub const MAX_QUEUED: usize = 256;
 
+    /// The most calls of [`ShortcutBinding::next`] that wait at once; past it
+    /// the oldest ends [`ProviderDropped`](flui_platform::capability::Abandoned::ProviderDropped).
+    pub const MAX_WAITING: usize = 64;
+
     pub(crate) fn new() -> Self {
         Self(Arc::new(CrossThreadMutex::new(FeedState {
             queued: VecDeque::new(),
@@ -459,7 +463,7 @@ impl ShortcutFeed {
         };
         // Resolved outside the lock: settling posts to the owner.
         if let Some((waiting, event)) = next {
-            let _ = waiting.resolve(event);
+            self.hand_on(waiting, event);
         }
         if let Some((waiting, error)) = ended {
             for waiting in waiting {
@@ -468,22 +472,52 @@ impl ShortcutFeed {
         }
     }
 
+    /// Hands `event` to `waiting`, or, when its completion was dropped, to the
+    /// next caller still waiting, and queues it when none is.
+    fn hand_on(&self, mut waiting: Resolver<ShortcutEvent>, mut event: ShortcutEvent) {
+        loop {
+            match waiting.try_resolve(event) {
+                Ok(()) => return,
+                Err(unheard) => event = unheard,
+            }
+            let mut state = self.lock();
+            if state.ended.is_some() {
+                // The end came between: an event sent before it still
+                // queues ahead of it, for the next `next` to take.
+                state.queued.push_front(event);
+                return;
+            }
+            let Some(next) = state.waiting.pop_front() else {
+                state.queue(event);
+                return;
+            };
+            waiting = next;
+        }
+    }
+
     /// The next event, for `completions`' owner.
     fn next(&self, completions: &CompletionSource) -> Completion<ShortcutEvent> {
         let (completion, answer) = completions.pending::<ShortcutEvent>();
-        let ready = {
+        let (ready, refused) = {
             let mut state = self.lock();
             let event = state
                 .queued
                 .pop_front()
                 .or_else(|| state.ended.map(ShortcutEvent::Ended));
             if let Some(event) = event {
-                Some((answer, event))
+                (Some((answer, event)), None)
             } else {
+                // Past the bound the oldest caller is let go: its completion,
+                // dropped or not, ends `ProviderDropped`.
+                let refused = (state.waiting.len() >= Self::MAX_WAITING)
+                    .then(|| state.waiting.pop_front())
+                    .flatten();
                 state.waiting.push_back(answer);
-                None
+                (None, refused)
             }
         };
+        // Dropped outside the lock: ending it posts to the owner.
+        drop(refused);
         if let Some((answer, event)) = ready {
             // The owner retiring first leaves nothing waiting.
             let _ = answer.resolve(event);

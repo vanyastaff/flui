@@ -7,7 +7,7 @@ use std::{
     future::Future,
     pin::Pin,
     rc::Rc,
-    sync::mpsc::{Receiver, SyncSender, sync_channel},
+    sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel},
     task::{Context, Poll, Waker},
 };
 
@@ -455,6 +455,35 @@ impl<T: 'static> Resolver<T> {
     pub fn resolve(mut self, value: T) -> Result<(), OwnerRetired> {
         self.deliver(Ok(value))
     }
+
+    /// Answers the completion with `value`, as [`resolve`](Self::resolve)
+    /// does, while the completion is still held.
+    ///
+    /// # Errors
+    ///
+    /// `value`, back, when the completion was dropped: nothing would receive
+    /// it, so a provider that serves several completions in turn hands it to
+    /// the next. A completion whose owner has retired takes the value and
+    /// never settles, as with `resolve`.
+    pub fn try_resolve(mut self, value: T) -> Result<(), T> {
+        self.done = true;
+        match self.answer.try_send(Ok(value)) {
+            Ok(()) => {
+                if let Some(id) = self.id {
+                    // A retired owner leaves nothing to settle.
+                    let _ = self.poster.post_job(settle_job(id));
+                }
+                Ok(())
+            }
+            // `done` makes this the one send, so the slot has room: the only
+            // refusal is a dropped completion, which hands the value back.
+            Err(TrySendError::Disconnected(outcome) | TrySendError::Full(outcome)) => match outcome
+            {
+                Ok(value) => Err(value),
+                Err(_) => unreachable!("BUG: try_resolve sent a value, not an abandonment"),
+            },
+        }
+    }
 }
 
 impl<T> Drop for Resolver<T> {
@@ -501,5 +530,17 @@ mod tests {
         assert!(state.slots[1].settle.is_some());
         drop(state);
         drop(next);
+    }
+
+    #[test]
+    fn try_resolve_hands_the_value_back_only_when_the_completion_was_dropped() {
+        let source = CompletionSource::new(OwnerPoster::new(|_| Ok(())), PendingCompletions::new());
+        let (dropped, unheard) = source.pending::<u32>();
+        drop(dropped);
+        assert_eq!(unheard.try_resolve(7), Err(7));
+
+        let (held, heard) = source.pending::<u32>();
+        assert_eq!(heard.try_resolve(8), Ok(()));
+        drop(held);
     }
 }
