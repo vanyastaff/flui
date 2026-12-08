@@ -19,9 +19,17 @@
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
+use crate::android_sdk::android::app::Activity;
+use crate::android_sdk::android::content::Context;
+use crate::android_sdk::android::media::AudioAttributesBuilder;
+use crate::android_sdk::android::os::{
+    VibrationAttributesApi33, VibrationEffectApi26, VibrationEffectApi30,
+    VibrationEffectBasicEnvelopeBuilderApi36, VibratorApi26, VibratorApi30, VibratorApi31,
+    VibratorApi33, VibratorApi36,
+};
+
 use android_activity::AndroidApp;
 use jni::objects::JObject;
-use jni::{JValue, jni_sig, jni_str};
 
 use crate::haptics::degradation::{
     AndroidFeedbackAnswer, AndroidFeedbackCall, AndroidHapticsApi, AndroidPatternPlan,
@@ -119,13 +127,8 @@ impl AndroidHaptics {
             crate::owner::android::activity::with_activity(&self.app, |env, activity| {
                 let permission = env.new_string("android.permission.VIBRATE")?;
                 let granted = env
-                    .call_method(
-                        activity,
-                        jni_str!("checkSelfPermission"),
-                        jni_sig!("(Ljava/lang/String;)I"),
-                        &[JValue::Object(&permission)],
-                    )?
-                    .i()?
+                    .as_cast::<Context<'_>>(activity)?
+                    .check_self_permission(env, &permission)?
                     == PERMISSION_GRANTED;
                 if !granted {
                     tracing::warn!(
@@ -136,43 +139,26 @@ impl AndroidHaptics {
                 }
                 let vibrator = system_vibrator(env, activity)?;
                 let amplitude_control = env
-                    .call_method(
-                        &vibrator,
-                        jni_str!("hasAmplitudeControl"),
-                        jni_sig!("()Z"),
-                        &[],
-                    )?
-                    .z()?;
+                    .as_cast::<VibratorApi26<'_>>(&vibrator)?
+                    .has_amplitude_control(env)?;
                 let mut primitives = Vec::new();
                 if api.includes(AndroidHapticsApi::Composition) {
+                    let composing = env.as_cast::<VibratorApi30<'_>>(&vibrator)?;
                     for primitive in PRIMITIVES {
                         if !api.includes(primitive.since) {
                             continue;
                         }
                         let ids = env.new_int_array(1)?;
                         ids.set_region(env, 0, &[primitive.value])?;
-                        let supported = env
-                            .call_method(
-                                &vibrator,
-                                jni_str!("areAllPrimitivesSupported"),
-                                jni_sig!("([I)Z"),
-                                &[JValue::Object(&ids)],
-                            )?
-                            .z()?;
-                        if supported {
+                        if composing.are_all_primitives_supported(env, &ids)? {
                             primitives.push(primitive.value);
                         }
                     }
                 }
                 let envelopes = api.includes(AndroidHapticsApi::Envelopes)
                     && env
-                        .call_method(
-                            &vibrator,
-                            jni_str!("areEnvelopeEffectsSupported"),
-                            jni_sig!("()Z"),
-                            &[],
-                        )?
-                        .z()?;
+                        .as_cast::<VibratorApi36<'_>>(&vibrator)?
+                        .are_envelope_effects_supported(env)?;
                 Ok(AndroidVibrator::new(
                     api,
                     envelopes,
@@ -208,46 +194,21 @@ impl AndroidHaptics {
             };
             match android_vibration_usage(self.api) {
                 AndroidVibrationUsage::Attributes { usage } => {
-                    let attributes = env
-                        .call_static_method(
-                            jni_str!("android/os/VibrationAttributes"),
-                            jni_str!("createForUsage"),
-                            jni_sig!("(I)Landroid/os/VibrationAttributes;"),
-                            &[JValue::Int(usage)],
-                        )?
-                        .l()?;
-                    env.call_method(
-                        &vibrator,
-                        jni_str!("vibrate"),
-                        jni_sig!("(Landroid/os/VibrationEffect;Landroid/os/VibrationAttributes;)V"),
-                        &[JValue::Object(&effect), JValue::Object(&attributes)],
+                    let attributes = VibrationAttributesApi33::create_for_usage(env, usage)?;
+                    env.as_cast::<VibratorApi33<'_>>(&vibrator)?.vibrate(
+                        env,
+                        &effect,
+                        &attributes,
                     )?;
                 }
                 AndroidVibrationUsage::Audio { usage } => {
-                    let builder = env.new_object(
-                        jni_str!("android/media/AudioAttributes$Builder"),
-                        jni_sig!("()V"),
-                        &[],
-                    )?;
-                    env.call_method(
-                        &builder,
-                        jni_str!("setUsage"),
-                        jni_sig!("(I)Landroid/media/AudioAttributes$Builder;"),
-                        &[JValue::Int(usage)],
-                    )?;
-                    let attributes = env
-                        .call_method(
-                            &builder,
-                            jni_str!("build"),
-                            jni_sig!("()Landroid/media/AudioAttributes;"),
-                            &[],
-                        )?
-                        .l()?;
-                    env.call_method(
-                        &vibrator,
-                        jni_str!("vibrate"),
-                        jni_sig!("(Landroid/os/VibrationEffect;Landroid/media/AudioAttributes;)V"),
-                        &[JValue::Object(&effect), JValue::Object(&attributes)],
+                    let builder = AudioAttributesBuilder::new(env)?;
+                    builder.set_usage(env, usage)?;
+                    let attributes = builder.build(env)?;
+                    env.as_cast::<VibratorApi26<'_>>(&vibrator)?.vibrate(
+                        env,
+                        &effect,
+                        &attributes,
                     )?;
                 }
             }
@@ -269,13 +230,8 @@ fn system_vibrator<'local>(
     activity: &JObject<'_>,
 ) -> jni::errors::Result<JObject<'local>> {
     let name = env.new_string("vibrator")?;
-    env.call_method(
-        activity,
-        jni_str!("getSystemService"),
-        jni_sig!("(Ljava/lang/String;)Ljava/lang/Object;"),
-        &[JValue::Object(&name)],
-    )?
-    .l()
+    env.as_cast::<Context<'_>>(activity)?
+        .get_system_service(env, &name)
 }
 
 fn envelope<'local>(
@@ -283,36 +239,17 @@ fn envelope<'local>(
     initial_sharpness: f32,
     steps: &[EnvelopeStep],
 ) -> jni::errors::Result<JObject<'local>> {
-    let builder = env.new_object(
-        jni_str!("android/os/VibrationEffect$BasicEnvelopeBuilder"),
-        jni_sig!("()V"),
-        &[],
-    )?;
-    env.call_method(
-        &builder,
-        jni_str!("setInitialSharpness"),
-        jni_sig!("(F)Landroid/os/VibrationEffect$BasicEnvelopeBuilder;"),
-        &[JValue::Float(initial_sharpness)],
-    )?;
+    let builder = VibrationEffectBasicEnvelopeBuilderApi36::new(env)?;
+    builder.set_initial_sharpness(env, initial_sharpness)?;
     for step in steps {
-        env.call_method(
-            &builder,
-            jni_str!("addControlPoint"),
-            jni_sig!("(FFJ)Landroid/os/VibrationEffect$BasicEnvelopeBuilder;"),
-            &[
-                JValue::Float(step.intensity),
-                JValue::Float(step.sharpness),
-                JValue::Long(millis(step.duration).max(1)),
-            ],
+        builder.add_control_point(
+            env,
+            step.intensity,
+            step.sharpness,
+            millis(step.duration).max(1),
         )?;
     }
-    env.call_method(
-        &builder,
-        jni_str!("build"),
-        jni_sig!("()Landroid/os/VibrationEffect;"),
-        &[],
-    )?
-    .l()
+    builder.build(env)
 }
 
 /// A composition whose primitives start at their pattern times. A delay
@@ -331,24 +268,11 @@ fn composition<'local>(
         let id_array = env.new_int_array(ids.len())?;
         id_array.set_region(env, 0, &ids)?;
         let reported = env
-            .call_method(
-                vibrator,
-                jni_str!("getPrimitiveDurations"),
-                jni_sig!("([I)[I"),
-                &[JValue::Object(&id_array)],
-            )?
-            .l()?;
-        let reported = jni::objects::JIntArray::cast_local(env, reported)?;
+            .as_cast::<VibratorApi31<'_>>(vibrator)?
+            .get_primitive_durations(env, &id_array)?;
         reported.get_region(env, 0, &mut durations)?;
     }
-    let composition = env
-        .call_static_method(
-            jni_str!("android/os/VibrationEffect"),
-            jni_str!("startComposition"),
-            jni_sig!("()Landroid/os/VibrationEffect$Composition;"),
-            &[],
-        )?
-        .l()?;
+    let composition = VibrationEffectApi30::start_composition(env)?;
     // When the primitive before ends, after the pattern starts.
     let mut previous_end = Duration::ZERO;
     for (step, duration) in primitives.iter().zip(durations) {
@@ -356,24 +280,9 @@ fn composition<'local>(
             i32::try_from(step.at.saturating_sub(previous_end).as_millis()).unwrap_or(i32::MAX);
         let length = Duration::from_millis(u64::try_from(duration).unwrap_or(0));
         previous_end = step.at.max(previous_end).saturating_add(length);
-        env.call_method(
-            &composition,
-            jni_str!("addPrimitive"),
-            jni_sig!("(IFI)Landroid/os/VibrationEffect$Composition;"),
-            &[
-                JValue::Int(step.primitive.value),
-                JValue::Float(step.scale),
-                JValue::Int(delay),
-            ],
-        )?;
+        composition.add_primitive(env, step.primitive.value, step.scale, delay)?;
     }
-    env.call_method(
-        &composition,
-        jni_str!("compose"),
-        jni_sig!("()Landroid/os/VibrationEffect;"),
-        &[],
-    )?
-    .l()
+    composition.compose(env)
 }
 
 fn waveform<'local>(
@@ -389,17 +298,8 @@ fn waveform<'local>(
     timing_array.set_region(env, 0, &timings)?;
     let amplitude_array = env.new_int_array(amplitudes.len())?;
     amplitude_array.set_region(env, 0, &amplitudes)?;
-    env.call_static_method(
-        jni_str!("android/os/VibrationEffect"),
-        jni_str!("createWaveform"),
-        jni_sig!("([J[II)Landroid/os/VibrationEffect;"),
-        &[
-            JValue::Object(&timing_array),
-            JValue::Object(&amplitude_array),
-            JValue::Int(-1),
-        ],
-    )?
-    .l()
+    let effect = VibrationEffectApi26::create_waveform(env, &timing_array, &amplitude_array, -1)?;
+    Ok(effect.into())
 }
 
 /// Publishes the decor view's answer to one posted call; `Failed` when the
@@ -436,29 +336,9 @@ fn perform_on_view(app: &AndroidApp, constant: i32, answers: &Arc<AndroidViewAns
         "performHapticFeedback",
         move || {
             let result = crate::owner::android::activity::with_activity(&app, |env, activity| {
-                let window = env
-                    .call_method(
-                        activity,
-                        jni_str!("getWindow"),
-                        jni_sig!("()Landroid/view/Window;"),
-                        &[],
-                    )?
-                    .l()?;
-                let decor = env
-                    .call_method(
-                        &window,
-                        jni_str!("getDecorView"),
-                        jni_sig!("()Landroid/view/View;"),
-                        &[],
-                    )?
-                    .l()?;
-                env.call_method(
-                    &decor,
-                    jni_str!("performHapticFeedback"),
-                    jni_sig!("(I)Z"),
-                    &[JValue::Int(constant)],
-                )?
-                .z()
+                let window = env.as_cast::<Activity<'_>>(activity)?.get_window(env)?;
+                let decor = window.get_decor_view(env)?;
+                decor.perform_haptic_feedback(env, constant)
             });
             let answer = match result {
                 Ok(true) => AndroidFeedbackAnswer::Played,
