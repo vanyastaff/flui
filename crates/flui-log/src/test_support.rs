@@ -5,7 +5,7 @@
 //! unit tests stay order-independent and can run in the same process. Scenarios
 //! that genuinely need the global slot live in `tests/`, one per binary.
 
-use parking_lot::Mutex;
+use flui_foundation::sync::CrossThreadMutex;
 use std::sync::Arc;
 
 use tracing::{Event, Subscriber};
@@ -17,7 +17,7 @@ use crate::backend::record::FieldRecorder;
 
 /// Layer that renders each event with [`FieldRecorder`] and keeps the lines.
 #[derive(Clone, Default)]
-struct RenderCapture(Arc<Mutex<Vec<String>>>);
+struct RenderCapture(Arc<CrossThreadMutex<Vec<String>>>);
 
 impl<S> Layer<S> for RenderCapture
 where
