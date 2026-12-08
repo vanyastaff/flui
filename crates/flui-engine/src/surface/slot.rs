@@ -408,8 +408,9 @@ impl WindowSlot {
     }
 
     /// Present `scene`, the frame `frame` names (`None` for a scene lent
-    /// outside the frames), handing the frame to the surface target with the
-    /// present so the window's presentation report names it.
+    /// outside the frames, which no report carries), handing the frame to the
+    /// surface target with the present so the window's presentation report
+    /// names it.
     fn present(
         &mut self,
         gpu: &SlotDevice<'_>,
@@ -464,6 +465,11 @@ impl WindowSlot {
             },
             &mut steps,
             timer.zip(frame.map(|frame| frame.epoch)),
+            // A scene lent outside the frames has no report: the painter's
+            // tallies it takes wait for the slot's next frame.
+            frame.map_or(crate::frame::protocol::TallyReport::NextFrame, |_| {
+                crate::frame::protocol::TallyReport::ThisFrame
+            }),
         )?;
         let SwapchainFrame {
             painter, offscreen, ..

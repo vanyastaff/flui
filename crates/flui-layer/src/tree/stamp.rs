@@ -133,33 +133,11 @@ pub struct StampedTree {
     stamps: Vec<Option<BoundaryStamp>>,
 }
 
-impl Default for StampedTree {
-    fn default() -> Self {
-        Self::from(LayerTree::default())
-    }
-}
-
-impl From<LayerTree> for StampedTree {
-    fn from(tree: LayerTree) -> Self {
-        let stamps = vec![None; tree.len()];
-        Self { tree, stamps }
-    }
-}
-
-impl Deref for StampedTree {
-    type Target = LayerTree;
-
-    #[inline]
-    fn deref(&self) -> &LayerTree {
-        &self.tree
-    }
-}
-
 impl StampedTree {
     /// A stamped tree of one root node.
     #[must_use]
     pub fn new(root: impl Into<StampedNode>) -> Self {
-        let root = root.into();
+        let root: StampedNode = root.into();
         let tree = LayerTree::new(root.node);
         Self {
             tree,
@@ -169,7 +147,7 @@ impl StampedTree {
 
     /// Appends `node` as the last child of `parent` and records its stamp.
     pub fn push_child(&mut self, parent: LayerId, node: impl Into<StampedNode>) -> LayerId {
-        let node = node.into();
+        let node: StampedNode = node.into();
         let id = self.tree.push_child(parent, node.node);
         debug_assert_eq!(id.get(), self.stamps.len() + 1);
         self.stamps.push(node.stamp);
@@ -182,19 +160,16 @@ impl StampedTree {
     pub fn stamp(&self, id: LayerId) -> Option<&BoundaryStamp> {
         self.stamps.get(id.get() - 1).and_then(Option::as_ref)
     }
+}
 
-    /// Borrows the underlying [`LayerTree`].
+/// A stamped tree reads as its [`LayerTree`]; only [`StampedTree::push_child`]
+/// grows it, so the tree and its stamps stay the same length.
+impl Deref for StampedTree {
+    type Target = LayerTree;
+
     #[inline]
-    #[must_use]
-    pub fn tree(&self) -> &LayerTree {
+    fn deref(&self) -> &LayerTree {
         &self.tree
-    }
-
-    /// Unwraps the underlying [`LayerTree`].
-    #[inline]
-    #[must_use]
-    pub fn into_tree(self) -> LayerTree {
-        self.tree
     }
 }
 

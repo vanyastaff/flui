@@ -1059,8 +1059,11 @@ pub(crate) struct SsaaPathOp {
     pub(crate) batch: TessellatedBatch,
     /// Captured clip chain active when the path was recorded.
     pub(crate) clip: crate::record::clip_chain::ClipChain,
-    /// Snapshot of the owning frame's recording budget at record time.
-    pub(crate) budget: crate::record::budget::RecordingBudget,
+    /// The frame's first recording failure once the path was recorded, which
+    /// its replay reports. The path's vertices and indices were charged to
+    /// the frame's budget as they were recorded, so the replay charges
+    /// nothing again.
+    pub(crate) record_error: Option<RecordError>,
     /// Device-space AABB of the path's coverage in device pixels.
     ///
     /// Used to size the SSAA tile: `ceil(device_bounds.width) × ceil(device_bounds.height)`,
@@ -1076,10 +1079,15 @@ pub(crate) struct SsaaPathOp {
 }
 
 impl SsaaPathOp {
-    /// Materialize a `DrawSegment` for GPU replay, charged against the copy of
-    /// the frame budget taken when the path was recorded.
+    /// Materialize a `DrawSegment` for GPU replay. Its content was charged to
+    /// the frame's budget when the path was recorded, so the segment draws on
+    /// a replay budget that charges nothing and fails only with the
+    /// recording's own failure: a path recorded within the cap replays within
+    /// it.
     pub(crate) fn try_to_segment(&self) -> crate::error::Result<DrawSegment> {
-        let mut seg = DrawSegment::with_budget(self.budget.clone());
+        let mut seg = DrawSegment::with_budget(crate::record::budget::RecordingBudget::replaying(
+            self.record_error.clone(),
+        ));
         seg.vertices
             .extend_from_slice(&mut seg.budget, &self.vertices);
         seg.indices

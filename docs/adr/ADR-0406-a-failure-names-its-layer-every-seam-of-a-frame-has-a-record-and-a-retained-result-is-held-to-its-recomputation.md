@@ -432,7 +432,13 @@ in the same pixels rules out one backend's translation of a shader, not a fault 
 and a device's adapter is a run on that device.
 
 The fourth row is cost. `flui_foundation::RasterCounters` holds the counts of the path to a
-frame, and `FrameReport::raster` carries them for a frame a raster backend settled; its two
+frame. The sink hands them over as the frame settles (`FrameSettlement::counters` for a frame it
+queued, `FrameSink::take_raster_counters` for one it presented inline), the runtime records them
+on the frame's `FrameSnapshot::raster` and its `frame_telemetry` event, and `FrameReport::raster`
+copies them for the frame a pump settled, none for a pump that settled none. In the engine a frame
+that commits takes its painter's tallies (evictions, bytes held, pipelines built, atlas occupancy)
+into its own counts, a frame that fails or unwinds drops the pipelines it built, and a scene lent
+outside a window's frames leaves what it took to the window's next frame (`FrameTallies`). The two
 timings (`inbox_wait_us`, `raster_cpu_us`) and `FrameReport::gpu_time` are measurements, not
 counts, and no baseline holds them. A perf scenario that renders hands the counts to
 `Baselines::hold` beside its other counts, as the report's `raster` section under their own keys,
@@ -539,8 +545,11 @@ without the fix, and a reader checks that the test is the fixed crate's own.
   frame with a cold draw before it and without.
 - `a_frame_s_damage_is_composed_in_one_place` (`flui-layer`): `RasterBase` adds the users of a
   frame's texture updates, and `flui-app`'s `RasterHost` holds no union of its own.
-- `a_report_s_raster_section_covers_the_frames_of_its_move` (`flui-testing`): frames a tap and
-  a settle presented are not in the `raster` section of the pump after them.
+- `a_report_carries_only_the_raster_counters_of_the_frame_its_pump_settled` (`flui-testing`):
+  a pump that settled no frame carries no `raster` section, not the previous frame's;
+  `a_lent_scenes_pipeline_builds_reach_the_next_frames_report` and
+  `a_failed_frames_pipeline_builds_are_not_reported_by_the_next_frame` (`flui-engine`): which
+  frame's counts carry the painter's tallies.
 - `a_raster_record_survives_what_was_drawn_before` (`flui-engine`): one scene's `Raster` record
   after an empty history and after frames that filled the atlases and the recording cache.
 - `a_hold_names_the_section_of_each_moved_key` (`flui-testing`), and the `perf_*` scenarios of

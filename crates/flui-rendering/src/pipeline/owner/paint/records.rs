@@ -193,7 +193,7 @@ impl PipelineOwner {
                     if let (Some(slots), Some(scratch)) =
                         (record.effect_slots.take(), self.paint_scratch.as_mut())
                     {
-                        scratch.recycle_effect_slots(slots);
+                        scratch.composer.effect_slot_vecs.give_back(slots);
                     }
                     orphans.push(record.node);
                 }
@@ -207,7 +207,7 @@ impl PipelineOwner {
                         && let (Some(slots), Some(scratch)) =
                             (prev.effect_slots.take(), self.paint_scratch.as_mut())
                     {
-                        scratch.recycle_effect_slots(slots);
+                        scratch.composer.effect_slot_vecs.give_back(slots);
                     }
                 }
                 Some(Refreshed::Patched { content, placed }) => {
@@ -222,7 +222,7 @@ impl PipelineOwner {
                         && let (Some(slots), Some(scratch)) =
                             (prev.effect_slots.take(), self.paint_scratch.as_mut())
                     {
-                        scratch.recycle_effect_slots(slots);
+                        scratch.composer.effect_slot_vecs.give_back(slots);
                     }
                 }
             }
@@ -305,7 +305,7 @@ impl PipelineOwner {
                 && let (Some(slots), Some(scratch)) =
                     (record.effect_slots.take(), self.paint_scratch.as_mut())
             {
-                scratch.recycle_effect_slots(slots);
+                scratch.composer.effect_slot_vecs.give_back(slots);
             }
             writer.discard(refreshed.into_content());
         }

@@ -1549,68 +1549,49 @@ impl UiRuntime {
                 .saturating_duration_since(snapshot.clock_timestamp),
         );
 
-        if let Some(raster) = snapshot.raster {
-            tracing::trace!(
-                target: "flui.frame",
-                event = "frame_telemetry",
-                ui_runtime_id = snapshot.address.ui_runtime_id.as_u64(),
-                presentation = snapshot.address.presentation_id.as_u64(),
-                frame_id = snapshot.frame_id.get(),
-                present_outcome = outcome,
-                segment_us,
-                build_us,
-                layout_us,
-                paint_us,
-                composite_us,
-                produce_to_present_us,
-                input_count = snapshot.input_epochs.len(),
-                input_latency_max_us,
-                input_epochs_overflowed = snapshot.input_epochs.overflowed(),
-                produces_deferred = presentation.clock().produces_deferred(),
-                frames_dropped = presentation.frames_dropped(),
-                nodes_entered = raster.nodes_entered,
-                cull_tests = raster.cull_tests,
-                chunks_recorded = raster.chunks_recorded,
-                region_passes = raster.region_passes,
-                recording_cache_hits = raster.recording_cache_hits,
-                recording_cache_evictions = raster.recording_cache_evictions,
-                recording_cache_bytes = raster.recording_cache_bytes,
-                pipeline_builds = u64::from(raster.pipeline_builds),
-                glyph_atlas_occupancy_permille = u64::from(raster.glyph_atlas_occupancy_permille),
-                texture_atlas_occupancy_permille =
-                    u64::from(raster.texture_atlas_occupancy_permille),
-                inbox_wait_us = raster.inbox_wait_us,
-                raster_cpu_us = raster.raster_cpu_us,
-                render_passes = raster.gpu.render_passes,
-                pipeline_binds = raster.gpu.pipeline_binds,
-                bind_group_binds = raster.gpu.bind_group_binds,
-                draws = raster.gpu.draws,
-                texture_copies = raster.gpu.texture_copies,
-                clip_masks = raster.gpu.clip_masks,
-                "frame telemetry"
-            );
-        } else {
-            tracing::trace!(
-                target: "flui.frame",
-                event = "frame_telemetry",
-                ui_runtime_id = snapshot.address.ui_runtime_id.as_u64(),
-                presentation = snapshot.address.presentation_id.as_u64(),
-                frame_id = snapshot.frame_id.get(),
-                present_outcome = outcome,
-                segment_us,
-                build_us,
-                layout_us,
-                paint_us,
-                composite_us,
-                produce_to_present_us,
-                input_count = snapshot.input_epochs.len(),
-                input_latency_max_us,
-                input_epochs_overflowed = snapshot.input_epochs.overflowed(),
-                produces_deferred = presentation.clock().produces_deferred(),
-                frames_dropped = presentation.frames_dropped(),
-                "frame telemetry"
-            );
-        }
+        // A frame whose sink reported no raster counters carries none of their fields: tracing
+        // records an `Option` field only when it is `Some`.
+        let raster = snapshot.raster.as_ref();
+        tracing::trace!(
+            target: "flui.frame",
+            event = "frame_telemetry",
+            ui_runtime_id = snapshot.address.ui_runtime_id.as_u64(),
+            presentation = snapshot.address.presentation_id.as_u64(),
+            frame_id = snapshot.frame_id.get(),
+            present_outcome = outcome,
+            segment_us,
+            build_us,
+            layout_us,
+            paint_us,
+            composite_us,
+            produce_to_present_us,
+            input_count = snapshot.input_epochs.len(),
+            input_latency_max_us,
+            input_epochs_overflowed = snapshot.input_epochs.overflowed(),
+            produces_deferred = presentation.clock().produces_deferred(),
+            frames_dropped = presentation.frames_dropped(),
+            nodes_entered = raster.map(|raster| raster.nodes_entered),
+            cull_tests = raster.map(|raster| raster.cull_tests),
+            chunks_recorded = raster.map(|raster| raster.chunks_recorded),
+            region_passes = raster.map(|raster| raster.region_passes),
+            recording_cache_hits = raster.map(|raster| raster.recording_cache_hits),
+            recording_cache_evictions = raster.map(|raster| raster.recording_cache_evictions),
+            recording_cache_bytes = raster.map(|raster| raster.recording_cache_bytes),
+            pipeline_builds = raster.map(|raster| u64::from(raster.pipeline_builds)),
+            glyph_atlas_occupancy_permille =
+                raster.map(|raster| u64::from(raster.glyph_atlas_occupancy_permille)),
+            texture_atlas_occupancy_permille =
+                raster.map(|raster| u64::from(raster.texture_atlas_occupancy_permille)),
+            inbox_wait_us = raster.map(|raster| raster.inbox_wait_us),
+            raster_cpu_us = raster.map(|raster| raster.raster_cpu_us),
+            render_passes = raster.map(|raster| raster.gpu.render_passes),
+            pipeline_binds = raster.map(|raster| raster.gpu.pipeline_binds),
+            bind_group_binds = raster.map(|raster| raster.gpu.bind_group_binds),
+            draws = raster.map(|raster| raster.gpu.draws),
+            texture_copies = raster.map(|raster| raster.gpu.texture_copies),
+            clip_masks = raster.map(|raster| raster.gpu.clip_masks),
+            "frame telemetry"
+        );
     }
 
     /// Take from `sink` the GPU times of `presentation`'s earlier frames and record each on its

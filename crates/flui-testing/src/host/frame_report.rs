@@ -98,7 +98,7 @@ mod tests {
         counters.nodes_entered = 3;
         counters.chunks_recorded = 2;
         counters.gpu = GpuWork::new().render_passes(1).draws(4);
-        host.sink.next_raster = Some(counters);
+        host.report_raster_counters(counters);
 
         let first = host.pump_reported(Duration::ZERO);
         assert_eq!(first.raster, Some(counters), "the settled frame's counters");

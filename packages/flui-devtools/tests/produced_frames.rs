@@ -461,45 +461,17 @@ fn raster_executor_gpu_telemetry_flows_into_runtime_frame_report_and_devtools() 
 }
 
 /// Every raster counter an inline sink reports for the frame it presented rides the frame's
-/// snapshot, its `frame_telemetry` event, the captured [`ProducedFrame`] and the Chrome trace
-/// args under its own key. Every counter is distinct, so a key read into another field, or one
-/// the trace leaves out, shows.
+/// `frame_telemetry` event, the captured [`ProducedFrame`] and the Chrome trace args under its
+/// own key. Every counter is distinct, so a key read into another field, or one the trace leaves
+/// out, shows.
 ///
 /// Fails when the runtime does not take the inline sink's counters
 /// (`FrameSink::take_raster_counters`) before it records the frame, and when the capture or the
 /// timeline maps a key onto another field.
 #[cfg(not(any(target_os = "android", target_os = "ios", target_arch = "wasm32")))]
 #[test]
-fn every_raster_counter_an_inline_sink_reports_reaches_the_snapshot_and_the_trace() {
-    use flui_runtime::{
-        sink::{FrameSink, SubmitVerdict},
-        ui_runtime::UiRuntime,
-    };
-    use flui_sdk::foundation::{FrameEpoch, GpuWork, ManualClock, RasterCounters};
-
-    struct CountingSink {
-        counters: RasterCounters,
-        reported: Option<RasterCounters>,
-    }
-
-    impl FrameSink for CountingSink {
-        fn surface_size(&mut self) -> (u32, u32) {
-            (64, 64)
-        }
-
-        fn submit(
-            &mut self,
-            _epoch: FrameEpoch,
-            _publication: flui_layer::ScenePublication,
-        ) -> SubmitVerdict {
-            self.reported = Some(self.counters);
-            SubmitVerdict::Presented
-        }
-
-        fn take_raster_counters(&mut self) -> Option<RasterCounters> {
-            self.reported.take()
-        }
-    }
+fn every_raster_counter_an_inline_sink_reports_reaches_the_produced_frame_and_the_trace() {
+    use flui_sdk::foundation::{GpuWork, RasterCounters};
 
     let mut counters = RasterCounters::new();
     counters.nodes_entered = 1;
@@ -522,26 +494,17 @@ fn every_raster_counter_an_inline_sink_reports_reaches_the_snapshot_and_the_trac
         .texture_copies(17)
         .clip_masks(18);
 
-    let mut runtime = UiRuntime::for_test();
-    runtime
-        .attach_root_widget(&SizedBox::new(32.0, 32.0))
+    let mut host = HeadlessHost::new(HeadlessWindow::new(64, 64));
+    host.attach(&SizedBox::new(32.0, 32.0))
         .expect("the box attaches");
-    let mut clock = ManualClock::new();
-    let mut sink = CountingSink {
-        counters,
-        reported: None,
-    };
+    host.report_raster_counters(counters);
     let capture = Capture::new();
     let timeline = Timeline::over(&capture);
     crate::profiler::capturing(&capture, || {
-        let _pump = runtime.pump(&mut clock, &mut sink);
+        let _outcome = host.pump(Duration::from_millis(16));
     });
 
-    let snapshot = runtime
-        .latest_frame_snapshot(runtime.presentation_id())
-        .expect("the frame is recorded");
-    assert_eq!(snapshot.raster, Some(counters));
-    let produced = capture.produced_frames_of(runtime.id());
+    let produced = capture.produced_frames();
     assert_eq!(produced.len(), 1, "{produced:?}");
     assert_eq!(produced[0].raster(), Some(counters));
 

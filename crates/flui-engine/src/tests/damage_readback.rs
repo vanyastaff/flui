@@ -150,7 +150,7 @@ struct Authored {
 
 impl Authored {
     fn new(tree: StampedTree) -> Self {
-        let scene = Scene::new(tree.tree().clone());
+        let scene = Scene::new(flui_layer::LayerTree::clone(&tree));
         Self { tree, scene }
     }
 }

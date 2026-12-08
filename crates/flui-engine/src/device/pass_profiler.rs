@@ -448,15 +448,56 @@ mod tests {
         assert_eq!(profiler.take_timings().as_slice(), &[]);
     }
 
+    /// The ring harvests its slots oldest submission first, so the newest
+    /// frame's records are the ones left, and a disarm drops the records not
+    /// taken. Runs on a device with timestamp queries, where the ring is
+    /// built; without them it is skipped with the reason printed.
+    ///
+    /// Red-check: harvest the slots in index order (drop the sort in
+    /// `TimestampQueries::collect_ready`, or the `slot.submission` stamp in
+    /// `submitted`) and the harvest hands back "second".
     #[test]
     fn the_newest_frame_wins_a_ring_harvest_and_a_disarm_drops_untaken_records() {
-        let (device, queue) = crate::tests::support::test_device_and_queue("Pass Profiler Order");
+        let Some((device, queue)) =
+            crate::tests::support::try_timestamp_device_and_queue("Pass Profiler Order")
+        else {
+            return;
+        };
+        let (_target, view) = crate::tests::support::create_target(
+            &device,
+            "Pass Profiler Order target",
+            4,
+            4,
+            wgpu::TextureFormat::Rgba8Unorm,
+            wgpu::TextureUsages::RENDER_ATTACHMENT,
+        );
         let mut profiler = GpuPassProfiler::new(&device, &queue);
         profiler.set_enabled(true);
         let frame = |profiler: &mut GpuPassProfiler, label: &'static str| {
             let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
             profiler.begin_frame(&device);
-            let _ = profiler.pass_writes(label);
+            {
+                let writes = profiler.pass_writes(label);
+                assert!(writes.is_some(), "{label}: the ring times the pass");
+                let _pass = encoder
+                    .untallied()
+                    .begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: Some(label),
+                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                            view: &view,
+                            resolve_target: None,
+                            depth_slice: None,
+                            ops: wgpu::Operations {
+                                load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                                store: wgpu::StoreOp::Store,
+                            },
+                        })],
+                        depth_stencil_attachment: None,
+                        timestamp_writes: writes,
+                        occlusion_query_set: None,
+                        multiview_mask: None,
+                    });
+            }
             profiler.resolve_before_submit(&mut encoder);
             let _ = queue.submit([encoder.finish()]);
             profiler.submitted();
@@ -469,6 +510,10 @@ mod tests {
         // slot 0 again, so a harvest that finds both ready walks the newer
         // frame first by index.
         frame(&mut profiler, "first");
+        assert!(
+            profiler.holds_queries(),
+            "a device with timestamp queries builds the ring"
+        );
         wait();
         frame(&mut profiler, "second");
         frame(&mut profiler, "third");

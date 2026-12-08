@@ -31,6 +31,17 @@ impl RecordingBudget {
         Self::new(128 * 1024 * 1024, 1_000_000)
     }
 
+    /// The budget of a replay-side copy of content a recording charged
+    /// already: it admits whatever the copy holds and fails only with the
+    /// recording's own failure, `recorded`.
+    #[must_use]
+    pub(crate) fn replaying(recorded: Option<RecordError>) -> Self {
+        Self {
+            error: recorded,
+            ..Self::new(usize::MAX, usize::MAX)
+        }
+    }
+
     /// Live elements charged so far.
     #[cfg(all(test, feature = "testing"))]
     #[must_use]

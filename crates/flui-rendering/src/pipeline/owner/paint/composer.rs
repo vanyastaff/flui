@@ -17,7 +17,7 @@ use super::{
     effect_layers::EffectSlots,
     kept_chunks::PreviousChunks,
     records::{BoundaryRecord, FrameRecord, Placed, Refreshed, StagedScene},
-    scratch::ComposerScratch,
+    scratch::{ComposerScratch, EffectSlotPool},
 };
 
 /// One boundary's content while its paint is replayed into it.
@@ -68,12 +68,10 @@ impl BoundaryBuild {
         self,
         node: SceneNodeId,
         placed: Placed,
-        effect_pool: &mut Vec<Vec<(RenderId, EffectSlots)>>,
+        effect_pool: &mut EffectSlotPool,
     ) -> BoundaryRecord {
         let effect_slots = if self.effect_slots.is_empty() {
-            if self.effect_slots.capacity() > 0 && effect_pool.len() < 256 {
-                effect_pool.push(self.effect_slots);
-            }
+            effect_pool.give_back(self.effect_slots);
             None
         } else {
             Some(self.effect_slots)
@@ -219,7 +217,7 @@ impl<'w, 'o, 's> FragmentComposer<'w, 'o, 's> {
         let previous = previous
             .filter(|_| self.keep_chunks)
             .map(|content| PreviousChunks::new(serial, content));
-        let effect_slots = self.work.effect_slot_vecs.pop().unwrap_or_default();
+        let effect_slots = self.work.effect_slot_vecs.take();
         self.work.builds.push(BoundaryBuild::new(
             boundary,
             serial,
@@ -229,7 +227,7 @@ impl<'w, 'o, 's> FragmentComposer<'w, 'o, 's> {
         ));
     }
 
-    pub(super) fn effect_slot_pool(&mut self) -> &mut Vec<Vec<(RenderId, EffectSlots)>> {
+    pub(super) fn effect_slot_pool(&mut self) -> &mut EffectSlotPool {
         &mut self.work.effect_slot_vecs
     }
 

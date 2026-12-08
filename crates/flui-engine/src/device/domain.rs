@@ -522,8 +522,8 @@ impl DeviceDomain {
         permits: impl Into<SubmissionPermits>,
         external_leases: Vec<ExternalAllocationLease>,
     ) -> Result<PreparedSubmission, DomainError> {
-        let buffers = buffers.into();
-        let permits = permits.into();
+        let buffers: SubmissionBuffers = buffers.into();
+        let permits: SubmissionPermits = permits.into();
         if external_leases
             .iter()
             .any(|lease| !lease.is_for_domain(self))
@@ -641,7 +641,7 @@ impl DeviceDomain {
         permits: impl Into<SubmissionPermits>,
         external_leases: Vec<ExternalAllocationLease>,
     ) {
-        let permits = permits.into();
+        let permits: SubmissionPermits = permits.into();
         if permits.is_empty() && external_leases.is_empty() {
             return;
         }

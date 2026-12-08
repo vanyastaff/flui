@@ -35,6 +35,7 @@ use crate::{
     error::{Error, Result},
     executor::PresentOutcome,
     executor::{DeviceRequestId, DeviceWaker, RasterBackend, SlotConfig, SlotId, SlotTarget},
+    frame::protocol::FrameTallies,
     layers::dispatcher::LayerDispatcher,
     painter::FramePainter,
     pipelines::PipelineDevice,
@@ -246,6 +247,10 @@ pub struct GpuContext {
     /// How many of the next offscreen frames panic after their recording.
     #[cfg(test)]
     panics_ahead: u32,
+    /// When set, the next offscreen frame fails after its recording, before
+    /// its submission, as a refused submission does.
+    #[cfg(test)]
+    fail_next_frame: bool,
     /// When set, the next frame's painter setup panics, as a tracing
     /// subscriber can.
     #[cfg(test)]
@@ -422,6 +427,8 @@ impl GpuContext {
             },
             #[cfg(test)]
             panics_ahead: 0,
+            #[cfg(test)]
+            fail_next_frame: false,
             #[cfg(test)]
             panic_in_next_cleanup: false,
             unread_counters: FxHashMap::default(),
@@ -1066,7 +1073,7 @@ impl GpuContext {
         self.note_lineage(slot, scene, &mut painter);
         let own_textures = self.lend_textures(slot, &mut painter);
         #[cfg(test)]
-        let panics = self.injected_panic();
+        let fault = self.injected_fault();
         let domain = &self.domain;
         let timers = &mut self.gpu_timers;
         let mut caught = FirstPanic::new();
@@ -1102,10 +1109,13 @@ impl GpuContext {
                     timer.end(encoder.untallied(), timed);
                 }
                 #[cfg(test)]
-                assert!(
-                    !panics,
-                    "injected panic between a slot's encoding and its submission"
-                );
+                match fault {
+                    Some(InjectedFault::Panic) => {
+                        panic!("injected panic between a slot's encoding and its submission")
+                    }
+                    Some(InjectedFault::Error) => return Err(Error::Timeout),
+                    None => {}
+                }
                 let gpu = encoder.work();
                 painter.submit_encoder(encoder)?;
                 if let (Some((timer, _)), Some(timed)) = (timer.as_mut(), timed) {
@@ -1118,10 +1128,9 @@ impl GpuContext {
             // drops the pipelines it built, so the next frame, which may be
             // another slot's, does not report them.
             let drawn = match drawn {
-                Ok(counters) => Ok(crate::frame::protocol::PainterTallies::take(&mut painter)
-                    .into_counters(counters)),
+                Ok(counters) => Ok(FrameTallies::commit_reported(&mut painter, counters)),
                 Err(error) => {
-                    crate::frame::protocol::PainterTallies::discard_unreported_frame(&painter);
+                    FrameTallies::discard_failed_frame(&painter);
                     Err(error)
                 }
             };
@@ -1141,7 +1150,7 @@ impl GpuContext {
         let Some(drawn) = drawn else {
             // A frame that unwound reports nothing, and drops the pipelines it
             // built.
-            crate::frame::protocol::PainterTallies::discard_unreported_frame(&painter);
+            FrameTallies::discard_failed_frame(&painter);
             self.keep_pipelines(painter, &mut caught);
             if wrote {
                 let _flushed = caught.contain(|| self.flush_texture_writes());
@@ -1267,6 +1276,9 @@ impl GpuContext {
                     }
                     rendered.map(|outcome| (outcome, Some(window.counters())))
                 }
+                // A lent scene has no report of its own: the window's frame
+                // protocol holds the painter's tallies it took for the slot's
+                // next frame (`TallyReport::NextFrame`).
                 WindowDraw::Immediate { font_reset } => window
                     .render_immediate(&gpu, &mut painter, &mut blit, scene, font_reset)
                     .map(|outcome| (outcome, None)),
@@ -1447,6 +1459,13 @@ impl GpuContext {
         self.panics_ahead = frames;
     }
 
+    /// Make the next offscreen frame fail after its recording, before its
+    /// submission.
+    #[cfg(test)]
+    pub(crate) fn fail_next_frame(&mut self) {
+        self.fail_next_frame = true;
+    }
+
     /// Make the next frame's painter setup panic, after its texture
     /// uploads, as a tracing subscriber can.
     #[cfg(test)]
@@ -1513,12 +1532,15 @@ impl GpuContext {
             .map(|painter| painter.recording_cache_work().0)
     }
 
-    /// Whether this frame panics, counting it off.
+    /// The fault this offscreen frame meets after its recording, counting it
+    /// off.
     #[cfg(test)]
-    fn injected_panic(&mut self) -> bool {
-        let panics = self.panics_ahead > 0;
-        self.panics_ahead = self.panics_ahead.saturating_sub(1);
-        panics
+    fn injected_fault(&mut self) -> Option<InjectedFault> {
+        if self.panics_ahead > 0 {
+            self.panics_ahead -= 1;
+            return Some(InjectedFault::Panic);
+        }
+        std::mem::take(&mut self.fail_next_frame).then_some(InjectedFault::Error)
     }
 
     /// Start building `format`'s pipeline library on a worker, when no frame
@@ -1956,6 +1978,16 @@ enum WindowDraw {
     Immediate {
         font_reset: crate::executor::FontReset,
     },
+}
+
+/// A fault a test injects into an offscreen frame after its recording.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug)]
+enum InjectedFault {
+    /// The frame panics.
+    Panic,
+    /// The frame fails, as a refused submission does.
+    Error,
 }
 
 /// `size` as a texture extent; a side of zero or less is refused.

@@ -1123,8 +1123,8 @@ fn painter_images_and_offscreen_results_read_back_as_specified() {
             viewport_bindings_survive_resize_before_submit,
         ),
         (
-            "live SSAA clone recording allowance",
-            recording_quota_charges_live_ssaa_clone,
+            "SSAA path within its recording allowance",
+            ssaa_path_renders_within_its_recording_allowance,
         ),
         ("atlas sharpness", atlas_image_is_sharp_at_one_to_one),
         (
@@ -1745,7 +1745,7 @@ fn recording_quota_is_shared_by_isolated_layers() {
 fn advanced_sibling_segments_charge_one_frame_budget() {
     use flui_foundation::geometry::{Matrix4, Offset};
     use flui_painting::{
-        paint::{BlendMode, Image, Paint, Shader, TileMode},
+        paint::{BlendMode, Image, ImageRepeat, Paint, Shader, TileMode},
         styling::Color,
     };
 
@@ -1807,10 +1807,79 @@ fn advanced_sibling_segments_charge_one_frame_budget() {
     );
     painter.finish_frame();
 
-    // A sibling the image paths discard on a refused append still hands its
-    // failure back.
+    // An advanced image, 9-patch or atlas records into a sibling the image
+    // path keeps (`try_record_sibling`), whose charges are the frame's.
     let image = Image::from_rgba8(4, 4, vec![255; 64]);
     let multiply = Paint::fill(Color::WHITE).with_blend_mode(BlendMode::Multiply);
+    let sprite = Rect::from_xywh(0.0, 0.0, 4.0, 4.0);
+    let draw = |painter: &mut FramePainter, kind: &str| match kind {
+        "image" => painter.draw_image_region(
+            &image,
+            sprite,
+            rect,
+            None,
+            ImageRepeat::NoRepeat,
+            None,
+            Some(&multiply),
+        ),
+        "9-patch" => painter.draw_image_nine_slice_painted(
+            &image,
+            Rect::from_xywh(1.0, 1.0, 2.0, 2.0),
+            rect,
+            Some(&multiply),
+        ),
+        _ => painter.draw_atlas_painted(
+            &image,
+            &[sprite],
+            &[Matrix4::IDENTITY],
+            None,
+            Some(&multiply),
+        ),
+    };
+    for kind in ["image", "9-patch", "atlas"] {
+        limited(&mut painter, 1_000_000);
+        draw(&mut painter, kind);
+        let one = painter.current_segment.budget.used_elements();
+        assert!(one > 0, "{kind}: an advanced draw charges the frame budget");
+        draw(&mut painter, kind);
+        assert_eq!(
+            painter.current_segment.budget.used_elements(),
+            2 * one,
+            "{kind}: a second advanced draw adds its charge to the first"
+        );
+        painter.finish_frame();
+
+        limited(&mut painter, one);
+        draw(&mut painter, kind);
+        assert!(!refused(&painter), "{kind}: one draw fits its own charge");
+        draw(&mut painter, kind);
+        assert!(
+            refused(&painter),
+            "{kind}: the second draw exceeds the frame cap and fails the frame"
+        );
+        painter.finish_frame();
+    }
+
+    // A sibling the atlas discards (its second sprite has no finite
+    // placement) charges the frame nothing, and fails nothing.
+    limited(&mut painter, 1_000_000);
+    painter.draw_atlas_painted(
+        &image,
+        &[sprite, sprite],
+        &[Matrix4::IDENTITY, Matrix4::translation(f64::NAN, 0.0, 0.0)],
+        None,
+        Some(&multiply),
+    );
+    assert_eq!(
+        painter.current_segment.budget.used_elements(),
+        0,
+        "the discarded atlas's first sprite is not charged"
+    );
+    assert!(!refused(&painter), "a discarded draw fails nothing");
+    painter.finish_frame();
+
+    // A sibling the image paths discard on a refused append still hands its
+    // failure back.
     limited(&mut painter, 0);
     painter.draw_image_nine_slice_painted(
         &image,
@@ -1950,18 +2019,66 @@ fn foreground_filter_renders_within_recording_allowance() {
     );
 }
 
-fn recording_quota_charges_live_ssaa_clone() {
-    recording_quota_case(1024 * 1024, 20, |painter| {
-        use flui_painting::{paint::Paint, paint::Path, styling::Color};
-        painter.draw_path(
-            &Path::rectangle(Rect::from_xywh(8.0, 8.0, 48.0, 48.0)),
-            &Paint::fill(Color::RED),
-        );
-        painter
-            .current_segment
-            .recording_result()
-            .expect("source fits before the required simultaneous SSAA copy");
-    });
+/// A path drawn as a supersampled tile is charged to the frame's recording
+/// allowance once, as it is recorded, as a filter's source is: a frame whose
+/// path fills the allowance exactly renders it.
+///
+/// Red-check: build `SsaaPathOp::try_to_segment`'s segment on the frame's
+/// budget as the recording left it, which charges the path's vertices and
+/// indices again, and the render is refused with `PreparedResourceLimit`.
+fn ssaa_path_renders_within_its_recording_allowance() {
+    use flui_painting::{paint::Paint, paint::Path, styling::Color};
+
+    use crate::record::{budget::RecordingBudget, command_ir::DrawSegment};
+
+    let (device, queue) = test_device_and_queue();
+    let (target, view) = crate::tests::support::create_sampleable_target(
+        &device,
+        "ssaa path recording",
+        64,
+        64,
+        READBACK_FORMAT,
+    );
+    crate::tests::support::clear_target(&device, &queue, &view, wgpu::Color::BLACK);
+    let mut painter = FramePainter::with_shared_device(
+        Arc::clone(&device),
+        Arc::clone(&queue),
+        READBACK_FORMAT,
+        (64, 64),
+    );
+    let path = Path::rectangle(Rect::from_xywh(8.0, 8.0, 48.0, 48.0));
+    let paint = Paint::fill(Color::RED);
+
+    // The path's charge, on a frame with room to spare.
+    painter.begin_frame().expect("the measuring frame begins");
+    *painter.current_segment =
+        DrawSegment::with_budget(RecordingBudget::new(1024 * 1024, 1_000_000));
+    painter.draw_path(&path, &paint);
+    let charge = painter.current_segment.budget.used_elements();
+    assert!(charge > 0, "the path charges the frame budget");
+    painter.finish_frame();
+
+    painter.begin_frame().expect("the frame at the cap begins");
+    *painter.current_segment = DrawSegment::with_budget(RecordingBudget::new(1024 * 1024, charge));
+    painter.draw_path(&path, &paint);
+    painter
+        .current_segment
+        .recording_result()
+        .expect("the path fills the allowance and records within it");
+    let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
+    painter
+        .render_to_texture(&target, &mut encoder)
+        .expect("a path recorded within the allowance renders within it");
+    painter
+        .submit_encoder(encoder)
+        .expect("the frame at the cap submits");
+    painter.finish_frame();
+    let pixels = crate::tests::support::readback_bytes(&device, &queue, &target, 64, 64);
+    assert_eq!(
+        pixel_at(&pixels, 64, 32, 32),
+        [255, 0, 0, 255],
+        "the supersampled path is drawn"
+    );
 }
 fn offscreen_only_flushes_freeze_viewport_after_resize() {
     use flui_painting::paint::Paint;

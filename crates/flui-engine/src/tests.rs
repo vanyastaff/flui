@@ -9,6 +9,7 @@ pub(crate) mod support;
 mod clip_layer_readback;
 mod coverage_blend_readback;
 mod damage_readback;
+mod frame_tallies;
 mod gradient_blend_readback;
 mod layer_blend;
 mod layer_effect;

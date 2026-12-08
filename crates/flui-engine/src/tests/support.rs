@@ -81,6 +81,37 @@ pub(crate) fn try_test_device_and_queue(
     }
 }
 
+/// A device with `TIMESTAMP_QUERY`, for a suite that reads GPU timestamps
+/// back; `None` without an adapter (as [`try_test_device_and_queue`]), and
+/// `None` with the reason printed where the adapter offers no timestamp
+/// queries.
+#[cfg(feature = "testing")]
+pub(crate) fn try_timestamp_device_and_queue(
+    label: &str,
+) -> Option<(Arc<wgpu::Device>, Arc<wgpu::Queue>)> {
+    let adapter = match request_test_adapter() {
+        Ok(adapter) => adapter,
+        Err(error) => {
+            resolve_unavailable_gpu(&error.to_string(), is_gpu_required());
+            return None;
+        }
+    };
+    if !adapter.features().contains(wgpu::Features::TIMESTAMP_QUERY) {
+        eprintln!(
+            "skipping {label}: the adapter {:?} offers no TIMESTAMP_QUERY",
+            adapter.get_info().name
+        );
+        return None;
+    }
+    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        label: Some(label),
+        required_features: wgpu::Features::TIMESTAMP_QUERY,
+        ..Default::default()
+    }))
+    .expect("an adapter that offers TIMESTAMP_QUERY gives a device with it");
+    Some((Arc::new(device), Arc::new(queue)))
+}
+
 /// Creates a 2D single-sample render target with the given usage set.
 #[cfg(feature = "testing")]
 pub(crate) fn create_target(

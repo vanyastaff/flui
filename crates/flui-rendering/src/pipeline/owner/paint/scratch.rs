@@ -67,9 +67,6 @@ impl PaintScratch {
         recycle_vec(&mut composer.orphans);
         recycle_vec(&mut composer.own_effects);
         recycle_vec(&mut composer.painted_slots);
-        if composer.effect_slot_vecs.len() > KEPT_CAPACITY {
-            composer.effect_slot_vecs.truncate(KEPT_CAPACITY);
-        }
         composer.chunk_index.recycle(KEPT_CAPACITY);
         let peak = std::mem::take(&mut composer.fragment_peak);
         let kept = composer.fragment_room.after_pass(peak);
@@ -97,14 +94,28 @@ impl PaintScratch {
         composer.stale = stale;
         composer.orphans = orphans;
     }
+}
 
-    pub(super) fn recycle_effect_slots(&mut self, mut slots: Vec<(RenderId, EffectSlots)>) {
+/// Emptied effect-slot lists kept for the next boundaries to fill: at most
+/// [`KEPT_EFFECT_SLOT_LISTS`] of them, none with room past [`KEPT_CAPACITY`].
+#[derive(Debug, Default)]
+pub(super) struct EffectSlotPool(Vec<Vec<(RenderId, EffectSlots)>>);
+
+impl EffectSlotPool {
+    /// An empty list for a boundary's effect slots, one kept if any is.
+    pub(super) fn take(&mut self) -> Vec<(RenderId, EffectSlots)> {
+        self.0.pop().unwrap_or_default()
+    }
+
+    /// Keeps `slots`, emptied, for a later boundary, unless it has no room,
+    /// has room past [`KEPT_CAPACITY`] or the pool is full.
+    pub(super) fn give_back(&mut self, mut slots: Vec<(RenderId, EffectSlots)>) {
         if slots.capacity() > 0
             && slots.capacity() <= KEPT_CAPACITY
-            && self.composer.effect_slot_vecs.len() < 256
+            && self.0.len() < KEPT_EFFECT_SLOT_LISTS
         {
             slots.clear();
-            self.composer.effect_slot_vecs.push(slots);
+            self.0.push(slots);
         }
     }
 }
@@ -112,6 +123,9 @@ impl PaintScratch {
 /// The most entries a collection [`PaintScratch`] keeps between passes may
 /// have room for.
 const KEPT_CAPACITY: usize = 1024;
+
+/// The most emptied effect-slot lists [`EffectSlotPool`] keeps.
+const KEPT_EFFECT_SLOT_LISTS: usize = 256;
 
 /// The least room for fragment operations the pass's shared buffer keeps
 /// between passes, whatever the last passes needed: enough for the path down
@@ -245,7 +259,7 @@ pub(super) struct ComposerScratch {
     /// inside its paint's containment and pushed before its children paint:
     /// empty between nodes.
     pub(super) own_effects: Vec<Effect>,
-    pub(super) effect_slot_vecs: Vec<Vec<(RenderId, EffectSlots)>>,
+    pub(super) effect_slot_vecs: EffectSlotPool,
     /// The words of [`PaintedSlots`](super::kept_chunks::PaintedSlots) of the nodes on the path being painted
     /// that needed them, each after its ancestors': empty between passes.
     pub(super) painted_slots: Vec<u64>,

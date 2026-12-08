@@ -478,7 +478,7 @@ impl DrawBatcher {
         path_vertices.extend(&mut segment.budget, vertices);
         let device_bounds = vertices_aabb(&path_vertices);
         path_indices.extend_from_slice(&mut segment.budget, indices);
-        let budget_snapshot = segment.budget.clone();
+        let record_error = segment.budget.error();
 
         draw_order.push(DrawItem::SsaaPath(SsaaPathOp {
             vertices: path_vertices,
@@ -491,7 +491,7 @@ impl DrawBatcher {
                 clip: clip_for_isolated,
             },
             clip: state.clip_chain_ref().clone(),
-            budget: budget_snapshot,
+            record_error,
             device_bounds,
             blend,
         }));
@@ -617,4 +617,51 @@ fn vertices_aabb(vertices: &[Vertex]) -> Rect<f64> {
         f64::from(max_x),
         f64::from(max_y),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::record::budget::RecordingBudget;
+
+    /// A path a supersampled tile draws is charged to the frame's budget
+    /// once, as it is recorded: a path that fills the element cap exactly
+    /// records within it and replays within it.
+    ///
+    /// Red-check: build the replay segment on the frame's budget as the
+    /// recording left it, so the replay charges the path's vertices and
+    /// indices again, and the replay is refused at the cap.
+    #[test]
+    fn a_supersampled_path_recorded_at_the_cap_replays_within_it() {
+        let corner = |x: f32, y: f32| Vertex::new([x, y], [1.0; 4], [0.0; 2]);
+        let vertices = [corner(0.0, 0.0), corner(8.0, 0.0), corner(0.0, 8.0)];
+        let indices = [0_u32, 1, 2];
+        let cap = vertices.len() + indices.len();
+        let mut segment = DrawSegment::with_budget(RecordingBudget::new(1024 * 1024, cap));
+        let mut order = Vec::new();
+        DrawBatcher::divert_path_to_ssaa(
+            &mut SegmentPool::new(),
+            &mut segment,
+            &mut order,
+            &GpuStateStack::new(),
+            vertices,
+            &indices,
+            BlendMode::SrcOver,
+        );
+        assert!(
+            segment.recording_result().is_ok(),
+            "the path fills the cap and records within it"
+        );
+        let [DrawItem::SsaaPath(op)] = order.as_slice() else {
+            panic!("the path is diverted to one supersampled tile");
+        };
+        let replayed = op
+            .try_to_segment()
+            .expect("a path recorded within the cap replays within it");
+        assert_eq!(
+            (replayed.vertices.len(), replayed.indices.len()),
+            (vertices.len(), indices.len()),
+            "the replay draws the whole path"
+        );
+    }
 }

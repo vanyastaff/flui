@@ -862,6 +862,14 @@ impl HeadlessHost {
         &self.sink
     }
 
+    /// Makes the sink report `counters` for the next frame it presents, as a
+    /// sink over a raster backend reports what its inline frame cost
+    /// ([`FrameSink::take_raster_counters`](flui_runtime::sink::FrameSink::take_raster_counters)).
+    /// A frame left unshown keeps them for the next one presented.
+    pub fn report_raster_counters(&mut self, counters: flui_foundation::RasterCounters) {
+        self.sink.next_raster = Some(counters);
+    }
+
     /// The window the UI runtime presents into.
     #[must_use]
     pub fn window(&self) -> &HeadlessWindow {
