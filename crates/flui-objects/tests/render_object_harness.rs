@@ -16910,8 +16910,8 @@ fn family_grid() {
                 grid::harness_grid_mirrors_its_columns_in_rtl,
             ),
             (
-                "grid_of_fraction_tracks_under_an_unbounded_axis_is_a_layout_error",
-                grid::harness_grid_of_fraction_tracks_under_an_unbounded_axis_is_a_layout_error,
+                "grid_of_flex_tracks_under_an_unbounded_axis_is_a_layout_error",
+                grid::harness_grid_of_flex_tracks_under_an_unbounded_axis_is_a_layout_error,
             ),
             (
                 "grid_setters_report_what_they_change",

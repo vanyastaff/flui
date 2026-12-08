@@ -267,10 +267,22 @@ fn place(
             continue;
         }
         let (span_columns, span_rows) = (spec.column_span.get(), spec.row_span.get());
+        // Whether the cursor scanned its row from column 0, and the lowest end of the areas
+        // that blocked it there. A run the cursor skips lies inside the area that blocked it,
+        // so a row scanned from column 0 is blocked at every column by areas that reach the
+        // lowest of those ends: every row before it is blocked alike, and the cursor jumps to it
+        // rather than probing each.
+        let mut from_column_zero = column == 0;
+        let mut lowest_end: Option<usize> = None;
         let area = loop {
             if column + span_columns > columns {
-                row += 1;
+                row = match lowest_end {
+                    Some(end) if from_column_zero => end,
+                    _ => row + 1,
+                };
                 column = 0;
+                from_column_zero = true;
+                lowest_end = None;
                 open.retain(|area| area.row_end() > row);
                 continue;
             }
@@ -286,8 +298,14 @@ fn place(
                 .chain(open.iter())
                 .find(|area| area.overlaps(&candidate));
             match blocking {
-                // The blocking area ends past `column`, since it overlaps a run starting there.
-                Some(blocking) => column = blocking.column_end(),
+                // The blocking area ends past `column` and past `row`, since it overlaps a run
+                // starting there.
+                Some(blocking) => {
+                    column = blocking.column_end();
+                    lowest_end = Some(
+                        lowest_end.map_or(blocking.row_end(), |end| end.min(blocking.row_end())),
+                    );
+                }
                 None => break candidate,
             }
         };
@@ -336,6 +354,19 @@ fn finite_total(total: f64) -> RenderResult<f64> {
             "RenderGrid",
             "its tracks and gaps sum past the largest finite length",
         ))
+    }
+}
+
+/// `start + along` held to the finite range: a child aligned past a cell whose finite extent is
+/// near the largest finite length (an alignment of 3 in a track of `1e308`) sits at that length,
+/// not at an infinity, and a NaN alignment leaves the child at `start`. The tracks are finite
+/// ([`finite_total`]), so only the alignment's product can leave the range.
+fn finite_coordinate(start: f64, along: f64) -> f64 {
+    let coordinate = start + along;
+    if coordinate.is_nan() {
+        start
+    } else {
+        coordinate.clamp(-f64::MAX, f64::MAX)
     }
 }
 
@@ -713,18 +744,16 @@ impl RenderGrid {
             constraints.max_height,
             |track, kind| Ok(pick(&row_min, &row_max, track, kind)),
         )?;
-        let sized = SizedTracks {
+        finite_total(span_extent(&heights, 0, heights.len(), self.row_gap))?;
+        Ok(SizedTracks {
             placement,
             widths,
             heights,
-        };
-        let content = sized.content_size(self.column_gap, self.row_gap);
-        finite_total(content.width)?;
-        finite_total(content.height)?;
-        Ok(sized)
+        })
     }
 
-    /// The column widths for a grid between `min_width` and `max_width`.
+    /// The column widths for a grid between `min_width` and `max_width`, refused when they and
+    /// their gaps sum past the largest finite length.
     fn resolve_columns(
         &self,
         placement: &Placement,
@@ -752,13 +781,17 @@ impl RenderGrid {
             IntrinsicQuery::Max,
             &mut width_of,
         )?;
-        tracks::resolve(
+        let widths = tracks::resolve(
             columns.iter().copied(),
             self.column_gap,
             min_width,
             max_width,
             |track, kind| Ok(pick(&column_min, &column_max, track, kind)),
-        )
+        )?;
+        // The one check of the columns' total, for the layout, the dry layout and the
+        // intrinsic height alike.
+        finite_total(span_extent(&widths, 0, widths.len(), self.column_gap))?;
+        Ok(widths)
     }
 
     /// The width of the columns `child` spans.
@@ -787,7 +820,8 @@ impl RenderGrid {
             .collect::<Vec<Rect>>()
     }
 
-    /// Where a child of `child_size` sits in `cell` under its parent data `spec`.
+    /// Where a child of `child_size` sits in `cell` under its parent data `spec`, each
+    /// coordinate held finite ([`finite_coordinate`]).
     fn child_offset(&self, spec: &GridParentData, cell: Rect, child_size: Size) -> Offset {
         let alignment = spec
             .alignment
@@ -797,7 +831,11 @@ impl RenderGrid {
             cell.width() - child_size.width,
             cell.height() - child_size.height,
         );
-        Offset::new(cell.left(), cell.top()) + alignment.along_size(free)
+        let along = alignment.along_size(free);
+        Offset::new(
+            finite_coordinate(cell.left(), along.dx),
+            finite_coordinate(cell.top(), along.dy),
+        )
     }
 
     /// The grid's intrinsic width of `kind`.
@@ -886,7 +924,8 @@ impl RenderGrid {
                 .enumerate()
             {
                 if let Some(line) = ctx.child_distance_to_actual_baseline(child, kind)? {
-                    baselines[slot] = Some(highest(baselines[slot], line + offset.dy));
+                    baselines[slot] =
+                        Some(highest(baselines[slot], finite_coordinate(offset.dy, line)));
                 }
             }
         }
@@ -1056,7 +1095,7 @@ impl RenderBox for RenderGrid {
             };
             let child_size = ctx.child_dry_layout(child, child_constraints)?;
             let offset = self.child_offset(&specs[child], cell, child_size);
-            found = Some(highest(found, line + offset.dy));
+            found = Some(highest(found, finite_coordinate(offset.dy, line)));
         }
         Ok(found)
     }

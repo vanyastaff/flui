@@ -281,6 +281,47 @@ pub(super) fn harness_grid_shares_free_space_among_fraction_tracks() {
     );
     assert_eq!(placed(&run, "b").0, Offset::new(150.0, 0.0));
 
+    // A negative or NaN length or fraction is zero, and so is a flex factor that is negative or
+    // not finite: no cell is negative, so no child is offered a maximum below its minimum, and
+    // the one valid flex takes the room.
+    let run = lay_out(
+        RenderGrid::new().with_columns(vec![
+            TrackSize::Fixed(-10.0),
+            TrackSize::Fixed(f64::NAN),
+            TrackSize::Fraction(f64::NAN),
+            TrackSize::min(TrackSize::Fixed(-5.0), TrackSize::Fixed(10.0)),
+            TrackSize::Flex(-1.0),
+            TrackSize::Intrinsic {
+                flex: Some(f64::INFINITY),
+            },
+            TrackSize::Flex(2.0),
+        ]),
+        [
+            leaf("negative", 10.0, 10.0),
+            leaf("nan", 10.0, 10.0),
+            leaf("nan_fraction", 10.0, 10.0),
+            leaf("min", 10.0, 10.0),
+            leaf("negative_flex", 10.0, 10.0),
+            leaf("infinite_flex", 10.0, 10.0),
+            leaf("flex", 10.0, 10.0),
+        ],
+        up_to(100.0, 100.0),
+    );
+    for label in ["negative", "nan", "nan_fraction", "min", "negative_flex"] {
+        assert_eq!(
+            placed(&run, label),
+            (Offset::ZERO, Size::new(0.0, 10.0)),
+            "{label}"
+        );
+    }
+    assert_eq!(
+        placed(&run, "infinite_flex"),
+        (Offset::ZERO, Size::new(10.0, 10.0)),
+        "a content track keeps its content as its floor"
+    );
+    assert_eq!(placed(&run, "flex").0, Offset::new(10.0, 0.0));
+    assert_eq!(grid_size(&run), Size::new(100.0, 10.0));
+
     // A content track with a flex grows past its content into the free room: 200 less the fixed
     // 20 leaves 180 for the 30-wide child's column.
     let run = lay_out(
@@ -659,6 +700,54 @@ pub(super) fn harness_grid_places_unplaced_children_in_row_order() {
         assert_eq!(placed(&run, label).0, at, "{label}");
     }
     assert_eq!(grid_size(&run), Size::new(20.0, 30.0));
+
+    // A row the cursor scans from column 0 and finds blocked at every column is blocked until
+    // the lowest end of what blocked it: `low` ends at row 2 and `deep` at row 4, so the flowed
+    // child takes row 2, column 0, as stepping one row at a time would.
+    let rows_of_ten = || RenderGrid::new().with_implicit_track(TrackSize::Fixed(10.0));
+    let run = lay_out(
+        rows_of_ten(),
+        [
+            leaf("low", 10.0, 10.0).at(GridParentData::new().column(0).row_span(2)),
+            leaf("deep", 10.0, 10.0).at(GridParentData::new().column(1).row_span(4)),
+            leaf("flowed", 10.0, 10.0),
+        ],
+        up_to(400.0, 400.0),
+    );
+    assert_eq!(placed(&run, "flowed").0, Offset::new(0.0, 20.0));
+    // A row scanned from a later column is not: `first` ends after row 0, so `second`, blocked
+    // in row 0 from column 1 on, takes column 0 of row 1, not row 5.
+    let run = lay_out(
+        rows_of_ten(),
+        [
+            leaf("first", 10.0, 10.0),
+            leaf("wide", 20.0, 10.0).at(GridParentData::new().column(1).column_span(2).row_span(5)),
+            leaf("second", 10.0, 10.0),
+        ],
+        up_to(400.0, 400.0),
+    );
+    assert_eq!(placed(&run, "second").0, Offset::new(0.0, 10.0));
+    // Many columns blocked to the last row: the cursor jumps to it in one step, where probing
+    // row by row would test the 400 blocking cells at each of 65 535 rows.
+    let mut children = (0..400_usize)
+        .map(|column| {
+            // The harness finds a child by its label, so each is distinct.
+            let label: &'static str = Box::leak(format!("column {column}").into_boxed_str());
+            leaf(label, 1.0, 1.0).at(GridParentData::new()
+                .column(column)
+                .row_span(MAX_GRID_TRACKS - 1))
+        })
+        .collect::<Vec<Child>>();
+    children.push(leaf("last", 1.0, 1.0));
+    let run = lay_out(
+        RenderGrid::new().with_implicit_track(TrackSize::Fixed(1.0)),
+        children,
+        up_to(400.0, 400.0),
+    );
+    assert_eq!(
+        placed(&run, "last").0,
+        Offset::new(0.0, (MAX_GRID_TRACKS - 1) as f64)
+    );
 }
 
 pub(super) fn harness_grid_refuses_overlapping_explicit_cells() {
@@ -971,7 +1060,7 @@ pub(super) fn harness_grid_mirrors_its_columns_in_rtl() {
     }
 }
 
-pub(super) fn harness_grid_of_fraction_tracks_under_an_unbounded_axis_is_a_layout_error() {
+pub(super) fn harness_grid_of_flex_tracks_under_an_unbounded_axis_is_a_layout_error() {
     let unbounded_width = BoxConstraints::new(0.0, f64::INFINITY, 0.0, 100.0);
     let unbounded_height = BoxConstraints::new(0.0, 100.0, 0.0, f64::INFINITY);
     let refused = |grid: RenderGrid, constraints| {
@@ -1047,6 +1136,20 @@ pub(super) fn harness_grid_of_fraction_tracks_under_an_unbounded_axis_is_a_layou
     );
     let id = run.id("grid");
     assert_eq!(run.max_intrinsic_width(id, f64::INFINITY), 10.0);
+
+    // A fraction column does not flex: under an unbounded width it lays out 0 wide, a share of
+    // no finite room.
+    let run = lay_out(
+        RenderGrid::new().with_columns(vec![TrackSize::Fraction(0.5), TrackSize::Fixed(10.0)]),
+        [leaf("fraction", 10.0, 10.0), leaf("fixed", 10.0, 10.0)],
+        BoxConstraints::new(0.0, f64::INFINITY, 0.0, 100.0),
+    );
+    assert_eq!(
+        placed(&run, "fraction"),
+        (Offset::ZERO, Size::new(0.0, 10.0))
+    );
+    assert_eq!(placed(&run, "fixed").0, Offset::ZERO);
+    assert_eq!(grid_size(&run), Size::new(10.0, 10.0));
 }
 
 pub(super) fn harness_grid_setters_report_what_they_change() {
@@ -1199,28 +1302,46 @@ pub(super) fn harness_grid_refuses_tracks_and_gaps_past_the_largest_finite_lengt
     }
     use flui_rendering::storage::IntrinsicDimension;
     let three = || vec![TrackSize::Fixed(10.0); 3];
-    for (case, grid, dimension) in [
+    // Each case with the intrinsic queries that reach its axis: the height of a grid resolves
+    // its columns first, at the width asked about.
+    for (case, grid, queries) in [
         (
             "a column gap of 1e308",
             RenderGrid::new()
                 .with_columns(three())
                 .with_column_gap(1e308),
-            IntrinsicDimension::MaxWidth,
+            [
+                (IntrinsicDimension::MaxWidth, f64::INFINITY),
+                (IntrinsicDimension::MinHeight, 400.0),
+                (IntrinsicDimension::MaxHeight, f64::INFINITY),
+            ],
         ),
         (
             "two columns of f64::MAX",
             RenderGrid::new().with_columns(vec![TrackSize::Fixed(f64::MAX); 2]),
-            IntrinsicDimension::MinWidth,
+            [
+                (IntrinsicDimension::MinWidth, f64::INFINITY),
+                (IntrinsicDimension::MaxHeight, 400.0),
+                (IntrinsicDimension::MinHeight, f64::INFINITY),
+            ],
         ),
         (
             "a row gap of 1e308",
             RenderGrid::new().with_rows(three()).with_row_gap(1e308),
-            IntrinsicDimension::MaxHeight,
+            [
+                (IntrinsicDimension::MaxHeight, f64::INFINITY),
+                (IntrinsicDimension::MinHeight, 400.0),
+                (IntrinsicDimension::MaxHeight, 400.0),
+            ],
         ),
         (
             "two rows of f64::MAX",
             RenderGrid::new().with_rows(vec![TrackSize::Fixed(f64::MAX); 2]),
-            IntrinsicDimension::MinHeight,
+            [
+                (IntrinsicDimension::MinHeight, f64::INFINITY),
+                (IntrinsicDimension::MaxHeight, 400.0),
+                (IntrinsicDimension::MinHeight, 400.0),
+            ],
         ),
     ] {
         let children = || [leaf("cell", 10.0, 10.0)];
@@ -1228,17 +1349,23 @@ pub(super) fn harness_grid_refuses_tracks_and_gaps_past_the_largest_finite_lengt
             try_lay_out(grid.clone(), children(), up_to(400.0, 400.0)),
             case,
         );
-        let mut run = mount(grid, children(), up_to(400.0, 400.0));
+        // A query that fails marks the node, and a later query of it answers a stand-in: each
+        // query runs on a tree of its own.
+        let mut run = mount(grid.clone(), children(), up_to(400.0, 400.0));
         let id = run.id("grid");
         refused(
             run.owner_mut().box_dry_layout(id, up_to(400.0, 400.0)),
             case,
         );
-        refused(
-            run.owner_mut()
-                .box_intrinsic_dimension(id, dimension, f64::INFINITY),
-            case,
-        );
+        for (dimension, extent) in queries {
+            let mut run = mount(grid.clone(), children(), up_to(400.0, 400.0));
+            let id = run.id("grid");
+            refused(
+                run.owner_mut()
+                    .box_intrinsic_dimension(id, dimension, extent),
+                &format!("{case}: {dimension:?} at {extent}"),
+            );
+        }
     }
     // A sum that stays finite lays out, past the grid's edge.
     let mut run = lay_out(
@@ -1255,6 +1382,44 @@ pub(super) fn harness_grid_refuses_tracks_and_gaps_past_the_largest_finite_lengt
     assert_eq!(placed(&run, "c").0, Offset::new(2e307 + 20.0, 0.0));
     assert_eq!(grid_size(&run), Size::new(400.0, 10.0));
     assert!(has_visual_overflow(&mut run));
+
+    // A child aligned past a cell of 1e308 sits at the largest finite length, not at an
+    // infinity, and so does its baseline; a NaN alignment leaves it at its cell's start.
+    let mut run = lay_out(
+        RenderGrid::new()
+            .with_columns(vec![TrackSize::Fixed(1e308), TrackSize::Fixed(10.0)])
+            .with_rows(vec![TrackSize::Fixed(10.0), TrackSize::Fixed(1e308)]),
+        [
+            leaf("right", 10.0, 10.0).at(GridParentData::new()
+                .row(0)
+                .column(0)
+                .alignment(AlignmentGeometry::Absolute(Alignment::new(3.0, -1.0)))),
+            leaf("nan", 10.0, 10.0).at(GridParentData::new().row(0).column(1).alignment(
+                AlignmentGeometry::Absolute(Alignment::new(f64::NAN, f64::NAN)),
+            )),
+            node("low", box_node(paragraph("low"))).at(GridParentData::new()
+                .row(1)
+                .column(1)
+                .alignment(AlignmentGeometry::Absolute(Alignment::new(-1.0, 3.0)))),
+        ],
+        up_to(400.0, 400.0),
+    );
+    assert_eq!(placed(&run, "right").0, Offset::new(f64::MAX, 0.0));
+    assert_eq!(placed(&run, "nan").0, Offset::new(1e308, 0.0));
+    assert_eq!(placed(&run, "low").0, Offset::new(1e308, f64::MAX));
+    let id = run.id("grid");
+    for kind in [TextBaseline::Alphabetic, TextBaseline::Ideographic] {
+        let actual = edit_render_object::<RenderGrid, _>(run.owner_mut(), id, |grid| {
+            grid.compute_distance_to_actual_baseline(kind)
+                .expect("BUG: a laid-out grid answers its baseline")
+        });
+        assert_eq!(actual, Some(f64::MAX), "{kind:?}");
+        assert_eq!(
+            run.dry_baseline(id, up_to(400.0, 400.0), kind),
+            Some(f64::MAX),
+            "{kind:?}"
+        );
+    }
 }
 
 pub(super) fn harness_grid_describes_its_tracks_alignment_and_direction() {
@@ -1280,7 +1445,7 @@ pub(super) fn harness_grid_describes_its_tracks_alignment_and_direction() {
                 .row_span(3)
                 .alignment(AlignmentGeometry::Absolute(Alignment::new(0.5, -1.0)))),
             leaf("directional", 10.0, 10.0).at(GridParentData::new().row(3).alignment(
-                AlignmentGeometry::Directional(AlignmentDirectional::BOTTOM_END),
+                AlignmentGeometry::Directional(AlignmentDirectional::TOP_END),
             )),
         ],
         up_to(400.0, 400.0),
@@ -1329,20 +1494,23 @@ pub(super) fn harness_grid_describes_its_tracks_alignment_and_direction() {
     let directional = run.node_snapshot(run.id("directional"));
     assert_eq!(
         directional.get::<Offset>("parent.alignment_directional"),
-        Ok(Offset::new(1.0, 1.0))
+        Ok(Offset::new(1.0, -1.0))
     );
     assert!(directional.field("parent.alignment").is_none());
 
-    // The default alignment is directional, at the top start.
-    let run = lay_out(
-        RenderGrid::new(),
-        [leaf("cell", 10.0, 10.0)],
-        up_to(400.0, 400.0),
-    );
-    let grid = run.node_snapshot(run.id("grid"));
-    assert_eq!(
-        grid.get::<Offset>("alignment_directional"),
-        Ok(Offset::new(-1.0, -1.0))
-    );
-    assert!(grid.field("alignment").is_none());
+    // The default alignment is directional, at the top start; a directional one reports its
+    // start as `x` and its `y` as `y`.
+    for (alignment, reported) in [
+        (None, Offset::new(-1.0, -1.0)),
+        (Some(AlignmentDirectional::TOP_END), Offset::new(1.0, -1.0)),
+    ] {
+        let mut grid = RenderGrid::new();
+        if let Some(alignment) = alignment {
+            grid = grid.with_alignment(AlignmentGeometry::Directional(alignment));
+        }
+        let run = lay_out(grid, [leaf("cell", 10.0, 10.0)], up_to(400.0, 400.0));
+        let grid = run.node_snapshot(run.id("grid"));
+        assert_eq!(grid.get::<Offset>("alignment_directional"), Ok(reported));
+        assert!(grid.field("alignment").is_none());
+    }
 }

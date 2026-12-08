@@ -190,7 +190,7 @@ fn a_grid_reads_its_children_in_their_order() {
 fn a_grid_cell_spans_rows_and_an_equal_cell_lays_nothing_out() {
     // Two columns of 10, rows 5 apart. `tall` names column 1 and spans rows 0 and 1; it is 35
     // tall, 10 more than the two rows of 10 and their gap, so each row takes 5. The other
-    // boxes flow around it: (0, 0), then (1, 0), then row 2.
+    // boxes flow around it into column 0 of rows 0, 1 and 2.
     let view = || {
         Constrain::loose(Size::new(200.0, 200.0)).child(
             Grid::new(vec![
