@@ -92,7 +92,7 @@ impl SeatDrag {
             return Err(refused());
         }
         let surface = {
-            let state = self.shared.state.lock();
+            let state = self.state.borrow();
             state
                 .windows
                 .iter()
@@ -212,7 +212,7 @@ impl SeatDrag {
     /// them costs the application nothing: its descriptor closes here, which
     /// ends its reader's read. The provider is asked with no cell borrowed.
     fn serve(&self, mime: &str, fd: OwnedFd) {
-        let Some(permit) = self.shared.writers.permit() else {
+        let Some(permit) = self.writers.permit() else {
             tracing::debug!("a drag's write past {MAX_WRITERS} at once was refused");
             return;
         };
