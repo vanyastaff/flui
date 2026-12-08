@@ -31,8 +31,8 @@
 use std::collections::VecDeque;
 use std::sync::Arc;
 
-use flui_sdk::foundation::{PresentationId, UiRuntimeId};
 use flui_sdk::foundation::sync::CrossThreadMutex;
+use flui_sdk::foundation::{PresentationId, UiRuntimeId};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use web_time::{Duration, Instant};
