@@ -9,6 +9,7 @@ use flui_assets::{
     ImageCache, ImageCacheConfig, ImageLoadError, ImageLoadErrorKind, ImageRequest, ImageSource,
     LoadServices,
 };
+use flui_foundation::sync::CrossThreadMutex;
 use flui_painting::paint::{DecodedImage, ImageDecodeError};
 use flui_platform::executor::{Lane, SpawnError};
 use flui_platform::http::{
@@ -16,7 +17,7 @@ use flui_platform::http::{
 };
 use flui_platform::testing::{ScriptedHttp, ScriptedResponse};
 
-use crate::lanes::{QueuedLanes, ThreadLanes, block_on};
+use crate::lanes::{QueuedLanes, RefusingLanes, ThreadLanes, block_on};
 
 const PNG: &[u8] = include_bytes!("fixtures/tiny.png");
 const URL: &str = "https://example.test/image.png";
@@ -587,6 +588,10 @@ fn a_load_waiting_for_its_load_slot_holds_no_place_on_the_io_lane() {
             "a long queue is refused in turn",
             shutting_down_refuses_a_long_queue_in_turn,
         ),
+        (
+            "a refusal and a newer load of the source",
+            a_refusal_reaches_no_newer_load_of_the_source,
+        ),
     ]);
 }
 
@@ -870,6 +875,62 @@ fn shutting_down_refuses_the_lead() {
         image.expect("the takeover decodes");
         assert_eq!(http.requests_to(URL), 1);
     }
+}
+
+/// Lanes whose spawn drops every subscriber of the load it starts, and opens
+/// a newer load of the same source, before refusing it: the refusal reaches
+/// no subscriber of the newer load, which loads on its own lanes once the
+/// refused load's slot passes to it.
+///
+/// Red-check: refuse the lead of whichever load holds the source (the newer
+/// load answers `LanesRefused`).
+fn a_refusal_reaches_no_newer_load_of_the_source() {
+    let http = ScriptedHttp::new();
+    let busy = QueuedLanes::new();
+    let (registry, mut loads) = held_loads(&http, &busy, LOAD_SLOTS);
+    let registry = Arc::new(registry);
+    let other = QueuedLanes::new();
+    http.respond(URL, ScriptedResponse::ok(PNG.to_vec()));
+    let first: Arc<CrossThreadMutex<Option<flui_assets::ImageLoad>>> = Arc::default();
+    let newer: Arc<CrossThreadMutex<Option<flui_assets::ImageLoad>>> = Arc::default();
+    let refusing = RefusingLanes::new({
+        let (registry, http, other) = (Arc::clone(&registry), http.clone(), Arc::clone(&other));
+        let (first, newer) = (Arc::clone(&first), Arc::clone(&newer));
+        move || {
+            let left = first.lock().take();
+            drop(left);
+            let load = registry.load(
+                &ImageSource::network(URL, &http.handle()),
+                &ImageRequest::full(),
+                &other.services(),
+            );
+            *newer.lock() = Some(load);
+        }
+    });
+    *first.lock() = Some(registry.load(
+        &ImageSource::network(URL, &http.handle()),
+        &ImageRequest::full(),
+        &refusing.services(),
+    ));
+
+    http.release(&nth_url(0));
+    busy.run_until_idle();
+    assert!(poll_once(&mut loads[0]).is_ready());
+    assert!(first.lock().is_none(), "the spawn dropped the first load");
+    let mut newer = newer
+        .lock()
+        .take()
+        .expect("the spawn opened the newer load");
+    assert!(
+        poll_once(&mut newer).is_pending(),
+        "the newer load is not refused"
+    );
+    other.run_until_idle();
+    let std::task::Poll::Ready(image) = poll_once(&mut newer) else {
+        panic!("the newer load has not answered");
+    };
+    image.expect("the newer load decodes");
+    assert_eq!(http.requests_to(URL), 1);
 }
 
 /// Loads queued for slots on lanes that shut down are refused one after
