@@ -28,10 +28,12 @@
 //!   by the request's limit and [`TRANSFER_TIMEOUT`]. At most
 //!   [`MAX_FETCHES`] read at once and more wait their turn; a fetch whose
 //!   offer retires answers [`TransferError::SourceGone`] at once, and keeps
-//!   its place until its thread ends. The thread only reads: it hands its
-//!   outcome back and wakes the loop, whose turn answers the request and
-//!   starts the next waiting fetch, so the drag's state stays on the owner
-//!   thread.
+//!   its place until the loop's turn after its thread ends. The thread only
+//!   reads: it hands its outcome back (`SourceGone` if it unwinds first) and
+//!   wakes the loop, whose turn answers the request and starts the next
+//!   waiting fetch, so the drag's state stays on the owner thread. An
+//!   answer therefore needs a turn: an owner that blocks for it, which
+//!   `DragTransport` forbids, waits for good.
 //!
 //! One drag is told at a time: a drag entering on another seat ends the
 //! one before it. No method dispatches with the drag's state borrowed, and
@@ -240,15 +242,25 @@ struct State {
     tickets: IdMint<NonZeroU64>,
 }
 
-/// What a step leaves to do once the state is let go of: completers to resolve,
-/// an event for a window, offers to end.
+/// What a step leaves to do once the state is let go of: completers to
+/// resolve, an event for a window, offers to end, failures to log.
 #[derive(Default)]
 struct After {
     completions: Vec<(TransferCompleter, Result<TransferPayload, TransferError>)>,
     dispatch: Option<(WindowId, DragDropEvent)>,
     ended: Vec<Offer>,
-    /// A request went out that another thread made: the loop sends it.
+    /// A request went out to the compositor: the loop is woken to flush it.
     sent: bool,
+    /// Fetches that could not start, logged with nothing of the state held:
+    /// a subscriber is user code.
+    warnings: Vec<FetchWarning>,
+}
+
+/// Why a fetch could not start.
+#[derive(Debug)]
+enum FetchWarning {
+    NoPipe(rustix::io::Errno),
+    NoThread(std::io::Error),
 }
 
 impl After {
@@ -326,23 +338,78 @@ impl State {
     }
 }
 
-/// What the drag's fetch threads hand back, the one part of the drag that
-/// crosses a thread (ADR-0327 §2): a fetch's thread, once its pipe is read,
-/// posts its ticket and outcome here and wakes the loop, whose turn answers
-/// the request and starts the next waiting fetch ([`SeatDrag::deliver`]).
-/// It holds one outcome per fetch at most, so [`MAX_FETCHES`].
+/// What the drag's fetch threads hand back (ADR-0327 §2): a fetch's thread,
+/// once its pipe is read, posts its ticket and outcome here and wakes the
+/// loop, whose turn answers the request and starts the next waiting fetch
+/// ([`SeatDrag::deliver`]). It holds one outcome per fetch at most, so
+/// [`MAX_FETCHES`]; once the drag is released it keeps none.
 struct Fetched {
-    /// Wakes the loop, which delivers the outcomes and sends what a step
-    /// asked of an offer.
+    /// Wakes the loop, which delivers the outcomes.
     wake: Box<dyn Fn() + Send + Sync>,
-    done: Mutex<Vec<(FetchTicket, Result<TransferPayload, TransferError>)>>,
+    mailbox: Mutex<Mailbox>,
+}
+
+#[derive(Default)]
+struct Mailbox {
+    done: Vec<(FetchTicket, Result<TransferPayload, TransferError>)>,
+    /// The drag was released: an outcome posted now answers nobody.
+    closed: bool,
 }
 
 impl Fetched {
     /// The fetch `ticket` ended with `outcome`, on its thread.
     fn post(&self, ticket: FetchTicket, outcome: Result<TransferPayload, TransferError>) {
-        self.done.lock().push((ticket, outcome));
-        (self.wake)();
+        let refused = {
+            let mut mailbox = self.mailbox.lock();
+            if mailbox.closed {
+                Some(outcome)
+            } else {
+                mailbox.done.push((ticket, outcome));
+                None
+            }
+        };
+        match refused {
+            // Dropped with the mailbox let go of.
+            Some(outcome) => drop(outcome),
+            None => (self.wake)(),
+        }
+    }
+
+    /// The outcomes posted since the last take.
+    fn take(&self) -> Vec<(FetchTicket, Result<TransferPayload, TransferError>)> {
+        std::mem::take(&mut self.mailbox.lock().done)
+    }
+
+    /// Keep no outcome from now on; the ones posted are handed back.
+    fn close(&self) -> Vec<(FetchTicket, Result<TransferPayload, TransferError>)> {
+        let mut mailbox = self.mailbox.lock();
+        mailbox.closed = true;
+        std::mem::take(&mut mailbox.done)
+    }
+}
+
+/// A fetch's place among the fetches, held by its thread: a thread that
+/// unwinds before it posts its outcome posts [`TransferError::SourceGone`]
+/// as it ends, so its request is answered and its place freed.
+struct FetchPlace {
+    fetched: Arc<Fetched>,
+    ticket: FetchTicket,
+    posted: bool,
+}
+
+impl FetchPlace {
+    fn post(mut self, outcome: Result<TransferPayload, TransferError>) {
+        self.posted = true;
+        self.fetched.post(self.ticket, outcome);
+    }
+}
+
+impl Drop for FetchPlace {
+    fn drop(&mut self) {
+        if !self.posted {
+            self.fetched
+                .post(self.ticket, Err(TransferError::SourceGone));
+        }
     }
 }
 
@@ -418,7 +485,7 @@ impl SeatDrag {
             let (reader, writer) = match rustix::pipe::pipe_with(rustix::pipe::PipeFlags::CLOEXEC) {
                 Ok(ends) => ends,
                 Err(error) => {
-                    tracing::warn!(%error, "no pipe for a drop's transfer");
+                    after.warnings.push(FetchWarning::NoPipe(error));
                     after.gone(wanted.completer);
                     continue;
                 }
@@ -428,7 +495,13 @@ impl SeatDrag {
             // The source holds the write end once the request is sent.
             drop(writer);
             after.sent = true;
-            let fetched = Arc::clone(&self.fetched);
+            // A thread that cannot be made drops its place unposted, which
+            // posts an outcome no fetch takes.
+            let place = FetchPlace {
+                fetched: Arc::clone(&self.fetched),
+                ticket,
+                posted: false,
+            };
             let (kind, limit) = (wanted.kind, wanted.limit);
             let spawned = std::thread::Builder::new()
                 .name("flui-wayland-drop".to_owned())
@@ -438,7 +511,7 @@ impl SeatDrag {
                         Instant::now() + TRANSFER_TIMEOUT,
                         usize::try_from(limit).unwrap_or(usize::MAX),
                     );
-                    fetched.post(ticket, outcome(&kind, limit, bytes));
+                    place.post(outcome(&kind, limit, bytes));
                 });
             match spawned {
                 Ok(_) => state.fetches.push(Fetch {
@@ -447,7 +520,7 @@ impl SeatDrag {
                     completer: Some(wanted.completer),
                 }),
                 Err(error) => {
-                    tracing::warn!(%error, "no thread for a drop's transfer");
+                    after.warnings.push(FetchWarning::NoThread(error));
                     after.gone(wanted.completer);
                 }
             }
@@ -458,7 +531,7 @@ impl SeatDrag {
 impl SeatDrag {
     /// The drag on the owner thread, hearing the drags through `devices`,
     /// starting sessions under the grabs `last_input` holds, and calling
-    /// `wake` to have the loop send what another thread asked.
+    /// `wake` to have the loop turn when a fetch ends or a step sent a request.
     pub(crate) fn new(
         devices: &DataDevices,
         last_input: LastInput,
@@ -469,7 +542,7 @@ impl SeatDrag {
             writers: pipe::Writers::new(source::MAX_WRITERS),
             fetched: Arc::new(Fetched {
                 wake,
-                done: Mutex::new(Vec::new()),
+                mailbox: Mutex::default(),
             }),
             wires: RefCell::default(),
             source_wires: RefCell::default(),
@@ -495,6 +568,16 @@ impl SeatDrag {
         }
         // A request accepted before the handler failed is still answered.
         let mut failure = FirstPanic::new();
+        for warning in after.warnings {
+            failure.contain(|| match warning {
+                FetchWarning::NoPipe(error) => {
+                    tracing::warn!(%error, "no pipe for a drop's transfer");
+                }
+                FetchWarning::NoThread(error) => {
+                    tracing::warn!(%error, "no thread for a drop's transfer");
+                }
+            });
+        }
         failure.contain(|| {
             if let Some((window, event)) = after.dispatch {
                 let delivery = self.deliveries.borrow().get(&window).cloned();
@@ -802,7 +885,7 @@ impl SeatDrag {
     /// their offers retired first, and start the waiting ones their places
     /// free.
     fn deliver_fetches(&self) {
-        let done = std::mem::take(&mut *self.fetched.done.lock());
+        let done = self.fetched.take();
         if done.is_empty() {
             return;
         }
@@ -872,16 +955,22 @@ impl WaylandDrag for SeatDrag {
         self.finish(after);
     }
 
+    /// The fetches' outcomes, then the wires the devices and the session's
+    /// source recorded, each in its own containment: a handler or waker
+    /// that panics leaves the rest delivered, and the first panic goes on
+    /// once they are.
     fn deliver(&self) {
-        self.deliver_fetches();
+        let mut failure = FirstPanic::new();
+        failure.contain(|| self.deliver_fetches());
         loop {
             let next = self.wires.borrow_mut().pop_front();
             let Some((seat, wire)) = next else {
                 break;
             };
-            self.wire(seat, wire);
+            failure.contain(|| self.wire(seat, wire));
         }
-        self.deliver_sources();
+        failure.contain(|| self.deliver_sources());
+        failure.resume();
     }
 
     fn source(self: Rc<Self>, window: WindowId) -> Rc<dyn PlatformDragSource> {
@@ -917,9 +1006,9 @@ impl WaylandDrag for SeatDrag {
                 offer.destroy();
             }
         }
-        // A fetch that ends from now on answers nobody: its request was
-        // answered as its offer retired.
-        let unanswered = std::mem::take(&mut *self.fetched.done.lock());
+        // Each request was answered as its offer retired: the outcomes posted
+        // are dropped here, and one posted from now on as it comes.
+        let unanswered = self.fetched.close();
         let deliveries = std::mem::take(&mut *self.deliveries.borrow_mut());
         drop((windows, deliveries, unanswered));
         self.release_session();
