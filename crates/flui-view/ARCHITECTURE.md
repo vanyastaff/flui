@@ -1018,7 +1018,7 @@ source allocation alive after its original owner is dropped.
 
 **Rule.** Tree emission and outgoing `detached()` callbacks borrow their owned
 observer envelopes inside the unwind boundary (ADR-0040). After a caught
-failure the failed observer Arc is destroyed under containment, and the
+failure the failed observer `Rc` is destroyed under containment, and the
 payload is kept or discarded through `flui_foundation::panic` before any
 diagnostics run. Emission clears the slot without invoking `detached()`;
 replacement keeps its newly installed observer. Failure reporting has its own
@@ -1026,7 +1026,7 @@ unwind boundary and discards a competing subscriber payload. A destructor that
 panics after an observer callback has already failed cannot replace that
 failure (ADR-0281).
 
-Successful `detached()` calls keep ordinary Arc retirement semantics. This
+Successful `detached()` calls keep ordinary `Rc` retirement semantics. This
 boundary does not recover from an abort inside callback code, or from several
 panicking capture destructors inside one aggregate. It neither changes the
 observer's non-reentrancy rule nor covers `replay_mounts`, whose install

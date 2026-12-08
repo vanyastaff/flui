@@ -3,7 +3,7 @@
 //! cancellation a claimed contact sends the rest of its route.
 
 use flui_interaction::gesture::GestureContest;
-use std::{cell::RefCell, rc::Rc, sync::Arc, time::Duration};
+use std::{cell::RefCell, rc::Rc, time::Duration};
 
 use flui_foundation::ManualClock;
 use flui_foundation::geometry::Offset;
@@ -287,7 +287,7 @@ pub(crate) fn composition_refuses_a_path_past_the_delay_ceiling() {
 
 pub(crate) fn closed_arena_refuses_composition() {
     let lane = InteractionLane::try_new().expect("owner lane");
-    let binding = GestureBinding::with_clock(Arc::new(ManualClock::new()));
+    let binding = GestureBinding::with_clock(Rc::new(ManualClock::new()));
     lane.enter(|| {
         flui_interaction::__runtime::close_gestures(
             &binding,
@@ -334,7 +334,7 @@ fn event_name(event: &PointerEvent) -> &'static str {
 pub(crate) fn claimed_contact_cancels_every_other_listener_once() {
     for kind in [PointerKind::Touch, PointerKind::Mouse] {
         let lane = InteractionLane::try_new().expect("owner lane");
-        let binding = GestureBinding::with_clock(Arc::new(ManualClock::new()));
+        let binding = GestureBinding::with_clock(Rc::new(ManualClock::new()));
         let arena = binding.arena().clone();
         let starts = Events::default();
         let started = Rc::clone(&starts);
@@ -405,7 +405,7 @@ pub(crate) fn unclaimed_wins_cancel_no_listener() {
     for kind in [PointerKind::Touch, PointerKind::Mouse] {
         let lane = InteractionLane::try_new().expect("owner lane");
         let clock = ManualClock::new();
-        let binding = GestureBinding::with_clock(Arc::new(clock.clone()));
+        let binding = GestureBinding::with_clock(Rc::new(clock.clone()));
         let arena = binding.arena().clone();
         let tap = TapGestureRecognizer::builder(arena.clone()).build();
         let branch = Rc::new(arena.sequenced().expect("sequenced composition"));
@@ -516,7 +516,7 @@ pub(crate) fn hover_freezes_while_a_scroll_is_latched() {
     ];
     for (dragging, hovering, frozen_heard, heard) in cases {
         let lane = InteractionLane::try_new().expect("owner lane");
-        let binding = GestureBinding::with_clock(Arc::new(ManualClock::new()));
+        let binding = GestureBinding::with_clock(Rc::new(ManualClock::new()));
         // A window that counts the frames asked of it.
         let window = Rc::new(
             flui_platform::testing::MockWindow::new()
@@ -655,7 +655,7 @@ pub(crate) fn hold_on_down_beats_tap_and_long_press_not_drag() {
         for (moves, wait, heard) in cases {
             let lane = InteractionLane::try_new().expect("owner lane");
             let clock = ManualClock::new();
-            let binding = GestureBinding::with_clock(Arc::new(clock.clone()));
+            let binding = GestureBinding::with_clock(Rc::new(clock.clone()));
             let arena = binding.arena().clone();
             let log = Events::default();
             let entry = |name: &'static str| {
@@ -890,7 +890,7 @@ pub(crate) fn an_unrecognized_inner_gesture_leaves_the_outer_tap_its_contact() {
     for (name, inner) in inners {
         let lane = InteractionLane::try_new().expect("owner lane");
         let clock = ManualClock::new();
-        let binding = GestureBinding::with_clock(Arc::new(clock.clone()));
+        let binding = GestureBinding::with_clock(Rc::new(clock.clone()));
         let arena = binding.arena().clone();
         let log = Events::default();
         let tapped = Rc::clone(&log);

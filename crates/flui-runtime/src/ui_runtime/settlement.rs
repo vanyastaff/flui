@@ -416,6 +416,11 @@ impl UiRuntime {
         if drawn_unseen && !shown_on_screen {
             producer.refuse_occluded_frame();
         }
+        // A window that lost what it showed is repaired once a frame submitted since is shown;
+        // one that was not shown leaves the next publication drawing the whole window.
+        if shown_on_screen {
+            producer.lost_content_shown(epoch);
+        }
         // A shown version is the raster side's new base: the log before it is let go.
         // What the log held drops at the end of this function, after the replies and the
         // commit, with no borrow held: an annotation's `Drop` is user code.

@@ -68,7 +68,7 @@ Chosen option for §1: 1, because the owner is the one value that always goes wh
 ### §1. The owner's drop ends the stream
 
 `BuildOwner`'s `Drop` leaves the observer in its slot and calls `detached()` once on a clone of
-its `Arc`, through the contained call `clear_tree_observer` and `set_tree_observer` already use for
+its `Rc`, through the contained call `clear_tree_observer` and `set_tree_observer` already use for
 the observer they displace (`notify_detached`). Nothing of the owner is borrowed during the call.
 A panic in `detached()` is contained and logged as for any observer (ADR-0040 §6), its payload
 discarded and that clone destroyed under the same containment (ADR-0281 §2–§3), and the drop
@@ -82,13 +82,13 @@ impl Drop for BuildOwner {
         if !std::thread::panicking()
             && let Some(observer) = self.tree_observer.as_ref()
         {
-            notify_detached(Arc::clone(observer)); // contained; the slot keeps its Arc
+            notify_detached(Rc::clone(observer)); // contained; the slot keeps its Rc
         }
     } // the fields drop after this, in declaration order, the slot among them
 }
 ```
 
-The observer stays in the slot because the slot is a field: taking it out would move its `Arc`'s
+The observer stays in the slot because the slot is a field: taking it out would move its `Rc`'s
 drop ahead of the other fields', and the owner's fields are dropped in an order the key-retirement
 rules rely on. After `clear_tree_observer` or a replacement the slot holds no observer, or a new
 one, and the old observer was told then, so every stream has exactly one end. `detached()` is the
@@ -99,7 +99,7 @@ On an exceptional path:
 
 - **During an unwind.** `BuildOwner::drop` runs as the unwind passes, so `thread::panicking()` is
   true there, and the drop does not call `detached()`: the observer is user code, and an unwind
-  is already in progress. The slot still drops the observer's `Arc` with the other fields
+  is already in progress. The slot still drops the observer's `Rc` with the other fields
   (ADR-0281 §1), so that stream ends without `detached()`, as it does for an observer that
   panicked.
 - **A close that holds a failure (ADR-0123).** Here `thread::panicking()` is false, since the

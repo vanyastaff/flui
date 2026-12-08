@@ -10,7 +10,7 @@
 //! mint — so mounts and unmounts balance against live-tree size.
 #![cfg(feature = "inspector")]
 
-use std::sync::Arc;
+use std::rc::Rc;
 
 use flui_devtools::InspectorCounters;
 use flui_objects::RenderSizedBox;
@@ -54,7 +54,7 @@ impl RenderView for KeyedLeafBox {
 }
 
 impl View for KeyedLeafBox {
-    fn create_element(self: std::rc::Rc<Self>) -> flui_sdk::view::element::ElementKind {
+    fn create_element(self: Rc<Self>) -> flui_sdk::view::element::ElementKind {
         flui_sdk::view::element::ElementKind::render_variable(self)
     }
 
@@ -111,7 +111,7 @@ impl RenderView for MultiBox {
 }
 
 impl View for MultiBox {
-    fn create_element(self: std::rc::Rc<Self>) -> flui_sdk::view::element::ElementKind {
+    fn create_element(self: Rc<Self>) -> flui_sdk::view::element::ElementKind {
         flui_sdk::view::element::ElementKind::render_variable(self)
     }
 }
@@ -144,9 +144,9 @@ fn mount_root_with_pipeline(
 /// clear, asserting exact counts at each step. Fails when any emission site is missing: a
 /// specific assertion names it.
 fn inspector_counts_mounts_moves_rebuilds_and_unmounts_exactly() {
-    let counters = Arc::new(InspectorCounters::new());
+    let counters = InspectorCounters::new();
     let mut owner = BuildOwner::new();
-    owner.set_tree_observer(Arc::clone(&counters) as Arc<dyn TreeObserver>);
+    owner.set_tree_observer(Rc::new(counters.clone()) as Rc<dyn TreeObserver>);
     let mut tree = ElementTree::new();
 
     // Mount the root; its three keyed children mount during the first
@@ -241,9 +241,9 @@ fn inspector_counts_mounts_moves_rebuilds_and_unmounts_exactly() {
 /// A build is counted under each cause it carries, the last cause
 /// `RebuildReason` declares included.
 fn every_rebuild_cause_is_counted() {
-    let counters = Arc::new(InspectorCounters::new());
+    let counters = InspectorCounters::new();
     let mut owner = BuildOwner::new();
-    owner.set_tree_observer(Arc::clone(&counters) as Arc<dyn TreeObserver>);
+    owner.set_tree_observer(Rc::new(counters.clone()) as Rc<dyn TreeObserver>);
     let mut tree = ElementTree::new();
     let root_id = mount_root_with_pipeline(&mut tree, &MultiBox::keyed(&[1]).boxed(), &mut owner);
     owner.schedule_build_for(root_id, 0, RebuildReason::InitialMount);
@@ -277,7 +277,7 @@ fn panicking_observer_is_detached_and_the_tree_survives() {
     }
 
     let mut owner = BuildOwner::new();
-    owner.set_tree_observer(Arc::new(PanicOnMount));
+    owner.set_tree_observer(Rc::new(PanicOnMount));
     let mut tree = ElementTree::new();
 
     // The mount emission panics inside the observer; the emission helper

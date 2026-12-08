@@ -8,7 +8,6 @@ use std::{
     f64::consts::PI,
     panic::{AssertUnwindSafe, catch_unwind},
     rc::{Rc, Weak},
-    sync::Arc,
     time::Duration,
 };
 
@@ -64,7 +63,7 @@ fn pointer_of(event: &PointerEvent) -> Option<u64> {
 impl Rig {
     fn new() -> Self {
         let clock = ManualClock::new();
-        let binding = Rc::new(GestureBinding::with_clock(Arc::new(clock.clone())));
+        let binding = Rc::new(GestureBinding::with_clock(Rc::new(clock.clone())));
         let routes: Rc<RefCell<Vec<Route>>> = Rc::new(RefCell::new(Vec::new()));
         let dispatch = Rc::clone(&routes);
         binding

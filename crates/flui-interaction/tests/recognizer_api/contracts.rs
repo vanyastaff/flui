@@ -474,7 +474,7 @@ fn invalid_admission_remains_idle_and_settings_are_frozen() {
 }
 
 fn clock_reentry_cannot_arm_a_replacement_contact() {
-    let clock = Arc::new(ReentrantClock {
+    let clock = Rc::new(ReentrantClock {
         now: web_time::Instant::now(),
         replace_contact: AtomicBool::new(false),
     });
@@ -544,7 +544,7 @@ fn scale_clock_can_cancel_admission_and_preserve_reentrant_replacements() {
         }
     }
     for (replace, fail) in [(false, false), (true, false), (true, true)] {
-        let clock = Arc::new(ScaleClock {
+        let clock = Rc::new(ScaleClock {
             now: web_time::Instant::now(),
             armed: AtomicBool::new(false),
             replace,
@@ -685,7 +685,7 @@ fn held_recognizer_drop_releases_pending_sweep(
     make_owner: fn(GestureArena) -> Rc<dyn GestureRecognizer>,
     second_contact: bool,
 ) {
-    let arena = GestureArena::binding_driven(Arc::new(flui_foundation::ManualClock::new()));
+    let arena = GestureArena::binding_driven(Rc::new(flui_foundation::ManualClock::new()));
     let owner = make_owner(arena.clone());
     let first_log = Log::default();
     let second_log = Log::default();
