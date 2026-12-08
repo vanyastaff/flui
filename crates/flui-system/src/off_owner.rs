@@ -16,7 +16,7 @@
     )
 )]
 
-use parking_lot::Mutex;
+use flui_foundation::sync::CrossThreadMutex;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -139,7 +139,7 @@ impl OffOwner {
     ) {
         // The thread answers through the slot; when none takes the work the
         // resolver is still there, and the refusal is answered here.
-        let slot = Arc::new(Mutex::new(Some(answer)));
+        let slot = Arc::new(CrossThreadMutex::new(Some(answer)));
         let worker = Arc::clone(&slot);
         let spawned = self.spawn(name, move || {
             let value = work();
@@ -188,7 +188,7 @@ mod tests {
         let owner = TestOwner::new();
         let places = OffOwner::default();
         let (release, held) = mpsc::channel::<()>();
-        let held = std::sync::Arc::new(parking_lot::Mutex::new(held));
+        let held = std::sync::Arc::new(flui_foundation::sync::CrossThreadMutex::new(held));
         let mut answers = Vec::new();
         for _ in 0..MAX_IN_FLIGHT {
             let (completion, answer) = owner.completions().pending::<Result<u8, NotRun>>();

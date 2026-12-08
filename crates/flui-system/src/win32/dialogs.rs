@@ -588,7 +588,7 @@ impl DialogSystem for ComDialogs {
 
 #[cfg(test)]
 mod tests {
-    use parking_lot::Mutex;
+    use flui_foundation::sync::CrossThreadMutex;
     use std::cell::{Cell, RefCell};
     use std::path::PathBuf;
     use std::rc::Rc;
@@ -895,11 +895,11 @@ mod tests {
     /// as a modal loop does, until the test answers it or its dismissal
     /// closes it.
     struct ModalSystem {
-        answers: Mutex<mpsc::Receiver<OsAnswer<Vec<OsPick>>>>,
-        ended: Mutex<mpsc::Sender<Ended>>,
+        answers: CrossThreadMutex<mpsc::Receiver<OsAnswer<Vec<OsPick>>>>,
+        ended: CrossThreadMutex<mpsc::Sender<Ended>>,
         /// When set, a closed dialog stays in its thread until this hears:
         /// a system dialog that takes its time to go down.
-        linger: Mutex<Option<mpsc::Receiver<()>>>,
+        linger: CrossThreadMutex<Option<mpsc::Receiver<()>>>,
     }
 
     impl DialogSystem for ModalSystem {
@@ -951,9 +951,9 @@ mod tests {
         let (end, ended) = mpsc::channel();
         let (let_go, linger) = mpsc::channel();
         let system = ModalSystem {
-            answers: Mutex::new(answers),
-            ended: Mutex::new(end),
-            linger: Mutex::new(lingers.then_some(linger)),
+            answers: CrossThreadMutex::new(answers),
+            ended: CrossThreadMutex::new(end),
+            linger: CrossThreadMutex::new(lingers.then_some(linger)),
         };
         (Arc::new(system), answer, ended, lingers.then_some(let_go))
     }

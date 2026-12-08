@@ -30,7 +30,7 @@ mod request;
 mod shortcuts;
 mod user_dirs;
 
-use parking_lot::Mutex;
+use flui_foundation::sync::{CrossThreadMutex, CrossThreadMutexGuard};
 use std::cell::{Cell, RefCell};
 use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -193,7 +193,7 @@ pub(crate) struct Desktop {
     /// still showing something closes it then.
     pub(crate) retired: Dismissal,
     /// The versions the bus has read of this portal instance.
-    versions: Arc<Mutex<Versions>>,
+    versions: Arc<CrossThreadMutex<Versions>>,
 }
 
 impl Desktop {
@@ -303,15 +303,15 @@ pub(crate) struct Bus {
     /// The application's id, which an unsandboxed application names itself
     /// to the portal by.
     app_id: Option<AppName>,
-    connection: Mutex<Option<zbus::Connection>>,
-    registration: Mutex<Registration>,
+    connection: CrossThreadMutex<Option<zbus::Connection>>,
+    registration: CrossThreadMutex<Registration>,
     /// What each portal instance reported of its interfaces.
-    versions: Arc<Mutex<Versions>>,
+    versions: Arc<CrossThreadMutex<Versions>>,
     /// Whether the process runs inside Flatpak or Snap, read once on the
     /// portal's thread.
     sandboxed: OnceLock<bool>,
     /// Ends with the UI runtime: dropped by the worker as it stops.
-    retire: Mutex<Option<DismissOnDrop>>,
+    retire: CrossThreadMutex<Option<DismissOnDrop>>,
     retired: Dismissal,
     /// The portal's executor, whose clock a renewal waits on.
     timer: zruntime::SharedRuntime,
@@ -332,11 +332,11 @@ impl Bus {
         Self {
             address,
             app_id,
-            connection: Mutex::new(None),
-            registration: Mutex::new(Registration::default()),
+            connection: CrossThreadMutex::new(None),
+            registration: CrossThreadMutex::new(Registration::default()),
             versions: Arc::default(),
             sandboxed: OnceLock::new(),
-            retire: Mutex::new(Some(retire)),
+            retire: CrossThreadMutex::new(Some(retire)),
             retired,
             timer,
         }
@@ -345,7 +345,10 @@ impl Bus {
     /// The UI runtime retired: every request still showing something closes
     /// it, and every watch ends.
     fn retire(&self) {
-        drop(lock(&self.retire).take());
+        // Taken under the lock, dropped after it: the drop wakes every
+        // request's watch.
+        let retire = lock(&self.retire).take();
+        drop(retire);
     }
 
     /// Completes once the UI runtime retired.
@@ -373,15 +376,19 @@ impl Bus {
         // Two requests may both connect; the open one stored first wins and
         // the other connection closes with its last clone.
         let mut stored = lock(&self.connection);
-        match &*stored {
-            Some(winner) if !winner.is_closed() => Ok(winner.clone()),
+        let replaced = match &*stored {
+            Some(winner) if !winner.is_closed() => return Ok(winner.clone()),
             _ => {
                 // A new connection is a new peer: the portal knows it by no
                 // id yet.
                 lock(&self.registration).settled_with = None;
-                Ok(stored.insert(connection).clone())
+                stored.replace(connection.clone())
             }
-        }
+        };
+        drop(stored);
+        // The closed connection it replaced is dropped after the lock.
+        drop(replaced);
+        Ok(connection)
     }
 
     /// The portal as a request reaches it: connected, its current owner
@@ -447,7 +454,7 @@ fn is_sandboxed() -> bool {
 
 /// `mutex`'s guard: a panic while one is held leaves only a value that is
 /// whole (a connection, a registration), never one half written.
-fn lock<T>(mutex: &Mutex<T>) -> parking_lot::MutexGuard<'_, T> {
+fn lock<T: Send>(mutex: &CrossThreadMutex<T>) -> CrossThreadMutexGuard<'_, T> {
     mutex.lock()
 }
 

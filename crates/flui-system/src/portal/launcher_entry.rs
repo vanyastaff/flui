@@ -15,7 +15,7 @@
     reason = "the one map here is the Update signal's a{sv}, keyed by the property names the Unity launcher entry protocol defines, not by an id the process mints"
 )]
 
-use parking_lot::Mutex;
+use flui_foundation::sync::CrossThreadMutex;
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -34,7 +34,7 @@ const INTERFACE: &str = "com.canonical.Unity.LauncherEntry";
 /// that sends: the newest state not sent yet, and the wake for that task.
 #[derive(Default)]
 pub(crate) struct EntryFeed {
-    latest: Mutex<Option<EntryState>>,
+    latest: CrossThreadMutex<Option<EntryState>>,
     wake: zruntime::Event,
     /// Whether the sending task was started.
     sending: AtomicBool,
