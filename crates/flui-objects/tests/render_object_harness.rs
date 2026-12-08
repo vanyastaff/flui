@@ -16905,6 +16905,10 @@ fn family_grid() {
                 "grid_of_fraction_tracks_under_an_unbounded_axis_is_a_layout_error",
                 grid::harness_grid_of_fraction_tracks_under_an_unbounded_axis_is_a_layout_error,
             ),
+            (
+                "grid_setters_report_what_they_change",
+                grid::harness_grid_setters_report_what_they_change,
+            ),
         ],
     );
 }

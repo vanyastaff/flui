@@ -1,12 +1,14 @@
 //! `Grid` and `GridCell` mounted as an application mounts them: a cell's parent data reaches the
-//! grid and a change of it moves the child, the columns follow the ambient direction, and the
-//! children are read in their order whatever cells they name. The layout is pinned by the
-//! `harness_grid_*` rows of `flui-objects`.
+//! grid and a change of it moves the child, a change of the grid's configuration reaches its
+//! render object, the columns follow the ambient direction, and the children are read in their
+//! order whatever cells they name. The layout is pinned by the `harness_grid_*` rows of
+//! `flui-objects`.
 
 use crate::common::boxes_under_fixture;
 use flui_foundation::TextDirection;
 use flui_foundation::geometry::{Offset, Size};
 use flui_objects::{RenderGrid, TrackSize};
+use flui_painting::paint::Clip;
 use flui_painting::{Alignment, AlignmentDirectional};
 use flui_testing::fixture::Constrain;
 use flui_testing::scenario::Tester;
@@ -14,8 +16,8 @@ use flui_testing::scenario::tree::nodes_below_window;
 use flui_view::ViewExt;
 use flui_widgets::{Directionality, Grid, GridCell, SizedBox, Text};
 
-/// Two columns of 30 and 50, 10 apart, over a 10×10 box, a 20×10 box spanning both in row 1 at
-/// the cell's end, and a 10×10 box in column 1 of row 2 at `column`.
+/// Two columns of 30 and 50 over a 10×10 box, a 20×10 box spanning both in row 1 at the cell's
+/// end, and a 10×10 box in column 1 of row 2 at `column`. No gaps.
 fn grid(column: usize) -> Grid {
     Grid::new(vec![
         SizedBox::new(10.0, 10.0).boxed(),
@@ -30,7 +32,6 @@ fn grid(column: usize) -> Grid {
             .boxed(),
     ])
     .columns(vec![TrackSize::Fixed(30.0), TrackSize::Fixed(50.0)])
-    .column_gap(10.0)
 }
 
 /// The offsets of the grid's children, in child order.
@@ -41,47 +42,118 @@ fn offsets(t: &mut Tester) -> Vec<Offset> {
         .collect()
 }
 
-#[test]
-fn a_grid_cell_places_its_child_and_moves_it_when_it_changes() {
-    let space = Size::new(200.0, 200.0);
-    let mut t = Tester::mount(Constrain::loose(space).child(grid(1)));
-    let size = t
-        .frame()
+fn grid_size(t: &mut Tester) -> Size {
+    t.frame()
         .only::<RenderGrid>()
         .expect("one grid")
         .size
-        .expect("laid out");
-    assert_eq!(size, Size::new(90.0, 30.0));
+        .expect("laid out")
+}
+
+/// How many rectangular clip layers the frame presented.
+fn clip_layers(t: &mut Tester) -> usize {
+    t.frame()
+        .layers()
+        .kinds()
+        .filter(|kind| *kind == "ClipRect")
+        .count()
+}
+
+#[test]
+fn a_grid_cell_places_its_child_and_moves_it_when_it_changes() {
+    let space = Size::new(200.0, 200.0);
+    let mut t = Tester::mount(Constrain::loose(space).child(grid(1).gap(10.0)));
+    assert_eq!(grid_size(&mut t), Size::new(90.0, 50.0));
     assert_eq!(
         offsets(&mut t),
         [
             Offset::new(0.0, 0.0),
-            Offset::new(70.0, 10.0),
-            Offset::new(40.0, 20.0)
+            Offset::new(70.0, 20.0),
+            Offset::new(40.0, 40.0)
         ]
     );
 
-    t.replace_root(Constrain::loose(space).child(grid(0)));
+    t.replace_root(Constrain::loose(space).child(grid(0).gap(10.0)));
     assert_eq!(
         offsets(&mut t)[2],
-        Offset::new(0.0, 20.0),
+        Offset::new(0.0, 40.0),
         "the changed cell relays the grid out"
     );
     t.finish();
 }
 
 #[test]
-fn a_grid_puts_column_zero_at_the_start_edge_of_the_ambient_direction() {
-    let mut t = Tester::mount(
-        Constrain::loose(Size::new(200.0, 200.0))
-            .child(Directionality::new(TextDirection::Rtl, grid(1))),
+fn a_grid_updates_its_render_object_when_its_configuration_changes() {
+    let space = Size::new(200.0, 200.0);
+    let children = || {
+        vec![
+            SizedBox::new(10.0, 10.0).boxed(),
+            GridCell::new(SizedBox::new(10.0, 10.0))
+                .column(2)
+                .row(1)
+                .boxed(),
+        ]
+    };
+    let mounted =
+        |direction, grid: Grid| Constrain::loose(space).child(Directionality::new(direction, grid));
+    let mut t = Tester::mount(mounted(
+        TextDirection::Ltr,
+        Grid::new(children()).columns(vec![TrackSize::Fixed(30.0), TrackSize::Fixed(50.0)]),
+    ));
+    assert_eq!(
+        offsets(&mut t),
+        [Offset::new(0.0, 0.0), Offset::new(80.0, 10.0)]
     );
+
+    // Columns of 40, 60 and an implicit 30, 5 apart; rows of 20 and an implicit 30, 7 apart;
+    // each child at the bottom right of its cell.
+    let changed = || {
+        Grid::new(children())
+            .columns(vec![TrackSize::Fixed(40.0), TrackSize::Fixed(60.0)])
+            .rows(vec![TrackSize::Fixed(20.0)])
+            .implicit_track(TrackSize::Fixed(30.0))
+            .column_gap(5.0)
+            .row_gap(7.0)
+            .alignment(Alignment::BOTTOM_RIGHT)
+    };
+    t.replace_root(mounted(TextDirection::Ltr, changed()));
+    assert_eq!(grid_size(&mut t), Size::new(140.0, 57.0));
+    assert_eq!(
+        offsets(&mut t),
+        [Offset::new(30.0, 10.0), Offset::new(130.0, 47.0)]
+    );
+
+    t.replace_root(mounted(TextDirection::Rtl, changed()));
+    assert_eq!(
+        offsets(&mut t),
+        [Offset::new(130.0, 10.0), Offset::new(20.0, 47.0)],
+        "column 0 moves to the right edge"
+    );
+
+    // Columns wider than the room: the grid clips them until its clip is `Clip::None`.
+    let overflowing = |clip| {
+        Grid::new(children())
+            .columns(vec![TrackSize::Fixed(150.0), TrackSize::Fixed(100.0)])
+            .clip_behavior(clip)
+    };
+    t.replace_root(mounted(TextDirection::Ltr, overflowing(Clip::HardEdge)));
+    let clipped = clip_layers(&mut t);
+    t.replace_root(mounted(TextDirection::Ltr, overflowing(Clip::None)));
+    assert_eq!(clip_layers(&mut t) + 1, clipped);
+    t.finish();
+}
+
+#[test]
+fn a_grid_puts_column_zero_at_the_start_edge_of_the_ambient_direction() {
+    let mut t = Tester::mount(Constrain::loose(Size::new(200.0, 200.0)).child(
+        Directionality::new(TextDirection::Rtl, grid(1).column_gap(10.0).row_gap(5.0)),
+    ));
     assert_eq!(
         offsets(&mut t),
         [
             Offset::new(80.0, 0.0),
-            Offset::new(0.0, 10.0),
-            Offset::new(40.0, 20.0)
+            Offset::new(0.0, 15.0),
+            Offset::new(40.0, 30.0)
         ],
         "column 0 is the rightmost, and a cell's end is its left edge"
     );

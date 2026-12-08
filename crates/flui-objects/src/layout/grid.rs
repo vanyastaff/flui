@@ -49,9 +49,10 @@ use flui_rendering::{
 use super::tracks::{self, IntrinsicQuery, TrackSize};
 use crate::shown::OverflowClip;
 
-/// The most tracks a [`RenderGrid`] holds on one axis, declared and implicit together. A child
-/// whose cell or span reaches past it is a layout error: each track is a slot in every pass, and
-/// an index an application computed wrongly would otherwise allocate without bound.
+/// The most tracks a [`RenderGrid`] holds on one axis, declared and implicit together. A grid
+/// that declares more, or a child whose cell or span reaches past it, is a layout error: each
+/// track is a slot in every pass, and an index an application computed wrongly would otherwise
+/// allocate without bound.
 pub const MAX_GRID_TRACKS: usize = 1 << 16;
 
 /// Where a child of a [`RenderGrid`] sits: the cell it starts in, how many tracks it spans on
@@ -208,6 +209,9 @@ fn place(
     declared_columns: usize,
     declared_rows: usize,
 ) -> RenderResult<Placement> {
+    if declared_columns > MAX_GRID_TRACKS || declared_rows > MAX_GRID_TRACKS {
+        return Err(past_the_limit());
+    }
     let mut areas: Vec<Option<Area>> = vec![None; specs.len()];
     // Every area placed so far, with its child, which the next one must not overlap.
     let mut placed: Vec<(usize, Area)> = Vec::with_capacity(specs.len());
@@ -242,9 +246,6 @@ fn place(
     // The width the other children flow in: every one of their spans fits it.
     for spec in specs.iter().filter(|spec| !spec.names_a_cell()) {
         columns = columns.max(spec.column_span.get());
-    }
-    if columns > MAX_GRID_TRACKS {
-        return Err(past_the_limit());
     }
 
     let (mut row, mut column) = (0_usize, 0_usize);
@@ -376,11 +377,11 @@ fn content_extents(
         let wanted = finite_extent_of(child)?;
         let mut taken = tracks::gaps_between(span, gap);
         let mut growable = 0_usize;
-        for track in start..start + span {
+        for (track, size) in tracks.iter().enumerate().skip(start).take(span) {
             let (extent, flex) =
-                tracks[track].extent(track, available, kind, &mut |track, _| Ok(content[track]))?;
+                size.extent(track, available, kind, &mut |track, _| Ok(content[track]))?;
             taken += extent;
-            if tracks[track].reads_content() || flex.is_some() {
+            if size.reads_content() || flex.is_some() {
                 growable += 1;
             }
         }
@@ -388,8 +389,8 @@ fn content_extents(
         if excess > 0.0 {
             // At least the content track that put the child on this list can grow.
             let share = excess / growable as f64;
-            for track in start..start + span {
-                if tracks[track].reads_content() {
+            for (track, size) in tracks.iter().enumerate().skip(start).take(span) {
+                if size.reads_content() {
                     content[track] += share;
                 }
             }
@@ -1044,7 +1045,7 @@ impl RenderBox for RenderGrid {
         // Child order is the paint order: the children do not overlap, so it decides nothing
         // the eye sees, and it keeps paint in the reading order.
         if let Some(bounds) = self.overflow.clip(self.clip_behavior, ctx.size()) {
-            ctx.with_clip_rect(bounds, self.clip_behavior, |ctx| ctx.paint_children());
+            ctx.with_clip_rect(bounds, self.clip_behavior, PaintContext::paint_children);
         } else {
             ctx.paint_children();
         }

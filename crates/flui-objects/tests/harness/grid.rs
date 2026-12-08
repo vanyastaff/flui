@@ -19,6 +19,7 @@ use flui_objects::{
     GridParentData, MAX_GRID_TRACKS, RenderColoredBox, RenderGrid, RenderParagraph, RenderTable,
     TrackSize,
 };
+use flui_painting::paint::Clip;
 use flui_painting::typography::TextSpan;
 use flui_painting::{Alignment, AlignmentDirectional, AlignmentGeometry};
 use flui_rendering::{
@@ -164,6 +165,11 @@ pub(super) fn harness_grid_places_a_child_at_the_cell_its_parent_data_names() {
     let snapshot = run.node_snapshot(run.id("cell"));
     assert_eq!(snapshot.get::<u64>("parent.column"), Ok(2));
     assert_eq!(snapshot.get::<u64>("parent.row"), Ok(1));
+    assert_eq!(
+        GridParentData::new().column_span(0).row_span(0),
+        GridParentData::new(),
+        "a span of 0 spans one track"
+    );
 }
 
 pub(super) fn harness_grid_shares_free_space_among_fraction_tracks() {
@@ -205,6 +211,17 @@ pub(super) fn harness_grid_shares_free_space_among_fraction_tracks() {
         Size::new(60.0, 20.0),
         "a flex track has no content floor: the 100-wide child gets its 60"
     );
+
+    // With no flex track, the tracks grow equally to the minimum width left after the gap: two
+    // columns of 20 under a minimum of 100 and a gap of 10 are 45 each.
+    let run = lay_out(
+        RenderGrid::new()
+            .with_columns(vec![TrackSize::Fixed(20.0); 2])
+            .with_column_gap(10.0),
+        [leaf("left", 10.0, 10.0), leaf("right", 10.0, 10.0)],
+        BoxConstraints::new(100.0, 100.0, 0.0, 100.0),
+    );
+    assert_eq!(placed(&run, "right").0, Offset::new(55.0, 0.0));
 }
 
 pub(super) fn harness_grid_sizes_a_content_track_to_its_widest_child() {
@@ -340,6 +357,22 @@ pub(super) fn harness_grid_shares_a_spanning_childs_width_among_its_tracks() {
     assert_eq!(placed(&run, "b").0, Offset::new(120.0, 0.0));
     assert_eq!(placed(&run, "b").1, Size::new(10.0, 10.0));
     assert_eq!(grid_size(&run).width, 300.0);
+
+    // The narrower spans share first, whatever the child order. Over three content columns,
+    // `pair` (120 over columns 0 and 1) makes them 60 and 60; `narrow` (10 over columns 1 and 2)
+    // fits and shrinks nothing; `all` (150 over the three) then needs 30 more and each takes 10:
+    // columns of 70, 70 and 10. Taken in child order, `all` would make them 50 each first.
+    let run = lay_out(
+        RenderGrid::new().with_columns(vec![TrackSize::Intrinsic { flex: None }; 3]),
+        [
+            leaf("all", 150.0, 10.0).at(GridParentData::new().row(0).column_span(3)),
+            leaf("pair", 120.0, 10.0).at(GridParentData::new().row(1).column_span(2)),
+            leaf("narrow", 10.0, 10.0).at(GridParentData::new().row(2).column(1).column_span(2)),
+        ],
+        up_to(400.0, 400.0),
+    );
+    assert_eq!(grid_size(&run).width, 150.0);
+    assert_eq!(placed(&run, "narrow").0, Offset::new(70.0, 20.0));
 }
 
 pub(super) fn harness_grid_sizes_rows_after_columns() {
@@ -425,6 +458,20 @@ pub(super) fn harness_grid_places_unplaced_children_in_row_order() {
     );
     assert_eq!(placed(&run, "wide"), (Offset::ZERO, Size::new(30.0, 10.0)));
     assert_eq!(placed(&run, "next").0, Offset::new(0.0, 10.0));
+
+    // Four columns, `named` at (0, 1): `pair` cannot start at column 0 and takes columns 2 and 3,
+    // leaving (0, 0) empty; `after` follows it into row 1 rather than going back to that hole.
+    let run = lay_out(
+        RenderGrid::new().with_columns(vec![TrackSize::Fixed(10.0); 4]),
+        [
+            leaf("named", 10.0, 10.0).at(GridParentData::new().row(0).column(1)),
+            leaf("pair", 20.0, 10.0).at(GridParentData::new().column_span(2)),
+            leaf("after", 10.0, 10.0),
+        ],
+        up_to(400.0, 400.0),
+    );
+    assert_eq!(placed(&run, "pair").0, Offset::new(20.0, 0.0));
+    assert_eq!(placed(&run, "after").0, Offset::new(0.0, 10.0));
 }
 
 pub(super) fn harness_grid_refuses_overlapping_explicit_cells() {
@@ -496,17 +543,44 @@ pub(super) fn harness_grid_refuses_a_cell_past_its_track_limit() {
             "{case}"
         );
     }
-    // The last track itself is allowed.
+    // A grid that declares more tracks than the limit, on either axis.
+    let past = vec![TrackSize::Fixed(0.0); MAX_GRID_TRACKS + 1];
+    for (case, grid) in [
+        ("more columns", RenderGrid::new().with_columns(past.clone())),
+        ("more rows", RenderGrid::new().with_rows(past)),
+    ] {
+        let refused = try_lay_out(grid, [leaf("cell", 10.0, 10.0)], up_to(400.0, 400.0));
+        assert!(
+            matches!(
+                refused,
+                Err(RenderError::ContractViolation {
+                    render_object: "RenderGrid",
+                    ..
+                })
+            ),
+            "{case}: {refused:?}"
+        );
+    }
+    // The last track itself is allowed, on both axes, and so are as many declared tracks.
     let run = lay_out(
         RenderGrid::new(),
-        [leaf("last", 10.0, 10.0).at(GridParentData::new().row(MAX_GRID_TRACKS - 1))],
+        [leaf("last", 10.0, 10.0).at(GridParentData::new()
+            .column(MAX_GRID_TRACKS - 1)
+            .row(MAX_GRID_TRACKS - 1))],
         up_to(400.0, 400.0),
     );
     assert_eq!(
         placed(&run, "last").0,
         Offset::ZERO,
-        "the rows before it hold nothing"
+        "the tracks before it hold nothing"
     );
+    let all = vec![TrackSize::Fixed(0.0); MAX_GRID_TRACKS];
+    let run = lay_out(
+        RenderGrid::new().with_columns(all.clone()).with_rows(all),
+        [leaf("first", 10.0, 10.0)],
+        up_to(400.0, 400.0),
+    );
+    assert_eq!(placed(&run, "first").1, Size::ZERO, "a cell of 0 by 0");
 }
 
 pub(super) fn harness_grid_intrinsics_match_its_layout() {
@@ -555,6 +629,10 @@ pub(super) fn harness_grid_intrinsics_match_its_layout() {
                     .expect("BUG: a laid-out grid answers its baseline")
             });
             assert!(actual.is_some(), "{kind:?} under {constraints:?}");
+            assert!(
+                actual.is_some_and(|line| line < placed(&run, "lower").0.dy),
+                "the highest baseline, the upper paragraph's: {kind:?} under {constraints:?}"
+            );
             assert_eq!(
                 run.dry_baseline(id, constraints, kind),
                 actual,
@@ -713,4 +791,65 @@ pub(super) fn harness_grid_of_fraction_tracks_under_an_unbounded_axis_is_a_layou
     );
     let id = run.id("grid");
     assert_eq!(run.max_intrinsic_width(id, f64::INFINITY), 10.0);
+}
+
+pub(super) fn harness_grid_setters_report_what_they_change() {
+    let mut grid = RenderGrid::new();
+    let layout = RenderUpdateImpact::LAYOUT;
+    let none = RenderUpdateImpact::NONE;
+    let fixed = || vec![TrackSize::Fixed(10.0)];
+    let content = TrackSize::Intrinsic { flex: None };
+    for (case, first, again) in [
+        (
+            "columns",
+            grid.set_columns(fixed()),
+            grid.set_columns(fixed()),
+        ),
+        ("rows", grid.set_rows(fixed()), grid.set_rows(fixed())),
+        (
+            "the implicit track",
+            grid.set_implicit_track(TrackSize::Flex(1.0)),
+            grid.set_implicit_track(TrackSize::Flex(1.0)),
+        ),
+        (
+            "the column gap",
+            grid.set_column_gap(4.0),
+            grid.set_column_gap(4.0),
+        ),
+        ("the row gap", grid.set_row_gap(4.0), grid.set_row_gap(4.0)),
+        (
+            "the alignment",
+            grid.set_alignment(Alignment::CENTER.into()),
+            grid.set_alignment(Alignment::CENTER.into()),
+        ),
+        (
+            "the text direction",
+            grid.set_text_direction(TextDirection::Rtl),
+            grid.set_text_direction(TextDirection::Rtl),
+        ),
+    ] {
+        assert_eq!((first, again), (layout, none), "{case}");
+    }
+    assert_eq!(
+        grid.set_implicit_track(content),
+        layout,
+        "back to content tracks"
+    );
+    assert_eq!(
+        (
+            grid.set_clip_behavior(Clip::None),
+            grid.set_clip_behavior(Clip::None)
+        ),
+        (
+            RenderUpdateImpact::PAINT | RenderUpdateImpact::SEMANTICS,
+            none
+        ),
+        "the clip bounds paint and the children's semantics"
+    );
+    // A gap that is negative or not finite is zero: no change from a gap of zero.
+    let mut gapless = RenderGrid::new();
+    for gap in [-4.0, f64::NAN, f64::INFINITY] {
+        assert_eq!(gapless.set_column_gap(gap), none, "a column gap of {gap}");
+        assert_eq!(gapless.set_row_gap(gap), none, "a row gap of {gap}");
+    }
 }
