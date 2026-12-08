@@ -1,4 +1,4 @@
-//! `Image::decode` on bytes nobody vouches for: a header that asks for more
+//! `Image::decode` and `Image::decode_at` on bytes nobody vouches for: a header that asks for more
 //! pixels than the limit is refused before a pixel buffer exists, and any
 //! other bytes decode or come back as a typed error, never a panic.
 
@@ -314,14 +314,15 @@ pub(crate) fn a_decode_at_of_malformed_bytes_fails_before_asking_a_size() {
 
 /// Each translucent colour comes back from a reduction within one step of
 /// itself, its alpha kept: the premultiplied round trip rounds to nearest
-/// both ways. A transparent pixel beside a translucent one leaves the
-/// translucent one's colour straight.
+/// both ways. A transparent pixel in a block with translucent ones leaves
+/// their colour straight.
 pub(crate) fn a_translucent_colour_survives_a_reduction() {
     for level in 0..=255_u8 {
         let colour = image::Rgba([level, 255 - level, level / 2, 128]);
         let png = png_of(&image::RgbaImage::from_pixel(4, 4, colour));
         for target in [(2, 2), (3, 3)] {
             let kept = Image::decode_at(&png, |_| target).expect("the image decodes");
+            assert_eq!((kept.pixels.width(), kept.pixels.height()), target);
             for pixel in kept.pixels.data().as_chunks::<4>().0 {
                 assert_eq!(pixel[3], 128, "{colour:?} at {target:?}: alpha kept");
                 for (channel, (&got, &wanted)) in pixel[..3].iter().zip(&colour.0[..3]).enumerate()
@@ -335,8 +336,9 @@ pub(crate) fn a_translucent_colour_survives_a_reduction() {
         }
     }
 
+    // The first block mixes a transparent column with a translucent one.
     let half = image::RgbaImage::from_fn(4, 2, |x, _| {
-        if x < 2 {
+        if x == 0 {
             image::Rgba([0, 0, 0, 0])
         } else {
             image::Rgba([200, 100, 50, 128])
@@ -344,16 +346,17 @@ pub(crate) fn a_translucent_colour_survives_a_reduction() {
     });
     let kept = Image::decode_at(&png_of(&half), |_| (2, 1)).expect("the image decodes");
     let pixels = kept.pixels.data().as_chunks::<4>().0;
-    assert_eq!(pixels[0][3], 0, "the transparent block stays transparent");
-    assert!(
-        pixels[1][..3]
-            .iter()
-            .zip([200_u8, 100, 50])
-            .all(|(&got, wanted)| got.abs_diff(wanted) <= 1)
-            && pixels[1][3] == 128,
-        "the translucent block keeps its straight colour, got {:?}",
-        pixels[1]
-    );
+    assert_eq!(pixels[0][3], 64, "the mixed block covers half as much");
+    for pixel in pixels {
+        assert!(
+            pixel[..3]
+                .iter()
+                .zip([200_u8, 100, 50])
+                .all(|(&got, wanted)| got.abs_diff(wanted) <= 3),
+            "a block keeps its translucent pixels' straight colour, got {pixel:?}"
+        );
+    }
+    assert_eq!(pixels[1][3], 128);
 }
 
 /// A reduction by two or more on both axes averages whole blocks: an edge on
@@ -373,4 +376,13 @@ pub(crate) fn a_halving_averages_whole_blocks() {
             "the edge stays on its block boundary"
         );
     }
+}
+
+/// A reduction whose blocks span more source pixels than a `u32` sum of
+/// `u8` channels holds (`255 × 16 843 010` overflows it) keeps the colour:
+/// 4200 × 4200 white, 17.6 million pixels, reduced to one.
+pub(crate) fn a_reduction_of_a_large_block_keeps_its_colour() {
+    let white = image::RgbaImage::from_pixel(4200, 4200, image::Rgba([255, 255, 255, 255]));
+    let kept = Image::decode_at(&png_of(&white), |_| (1, 1)).expect("the image decodes");
+    assert_eq!(kept.pixels.data(), [255, 255, 255, 255]);
 }

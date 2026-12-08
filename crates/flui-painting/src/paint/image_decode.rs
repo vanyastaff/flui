@@ -1,5 +1,6 @@
-//! Encoded image bytes (PNG, JPEG, GIF) decoded into an RGBA8 [`Image`], with
-//! the decoded size bounded before any pixel is decoded.
+//! Encoded image bytes (PNG, JPEG, GIF) decoded into an RGBA8 [`Image`] at
+//! the source's size or reduced to a smaller one, with the decoded size
+//! bounded before any pixel is decoded.
 
 use super::image::Image;
 
@@ -12,7 +13,8 @@ use super::image::Image;
 /// allocation limit, so an image that compresses small but decodes huge is
 /// refused instead of allocating. The limit bounds
 /// each block a decode asks for, not their sum: a decode near the limit holds
-/// several at once (a decoder's working planes, its buffer, the RGBA8 copy).
+/// several at once (a decoder's working planes, its buffer, the RGBA8 copy,
+/// and for a reduced decode its premultiplied copy and one filter pass).
 #[cfg(any(target_os = "android", target_os = "ios", target_arch = "wasm32"))]
 pub const MAX_DECODED_IMAGE_BYTES: u64 = 128 * 1024 * 1024;
 /// The largest image a decode produces, in RGBA8 bytes: 256 MiB (a 64 MP
@@ -24,7 +26,8 @@ pub const MAX_DECODED_IMAGE_BYTES: u64 = 128 * 1024 * 1024;
 /// allocation limit, so an image that compresses small but decodes huge is
 /// refused instead of allocating. The limit bounds
 /// each block a decode asks for, not their sum: a decode near the limit holds
-/// several at once (a decoder's working planes, its buffer, the RGBA8 copy).
+/// several at once (a decoder's working planes, its buffer, the RGBA8 copy,
+/// and for a reduced decode its premultiplied copy and one filter pass).
 #[cfg(not(any(target_os = "android", target_os = "ios", target_arch = "wasm32")))]
 pub const MAX_DECODED_IMAGE_BYTES: u64 = 256 * 1024 * 1024;
 
@@ -100,7 +103,8 @@ impl Image {
     /// [`decode`](Self::decode)'s limits, then reduces in premultiplied
     /// alpha (ADR-0422 §7).
     ///
-    /// `size_for` runs once, on this thread, after the header is read.
+    /// `size_for` runs once, on this thread, after the source has decoded;
+    /// bytes that do not decode fail before it runs.
     ///
     /// # Errors
     ///
@@ -119,7 +123,8 @@ impl Image {
         let rgba = if target == source_size {
             decoded.into_rgba8()
         } else {
-            super::image_downscale::downscale(decoded, target)
+            let translucent = decoded.color().has_alpha();
+            super::image_downscale::downscale(decoded.into_rgba8(), translucent, target)?
         };
         let (width, height) = rgba.dimensions();
         let pixels = Self::try_from_rgba8(width, height, rgba.into_raw())

@@ -1053,7 +1053,7 @@ fn text_paint_attributes_contract() {
 }
 
 /// Encoded bytes nobody vouches for decode within the limit or fail typed
-/// (`Image::decode`).
+/// (`Image::decode`, `Image::decode_at`).
 #[test]
 fn image_decode_contract() {
     run_cases(
@@ -1106,6 +1106,10 @@ fn image_decode_contract() {
             (
                 "an_rgb_header_is_measured_as_its_rgba8_copy",
                 image_decode::an_rgb_header_is_measured_as_its_rgba8_copy,
+            ),
+            (
+                "a_reduction_of_a_large_block_keeps_its_colour",
+                image_decode::a_reduction_of_a_large_block_keeps_its_colour,
             ),
         ],
     );
