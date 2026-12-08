@@ -517,3 +517,33 @@ fn msix_is_refused_where_no_package_can_be_made() {
             "--msix packages the application flui.toml describes",
         ));
 }
+
+/// The package's project is the `flui.toml` of the directory the build runs
+/// in, whose cargo configuration and assets the build reads: a member crate
+/// under a directory that holds `flui.toml` is refused, before anything
+/// compiles, rather than packaged with the identity above it.
+#[test]
+fn msix_reads_the_project_of_the_build_directory() {
+    let workspace = TempDir::new().expect("empty temp dir");
+    std::fs::write(
+        workspace.path().join("flui.toml"),
+        "[app]\nname = \"notes\"\nversion = \"0.1.0\"\nid = \"com.example.notes\"\n",
+    )
+    .expect("a flui.toml");
+    let member = workspace.path().join("member");
+    std::fs::create_dir_all(&member).expect("the member");
+    std::fs::write(
+        member.join("Cargo.toml"),
+        "[package]\nname = \"member\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    )
+    .expect("a manifest");
+    flui()
+        .current_dir(&member)
+        .args(["build", "windows", "--msix"])
+        .assert()
+        .failure()
+        .stderr(predicates::str::contains(format!(
+            "{} holds no flui.toml",
+            member.display()
+        )));
+}

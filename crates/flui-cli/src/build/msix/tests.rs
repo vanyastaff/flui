@@ -1,13 +1,19 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
+use super::identity::{Architecture, identity_name, package_version};
+use super::logo::{PNG_SIGNATURE, project_logo_dir, read_logos};
+use super::manifest::{Extensions, ManifestFacts, appx_manifest};
+use super::publisher::Publisher;
+use super::signing::{CERTIFICATE_PASSWORD_ENV, Signer, SigningKey, Thumbprint};
+use super::tools::{Packager, ToolSearch};
 use super::{
-    Architecture, Identity, Logo, LogoSource, ManifestFacts, MsixError, MsixPlan, Packager,
-    Publisher, ToolSearch, appx_manifest, identity_name, package_version, signing_certificate,
-    stage,
+    DeclaredPackage, Identity, LAYOUT_MARKER, Logo, LogoSource, MsixError, MsixPlan, stage,
 };
+use crate::build::app_version::AppVersionError;
 use crate::build::assets::PackagedAsset;
-use crate::build::error::BuildError;
+use crate::build::error::{BuildError, BuildResult};
+use crate::build::platform::Profile;
 use crate::config::{FluiConfig, Project};
 use crate::declarations::Declarations;
 
@@ -25,7 +31,7 @@ fn opening_declarations() -> Declarations {
 fn identity(publisher: Option<&Publisher>) -> Identity {
     Identity::try_new(
         "com.example.my_notes",
-        [1, 4, 2],
+        [1, 4, 2, 0],
         publisher,
         "x86_64-pc-windows-msvc",
     )
@@ -37,9 +43,8 @@ fn manifest(identity: &Identity, shown_name: &str, declarations: &Declarations) 
         identity,
         shown_name,
         executable: "notes.exe",
-        declarations,
+        extensions: &Extensions::try_new(declarations).expect("the extensions"),
     })
-    .expect("a manifest")
 }
 
 /// The whole manifest of a signed package of an application that opens a
@@ -159,12 +164,14 @@ fn the_manifest_has_the_structure_the_packager_checks() {
     assert_eq!(protocols, ["notes"]);
 
     // Every logo the manifest names is in the layout `stage` writes.
-    let layout = tempfile::tempdir().expect("a temporary directory");
+    let output = tempfile::tempdir().expect("a temporary directory");
     let project = tempfile::tempdir().expect("a temporary directory");
     let executable = project.path().join("notes.exe");
     std::fs::write(&executable, b"MZ").expect("the executable");
-    stage(layout.path(), &executable, &[], &text, project.path()).expect("the layout");
-    let logos: Vec<&str> = document
+    let logos = read_logos(project.path()).expect("FLUI's logos");
+    let content =
+        stage(&output.path().join("msix"), &executable, &[], &text, &logos).expect("the layout");
+    let named: Vec<&str> = document
         .descendants()
         .filter(|node| node.has_tag_name((FOUNDATION, "Logo")))
         .filter_map(|node| node.text())
@@ -173,43 +180,143 @@ fn the_manifest_has_the_structure_the_packager_checks() {
             attribute(visual, "Square44x44Logo"),
         ])
         .collect();
-    assert_eq!(logos.len(), 3);
-    for logo in logos {
+    assert_eq!(named.len(), 3);
+    for logo in named {
         let path: PathBuf = logo.split('\\').collect();
-        assert!(layout.path().join(&path).is_file(), "{logo}");
+        assert!(content.join(&path).is_file(), "{logo}");
     }
 }
 
-/// An id, a version or a publisher MSIX refuses is refused with the rule it
-/// breaks; a test package's publisher carries the organization ID of an
-/// unsigned package.
+/// A declared publisher reaches `Identity`'s `Publisher` as written and
+/// `PublisherDisplayName` as its unquoted `CN`, each escaped, so `&`, `,`
+/// and `"` read back from the XML as the publisher holds them.
+#[test]
+fn a_declared_publisher_reads_back_from_the_manifest() {
+    for (declared, display) in [
+        ("CN=R&D Corp", "R&D Corp"),
+        ("CN=\"Example, Inc.\", C=US", "Example, Inc."),
+        ("O=Example, CN=Example", "Example"),
+        ("CN=\"Foo \"\"Bar\"\"\"", "Foo \"Bar\""),
+    ] {
+        let publisher = Publisher::try_new(declared).expect("a publisher");
+        let text = manifest(
+            &identity(Some(&publisher)),
+            "Notes",
+            &Declarations::default(),
+        );
+        let document = roxmltree::Document::parse(&text).expect("the manifest is XML");
+        let identity = document
+            .descendants()
+            .find(|node| node.has_tag_name((FOUNDATION, "Identity")))
+            .expect("an Identity");
+        assert_eq!(attribute(identity, "Publisher"), declared);
+        let shown = document
+            .descendants()
+            .find(|node| node.has_tag_name((FOUNDATION, "PublisherDisplayName")))
+            .and_then(|node| node.text());
+        assert_eq!(shown, Some(display), "{declared}");
+    }
+}
+
+/// The publisher grammar: relative names in any order with a `CN` among
+/// them, `""` inside quotes, a `CN` of at most 256 characters; each refusal
+/// names the rule it breaks.
+#[test]
+fn a_publisher_is_a_distinguished_name_with_a_common_name() {
+    let long_cn = |chars: usize| format!("CN={}", "a".repeat(chars));
+    for (publisher, accepted) in [
+        ("CN=Example".to_owned(), true),
+        (
+            "CN=Example Corp, O=Example Corp, L=Redmond, S=Washington, C=US".to_owned(),
+            true,
+        ),
+        ("CN=\"Example, Inc.\", C=US".to_owned(), true),
+        ("CN=Example, OID.1.3.6.1.4.1.311=1".to_owned(), true),
+        ("O=Example, CN=Example".to_owned(), true),
+        ("CN=\"Foo \"\"Bar\"\"\"".to_owned(), true),
+        (long_cn(256), true),
+        (long_cn(257), false),
+        ("O=Example Corp".to_owned(), false),
+        ("Example Corp".to_owned(), false),
+        ("CN=".to_owned(), false),
+        ("CN=\"\"".to_owned(), false),
+        ("CN=a,O=b".to_owned(), false),
+        ("CN=a; O=b".to_owned(), false),
+        ("CN=a, XX=b".to_owned(), false),
+        ("CN=a, OID.1=3".to_owned(), false),
+        ("CN=a, OID.1.02=3".to_owned(), false),
+        ("CN=\"unclosed".to_owned(), false),
+        ("CN=\"a\"\"".to_owned(), false),
+        ("CN=a\u{1}b".to_owned(), false),
+    ] {
+        assert_eq!(
+            Publisher::try_new(publisher.as_str()).is_ok(),
+            accepted,
+            "{publisher:?}"
+        );
+    }
+    assert_eq!(
+        Publisher::try_new("O=Example, CN=\"Example, Inc.\"")
+            .expect("a publisher")
+            .common_name(),
+        "Example, Inc."
+    );
+    let reason = |publisher: &str| match Publisher::try_new(publisher) {
+        Err(MsixError::Publisher { reason, .. }) => reason,
+        other => panic!("{publisher}: {other:?}"),
+    };
+    assert!(reason("O=Example").contains("names no `CN`"));
+    assert!(reason(&long_cn(257)).contains("at most 256"));
+
+    // A publisher `flui.toml` holds is checked when the file loads.
+    let refused = toml::from_str::<FluiConfig>(&config("[signing.windows]\npublisher = \"O=x\"\n"));
+    assert!(
+        refused
+            .as_ref()
+            .is_err_and(|error| error.to_string().contains("names no `CN`")),
+        "{refused:?}"
+    );
+}
+
+/// An id or a version MSIX refuses is refused with the rule it breaks; a
+/// test package's publisher carries the organization ID of an unsigned
+/// package.
 #[test]
 fn an_identity_msix_refuses_is_refused() {
     assert_eq!(
         identity_name("com.example.my_notes").as_deref(),
         Ok("com.example.my-notes")
     );
-    for id in [
-        "com.example.nötes",
-        "com.example notes",
-        "a.",
-        "com.example.a_very_long_application_name_beyond_fifty",
+    let fifty = format!("com.{}", "a".repeat(46));
+    assert_eq!(fifty.len(), 50);
+    for (id, accepted) in [
+        ("a.b".to_owned(), true),
+        (fifty.clone(), true),
+        ("ab".to_owned(), false),
+        (format!("{fifty}a"), false),
+        ("com.example.nötes".to_owned(), false),
+        ("com.example notes".to_owned(), false),
     ] {
+        let named = identity_name(&id);
         assert!(
-            matches!(identity_name(id), Err(MsixError::IdentityName { .. })),
-            "{id}"
+            if accepted {
+                named.is_ok()
+            } else {
+                matches!(named, Err(MsixError::IdentityName { .. }))
+            },
+            "{id}: {named:?}"
         );
     }
 
-    assert_eq!(package_version([1, 4, 2]).as_deref(), Ok("1.4.2.0"));
+    assert_eq!(package_version([1, 4, 2, 0]).as_deref(), Ok("1.4.2.0"));
     assert_eq!(
-        package_version([65_535, 0, 0]).as_deref(),
-        Ok("65535.0.0.0")
+        package_version([65_535, 0, 0, 65_535]).as_deref(),
+        Ok("65535.0.0.65535")
     );
     for (version, part) in [
-        ([65_536, 0, 0], "major"),
-        ([1, 65_536, 0], "minor"),
-        ([1, 0, 65_536], "patch"),
+        ([65_536, 0, 0, 0], "major"),
+        ([1, 65_536, 0, 0], "minor"),
+        ([1, 0, 65_536, 0], "patch"),
     ] {
         assert!(
             matches!(
@@ -219,37 +326,9 @@ fn an_identity_msix_refuses_is_refused() {
             "{version:?}"
         );
     }
-
-    for (publisher, accepted) in [
-        ("CN=Example", true),
-        (
-            "CN=Example Corp, O=Example Corp, L=Redmond, S=Washington, C=US",
-            true,
-        ),
-        ("CN=\"Example, Inc.\", C=US", true),
-        ("CN=Example, OID.1.3.6.1.4.1.311=1", true),
-        ("O=Example Corp, CN=Example", false),
-        ("Example Corp", false),
-        ("CN=", false),
-        ("CN=a,O=b", false),
-        ("CN=a; O=b", false),
-        ("CN=a, XX=b", false),
-        ("CN=a, OID.1=3", false),
-        ("CN=a, OID.1.02=3", false),
-        ("CN=\"unclosed", false),
-        ("CN=a\u{1}b", false),
-    ] {
-        assert_eq!(
-            Publisher::try_new(publisher).is_ok(),
-            accepted,
-            "{publisher:?}"
-        );
-    }
     assert_eq!(
-        Publisher::try_new("CN=\"Example, Inc.\", C=US")
-            .expect("a publisher")
-            .common_name(),
-        "Example, Inc."
+        package_version([1, 0, 0, 65_536]),
+        Err(MsixError::Revision { build: 65_536 })
     );
 
     let test_package = identity(None);
@@ -265,14 +344,48 @@ fn an_identity_msix_refuses_is_refused() {
     let declared = Publisher::try_new("CN=Example").expect("a publisher");
     assert!(!identity(Some(&declared)).is_test_package());
     assert_eq!(identity(Some(&declared)).publisher(), "CN=Example");
+}
 
-    // A publisher `flui.toml` holds is checked when the file loads.
-    let refused = toml::from_str::<FluiConfig>(&config("[signing.windows]\npublisher = \"O=x\"\n"));
-    assert!(
-        refused
-            .as_ref()
-            .is_err_and(|error| error.to_string().contains("CN=")),
-        "{refused:?}"
+/// The package version follows the other packagers: a release build of a
+/// pre-release needs `[app] build`, which becomes the fourth part when it
+/// fits; a version without one ends in `.0`.
+#[test]
+fn the_package_version_follows_the_other_packagers() {
+    let file_name = |app: &str, profile: Profile| {
+        DeclaredPackage::try_new(
+            &project_with_app(Path::new("."), app, ""),
+            profile,
+            "x86_64-pc-windows-msvc",
+            false,
+            &|_| None,
+        )
+        .map(|declared| declared.identity().package_file_name())
+    };
+    assert_eq!(
+        file_name("version = \"1.4.2\"\n", Profile::Release).as_deref(),
+        Ok("com.example.my-notes_1.4.2.0_x64.msix")
+    );
+    assert_eq!(
+        file_name("version = \"1.4.2-beta.1\"\n", Profile::Debug).as_deref(),
+        Ok("com.example.my-notes_1.4.2.0_x64.msix")
+    );
+    assert!(matches!(
+        file_name("version = \"1.4.2-beta.1\"\n", Profile::Release),
+        Err(MsixError::Version(
+            AppVersionError::PreReleaseWithoutBuild { .. }
+        ))
+    ));
+    assert_eq!(
+        file_name("version = \"1.4.2-beta.1\"\nbuild = 7\n", Profile::Release).as_deref(),
+        Ok("com.example.my-notes_1.4.2.7_x64.msix")
+    );
+    assert_eq!(
+        file_name("version = \"1.4.2\"\nbuild = 65535\n", Profile::Release).as_deref(),
+        Ok("com.example.my-notes_1.4.2.65535_x64.msix")
+    );
+    assert_eq!(
+        file_name("version = \"1.4.2\"\nbuild = 65536\n", Profile::Release),
+        Err(MsixError::Revision { build: 65_536 })
     );
 }
 
@@ -293,15 +406,65 @@ fn the_architecture_is_the_targets() {
     ));
 }
 
-/// Bytes that start with the PNG signature, all a project logo is checked for.
-const PNG: &[u8] = b"\x89PNG\r\n\x1a\nproject logo";
-
-/// The layout holds the executable, the manifest, the three logos (FLUI's,
-/// or the project's where it has one) and the assets; a project logo that is
-/// not a PNG is refused before an earlier layout is touched, and a new
-/// layout replaces what an earlier one held.
+/// A project logo is read only when it is a file of at most 1 MiB that
+/// starts as a PNG does: its signature, then its `IHDR` chunk. A missing
+/// one is FLUI's.
 #[test]
-fn the_layout_holds_the_package() {
+fn a_project_logo_is_a_png_file() {
+    let project = tempfile::tempdir().expect("a temporary directory");
+    let own = project_logo_dir(project.path());
+    std::fs::create_dir_all(&own).expect("the logo directory");
+    let store = own.join(Logo::Store.file_name());
+    // FLUI's own logo is a PNG; the project's copy of it is accepted.
+    let png = Logo::Square44.default_png();
+    std::fs::write(&store, png).expect("a logo");
+    let logos = read_logos(project.path()).expect("the logos");
+    assert_eq!(
+        logos
+            .iter()
+            .map(|file| (file.logo, file.source))
+            .collect::<Vec<_>>(),
+        [
+            (Logo::Store, LogoSource::Project),
+            (Logo::Square150, LogoSource::Default),
+            (Logo::Square44, LogoSource::Default),
+        ]
+    );
+
+    let mut oversized = png.to_vec();
+    oversized.resize(1024 * 1024 + 1, 0);
+    let mut without_ihdr = PNG_SIGNATURE.to_vec();
+    without_ihdr.extend_from_slice(b"\0\0\0\x0dIDAT");
+    without_ihdr.resize(64, 0);
+    for (case, bytes) in [
+        ("empty", Vec::new()),
+        ("a GIF", b"GIF89a".to_vec()),
+        ("a signature alone", PNG_SIGNATURE.to_vec()),
+        ("no IHDR", without_ihdr),
+        ("over 1 MiB", oversized),
+    ] {
+        std::fs::write(&store, &bytes).expect("a logo");
+        let refused = read_logos(project.path());
+        assert!(
+            matches!(&refused, Err(MsixError::Logo { path, .. }) if *path == store),
+            "{case}: {refused:?}"
+        );
+    }
+    std::fs::remove_file(&store).expect("the file goes");
+    std::fs::create_dir(&store).expect("a directory in its place");
+    let refused = read_logos(project.path());
+    assert!(
+        matches!(&refused, Err(MsixError::Logo { reason, .. }) if reason.contains("not a file")),
+        "{refused:?}"
+    );
+}
+
+/// The layout holds the marker, and under `layout/` the executable, the
+/// manifest, the three logos and the assets; a new layout replaces what an
+/// earlier build's held. A directory the build did not make is refused and
+/// kept, a symbolic link too.
+#[test]
+fn the_layout_holds_the_package_and_replaces_only_its_own() {
     let project = tempfile::tempdir().expect("a temporary directory");
     let executable = project.path().join("notes.exe");
     std::fs::write(&executable, b"MZ").expect("the executable");
@@ -312,120 +475,145 @@ fn the_layout_holds_the_package() {
         key: "assets/logo.txt".to_owned(),
         source: asset,
     }];
+    let logos = read_logos(project.path()).expect("FLUI's logos");
     let output = tempfile::tempdir().expect("a temporary directory");
     let layout = output.path().join("msix");
 
-    let logos =
-        stage(&layout, &executable, &assets, "<Package/>", project.path()).expect("the layout");
+    let content = stage(&layout, &executable, &assets, "<Package/>", &logos).expect("the layout");
+    assert_eq!(content, layout.join("layout"));
+    assert!(layout.join(LAYOUT_MARKER).is_file());
     assert_eq!(
-        logos,
-        Logo::ALL.map(|logo| (logo, LogoSource::Default)).to_vec()
-    );
-    assert_eq!(
-        std::fs::read(layout.join("notes.exe")).expect("the executable"),
+        std::fs::read(content.join("notes.exe")).expect("the executable"),
         b"MZ"
     );
     assert_eq!(
-        std::fs::read_to_string(layout.join("AppxManifest.xml")).expect("the manifest"),
+        std::fs::read_to_string(content.join("AppxManifest.xml")).expect("the manifest"),
         "<Package/>"
     );
     for logo in Logo::ALL {
-        let bytes = std::fs::read(layout.join("Assets").join(logo.file_name())).expect("a logo");
+        let bytes = std::fs::read(content.join("Assets").join(logo.file_name())).expect("a logo");
         assert_eq!(bytes, logo.default_png(), "{}", logo.file_name());
-        assert!(bytes.starts_with(&super::PNG_SIGNATURE));
         assert!(bytes.len() < 4096, "{}", logo.file_name());
     }
     assert_eq!(
-        std::fs::read(layout.join("flui_assets").join("assets").join("logo.txt"))
+        std::fs::read(content.join("flui_assets").join("assets").join("logo.txt"))
             .expect("the asset"),
         b"asset"
     );
 
-    // The project's own logo replaces FLUI's, and an earlier layout's files
-    // go.
-    std::fs::write(layout.join("stale.txt"), b"stale").expect("a stale file");
-    let own = super::project_logo_dir(project.path());
-    std::fs::create_dir_all(&own).expect("the logo directory");
-    std::fs::write(own.join("Square44x44Logo.png"), PNG).expect("a logo");
-    let logos = stage(&layout, &executable, &[], "<Package/>", project.path()).expect("the layout");
-    assert_eq!(
-        logos,
-        [
-            (Logo::Store, LogoSource::Default),
-            (Logo::Square150, LogoSource::Default),
-            (Logo::Square44, LogoSource::Project),
-        ]
-    );
-    assert_eq!(
-        std::fs::read(layout.join("Assets").join("Square44x44Logo.png")).expect("the logo"),
-        PNG
-    );
-    assert!(!layout.join("stale.txt").exists());
-    assert!(!layout.join("flui_assets").exists());
+    // An earlier build's files go.
+    std::fs::write(content.join("stale.txt"), b"stale").expect("a stale file");
+    stage(&layout, &executable, &[], "<Other/>", &logos).expect("the layout");
+    assert!(!content.join("stale.txt").exists());
+    assert!(!content.join("flui_assets").exists());
 
-    std::fs::write(own.join("StoreLogo.png"), b"GIF89a").expect("a logo");
-    let refused = stage(&layout, &executable, &[], "<Other/>", project.path());
+    // A directory without the marker is not the build's.
+    let foreign = output.path().join("foreign");
+    std::fs::create_dir_all(&foreign).expect("a directory");
+    std::fs::write(foreign.join("mine.txt"), b"mine").expect("a file of its own");
+    let refused = stage(&foreign, &executable, &[], "<Package/>", &logos);
     assert!(
-        matches!(refused, Err(BuildError::Msix(MsixError::Logo { .. }))),
+        matches!(
+            &refused,
+            Err(BuildError::Msix(MsixError::LayoutNotOurs { layout })) if *layout == foreign
+        ),
         "{refused:?}"
     );
-    assert_eq!(
-        std::fs::read_to_string(layout.join("AppxManifest.xml")).expect("the manifest"),
-        "<Package/>",
-        "a refused logo leaves the earlier layout"
+    assert!(
+        refused
+            .expect_err("refused")
+            .to_string()
+            .contains(&foreign.display().to_string())
     );
+    assert_eq!(
+        std::fs::read(foreign.join("mine.txt")).expect("kept"),
+        b"mine"
+    );
+    assert!(!foreign.join(LAYOUT_MARKER).exists());
+
+    #[cfg(unix)]
+    {
+        let link = output.path().join("link");
+        std::os::unix::fs::symlink(&layout, &link).expect("a symbolic link");
+        let refused = stage(&link, &executable, &[], "<Package/>", &logos);
+        assert!(
+            matches!(
+                refused,
+                Err(BuildError::Msix(MsixError::LayoutNotOurs { .. }))
+            ),
+            "{refused:?}"
+        );
+        assert!(layout.join(LAYOUT_MARKER).is_file());
+    }
 }
 
 /// The `flui.toml` of the notes application, with `extra` appended.
 fn config(extra: &str) -> String {
+    config_with_app("version = \"1.4.2\"\n", extra)
+}
+
+/// A `flui.toml` whose `[app]` table ends with `app` and that has `extra`.
+fn config_with_app(app: &str, extra: &str) -> String {
     format!(
-        "[app]\nname = \"notes\"\nversion = \"1.4.2\"\nid = \"com.example.my_notes\"\n\
+        "[app]\nname = \"notes\"\nid = \"com.example.my_notes\"\n{app}\
          [build]\ntarget_platforms = [\"windows\"]\n{extra}"
     )
 }
 
 fn project(dir: &Path, extra: &str) -> Project {
+    project_with_app(dir, "version = \"1.4.2\"\n", extra)
+}
+
+fn project_with_app(dir: &Path, app: &str, extra: &str) -> Project {
     Project {
-        config: toml::from_str(&config(extra)).expect("a flui.toml"),
+        config: toml::from_str(&config_with_app(app, extra)).expect("a flui.toml"),
         dir: dir.to_path_buf(),
     }
 }
 
-/// A search that finds nothing: an empty `PATH` and no SDK.
-fn empty_search(windows: bool, path: &Path) -> ToolSearch {
+/// A search that finds nothing but what `path` holds, with no SDK.
+fn search_in(windows: bool, path: &Path) -> ToolSearch {
     ToolSearch {
         windows,
         path: Some(path.as_os_str().to_owned()),
         program_files_x86: None,
-        host_architecture: "x64",
+        host_architecture: Architecture::X64,
     }
 }
 
-/// With no packager the build fails naming both tools, and the staged
-/// layout stays, its manifest readable.
-#[test]
-fn without_a_packager_the_layout_stays() {
-    let project_dir = tempfile::tempdir().expect("a temporary directory");
-    let plan = MsixPlan::try_new(
-        &project(project_dir.path(), ""),
+/// The package of `project` built for x64 as a debug build, on a host that
+/// is Windows when `windows`, with `env` as its environment.
+fn declared(
+    project: &Project,
+    windows: bool,
+    env: &dyn Fn(&str) -> Option<OsString>,
+) -> DeclaredPackage {
+    DeclaredPackage::try_new(
+        project,
+        Profile::Debug,
         "x86_64-pc-windows-msvc",
-        false,
-        &|_| None,
+        windows,
+        env,
     )
-    .expect("a plan");
-    let executable = project_dir.path().join("notes.exe");
-    std::fs::write(&executable, b"MZ").expect("the executable");
+    .expect("a declared package")
+}
+
+/// With no packager the build is refused before it compiles, naming both
+/// tools, and nothing is staged.
+#[test]
+fn without_a_packager_the_plan_is_refused() {
+    let project_dir = tempfile::tempdir().expect("a temporary directory");
     let empty = tempfile::tempdir().expect("a temporary directory");
     let output = tempfile::tempdir().expect("a temporary directory");
     for windows in [false, true] {
-        assert_eq!(Packager::find(&empty_search(windows, empty.path())), None);
-        let refused = plan.package(
-            &executable,
+        assert_eq!(Packager::find(&search_in(windows, empty.path())), None);
+        let refused = MsixPlan::try_new(
+            declared(&project(project_dir.path(), ""), windows, &|_| None),
             &Declarations::default(),
             output.path(),
-            &empty_search(windows, empty.path()),
+            &search_in(windows, empty.path()),
         );
-        let Err(BuildError::Msix(error @ MsixError::NoPackager { .. })) = refused else {
+        let Err(BuildError::Msix(error @ MsixError::NoPackager)) = refused else {
             panic!("no packager: {refused:?}");
         };
         let message = error.to_string();
@@ -434,13 +622,54 @@ fn without_a_packager_the_layout_stays() {
             "{message}"
         );
     }
-    let manifest = std::fs::read_to_string(output.path().join("msix").join("AppxManifest.xml"))
-        .expect("the manifest stays");
-    roxmltree::Document::parse(&manifest).expect("the manifest is XML");
+    assert!(!output.path().join("msix").exists());
 }
 
-/// On a Windows host `makeappx` is found in the highest Windows SDK of the
-/// host's architecture when it is not on `PATH`, and packs with `/o /d /p`.
+/// Every refusal the project decides is made by the plan, before anything
+/// compiles: a logo that is not a PNG and a directory at `<output>/msix`
+/// the build did not make, which is kept.
+#[cfg(unix)]
+#[test]
+fn the_plan_refuses_what_the_project_decides() {
+    let bin = tempfile::tempdir().expect("a temporary directory");
+    stand_in(bin.path(), "makemsix", "exit 0\n");
+    let search = search_in(false, bin.path());
+    let project_dir = tempfile::tempdir().expect("a temporary directory");
+    let output = tempfile::tempdir().expect("a temporary directory");
+    let plan = |output: &Path| {
+        MsixPlan::try_new(
+            declared(&project(project_dir.path(), ""), false, &|_| None),
+            &Declarations::default(),
+            output,
+            &search,
+        )
+    };
+    plan(output.path()).expect("a plan");
+
+    let foreign = output.path().join("msix");
+    std::fs::create_dir_all(&foreign).expect("a directory");
+    std::fs::write(foreign.join("mine.txt"), b"mine").expect("a file of its own");
+    assert!(matches!(
+        plan(output.path()),
+        Err(BuildError::Msix(MsixError::LayoutNotOurs { .. }))
+    ));
+    assert!(foreign.join("mine.txt").is_file());
+
+    let other_output = tempfile::tempdir().expect("a temporary directory");
+    let own = project_logo_dir(project_dir.path());
+    std::fs::create_dir_all(&own).expect("the logo directory");
+    std::fs::write(own.join("StoreLogo.png"), b"GIF89a").expect("a logo");
+    assert!(matches!(
+        plan(other_output.path()),
+        Err(BuildError::Msix(MsixError::Logo { .. }))
+    ));
+}
+
+/// On a Windows host `makeappx` is found in the highest Windows SDK that
+/// has it for the host, the versions compared as numbers (`10.0.9.0` is
+/// below `10.0.22621.0`, though above it as text); an arm64 host takes an
+/// arm64 tool and else an x64 one, which it runs emulated. It packs with
+/// `/o /d /p`.
 #[test]
 fn makeappx_is_found_in_the_highest_windows_sdk() {
     let program_files = tempfile::tempdir().expect("a temporary directory");
@@ -449,102 +678,295 @@ fn makeappx_is_found_in_the_highest_windows_sdk() {
         .join("Windows Kits")
         .join("10")
         .join("bin");
-    for (version, architecture) in [
-        ("10.0.19041.0", "x64"),
-        ("10.0.22621.0", "x64"),
-        ("10.0.26100.0", "arm64"),
-    ] {
+    let install = |version: &str, architecture: &str| {
         let dir = bin.join(version).join(architecture);
         std::fs::create_dir_all(&dir).expect("an SDK directory");
         std::fs::write(dir.join("makeappx.exe"), b"").expect("makeappx");
-    }
+        dir.join("makeappx.exe")
+    };
+    install("10.0.9.0", "x64");
+    install("10.0.19041.0", "x64");
+    let newest_x64 = install("10.0.22621.0", "x64");
     std::fs::create_dir_all(bin.join("x64")).expect("a directory that is no version");
     let empty = tempfile::tempdir().expect("a temporary directory");
-    let mut search = empty_search(true, empty.path());
-    search.program_files_x86 = Some(program_files.path().as_os_str().to_owned());
-    let found = Packager::find(&search);
-    let expected = bin.join("10.0.22621.0").join("x64").join("makeappx.exe");
-    assert_eq!(found, Some(Packager::MakeAppx(expected.clone())));
-    let args = Packager::MakeAppx(expected).args(Path::new("layout"), Path::new("app.msix"));
+    let search = |host_architecture: Architecture| ToolSearch {
+        program_files_x86: Some(program_files.path().as_os_str().to_owned()),
+        host_architecture,
+        ..search_in(true, empty.path())
+    };
+
+    assert_eq!(
+        Packager::find(&search(Architecture::X64)),
+        Some(Packager::MakeAppx(newest_x64.clone()))
+    );
+    // No SDK has arm64 tools: the x64 ones.
+    assert_eq!(
+        Packager::find(&search(Architecture::Arm64)),
+        Some(Packager::MakeAppx(newest_x64.clone()))
+    );
+    let arm64 = install("10.0.19041.0", "arm64");
+    assert_eq!(
+        Packager::find(&search(Architecture::Arm64)),
+        Some(Packager::MakeAppx(arm64))
+    );
+    assert_eq!(
+        Packager::find(&search(Architecture::X64)),
+        Some(Packager::MakeAppx(newest_x64.clone()))
+    );
+
+    let args = Packager::MakeAppx(newest_x64).args(Path::new("layout"), Path::new("app.msix"));
     assert_eq!(args, ["pack", "/o", "/d", "layout", "/p", "app.msix"]);
 }
 
-/// On any other host `makemsix` on `PATH` packs the layout into
-/// `<name>_<version>_<architecture>.msix` beside it, given `pack -d <layout>
-/// -p <package>`.
+/// Write an executable stand-in for `name` into `dir`, a shell script whose
+/// body is `body`.
+#[cfg(unix)]
+fn stand_in(dir: &Path, name: &str, body: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+
+    let script = dir.join(name);
+    std::fs::write(&script, format!("#!/bin/sh\n{body}")).expect("the stand-in");
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
+        .expect("an executable stand-in");
+    script
+}
+
+/// `run` again while its tool was found busy: a process forked by another
+/// test while a stand-in was being written holds it open for writing until
+/// it execs, so its first run may fail with `ETXTBSY`.
+fn retrying_busy<T>(mut run: impl FnMut() -> BuildResult<T>) -> BuildResult<T> {
+    for _ in 0..5 {
+        match run() {
+            Err(BuildError::CommandFailed { stderr, .. }) if stderr.contains("busy") => {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            result => return result,
+        }
+    }
+    run()
+}
+
+/// The body of a `makemsix` or `makeappx` stand-in that records its
+/// arguments beside itself and writes a package to the path after `flag`.
+#[cfg(unix)]
+fn packing_body(flag: &str) -> String {
+    format!(
+        "printf '%s\\n' \"$@\" > \"$(dirname \"$0\")/args\"\n\
+         while [ $# -gt 0 ]; do\n  if [ \"$1\" = {flag} ]; then printf msix > \"$2\"; fi\n  \
+         shift\ndone\n"
+    )
+}
+
+/// On any other host `makemsix` on `PATH` packs the layout, given
+/// `pack -d <layout> -p <package>`, and the package lands at
+/// `<name>_<version>_<architecture>.msix` beside the layout's directory.
 #[cfg(unix)]
 #[test]
 fn makemsix_on_path_packs_the_layout() {
-    use std::os::unix::fs::PermissionsExt;
-
     let bin = tempfile::tempdir().expect("a temporary directory");
-    let script = bin.path().join("makemsix");
-    // Records its arguments beside itself and writes the file after `-p`.
-    std::fs::write(
-        &script,
-        "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$(dirname \"$0\")/args\"\n\
-         while [ $# -gt 0 ]; do\n  if [ \"$1\" = -p ]; then printf msix > \"$2\"; fi\n  \
-         shift\ndone\n",
-    )
-    .expect("the stand-in");
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
-        .expect("an executable stand-in");
-
+    let script = stand_in(bin.path(), "makemsix", &packing_body("-p"));
     let project_dir = tempfile::tempdir().expect("a temporary directory");
     let executable = project_dir.path().join("notes.exe");
     std::fs::write(&executable, b"MZ").expect("the executable");
+    let output = tempfile::tempdir().expect("a temporary directory");
+    let search = search_in(false, bin.path());
+    assert_eq!(Packager::find(&search), Some(Packager::MakeMsix(script)));
     let plan = MsixPlan::try_new(
-        &project(project_dir.path(), ""),
-        "aarch64-pc-windows-msvc",
-        false,
-        &|_| None,
+        declared(&project(project_dir.path(), ""), false, &|_| None),
+        &opening_declarations(),
+        output.path(),
+        &search,
     )
     .expect("a plan");
-    let output = tempfile::tempdir().expect("a temporary directory");
-    let search = empty_search(false, bin.path());
-    assert_eq!(
-        Packager::find(&search),
-        Some(Packager::MakeMsix(script))
-    );
-    // A process forked by another test while the stand-in was being written
-    // holds it open for writing until it execs, so its first run may find it
-    // busy (ETXTBSY).
-    let mut attempts = 0;
-    let package = loop {
-        match plan.package(&executable, &opening_declarations(), output.path(), &search) {
-            Err(BuildError::CommandFailed { stderr, .. })
-                if attempts < 5 && stderr.contains("busy") =>
-            {
-                attempts += 1;
-                std::thread::sleep(std::time::Duration::from_millis(50));
-            }
-            result => break result.expect("the package"),
-        }
-    };
-    let expected = output
-        .path()
-        .join("com.example.my-notes_1.4.2.0_arm64.msix");
+    let package = retrying_busy(|| plan.package(&executable)).expect("the package");
+
+    let expected = output.path().join("com.example.my-notes_1.4.2.0_x64.msix");
     assert_eq!(package.path, expected);
     assert_eq!(package.size_bytes, 4);
     assert!(!package.signed);
     let args = std::fs::read_to_string(bin.path().join("args")).expect("the arguments");
-    let layout = output.path().join("msix");
+    let mut lines = args.lines();
+    let content = output.path().join("msix").join("layout");
     assert_eq!(
-        args,
-        format!(
-            "pack\n-d\n{}\n-p\n{}\n",
-            layout.display(),
-            expected.display()
-        )
+        [lines.next(), lines.next(), lines.next(), lines.next()],
+        [
+            Some("pack"),
+            Some("-d"),
+            Some(content.to_str().expect("UTF-8")),
+            Some("-p")
+        ]
     );
-    assert!(layout.join("AppxManifest.xml").is_file());
+    // Packed under a temporary name in the layout's directory, then moved.
+    let packed = PathBuf::from(lines.next().expect("the package's path"));
+    assert!(packed.starts_with(output.path().join("msix")), "{args}");
+    assert!(!packed.exists());
+    assert!(content.join("AppxManifest.xml").is_file());
+    let entries: Vec<_> = std::fs::read_dir(output.path().join("msix"))
+        .expect("the layout's directory")
+        .map(|entry| entry.expect("an entry").file_name())
+        .collect();
+    assert_eq!(entries.len(), 2, "the marker and the layout: {entries:?}");
 }
 
-/// A certificate is used only with the publisher it was issued to, on a
-/// Windows host, as a file, with its password in the environment; without
-/// one, nothing is signed.
+/// A packager or a signer that fails leaves no file at the package's name
+/// but the one an earlier build put there, and nothing of its own.
+#[cfg(unix)]
 #[test]
-fn the_certificate_is_decided_before_the_build() {
+fn a_failed_tool_keeps_the_earlier_package() {
+    let project_dir = tempfile::tempdir().expect("a temporary directory");
+    let executable = project_dir.path().join("notes.exe");
+    std::fs::write(&executable, b"MZ").expect("the executable");
+    std::fs::write(project_dir.path().join("key.pfx"), b"pfx").expect("a certificate");
+    let signed = "[signing.windows]\npublisher = \"CN=Example\"\ncertificate = \"key.pfx\"\n";
+    let env = |name: &str| (name == CERTIFICATE_PASSWORD_ENV).then(|| OsString::from("pw"));
+
+    // A packager that writes half a package and fails; a packager that
+    // succeeds and a signer that fails.
+    let failing_packager = tempfile::tempdir().expect("a temporary directory");
+    stand_in(
+        failing_packager.path(),
+        "makemsix",
+        "while [ $# -gt 0 ]; do\n  if [ \"$1\" = -p ]; then printf half > \"$2\"; fi\n  \
+         shift\ndone\necho 'pack failed' >&2\nexit 3\n",
+    );
+    let failing_signer = tempfile::tempdir().expect("a temporary directory");
+    stand_in(failing_signer.path(), "makeappx", &packing_body("/p"));
+    stand_in(
+        failing_signer.path(),
+        "signtool",
+        "echo 'sign failed' >&2\nexit 1\n",
+    );
+    for (bin, windows, extra) in [
+        (failing_packager.path(), false, ""),
+        (failing_signer.path(), true, signed),
+    ] {
+        let output = tempfile::tempdir().expect("a temporary directory");
+        let final_name = output.path().join("com.example.my-notes_1.4.2.0_x64.msix");
+        std::fs::write(&final_name, b"older").expect("an earlier package");
+        let plan = MsixPlan::try_new(
+            declared(&project(project_dir.path(), extra), windows, &env),
+            &Declarations::default(),
+            output.path(),
+            &search_in(windows, bin),
+        )
+        .expect("a plan");
+        let failed = retrying_busy(|| plan.package(&executable));
+        assert!(
+            matches!(&failed, Err(BuildError::CommandFailed { stderr, .. }) if stderr.contains("failed")),
+            "{failed:?}"
+        );
+        assert_eq!(
+            std::fs::read(&final_name).expect("the earlier package"),
+            b"older"
+        );
+        let mut left: Vec<_> = std::fs::read_dir(output.path().join("msix"))
+            .expect("the layout's directory")
+            .map(|entry| entry.expect("an entry").file_name())
+            .collect();
+        left.sort();
+        assert_eq!(left, [LAYOUT_MARKER, "layout"], "windows: {windows}");
+    }
+}
+
+/// `signtool` is given `sign /fd SHA256`, the time-stamp server when one is
+/// named (`/tr <url> /td SHA256`), the key (`/f <pfx> /p <password>` or
+/// `/sha1 <thumbprint>`) and the package; the command a message shows, and
+/// what a failing `signtool` printed, never hold the password.
+#[cfg(unix)]
+#[test]
+fn signtool_is_given_the_key_and_the_time_stamp() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    std::fs::write(dir.path().join("key.pfx"), b"pfx").expect("a certificate");
+    let password = "s3cret-pw";
+    let env = |name: &str| (name == CERTIFICATE_PASSWORD_ENV).then(|| OsString::from(password));
+    let signer = |table: &str| {
+        let signing = toml::from_str::<FluiConfig>(&config(table))
+            .expect("a flui.toml")
+            .signing
+            .windows;
+        Signer::resolve(signing.as_ref(), dir.path(), true, &env)
+            .expect("a signer")
+            .expect("a key")
+    };
+    let thumbprint = "0123456789abcdef0123456789ABCDEF01234567";
+    let pfx = dir.path().join("key.pfx");
+    let package = dir.path().join("app.msix");
+    let recording = stand_in(
+        dir.path(),
+        "signtool",
+        "printf '%s\\n' \"$@\" > \"$(dirname \"$0\")/args\"\n",
+    );
+    for (table, expected) in [
+        (
+            "[signing.windows]\npublisher = \"CN=Example\"\ncertificate = \"key.pfx\"\n".to_owned(),
+            vec![
+                "sign",
+                "/fd",
+                "SHA256",
+                "/f",
+                pfx.to_str().expect("UTF-8"),
+                "/p",
+                password,
+                package.to_str().expect("UTF-8"),
+            ],
+        ),
+        (
+            format!(
+                "[signing.windows]\npublisher = \"CN=Example\"\nthumbprint = \"{thumbprint}\"\n\
+                 timestamp_url = \"http://timestamp.example.com\"\n"
+            ),
+            vec![
+                "sign",
+                "/fd",
+                "SHA256",
+                "/tr",
+                "http://timestamp.example.com",
+                "/td",
+                "SHA256",
+                "/sha1",
+                thumbprint,
+                package.to_str().expect("UTF-8"),
+            ],
+        ),
+    ] {
+        retrying_busy(|| super::tools::sign(&recording, &signer(&table), &package))
+            .expect("signed");
+        let args = std::fs::read_to_string(dir.path().join("args")).expect("the arguments");
+        assert_eq!(args.lines().collect::<Vec<_>>(), expected);
+    }
+
+    let echoing = stand_in(
+        dir.path(),
+        "signtool-failing",
+        "echo \"refused: $*\" >&2\nexit 1\n",
+    );
+    let failed = retrying_busy(|| {
+        super::tools::sign(
+            &echoing,
+            &signer("[signing.windows]\npublisher = \"CN=Example\"\ncertificate = \"key.pfx\"\n"),
+            &package,
+        )
+    });
+    let Err(BuildError::CommandFailed {
+        command, stderr, ..
+    }) = failed
+    else {
+        panic!("signtool failed: {failed:?}");
+    };
+    assert!(stderr.contains("refused: sign"), "{stderr}");
+    assert!(
+        !command.contains(password) && !stderr.contains(password),
+        "{command}\n{stderr}"
+    );
+    assert!(command.contains(&format!("/p %{CERTIFICATE_PASSWORD_ENV}%")));
+}
+
+/// A key is used only with the publisher it was issued to, on a Windows
+/// host; a certificate as a file with its password in the environment, or
+/// a thumbprint of 40 hex digits, never both; a time-stamp server only with
+/// a key. Without a key, nothing is signed.
+#[test]
+fn the_signing_key_is_decided_before_the_build() {
     let dir = tempfile::tempdir().expect("a temporary directory");
     std::fs::write(dir.path().join("key.pfx"), b"pfx").expect("a certificate");
     let parse = |table: &str| {
@@ -553,61 +975,104 @@ fn the_certificate_is_decided_before_the_build() {
             .signing
             .windows
     };
-    let password =
-        |name: &str| (name == super::CERTIFICATE_PASSWORD_ENV).then(|| OsString::from("pw"));
-    let empty_password = |name: &str| (name == super::CERTIFICATE_PASSWORD_ENV).then(OsString::new);
+    let password = |name: &str| (name == CERTIFICATE_PASSWORD_ENV).then(|| OsString::from("pw"));
+    let empty_password = |name: &str| (name == CERTIFICATE_PASSWORD_ENV).then(OsString::new);
     let none = |_: &str| None;
+    let resolve = |table: &str, windows: bool, env: &dyn Fn(&str) -> Option<OsString>| {
+        Signer::resolve(parse(table).as_ref(), dir.path(), windows, env)
+    };
+    const PFX: &str = "[signing.windows]\npublisher = \"CN=Example\"\ncertificate = \"key.pfx\"\n";
+    const STORE: &str = "[signing.windows]\npublisher = \"CN=Example\"\n\
+                         thumbprint = \"0123456789abcdef0123456789abcdef01234567\"\n";
 
-    let publisher_only = parse("[signing.windows]\npublisher = \"CN=Example\"\n");
     assert_eq!(
-        signing_certificate(publisher_only.as_ref(), dir.path(), true, &password),
+        resolve(
+            "[signing.windows]\npublisher = \"CN=Example\"\n",
+            true,
+            &password
+        ),
         Ok(None)
     );
+    assert_eq!(Signer::resolve(None, dir.path(), true, &password), Ok(None));
+    for (table, refusal) in [
+        (
+            "[signing.windows]\ncertificate = \"key.pfx\"\n",
+            MsixError::CertificateWithoutPublisher,
+        ),
+        (
+            "[signing.windows]\nthumbprint = \"0123456789abcdef0123456789abcdef01234567\"\n",
+            MsixError::CertificateWithoutPublisher,
+        ),
+        (
+            "[signing.windows]\npublisher = \"CN=Example\"\ncertificate = \"key.pfx\"\n\
+             thumbprint = \"0123456789abcdef0123456789abcdef01234567\"\n",
+            MsixError::CertificateAndThumbprint,
+        ),
+        (
+            "[signing.windows]\npublisher = \"CN=Example\"\n\
+             timestamp_url = \"http://timestamp.example.com\"\n",
+            MsixError::TimestampWithoutKey,
+        ),
+    ] {
+        assert_eq!(resolve(table, true, &password), Err(refusal), "{table}");
+    }
+    for table in [PFX, STORE] {
+        assert_eq!(
+            resolve(table, false, &password),
+            Err(MsixError::SigningNeedsWindows)
+        );
+    }
+    assert_eq!(resolve(PFX, true, &none), Err(MsixError::PasswordUnset));
     assert_eq!(
-        signing_certificate(None, dir.path(), true, &password),
-        Ok(None)
-    );
-
-    let without_publisher = parse("[signing.windows]\ncertificate = \"key.pfx\"\n");
-    assert_eq!(
-        signing_certificate(without_publisher.as_ref(), dir.path(), true, &password),
-        Err(MsixError::CertificateWithoutPublisher)
-    );
-
-    let signed =
-        parse("[signing.windows]\npublisher = \"CN=Example\"\ncertificate = \"key.pfx\"\n");
-    assert_eq!(
-        signing_certificate(signed.as_ref(), dir.path(), false, &password),
-        Err(MsixError::SigningNeedsWindows)
-    );
-    assert_eq!(
-        signing_certificate(signed.as_ref(), dir.path(), true, &none),
+        resolve(PFX, true, &empty_password),
         Err(MsixError::PasswordUnset)
     );
+    let from_file = resolve(PFX, true, &password)
+        .expect("a signer")
+        .expect("a key");
+    assert!(matches!(
+        &from_file.key,
+        SigningKey::File { certificate, .. } if *certificate == dir.path().join("key.pfx")
+    ));
+    assert!(!format!("{from_file:?}").contains("\"pw\""));
+    let from_store = resolve(STORE, true, &none)
+        .expect("a signer")
+        .expect("a key");
     assert_eq!(
-        signing_certificate(signed.as_ref(), dir.path(), true, &empty_password),
-        Err(MsixError::PasswordUnset)
+        from_store.key,
+        SigningKey::Store(
+            Thumbprint::try_new("0123456789abcdef0123456789abcdef01234567").expect("a thumbprint")
+        )
     );
     assert_eq!(
-        signing_certificate(signed.as_ref(), dir.path(), true, &password),
-        Ok(Some(dir.path().join("key.pfx")))
-    );
-
-    let missing =
-        parse("[signing.windows]\npublisher = \"CN=Example\"\ncertificate = \"gone.pfx\"\n");
-    assert_eq!(
-        signing_certificate(missing.as_ref(), dir.path(), true, &password),
+        resolve(
+            "[signing.windows]\npublisher = \"CN=Example\"\ncertificate = \"gone.pfx\"\n",
+            true,
+            &password
+        ),
         Err(MsixError::CertificateMissing {
             certificate: dir.path().join("gone.pfx")
         })
     );
 
-    // The refusal reaches the plan, before anything compiles.
-    let refused = MsixPlan::try_new(
-        &project(
-            dir.path(),
-            "[signing.windows]\npublisher = \"CN=Example\"\ncertificate = \"key.pfx\"\n",
-        ),
+    // A thumbprint or a time-stamp server `flui.toml` holds is checked when
+    // the file loads.
+    for table in [
+        "[signing.windows]\nthumbprint = \"0123\"\n",
+        "[signing.windows]\nthumbprint = \"0123456789abcdef0123456789abcdef0123456g\"\n",
+        "[signing.windows]\ntimestamp_url = \"ftp://timestamp.example.com\"\n",
+        "[signing.windows]\ntimestamp_url = \"http:// spaced\"\n",
+    ] {
+        assert!(
+            toml::from_str::<FluiConfig>(&config(table)).is_err(),
+            "{table}"
+        );
+    }
+
+    // The refusal reaches the declared package, before anything compiles.
+    let refused = DeclaredPackage::try_new(
+        &project(dir.path(), PFX),
+        Profile::Debug,
         "x86_64-pc-windows-msvc",
         false,
         &password,

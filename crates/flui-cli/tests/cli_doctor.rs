@@ -571,3 +571,69 @@ fn doctor_warns_when_a_windows_project_names_no_publisher() {
     let linux = windows_identity(&format!("{APP}[build]\ntarget_platforms = [\"linux\"]\n"));
     assert!(linux.is_empty(), "{linux:#?}");
 }
+
+/// `project.windows-identity` runs the build's own identity and signing
+/// resolution: each refusal `flui build windows --msix` would make is a
+/// failure carrying the build's message, `target_platforms` names Windows
+/// in any case, and a `flui.toml` that does not load is reported.
+#[test]
+fn doctor_reports_each_msix_refusal_of_a_windows_project() {
+    const CARGO: &[u8] =
+        b"[package]\nname = \"notes\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[workspace]\n";
+    let windows_identity = |flui_toml: &str| {
+        let dir = project(&[
+            ("Cargo.toml", CARGO),
+            ("src/lib.rs", b""),
+            ("flui.toml", flui_toml.as_bytes()),
+        ]);
+        let output = flui()
+            .current_dir(dir.path())
+            .args(["--json", "doctor", "--web"])
+            .output()
+            .expect("flui doctor");
+        let found: Vec<_> = checks(&output.stdout)
+            .into_iter()
+            .filter(|check| check["id"] == "project.windows-identity")
+            .collect();
+        assert_eq!(found.len(), 1, "{found:#?}");
+        let check = found.into_iter().next().expect("one check");
+        (
+            check["status"].as_str().unwrap_or_default().to_owned(),
+            check["detail"].as_str().unwrap_or_default().to_owned(),
+        )
+    };
+    let app = |id: &str| format!("[app]\nname = \"notes\"\nversion = \"0.1.0\"\nid = \"{id}\"\n");
+
+    let (status, detail) = windows_identity(&format!(
+        "{}[build]\ntarget_platforms = [\"Windows\"]\n",
+        app("com.example.notes")
+    ));
+    assert_eq!(status, "warn", "{detail}");
+    assert!(detail.contains("test package"), "{detail}");
+
+    let long_id = "com.example.an_application_name_longer_than_a_package_takes";
+    let (status, detail) = windows_identity(&format!(
+        "{}[build]\ntarget_platforms = [\"windows\"]\n",
+        app(long_id)
+    ));
+    assert_eq!(status, "error", "{detail}");
+    assert!(
+        detail.contains(&format!("[app] id `{long_id}` names no MSIX package")),
+        "{detail}"
+    );
+
+    let (status, detail) = windows_identity(&format!(
+        "{}[build]\ntarget_platforms = [\"windows\"]\n\
+         [signing.windows]\ncertificate = \"key.pfx\"\n",
+        app("com.example.notes")
+    ));
+    assert_eq!(status, "error", "{detail}");
+    assert!(
+        detail.contains("names a signing key (`certificate` or `thumbprint`) but no publisher"),
+        "{detail}"
+    );
+
+    let (status, detail) = windows_identity("[app]\nname = \"notes\"\n");
+    assert_eq!(status, "error", "{detail}");
+    assert!(detail.contains("flui.toml does not load"), "{detail}");
+}

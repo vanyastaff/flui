@@ -1,5 +1,7 @@
 use crate::BuildTarget;
-use crate::build::platform::BuildUnit as CargoBuildUnit;
+use crate::build::error::BuildError;
+use crate::build::msix::{DeclaredPackage, Logo, LogoSource, MsixError, MsixPlan, ToolSearch};
+use crate::build::platform::{BuildUnit as CargoBuildUnit, BuilderContext};
 use crate::build::{
     AndroidBuilder, AppBundle, BuilderContextBuilder, DesktopBuilder, IosBuilder, Platform,
     Profile, WebBuilder,
@@ -672,18 +674,20 @@ fn build_specific_platform(
     // errors must still take priority over a missing `Cargo.toml`.
     ensure_flui_project(&workspace_root)?;
 
-    // Every refusal of the package is made before the application compiles.
-    let msix = if options.msix {
-        Some(msix_plan(&workspace_root, target_triple)?)
-    } else {
-        None
-    };
-
     if let Some(out) = output {
         builder = builder.output_dir(out.clone());
     }
 
     let ctx = builder.build();
+
+    // Every refusal the project or the host decides of the package is made
+    // here, before the application compiles; a tool's own failure is all
+    // that can come after.
+    let msix = if options.msix {
+        Some(msix_plan(&ctx, target_triple)?)
+    } else {
+        None
+    };
 
     std::fs::create_dir_all(&ctx.output_dir)?;
 
@@ -721,13 +725,7 @@ fn build_specific_platform(
     if let Some(plan) = msix {
         ui::emit("build.phase", &serde_json::json!({ "name": "package" }));
         spinner.start("Packaging MSIX...");
-        let declarations = DesktopBuilder::declarations(&ctx, &artifacts, target_triple)?;
-        let package = plan.package(
-            &final_artifacts.app_binary,
-            &declarations,
-            &ctx.output_dir,
-            &crate::build::msix::ToolSearch::of_this_host(),
-        )?;
+        let package = plan.package(&final_artifacts.app_binary)?;
         spinner.stop(format!("{} MSIX package built", style("✓").green()));
         ui::info(logo_sources(&package.logos))?;
         let label = if package.signed {
@@ -746,21 +744,24 @@ fn build_specific_platform(
     Ok(built)
 }
 
-/// The MSIX package of the project at or above `root` for `triple`, refused
-/// before anything compiles; says so when it will be a test package.
-fn msix_plan(root: &Path, triple: &str) -> CliResult<crate::build::msix::MsixPlan> {
-    use crate::build::msix::{MsixError, MsixPlan};
-
-    let project = crate::config::nearest_project(root)?.ok_or_else(|| {
-        crate::build::error::BuildError::from(MsixError::NoProject {
-            dir: root.to_path_buf(),
+/// The MSIX package of the project in `ctx.workspace_root`, the directory
+/// whose `flui.toml` the build syncs and whose assets it packages, for
+/// `triple`: every refusal the project or the host decides, made before
+/// anything compiles. Says so when it will be a test package.
+fn msix_plan(ctx: &BuilderContext, triple: &str) -> CliResult<MsixPlan> {
+    let root = &ctx.workspace_root;
+    let project = crate::config::project_at(root)?
+        .ok_or_else(|| BuildError::from(MsixError::NoProject { dir: root.clone() }))?;
+    let search = ToolSearch::of_this_host();
+    let declared =
+        DeclaredPackage::try_new(&project, ctx.profile, triple, search.windows, &|name| {
+            std::env::var_os(name)
         })
-    })?;
-    let plan = MsixPlan::try_new(&project, triple, cfg!(windows), &|name| {
-        std::env::var_os(name)
-    })
-    .map_err(crate::build::error::BuildError::from)?;
-    if plan.identity().is_test_package() {
+        .map_err(BuildError::from)?;
+    let test_package = declared.identity().is_test_package();
+    let declarations = block_on(DesktopBuilder::declarations_before_build(ctx, triple))?;
+    let plan = MsixPlan::try_new(declared, &declarations, &ctx.output_dir, &search)?;
+    if test_package {
         ui::remark(
             "No [signing.windows] publisher in flui.toml: the MSIX package is a test package, \
              installed with `Add-AppxPackage -AllowUnsigned`",
@@ -770,13 +771,13 @@ fn msix_plan(root: &Path, triple: &str) -> CliResult<crate::build::msix::MsixPla
 }
 
 /// Which logos an MSIX package carries: the project's own or FLUI's.
-fn logo_sources(logos: &[(crate::build::msix::Logo, crate::build::msix::LogoSource)]) -> String {
+fn logo_sources(logos: &[(Logo, LogoSource)]) -> String {
     let named: Vec<String> = logos
         .iter()
         .map(|(logo, source)| {
             let from = match source {
-                crate::build::msix::LogoSource::Project => "platforms/windows/Assets",
-                crate::build::msix::LogoSource::Default => "FLUI's default",
+                LogoSource::Project => "platforms/windows/Assets",
+                LogoSource::Default => "FLUI's default",
             };
             format!("{} ({from})", logo.file_name())
         })

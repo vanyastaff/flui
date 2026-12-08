@@ -12,7 +12,10 @@
 //!   holds, is `[app] build` when the project declares it: Android's
 //!   `versionCode` and Apple's `CFBundleVersion`. Without it, the
 //!   `versionCode` is `major * 10000 + minor * 100 + patch`, so each later
-//!   release has a larger code, and `CFBundleVersion` is `major.minor.patch`.
+//!   release has a larger code, and `CFBundleVersion` is `major.minor.patch`;
+//! - MSIX's `Version` is `major.minor.patch` and the build number as its
+//!   fourth part (Revision), or `.0` without one. The Store takes only
+//!   Revision 0, so a package for it is of a release version without `[app] build`.
 //!
 //! A pre-release (`1.2.0-beta.1`) does not reach a derived number:
 //! `1.2.0-beta.1`, `1.2.0-beta.2` and `1.2.0` would share a `versionCode`
@@ -69,6 +72,10 @@ pub(crate) struct PackageNumbers {
     pub(crate) apple_short_version: String,
     /// Apple's `CFBundleVersion`: the build number, or `major.minor.patch`.
     pub(crate) apple_bundle_version: String,
+    /// MSIX's `Major.Minor.Build.Revision`: `major.minor.patch` and the build
+    /// number, or 0 without one. The package checks each part against the
+    /// 65535 it holds.
+    pub(crate) msix_version: [u64; 4],
 }
 
 /// Why a version, or a build number, cannot be stated where a package needs it.
@@ -143,14 +150,6 @@ impl AppVersion {
         })
     }
 
-    /// The version's `major`, `minor` and `patch` components, without its
-    /// pre-release or build metadata: the first three parts of an MSIX
-    /// package's `major.minor.build.revision`.
-    #[must_use]
-    pub(crate) fn release_components(&self) -> [u64; 3] {
-        [self.version.major, self.version.minor, self.version.patch]
-    }
-
     /// The numbers a package built with `profile` states, `build` being the
     /// project's `[app] build`.
     ///
@@ -182,6 +181,12 @@ impl AppVersion {
             android_version_code,
             apple_short_version: short,
             apple_bundle_version,
+            msix_version: [
+                self.version.major,
+                self.version.minor,
+                self.version.patch,
+                build.map_or(0, |build| u64::from(build.0.get())),
+            ],
         })
     }
 }
@@ -290,12 +295,19 @@ mod tests {
         AppVersion::try_new(text).expect("a SemVer version")
     }
 
-    fn numbers(code: u32, written: &str, short: &str, bundle: &str) -> PackageNumbers {
+    fn numbers(
+        code: u32,
+        written: &str,
+        short: &str,
+        bundle: &str,
+        msix: [u64; 4],
+    ) -> PackageNumbers {
         PackageNumbers {
             as_written: written.to_owned(),
             android_version_code: code,
             apple_short_version: short.to_owned(),
             apple_bundle_version: bundle.to_owned(),
+            msix_version: msix,
         }
     }
 
@@ -311,19 +323,19 @@ mod tests {
                 "0.1.0",
                 None,
                 Profile::Release,
-                numbers(100, "0.1.0", "0.1.0", "0.1.0"),
+                numbers(100, "0.1.0", "0.1.0", "0.1.0", [0, 1, 0, 0]),
             ),
             (
                 "1.2.3",
                 None,
                 Profile::Release,
-                numbers(10_203, "1.2.3", "1.2.3", "1.2.3"),
+                numbers(10_203, "1.2.3", "1.2.3", "1.2.3", [1, 2, 3, 0]),
             ),
             (
                 "1.10.0",
                 None,
                 Profile::Release,
-                numbers(11_000, "1.10.0", "1.10.0", "1.10.0"),
+                numbers(11_000, "1.10.0", "1.10.0", "1.10.0", [1, 10, 0, 0]),
             ),
             (
                 "209999.99.99",
@@ -334,31 +346,32 @@ mod tests {
                     "209999.99.99",
                     "209999.99.99",
                     "209999.99.99",
+                    [209_999, 99, 99, 0],
                 ),
             ),
             (
                 "2.0.0+build.7",
                 None,
                 Profile::Release,
-                numbers(20_000, "2.0.0+build.7", "2.0.0", "2.0.0"),
+                numbers(20_000, "2.0.0+build.7", "2.0.0", "2.0.0", [2, 0, 0, 0]),
             ),
             (
                 "2.0.0-beta.1",
                 None,
                 Profile::Debug,
-                numbers(20_000, "2.0.0-beta.1", "2.0.0", "2.0.0"),
+                numbers(20_000, "2.0.0-beta.1", "2.0.0", "2.0.0", [2, 0, 0, 0]),
             ),
             (
                 "2.0.0-beta.1",
                 build(41),
                 Profile::Release,
-                numbers(41, "2.0.0-beta.1", "2.0.0", "41"),
+                numbers(41, "2.0.0-beta.1", "2.0.0", "41", [2, 0, 0, 41]),
             ),
             (
                 "2.0.0",
                 build(42),
                 Profile::Debug,
-                numbers(42, "2.0.0", "2.0.0", "42"),
+                numbers(42, "2.0.0", "2.0.0", "42", [2, 0, 0, 42]),
             ),
         ] {
             match version(text).package_numbers(declared, profile) {

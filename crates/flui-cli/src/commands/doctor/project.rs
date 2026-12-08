@@ -6,15 +6,19 @@
 //! `project.declarations` (the graph's declarations read), `project.android-manifest`
 //! (the project's own Android manifest), `project.single-instance` (a Linux or
 //! Windows build that opens links or files keeps one instance),
-//! `project.windows-identity` (a project targeting Windows names the publisher
-//! of its MSIX package) and
+//! `project.windows-identity` (a project targeting Windows: what its MSIX
+//! package would be, refused as the build refuses it) and
 //! `project.manifest` (one per `--manifest` path, the path in the event's
 //! `path`).
 
 use std::path::{Path, PathBuf};
 
 use super::{Check, Fix, Status};
+use crate::BuildTarget;
 use crate::build::android_manifest;
+use crate::build::msix::{DeclaredPackage, MsixError};
+use crate::build::platform::Profile;
+use crate::config::Project;
 use crate::declarations::verify::{Manifest, ManifestKind, Missing};
 use crate::declarations::{Build, Declarations};
 
@@ -167,15 +171,31 @@ fn one_instance_check(dir: &Path) -> Check {
     }
 }
 
-/// What `flui build windows --msix` publishes the package as, for a project
-/// whose `[build] target_platforms` name Windows: a warning when
-/// `[signing.windows] publisher` is absent, since the package is then an
-/// unsigned test package. `None` for a project that does not target Windows
-/// or whose `flui.toml` does not load (every build reports that itself).
+/// What `flui build windows --release --msix` would make of the project in
+/// `dir`, for a project whose `[build] target_platforms` name Windows (in
+/// any case): the build's own identity and signing resolution
+/// ([`DeclaredPackage::try_new`]), each refusal a failure with the build's
+/// message, an unset certificate password a warning (the build's
+/// environment may hold it), and a warning when `[signing.windows]
+/// publisher` is absent, since the package is then an unsigned test
+/// package. A `flui.toml` that does not load is a failure. `None` for a
+/// project that does not target Windows.
 fn windows_identity_check(dir: &Path) -> Option<Check> {
     const ID: &str = "project.windows-identity";
     const TITLE: &str = "Windows package identity";
-    let config = crate::config::FluiConfig::load_from(&dir.join("flui.toml")).ok()?;
+    let config = match crate::config::FluiConfig::load_from(&dir.join("flui.toml")) {
+        Ok(config) => config,
+        Err(error) => {
+            return Some(Check::failing(
+                ID,
+                SECTION,
+                TITLE,
+                Status::Error,
+                format!("flui.toml does not load: {error}"),
+                None,
+            ));
+        }
+    };
     if !config
         .build
         .target_platforms
@@ -184,19 +204,19 @@ fn windows_identity_check(dir: &Path) -> Option<Check> {
     {
         return None;
     }
-    let publisher = config
-        .signing
-        .windows
-        .as_ref()
-        .and_then(|signing| signing.publisher.as_ref());
-    Some(match publisher {
-        Some(publisher) => Check::ok(
-            ID,
-            SECTION,
-            TITLE,
-            format!("an MSIX package is published as {}", publisher.as_str()),
-        ),
-        None => Check::failing(
+    let project = Project {
+        config,
+        dir: dir.to_path_buf(),
+    };
+    let declared = DeclaredPackage::try_new(
+        &project,
+        Profile::Release,
+        BuildTarget::Windows.target_triple(),
+        cfg!(windows),
+        &|name| std::env::var_os(name),
+    );
+    Some(match declared {
+        Ok(declared) if declared.identity().is_test_package() => Check::failing(
             ID,
             SECTION,
             TITLE,
@@ -209,6 +229,21 @@ fn windows_identity_check(dir: &Path) -> Option<Check> {
                  the certificate that signs the package",
             )),
         ),
+        Ok(declared) => Check::ok(
+            ID,
+            SECTION,
+            TITLE,
+            format!(
+                "an MSIX package is published as {}",
+                declared.identity().publisher()
+            ),
+        ),
+        Err(refusal @ MsixError::PasswordUnset) => {
+            Check::failing(ID, SECTION, TITLE, Status::Warn, refusal.to_string(), None)
+        }
+        Err(refusal) => {
+            Check::failing(ID, SECTION, TITLE, Status::Error, refusal.to_string(), None)
+        }
     })
 }
 

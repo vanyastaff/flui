@@ -26,11 +26,14 @@
 //!
 //! # Optional: who publishes the MSIX package (`flui build windows --msix`),
 //! # the subject of the certificate that signs it; without it the package is
-//! # an unsigned test package. The certificate's password comes from
-//! # FLUI_WINDOWS_CERTIFICATE_PASSWORD.
+//! # an unsigned test package. The key is a `.pfx` file, its password from
+//! # FLUI_WINDOWS_CERTIFICATE_PASSWORD, or `thumbprint`, a certificate in the
+//! # user's store; `timestamp_url` keeps the signature valid past the
+//! # certificate's expiry.
 //! [signing.windows]
 //! publisher = "CN=Example Corp, O=Example Corp, C=US"
 //! certificate = "keys/example.pfx"
+//! timestamp_url = "http://timestamp.digicert.com"
 //!
 //! # Optional: the path a web build is served from, its page's `<base href>`.
 //! [web]
@@ -298,6 +301,23 @@ pub(crate) fn nearest_project(root: &Path) -> CliResult<Option<Project>> {
     }))
 }
 
+/// The project whose `flui.toml` is in `root` itself, the file a build in
+/// `root` brings its cargo configuration in line with; `None` when `root`
+/// holds none, whatever a directory above it holds.
+///
+/// # Errors
+/// When `flui.toml` cannot be read or parsed.
+pub(crate) fn project_at(root: &Path) -> CliResult<Option<Project>> {
+    let path = root.join("flui.toml");
+    if !path.is_file() {
+        return Ok(None);
+    }
+    Ok(Some(Project {
+        config: FluiConfig::load_from(&path)?,
+        dir: root.to_path_buf(),
+    }))
+}
+
 /// Why a `flui.toml` with the `[hot_reload]` section of a host/worker project is refused, and
 /// what replaces it: the worker path is gone (ADR-0394 §7), and an application's own library
 /// reloads as images.
@@ -525,6 +545,33 @@ mod tests {
             web: WebConfig::default(),
             assets: AssetsConfig::default(),
         }
+    }
+
+    /// The project of a build is the `flui.toml` of the directory it runs
+    /// in, the one `sync_app_id_env` and the assets read: a member crate
+    /// under a project's directory has none of its own.
+    #[test]
+    fn a_build_reads_the_project_of_its_own_directory() {
+        let workspace = tempfile::tempdir().expect("a temporary directory");
+        let member = workspace.path().join("member");
+        std::fs::create_dir_all(&member).expect("the member");
+        std::fs::write(
+            workspace.path().join("flui.toml"),
+            "[app]\nname = \"a\"\nversion = \"0.1.0\"\nid = \"com.example.a\"\n",
+        )
+        .expect("a flui.toml");
+
+        assert!(project_at(&member).expect("nothing to read").is_none());
+        assert!(
+            nearest_project(&member)
+                .expect("the project above")
+                .is_some()
+        );
+        let project = project_at(workspace.path())
+            .expect("a flui.toml")
+            .expect("the project");
+        assert_eq!(project.dir, workspace.path());
+        assert_eq!(project.config.app.id.as_str(), "com.example.a");
     }
 
     #[test]
