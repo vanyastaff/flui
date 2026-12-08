@@ -417,7 +417,6 @@ mod mapping {
     use std::time::Duration;
 
     use flui_foundation::geometry::{Bounds, Point, Size};
-    use flui_foundation::sync::CrossThreadMutex;
     use flui_platform::{DisplayKey, DisplayRegistry, RefreshPeriod};
 
     use super::{MeasuredPeriod, outside_band};
@@ -755,7 +754,7 @@ mod tests {
     use flui_foundation::geometry::{Bounds, DevicePixelRatio, Point, Size};
     use flui_platform::{DisplayDescription, DisplayKey};
 
-    use super::DisplaySource;
+    use super::{CrossThreadMutex, DisplaySource};
     use crate::error::PlatformError;
 
     fn one_display(source: &DisplaySource, scale: f64) -> Vec<DisplayDescription> {
