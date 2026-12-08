@@ -36,7 +36,7 @@
 
 use std::os::fd::OwnedFd;
 use std::rc::Rc;
-use std::sync::{Arc, Weak};
+use std::sync::Arc;
 
 use flui_platform::{ClipboardError, ClipboardRead, capability::Resolver};
 use wayland_client::protocol::wl_registry::WlRegistry;
@@ -50,7 +50,7 @@ use wayland_protocols::wp::primary_selection::zv1::client::{
 };
 use web_time::Instant;
 
-use super::{MAX_WRITERS, Shared, TRANSFER_TIMEOUT};
+use super::{MAX_WRITERS, TRANSFER_TIMEOUT, clipboard_of};
 use crate::clipboard::linux::offered::{SelectionText, answer_with, ask, drop_retired};
 use crate::clipboard::text::TextForm;
 use crate::owner::linux::wayland::WaylandState;
@@ -174,11 +174,7 @@ impl Primary {
     }
 
     /// Keep a device on each of `seats`; the devices of seats gone.
-    pub(super) fn seats(
-        &mut self,
-        seats: &[WlSeat],
-        shared: &Weak<Shared>,
-    ) -> Vec<PrimaryDeviceGone> {
+    pub(super) fn seats(&mut self, seats: &[WlSeat]) -> Vec<PrimaryDeviceGone> {
         let (kept, gone): (Vec<_>, Vec<_>) = std::mem::take(&mut self.devices)
             .into_iter()
             .partition(|device| seats.contains(&device.seat));
@@ -188,13 +184,7 @@ impl Primary {
                 if self.devices.iter().any(|device| device.seat == *seat) {
                     continue;
                 }
-                let device = manager.get_device(
-                    seat,
-                    queue,
-                    DeviceData {
-                        shared: Weak::clone(shared),
-                    },
-                );
+                let device = manager.get_device(seat, queue, DeviceData);
                 self.devices.push(PrimaryDevice {
                     seat: seat.clone(),
                     device,
@@ -265,12 +255,7 @@ impl super::SeatClipboard {
                     .devices
                     .iter()
                     .find(|device| device.seat == input.seat)?;
-                let source = manager.create_source(
-                    queue,
-                    SourceData {
-                        shared: Arc::downgrade(&self.shared),
-                    },
-                );
+                let source = manager.create_source(queue, SourceData);
                 for form in TextForm::OFFERED {
                     source.offer(form.name().to_owned());
                 }
@@ -410,14 +395,10 @@ impl super::SeatClipboard {
 // handler.
 
 /// A primary selection device's user data.
-pub(crate) struct DeviceData {
-    shared: Weak<Shared>,
-}
+pub(crate) struct DeviceData;
 
 /// A primary selection source's user data.
-pub(crate) struct SourceData {
-    shared: Weak<Shared>,
-}
+pub(crate) struct SourceData;
 
 impl Dispatch<ZwpPrimarySelectionDeviceManagerV1, ()> for WaylandState {
     fn event(
@@ -432,26 +413,16 @@ impl Dispatch<ZwpPrimarySelectionDeviceManagerV1, ()> for WaylandState {
     }
 }
 
-fn clipboard_of<'a>(
-    state: &'a WaylandState,
-    shared: &Weak<Shared>,
-) -> Option<&'a super::SeatClipboard> {
-    let shared = shared.upgrade()?;
-    let clipboard =
-        (&*state.clipboard as &dyn std::any::Any).downcast_ref::<super::SeatClipboard>()?;
-    Arc::ptr_eq(&shared, &clipboard.shared).then_some(clipboard)
-}
-
 impl Dispatch<ZwpPrimarySelectionDeviceV1, DeviceData> for WaylandState {
     fn event(
         state: &mut Self,
         device: &ZwpPrimarySelectionDeviceV1,
         event: zwp_primary_selection_device_v1::Event,
-        data: &DeviceData,
+        _: &DeviceData,
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        let Some(clipboard) = clipboard_of(state, &data.shared) else {
+        let Some(clipboard) = clipboard_of(state) else {
             return;
         };
         let unheld = {
@@ -524,11 +495,11 @@ impl Dispatch<ZwpPrimarySelectionSourceV1, SourceData> for WaylandState {
         state: &mut Self,
         source: &ZwpPrimarySelectionSourceV1,
         event: zwp_primary_selection_source_v1::Event,
-        data: &SourceData,
+        _: &SourceData,
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        let Some(clipboard) = clipboard_of(state, &data.shared) else {
+        let Some(clipboard) = clipboard_of(state) else {
             if matches!(event, zwp_primary_selection_source_v1::Event::Cancelled) {
                 source.destroy();
             }

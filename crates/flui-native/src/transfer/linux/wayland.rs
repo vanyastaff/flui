@@ -37,7 +37,6 @@
 use std::any::Any;
 use std::cell::RefCell;
 use std::rc::{self, Rc};
-use std::sync::Weak;
 use std::thread::ThreadId;
 
 use flui_foundation::sync::CrossThreadMutex as Mutex;
@@ -104,12 +103,12 @@ pub(crate) struct DataDevices {
 }
 
 /// What the devices hold, owner-local. A listener is called with no cell of
-/// it borrowed. The selection's listeners are the clipboard's `Arc`, which
-/// its pipe threads share, and the drag's listener the drag itself; the
-/// devices hold each weakly.
+/// it borrowed. The selection's listeners are the clipboard's owner-local
+/// state, and the drag's listener the drag itself; the devices hold each
+/// weakly.
 struct Shared {
     state: RefCell<State>,
-    listeners: RefCell<Vec<Weak<dyn DeviceListener>>>,
+    listeners: RefCell<Vec<rc::Weak<dyn DeviceListener>>>,
     /// The drag feature, which takes the offers of the drags.
     drags: RefCell<Option<rc::Weak<dyn DragListener>>>,
 }
@@ -263,7 +262,7 @@ impl DataDevices {
 
     /// `listener` hears what the devices are told from now on, while it
     /// lives.
-    pub(crate) fn listen(&self, listener: Weak<dyn DeviceListener>) {
+    pub(crate) fn listen(&self, listener: rc::Weak<dyn DeviceListener>) {
         self.shared.listeners.borrow_mut().push(listener);
     }
 
@@ -646,7 +645,7 @@ impl Dispatch<WlDataDevice, ()> for WaylandState {
                 listeners.retain(|listener| listener.strong_count() > 0);
                 listeners.clone()
             };
-            for listener in listeners.iter().filter_map(Weak::upgrade) {
+            for listener in listeners.iter().filter_map(rc::Weak::upgrade) {
                 listener.selection_arrived();
             }
         }
