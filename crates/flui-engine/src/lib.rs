@@ -35,6 +35,7 @@
     clippy::needless_pass_by_ref_mut,
     clippy::needless_pass_by_value,
     clippy::or_fun_call,
+    clippy::return_self_not_must_use,
     clippy::significant_drop_tightening,
     clippy::tuple_array_conversions,
     clippy::unused_peekable,
@@ -161,6 +162,7 @@ mod graph;
 mod layers;
 mod painter;
 mod pipelines;
+mod pixel_space;
 mod record;
 mod replay;
 mod resources;

@@ -38,6 +38,7 @@ use crate::{
     filters::advanced_blend::{AdvancedBlendOp, flush_advanced_layer},
     pipelines::set::PipelineSet,
     pipelines::variants::is_tile_safe_for_ssaa,
+    pixel_space::{AttachmentOrigin, RootRect},
     record::command_ir::SsaaPathOp,
     replay::GpuReplay,
     resources::GpuResources,
@@ -338,8 +339,8 @@ impl GpuReplay {
         let max_tile_half = max_tex_dim.saturating_div(2).max(1);
 
         let parent_origin = self.attachment_origin;
-        let left = parent_origin.0 as f64;
-        let top = parent_origin.1 as f64;
+        let left = parent_origin.x as f64;
+        let top = parent_origin.y as f64;
         let right = left + f64::from(vp_w);
         let bottom = top + f64::from(vp_h);
         let mut tile_x = op.device_bounds.left().floor().clamp(left, right) as i64;
@@ -354,7 +355,12 @@ impl GpuReplay {
         // one unscissored batch requires the full geometric tile.
         let scissors = std::iter::once(&op.batch)
             .try_fold(None::<[i64; 4]>, |bounds, batch| {
-                let (x, y, w, h) = batch.scissor?;
+                let RootRect {
+                    x,
+                    y,
+                    width: w,
+                    height: h,
+                } = batch.scissor?;
                 let next = [
                     x,
                     y,
@@ -481,8 +487,8 @@ impl GpuReplay {
                         texture: surface_texture,
                     },
                     (
-                        (tile_x - parent_origin.0) as u32,
-                        (tile_y - parent_origin.1) as u32,
+                        (tile_x - parent_origin.x) as u32,
+                        (tile_y - parent_origin.y) as u32,
                     ),
                     (tile_w, tile_h),
                     surface_format,
@@ -582,7 +588,13 @@ impl GpuReplay {
         // When the batch scissor is `None` (no clip), the geometry fills the
         // entire tile — leave it as `None` so the full 2× attachment is covered.
         for batch in &mut remapped_segment.tess_batches {
-            if let Some((sx, sy, sw, sh)) = batch.scissor {
+            if let Some(RootRect {
+                x: sx,
+                y: sy,
+                width: sw,
+                height: sh,
+            }) = batch.scissor
+            {
                 // Tile rect in full-frame device pixels.
                 let tile_right = tile_x + i64::from(tile_w);
                 let tile_bottom = tile_y + i64::from(tile_h);
@@ -602,15 +614,24 @@ impl GpuReplay {
                     // should be drawn.  Use a 1×1 off-target rect as a sentinel
                     // (wgpu requires non-zero extent; clamping to attachment dims
                     // means it will simply not intersect any drawn pixels).
-                    batch.scissor =
-                        Some((i64::from(supersample_w), i64::from(supersample_h), 1, 1));
+                    batch.scissor = Some(RootRect::new(
+                        i64::from(supersample_w),
+                        i64::from(supersample_h),
+                        1,
+                        1,
+                    ));
                 } else {
                     // Translate to tile-local coordinates and scale to 2× space.
                     let local_x = (inter_x - tile_x) * 2;
                     let local_y = (inter_y - tile_y) * 2;
                     let local_w = (inter_right - inter_x) * 2;
                     let local_h = (inter_bottom - inter_y) * 2;
-                    batch.scissor = Some((local_x, local_y, local_w as u32, local_h as u32));
+                    batch.scissor = Some(RootRect::new(
+                        local_x,
+                        local_y,
+                        local_w as u32,
+                        local_h as u32,
+                    ));
                 }
             }
         }
@@ -620,7 +641,7 @@ impl GpuReplay {
         // the full 2× render target.  The shape shader's static viewport uniform
         // `(vp_w, vp_h)` combined with the pre-scaled positions produces NDC that
         // fills the tile, rendering it into the 2× texture → supersampled.
-        self.attachment_origin = (0, 0);
+        self.attachment_origin = AttachmentOrigin::ROOT;
         let tile_result = self.flush_segment(
             &remapped_segment,
             (supersample_w, supersample_h),
@@ -729,7 +750,7 @@ impl GpuReplay {
                     resources
                         .layer_texture_pool_mut()
                         .acquire(bucket_w, bucket_h, surface_format);
-                self.attachment_origin = (0, 0);
+                self.attachment_origin = AttachmentOrigin::ROOT;
                 let membership_result = self.flush_segment(
                     &membership,
                     (supersample_w, supersample_h),

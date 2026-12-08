@@ -63,9 +63,9 @@
     )
 )]
 // Lint levels come from `[workspace.lints]`. Every public item is documented,
-// and a consuming builder that returns `Self` is `#[must_use]`.
+// and a query or a builder that returns `Self` is `#[must_use]`.
 #![deny(missing_docs)]
-#![warn(clippy::return_self_not_must_use)]
+#![warn(clippy::must_use_candidate, clippy::return_self_not_must_use)]
 // A table keyed by ids the process mints hashes with FxHash, not SipHash.
 #![warn(clippy::disallowed_types)]
 

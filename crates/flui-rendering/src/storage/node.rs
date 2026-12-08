@@ -56,21 +56,25 @@ pub enum RenderNode {
 
 impl RenderNode {
     /// Creates a new Box protocol node.
+    #[must_use]
     pub fn new_box(render_object: Box<dyn RenderObject<BoxProtocol>>) -> Self {
         Self::Box(RenderEntry::new(render_object))
     }
 
     /// Creates a new Box protocol node at `depth`.
+    #[must_use]
     pub fn new_box_at_depth(render_object: Box<dyn RenderObject<BoxProtocol>>, depth: u16) -> Self {
         Self::Box(RenderEntry::with_depth(render_object, depth))
     }
 
     /// Creates a new Sliver protocol node.
+    #[must_use]
     pub fn new_sliver(render_object: Box<dyn RenderObject<SliverProtocol>>) -> Self {
         Self::Sliver(RenderEntry::new(render_object))
     }
 
     /// Creates a new Sliver protocol node at `depth`.
+    #[must_use]
     pub fn new_sliver_at_depth(
         render_object: Box<dyn RenderObject<SliverProtocol>>,
         depth: u16,

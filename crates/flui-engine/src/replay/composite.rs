@@ -114,8 +114,8 @@ impl GpuReplay {
         let pipelines: &mut PipelineSet = pipelines;
         let resources: &mut GpuResources = resources;
         let encoder: &mut crate::frame::encoder::FrameEncoder = encoder;
-        let (bounds, uv) = if let Some((x, y, w, h)) = scissor {
-            let cut = Rect::from_xywh(x as f64, y as f64, f64::from(w), f64::from(h));
+        let (bounds, uv) = if let Some(scissor) = scissor {
+            let cut = scissor.bounds();
             let Some(cropped) = bounds.intersect(&cut).filter(|rect| !rect.is_empty()) else {
                 resources.layer_texture_pool_mut().release(texture);
                 return Ok(());

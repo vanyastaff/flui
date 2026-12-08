@@ -159,8 +159,11 @@ impl CountedPass<'_> {
         self.pass.set_index_buffer(buffer_slice, index_format);
     }
 
-    pub(crate) fn set_scissor_rect(&mut self, x: u32, y: u32, width: u32, height: u32) {
-        self.pass.set_scissor_rect(x, y, width, height);
+    /// A pass takes its scissor in texels of its own attachment, never a
+    /// recorded rect.
+    pub(crate) fn set_scissor(&mut self, rect: crate::pixel_space::TexelRect) {
+        self.pass
+            .set_scissor_rect(rect.x, rect.y, rect.width, rect.height);
     }
 
     pub(crate) fn set_viewport(

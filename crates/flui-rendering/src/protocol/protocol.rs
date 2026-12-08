@@ -146,6 +146,7 @@ pub trait Protocol: Debug + Clone + Copy + sealed::Sealed + 'static {
     fn name() -> &'static str;
 
     /// Default geometry for uninitialized state.
+    #[must_use]
     fn default_geometry() -> Self::Geometry {
         Self::Geometry::default()
     }

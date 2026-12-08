@@ -10437,7 +10437,7 @@ fn harness_sliver_opacity_alpha_zero_emits_no_opacity_layer() {
 // the `RenderBox` blanket impl already does (render_box.rs:630).
 //
 // The pipeline compositing-bits walk (`PipelineOwner::update_subtree_compositing_bits`,
-// owner/mod.rs:2355) calls `node.always_needs_compositing()`, which dispatches
+// owner.rs:2355) calls `node.always_needs_compositing()`, which dispatches
 // through `RenderNode` → `dyn RenderObject<SliverProtocol>::always_needs_compositing()`.
 // Without the forward the vtable returns the default `false`, so a
 // `RenderSliverOpacity` with partial alpha never gets its own compositing layer

@@ -56,6 +56,7 @@ pub struct ImageFilterLayer {
 impl ImageFilterLayer {
     /// Filters the subtree's pixels with `filter`.
     #[inline]
+    #[must_use]
     pub fn new(filter: ImageFilter) -> Self {
         Self {
             filter,
@@ -65,24 +66,28 @@ impl ImageFilterLayer {
 
     /// Like [`Self::new`], also translating the subtree by `offset`.
     #[inline]
+    #[must_use]
     pub fn with_offset(filter: ImageFilter, offset: Offset<f64>) -> Self {
         Self { filter, offset }
     }
 
     /// A Gaussian blur with standard deviation `sigma` on both axes.
     #[inline]
+    #[must_use]
     pub fn blur(sigma: f64) -> Self {
         Self::new(ImageFilter::blur(sigma))
     }
 
     /// A Gaussian blur with per-axis standard deviations.
     #[inline]
+    #[must_use]
     pub fn blur_xy(sigma_x: f64, sigma_y: f64) -> Self {
         Self::new(ImageFilter::blur_directional(sigma_x, sigma_y))
     }
 
     /// A Gaussian blur with per-axis standard deviations and explicit edge tiling.
     #[inline]
+    #[must_use]
     pub fn blur_with_tile_mode(
         sigma_x: f64,
         sigma_y: f64,
@@ -95,36 +100,42 @@ impl ImageFilterLayer {
 
     /// A morphological dilation by `radius` pixels: bright regions grow (glow).
     #[inline]
+    #[must_use]
     pub fn dilate(radius: f64) -> Self {
         Self::new(ImageFilter::dilate(radius))
     }
 
     /// A morphological erosion by `radius` pixels: bright regions shrink.
     #[inline]
+    #[must_use]
     pub fn erode(radius: f64) -> Self {
         Self::new(ImageFilter::erode(radius))
     }
 
     /// A colour-matrix filter.
     #[inline]
+    #[must_use]
     pub fn matrix(matrix: flui_painting::paint::ColorMatrix) -> Self {
         Self::new(ImageFilter::matrix(matrix))
     }
 
     /// The filter applied to the subtree.
     #[inline]
+    #[must_use]
     pub fn filter(&self) -> &ImageFilter {
         &self.filter
     }
 
     /// The translation applied to the subtree (see [`Self::with_offset`]).
     #[inline]
+    #[must_use]
     pub fn offset(&self) -> Offset<f64> {
         self.offset
     }
 
     /// Whether the layer translates its subtree.
     #[inline]
+    #[must_use]
     pub fn has_offset(&self) -> bool {
         !self.offset.is_zero()
     }

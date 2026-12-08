@@ -81,6 +81,7 @@ impl Elevation {
     /// Uses Material Design's shadow algorithm where blur radius increases
     /// with elevation to simulate light scattering.
     #[inline]
+    #[must_use]
     pub fn blur_radius(elevation: f64) -> f64 {
         // Material Design shadow blur formula
         // Higher elevations have softer, more diffuse shadows
@@ -92,6 +93,7 @@ impl Elevation {
     /// Simulates a light source positioned above and slightly offset.
     /// Higher elevations cast shadows further from the element.
     #[inline]
+    #[must_use]
     pub fn shadow_offset(elevation: f64) -> Offset<f64> {
         // Material Design assumes light from top-left at ~45 degrees
         // Vertical offset increases more than horizontal
@@ -105,6 +107,7 @@ impl Elevation {
     ///
     /// Spread simulates penumbra (soft edge) of the shadow.
     #[inline]
+    #[must_use]
     pub fn spread_radius(elevation: f64) -> f64 {
         // Small negative spread for sharper definition
         -elevation * 0.1

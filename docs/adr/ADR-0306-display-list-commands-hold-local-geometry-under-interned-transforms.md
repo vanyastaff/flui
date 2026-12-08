@@ -33,7 +33,7 @@ and the readers of it in `flui-rendering` and `flui-engine`. At `e5ba8fe8f`:
 
 | Fact | Evidence |
 |---|---|
-| A command is `{ pub transform: Matrix4, pub op: DrawOp }`, stamped with the whole CTM by `Canvas::record` | `crates/flui-painting/src/display_list/command.rs:29-35`, `crates/flui-painting/src/canvas/mod.rs:77-84` |
+| A command is `{ pub transform: Matrix4, pub op: DrawOp }`, stamped with the whole CTM by `Canvas::record` | `crates/flui-painting/src/display_list/command.rs:29-35`, `crates/flui-painting/src/canvas.rs:77-84` |
 | `Matrix4` is `[f64; 16]`, 128 bytes; `RRect` is a `Rect<f64>` and four `Radius<f64>`, 96 bytes | `crates/flui-foundation/src/geometry/matrix4.rs:124-127`, `crates/flui-foundation/src/geometry/rrect.rs:14-19`, `:135-146` |
 | `Path` is an `Arc<BezPath>`, a shape hint (104 bytes, since it can hold an `RRect`), a fill type and cached `Option<Rect<f64>>` bounds: 160 bytes, not ADR-0066's 32 | `crates/flui-painting/src/paint/path.rs:47-52`, `:75-87` |
 | The largest payloads: `ImageRegion` 216 bytes (an `Image`, three rectangles and an inline `Option<ColorFilter>` of 84), `DRRect` 200, `Shadow` 184, `Path` and `ClipPath` 168, `ImageFiltered` 144; then `RRect`, `ClipRRect`, `ClipRSuperellipse`, `Vertices` and `Atlas` at 104 | `command.rs:186-202`, `:284-291`, `:257-264`, `:149-154`, `:94-101`, `:229-238`, `:123-128`, `:305-316`, `:333-346`; `crates/flui-painting/src/paint/image.rs:27-37`, `:442-476`; `crates/flui-painting/src/paint/effects.rs:111-114` |
@@ -80,7 +80,7 @@ a second narrowing point against ADR-0098 §2 (Pros and cons, option 4).
 §1. **A command is a list-private transform id and an op.**
 
 ```rust
-// crates/flui-painting/src/display_list/mod.rs: only `DisplayList` leaves the module
+// crates/flui-painting/src/display_list.rs: only `DisplayList` leaves the module
 #[derive(Clone, Copy)]
 struct TransformId(Option<NonZeroUsize>);   // None: the identity, which takes no entry;
                                             // Some(n): transforms[n - 1]

@@ -3,6 +3,7 @@ use crate::{
     device::domain::PreparedCost,
     error::{Error, Result},
     frame::RenderTarget,
+    pixel_space::TexelRect,
     resources::GpuResources,
     resources::texture_pool::PooledTexture,
 };
@@ -132,7 +133,7 @@ impl PreparedCoverageBackdrop {
         foreground: &PooledTexture,
         coverage: &PooledTexture,
         mode: BlendMode,
-        scissor: Option<(u32, u32, u32, u32)>,
+        scissor: Option<TexelRect>,
     ) -> Result<()> {
         for tile in [foreground, coverage] {
             let texture = tile.texture();
@@ -337,7 +338,7 @@ impl PreparedCoverage {
         device: &wgpu::Device,
         resources: &mut GpuResources,
         target: RenderTarget<'_>,
-        region: (u32, u32, u32, u32),
+        region: TexelRect,
         encoder: &mut crate::frame::encoder::FrameEncoder,
     ) -> Result<Self> {
         let texture = target.texture.ok_or(Error::CompositeBackdropUnavailable)?;
@@ -354,8 +355,8 @@ impl PreparedCoverage {
                 reason: "coverage requires a single-layer, single-sample D2 COPY_SRC render attachment",
             });
         }
-        let size = (region.2, region.3);
-        let origin = (region.0, region.1);
+        let size = (region.width, region.height);
+        let origin = (region.x, region.y);
         let target_size = (texture.width(), texture.height());
         if origin
             .0
@@ -463,39 +464,40 @@ impl PreparedCoverage {
         encoder: &mut crate::frame::encoder::FrameEncoder,
         target: RenderTarget<'_>,
         mode: BlendMode,
-        scissor: Option<(u32, u32, u32, u32)>,
+        scissor: Option<TexelRect>,
     ) -> Result<()> {
         let result = (|| -> Result<()> {
             let mode = mode_index(mode)?;
             if pipeline.format != self.format {
                 return Err(Error::CompositeBackdropUnavailable);
             }
-            let scissor = scissor.unwrap_or((0, 0, self.target_size.0, self.target_size.1));
-            if scissor.2 == 0 || scissor.3 == 0 {
+            let Some(scissor) = scissor.or_else(|| TexelRect::whole(self.target_size)) else {
                 return Ok(());
-            }
+            };
             if scissor
-                .0
-                .checked_add(scissor.2)
+                .x
+                .checked_add(scissor.width)
                 .is_none_or(|right| right > self.target_size.0)
                 || scissor
-                    .1
-                    .checked_add(scissor.3)
+                    .y
+                    .checked_add(scissor.height)
                     .is_none_or(|bottom| bottom > self.target_size.1)
             {
                 return Err(Error::InvalidTargetSize {
-                    width: scissor.2,
-                    height: scissor.3,
+                    width: scissor.width,
+                    height: scissor.height,
                 });
             }
-            let left = scissor.0.max(self.origin.0);
-            let top = scissor.1.max(self.origin.1);
-            let right = (scissor.0 + scissor.2).min(self.origin.0 + self.size.0);
-            let bottom = (scissor.1 + scissor.3).min(self.origin.1 + self.size.1);
+            let left = scissor.x.max(self.origin.0);
+            let top = scissor.y.max(self.origin.1);
+            let right = scissor.right().min(self.origin.0 + self.size.0);
+            let bottom = scissor.bottom().min(self.origin.1 + self.size.1);
             if right <= left || bottom <= top {
                 return Ok(());
             }
-            let scissor = (left, top, right - left, bottom - top);
+            let Some(scissor) = TexelRect::new(left, top, right - left, bottom - top) else {
+                return Ok(());
+            };
             let uniform_slice = resources.uniform_pool_mut().alloc(bytemuck::cast_slice(&[
                 mode,
                 self.origin.0,
@@ -539,7 +541,7 @@ impl PreparedCoverage {
             });
             pass.set_pipeline(&pipeline.pipeline);
             pass.set_bind_group(0, &binding, &[]);
-            pass.set_scissor_rect(scissor.0, scissor.1, scissor.2, scissor.3);
+            pass.set_scissor(scissor);
             pass.draw(0..3, 0..1);
             Ok(())
         })();

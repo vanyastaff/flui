@@ -82,6 +82,7 @@ impl Default for RenderTree {
 
 impl RenderTree {
     /// Creates a new empty RenderTree.
+    #[must_use]
     pub fn new() -> Self {
         Self {
             nodes: NodeSlab::new(),
@@ -91,6 +92,7 @@ impl RenderTree {
     }
 
     /// Creates a RenderTree with pre-allocated capacity.
+    #[must_use]
     pub fn with_capacity(capacity: usize) -> Self {
         Self {
             nodes: NodeSlab::with_capacity(capacity),
@@ -117,6 +119,7 @@ impl RenderTree {
 
     /// Returns the root node ID.
     #[inline]
+    #[must_use]
     pub fn root(&self) -> Option<RenderId> {
         self.root
     }
@@ -134,18 +137,21 @@ impl RenderTree {
 
     /// Checks if a node exists in the tree.
     #[inline]
+    #[must_use]
     pub fn contains(&self, id: RenderId) -> bool {
         self.nodes.contains(id)
     }
 
     /// Returns the number of nodes in the tree.
     #[inline]
+    #[must_use]
     pub fn len(&self) -> usize {
         self.nodes.len()
     }
 
     /// Returns true if the tree is empty.
     #[inline]
+    #[must_use]
     pub fn is_empty(&self) -> bool {
         self.nodes.is_empty()
     }
@@ -155,6 +161,7 @@ impl RenderTree {
     /// Returns `None` for a stale id: its node was removed, and its slot
     /// may hold another node under a later generation.
     #[inline]
+    #[must_use]
     pub fn get(&self, id: RenderId) -> Option<&RenderNode> {
         self.nodes.get(id)
     }
@@ -647,12 +654,14 @@ impl RenderTree {
 
     /// Returns the parent ID of a node.
     #[inline]
+    #[must_use]
     pub fn parent(&self, id: RenderId) -> Option<RenderId> {
         self.nodes.parent(id)
     }
 
     /// `true` when `id` is a current node with no parent.
     #[inline]
+    #[must_use]
     pub fn is_root(&self, id: RenderId) -> bool {
         self.contains(id) && self.parent(id).is_none()
     }
@@ -727,6 +736,7 @@ impl RenderTree {
     /// O(N) where N is the subtree node count. Single pass; each
     /// node's `children()` slice is borrowed once. `visited` is an
     /// `FxHashSet<RenderId>` — O(1) amortised lookup + insert per id.
+    #[must_use]
     pub fn collect_subtree_ids(&self, root_id: RenderId) -> Vec<RenderId> {
         self.collect_subtree(root_id, SubtreeBuffers::default())
             .order
@@ -870,7 +880,7 @@ impl RenderTree {
 //
 // `RenderObject<P>`/`RenderSliver`/`ParentData` no longer require
 // `Send + Sync` (traits/render_object.rs, traits/render_sliver.rs,
-// parent_data/mod.rs) -- a render tree belongs to exactly one
+// parent_data.rs) -- a render tree belongs to exactly one
 // `PipelineOwner`, checked out through exactly one `PipelineCell` on
 // exactly one thread, so there is no cross-thread mutable access left to
 // guard. `Box<dyn RenderObject<P>>` auto-propagates `!Send`/`!Sync` up

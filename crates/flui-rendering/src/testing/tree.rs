@@ -84,6 +84,7 @@ where
 ///
 /// Use this when the render object is only available as a
 /// `Box<dyn RenderObject<BoxProtocol>>` (e.g. produced by a factory).
+#[must_use]
 pub fn box_node_boxed(render_object: Box<dyn RenderObject<BoxProtocol>>) -> TreeNode {
     TreeNode {
         payload: NodePayload::Box(render_object),
@@ -103,6 +104,7 @@ where
 }
 
 /// Creates a Sliver-protocol node from an already-boxed trait object.
+#[must_use]
 pub fn sliver_node_boxed(render_object: Box<dyn RenderObject<SliverProtocol>>) -> TreeNode {
     TreeNode {
         payload: NodePayload::Sliver(render_object),
