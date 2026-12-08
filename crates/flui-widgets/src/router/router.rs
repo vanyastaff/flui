@@ -1,7 +1,7 @@
 //! [`Router`], [`RouterState`], and the state they share with a
 //! [`RouterHandle`].
 
-use flui_foundation::panic::catch;
+use flui_foundation::panic::{FirstPanic, catch};
 use std::any::type_name;
 use std::cell::{Cell, RefCell};
 use std::fmt;
@@ -939,14 +939,14 @@ impl<R: Routable> RouterShared<R> {
         let shared = Rc::downgrade(self);
         // Spawning wakes the frame hook, which may panic; the task is then
         // cancelled, and nothing stays queued, so the next announcement tries
-        // again. While a panic already unwinds, the hook's is kept, not raised.
+        // again. While a panic already unwinds, the hook's is discarded, not raised.
         let spawned = catch(|| driver.spawn_local(Box::pin(async move { deliver(&shared) })));
         let token = match spawned {
             Ok(token) => token,
             Err(payload) => {
                 drop(delivery);
                 // Raised, or discarded behind an unwind already in progress.
-                flui_foundation::panic::FirstPanic::from(payload).resume();
+                FirstPanic::from(payload).resume();
                 return;
             }
         };

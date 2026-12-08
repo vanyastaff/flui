@@ -259,8 +259,7 @@ fn run_app(launch: HeadlessLaunch, token: &str, inbox: &Receiver<ToApp>, outbox:
         Err(payload) => {
             let why = format!(
                 "the headless app panicked: {}",
-                payload.text()
-                    .unwrap_or("a payload that is not text")
+                payload.text().unwrap_or("a payload that is not text")
             );
             drop(payload);
             why
