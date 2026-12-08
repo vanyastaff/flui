@@ -497,14 +497,19 @@ impl ViewState<ButtonStyleButtonCore> for ButtonStyleButtonCoreState {
     ) {
         // The tiers first, so a listener the state updates below fire
         // resolves against the new view's style.
-        {
-            let mut tiers = self.source.tiers.borrow_mut();
-            tiers.widget.clone_from(&new_view.style);
-            tiers.theme.clone_from(&new_view.theme_style);
-            if !new_view.default_style.same_source(&old_view.default_style) {
-                tiers.default = new_view.default_style.compute();
-            }
-        }
+        let default = if new_view.default_style.same_source(&old_view.default_style) {
+            Rc::clone(&self.source.tiers.borrow().default)
+        } else {
+            new_view.default_style.compute()
+        };
+        // The replaced styles drop after the borrow ends: their resolvers'
+        // captures are application values.
+        let replaced = self.source.tiers.replace(StyleTiers {
+            widget: new_view.style.clone(),
+            theme: new_view.theme_style.clone(),
+            default,
+        });
+        drop(replaced);
         if new_view.is_interactive() != old_view.is_interactive() {
             self.states
                 .update(WidgetState::Disabled, !new_view.is_interactive());
