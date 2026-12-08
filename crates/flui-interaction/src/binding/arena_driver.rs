@@ -13,8 +13,9 @@ use crate::{
     ids::PointerId,
 };
 
-/// Arena entries are keyed by contact, and a contact belongs to the surface
-/// that admitted its Down, so the arena needs no surface key of its own.
+/// Arena entries are keyed by contact; each generation also records the
+/// surface that admitted its Down, so a held generation that outlives its
+/// contact still ends with that surface (`GestureArena::detach_surface`).
 pub(super) struct ArenaDriver {
     arena: GestureArena,
     /// Generations a close detached while a dispatch was in flight; their

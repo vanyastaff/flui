@@ -73,7 +73,7 @@ use smallvec::SmallVec;
 use tracing::instrument;
 
 use crate::close::{CloseMode, ClosePanic, CloseTombstone};
-use crate::ids::PointerId;
+use crate::ids::{InputSurface, PointerId};
 use flui_foundation::{
     IdMint, InputSequenceId, MonotonicClock, SystemClock,
     panic::{FailureClass, RecoveryScope},
@@ -413,9 +413,9 @@ pub(crate) struct ArenaGeneration(u64);
 
 struct ArenaSlot {
     pointer: PointerId,
-    /// The input sequence of the Down that opened this contest, when a
-    /// binding dispatched it.
-    sequence: Option<InputSequenceId>,
+    /// The input sequence of the Down that opened this contest and the
+    /// surface that admitted that Down, when a binding dispatched it.
+    origin: Option<(InputSequenceId, InputSurface)>,
     generation: ArenaGeneration,
     data: RefCell<ArenaEntryData>,
 }
@@ -423,19 +423,24 @@ struct ArenaSlot {
 impl ArenaSlot {
     fn new(
         pointer: PointerId,
-        sequence: Option<InputSequenceId>,
+        origin: Option<(InputSequenceId, InputSurface)>,
         generation: ArenaGeneration,
     ) -> Self {
         Self {
             pointer,
-            sequence,
+            origin,
             generation,
             data: RefCell::new(ArenaEntryData::new()),
         }
     }
 
     fn contest(&self) -> GestureContest {
-        GestureContest::new(self.pointer, self.sequence, self.generation)
+        let sequence = self.origin.map(|(sequence, _)| sequence);
+        GestureContest::new(self.pointer, sequence, self.generation)
+    }
+
+    fn opened_on(&self, surface: InputSurface) -> bool {
+        self.origin.is_some_and(|(_, opened)| opened == surface)
     }
 }
 
@@ -970,6 +975,8 @@ pub(crate) enum DispatchedInput {
     Contact {
         pointer: PointerId,
         sequence: InputSequenceId,
+        /// The surface that admitted the contact's Down.
+        surface: InputSurface,
     },
     /// A wheel or trackpad packet of a latch, and when the latch ends.
     Latch {
@@ -1232,18 +1239,15 @@ impl GestureArena {
                 .checked_add(1)
                 .expect("BUG: gesture arena generation exhausted"),
         );
-        let sequence = match self.shared.contacts.dispatched.get() {
+        let origin = match self.shared.contacts.dispatched.get() {
             Some(DispatchedInput::Contact {
                 pointer: dispatched,
                 sequence,
-            }) if dispatched == pointer => Some(sequence),
+                surface,
+            }) if dispatched == pointer => Some((sequence, surface)),
             _ => None,
         };
-        Rc::new(ArenaSlot::new(
-            pointer,
-            sequence,
-            ArenaGeneration(generation),
-        ))
+        Rc::new(ArenaSlot::new(pointer, origin, ArenaGeneration(generation)))
     }
 
     /// The input a binding is dispatching. Returns the value it replaces,
@@ -2338,6 +2342,36 @@ impl GestureArena {
         DetachedArenaBatch {
             slots,
             carried: self.take_carried(|carried| carried.contest.pointer() == pointer),
+            deadlines: Rc::clone(&self.shared.deadlines),
+            recovery: Rc::clone(&self.shared.recovery),
+            observers: Rc::clone(&self.shared.observers),
+        }
+    }
+
+    /// Remove every generation a Down admitted on `surface` opened, open or
+    /// held after its contact ended, from the maps visible to new input. A
+    /// generation of another surface or of the window stays, the pointer's
+    /// included. The successors a hold carries end with their contact, so
+    /// the batch carries none.
+    pub(crate) fn detach_surface(&self, surface: InputSurface) -> DetachedArenaBatch {
+        let mut slots: SmallVec<[Rc<ArenaSlot>; 2]> = SmallVec::new();
+        self.shared.entries.borrow_mut().retain(|_, slot| {
+            let opened = slot.opened_on(surface);
+            if opened {
+                slots.push(Rc::clone(slot));
+            }
+            !opened
+        });
+        self.shared.retained.borrow_mut().retain(|_, slot| {
+            let opened = slot.opened_on(surface);
+            if opened {
+                slots.push(Rc::clone(slot));
+            }
+            !opened
+        });
+        DetachedArenaBatch {
+            slots,
+            carried: CarriedVerdicts::new(),
             deadlines: Rc::clone(&self.shared.deadlines),
             recovery: Rc::clone(&self.shared.recovery),
             observers: Rc::clone(&self.shared.observers),

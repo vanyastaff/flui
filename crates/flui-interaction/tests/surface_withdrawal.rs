@@ -676,3 +676,119 @@ mod pan_zoom {
         );
     }
 }
+
+mod held_contests {
+    use flui_interaction::gesture::{
+        DoubleTapGestureRecognizer, GestureRecognizer as _, TapGestureRecognizer,
+    };
+
+    use super::*;
+
+    /// A tap and a double tap sharing one subtree's contacts, and what each
+    /// reported.
+    struct Detector {
+        taps: Rc<Cell<u32>>,
+        doubles: Rc<Cell<u32>>,
+        path: HitTestResult,
+    }
+
+    fn detector(rig: &Rig) -> Detector {
+        let taps = Rc::new(Cell::new(0));
+        let doubles = Rc::new(Cell::new(0));
+        let tap = TapGestureRecognizer::builder(rig.binding.arena().clone())
+            .on_tap({
+                let taps = Rc::clone(&taps);
+                move |_| taps.set(taps.get() + 1)
+            })
+            .build();
+        let double_tap = DoubleTapGestureRecognizer::builder(rig.binding.arena().clone())
+            .on_double_tap({
+                let doubles = Rc::clone(&doubles);
+                move |_| doubles.set(doubles.get() + 1)
+            })
+            .build();
+        let target = rig.lane.enter(|| {
+            rig.lane
+                .dispatch_handle()
+                .register_pointer(move |dispatch| {
+                    if matches!(dispatch.local, PointerEvent::Down(_)) {
+                        tap.add_pointer(dispatch);
+                        double_tap.add_pointer(dispatch);
+                    } else {
+                        tap.handle_event(dispatch);
+                        double_tap.handle_event(dispatch);
+                    }
+                })
+                .expect("pointer target")
+        });
+        Detector {
+            taps,
+            doubles,
+            path: path_of(target),
+        }
+    }
+
+    fn tap(rig: &Rig, surface: InputSurface, id: u64, on: &Detector) {
+        rig.send(surface, &down(id), &on.path);
+        rig.send(surface, &up(id), &on.path);
+        rig.lane
+            .enter(|| rig.binding.drain_deferred_arena_resolutions());
+    }
+
+    /// Advance the clock by `ms` in 16 ms frames, each serving the deadlines.
+    fn frames(rig: &Rig, ms: u64) {
+        for _ in 0..ms.div_ceil(16) {
+            rig.clock.advance(Duration::from_millis(16));
+            rig.lane.enter(|| {
+                rig.binding.tick_deadlines();
+                rig.binding.drain_deferred_arena_resolutions();
+            });
+        }
+    }
+
+    /// A tap whose contest the double tap holds after its Up ends with the
+    /// surface: the tap never fires when the double-tap timeout passes, and a
+    /// tap after the withdrawal is a first tap, not the second of a double
+    /// tap. The window's held contest is spared and completes its double tap.
+    #[test]
+    fn a_withdrawal_ends_the_contests_held_after_the_surfaces_contacts_ended() {
+        let rig = Rig::new();
+        let (surface, id) = rig.surface();
+        let embedded = detector(&rig);
+        let window = detector(&rig);
+
+        tap(&rig, surface, 1, &embedded);
+        assert!(
+            rig.binding.arena().has_pending_deadlines(),
+            "the double tap holds the tap's contest until its timeout"
+        );
+        rig.withdraw(id);
+        assert!(
+            rig.binding.arena().is_empty() && !rig.binding.arena().has_pending_deadlines(),
+            "the held contest and its deadline end with the surface"
+        );
+        frames(&rig, 400);
+        assert_eq!(embedded.taps.get(), 0, "the withdrawn tap never fires");
+
+        tap(&rig, surface, 2, &embedded);
+        tap(&rig, InputSurface::Window, 3, &window);
+        frames(&rig, 100);
+        rig.withdraw(id);
+        frames(&rig, 50);
+        tap(&rig, surface, 4, &embedded);
+        tap(&rig, InputSurface::Window, 5, &window);
+        assert_eq!(
+            embedded.doubles.get(),
+            0,
+            "a tap after the withdrawal is no second tap"
+        );
+        assert_eq!(window.doubles.get(), 1, "the window's double tap completes");
+        frames(&rig, 400);
+        assert_eq!(
+            (embedded.taps.get(), window.taps.get()),
+            (1, 0),
+            "only the tap after the withdrawal fires"
+        );
+        assert!(rig.binding.arena().is_empty());
+    }
+}

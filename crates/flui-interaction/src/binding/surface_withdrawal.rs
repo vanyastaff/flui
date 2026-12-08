@@ -5,15 +5,18 @@ use super::{GestureBinding, pan_zoom_sequences, terminal_hit_test};
 use crate::{
     containment::{caught, keep_first},
     events::{CancelReason, PointerCancel, PointerEvent},
+    gesture::{ContestCancel, arena::GestureArena},
     ids::{EmbeddedSurfaceId, InputSurface},
 };
 
 impl GestureBinding {
     /// End everything `surface` has open: its contacts hear a `Cancel` and the
-    /// rest of each is refused until a fresh Down, its touchpad swipes are
-    /// cancelled, its wheel latches and pan-zoom sessions end, its queued hover
-    /// moves are dropped, and each source hovering it exits what it hovered
-    /// there and is forgotten. The window and other surfaces keep theirs.
+    /// rest of each is refused until a fresh Down, every arena contest a Down
+    /// on it opened ends without a winner, one held after its contact ended
+    /// included, and its deadlines with it, its touchpad swipes are cancelled, its wheel latches and
+    /// pan-zoom sessions end, its queued hover moves are dropped, and each
+    /// source hovering it exits what it hovered there and is forgotten. The
+    /// window and other surfaces keep theirs.
     ///
     /// An embedder calls it when the surface stops showing the subtree its
     /// input went to: a contact that began over the old subtree, in its
@@ -72,6 +75,14 @@ impl GestureBinding {
                     self.contacts.refuse_released(contact.pointer);
                 }
             }
+            // A contest the surface's ended contacts left held (a double tap
+            // waiting for its second tap) or open ends with them: its member
+            // must not decide later, nor compare a later contact with one
+            // reported in the coordinates of the subtree the surface left.
+            let held = self.arena.arena().detach_surface(surface);
+            let abandoned =
+                caught(|| GestureArena::abandon_detached(held, ContestCancel::Abandoned));
+            keep_first(&mut first_panic, abandoned, "withdrawn-surface arena");
             let left = caught(|| self.mouse_tracker.dispatch_surface_left(surface));
             keep_first(&mut first_panic, left, "withdrawn-surface hover");
             first_panic.resume();
