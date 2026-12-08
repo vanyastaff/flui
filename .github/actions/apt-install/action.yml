@@ -61,8 +61,8 @@ runs:
         echo "key=apt-${ImageOS:-unknown}-${ImageVersion:-unknown}-${RUNNER_ARCH}-${hash}" >> "$GITHUB_OUTPUT"
         echo "dir=$RUNNER_TEMP/apt-debs" >> "$GITHUB_OUTPUT"
 
-    # Restored by prefix, newest first: main saves a new entry whenever the one it restored no
-    # longer installed alone, so the packages an image update adds reach the cache.
+    # Restored by prefix (the newest entry under it): main saves a new entry whenever the one it
+    # restored no longer installed alone, so the packages an image update adds reach the cache.
     - name: Restore the packages
       id: restore
       if: steps.need.outputs.missing != ''
@@ -83,20 +83,23 @@ runs:
       run: |
         set -euo pipefail
         start=$SECONDS
-        # Every apt-get call has a deadline and every fetch a short timeout: a runner whose
-        # mirror answers slowly fails the attempt in minutes instead of holding the job for an
-        # hour (each file waited 30 s on an unanswering mirror before its fallback).
+        # The deadlines sit on the network phases only (`update`, `--download-only`): a runner
+        # whose mirror answers slowly fails the attempt in minutes instead of holding the job
+        # for an hour, and dpkg is never killed mid-configure.
         quick=(-o Acquire::Retries=1 -o Acquire::http::Timeout=10 -o Acquire::https::Timeout=10)
-        # The restored .debs install alone or not at all: `--no-download` keeps this attempt off
-        # the network, and a set that lacks a dependency falls through to the archive below,
-        # which reuses the restored files and fetches only the rest.
-        if [ -n "$RESTORED" ] && sudo timeout 180 apt-get install -y --no-install-recommends \
-            --no-download "$DEBS"/*.deb; then
-          echo "::notice::apt: $(du -sh "$DEBS" | cut -f1) of cached packages installed in $((SECONDS - start)) s"
-          echo "stale=" >> "$GITHUB_OUTPUT"
-          exit 0
+        # The restored .debs install alone or not at all: a proxy on a closed port makes any
+        # fetch fail at once, before dpkg runs, so a set that lacks a dependency falls through
+        # to the archive below, which reuses the restored files and fetches only the rest.
+        offline=(-o Acquire::Retries=0 -o Acquire::http::Proxy=http://127.0.0.1:9
+          -o Acquire::https::Proxy=http://127.0.0.1:9)
+        if [ -n "$RESTORED" ]; then
+          if sudo apt-get "${offline[@]}" install -y --no-install-recommends "$DEBS"/*.deb; then
+            echo "::notice::apt: $(du -sh "$DEBS" | cut -f1) of cached packages installed in $((SECONDS - start)) s"
+            exit 0
+          fi
+          echo "stale=true" >> "$GITHUB_OUTPUT"
+          echo "::warning::apt: the cached packages need others; fetching them"
         fi
-        echo "stale=true" >> "$GITHUB_OUTPUT"
         mkdir -p "$DEBS/partial"
         # The image reaches the archive through ubuntu.com hosts (azure.archive, archive and
         # security, from a mirror list or the sources). When none of them resolves, apt would
@@ -123,24 +126,33 @@ runs:
               's#https?://([a-z0-9.-]*\.)?(archive|security)\.ubuntu\.com/ubuntu/?#https://mirrors.edge.kernel.org/ubuntu/#g' "$file"
           done
         fi
-        # A mirror of the image's list that resolves but does not answer within 5 s is dropped,
-        # so apt does not wait on it for each file before its fallback.
+        # A mirror of the image's list that resolves but does not connect within 5 s or send the
+        # first byte of its Release file within 10 s is dropped, so apt does not wait on it for
+        # each file before its fallback. Kept lines stay as written (with their priority).
         if [ -f "$list" ] && [ "$resolved" = yes ]; then
           codename="$(. /etc/os-release && echo "$VERSION_CODENAME")"
-          answering=""
-          for mirror in $(grep -v "^[[:space:]]*#" "$list" | awk '{print $1}'); do
-            if curl -fsS -o /dev/null --max-time 5 "${mirror%/}/dists/$codename/Release"; then
-              answering="$answering $mirror"
+          kept="$(mktemp)"
+          while IFS= read -r line; do
+            case "$line" in ''|'#'*) continue ;; esac
+            mirror="$(printf '%s\n' "$line" | awk '{print $1}')"
+            if curl -fsS -o /dev/null -r 0-0 --connect-timeout 5 --max-time 10 \
+                "${mirror%/}/dists/$codename/Release"; then
+              printf '%s\n' "$line" >> "$kept"
             else
-              echo "::warning::apt: mirror $mirror did not answer within 5 s; dropped"
+              echo "::warning::apt: mirror $mirror did not answer; dropped"
             fi
-          done
-          [ -n "$answering" ] || answering="https://archive.ubuntu.com/ubuntu/ https://mirrors.edge.kernel.org/ubuntu/"
-          printf '%s\n' $answering | sudo tee "$list" > /dev/null
+          done < "$list"
+          if [ ! -s "$kept" ]; then
+            printf '%s\n' https://archive.ubuntu.com/ubuntu/ https://mirrors.edge.kernel.org/ubuntu/ > "$kept"
+          fi
+          sudo cp "$kept" "$list"
+          rm -f "$kept"
         fi
         for attempt in 1 2 3; do
           if sudo timeout 120 apt-get "${quick[@]}" update -y \
               && sudo timeout 300 apt-get "${quick[@]}" install -y --no-install-recommends \
+                --download-only -o Dir::Cache::Archives="$DEBS" $PACKAGES \
+              && sudo apt-get install -y --no-install-recommends \
                 -o Dir::Cache::Archives="$DEBS" $PACKAGES; then
             sudo chown -R "$(id -u):$(id -g)" "$DEBS"
             rm -rf "$DEBS/partial" "$DEBS/lock"
