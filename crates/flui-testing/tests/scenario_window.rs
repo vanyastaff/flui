@@ -6,7 +6,6 @@
 use std::cell::RefCell;
 use std::num::NonZeroU32;
 use std::rc::Rc;
-use std::sync::Arc;
 
 use flui_foundation::geometry::{DevicePixelRatio, EdgeInsets, Size};
 use flui_objects::RenderConstrainedBox;
@@ -22,7 +21,6 @@ use flui_testing::scenario::{TestError, TestWindow, Tester, WindowSpec, find};
 use flui_view::environment::{MediaQuery, MediaQueryData, PlatformConvention};
 use flui_view::prelude::*;
 use flui_widgets::{LayoutBuilder, Semantics, SizedBox};
-use parking_lot::Mutex;
 
 /// What the first build of a [`Reader`] read.
 type Read = (MediaQueryData, TargetPlatform);
@@ -218,15 +216,15 @@ fn a_safe_area_that_no_platform_reports_is_refused() {
 }
 
 /// The largest size each layout of a [`LayoutBuilder`] was offered, in layout order.
-type Offered = Arc<Mutex<Vec<Size>>>;
+type Offered = Rc<RefCell<Vec<Size>>>;
 
 /// A view whose child depends on the width it is offered: it reads that width from its
 /// constraints alone, never from a value the test writes.
 fn width_reader(offered: &Offered) -> LayoutBuilder {
-    let offered = Arc::clone(offered);
+    let offered = Rc::clone(offered);
     LayoutBuilder::new(move |_ctx, constraints: BoxConstraints| {
         offered
-            .lock()
+            .borrow_mut()
             .push(Size::new(constraints.max_width, constraints.max_height));
         SizedBox::new(constraints.max_width / 2.0, 10.0)
     })
@@ -245,12 +243,12 @@ fn a_resize_offers_the_view_each_size_on_the_way() {
         width_reader(&offered),
         TestWindow::new(WindowSpec::new(640, 480)),
     );
-    assert_eq!(offered.lock().as_slice(), [Size::new(640.0, 480.0)]);
-    offered.lock().clear();
+    assert_eq!(offered.borrow().as_slice(), [Size::new(640.0, 480.0)]);
+    offered.borrow_mut().clear();
 
     t.resize(1200, 800, NonZeroU32::new(4).expect("four frames"));
     assert_eq!(
-        offered.lock().as_slice(),
+        offered.borrow().as_slice(),
         [
             Size::new(780.0, 560.0),
             Size::new(920.0, 640.0),
@@ -259,7 +257,7 @@ fn a_resize_offers_the_view_each_size_on_the_way() {
         ],
         "one layout per frame, at each step of the resize"
     );
-    offered.lock().clear();
+    offered.borrow_mut().clear();
 
     assert!(
         matches!(
@@ -270,7 +268,7 @@ fn a_resize_offers_the_view_each_size_on_the_way() {
     );
     t.pump();
     assert!(
-        offered.lock().is_empty(),
+        offered.borrow().is_empty(),
         "no size on the way to a refused one reached a layout"
     );
     t.finish();
