@@ -3515,6 +3515,130 @@ pub(crate) fn a_remainder_moves_an_overscrolled_ancestor_only_toward_its_range()
     }
 }
 
+/// At the boundary the inner list's own physics answers a pull past its edge (ADR-0209 §5): a
+/// bouncing list at its start takes the pull itself, past its start, and springs back, and the
+/// bouncing list around it, at its own start, does not move.
+pub(crate) fn a_bouncing_list_at_its_edge_overscrolls_itself_and_not_the_list_around_it() {
+    for device in DEVICES {
+        let (outer, inner) = (ScrollController::new(), ScrollController::new());
+        let content = Column::new(vec![
+            SizedBox::new(300.0, 200.0)
+                .child(list(&inner).physics(Rc::new(flui_widgets::BouncingScrollPhysics::new())))
+                .boxed(),
+            SizedBox::new(300.0, 4800.0).boxed(),
+        ]);
+        let mut t = show(
+            300.0,
+            300.0,
+            SingleChildScrollView::new()
+                .controller(outer.clone())
+                .physics(Rc::new(flui_widgets::BouncingScrollPhysics::new()))
+                .child(content),
+        );
+        let (furthest, outer_moved) = (Cell::new(0.0_f64), Cell::new(false));
+        seq::drag_stepped(
+            &mut t,
+            device,
+            &line(at(150.0, 40.0), at(150.0, 160.0), 10),
+            SAMPLE,
+            Duration::from_millis(300),
+            |_| {
+                furthest.set(furthest.get().min(inner.pixels()));
+                outer_moved.set(outer_moved.get() || outer.pixels() != 0.0);
+            },
+        );
+        assert!(
+            furthest.get() < -10.0,
+            "{device:?}: the inner list is pulled past its start, furthest {}",
+            furthest.get()
+        );
+        assert!(
+            !outer_moved.get(),
+            "{device:?}: the list around it stays at its start, at {}",
+            outer.pixels()
+        );
+        t.settle();
+        assert_eq!(
+            (inner.pixels(), outer.pixels()),
+            (0.0, 0.0),
+            "{device:?}: the inner list springs back to its start"
+        );
+        t.finish();
+    }
+}
+
+/// A fling the inner list cannot carry goes on in the list around it at the speed it had where
+/// the inner list stopped (ADR-0209 §4): the residual offered when the inner run ends is the
+/// speed of the inner list's last whole frame, and the outer list's first moving frame goes at
+/// that speed. The outer list does not move before the inner run ends.
+pub(crate) fn a_fling_handed_across_the_boundary_keeps_its_speed() {
+    for device in DEVICES {
+        let (outer, inner, top, middle) = (
+            ScrollController::new(),
+            ScrollController::new(),
+            Probe::new(),
+            Probe::new(),
+        );
+        let mut t = show(
+            300.0,
+            300.0,
+            list_in_list(&outer, &inner, &top, &middle, None),
+        );
+        outer.jump_to(600.0).expect("no build is running");
+        inner.jump_to(650.0).expect("no build is running");
+        t.pump();
+        middle.take();
+        t.perform(&seq::fling(device, at(150.0, 150.0), at(150.0, 60.0)));
+        let mut track = vec![(inner.pixels(), outer.pixels())];
+        for _ in 0..40 {
+            t.pump_for(SAMPLE);
+            track.push((inner.pixels(), outer.pixels()));
+        }
+        let crossing = track
+            .iter()
+            .position(|(inner, _)| *inner == 800.0)
+            .expect("the inner list reaches its end");
+        assert!(
+            crossing >= 2,
+            "{device:?}: premise: the run takes two whole frames before its end: {track:?}"
+        );
+        assert!(
+            track[..=crossing].iter().all(|(_, outer)| *outer == 600.0),
+            "{device:?}: the outer list waits for the inner run to end: {track:?}"
+        );
+        let frame = SAMPLE.as_secs_f64();
+        let inner_speed = (track[crossing - 1].0 - track[crossing - 2].0) / frame;
+        let residual = middle
+            .seen()
+            .iter()
+            .find_map(|seen| match seen {
+                Seen::Fling(step) => Some(step.available.pixels_per_second.dy.abs()),
+                _ => None,
+            })
+            .expect("the residual is offered");
+        assert!(
+            close_by(residual, inner_speed, 0.1),
+            "{device:?}: the residual {residual} is the speed of the inner list's last whole \
+             frame, {inner_speed}"
+        );
+        let first = (crossing + 1..track.len())
+            .find(|&index| track[index].1 != track[index - 1].1)
+            .expect("the outer list runs the residual");
+        let outer_speed = (track[first].1 - track[first - 1].1) / frame;
+        assert!(
+            close_by(outer_speed, residual, 0.1),
+            "{device:?}: the outer list's first moving frame goes at the residual {residual}, at \
+             {outer_speed}: {track:?}"
+        );
+        t.finish();
+    }
+}
+
+/// Whether `value` is within `share` of `expected`.
+fn close_by(value: f64, expected: f64, share: f64) -> bool {
+    (value - expected).abs() <= expected.abs() * share
+}
+
 /// A reveal is a programmatic step and an assistive scroll action a user
 /// step from the assistive device: both go through the chain like any other
 /// offset change (ADR-0209 §3, C8).
