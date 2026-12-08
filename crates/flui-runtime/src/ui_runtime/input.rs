@@ -1110,7 +1110,7 @@ impl UiRuntime {
     /// the window no longer presents, is dropped, from the frame clock and the
     /// recording alike. A request whose platform discarded what the window
     /// showed ([`FrameRequest::content_lost`]) has the frame draw the whole window
-    /// from the held scene ([`Self::redraw_lost_content`]); the recording keeps no
+    /// from the held scene; the recording keeps no
     /// mark of it, since it changes where the frame draws and nothing of the
     /// tree's state.
     ///
