@@ -66,6 +66,13 @@ impl TransientBindings {
         self.physical.iter().filter(|slot| slot.is_some()).count()
     }
 
+    /// Holds `texture` as a physical texture of the current schedule, as a
+    /// filter pass that unwound before its release leaves it.
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) fn hold(&mut self, texture: PooledTexture) {
+        self.physical.push(Some(texture));
+    }
+
     /// Resolve a transient [`TextureHandle`] to its physical [`PooledTexture`].
     pub(crate) fn get(&self, id: TextureHandle) -> Option<&PooledTexture> {
         let slot = (*self.virtual_to_physical.get(id.0 as usize)?)?;

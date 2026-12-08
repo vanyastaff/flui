@@ -296,16 +296,20 @@ allocates to its length.
 The cache's evictions and the pipelines compiled on the frame path are the
 work of the painter every slot of a context shares, so one record per context
 holds them (`PainterReports`, `frame/painter_reports.rs`): totals that only
-grow, and the totals the previous delivered report counted. A frame of any
-slot that commits and whose counters the executor delivers
-(`PresentOutcome::delivers_counters`, the one condition the executor and
-`GpuContext::draw_window` ask) reports the difference, with the cache's bytes
-and the atlases' occupancy as they are then. A frame that fails or unwinds, a
-frame whose re-present was not shown and a scene lent outside the frames
-report nothing, so their work is in the next delivered report. A painter an unwound frame tears down hands its counts over first, and
-a device rebuild starts the record again. A frame's own counts (the walk, the
-recording, the GPU work) are the sum of its passes: a re-present after a
-suboptimal present is a second pass of the same frame
+grow, and the totals the previous report counted. `WindowReport::of` decides
+what a window frame reports, for `GpuContext::draw_window` and the headless
+capture alike: a frame of which a pass committed and whose counters the
+executor delivers on its settlement (`PresentOutcome::delivers_counters`, the
+condition the executor asks too) reports the difference, with the cache's
+bytes and the atlases' occupancy as they are then, and making that report
+moves the baseline. A skipped frame reports zero and leaves the baseline; a
+frame that fails or unwinds, one whose re-present was not shown and a scene
+lent outside the frames report nothing. Their work is in the next report. A
+settlement its window never drains (the window closed first) loses the work
+of the report it carried. A painter an unwound frame tears down hands its
+counts over first, and a device rebuild starts the record again. A frame's
+own counts (the walk, the recording, the GPU work) are the sum of its passes:
+a re-present after a suboptimal present is a second pass of the same frame
 (`FrameProtocol::begin_frame`).
 
 The Scene IR remains GPU-free and names logical `TextureId`s. At engine lowering,

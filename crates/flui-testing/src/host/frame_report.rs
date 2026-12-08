@@ -94,10 +94,10 @@ mod tests {
         let mut host = HeadlessHost::new(HeadlessWindow::new(40, 24));
         host.attach(&flui_widgets::SizedBox::new(10.0, 10.0))
             .expect("root");
-        let mut counters = RasterCounters::new();
+        let mut counters = RasterCounters::default();
         counters.nodes_entered = 3;
         counters.chunks_recorded = 2;
-        counters.gpu = GpuWork::new().render_passes(1).draws(4);
+        counters.gpu = GpuWork::default().render_passes(1).draws(4);
         host.report_raster_counters(counters);
 
         let first = host.pump_reported(Duration::ZERO);

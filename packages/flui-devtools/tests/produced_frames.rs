@@ -473,7 +473,7 @@ fn raster_executor_gpu_telemetry_flows_into_runtime_frame_report_and_devtools() 
 fn every_raster_counter_an_inline_sink_reports_reaches_the_produced_frame_and_the_trace() {
     use flui_sdk::foundation::{GpuWork, RasterCounters};
 
-    let mut counters = RasterCounters::new();
+    let mut counters = RasterCounters::default();
     counters.nodes_entered = 1;
     counters.cull_tests = 2;
     counters.chunks_recorded = 3;
@@ -486,7 +486,7 @@ fn every_raster_counter_an_inline_sink_reports_reaches_the_produced_frame_and_th
     counters.texture_atlas_occupancy_permille = 10;
     counters.inbox_wait_us = 11;
     counters.raster_cpu_us = 12;
-    counters.gpu = GpuWork::new()
+    counters.gpu = GpuWork::default()
         .render_passes(13)
         .pipeline_binds(14)
         .bind_group_binds(15)

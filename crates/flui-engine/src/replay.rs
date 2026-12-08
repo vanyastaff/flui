@@ -374,6 +374,13 @@ impl GpuReplay {
         }
     }
 
+    /// Holds `mask` as a clip mask of the frame, as a frame that unwound
+    /// before it finished leaves it.
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) fn hold_clip_mask(&mut self, mask: crate::resources::texture_pool::PooledTexture) {
+        self.frame_clip_masks.push(mask);
+    }
+
     pub(crate) fn reclaim(
         &mut self,
         level: flui_foundation::memory::MemoryPressureLevel,

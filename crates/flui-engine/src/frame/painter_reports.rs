@@ -5,14 +5,59 @@
 //! frame that happened to run when it was done, so one record per context
 //! keeps it: totals that only grow, and the totals the previous report
 //! counted. A report is made only for a committed frame whose counters the
-//! executor delivers (`PresentOutcome::delivers_counters`), so the baseline
-//! moves only when a report reaches its owner; a frame that fails or
-//! unwinds, one whose re-present was not shown and a scene lent outside the
-//! frames report nothing, and their work is in the next report.
+//! executor delivers on the frame's settlement
+//! (`PresentOutcome::delivers_counters`), and making it moves the baseline: a
+//! frame that fails or unwinds, one whose re-present was not shown, a skipped
+//! frame and a scene lent outside the frames report none of the work, which
+//! is in the next report. A settlement its window never drains (the window
+//! closed first) loses the work of the report it carried.
+//!
+//! [`WindowReport::of`] decides what a window frame reports, for
+//! `GpuContext::draw_window` and the headless capture alike.
 
 use flui_foundation::RasterCounters;
 
+use crate::executor::PresentOutcome;
 use crate::painter::FramePainter;
+
+/// What drew a window frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WindowFrame {
+    /// One of the window's frames, which the executor settles.
+    Managed,
+    /// A scene lent outside the window's frames, which no settlement carries.
+    Lent,
+}
+
+/// What a window frame that returned hands the executor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WindowReport {
+    /// No report: a lent scene, or a frame whose counters the executor does
+    /// not deliver. The painter's work waits for the next report.
+    Withheld,
+    /// A delivered frame that committed no pass (a skipped frame): it reports
+    /// that it drew nothing, and the painter's work waits.
+    Empty,
+    /// A delivered frame of which a pass committed: what its passes did, to
+    /// which the report adds the painter's work since the previous report.
+    Committed(RasterCounters),
+}
+
+impl WindowReport {
+    /// The report of a window frame of `frame` that ended in `outcome`, its
+    /// committed passes having done `recorded` (`None` when none committed).
+    pub(crate) fn of(
+        frame: WindowFrame,
+        outcome: PresentOutcome,
+        recorded: Option<RasterCounters>,
+    ) -> Self {
+        match frame {
+            WindowFrame::Lent => Self::Withheld,
+            WindowFrame::Managed if !outcome.delivers_counters() => Self::Withheld,
+            WindowFrame::Managed => recorded.map_or(Self::Empty, Self::Committed),
+        }
+    }
+}
 
 /// Counts of a painter's context-wide work.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -97,5 +142,123 @@ impl PainterReports {
         // next report.
         self.reported = self.totals;
         recorded
+    }
+
+    /// The counters a window frame hands the executor, as `decided`: none
+    /// for a withheld report, zero for an empty one (the baseline stays),
+    /// and for a committed frame its report, which moves the baseline.
+    pub(crate) fn deliver(
+        &mut self,
+        painter: &mut FramePainter,
+        decided: WindowReport,
+    ) -> Option<RasterCounters> {
+        match decided {
+            WindowReport::Withheld => None,
+            WindowReport::Empty => Some(RasterCounters::default()),
+            WindowReport::Committed(recorded) => Some(self.report(painter, recorded)),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use flui_foundation::RasterCounters;
+
+    use super::{WindowFrame, WindowReport};
+    use crate::executor::PresentOutcome;
+
+    /// Every frame kind, outcome and committed-or-not pass: only a delivered
+    /// frame of the window reports, a committed one with what it did and a
+    /// skipped one empty; a lent scene and an undelivered frame withhold.
+    ///
+    /// Red-check: drop the `delivers_counters` arm and the `NotShown` rows
+    /// report; report a lent scene and its rows do; map a frame with no
+    /// committed pass to `Committed` and the skipped rows move the baseline.
+    #[test]
+    fn a_window_frame_reports_only_when_its_counters_are_delivered() {
+        let mut recorded = RasterCounters::default();
+        recorded.nodes_entered = 3;
+        let committed = WindowReport::Committed(recorded);
+        let rows = [
+            (
+                WindowFrame::Managed,
+                PresentOutcome::Presented,
+                Some(recorded),
+                committed,
+            ),
+            (
+                WindowFrame::Managed,
+                PresentOutcome::Presented,
+                None,
+                WindowReport::Empty,
+            ),
+            (
+                WindowFrame::Managed,
+                PresentOutcome::NoDamage,
+                Some(recorded),
+                committed,
+            ),
+            (
+                WindowFrame::Managed,
+                PresentOutcome::NoDamage,
+                None,
+                WindowReport::Empty,
+            ),
+            (
+                WindowFrame::Managed,
+                PresentOutcome::NotShown,
+                Some(recorded),
+                WindowReport::Withheld,
+            ),
+            (
+                WindowFrame::Managed,
+                PresentOutcome::NotShown,
+                None,
+                WindowReport::Withheld,
+            ),
+            (
+                WindowFrame::Lent,
+                PresentOutcome::Presented,
+                Some(recorded),
+                WindowReport::Withheld,
+            ),
+            (
+                WindowFrame::Lent,
+                PresentOutcome::Presented,
+                None,
+                WindowReport::Withheld,
+            ),
+            (
+                WindowFrame::Lent,
+                PresentOutcome::NoDamage,
+                Some(recorded),
+                WindowReport::Withheld,
+            ),
+            (
+                WindowFrame::Lent,
+                PresentOutcome::NoDamage,
+                None,
+                WindowReport::Withheld,
+            ),
+            (
+                WindowFrame::Lent,
+                PresentOutcome::NotShown,
+                Some(recorded),
+                WindowReport::Withheld,
+            ),
+            (
+                WindowFrame::Lent,
+                PresentOutcome::NotShown,
+                None,
+                WindowReport::Withheld,
+            ),
+        ];
+        for (frame, outcome, passes, expected) in rows {
+            assert_eq!(
+                WindowReport::of(frame, outcome, passes),
+                expected,
+                "{frame:?} {outcome:?} {passes:?}"
+            );
+        }
     }
 }

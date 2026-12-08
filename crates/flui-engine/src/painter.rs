@@ -482,6 +482,20 @@ impl FramePainter {
         self.resources.transient_scratch_bytes()
     }
 
+    /// Leaves a filter transient and a clip mask held, as a frame that
+    /// unwound between taking them from the layer texture pool and handing
+    /// them back does.
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) fn hold_frame_textures(&mut self) {
+        self.resources.hold_filter_transient();
+        let mask = self.resources.layer_texture_pool_mut().acquire(
+            32,
+            32,
+            wgpu::TextureFormat::Rgba8Unorm,
+        );
+        self.replay.hold_clip_mask(mask);
+    }
+
     /// Current `(glyph_atlas, texture_atlas)` occupancy in permille (`0..=1000`).
     #[must_use]
     pub(crate) fn atlas_occupancies_permille(&self) -> (u16, u16) {

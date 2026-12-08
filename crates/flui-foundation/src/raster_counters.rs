@@ -31,22 +31,6 @@ pub struct GpuWork {
 }
 
 impl GpuWork {
-    /// Zero GPU work across every counter.
-    pub const ZERO: Self = Self {
-        render_passes: 0,
-        pipeline_binds: 0,
-        bind_group_binds: 0,
-        draws: 0,
-        texture_copies: 0,
-        clip_masks: 0,
-    };
-
-    /// Zero GPU work across every counter.
-    #[must_use]
-    pub const fn new() -> Self {
-        Self::ZERO
-    }
-
     /// Sets [`Self::render_passes`].
     #[must_use]
     pub const fn render_passes(mut self, count: u64) -> Self {
@@ -134,17 +118,21 @@ pub struct RasterCounters {
     pub recording_cache_hits: u64,
     /// The recordings that left the painter's cache (evicted over its budget,
     /// replaced, dropped with their node or chunk slot, or dropped with a
-    /// resource epoch): context-wide work since the previous committed report
-    /// on this GPU context, from any window. A frame that fails or a scene
-    /// drawn outside a frame adds to the next report.
+    /// resource epoch): context-wide work since the previous report the
+    /// executor delivered on a settlement of this GPU context, from any
+    /// window. A frame that fails, is skipped or is not shown, and a scene
+    /// drawn outside a frame, add to the next report; a settlement its window
+    /// never reads (the window closed first) loses the work it carried.
     pub recording_cache_evictions: u64,
     /// The bytes the cache held once the frame's recording settled: a level,
     /// not a count, so adding two counts keeps the larger.
     pub recording_cache_bytes: u64,
     /// Render pipelines compiled synchronously on the frame path (`0` when
     /// every pipeline was warmed ahead): context-wide work since the previous
-    /// committed report on this GPU context, from any window. A frame that
-    /// fails or a scene drawn outside a frame adds to the next report.
+    /// report the executor delivered on a settlement of this GPU context,
+    /// from any window. A frame that fails, is skipped or is not shown, and a
+    /// scene drawn outside a frame, add to the next report; a settlement its
+    /// window never reads (the window closed first) loses the work it carried.
     pub pipeline_builds: u32,
     /// Peak page occupancy of the glyph atlas at frame end, in permille
     /// (`0..=1000`).
@@ -160,31 +148,6 @@ pub struct RasterCounters {
     pub raster_cpu_us: u64,
     /// What the frame's encoding asked of the GPU.
     pub gpu: GpuWork,
-}
-
-impl RasterCounters {
-    /// Zero raster counters across every field.
-    pub const ZERO: Self = Self {
-        nodes_entered: 0,
-        cull_tests: 0,
-        chunks_recorded: 0,
-        region_passes: 0,
-        recording_cache_hits: 0,
-        recording_cache_evictions: 0,
-        recording_cache_bytes: 0,
-        pipeline_builds: 0,
-        glyph_atlas_occupancy_permille: 0,
-        texture_atlas_occupancy_permille: 0,
-        inbox_wait_us: 0,
-        raster_cpu_us: 0,
-        gpu: GpuWork::ZERO,
-    };
-
-    /// Zero raster counters across every field.
-    #[must_use]
-    pub const fn new() -> Self {
-        Self::ZERO
-    }
 }
 
 impl core::ops::AddAssign for RasterCounters {

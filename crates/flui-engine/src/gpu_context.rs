@@ -35,7 +35,7 @@ use crate::{
     error::{Error, Result},
     executor::PresentOutcome,
     executor::{DeviceRequestId, DeviceWaker, RasterBackend, SlotConfig, SlotId, SlotTarget},
-    frame::painter_reports::PainterReports,
+    frame::painter_reports::{PainterReports, WindowFrame, WindowReport},
     layers::dispatcher::LayerDispatcher,
     painter::FramePainter,
     pipelines::PipelineDevice,
@@ -1258,7 +1258,7 @@ impl GpuContext {
         let rendered = caught.contain(|| {
             painter.resize(size.0, size.1);
             let gpu = slot_device(adapter, domain);
-            match draw {
+            let (drawn, rendered) = match draw {
                 WindowDraw::Frame { damage, frame } => {
                     let mut timer = frame_timer(gpu_timers, slot, domain);
                     let rendered = window.render(
@@ -1274,28 +1274,19 @@ impl GpuContext {
                     if let Some(timer) = timer {
                         timer.collect();
                     }
-                    // A report moves the baseline, so one is made only for a
-                    // frame whose counters the executor delivers: a frame of
-                    // which a pass committed reports the painter's work since
-                    // the previous report, a skipped one only that it drew
-                    // nothing. A frame that failed, or whose re-present was
-                    // not shown, reports nothing, and its work waits.
-                    rendered.map(|outcome| {
-                        let report = outcome.delivers_counters().then(|| {
-                            window.counters().map_or_else(
-                                crate::frame::protocol::RasterCounters::default,
-                                |recorded| painter_reports.report(&mut painter, recorded),
-                            )
-                        });
-                        (outcome, report)
-                    })
+                    (WindowFrame::Managed, rendered)
                 }
-                // A lent scene has no report of its own: the painter's work it
-                // did is in the context's next committed report.
-                WindowDraw::Immediate { font_reset } => window
-                    .render_immediate(&gpu, &mut painter, &mut blit, scene, font_reset)
-                    .map(|outcome| (outcome, None)),
-            }
+                WindowDraw::Immediate { font_reset } => (
+                    WindowFrame::Lent,
+                    window.render_immediate(&gpu, &mut painter, &mut blit, scene, font_reset),
+                ),
+            };
+            // What the frame reports is `WindowReport::of`'s to decide; a
+            // frame that failed reports nothing, and its work waits.
+            rendered.map(|outcome| {
+                let decided = WindowReport::of(drawn, outcome, window.counters());
+                (outcome, painter_reports.deliver(&mut painter, decided))
+            })
         });
         self.blit = Some(blit);
         self.take_back_textures(slot, &mut painter, own_textures);

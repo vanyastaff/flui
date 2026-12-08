@@ -3200,13 +3200,15 @@ fn a_windows_sink_hands_back_the_gpu_times_of_its_frames() {
 
 /// Raster counters with distinct non-zero counts and no timings.
 fn distinct_counters() -> flui_foundation::RasterCounters {
-    let mut counters = flui_foundation::RasterCounters::new();
+    let mut counters = flui_foundation::RasterCounters::default();
     counters.nodes_entered = 1;
     counters.cull_tests = 2;
     counters.chunks_recorded = 3;
     counters.recording_cache_hits = 4;
     counters.pipeline_builds = 5;
-    counters.gpu = flui_foundation::GpuWork::new().render_passes(7).draws(8);
+    counters.gpu = flui_foundation::GpuWork::default()
+        .render_passes(7)
+        .draws(8);
     counters
 }
 

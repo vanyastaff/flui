@@ -1568,7 +1568,7 @@ fn a_frame_counts_the_gpu_work_it_encodes() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
         return;
     };
-    let one_run = GpuWork::new()
+    let one_run = GpuWork::default()
         .render_passes(1)
         .pipeline_binds(1)
         .bind_group_binds(1)
@@ -1992,7 +1992,7 @@ fn rows_of_background_and_label_bind_a_pipeline_per_run() {
     assert_eq!(capture.last_plan(), Some(FramePlan::Direct));
     assert_eq!(
         capture.counters().gpu,
-        GpuWork::new()
+        GpuWork::default()
             .render_passes(1)
             .pipeline_binds(2)
             .bind_group_binds(2)

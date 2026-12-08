@@ -87,7 +87,7 @@ fn analytic_sdf_lines_render_butt_square_round_caps_and_anisotropic_hairlines() 
 
     assert_eq!(
         capture.counters().gpu,
-        GpuWork::new()
+        GpuWork::default()
             .render_passes(1)
             .pipeline_binds(1)
             .bind_group_binds(1)

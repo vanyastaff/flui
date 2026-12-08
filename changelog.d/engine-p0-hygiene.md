@@ -6,9 +6,9 @@
   glyph and texture atlas occupancy, the frame's inbox wait and raster CPU time, and the render
   passes, binds, draws, texture copies and clip masks it encoded. Summing two adds each count and
   keeps the higher of each level. The pipelines built and the recordings evicted are the GPU
-  context's work since its previous committed report, from any window: a frame that fails or a
-  scene drawn outside a frame adds to the next report, and a frame presented again after a
-  suboptimal present reports both passes.
+  context's work since its previous delivered report, from any window: a frame that fails, is
+  skipped or is not shown, or a scene drawn outside a frame, adds to the next report, and a frame
+  presented again after a suboptimal present reports both passes.
 - **`flui-runtime`**: `FrameSettlement::counters` carries the raster counters a queued frame
   settled with, `FrameSink::take_raster_counters` hands over those of a frame the sink presented
   inline, and `UiRuntime::latest_frame_snapshot` reads a presentation's newest recorded frame. The

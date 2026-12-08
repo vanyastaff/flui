@@ -562,6 +562,16 @@ impl GpuResources {
         self.scene3d.reclaim(level);
     }
 
+    /// Holds a texture of the layer pool as a filter transient, as a filter
+    /// pass that unwound before its release leaves it.
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) fn hold_filter_transient(&mut self) {
+        let texture = self
+            .layer_texture_pool
+            .acquire(32, 32, wgpu::TextureFormat::Rgba8Unorm);
+        self.filter_transients.hold(texture);
+    }
+
     /// Idle bytes of the pooled offscreen textures and capacity bytes of the
     /// vertex/index buffer pool, apart: `(textures, buffers)`.
     #[cfg(all(test, feature = "testing"))]

@@ -82,7 +82,7 @@ fn inset_box_shadow_renders_per_corner_rotated_and_bordered_in_single_pass() {
         .expect("render single-pass inset shadow");
     assert_eq!(
         sp_capture.counters().gpu,
-        GpuWork::new()
+        GpuWork::default()
             .render_passes(1)
             .pipeline_binds(2)
             .bind_group_binds(1)
@@ -316,7 +316,7 @@ fn inset_box_shadow_renders_per_corner_rotated_and_bordered_in_single_pass() {
     let drop_bytes = cap3.read_rgba().expect("read analytic drop shadows");
     assert_eq!(
         cap3.counters().gpu,
-        GpuWork::new()
+        GpuWork::default()
             .render_passes(1)
             .pipeline_binds(1)
             .bind_group_binds(1)

@@ -494,7 +494,7 @@ mod tests {
         // Every field non-zero and distinct, so a sum that drops or swaps one
         // shows in it.
         let raster = |base: u64| {
-            let mut counters = RasterCounters::new();
+            let mut counters = RasterCounters::default();
             counters.nodes_entered = base + 1;
             counters.cull_tests = base + 2;
             counters.chunks_recorded = base + 3;
@@ -509,7 +509,7 @@ mod tests {
                 u16::try_from(base + 10).expect("a small test count");
             counters.inbox_wait_us = base + 11;
             counters.raster_cpu_us = base + 12;
-            counters.gpu = GpuWork::new()
+            counters.gpu = GpuWork::default()
                 .render_passes(base + 13)
                 .pipeline_binds(base + 14)
                 .bind_group_binds(base + 15)
@@ -541,7 +541,7 @@ mod tests {
             ..FrameReport::default()
         };
         first += &second;
-        let mut expected = RasterCounters::new();
+        let mut expected = RasterCounters::default();
         expected.nodes_entered = 101 + 1;
         expected.cull_tests = 102 + 2;
         expected.chunks_recorded = 103 + 3;
@@ -554,7 +554,7 @@ mod tests {
         expected.texture_atlas_occupancy_permille = 110;
         expected.inbox_wait_us = 111 + 11;
         expected.raster_cpu_us = 112 + 12;
-        expected.gpu = GpuWork::new()
+        expected.gpu = GpuWork::default()
             .render_passes(113 + 13)
             .pipeline_binds(114 + 14)
             .bind_group_binds(115 + 15)

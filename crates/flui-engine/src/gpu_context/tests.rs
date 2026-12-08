@@ -2875,3 +2875,110 @@ fn a_rebuilt_devices_first_report_counts_none_of_the_lost_devices_work() {
         "the new device's first frame reports what the first frame of a device compiles"
     );
 }
+
+/// The pipelines a set of another format compiled reach the next report,
+/// whichever format it draws: a frame of the second format compiles a
+/// program and fails, and the next frame of the first format, drawing with
+/// the first format's set, reports the build.
+///
+/// Red-check: make `PipelineLibrary::take_pipeline_builds` take only the
+/// current set's count and the first format's report counts no build.
+#[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
+#[test]
+fn a_report_carries_the_builds_of_every_formats_pipeline_set() {
+    use crate::executor::{RasterBackend, SlotMint};
+
+    let Some(mut context) = context_or_skip() else {
+        return;
+    };
+    let mut mint = SlotMint::default();
+    let rgba = mint.mint().expect("a slot id");
+    let bgra = mint.mint().expect("a slot id");
+    let full = || DamageRegion::Full(flui_layer::FullReason::FirstFrame);
+    context
+        .attach_offscreen(rgba, (32, 16), wgpu::TextureFormat::Rgba8Unorm)
+        .expect("the first slot attaches");
+    context
+        .attach_offscreen(bgra, (32, 16), wgpu::TextureFormat::Bgra8Unorm)
+        .expect("the second slot attaches");
+    for slot in [rgba, rgba, bgra, rgba] {
+        context
+            .render(slot, drawn_frame(), &square_and_glyph(), full())
+            .expect("the slot draws");
+    }
+    assert_eq!(
+        context.slot_counters(rgba).pipeline_builds,
+        0,
+        "a frame of a scene drawn before compiles nothing"
+    );
+
+    context.fail_next_frame();
+    assert!(
+        context
+            .render(bgra, drawn_frame(), &fragment_scene(), full())
+            .is_err(),
+        "the second format's frame fails after it compiled"
+    );
+    context
+        .render(rgba, drawn_frame(), &square_and_glyph(), full())
+        .expect("the first slot draws");
+    assert!(
+        context.slot_counters(rgba).pipeline_builds >= 1,
+        "the first format's report carries the second format's build"
+    );
+}
+
+/// A reclaim hands the filter transients and clip masks a frame left held
+/// back to the layer texture pool before it trims the pool, so the pool ends
+/// empty: on a critical reclaim and on the one when every slot is hidden.
+///
+/// Red-check: trim the layer texture pool before `reclaim_auxiliary` and
+/// `GpuReplay::reclaim` in `FramePainter::reclaim` and the critical case
+/// keeps idle textures; do so in `reclaim_transient_pools` and the hidden
+/// case does.
+#[cfg(feature = "testing")]
+#[test]
+fn a_reclaim_empties_the_layer_pool_of_the_textures_a_frame_left_held() {
+    use flui_foundation::memory::MemoryPressureLevel;
+
+    use crate::executor::{RasterBackend, SlotMint, SlotVisibility};
+
+    let Some(mut context) = context_or_skip() else {
+        return;
+    };
+    let mut mint = SlotMint::default();
+    let slot = mint.mint().expect("a slot id");
+    context
+        .attach_offscreen(slot, (64, 64), wgpu::TextureFormat::Rgba8Unorm)
+        .expect("the slot attaches");
+
+    render_opacity_over_text(&mut context, slot);
+    context
+        .painter
+        .as_mut()
+        .expect("the frame built the painter")
+        .hold_frame_textures();
+    RasterBackend::reclaim(&mut context, MemoryPressureLevel::Critical);
+    assert_eq!(
+        context
+            .transient_scratch_bytes()
+            .map(|(textures, _)| textures),
+        Some(0),
+        "a critical reclaim leaves no idle texture"
+    );
+
+    render_opacity_over_text(&mut context, slot);
+    context
+        .painter
+        .as_mut()
+        .expect("the painter is kept")
+        .hold_frame_textures();
+    context.set_visibility(slot, SlotVisibility::Hidden);
+    assert_eq!(
+        context
+            .transient_scratch_bytes()
+            .map(|(textures, _)| textures),
+        Some(0),
+        "hiding every slot leaves no idle texture"
+    );
+}

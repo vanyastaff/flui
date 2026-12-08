@@ -48,7 +48,7 @@ fn rsuperellipse_sdf_matches_cpu_path_and_handles_anisotropic_normals_and_tiny_r
     let rse_bytes = capture.read_rgba().expect("read squircles rgba");
     assert_eq!(
         capture.counters().gpu,
-        GpuWork::new()
+        GpuWork::default()
             .render_passes(1)
             .pipeline_binds(1)
             .bind_group_binds(1)

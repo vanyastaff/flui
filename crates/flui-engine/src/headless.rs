@@ -881,7 +881,7 @@ impl RetainedCapture {
         let result =
             self.render_with_fonts(scene, crate::frame::protocol::FontSource::Ordinary, false);
         self.frame.end_unmanaged();
-        self.show_lent_frame();
+        self.report_frame(crate::frame::painter_reports::WindowFrame::Lent, &result);
         result
     }
 
@@ -899,7 +899,7 @@ impl RetainedCapture {
             reset_fonts,
         );
         self.frame.end_unmanaged();
-        self.show_lent_frame();
+        self.report_frame(crate::frame::painter_reports::WindowFrame::Lent, &result);
         result
     }
 
@@ -914,7 +914,10 @@ impl RetainedCapture {
             crate::frame::protocol::FontSource::Plugin,
             reset_fonts,
         );
-        self.report_frame(&rendered);
+        self.report_frame(
+            crate::frame::painter_reports::WindowFrame::Managed,
+            &rendered,
+        );
         rendered
     }
 
@@ -932,26 +935,24 @@ impl RetainedCapture {
         self.render_frame_inner(scene)
     }
 
-    /// The report of the frame just run, as `GpuContext::draw_window` makes
-    /// a window frame's: only a frame whose counters the executor delivers
-    /// reports, the painter's work since the previous report when a pass of
-    /// it committed; any other frame reports nothing and leaves its work for
-    /// the next report.
-    fn report_frame(&mut self, rendered: &Result<crate::executor::PresentOutcome, Error>) {
-        let delivered = rendered
+    /// The report of the frame just run, decided as `GpuContext::draw_window`
+    /// decides a window frame's (`WindowReport::of`); a frame that failed, a
+    /// withheld report included, shows zero.
+    fn report_frame(
+        &mut self,
+        drawn: crate::frame::painter_reports::WindowFrame,
+        rendered: &Result<crate::executor::PresentOutcome, Error>,
+    ) {
+        let counters = self.frame.counters();
+        self.report = rendered
             .as_ref()
-            .is_ok_and(|outcome| outcome.delivers_counters());
-        self.report = match self.frame.counters() {
-            Some(recorded) if delivered => self.reports.report(&mut self.painter, recorded),
-            _ => crate::frame::protocol::RasterCounters::default(),
-        };
-    }
-
-    /// A lent scene has no report: [`Self::counters`] shows what its walk,
-    /// recording and encoding did, and the painter's work it did is in the
-    /// next report.
-    fn show_lent_frame(&mut self) {
-        self.report = self.frame.counters().unwrap_or_default();
+            .ok()
+            .and_then(|&outcome| {
+                let decided =
+                    crate::frame::painter_reports::WindowReport::of(drawn, outcome, counters);
+                self.reports.deliver(&mut self.painter, decided)
+            })
+            .unwrap_or_default();
     }
 
     /// Makes the next frame present twice, as a window slot presents a frame
@@ -1122,7 +1123,10 @@ impl RetainedCapture {
     ) -> Result<crate::executor::PresentOutcome, Error> {
         let rendered =
             self.render_with_fonts(scene, crate::frame::protocol::FontSource::Ordinary, false);
-        self.report_frame(&rendered);
+        self.report_frame(
+            crate::frame::painter_reports::WindowFrame::Managed,
+            &rendered,
+        );
         rendered
     }
 
@@ -1144,8 +1148,8 @@ impl RetainedCapture {
 
     /// The last frame's report: what its passes' walk, recording and
     /// encoding did, with the painter's work since the previous report; zero
-    /// for a skipped or failed frame. After a lent scene, what its walk,
-    /// recording and encoding did alone.
+    /// for a skipped, failed or not-shown frame and after a lent scene, which
+    /// leave the painter's work to the next report.
     pub(crate) fn counters(&self) -> crate::frame::protocol::RasterCounters {
         self.report
     }

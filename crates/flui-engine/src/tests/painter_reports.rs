@@ -112,9 +112,8 @@ fn draw(capture: &mut RetainedCapture, scene: &Scene) {
 /// A scene lent outside the presentation's frames has no report: the
 /// pipeline it compiled is reported by the next frame that reports, once.
 ///
-/// Red-check: report the lent frame in `RetainedCapture::render_unmanaged`
-/// (`report_frame` in place of `show_lent_frame`) and the next frame
-/// reports no build.
+/// Red-check: let `WindowReport::of` report a lent scene as `Managed` and
+/// the next frame reports no build.
 #[test]
 fn a_lent_scenes_pipeline_builds_reach_the_next_report() {
     let Some((mut capture, plain)) = warm_capture() else {
@@ -246,9 +245,9 @@ fn a_frame_presented_twice_reports_both_passes() {
 ///
 /// A headless capture has no surface to refuse a texture, so the second
 /// pass is ended not shown by `RetainedCapture::present_again_next_frame`
-/// with `SecondPass::NotShown`; the capture asks
-/// `PresentOutcome::delivers_counters`, the one condition the executor and
-/// `GpuContext::draw_window` ask too.
+/// with `SecondPass::NotShown`; the capture decides its report by
+/// `WindowReport::of`, which `GpuContext::draw_window` calls, over
+/// `PresentOutcome::delivers_counters`, which the executor asks.
 ///
 /// Red-check: let `PresentOutcome::delivers_counters` answer `true` for
 /// `NotShown` and the next report counts no build.
@@ -276,5 +275,48 @@ fn a_frame_not_shown_after_its_first_pass_leaves_its_work_to_the_next_report() {
     assert!(
         counters.pipeline_builds >= 1,
         "the next delivered report carries the build: {counters:?}"
+    );
+}
+
+/// A skipped frame (no damage owed) reports that it drew nothing and leaves
+/// the painter's work to the next report: a reclaim that evicted the kept
+/// recording between two frames is counted by the next frame that draws.
+///
+/// Red-check: let `WindowReport::of` map a delivered frame with no committed
+/// pass to `Committed` and the skipped frame reports the eviction.
+#[test]
+fn a_skipped_frame_leaves_the_painters_work_to_the_next_report() {
+    use flui_foundation::memory::MemoryPressureLevel;
+
+    let Some((mut capture, plain)) = warm_capture() else {
+        return;
+    };
+    let mut owner = SceneOwner::new();
+    let kept = chunk_version(&mut owner, &Paint::fill(Color::RED));
+    for _ in 0..crate::record::cache::admission::DRAWS_TO_ADMIT {
+        draw(&mut capture, &kept);
+    }
+    assert_eq!(
+        capture.recording_cache_work().0,
+        1,
+        "the chunk's recording is kept"
+    );
+    capture.reclaim(MemoryPressureLevel::Critical);
+
+    assert_eq!(
+        capture.render_scene(&kept).expect("the frame renders"),
+        crate::executor::PresentOutcome::NoDamage,
+        "nothing is owed"
+    );
+    assert_eq!(
+        capture.counters(),
+        flui_foundation::RasterCounters::default(),
+        "a skipped frame reports that it drew nothing"
+    );
+    draw(&mut capture, &plain);
+    assert_eq!(
+        capture.counters().recording_cache_evictions,
+        1,
+        "the next frame that draws reports the reclaim's eviction"
     );
 }
