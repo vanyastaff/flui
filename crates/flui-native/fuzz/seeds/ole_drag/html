@@ -1,0 +1,8 @@
+Version:0.9
+StartHTML:0000000105
+EndHTML:0000000198
+StartFragment:0000000139
+EndFragment:0000000164
+<html><body>
+<!--StartFragment--><p>a <b>bold</b> word</p><!--EndFragment-->
+</body></html>

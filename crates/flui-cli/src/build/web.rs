@@ -1,8 +1,10 @@
 //! Web builds: the project's `fn main` binary compiled for
 //! `wasm32-unknown-unknown`, then `wasm-bindgen --target web` turning the
-//! `.wasm` into `pkg/app.js` + `pkg/app_bg.wasm`, the pair the page the
-//! build writes (`web_page`) imports. `run_app` dispatches to the web runner
-//! on wasm32, so a generated project needs no web-specific entry point.
+//! `.wasm` into `app.js` + `app_bg.wasm`, which with the bootstrap module and
+//! the stylesheet form the content-addressed bundle `pkg/<hash>/`
+//! (`web_bundle`) that the page the build writes (`web_page`) loads.
+//! `run_app` dispatches to the web runner on wasm32, so a generated project
+//! needs no web-specific entry point.
 //!
 //! `wasm-bindgen` on `PATH` must match the `wasm-bindgen` crate the project
 //! resolves to; the mismatch error the tool prints otherwise names neither
@@ -14,11 +16,11 @@ use tokio::process::Command;
 use crate::build::error::{BuildError, BuildResult};
 use crate::build::platform::{BuildArtifacts, BuilderContext, FinalArtifacts};
 use crate::build::util::{cargo, process};
-use crate::build::web_page;
+use crate::build::{web_bundle, web_page};
 use crate::proc::{PROBE_TIMEOUT, probe_stdout};
+use web_page::OUT_NAME;
 
 const WASM_TARGET: &str = "wasm32-unknown-unknown";
-use web_page::{OUT_NAME, PKG_DIR};
 
 /// Builder for the web platform.
 #[derive(Debug)]
@@ -92,9 +94,10 @@ impl WebBuilder {
         })
     }
 
-    /// `wasm-bindgen` into `<output>/pkg`; beside it the page (generated, or
-    /// the project's template, [`page_source`]), its bootstrap module and its
-    /// stylesheet; the project's `platforms/web/manifest.json` and icons
+    /// `wasm-bindgen`, its bootstrap module and its stylesheet sealed into
+    /// `<output>/pkg/<hash>/`; beside `pkg` the page (generated, or
+    /// the project's template, [`page_source`]), which names the bundle;
+    /// the project's `platforms/web/manifest.json` and icons
     /// copied, or a manifest made from `flui.toml` where the project keeps
     /// none. The output directory is the deliverable.
     pub(crate) async fn build_platform(
@@ -108,17 +111,18 @@ impl WebBuilder {
             .ok_or_else(|| BuildError::Other("the wasm build produced no artifact".into()))?;
         let dist = &ctx.output_dir;
         let assets = crate::build::assets::of_project(&self.workspace_root)?;
-        let pkg = dist.join(PKG_DIR);
-        std::fs::create_dir_all(&pkg)?;
+        let staging = web_bundle::staging(dist)?;
 
         process::run(
             Command::new("wasm-bindgen")
                 .args(["--target", "web", "--no-typescript", "--out-name", OUT_NAME])
                 .arg("--out-dir")
-                .arg(&pkg)
+                .arg(&staging)
                 .arg(wasm),
         )
         .await?;
+        std::fs::write(staging.join(web_page::BOOTSTRAP), web_page::bootstrap())?;
+        std::fs::write(staging.join(web_page::STYLESHEET), web_page::stylesheet())?;
 
         let page = web_platform_page(ctx)?;
         // The application's name: `flui.toml`'s, else the package compiled.
@@ -134,17 +138,20 @@ impl WebBuilder {
             .unwrap_or_else(|| "FLUI".to_owned());
         // The project's own files are where its `flui.toml` is.
         let project = page.project.as_deref().unwrap_or(&self.workspace_root);
-        let html = match page_source(project, page)? {
-            PageSource::Generated => web_page::render(&name, page),
-            PageSource::Template { path, text } => web_page::render_template(&text, &name, page)
-                .map_err(|error| {
+        let source = page_source(project, page)?;
+        // Sealed once every file of the bundle is written, and before the
+        // page that names it.
+        let bundle = web_bundle::seal(dist, &staging)?;
+        let html = match source {
+            PageSource::Generated => web_page::render(&name, page, &bundle),
+            PageSource::Template { path, text } => {
+                web_page::render_template(&text, &name, page, &bundle).map_err(|error| {
                     BuildError::invalid_config(path.display().to_string(), error.to_string())
-                })?,
+                })?
+            }
         };
         let index = dist.join("index.html");
         std::fs::write(&index, html)?;
-        std::fs::write(dist.join(web_page::BOOTSTRAP), web_page::bootstrap())?;
-        std::fs::write(dist.join(web_page::STYLESHEET), web_page::stylesheet())?;
 
         let web_dir = project.join("platforms").join("web");
         let manifest = web_dir.join(web_page::MANIFEST);
@@ -169,7 +176,11 @@ impl WebBuilder {
         }
         // Beside the page, where the page-relative URL reaches them (ADR-0384 §3).
         crate::build::assets::stage(&assets, dist)?;
-        let size_bytes = std::fs::read_dir(&pkg)?
+        // The earlier bundle goes only now, when everything the new page
+        // loads is written: a build that failed before here left the page it
+        // replaced whole.
+        web_bundle::prune(dist, &bundle)?;
+        let size_bytes = std::fs::read_dir(dist.join(bundle.as_str()))?
             .filter_map(Result::ok)
             .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "wasm"))
             .filter_map(|entry| entry.metadata().ok())
@@ -221,7 +232,7 @@ fn page_source(project: &Path, page: &web_page::WebPage) -> BuildResult<PageSour
         let text = std::fs::read_to_string(&path).map_err(|error| {
             BuildError::invalid_config("[web] page", format!("{}: {error}", path.display()))
         })?;
-        web_page::render_template(&text, "", page)
+        web_page::check_template(&text)
             .map_err(|error| BuildError::invalid_config("[web] page", error.to_string()))?;
         return Ok(PageSource::Template { path, text });
     }

@@ -241,6 +241,12 @@ impl Desktop {
 
 /// One motion through XTEST on `display` from a client other than the lane's.
 fn foreign_motion_on(display: &str) {
+    pointer_to(display, 7, 7);
+}
+
+/// Moves the pointer of `display` to `(x, y)` on its screen through XTEST, from a client other
+/// than the lane's.
+fn pointer_to(display: &str, x: i16, y: i16) {
     use x11rb::connection::Connection as _;
     use x11rb::protocol::xproto::ConnectionExt as _;
     use x11rb::protocol::xtest::ConnectionExt as _;
@@ -253,8 +259,8 @@ fn foreign_motion_on(display: &str) {
             0,
             x11rb::CURRENT_TIME,
             root,
-            7,
-            7,
+            x,
+            y,
             0,
         )
         .expect("request");
@@ -365,20 +371,8 @@ fn every_role_reads_back_as_its_at_spi_role() {
     assert_eq!(report.verdict(), Verdict::Pass, "{:#?}", failed(&report));
 }
 
-#[test]
-fn the_server_captures_the_apps_window_alone() {
-    let Some(desktop) = Desktop::start() else {
-        return;
-    };
-    let mut driver = desktop.session("controls");
-    shown(&mut driver);
-    let mut window = driver.main_window().expect("a window");
-    let placement = window.placement().expect("a placement");
-    // The semantics tree `shown` waits for is built before the first frame reaches the X server:
-    // on a software GPU (llvmpipe under Xvfb, as in CI) the surface's first present lands a while
-    // after the build, and a capture taken before it reads the window's background alone. So wait
-    // for the app to settle (no frame pending), then for the server's image to show what was drawn,
-    // within a deadline; past it, the last capture is what the assertion judges.
+/// Waits for the app to settle: no frame pending and none in flight.
+fn settle(window: &mut flui_driver::Window<'_>) {
     let settled = window
         .wait_until(
             flui_driver::protocol::wait::Condition::Settled,
@@ -390,25 +384,53 @@ fn the_server_captures_the_apps_window_alone() {
         WaitEnd::Satisfied,
         "the app settled: {settled:?}"
     );
-    let drawn = |capture: &flui_driver::pixels::Image| {
-        let first = capture.pixel(0, 0);
-        (0..capture.height())
-            .step_by(4)
-            .flat_map(|y| (0..capture.width()).step_by(4).map(move |x| (x, y)))
-            .any(|(x, y)| capture.pixel(x, y) != first)
-    };
-    let deadline = Instant::now() + Duration::from_secs(15);
-    let capture = loop {
+}
+
+/// Whether `capture` shows more than one flat colour, sampled every fourth pixel.
+fn drawn(capture: &flui_driver::pixels::Image) -> bool {
+    let first = capture.pixel(0, 0);
+    (0..capture.height())
+        .step_by(4)
+        .flat_map(|y| (0..capture.width()).step_by(4).map(move |x| (x, y)))
+        .any(|(x, y)| capture.pixel(x, y) != first)
+}
+
+/// The server's image of `window`, captured until `done` holds of it or `within` passed: the
+/// app's present reaches the server from its raster thread, after the frame that settled.
+fn capture_until(
+    window: &mut flui_driver::Window<'_>,
+    within: Duration,
+    done: impl Fn(&flui_driver::pixels::Image) -> bool,
+) -> flui_driver::pixels::Image {
+    let deadline = Instant::now() + within;
+    loop {
         let capture = window
             .capture(flui_driver::pixels::CaptureSource::Os)
             .expect("the server captures the window")
             .image()
             .clone();
-        if drawn(&capture) || Instant::now() >= deadline {
+        if done(&capture) || Instant::now() >= deadline {
             break capture;
         }
         std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+#[test]
+fn the_server_captures_the_apps_window_alone() {
+    let Some(desktop) = Desktop::start() else {
+        return;
     };
+    let mut driver = desktop.session("controls");
+    shown(&mut driver);
+    let mut window = driver.main_window().expect("a window");
+    let placement = window.placement().expect("a placement");
+    // The app maps its window after the first frame presented, and X keeps nothing a client drew
+    // into a window that was not mapped: the map's `Expose` asks for the frame that draws the
+    // window in full. The present of that frame reaches the server from the app's raster thread,
+    // after the settled answer, so the image is read again until it shows what was drawn.
+    settle(&mut window);
+    let capture = capture_until(&mut window, Duration::from_secs(5), drawn);
     let device = |logical: f64| (logical * placement.scale).round() as u32;
     assert_eq!(
         (capture.width(), capture.height()),
@@ -417,7 +439,102 @@ fn the_server_captures_the_apps_window_alone() {
     );
     assert!(
         drawn(&capture),
-        "the app drew its controls, not one flat colour, within 15 s of settling"
+        "the app drew its controls, not one flat colour, within 5 s of settling"
+    );
+}
+
+/// What another window covered is drawn again once it goes: X keeps no copy of what the app drew
+/// there, and the window's `Expose` asks the app for a frame that draws all of it, though nothing
+/// in the app changed.
+#[test]
+fn the_app_draws_again_what_another_window_uncovers() {
+    use x11rb::connection::Connection as _;
+    use x11rb::protocol::xproto::{ConnectionExt as _, CreateWindowAux, MapState, WindowClass};
+    // Drawn by nothing in the scenario app.
+    const COVER: [u8; 4] = [255, 0, 255, 255];
+    let Some(desktop) = Desktop::start() else {
+        return;
+    };
+    let mut driver = desktop.session("controls");
+    shown(&mut driver);
+    let mut window = driver.main_window().expect("a window");
+    // The pointer off the window and the cover, so no hover gives the app a repaint of its own.
+    pointer_to(&desktop.display, 1279, 1023);
+    settle(&mut window);
+    assert!(
+        drawn(&capture_until(&mut window, Duration::from_secs(5), drawn)),
+        "the app drew its controls"
+    );
+    let (server, screen) = x11rb::rust_connection::RustConnection::connect(Some(&desktop.display))
+        .expect("the X server answers");
+    let root = &server.setup().roots[screen];
+    // The app's window is the one top-level window shown on this server, which no window manager
+    // reparents.
+    let shown_windows: Vec<_> = server
+        .query_tree(root.root)
+        .expect("request")
+        .reply()
+        .expect("the tree")
+        .children
+        .into_iter()
+        .filter(|&child| {
+            server
+                .get_window_attributes(child)
+                .expect("request")
+                .reply()
+                .is_ok_and(|attributes| attributes.map_state == MapState::VIEWABLE)
+        })
+        .collect();
+    let [app] = shown_windows[..] else {
+        panic!("one window shown on the server: {shown_windows:?}");
+    };
+    let at = server
+        .get_geometry(app)
+        .expect("request")
+        .reply()
+        .expect("the window's geometry");
+
+    // Over the window's left half only: a window covered whole reads occluded, and the frame it
+    // takes when it is seen again draws it in full whatever this test is about.
+    let cover = server.generate_id().expect("an id");
+    server
+        .create_window(
+            root.root_depth,
+            cover,
+            root.root,
+            at.x,
+            at.y,
+            at.width / 2,
+            at.height,
+            0,
+            WindowClass::INPUT_OUTPUT,
+            0,
+            &CreateWindowAux::new()
+                .override_redirect(1)
+                .background_pixel(0x00ff_00ff),
+        )
+        .expect("request");
+    server.map_window(cover).expect("request");
+    server.destroy_window(cover).expect("request");
+    server
+        .get_input_focus()
+        .expect("request")
+        .reply()
+        .expect("a round trip");
+
+    let shows_cover = |capture: &flui_driver::pixels::Image| {
+        (0..capture.height())
+            .step_by(4)
+            .flat_map(|y| (0..capture.width()).step_by(4).map(move |x| (x, y)))
+            .any(|(x, y)| capture.pixel(x, y) == Some(COVER))
+    };
+    settle(&mut window);
+    let capture = capture_until(&mut window, Duration::from_secs(5), |capture| {
+        !shows_cover(capture)
+    });
+    assert!(
+        !shows_cover(&capture),
+        "the app drew again what the cover left, within 5 s of settling"
     );
 }
 

@@ -394,6 +394,44 @@ fn create_project_default_template_is_counter() {
     assert!(project_dir.join("src").join("main.rs").exists());
 }
 
+/// Every project `flui create` writes carries its agent guide and skills; only an application,
+/// which `flui run --agent` serves, registers the `flui` MCP server.
+#[test]
+fn every_project_carries_its_agent_files() {
+    let tmp = TempDir::new().expect("temp dir");
+    for (name, flags, application) in [
+        ("app", &["--template", "counter"][..], true),
+        ("views", &["--lib"][..], false),
+    ] {
+        flui()
+            .args(["create", name, "--org", "com.test", "--no-check"])
+            .args(flags)
+            .arg("--path")
+            .arg(tmp.path())
+            .assert()
+            .success();
+        let project = tmp.path().join(name);
+        assert!(project.join("AGENTS.md").is_file(), "{name}: AGENTS.md");
+        assert_eq!(
+            std::fs::read_to_string(project.join("CLAUDE.md")).expect("CLAUDE.md"),
+            "@AGENTS.md\n",
+            "{name}"
+        );
+        let skills = project.join(".agents").join("skills");
+        assert!(
+            std::fs::read_dir(&skills)
+                .unwrap_or_else(|error| panic!("{name}: {}: {error}", skills.display()))
+                .filter_map(Result::ok)
+                .any(|entry| entry.path().join("SKILL.md").is_file()),
+            "{name}: a skill under .agents/skills"
+        );
+        assert_eq!(
+            project.join(".mcp.json").is_file(),
+            application,
+            "{name}: .mcp.json"
+        );
+    }
+}
 #[test]
 fn every_project_gives_rust_analyzer_a_target_directory_of_its_own() {
     let tmp = TempDir::new().expect("temp dir");

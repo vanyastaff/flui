@@ -27,7 +27,7 @@
   [ADR-0083](ADR-0083-one-frame-transaction-in-flui-runtime.md),
   [ADR-0086](ADR-0086-signal-writes-through-event-context.md),
   [ADR-0087](ADR-0087-raster-contract-and-cpu-backend.md),
-  [ADR-0092](ADR-0092-per-realm-text-over-parley.md),
+  [ADR-0416](ADR-0416-text-shapes-per-ui-runtime-over-parley-and-crosses-the-display-list-as-neutral-runs.md),
   [ADR-0097](ADR-0097-no-process-global-state-gate.md)
 - **Refs:** decisions D9 and D13 in the [decision index](https://github.com/vanyastaff/flui/blob/083b0f75da003030e908d107825e9f4db4e54437/design/decisions.md); target shape
   in [architecture](https://github.com/vanyastaff/flui/blob/083b0f75da003030e908d107825e9f4db4e54437/design/architecture.md)
@@ -182,7 +182,7 @@ first consumer (the external-content spike), not here.
 - No window's raster path holds a lock: the owner talks to the executor through its commands, and
   the inline platforms turn it on the owner thread (ADR-0305 §12).
 - Glyph rasterization moves to the raster thread, which needs a rasterizer that does not take the
-  shaping lock; [ADR-0092](ADR-0092-per-realm-text-over-parley.md) provides it.
+  shaping lock; [ADR-0416](ADR-0416-text-shapes-per-ui-runtime-over-parley-and-crosses-the-display-list-as-neutral-runs.md) §5 provides it.
 - [ADR-0067](ADR-0067-engine-owned-glyph-atlas.md)'s atlas moves from each painter to the
   `GpuContext`.
 

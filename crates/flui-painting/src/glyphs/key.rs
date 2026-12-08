@@ -1,5 +1,5 @@
 //! The glyph key: a face named by its font blob, not by a process-global
-//! database id (ADR-0092 §5).
+//! database id (ADR-0416 §5).
 
 use std::num::NonZeroU32;
 
@@ -146,7 +146,7 @@ impl Synthesis {
     pub const MAX_SKEW_DEGREES: u8 = 45;
 }
 
-/// Identifies one rasterized bitmap (ADR-0092 §5). Names no shaper and no
+/// Identifies one rasterized bitmap (ADR-0416 §5). Names no shaper and no
 /// process table.
 ///
 /// Two equal keys rasterize to equal bitmaps. There is no vertical bin: a

@@ -139,7 +139,7 @@ pub struct PipelineOwner {
     local_drained: Vec<super::local_invalidation::DrainedMarks>,
 
     /// The UI runtime's text context, lent to every measurement in this
-    /// pipeline's layout, paint, intrinsic and dry queries (ADR-0092 §10 step 3).
+    /// pipeline's layout, paint, intrinsic and dry queries (ADR-0416 §3).
     /// A constructor argument: no pipeline exists without one.
     text: crate::pipeline::TextContextHandle,
 

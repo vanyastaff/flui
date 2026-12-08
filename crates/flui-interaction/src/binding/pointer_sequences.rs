@@ -200,12 +200,16 @@ impl PointerSequences {
         self.routes.borrow().contains_key(&pointer)
     }
 
-    /// The sequence the contact admitted as `pointer` belongs to.
-    pub(super) fn sequence_of(&self, pointer: PointerId) -> Option<InputSequenceId> {
+    /// The sequence the contact admitted as `pointer` belongs to, and the
+    /// surface that admitted its Down.
+    pub(super) fn admission_of(
+        &self,
+        pointer: PointerId,
+    ) -> Option<(InputSequenceId, InputSurface)> {
         self.routes
             .borrow()
             .get(&pointer)
-            .map(|route| route.sequence.0)
+            .map(|route| (route.sequence.0, route.surface))
     }
 
     pub(super) fn is_current(&self, pointer: PointerId, sequence: PointerSequence) -> bool {

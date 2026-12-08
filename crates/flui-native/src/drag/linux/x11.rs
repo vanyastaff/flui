@@ -69,7 +69,7 @@ use std::time::Duration;
 
 use flui_foundation::DataTransferId;
 use flui_foundation::geometry::Point;
-use flui_foundation::panic::FirstPanic;
+use flui_foundation::panic::{FirstPanic, catch};
 use flui_platform::transfer::data::{
     DataTransferOffer, DragTransport, DropFeedback, RepresentationDescriptor, RepresentationIndex,
     TransferActions, TransferCompleter, TransferError, TransferLimits, TransferPayload,
@@ -1201,35 +1201,24 @@ impl X11Drag {
         if after.wake {
             (self.wake)();
         }
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "ADR-0287: a handler's panic still lets accepted requests be answered"
-        )]
-        let dispatched = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let dispatched = catch(|| {
             if let Some((target, event)) = after.dispatch {
                 target
                     .delivery
                     .dispatch_input(PlatformInput::DragDrop(event));
             }
-        }));
+        });
         // A request accepted before the handler failed is still answered,
         // each in its own containment: a waker that panics leaves the rest
         // answered, and the first failure goes on; a later one is discarded
         // under containment (ADR-0281 §2). The diagnostics go last, each
         // contained too: a subscriber is user code.
-        let mut failure = dispatched.err();
+        let mut failure = FirstPanic::new();
+        if let Err(dispatch) = dispatched {
+            failure.absorb(FirstPanic::from(dispatch));
+        }
         let mut contain = |step: &mut dyn FnMut()| {
-            #[expect(
-                clippy::disallowed_methods,
-                reason = "ADR-0287: a waker's panic leaves the remaining completions answered"
-            )]
-            if let Err(payload) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(step)) {
-                if failure.is_none() {
-                    failure = Some(payload);
-                } else {
-                    flui_foundation::panic::discard_payload(payload);
-                }
-            }
+            let _: Option<()> = failure.contain(step);
         };
         for (completer, result) in after.completions {
             let mut answer = Some((completer, result));
@@ -1245,7 +1234,7 @@ impl X11Drag {
         if let Err(error) = flushed {
             contain(&mut || tracing::debug!(%error, "cannot send the XDND transfer's requests"));
         }
-        failure.map_or(Ok(()), Err)
+        failure.into_payload().map_or(Ok(()), Err)
     }
 
     /// What the server names `atoms` that the transfer has not asked about

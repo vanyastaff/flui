@@ -360,10 +360,7 @@ impl WidgetsBinding {
     /// A panic during replay aborts the install: nothing is registered and
     /// the aborted install is logged (the observer proved untrustworthy
     /// before it was ever installed).
-    pub fn install_tree_observer(
-        &self,
-        observer: std::sync::Arc<dyn flui_foundation::observe::TreeObserver>,
-    ) {
+    pub fn install_tree_observer(&self, observer: Rc<dyn flui_foundation::observe::TreeObserver>) {
         let mut inner = self.inner.write();
         let mut caught = FirstPanic::new();
         if caught

@@ -379,7 +379,7 @@ One scope for the whole suite:
 `--workspace --exclude flui-native --lib --bins --tests
 --features flui/material,flui/cupertino,flui/native,flui/serde`, run as the stages
 below. Text-size tests measure on Parley because the default build does
-(ADR-0092 §10 step 4a); no feature selects another measurement.
+(ADR-0416 §1); no feature selects another measurement.
 Two choices in it:
 
 - **One feature slice.** The facade turns no catalog on by default, so both
@@ -719,12 +719,22 @@ property. A property test draws the bytes at random wherever its crate's
 tests run. A fuzz target hands the same bytes to libFuzzer, which keeps each
 input that reached new code and mutates it, so it gets past a header check
 or a method name that random bytes almost never satisfy. The property is one
-function under the crate's `tests/support/`, which both call.
+function, which both call: under the crate's `tests/support/` when the entry
+is public, and beside the parser when the entry is the crate's own, as
+flui-native's are. There the crate's `testing` feature exports each property
+for its target (`flui_native::testing::foreign_bytes`). Each of them builds
+on Linux, where the fuzz build runs: the Windows drag's pure part is built on
+every target with that feature, as its property test runs on every host.
 
 | Target | Entry | Property |
 |--------|-------|----------|
 | `image_decode` | `Image::decode` (flui-painting) | an image within `MAX_DECODED_IMAGE_BYTES` or a typed error, and no block the decode asks for larger than that limit |
 | `agent_wire` | a development agent's `Session::receive` (flui-runtime) | whole lines of the protocol; a line that names a request names one sent and not yet answered; never more lines written than received, events aside; nothing to a client whose first line is not a hello with the token |
+| `xim_wire` | the X11 input method client's `Message::decode` and its COMPOUND_TEXT reader (flui-native) | a message or a typed refusal, and text or none, with no panic |
+| `clipboard_text` | the Linux hosts' `TextForm::decode` of a selection's text (flui-native) | in every form, exactly the length `decoded_len` measured before decoding, the figure an oversized text is refused by |
+| `drag_offer` | the X11 and Wayland drags' `Kind::payload` (flui-native) | in every kind a drag's types offer, a payload of exactly the length `decoded_len` measured before making it |
+| `ole_drag` | the Windows drag's `decode` of each clipboard format and its identity reader, the pure part built on Linux too (flui-native) | a payload no larger than its bytes make, or `TransferError::Decode` |
+| `wayland_arrays` | the Wayland host's `ToplevelStates::decode` and `WmCapabilities::decode` (flui-native) | the whole values the array holds: a trailing partial value ignored, an unknown one skipped |
 
 A bound the parsed value cannot show, such as a decoder's working memory,
 is held by the property from the entry's own constant: both binaries of
@@ -733,7 +743,8 @@ largest block each thread asked for. The block is bounded, not the sum of
 the blocks live at once, as `MAX_DECODED_IMAGE_BYTES` states. The wire
 property is checked as the session writes, against what the client had sent
 by then; its run also caps a single allocation at 64 MiB, which a
-conversation of 2 KiB comes nowhere near.
+conversation of 2 KiB comes nowhere near, and so do the native hosts'
+parsers, which make at most a few times the 4 KiB they read.
 
 A target is an example of the crate it tests, `crates/<crate>/fuzz/<name>.rs`,
 so it builds from the workspace's lockfile, with the versions an application
@@ -790,8 +801,9 @@ A finding is fixed with a named case in the owning crate's tests that holds
 the input (as `a_header_past_the_limit_is_refused_before_decoding` holds its
 header), not with the raw file; a PNG's case restates the checksums the
 fuzzer left wrong, or the test's decoder refuses it before the defect. A new
-parser of foreign bytes adds its target as an example of its crate and a row
-of `fuzz.yml`'s matrix.
+parser of foreign bytes adds its target as an example of its crate, its seeds
+under `crates/<crate>/fuzz/seeds/<target>/` and a row of `fuzz.yml`'s
+matrix.
 
 ## Benchmarks
 
@@ -953,11 +965,13 @@ request whose change raises a window's cost runs the full lane on its branch
 main's `perf-gates` stays green when it merges.
 
 A `perf_scaling_` scenario runs one change on a small and a large tree and
-holds both with `Baselines::hold_scaling`, which asserts equal heap counts on
-both and, when instructions are counted, fails when the large tree costs more
-than 5% over the small one: a frame that clears a table the mount grew or
-walks the whole tree for what a few nodes report is caught there, while every
-counter of its work stays put.
+holds both with `Baselines::hold_scaling`, which takes each tree's work
+counters with its window's cost, holds them in its file, and asserts equal work
+counters and equal heap counts on both and, when instructions are counted,
+fails when the large tree costs more than 5% over the small one: a hit test
+that walks every row is caught by its counter, and a frame that clears a table
+the mount grew or walks the whole tree for what a few nodes report is caught by
+its cost, while every counter of its work stays put.
 
 Frame time is a trend, never a gate
 ([ADR-0396](adr/ADR-0396-a-perf-scenario-is-one-workload-every-instrument-measures-and-its-costs-are-a-file-beside-it.md) §4).

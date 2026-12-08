@@ -429,13 +429,13 @@ host.
 - **A UI runtime owns one text context over the app's font collection.**
   `UiRuntime::try_new` takes the app's `FontCollection` (the host's shared engine
   services hold it), and `RuntimeServices::construct` builds the UI runtime's one
-  `TextContext` over it (ADR-0092 §3), behind a `TextContextHandle`. A
+  `TextContext` over it (ADR-0416 §3), behind a `TextContextHandle`. A
   presentation builds none: `PresentationState::new`, the one place a
   presentation's pipeline gets its capabilities, builds that pipeline from the
   UI runtime's handle (`RuntimeCapabilities::text`, a required field; `PipelineOwner`
   has no constructor without one), so every presentation's
   layout, intrinsic and dry queries measure through the UI runtime's one context
-  (ADR-0092 §10 step 3). No static holds one, and the context drops with the
+  (ADR-0416 §3). No static holds one, and the context drops with the
   UI runtime and its presentations. Pinned by `ui_runtime::tests::text_context`,
   among them `two_ui_runtimes_measure_text_through_their_own_contexts` and
   `every_presentation_pipeline_holds_the_ui_runtimes_text_context`.
@@ -652,7 +652,13 @@ accepted work, and the first failure resumes after the input pass completes.
 Ambient hover refresh uses each presentation's own hit-test tree only when
 that tree's terminal revision has been acknowledged. A failed or uncommitted
 sibling supplies neither another window's tree nor a reason to skip a
-committed window's refresh.
+committed window's refresh. Within a presentation the refresh covers each
+surface's devices against that surface's tree (ADR-0207 §5): the window's from
+the tree's root, an embedded surface's from the root it is bound to, in that
+root's coordinates. A device a window leave swept is not probed until its next
+motion, and a surface that is rebound or released has no devices left to
+probe: the end of its input exits what they hovered and forgets them
+(`rebinding_or_releasing_a_surface_ends_what_it_had_open`).
 
 The public `flui-testing` rows
 `a_secondary_contact_move_is_delivered_by_the_next_frame`,

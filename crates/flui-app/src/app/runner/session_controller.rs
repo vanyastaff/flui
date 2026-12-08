@@ -3,6 +3,7 @@ use super::host::APP_RUNTIME;
 use super::installed_host::Installation;
 use super::owner_dispatch::{PresentationDispatcher, close_this_window};
 use crate::app::hot_reload::HookAttachment;
+use flui_foundation::panic::catch;
 use flui_native::HostWindow;
 use flui_native::WindowInstallation;
 use rustc_hash::FxHashMap;
@@ -12,13 +13,7 @@ use std::{
 };
 
 pub(super) fn contain(body: impl FnOnce()) {
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "ADR-0287: a session body's panic is discarded so the controller keeps running"
-    )]
-    if let Err(payload) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(body)) {
-        flui_foundation::panic::discard_payload(payload);
-    }
+    drop(catch(body));
 }
 
 type SessionInstaller = Box<dyn FnMut(Rc<dyn HostWindow>) -> anyhow::Result<Installation>>;

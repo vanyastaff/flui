@@ -42,11 +42,11 @@ impl View for DependencyPanicView {
 
 #[derive(Clone)]
 struct InitPanicView {
-    failed_id: Arc<parking_lot::Mutex<Option<ElementId>>>,
+    failed_id: std::rc::Rc<std::cell::RefCell<Option<ElementId>>>,
 }
 
 struct InitPanicState {
-    failed_id: Arc<parking_lot::Mutex<Option<ElementId>>>,
+    failed_id: std::rc::Rc<std::cell::RefCell<Option<ElementId>>>,
 }
 
 impl crate::StatefulView for InitPanicView {
@@ -54,14 +54,14 @@ impl crate::StatefulView for InitPanicView {
 
     fn create_state(&self, _ctx: &dyn flui_view::LifecycleContext) -> Self::State {
         InitPanicState {
-            failed_id: Arc::clone(&self.failed_id),
+            failed_id: std::rc::Rc::clone(&self.failed_id),
         }
     }
 }
 
 impl crate::ViewState<InitPanicView> for InitPanicState {
     fn init_state(&mut self, ctx: &dyn crate::LifecycleContext) {
-        *self.failed_id.lock() = Some(ctx.element_id());
+        *self.failed_id.borrow_mut() = Some(ctx.element_id());
         panic!("scoped descendant init_state panic");
     }
 
@@ -165,9 +165,9 @@ fn production_layout_builder_contains_a_stateful_descendant_init_panic() {
     let mut owner = BuildOwner::new();
     let mut tree = ElementTree::new();
     let pipeline = PipelineCell::new(PipelineOwner::new(flui_rendering::TextContextHandle::standalone()));
-    let failed_id = Arc::new(parking_lot::Mutex::new(None));
+    let failed_id = std::rc::Rc::new(std::cell::RefCell::new(None));
     let child = InitPanicView {
-        failed_id: Arc::clone(&failed_id),
+        failed_id: std::rc::Rc::clone(&failed_id),
     };
     let host = ReparentingLayoutHost {
         children: vec![LayoutBuilder::new(move |_ctx, _constraints| child.clone()).boxed()],
@@ -195,7 +195,7 @@ fn production_layout_builder_contains_a_stateful_descendant_init_panic() {
 
     assert!(owner.service_layout_builders(&mut tree, &pipeline));
 
-    let failed = failed_id.lock().expect("init_state records the failed id");
+    let failed = failed_id.borrow_mut().expect("init_state records the failed id");
     let replacement = tree.get(scope).expect("scope root stays live").child_ids()[0];
     assert!(tree.get(failed).is_none());
     assert_eq!(

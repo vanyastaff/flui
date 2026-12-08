@@ -330,10 +330,13 @@ impl UiRuntime {
 
     /// [`handle_input_addressed`](Self::handle_input_addressed) for input a
     /// surface of `presentation_id`'s window reported: the window itself, or
-    /// a surface embedded in it that the presentation's gesture binding
-    /// minted. Pointer input on an embedded surface keeps that surface's own
+    /// a surface [`embed_surface`](Self::embed_surface) embedded in it, whose
+    /// positions are local to the subtree it shows and which hit-tests only
+    /// that subtree. Pointer input on an embedded surface keeps that surface's own
     /// contacts, hover, coalescing and latches (ADR-0207 §5) and is held,
-    /// like the window's, until the tree it hit-tests is committed. Keyboard,
+    /// like the window's, until the tree it hit-tests is committed. Pointer
+    /// input on a surface that shows no subtree (released, or minted without a
+    /// root) is refused and logged at debug level. Keyboard,
     /// IME, drag-and-drop and capability input belong to the window whatever
     /// surface reported them, and are recorded on it.
     pub fn handle_input_on(
@@ -441,7 +444,7 @@ impl UiRuntime {
             );
             return Applied::default();
         };
-        if self.input_dropped_for(presentation, &input) {
+        if self.input_dropped_for(presentation, target.surface, &input) {
             return Applied::default();
         }
         let pointer = matches!(
@@ -481,7 +484,7 @@ impl UiRuntime {
         // Input routing runs contained so the press commit is released.
         let mut routing_failure = FirstPanic::new();
         let routed = routing_failure.contain(|| {
-            if self.input_dropped_for(presentation, &input) {
+            if self.input_dropped_for(presentation, target.surface, &input) {
                 Applied::default()
             } else {
                 self.journal_and_route(target, presentation, input, recording, origin)
@@ -505,9 +508,17 @@ impl UiRuntime {
         }
     }
 
-    /// Whether `input` for `presentation` is dropped: the presentation is
-    /// closing, the host detached, or its lifecycle refuses this kind.
-    fn input_dropped_for(&self, presentation: &PresentationState, input: &PlatformInput) -> bool {
+    /// Whether `input` for `presentation`, reported by `surface` of its window,
+    /// is dropped: the presentation is closing, the host detached, its
+    /// lifecycle refuses this kind, or it is pointer input on an embedded
+    /// surface that shows no subtree (released, or never bound by
+    /// [`Self::embed_surface`]), whose coordinates name nothing.
+    fn input_dropped_for(
+        &self,
+        presentation: &PresentationState,
+        surface: InputSurface,
+        input: &PlatformInput,
+    ) -> bool {
         let dropped = presentation.closing_requested.get()
             || self.host_lifecycle.get() == HostLifecycle::Observed(AppLifecycleState::Detached)
             || input_dropped_by_lifecycle(presentation.lifecycle(), input);
@@ -518,8 +529,25 @@ impl UiRuntime {
                 input_kind = input_kind(input),
                 "dropping input due to presentation lifecycle"
             );
+            return true;
         }
-        dropped
+        let pointer = matches!(
+            input,
+            PlatformInput::Pointer(_) | PlatformInput::PointerFrame(_)
+        );
+        if pointer
+            && let InputSurface::Embedded(embedded) = surface
+            && !presentation.shows_surface(embedded)
+        {
+            tracing::debug!(
+                { flui_foundation::diagnostics::PRESENTATION_ID } = presentation.id().as_u64(),
+                surface = ?embedded,
+                input_kind = input_kind(input),
+                "dropping pointer input on an embedded surface that shows no subtree"
+            );
+            return true;
+        }
+        false
     }
 
     /// Journal `input` from `origin` for an agent, then route it at `target`.
@@ -742,10 +770,11 @@ impl UiRuntime {
         }
     }
 
-    /// The hit-test path under `position` in `presentation`'s tree for a drag's pointer of
-    /// `kind`, innermost first; a render object's panic in the test is recorded into `hit_panic`.
-    /// A busy tree answers nothing rather than "over nothing", which would make every receiver
-    /// leave.
+    /// The hit-test path under `position` in the tree of `presentation`'s window for a drag's
+    /// pointer of `kind`, innermost first; a render object's panic in the test is recorded into
+    /// `hit_panic`. An OS drag belongs to the window whatever surface reported it
+    /// ([`Self::input_target`]), so its positions are the window's. A busy tree answers nothing
+    /// rather than "over nothing", which would make every receiver leave.
     fn drag_hit_test(
         presentation: &PresentationState,
         position: flui_foundation::geometry::Offset<f64>,
@@ -753,10 +782,7 @@ impl UiRuntime {
         hit_panic: &mut FirstPanic,
     ) -> Option<Vec<flui_interaction::pointer::HitTestEntry>> {
         let mut result = flui_interaction::pointer::HitTestResult::new();
-        match presentation
-            .renderer()
-            .hit_test(&mut result, position, kind)
-        {
+        match presentation.hit_test_surface(InputSurface::Window, &mut result, position, kind) {
             ViewHitTest::Answered { panic } => {
                 if let Some(payload) = panic {
                     hit_panic.record(payload);
@@ -877,7 +903,9 @@ impl UiRuntime {
                         let mut result = flui_interaction::pointer::HitTestResult::new();
                         let offset =
                             flui_foundation::geometry::Offset::new(position.dx, position.dy);
-                        match presentation.renderer().hit_test(&mut result, offset, kind) {
+                        // An embedded surface's positions are local to the subtree it
+                        // shows, so the surface names the tree walked.
+                        match presentation.hit_test_surface(surface, &mut result, offset, kind) {
                             ViewHitTest::Answered { panic } => hit_panic = panic,
                             ViewHitTest::TreeBusy => {
                                 tracing::debug!("pointer hit test found the render tree busy");
@@ -1108,7 +1136,11 @@ impl UiRuntime {
     /// A presentation report the request carries names the frame it describes
     /// (ADR-0347): one naming another presentation's frame, an incarnation
     /// the window no longer presents, is dropped, from the frame clock and the
-    /// recording alike.
+    /// recording alike. A request whose platform discarded what the window
+    /// showed ([`FrameRequest::content_lost`]) has the frame draw the whole window
+    /// from the held scene; the recording keeps no
+    /// mark of it, since it changes where the frame draws and nothing of the
+    /// tree's state.
     ///
     /// The command inbox is drained first. The frame applies what it holds
     /// (assistive requests among it) before it renders, so their rows precede
@@ -1135,6 +1167,9 @@ impl UiRuntime {
             // A frame of a covered window's own window, its owed instant come, serves the frame
             // it owes (ADR-0389): the window asked for it through its timed request.
             presentation.note_owed_frame_served();
+            if request.content_lost {
+                self.redraw_lost_content(presentation);
+            }
         }
         if recording {
             self.record_applied(

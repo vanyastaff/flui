@@ -17,7 +17,7 @@
   the follow-up about a teardown hook go with them; the rest of §3 stands.
 
 *`flui-foundation` declares a narrow `TreeObserver` trait plus typed event structs; `BuildOwner`
-holds one per-UI runtime `Option<Arc<dyn TreeObserver>>` slot; emissions fire from the tree's true
+holds one per-UI runtime `Option<Rc<dyn TreeObserver>>` slot; emissions fire from the tree's true
 mutation funnels (mint, move, rebuild drain, the two unmount primitives); `flui-devtools`
 implements the trait behind its `inspector` feature, naming only the seam
 (`flui_sdk::foundation::observe`). The `flui::reconcile` tracing stream (FR-035) stays, but is not the seam.*
@@ -123,9 +123,9 @@ pub trait TreeObserver {
 
 ```rust
 impl BuildOwner {
-    pub fn set_tree_observer(&mut self, observer: Arc<dyn TreeObserver>); // replaced one gets detached()
+    pub fn set_tree_observer(&mut self, observer: Rc<dyn TreeObserver>);  // replaced one gets detached()
     pub fn clear_tree_observer(&mut self);                                 // fires detached(); idempotent
-    pub fn tree_observer(&self) -> Option<Arc<dyn TreeObserver>>;          // clones the Arc, no guard
+    pub fn tree_observer(&self) -> Option<Rc<dyn TreeObserver>>;          // clones the Rc, no guard
 }
 impl ElementTree {
     /// Replay the live tree as synthetic `ElementMounted`, pre-order from the root
@@ -135,7 +135,7 @@ impl ElementTree {
 impl WidgetsBinding {
     /// Under ONE `inner` write guard: replay, then install. Frame drives hold the same
     /// lock, so no mutation interleaves and the consumer's baseline is exact.
-    pub fn install_tree_observer(&self, observer: Arc<dyn TreeObserver>);
+    pub fn install_tree_observer(&self, observer: Rc<dyn TreeObserver>);
     pub fn remove_tree_observer(&self);
 }
 ```
@@ -154,7 +154,7 @@ impl WidgetsBinding {
   `detached()` — embedders that install must clear (install/clear symmetry).
 - **Not a `BuildContext` capability.** The observer is embedder infrastructure, deliberately absent
   from `BuildContext`/`LifecycleContext`, so widgets cannot reach it at all.
-- **Plumbing.** `ElementOwner` carries `&mut Option<Arc<dyn TreeObserver>>` so the tree primitives
+- **Plumbing.** `ElementOwner` carries `&mut Option<Rc<dyn TreeObserver>>` so the tree primitives
   can emit; `&mut` because the panic policy (§6) clears the slot from inside an emission.
 
 ### 4. Emission sites and the ordering contract
@@ -184,7 +184,7 @@ the window closes within the same frame drive.
 
 ### 5. Zero-cost-when-off: `Option` null check, no cargo feature in core
 
-With no observer installed, each site costs one load of a niche-optimized `Option<Arc<dyn _>>`
+With no observer installed, each site costs one load of a niche-optimized `Option<Rc<dyn _>>`
 and a predictable branch — no payload, no `catch_unwind`, no allocation or locking. That is not
 literally zero like `#[cfg]`-removed code, and this ADR does not claim it is; it is the same order
 as the adjacent tracing interest check. With an observer installed, each emission also pays the
@@ -195,15 +195,16 @@ Emission is unconditionally compiled; the runtime `Option` is the per-UI runtime
 
 ### 6. Threading, non-reentrancy, and the panic policy
 
-Callbacks run on the UI runtime's owner thread, inside frame phases, with the UI runtime's locks held.
+Callbacks run on the UI runtime's owner thread, inside frame phases, with the UI runtime's tree borrowed.
 
-1. **Same-thread deadlock.** Emissions run while the frame drive holds the binding's `inner`
-   write lock; every binding accessor (`with_build_owner`, `with_element_tree`, `root_element`)
-   takes `inner.read()` on a non-reentrant `parking_lot` lock. A callback must not call any
-   flui-view binding, UI runtime or owner API. It may touch only its own state (atomics, lock-free
-   structures, `try_send` into its own channel) and must return promptly.
+1. **Same-thread re-entry.** Emissions run while the frame drive borrows the binding's tree
+   exclusively (`TreeCell`, a `RefCell` that names its phase); a binding accessor
+   (`with_build_owner`, `with_element_tree`, `root_element`) called from a callback finds it
+   busy and panics with `TreeBusy`, which the seam contains as an observer failure. A callback
+   must not call any flui-view binding, UI runtime or owner API. It may touch only its own state
+   (cells, `try_send` into its own channel) and must return promptly.
 2. **No scheduling into the emitter.** Synchronous re-entry into the build is a debug assertion,
-   which covers neither the deadlock nor release builds. A smuggled `RebuildHandle` called from a
+   which covers neither the busy tree nor release builds. A smuggled `RebuildHandle` called from a
    callback is not statically prevented; inspection-driven mutation must go through out-of-frame
    channels (post-frame callbacks, a handle used outside the callback).
 3. **A panicking observer is detached; the frame survives.** An unwind in the window where an
@@ -216,7 +217,7 @@ Callbacks run on the UI runtime's owner thread, inside frame phases, with the UI
 
 ### 7. A sanctioned `dyn` boundary
 
-`Arc<dyn TreeObserver>` is a framework `dyn` boundary in the observer-pattern family. Dependency
+`Rc<dyn TreeObserver>` is a framework `dyn` boundary in the observer-pattern family. Dependency
 inversion requires the erasure: emitter crates cannot name a
 devtools type above them in the DAG.
 

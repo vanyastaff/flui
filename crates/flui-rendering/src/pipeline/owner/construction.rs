@@ -17,7 +17,7 @@ impl PipelineOwner {
     /// 256), measuring text through `text`.
     ///
     /// `text` is lent to every measurement this pipeline makes: layout,
-    /// intrinsics, dry layout and dry baselines (ADR-0092 §10 step 3). A
+    /// intrinsics, dry layout and dry baselines (ADR-0416 §3). A
     /// UI runtime passes the context it built over the app's font collection; a
     /// pipeline with no UI runtime behind it passes
     /// [`TextContextHandle::standalone`]. There is no constructor without a

@@ -58,6 +58,9 @@ mod bus_tests;
 mod fence;
 mod xim;
 
+#[cfg(feature = "testing")]
+pub(crate) use self::xim::server_bytes_decode_or_are_refused;
+
 use bus::{Bus, ContextId, Heard, Reach, Request};
 use fence::{Fence, Fences};
 

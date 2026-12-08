@@ -173,6 +173,24 @@ impl ScrollSequences {
         orphans
     }
 
+    /// End every latch on `surface`: the surface stopped showing what its
+    /// latches were routed to. The contacts those latches opened are
+    /// returned, so the caller cancels them.
+    pub(super) fn withdraw_surface(&self, surface: InputSurface) -> Vec<ScrollContact> {
+        let mut orphans = Vec::new();
+        self.latches.borrow_mut().retain(|(on, _), sequence| {
+            let keep = *on != surface;
+            if !keep {
+                orphans.extend(sequence.contact.take());
+            }
+            keep
+        });
+        self.momentum_dropped
+            .borrow_mut()
+            .retain(|(on, _)| *on != surface);
+        orphans
+    }
+
     /// Record that `source`'s momentum now belongs to nobody.
     pub(super) fn drop_momentum_of(&self, surface: InputSurface, pointer: PointerSource) {
         let key = (surface, SignalSource::from(pointer));

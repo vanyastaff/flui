@@ -55,8 +55,14 @@
 //!
 //! A frame request from the owner thread or from any other through the
 //! window's redraw requester marks the window and rings the loop's doorbell;
-//! the loop delivers the frame on its next turn. An `Expose` asks for one, as
-//! does a change of the content size.
+//! the loop delivers the frame on its next turn. A change of the content size
+//! asks for one. So does an `Expose`, and that frame's request says the
+//! window's content was lost (`FrameRequest::content_lost`): a server no
+//! compositing manager redirects the window for keeps no copy of its pixels,
+//! so the part of a window that is mapped or uncovered shows what lay there
+//! before until a frame draws it again, whether or not anything changed. A
+//! window revealed after its first frame takes one at its map: that frame was
+//! drawn before the map, into a window the server did not show.
 //!
 //! # What the window manager asks
 //!
@@ -484,6 +490,9 @@ pub struct X11Window {
     cell: Arc<WindowStateCell>,
     /// A frame was asked for and not delivered yet.
     redraw: Arc<AtomicBool>,
+    /// An `Expose` came since the last frame delivered: the next frame's
+    /// request says the window's content was lost.
+    exposed: Cell<bool>,
     doorbell: Doorbell,
     displays: Arc<dyn HostDisplays>,
     /// The windows' input, which delivers this window's pointers and keys
@@ -764,8 +773,14 @@ impl X11Window {
         }
         let (frame, begun) = self.resize_sync.borrow_mut().frame_begins(paced);
         self.write_counters(begun);
+        let request = crate::owner::frame_timing::frame_request_now();
+        let request = if self.exposed.take() {
+            request.content_lost()
+        } else {
+            request
+        };
         let mut failure = FirstPanic::new();
-        failure.contain(|| self.delivery.dispatch_request_frame());
+        failure.contain(|| self.delivery.dispatch_frame(request));
         let ended = self.resize_sync.borrow_mut().frame_ends(frame);
         // A window the handler closed has nothing left to synchronise.
         if !self.closed.get() {
@@ -1678,7 +1693,10 @@ impl X11Window {
     /// An event the server sent about this window.
     fn handle(self: &Rc<Self>, event: &Event) {
         match event {
-            Event::Expose(expose) if expose.count == 0 => self.mark_redraw(),
+            Event::Expose(expose) if expose.count == 0 => {
+                self.exposed.set(true);
+                self.mark_redraw();
+            }
             Event::MapNotify(_) => {
                 let minimize = std::mem::take(&mut self.record.borrow_mut().minimize_on_map);
                 if minimize {
