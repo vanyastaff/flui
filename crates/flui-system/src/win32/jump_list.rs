@@ -200,8 +200,10 @@ impl JumpListSystem for DestinationLists {
                     .DeleteList(PCWSTR::null())
                     .map_err(|error| code(&error));
             }
-            // The tasks are made before the list is begun, so the only exits
-            // that leave a begun list are the two below, which abort it.
+            let mut slots = 0_u32;
+            let _removed: IObjectArray = list
+                .BeginList(&raw mut slots)
+                .map_err(|error| code(&error))?;
             let collection: IObjectCollection =
                 CoCreateInstance(&EnumerableObjectCollection, None, CLSCTX_INPROC_SERVER)
                     .map_err(|error| code(&error))?;
@@ -214,15 +216,11 @@ impl JumpListSystem for DestinationLists {
             let tasks = collection
                 .cast::<IObjectArray>()
                 .map_err(|error| code(&error))?;
-            let mut slots = 0_u32;
-            let _removed: IObjectArray = list
-                .BeginList(&raw mut slots)
-                .map_err(|error| code(&error))?;
-            let committed = list.AddUserTasks(&tasks).and_then(|()| list.CommitList());
-            if committed.is_err() {
+            if let Err(error) = list.AddUserTasks(&tasks) {
                 let _ = list.AbortList();
+                return Err(code(&error));
             }
-            committed.map_err(|error| code(&error))
+            list.CommitList().map_err(|error| code(&error))
         }
     }
 }
@@ -307,7 +305,7 @@ mod tests {
     /// after the string it was made from is dropped, and its copy reads it
     /// after the value itself is dropped.
     #[test]
-    fn a_title_value_outlives_the_string_it_was_made_from() {
+    fn a_title_value_and_its_copy_each_hold_a_string_of_their_own() {
         use windows::Win32::System::Variant::VT_LPWSTR;
 
         let read = |value: &super::PROPVARIANT| {
