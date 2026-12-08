@@ -31,7 +31,7 @@ fn an_apps_dev_tree_observer_counts_its_runtimes_mounts() {
         let asked = Arc::clone(&asked);
         move |runtime| {
             asked.lock().push(runtime);
-            Arc::clone(&counters) as Arc<dyn TreeObserver>
+            std::rc::Rc::new(Arc::clone(&counters)) as std::rc::Rc<dyn TreeObserver>
         }
     });
 

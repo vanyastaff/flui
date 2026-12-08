@@ -101,7 +101,7 @@ fn exhausted_generation_refuses_removal(mode: u8) {
 fn exhausted_subtree_refuses_before_teardown(target: usize, mode: SubtreeRemoval) {
     let mut tree = ElementTree::new();
     let mut owner = BuildOwner::new();
-    let observer = std::sync::Arc::new(UnmountCounter(std::sync::atomic::AtomicUsize::new(0)));
+    let observer = std::rc::Rc::new(UnmountCounter(std::sync::atomic::AtomicUsize::new(0)));
     owner.set_tree_observer(observer.clone());
     let view = TestView {
         name: "subtree".into(),

@@ -221,3 +221,25 @@ pub trait TreeObserver {
     /// observer is detached after a panic (see the trait docs).
     fn detached(&self) {}
 }
+
+/// An observer whose state another thread reads, such as a development
+/// inspector's counters, is installed as `Rc::new(Arc::clone(&state))`: the
+/// owner's slot holds an `Rc` (ADR-0323 §1), and the `Arc` it wraps is the
+/// part that crosses.
+impl<T: TreeObserver + ?Sized> TreeObserver for std::sync::Arc<T> {
+    fn element_mounted(&self, event: &ElementMounted) {
+        (**self).element_mounted(event);
+    }
+    fn element_moved(&self, event: &ElementMoved) {
+        (**self).element_moved(event);
+    }
+    fn element_rebuilt(&self, event: &ElementRebuilt) {
+        (**self).element_rebuilt(event);
+    }
+    fn element_unmounted(&self, event: &ElementUnmounted) {
+        (**self).element_unmounted(event);
+    }
+    fn detached(&self) {
+        (**self).detached();
+    }
+}

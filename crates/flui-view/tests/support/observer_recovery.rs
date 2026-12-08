@@ -88,7 +88,7 @@ fn run_child(kind: &str) {
     let calls = Arc::new(AtomicUsize::new(0));
     let detached = Arc::new(AtomicUsize::new(0));
     let mut owner = BuildOwner::new();
-    owner.set_tree_observer(Arc::new(FailingObserver {
+    owner.set_tree_observer(std::rc::Rc::new(FailingObserver {
         aggregate_payload: payload,
         fail_detach: detach,
         payload_drops: Arc::clone(&payload_drops),
@@ -97,7 +97,7 @@ fn run_child(kind: &str) {
         detached: Arc::clone(&detached),
     }));
     let mut tree = ElementTree::new();
-    let healthy = Arc::new(HealthyObserver::default());
+    let healthy = std::rc::Rc::new(HealthyObserver::default());
     let subscriber = tracing_subscriber::registry().with(telemetry.then(|| FailedTelemetry {
         calls: Arc::clone(&telemetry_calls),
         drops: Arc::clone(&telemetry_drops),

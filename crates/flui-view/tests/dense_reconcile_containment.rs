@@ -6,7 +6,6 @@
 use std::{
     any::TypeId,
     collections::{HashMap, HashSet},
-    sync::Arc,
 };
 
 use flui_foundation::geometry::Size;
@@ -467,17 +466,17 @@ pub(super) fn mount_dense_root(
     ElementTree,
     BuildOwner,
     PipelineCell,
-    Arc<DenseObserver>,
+    std::rc::Rc<DenseObserver>,
     ElementId,
 ) {
     let pipeline = PipelineCell::new(PipelineOwner::new(
         flui_rendering::TextContextHandle::standalone(),
     ));
-    let observer = Arc::new(DenseObserver::default());
+    let observer = std::rc::Rc::new(DenseObserver::default());
     let mut owner = BuildOwner::new();
-    owner.set_tree_observer(
-        Arc::clone(&observer) as Arc<dyn flui_foundation::observe::TreeObserver>
-    );
+    owner
+        .set_tree_observer(std::rc::Rc::clone(&observer)
+            as std::rc::Rc<dyn flui_foundation::observe::TreeObserver>);
     let mut tree = ElementTree::new();
     let root_id = tree.mount_root_with_pipeline_owner(
         &root.boxed(),
