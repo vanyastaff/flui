@@ -69,8 +69,8 @@ fn out_of_range_values() {
             Err(HapticPatternError::OutOfRange),
             "sharpness {value}"
         );
-        // A control point is checked like a transient: its intensity, then
-        // its sharpness.
+        // A control point refuses an out-of-range intensity or sharpness as
+        // a transient does.
         assert_eq!(
             built(
                 HapticPattern::builder()
