@@ -963,11 +963,10 @@ and `perf-counts` owns the rest, at opt-level 0, and each run writes the
 other's lines back unchanged. Release and opt-level 0 do different work for the
 same frame, so no line is compared across the two. Instructions are blessed on
 the runner alone, since callgrind's counts follow the host's valgrind and
-processor: on a miss `perf-gates` runs the tests that failed again with
-`FLUI_PERF_BASELINE=bless`, prints the diff, and uploads the files as its
-`perf-instructions` artifact. A pull request whose change raises a window's
-cost runs `gh workflow run Perf --ref <branch>` and commits the artifact's
-files, so the next run of `perf-gates` stays green.
+processor: on a miss `perf-gates` blesses them, prints the diff, and uploads the
+files as its `perf-instructions` artifact. A pull request whose change raises a
+window's cost runs `gh workflow run Perf --ref <branch>` and commits the
+artifact's files, so the next run of `perf-gates` stays green.
 
 One window has no `instructions` line: the dashboard's messages resized at
 3 000 cards (`perf_dashboard_messages_resize_with_3000_messages`), which

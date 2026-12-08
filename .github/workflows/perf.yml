@@ -7,7 +7,8 @@ name: Perf
 #                `test` job's features, then a failure for a file no scenario
 #                held
 #   perf-gates   each measured window's `instructions` line in release under
-#                callgrind, and the blessed files as an artifact on a miss
+#                callgrind (one window left out, docs/testing.md says which),
+#                and the blessed files as an artifact on a miss
 
 on:
   workflow_dispatch:
@@ -141,38 +142,27 @@ jobs:
 
       # The features of perf-counts' run, so the windows build the same
       # tree as the files' other lines describe. The dashboard's messages
-      # resized at 3 000 cards are left out and their file holds no
-      # `instructions` (docs/testing.md, beside `perf-gates`). The log, without
-      # colour, names the tests that failed for the next step.
+      # resized at 3 000 cards are left out of both runs and their file holds
+      # no `instructions` (docs/testing.md, beside `perf-gates`).
       - name: cargo nextest run --release --test perf (instructions, under callgrind)
         id: instructions
-        run: |
-          set -euo pipefail
-          cargo nextest run --locked --release --no-fail-fast --color never \
-            --workspace --exclude flui-native \
-            --features flui/material,flui/cupertino,flui/native,flui/serde --test perf \
-            -E 'not test(=dashboard_linear::perf_dashboard_messages_resize_with_3000_messages)' \
-            2>&1 | tee "$RUNNER_TEMP/perf-instructions.log"
+        run: >-
+          cargo nextest run --locked --release --no-fail-fast --workspace --exclude flui-native
+          --features flui/material,flui/cupertino,flui/native,flui/serde --test perf
+          -E 'not test(=dashboard_linear::perf_dashboard_messages_resize_with_3000_messages)'
         env:
           FLUI_PERF_BASELINE: check
 
-      # Only the tests that failed run again, in `bless` mode: a bless writes a
-      # file when its test's body ends, so both trees of a scaling pair are
-      # written and a test whose budget broke writes nothing.
+      # Every test runs again, so a line that fell is lowered with the ones
+      # that rose.
       - name: Bless the instructions that moved
         if: failure() && steps.instructions.outcome == 'failure'
         run: |
           set -euo pipefail
-          filter=$(awk '/^ *(FAIL|TIMEOUT|SIG[A-Z]+) \[/ { sub(/^[^)]*\) /, ""); print "(binary_id(" $1 ") & test(=" $2 "))" }' \
-            "$RUNNER_TEMP/perf-instructions.log" | sort -u | paste -sd '|' | sed 's/|/ | /g')
-          if [ -z "$filter" ]; then
-            echo "::error::the run failed before any test failed; nothing to bless"
-            exit 1
-          fi
-          echo "blessing: $filter"
           FLUI_PERF_BASELINE=bless cargo nextest run --locked --release --no-fail-fast \
             --workspace --exclude flui-native \
-            --features flui/material,flui/cupertino,flui/native,flui/serde --test perf -E "$filter"
+            --features flui/material,flui/cupertino,flui/native,flui/serde --test perf \
+            -E 'not test(=dashboard_linear::perf_dashboard_messages_resize_with_3000_messages)'
           git diff -- 'perf/baseline/*.toml' 'crates/*/perf/baseline/*.toml' 'packages/*/perf/baseline/*.toml'
           echo "::error::the instructions above moved; a change that was meant takes the files of the perf-instructions artifact"
 
