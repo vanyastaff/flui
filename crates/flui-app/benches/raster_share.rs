@@ -75,7 +75,7 @@ fn main() {
 
 #[cfg(target_os = "linux")]
 mod grid {
-    use parking_lot::Mutex;
+    use flui_foundation::sync::CrossThreadMutex;
     use std::rc::Rc;
     use std::sync::Arc;
     use std::sync::atomic::AtomicBool;
@@ -150,7 +150,7 @@ mod grid {
         await_size(&platform, &*window);
         let target = Arc::new(TimedTarget {
             inner: window.surface_target(),
-            pre_presents: Mutex::new(Vec::new()),
+            pre_presents: CrossThreadMutex::new(Vec::new()),
         });
         let bootstrap = match pollster::block_on(GpuContext::bootstrap(
             platform.display_connection(),
@@ -163,7 +163,7 @@ mod grid {
             }
             Err(error) => panic!("the GPU context over the bench's window: {error}"),
         };
-        let counts = Arc::new(Mutex::new(None));
+        let counts = Arc::new(CrossThreadMutex::new(None));
         tracing::subscriber::set_global_default(FrameCountsSubscriber {
             last: Arc::clone(&counts),
         })
@@ -557,7 +557,7 @@ mod grid {
     struct TimedTarget {
         inner: Arc<dyn SurfaceTarget>,
         /// `SurfaceTarget` is `Send + Sync`; only the owner thread writes it.
-        pre_presents: Mutex<Vec<Instant>>,
+        pre_presents: CrossThreadMutex<Vec<Instant>>,
     }
 
     impl TimedTarget {
@@ -605,7 +605,7 @@ mod grid {
     /// enabled, so the frames it watches pay for nothing else.
     struct FrameCountsSubscriber {
         /// `Subscriber` is `Send + Sync`; only the owner thread writes it.
-        last: Arc<Mutex<Option<FrameCounts>>>,
+        last: Arc<CrossThreadMutex<Option<FrameCounts>>>,
     }
 
     impl FrameCountsSubscriber {
@@ -708,7 +708,7 @@ mod grid {
         generation: SurfaceGeneration,
         base: RasterBase,
         target: Arc<TimedTarget>,
-        counts: Arc<Mutex<Option<FrameCounts>>>,
+        counts: Arc<CrossThreadMutex<Option<FrameCounts>>>,
         settlements: Vec<FrameOutcome>,
         /// The slot's own sequence: each mount's UI runtime numbers its frames
         /// from the start, and a slot's stamps only grow.
@@ -721,7 +721,7 @@ mod grid {
         fn attach(
             bootstrap: flui_engine::GpuInit,
             target: Arc<TimedTarget>,
-            counts: Arc<Mutex<Option<FrameCounts>>>,
+            counts: Arc<CrossThreadMutex<Option<FrameCounts>>>,
         ) -> Self {
             let first = bootstrap
                 .first_surface
