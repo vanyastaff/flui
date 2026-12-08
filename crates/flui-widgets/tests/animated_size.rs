@@ -14,7 +14,6 @@
 use flui_animation::__runtime::VsyncDriver;
 use flui_view::LifecycleContext;
 use std::rc::Rc;
-use std::sync::Arc;
 use std::time::Duration;
 
 use crate::common::{lay_out_animated, loose};
@@ -24,7 +23,7 @@ use flui_view::environment::VsyncScope;
 use flui_view::prelude::{BuildContext, StatefulView};
 use flui_view::{EventContext, IntoView, ViewState};
 use flui_widgets::{AnimatedSize, MotionBuilder, SizedBox};
-use parking_lot::Mutex;
+use std::cell::RefCell;
 
 /// A 100 ms run pumped in 20 ms frames spans the run in five steps.
 const FRAME: Duration = Duration::from_millis(20);
@@ -35,15 +34,15 @@ type EndCallback = Rc<dyn Fn(&mut EventContext<'_>)>;
 #[derive(Clone, StatefulView)]
 struct SizeProbe {
     vsync: Vsync,
-    side: Arc<Mutex<f64>>,
-    alignment: Arc<Mutex<Alignment>>,
+    side: Rc<RefCell<f64>>,
+    alignment: Rc<RefCell<Alignment>>,
     on_end: Option<EndCallback>,
 }
 
 struct SizeProbeState {
     vsync: Vsync,
-    side: Arc<Mutex<f64>>,
-    alignment: Arc<Mutex<Alignment>>,
+    side: Rc<RefCell<f64>>,
+    alignment: Rc<RefCell<Alignment>>,
     on_end: Option<EndCallback>,
 }
 
@@ -53,8 +52,8 @@ impl StatefulView for SizeProbe {
     fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
         SizeProbeState {
             vsync: self.vsync.clone(),
-            side: Arc::clone(&self.side),
-            alignment: Arc::clone(&self.alignment),
+            side: Rc::clone(&self.side),
+            alignment: Rc::clone(&self.alignment),
             on_end: self.on_end.clone(),
         }
     }
@@ -62,8 +61,8 @@ impl StatefulView for SizeProbe {
 
 impl ViewState<SizeProbe> for SizeProbeState {
     fn build(&self, _view: &SizeProbe, _ctx: &dyn BuildContext) -> impl IntoView {
-        let side = *self.side.lock();
-        let alignment = *self.alignment.lock();
+        let side = *self.side.borrow();
+        let alignment = *self.alignment.borrow();
         let mut animated = AnimatedSize::new()
             .duration(RUN)
             .curve(curves::LINEAR)
@@ -115,11 +114,11 @@ pub(crate) fn an_active_size_run_migrates_between_registries() {
 
 pub(crate) fn animated_size_interpolates_to_a_new_child_size_over_frames() {
     let vsync = Vsync::new();
-    let side = Arc::new(Mutex::new(20.0));
+    let side = Rc::new(RefCell::new(20.0));
     let probe = SizeProbe {
         vsync: vsync.clone(),
-        side: Arc::clone(&side),
-        alignment: Arc::new(Mutex::new(Alignment::CENTER)),
+        side: Rc::clone(&side),
+        alignment: Rc::new(RefCell::new(Alignment::CENTER)),
         on_end: None,
     };
     let mut laid = lay_out_animated(probe, loose(200.0), vsync);
@@ -130,7 +129,7 @@ pub(crate) fn animated_size_interpolates_to_a_new_child_size_over_frames() {
     // position — reconciled in place, not remounted): the AnimatedSize
     // reconciles, its RenderAnimatedSize sees the child's new natural size
     // next layout, and starts a run from 20 toward 100.
-    *side.lock() = 100.0;
+    *side.borrow_mut() = 100.0;
     laid.pump();
 
     // The detection frame (first pump_for after the retarget) still holds
