@@ -432,7 +432,7 @@ impl StatelessView for TypeSwapper {
 /// panic, no frame-boundary report) and the key names the replacement after
 /// the frame.
 #[test]
-fn a_parent_that_changes_its_keyed_childs_type_moves_the_key_to_the_replacement() {
+fn a_parent_that_changes_the_type_of_its_keyed_child_moves_the_key() {
     let (tree, owner) = fresh_tree();
     let _registry = flui_view::testing::activate_global_key_registry(&tree, &owner);
     let key = GlobalKey::<KeyedCounterState>::new();
