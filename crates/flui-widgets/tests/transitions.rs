@@ -559,7 +559,7 @@ fn taps_at(
         .child(child_box());
     let c = controller();
     c.set_value(value).expect("no build is running");
-    let mut t = Tester::mount(loosely(wrap(&c, detector)));
+    let mut t = mount(wrap(&c, detector));
     let mut tap = |(x, y): (f64, f64)| {
         let before = taps.get();
         t.perform(&tap_at(LogicalPoint::new(x, y)));
