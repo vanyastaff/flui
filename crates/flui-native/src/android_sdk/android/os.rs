@@ -26,8 +26,11 @@ bind_java_type! {
 
 bind_java_type! {
     pub VibrationEffectApi30 => "android.os.VibrationEffect",
+    type_map = {
+        crate::android_sdk::android::os::VibrationEffectCompositionApi30 => "android.os.VibrationEffect$Composition",
+    },
     methods {
-        static fn start_composition() -> "android.os.VibrationEffect$Composition",
+        static fn start_composition() -> crate::android_sdk::android::os::VibrationEffectCompositionApi30,
     },
 }
 
@@ -81,8 +84,11 @@ bind_java_type! {
 
 bind_java_type! {
     pub VibratorApi33 => "android.os.Vibrator",
+    type_map = {
+        crate::android_sdk::android::os::VibrationAttributesApi33 => "android.os.VibrationAttributes",
+    },
     methods {
-        fn vibrate(arg0: "android.os.VibrationEffect", arg1: "android.os.VibrationAttributes"),
+        fn vibrate(arg0: "android.os.VibrationEffect", arg1: crate::android_sdk::android::os::VibrationAttributesApi33),
     },
 }
 

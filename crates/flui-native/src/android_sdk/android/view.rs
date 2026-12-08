@@ -13,7 +13,10 @@ bind_java_type! {
 
 bind_java_type! {
     pub Window => "android.view.Window",
+    type_map = {
+        crate::android_sdk::android::view::View => "android.view.View",
+    },
     methods {
-        fn get_decor_view() -> "android.view.View",
+        fn get_decor_view() -> crate::android_sdk::android::view::View,
     },
 }

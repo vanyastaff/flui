@@ -148,6 +148,16 @@ generate_set() {
     printf '%s\t%s\t%s\n' "$class" "$group" "$sig" >>"$grouped"
   done <"$listed"
 
+  # A Java class bound by one Rust type is named by that type in the signatures of the bindings
+  # that need at least its API level; the type's own check of each mapping loads the class.
+  local types="$work/types"
+  awk -F'\t' -v floor="$floor" '{
+      simple = $1; sub(/.*\//, "", simple); gsub(/\$/, "", simple)
+      level = ($2 == "") ? floor : $2
+      name = simple (($2 == "") ? "" : "Api" $2)
+      print $1 "\t" level "\t" name
+    }' "$grouped" | sort -u >"$types"
+
   local classes="$work/classes"
   mkdir -p "$classes"
   local pairs
@@ -169,8 +179,21 @@ generate_set() {
     local simple="${class##*/}"
     local name="${simple//\$/}${group:+Api$group}"
     local raw="$work/raw.rs"
+    local maps=() mapped
+    while read -r mapped; do
+      maps+=(--type-map "$mapped")
+    done < <(awk -F'\t' -v self="$class" -v level="${group:-$floor}" -v root="$root_module" '
+      { count[$1]++; lvl[$1] = $2; rust[$1] = $3 }
+      END {
+        for (c in count) {
+          if (c == self || count[c] != 1 || lvl[c] + 0 > level + 0) continue
+          package = c; sub(/\/[^\/]*$/, "", package); gsub(/\//, "::", package)
+          java = c; gsub(/\//, ".", java)
+          print root "::" package "::" rust[c] "=>" java
+        }
+      }' "$types" | sort)
     jbindgen classfile "$classes/$class.class" --rust-name "$name" --root "$root_module" \
-      --no-jni-init "${skips[@]}" -o "$raw" >/dev/null 2>&1
+      --no-jni-init "${skips[@]}" "${maps[@]}" -o "$raw" >/dev/null 2>&1
     local block="$work/block.rs"
     sed -n '/^    bind_java_type! {$/,/^    }$/p' "$raw" | sed 's/^    //' >"$block"
     local emitted wanted
