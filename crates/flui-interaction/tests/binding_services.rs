@@ -602,7 +602,7 @@ fn a_down_whose_hit_test_panics_still_closes_the_arena() {
 }
 
 #[test]
-fn a_binding_created_with_settings_resolves_over_them() {
+fn a_binding_created_with_settings_reports_them_as_its_defaults() {
     let held = flui_interaction::gesture::GestureSettings::default()
         .with_long_press_timeout(std::time::Duration::from_millis(1300));
     let profiles = flui_interaction::gesture::GestureProfiles::uniform(
