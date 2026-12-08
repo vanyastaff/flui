@@ -173,10 +173,11 @@ replaced.
   metrics dispatch calls it in the step that resizes the surface, so a panicking resize leaves both
   at the old ratio.
 - `Vsync::device_pixel_ratio() -> DevicePixelRatio` (public) answers, in this order:
-  - the ratio its own driver set (every driver sets one at assembly);
+  - `DevicePixelRatio::ONE` when the registry is closed, whatever its driver set, since nothing ticks on it;
+  - else the ratio its own driver set (every driver sets one at assembly);
   - else its parent's, while it is attached to that parent, whether or not either is muted (a mute
     stops ticks, not the display);
-  - else `DevicePixelRatio::ONE` (a registry never attached, detached or closed).
+  - else `DevicePixelRatio::ONE` (a registry never attached, or detached).
 - A driver's root attached under another registry (ADR-0382 §3) answers its own presentation's
   ratio.
 - An `AnimatedValue` reads its `Vsync`'s ratio at admission. One built on no `Vsync` settles at
