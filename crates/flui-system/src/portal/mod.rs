@@ -421,6 +421,10 @@ impl Bus {
         if lock(&self.registration).settled_with.as_ref() == Some(&peers) {
             return;
         }
+        #[expect(
+            clippy::disallowed_types,
+            reason = "a D-Bus a{sv} of the Registry's option names, which its specification defines"
+        )]
         let options = std::collections::HashMap::<&str, zbus::Variant<'_>>::new();
         let _ = connection
             .call_method(

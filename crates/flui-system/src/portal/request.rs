@@ -1,5 +1,9 @@
 //! A portal call that answers through an `org.freedesktop.portal.Request`
 //! object, and the `file://` URIs its answers carry.
+#![expect(
+    clippy::disallowed_types,
+    reason = "every map here is a portal's answer, a D-Bus a{sv} keyed by the result names the portal sends"
+)]
 
 use std::collections::HashMap;
 use std::ffi::OsString;

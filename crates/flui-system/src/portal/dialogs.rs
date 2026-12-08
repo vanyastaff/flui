@@ -1,4 +1,8 @@
 //! The file dialogs over the `FileChooser` portal.
+#![expect(
+    clippy::disallowed_types,
+    reason = "every map here is a D-Bus a{sv} keyed by the FileChooser portal's option and result names, which its specification defines, not by an id the process mints"
+)]
 
 use std::collections::HashMap;
 use std::ffi::OsStr;

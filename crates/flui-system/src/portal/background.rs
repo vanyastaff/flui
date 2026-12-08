@@ -10,6 +10,10 @@
 //! portal, which refuses it the same way. No file is written by FLUI itself:
 //! a second writer of the autostart entry would disagree with the portal's
 //! record of what the user allowed.
+#![expect(
+    clippy::disallowed_types,
+    reason = "every map here is a D-Bus a{sv} keyed by the Background portal's option and result names, which its specification defines, not by an id the process mints"
+)]
 
 use std::collections::HashMap;
 use std::path::Path;

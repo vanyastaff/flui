@@ -18,6 +18,10 @@
 //! portal not up yet, a bus timeout) is retried on [`RETRY`], at most
 //! [`RETRIES`] times in a row, and then ends the binding with that failure;
 //! nothing is polled.
+#![expect(
+    clippy::disallowed_types,
+    reason = "every map here is a D-Bus a{sv} keyed by the GlobalShortcuts portal's option, result and shortcut-detail names, which its specification defines and the portal sends, not by an id the process mints"
+)]
 
 use std::collections::HashMap;
 use std::rc::Rc;

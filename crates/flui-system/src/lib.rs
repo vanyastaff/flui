@@ -32,6 +32,10 @@
 //! contract, is stated once: in `docs/gaps.md` ("The OS shell services") and
 //! the System services rows of `crates/flui-native/platform-parity.toml`.
 
+// Ids and fingerprints the process mints hash with `rustc_hash`; a table keyed
+// by values an application supplies says so at its site.
+#![warn(clippy::disallowed_types)]
+
 #[cfg(any(target_os = "android", test))]
 mod android;
 #[cfg(any(target_os = "macos", target_os = "ios", test))]

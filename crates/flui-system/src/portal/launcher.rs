@@ -1,4 +1,8 @@
 //! The launcher over the `OpenURI` and `Trash` portals.
+#![expect(
+    clippy::disallowed_types,
+    reason = "every map here is a D-Bus a{sv} keyed by the OpenURI portal's option names, which its specification defines, not by an id the process mints"
+)]
 
 use std::collections::HashMap;
 use std::fs::File;

@@ -10,6 +10,10 @@
 //! One task per UI runtime sends the signal ([`EntryFeed`]): it takes the
 //! newest state each time it is free, so the dock ends on the last state set
 //! however a burst of changes and a slow connection interleave.
+#![expect(
+    clippy::disallowed_types,
+    reason = "the one map here is the Update signal's a{sv}, keyed by the property names the Unity launcher entry protocol defines, not by an id the process mints"
+)]
 
 use parking_lot::Mutex;
 use std::collections::HashMap;
