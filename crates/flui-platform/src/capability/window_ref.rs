@@ -114,7 +114,7 @@ impl fmt::Debug for WindowRef {
 
 #[cfg(test)]
 mod tests {
-    use parking_lot::Mutex;
+    use flui_foundation::sync::CrossThreadMutex;
     use std::num::NonZeroU32;
     use std::rc::Rc;
     use std::sync::Arc;
@@ -140,7 +140,7 @@ mod tests {
     /// What `window` answers one ask, on an owner of the test's own.
     fn ask(window: &WindowRef) -> String {
         let pending = PendingCompletions::new();
-        let posted: Arc<Mutex<Vec<OwnerJob>>> = Arc::default();
+        let posted: Arc<CrossThreadMutex<Vec<OwnerJob>>> = Arc::default();
         let sink = Arc::clone(&posted);
         let poster = OwnerPoster::new(move |job| {
             sink.lock().push(job);

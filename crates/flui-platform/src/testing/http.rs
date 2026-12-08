@@ -8,8 +8,8 @@
 //! [`release`](ScriptedHttp::release), so a test decides what happens while
 //! one is in flight.
 
-use parking_lot::{Mutex, MutexGuard};
-use std::collections::HashMap;
+use flui_foundation::sync::{CrossThreadMutex, CrossThreadMutexGuard};
+use rustc_hash::FxHashMap;
 use std::fmt;
 use std::sync::Arc;
 use std::task::{Poll, Waker};
@@ -51,14 +51,19 @@ impl ScriptedResponse {
 /// every clone is the same client.
 #[derive(Clone, Default)]
 pub struct ScriptedHttp {
-    state: Arc<Mutex<State>>,
+    state: Arc<CrossThreadMutex<State>>,
 }
 
 #[derive(Default)]
 struct State {
-    scripts: HashMap<String, ScriptedResponse>,
-    /// The waker of each held request that was polled, by request.
-    held: HashMap<u64, (String, Waker)>,
+    #[expect(
+        clippy::disallowed_types,
+        reason = "keyed by the URLs the test scripts and the application requests"
+    )]
+    scripts: std::collections::HashMap<String, ScriptedResponse>,
+    /// The waker of each held request that was polled, by the number this
+    /// client minted for it.
+    held: FxHashMap<u64, (String, Waker)>,
     /// The last request's number.
     next_request: u64,
     holding: Vec<String>,
@@ -69,7 +74,7 @@ struct State {
     report: Option<FailureReport>,
 }
 
-fn lock_state(state: &Mutex<State>) -> MutexGuard<'_, State> {
+fn lock_state(state: &CrossThreadMutex<State>) -> CrossThreadMutexGuard<'_, State> {
     state.lock()
 }
 
@@ -241,7 +246,7 @@ impl crate::http::BodySource for Script {
 /// A sent request: counted as abandoned, and its waker let go, when it is
 /// dropped before its answer.
 struct Pending {
-    state: Arc<Mutex<State>>,
+    state: Arc<CrossThreadMutex<State>>,
     id: u64,
     answered: bool,
 }

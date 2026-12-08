@@ -180,7 +180,6 @@ deny = [
         "flui-native",
         "flui-objects",
         "flui-painting",
-        "flui-platform",
         "flui-rendering",
         "flui-runtime",
         "flui-semantics",
