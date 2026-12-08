@@ -289,6 +289,8 @@ mod sliver_persistent_header;
 mod sliver_visibility;
 #[path = "stack_positioned.rs"]
 mod stack_positioned;
+#[path = "sticky_rows.rs"]
+mod sticky_rows;
 #[path = "stream_builder.rs"]
 mod stream_builder;
 mod swipe_actions;

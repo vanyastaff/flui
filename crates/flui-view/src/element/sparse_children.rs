@@ -178,8 +178,10 @@ impl SparseChildren {
     /// walk to its nearest sparse host, and resolving it *now* rather than
     /// caching it at acquisition is what makes a holder grafted between two
     /// lists re-target instead of pinning the row it left. The kept index is
-    /// resolved to its resident before the reconcile, so a keyed resident the
-    /// reconcile moves to another index is still the one kept.
+    /// read from the last layout, which may have run before or after the data
+    /// moved: its resident before the reconcile stays kept wherever a key
+    /// moves it, and whichever resident the reconcile places at the index is
+    /// kept too ([`KeptOutsideBand::keeps`]).
     pub(crate) fn kept_outside_band(
         &self,
         kept_index: Option<usize>,
@@ -225,7 +227,8 @@ impl SparseChildren {
             .by_logical_index
             .iter()
             .filter(|(logical_index, child)| {
-                (**logical_index < first || **logical_index >= last) && !kept.keeps(**child)
+                (**logical_index < first || **logical_index >= last)
+                    && !kept.keeps(**logical_index, **child)
             })
             .map(|(logical_index, _)| *logical_index)
             .collect();
@@ -349,7 +352,7 @@ impl SparseChildren {
                 // it showing whatever its data said when it left the band, and
                 // would deny it the update that might release a hold. Kept
                 // children therefore reconcile like in-band residents.
-                let carried_over = key_hash.is_none() && !in_band(index) && !kept.keeps(id);
+                let carried_over = key_hash.is_none() && !in_band(index) && !kept.keeps(index, id);
                 Resident {
                     index,
                     id,
@@ -568,9 +571,12 @@ pub(crate) struct KeptOutsideBand {
 }
 
 impl KeptOutsideBand {
-    /// Whether the resident `child` is kept.
-    pub(crate) fn keeps(&self, child: ElementId) -> bool {
-        self.elements.contains(&child)
+    /// Whether the resident `child`, now at `index`, is kept: it was kept when
+    /// the set was resolved, or it stands at the kept index. A layout that ran
+    /// after the data moved names the header's new index while its element
+    /// still stands at the old one, and the reconcile then moves it there.
+    pub(crate) fn keeps(&self, index: usize, child: ElementId) -> bool {
+        self.index == Some(index) || self.elements.contains(&child)
     }
 
     /// Whether a build request for `index`, outside the band, is admitted:
