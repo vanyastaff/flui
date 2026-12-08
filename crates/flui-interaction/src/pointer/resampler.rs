@@ -243,13 +243,13 @@ impl ResamplerInner {
 
     fn reclaim_output(&mut self) {
         self.pending_output
-            .retain(|batch| !batch.borrow_mut().is_empty());
+            .retain(|batch| !batch.borrow().is_empty());
         let idle = self
             .output_pool
             .iter()
             .enumerate()
             .filter(|(_, batch)| Rc::strong_count(batch) == 1)
-            .max_by_key(|(_, batch)| batch.borrow_mut().capacity())
+            .max_by_key(|(_, batch)| batch.borrow().capacity())
             .map(|(index, _)| index);
         let mut index = 0;
         self.output_pool.retain(|batch| {
@@ -261,8 +261,8 @@ impl ResamplerInner {
 
     fn reserve_output(&mut self, capacity: usize) -> usize {
         self.reclaim_output();
-        // The pool's sole Rc cannot acquire another owner without this inner
-        // lock. In particular, an empty but still frozen prefix is not reusable.
+        // The pool's sole Rc gains another owner only through `prepared_events`,
+        // under `&mut self`. An empty but still frozen prefix is not reusable.
         let index = self
             .output_pool
             .iter()
@@ -295,7 +295,7 @@ impl ResamplerInner {
         }
     }
 
-    /// Queue the event and return the diagnostic owed after unlocking.
+    /// Queue the event and return the diagnostic owed once the borrow is released.
     fn enqueue(&mut self, event: PointerEvent, stamp: Stamp) -> Option<PointerId> {
         match &event {
             PointerEvent::Down(..) => {
@@ -468,9 +468,9 @@ impl PointerEventResampler {
 
     /// The binding owns the arrival clock; keep mapping and enqueue atomic.
     pub(crate) fn add_event_with_arrival(&self, event: PointerEvent, arrival: Instant) {
-        // Derive the stamp, install the clock base and enqueue under one lock:
-        // a `stop` from another handle in between would clear the base an
-        // `EventTime` stamp relies on.
+        // Derive the stamp, install the clock base and enqueue in one borrow, with
+        // no user code between them, so the base an `EventTime` stamp relies on
+        // is the one it was derived against.
         let mut inner = self.inner.borrow_mut();
         let stamp = match event_nanos(&event)
             .and_then(|nanos| Some((nanos, arrival.checked_sub(Duration::from_nanos(nanos))?)))
@@ -530,7 +530,7 @@ impl PointerEventResampler {
     ///   consumable even when sampling does not advance or tracking was reset.
     ///
     /// The callback runs after the resampler's state is committed, with no
-    /// lock held. A panic consumes the current packet and leaves the unvisited
+    /// borrow held. A panic consumes the current packet and leaves the unvisited
     /// tail for the next healthy driver. Nested driving consumes older output
     /// before its newly prepared prefix; adding alone waits for another drive.
     /// Explicit [`Self::clear`] cancels remaining source and output debt.
@@ -713,7 +713,7 @@ impl PointerEventResampler {
     ///
     /// This describes admission, not which events callbacks have observed.
     pub fn is_down(&self) -> bool {
-        self.inner.borrow_mut().is_down
+        self.inner.borrow().is_down
     }
 
     /// Whether the latest admitted Down/start-tracking has not been followed by Leave/stop.
@@ -721,7 +721,7 @@ impl PointerEventResampler {
     /// This admission query does not gate delivery of accepted events. A queued
     /// Leave can make it false while its earlier events still await sampling.
     pub fn is_tracked(&self) -> bool {
-        self.inner.borrow_mut().is_tracked
+        self.inner.borrow().is_tracked
     }
 
     /// Whether source events or previously prepared output remain deliverable.
@@ -733,18 +733,18 @@ impl PointerEventResampler {
     #[inline]
     #[must_use]
     pub fn pending_event_count(&self) -> usize {
-        let inner = self.inner.borrow_mut();
+        let inner = self.inner.borrow();
         inner.event_queue.len()
             + inner
                 .pending_output
                 .iter()
-                .map(|batch| batch.borrow_mut().len())
+                .map(|batch| batch.borrow().len())
                 .sum::<usize>()
     }
 
     /// Returns the pointer ID this resampler tracks
     pub fn pointer_id(&self) -> PointerId {
-        self.inner.borrow_mut().pointer_id
+        self.inner.borrow().pointer_id
     }
 
     /// Withdraw already-prepared contact output after its owning sequence is

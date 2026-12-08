@@ -106,8 +106,8 @@ Local design choices and why. Each entry names the conflict, the choice, and the
   Up/Cancel withdrawal with same-ID recovery during frame/input driving.
   The source pressure threshold does not cap prepared output debt; repeated
   observer failures require subsequent healthy driving or explicit cancellation.
-  Shared queues commit each packet once; concurrent driver callbacks have no
-  completion-order guarantee, so ordered UI delivery remains owner-synchronous.
+  Shared queues commit each packet once, and every driver runs on the owner
+  thread, so UI delivery is ordered (ADR-0323 §5).
   Source admission reserves reusable shared batch storage. A live frozen prefix
   prevents its batch identity from being reused even after cancellation; retiring
   prefixes releases unused pool storage while keeping one idle buffer. The public
@@ -173,7 +173,7 @@ Local design choices and why. Each entry names the conflict, the choice, and the
   pins those authority boundaries and stale capabilities after owner recreation.
 
 - **Diagnostics participate in the subsystem's ownership boundary.** Router
-  mutations and ignored sampling windows release their borrow or mutex before
+  mutations and ignored sampling windows release their borrow before
   tracing invokes user code. Focus commits primary/history and enters its
   notification round before diagnostics, then completes observers and accepted
   FIFO requests before resuming the first failure. The public

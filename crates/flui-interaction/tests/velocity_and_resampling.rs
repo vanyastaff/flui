@@ -1539,7 +1539,7 @@ fn queue_diagnostic_permits_inspection() {
                 Some(&"sampling diagnostic failure")
             );
         } else {
-            result.expect("regressed sampling inspection does not deadlock");
+            result.expect("regressed sampling inspection finds the resampler free");
         }
         let mut delivered = Vec::new();
         resampler.sample(t0 + ms(150.0), t0 + ms(160.0), |event| {
