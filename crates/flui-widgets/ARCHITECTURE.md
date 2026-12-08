@@ -45,7 +45,7 @@ that owns each name. The layers, bottom to top:
 
 1. `support`, `localization`, `widget_state`, `anchored_box`
 2. `layout`, `paint`, `clip`, `semantics`, `stack`, `wrap`, `physical_model`,
-   `container`, `value_listenable_builder`, `async_builders`
+   `container`, `value_listenable_builder`, `async_builders`, `observe`
 3. `flex`, `image`, `transitions`, `overlay`, `magnifier`
 4. `animated`
 5. `motion`
@@ -446,6 +446,24 @@ even when the new delegate declines a configuration-driven semantics rebuild.
 `custom_painter_regions_follow_semantics_only_updates_and_layout_size` observes
 label-only replacement and resized region bounds through the adapter-facing
 accessibility tree, retaining the host/key identity (ADR-0223).
+
+### An observer is a watch on a leader it places
+
+**Choice:** `GeometryObserver` (`observe/`) wraps its child in a leader of its own
+(`RenderLeaderLayer` under a `LayerLink` minted with the state) and takes a
+`LeaderWatch` on that link in `create_state`. The state owns the watch and the
+listener's `Subscription` in one `Option`, `None` without a pipeline or a post-frame
+lane and after `dispose`; the listener holds a `Weak` to the record that keeps the
+latest callback, and runs it through `commit`. The report divides the watch's origin,
+which is in the scene root's device pixels, by the pipeline's device pixel ratio.
+
+**Why:** the pipeline owner already compares every live watch with each applied scene
+and queues one post-frame delivery for a leader that changed, so the observer adds no
+comparison of its own and keeps no copy of the last geometry: the watch is the one
+owner of what changed. A loop that re-registers a post-frame callback and compares
+would run once per observer on every frame of any animation.
+**Test:** `a_geometry_observer_reports_a_size_change_once`,
+`an_observer_whose_subtree_does_not_move_runs_nothing_in_a_frame`.
 
 ## Controls
 

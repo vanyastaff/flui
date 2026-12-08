@@ -957,9 +957,25 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 - No record chooses one source for rest in logical pixels or says why the two differ. A candidate ADR after the render-scaling gates.
 - The entry closes when one rule decides rest in logical pixels for both, or an accepted record states why they differ, with a test of each.
 
+### A leader watch costs every applied scene a pass over every live watch
+
+> **Environments:** all · **Who it hurts:** Apps with many `GeometryObserver`s on screen while something else animates: no observer reports, yet every frame that applies a scene does work and asks the heap for memory in proportion to the observers · **Parity:** [Quality bar](platform-parity.md#quality-bar)
+
+- `LeaderWatches::check` (`crates/flui-rendering/src/pipeline/owner/leader_watch.rs`) runs on each applied `SceneVersion`: it collects the live watches into a new `Vec`, then reads each watched leader's size and origin from the version (`SceneVersion::leader_size` and `leader_origin` in `crates/flui-layer/src/scene/version.rs`, the origin by a walk from the leader to the scene's root). A watch whose leader the scene did not touch is read the same as one it moved.
+- `perf_observers_under_a_spinner_report_nothing_while_nothing_moves` (`crates/flui-widgets/tests/perf.rs`) holds the cost of 30 spinner frames over 100 and over 300 observed rows in `spinner_over_100_observed_rows.toml` and `spinner_over_300_observed_rows.toml` (`crates/flui-widgets/perf/baseline/`): the heap counts grow with the observers, and the same frames over plain rows ask for none. The scene work (nodes painted, scene operations, nodes visited, damage) is that of plain rows, and no observer reports.
+- The entry closes when a scene that leaves a watched leader's chain untouched costs that watch nothing, and the scenario holds both windows with `Baselines::hold_scaling` at an empty heap.
+
+### A leader watch reports a corner in device pixels beside a size in logical pixels
+
+> **Environments:** all · **Who it hurts:** `GeometryObserver` callbacks, which hear a change of the window's scale factor once with an unchanged `ObservedGeometry` · **Parity:** none (layout has no row)
+
+- `LeaderGeometry` (`crates/flui-rendering/src/pipeline/owner/leader_watch.rs`) carries the leader's laid-out `size` in logical pixels and its `origin` in the coordinates of the scene's root, which are device pixels: on a window of two device pixels each, a box 50 logical pixels down reads an origin of 100. The watch compares both, so a scale-factor change that moves no box in logical pixels changes the origin and queues a delivery.
+- `GeometryObserver` divides the origin by the pipeline's device pixel ratio when it reports (`crates/flui-widgets/src/observe/geometry.rs`); `a_geometry_observer_reports_a_scroll_that_moves_it` runs on such a window. The scale-factor case has no test: `Tester` cannot change a window's scale factor.
+- The entry closes when `LeaderGeometry` states its origin in logical pixels (its fields change with the visibility observer's transform and clip, `docs/plans/specs/render-object-coverage/`), the observer reports it as it is, and a test changes the scale factor and sees no report.
+
 ### The notification transport has no production listener or sender
 
-> **Environments:** all · **Who it hurts:** Widgets that would report a change of their own layout or size to an ancestor (Flutter's `SizeChangedLayoutNotifier`, `LayoutChangedNotification`) · **Parity:** none yet
+> **Environments:** all · **Who it hurts:** Widgets that would report a change of their own layout to an ancestor as a notification (Flutter's `LayoutChangedNotification`); a size or placement reaches application code through `GeometryObserver` instead · **Parity:** none yet
 
 - `flui-view` carries a notification up the element tree (`BuildContext::dispatch_notification`, `element/notification.rs`) and defines six notification types, but no widget listens and no production code sends one. Its one test builds a listener element of its own (`crates/flui-view/tests/notifications.rs`).
 - Scrolling does not use it: an ancestor hears the scroll views below it through `ScrollListener`, which subscribes to their positions (`crates/flui-widgets/ARCHITECTURE.md`, "A scroll listener subscribes to the positions below it").

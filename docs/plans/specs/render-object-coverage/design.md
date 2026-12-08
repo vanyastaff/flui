@@ -889,10 +889,13 @@ What is still unknown, and what would settle each. Nothing below is built on unr
   (`crates/flui-testing/src/tester.rs`). Whether the verb is the testing-platform spec's or
   lands with the tap task is that spec owner's answer; until then the activation tests run
   through the runtime's dispatch, the door every host uses.
-- **A leader around an observed child (W19).** That a leader layer per observer costs nothing
-  the retained scene notices at a few hundred observers, and that the clip a leader's chain
-  resolves (ADR-0276) is the clip `presented_placement` reports for the same node. The perf
-  scenario and the first row of the leader-watch task settle them.
+- **A leader around an observed child (W19).** That the clip a leader's chain resolves
+  (ADR-0276) is the clip `presented_placement` reports for the same node; the first row of
+  the leader-watch task settles it. The cost of the leaders was measured by
+  `perf_observers_under_a_spinner_report_nothing_while_nothing_moves`: a few hundred leaders
+  leave a frame's scene work as it is over plain rows, and the watches' comparison asks the
+  heap for more with each observer ([gaps.md](../../../gaps.md), "A leader watch costs every
+  applied scene a pass over every live watch").
 - **Layout after build for a roster edit (W9).** The tree's snapshot is replaced in
   `update`, in the build that follows an edit. That no layout of the sliver can run between
   the edit and that build with rows built from the newer roster was argued from the frame

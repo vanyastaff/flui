@@ -71,7 +71,8 @@ single commit of a lazy sliver's shown answer, which W20 and W25 both join
 - **Shape** *(proposed, `crates/flui-widgets/src/observe/`)*. Both observers wrap their child
   in a leader of their own and hold a watch on it, taken in `create_state`:
   - `GeometryObserver::new(on_change, child)` reports `ObservedGeometry { size, origin }`:
-    the child's size and its top-left corner in the window, what the watch reports today. It
+    the child's size and its top-left corner in the window in logical pixels, the watch's origin
+    divided by the pipeline's device pixel ratio (the watch reads it in device pixels). It
     needs nothing below `flui-widgets`.
   - `VisibilityObserver::new(on_change, child)` reports `ObservedVisibility { fraction,
     visible_rect }` when the fraction crosses one of its thresholds: `.thresholds(..)`, a
@@ -90,9 +91,12 @@ single commit of a lazy sliver's shown answer, which W20 and W25 both join
 - **Delivery.** The watch's listener holds a `Weak` to the state's cell and reads the current
   `on_change` there, so a rebuilt observer calls what it was rebuilt with, and runs it through
   `flui_foundation::panic::commit`. The watch clears its queued mark before its listeners run,
-  so a callback that panics is contained and the next change is delivered. Dropping the watch
-  with the state ends delivery. An observer whose child does not move costs nothing per
-  frame.
+  so a callback that panics is contained and the next change is delivered; the panic stops
+  that frame's post-frame lane, and the deliveries queued after it run in the next frame,
+  which the lane asks for. Dropping the watch with the state ends delivery. An observer whose
+  child does not move runs no callback in a frame; the pipeline still reads every live watch
+  on each applied scene, a cost that grows with the observers ([gaps.md](../../../gaps.md),
+  "A leader watch costs every applied scene a pass over every live watch").
 - **The fraction.** The child's box is mapped through the chain's transform; the fraction is
   the area of that shape's bounding rectangle inside the clip, grown by the margin, over the
   bounding rectangle's area. Under a rotation it is therefore a bounding fraction, which the
@@ -111,9 +115,19 @@ single commit of a lazy sliver's shown answer, which W20 and W25 both join
 - **Not included.** The rectangle in a named ancestor's space (an application subtracts two
   reports), throttling, dwell time ("half visible for a second") and occlusion: policy an
   application builds on the report.
-- **Pitfalls elsewhere (recollection).** Compose's `onGloballyPositioned` callbacks that set
-  state and loop; the `visibility_detector` package's 500 ms timer, which leaks into tests; a
-  fraction that ignores occlusion read as "seen".
+- **Pitfalls elsewhere.** Checked: Compose documents `onGloballyPositioned` as invoked "when
+  the global position of the content may have changed", at least once when the coordinates
+  are available (`OnGloballyPositionedModifier.kt`), so an application cannot read a call as
+  a change, and its newer `registerOnGlobalLayoutListener` adds throttling and debouncing
+  for high rates of change; FLUI reports a change alone. Flutter's `SizeChangedLayoutNotifier`
+  reports a size change from inside `performLayout` and skips the first size, its comment
+  says, so as not to loop as the `SizeObserver` before it did; FLUI reports after paint, the
+  first frame included, and a callback that writes causes one frame per report. Flutter's
+  tracker records a `LayerLink` whose leader moves to another render object within a frame
+  (flutter/flutter#95974, #96959, seen as search results only), which the observer's
+  global-key move in `a_geometry_observer_reports_where_its_moved_or_shown_subtree_lands`
+  pins. Recollection, for the visibility observer: the `visibility_detector` package's 500 ms
+  timer, which leaks into tests; a fraction that ignores occlusion read as "seen".
 - **Alternative: read `presented_placement` after every frame and compare.** Ungated, and a
   read per observer on every frame of every animation, with its own rules for a panic, a
   disposed state and a rebuilt callback ([design.md](design.md), "A value a frame decided
