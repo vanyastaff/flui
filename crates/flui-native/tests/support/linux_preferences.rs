@@ -3,6 +3,10 @@
 //! `xvfb-run -a cargo run -p flui-native --test linux_preferences` runs it on the native X11
 //! host.
 
+#[expect(
+    clippy::disallowed_types,
+    reason = "zbus's `interface` expansion builds its property maps with std `HashMap`"
+)]
 pub mod linux {
     use flui_native::{Platform, PlatformProxy, X11Platform};
     use flui_platform::{Brightness, MotionPreference};

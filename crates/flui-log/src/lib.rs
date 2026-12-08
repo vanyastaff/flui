@@ -145,9 +145,6 @@
     )
 )]
 #![warn(unreachable_pub)]
-// The crate builds no std hash table; an id or fingerprint it comes to hash
-// goes through `rustc_hash`, and a table keyed by outside values says so.
-#![warn(clippy::disallowed_types)]
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
 pub mod backend;
