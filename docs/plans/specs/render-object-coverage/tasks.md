@@ -3192,7 +3192,7 @@ splice's own tests in `flui-rendering` are unchanged. Widget tests
 `a_tree_asks_for_a_nodes_children_only_when_it_expands`,
 `a_toggle_without_a_duration_changes_rows_at_once` (and a child row set in by one level),
 `collapsing_a_node_removes_its_rows`, `a_second_toggle_during_a_reveal_turns_it_back`,
-`a_parent_collapsing_over_an_animating_child_drops_the_childs_animation`,
+`a_parent_collapsing_over_an_animating_child_drops_its_animation`,
 `collapsing_every_node_after_expanding_every_node_settles`,
 `a_multilevel_collapse_slides_by_its_whole_descendant_extent`,
 `collapsing_the_last_parent_at_the_end_of_the_scroll_keeps_rows_on_screen`,

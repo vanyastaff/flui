@@ -257,7 +257,7 @@ fn a_second_toggle_during_a_reveal_turns_it_back() {
 /// A1 is expanding inside A when A collapses: when A's block is hidden its rows leave, A1's
 /// animation goes with them, and the tree settles with no clock running.
 #[test]
-fn a_parent_collapsing_over_an_animating_child_drops_the_childs_animation() {
+fn a_parent_collapsing_over_an_animating_child_drops_its_animation() {
     let source = Folders::starting_expanded(
         &["A", "B"],
         &[("A", &["A1", "A2"]), ("A1", &["A1x", "A1y"])],
