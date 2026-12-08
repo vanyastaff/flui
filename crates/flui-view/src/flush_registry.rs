@@ -30,8 +30,8 @@ use std::sync::Arc;
 use std::task::{Context, Poll, Wake, Waker};
 use std::time::Instant;
 
+use flui_foundation::sync::{CrossThreadCondvar, CrossThreadMutex, WaitEnd};
 use flui_platform::{Storage, StorageError, StorageFuture, StorageName, StoredVersion, WriteMode};
-use parking_lot::{Condvar, Mutex};
 
 use crate::owner_notify::{LifecycleEvent, OwnerNotify};
 use crate::persist::Revision;
@@ -260,9 +260,9 @@ struct RegistryHost {
 
 /// What the registry's sides share.
 struct Shared {
-    slots: Mutex<Slots>,
+    slots: CrossThreadMutex<Slots>,
     /// Signalled whenever a write in flight ends, for the flush to wait on.
-    write_ended: Condvar,
+    write_ended: CrossThreadCondvar,
     host: RegistryHost,
 }
 
@@ -634,8 +634,8 @@ impl FlushHost {
     pub fn new(writer: FlushWriter, notify: OwnerNotify) -> Self {
         Self {
             shared: Arc::new(Shared {
-                slots: Mutex::new(Slots::default()),
-                write_ended: Condvar::new(),
+                slots: CrossThreadMutex::new(Slots::default()),
+                write_ended: CrossThreadCondvar::new(),
                 host: RegistryHost { writer, notify },
             }),
         }
@@ -694,11 +694,7 @@ impl Shared {
         loop {
             let mut slots = self.slots.lock();
             if slots.entries.values().any(|entry| entry.writing) {
-                if self
-                    .write_ended
-                    .wait_until(&mut slots, deadline)
-                    .timed_out()
-                {
+                if self.write_ended.wait_until(&mut slots, deadline) == WaitEnd::TimedOut {
                     break;
                 }
                 continue;
@@ -787,8 +783,8 @@ impl UnstoredWrites {
     /// the writes in flight, then write each value still owed, failed ones
     /// again, in passes 100 ms apart and doubling. Passes stop once every
     /// value is stored, once no value left could be stored by trying again
-    /// (every failure is a conflict, a refusal or a limit:
-    /// [`may_store_later`]), or once the next pause would reach `deadline`.
+    /// (every failure is a conflict, a refusal or a limit), or once the next
+    /// pause would reach `deadline`.
     /// Name every value whose bytes are not stored then: still writing, owed,
     /// or failed. Empty when everything published is stored. The writes run
     /// the storages' own code ([`Storage::publish`]); a panic there unwinds
@@ -816,12 +812,7 @@ impl UnstoredWrites {
         // A write handed to the pool at the deadline may still land: what
         // stands once the deadline passed is what is reported.
         while slots.entries.values().any(|entry| entry.writing) {
-            if self
-                .shared
-                .write_ended
-                .wait_until(&mut slots, deadline)
-                .timed_out()
-            {
+            if self.shared.write_ended.wait_until(&mut slots, deadline) == WaitEnd::TimedOut {
                 break;
             }
         }
@@ -862,10 +853,10 @@ mod tests {
     use std::task::{Context, Waker};
     use std::time::{Duration, Instant};
 
+    use flui_foundation::sync::CrossThreadMutex;
     use flui_platform::testing::MemoryStorage;
     use flui_platform::{Storage, StorageError, StorageName, StoredVersion, WriteMode};
     use flui_scheduler::AppLifecycleState;
-    use parking_lot::Mutex;
 
     use super::{FlushHost, FlushState, FlushWrite};
     use crate::__runtime::LifecycleSource;
@@ -877,8 +868,8 @@ mod tests {
 
     /// A host with no IO pool, so every write is left to the
     /// flush, recording the events it signals its owner with.
-    fn host() -> (FlushHost, Arc<Mutex<Vec<LifecycleEvent>>>) {
-        let signals = Arc::new(Mutex::new(Vec::new()));
+    fn host() -> (FlushHost, Arc<CrossThreadMutex<Vec<LifecycleEvent>>>) {
+        let signals = Arc::new(CrossThreadMutex::new(Vec::new()));
         let log = Arc::clone(&signals);
         let host = FlushHost::new(
             Box::new(Err),
@@ -891,7 +882,7 @@ mod tests {
     }
 
     /// The writes a host handed its IO pool, which the test runs by hand.
-    type Pool = Arc<Mutex<Vec<FlushWrite>>>;
+    type Pool = Arc<CrossThreadMutex<Vec<FlushWrite>>>;
 
     /// A host whose IO pool accepts every write and runs it
     /// only when the test calls [`run_next`].
@@ -1170,6 +1161,55 @@ mod tests {
         assert_eq!(notes.state(), FlushState::Failed(StorageError::Full));
     }
 
+    /// A flush waits for a write the IO pool has in flight: past its deadline
+    /// it names the value unfinished, and a write that lands before the
+    /// deadline is reported stored.
+    fn a_flush_waits_for_a_write_in_flight_until_its_deadline() {
+        let storage = MemoryStorage::new();
+        let (host, pool) = host_with_pool();
+        let session = host.registry().publisher(SESSION, shared(&storage));
+        session.publish(
+            Arc::from(&b"in flight"[..]),
+            WriteMode::Replace,
+            Revision::new(1),
+        );
+        assert_eq!(
+            pool.lock().len(),
+            1,
+            "the publish handed its write to the pool"
+        );
+
+        let stalled = host.flush_within(Instant::now() + Duration::from_millis(20));
+        assert_eq!(stalled.unfinished, [SESSION], "{stalled:?}");
+        let unstored = host.unstored().expect("the write in flight is unstored");
+        assert_eq!(
+            unstored.store_until(Instant::now() + Duration::from_millis(20)),
+            [SESSION],
+            "the storing thread stops at its deadline too"
+        );
+
+        let runner = {
+            let pool = Arc::clone(&pool);
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(20));
+                run_next(&pool)
+            })
+        };
+        let report = flush(&host);
+        assert!(
+            runner.join().expect("the pool thread returns"),
+            "the write finished in one poll"
+        );
+        assert!(
+            report.is_complete(),
+            "the landed write is stored: {report:?}"
+        );
+        assert_eq!(
+            storage.contents(&SESSION).as_deref(),
+            Some(&b"in flight"[..])
+        );
+    }
+
     /// Edits a publisher makes while its write is in flight are written once,
     /// after it, rebased onto it: the storage ends with the latest edit, not
     /// a conflict.
@@ -1292,6 +1332,10 @@ mod tests {
                 (
                     "unstored_values_are_written_again_until_stored_or_the_deadline",
                     unstored_values_are_written_again_until_stored_or_the_deadline,
+                ),
+                (
+                    "a_flush_waits_for_a_write_in_flight_until_its_deadline",
+                    a_flush_waits_for_a_write_in_flight_until_its_deadline,
                 ),
                 (
                     "same_writer_edits_rebase_instead_of_conflicting",

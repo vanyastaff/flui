@@ -154,6 +154,45 @@ deny = [
         "convert_case",
     ], reason = "FLUI segments text through ICU4X (ADR-0416 §6)" },
 
+    # State two threads share is a `flui_foundation::sync::CrossThreadMutex`
+    # (ADR-0418). A FLUI crate leaves this list in the change that moves it off
+    # raw locks (docs/gaps.md, "Crates still lock with raw `parking_lot`
+    # types"); flui-foundation, which wraps it, and the third-party parents stay.
+    { crate = "parking_lot", wrappers = [
+        # Not FLUI's: they lock inside, or reach it as a dev or profiling tool.
+        "dhat",
+        "serial_test",
+        "wgpu-core",
+        "wgpu-hal",
+        # The wrapper itself.
+        "flui-foundation",
+        # Not moved yet.
+        "flui-animation",
+        "flui-app",
+        "flui-assets",
+        "flui-cli",
+        "flui-cupertino",
+        "flui-desktop-mcp",
+        "flui-devtools",
+        "flui-driver",
+        "flui-engine",
+        "flui-interaction",
+        "flui-layer",
+        "flui-log",
+        "flui-material",
+        "flui-native",
+        "flui-objects",
+        "flui-painting",
+        "flui-platform",
+        "flui-rendering",
+        "flui-runtime",
+        "flui-scheduler",
+        "flui-semantics",
+        "flui-system",
+        "flui-testing",
+        "flui-widgets",
+    ], reason = "lock state two threads share with flui_foundation::sync::CrossThreadMutex (ADR-0418)" },
+
     # UI state is owner-local (ADR-0136): a value crosses a thread because the
     # compiler proves it may, never through a wrapper that asserts it or checks
     # it at run time.

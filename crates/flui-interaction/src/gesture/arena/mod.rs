@@ -2343,6 +2343,47 @@ impl GestureArena {
         }
     }
 
+    /// Remove every generation whose opening sequence `opened_by` names, open
+    /// or held after its contact ended, from the maps visible to new input. A
+    /// generation no binding dispatched has no opening sequence and stays. The
+    /// successors a hold carries end with their contact, so the batch carries
+    /// none.
+    pub(crate) fn detach_opened_by(
+        &self,
+        opened_by: impl Fn(InputSequenceId) -> bool,
+    ) -> DetachedArenaBatch {
+        let mut slots: SmallVec<[Rc<ArenaSlot>; 2]> = SmallVec::new();
+        let mut take = |slot: &Rc<ArenaSlot>| {
+            let opened = slot.sequence.is_some_and(&opened_by);
+            if opened {
+                slots.push(Rc::clone(slot));
+            }
+            !opened
+        };
+        self.shared
+            .entries
+            .borrow_mut()
+            .retain(|_, slot| take(slot));
+        self.shared
+            .retained
+            .borrow_mut()
+            .retain(|_, slot| take(slot));
+        DetachedArenaBatch {
+            slots,
+            carried: CarriedVerdicts::new(),
+            deadlines: Rc::clone(&self.shared.deadlines),
+            recovery: Rc::clone(&self.shared.recovery),
+            observers: Rc::clone(&self.shared.observers),
+        }
+    }
+
+    /// Whether a generation `sequence` opened is still open or held.
+    pub(crate) fn holds_opened_by(&self, sequence: InputSequenceId) -> bool {
+        let opened = |slot: &Rc<ArenaSlot>| slot.sequence == Some(sequence);
+        self.shared.entries.borrow().values().any(opened)
+            || self.shared.retained.borrow().values().any(opened)
+    }
+
     /// Run pointer-up sweep semantics over an already detached batch.
     pub(crate) fn sweep_detached(&self, batch: DetachedArenaBatch) {
         self.run_owned_recovery(|scope| {

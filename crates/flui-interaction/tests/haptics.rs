@@ -670,6 +670,48 @@ fn a_replaced_observer_whose_drop_panics_does_not_stop_delivery() {
     assert!(!f.host.has_pending_delivery());
 }
 
+/// The report a retired observer's panicking destructor leaves: one error,
+/// naming the panic.
+fn assert_retirement_reported(log: &flui_testing::log_capture::CapturedLog) {
+    let errors: Vec<_> = log.at_level(tracing::Level::ERROR).collect();
+    assert_eq!(errors.len(), 1, "one error per retirement: {log}");
+    assert!(
+        errors[0].contains("a retired haptics observer panicked while it was dropped"),
+        "{log}"
+    );
+    assert!(errors[0].contains("observer capture dropped"), "{log}");
+}
+
+#[test]
+fn an_observer_whose_drop_panics_outside_delivery_is_retired_with_a_logged_error() {
+    let f = fixture();
+    let capture = PanicsOnDrop;
+    let replaced = f.handle.observe(move |_, _| {
+        let _ = &capture;
+    });
+    let delivered: Delivered = Rc::default();
+    let sink = Rc::clone(&delivered);
+    // The widget's call returns: the destructor's panic stays behind it.
+    let ((), log) = flui_testing::log_capture::capture(|| {
+        replaced.replace(move |ticket, outcome| sink.borrow_mut().push((ticket, outcome)));
+    });
+    assert_retirement_reported(&log);
+    let tickets = resolved(&f, 1);
+    f.service();
+    assert_eq!(
+        *delivered.borrow(),
+        [(tickets[0], HapticOutcome::Submitted)],
+        "the replacement receives the next outcome"
+    );
+
+    let capture = PanicsOnDrop;
+    let removed = f.handle.observe(move |_, _| {
+        let _ = &capture;
+    });
+    let ((), log) = flui_testing::log_capture::capture(|| drop(removed));
+    assert_retirement_reported(&log);
+}
+
 #[test]
 fn an_observer_panic_on_an_idle_presentation_is_retried_by_a_wake() {
     let f = fixture();

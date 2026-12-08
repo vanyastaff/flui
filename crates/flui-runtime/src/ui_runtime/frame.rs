@@ -1353,18 +1353,15 @@ impl UiRuntime {
         // failure follows the hit tests' own.
         let mut refresh = FirstPanic::new();
         refresh.contain(|| {
-            presentation
-                .gestures()
-                .mouse_tracker()
-                .update_all_devices(|position, kind| {
+            presentation.gestures().mouse_tracker().update_all_devices(
+                |surface, position, kind| {
                     let mut result = flui_interaction::pointer::HitTestResult::new();
                     // A committed frame has published its layout, so the
                     // tree answers; a render object's panic is a miss and
-                    // reported after the refresh.
+                    // reported after the refresh. Each device is probed in
+                    // the tree of the surface it hovers.
                     if let ViewHitTest::Answered { panic } =
-                        presentation
-                            .renderer()
-                            .hit_test(&mut result, position, kind)
+                        presentation.hit_test_surface(surface, &mut result, position, kind)
                     {
                         let mut held = hit_panic.take();
                         if let Some(payload) = panic {
@@ -1373,7 +1370,8 @@ impl UiRuntime {
                         hit_panic.set(held);
                     }
                     result
-                });
+                },
+            );
         });
         let mut first = hit_panic.into_inner();
         first.absorb(refresh);

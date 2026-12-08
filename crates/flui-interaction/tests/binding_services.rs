@@ -92,6 +92,10 @@ fn binding_services_are_keyed_by_surface() {
             "embedded_surfaces_are_distinct",
             embedded_surfaces_are_distinct,
         ),
+        (
+            "withdrawing_a_surface_ends_what_it_has_open",
+            withdrawing_a_surface_ends_what_it_has_open,
+        ),
     ]);
 }
 
@@ -220,6 +224,92 @@ fn embedded_surfaces_are_distinct() {
     let second = binding.embed_surface().expect("second surface");
     assert_ne!(first, second);
     assert_ne!(first, InputSurface::Window);
+}
+
+/// Withdrawing an embedded surface cancels its contacts and refuses their
+/// tail, and ends its wheel latch, so the next packet is routed afresh; the
+/// window's contact goes on.
+fn withdrawing_a_surface_ends_what_it_has_open() {
+    let lane = InteractionLane::try_new().expect("lane");
+    let handle = lane.dispatch_handle();
+    let binding = GestureBinding::new();
+    let embedded = binding.embed_surface().expect("surface");
+    let InputSurface::Embedded(id) = embedded else {
+        panic!("embed_surface mints an embedded surface")
+    };
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let (latched, fresh) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
+    lane.enter(|| {
+        let contact_path = |name: &'static str, id| {
+            let seen = Rc::clone(&log);
+            let target = handle
+                .register_pointer(move |dispatch| {
+                    seen.borrow_mut().push(match dispatch.global {
+                        PointerEvent::Down(_) => format!("{name} down"),
+                        PointerEvent::Up(_) => format!("{name} up"),
+                        PointerEvent::Cancel(_) => format!("{name} cancel"),
+                        _ => format!("{name} other"),
+                    });
+                })
+                .expect("pointer target");
+            let mut path = HitTestResult::new();
+            path.add(HitTestEntry::new(RenderId::new(id)).pointer_target(target));
+            path
+        };
+        let wheel_path = |counter: &Rc<Cell<usize>>, id| {
+            let calls = Rc::clone(counter);
+            let target = handle
+                .register_scroll(move |_| {
+                    calls.set(calls.get() + 1);
+                    EventPropagation::Stop
+                })
+                .expect("scroll consumer");
+            let mut path = HitTestResult::new();
+            path.add(HitTestEntry::new(RenderId::new(id)).scroll_target(target));
+            path
+        };
+        let window = contact_path("window", 1);
+        let surface = contact_path("surface", 2);
+        let old_wheel = wheel_path(&latched, 3);
+        let new_wheel = wheel_path(&fresh, 4);
+        binding.handle_pointer_event(
+            &make_down_event_for_id(pointer(4), Offset::ZERO, PointerKind::Touch).expect("down"),
+            |_| window.clone(),
+        );
+        let _ = binding.dispatch_pointer_on(
+            embedded,
+            &make_down_event_for_id(pointer(3), Offset::ZERO, PointerKind::Touch).expect("down"),
+            |_| surface.clone(),
+        );
+        let _ = binding
+            .dispatch_pointer_on(embedded, &wheel(ScrollPhase::Began), |_| old_wheel.clone());
+
+        binding.withdraw_surface(id);
+
+        let _ = binding.dispatch_pointer_on(embedded, &wheel(ScrollPhase::Changed), |_| {
+            new_wheel.clone()
+        });
+        let _ = binding.dispatch_pointer_on(
+            embedded,
+            &make_up_event_for_id(pointer(3), Offset::ZERO, PointerKind::Touch).expect("up"),
+            |_| surface.clone(),
+        );
+        binding.handle_pointer_event(
+            &make_up_event_for_id(pointer(4), Offset::ZERO, PointerKind::Touch).expect("up"),
+            |_| window.clone(),
+        );
+    });
+    assert_eq!(
+        *log.borrow(),
+        ["window down", "surface down", "surface cancel", "window up"],
+        "the surface's contact is cancelled and its Up refused; the window's ends as usual"
+    );
+    assert_eq!(
+        (latched.get(), fresh.get()),
+        (1, 1),
+        "the wheel packet after the withdrawal is routed afresh"
+    );
+    assert_eq!(binding.active_pointer_count(), 0);
 }
 
 // ----------------------------------------------------------------------------
@@ -598,5 +688,22 @@ fn a_down_whose_hit_test_panics_still_closes_the_arena() {
     assert!(
         !binding.arena().is_open(contact),
         "Down must close the arena before the hit-test panic resumes"
+    );
+}
+
+#[test]
+fn a_binding_created_with_settings_reports_them_as_its_defaults() {
+    let held = flui_interaction::gesture::GestureSettings::default()
+        .with_long_press_timeout(std::time::Duration::from_millis(1300));
+    let profiles = flui_interaction::gesture::GestureProfiles::uniform(
+        flui_interaction::gesture::GestureSettings::default(),
+    )
+    .with_kind(PointerKind::Mouse, held);
+    let binding = GestureBinding::with_settings(profiles.clone());
+    assert_eq!(binding.default_profiles(), profiles);
+    assert_ne!(
+        binding.default_profiles(),
+        GestureBinding::new().default_profiles(),
+        "the profiles differ from the defaults, so the read shows which ones the binding kept"
     );
 }
