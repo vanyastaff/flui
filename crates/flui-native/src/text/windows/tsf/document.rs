@@ -16,10 +16,10 @@
 //! between COM's pointers and it.
 
 use std::cell::{Cell, RefCell};
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::{Rc, Weak};
 
 use flui_foundation::geometry::{DevicePixelRatio, DevicePoint};
+use flui_foundation::panic::catch;
 use flui_platform::text::store::{
     OwnerCalls, TextChange, TextInputOptions, TextStore, TextStoreObserver, TextStoreStatus,
     utf16::Utf16Range,
@@ -337,11 +337,7 @@ impl TsfStore {
         }
         let services = state.services.upgrade();
         let entered = services.as_deref().map(TextServices::enter);
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "ADR-0287: an application callback's panic poisons the document, not the COM caller"
-        )]
-        let result = match catch_unwind(AssertUnwindSafe(|| body(&state))) {
+        let result = match catch(|| body(&state)) {
             Ok(result) => result,
             Err(payload) => {
                 state.poisoned.set(true);
@@ -353,13 +349,13 @@ impl TsfStore {
                     tracing::error!(
                         target: "flui_native::tsf",
                         method,
-                        panic = crate::owner::panic_boundary::panic_payload_message(&*payload),
+                        panic = crate::owner::panic_boundary::panic_payload_message(payload.payload()),
                         "a TSF call into the text store panicked; the document is poisoned"
                     );
                 });
                 drop(diagnostics);
                 // Discarded under containment: nothing unwinds into TSF (ADR-0281).
-                flui_foundation::panic::discard_payload(payload);
+                drop(payload);
                 if let Some(services) = &services {
                     services.document_poisoned(&state);
                 }
