@@ -716,11 +716,17 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 - The `dashboard_idle_{300,1000,3000}` files of `perf/baseline/` (`tests/perf/dashboard_startup.rs`) hold it as `hit_test_nodes_visited`: about the order rows plus 39, since the hit test also walks the table's `Column` child by child. The same files hold `builds_run`, `nodes_laid_out`, `nodes_painted` and `scene_ops` at zero, which the scenarios assert.
 - The entry closes when such a frame visits no hit-test node at any size, asserted by those scenarios beside their other zeros.
 
-### An order row of the dashboard keeps nearly three times its share of the heap
+### An order row of the dashboard keeps more than twice its share of the heap
 
-> **Environments:** all · **Who it hurts:** Apps that build every row of a large list or table rather than a lazy window of it: memory grows by the row about three times faster than the target · **Parity:** [Quality bar](platform-parity.md#quality-bar)
+> **Environments:** all · **Who it hurts:** Apps that build every row of a large list or table rather than a lazy window of it: memory grows by the row more than twice as fast as the target · **Parity:** [Quality bar](platform-parity.md#quality-bar)
 
-- The `dashboard_startup_{300,1000,3000}` files of `perf/baseline/` (`tests/perf/dashboard_startup.rs`) hold `live_bytes`, what the UI thread keeps live once the dashboard settles. An order row's share is `(live_bytes(3000) - live_bytes(300)) / 2700`: 59 392 bytes on CI's Linux at opt-level 0 (59 288 on Windows), for a row of 28 elements and 19 render objects. Where those bytes go is not traced yet.
+- The `dashboard_startup_{300,1000,3000}` files of `perf/baseline/` (`tests/perf/dashboard_startup.rs`) hold `live_bytes`, what the UI thread keeps live once the dashboard settles. An order row's share is `(live_bytes(3000) - live_bytes(300)) / 2700`: 52 377 bytes on Windows at opt-level 0, for a row of 28 elements, 19 render objects and 5 paragraphs. Built with `flui-testing/dhat`, the `startup` scenarios print where those bytes are held (`heap::sites`, live bytes by the line that asked).
+- Where a row's bytes stay, by the first FLUI frame that allocated them:
+  - **Text, about 20 kB.** Parley's layout of each shaped paragraph (runs, clusters, glyphs, line data) and the shaped paragraph built from it, about 14.3 kB, about 3 kB for each of the 3.6 paragraphs a row shapes (the status labels share theirs through the shape cache); and each `RenderParagraph`, 1 176 bytes, most of it its `TextPainter`'s cached layout. A painter laid out once keeps Parley's buffers for caret, selection and hit queries it may never answer. This lane is `flui-painting`'s `TextPainter` and `ParagraphLayout`.
+  - **Views, about 8.5 kB.** An element keeps the view it was built from (ADR-0245): a `Container` is 888 bytes, 536 of them its inline `BoxDecoration`, and its `RenderContainer` copies the same fields into 912 more; a `Text` (288) and the `RichText` it builds (280) are both kept, each with its own `TextStyle` (224). This lane is `flui-widgets` and `flui-objects`.
+  - **Tree slots, about 9.1 kB.** A render object's slot of the render tree's slab (`RenderEntry`, 216 bytes, and its links) and an element's slot of the element tree's, each `Vec` grown by doubling, so a row's share also depends on where the count falls against the capacity. This lane is `flui-rendering`'s `NodeSlab` and `flui-view`'s `ElementTree`.
+  - **Bookkeeping, about 9.3 kB.** Each element's state box (`ElementKind`), the render pipeline's paint queue, reach cache and dirty sets, and the element owner's dependents and dirty records, all kept at their high-water mark after the first frame.
+  - **Render objects other than text, semantics included, about 4.4 kB**, most of it the three `RenderContainer`s.
 - The entry closes when a row keeps at most 22 000 bytes, asserted by the `startup` scenarios. The bar is what Iced keeps per row in the gui-bench dashboard, about 22 kB of process memory in a release build: a reference beside FLUI's figure, not the same quantity.
 
 ### Accepted ADR sections not built yet

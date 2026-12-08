@@ -35,6 +35,11 @@ pub struct AllocationSite {
     pub blocks: u64,
     /// The bytes those allocations asked for.
     pub bytes: u64,
+    /// Of those allocations, the ones still live when the profile was written.
+    pub live_blocks: u64,
+    /// The bytes still live when the profile was written: what the site keeps, where
+    /// `bytes` is what it asked for over the whole profile.
+    pub live_bytes: u64,
 }
 
 /// A profile's allocations summed per site, most allocations first.
@@ -107,6 +112,32 @@ impl fmt::Display for AllocationSites {
                 f,
                 "{:>8} {:>10} B  {}  {}",
                 site.blocks, site.bytes, site.location, site.function
+            )?;
+        }
+        let live_bytes: u64 = self.sites.iter().map(|site| site.live_bytes).sum();
+        if live_bytes == 0 {
+            return Ok(());
+        }
+        let live_blocks: u64 = self.sites.iter().map(|site| site.live_blocks).sum();
+        writeln!(
+            f,
+            "{live_blocks} allocations, {live_bytes} bytes still live, most bytes first:"
+        )?;
+        let mut kept: Vec<&AllocationSite> = self
+            .sites
+            .iter()
+            .filter(|site| site.live_bytes > 0)
+            .collect();
+        kept.sort_by(|a, b| {
+            b.live_bytes
+                .cmp(&a.live_bytes)
+                .then_with(|| a.location.cmp(&b.location))
+        });
+        for site in kept.into_iter().take(SITES_SHOWN) {
+            writeln!(
+                f,
+                "{:>8} {:>10} B  {}  {}",
+                site.live_blocks, site.live_bytes, site.location, site.function
             )?;
         }
         Ok(())
@@ -221,6 +252,12 @@ struct ProgramPoint {
     tb: u64,
     /// Total blocks.
     tbk: u64,
+    /// Bytes live at the end of the profile; absent from a profile of DHAT's other modes.
+    #[serde(default)]
+    eb: u64,
+    /// Blocks live at the end of the profile.
+    #[serde(default)]
+    ebk: u64,
     /// Frames, innermost first.
     fs: Vec<usize>,
 }
@@ -356,6 +393,9 @@ fn is_below_the_asker(frame: &Frame) -> bool {
     MACHINERY
         .iter()
         .any(|prefix| frame.function.starts_with(prefix))
+        // The shims `#[global_allocator]` generates in the crate that installs the allocator
+        // (`perf::_::__rust_alloc`), named from that crate's own file.
+        || frame.function.contains("::__rust_")
         // The standard library, from its own build or from `rust-src`.
         || file.starts_with("/rustc/")
         // The standard library's own dependencies (its `hashbrown`), as its build names them.
@@ -383,7 +423,7 @@ fn workspace_relative(file: &str) -> &str {
 fn sum_sites(profile: &DhatProfile, stacks: &[Vec<Frame>], within: &str) -> Vec<AllocationSite> {
     use std::collections::BTreeMap;
 
-    let mut sums: BTreeMap<(String, String), (u64, u64)> = BTreeMap::new();
+    let mut sums: BTreeMap<(String, String), [u64; 4]> = BTreeMap::new();
     for (point, stack) in profile.pps.iter().zip(stacks) {
         if !within.is_empty() && !stack.iter().any(|frame| frame.function.contains(within)) {
             continue;
@@ -401,17 +441,25 @@ fn sum_sites(profile: &DhatProfile, stacks: &[Vec<Frame>], within: &str) -> Vec<
                 },
             );
         let sum = sums.entry(key).or_default();
-        sum.0 = sum.0.saturating_add(point.tbk);
-        sum.1 = sum.1.saturating_add(point.tb);
+        for (total, add) in sum
+            .iter_mut()
+            .zip([point.tbk, point.tb, point.ebk, point.eb])
+        {
+            *total = total.saturating_add(add);
+        }
     }
     let mut sites: Vec<AllocationSite> = sums
         .into_iter()
-        .map(|((location, function), (blocks, bytes))| AllocationSite {
-            function,
-            location,
-            blocks,
-            bytes,
-        })
+        .map(
+            |((location, function), [blocks, bytes, live_blocks, live_bytes])| AllocationSite {
+                function,
+                location,
+                blocks,
+                bytes,
+                live_blocks,
+                live_bytes,
+            },
+        )
         .collect();
     sites.sort_by(|a, b| {
         b.blocks
@@ -430,15 +478,16 @@ mod tests {
         serde_json::from_str::<DhatProfile>(json).expect("a DHAT profile")
     }
 
-    /// Allocations are summed at the first FLUI frame under the allocator, the standard
-    /// library and dependencies, and only stacks through `within` count.
+    /// Allocations are summed at the first FLUI frame under the allocator, its generated
+    /// shims, the standard library and dependencies, and only stacks through `within` count;
+    /// a site also sums what its allocations still hold when the profile is written.
     #[test]
     fn allocations_are_summed_at_the_first_flui_frame_within_the_marker() {
         let profile = profile(
             r#"{
               "pps": [
-                {"tb": 64, "tbk": 2, "fs": [1, 2, 3, 4, 5]},
-                {"tb": 32, "tbk": 1, "fs": [1, 2, 3, 4, 5]},
+                {"tb": 64, "tbk": 2, "eb": 32, "ebk": 1, "fs": [1, 8, 2, 3, 4, 5]},
+                {"tb": 32, "tbk": 1, "eb": 32, "ebk": 1, "fs": [1, 2, 3, 4, 5]},
                 {"tb": 16, "tbk": 1, "fs": [1, 6, 5]},
                 {"tb": 999, "tbk": 9, "fs": [1, 4, 7]}
               ],
@@ -450,7 +499,8 @@ mod tests {
                 "0x4: flui_view::tree::build (crates/flui-view/src/tree.rs:120:9)",
                 "0x5: flui_testing::perf::window::flui_perf_measured_steps (/home/user/flui/crates/flui-testing/src/perf/window.rs:72:9)",
                 "0x6: smallvec::SmallVec<A>::push (/root/.cargo/registry/src/x/smallvec-1.16.3/src/lib.rs:1:1)",
-                "0x7: perf::settled_home (/home/user/flui/tests/perf.rs:200:5)"
+                "0x7: perf::settled_home (/home/user/flui/tests/perf.rs:200:5)",
+                "0x8: perf::_::__rust_alloc (/home/user/flui/tests/perf.rs:63:1)"
               ]
             }"#,
         );
@@ -464,12 +514,16 @@ mod tests {
                     location: "crates/flui-view/src/tree.rs:120".to_owned(),
                     blocks: 3,
                     bytes: 96,
+                    live_blocks: 2,
+                    live_bytes: 64,
                 },
                 AllocationSite {
                     function: "flui_testing::perf::window::flui_perf_measured_steps".to_owned(),
                     location: "crates/flui-testing/src/perf/window.rs:72".to_owned(),
                     blocks: 1,
                     bytes: 16,
+                    live_blocks: 0,
+                    live_bytes: 0,
                 },
             ]
         );

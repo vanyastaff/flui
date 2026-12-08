@@ -1000,3 +1000,13 @@ pub(crate) mod parley_measurement {
         );
     }
 }
+
+/// A painter holds the buffers kept for its next layout behind a pointer: a
+/// render object holds a painter for every paragraph of a tree, most of them
+/// laid out once, and while those buffers sat inline beside the cached layout
+/// a painter took 1 536 bytes.
+#[test]
+fn a_painter_keeps_its_spare_layout_behind_a_pointer() {
+    let size = std::mem::size_of::<TextPainter>();
+    assert!(size <= 1024, "a TextPainter takes {size} bytes");
+}

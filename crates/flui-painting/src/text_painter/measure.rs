@@ -44,8 +44,12 @@ impl TextPainter {
         sizing: super::TextSizing,
     ) -> Result<(), TextLayoutError> {
         let fonts = Self::font_key(text_ctx);
-        if let Some(spare) = self.spare_layout.take() {
-            text_ctx.recycle(spare);
+        if let Some(spare) = &mut self.spare_layout {
+            // The box stays for the next invalidation; what it held moves on.
+            text_ctx.recycle(std::mem::replace(
+                &mut **spare,
+                crate::parley_text::ParagraphLayout::vacant(),
+            ));
         }
 
         // One layout measures and paints: the paragraph the display list

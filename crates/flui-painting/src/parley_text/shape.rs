@@ -145,6 +145,24 @@ impl SpanInfo {
 }
 
 impl ParagraphLayout {
+    /// A layout of no text that holds no buffers: what is left in the place
+    /// of a layout whose buffers moved on to be recycled. Allocates nothing.
+    pub(crate) fn vacant() -> Self {
+        Self {
+            shaping: HeldShaping::Own(Shaping::default()),
+            line_height: 0.0,
+            max_lines: None,
+            alignment_width: 0.0,
+            content_widths: (0.0, 0.0),
+            ellipsized: false,
+            kept_text: 0,
+            placed: OnceLock::new(),
+            line_layouts: OnceLock::new(),
+            recolored: None,
+            source_spans: 0,
+        }
+    }
+
     /// How many lines the paragraph keeps.
     pub(super) fn kept(&self) -> usize {
         self.max_lines.map_or(self.shaping.layout.len(), |max| {

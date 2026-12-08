@@ -105,8 +105,10 @@ pub struct TextPainter {
     pub(super) layout_cache: Option<TextLayoutCache>,
 
     /// The buffers of the layout an invalidation dropped, handed to the next
-    /// shaping to build into instead of allocating its own.
-    pub(super) spare_layout: Option<ParagraphLayout>,
+    /// shaping to build into instead of allocating its own. Boxed, so a
+    /// painter that is laid out once and kept holds a pointer for them; the
+    /// box is made at the first invalidation and every later one reuses it.
+    pub(super) spare_layout: Option<Box<ParagraphLayout>>,
 }
 
 /// Cached layout information.
@@ -449,7 +451,10 @@ impl TextPainter {
     /// them.
     pub fn mark_needs_layout(&mut self) {
         if let Some(cache) = self.layout_cache.take() {
-            self.spare_layout = Some(cache.layout);
+            match &mut self.spare_layout {
+                Some(spare) => **spare = cache.layout,
+                None => self.spare_layout = Some(Box::new(cache.layout)),
+            }
         }
     }
 }

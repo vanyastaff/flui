@@ -25,9 +25,9 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use flui_material::{
-    AlertDialog, AppBar, Checkbox, Chip, ElevatedButton, FilterChip, InkWell, ListTile,
-    MaterialApp, NavigationBar, NavigationDestination, Radio, Scaffold, Switch, Tab, TabBar,
-    TabController, TextButton, Theme, ThemeData, show_dialog,
+    AlertDialog, AppBar, Checkbox, Chip, ElevatedButton, FilterChip, InkWell,
+    LinearProgressIndicator, ListTile, MaterialApp, NavigationBar, NavigationDestination, Radio,
+    Scaffold, Switch, Tab, TabBar, TabController, TextButton, Theme, ThemeData, show_dialog,
 };
 use flui_sdk::scheduler::{AsyncDriver, TaskToken};
 use flui_sdk::view::environment::{MediaQuery, MediaQueryData};
@@ -186,6 +186,31 @@ fn perf_radio_alone() {
             .boxed()
     });
 }
+
+/// A determinate `LinearProgressIndicator` holds no animation: no controller,
+/// curves or bar tracks until it first turns indeterminate, so a table that
+/// shows one per row pays for its semantics and its painter alone.
+#[test]
+fn perf_a_determinate_linear_progress_indicator_holds_no_animation() {
+    let cost = control_alone_under(
+        |column| Theme::new(ThemeData::light(), column).boxed(),
+        |row| {
+            LinearProgressIndicator::new()
+                .value(Some((row % 10) as f64 / 10.0))
+                .boxed()
+        },
+    );
+    assert!(
+        cost.allocations <= DETERMINATE_PROGRESS_ALLOCATIONS,
+        "a determinate indicator allocates {} times",
+        cost.allocations
+    );
+}
+
+/// What a determinate `LinearProgressIndicator` allocates as it mounts, in
+/// place of an empty box: its state, its semantics and its painter. Its
+/// controller and curves took 17 more while it made them unconditionally.
+const DETERMINATE_PROGRESS_ALLOCATIONS: u64 = 16;
 
 /// What a pressable `Chip` adds to the `Text` it labels, under a theme: its
 /// composition (the chip, its border painter, `Material`, the well, padding,

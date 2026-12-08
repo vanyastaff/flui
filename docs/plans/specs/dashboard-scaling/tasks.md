@@ -168,7 +168,7 @@ callgrind в `perf-gates` занял 44 с на 76 сценариев, самы�
   nothing hit-tests a resting pointer again».
 - Память на строку: `(live_bytes(3000) − live_bytes(300)) / 2700` = 59 392 байта на Linux CI
   (59 288 на Windows) против 22 000.
-  Пункт `docs/gaps.md` «An order row of the dashboard keeps nearly three times its share of the
+  Пункт `docs/gaps.md` «An order row of the dashboard keeps more than twice its share of the
   heap».
 
 ### DS6. `hold_scaling` со счётчиками работы
