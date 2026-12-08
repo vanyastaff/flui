@@ -1505,7 +1505,6 @@ mod tests {
 
     use std::sync::atomic::AtomicUsize;
 
-    use flui_native::Platform;
     use flui_native::testing::HeadlessPlatform;
     use flui_testing::window_commands::AdmitAndApply as _;
 
@@ -1851,7 +1850,7 @@ mod tests {
         let installs_seen = Rc::clone(&installs);
         let reopened = Rc::clone(&reopens);
         let (ran, log) = flui_testing::log_capture::capture(|| {
-            Box::new(platform).run(crate::app::runner::opening_app_handler(
+            Box::new(platform).run_raising(crate::app::runner::opening_app_handler(
                 settings,
                 move |owner| {
                     let handle = install_test_controller(

@@ -1227,7 +1227,8 @@ struct RunnerHandler {
     routes: Rc<std::cell::RefCell<AppRoutes>>,
 }
 
-/// The application handler a test passes to `Platform::run`, with
+/// The application handler a test passes to `RunRaising::run_raising`, or to
+/// `Platform::run` when it takes the terminal failure itself, with
 /// `bootstrap` as its `ready`, for a run that declares nothing it opens
 /// ([`opening_app_handler`] with the default settings).
 #[cfg(test)]

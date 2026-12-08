@@ -50,7 +50,8 @@ pub(super) fn is_terminal() -> bool {
         .unwrap_or(false)
 }
 
-/// Take the loop's terminal failure, to resume once the exit order ran.
+/// Take the loop's terminal failure, to resume once the exit order ran or,
+/// in a test, once `RunRaising::run_raising` returns.
 #[cfg_attr(
     all(target_arch = "wasm32", not(test)),
     expect(
@@ -85,6 +86,10 @@ impl<P: flui_native::Platform + ?Sized> RunRaising for Box<P> {
         self,
         handler: std::rc::Rc<dyn flui_native::AppHandler>,
     ) -> Result<(), flui_native::PlatformError> {
+        assert!(
+            !is_terminal(),
+            "a terminal failure an earlier run on this thread held was never taken"
+        );
         let ended = self.run(handler);
         if let Some(payload) = take_terminal() {
             std::panic::resume_unwind(payload);
