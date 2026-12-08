@@ -14,6 +14,7 @@ use flui_platform::testing::MemoryStorage;
 use flui_platform::{Storage, StorageName};
 
 const NOTES: StorageName = StorageName::from_static("notes");
+const LOG: StorageName = StorageName::from_static("log");
 
 /// What a [`cloning_waker`] runs each time it is cloned.
 struct CloneExecutor(Box<dyn Fn() + Send + Sync>);
@@ -159,4 +160,27 @@ fn a_held_write_is_superseded_by_a_newer_value_of_its_name() {
     drop(hold);
     assert!(second.as_mut().poll(&mut ctx).is_ready());
     assert_eq!(storage.contents(&NOTES).as_deref(), Some(&b"second"[..]));
+}
+
+/// A dropped write future is no longer counted as live, answered or not.
+#[test]
+fn a_dropped_write_is_no_longer_a_live_request() {
+    use flui_platform::WriteMode;
+
+    let storage = MemoryStorage::new();
+    let hold = storage.hold_writes();
+    let waiting = storage.publish(&NOTES, b"waiting".to_vec(), WriteMode::Replace);
+    let mut answered = storage.publish(&LOG, b"answered".to_vec(), WriteMode::Replace);
+    assert_eq!(storage.live_requests(), 2);
+    drop(waiting);
+    assert_eq!(
+        storage.live_requests(),
+        1,
+        "an unanswered write is released"
+    );
+    drop(hold);
+    let mut ctx = std::task::Context::from_waker(std::task::Waker::noop());
+    assert!(answered.as_mut().poll(&mut ctx).is_ready());
+    drop(answered);
+    assert_eq!(storage.live_requests(), 0, "an answered write is released");
 }
