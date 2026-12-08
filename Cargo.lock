@@ -2288,7 +2288,6 @@ dependencies = [
  "flui-testing",
  "flui-view",
  "kurbo",
- "parking_lot",
  "regex",
  "roxmltree 0.21.2",
  "tracing",

@@ -2,6 +2,8 @@
 //! `MergeSemantics` with a radio, its selection and disabled states, and the
 //! frame that turns it off or on.
 
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -123,24 +125,22 @@ pub fn merge_semantics_over_a_tile_and_radio_announces_as_one_radio_button() {
 /// the radio owns the click (ADR-0392). In `RadioListTile`'s form the tap and
 /// the radio share one callback, so the click runs it once.
 pub fn merge_semantics_over_a_tile_and_radio_clicks_the_radio() {
-    use parking_lot::Mutex;
-
     for shared in [false, true] {
-        let ran = Arc::new(Mutex::new(Vec::<&'static str>::new()));
-        let (radio_ran, tile_ran) = (Arc::clone(&ran), Arc::clone(&ran));
+        let ran = Rc::new(RefCell::new(Vec::<&'static str>::new()));
+        let (radio_ran, tile_ran) = (Rc::clone(&ran), Rc::clone(&ran));
         let mut t = Tester::mount_in(
             themed(
                 MergeSemantics::new().child(
                     ListTile::new()
                         .leading(
                             Radio::new("spring", Some("autumn")).on_changed(move |_ctx, _| {
-                                radio_ran.lock().push("radio");
+                                radio_ran.borrow_mut().push("radio");
                             }),
                         )
                         .title(Text::new("Spring"))
                         .on_tap(move |_ctx| {
                             let who = if shared { "radio" } else { "tile" };
-                            tile_ran.lock().push(who);
+                            tile_ran.borrow_mut().push(who);
                         }),
                 ),
             ),
@@ -156,7 +156,7 @@ pub fn merge_semantics_over_a_tile_and_radio_clicks_the_radio() {
         });
         t.semantics_action(&radio, click);
         t.pump();
-        assert_eq!(*ran.lock(), ["radio"], "shared callback: {shared}");
+        assert_eq!(*ran.borrow(), ["radio"], "shared callback: {shared}");
         t.finish();
     }
 }
