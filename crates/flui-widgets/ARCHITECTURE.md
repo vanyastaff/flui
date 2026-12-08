@@ -532,7 +532,7 @@ cases also exercise nested isolation across pause, relocation and resumption.
 ### Every keyed image loads through its UI runtime's cache
 
 Each UI runtime keeps one `flui_assets::ImageCache`, which `Image` acquires in
-`init_state` as `ImageCacheCapability` beside its lanes and HTTP client and
+`create_state` as `ImageCacheCapability` beside its lanes and HTTP client and
 hands its provider in `ImageServices` (ADR-0387). The cache keeps the decoded
 images within a byte budget and the loads in flight (ADR-0250; `flui-assets`'
 `ARCHITECTURE.md`): it coalesces loads and cancels one when its last waiter is
@@ -566,6 +566,37 @@ built-in key or to a value of another type.
 `asset_image_async_reuses_completed_decodes_after_cold_failure_recovery`, which
 removes the actual source after decoding and repeats async resolution, including
 cold failure followed by recovery.
+
+### An image decodes at the size its layout can show
+
+`Image` hands its `RenderImage` a `DisplayDemand` its state owns (ADR-0422 §1). Layout writes the
+folded constraints there, and their change registers the state's check with `PostFrameHandle`,
+which asks for no frame. The check runs after the frame, and builds the `ImageRequest` from those
+constraints, the device pixel ratio `MediaQuery::device_pixel_ratio_of` gave the last build, and
+the placement: the box `RenderImage::box_size` takes for the source, the rectangle the fit draws
+in it, then `decode_step` per axis (§2, §3). `BoxFit::None`, a nine-slice and
+`Image::full_resolution` ask for the whole source. So a keyed image starts its first load one
+frame after its first layout, except that a source the cache already holds at any size shows at
+once, and a resize that stays within a step starts no load.
+
+Each source change opens a generation (§5). An answer of an older one is dropped; an answer is
+shown when nothing of its generation is shown yet, or when it is larger on an axis than what is,
+so a late smaller answer never replaces a larger one, and a `gapless_playback` source change
+keeps the old pixels until the new source's first answer. A failed upgrade keeps the pixels and
+records its step, and neither that step nor one it covers is asked again until the source changes or the widget mounts
+again. A provider answers the request it is given: `resolve_async`, `cached` and `decode_job`
+take the `ImageRequest` and answer a `DecodedImage`, whose `source_size` is what the render
+object lays out by (§8).
+
+**Tests:** `a_large_memory_image_in_a_small_box_keeps_the_step_and_lays_out_as_its_source`,
+`each_placement_asks_for_the_pixels_it_draws`,
+`growing_past_a_step_loads_once_and_keeps_the_old_pixels_until_the_answer`,
+`shrinking_loads_nothing`, `a_failed_upgrade_keeps_the_pixels_and_is_not_asked_again`,
+`an_answer_smaller_than_the_pixels_shown_does_not_replace_them`,
+`a_gapless_source_change_shows_the_new_sources_first_answer` and
+`a_device_pixel_ratio_change_asks_again`; an answer of an older generation is held by
+`a_late_answer_of_an_older_generation_is_dropped` in `image::resolve` and by
+`a_retired_providers_late_completion_cannot_replace_the_current_image`.
 
 ## Icons
 

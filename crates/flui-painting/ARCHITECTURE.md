@@ -1388,6 +1388,12 @@ and optional Paint survive dispatch. ADR-0115 specifies the command, instance
 and replay contract; actual producer readbacks join the engine's existing
 `painter_images_and_offscreen_results_read_back_as_specified` family.
 
+`ImageRequest` and `DecodedImage` (`paint/image_request.rs`) are the size a decode keeps and
+what it answers: the pixels beside the source's size, which layout reads (ADR-0422). They and
+`decode_step`, which rounds the size a source is drawn at up to a step of `2^(-1/4)` of the
+source, build without the `decode` feature, since `flui-widgets`' image providers name them with
+or without it.
+
 ### Radial decoration carries both defining circles
 
 Radial decoration resolves the focal alignment and initial radius along with

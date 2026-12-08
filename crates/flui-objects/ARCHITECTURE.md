@@ -1264,7 +1264,7 @@ owner-local data, not a callback). An absorbing `RenderAbsorbPointer` reports
 RenderImage paints through painting's `ImagePlacement` (ADR-0229), the same
 contract decoration images use: any `BoxFit` at a fractional alignment with
 optional repetition, or a nine-slice whose corners keep their logical size.
-Fitting works on the natural size (intrinsic size over scale); the cropped
+Fitting works on the natural size (source size over scale); the cropped
 source converts back to decoded texels axis by axis before Canvas records an
 ImageRegion (ADR-0115), so Cover paints inside the allocated box and high-DPI
 cropping uses the decoded image's coordinates. A natural extent that
@@ -1292,6 +1292,21 @@ after it is clamped
 pixels, and `harness_image_intrinsics_are_finite_before_the_image_resolves`
 holds an image with no pixels yet to finite intrinsics under unbounded
 constraints.
+
+### An image lays out by its source and hands its constraints to its owner
+
+`RenderImage` holds its source's size apart from its pixels (ADR-0422 §6): layout and
+intrinsics read `source_size` over the scale, and paint maps the pixels it holds onto that
+extent, so pixels decoded smaller than the source lay out and fit as the full decode does.
+`RenderImage::box_size` is the box a layout takes under folded constraints, and `compute_size`
+calls it, so an owner that predicts the box shares the one rule. A new image of the same source
+marks paint alone; a new source size marks layout. An owner that wants the constraints hands the
+object a `DisplayDemand` (ADR-0422 §1): layout writes the folded constraints into it and, when they
+changed, runs the owner's wake once, which schedules nothing of its own. Replacing the demand
+with another record marks layout, so the new one is written at the next layout.
+`harness_image_lays_out_by_its_source_and_draws_its_pixels_over_it`,
+`harness_image_box_size_is_the_box_its_layout_takes` and
+`harness_image_writes_its_folded_constraints_to_its_display_demand` pin the three.
 
 ### Rounded clips hit the shape they paint
 

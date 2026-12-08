@@ -59,7 +59,7 @@ use super::cache_key::ImageCacheKey;
 /// What a provider's own loader runs on: the UI runtime's background lanes,
 /// the host's HTTP client and, with the `images` feature, the UI
 /// runtime's image cache, as [`Image`](crate::Image) acquired them in
-/// `init_state`. Each is absent on a host that does not provide it.
+/// `create_state`. Each is absent on a host that does not provide it.
 ///
 /// Cheap to clone. A caller outside a widget builds one from what it has.
 #[derive(Clone, Debug, Default)]
