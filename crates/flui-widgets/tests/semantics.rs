@@ -26,18 +26,17 @@ impl accesskit_consumer::TreeChangeHandler for CollectionChanges {
 
 fn collection_consumer(
     laid: &mut crate::common::LaidOut,
-) -> std::sync::Arc<parking_lot::Mutex<accesskit_consumer::Tree>> {
-    use parking_lot::Mutex;
-    use std::sync::Arc;
-    let consumer = Arc::new(Mutex::new(accesskit_consumer::Tree::new(
+) -> Rc<std::cell::RefCell<accesskit_consumer::Tree>> {
+    use std::cell::RefCell;
+    let consumer = Rc::new(RefCell::new(accesskit_consumer::Tree::new(
         laid.a11y_tree().expect("semantics enabled").raw().clone(),
         true,
     )));
-    let delivered = Arc::clone(&consumer);
+    let delivered = Rc::clone(&consumer);
     laid.pipeline_owner().with_mut(|owner| {
         owner.set_semantics_update_callback(Rc::new(move |packet| {
             delivered
-                .lock()
+                .borrow_mut()
                 .update_and_process_changes(packet.clone(), &mut CollectionChanges);
         }));
     });
@@ -87,7 +86,7 @@ pub(crate) fn lazy_collection_totals_reach_the_real_consumer_after_incremental_u
         let member = published
             .find_by_label(&format!("member {index}"))
             .expect("real lazy row is published");
-        let consumer = consumer.lock();
+        let consumer = consumer.borrow();
         let member = consumer
             .state()
             .node_by_tree_local_id(member.id(), TreeId::ROOT)
@@ -170,7 +169,7 @@ pub(crate) fn collection_consumer_preserves_unknown_and_explicit_nested_sets() {
     ] {
         laid.pump_widget(content(known_inner, explicit));
         let published = laid.a11y_tree().expect("semantics enabled");
-        let tree = consumer.lock();
+        let tree = consumer.borrow();
         let member = |label: &str| {
             let id = published
                 .find_by_label(label)
@@ -224,7 +223,7 @@ pub(crate) fn collection_consumer_preserves_unknown_and_explicit_nested_sets() {
         .find_by_label("authored member")
         .expect("authored member published")
         .id();
-    let tree = consumer.lock();
+    let tree = consumer.borrow();
     let node = tree
         .state()
         .node_by_tree_local_id(id, TreeId::ROOT)
@@ -298,7 +297,7 @@ pub(crate) fn collection_consumer_uses_member_totals_for_separated_and_composed_
     for composed in [false, true, false] {
         laid.pump_widget(content(composed));
         let published = laid.a11y_tree().expect("semantics enabled");
-        let tree = consumer.lock();
+        let tree = consumer.borrow();
         let member = |label: &str| {
             let id = published
                 .find_by_label(label)
@@ -1411,8 +1410,7 @@ pub(crate) fn a_covered_retained_form_stays_absent_after_a_late_controller_updat
         Column, Form, InsertPosition, Overlay, OverlayEntry, OverlayHandle, RawTextFormField, Text,
         TextEditingController,
     };
-    use parking_lot::Mutex;
-    use std::sync::Arc;
+    use std::cell::RefCell;
 
     let controller = TextEditingController::with_text("retained draft");
     let focus = FocusNode::new();
@@ -1461,10 +1459,10 @@ pub(crate) fn a_covered_retained_form_stays_absent_after_a_late_controller_updat
     let mut laid = lay_out(Overlay::new(overlay.clone()), loose(300.0));
     laid.enable_semantics();
     laid.tick();
-    let delivered = Arc::new(Mutex::new(
+    let delivered = Rc::new(RefCell::new(
         laid.a11y_tree().expect("semantics enabled").raw().clone(),
     ));
-    let sink = Arc::clone(&delivered);
+    let sink = Rc::clone(&delivered);
     laid.pipeline_owner().with_mut(|owner| {
         owner.set_semantics_update_callback(Rc::new(move |update| {
             let ids: std::collections::HashSet<_> =
@@ -1474,7 +1472,7 @@ pub(crate) fn a_covered_retained_form_stays_absent_after_a_late_controller_updat
                 update.nodes.len(),
                 "published packet repeats an identity"
             );
-            let mut current = sink.lock();
+            let mut current = sink.borrow_mut();
             if let Some(tree) = &update.tree {
                 current.tree = Some(tree.clone());
             }
@@ -1489,7 +1487,7 @@ pub(crate) fn a_covered_retained_form_stays_absent_after_a_late_controller_updat
             current.tree_id = update.tree_id;
         }));
     });
-    let published = || A11yTree::new(delivered.lock().clone());
+    let published = || A11yTree::new(delivered.borrow().clone());
     let before = published();
     let field = before
         .find(Role::TextInput)
@@ -2604,8 +2602,7 @@ fn assert_rect_near(
 pub(crate) fn published_bounds_are_physical_and_follow_the_scale_factor() {
     use flui_view::ViewExt as _;
     use flui_widgets::{Column, ScrollController, ScrollView, SingleChildScrollView};
-    use parking_lot::Mutex;
-    use std::sync::Arc;
+    use std::cell::RefCell;
 
     let controller = ScrollController::new();
     let content = Column::new((
@@ -2626,14 +2623,14 @@ pub(crate) fn published_bounds_are_physical_and_follow_the_scale_factor() {
         crate::common::tight(200.0, 200.0),
     );
 
-    let delivered: Arc<Mutex<Option<flui_testing::a11y::A11yTree>>> = Arc::new(Mutex::new(None));
-    let sink = Arc::clone(&delivered);
+    let delivered: Rc<RefCell<Option<flui_testing::a11y::A11yTree>>> = Rc::new(RefCell::new(None));
+    let sink = Rc::clone(&delivered);
     laid.pipeline_owner().with_mut(|owner| {
         owner.set_device_pixel_ratio(
             flui_foundation::geometry::DevicePixelRatio::try_new(1.5).expect("a ratio in range"),
         );
         owner.set_semantics_update_callback(Rc::new(move |update| {
-            let mut mirror = sink.lock();
+            let mut mirror = sink.borrow_mut();
             let Some(current) = mirror.as_ref() else {
                 *mirror = Some(flui_testing::a11y::A11yTree::new(update.clone()));
                 return;
@@ -2656,7 +2653,7 @@ pub(crate) fn published_bounds_are_physical_and_follow_the_scale_factor() {
 
     let published = || {
         delivered
-            .lock()
+            .borrow()
             .clone()
             .expect("the adapter was published to")
     };

@@ -175,7 +175,6 @@ deny = [
         "flui-native",
         "flui-painting",
         "flui-rendering",
-        "flui-widgets",
     ], reason = "lock state two threads share with flui_foundation::sync::CrossThreadMutex (ADR-0418)" },
 
     # UI state is owner-local (ADR-0136): a value crosses a thread because the
