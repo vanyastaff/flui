@@ -166,15 +166,17 @@ mod tests {
                 SOURCE,
                 (1, 1),
             ),
+            // An extent of the smallest positive `f64` underflows the cover's crop of the source
+            // to zero on that axis, and a crop of no width or height draws nothing.
             (
-                "a cover of a box of no width",
-                laid(tight(0.0, 50.0), 2.0, BoxFit::Cover),
+                "a cover of a box so narrow it crops no column of the source",
+                laid(tight(f64::from_bits(1), 50.0), 2.0, BoxFit::Cover),
                 SOURCE,
                 (1, 1),
             ),
             (
-                "a cover of a box of no height",
-                laid(tight(50.0, 0.0), 2.0, BoxFit::Cover),
+                "a cover of a box so flat it crops no row of the source",
+                laid(tight(50.0, f64::from_bits(1)), 2.0, BoxFit::Cover),
                 SOURCE,
                 (1, 1),
             ),
