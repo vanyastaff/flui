@@ -26,8 +26,9 @@ mod cases {
     use std::time::{Duration, Instant};
 
     use flui_foundation::geometry::Size;
+    use flui_native::testing::portal::PortalParentRequest;
     use flui_native::testing::wayland::{
-        MAX_BUFFER_SCALE, PortalParentRequest, compositor_report, cursor_report, present, run_for,
+        MAX_BUFFER_SCALE, compositor_report, cursor_report, present, run_for,
     };
     use flui_native::testing::wayland_compositor::{
         Configure, HangUp, Heard, KEY_A, Offer, OutputOffer, ScriptedCompositor, Step,

@@ -212,6 +212,15 @@ mod tests {
         ));
     }
 
+    /// A window whose host names it to no portal answers the empty parent,
+    /// not an abandoned request.
+    #[test]
+    fn a_window_without_a_portal_name_answers_none() {
+        let window: Rc<dyn PlatformWindow> = Rc::new(MockWindow::new());
+        let (_closer, lifetime) = WindowCloser::new();
+        assert_eq!(ask(&WindowRef::new(&window, lifetime)), "");
+    }
+
     #[test]
     fn a_closed_window_is_named_to_no_portal_whatever_its_host_answers() {
         let window = named();
