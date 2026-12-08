@@ -7,7 +7,6 @@ use std::{
     cell::{Cell, RefCell},
     panic::{AssertUnwindSafe, catch_unwind},
     rc::Rc,
-    sync::Arc,
     time::Duration,
 };
 
@@ -45,13 +44,13 @@ fn pointer(id: u64) -> PointerId {
 struct Rig {
     lane: InteractionLane,
     binding: Rc<GestureBinding>,
-    clock: Arc<ManualClock>,
+    clock: Rc<ManualClock>,
     log: Log,
 }
 
 impl Rig {
     fn new() -> Self {
-        let clock = Arc::new(ManualClock::new());
+        let clock = Rc::new(ManualClock::new());
         Self {
             lane: InteractionLane::try_new().expect("lane"),
             binding: Rc::new(GestureBinding::with_clock(clock.clone())),
