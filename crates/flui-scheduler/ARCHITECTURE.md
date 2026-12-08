@@ -235,12 +235,11 @@ nor cancelled by a caller whose `TaskToken` is gone, and it restores the
 unreached tail of the pump's ready batch. Removing the slot runs no user
 code: the future was taken out of it for the poll.
 
-**`notify_frame_completion` wakes no waiter under its lock.** A waker whose
-`wake()` re-polls the same `FrameCompletionFuture` inline locks that
-`Arc<Mutex<FrameCompletionState>>` from inside `poll()`; held across the
-call, that self-relock on the non-reentrant `parking_lot::Mutex` never
-returns. The waker is taken out from under the lock and called after it is
-released. A waker that panics is caught and traced (`tracing::error!` with
+**`notify_frame_completion` wakes no waiter under its borrow.** A waker whose
+`wake()` re-polls the same `FrameCompletionFuture` inline borrows that
+`Rc<RefCell<FrameCompletionState>>` from inside `poll()`; held across the
+call, that second borrow panics. The waker is taken out from under the borrow
+and called after it ends. A waker that panics is caught and traced (`tracing::error!` with
 `payload_text`) without stopping the loop: every other waiter still gets
 its `completed` value and its own wake, and the first panic is raised once
 every waiter has been notified, the same catch-then-resume shape

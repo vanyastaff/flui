@@ -1,7 +1,8 @@
 //! Frame demand survives failed delivery and overlapping hook invocations.
 use flui_foundation::sync::CrossThreadMutex;
 use flui_scheduler::{AsyncDriver, OwnerFrame, UpdateScheduler};
-use parking_lot::Mutex;
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, mpsc};
 use std::task::{Poll, Waker};
@@ -189,10 +190,10 @@ fn repeated_cloned_task_wake_retries_a_panicking_hook() {
     let scheduler = UpdateScheduler::new();
     let frame = install_owner(&scheduler);
     let driver = frame.async_driver();
-    let observed = Arc::new(Mutex::new(None::<Waker>));
-    let task_observed = Arc::clone(&observed);
+    let observed = Rc::new(RefCell::new(None::<Waker>));
+    let task_observed = Rc::clone(&observed);
     let token = driver.spawn_local(Box::pin(std::future::poll_fn(move |ctx| {
-        *task_observed.lock() = Some(ctx.waker().clone());
+        *task_observed.borrow_mut() = Some(ctx.waker().clone());
         Poll::<()>::Pending
     })));
     assert_eq!(frame.pump_background(|| {}).expect("live owner turn"), 1);
@@ -205,7 +206,7 @@ fn repeated_cloned_task_wake_retries_a_panicking_hook() {
             "task wake failed"
         );
     });
-    let waker = observed.lock().clone().expect("polled waker");
+    let waker = observed.borrow().clone().expect("polled waker");
     let cloned = waker.clone();
     // A task wake contains the hook's panic instead of unwinding into the
     // waking executor; the demand stays pending for the next wake.
@@ -229,10 +230,10 @@ fn scheduled_async_wake_retries_both_delivery_layers() {
     let scheduler = UpdateScheduler::new();
     let frame = install_owner(&scheduler);
     let driver = frame.async_driver();
-    let observed = Arc::new(Mutex::new(None::<Waker>));
-    let task_observed = Arc::clone(&observed);
+    let observed = Rc::new(RefCell::new(None::<Waker>));
+    let task_observed = Rc::clone(&observed);
     let token = driver.spawn_local(Box::pin(std::future::poll_fn(move |ctx| {
-        *task_observed.lock() = Some(ctx.waker().clone());
+        *task_observed.borrow_mut() = Some(ctx.waker().clone());
         Poll::<()>::Pending
     })));
     assert_eq!(frame.pump_background(|| {}).expect("live owner turn"), 1);
@@ -245,7 +246,7 @@ fn scheduled_async_wake_retries_both_delivery_layers() {
             "platform wake failed"
         );
     })));
-    let waker = observed.lock().clone().expect("polled waker");
+    let waker = observed.borrow().clone().expect("polled waker");
     // The wake comes from a worker thread, as a completed IO job's does: the
     // platform hook's panic must not unwind into that thread.
     let worker_waker = waker.clone();
@@ -268,14 +269,14 @@ fn scheduled_async_wake_retries_both_delivery_layers() {
 fn driver_older_success_cannot_erase_newer_failed_wake() {
     fn pending(frame: &OwnerFrame) -> (flui_scheduler::TaskToken, Waker) {
         let driver = frame.async_driver();
-        let observed = Arc::new(Mutex::new(None::<Waker>));
-        let task_observed = Arc::clone(&observed);
+        let observed = Rc::new(RefCell::new(None::<Waker>));
+        let task_observed = Rc::clone(&observed);
         let token = driver.spawn_local(Box::pin(std::future::poll_fn(move |ctx| {
-            *task_observed.lock() = Some(ctx.waker().clone());
+            *task_observed.borrow_mut() = Some(ctx.waker().clone());
             Poll::<()>::Pending
         })));
         assert_eq!(frame.pump_background(|| {}).expect("live owner turn"), 1);
-        let waker = observed.lock().clone().expect("polled waker");
+        let waker = observed.borrow().clone().expect("polled waker");
         (token, waker)
     }
     let scheduler = UpdateScheduler::new();
@@ -440,11 +441,11 @@ fn assert_reentrant_hook_replacement_after_failure(use_driver: bool) {
     let scheduler = UpdateScheduler::new();
     let frame = install_owner(&scheduler);
     let driver = frame.async_driver();
-    let observed = Arc::new(Mutex::new(None::<Waker>));
-    let task_observed = Arc::clone(&observed);
+    let observed = Rc::new(RefCell::new(None::<Waker>));
+    let task_observed = Rc::clone(&observed);
     let token = use_driver.then(|| {
         driver.spawn_local(Box::pin(std::future::poll_fn(move |ctx| {
-            *task_observed.lock() = Some(ctx.waker().clone());
+            *task_observed.borrow_mut() = Some(ctx.waker().clone());
             Poll::<()>::Pending
         })))
     });
@@ -485,7 +486,7 @@ fn assert_reentrant_hook_replacement_after_failure(use_driver: bool) {
     } else {
         scheduler.set_on_frame_scheduled(Some(Arc::new(initial)));
     }
-    let waker = observed.lock().clone();
+    let waker = observed.borrow().clone();
     let demand = || {
         if let Some(waker) = &waker {
             waker.wake_by_ref();

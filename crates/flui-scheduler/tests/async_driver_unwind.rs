@@ -3,7 +3,6 @@
 
 use flui_scheduler::__runtime::DriveFrame as _;
 use flui_scheduler::{OwnerFrame, TaskToken, UpdateScheduler};
-use parking_lot::Mutex;
 use std::cell::RefCell;
 use std::future::Future;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -37,7 +36,7 @@ enum Outcome {
 
 struct ProbeFuture {
     outcome: Outcome,
-    observed: Arc<Mutex<Option<Waker>>>,
+    observed: Rc<RefCell<Option<Waker>>>,
     // Both fields have user destruction obligations. In the nested case the
     // first field panics before the nested token starts unwinding.
     _bombs: Vec<DropBomb>,
@@ -48,7 +47,7 @@ impl Future for ProbeFuture {
     type Output = ();
 
     fn poll(self: Pin<&mut Self>, ctx: &mut Context<'_>) -> Poll<()> {
-        *self.observed.lock() = Some(ctx.waker().clone());
+        *self.observed.borrow_mut() = Some(ctx.waker().clone());
         match &self.outcome {
             Outcome::Panic => {
                 ctx.waker().wake_by_ref();
@@ -72,12 +71,12 @@ fn probe(
     outcome: Outcome,
     bombs: usize,
     drops: &Arc<AtomicUsize>,
-    observed: &Arc<Mutex<Option<Waker>>>,
+    observed: &Rc<RefCell<Option<Waker>>>,
     nested: Option<TaskToken>,
 ) -> Pin<Box<ProbeFuture>> {
     Box::pin(ProbeFuture {
         outcome,
-        observed: Arc::clone(observed),
+        observed: Rc::clone(observed),
         _bombs: (0..bombs)
             .map(|index| DropBomb {
                 drops: Arc::clone(drops),
@@ -109,7 +108,7 @@ fn poll_failure(eager: bool, bombs: usize) {
     let frame = OwnerFrame::try_new(&scheduler).expect("the scheduler has no live owner frame");
     let driver = frame.async_driver();
     let drops = Arc::new(AtomicUsize::new(0));
-    let observed = Arc::new(Mutex::new(None));
+    let observed = Rc::new(RefCell::new(None));
     let future = probe(Outcome::Panic, bombs, &drops, &observed, None);
     if eager {
         assert_panic(
@@ -142,7 +141,7 @@ fn poll_failure(eager: bool, bombs: usize) {
         bombs,
         "the failed future is destroyed after its poll failure"
     );
-    let stale = observed.lock().take().expect("poll waker");
+    let stale = observed.borrow_mut().take().expect("poll waker");
     stale.wake_by_ref();
     assert_eq!(frame.ready_task_count(), 0);
     assert_eq!(frame.pump_background(|| {}).expect("live owner turn"), 0);
@@ -173,7 +172,7 @@ fn token_during_unwind() {
     let frame = OwnerFrame::try_new(&scheduler).expect("the scheduler has no live owner frame");
     let driver = frame.async_driver();
     let drops = Arc::new(AtomicUsize::new(0));
-    let observed = Arc::new(Mutex::new(None));
+    let observed = Rc::new(RefCell::new(None));
     assert_panic(
         catch_unwind(AssertUnwindSafe(|| {
             let _token = driver.spawn_local(probe(Outcome::Pending, 2, &drops, &observed, None));
@@ -196,7 +195,7 @@ fn retirement(cancel: bool, nested: bool) {
     let driver = frame.async_driver();
     let drops = Arc::new(AtomicUsize::new(0));
     let nested_drops = Arc::new(AtomicUsize::new(0));
-    let observed = Arc::new(Mutex::new(None));
+    let observed = Rc::new(RefCell::new(None));
     let cancellation = Rc::new(RefCell::new(None));
     let nested_task = nested
         .then(|| driver.spawn_local(probe(Outcome::Pending, 2, &nested_drops, &observed, None)));
@@ -243,7 +242,7 @@ fn spawn_hook_failure(eager: bool) {
     let driver = frame.async_driver();
     driver.set_request_frame(|| panic!("spawn hook"));
     let drops = Arc::new(AtomicUsize::new(0));
-    let observed = Arc::new(Mutex::new(None));
+    let observed = Rc::new(RefCell::new(None));
     assert_panic(
         catch_unwind(AssertUnwindSafe(|| {
             let future = probe(Outcome::Pending, 2, &drops, &observed, None);
@@ -395,11 +394,11 @@ fn task_retirement_disarms_sibling_wakers() {
     let scheduler = UpdateScheduler::new();
     let frame = OwnerFrame::try_new(&scheduler).expect("owner frame");
     let driver = frame.async_driver();
-    let observed = Arc::new(Mutex::new(None::<Waker>));
-    let sibling_waker = Arc::clone(&observed);
+    let observed = Rc::new(RefCell::new(None::<Waker>));
+    let sibling_waker = Rc::clone(&observed);
     let capture = ReenterOnDrop(Some(Box::new(move || {
         sibling_waker
-            .lock()
+            .borrow()
             .as_ref()
             .expect("polled sibling")
             .wake_by_ref();
@@ -410,7 +409,7 @@ fn task_retirement_disarms_sibling_wakers() {
     }));
     let second = driver
         .spawn_local_eager(Box::pin(std::future::poll_fn(move |ctx| {
-            *observed.lock() = Some(ctx.waker().clone());
+            *observed.borrow_mut() = Some(ctx.waker().clone());
             Poll::Pending
         })))
         .expect("pending sibling");
@@ -556,7 +555,7 @@ fn refused_spawn() {
             .async_driver()
     };
     let drops = Arc::new(AtomicUsize::new(0));
-    let observed = Arc::new(Mutex::new(None));
+    let observed = Rc::new(RefCell::new(None));
     tracing::subscriber::with_default(PanickingSubscriber, || {
         assert_panic(
             catch_unwind(AssertUnwindSafe(|| {

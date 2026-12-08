@@ -186,7 +186,6 @@ deny = [
         "flui-platform",
         "flui-rendering",
         "flui-runtime",
-        "flui-scheduler",
         "flui-semantics",
         "flui-system",
         "flui-testing",

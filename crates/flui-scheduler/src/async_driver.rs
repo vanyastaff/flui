@@ -1040,14 +1040,12 @@ mod tests {
     use crate::{OwnerFrame, UpdateScheduler};
     use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::sync::atomic::AtomicUsize;
-    // Owner-only: the future is polled and read on the test thread.
-    use parking_lot::Mutex;
 
     /// A future that reports `Pending` until `ready` flips, recording polls.
     struct Controlled {
         polls: Arc<AtomicUsize>,
         finish: Arc<AtomicBool>,
-        waker: Arc<Mutex<Option<Waker>>>,
+        waker: Rc<RefCell<Option<Waker>>>,
     }
 
     impl Future for Controlled {
@@ -1058,7 +1056,7 @@ mod tests {
             if self.finish.load(Ordering::Acquire) {
                 Poll::Ready(())
             } else {
-                let _prev = self.waker.lock().replace(ctx.waker().clone());
+                let _prev = self.waker.borrow_mut().replace(ctx.waker().clone());
                 Poll::Pending
             }
         }
@@ -1069,18 +1067,18 @@ mod tests {
         Controlled,
         Arc<AtomicUsize>,
         Arc<AtomicBool>,
-        Arc<Mutex<Option<Waker>>>,
+        Rc<RefCell<Option<Waker>>>,
     );
 
     fn controlled() -> ControlledParts {
         let polls = Arc::new(AtomicUsize::new(0));
         let finish = Arc::new(AtomicBool::new(false));
-        let waker = Arc::new(Mutex::new(None));
+        let waker = Rc::new(RefCell::new(None));
         (
             Controlled {
                 polls: Arc::clone(&polls),
                 finish: Arc::clone(&finish),
-                waker: Arc::clone(&waker),
+                waker: Rc::clone(&waker),
             },
             polls,
             finish,
@@ -1127,7 +1125,7 @@ mod tests {
                         .spawn_local_eager(Box::pin(future))
                         .expect("controlled eager future remains pending");
                     waker
-                        .lock()
+                        .borrow()
                         .as_ref()
                         .expect("inline poll stores waker")
                         .wake_by_ref();
@@ -1174,7 +1172,7 @@ mod tests {
             let (first, _, finish, waker) = &accepted[0];
             finish.store(true, Ordering::Release);
             waker
-                .lock()
+                .borrow()
                 .as_ref()
                 .expect("first pending task stores waker")
                 .wake_by_ref();
@@ -1184,7 +1182,7 @@ mod tests {
             let (_, _, finish, waker) = &accepted[1];
             finish.store(true, Ordering::Release);
             waker
-                .lock()
+                .borrow()
                 .as_ref()
                 .expect("sibling stores waker")
                 .wake_by_ref();
@@ -1273,7 +1271,7 @@ mod tests {
         );
 
         frame.pump_background(|| {}).expect("live owner turn");
-        let waker = waker.lock().clone().expect("waker stored");
+        let waker = waker.borrow().clone().expect("waker stored");
 
         for _ in 0..5 {
             waker.wake_by_ref();
@@ -1315,7 +1313,7 @@ mod tests {
 
         frame.pump_background(|| {}).expect("live owner turn");
         let polls_after_first = polls.load(Ordering::Relaxed);
-        let waker = waker.lock().clone().expect("waker");
+        let waker = waker.borrow().clone().expect("waker");
 
         finish.store(true, Ordering::Release);
         let worker = std::thread::spawn(move || {
