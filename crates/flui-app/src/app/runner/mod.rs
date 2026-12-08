@@ -94,6 +94,12 @@ pub(in crate::app) use installed_host::InstalledHost;
 #[cfg(target_os = "ios")]
 use ios::run_ios;
 pub(crate) use opened::OpenSettings;
+#[cfg(all(
+    not(target_os = "android"),
+    not(target_os = "ios"),
+    not(target_arch = "wasm32")
+))]
+pub(in crate::app) use secondary_window::SecondaryWindowQueue;
 // The reload loop's restart tests install a loop's agents as a runner does.
 #[cfg(all(
     test,

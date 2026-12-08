@@ -330,6 +330,19 @@ pub(crate) struct PlatformDataTransfer {
 /// active callbacks retain their installed host independently of this TLS slot.
 /// Runtime replacement preserves the platform loop and its services.
 pub(crate) struct AppRuntime {
+    /// Secondary-window opens and installations between owner turns. Each
+    /// caller clones the `Rc` out of a shared borrow and releases the borrow,
+    /// so the polls, installers and replies the queue's drain runs find this
+    /// cell free. Never replaced: the quit notification and a development
+    /// restart cancel its entries (`cancel_pending_secondary_windows`).
+    /// Declared first, so entries left at thread exit drop before the
+    /// installed host and the owner platform that made their windows.
+    #[cfg(all(
+        not(target_os = "android"),
+        not(target_os = "ios"),
+        not(target_arch = "wasm32")
+    ))]
+    pub(super) secondary_windows: Rc<super::runner::SecondaryWindowQueue>,
     /// One strong logical/native owner, retained by active callback completion.
     pub(super) installed_host: InstalledHost,
     pub(super) owner_turn_wake: Option<Rc<dyn Fn() -> bool>>,
@@ -573,6 +586,12 @@ impl AppRuntime {
             quit_notification: QuitNotification::Active,
             #[cfg(all(not(target_os = "android"), not(target_os = "ios")))]
             loop_identity: Arc::new(()),
+            #[cfg(all(
+                not(target_os = "android"),
+                not(target_os = "ios"),
+                not(target_arch = "wasm32")
+            ))]
+            secondary_windows: Rc::default(),
             raster_host: super::runner::raster_host::SharedRasterHost::default(),
             #[cfg(target_os = "ios")]
             ios_controller: None,
