@@ -6,7 +6,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::task::Poll;
 
-use flui_assets::{ImageCache, ImageCacheConfig, ImageLoad, ImageRequest, ImageSource};
+use flui_assets::{
+    ImageCache, ImageCacheConfig, ImageLoad, ImageLoadErrorKind, ImageRequest, ImageSource,
+};
 use flui_foundation::memory::{MemoryPressureLevel, ReclaimMemory};
 use flui_foundation::sync::CrossThreadMutex;
 use flui_painting::paint::DecodedImage;
@@ -348,6 +350,111 @@ fn pressure_drops_every_entrys_bytes_from_the_total() {
     assert!(fixture.keeps(&second) && fixture.keeps(&third));
 }
 
+/// A request whose subscriber left before the decode chose its size does
+/// not size it: the entry keeps the size of the request still waiting,
+/// whether the one that left led the load or joined it.
+///
+/// Red-check: leave a departed subscriber's waiter in the load (the decode
+/// keeps 200x150).
+fn a_request_that_left_does_not_size_the_decode() {
+    for large_leads in [false, true] {
+        let fixture = Fixture::new();
+        let (mut small, large) = if large_leads {
+            let large = fixture.load(&sized(200, 150));
+            (fixture.load(&sized(100, 75)), large)
+        } else {
+            let small = fixture.load(&sized(100, 75));
+            (small, fixture.load(&sized(200, 150)))
+        };
+        drop(large);
+        fixture.lanes.run_until_idle();
+        assert_eq!(
+            pixels(&answered(&mut small)),
+            (100, 75),
+            "the larger request leading: {large_leads}"
+        );
+        assert!(
+            fixture
+                .cache
+                .get(&fixture.source, &sized(200, 150))
+                .is_none(),
+            "the entry holds the size still asked for"
+        );
+    }
+}
+
+/// A request that panics on the size `message` names.
+fn panicking(message: &'static str) -> ImageRequest {
+    ImageRequest::new(move |_source| panic!("{message}"))
+}
+
+/// The panic message a settled load answered.
+fn panic_message(load: &mut ImageLoad) -> String {
+    let Poll::Ready(Err(error)) = poll(load) else {
+        panic!("the load has not answered an error");
+    };
+    let ImageLoadErrorKind::Panicked { message } = error.kind() else {
+        panic!("the load answered {error}, not a panic");
+    };
+    message.as_deref().unwrap_or("no message").to_owned()
+}
+
+/// A joined request whose size function panics fails its own load alone:
+/// the sound request joined to the same decode gets its image.
+///
+/// Red-check: ask every joined request inside one containment (the sound
+/// request answers `Panicked` too).
+fn a_panicking_request_fails_only_its_own_load() {
+    let fixture = Fixture::new();
+    let mut sound = fixture.load(&sized(100, 75));
+    let mut failing = fixture.load(&panicking("the request's size panics"));
+    fixture.lanes.run_until_idle();
+    assert_eq!(pixels(&answered(&mut sound)), (100, 75));
+    assert_eq!(panic_message(&mut failing), "the request's size panics");
+    assert!(fixture.keeps(&fixture.source), "the decode is kept");
+}
+
+/// When every joined request panics each load answers its own panic, and
+/// the next load of the source decodes at its own size.
+///
+/// Red-check: fail the load with the first request's panic (the second
+/// load answers the first one's message).
+fn every_request_panicking_fails_each_with_its_own() {
+    let fixture = Fixture::new();
+    let mut first = fixture.load(&panicking("the first request panics"));
+    let mut second = fixture.load(&panicking("the second request panics"));
+    fixture.lanes.run_until_idle();
+    assert_eq!(panic_message(&mut first), "the first request panics");
+    assert_eq!(panic_message(&mut second), "the second request panics");
+    assert!(!fixture.keeps(&fixture.source), "nothing is kept");
+    assert_eq!(pixels(&fixture.settle(&sized(100, 75))), (100, 75));
+    assert_eq!(fixture.reads(), 2, "the failed load is not kept");
+}
+
+/// A request that joins after the decode asked its requests, when every one
+/// of them panicked, never ran: it is admitted again and gets its image.
+///
+/// Red-check: answer a late waiter the load's failure (it answers the
+/// panic it had no part in).
+fn a_late_request_is_not_failed_by_the_panics_before_it() {
+    let fixture = Arc::new(Fixture::new());
+    let late: Arc<CrossThreadMutex<Option<ImageLoad>>> = Arc::default();
+    let failing_request = {
+        let (fixture, late) = (Arc::clone(&fixture), Arc::clone(&late));
+        ImageRequest::new(move |_source| {
+            *late.lock() = Some(fixture.load(&sized(100, 75)));
+            panic!("the request's size panics")
+        })
+    };
+    let mut failing = fixture.load(&failing_request);
+    fixture.lanes.run_until_idle();
+    assert_eq!(panic_message(&mut failing), "the request's size panics");
+    let mut late = late.lock().take().expect("the decode asked the request");
+    assert!(poll(&mut late).is_pending(), "admitted again, it loads");
+    fixture.lanes.run_until_idle();
+    assert_eq!(pixels(&answered(&mut late)), (100, 75));
+}
+
 /// An upgrade whose source now answers another size keeps the entry and
 /// answers it: the image decoded first shows until it is evicted.
 ///
@@ -491,6 +598,22 @@ fn image_requests_share_one_entry_per_source() {
         (
             "pressure drops every entry's bytes",
             pressure_drops_every_entrys_bytes_from_the_total,
+        ),
+        (
+            "a request that left",
+            a_request_that_left_does_not_size_the_decode,
+        ),
+        (
+            "a panicking request",
+            a_panicking_request_fails_only_its_own_load,
+        ),
+        (
+            "every request panicking",
+            every_request_panicking_fails_each_with_its_own,
+        ),
+        (
+            "a late request after the panics",
+            a_late_request_is_not_failed_by_the_panics_before_it,
         ),
     ]);
 }

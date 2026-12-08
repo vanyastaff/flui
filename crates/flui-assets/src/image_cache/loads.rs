@@ -69,16 +69,18 @@
 //! module happens under it: senders are completed, cancel signals are sent,
 //! loads are spawned and evicted pixels are freed after it is released.
 
+use std::any::Any;
 use std::future::Future;
-use std::num::NonZeroUsize;
+use std::num::{NonZeroU64, NonZeroUsize};
 use std::path::Path;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::{Context, Poll};
 
+use flui_foundation::IdMint;
 use flui_foundation::memory::MemoryPressureLevel;
-use flui_foundation::panic::{FirstPanic, drop_contained};
+use flui_foundation::panic::{FirstPanic, drop_contained, payload_text};
 use flui_foundation::sync::CrossThreadMutex;
 use flui_painting::paint::{DecodedImage, Image, MAX_ENCODED_IMAGE_BYTES};
 use flui_platform::assets::{AssetAuthority, AssetBundle, AssetKey};
@@ -414,8 +416,13 @@ impl LoadTicket {
 struct Pending {
     ticket: Arc<LoadTicket>,
     subscribers: usize,
-    /// The lead's first, as admitted.
+    /// One per subscriber still waiting, in admission order; a subscriber
+    /// that leaves takes its own out, so its request no longer sizes the
+    /// decode.
     waiters: Vec<Waiter>,
+    /// The waiter of the subscriber whose lanes the load was started on,
+    /// which hears their refusal.
+    lead: WaiterId,
     /// Dropping it cancels a load spawned on the IO lane; `None` while the
     /// load waits for its load slot, runs inside a subscriber's
     /// [`ImageLoad`], or before its spawn returns.
@@ -431,8 +438,23 @@ struct Pending {
     pressure_epoch: u64,
 }
 
+impl Pending {
+    /// Takes out the waiter `id` names, if it still waits.
+    fn take_waiter(&mut self, id: WaiterId) -> Option<Waiter> {
+        let at = self.waiters.iter().position(|waiter| waiter.id == id)?;
+        Some(self.waiters.remove(at))
+    }
+}
+
+/// Names one subscriber's [`Waiter`] within its cache, so the subscriber
+/// takes out its own waiter when it leaves and a request that panicked fails
+/// its own waiter alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct WaiterId(NonZeroU64);
+
 /// One subscriber's ends of its channels.
 struct Waiter {
+    id: WaiterId,
     /// Settles the subscriber.
     settle: oneshot::Sender<Delivery>,
     /// Tells the subscriber the run is parked for it to claim; taken when
@@ -444,6 +466,9 @@ struct Waiter {
     request: ImageRequest,
     /// Joined after the decode chose its size.
     late: bool,
+    /// Set when `request` panicked as the decode asked it for its size:
+    /// this waiter answers it whatever the load ends with.
+    failed: Option<ImageLoadErrorKind>,
 }
 
 /// What a subscriber's settle channel delivers. A channel closed with none
@@ -489,9 +514,20 @@ struct State {
     /// a share of the bytes pressure took from its entry, and would put them
     /// back.
     pressure_epoch: u64,
+    /// Issues each subscriber's [`WaiterId`].
+    waiter_ids: IdMint<NonZeroU64>,
 }
 
 impl State {
+    /// The identity of the next subscriber admitted.
+    fn next_waiter(&self) -> WaiterId {
+        WaiterId(
+            self.waiter_ids
+                .next()
+                .expect("BUG: a cache admitted 2^64 image requests"),
+        )
+    }
+
     /// Evicts least recently used entries until at most `limit` bytes remain.
     fn trim_to(&mut self, limit: usize, retired: &mut Vec<Entry>) {
         while self.bytes > limit {
@@ -588,6 +624,7 @@ impl DecodedImages {
                 pending: std::collections::HashMap::new(),
                 next_order: 0,
                 pressure_epoch: 0,
+                waiter_ids: IdMint::new(),
             }),
             budget,
             loads: Arc::new(OrderedSlots::new(
@@ -697,8 +734,9 @@ impl DecodedImages {
         services: &LoadServices,
         upgrade: Option<Upgrade>,
     ) -> Admission {
+        let id = state.next_waiter();
         if let Some(pending) = state.pending.get_mut(&source.key) {
-            let (waiter, channels) = Waiter::new(request.clone(), pending.sized);
+            let (waiter, channels) = Waiter::new(id, request.clone(), pending.sized);
             pending.subscribers = pending
                 .subscribers
                 .checked_add(1)
@@ -718,9 +756,10 @@ impl DecodedImages {
                 Arc::clone(self),
                 source,
                 ticket,
+                id,
             ));
         }
-        let (waiter, channels) = Waiter::new(request.clone(), false);
+        let (waiter, channels) = Waiter::new(id, request.clone(), false);
         let order = state.next_order;
         state.next_order = order
             .checked_add(1)
@@ -736,6 +775,7 @@ impl DecodedImages {
                 ticket: Arc::clone(&ticket),
                 subscribers: 1,
                 waiters: vec![waiter],
+                lead: id,
                 cancel: None,
                 parked: None,
                 sized: false,
@@ -748,7 +788,7 @@ impl DecodedImages {
             ticket: Arc::clone(&ticket),
             settled: false,
         };
-        let subscription = Subscription::new(channels, Arc::clone(self), source, ticket);
+        let subscription = Subscription::new(channels, Arc::clone(self), source, ticket, id);
         // Reserved under the lock that assigned `order`, so load slots follow
         // admission order however late each load first runs. A load with no
         // lanes is admitted only once polled, so it reserves no slot while
@@ -939,16 +979,15 @@ impl DecodedImages {
         let lead = {
             let mut state = self.state.lock();
             match state.pending.get_mut(&source.key) {
-                Some(pending)
-                    if Arc::ptr_eq(&pending.ticket, ticket) && !pending.waiters.is_empty() =>
-                {
-                    Some(pending.waiters.remove(0))
+                Some(pending) if Arc::ptr_eq(&pending.ticket, ticket) => {
+                    let lead = pending.lead;
+                    pending.take_waiter(lead)
                 }
                 _ => None,
             }
         };
-        // Sent and dropped outside the lock. A lead that left before hearing
-        // it changes nothing.
+        // Sent and dropped outside the lock. A lead that left took its
+        // waiter with it, and is not told.
         if let Some(lead) = lead {
             let _ = lead.settle.send(Delivery::Refused(reason));
         }
@@ -1017,17 +1056,25 @@ impl DecodedImages {
         let mut first = FirstPanic::new();
         for waiter in waiters {
             let Waiter {
+                id: _,
                 settle,
                 claim,
                 request,
                 late,
+                failed,
             } = waiter;
-            let delivery = answer.as_ref().map(|answer| match answer {
-                Ok(_) if late => Delivery::Readmit,
-                answer => Delivery::Settled(answer.clone()),
-            });
+            // A waiter whose request panicked answers that, whatever the
+            // load ended with. A late one never sized the decode, so it is
+            // admitted again whether the decode succeeded or failed past
+            // the read: the failure may be the joined requests' own.
+            let delivery = match (failed, &answer) {
+                (Some(kind), _) => Some(Delivery::Settled(Err(kind))),
+                (None, Some(_)) if late => Some(Delivery::Readmit),
+                (None, answer) => answer.clone().map(Delivery::Settled),
+            };
             first.contain(move || {
-                // A waiter whose subscriber left before completion is closed.
+                // No outcome closes the waiter, and its subscriber takes the
+                // load over.
                 if let Some(delivery) = delivery {
                     let _ = settle.send(delivery);
                 }
@@ -1087,23 +1134,27 @@ impl DecodedImages {
 
     /// One subscriber of the load `ticket` names has left; the last one
     /// cancels it.
-    fn unsubscribe(&self, source: &ImageSource, ticket: &Arc<LoadTicket>) {
-        let abandoned = {
+    fn unsubscribe(&self, source: &ImageSource, ticket: &Arc<LoadTicket>, waiter: WaiterId) {
+        let (left, abandoned) = {
             let mut state = self.state.lock();
             match state.pending.get_mut(&source.key) {
                 Some(pending) if Arc::ptr_eq(&pending.ticket, ticket) => {
+                    // Its request no longer sizes the decode.
+                    let left = pending.take_waiter(waiter);
                     pending.subscribers -= 1;
                     if pending.subscribers == 0 {
                         ticket.cancel();
-                        state.pending.remove(&source.key)
+                        (left, state.pending.remove(&source.key))
                     } else {
-                        None
+                        (left, None)
                     }
                 }
-                _ => None,
+                _ => (None, None),
             }
         };
-        // Sends the cancel signal, outside the lock.
+        // Dropped outside the lock: the waiter's request is the caller's
+        // code, and the pending entry sends the cancel signal.
+        drop(left);
         drop(abandoned);
     }
 
@@ -1135,14 +1186,20 @@ impl DecodedImages {
     /// pixels: per axis, the largest its waiters' requests need, and at
     /// least `floor`'s decoded size while the source answers `floor`'s source
     /// size. Marks the load sized, so a request that joins later is admitted
-    /// again once it settles. The requests run outside the lock.
+    /// again once it settles.
+    ///
+    /// Each request runs outside the lock under containment of its own. One
+    /// that panics is left out of the size, and its waiter alone answers
+    /// [`ImageLoadErrorKind::Panicked`]. When every request panicked, the
+    /// first panic's payload is returned for the decode to fail with, and
+    /// the later ones are discarded.
     fn decode_size(
         &self,
         key: &SourceKey,
         ticket: &Arc<LoadTicket>,
         source_size: (u32, u32),
         floor: SizeFloor,
-    ) -> (u32, u32) {
+    ) -> std::result::Result<(u32, u32), Box<dyn Any + Send>> {
         let requests = {
             let mut state = self.state.lock();
             match state.pending.get_mut(key) {
@@ -1151,20 +1208,52 @@ impl DecodedImages {
                     pending
                         .waiters
                         .iter()
-                        .map(|waiter| waiter.request.clone())
-                        .collect::<Vec<ImageRequest>>()
+                        .map(|waiter| (waiter.id, waiter.request.clone()))
+                        .collect::<Vec<(WaiterId, ImageRequest)>>()
                 }
                 // Abandoned: the decode is not kept, whatever its size.
                 _ => Vec::new(),
             }
         };
-        let floor = floor
+        let mut size = floor
             .filter(|&(floor_source, _)| floor_source == source_size)
             .map_or((1, 1), |(_, decoded)| decoded);
-        requests.iter().fold(floor, |(width, height), request| {
-            let (needed_width, needed_height) = request.decode_size(source_size);
-            (width.max(needed_width), height.max(needed_height))
-        })
+        let mut first = FirstPanic::new();
+        let mut failed = Vec::new();
+        let mut sized_by_one = requests.is_empty();
+        for (id, request) in &requests {
+            let mut caught = FirstPanic::new();
+            match caught.contain(|| request.decode_size(source_size)) {
+                Some((width, height)) => {
+                    size = (size.0.max(width), size.1.max(height));
+                    sized_by_one = true;
+                }
+                None => {
+                    let message = caught.held().and_then(payload_text).map(Arc::<str>::from);
+                    failed.push((*id, ImageLoadErrorKind::Panicked { message }));
+                    first.absorb(caught);
+                }
+            }
+        }
+        if !failed.is_empty() {
+            let mut state = self.state.lock();
+            if let Some(pending) = state.pending.get_mut(key)
+                && Arc::ptr_eq(&pending.ticket, ticket)
+            {
+                for (id, kind) in failed {
+                    // A waiter that left meanwhile is answered by no one.
+                    if let Some(waiter) = pending.waiters.iter_mut().find(|waiter| waiter.id == id)
+                    {
+                        waiter.failed = Some(kind);
+                    }
+                }
+            }
+        }
+        if sized_by_one {
+            // A held payload is discarded under containment as `first` drops.
+            return Ok(size);
+        }
+        first.into_payload().map_or(Ok(size), Err)
     }
 
     /// Decodes `bytes` on the compute lane once a decode slot is free, behind
@@ -1197,12 +1286,17 @@ impl DecodedImages {
             if ticket.is_cancelled() {
                 return None;
             }
-            // A decoder, or a request asked for its size, that panics fails
-            // this load, not the lane or the thread that polls it.
+            // A decoder that panics fails this load, not the lane or the
+            // thread that polls it. A request that panics fails its own
+            // waiter ([`decode_size`](Self::decode_size)), and the load only
+            // when every request did: the first one's panic is raised again
+            // here, which ends the decode before it reduces the source.
             let mut caught = FirstPanic::new();
             let decoded = caught.contain(|| {
                 Image::decode_at(bytes.as_bytes(), |source_size| {
-                    images.decode_size(&key, &ticket, source_size, floor)
+                    images
+                        .decode_size(&key, &ticket, source_size, floor)
+                        .unwrap_or_else(|payload| std::panic::resume_unwind(payload))
                 })
                 .map_err(ImageLoadErrorKind::Decode)
             });
@@ -1443,6 +1537,8 @@ struct Subscription {
     images: Arc<DecodedImages>,
     source: ImageSource,
     ticket: Arc<LoadTicket>,
+    /// This subscriber's waiter in the load's pending entry.
+    waiter: WaiterId,
 }
 
 /// A subscriber's ends of the channels its [`Waiter`] sends on.
@@ -1452,15 +1548,17 @@ struct Channels {
 }
 
 impl Waiter {
-    fn new(request: ImageRequest, late: bool) -> (Self, Channels) {
+    fn new(id: WaiterId, request: ImageRequest, late: bool) -> (Self, Channels) {
         let (settle, settle_rx) = oneshot::channel();
         let (claim, claim_rx) = oneshot::channel();
         (
             Self {
+                id,
                 settle,
                 claim: Some(claim),
                 request,
                 late,
+                failed: None,
             },
             Channels {
                 settle: settle_rx,
@@ -1484,6 +1582,7 @@ impl Subscription {
         images: Arc<DecodedImages>,
         source: &ImageSource,
         ticket: Arc<LoadTicket>,
+        waiter: WaiterId,
     ) -> Self {
         Self {
             rx: channels.settle,
@@ -1491,6 +1590,7 @@ impl Subscription {
             images,
             source: source.clone(),
             ticket,
+            waiter,
         }
     }
 
@@ -1521,7 +1621,8 @@ impl Subscription {
 
 impl Drop for Subscription {
     fn drop(&mut self) {
-        self.images.unsubscribe(&self.source, &self.ticket);
+        self.images
+            .unsubscribe(&self.source, &self.ticket, self.waiter);
     }
 }
 
