@@ -267,10 +267,6 @@ fn runner_teardown() {
                 a_session_end_with_nothing_to_save_proceeds,
             ),
             (
-                "a_hung_service_and_compute_job_end_within_the_exit_budget",
-                a_hung_service_and_compute_job_end_within_the_exit_budget,
-            ),
-            (
                 "a_service_watches_the_application_pause_and_resume",
                 a_service_watches_the_application_pause_and_resume,
             ),
@@ -315,16 +311,8 @@ fn runner_teardown() {
                 a_notify_only_session_end_leaves_the_application_running,
             ),
             (
-                "session_end_skips_detached_once_the_notice_spent_the_margin",
-                session_end_skips_detached_once_the_notice_spent_the_margin,
-            ),
-            (
                 "a_repeated_session_end_query_does_not_release_the_session",
                 a_repeated_session_end_query_does_not_release_the_session,
-            ),
-            (
-                "a_slow_observer_stops_the_session_end_delivery",
-                a_slow_observer_stops_the_session_end_delivery,
             ),
             (
                 "a_refused_session_end_is_released_by_an_explicit_close",
@@ -333,10 +321,6 @@ fn runner_teardown() {
             (
                 "a_window_closed_during_the_query_does_not_hold_the_session",
                 a_window_closed_during_the_query_does_not_hold_the_session,
-            ),
-            (
-                "session_end_tears_down_only_with_time_left",
-                session_end_tears_down_only_with_time_left,
             ),
             (
                 "a_notice_subscriber_panic_never_leaves_the_handler",
@@ -363,14 +347,6 @@ fn runner_teardown() {
                 a_session_end_handler_panic_refuses,
             ),
             (
-                "session_end_flushes_the_registry_within_the_framework_budget",
-                session_end_flushes_the_registry_within_the_framework_budget,
-            ),
-            (
-                "a_phone_holds_its_background_until_what_is_unstored_is_stored",
-                a_phone_holds_its_background_until_what_is_unstored_is_stored,
-            ),
-            (
                 "session_end_with_a_checked_out_runtime_writes_registry_bytes_and_calls_no_user_code",
                 session_end_with_a_checked_out_runtime_writes_registry_bytes_and_calls_no_user_code,
             ),
@@ -381,10 +357,6 @@ fn runner_teardown() {
             (
                 "session_end_never_blocks_for_work_in_progress",
                 session_end_never_blocks_for_work_in_progress,
-            ),
-            (
-                "a_write_past_the_deadline_leaves_a_whole_file_and_exits_ok",
-                a_write_past_the_deadline_leaves_a_whole_file_and_exits_ok,
             ),
             (
                 "a_blocked_store_keeps_frames_and_input_live",
@@ -2808,4 +2780,83 @@ pub(crate) fn a_blocked_store_keeps_frames_and_input_live() {
     note.run.run_owner_turn();
     let report = note.run.join().expect("the run returns Ok");
     assert_eq!(report.code(), 0);
+}
+
+// Each of these waits a real exit or session-end budget (2 to 12 s), so it stands alone to run beside the table.
+
+#[test]
+fn a_hung_service_and_compute_job_end_within_the_exit_budget_alone() {
+    crate::run_table(
+        "a_hung_service_and_compute_job_end_within_the_exit_budget",
+        &[(
+            "a_hung_service_and_compute_job_end_within_the_exit_budget",
+            a_hung_service_and_compute_job_end_within_the_exit_budget,
+        )],
+    );
+}
+
+#[test]
+fn session_end_skips_detached_once_the_notice_spent_the_margin_alone() {
+    crate::run_table(
+        "session_end_skips_detached_once_the_notice_spent_the_margin",
+        &[(
+            "session_end_skips_detached_once_the_notice_spent_the_margin",
+            session_end_skips_detached_once_the_notice_spent_the_margin,
+        )],
+    );
+}
+
+#[test]
+fn a_slow_observer_stops_the_session_end_delivery_alone() {
+    crate::run_table(
+        "a_slow_observer_stops_the_session_end_delivery",
+        &[(
+            "a_slow_observer_stops_the_session_end_delivery",
+            a_slow_observer_stops_the_session_end_delivery,
+        )],
+    );
+}
+
+#[test]
+fn session_end_tears_down_only_with_time_left_alone() {
+    crate::run_table(
+        "session_end_tears_down_only_with_time_left",
+        &[(
+            "session_end_tears_down_only_with_time_left",
+            session_end_tears_down_only_with_time_left,
+        )],
+    );
+}
+
+#[test]
+fn session_end_flushes_the_registry_within_the_framework_budget_alone() {
+    crate::run_table(
+        "session_end_flushes_the_registry_within_the_framework_budget",
+        &[(
+            "session_end_flushes_the_registry_within_the_framework_budget",
+            session_end_flushes_the_registry_within_the_framework_budget,
+        )],
+    );
+}
+
+#[test]
+fn a_phone_holds_its_background_until_what_is_unstored_is_stored_alone() {
+    crate::run_table(
+        "a_phone_holds_its_background_until_what_is_unstored_is_stored",
+        &[(
+            "a_phone_holds_its_background_until_what_is_unstored_is_stored",
+            a_phone_holds_its_background_until_what_is_unstored_is_stored,
+        )],
+    );
+}
+
+#[test]
+fn a_write_past_the_deadline_leaves_a_whole_file_and_exits_ok_alone() {
+    crate::run_table(
+        "a_write_past_the_deadline_leaves_a_whole_file_and_exits_ok",
+        &[(
+            "a_write_past_the_deadline_leaves_a_whole_file_and_exits_ok",
+            a_write_past_the_deadline_leaves_a_whole_file_and_exits_ok,
+        )],
+    );
 }
