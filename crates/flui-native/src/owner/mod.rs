@@ -182,16 +182,9 @@ pub(crate) trait OpenWindows {
 /// Owner-thread platform capability. See the module docs for the full
 /// contract.
 ///
-/// `trybuild_ui::ui_tests` pins the `Send` refusal diagnostic and compiles
-/// the valid owner-local and thread-safe residual callers.
-///
-/// ```compile_fail,E0277
-/// // Illustration only: the item-position `assert_not_impl_any!` below is
-/// // the compile-time evidence. This doctest runs with the workspace
-/// // doctests (`cargo test --doc`, CI's `doc-test` job).
-/// fn assert_send<T: Send>() {}
-/// assert_send::<flui_native::OwnerPlatform>();
-/// ```
+/// `tests/ui/owner_platform_is_not_send.rs` pins the `Send` refusal diagnostic, and
+/// `tests/ui_pass/` compiles the valid owner-local and thread-safe residual callers
+/// (`tests/compiler_guards.rs`).
 pub struct OwnerPlatform {
     platform: Rc<dyn Platform>,
     hooks: Rc<dyn OwnerHooks>,
@@ -426,11 +419,7 @@ impl OwnerPlatform {
     /// takes a token no other
     /// crate can build, so a `dyn Platform` does not answer it.
     ///
-    /// ```compile_fail,E0277
-    /// fn transfer(platform: &dyn flui_native::Platform) {
-    ///     let _ = platform.data_transfer(Default::default());
-    /// }
-    /// ```
+    /// `tests/ui/platform_data_transfer_takes_a_private_token.rs` pins the diagnostic (`tests/compiler_guards.rs`).
     #[must_use]
     pub fn data_transfer(&self) -> Rc<dyn DragTransport> {
         self.platform.data_transfer(OwnerThreadToken::new())
