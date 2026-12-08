@@ -103,9 +103,9 @@ pub(crate) struct DataDevices {
 }
 
 /// What the devices hold, owner-local. A listener is called with no cell of
-/// it borrowed. The selection's listeners are the clipboard's `Arc`, which
-/// its pipe threads share, and the drag's listener the drag itself; the
-/// devices hold each weakly.
+/// it borrowed. The selection's listeners are the clipboard's owner-local
+/// state, and the drag's listener the drag itself; the devices hold each
+/// weakly.
 struct Shared {
     state: RefCell<State>,
     listeners: RefCell<Vec<rc::Weak<dyn DeviceListener>>>,

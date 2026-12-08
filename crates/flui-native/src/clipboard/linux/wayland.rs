@@ -51,7 +51,7 @@
 use std::cell::RefCell;
 use std::os::fd::{BorrowedFd, OwnedFd};
 use std::rc::{self, Rc};
-use std::sync::{Arc, Weak};
+use std::sync::Arc;
 use std::time::Duration;
 
 use flui_platform::{
@@ -106,10 +106,6 @@ fn read_selection(reader: OwnedFd) -> Result<Vec<u8>, ClipboardError> {
 
 /// The seats' clipboard: the loop's clipboard hook. See the module docs.
 pub(crate) struct SeatClipboard {
-    /// The clipboard's identity, which the user data of its objects holds
-    /// weakly: their dispatch finds this clipboard by it, and the user data
-    /// carries no state across threads.
-    key: Arc<ClipboardKey>,
     shared: Rc<Shared>,
     /// The primary selection, beside the clipboard on devices of its own.
     primary: RefCell<primary::Primary>,
@@ -119,24 +115,16 @@ pub(crate) struct SeatClipboard {
     devices: DataDevices,
 }
 
-/// The identity of a [`SeatClipboard`]: no state, so the user data of its
-/// objects, which `wayland-client` requires to be `Send + Sync`, carries
-/// nothing of the clipboard across threads.
-pub(crate) struct ClipboardKey;
-
 // Owner-local (ADR-0327 §1): the clipboard's state never leaves the loop's
 // thread, and the dispatch reaches it through the loop's `WaylandState`.
 static_assertions::assert_not_impl_any!(SeatClipboard: Send, Sync);
 
-/// The clipboard of the loop `wayland` holds, when `key` names it: an object
-/// of a clipboard released or replaced since finds none.
-fn clipboard_of<'a>(
-    wayland: &'a WaylandState,
-    key: &Weak<ClipboardKey>,
-) -> Option<&'a SeatClipboard> {
-    let key = key.upgrade()?;
-    let clipboard = (&*wayland.clipboard as &dyn std::any::Any).downcast_ref::<SeatClipboard>()?;
-    Arc::ptr_eq(&key, &clipboard.key).then_some(clipboard)
+/// The clipboard of the loop `wayland` belongs to: the dispatch of the
+/// clipboard's objects reaches it here, since their user data, which
+/// `wayland-client` requires to be `Send + Sync`, hold none of its state.
+/// `None` only where the loop's clipboard is not a [`SeatClipboard`].
+fn clipboard_of(wayland: &WaylandState) -> Option<&SeatClipboard> {
+    (&*wayland.clipboard as &dyn std::any::Any).downcast_ref::<SeatClipboard>()
 }
 
 /// What the clipboard holds, on the owner thread alone.
@@ -206,9 +194,7 @@ impl SeatClipboard {
         entry: Option<ClipboardEntryId>,
         input: &SeatInput,
     ) -> Option<HeldSource> {
-        let source = self.devices.create_source(SourceData {
-            clipboard: Arc::downgrade(&self.key),
-        })?;
+        let source = self.devices.create_source(SourceData)?;
         for mime in offered(concealed) {
             source.offer(mime.to_owned());
         }
@@ -334,7 +320,6 @@ impl SeatClipboard {
         let listener: rc::Weak<Shared> = Rc::downgrade(&shared);
         devices.listen(listener);
         Self {
-            key: Arc::new(ClipboardKey),
             shared,
             primary: RefCell::default(),
             last_input,
@@ -365,8 +350,7 @@ impl WaylandClipboard for SeatClipboard {
     }
 
     fn seats(&self, seats: &[WlSeat]) {
-        let key = Arc::downgrade(&self.key);
-        let primary_gone = self.primary.borrow_mut().seats(seats, &key);
+        let primary_gone = self.primary.borrow_mut().seats(seats);
         primary_gone
             .into_iter()
             .for_each(primary::PrimaryDeviceGone::release);
@@ -597,7 +581,6 @@ impl NativeClipboard for SeatClipboard {
                             if let Some(current) = held.source.replace(source) {
                                 SelectionCheck::send(
                                     &current.source,
-                                    Arc::downgrade(&self.key),
                                     self.devices.queue().as_ref(),
                                 );
                                 held.superseded.push(current);
@@ -689,25 +672,19 @@ fn write_effect(
 /// answers is the one the compositor kept (Weston up to 13 takes no second
 /// selection under one serial).
 pub(crate) struct SelectionCheck {
-    clipboard: Weak<ClipboardKey>,
     superseded: WlDataSource,
 }
 
 impl SelectionCheck {
     /// Ask the compositor, through `superseded`'s connection, to answer once
     /// it has handled the requests sent before.
-    fn send(
-        superseded: &WlDataSource,
-        clipboard: Weak<ClipboardKey>,
-        queue: Option<&QueueHandle<WaylandState>>,
-    ) {
+    fn send(superseded: &WlDataSource, queue: Option<&QueueHandle<WaylandState>>) {
         let (Some(queue), Some(backend)) = (queue, superseded.backend().upgrade()) else {
             return;
         };
         Connection::from_backend(backend).display().sync(
             queue,
             Self {
-                clipboard,
                 superseded: superseded.clone(),
             },
         );
@@ -737,11 +714,9 @@ fn offered(concealed: bool) -> impl Iterator<Item = &'static str> {
         .chain(concealed.then_some(CONCEALED_HINT))
 }
 
-/// A data source's user data: the clipboard that set it. What it answers
+/// A data source's user data, none of the clipboard's state: what it answers
 /// with is the clipboard's, beside the source in its state ([`HeldSource`]).
-pub(crate) struct SourceData {
-    clipboard: Weak<ClipboardKey>,
-}
+pub(crate) struct SourceData;
 
 /// What a source answers with.
 struct SourceContent {
@@ -819,11 +794,11 @@ impl Dispatch<WlDataSource, SourceData> for WaylandState {
         wayland: &mut Self,
         source: &WlDataSource,
         event: wl_data_source::Event,
-        data: &SourceData,
+        _: &SourceData,
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        let clipboard = clipboard_of(wayland, &data.clipboard);
+        let clipboard = clipboard_of(wayland);
         match event {
             wl_data_source::Event::Send { mime_type, fd } => {
                 let Some(clipboard) = clipboard else {
@@ -911,7 +886,7 @@ impl Dispatch<WlCallback, SelectionCheck> for WaylandState {
         let wl_callback::Event::Done { .. } = event else {
             return;
         };
-        let Some(clipboard) = clipboard_of(wayland, &check.clipboard) else {
+        let Some(clipboard) = clipboard_of(wayland) else {
             return;
         };
         // Still superseded once the compositor has handled the `set_selection`:
