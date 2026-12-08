@@ -222,7 +222,7 @@ proptest! {
     /// bytes it came in, so no list or string outgrows them.
     #[test]
     fn any_bytes_decode_or_are_refused(bytes in arbitrary_message()) {
-        let _ = Message::decode(&bytes);
+        server_bytes_decode_or_are_refused(&bytes);
     }
 
     /// COMPOUND_TEXT from the server reads as UTF-8 or as `None`, without a
@@ -234,7 +234,7 @@ proptest! {
             0..64,
         ),
     ) {
-        let _ = text_of(&bytes);
+        server_bytes_decode_or_are_refused(&bytes);
     }
 }
 

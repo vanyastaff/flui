@@ -924,6 +924,15 @@ pub(crate) fn text_of(compound: &[u8]) -> Option<String> {
     xim_ctext::compound_text_to_utf8(compound).ok()
 }
 
+/// What a fuzz target and the property tests hold of bytes an X server sends:
+/// they decode as a message or are refused with a [`WireError`], and read as
+/// COMPOUND_TEXT or as `None`, without a panic.
+#[cfg(any(test, feature = "testing"))]
+pub(crate) fn server_bytes_decode_or_are_refused(bytes: &[u8]) {
+    let _ = Message::decode(bytes);
+    let _ = text_of(bytes);
+}
+
 #[cfg(test)]
 #[path = "wire_tests.rs"]
 mod tests;

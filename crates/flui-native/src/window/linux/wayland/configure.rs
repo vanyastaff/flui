@@ -39,6 +39,17 @@ fn values(raw: &[u8]) -> impl Iterator<Item = u32> + '_ {
         .map(u32::from_ne_bytes)
 }
 
+/// What a fuzz target and the property tests hold of an array a compositor
+/// sends: a configure's states array and a capabilities announcement read as
+/// the whole values they hold, whatever the compositor wrote. A trailing
+/// partial value is ignored and an unknown one skipped, without a panic.
+#[cfg(any(test, feature = "testing"))]
+pub(crate) fn compositor_arrays_read_as_their_whole_values(raw: &[u8]) {
+    let whole = raw.as_chunks::<4>().0.as_flattened();
+    assert_eq!(ToplevelStates::decode(raw), ToplevelStates::decode(whole));
+    assert_eq!(WmCapabilities::decode(raw), WmCapabilities::decode(whole));
+}
+
 /// The states of a toplevel, as its last configure named them.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct ToplevelStates {
@@ -1029,17 +1040,13 @@ mod tests {
 
     #[cfg(not(target_arch = "wasm32"))]
     proptest::proptest! {
-        /// A configure's states array and a capabilities announcement read
-        /// as the whole values they hold, whatever the compositor wrote: a
-        /// trailing partial value is ignored and an unknown one skipped,
-        /// without a panic.
+        /// Any array reads as its whole values
+        /// ([`compositor_arrays_read_as_their_whole_values`]).
         #[test]
         fn any_array_reads_as_its_whole_values(
             raw in proptest::collection::vec(proptest::prelude::any::<u8>(), 0..128),
         ) {
-            let whole = &raw[..raw.len() / 4 * 4];
-            proptest::prop_assert_eq!(ToplevelStates::decode(&raw), ToplevelStates::decode(whole));
-            proptest::prop_assert_eq!(WmCapabilities::decode(&raw), WmCapabilities::decode(whole));
+            compositor_arrays_read_as_their_whole_values(&raw);
         }
     }
 }
