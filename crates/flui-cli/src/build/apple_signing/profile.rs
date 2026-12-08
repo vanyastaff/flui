@@ -734,10 +734,11 @@ mod tests {
 
     /// A property list missing one of a profile's keys, or holding one of
     /// another shape, is malformed, naming the key, whatever platform the
-    /// bundle is for: a `Platform` absent, not an array, empty or with an
-    /// entry that is no string, the same of `TeamIdentifier`, a
-    /// `DeveloperCertificates` entry that is not data, and an App ID
-    /// without a prefix.
+    /// bundle is for: `Platform` and `TeamIdentifier` each absent, not an
+    /// array, empty or with an entry that is no string;
+    /// `DeveloperCertificates` absent or with an entry that is not data;
+    /// `ExpirationDate` absent or not a date; `Entitlements` absent; and an
+    /// App ID without a dot or with an empty prefix.
     #[test]
     fn a_profile_missing_a_key_or_of_another_shape_is_malformed() {
         let profile = ios_profile("ABCDE12345.com.example.notes", "2027-01-01T00:00:00Z", "");
@@ -745,9 +746,21 @@ mod tests {
         let team =
             "\t<key>TeamIdentifier</key>\n\t<array>\n\t\t<string>ABCDE12345</string>\n\t</array>\n";
         let certificates = "<data>YSBkZXZlbG9wbWVudCBjZXJ0aWZpY2F0ZQ==</data>";
-        assert!(
-            profile.contains(platform) && profile.contains(team) && profile.contains(certificates)
-        );
+        let expiry = "<date>2027-01-01T00:00:00Z</date>";
+        // Each fragment the cases replace is in the fixture, so no case
+        // passes by leaving the profile whole.
+        for fragment in [
+            platform.to_owned(),
+            team.to_owned(),
+            format!(
+                "\t<key>DeveloperCertificates</key>\n\t<array>\n\t\t{certificates}\n\t</array>\n"
+            ),
+            format!("\t<key>ExpirationDate</key>\n\t{expiry}\n"),
+            "<key>Entitlements</key>".to_owned(),
+            "<string>ABCDE12345.com.example.notes</string>".to_owned(),
+        ] {
+            assert!(profile.contains(&fragment), "{fragment}\n{profile}");
+        }
         let cases = [
             ("no Platform", profile.replace(platform, ""), "it has no `Platform` array"),
             (
@@ -767,6 +780,55 @@ mod tests {
                     "\t<key>Platform</key>\n\t<array>\n\t\t<string>iOS</string>\n\t\t<integer>1</integer>\n\t</array>\n",
                 ),
                 "its `Platform` holds an entry that is not a string",
+            ),
+            (
+                "no TeamIdentifier",
+                profile.replace(team, ""),
+                "it has no `TeamIdentifier` array",
+            ),
+            (
+                "a TeamIdentifier string",
+                profile.replace(
+                    team,
+                    "\t<key>TeamIdentifier</key>\n\t<string>ABCDE12345</string>\n",
+                ),
+                "it has no `TeamIdentifier` array",
+            ),
+            (
+                "an empty TeamIdentifier",
+                profile.replace(team, "\t<key>TeamIdentifier</key>\n\t<array/>\n"),
+                "its `TeamIdentifier` is empty",
+            ),
+            (
+                "no DeveloperCertificates",
+                profile.replace(
+                    &format!("\t<key>DeveloperCertificates</key>\n\t<array>\n\t\t{certificates}\n\t</array>\n"),
+                    "",
+                ),
+                "it has no `DeveloperCertificates` array",
+            ),
+            (
+                "no ExpirationDate",
+                profile.replace(&format!("\t<key>ExpirationDate</key>\n\t{expiry}\n"), ""),
+                "it has no `ExpirationDate` date",
+            ),
+            (
+                "an ExpirationDate that is no date",
+                profile.replace(expiry, "<string>2027-01-01</string>"),
+                "it has no `ExpirationDate` date",
+            ),
+            (
+                "no Entitlements",
+                profile.replace("<key>Entitlements</key>", "<key>Allowed</key>"),
+                "it has no `Entitlements` dictionary",
+            ),
+            (
+                "an App ID with an empty prefix",
+                profile.replace(
+                    "<string>ABCDE12345.com.example.notes</string>",
+                    "<string>.com.example.notes</string>",
+                ),
+                "its `application-identifier` .com.example.notes is not `<prefix>.<bundle identifier>`",
             ),
             (
                 "a TeamIdentifier entry that is no string",
