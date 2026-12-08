@@ -1640,6 +1640,33 @@ impl UiRuntime {
         );
     }
 
+    /// Traces a `frame_shown` event for a frame the platform reported shown after its snapshot
+    /// was recorded, with the largest time from an input it carried to the showing: the
+    /// snapshot's `frame_telemetry` event went out before the report existed.
+    pub(super) fn emit_frame_shown(snapshot: &FrameSnapshot) {
+        let Some(shown) = snapshot.shown_at else {
+            return;
+        };
+        let input_max = snapshot
+            .shown_latencies()
+            .map(|(_, latency)| latency)
+            .max()
+            .unwrap_or_default();
+        tracing::trace!(
+            target: "flui.frame",
+            event = "frame_shown",
+            ui_runtime_id = snapshot.address.ui_runtime_id.as_u64(),
+            presentation = snapshot.address.presentation_id.as_u64(),
+            frame_id = snapshot.frame_id.get(),
+            epoch = snapshot.epoch.get(),
+            submit_to_shown_us =
+                Self::duration_micros_saturated(shown.saturating_duration_since(snapshot.submit_at)),
+            input_count = snapshot.input_epochs.len(),
+            input_to_shown_max_us = Self::duration_micros_saturated(input_max),
+            "frame shown"
+        );
+    }
+
     /// Takes `web_time::Duration` to match the telemetry API it consumes.
     /// That is the same type as `std::time::Duration` on every target —
     /// `web_time` re-exports `std::time::*` and overrides only `Instant` and

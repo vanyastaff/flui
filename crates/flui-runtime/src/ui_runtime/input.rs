@@ -1162,6 +1162,15 @@ impl UiRuntime {
         if foreign.is_some() {
             request.presented = None;
         }
+        // The report names the frame it describes by its stamp, so the frame's telemetry gets the
+        // time it was shown, on the presentation's clock (ADR-0347): its inputs' latency then
+        // ends where the user saw them, not at the submit.
+        let shown = request.presented.and_then(|presented| {
+            let presentation = self.presentations.get(presentation_id)?;
+            let at =
+                flui_interaction::__runtime::wake_instant(presentation.gestures(), presented.at)?;
+            presentation.clock().record_shown(presented.frame.epoch, at)
+        });
         if let Some(presentation) = self.presentations.get(presentation_id) {
             presentation.frame_request.set(Some(request));
             // A frame of a covered window's own window, its owed instant come, serves the frame
@@ -1184,6 +1193,10 @@ impl UiRuntime {
         }
         if let Some(caught) = drained {
             caught.raise();
+        }
+        if let Some(shown) = shown {
+            // Last, as the debug line below: a subscriber is user code.
+            Self::emit_frame_shown(&shown);
         }
         if let Some(foreign) = foreign {
             // Last, with the presentation let go and the drain's failure resumed: a subscriber

@@ -290,6 +290,13 @@ pub struct FrameSnapshot {
     /// it. `None` until then, and for good where the device has no timestamp
     /// queries or the frame was not timed.
     pub gpu_time: Option<Duration>,
+    /// When the display started showing the frame, as the platform reported it (ADR-0347),
+    /// on this clock. The report usually arrives with a later frame's request, after the
+    /// snapshot was recorded, and is filled by
+    /// [`FrameClock::record_shown`](crate::frame_clock::FrameClock::record_shown). `None` until
+    /// then, and for good on a host whose windows report no presentation
+    /// (`WindowCapabilities::reports_presentation`) and for a frame the platform never showed.
+    pub shown_at: Option<Instant>,
     /// What the frame's walk, recording, encoding and executor turn cost on
     /// the raster side, when the sink ran a raster backend that counts them.
     pub raster: Option<flui_foundation::RasterCounters>,
@@ -377,6 +384,19 @@ impl FrameSnapshot {
             )
         })
     }
+
+    /// (shown − arrival) latency for every coalesced input, paired with that
+    /// input's own id: the time from routing the input to the display showing
+    /// the frame that carried it. Empty until the platform reported the frame
+    /// shown ([`Self::shown_at`]).
+    #[must_use = "this returns the iterator rather than consuming it"]
+    pub fn shown_latencies(&self) -> impl Iterator<Item = (InputEpochId, Duration)> + '_ {
+        self.shown_at.into_iter().flat_map(move |shown| {
+            self.input_epochs
+                .iter()
+                .map(move |epoch| (epoch.id, shown.saturating_duration_since(epoch.arrival)))
+        })
+    }
 }
 
 /// The fixed-capacity ring [`FrameSnapshot`]s land in. Not `pub`: reached
@@ -394,28 +414,67 @@ pub(crate) struct FrameHistory {
     // materializing the whole array as a stack temporary first.
     slots: Box<[Option<FrameSnapshot>]>,
     next: usize,
-    // GPU times that arrived before their frame's snapshot: a queued frame is recorded when its
-    // settlement is drained, and the raster thread can hand back its time first (ADR-0388 §10).
-    // Fixed and inline, the oldest overwritten: a time whose frame never records (a frame
-    // replaced while queued, one not shown) stays until four later holds push it out, which
-    // is harmless, since no later snapshot shares its epoch.
-    early_gpu_times: [Option<(FrameEpoch, Duration)>; EARLY_GPU_TIMES],
-    next_early: usize,
+    // Answers about frames whose snapshot is not recorded yet: a queued frame is recorded when
+    // its settlement is drained, and the raster thread can hand back its GPU time first
+    // (ADR-0388 §10), as the platform can report it shown first (ADR-0347).
+    early_gpu_times: EarlyAnswers<Duration>,
+    early_shown: EarlyAnswers<Instant>,
 }
 
-/// How many GPU times [`FrameHistory`] holds for frames not recorded yet. A time waits only
-/// for its own frame's settlement, which the owner drains at its next wake, and a slot has at
-/// most three readbacks in flight (ADR-0388 §4); a time whose frame never records also takes
-/// an entry, so four leaves one to spare, and a burst of such times can push out a real one.
-const EARLY_GPU_TIMES: usize = 4;
+/// How many answers [`FrameHistory`] holds, of each kind, for frames not recorded yet. An answer
+/// waits only for its own frame's settlement, which the owner drains at its next wake, and a slot
+/// has at most three frames in flight (ADR-0388 §4); an answer whose frame never records also
+/// takes an entry, so four leaves one to spare, and a burst of such answers can push out a real
+/// one.
+const EARLY_ANSWERS: usize = 4;
+
+/// Answers of one kind about frames not recorded yet, keyed by the frame's epoch. Fixed and
+/// inline, the oldest overwritten: an answer whose frame never records (a frame replaced while
+/// queued, one not shown) stays until four later holds push it out, which is harmless, since no
+/// later snapshot shares its epoch.
+#[derive(Debug, Clone, Copy)]
+struct EarlyAnswers<T> {
+    held: [Option<(FrameEpoch, T)>; EARLY_ANSWERS],
+    next: usize,
+}
+
+impl<T: Copy> EarlyAnswers<T> {
+    const EMPTY: Self = Self {
+        held: [None; EARLY_ANSWERS],
+        next: 0,
+    };
+
+    /// Holds `answer` for the frame `epoch` names, unless one is held for it already: a
+    /// second answer for a frame still waiting keeps the first, as a recorded frame does.
+    fn hold(&mut self, epoch: FrameEpoch, answer: T) {
+        if self
+            .held
+            .iter()
+            .any(|early| early.is_some_and(|(held, _)| held == epoch))
+        {
+            return;
+        }
+        self.held[self.next] = Some((epoch, answer));
+        self.next = (self.next + 1) % EARLY_ANSWERS;
+    }
+
+    /// The answer held for the frame `epoch` names, taken out.
+    fn take(&mut self, epoch: FrameEpoch) -> Option<T> {
+        self.held
+            .iter_mut()
+            .find(|early| early.is_some_and(|(held, _)| held == epoch))
+            .and_then(Option::take)
+            .map(|(_, answer)| answer)
+    }
+}
 
 impl Default for FrameHistory {
     fn default() -> Self {
         Self {
             slots: vec![None; FRAME_HISTORY_CAPACITY].into_boxed_slice(),
             next: 0,
-            early_gpu_times: [None; EARLY_GPU_TIMES],
-            next_early: 0,
+            early_gpu_times: EarlyAnswers::EMPTY,
+            early_shown: EarlyAnswers::EMPTY,
         }
     }
 }
@@ -423,17 +482,17 @@ impl Default for FrameHistory {
 impl FrameHistory {
     /// Overwrite the oldest slot with `snapshot` — an index-and-assign, no
     /// allocation, no shift of the other slots — after giving it the GPU time
-    /// that arrived for its epoch before it did, if one did. Takes
-    /// `&mut FrameSnapshot` (copying the ~hundred-byte value once, into the
-    /// slot) rather than by value, per clippy's `large_types_passed_by_value`.
+    /// and the shown time that arrived for its epoch before it did, if any
+    /// did. Takes `&mut FrameSnapshot` (copying the ~hundred-byte value once,
+    /// into the slot) rather than by value, per clippy's
+    /// `large_types_passed_by_value`.
     pub(crate) fn record(&mut self, snapshot: &mut FrameSnapshot) {
-        // `record_gpu_time` never holds an unstamped epoch, so an unstamped frame finds nothing.
-        if let Some(early) = self
-            .early_gpu_times
-            .iter_mut()
-            .find(|early| early.is_some_and(|(epoch, _)| epoch == snapshot.epoch))
-        {
-            snapshot.gpu_time = early.take().map(|(_, gpu)| gpu);
+        // No answer is held for an unstamped epoch, so an unstamped frame finds nothing.
+        if let Some(gpu) = self.early_gpu_times.take(snapshot.epoch) {
+            snapshot.gpu_time = Some(gpu);
+        }
+        if let Some(shown) = self.early_shown.take(snapshot.epoch) {
+            snapshot.shown_at = Some(shown);
         }
         let capacity = self.slots.len();
         self.slots[self.next] = Some(*snapshot);
@@ -450,6 +509,18 @@ impl FrameHistory {
         self.slots[last]
     }
 
+    /// The retained snapshot stamped `epoch`; `None` for an unstamped frame
+    /// ([`FrameEpoch::ZERO`]) and one the ring does not hold.
+    fn stamped(&mut self, epoch: FrameEpoch) -> Option<&mut FrameSnapshot> {
+        if epoch == FrameEpoch::ZERO {
+            return None;
+        }
+        self.slots
+            .iter_mut()
+            .flatten()
+            .find(|snapshot| snapshot.epoch == epoch)
+    }
+
     /// Set the GPU time of the retained snapshot stamped `epoch`, unless it
     /// has one, and return the snapshot as it now stands. A time for an epoch
     /// no retained snapshot has is held for the snapshot [`Self::record`]
@@ -463,27 +534,32 @@ impl FrameHistory {
         if epoch == FrameEpoch::ZERO {
             return None;
         }
-        let Some(snapshot) = self
-            .slots
-            .iter_mut()
-            .flatten()
-            .find(|snapshot| snapshot.epoch == epoch)
-        else {
-            // A second time for a frame still waiting keeps the first, as a recorded frame does.
-            let waiting = self
-                .early_gpu_times
-                .iter()
-                .any(|early| early.is_some_and(|(held, _)| held == epoch));
-            if !waiting {
-                self.early_gpu_times[self.next_early] = Some((epoch, gpu));
-                self.next_early = (self.next_early + 1) % EARLY_GPU_TIMES;
-            }
+        let Some(snapshot) = self.stamped(epoch) else {
+            self.early_gpu_times.hold(epoch, gpu);
             return None;
         };
         if snapshot.gpu_time.is_some() {
             return None;
         }
         snapshot.gpu_time = Some(gpu);
+        Some(*snapshot)
+    }
+
+    /// Set when the retained snapshot stamped `epoch` was shown, unless it has
+    /// a time, and return the snapshot as it now stands; held, and `None`
+    /// returned, as [`Self::record_gpu_time`] holds a time.
+    pub(crate) fn record_shown(&mut self, epoch: FrameEpoch, at: Instant) -> Option<FrameSnapshot> {
+        if epoch == FrameEpoch::ZERO {
+            return None;
+        }
+        let Some(snapshot) = self.stamped(epoch) else {
+            self.early_shown.hold(epoch, at);
+            return None;
+        };
+        if snapshot.shown_at.is_some() {
+            return None;
+        }
+        snapshot.shown_at = Some(at);
         Some(*snapshot)
     }
 

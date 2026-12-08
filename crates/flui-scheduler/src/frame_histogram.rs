@@ -251,6 +251,24 @@ pub fn input_to_present_histogram(snapshots: &[FrameSnapshot]) -> LatencyHistogr
     histogram
 }
 
+/// Build a [`LatencyHistogram`] of input-to-shown latencies: every coalesced
+/// input epoch's own `(shown_at - arrival)` value (see
+/// [`FrameSnapshot::shown_latencies`]), across every snapshot the platform
+/// reported shown (ADR-0347). A snapshot with no report adds nothing, so on a
+/// host whose windows report no presentation the histogram stays empty rather
+/// than mixing in the submit-based latencies [`input_to_present_histogram`]
+/// folds. Its tail is truncated by an overflowed epoch ring as that one's is.
+#[must_use]
+pub fn input_to_shown_histogram(snapshots: &[FrameSnapshot]) -> LatencyHistogram {
+    let mut histogram = LatencyHistogram::new();
+    for snapshot in presented(snapshots) {
+        for (_, latency) in snapshot.shown_latencies() {
+            histogram.record(latency);
+        }
+    }
+    histogram
+}
+
 /// Frames closer together than this belong to one run of continuous
 /// production; a longer gap is idle time, not a slow frame.
 pub const FRAME_RUN_GAP: Duration = Duration::from_millis(100);
