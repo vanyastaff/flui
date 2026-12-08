@@ -177,7 +177,6 @@ deny = [
         "flui-layer",
         "flui-material",
         "flui-native",
-        "flui-objects",
         "flui-painting",
         "flui-rendering",
         "flui-runtime",

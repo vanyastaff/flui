@@ -85,6 +85,10 @@ impl RenderCustomMultiChildLayoutBox {
         ctx: &mut BoxLayoutContext<'_, Variable, MultiChildLayoutParentData>,
     ) -> LayoutChildSlots {
         let child_count = ctx.child_count();
+        #[expect(
+            clippy::disallowed_types,
+            reason = "keys are layout ids the application authors"
+        )]
         let mut id_to_index = HashMap::with_capacity(child_count);
         let mut index_to_id = Vec::with_capacity(child_count);
 
@@ -205,6 +209,10 @@ impl RenderBox for RenderCustomMultiChildLayoutBox {
 }
 
 struct LayoutChildSlots {
+    #[expect(
+        clippy::disallowed_types,
+        reason = "keys are layout ids the application authors"
+    )]
     id_to_index: HashMap<String, usize>,
     index_to_id: Vec<String>,
 }
