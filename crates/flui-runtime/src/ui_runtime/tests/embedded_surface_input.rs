@@ -9,7 +9,7 @@ use std::sync::mpsc;
 use flui_foundation::RenderId;
 use flui_foundation::geometry::Offset;
 use flui_interaction::events::{PointerEvent, PointerKind, make_down_event, make_up_event};
-use flui_interaction::ids::InputSurface;
+use flui_interaction::ids::{EmbeddedSurfaceId, InputSurface};
 use flui_interaction::pointer::{HitTestBehavior, HitTestResult};
 use flui_painting::Alignment;
 use flui_view::{Signal, SignalError};
@@ -474,4 +474,190 @@ pub(crate) fn rebinding_or_releasing_a_surface_ends_what_it_had_open() {
             "release {release}: the held tap never replays, to either root"
         );
     }
+}
+
+/// Every surface call names a presentation this runtime hosts, and a surface
+/// is released once.
+pub(crate) fn a_surface_call_names_a_hosted_presentation_and_a_bound_surface() {
+    let (ui_runtime, id, _shift, _log) = scene_runtime();
+    let (_, subtree_root) = listener_roots(&ui_runtime, id);
+    let surface = ui_runtime
+        .embed_surface(id, subtree_root)
+        .expect("the presentation mints a surface");
+    let InputSurface::Embedded(embedded) = surface else {
+        panic!("embed_surface mints an embedded surface");
+    };
+    let stranger = PresentationId::new(9_999);
+    assert_ne!(stranger, id);
+    let unknown = Err(EmbedSurfaceError::UnknownPresentation(stranger));
+    assert_eq!(ui_runtime.embed_surface(stranger, subtree_root), unknown);
+    assert_eq!(
+        ui_runtime.rebind_surface(stranger, embedded, subtree_root),
+        unknown.map(|_| ())
+    );
+    assert_eq!(
+        ui_runtime.release_surface(stranger, embedded),
+        unknown.map(|_| ())
+    );
+
+    assert_eq!(ui_runtime.release_surface(id, embedded), Ok(()));
+    assert_eq!(
+        ui_runtime.release_surface(id, embedded),
+        Err(EmbedSurfaceError::UnboundSurface(embedded)),
+        "a released surface is not released again"
+    );
+}
+
+/// A root scene whose listener's cancel handler fails, so a contact on a
+/// surface shown at its root fails when it is cancelled.
+fn failing_cancel_runtime() -> (UiRuntime, PresentationId, InputSurface, EmbeddedSurfaceId) {
+    let ui_runtime = UiRuntime::for_test();
+    let id = ui_runtime.presentation_id();
+    ui_runtime
+        .attach_root_widget(
+            &Listener::new()
+                .behavior(HitTestBehavior::Opaque)
+                .on_pointer_cancel(|_, _| {
+                    fail_cancel();
+                })
+                .child(SizedBox::new(40.0, 40.0)),
+        )
+        .expect("root attaches");
+    ui_runtime.synchronize_window_snapshot(
+        id,
+        flui_platform::WindowExecutionState::Running,
+        true,
+        true,
+    );
+    frame(&ui_runtime);
+    let root = ui_runtime
+        .widgets()
+        .pipeline_owner()
+        .and_then(|owner| owner.with(flui_rendering::pipeline::PipelineOwner::root_id))
+        .expect("a mounted tree");
+    let surface = ui_runtime
+        .embed_surface(id, root)
+        .expect("the presentation mints a surface");
+    let InputSurface::Embedded(embedded) = surface else {
+        panic!("embed_surface mints an embedded surface");
+    };
+    (ui_runtime, id, surface, embedded)
+}
+
+/// Ending a surface's input asks for a frame, also when a handler that the
+/// end ran panicked, and then raises that panic.
+pub(crate) fn ending_a_surfaces_input_asks_for_a_frame_and_raises_a_handler_panic() {
+    for release in [false, true] {
+        let (ui_runtime, id, surface, embedded) = failing_cancel_runtime();
+        let root = ui_runtime
+            .widgets()
+            .pipeline_owner()
+            .and_then(|owner| owner.with(flui_rendering::pipeline::PipelineOwner::root_id))
+            .expect("a mounted tree");
+        let end = |ui_runtime: &UiRuntime| {
+            if release {
+                ui_runtime.release_surface(id, embedded)
+            } else {
+                ui_runtime.rebind_surface(id, embedded, root)
+            }
+        };
+
+        // Nothing open: the end is quiet and asks for a frame.
+        assert!(!ui_runtime.needs_redraw(), "release {release}: a frame ran");
+        end(&ui_runtime).expect("the surface is bound");
+        assert!(
+            ui_runtime.needs_redraw(),
+            "release {release}: ending the surface's input asks for a frame"
+        );
+
+        // A contact open: its cancel handler fails.
+        let (ui_runtime, id, surface, embedded) = if release {
+            failing_cancel_runtime()
+        } else {
+            (ui_runtime, id, surface, embedded)
+        };
+        frame(&ui_runtime);
+        assert!(!ui_runtime.needs_redraw());
+        let down = make_down_event(Offset::new(5.0, 5.0), PointerKind::Touch)
+            .expect("finite test position");
+        ui_runtime.enter(|ui_runtime| {
+            ui_runtime.handle_input_on(id, surface, PlatformInput::Pointer(down));
+        });
+        let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            if release {
+                ui_runtime.release_surface(id, embedded)
+            } else {
+                ui_runtime.rebind_surface(id, embedded, root)
+            }
+        }));
+        let payload = failure.expect_err("the cancel handler's failure is raised");
+        assert_eq!(
+            flui_foundation::panic::payload_text(&*payload),
+            Some("cancel handler failed"),
+            "release {release}"
+        );
+        assert!(
+            ui_runtime.needs_redraw(),
+            "release {release}: the frame is asked for before the failure is raised"
+        );
+        let presentation = ui_runtime.presentations.get(id).expect("installed");
+        assert_eq!(presentation.gestures().active_pointer_count(), 0);
+        assert_eq!(presentation.shows_surface(embedded), !release);
+    }
+}
+
+/// Pointer input on a released surface is refused before anything holds or
+/// routes it, hover included; the window's own input is refused when the
+/// presentation's lifecycle refuses it.
+pub(crate) fn input_that_names_nothing_is_refused_before_it_is_held_or_routed() {
+    let (ui_runtime, id, _shift, log) = scene_runtime_holding(true);
+    let (_, subtree_root) = listener_roots(&ui_runtime, id);
+    let surface = ui_runtime
+        .embed_surface(id, subtree_root)
+        .expect("the presentation mints a surface");
+    let InputSurface::Embedded(embedded) = surface else {
+        panic!("embed_surface mints an embedded surface");
+    };
+    ui_runtime
+        .release_surface(id, embedded)
+        .expect("the surface is bound");
+    hover_on(&ui_runtime, id, surface, Offset::new(10.0, 10.0));
+    let presentation = ui_runtime.presentations.get(id).expect("installed");
+    assert!(
+        presentation.held_pointer_input().borrow().is_empty(),
+        "a released surface's hover is refused, not held"
+    );
+
+    // The window's input waits for the commit, until the lifecycle refuses it.
+    hover_on(
+        &ui_runtime,
+        id,
+        InputSurface::Window,
+        Offset::new(10.0, 10.0),
+    );
+    assert!(!presentation.held_pointer_input().borrow().is_empty());
+    presentation.held_pointer_input().borrow_mut().clear();
+    presentation.suspend();
+    tap(
+        &ui_runtime,
+        id,
+        InputSurface::Window,
+        Offset::new(10.0, 10.0),
+    );
+    hover_on(
+        &ui_runtime,
+        id,
+        InputSurface::Window,
+        Offset::new(10.0, 10.0),
+    );
+    assert!(
+        presentation.held_pointer_input().borrow().is_empty(),
+        "a suspended window's pointer input is refused"
+    );
+    assert_eq!(presentation.gestures().active_pointer_count(), 0);
+    assert_eq!(downs(&log), (0, 0));
+}
+
+fn fail_cancel() {
+    panic!("cancel handler failed");
 }
