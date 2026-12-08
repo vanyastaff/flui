@@ -5988,8 +5988,11 @@ call of its member did. `haptics::android`, `clipboard::android`, `preferences::
 `owner/android/`'s `launch`, `java_host`, `java_view` and `result_bridge` call the SDK through
 them. What those files still write by hand (`jni_str!`, `jni_sig!`) goes to FLUI's own Java
 classes (`FluiView`, `FluiHost`, `FluiActivity`), which are not in `android.jar`; `drag::android`
-calls only `FluiView` and the class of a `String` array, and `flui-system`'s Android providers
-still write SDK descriptors by hand
+calls only `FluiView` and the class of a `String` array. `accessibility::android` still writes
+the SDK calls of its window-state event (`AccessibilityEvent`, `View.getParent`,
+`ViewParent.requestSendAccessibilityEvent`) by hand: it runs on jni 0.21, the version
+`accesskit_android` is built on, and the generated bindings are jni 0.22. `flui-system`'s Android
+providers still write SDK descriptors by hand
 ([gaps](../../docs/gaps.md#jni-calls-are-hand-written-signature-strings)).
 
 ### Android's Java side is `FluiActivity`, its queue and `FluiView`, in the APK
