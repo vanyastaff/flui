@@ -5,6 +5,57 @@
 use jni::bind_java_type;
 
 bind_java_type! {
+    pub ClipData => "android.content.ClipData",
+    type_map = {
+        crate::android_sdk::android::content::ClipData => "android.content.ClipData",
+        crate::android_sdk::android::content::ClipDataItem => "android.content.ClipData$Item",
+    },
+    methods {
+        fn get_description() -> "android.content.ClipDescription",
+        fn get_item_at(arg0: jint) -> crate::android_sdk::android::content::ClipDataItem,
+        fn get_item_count() -> jint,
+        static fn new_plain_text(arg0: "java.lang.CharSequence", arg1: "java.lang.CharSequence") -> crate::android_sdk::android::content::ClipData,
+    },
+}
+
+bind_java_type! {
+    pub ClipDataItem => "android.content.ClipData$Item",
+    methods {
+        fn get_text() -> "java.lang.CharSequence",
+    },
+}
+
+bind_java_type! {
+    pub ClipDescriptionApi24 => "android.content.ClipDescription",
+    type_map = {
+        crate::android_sdk::android::os::PersistableBundle => "android.os.PersistableBundle",
+    },
+    methods {
+        fn get_extras() -> crate::android_sdk::android::os::PersistableBundle,
+        fn set_extras(arg0: crate::android_sdk::android::os::PersistableBundle),
+    },
+}
+
+bind_java_type! {
+    pub ClipboardManager => "android.content.ClipboardManager",
+    type_map = {
+        crate::android_sdk::android::content::ClipData => "android.content.ClipData",
+    },
+    methods {
+        fn get_primary_clip() -> crate::android_sdk::android::content::ClipData,
+        fn get_primary_clip_description() -> "android.content.ClipDescription",
+        fn set_primary_clip(arg0: crate::android_sdk::android::content::ClipData),
+    },
+}
+
+bind_java_type! {
+    pub ClipboardManagerApi28 => "android.content.ClipboardManager",
+    methods {
+        fn clear_primary_clip(),
+    },
+}
+
+bind_java_type! {
     pub Context => "android.content.Context",
     methods {
         fn check_self_permission(arg0: JString) -> jint,
