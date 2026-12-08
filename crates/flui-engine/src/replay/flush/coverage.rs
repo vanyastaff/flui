@@ -1,13 +1,12 @@
 //! Destination-sensitive primitive replay with independent geometric coverage.
-use super::{
-    GpuReplay, GradientMesh, PreparedTess, clamp_scissor_to_attachment, set_clamped_scissor,
-};
+use super::{GpuReplay, GradientMesh, PreparedTess, scissor_texels, set_clamped_scissor};
 use crate::{
     error::Result,
     frame::RenderTarget,
     pipelines::effects::GradientKind,
     pipelines::set::PipelineSet,
     pipelines::variants::needs_portable,
+    pixel_space::{AttachmentOrigin, TexelRect},
     record::command_ir::{DrawRun, DrawSegment, RecordedRun, ScissorRect},
     replay::portable_coverage::PreparedCoverage,
     resources::GpuResources,
@@ -70,8 +69,8 @@ fn gradient_needs_portable(
 // Bounds come from the geometry sent to the vertex stage, scaled by the same
 // requested viewport. Scissor is a conservative intersection, never coverage.
 struct CoverageCrop {
-    region: (u32, u32, u32, u32),
-    scissor: (u32, u32, u32, u32),
+    region: TexelRect,
+    scissor: TexelRect,
 }
 
 fn crop(
@@ -79,7 +78,7 @@ fn crop(
     uniform: (u32, u32),
     viewport: (u32, u32),
     scissor: ScissorRect,
-    origin: (i64, i64),
+    origin: AttachmentOrigin,
 ) -> Option<CoverageCrop> {
     let mut bounds = [
         f64::INFINITY,
@@ -89,39 +88,34 @@ fn crop(
     ];
     for point in points {
         let x =
-            (f64::from(point[0]) - origin.0 as f64) * f64::from(viewport.0) / f64::from(uniform.0);
+            (f64::from(point[0]) - origin.x as f64) * f64::from(viewport.0) / f64::from(uniform.0);
         let y =
-            (f64::from(point[1]) - origin.1 as f64) * f64::from(viewport.1) / f64::from(uniform.1);
+            (f64::from(point[1]) - origin.y as f64) * f64::from(viewport.1) / f64::from(uniform.1);
         bounds[0] = bounds[0].min(x);
         bounds[1] = bounds[1].min(y);
         bounds[2] = bounds[2].max(x);
         bounds[3] = bounds[3].max(y);
     }
-    let cut = match scissor {
-        Some((x, y, w, h)) => {
-            clamp_scissor_to_attachment(x, y, w, h, viewport.0, viewport.1, origin)?
-        }
-        None => (0, 0, viewport.0, viewport.1),
-    };
-    let left = (bounds[0].floor() - 1.0).max(f64::from(cut.0));
-    let top = (bounds[1].floor() - 1.0).max(f64::from(cut.1));
-    let right = (bounds[2].ceil() + 1.0).min(f64::from(cut.0 + cut.2));
-    let bottom = (bounds[3].ceil() + 1.0).min(f64::from(cut.1 + cut.3));
+    let cut = scissor_texels(scissor, viewport, origin)?;
+    let left = (bounds[0].floor() - 1.0).max(f64::from(cut.x()));
+    let top = (bounds[1].floor() - 1.0).max(f64::from(cut.y()));
+    let right = (bounds[2].ceil() + 1.0).min(f64::from(cut.right()));
+    let bottom = (bounds[3].ceil() + 1.0).min(f64::from(cut.bottom()));
     if right <= left || bottom <= top {
         return None;
     }
-    let scissor = (
+    let scissor = TexelRect::try_new(
         left as u32,
         top as u32,
         (right - left) as u32,
         (bottom - top) as u32,
-    );
+    )?;
     // Preserve the attachment's 2x2 derivative quads at rounded SDF edges.
     // Alignment may extend before the original scissor, which stays separate.
-    let x = scissor.0 & !1;
-    let y = scissor.1 & !1;
+    let x = scissor.x() & !1;
+    let y = scissor.y() & !1;
     Some(CoverageCrop {
-        region: (x, y, right as u32 - x, bottom as u32 - y),
+        region: TexelRect::try_new(x, y, right as u32 - x, bottom as u32 - y)?,
         scissor,
     })
 }
@@ -129,15 +123,15 @@ fn crop(
 fn mapping_binding(
     device: &wgpu::Device,
     layout: &wgpu::BindGroupLayout,
-    region: (u32, u32, u32, u32),
+    region: TexelRect,
     viewport: (u32, u32),
     resources: &mut GpuResources,
 ) -> wgpu::BindGroup {
     let data = [
-        region.0 as f32,
-        region.1 as f32,
-        region.2 as f32,
-        region.3 as f32,
+        region.x() as f32,
+        region.y() as f32,
+        region.width() as f32,
+        region.height() as f32,
         viewport.0 as f32,
         viewport.1 as f32,
         0.0,
@@ -160,15 +154,15 @@ fn image_isolation_binding(
     device: &wgpu::Device,
     layout: &wgpu::BindGroupLayout,
     clip_table: &crate::record::clip_table::ClipTable,
-    region: (u32, u32, u32, u32),
+    region: TexelRect,
     viewport: (u32, u32),
     resources: &mut GpuResources,
 ) -> wgpu::BindGroup {
     let data = [
-        region.0 as f32,
-        region.1 as f32,
-        region.2 as f32,
-        region.3 as f32,
+        region.x() as f32,
+        region.y() as f32,
+        region.width() as f32,
+        region.height() as f32,
         viewport.0 as f32,
         viewport.1 as f32,
         0.0,
@@ -235,12 +229,7 @@ fn isolation_pass<'a>(
         occlusion_query_set: None,
         multiview_mask: None,
     });
-    pass.set_scissor_rect(
-        crop.scissor.0 - crop.region.0,
-        crop.scissor.1 - crop.region.1,
-        crop.scissor.2,
-        crop.scissor.3,
-    );
+    pass.set_scissor(crop.scissor.addressed_from(crop.region));
     pass
 }
 
@@ -499,13 +488,7 @@ impl GpuReplay {
                 pass.set_vertex_buffer(1, buffer.slice(..));
                 let indices = self.bind_gradient_geometry(&mut pass, run, gradient_mesh);
                 pass.set_viewport(0.0, 0.0, viewport.0 as f32, viewport.1 as f32, 0.0, 1.0);
-                if set_clamped_scissor(
-                    &mut pass,
-                    run.scissor,
-                    viewport.0,
-                    viewport.1,
-                    self.attachment_origin,
-                ) {
+                if set_clamped_scissor(&mut pass, run.scissor, viewport, self.attachment_origin) {
                     pass.draw_indexed(indices, 0, start as u32..end as u32);
                 }
                 continue;

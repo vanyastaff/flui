@@ -54,6 +54,7 @@ impl FollowerLayer {
     /// A follower aligned top-left to top-left with its leader, shown at its
     /// `target_offset` when unlinked.
     #[inline]
+    #[must_use]
     pub fn new(link: LayerLink) -> Self {
         Self {
             link,
@@ -117,42 +118,49 @@ impl FollowerLayer {
 
     /// The link this follower targets.
     #[inline]
+    #[must_use]
     pub fn link(&self) -> LayerLink {
         self.link
     }
 
     /// See [`Self::with_target_offset`].
     #[inline]
+    #[must_use]
     pub fn target_offset(&self) -> Offset<f64> {
         self.target_offset
     }
 
     /// See [`Self::with_show_when_unlinked`].
     #[inline]
+    #[must_use]
     pub fn show_when_unlinked(&self) -> bool {
         self.show_when_unlinked
     }
 
     /// See [`Self::with_leader_anchor`].
     #[inline]
+    #[must_use]
     pub fn leader_anchor(&self) -> Alignment {
         self.leader_anchor
     }
 
     /// See [`Self::with_follower_anchor`].
     #[inline]
+    #[must_use]
     pub fn follower_anchor(&self) -> Alignment {
         self.follower_anchor
     }
 
     /// See [`Self::with_size`].
     #[inline]
+    #[must_use]
     pub fn size(&self) -> Size<f64> {
         self.size
     }
 
     /// See [`Self::with_leader_clip`].
     #[inline]
+    #[must_use]
     pub fn leader_clip(&self) -> LeaderClip {
         self.leader_clip
     }
@@ -162,6 +170,7 @@ impl FollowerLayer {
     /// `leader_anchor` within `leader_size`, plus `target_offset`, minus
     /// `follower_anchor` within this layer's own `size`. The resolver maps
     /// that space onto the follower's, scale and rotation included.
+    #[must_use]
     pub fn linked_offset(&self, leader_size: Size<f64>) -> Offset<f64> {
         self.leader_anchor.along_size(leader_size) + self.target_offset
             - self.follower_anchor.along_size(self.size)

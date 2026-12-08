@@ -34,6 +34,7 @@ impl PipelineOwner {
     /// ```compile_fail
     /// let owner: flui_rendering::PipelineOwner = Default::default();
     /// ```
+    #[must_use]
     pub fn new(text: TextContextHandle) -> Self {
         Self::new_with_capacity(DEFAULT_DIRTY_CHANNEL_CAPACITY, text)
     }
@@ -42,6 +43,7 @@ impl PipelineOwner {
     /// dirty-channel capacity, measuring text through `text` (see
     /// [`Self::new`]). Use this when the default 256 doesn't match the
     /// producer profile.
+    #[must_use]
     pub fn new_with_capacity(dirty_channel_capacity: usize, text: TextContextHandle) -> Self {
         let notifier = SharedNotifier::default();
         let (dirty_sender, dirty_rx) =

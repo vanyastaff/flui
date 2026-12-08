@@ -2,6 +2,7 @@
 //! scissor, SDF clip, clip chain, and whole-pixel origin shift (ADR-0306 §2).
 
 use super::capture::{ArenaBases, ChunkRecording, on_grid, range, with_range};
+use crate::pixel_space::RootRect;
 use crate::record::budget::{BudgetVec, RecordingBudget};
 use crate::record::command_ir::{
     CachedImageDraw, DrawRun, DrawSegment, RecordedRun, ScissorRect, TessellatedBatch,
@@ -484,7 +485,7 @@ fn rebased_run(
 fn kept_glyphs(
     glyphs: &[GlyphInstance],
     shift: Option<PixelShift>,
-    scissor: (i64, i64, u32, u32),
+    scissor: RootRect,
     kept: &mut Vec<usize>,
 ) -> bool {
     let outside = |glyph: &GlyphInstance| outside_scissor(&moved(*glyph, shift), Some(scissor));
@@ -527,11 +528,10 @@ fn outside_scissor(glyph: &GlyphInstance, scissor: ScissorRect) -> bool {
 
 /// Whether `scissor` holds every pixel of `extent`, so it culls no glyph
 /// inside it.
-fn holds((left, top, width, height): (i64, i64, u32, u32), extent: GridExtent) -> bool {
+fn holds(scissor: RootRect, extent: GridExtent) -> bool {
     // Whole pixels, exact in `f64`, as `outside_scissor` reads them.
     let [x, y, w, h] = extent.0.map(f64::from);
-    let (left, top) = (left as f64, top as f64);
-    x >= left && y >= top && x + w <= left + f64::from(width) && y + h <= top + f64::from(height)
+    scissor.holds(x, y, w, h)
 }
 
 /// `item` moved by `shift`, or as it is when there is none.

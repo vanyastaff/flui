@@ -647,6 +647,7 @@ impl FrameRun {
     /// out, a cached value a second pass should invalidate. A one-frame test
     /// of such a property passes whether or not the property holds, because
     /// there is no previous pass for the second to contradict.
+    #[must_use]
     pub fn run_frame_again(self) -> Self {
         let Self {
             mut owner,

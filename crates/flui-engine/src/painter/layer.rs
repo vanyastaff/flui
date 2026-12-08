@@ -3,6 +3,7 @@
 //! pair (`begin_shader_mask`, `end_shader_mask`). A saved layer collects its
 //! children into a segment of its own and composites them when it is restored.
 
+use crate::pixel_space::AttachmentOrigin;
 use smallvec::{SmallVec, smallvec};
 
 use flui_foundation::geometry::Rect;
@@ -25,7 +26,7 @@ enum LayerFilters {
 }
 
 /// Signed root origin and admitted attachment dimensions.
-type FilterFramebuffer = ((i64, i64), (u32, u32));
+type FilterFramebuffer = (AttachmentOrigin, (u32, u32));
 
 /// Whether `matrix` maps the plane projectively rather than affinely, so
 /// `Matrix4::transform_rect` does not bound the image of a rect. The same
@@ -189,7 +190,7 @@ impl FramePainter {
             });
         }
         Ok((
-            (edges[0] as i64, edges[1] as i64),
+            AttachmentOrigin::new(edges[0] as i64, edges[1] as i64),
             (width as u32, height as u32),
         ))
     }
@@ -963,11 +964,11 @@ impl FramePainter {
 
         // Any other layer leaves its children unscissored, since a filter
         // under it may read past the scissor, and cuts its composite instead.
-        if let Some((x, y, w, h)) = inherited_scissor.filter(|_| !changes_nothing) {
+        if let Some(scissor) = inherited_scissor.filter(|_| !changes_nothing) {
             let clip = composite_clip.get_or_insert_with(|| crate::record::command_ir::GroupClip {
                 chain: crate::record::clip_chain::ClipChain::default(),
             });
-            let rect = Rect::from_xywh(x as f64, y as f64, f64::from(w), f64::from(h));
+            let rect = scissor.bounds();
             let result = crate::record::clip_geometry::ValidatedClip::rect(rect)
                 .map_err(crate::record::command_ir::RecordError::Geometry)
                 .and_then(|shape| {

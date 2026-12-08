@@ -346,21 +346,25 @@ impl<A: Arity, PD: ParentData> HitTestContext<'_, BoxProtocol, A, PD> {
     // ════════════════════════════════════════════════════════════════════════
 
     /// Gets the X coordinate of the hit position.
+    #[must_use]
     pub fn x(&self) -> f64 {
         self.inner.position().dx
     }
 
     /// Gets the Y coordinate of the hit position.
+    #[must_use]
     pub fn y(&self) -> f64 {
         self.inner.position().dy
     }
 
     /// Gets the hit position as an Offset.
+    #[must_use]
     pub fn offset(&self) -> Offset {
         *self.inner.position()
     }
 
     /// Returns position translated by the given offset.
+    #[must_use]
     pub fn position_minus(&self, offset: Offset) -> Offset {
         *self.inner.position() - offset
     }
@@ -370,6 +374,7 @@ impl<A: Arity, PD: ParentData> HitTestContext<'_, BoxProtocol, A, PD> {
     // ════════════════════════════════════════════════════════════════════════
 
     /// Checks if position is within a rectangle at origin with given size.
+    #[must_use]
     pub fn is_within_size(&self, width: f64, height: f64) -> bool {
         let pos = self.inner.position();
         pos.dx >= 0.0 && pos.dx < width && pos.dy >= 0.0 && pos.dy < height
@@ -377,6 +382,7 @@ impl<A: Arity, PD: ParentData> HitTestContext<'_, BoxProtocol, A, PD> {
 
     /// The node's laid-out size, resolved by the driver from
     /// `RenderState` (2B field dedup — objects no longer cache it).
+    #[must_use]
     pub fn own_size(&self) -> Size {
         self.own_size
     }
@@ -385,6 +391,7 @@ impl<A: Arity, PD: ParentData> HitTestContext<'_, BoxProtocol, A, PD> {
     /// bounds — the default [`RenderBox::hit_test`](crate::traits::RenderBox::hit_test)
     /// gate. Equivalent to `is_within_size(own_size.width, own_size.height)`
     /// but reads the driver-supplied size instead of a per-object field.
+    #[must_use]
     pub fn is_within_own_size(&self) -> bool {
         self.is_within_size(self.own_size.width, self.own_size.height)
     }
@@ -456,16 +463,19 @@ impl<A: Arity, PD: ParentData> HitTestContext<'_, SliverProtocol, A, PD> {
     // ════════════════════════════════════════════════════════════════════════
 
     /// Gets the main axis position.
+    #[must_use]
     pub fn main_axis(&self) -> f64 {
         self.inner.position().main_axis
     }
 
     /// Gets the cross axis position.
+    #[must_use]
     pub fn cross_axis(&self) -> f64 {
         self.inner.position().cross_axis
     }
 
     /// Gets the position as MainAxisPosition.
+    #[must_use]
     pub fn main_axis_position(&self) -> MainAxisPosition {
         *self.inner.position()
     }
@@ -475,6 +485,7 @@ impl<A: Arity, PD: ParentData> HitTestContext<'_, SliverProtocol, A, PD> {
     // ════════════════════════════════════════════════════════════════════════
 
     /// Checks if main axis position is within range.
+    #[must_use]
     pub fn is_within_main_axis_range(&self, start: f64, end: f64) -> bool {
         let pos = self.main_axis();
         pos >= start && pos < end
