@@ -59,7 +59,7 @@ Upstream types reach public paths today in four ways, each checked in this tree:
   `SemanticsRole` has 33 variants including `None` (`crates/flui-semantics/src/role.rs:32`),
   `SemanticsAction` 24 (`crates/flui-semantics/src/action.rs:23`), and neither is
   `#[non_exhaustive]`.
-- **GPU and native.** `pub use ::wgpu` (`crates/flui-engine/src/lib.rs:229`);
+- **GPU and native.** `pub use ::wgpu` (`crates/flui-engine/src/lib.rs:152`);
   `pub use android_activity` (`crates/flui-app/src/lib.rs:116`, re-exported again by the facade at
   `src/lib.rs:157`).
 - **Raw handles.** `PlatformWindow` already exposes only the borrowed
@@ -154,7 +154,7 @@ and never in a Stable crate:
   model left empty, and cannot change node identity or tree structure.
 - `flui_sdk::gpu` is behind a feature named for the pinned wgpu major (`wgpu-30` for the
   workspace's `wgpu = "30.0"`). Its consumer is a FLUI API through which an application shows
-  external GPU content; no such API exists, and the pull request that adds it also settles
+  external GPU content, and the pull request that adds it also settles
   `flui-sdk`'s reach, since ADR-0081 forbids its tier K to reach `wgpu` and `flui-engine`
   ([#3584](https://github.com/vanyastaff/flui/issues/3584)). Until then `pub use ::wgpu` stays
   in the internal `flui-engine`, which no Stable crate re-exports.
