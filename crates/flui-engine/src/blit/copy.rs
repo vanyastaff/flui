@@ -178,7 +178,7 @@ impl SurfaceBlitter {
                     targets: &[Some(wgpu::ColorTargetState {
                         format: surface_format,
                         // No blend: every surface texel is replaced by the
-                        // intermediate.  This is intentional — any blend
+                        // intermediate. Any blend
                         // equation would composite over the cleared surface
                         // and would not be pixel-identical to a direct render.
                         blend: None,

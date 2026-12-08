@@ -2208,8 +2208,7 @@ mod tests {
     #[test]
     fn measure_the_key_space() {
         use std::time::Instant;
-        let Some((device, _queue)) =
-            crate::tests::support::try_test_device_and_queue("measure")
+        let Some((device, _queue)) = crate::tests::support::try_test_device_and_queue("measure")
         else {
             return;
         };
