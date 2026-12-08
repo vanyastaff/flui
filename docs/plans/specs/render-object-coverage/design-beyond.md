@@ -226,15 +226,9 @@ single commit of a lazy sliver's shown answer, which W20 and W25 both join
   `TrackSize`: fixed, flex, intrinsic with an optional flex, fraction of the available width,
   and the maximum and minimum of two. It has no spans and no placement.
 - **The track module** (`layout/tracks.rs`, built):
-  - `TrackSize` is `TableColumnWidth` under the name its field uses, with the same six
-    variants and the same `serde` derive. `TableColumnWidth` is deleted; the migration is the
-    rename, and every user moves in the same change: `RenderTable`, `Table` and their tests;
-    the re-exports in `crates/flui-objects/src/lib.rs`, `crates/flui-widgets/src/lib.rs` and
-    `crates/flui-sdk/src/lib.rs` (`flui_sdk::rendering::objects`), with the two lines of
-    `crates/flui-sdk/tests/surface.rs` that pin the old name; and
-    `packages/flui-material/src/data_table.rs` with its tests, whose public
-    `column_width(TableColumnWidth)` becomes `column_width(TrackSize)`. The facade's surface
-    changes by one name, which the changelog fragment states with its replacement.
+  - `TrackSize` has the six variants and the `serde` derive, under the name CSS Grid gives a
+    track's size. It is the one track type: `RenderTable`, `Table` and flui-material's
+    `DataColumn::column_width` take it.
   - `resolve(tracks, min_extent, max_extent, query) -> RenderResult<Vec<f64>>` is the table's
     width algorithm moved, and `intrinsic_extent(tracks, kind, query)` the sum its intrinsic
     widths take. `query(track, kind)` answers the largest intrinsic extent of a track's

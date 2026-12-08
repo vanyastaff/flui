@@ -32,7 +32,7 @@
     delegates: `flui::rendering`; `CustomPainter`: `flui::painting`;
   - the layout and configuration enums of the render objects (`MainAxisAlignment`,
     `CrossAxisAlignment`, `MainAxisSize`, `StackFit`, `VerticalDirection`, `WrapAlignment`,
-    `WrapCrossAlignment`, `OverflowBoxFit`, `HitShape`, `TrackSize`,
+    `WrapCrossAlignment`, `OverflowBoxFit`, `HitShape`, `TableColumnWidth`,
     `TranslationFraction`, `Oval`, `ShimmerBand`, `FocusRingStyle`, `CarouselLayout` and its
     error and kind, `MAX_ITEM_EXTENT`, `SliverCrossAxisExtentError`,
     `FloatingHeaderSnapConfiguration`, `OverScrollHeaderStretchConfiguration`,
