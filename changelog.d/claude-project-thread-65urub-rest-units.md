@@ -5,9 +5,9 @@
   the `Vsync` the value ticks on, or `Units(d)` in the component's own units.
   `REST_DEVICE_PIXELS` is `0.5`, and `AnimationVector::Each<E>` holds one `E` per component
   ([ADR-0415](/docs/adr/ADR-0415-motion-rests-within-half-a-device-pixel.md)).
-- **`flui-animation`**: `Vsync::device_pixel_ratio` answers the ratio its own `VsyncDriver` set
-  with `VsyncDriver::set_device_pixel_ratio`, else its parent's while attached, else
-  `DevicePixelRatio::ONE`.
+- **`flui-animation`**: `Vsync::device_pixel_ratio` answers `DevicePixelRatio::ONE` for a closed
+  registry, else the ratio its own `VsyncDriver` set with `VsyncDriver::set_device_pixel_ratio`,
+  else its parent's while attached, else `DevicePixelRatio::ONE`.
 
 ### Changed
 

@@ -370,10 +370,11 @@ declaration order and rejects empty structs; a field written `f64` states its un
 `#[motion(length)]` or `#[motion(fraction)]`, and widths must be concrete. Interpolation is the
 separate `Lerp` derive of `flui_foundation::geometry`, which delegates to each field.
 
-`Vsync::device_pixel_ratio` answers the ratio its own `VsyncDriver` set
-(`VsyncDriver::set_device_pixel_ratio`; a driver starts at `DevicePixelRatio::ONE`), else its
-parent's while attached, muted or not, else `ONE` for a registry never attached, detached or
-closed (ADR-0415 §3).
+`Vsync::device_pixel_ratio` answers, in this order: `DevicePixelRatio::ONE` when the registry,
+or the attached ancestor it would read from, is closed, whatever its driver set; else the ratio
+its own `VsyncDriver` set (`VsyncDriver::set_device_pixel_ratio`; a driver starts at
+`DevicePixelRatio::ONE`); else its parent's while attached, muted or not; else `ONE` for a
+registry never attached or detached (ADR-0415 §3).
 
 `AnimatedValue<T>` owns one `DrivenController` for all components of a value, so geometry and
 color share admission, time, retargeting and cancellation. Its spring components share the

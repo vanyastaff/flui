@@ -599,10 +599,16 @@ impl Vsync {
     }
 
     /// The device pixel ratio of the presentation this registry ticks for
-    /// (ADR-0415 §3): the ratio its own [`VsyncDriver`] set; else its
-    /// parent's, while it is attached to that parent, muted or not (a mute
-    /// stops ticks, not the display); else [`DevicePixelRatio::ONE`], for a
-    /// registry never attached, detached or closed.
+    /// (ADR-0415 §3), answered in this order:
+    ///
+    /// - [`DevicePixelRatio::ONE`] when the registry, or the attached
+    ///   ancestor it would read from, is closed, whatever its driver set,
+    ///   since nothing ticks on it;
+    /// - else the ratio its own [`VsyncDriver`] set;
+    /// - else its parent's, while it is attached to that parent, muted or not
+    ///   (a mute stops ticks, not the display);
+    /// - else [`DevicePixelRatio::ONE`], for a registry never attached or
+    ///   detached.
     ///
     /// A spring whose components are lengths rests within half a device pixel
     /// at this ratio, and re-plans its rest at the first tick that reads a new
