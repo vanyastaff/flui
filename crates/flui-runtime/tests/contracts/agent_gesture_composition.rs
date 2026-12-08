@@ -7,6 +7,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
+use flui_foundation::sync::CrossThreadMutex;
 use flui_interaction::gesture::{GestureProfiles, GestureSettings};
 use flui_platform::input::pointer::PointerKind;
 use flui_platform::{GesturePreferences, SystemPreferences, TargetPlatform};
@@ -20,11 +21,10 @@ use flui_testing::host::{HeadlessDevAgent, HeadlessHost, HeadlessWindow};
 use flui_view::dev_agent::{AgentAnswer, AgentWindow, DevAgentHook, InputLease};
 use flui_view::prelude::*;
 use flui_widgets::{ColoredBox, Column, DragSlot, GestureDetector, Row, Semantics, SizedBox};
-use parking_lot::Mutex;
 use serde_json::json;
 
 /// Keeps every window the host hands it.
-struct Windows(Arc<Mutex<Vec<AgentWindow>>>);
+struct Windows(Arc<CrossThreadMutex<Vec<AgentWindow>>>);
 
 impl DevAgentHook for Windows {
     fn attach(&mut self) -> bool {
@@ -41,7 +41,7 @@ fn shown(
     window: HeadlessWindow,
     view: &(impl View + Clone + 'static),
 ) -> (HeadlessHost, HeadlessDevAgent, AgentWindow, InputLease) {
-    let windows = Arc::new(Mutex::new(Vec::new()));
+    let windows = Arc::new(CrossThreadMutex::new(Vec::new()));
     let mut agent = HeadlessDevAgent::attach(Windows(Arc::clone(&windows)));
     let mut host = HeadlessHost::new(window).with_dev_agent(&mut agent);
     host.attach(view).expect("mount");

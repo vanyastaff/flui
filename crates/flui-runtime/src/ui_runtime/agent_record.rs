@@ -21,6 +21,7 @@ use std::time::{Duration, Instant};
 
 use flui_foundation::PresentationId;
 use flui_foundation::panic::FirstPanic;
+use flui_foundation::sync::{CrossThreadCondvar, CrossThreadMutex, WaitEnd};
 use flui_protocol::input_recording::{self as rec, Row};
 use flui_protocol::{
     native_recording, record::RecordLayer, record::RecordParams, record::RecordRow,
@@ -28,7 +29,6 @@ use flui_protocol::{
 use flui_scheduler::ClockSource;
 use flui_view::__runtime::{RecordSource, Reply, WakeSlot};
 use flui_view::dev_agent::AgentRecording;
-use parking_lot::{Condvar, Mutex};
 
 use super::agent::{AgentError, window_of};
 use super::{UiCommandSender, UiRuntime};
@@ -107,8 +107,8 @@ impl QueueState {
 /// One recording's queue, shared by its tap, its reader and the runtime's list.
 #[derive(Default)]
 struct RecordQueue {
-    state: Mutex<QueueState>,
-    arrived: Condvar,
+    state: CrossThreadMutex<QueueState>,
+    arrived: CrossThreadCondvar,
     /// The reader's waker.
     wake: WakeSlot,
     /// The reader asked the recording to end.
@@ -138,13 +138,13 @@ impl RecordQueue {
                 state.missed = 1;
                 state.lost = state.lost.saturating_add(1);
                 drop(state);
-                self.arrived.notify_one();
+                self.arrived.notify_all();
                 return true;
             }
         }
         state.rows.push_back(RecordRow::Input(row));
         drop(state);
-        self.arrived.notify_one();
+        self.arrived.notify_all();
         true
     }
 
@@ -166,13 +166,13 @@ impl RecordQueue {
                 // The gap took the last place: this line is lost too.
                 state.miss_native(stream);
                 drop(state);
-                self.arrived.notify_one();
+                self.arrived.notify_all();
                 return true;
             }
         }
         state.queue_native(stream, line);
         drop(state);
-        self.arrived.notify_one();
+        self.arrived.notify_all();
         true
     }
 
@@ -252,7 +252,7 @@ pub struct NativeForms {
 /// after a `gap` when the bound let some go. The journal calls it on its own thread, so it is
 /// shared behind a lock held only to queue or keep a line, never across a waker.
 #[derive(Clone, Default)]
-pub struct NativeLines(Arc<Mutex<NativeFanOut>>);
+pub struct NativeLines(Arc<CrossThreadMutex<NativeFanOut>>);
 
 impl std::fmt::Debug for NativeLines {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -492,16 +492,13 @@ impl RecordSource for RecordStream {
             }
             match deadline {
                 Some(deadline) => {
-                    if self
-                        .queue
-                        .arrived
-                        .wait_until(&mut state, deadline)
-                        .timed_out()
-                    {
+                    if self.queue.arrived.wait_until(&mut state, deadline) == WaitEnd::TimedOut {
                         return state.pop();
                     }
                 }
-                None => self.queue.arrived.wait(&mut state),
+                None => {
+                    self.queue.arrived.wait(&mut state);
+                }
             }
         }
     }

@@ -6,18 +6,18 @@ use flui_interaction::{
 };
 use flui_platform::{PlatformTextInput, text::store::TextStore};
 
-fn close_frame_reports(ui_runtime: &UiRuntime) -> Arc<parking_lot::Mutex<Vec<String>>> {
-    let reports = Arc::new(parking_lot::Mutex::new(Vec::new()));
-    let captured = Arc::clone(&reports);
+fn close_frame_reports(ui_runtime: &UiRuntime) -> Rc<std::cell::RefCell<Vec<String>>> {
+    let reports = Rc::new(std::cell::RefCell::new(Vec::new()));
+    let captured = Rc::clone(&reports);
     ui_runtime.set_frame_failure_detail(crate::frame_failure::FrameFailureDetail::Verbatim);
     ui_runtime.set_frame_failure_handler(Some(crate::frame_failure::FrameFailureHandler::new(
-        move |report| captured.lock().push(format!("{report:?}")),
+        move |report| captured.borrow_mut().push(format!("{report:?}")),
     )));
     reports
 }
 
-fn assert_close_frames_healthy(reports: &parking_lot::Mutex<Vec<String>>, stage: &str) {
-    let reports = reports.lock().clone();
+fn assert_close_frames_healthy(reports: &std::cell::RefCell<Vec<String>>, stage: &str) {
+    let reports = reports.borrow().clone();
     assert!(reports.is_empty(), "{stage} frame failures: {reports:?}");
 }
 
@@ -1087,17 +1087,17 @@ pub(crate) fn run_presentation_close_child(kind: &str) {
     } else {
         None
     };
-    let scenes = Arc::new(parking_lot::Mutex::new(Vec::new()));
-    let submitted = Arc::clone(&scenes);
+    let scenes = Rc::new(RefCell::new(Vec::new()));
+    let submitted = Rc::clone(&scenes);
     let mut sink = ScriptedSink::new(move |_, scene| {
-        submitted.lock().push(layer_content(scene));
+        submitted.borrow_mut().push(layer_content(scene));
         crate::sink::SubmitVerdict::Presented
     });
     let mut clock = flui_foundation::ManualClock::new();
     assert!(ui_runtime.pump(&mut clock, &mut sink).presented());
     assert_close_frames_healthy(&frame_reports, "initial");
     let b_scene = scenes
-        .lock()
+        .borrow()
         .last()
         .cloned()
         .expect("B presents before close");
@@ -1529,7 +1529,7 @@ pub(crate) fn run_presentation_close_child(kind: &str) {
         sink.submit_calls, 2,
         "surviving B presents on the next frame"
     );
-    assert_eq!(scenes.lock().last(), Some(&b_scene));
+    assert_eq!(scenes.borrow().last(), Some(&b_scene));
     assert_close_frames_healthy(&frame_reports, "sibling after close");
     // Mount through the same public widget producer with A's identical key.
     // Its failed BuildOwner remains retained; explicit withdrawal must make
