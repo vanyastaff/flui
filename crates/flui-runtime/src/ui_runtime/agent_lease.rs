@@ -285,6 +285,12 @@ impl Leases {
             .collect()
     }
 
+    /// The window's next recording or subscription number is `last + 1`.
+    #[cfg(test)]
+    pub(super) fn number_after(&mut self, last: u64) {
+        self.numbers = IdMint::starting_after(last);
+    }
+
     /// Whether the table holds no lease and no lease's build status.
     #[cfg(test)]
     pub(super) fn is_vacant(&self) -> bool {

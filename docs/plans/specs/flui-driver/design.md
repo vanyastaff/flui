@@ -282,8 +282,9 @@ host input path, the same entry native events take (`OwnerHost` dispatch in `flu
 therefore see it exactly as native input. Ticks map to frame boundaries: one tick's events are
 dispatched together; a `pause` spans frames by the clock. Devices are registered with the platform
 input vocabulary's device ids under a driver-owned device class, so a recording marks them. The
-agent tracks every contact and key it pressed and releases or cancels them when the connection
-closes or `input.release_actions` is called (F2, R14).
+agent tracks every contact and key it pressed, under the lease it was asked through, and releases
+or cancels them when that lease ends (the connection closes or the window does, ADR-0421) or
+`input.release_actions` is called (F2, R14).
 
 ### Input journal
 
@@ -1056,7 +1057,8 @@ fixture, with an identifier on every interactive widget.
 - Accepted work stays deliverable (F3). An action enqueued before its deadline stays queued; the
   reply says `may_have_run`. The driver never resends an `Acts` method on timeout; front ends
   surface the effect.
-- Injected contacts and keys are owned by the connection and released on close (F2, R14). OS
+- Injected contacts and keys are held by the window's runtime under the caller's lease and released
+  when the lease ends (F2, R14, ADR-0421). OS
   lanes release what they pressed on drop and on error, as desktop-mcp's `input_held` recovery does.
 - The endpoint never runs user code. User code runs only inside owner jobs, after the job's answer
   slot is committed.
@@ -1137,9 +1139,10 @@ fixture, with an identifier on every interactive widget.
 - **ADR-0403.** The groups and names of the method table and of its events, the wire
   conventions, three reads of the application's state, and the name of an MCP tool. It
   supersedes ADR-0238 §1, §9 and §10 for names only.
-- **Owed.** A record for what a front end does with state a call leaves on its connection, what
-  `flui mcp` lists and hints, the revisions it serves and how events reach a client. It is
-  written with the CLI and MCP task.
+- **ADR-0421.** What a call leaves in a window is held by the window's runtime under the caller's
+  lease, which ends by a command of the owner's inbox; what `flui mcp`
+  lists and hints, the revisions it serves and how events reach a client. It supersedes ADR-0238
+  §5 and §9, ADR-0288 §4 and §8, and the clauses its §12 names.
 
 ## Risks and open questions
 

@@ -382,7 +382,8 @@ fn a_panic_in_a_release_still_releases_the_rest() {
                 .on_pointer_cancel(move |_, _| {
                     let count = cancels.get() + 1;
                     cancels.set(count);
-                    panic!("cancel {count}");
+                    // Every cancel panics; an assertion gives the handler its `()` outcome.
+                    assert!(count == 0, "cancel {count}");
                 })
                 .child(SizedBox::new(200.0, 200.0)),
         )
@@ -424,7 +425,7 @@ fn a_panic_in_a_release_still_releases_the_rest() {
     assert_eq!(caught.text(), Some("cancel 1"), "the first panic is kept");
     assert_eq!(cancels.get(), 2, "the second contact is let go too");
 
-    let watchers = [(); 2].map(|_| {
+    let watchers = [(); 2].map(|()| {
         host.lease(&window, ClientRole::Observer)
             .expect("an observer leases the window")
     });

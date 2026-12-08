@@ -34,6 +34,6 @@
 
 ### Removed
 
-- **`flui-view`**: `AgentWindow::call`, `AgentWindow::subscribe`, `AgentWindow::record`,
-  `AgentWindow::input_lease`, `InputLease`, `AgentEvents` and `AgentRecording`; a call goes
-  through a `WindowLease` and its events and rows are read from `WindowLease::stream`.
+- **`flui-view`**: `AgentWindow::call`, `AgentWindow::subscribe`, `AgentWindow::record`, `AgentEvents`
+  and `AgentRecording`; a call goes through a `WindowLease` and its events and rows are read from
+  `WindowLease::stream`.

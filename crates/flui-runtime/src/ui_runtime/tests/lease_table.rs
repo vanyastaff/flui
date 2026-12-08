@@ -787,3 +787,40 @@ fn sending_a_command_allocates_nothing_for_its_place() {
     assert_eq!(counts.allocations, 0, "an end place: {counts:?}");
     assert!(permit.is_some(), "the first take gets it");
 }
+
+/// A window numbers its recordings and subscriptions below 2^32, so a JSON reader that holds a
+/// number as a double reads each exactly: from a mint started one short of its end, the next
+/// subscription is numbered `u32::MAX`, and the one after it and a recording are refused `busy`
+/// rather than numbered past it or wrapped to a number given before.
+///
+/// Fails if the numbers are minted as `u64`, or wrap.
+#[test]
+fn a_hold_number_is_minted_below_two_to_the_thirty_two() {
+    let (ui_runtime, window) = shown();
+    let id = ui_runtime.presentation_id();
+    let at = window.id();
+    let lease = open(&ui_runtime, &window, ClientRole::Driver).expect("the seat is free");
+    table(&ui_runtime, id, |leases| {
+        leases.number_after(u64::from(u32::MAX) - 1);
+    });
+    let subscribe = || {
+        served(
+            &ui_runtime,
+            lease
+                .call::<method::EventsSubscribe>(subscribe_frames(at))
+                .expect("room"),
+        )
+    };
+    let last = subscribe().expect("the last number");
+    assert_eq!(last.subscription, u64::from(u32::MAX), "{last:?}");
+    let refused = subscribe().expect_err("past the last number");
+    assert_eq!(refused.code, ErrorCode::Busy, "{refused:?}");
+    let refused = served(
+        &ui_runtime,
+        lease
+            .call::<method::RecordingStart>(RecordParams::input(Some(at)))
+            .expect("room"),
+    )
+    .expect_err("a recording past the last number");
+    assert_eq!(refused.code, ErrorCode::Busy, "{refused:?}");
+}

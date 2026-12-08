@@ -132,12 +132,12 @@
   driver installs a page's launch under, and the version of the export it connects through.
 - **The driver agent injects input** (`input.inject`, `input.release`, ADR-0288 §9): a pointer,
   wheel, keyboard, text or input-method sequence enters the window's own input path one tick per
-  frame, and the answer comes once a frame has passed since its last tick. What it leaves held
-  is the connection's until `input.release` or the connection goes. Trackpad gestures answer
+  frame, and the answer comes once a frame has passed since its last tick. What it leaves
+  is held under the caller's lease until `input.release` or the lease ends. Trackpad gestures answer
   `not_supported`.
-- **`AgentWindow::input_lease` and `InputLease`** (`flui-view`'s development-agent seam): input
-  is injected and released through a lease, `Send` and not `Clone`, whose drop releases what it
-  holds.
+- **Input through the window's driver lease** (`flui-view`'s development-agent seam): input is
+  injected and released through the window's one driver `WindowLease`, whose end releases what it
+  holds (ADR-0421).
 - **`flui_platform::input::pointer::DeviceId::AGENT`**: the device of the driver agent's pointers,
   reserved, with contacts.
 - **`ActionSequence::ticks` and `ActionSequence::span`** (`flui-protocol`): how many ticks a

@@ -135,8 +135,11 @@ fn leased_rate(ui_runtime: &UiRuntime, presentation: PresentationId) -> Option<f
         .get(presentation)
         .expect("the presentation is open")
         .leased_motion_rate()
-        .map(|rate| rate.get())
+        .map(flui_animation::PlaybackRate::get)
 }
+
+/// A way a conversation closes, at an instant.
+type Closing = fn(&mut Session, Instant);
 
 /// A runtime whose wake panics with `wake probe` while `failing` is set, showing a box.
 fn shown_with_wake(failing: &Arc<AtomicBool>) -> UiRuntime {
@@ -206,7 +209,7 @@ fn a_conversation_ends_its_leases_before_it_frees_its_seat() {
     let wire = Wire::new();
     let window = wire.serve(&ui_runtime, presentation);
 
-    let closings: [(&str, fn(&mut Session, Instant)); 2] = [
+    let closings: [(&str, Closing); 2] = [
         ("its client closed the connection", |session, _now| {
             session.peer_closed();
         }),
