@@ -202,7 +202,12 @@ pub(super) fn domain_checks(
     }
     let bundle = config.app.id.apple_bundle_id();
     let package = config.app.id.android_package();
-    let settings = config.signing.apple.as_ref();
+    // Read only for an Apple file: on a Mac it decodes the profile.
+    let settings = config
+        .signing
+        .apple
+        .as_ref()
+        .filter(|_| !domains.apple.is_empty());
     let prefix = settings.and_then(|settings| {
         prefix_of(
             settings,
