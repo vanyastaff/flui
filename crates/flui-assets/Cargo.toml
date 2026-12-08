@@ -28,7 +28,6 @@ flui-painting = { workspace = true, features = ["decode"] }
 flui-platform = { workspace = true }
 # The one-shot channels between a load and its subscribers.
 tokio = { workspace = true, features = ["sync"] }
-parking_lot = { workspace = true }
 thiserror = { workspace = true }
 # The byte-budgeted recency order of the decoded images kept.
 lru = { workspace = true }

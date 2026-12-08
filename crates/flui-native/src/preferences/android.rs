@@ -154,7 +154,7 @@ mod configuration {
             let resources = context.get_resources(env)?;
             let metrics = resources.get_display_metrics(env)?;
             let density = f64::from(metrics.density(env)?);
-            let config = ViewConfiguration::get(env, &context)?;
+            let config = ViewConfiguration::get(env, activity)?;
             let touch_slop = config.get_scaled_touch_slop(env)?;
             let double_tap_slop = config.get_scaled_double_tap_slop(env)?;
             let min_fling = config.get_scaled_minimum_fling_velocity(env)?;
@@ -339,8 +339,7 @@ mod configuration {
         if let Some(day) = first_weekday {
             formats = formats.with_first_weekday(day);
         }
-        let context = env.as_cast::<Context<'_>>(activity)?;
-        let twenty_four = DateFormat::is24hour_format(env, &context)?;
+        let twenty_four = DateFormat::is24hour_format(env, activity)?;
         formats = formats.with_hour_cycle(if twenty_four {
             HourCycle::H23
         } else {

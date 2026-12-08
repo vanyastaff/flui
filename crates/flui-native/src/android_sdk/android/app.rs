@@ -11,6 +11,7 @@ bind_java_type! {
     },
     methods {
         fn get_window() -> crate::android_sdk::android::view::Window,
+        fn get_window_manager() -> "android.view.WindowManager",
     },
 }
 

@@ -3,7 +3,7 @@
 use core::fmt;
 use core::num::NonZeroU32;
 use core::time::Duration;
-use std::collections::HashMap;
+use rustc_hash::FxHashMap;
 
 use crate::geometry::{EdgeInsets, Matrix4, Offset, Rect, Size};
 
@@ -422,8 +422,8 @@ fn record_failure(failure: &crate::panic::FirstPanic, part: &mut Vec<OwnedField>
 /// Numbers shared objects per type, in the order a walk meets them.
 #[derive(Default)]
 pub(crate) struct Numbering {
-    numbers: HashMap<(&'static str, Identity), NonZeroU32>,
-    last: HashMap<&'static str, NonZeroU32>,
+    numbers: FxHashMap<(&'static str, Identity), NonZeroU32>,
+    last: FxHashMap<&'static str, NonZeroU32>,
 }
 
 impl Numbering {

@@ -25,7 +25,7 @@ use flui_sdk::view::environment::VsyncScope;
 use flui_sdk::view::prelude::*;
 use flui_sdk::view::{BoxedView, StatefulView, ViewState};
 use flui_sdk::widgets::__private::node::{
-    ActionBinding, ActionBindings, ControlTap, Description, InteractiveNode,
+    ActionBinding, ActionBindings, ControlCursor, ControlTap, Description, InteractiveNode,
 };
 use flui_sdk::widgets::prelude::BoxConstraints;
 use flui_sdk::widgets::{
@@ -158,7 +158,8 @@ enum ButtonFillStyle {
 /// - A button with only a long-press handler shows no press fade: a tap
 ///   family of its own would offer assistive technology a click that does
 ///   nothing.
-/// - It resolves no mouse cursor; FLUI has no `MouseCursor` type to resolve.
+/// - It takes no `mouse_cursor`: it shows Flutter's default, the pointing hand
+///   on the web while it can be pressed and the cursor beneath it otherwise.
 /// - It does not wrap its child in an `IconTheme` sized from the text style.
 ///
 /// Flutter reference: `flutter/flutter@3.50.1 packages/flutter/lib/src/cupertino/button.dart`.
@@ -695,6 +696,7 @@ impl ViewState<CupertinoButton> for CupertinoButtonState {
             .enabled(enabled)
             .semantics(description)
             .focusable("CupertinoButton")
+            .cursor(ControlCursor::CLICKABLE_ON_THE_WEB)
             .focus_ring()
             .bindings(&self.bindings);
         if enabled {
