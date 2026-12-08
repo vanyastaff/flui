@@ -12,8 +12,8 @@
 //! motion override and `a_panicking_item_drop_leaves_the_list_working` takes a panic out of a step.
 //! `a_duplicate_key_panics_naming_it` mounts nothing: it builds the list and reads the refusal.
 
+use rustc_hash::FxHashMap;
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 use std::time::Duration;
@@ -41,8 +41,8 @@ fn ms(millis: u64) -> Duration {
 /// How often each row's state was created and disposed, by id.
 #[derive(Default)]
 struct Lives {
-    inits: RefCell<HashMap<u32, usize>>,
-    disposes: RefCell<HashMap<u32, usize>>,
+    inits: RefCell<FxHashMap<u32, usize>>,
+    disposes: RefCell<FxHashMap<u32, usize>>,
 }
 
 impl Lives {

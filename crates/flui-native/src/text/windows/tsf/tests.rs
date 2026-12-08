@@ -10,6 +10,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use flui_foundation::geometry::Size;
+use flui_foundation::sync::CrossThreadMutex;
 use flui_platform::ImeEvent;
 use flui_platform::text::store::{
     CommitGate, CompositionEnd, LockGrant, LockOutcome, LockTiming, OwnerCalls, TextStore,
@@ -1029,7 +1030,7 @@ fn a_window_offers_its_text_services_as_its_host() {
 }
 
 /// Records which sink notifications the text services sent.
-struct SinkNotifications(Arc<parking_lot::Mutex<Vec<String>>>);
+struct SinkNotifications(Arc<CrossThreadMutex<Vec<String>>>);
 
 impl tracing::Subscriber for SinkNotifications {
     fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
@@ -1101,7 +1102,7 @@ fn a_moved_window_tells_tsf_its_layout_changed() {
     let host = win32
         .text_store_host(OwnerThreadToken::new())
         .expect("a real window offers its host");
-    fn count(notifications: &parking_lot::Mutex<Vec<String>>) -> usize {
+    fn count(notifications: &CrossThreadMutex<Vec<String>>) -> usize {
         notifications
             .lock()
             .iter()
@@ -1126,7 +1127,7 @@ fn a_moved_window_tells_tsf_its_layout_changed() {
             .expect("move the window");
         }
     }
-    let notifications = Arc::new(parking_lot::Mutex::new(Vec::new()));
+    let notifications = Arc::new(CrossThreadMutex::new(Vec::new()));
     let layout_changes = || count(&notifications);
     let move_by = |dx: i32| move_window(hwnd, dx);
     tracing::subscriber::with_default(SinkNotifications(Arc::clone(&notifications)), || {

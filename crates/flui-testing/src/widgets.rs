@@ -47,7 +47,7 @@ use flui_interaction::ids::PointerId;
 use flui_objects::{
     RenderAnimatedInset, RenderAnimatedOpacity, RenderAnimatedSize, RenderClipOval, RenderClipPath,
     RenderClipRRect, RenderClipRect, RenderConstraintsTransformBox, RenderContainer,
-    RenderFittedBox, RenderImage, RenderIndexedStack, RenderOpacity, RenderParagraph,
+    RenderFittedBox, RenderGrid, RenderImage, RenderIndexedStack, RenderOpacity, RenderParagraph,
     RenderPhysicalModel, RenderPhysicalShape, RenderSliverOpacity, RenderStack, RenderWrap,
 };
 use flui_painting::Alignment;
@@ -1329,7 +1329,7 @@ impl LaidOut {
 
     /// Whether the render node at `id` must clip its children to its size:
     /// the `has_visual_overflow()` of the boxes that clip at their overflow
-    /// (`RenderStack`, `RenderIndexedStack`, `RenderWrap`, `RenderFittedBox`,
+    /// (`RenderStack`, `RenderIndexedStack`, `RenderWrap`, `RenderGrid`, `RenderFittedBox`,
     /// `RenderAnimatedSize`, `RenderConstraintsTransformBox`,
     /// `RenderAnimatedInset`). It is `true` when a child of the last layout
     /// that committed an answer lies outside the box, and before the first
@@ -1348,6 +1348,9 @@ impl LaidOut {
                 return render.has_visual_overflow();
             }
             if let Some(render) = node.downcast_render_object::<RenderWrap>() {
+                return render.has_visual_overflow();
+            }
+            if let Some(render) = node.downcast_render_object::<RenderGrid>() {
                 return render.has_visual_overflow();
             }
             if let Some(render) = node.downcast_render_object::<RenderFittedBox>() {

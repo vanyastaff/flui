@@ -194,6 +194,7 @@ fn run<F: AsFd>(mut triggers: Vec<(Trigger, F)>, stop: &OwnedFd, inbox: &Inbox) 
 #[cfg(all(test, linux_host))]
 mod tests {
     use flui_foundation::memory::MemoryPressureLevel;
+    use flui_foundation::sync::CrossThreadMutex;
 
     use super::*;
 
@@ -213,7 +214,7 @@ mod tests {
 
     fn inbox() -> Arc<Inbox> {
         Arc::new(Inbox {
-            queue: parking_lot::Mutex::new(std::collections::VecDeque::new()),
+            queue: CrossThreadMutex::new(std::collections::VecDeque::new()),
             signal: std::sync::Weak::new(),
         })
     }

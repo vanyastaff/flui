@@ -115,7 +115,7 @@
 | RC38 | Sticky rows in `RenderSliverList` and `RenderSliverVariedExtentList`; the lazy element's one set kept outside the band | R20 | `flui-objects`, `flui-view`, `flui-widgets` | RC8, RC43 | | done |
 | RC39 | `ItemEffect` on the four lazy slivers | R25 | `flui-objects`, `flui-view`, `flui-widgets` | RC31, RC38 | | not started |
 | RC40 | The group layer, the blend mode on `PaintOpacity`, `RenderBlendGroup`, `RenderMask`, `BlendGroup`, `Mask` | R26 | `flui-layer`, `flui-engine`, `flui-rendering`, `flui-objects`, `flui-widgets` | RC16, RC17 | yes | not started |
-| RC41 | `RenderGrid`, `GridParentData`, `Grid`, `GridCell` | R21 | `flui-objects`, `flui-widgets` | RC36, RC1, RC0 | | not started |
+| RC41 | `RenderGrid`, `GridParentData`, `Grid`, `GridCell` | R21 | `flui-objects`, `flui-widgets` | RC36, RC1, RC0 | | done |
 | RC42 | `Virtualizer::splice`, which returns the anchor it moved with its correction, and `extent_of`; the module documentation states what the code does | R5, R6 | `flui-rendering` | none | defect fix | done |
 
 "Defect fix" in the Gated column: the task edits a frozen crate and the freeze admits it as a
@@ -1039,9 +1039,8 @@ The cheapest tasks are RC2, RC6, RC7 and RC33, then RC4 and RC34; RC5 and RC37 a
 
 ### RC41. Grid
 
-- **What:** W21. `RenderGrid`, `GridParentData`, `Grid`, `GridCell`. The first step defines the
-  parent-data type in `flui-objects` and mounts one child ([design.md](design.md),
-  "Unverified"); if that cannot work the task stops and is marked gated here.
+- **What:** W21. `RenderGrid`, `GridParentData`, `Grid`, `GridCell`. `GridParentData` is defined in
+  `flui-objects`, beside the grid.
 - **Owns:** `crates/flui-objects/src/layout/grid.rs` (new),
   `crates/flui-objects/tests/harness/grid.rs` (new),
   `crates/flui-widgets/src/layout/grid.rs` (new) and its test module.
@@ -3990,3 +3989,224 @@ module and its re-export), `crates/flui-objects/tests/harness/layout_geometry.rs
 table tests and the `AreaLeaf` cell), `crates/flui-widgets/src/lib.rs` (the prelude), the gallery's
 `examples/gallery/src/pages/widgets/layout/table.rs`, and W21 of design-beyond.md and "Track
 sizing" of design.md, which named the deleted file.
+
+### RC41
+
+Built: `crates/flui-objects/src/layout/grid.rs` with `RenderGrid`, `GridParentData` and
+`MAX_GRID_TRACKS`, and `crates/flui-widgets/src/layout/grid.rs` with `Grid` and `GridCell`, both
+exported from `flui-widgets`' root and prelude. The first step held: `GridParentData` is defined
+in `flui-objects`, a `RenderBox` with `type ParentData = GridParentData` mounts and lays a child
+out at the cell it names (`harness_grid_places_a_child_at_the_cell_its_parent_data_names`), and
+`GridCell` writes it through `ParentDataView` (`a_grid_cell_places_its_child_and_moves_it_when_it_changes`).
+The track sizing is `tracks::resolve` and `tracks::intrinsic_extent`, which take the gap between
+tracks as a parameter; `RenderTable` passes 0, and its rows pass unchanged. The gap is pinned by
+`harness_grid_shares_free_space_among_fraction_tracks` (a column gap of 10 and a row gap of 20
+taken from the room the flex tracks share, and a minimum grown into after the gap) and by the
+intrinsic widths of `harness_grid_intrinsics_match_its_layout`. `TrackSize` gains
+`reads_content` and `flexes`, crate-private, which the grid's placement and its unbounded check
+read.
+
+Decisions the spec left open, taken here:
+
+- A spanning child's excess goes to the spanned content tracks: the share is the excess divided
+  by the spanned tracks that can grow (content or flex), and a flex track's share is dropped,
+  since a flex track has no content floor and grows only with the free room. W21's "or among all
+  of them when none can" is not built: a child that spans no content track is not measured and
+  overflows its cell when it is wider, because a fixed or fraction track keeps the size it
+  states. W21 of design-beyond.md now states the rule as built.
+- A cell that names only a column starts in row 0, and one that names only a row starts in
+  column 0; both are placed with the explicit cells, before the unplaced children.
+- A track whose `TrackSize::flexes()` is true (a `Flex`, an `Intrinsic` with a flex, a
+  combinator over either) on an axis whose maximum is unbounded is the layout error
+  `RenderError::unbounded_constraint("RenderGrid")`, implicit tracks included.
+- Two overlapping explicit cells are `RenderError::contract_violation`, whose fields are static,
+  so the indices of the two children are in a `tracing` warning only
+  ([gaps](../../../gaps.md#a-grids-refusal-of-overlapping-cells-does-not-name-the-two-children-in-its-error)).
+- `MAX_GRID_TRACKS` (65 536) bounds the tracks on each axis, declared and implicit: a grid that
+  declares more, or a cell or span reaching past it, is a contract violation, so an index an
+  application computed wrongly does not allocate without bound. An unplaced span is checked
+  before the cursor adds it to a column: a span of `usize::MAX` after another unplaced child
+  overflowed that sum (a debug panic, "attempt to add with overflow"), which the case of
+  `harness_grid_refuses_a_cell_past_its_track_limit` shows when the check is taken out.
+- A child's intrinsic extent that is not finite counts as zero, so one child asking for
+  unbounded room does not stretch its tracks (R21's last pitfall).
+- A `Fraction` is a share of the axis's maximum less its gaps (`tracks::room`), as CSS's `fr`
+  shares what the gaps leave: two halves 10 apart under 100 are 45 each and fill the grid, where
+  a share of the whole maximum overflowed it by the gap. The table passes no gap, so its
+  fractions are unchanged. `TrackSize::Fraction`'s doc, `tracks.rs`, the grid's module doc,
+  `Grid`'s doc and W21 state it.
+- An axis whose tracks and gaps sum to a length that is not finite (a gap of `1e308` between
+  three tracks, two tracks of `f64::MAX`) is `RenderError::contract_violation`, in the layout,
+  the dry layout and the intrinsic sizes; the columns are checked where they are resolved, so
+  the intrinsic height refuses them too. A child's offset is held to the finite range: a child
+  aligned past a cell near the largest finite length sits at `f64::MAX`, and a NaN alignment
+  leaves it at its cell's start. No cell, offset or size the grid publishes is infinite.
+- A negative or NaN `Fixed` length or `Fraction`, and a flex factor that is negative or not
+  finite, is zero in `TrackSize::extent`, the seam the table shares: no track resolves to a
+  negative extent, so no child is offered a maximum below its minimum.
+- `RenderGrid::inspect` writes the counts, the track lists and the implicit track (as `Debug`
+  fields, as `RenderTable` writes its `TrackSize`), the gaps, the alignment (`alignment`, or
+  `alignment_directional` with `x` standing for the start, as `GridParentData` reports its own),
+  the text direction and the clip.
+- The flow pass of the placement reads the named areas and only the flowed areas that reach
+  past the cursor's row, which leave the list when the cursor moves to a later row. A row the
+  cursor scanned from column 0 and found blocked at every column sends it to the lowest end of
+  the areas that blocked it, since every row before that end is blocked alike: 400 columns
+  blocked to the last row cost one jump, not 65 535 rows of probes. The overlap check among
+  named cells stays quadratic in the number of children that name a cell.
+- Under `TextDirection::Rtl` column 0 is the rightmost; a directional alignment resolves against
+  the grid's direction, which `Grid` reads from the ambient `Directionality`.
+- The grid clips through `OverflowClip` when a child lies outside it, so it joins the boxes of
+  `crate::shown` and runs the shared row
+  (`harness_grid_hits_and_publishes_a_child_only_where_it_paints`); `has_visual_overflow` is a
+  layout fact of its configuration row.
+- The harness seeds no parent-data type outside `flui-rendering` (`ParentDataSeed`, frozen): the
+  grid rows mount without layout, write each `GridParentData` through
+  `PipelineOwner::update_parent_data` and then lay out
+  ([gaps](../../../gaps.md#the-render-object-harness-seeds-no-parent-data-type-defined-outside-flui-rendering)).
+- The widget tests use `flui_testing::scenario::Tester`: AGENTS.md lists
+  `flui_testing::tester::Tester` as deprecated.
+
+Tests: R21's nine rows as R21 names them (`harness_grid_shares_free_space_among_fraction_tracks`,
+`harness_grid_sizes_a_content_track_to_its_widest_child`,
+`harness_grid_shares_the_width_of_a_spanning_child_among_its_tracks`,
+`harness_grid_sizes_rows_after_columns`, `harness_grid_places_unplaced_children_in_row_order`,
+`harness_grid_refuses_overlapping_explicit_cells`, `harness_grid_intrinsics_match_its_layout`,
+`harness_grid_mirrors_its_columns_in_rtl`,
+`harness_grid_of_flex_tracks_under_an_unbounded_axis_is_a_layout_error`), in
+`crates/flui-objects/tests/harness/grid.rs` under the `render_object_harness` family `grid`, with
+six more: `harness_grid_places_a_child_at_the_cell_its_parent_data_names` (the first step, a
+span of 0, and a child aligned past its cell hit under the later child),
+`harness_grid_shares_the_height_of_a_spanning_child_among_its_rows` (a named row span over two
+content rows, and one past the declared rows),
+`harness_grid_refuses_a_cell_past_its_track_limit`,
+`harness_grid_refuses_tracks_and_gaps_past_the_largest_finite_length` (a gap of `1e308` and
+tracks of `f64::MAX` on each axis, refused by the layout, the dry layout and every intrinsic
+size, the height included, each on a tree of its own since a failed query marks the node; a
+large finite sum that lays out; and children aligned past a cell of `1e308` or by a NaN
+alignment, whose offsets and baselines stay finite),
+`harness_grid_setters_report_what_they_change` and
+`harness_grid_describes_its_tracks_alignment_and_direction` (every field of `RenderGrid::inspect`
+and the spans and both alignments of `GridParentData`'s). The fraction row also lays out two
+halves on each axis with their gaps, a content track with a flex grown into the free room and a
+`min(40, content)` track, and negative and NaN lengths, a NaN fraction and flex factors that
+are negative or infinite, each zero (`tracks.rs` holds the same for the table's path in
+`invalid_lengths_and_flex_factors_are_zero`). The flex-tracks row also lays a fraction column out
+0 wide under an unbounded width. The unplaced-children row also flows a child that spans two
+rows, jumps a row blocked at every column to the lowest end of its blockers, does not jump a row
+scanned from a later column, and places a child below 400 columns blocked to the last row. The
+content-track row also lays a `RenderTable` out over the same tracks and three full rows of
+cells, one of which shrinks from 90 to 20, and checks each child's offset and the width against
+the grid's at a width where the content column takes its widest and one where it shrinks
+(R21: "with no spans, the column widths are the ones `RenderTable` computes"). The intrinsics row
+checks the dry layout and the dry baseline against the layout under five constraints, the
+intrinsic heights at the laid-out width and at a tight width above the natural one (a box half
+as tall as its column is wide), and at 120 for a flex column holding a wrapping paragraph, the
+intrinsic widths against the layout's width at the widest and narrowest, and the baseline as the
+upper paragraph's own plus its offset.
+`RenderGrid` has its `render_object_harness` coverage row, its `configuration.rs` row and layout
+fact, and its overflow keeper in `harness/shown.rs`. `flui-widgets`' `tests/grid.rs`, a module
+of `tests/main.rs`: `a_grid_cell_places_its_child_and_moves_it_when_it_changes`,
+`a_grid_updates_its_render_object_when_its_configuration_changes`,
+`a_grid_puts_column_zero_at_the_start_edge_of_the_ambient_direction`,
+`a_grid_reads_its_children_in_their_order` (the semantics nodes in child order against the cells'
+order) and `a_grid_cell_spans_rows_and_an_equal_cell_lays_nothing_out` (`GridCell::row_span`,
+and no node laid out after an equal tree replaces the root). `flui-testing`'s
+`has_visual_overflow` reads a grid, and `overflow_probe`'s table holds a grid row. The gallery's `examples/gallery/src/pages/widgets/layout/grid.rs` shows `Grid` and
+`GridCell` in three stories.
+
+Mutations, made by hand one at a time over the new and changed lines (`grid.rs` and `tracks.rs`
+in flui-objects, the `0.0` gaps `table.rs` passes, and `grid.rs` in flui-widgets), 78 in the
+first round, the file restored after each, the flui-objects ones run against `cargo test -p
+flui-objects --lib --test render_object_harness` and the flui-widgets ones against
+`cargo test -p flui-widgets --test widgets_it grid::`. Caught at once: the gap left out of the
+maximum, of the intrinsic sum or counted once per track; `Intrinsic` not reading its content; an
+`Intrinsic` flex or a combinator's flex not flexing; a gap of 5 passed by the table to either
+call; neighbours sharing an edge taken as overlapping; the overlap check skipped; an unnamed
+column taken as 1; an explicit cell not widening the grid; each declared-limit check dropped or
+moved to `>=`; the auto cursor reset to column 0 after a placement; a span that exactly fills
+the row wrapped; either side of `within_limit` moved to `>=`; spanning children counted as
+singles; the span sort skipped; flex tracks not counted as growable; a negative excess shared;
+the unplaced spans not widening the grid; the unbounded check skipped or the rows' half
+dropped; rows measured at an unbounded width, in layout and in the intrinsic height; the
+intrinsic height's columns resolved for any width; the RTL mirror dropped; the directional
+alignment resolved as LTR; the grid's default alignment ignored (by the widget update test);
+children laid out tight in layout or in the dry baseline; the overflow answer dropped; the
+lowest baseline taken; the cell's offset left out of either baseline; the two baselines
+swapped; a gap that is not finite kept; the children hit from the first; `parent.column` not
+described; each setter reporting nothing, the clip reporting paint only; in the widget,
+`gap` setting one axis only, each line of `update_render_object` dropped, the cell's parent data
+not written or reported as `NONE`, and the cell's alignment and column builders ignored.
+Survived and now caught by the added cases: the minimum not reduced by the gaps (the fraction
+row's grow case now has a maximum of 200, since a tight maximum shrank the mutant back); a
+combinator over a content operand not reading its content (`max(10, content)`); an unnamed row
+taken as 1 (a column-only cell above a second declared row, since an empty implicit row 0 has no height); a child's unbounded intrinsic width kept (a column whose other
+child's widest is above its floor, which the shrink pass of an unbounded ideal would reach); the
+content minimum taken as the maximum (no overflow at the narrowest width); the own-size check
+of `hit_test` dropped (a hit past the narrow grid's edge). Removed: the finite guard of
+`highest`, which no harness child can reach and no other box in the crate holds; a child's
+baseline is published as the child reports it. Equivalent: the auto cursor stepping one column
+past a blocking area in place of jumping to its end (it reaches the same first free run, only
+in more steps); a spanning share added to every spanned track in place of the content tracks,
+and spanning children over no content track taken onto the list (a track's content entry is read
+only through `query`, which `TrackSize::extent` calls for an `Intrinsic` operand, so a share
+given to a fixed, fraction or flex track is never read); `valid_gap` keeping a gap of `-0.0`
+(`gap >= 0.0`), which compares equal to `0.0` and sums the same; in the widget, the text
+direction left out of `create_render_object` (the element pushes the configuration through
+`update_render_object` on every build, the first included, `push_config` in
+`crates/flui-view/src/element/behavior.rs`).
+Each survivor was run again after its case was added and is caught (six in a second round, and
+the unnamed row once more after its first case placed the cell in an empty row of no height).
+
+The review's fixes were mutated the same way, 22 mutants over their lines, the flui-objects ones
+against the `grid` family: caught at once the flowed areas dropped from the search or cleared at
+each new row, the rows counted by the smallest end, the finite check always passing or dropped
+from the layout's width, its height, the intrinsic width or the intrinsic height, a fraction read
+against the whole maximum in `tracks::resolve`, the intrinsic height's columns resolved from a
+minimum of 0, each new `inspect` field dropped or renamed (the text direction, the clip, the row
+tracks written as the columns, the implicit track, both alignments, both spans), and, in the
+widget, `apply_parent_data` reporting `LAYOUT` for an unchanged cell (no node laid out after an
+equal tree). Survived and now caught: the room of the rows and of the columns taken as the
+whole maximum when a spanning child reads a fraction track (a span over a fraction track and a
+content track, 10 apart, under 100), and `tracks::room` not clamped at zero (gaps wider than the
+maximum). Equivalent: the flowed areas never pruned (the search reads more areas that cannot
+overlap the cursor's row and finds the same run).
+
+The fixes of the last review were mutated the same way, 14 mutants: caught at once the
+columns' or the rows' finite check dropped, the NaN branch or the clamp of `finite_coordinate`
+dropped, the jump taken from a row scanned from a later column, to the highest end or always,
+and each of the five zeroed track values passed through raw. Survived and now caught: the
+baselines of the layout and of the dry baseline summed raw (a child whose baseline is 1e300
+below its top, in place of a paragraph's, whose small baseline rounds into `f64::MAX`).
+Equivalent in result: the jump replaced by a step of one row, which only costs time; the grid
+family runs in 6 s with it and 0.08 s without, the 400 blocked columns being the difference.
+
+Files outside the task's list: `crates/flui-objects/src/layout/tracks.rs` (the gap,
+`reads_content`, `flexes`) and `table.rs` (the zero gap), `src/layout/mod.rs` and `src/lib.rs` of
+both crates (the modules and re-exports), `src/shown.rs` and `ARCHITECTURE.md` of flui-objects
+(the grid among the keepers of `OverflowClip`, and a mapping decision for its parent data),
+`tests/render_object_harness.rs`, `tests/harness/configuration.rs` and `tests/harness/shown.rs`
+(the coverage row, the family, the configuration row and the overflow keeper),
+`crates/flui-widgets/tests/main.rs`, `tests/overflow_probe.rs` and `ARCHITECTURE.md` of
+flui-widgets (a grid row, and `GridCell` among the parent-data views),
+`crates/flui-testing/src/widgets.rs` (`has_visual_overflow` reads a grid), the gallery page and
+its registration in
+`examples/gallery/src/pages/widgets/layout/mod.rs`, `docs/gaps.md` (two entries),
+`changelog.d/render-coverage-grid.md`, W21 of design-beyond.md (the gap parameter and the rules as
+built) and the "Unverified" bullet of design.md on a parent-data type outside `flui-rendering`,
+now settled.
+
+Checks: `cargo fmt --all`; `cargo clippy -p flui-objects -p flui-widgets -p flui-testing -p flui-gallery
+--all-targets -- -D warnings`: clean. `cargo test --no-fail-fast` per package: flui-objects 19
+unit, 67 harness (1 ignored), 20 and 2 doc; flui-gallery 22 `main`, with
+`every_catalog_export_is_shown_or_classified` and `every_page_opens_at_its_route_and_settles`
+over the new page; flui-widgets 38 unit, 2 `image_target`, 1 `nested_scroll_ui`, 31 perf, 1
+`routable_ui`, 393 `main`, 76 and 3 doc passed; flui-testing 50 unit, 358 and 1 integration, 18
+and 0 doc passed (2 and 1 ignored). The facade, whose `rendering::objects` and widget
+roots take the new names by glob: `cargo clippy -p flui --all-targets -- -D warnings` clean, and
+flui 2 unit, 13 `main` (4 ignored, GPU), 1 `wasm_consumer`, 15 and 7 doc passed; its
+`thread_boundary_ui` fails the 4 trybuild cases RC36 records (one of flui-animation, three
+thread-boundary cases), none of which names a grid. `tools/preflight.sh --no-mutants` finds no
+removed name still named and no edited expectation. `tools/prose-check.sh` against the merge base
+prints nothing. Heli, nextest and cargo-gamma are not installed in this session, so the
+mutations above were made by hand.

@@ -62,7 +62,6 @@
 )]
 // Lint levels come from `[workspace.lints]` (Cargo.toml `[lints] workspace = true`).
 #![deny(missing_docs)]
-#![warn(clippy::disallowed_types)]
 
 // Public for exported macro expansion in downstream crates, not an authoring alias.
 #[doc(hidden)]

@@ -37,8 +37,8 @@ use std::sync::{Arc, Weak};
 use std::thread::JoinHandle;
 
 use flui_foundation::panic::catch;
+use flui_foundation::sync::CrossThreadMutex;
 use flui_platform::{DisplayDescription, DisplaySnapshot};
-use parking_lot::Mutex;
 use rustix::event::{EventfdFlags, eventfd};
 
 use super::protocol::{Environment, Protocol};
@@ -58,7 +58,7 @@ pub(crate) struct LinuxDisplays {
     /// connected to, named once, so the windows and the outputs are one
     /// server's whatever the process environment says later.
     environment: Environment,
-    state: Mutex<State>,
+    state: CrossThreadMutex<State>,
 }
 
 struct State {
@@ -94,7 +94,7 @@ impl LinuxDisplays {
         Arc::new(Self {
             source: DisplaySource::new(),
             environment,
-            state: Mutex::new(State {
+            state: CrossThreadMutex::new(State {
                 views: None,
                 protocol: None,
                 fresh: FreshIds::default(),

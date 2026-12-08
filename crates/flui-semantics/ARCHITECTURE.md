@@ -500,9 +500,14 @@ pipeline keeps one `Announcements`: the queue and the two synthetic identities, 
 pipeline's identity source on first request and installed in every `SemanticsOwner` it creates.
 The owner publishes two `Label` nodes, polite and assertive, live and atomic, as the last children
 of the root, in both the full and the incremental path. A flush takes the pending messages of
-each urgency as one value, one message per line, and appends a zero-width space when the value
-would repeat what the node shows. Messages leave the queue only after the update carrying them
-is delivered, and only those it carried. While the owner is disabled or disposed nothing
+each urgency as one value, one message per line, trims the zero-width spaces it ends in and appends
+one when the value
+would repeat what the node shows. A message leaves the queue when an update carrying it is
+delivered, matched by the number it was accepted under, or when the full queue
+(`Announcer::MAX_PENDING` per urgency) drops it, oldest first, for a later one, with a `debug`
+event; a message longer than `Announcer::MAX_MESSAGE_BYTES` is refused with
+`AnnounceError::MessageTooLong` before it is copied, and a route name past it is not spoken.
+While the owner is disabled or disposed nothing
 listens: `Announcer::announce` accepts and drops, and pending messages are cleared, so an
 adapter that connects later is not read a backlog. An announcement with nothing dirty still
 produces a frame: the presentation's frame gate reads `PipelineOwner::has_pending_announcements`,
@@ -517,12 +522,14 @@ queue so it outlives owner replacement; the last 256 are held and the rest count
 **Why.** AccessKit 0.25 has no announcement API; every adapter announces a live region whose
 value changes (macOS and iOS read `value`, not `label`). A queue owned by the owner would lose
 accepted messages when accessibility is switched off and on, and a message committed before
-delivery would be lost to an adapter that panicked.
+delivery would be lost to an adapter that panicked. The bound keeps an announcer on another
+thread from growing the queue without limit while its presentation produces no frame.
 
 **Test.** `announcements_reach_the_live_region_value`, `a_repeated_announcement_changes_the_value`,
 `a_failed_delivery_keeps_the_announcement`, `an_announcer_queues_then_requests_a_frame`,
 `an_agent_neither_reads_nor_locates_the_announcer_nodes`,
-`the_agent_journal_holds_each_delivered_announcement`,
+`the_agent_journal_holds_each_delivered_announcement`, `a_full_queue_drops_the_oldest_message`,
+`a_message_longer_than_the_bound_is_refused`, `messages_accepted_during_a_delivery_outlive_its_commit`,
 `the_agent_journal_counts_what_it_no_longer_holds` in
 `tests/announce.rs`; `an_idle_presentation_speaks_an_announcement` in
 `crates/flui-runtime/tests/contracts/announce.rs`.

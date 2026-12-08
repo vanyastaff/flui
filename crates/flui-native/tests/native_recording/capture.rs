@@ -9,13 +9,13 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use flui_foundation::geometry::DevicePixelRatio;
+use flui_foundation::sync::CrossThreadMutex;
 use flui_native::input::assembly::{
     ContactRegistry, NativeClock, NativeContact, NativeReading, ReadingAction, ReadingTime, decode,
 };
 use flui_native::journal::capture::{CaptureGuard, CaptureSource, Captured, capture};
 use flui_platform::EventTime;
 use flui_platform::input::pointer::{PointerButton, PointerEvent, PointerKind};
-use parking_lot::Mutex;
 
 use super::codec::{Backend, NativeRecording, Row, Stream};
 use super::{RECORDINGS, recording};
@@ -337,7 +337,7 @@ pub fn a_captured_registry_journals_the_recording_it_replays() {
 /// long as that capture's guard lives; a stale guard does not uninstall a
 /// newer capture.
 pub fn a_registry_reports_to_its_own_capture_while_it_lives() {
-    let calls: Arc<Mutex<Vec<(u8, u32)>>> = Arc::default();
+    let calls: Arc<CrossThreadMutex<Vec<(u8, u32)>>> = Arc::default();
     let sink = |name: u8| {
         let calls = Arc::clone(&calls);
         move |source: CaptureSource, call: Captured<'_>| {
@@ -404,9 +404,9 @@ pub fn a_panicking_sink_ends_its_capture_and_leaves_the_registry_unchanged() {
 /// a call: the release ends the capture after that call, and the replacement
 /// takes only registries created after it.
 pub fn a_sink_may_release_or_replace_its_capture_from_inside_a_call() {
-    let held: Arc<Mutex<Option<CaptureGuard>>> = Arc::default();
-    let replacement: Arc<Mutex<Option<CaptureGuard>>> = Arc::default();
-    let calls: Arc<Mutex<Vec<(u8, u32)>>> = Arc::default();
+    let held: Arc<CrossThreadMutex<Option<CaptureGuard>>> = Arc::default();
+    let replacement: Arc<CrossThreadMutex<Option<CaptureGuard>>> = Arc::default();
+    let calls: Arc<CrossThreadMutex<Vec<(u8, u32)>>> = Arc::default();
     let (owner, swap, log) = (
         Arc::clone(&held),
         Arc::clone(&replacement),
@@ -446,7 +446,7 @@ struct Seen {
 }
 
 #[derive(Clone)]
-struct Shared(Arc<Mutex<Seen>>);
+struct Shared(Arc<CrossThreadMutex<Seen>>);
 
 impl LineSink for Shared {
     fn wants(&self) -> Forms {
@@ -480,7 +480,7 @@ pub fn a_line_capture_sends_each_stream_s_header_then_its_rows_in_the_forms_aske
             },
             Forms::default(),
         ] {
-            let shared = Shared(Arc::new(Mutex::new(Seen {
+            let shared = Shared(Arc::new(CrossThreadMutex::new(Seen {
                 wants,
                 ..Seen::default()
             })));

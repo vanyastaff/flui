@@ -187,7 +187,7 @@ fn deprecated_subtags_canonicalize_everywhere_a_locale_is_built() {
         let authored = Locale::try_new(old, None::<&str>).expect("legacy language");
         let parsed: Locale = old.parse().expect("legacy language tag");
         let preferred = Locale::try_new(current, None::<&str>).expect("preferred language");
-        let mut identities = std::collections::HashSet::new();
+        let mut identities = rustc_hash::FxHashSet::default();
         identities.insert(authored);
         assert!(identities.contains(&preferred));
         assert_eq!(parsed, preferred);

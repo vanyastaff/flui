@@ -172,8 +172,8 @@ mod host_events {
         time::Instant,
     };
 
+    use flui_foundation::sync::CrossThreadMutex;
     use flui_platform::{MemoryPressureLevel, SessionEndAnswer, SessionEndPhase, SystemNotice};
-    use parking_lot::Mutex;
     use windows::Win32::{
         Foundation::{CloseHandle, HANDLE, HWND, INVALID_HANDLE_VALUE, LPARAM, LRESULT, WPARAM},
         System::{
@@ -553,7 +553,7 @@ mod host_events {
     /// What the pool thread that waits on the low-memory event shares with the
     /// owner.
     struct LowMemoryShared {
-        watch: Mutex<MemoryWatch>,
+        watch: CrossThreadMutex<MemoryWatch>,
         /// The receiver's handle as an integer: only posted to.
         receiver: isize,
         /// Where the report goes: the owner thread's queue, and the owner's
@@ -608,7 +608,7 @@ mod host_events {
             // SAFETY: creating the event takes a plain enum value.
             let event = unsafe { CreateMemoryResourceNotification(LowMemoryResourceNotification)? };
             let shared = Box::new(LowMemoryShared {
-                watch: Mutex::new(MemoryWatch::armed()),
+                watch: CrossThreadMutex::new(MemoryWatch::armed()),
                 receiver: receiver.0 as isize,
                 queue,
                 identity,

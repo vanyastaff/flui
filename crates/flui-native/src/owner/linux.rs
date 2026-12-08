@@ -20,10 +20,11 @@ pub(crate) use session::{LinuxNotices, LinuxPreferences, PortalSlot, SessionLoop
 
 #[cfg(any(wayland_host, x11_host))]
 mod session {
+    use std::cell::RefCell;
+    use std::rc::Rc;
     use std::sync::{Arc, Weak};
 
     use flui_platform::{Brightness, SessionEndAnswer, SessionEndPhase, SystemNotice};
-    use parking_lot::Mutex;
 
     use crate::owner::sources::SystemPreferenceSource;
 
@@ -56,7 +57,7 @@ mod session {
     /// The portal's source as the loop and its windows reach it: weakly,
     /// since the loop starts it as it runs and stops it as it ends.
     #[derive(Clone, Default)]
-    pub(crate) struct PortalSlot(Arc<Mutex<Option<Weak<dyn LinuxPreferences>>>>);
+    pub(crate) struct PortalSlot(Rc<RefCell<Option<Weak<dyn LinuxPreferences>>>>);
 
     impl PortalSlot {
         /// The colour scheme the portal reports; light while it is not
@@ -69,12 +70,12 @@ mod session {
 
         /// The source, while the loop runs.
         pub(crate) fn source(&self) -> Option<Arc<dyn LinuxPreferences>> {
-            self.0.lock().as_ref().and_then(Weak::upgrade)
+            self.0.borrow().as_ref().and_then(Weak::upgrade)
         }
 
         /// The loop started `source`, or stopped it with `None`.
         pub(crate) fn set(&self, source: Option<&Arc<dyn LinuxPreferences>>) {
-            *self.0.lock() = source.map(Arc::downgrade);
+            *self.0.borrow_mut() = source.map(Arc::downgrade);
         }
     }
 }

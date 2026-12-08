@@ -16,6 +16,10 @@
 )]
 
 use std::any::Any;
+#[expect(
+    clippy::disallowed_types,
+    reason = "`RenderTable::with_column_widths` takes the std map its column indices are authored in"
+)]
 use std::collections::HashMap;
 use std::fmt::Debug;
 use std::rc::Rc;
@@ -2439,6 +2443,10 @@ impl RenderBox for AreaLeaf {
     }
 }
 
+#[expect(
+    clippy::disallowed_types,
+    reason = "`RenderTable::with_column_widths` takes the std map its column indices are authored in"
+)]
 fn column_widths(widths: [TrackSize; 3]) -> HashMap<usize, TrackSize> {
     widths.into_iter().enumerate().collect()
 }
