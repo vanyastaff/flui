@@ -299,12 +299,11 @@ fn a_window_that_closed_answers_gone() {
     assert_window_gone(&error, second_window);
 }
 
-/// A render object's `kind` is app code the read calls: its panic answers the request with
-/// `platform` before the panic continues on the owner thread, so the agent is not told
-/// the runtime is gone.
-#[test]
-fn a_render_object_that_panics_while_read_answers_platform_before_the_owner_resumes() {
-    use std::panic::{AssertUnwindSafe, catch_unwind};
+/// A runtime woken through `wake`, whose window shows a render object that panics when named
+/// while the returned flag is set, and the agent's window onto it.
+fn runtime_with_an_unnameable_render_object(
+    wake: Arc<dyn Fn() + Send + Sync>,
+) -> (UiRuntime, AgentWindow, Arc<AtomicBool>) {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -367,7 +366,7 @@ fn a_render_object_that_panics_while_read_answers_platform_before_the_owner_resu
     }
 
     let panics = Arc::new(AtomicBool::new(false));
-    let ui_runtime = UiRuntime::for_test();
+    let ui_runtime = new_runtime(wake).expect("runtime");
     ui_runtime
         .enter(|ui_runtime| {
             ui_runtime.attach_root_widget_to_for_test(
@@ -384,6 +383,17 @@ fn a_render_object_that_panics_while_read_answers_platform_before_the_owner_resu
         .expect("the ui_runtime hosts its primary presentation");
     let mut sink = ScriptedSink::always_presents();
     frame(&ui_runtime, &mut sink);
+    (ui_runtime, window, panics)
+}
+
+/// A render object's `kind` is app code the read calls: its panic answers the request with
+/// `platform` before the panic continues on the owner thread, so the agent is not told
+/// the runtime is gone.
+#[test]
+fn a_render_object_that_panics_while_read_answers_platform_before_the_owner_resumes() {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+
+    let (ui_runtime, window, panics) = runtime_with_an_unnameable_render_object(Arc::new(|| {}));
 
     panics.store(true, Ordering::SeqCst);
     let mut reply = ask(
@@ -406,6 +416,91 @@ fn a_render_object_that_panics_while_read_answers_platform_before_the_owner_resu
         failed.message
     );
     assert_eq!(failed.effect, None, "a read changes nothing");
+}
+
+/// A job's panic resumes after the owner is woken for the commands queued behind it, and a wake
+/// that fails does not replace it. With nothing queued the owner is not woken.
+#[test]
+fn an_agent_job_that_panics_wakes_the_owner_for_its_queued_tail_and_stays_first() {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+
+    for (queued_behind, wakes_expected) in [(true, 1), (false, 0)] {
+        let wakes = Arc::new(AtomicUsize::new(0));
+        let wake_fails = Arc::new(AtomicBool::new(false));
+        let (counted, failing) = (Arc::clone(&wakes), Arc::clone(&wake_fails));
+        let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+            counted.fetch_add(1, Ordering::SeqCst);
+            assert!(!failing.load(Ordering::SeqCst), "wake probe");
+        });
+        let (ui_runtime, window, panics) = runtime_with_an_unnameable_render_object(wake);
+        panics.store(true, Ordering::SeqCst);
+        let mut reply = ask(
+            &window,
+            InspectTarget::Render,
+            InspectParams::new(window_id(&ui_runtime)),
+        )
+        .expect("the inbox has room");
+        if queued_behind {
+            ui_runtime
+                .command_sender()
+                .send_assistive_focus(None)
+                .expect("the inbox has room");
+        }
+        wake_fails.store(true, Ordering::SeqCst);
+        let before = wakes.load(Ordering::SeqCst);
+
+        let unwound = catch_unwind(AssertUnwindSafe(|| ui_runtime.drain_commands()));
+        panics.store(false, Ordering::SeqCst);
+
+        let payload = unwound.expect_err("the job's panic continues on the owner");
+        assert_eq!(
+            flui_foundation::panic::payload_text(&*payload),
+            Some("a render object that cannot be named"),
+            "the job's panic, not the wake's (queued behind: {queued_behind})"
+        );
+        assert_eq!(
+            wakes.load(Ordering::SeqCst) - before,
+            wakes_expected,
+            "owner wakes (queued behind: {queued_behind})"
+        );
+        reply
+            .try_take()
+            .expect("the reply was answered before unwinding")
+            .expect_err("the panic is the answer");
+    }
+}
+
+/// An answer nobody waits for is traced by its code and element alone, never by its text: an
+/// agent that stopped waiting for a refused read leaves one event with the error's code.
+#[test]
+fn an_answer_nobody_waits_for_is_traced_by_code_alone() {
+    let (ui_runtime, window) = shown();
+    let mut params = InspectParams::new(window_id(&ui_runtime));
+    params.root = Some("r999999".to_owned());
+    let asked = ask(&window, InspectTarget::Render, params).expect("the inbox has room");
+    drop(asked);
+    let (_report, log) = flui_testing::log_capture::capture(|| ui_runtime.drain_commands());
+
+    let traced: Vec<_> = log
+        .records()
+        .iter()
+        .filter(|record| record.message.contains("reply nobody waits for"))
+        .collect();
+    assert_eq!(traced.len(), 1, "one event: {log:?}");
+    let record = traced[0];
+    assert!(
+        record
+            .field("code")
+            .is_some_and(|code| code.contains("gone")),
+        "the error's code is traced: {record:?}"
+    );
+    assert!(
+        record
+            .fields
+            .iter()
+            .all(|(_, value)| !value.contains("r999999")),
+        "the answer's text stays out of the log: {record:?}"
+    );
 }
 
 fn park_layers(

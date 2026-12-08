@@ -73,10 +73,11 @@ setup = 'build-hot-reload-fixture'
 # so CI checks them on Linux only), the generated projects and facade
 # consumers in `nested-cargo` (a native `cargo` with its own feature graph:
 # host-specific). Everything else selects the groups, never the filters.
-# CI's `test` job runs `-E 'not (group(nested-cargo) | group(trybuild))'`,
-# its `test-nested` job `-E 'group(nested-cargo)'` and its `test-trybuild`
-# job `-E 'group(trybuild)'`: complements by construction, so no test runs
-# twice or not at all. `test-trybuild` runs the trybuild group in three
+# CI's `test` job runs `-E 'not (group(nested-cargo) | group(trybuild) | binary(perf))'`,
+# its `test-nested` job `-E 'group(nested-cargo)'`, its `test-trybuild` job
+# `-E 'group(trybuild)'` and `perf.yml` (on request) `-E 'binary(perf)'`: complements by
+# construction, so no test runs twice, and on main none is left out (a pull request leaves out
+# the driver's `x11_desktop::` cases). `test-trybuild` runs the trybuild group in three
 # shards, whose binaries the job's matrix in .github/workflows/ci.yml lists;
 # together they must equal the group's filter, so a suite added here goes
 # into one shard there. `test-nested` builds only the packages its filter
@@ -170,16 +171,6 @@ filter = '(binary_id(flui-cli::cli_it) & test(/^cli_create::generated_/)) | (bin
 slow-timeout = { period = "300s", terminate-after = 4 }
 priority = 100
 test-group = 'nested-cargo'
-
-# The slowest in-process test: 64 proptest cases of 120 seams, each seam
-# forking the `motion_trace` fixture 12 times, and a fork replays the whole
-# command log (quadratic in the trace). Measured on 4 cores: 37 s at
-# opt-level 1, 130 s at the opt-level 0 CI's `test` job builds with. It sets
-# the run's floor, so it starts with the nested builds.
-[[profile.default.overrides]]
-filter = 'binary_id(flui-animation::animation_it) & test(=retarget::repeated_interruption_keeps_position_and_velocity_continuous)'
-slow-timeout = { period = "180s", terminate-after = 4 }
-priority = 100
 
 # The X11 lane's desktop tests build the scenario app (`Launch::cargo_example`, a cargo build of
 # the example's own feature set) in whichever runs first, the others waiting on cargo's lock, and

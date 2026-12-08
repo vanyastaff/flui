@@ -31,7 +31,7 @@ use super::window::{TestWindow, WindowStorage};
 use crate::FrameReport;
 use crate::drop_ledger::DropLedger;
 use crate::host::{HeadlessDevAgent, HeadlessHost, KitStorage};
-use crate::storage::MemoryStorage;
+use flui_platform::testing::MemoryStorage;
 
 /// One frame at 60 Hz: what a tester's `pump` advances, and the frame period the host's loop
 /// paces a cause that re-arms at one instant by.

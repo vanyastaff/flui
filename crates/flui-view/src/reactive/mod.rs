@@ -694,6 +694,11 @@ impl Reactive {
     }
 
     fn forget_element_reads(inner: &mut Inner, element: ElementId) {
+        // `HashMap::remove` hashes its key even on an empty table; a graph no
+        // element reads pays this branch instead (ADR-0085 §5).
+        if inner.element_reads.is_empty() {
+            return;
+        }
         let Some(reads) = inner.element_reads.remove(&element) else {
             return;
         };
@@ -732,6 +737,10 @@ impl Reactive {
                 return;
             }
             Self::forget_element_reads(&mut inner, element);
+            if inner.owned_by_element.is_empty() {
+                // No element owns a slot: skip the hashing removal below.
+                return;
+            }
             // An element that owns no slot releases no value, so no destructor
             // can ask for a new owned slot while it is retiring.
             let Some(owned) = inner.owned_by_element.remove(&element) else {

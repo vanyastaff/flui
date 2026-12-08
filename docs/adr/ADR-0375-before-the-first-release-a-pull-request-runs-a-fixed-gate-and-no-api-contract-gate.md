@@ -15,8 +15,8 @@
 - **Superseded-by:** [ADR-0376](ADR-0376-ci-decides-its-lane-in-the-workflow-and-a-pull-request-names-no-expectations.md)
   for the Confirmation only: the `ci` job's rule is a shell step, not `cargo xtask ci-verify`.
   [ADR-0396](ADR-0396-a-perf-scenario-is-one-workload-every-instrument-measures-and-its-costs-are-a-file-beside-it.md)
-  for the Consequences only for a perf count: a count a pull request moves fails that pull
-  request's `test` job, which holds the baseline files; `perf-gates` stays in `FULL_JOBS`.
+  for the Consequences only for a perf count: no pull request or push to `main` runs the perf
+  scenarios, and `perf.yml` holds the baseline files on request; `perf-gates` leaves `FULL_JOBS`.
 - **Related:** [ADR-0371](ADR-0371-before-the-first-release-no-xtask-gate-holds-a-rule-about-the-sources.md)
   (the source gates, removed by the same reasoning).
 
@@ -61,7 +61,7 @@ that found nothing `clippy` and `test` did not.
 
 A pull request that compiles anything runs `checks`, `plan`, `deps`, `clippy` and `test`
 (`HEAVY_JOBS` is `clippy` and `test`). `plan` decides the lane alone: it has no output that asks
-for a job. `test-trybuild`, `size`, `miri`, `perf-gates` and `test-without-agent` are `FULL_JOBS`,
+for a job. `test-trybuild`, `size`, `miri` and `test-without-agent` are `FULL_JOBS`,
 run by main, the merge queue and a manual run. `feature-scope` is removed; main's
 `feature-matrix` runs every package's features, and its `cargo hack clippy` lines with
 `-p <crate>` run a crate's features locally.
@@ -83,8 +83,9 @@ readers of "Before a merge" check a change against them.
   what it adds or removes, and the readers have to see it.
 - Bad, because a public signature can name an upstream type ADR-0089 §2 forbids, or a new
   `Send`/`Sync` position can appear, and nothing fails.
-- Bad, because a trybuild expectation, a size, a miri finding or a perf count a pull request moves
-  fails main after the merge, as `feature-matrix` and `doc-test` already did.
+- Bad, because a trybuild expectation, a size or a miri finding a pull request moves fails main
+  after the merge, as `feature-matrix` and `doc-test` already did, and a perf count it moves fails
+  nothing until someone runs `perf.yml`.
 - Neutral, because the first release brings the question back: a published API needs a contract,
   and that is a new record.
 
