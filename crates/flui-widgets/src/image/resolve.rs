@@ -101,6 +101,15 @@ enum Failed {
     Step((u32, u32)),
 }
 
+/// A load the check is to start.
+#[derive(Debug, Clone, Copy)]
+enum Due {
+    /// The first of its generation, before the source's size is known.
+    First,
+    /// An upgrade to this size.
+    Upgrade((u32, u32)),
+}
+
 /// One owner for what the widget shows and what it may still publish.
 #[derive(Debug, Default)]
 struct Resolution {
@@ -128,13 +137,13 @@ impl Resolution {
 
     /// Whether a load is due for `wanted`, and the size it keeps when the
     /// source's size is known.
-    fn due(&self, wanted: DisplaySize) -> Option<Option<(u32, u32)>> {
+    fn due(&self, wanted: DisplaySize) -> Option<Due> {
         let covers = |held: (u32, u32), need: (u32, u32)| held.0 >= need.0 && held.1 >= need.1;
         let Some(shown) = self.current() else {
             // Nothing of this generation yet: the first load, unless it
             // failed or one is in flight for the same size.
             let asked = self.loading.is_some_and(|loading| loading.wanted == wanted);
-            return (self.failed.is_none() && !asked).then_some(None);
+            return (self.failed.is_none() && !asked).then_some(Due::First);
         };
         let need = wanted.decode_size(shown.source_size);
         let held = (shown.pixels.width(), shown.pixels.height());
@@ -143,7 +152,7 @@ impl Resolution {
             .loading
             .and_then(|loading| loading.size)
             .is_some_and(|size| covers(size, need));
-        (!covers(held, need) && !refused && !asked).then_some(Some(need))
+        (!covers(held, need) && !refused && !asked).then_some(Due::Upgrade(need))
     }
 
     /// Ends the load `ticket` names, if it is still the one in flight.
@@ -542,7 +551,11 @@ impl Core {
             let resolution = this.resolution.borrow();
             (resolution.generation, resolution.due(wanted))
         };
-        if let Some(size) = due {
+        if let Some(due) = due {
+            let size = match due {
+                Due::First => None,
+                Due::Upgrade(size) => Some(size),
+            };
             Self::load(this, &provider, generation, wanted, size);
         }
     }

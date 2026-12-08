@@ -4,6 +4,8 @@
 //! once more, one that shrinks loads nothing, and a failed or short answer is not asked again.
 
 use std::cell::{Cell, RefCell};
+use std::future::Future;
+use std::pin::Pin;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -20,6 +22,13 @@ use flui_view::environment::{MediaQuery, MediaQueryData};
 use flui_widgets::{
     Image, ImageCacheKey, ImageProvider, ImageProviderError, ImageServices, MemoryImage,
 };
+
+/// What a provider's load answers.
+type Answer =
+    Pin<Box<dyn Future<Output = Result<DecodedImage, ImageProviderError>> + Send + 'static>>;
+
+/// A placement case: its name, the image it builds over a source, and the pixels it keeps.
+type Placed = (&'static str, fn(SizedSource) -> Image, (u32, u32));
 
 /// The source size every case decodes.
 const SOURCE: (u32, u32) = (400, 300);
@@ -102,17 +111,7 @@ impl ImageProvider for CountedMemory {
         self.inner.resolve()
     }
 
-    fn resolve_async(
-        &self,
-        services: &ImageServices,
-        request: &ImageRequest,
-    ) -> std::pin::Pin<
-        Box<
-            dyn std::future::Future<Output = Result<DecodedImage, ImageProviderError>>
-                + Send
-                + 'static,
-        >,
-    > {
+    fn resolve_async(&self, services: &ImageServices, request: &ImageRequest) -> Answer {
         self.asked
             .loads
             .borrow_mut()
@@ -133,7 +132,8 @@ impl ImageProvider for CountedMemory {
 }
 
 /// A source of `source` pixels that answers each load at once with pixels of the size it asks
-/// for, or with what `answer` says for the load of that index.
+/// for, or, from the indexes `fails_from` and `short_from` name, with a failure or a size of
+/// their own.
 #[derive(Debug, Clone)]
 struct SizedSource {
     key: &'static str,
@@ -141,8 +141,15 @@ struct SizedSource {
     asked: Rc<Asked>,
     /// The index of the first load that fails, and of every one after it.
     fails_from: Rc<Cell<usize>>,
-    /// The size every load from that index answers, in place of the one asked.
-    short_from: Rc<Cell<Option<(usize, (u32, u32))>>>,
+    /// The loads that answer a size of their own in place of the one asked.
+    short_from: Rc<Cell<Option<Short>>>,
+}
+
+/// Loads from index `from` on answer `size`, whatever they asked for.
+#[derive(Debug, Clone, Copy)]
+struct Short {
+    from: usize,
+    size: (u32, u32),
 }
 
 impl SizedSource {
@@ -164,17 +171,7 @@ impl ImageProvider for SizedSource {
         })
     }
 
-    fn resolve_async(
-        &self,
-        _services: &ImageServices,
-        request: &ImageRequest,
-    ) -> std::pin::Pin<
-        Box<
-            dyn std::future::Future<Output = Result<DecodedImage, ImageProviderError>>
-                + Send
-                + 'static,
-        >,
-    > {
+    fn resolve_async(&self, _services: &ImageServices, request: &ImageRequest) -> Answer {
         let index = self.asked.loads.borrow().len();
         let mut size = request.decode_size(self.source);
         self.asked.loads.borrow_mut().push(size);
@@ -185,7 +182,7 @@ impl ImageProvider for SizedSource {
                 },
             )));
         }
-        if let Some((from, short)) = self.short_from.get()
+        if let Some(Short { from, size: short }) = self.short_from.get()
             && index >= from
         {
             size = short;
@@ -309,7 +306,7 @@ fn a_large_memory_image_in_a_small_box_keeps_the_step_and_lays_out_as_its_source
 #[test]
 fn each_placement_asks_for_the_pixels_it_draws() {
     let contain = Image::new;
-    let cases: [(&str, fn(SizedSource) -> Image, (u32, u32)); 8] = [
+    let cases: [Placed; 8] = [
         ("contain", contain, (100, 75)),
         (
             "cover",
@@ -473,7 +470,10 @@ fn a_failed_upgrade_keeps_the_pixels_and_is_not_asked_again() {
 #[test]
 fn an_answer_smaller_than_the_pixels_shown_does_not_replace_them() {
     let source = SizedSource::new("short", SOURCE);
-    source.short_from.set(Some((1, (50, 37))));
+    source.short_from.set(Some(Short {
+        from: 1,
+        size: (50, 37),
+    }));
     let asked = Rc::clone(&source.asked);
     let mut t = Tester::mount_in(boxed(50.0, Image::new(source.clone())), window(2.0));
     t.settle();
