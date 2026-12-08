@@ -2774,6 +2774,7 @@ dependencies = [
  "flui-view",
  "flui-widgets",
  "futures-core",
+ "image",
  "parking_lot",
  "proptest",
  "rustc-hash 2.1.3",

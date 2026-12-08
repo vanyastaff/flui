@@ -671,3 +671,73 @@ fn answer(
         }
     })
 }
+
+#[cfg(test)]
+mod tests {
+    //! The publish rules of [`Resolution`], which a widget test reaches only through a
+    //! provider's answer: a load the widget cancelled never answers, so the generation guard
+    //! is pinned here.
+
+    use flui_painting::paint::{DecodedImage, Image};
+
+    use super::{Failed, Resolution};
+
+    fn decoded(width: u32, height: u32) -> DecodedImage {
+        DecodedImage {
+            pixels: Image::from_rgba8(width, height, vec![255; (width * height * 4) as usize]),
+            source_size: (400, 300),
+        }
+    }
+
+    fn shown(resolution: &Resolution) -> Option<(u32, u32)> {
+        resolution
+            .shown
+            .as_ref()
+            .map(|shown| (shown.decoded.pixels.width(), shown.decoded.pixels.height()))
+    }
+
+    #[test]
+    fn a_late_answer_of_an_older_generation_is_dropped() {
+        let mut resolution = Resolution::default();
+        let old = resolution.generation;
+        let _replaced = resolution.next_generation(false);
+        assert!(resolution.publish(resolution.generation, None, decoded(8, 4)));
+        assert!(!resolution.publish(old, None, decoded(30, 20)));
+        assert_eq!(shown(&resolution), Some((8, 4)));
+        assert!(!resolution.fail(old, Some((60, 40))));
+        assert_eq!(resolution.failed, None, "an old failure records nothing");
+    }
+
+    #[test]
+    fn an_answer_shows_only_when_larger_than_its_generation_shows() {
+        let mut resolution = Resolution::default();
+        let generation = resolution.generation;
+        assert!(resolution.publish(generation, None, decoded(100, 75)));
+        assert!(!resolution.publish(generation, Some((50, 37)), decoded(50, 37)));
+        assert!(
+            resolution.publish(generation, Some((100, 107)), decoded(100, 107)),
+            "larger on one axis"
+        );
+        assert_eq!(shown(&resolution), Some((100, 107)));
+        assert_eq!(resolution.failed, None);
+    }
+
+    #[test]
+    fn a_gapless_generation_shows_its_first_answer_whatever_its_size() {
+        let mut resolution = Resolution::default();
+        assert!(resolution.publish(resolution.generation, None, decoded(100, 75)));
+        let _kept = resolution.next_generation(true);
+        assert_eq!(shown(&resolution), Some((100, 75)), "the old pixels hold");
+        assert!(resolution.publish(resolution.generation, None, decoded(20, 10)));
+        assert_eq!(shown(&resolution), Some((20, 10)));
+    }
+
+    #[test]
+    fn an_answer_short_of_its_step_records_the_step() {
+        let mut resolution = Resolution::default();
+        let generation = resolution.generation;
+        assert!(resolution.publish(generation, None, decoded(100, 75)));
+        assert!(resolution.publish(generation, Some((337, 253)), decoded(200, 150)));
+        assert_eq!(resolution.failed, Some(Failed::Step((337, 253))));
+    }
+}

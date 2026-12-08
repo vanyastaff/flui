@@ -86,6 +86,8 @@ criterion = { workspace = true }
 flui-animation = { workspace = true, features = ["diagnostics"] }
 tracing-subscriber = { workspace = true }
 static_assertions = { workspace = true }
+# Encodes the sources an `Image` test decodes at the size its layout shows.
+image = { workspace = true }
 # Integration tests record what callbacks saw in shared logs.
 parking_lot = { workspace = true }
 # Integration tests drive the real layout pipeline through the render harness, and
