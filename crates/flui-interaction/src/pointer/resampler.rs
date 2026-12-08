@@ -53,13 +53,12 @@
 //! let _has_pending = resampler.has_pending_events();
 //! ```
 
-use std::{collections::VecDeque, sync::Arc};
+use std::{cell::RefCell, collections::VecDeque, rc::Rc};
 
 use web_time::{Duration, Instant};
 
 use flui_foundation::geometry::{Offset, Point};
 use flui_platform::EventTime;
-use parking_lot::Mutex;
 use smallvec::SmallVec;
 
 use crate::{
@@ -123,17 +122,15 @@ struct Anchor {
 /// Maintains a queue of pointer events and generates resampled events
 /// at caller-determined frequencies for smoother gesture recognition.
 ///
-/// # Thread Safety
+/// # Owner thread
 ///
-/// A cheap shared handle (`Arc<Mutex<_>>`): clones address the same
-/// queue, so the owner can sample while user callbacks re-enter it. No
-/// lock is held while a callback runs.
-/// Prepared events are consumed once across handles. Concurrent drivers run
-/// their callbacks on their own threads without a callback-completion ordering
-/// guarantee; ordered UI observation requires synchronous owner driving.
+/// A cheap shared handle (`Rc<RefCell<_>>`) that stays on the owner thread
+/// (ADR-0323 §5): clones address the same queue, so the owner can sample while
+/// user callbacks re-enter it. No borrow is held while a callback runs.
+/// Prepared events are consumed once across handles.
 #[derive(Debug, Clone)]
 pub struct PointerEventResampler {
-    inner: Arc<Mutex<ResamplerInner>>,
+    inner: Rc<RefCell<ResamplerInner>>,
 }
 
 #[derive(Debug)]
@@ -164,19 +161,19 @@ struct ResamplerInner {
     event_clock_base: Option<Instant>,
 }
 
-type OutputBatch = Arc<Mutex<VecDeque<PointerEvent>>>;
+type OutputBatch = Rc<RefCell<VecDeque<PointerEvent>>>;
 
 /// One frozen output prefix. Nested drivers can consume its shared debt, but
 /// newly prepared batches never join this prefix after its admission.
 pub(crate) struct PreparedEvents {
     batches: SmallVec<[OutputBatch; 4]>,
-    owner: Arc<Mutex<ResamplerInner>>,
+    owner: Rc<RefCell<ResamplerInner>>,
 }
 
 impl Drop for PreparedEvents {
     fn drop(&mut self) {
         self.batches.clear();
-        self.owner.lock().reclaim_output();
+        self.owner.borrow_mut().reclaim_output();
     }
 }
 
@@ -187,7 +184,7 @@ impl PreparedEvents {
     pub(crate) fn deliveries(&self) -> impl Iterator<Item = PointerEvent> + '_ {
         self.batches
             .iter()
-            .flat_map(|batch| std::iter::from_fn(move || batch.lock().pop_front()))
+            .flat_map(|batch| std::iter::from_fn(move || batch.borrow_mut().pop_front()))
     }
 }
 
@@ -240,22 +237,23 @@ fn is_sequence_boundary(event: &PointerEvent) -> bool {
 impl ResamplerInner {
     fn cancel_output(&mut self) {
         for batch in self.pending_output.drain(..) {
-            batch.lock().clear();
+            batch.borrow_mut().clear();
         }
     }
 
     fn reclaim_output(&mut self) {
-        self.pending_output.retain(|batch| !batch.lock().is_empty());
+        self.pending_output
+            .retain(|batch| !batch.borrow_mut().is_empty());
         let idle = self
             .output_pool
             .iter()
             .enumerate()
-            .filter(|(_, batch)| Arc::strong_count(batch) == 1)
-            .max_by_key(|(_, batch)| batch.lock().capacity())
+            .filter(|(_, batch)| Rc::strong_count(batch) == 1)
+            .max_by_key(|(_, batch)| batch.borrow_mut().capacity())
             .map(|(index, _)| index);
         let mut index = 0;
         self.output_pool.retain(|batch| {
-            let keep = Some(index) == idle || Arc::strong_count(batch) != 1;
+            let keep = Some(index) == idle || Rc::strong_count(batch) != 1;
             index += 1;
             keep
         });
@@ -263,17 +261,18 @@ impl ResamplerInner {
 
     fn reserve_output(&mut self, capacity: usize) -> usize {
         self.reclaim_output();
-        // The pool's sole Arc cannot acquire another owner without this inner
+        // The pool's sole Rc cannot acquire another owner without this inner
         // lock. In particular, an empty but still frozen prefix is not reusable.
         let index = self
             .output_pool
             .iter()
-            .position(|batch| Arc::strong_count(batch) == 1)
+            .position(|batch| Rc::strong_count(batch) == 1)
             .unwrap_or_else(|| {
-                self.output_pool.push(Arc::new(Mutex::new(VecDeque::new())));
+                self.output_pool
+                    .push(Rc::new(RefCell::new(VecDeque::new())));
                 self.output_pool.len() - 1
             });
-        self.output_pool[index].lock().reserve(capacity);
+        self.output_pool[index].borrow_mut().reserve(capacity);
         self.pending_output.reserve(1);
         index
     }
@@ -281,18 +280,18 @@ impl ResamplerInner {
     fn prepared_events(
         &mut self,
         emitted: SmallVec<[PointerEvent; 4]>,
-        owner: &Arc<Mutex<Self>>,
+        owner: &Rc<RefCell<Self>>,
     ) -> PreparedEvents {
         self.reclaim_output();
         if !emitted.is_empty() {
             let index = self.reserve_output(emitted.len());
             let batch = &self.output_pool[index];
-            batch.lock().extend(emitted);
-            self.pending_output.push_back(Arc::clone(batch));
+            batch.borrow_mut().extend(emitted);
+            self.pending_output.push_back(Rc::clone(batch));
         }
         PreparedEvents {
             batches: self.pending_output.iter().cloned().collect(),
-            owner: Arc::clone(owner),
+            owner: Rc::clone(owner),
         }
     }
 
@@ -426,11 +425,11 @@ impl PointerEventResampler {
     /// Creates a new resampler for the given pointer ID
     pub fn new(pointer_id: PointerId) -> Self {
         Self {
-            inner: Arc::new(Mutex::new(ResamplerInner {
+            inner: Rc::new(RefCell::new(ResamplerInner {
                 pointer_id,
                 event_queue: VecDeque::new(),
                 pending_output: VecDeque::new(),
-                output_pool: vec![Arc::new(Mutex::new(VecDeque::new()))],
+                output_pool: vec![Rc::new(RefCell::new(VecDeque::new()))],
                 is_down: false,
                 is_tracked: false,
                 anchor: None,
@@ -451,7 +450,7 @@ impl PointerEventResampler {
     /// source events, including hover and a queued Leave; no separate tracking
     /// call is required when feeding the standalone queue.
     pub fn start_tracking(&self) {
-        let mut inner = self.inner.lock();
+        let mut inner = self.inner.borrow_mut();
         inner.is_down = true;
         inner.is_tracked = true;
     }
@@ -472,7 +471,7 @@ impl PointerEventResampler {
         // Derive the stamp, install the clock base and enqueue under one lock:
         // a `stop` from another handle in between would clear the base an
         // `EventTime` stamp relies on.
-        let mut inner = self.inner.lock();
+        let mut inner = self.inner.borrow_mut();
         let stamp = match event_nanos(&event)
             .and_then(|nanos| Some((nanos, arrival.checked_sub(Duration::from_nanos(nanos))?)))
         {
@@ -498,7 +497,10 @@ impl PointerEventResampler {
     /// clocks). A timestamp earlier than one already queued is raised to it,
     /// so arrival order is kept.
     pub fn add_event_at(&self, event: PointerEvent, timestamp: Instant) {
-        let overflow = self.inner.lock().enqueue(event, Stamp::Explicit(timestamp));
+        let overflow = self
+            .inner
+            .borrow_mut()
+            .enqueue(event, Stamp::Explicit(timestamp));
         report_boundary_overflow(overflow);
     }
 
@@ -549,7 +551,7 @@ impl PointerEventResampler {
 
     fn prepare_sample(&self, sample_time: Instant) -> PreparedEvents {
         {
-            let mut inner = self.inner.lock();
+            let mut inner = self.inner.borrow_mut();
 
             // Admission state does not revoke accepted source delivery.
             if inner.event_queue.is_empty() {
@@ -643,7 +645,7 @@ impl PointerEventResampler {
         mut callback: impl FnMut(PointerEvent),
     ) {
         let emitted = {
-            let mut inner = self.inner.lock();
+            let mut inner = self.inner.borrow_mut();
             let mut emitted = SmallVec::new();
             while inner.event_queue.front().is_some_and(|buffered| {
                 event_nanos(&buffered.event).is_some_and(|time| time <= boundary.as_nanos())
@@ -665,7 +667,7 @@ impl PointerEventResampler {
     /// Commit the accepted measured prefix without advancing frame sampling or
     /// ending the contact. The binding freezes all prefixes before dispatch.
     pub(crate) fn prepare_pending_events(&self) -> PreparedEvents {
-        let mut inner = self.inner.lock();
+        let mut inner = self.inner.borrow_mut();
         let mut emitted = SmallVec::new();
         while let Some(buffered) = inner.event_queue.pop_front() {
             let at = inner.timestamp(buffered.stamp);
@@ -684,7 +686,7 @@ impl PointerEventResampler {
         F: FnMut(PointerEvent),
     {
         let emitted = {
-            let mut inner = self.inner.lock();
+            let mut inner = self.inner.borrow_mut();
             let mut emitted = SmallVec::new();
             while let Some(buffered) = inner.event_queue.pop_front() {
                 let at = inner.timestamp(buffered.stamp);
@@ -711,7 +713,7 @@ impl PointerEventResampler {
     ///
     /// This describes admission, not which events callbacks have observed.
     pub fn is_down(&self) -> bool {
-        self.inner.lock().is_down
+        self.inner.borrow_mut().is_down
     }
 
     /// Whether the latest admitted Down/start-tracking has not been followed by Leave/stop.
@@ -719,7 +721,7 @@ impl PointerEventResampler {
     /// This admission query does not gate delivery of accepted events. A queued
     /// Leave can make it false while its earlier events still await sampling.
     pub fn is_tracked(&self) -> bool {
-        self.inner.lock().is_tracked
+        self.inner.borrow_mut().is_tracked
     }
 
     /// Whether source events or previously prepared output remain deliverable.
@@ -731,31 +733,31 @@ impl PointerEventResampler {
     #[inline]
     #[must_use]
     pub fn pending_event_count(&self) -> usize {
-        let inner = self.inner.lock();
+        let inner = self.inner.borrow_mut();
         inner.event_queue.len()
             + inner
                 .pending_output
                 .iter()
-                .map(|batch| batch.lock().len())
+                .map(|batch| batch.borrow_mut().len())
                 .sum::<usize>()
     }
 
     /// Returns the pointer ID this resampler tracks
     pub fn pointer_id(&self) -> PointerId {
-        self.inner.lock().pointer_id
+        self.inner.borrow_mut().pointer_id
     }
 
     /// Withdraw already-prepared contact output after its owning sequence is
     /// detached. Source events remain available for terminal flushing.
     pub(crate) fn cancel_prepared_events(&self) {
-        self.inner.lock().cancel_output();
+        self.inner.borrow_mut().cancel_output();
     }
 
     /// Cancel all source events and not-yet-consumed output, including a frozen
     /// prefix currently being driven. A packet already passed to a callback
     /// remains consumed. Events admitted after clear belong to a later prefix.
     pub fn clear(&self) {
-        let mut inner = self.inner.lock();
+        let mut inner = self.inner.borrow_mut();
         inner.event_queue.clear();
         inner.cancel_output();
         inner.anchor = None;

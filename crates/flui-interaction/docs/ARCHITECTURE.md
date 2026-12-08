@@ -39,7 +39,7 @@ them. Compile-time assertions in `src/lib.rs` cover only those data types.
 | Arena slots | `RefCell<BTreeMap<..>>` in the one `Rc` every arena handle shares, and per-slot `RefCell` | exact owner-local slot transactions; callbacks and user destruction run after releasing borrows |
 | Recognizer state | `Cell` / `RefCell` behind `Rc` identity | synchronous owner-local mutation; callback configuration is immutable |
 | Pointer router / interaction lane | `Rc` + `RefCell` | explicitly owner-local executable callbacks |
-| Pointer resampler | `Arc<parking_lot::Mutex<ResamplerInner>>` and shared output batches | source pressure coalescing and frozen delivery prefixes; no lock crosses a callback |
+| Pointer resampler | `Rc<RefCell<ResamplerInner>>` and shared output batches, owner thread only (ADR-0323 §5) | source pressure coalescing and frozen delivery prefixes; no borrow crosses a callback |
 | Focus manager | `Rc` + `RefCell` / `Cell`, one per presentation; its listener ledgers are the foundation channels (`ChangeNotifier` per node, `Notifier<FocusChange>` for the manager) | owner-local focus tree; membership, snapshot delivery and withdrawal are the channels' |
 
 Negative compiler fixtures reject transfer of executable recognizers, builders
