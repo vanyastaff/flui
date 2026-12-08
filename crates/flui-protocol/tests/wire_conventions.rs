@@ -39,6 +39,39 @@ fn has_property(definition: &Value, name: &str) -> bool {
     definition["properties"].get(name).is_some()
 }
 
+/// Whether `definition` has the property at `path`, a dotted path of property names, following
+/// each property's `$ref`.
+fn has_property_at(schema: &Value, definition: &Value, path: &str) -> bool {
+    let mut current = definition;
+    for name in path.split('.') {
+        let Some(next) = current["properties"].get(name) else {
+            return false;
+        };
+        current = resolve(schema, next);
+    }
+    true
+}
+
+/// The paths of the properties of `definition` that bound how much an answer carries
+/// (`max_nodes`, `max_matches`, `max_entries`), through nested definitions.
+fn bounds_in(schema: &Value, definition: &Value, at: &str, found: &mut Vec<String>) {
+    let Some(properties) = definition["properties"].as_object() else {
+        return;
+    };
+    for (name, property) in properties {
+        let path = if at.is_empty() {
+            name.clone()
+        } else {
+            format!("{at}.{name}")
+        };
+        if ["max_nodes", "max_matches", "max_entries"].contains(&name.as_str()) {
+            found.push(path);
+        } else if path.matches('.').count() < 3 {
+            bounds_in(schema, resolve(schema, property), &path, found);
+        }
+    }
+}
+
 /// Every property name and every enumerated string of the schema, with where it is.
 fn names(schema: &Value) -> Vec<(String, String)> {
     fn walk(value: &Value, path: &str, out: &mut Vec<(String, String)>) {
@@ -174,7 +207,8 @@ fn a_duration_or_a_time_names_its_unit() {
 
 /// How a read says what it can leave out, or why it is fixed in size (ADR-0403 §4).
 enum Bound {
-    /// A `max_…` parameter the read takes.
+    /// A `max_…` parameter the read takes, as a path of property names from its parameters
+    /// (`query.max_nodes` for a bound inside a nested query).
     Parameter(&'static str),
     /// The answer does not grow with the application's state.
     FixedSize,
@@ -215,7 +249,7 @@ fn every_read_names_its_bound_or_is_fixed_size() {
         ("window.placement", FixedSize),
         ("window.rendered_screenshot", FixedSize),
         ("window.screenshot", FixedSize),
-        ("window.snapshot", FixedSize),
+        ("window.snapshot", Parameter("query.max_nodes")),
     ];
     let schema = schema();
     for row in METHODS
@@ -226,9 +260,18 @@ fn every_read_names_its_bound_or_is_fixed_size() {
             .iter()
             .find(|(name, _)| *name == row.name)
             .unwrap_or_else(|| panic!("`{}` is a read and names no bound", row.name));
+        if matches!(bound, Bound::FixedSize) {
+            let mut taken = Vec::new();
+            bounds_in(&schema, params_of(&schema, row.name), "", &mut taken);
+            assert!(
+                taken.is_empty(),
+                "`{}` is listed fixed in size, and its parameters take {taken:?}",
+                row.name
+            );
+        }
         if let Bound::Parameter(field) = bound {
             assert!(
-                has_property(params_of(&schema, row.name), field),
+                has_property_at(&schema, params_of(&schema, row.name), field),
                 "`{}` names the bound `{field}`, which its parameters lack",
                 row.name
             );
@@ -275,4 +318,26 @@ fn every_event_is_named_for_a_group_of_the_table() {
         assert!(!seen.contains(&name), "`{name}` is listed twice");
         seen.push(name);
     }
+}
+
+/// `Event` has one variant for each `EventName`, tagged with that name: a variant without a name
+/// or a name without a variant is a line of this table.
+#[test]
+fn every_event_name_has_a_variant_tagged_with_it() {
+    let schema = schema();
+    let variants = schema["$defs"]["Event"]["oneOf"]
+        .as_array()
+        .expect("`Event` is a tagged union");
+    let mut tags: Vec<&str> = variants
+        .iter()
+        .map(|variant| {
+            variant["properties"]["event"]["const"]
+                .as_str()
+                .expect("a variant of `Event` is tagged by a constant `event`")
+        })
+        .collect();
+    let mut names: Vec<&str> = EventName::ALL.iter().map(|event| event.name()).collect();
+    tags.sort_unstable();
+    names.sort_unstable();
+    assert_eq!(tags, names);
 }

@@ -751,7 +751,7 @@ shipped server have it until the record named in "Context" decides it.
 - Good, because a model's tool list will read as the wire does, and the CLI, the kit and a
   trace spell a method one way.
 - Good, because the reads of §6 cost the runtime no state and a release binary no code.
-- Bad, because 20 names, 8 event names, 4 `Tester` verbs and a tier's name change at once:
+- Bad, because 20 names, 9 event names, 4 `Tester` verbs and a tier's name change at once:
   several hundred mentions across `crates/` and `docs/`, most of them in `flui-protocol`,
   `flui-cli`, `flui-runtime` and `flui-driver`, the schema's next golden and the golden trace.
 - Bad, because an app that speaks 0.42 refuses every older client, and a `flui` tool older than
@@ -787,9 +787,11 @@ Two changes build this record: the names, events and conventions with protocol 0
 | What a break lists as removed or respelled is gone from its version's schema | `nothing_a_break_removed_is_in_its_schema`, over every entry of `BREAKING` and its golden: a listed path or old name still present fails, so a field left in place is not passed by the entry that permits its removal |
 | Every wire name is lower snake case | `every_wire_name_is_lower_snake_case`, over the schema's property names and enumerated strings; `every_vocabulary_enum_is_spelled_as_it_is_named` |
 | A duration or a time names its unit | `a_duration_or_a_time_names_its_unit`, over the schema: a numeric property named for a time word ends `_s`, `_ms`, `_us` or `_ns`. The fields §4 names (`ms`, `t`, `arrival`, `at`) are not named for a time word and stay as they are. The test renames nothing: a shipped field it flags joins the exceptions §4 names, with its unit, in the change that adds the test. It sees a field by its name, so a time under another word is not seen |
-| A read states its bound | the compiler: a trait in the test file, `BoundedRead`, implemented for each read-only marker by setting its typed `max_…` field or declaring it fixed-size; `every_read_names_its_bound_or_is_fixed_size` walks `for_each_method!` and does not build for a read without the impl or an impl that names a field its parameters lack |
+| A read states its bound | `every_read_names_its_bound_or_is_fixed_size`: a table of every read-only row and its bound (a `max_…` parameter, a stream, fixed size or none yet). It fails a read the table lacks, a bound its parameters lack (`window.snapshot`'s is `query.max_nodes`) and a fixed-size row whose parameters take `max_nodes`, `max_matches` or `max_entries` |
 | A journal is read by `since` and answers `entries` and `dropped` | `every_journal_is_read_since_a_sequence_number`, over `input.journal` and `window.announcements` |
 | Every event name is `group.name` with a group of `GROUPS` | `every_event_is_named_for_a_group_of_the_table` |
+| Every event name has an `Event` variant tagged with it | `every_event_name_has_a_variant_tagged_with_it`, over the schema's `Event`; `an_event_is_tagged_with_the_name_it_reports` |
+| The old wire is refused, with no alias | `flui-runtime`'s `a_method_under_a_dropped_name_is_refused_as_no_such_method` (the twenty old names), `a_subscription_filter_that_names_its_event_kind_is_refused`; `flui-protocol`'s `an_event_filter_that_spells_its_event_kind_is_refused`, `matches_read_no_truncated_flag_as_omitted` |
 | The core set and its bound | `the_core_set_is_the_thirteen_tools_mcp_lists_by_default`, with the new names |
 | A method verb of `Tester` is named for its row, and every window method has its verb or the reason it has none | `flui-testing`'s `every_method_verb_is_its_methods_member`: a table made by a macro from each verb's own call, over a connection that records the methods sent. It fails a listed verb that sends another row or carries another name, and a window method with no entry |
 | `window.environment` answers a preference the host did not observe as absent, and `motion` and `text_sizing` as the root holds them | `flui-runtime`'s `an_unobserved_preference_is_absent_from_a_windows_environment`, on a host with no snapshot and on one with some fields observed; `a_windows_environment_answers_the_roots_motion_and_sizing`, with a fixed, a linear and an exact policy |
