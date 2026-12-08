@@ -9,14 +9,13 @@
 //! The menu is plain: a white panel of rows, one per command, each labelled
 //! by its command. The design packages style it.
 
-use std::any::Any;
 use std::cell::{Cell, RefCell};
 use std::fmt;
 use std::rc::Rc;
 use std::time::Duration;
 
 use flui_foundation::TextDirection;
-use flui_foundation::geometry::{Offset, Point, Rect, Size};
+use flui_foundation::geometry::{Offset, Point, Rect};
 use flui_interaction::focus::FocusNode;
 use flui_interaction::pointer::HitTestBehavior;
 use flui_objects::{MainAxisSize, SubtreeAnchor};
@@ -26,7 +25,6 @@ use flui_painting::typography::TextStyle;
 use flui_platform::input::keyboard::NamedKey;
 use flui_platform::input::pointer::PointerKind;
 use flui_rendering::constraints::BoxConstraints;
-use flui_rendering::delegates::SingleChildLayoutDelegate;
 use flui_rendering::pipeline::PipelineCell;
 use flui_view::BoxedView;
 use flui_view::prelude::*;
@@ -40,9 +38,10 @@ use crate::localization::{BoxedWidgetsLocalizations, Directionality};
 use crate::navigator::modal_route::BarrierName;
 use crate::navigator::{NavigatorHandle, PopupRoute, RouteId};
 use crate::{
-    Align, ColoredBox, Column, ConstrainedBox, CustomSingleChildLayout, ExcludeSemantics,
-    IntrinsicWidth, Padding, PopupOrigin, SelectionMenu, SelectionPopup, Semantics, Text,
-    ToolbarItems,
+    Align, AnchoredLayout, AnchoredPlacement, ColoredBox, Column, ConstrainedBox,
+    CustomSingleChildLayout, ExcludeSemantics, IntrinsicWidth, NoFit, Padding, PlacementAlignment,
+    PlacementArea, PlacementMemory, PlacementSide, PopupOrigin, SelectionMenu, SelectionPopup,
+    Semantics, Text, ToolbarItems,
 };
 use flui_semantics::SemanticsRole;
 use flui_view::environment::GestureArenaScope;
@@ -120,10 +119,7 @@ impl Presenter {
             return;
         };
         self.session.close_current();
-        let placement = MenuPlacement {
-            anchor: self.anchor_in_overlay(&navigator, request.position()),
-            direction: self.direction,
-        };
+        let anchor = self.anchor_in_overlay(&navigator, request.position());
         let menu = Rc::new(OpenMenu {
             navigator: navigator.clone(),
             route: Cell::new(None),
@@ -132,7 +128,8 @@ impl Presenter {
         drop(outgoing);
         let panel = MenuPanel {
             items: request.items().into(),
-            placement,
+            anchor,
+            direction: self.direction,
             session: Rc::clone(&self.session),
             menu: Rc::clone(&menu),
         };
@@ -199,62 +196,33 @@ impl Presenter {
 // The menu
 // ============================================================================
 
-/// Where the menu goes inside the overlay: hanging from `anchor` towards the
-/// reading direction's trailing side and down, flipped across the anchor on
-/// an axis without room, then kept inside the overlay.
-#[derive(Debug, Clone, Copy, PartialEq)]
-struct MenuPlacement {
-    anchor: Rect,
-    direction: TextDirection,
-}
-
-impl MenuPlacement {
-    fn position(&self, size: Size, menu: Size) -> Offset<f64> {
-        let (anchor, width, height) = (self.anchor, menu.width, menu.height);
-        let x = match self.direction {
-            TextDirection::Ltr if anchor.left() + width <= size.width => anchor.left(),
-            TextDirection::Ltr => anchor.right() - width,
-            TextDirection::Rtl if anchor.right() - width >= 0.0 => anchor.right() - width,
-            TextDirection::Rtl => anchor.left(),
-        };
-        let y = if anchor.bottom() + height <= size.height {
-            anchor.bottom()
-        } else {
-            anchor.top() - height
-        };
-        let inside = |at: f64, extent: f64, room: f64| {
-            let at = at.min(room - extent).max(0.0);
-            if at.is_finite() { at } else { 0.0 }
-        };
-        Offset::new(inside(x, width, size.width), inside(y, height, size.height))
-    }
-}
-
-impl SingleChildLayoutDelegate for MenuPlacement {
-    fn constraints_for_child(&self, constraints: BoxConstraints) -> BoxConstraints {
-        constraints.loosen()
-    }
-
-    fn position_for_child(&self, size: Size, child_size: Size) -> Offset {
-        self.position(size, child_size)
-    }
-
-    fn should_relayout(&self, old_delegate: &dyn SingleChildLayoutDelegate) -> bool {
-        (old_delegate as &dyn Any).downcast_ref::<Self>() != Some(self)
-    }
+/// Where the menu goes inside the overlay: hanging from its anchor towards
+/// the reading direction's trailing side and down, flipped across the anchor
+/// on an axis without room, then kept inside the overlay. A menu with room
+/// on neither side keeps its size and covers its anchor.
+fn menu_placement() -> AnchoredPlacement {
+    AnchoredPlacement::new(PlacementSide::Below)
+        .fallback(PlacementSide::Above)
+        .alignment(PlacementAlignment::Start)
+        .no_fit(NoFit::Overlap)
 }
 
 /// The menu's page: the panel of items, placed.
 #[derive(Clone, StatefulView)]
 struct MenuPanel {
     items: Rc<[MenuItem]>,
-    placement: MenuPlacement,
+    /// Where the menu hangs from, in the overlay's space.
+    anchor: Rect,
+    /// The area's reading direction, which the overlay need not share.
+    direction: TextDirection,
     session: Rc<MenuSession>,
     menu: Rc<OpenMenu>,
 }
 
 struct MenuPanelState {
     nodes: Rc<[Rc<FocusNode>]>,
+    /// The side the menu is on, for as long as it is open.
+    placement: PlacementMemory,
     session: Rc<MenuSession>,
     menu: Rc<OpenMenu>,
 }
@@ -269,6 +237,7 @@ impl StatefulView for MenuPanel {
                 .iter()
                 .map(|_| FocusNode::with_debug_label("ContextMenuArea item"))
                 .collect(),
+            placement: PlacementMemory::new(),
             session: Rc::clone(&self.session),
             menu: Rc::clone(&self.menu),
         }
@@ -284,7 +253,7 @@ impl ViewState<MenuPanel> for MenuPanelState {
     fn build(&self, view: &MenuPanel, ctx: &dyn BuildContext) -> impl IntoView {
         let min_target =
             GestureArenaScope::settings_or_default_of(ctx).min_target_for(PointerKind::Touch);
-        let direction = view.placement.direction;
+        let direction = view.direction;
         let rows: Vec<BoxedView> = view
             .items
             .iter()
@@ -325,7 +294,14 @@ impl ViewState<MenuPanel> for MenuPanelState {
         ] {
             keys = keys.shortcut(SingleActivator::named(key), step);
         }
-        CustomSingleChildLayout::new(view.placement).child(
+        let layout = AnchoredLayout::new(
+            menu_placement(),
+            view.anchor,
+            PlacementArea::of(ctx),
+            direction,
+            self.placement.clone(),
+        );
+        CustomSingleChildLayout::new(layout).child(
             Semantics::new()
                 .container(true)
                 .role(SemanticsRole::Menu)
@@ -456,7 +432,8 @@ impl fmt::Debug for MenuPanel {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("MenuPanel")
             .field("items", &self.items)
-            .field("placement", &self.placement)
+            .field("anchor", &self.anchor)
+            .field("direction", &self.direction)
             .finish_non_exhaustive()
     }
 }

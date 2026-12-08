@@ -1,18 +1,17 @@
 //! The toolbar a touch shows over a selection, as a field or an area puts it
 //! in the overlay beside its handles: laid out in the overlay's space over
-//! the selection's start, or under its end where there is no room above,
-//! and pinned to the start's leader so it moves with the selection.
+//! the selection, or under it where there is no room above, and pinned to
+//! the start's leader so it moves with the selection.
 
-use std::{any::Any, rc::Rc};
+use std::rc::Rc;
 
-use flui_foundation::geometry::{Offset, Point, Size};
+use flui_foundation::TextDirection;
+use flui_foundation::geometry::{Offset, Point, Rect, Size};
 use flui_layer::LayerLink;
-use flui_rendering::constraints::BoxConstraints;
-use flui_rendering::delegates::SingleChildLayoutDelegate;
 use flui_rendering::pipeline::PipelineCell;
 use flui_scheduler::{FrameTiming, PostFrameHandle};
+use flui_view::BoxedView;
 use flui_view::prelude::*;
-use flui_view::{BoxedView, View, ViewExt};
 
 use super::SelectionMenu;
 use super::host::MenuHost;
@@ -20,17 +19,20 @@ use crate::interaction::MenuItem;
 use crate::localization::Directionality;
 use crate::overlay::OverlayHandle;
 use crate::text::selection_area::handles::LinkFollower;
-use crate::{CustomSingleChildLayout, Positioned, SizedBox};
+use crate::{
+    AnchoredLayout, AnchoredPlacement, CustomSingleChildLayout, NoFit, PlacementArea,
+    PlacementMemory, PlacementSide, Positioned, SizedBox,
+};
 
-/// How far the toolbar stands off the line it goes over or under, and off
-/// the overlay's edges.
+/// How far the toolbar stands off the line it goes over, and off the
+/// overlay's edges.
 const TOOLBAR_GAP: f64 = 8.0;
 /// How far under the line a toolbar flipped below it stands, clear of the
 /// handle there.
 const TOOLBAR_BELOW_GAP: f64 = 32.0;
 
-/// Where a toolbar goes, in the overlay's space: over `over` (the top
-/// middle of the start's line), else under `under` (the bottom middle of
+/// What a toolbar is placed against, in the overlay's space: `over` (the top
+/// middle of the start's line) and `under` (the bottom middle of
 /// the end's line), inside a room the overlay's size.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct ToolbarAnchors {
@@ -107,85 +109,94 @@ pub(crate) fn toolbar(
         .into_iter()
         .map(|item| item.when_chosen(Rc::clone(&chosen)))
         .collect::<Rc<[MenuItem]>>();
+    let ToolbarAnchors { over, under, room } = anchors;
+    // The anchor spans the selection's lines and, under the end's line, the
+    // handle hanging there, which a toolbar under the selection stays clear of.
+    let anchor = Rect::from_points(
+        Point::new(over.dx, over.dy),
+        Point::new(under.dx, under.dy + TOOLBAR_BELOW_GAP - TOOLBAR_GAP),
+    );
     // The look builds under the owner's reading direction, though the
     // toolbar stands in the overlay.
-    let bar = Directionality::new(host.direction(), ToolbarLook { look, items });
-    let ToolbarAnchors { over, under, room } = anchors;
-    let layout = CustomSingleChildLayout::new(ToolbarLayout { over, under }).child(bar);
-    let room = SizedBox::new(room.width, room.height).child(layout);
+    let direction = host.direction();
+    let bar = Directionality::new(
+        direction,
+        PlacedToolbar {
+            look,
+            items,
+            anchor,
+            direction,
+        },
+    );
+    let room = SizedBox::new(room.width, room.height).child(bar);
     let pinned = LinkFollower::pinned(start, Offset::new(-over.dx, -over.dy), room);
     Some(Positioned::new(pinned).left(0.0).top(0.0).boxed())
 }
 
-/// The menu's toolbar as its look draws it, built where it stands so the
-/// look reads the context above it.
-#[derive(Clone)]
-struct ToolbarLook {
-    look: Rc<dyn SelectionMenu>,
-    items: Rc<[MenuItem]>,
+/// Where a toolbar goes in the overlay: over the selection with its centre
+/// over the selection's, [`TOOLBAR_GAP`] off it, else under it, then moved
+/// sideways and down to stay [`TOOLBAR_GAP`] inside the overlay's edges. A
+/// toolbar with room on neither side keeps its size and covers the selection.
+fn toolbar_placement() -> AnchoredPlacement {
+    AnchoredPlacement::new(PlacementSide::Above)
+        .fallback(PlacementSide::Below)
+        .gap(TOOLBAR_GAP)
+        .margin(TOOLBAR_GAP)
+        .no_fit(NoFit::Overlap)
 }
 
-impl std::fmt::Debug for ToolbarLook {
+/// The menu's toolbar as its look draws it, built where it stands so the
+/// look reads the context above it, and placed against `anchor`, in the
+/// overlay's space, inside the room it is given.
+#[derive(Clone, StatefulView)]
+struct PlacedToolbar {
+    look: Rc<dyn SelectionMenu>,
+    items: Rc<[MenuItem]>,
+    anchor: Rect,
+    direction: TextDirection,
+}
+
+/// The side the toolbar is on, for as long as it shows.
+struct PlacedToolbarState {
+    placement: PlacementMemory,
+}
+
+impl std::fmt::Debug for PlacedToolbar {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ToolbarLook")
+        f.debug_struct("PlacedToolbar")
             .field("items", &self.items.len())
+            .field("anchor", &self.anchor)
             .finish_non_exhaustive()
     }
 }
 
-impl View for ToolbarLook {
-    fn create_element(self: std::rc::Rc<Self>) -> flui_view::element::ElementKind {
-        flui_view::element::ElementKind::stateless(self)
+impl std::fmt::Debug for PlacedToolbarState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PlacedToolbarState")
+            .field("placement", &self.placement)
+            .finish()
     }
 }
 
-impl StatelessView for ToolbarLook {
-    fn build(&self, ctx: &dyn BuildContext) -> impl IntoView {
-        self.look.toolbar(&self.items, ctx)
+impl StatefulView for PlacedToolbar {
+    type State = PlacedToolbarState;
+
+    fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
+        PlacedToolbarState {
+            placement: PlacementMemory::new(),
+        }
     }
 }
 
-/// Places the toolbar in the overlay: its bottom centre [`TOOLBAR_GAP`] over
-/// `over`, else its top centre [`TOOLBAR_BELOW_GAP`] under `under`, then
-/// moved sideways and down into the overlay.
-#[derive(Debug, Clone, Copy, PartialEq)]
-struct ToolbarLayout {
-    over: Offset<f64>,
-    under: Offset<f64>,
-}
-
-impl SingleChildLayoutDelegate for ToolbarLayout {
-    fn constraints_for_child(&self, constraints: BoxConstraints) -> BoxConstraints {
-        let loose = constraints.loosen();
-        // The toolbar keeps a gap from both edges.
-        let width = (loose.max_width - 2.0 * TOOLBAR_GAP).max(0.0);
-        BoxConstraints::new(0.0, width, 0.0, loose.max_height)
-    }
-
-    fn position_for_child(&self, size: Size, child_size: Size) -> Offset<f64> {
-        let top = self.over.dy - TOOLBAR_GAP - child_size.height;
-        let (x, y) = if top >= TOOLBAR_GAP {
-            (self.over.dx, top)
-        } else {
-            (self.under.dx, self.under.dy + TOOLBAR_BELOW_GAP)
-        };
-        let clamp = |at: f64, extent: f64, room: f64| {
-            let max = (room - extent - TOOLBAR_GAP).max(TOOLBAR_GAP);
-            if at.is_finite() {
-                at.clamp(TOOLBAR_GAP, max)
-            } else {
-                TOOLBAR_GAP
-            }
-        };
-        Offset::new(
-            clamp(x - child_size.width / 2.0, child_size.width, size.width),
-            clamp(y, child_size.height, size.height),
-        )
-    }
-
-    fn should_relayout(&self, old_delegate: &dyn SingleChildLayoutDelegate) -> bool {
-        (old_delegate as &dyn Any)
-            .downcast_ref::<Self>()
-            .is_none_or(|old| old != self)
+impl ViewState<PlacedToolbar> for PlacedToolbarState {
+    fn build(&self, view: &PlacedToolbar, ctx: &dyn BuildContext) -> impl IntoView {
+        let layout = AnchoredLayout::new(
+            toolbar_placement(),
+            view.anchor,
+            PlacementArea::of(ctx),
+            view.direction,
+            self.placement.clone(),
+        );
+        CustomSingleChildLayout::new(layout).child(view.look.toolbar(&view.items, ctx))
     }
 }
