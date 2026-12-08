@@ -24,10 +24,19 @@ impl PresentationState {
         &self.vsync_driver
     }
 
-    /// Store this presentation's device pixel ratio where its readers find it
-    /// (ADR-0415 §3): in its pipeline cell, which paint and the scroll physics
-    /// read, and in its [`VsyncDriver`], whose registry a spring on a length
-    /// rests against. The one writer of both, so they never disagree.
+    /// Hand the pipeline's ratio store to this presentation's [`VsyncDriver`]
+    /// (ADR-0415 §3), so the registry a spring on a length rests against reads
+    /// the one value paint and the scroll physics read. Assembly calls it once
+    /// both exist; from then on every write of the pipeline owner's ratio
+    /// reaches the registry.
+    pub(super) fn share_device_pixel_ratio(&self) {
+        self.vsync_driver
+            .share_device_pixel_ratio(self.pipeline.shared_device_pixel_ratio());
+    }
+
+    /// Store this presentation's device pixel ratio (ADR-0415 §3) in its
+    /// pipeline owner, which republishes semantics at it. The store is the one
+    /// its pipeline cell and its [`VsyncDriver`] share, so both read it.
     pub(crate) fn set_device_pixel_ratio(
         &self,
         ratio: flui_foundation::geometry::DevicePixelRatio,
@@ -35,7 +44,6 @@ impl PresentationState {
         self.renderer()
             .root_pipeline_owner()
             .with_mut(|owner| owner.set_device_pixel_ratio(ratio));
-        self.vsync_driver.set_device_pixel_ratio(ratio);
     }
 
     /// This frame's animation tick for the UI runtime's raw frame time `raw`

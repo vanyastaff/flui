@@ -552,13 +552,13 @@ impl UiRuntime {
         self.presentations.primary().haptics().handle()
     }
 
-    /// Store presentation `id`'s device pixel ratio in its pipeline cell and
-    /// its animation registry together (ADR-0415 §3), and re-project its input
-    /// regions. The native resize batch calls it in the step that resizes the
-    /// surface, before publishing size, scale and appearance together, so a
-    /// resize that panics leaves both at the old ratio. `false` when no such
-    /// presentation is hosted. Internal so external hosts cannot leave the
-    /// inherited ratio behind the renderer.
+    /// Store presentation `id`'s device pixel ratio in its pipeline owner,
+    /// whose store its pipeline cell and its animation registry read
+    /// (ADR-0415 §3), and re-project its input regions. The native resize
+    /// batch calls it in the step that resizes the surface, before publishing
+    /// size, scale and appearance together, so a resize that panics leaves the
+    /// old ratio. `false` when no such presentation is hosted. Internal so
+    /// external hosts cannot leave the inherited ratio behind the renderer.
     pub(crate) fn set_presentation_device_pixel_ratio(
         &self,
         id: PresentationId,

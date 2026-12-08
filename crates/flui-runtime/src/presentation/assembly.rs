@@ -413,8 +413,10 @@ impl PresentationState {
             #[cfg(test)]
             flush_count: Cell::new(0),
         };
-        // The pipeline and the animation registry exist: both take the window's
-        // ratio, or ONE when it reports none.
+        // The pipeline and the animation registry exist: the registry reads the
+        // pipeline's ratio store, which takes the window's ratio, or ONE when it
+        // reports none.
+        state.share_device_pixel_ratio();
         state.set_device_pixel_ratio(device_pixel_ratio);
         state.attach_surface();
         state.clock.set_hidden(!state.window_visible.get());
@@ -483,7 +485,7 @@ impl PresentationState {
             ),
             media_query: Rc::new(crate::media_query_root::MediaQuerySource::from_window(
                 window.as_ref(),
-                pipeline.with(PipelineOwner::device_pixel_ratio).get(),
+                pipeline.device_pixel_ratio().get(),
             )),
             window_visible: Cell::new(snapshot.is_seen()),
             window_focused: Cell::new(snapshot.focus.is_focused()),
@@ -572,8 +574,8 @@ impl PresentationState {
             #[cfg(test)]
             flush_count: Cell::new(0),
         };
-        // The registry follows the ratio the given pipeline carries.
-        state.set_device_pixel_ratio(state.pipeline.device_pixel_ratio());
+        // The registry reads the ratio store of the given pipeline.
+        state.share_device_pixel_ratio();
         state.attach_surface();
         state.clock.set_hidden(!state.window_visible.get());
         state

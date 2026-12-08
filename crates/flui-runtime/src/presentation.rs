@@ -1197,4 +1197,32 @@ mod tests {
         presentation.close();
         assert_eq!(presentation.lifecycle(), PresentationLifecycle::Closed);
     }
+
+    /// A presentation assembled around a pipeline already at a ratio reads it
+    /// from its registry, and its media query starts at it (ADR-0415 §3).
+    #[test]
+    fn a_presentation_reads_the_ratio_of_the_pipeline_it_is_given() {
+        use flui_foundation::geometry::DevicePixelRatio;
+
+        let three = DevicePixelRatio::try_new(3.0).expect("a ratio in range");
+        let pipeline = PipelineCell::new(PipelineOwner::new(
+            flui_rendering::TextContextHandle::standalone(),
+        ));
+        pipeline.with_mut(|owner| owner.set_device_pixel_ratio(three));
+        let presentation = PresentationState::new_for_test(
+            PresentationId::new_gen(0, flui_foundation::generation::Generation::FIRST),
+            pipeline.clone(),
+            None,
+        );
+        assert_eq!(presentation.vsync().device_pixel_ratio(), three);
+        assert_eq!(presentation.media_query.snapshot().device_pixel_ratio, 3.0);
+
+        let two = DevicePixelRatio::try_new(2.0).expect("a ratio in range");
+        pipeline.with_mut(|owner| owner.set_device_pixel_ratio(two));
+        assert_eq!(
+            presentation.vsync().device_pixel_ratio(),
+            two,
+            "a write to the owner reaches the registry"
+        );
+    }
 }
