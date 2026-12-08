@@ -184,8 +184,8 @@ Option 3.
 
 - Good, because it is the shape `Indication` already has, with one owner per resolved value and
   stable identity.
-- Bad, because the owner must resolve wherever an input changes, and missing one leaves a stale colour; the
-  per-family tests above hold each.
+- Bad, because the owner must resolve wherever an input changes, and missing one leaves a stale
+  colour; the per-family tests above hold each.
 
 ### 4. A colour filter over the label
 
