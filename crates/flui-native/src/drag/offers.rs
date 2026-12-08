@@ -447,3 +447,5 @@ mod tests;
 mod kind;
 #[cfg(any(x11_host, wayland_host))]
 pub(crate) use kind::{Kind, bytes_of, names_of, representations, too_large};
+#[cfg(all(any(x11_host, wayland_host), feature = "testing"))]
+pub(crate) use kind::source_bytes_make_their_measured_length;

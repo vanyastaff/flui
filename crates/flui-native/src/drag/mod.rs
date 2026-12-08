@@ -45,5 +45,7 @@ pub(crate) mod linux {
 pub(crate) mod offers;
 #[cfg(any(target_arch = "wasm32", test))]
 pub(crate) mod web;
-#[cfg(any(windows, test))]
+// With the `testing` feature off Windows: the pure part alone, whose parser of
+// what another process put in a clipboard format a fuzz target holds.
+#[cfg(any(windows, test, feature = "testing"))]
 pub(crate) mod windows;
