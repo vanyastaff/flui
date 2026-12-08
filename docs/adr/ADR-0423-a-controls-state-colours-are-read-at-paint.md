@@ -65,7 +65,7 @@ change still rebuild?
 2. **Resolve at paint**: each render object takes a property and the controller and resolves the
    property in `paint`.
 3. **Resolve in the owner, paint reads a cell**: the control's state resolves its painted fields
-   when its states, its view or its theme change, keeps them in `ValueNotifier`s it owns, and
+   when its states, its view or its theme change, keeps them in cells it owns, and
    the render objects read those at paint.
 4. **A colour filter over the label**: the control draws its label through a `srcIn` colour
    filter layer set to the resolved foreground.
@@ -76,76 +76,95 @@ change still rebuild?
 
 Option 3.
 
-1. **The owner resolves.** A control's state owns a `ControlColors` (one per family, a plain
-   struct of `Rc<ValueNotifier<_>>` cells: background, foreground, elevation, and the family's
-   own). It resolves every painted field against the control's effective states (the
-   controller's value with what the control folds in itself, such as `Error`) in three places:
-   the controller's listener, `did_update_view` and `did_change_dependencies`. A cell is set,
-   and notifies, only when its value changed, so a hover that changes only the overlay repaints
-   only the ink. A `Resolver` runs in the listener, whose panic the notifier's first-failure
-   custody holds (ADR-0287), never in paint. Values are normalised where they are resolved: an
-   elevation that is not finite or is negative becomes zero, as the setter does now. The cells
-   live as long as the state, so their identity never changes and no inherited dependant
-   rebuilds when a value does. The owner is also where a transition belongs: easing a cell
-   towards its target over `ButtonStyle`'s animation duration is the owner's change, with no
-   reader changed.
-2. **The surface reads a cell.** `RenderPhysicalShape` takes `PaintValue<Color>` for its colour
+1. **The cell.** `flui_foundation::NotifyingCell<T: Copy + PartialEq>` holds a `Cell<T>` and a
+   `ChangeNotifier`: `get()` reads by value, `set(value)` commits and then notifies when the
+   value changed (ADR-0287), and it is a `Listenable`. It is shared as `Rc<NotifyingCell<T>>`.
+   `ValueNotifier` does not serve: its `set_value` takes `&mut self` and its `value` lends a
+   reference, so no reader can hold it in an `Rc` beside the writer.
+2. **The owner resolves, then commits.** A control's state owns a `ControlColors` (one per
+   family: background, foreground, elevation and the family's own cells, such as a switch's
+   colours at both `Selected` ends, which its painter interpolates by the thumb's position) and
+   a mirror of what resolving reads: the view's style and the theme's, refreshed in
+   `create_state`, `did_update_view` and `did_change_dependencies`. One function resolves every
+   painted and layout field against the control's effective states (the controller's value with
+   what the control folds in itself, such as `Error`) into locals; only when all fields resolved
+   does the caller set the cells, each notifying only if it changed, and then fire the
+   `ControlColors`' own notifier once if any did. It runs in `create_state`, in the controller's
+   listener, in `did_update_view`, in `did_change_dependencies`, and in `build`, which needs the
+   layout fields. A `Resolver` that panics in the listener changes no cell, and the listener
+   schedules a rebuild whose `build` resolves again: the panic reaches the build and its
+   `ErrorView` as it does today. No application code runs in paint.
+3. **The surface reads a cell.** `RenderPhysicalShape` takes `PaintValue<Color>` for its colour
    and shadow colour and `PaintValue<f64>` for its elevation:
-   `enum PaintValue<T> { Fixed(T), Live(Rc<dyn ValueListenable<T>>) }` in `flui-painting`. A
-   `Live` value is subscribed to the render object's invalidation handle on attach with
-   `RenderSubscription` (impact `PAINT`) and closed on detach; `Fixed` behaves as today. A setter
-   given the same `Rc` (pointer equality) does nothing.
-3. **One foreground channel for the label.** `DefaultTextStyle` and `IconThemeData` carry the
-   foreground as `PaintValue<Color>` in place of a bare colour: setting a fixed colour replaces
-   a live one and the reverse. When the foreground is live, `Text` and `RichText` shape their
-   paragraph with no root colour, so every span that names a colour keeps it explicitly, and
-   `RenderParagraph` paints the spans that name none with the cell's value
-   (`TextPainter::paint_with_root_color`); `Icon` with no colour of its own does the same and
-   multiplies its opacity into the cell's value at paint. A `Text` or `Icon` that names its own
-   colour ignores the channel. `ButtonStyleButton` stops folding the foreground into the text
-   style and sets the channel on the `DefaultTextStyle` it mounts and on an `IconTheme` beside it.
-4. **The `CustomPaint` families keep the painter form.** Checkbox, radio and switch painters read
-   their family's cells at paint and return a listenable that merges them from `repaint`, as
-   ADR-0322 §3 lets a painter return the controller. `IconButton` resolves its icon colour in
-   the core's state, which owns the controller. `InputDecorator` resolves its decoration colours
-   into cells on hover. No new carrier for them.
-5. **What stays at build.** Padding, sizes, shape and the text style without its colour are
-   resolved at build. The listener resolves them too and schedules a rebuild only when one
-   resolves differently, or when `Disabled` changes (semantics and the node's switches read it,
-   ADR-0322 §2). M3's defaults vary none of them by state.
-6. **Order.** `ButtonStyleButton` first, then the FAB and `IconButton`, then checkbox, radio and
+   `enum PaintValue<T> { Fixed(T), Live(Rc<NotifyingCell<T>>) }` in `flui-painting`. A `Live`
+   value is subscribed to the render object's invalidation handle on attach with
+   `RenderSubscription` (impact `PAINT`) and closed on detach or when the setter replaces it; a
+   setter given the same `Rc` (pointer equality) does nothing. The elevation is normalised where
+   it is read, so a live elevation that is not finite or is negative paints as zero whoever wrote
+   it, and the owner normalises too.
+4. **The label's foreground.** `TextStyle` keeps its serialisable `color`. `DefaultTextStyle`
+   gains a live colour beside its style (`DefaultTextStyle::live_color(cell)`, which clears the
+   style's own colour, so one of the two is set): `Text` and `RichText` whose merged style names
+   no colour shape their paragraph with no root colour, so every span that names one keeps it,
+   and `RenderParagraph` paints the others with the cell's value
+   (`TextPainter::paint_with_root_color`). A `DefaultTextStyle` below that replaces the style
+   replaces the live colour too, as it replaces the colour today; `AnimatedDefaultTextStyle`
+   carries the live colour through its ticks unchanged and interpolates the rest.
+   `IconThemeData`'s colour becomes `Option<PaintValue<Color>>`, and `IconTheme::merge` mounts a
+   theme that keeps the ambient fields it does not set: the button merges its live foreground,
+   so an application's icon size above it survives, and `IconButton` merges its size and symbol
+   effect, so the live colour below it survives. `Icon` and `AnimatedIcon` read a live colour at
+   paint, `Icon` multiplying its opacity into it there; both read no icon colour in `build`.
+   `ButtonStyleButton` stops folding the foreground into the text style.
+5. **The `CustomPaint` families keep the painter form.** Checkbox, radio and switch painters read
+   their family's cells at paint and return the `ControlColors`' own notifier from `repaint`: one
+   listenable per control, made once, as ADR-0322 §3 lets a painter return the controller.
+   `IconButton` resolves its icon colour in the core's state, which owns the controller.
+   `InputDecorator` resolves its decoration colours into cells on hover.
+6. **What stays at build.** Padding, sizes, shape and the text style without its colour are read
+   at build. The listener compares their resolved values with the last build's and schedules a
+   rebuild only when one differs, or when `Disabled` changes (semantics and the node's switches
+   read it, ADR-0322 §2). M3's defaults vary none of them by state.
+7. **Order.** `ButtonStyleButton` first, then the FAB and `IconButton`, then checkbox, radio and
    switch, then the input decorator, each in its own change. `InkWell` still rebuilds once to
    attach its painter when an idle well shows a state and once to detach it at rest
-   ([gaps](../gaps.md), ADR-0322 bullet); that remains the one build a hover costs until it is
-   removed, and the gap bullet names the families left until the last one lands.
+   ([gaps](../gaps.md), ADR-0322 bullet); the gap bullet names it and the families left until
+   the last one lands. A colour transition, when `ButtonStyle` gains its animation duration, eases
+   the cells in the owner, with no reader changed.
 
 ### Consequences
 
 - Good, because a hover or a press repaints the render objects whose colour changed and builds
   nothing beyond `InkWell`'s attach, as Compose's checkbox does and Flutter's button does not.
-- Good, because no application code runs during paint, and a panicking resolver is contained at
-  its control as today.
-- Good, because a span or icon that names its colour keeps it, by construction.
-- Good, because colour transitions become an owner-side change.
-- Bad, because `DefaultTextStyle` and `IconThemeData` change type for their colour, a breaking
-  change to two public types.
-- Bad, because every control family holds a few `ValueNotifier`s per instance.
+- Good, because no application code runs during paint, and a panicking resolver reaches the
+  control's `ErrorView` as today.
+- Good, because a span or icon that names its colour keeps it, by construction, and the
+  button's icon theme no longer hides the ambient one's other fields.
+- Bad, because `IconThemeData`'s colour changes type and `DefaultTextStyle` gains a second colour
+  slot beside its style's, which its constructor keeps exclusive.
+- Bad, because every control family holds a few cells and a mirror of its inputs per instance.
 - Neutral, because a state-dependent padding or size still rebuilds, as it must.
 
 ### Confirmation
 
+- The compiler: `PaintValue::Live` holds an `Rc<NotifyingCell<T>>`, which has no `&mut` setter
+  and no reference getter; `IconThemeData`'s colour type change leaves no reader that takes a bare
+  colour.
 - A perf scenario hovers and presses a button and a checkbox: `Frame::report` counts no build but
   `InkWell`'s attach and detach, and `flui_testing::perf::Baselines` holds the scenario's
-  allocation and byte counts, with zero allocations per hover after the first.
+  allocation and byte counts; the hovers after the first allocate only what that attach and
+  detach do.
 - Per family, through `flui_testing::scenario::Tester`: a hover and a press repaint the control
   with its resolved colours and build nothing else; a style or theme change with no state change
-  repaints with the new colours; an error checkbox paints its error fill.
+  repaints with the new colours; an error checkbox paints its error fill; a switch's track and
+  thumb colours follow its position; a state-dependent padding rebuilds once per change.
 - A `Text::rich` span naming the foreground's own colour keeps it while the button is pressed; a
-  `Text` and an `Icon` naming their colour ignore the channel.
-- A `Resolver` that panics on `Hovered` leaves the window presenting and is reported at its
-  control.
+  `Text` and an `Icon` naming their colour ignore the live one; an `AnimatedIcon` in a button's
+  label follows a hover; an `IconTheme` with size 18 above a `TextButton` sizes its label's icon.
+- A `Resolver` that panics on `Hovered` changes no cell, and the control shows its `ErrorView`.
 - `flui-objects`: a `RenderPhysicalShape` whose live colour notifies is marked for paint and not
-  layout; a detached one is not marked; a live elevation of `NaN` paints as zero.
+  layout; a detached one is not marked; a live elevation of `NaN` paints as zero; a `Live` value
+  swapped for another resubscribes once.
 
 ## Pros and cons of the options
 
@@ -165,7 +184,7 @@ Option 3.
 
 - Good, because it is the shape `Indication` already has, with one owner per resolved value and
   stable identity.
-- Bad, because the owner must resolve in three places, and missing one leaves a stale colour; the
+- Bad, because the owner must resolve wherever an input changes, and missing one leaves a stale colour; the
   per-family tests above hold each.
 
 ### 4. A colour filter over the label
