@@ -1025,7 +1025,8 @@ The cheapest tasks are RC2, RC6, RC7 and RC33, then RC4 and RC34; RC5 and RC37 a
   the data table's tests green under the new name; the mutation run over `resolve` is caught
   by them, or the task adds the row that catches it. `rg 'TableColumnWidth'` across `crates/`,
   `packages/`, `docs/`, `changelog.d/` and each `ARCHITECTURE.md` finds it only in this spec,
-  in the task's own fragment and in released entries of `CHANGELOG.md`.
+  in the task's own fragment, in the "formerly" note of `changelog.d/widgets-one-path.md` and
+  in released entries of `CHANGELOG.md`.
 - **Checks:** clippy and nextest for `flui-objects`, `flui-widgets`, `flui-sdk`,
   `packages/flui-material`, and the facade's own tests.
 - **Depends:** — **Size:** M
@@ -3735,11 +3736,16 @@ widths take). Both answer a content track through one closure, `query(track, kin
 `RenderTable` answers with the widest cell of the column. `table_column.rs` is deleted, and
 every user moves to the new name: `RenderTable`, `Table`, the re-exports of `flui_objects`,
 `flui_widgets`'s prelude and `flui_sdk::rendering::objects`, `DataColumn::column_width` in
-flui-material, the gallery's table page, and the unreleased fragment
-`changelog.d/claude-project-thread-wzs1nq.md`, which lists the enums made `#[non_exhaustive]`.
-`changelog.d/widgets-one-path.md` keeps the old name: the widgets root lost the re-export under
-it. `rg TableColumnWidth` over `crates/`, `packages/`, `docs/`, `changelog.d/`, `src/` and
-`examples/` finds it only in this spec and in those two fragments.
+flui-material, the gallery's table page, and the two unreleased fragments:
+`changelog.d/claude-project-thread-wzs1nq.md` names `TrackSize`, and
+`changelog.d/widgets-one-path.md`, which ships in the same release as the rename, names
+`TrackSize` (formerly `TableColumnWidth`). `rg TableColumnWidth` over `crates/`, `packages/`,
+`docs/`, `changelog.d/`, `src/` and `examples/` finds it only in this spec, in
+`changelog.d/render-coverage-tracks.md` and in that "formerly" note.
+
+One defect fixed beside the move: `RenderTable::compute_dry_layout` answered `Size::ZERO` for any
+row holding a baseline-aligned cell. It now lines the cells' dry baselines up as
+`perform_layout` lines their baselines up, so its answer is the layout's size.
 
 Decisions the spec left open, taken here:
 
@@ -3757,17 +3763,19 @@ type this task deletes, so it is the record the rename makes untrue, not a check
 Tests: the cases joined to `harness_table_resolves_each_column_width_kind` ("the combinators
 fold their operands' flex", "one operand's flex passes through a combinator", "a flexing column
 wider than its share keeps its width", "an unbounded width") and to
-`harness_table_shrinks_columns_to_their_minimums_and_stacks_rows`, now a table of five cases
-that each also check the intrinsic widths, the dry layout, the minimum intrinsic height at the
-maximum width and the dry baseline ("flexing columns shrink first, in proportion", "the widest
-cell of a later row", "cells whose height follows their width", "baseline cells whose height
-follows their width"). The last two lay out `AreaLeaf` cells, which keep their area, so each
-prediction depends on the column widths, and whose intrinsic widths read the height they are
-asked at. `fractions_are_clamped_to_zero_and_one` (1.5 and -0.5) replaces the unit test that
+`harness_table_shrinks_columns_to_their_minimums_and_stacks_rows`, now a table of seven cases
+that each also check the intrinsic widths, the dry layout (equal to the layout's size), the
+minimum intrinsic height at the maximum width and the dry baseline ("flexing columns shrink
+first, in proportion", "the widest cell of a later row", "cells whose height follows their
+width", "baseline cells whose height follows their width", "combinators over a content
+column", "a fraction keeps its share in a shrink"). The two area cases lay out `AreaLeaf`
+cells, which keep their area, so each prediction depends on the column widths, and whose
+intrinsic widths read the height they are asked at. The baseline row of
+`harness_table_lines_baseline_cells_up_and_grows_the_row_below` also checks its dry layout. `fractions_are_clamped_to_zero_and_one` (1.5 and -0.5) replaces the unit test that
 moved with the code into `tracks.rs`.
 
 Mutations, made by hand over `resolve`, `TrackSize::extent`, `combine_flex`,
-`intrinsic_extent` and the table's `widest_cell`, 40 in all, each run against `cargo test -p
+`intrinsic_extent` and the table's `widest_cell`, 40 in the first round, each run against `cargo test -p
 flui-objects --lib --test render_object_harness`. Caught before the new cases: a fixed width of
 zero, a flex column without its flex, a fraction without its factor, an intrinsic column without
 its flex or asking only the maximum, `max` and `min` folding the other way, the floor taken
@@ -3789,13 +3797,21 @@ grow without flex, since it only feeds the shrink's `total > max_extent`, false 
 minimum and anything below it; and the flexing column not counted out of the equal shrink when it
 reaches its floor, since that count is only the first round's divisor, each later round recounts
 the columns with room, and an equal shrink clamped at the floors ends at the same widths whatever
-the size of its first step. After review, a second round, each caught by the five cases of
+the size of its first step. After the first review, a second round of eight, each caught by the cases of
 `harness_table_shrinks_columns_to_their_minimums_and_stacks_rows`: the `Min` and `Max` arms of
 the cell-width closure swapped in `perform_layout`, `compute_dry_layout` (dry layout 80 by 60
 for 100 by 40), `compute_min_intrinsic_width`, `compute_max_intrinsic_width`,
 `compute_min_intrinsic_height` (45 for 40) and `compute_dry_baseline` (60 for 40); `widest_cell`
 asking at a height of 0 in place of an unbounded one. The clamp's lower bound (`min(1.0)` for
 `clamp(0.0, 1.0)`) is caught by `fractions_are_clamped_to_zero_and_one`.
+After the second review, a third round of eleven, each caught: the content operand of a `max` or
+a `min` asked for the maximum or the minimum in place of the kind asked, four mutations, and a
+fraction's floor taken against the minimum width ("combinators over a content column" and "a
+fraction keeps its share in a shrink"); in `compute_dry_layout`, the fix taken out (the row
+answered 0 by 0 again), the cell's dry baseline not asked, the descent below the baseline
+dropped, the baseline row never marked, the row not grown to the ascent plus the descent (the dry layout of
+`harness_table_lines_baseline_cells_up_and_grows_the_row_below`), and a baseline cell with no
+baseline not counted ("baseline cells whose height follows their width").
 
 Checks: `cargo fmt --all`; `cargo clippy -p flui-objects -p flui-widgets -p flui-sdk -p
 flui-material -p flui -p flui-gallery --all-targets -- -D warnings`: clean. `cargo test
@@ -3807,12 +3823,12 @@ ignored, GPU), 1 `wasm_consumer`, 15 and 7 doc passed. flui's `thread_boundary_u
 trybuild cases (one of flui-animation, three thread-boundary cases) on a `help:` snippet of
 `$RUST/core` that rustc prints only with the `rust-src` component, which this session's
 toolchain lacks; none names a table. `tools/prose-check.sh` against the merge base prints
-nothing. Heli, nextest and cargo-gamma are not installed in this session. After the review
-fixes, clippy over flui-objects and flui-material is clean and their tests pass at the counts
-above.
+nothing. Heli, nextest and cargo-gamma are not installed in this session. After each review
+round, clippy over the crates it touched (flui-objects, and flui-material after the first) is
+clean and their tests pass at the counts above, and flui-gallery's 22 after the dry-layout fix.
 
 Files outside the task's list: `crates/flui-objects/src/layout/mod.rs` and `src/lib.rs` (the
-module and its re-export), `crates/flui-objects/tests/harness/layout_geometry.rs` (the two
-table tests), `crates/flui-widgets/src/lib.rs` (the prelude), the gallery's
+module and its re-export), `crates/flui-objects/tests/harness/layout_geometry.rs` (three
+table tests and the `AreaLeaf` cell), `crates/flui-widgets/src/lib.rs` (the prelude), the gallery's
 `examples/gallery/src/pages/widgets/layout/table.rs`, and W21 of design-beyond.md and "Track
 sizing" of design.md, which named the deleted file.
