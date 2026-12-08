@@ -532,7 +532,8 @@ impl ElementTree {
     ///
     /// This bypasses the soft-remove path even for keyed elements:
     /// the slab entry is freed and the `GlobalKey` registration is
-    /// cleared via `ElementOwner::unregister_global_key`. The finalization
+    /// cleared via `ElementOwner::unregister_global_key` while it still names
+    /// this element (a replacement may have taken the key). The finalization
     /// phase that drains the inactive queue doesn't push back into it.
     ///
     /// # Panics
@@ -584,8 +585,14 @@ impl ElementTree {
 
         // Unregister the GlobalKey if this element had one. We do it
         // BEFORE `unmount` so the registry doesn't briefly resolve to
-        // a partially-unmounted element.
-        if let Some(key) = self.nodes[index].registered_global_key.take() {
+        // a partially-unmounted element. A key another element has taken
+        // since (a replacement of another view type mounted while this one
+        // waited in the inactive queue) stays with that element.
+        if let Some(key) = self.nodes[index].registered_global_key.take()
+            && owner
+                .element_for_global_key(key.as_ref())
+                .is_none_or(|holder| holder == id)
+        {
             owner.unregister_global_key(key.as_ref());
         }
 

@@ -24,7 +24,9 @@ tier-kind = "tool"
 wasm = false
 
 [dependencies]
-parking_lot.workspace = true
+# `sync`: the lock and condvar over the launched children, which the `Send + Sync` server
+# handler, the launch and cleanup threads and shutdown share (ADR-0418).
+flui-foundation = { workspace = true }
 anyhow = { workspace = true }
 base64 = "0.23"
 # Unicode full case folding for `name_contains` (Straße matches STRASSE).

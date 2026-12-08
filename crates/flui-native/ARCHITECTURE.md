@@ -69,7 +69,7 @@ trait depends on `flui-platform` instead.
   the `WindowId` of every window it opens from a `flui_platform::WindowIdMint`
   in its own state (the Win32 `WindowSet`, the AppKit `MacOSWindows`, the X11
   `X11Windows`, the Wayland loop's table, the UIKit scene state,
-  the Android loop's `ActivityWindowIds`, the Web loop's state), never from an
+  the Android loop's `ActivityWindowIds`, `WebLoop::window_ids`), never from an
   HWND, an `NSWindow` address or an X id, which the OS reuses. The headless
   host's mint is one for the process (`HEADLESS_WINDOW_IDS`), since a test
   builds several headless platforms whose windows meet in one application
@@ -4737,8 +4737,9 @@ client wrote, so one that is the root or the connection's own names no window
 manager (`X11Connection::is_peers`, the rule an `INCR` requestor follows too;
 `a_check_window_that_is_no_window_managers_is_refused`). The events a client
 selects on a window are one mask, which each selection replaces: on a peer's
-window the connection selects the union of what each feature asked
-(`X11Connection::hear_peer`, `forget_peer`), so the window manager's watch and
+window the platform selects the union of what each feature asked, kept in one
+owner-local table the windows, the drag and the loop share
+(`PeerWindows::hear_peer`, `forget_peer`), so the window manager's watch and
 a transfer whose requestor is the same window keep each other's events
 (`features_that_hear_one_peer_window_keep_each_others_events`). A command is
 checked against what the window honours now, read first if the window is
