@@ -322,6 +322,8 @@ mod transition_route;
 )]
 #[path = "transitions.rs"]
 mod transitions;
+#[path = "tree_sliver.rs"]
+mod tree_sliver;
 #[path = "unchanged_child.rs"]
 mod unchanged_child;
 #[path = "url_owner.rs"]

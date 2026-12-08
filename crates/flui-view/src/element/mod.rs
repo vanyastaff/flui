@@ -22,6 +22,7 @@ pub(crate) mod root;
 pub(crate) mod sliver_adaptor;
 pub(crate) mod sliver_layout_builder;
 pub(crate) mod sliver_persistent_header;
+mod sliver_tree;
 mod sliver_varied_extent_list;
 pub(crate) mod sparse_children;
 mod stateful_render;
@@ -85,6 +86,7 @@ pub use sliver_persistent_header::{
     PinnedPersistentHeaderView, ScrollingPersistentHeaderView, SharedHeaderDelegate,
     SliverPersistentHeaderDelegate,
 };
+pub use sliver_tree::{SliverTree, SliverTreeConfig};
 pub use sliver_varied_extent_list::SliverVariedExtentList;
 pub use stateful_render::StatefulRenderBehavior;
 pub use stream_builder::{BoxedResultStream, StreamBuilder, StreamBuilderState, StreamFactory};

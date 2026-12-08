@@ -297,6 +297,10 @@ pub use scroll::{
     CarouselState, KeylineSnap, MIN_AUTOPLAY_PERIOD,
 };
 pub use scroll::{
+    DEFAULT_TREE_TOGGLE_DURATION, TreeCommandError, TreeIndentation, TreeNodeSource, TreeRow,
+    TreeRowExtent, TreeSliver, TreeSliverController, TreeSliverState,
+};
+pub use scroll::{
     EAGER_EXTENT_LIMIT, ItemExtentDelegate, ItemExtentDimensions, SliverVariedExtentList,
 };
 pub use scroll::{

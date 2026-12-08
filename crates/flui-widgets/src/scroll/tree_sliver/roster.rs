@@ -1,0 +1,305 @@
+//! A tree's visible rows in depth-first order, edited in place by the [`TreeSliver`] that owns
+//! the tree's expansion, and handed to its render object as immutable revisions.
+//!
+//! The rows are shared copy on write: a revision holds the rows as they were when it was taken,
+//! and the next edit copies them once if a revision still holds them. Each edit is numbered by
+//! the roster's own [`IdMint`] and kept in a log of the latest [`EDIT_LOG_LIMIT`], so a revision
+//! names the edits since any revision the log still reaches.
+//!
+//! [`TreeSliver`]: super::TreeSliver
+
+use std::cell::OnceCell;
+#[expect(
+    clippy::disallowed_types,
+    reason = "a map keyed by the application's tree nodes"
+)]
+use std::collections::HashMap;
+use std::collections::VecDeque;
+use std::fmt;
+use std::hash::Hash;
+use std::num::NonZeroU64;
+use std::ops::Range;
+use std::rc::Rc;
+
+use flui_foundation::IdMint;
+use flui_objects::{ItemExtentDimensions, RosterEdit, RosterId, RosterRevision, TreeRowDelegate};
+
+/// How many of a roster's latest edits its log keeps. A render object that applied a revision
+/// older than the log reaches resets its offset index and asks every row again.
+pub(super) const EDIT_LOG_LIMIT: usize = 64;
+
+/// The extent of each row of a [`TreeSliver`](super::TreeSliver), in logical pixels: one for
+/// every row, or a function of the row's node and the list's dimensions.
+///
+/// A rule is compared by value for a fixed extent and by the identity of its function
+/// otherwise; a [`TreeSliver`](super::TreeSliver) given another rule starts a new roster, and
+/// every row is asked again. Keep one rule across rebuilds by cloning it.
+pub struct TreeRowExtent<N> {
+    rule: ExtentRule<N>,
+}
+
+enum ExtentRule<N> {
+    Fixed(f64),
+    By(Rc<dyn Fn(&N, &ItemExtentDimensions) -> f64>),
+}
+
+impl<N> Clone for TreeRowExtent<N> {
+    fn clone(&self) -> Self {
+        Self {
+            rule: match &self.rule {
+                ExtentRule::Fixed(extent) => ExtentRule::Fixed(*extent),
+                ExtentRule::By(answer) => ExtentRule::By(Rc::clone(answer)),
+            },
+        }
+    }
+}
+
+impl<N> fmt::Debug for TreeRowExtent<N> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match &self.rule {
+            ExtentRule::Fixed(extent) => {
+                f.debug_tuple("TreeRowExtent::Fixed").field(extent).finish()
+            }
+            ExtentRule::By(_) => f.write_str("TreeRowExtent::By(..)"),
+        }
+    }
+}
+
+impl<N> TreeRowExtent<N> {
+    /// Every row `extent` long. An extent that is not finite or is negative fails the layout.
+    #[must_use]
+    pub fn fixed(extent: f64) -> Self {
+        Self {
+            rule: ExtentRule::Fixed(extent),
+        }
+    }
+
+    /// Each row as long as `answer` gives for its node and the list's dimensions, asked once per
+    /// row between two invalidations.
+    #[must_use]
+    pub fn by(answer: impl Fn(&N, &ItemExtentDimensions) -> f64 + 'static) -> Self {
+        Self {
+            rule: ExtentRule::By(Rc::new(answer)),
+        }
+    }
+
+    /// Whether `other` gives every row the same extent: an equal fixed extent, or the same
+    /// function.
+    #[must_use]
+    pub fn same_as(&self, other: &Self) -> bool {
+        match (&self.rule, &other.rule) {
+            (ExtentRule::Fixed(a), ExtentRule::Fixed(b)) => a.to_bits() == b.to_bits(),
+            (ExtentRule::By(a), ExtentRule::By(b)) => Rc::ptr_eq(a, b),
+            _ => false,
+        }
+    }
+
+    fn extent(&self, node: &N, dimensions: &ItemExtentDimensions) -> f64 {
+        match &self.rule {
+            ExtentRule::Fixed(extent) => *extent,
+            ExtentRule::By(answer) => answer(node, dimensions),
+        }
+    }
+
+    fn reads_dimensions(&self) -> bool {
+        matches!(self.rule, ExtentRule::By(_))
+    }
+}
+
+/// One visible row: its node, how deep it lies, its place among its siblings and how many they
+/// are, and whether its node has children to show.
+#[derive(Clone, Debug)]
+pub(super) struct Row<N> {
+    pub(super) node: N,
+    pub(super) depth: usize,
+    pub(super) position: usize,
+    pub(super) has_children: bool,
+}
+
+/// A tree's visible rows, the extent rule they are laid out by, and the log of their edits.
+pub(super) struct Roster<N> {
+    id: RosterId,
+    mint: IdMint<NonZeroU64>,
+    edit: NonZeroU64,
+    rows: Rc<Vec<Row<N>>>,
+    log: Rc<VecDeque<(NonZeroU64, RosterEdit)>>,
+    extent: TreeRowExtent<N>,
+}
+
+impl<N: Clone + Eq + Hash + fmt::Debug + 'static> Roster<N> {
+    /// A roster of `rows` laid out by `extent`, under an identity no other roster holds.
+    pub(super) fn new(rows: Vec<Row<N>>, extent: TreeRowExtent<N>) -> Self {
+        let mint = IdMint::new();
+        let edit = mint
+            .next()
+            .expect("BUG: a fresh mint issues its first number");
+        Self {
+            id: fresh_id(),
+            mint,
+            edit,
+            rows: Rc::new(rows),
+            log: Rc::default(),
+            extent,
+        }
+    }
+
+    /// The rows, in depth-first order.
+    pub(super) fn rows(&self) -> &[Row<N>] {
+        &self.rows
+    }
+
+    /// The row of `node`.
+    ///
+    /// Complexity: `O(n)`.
+    pub(super) fn index_of(&self, node: &N) -> Option<usize> {
+        self.rows.iter().position(|row| row.node == *node)
+    }
+
+    /// The rows of the visible descendants of row `at`: every row after it that lies deeper.
+    pub(super) fn block(&self, at: usize) -> Range<usize> {
+        let Some(row) = self.rows.get(at) else {
+            return at..at;
+        };
+        let depth = row.depth;
+        let end = self.rows[at + 1..]
+            .iter()
+            .position(|row| row.depth <= depth)
+            .map_or(self.rows.len(), |past| at + 1 + past);
+        at + 1..end
+    }
+
+    /// Replaces the rows in `removed` with `inserted`, as one edit.
+    pub(super) fn splice(&mut self, removed: Range<usize>, inserted: Vec<Row<N>>) {
+        let edit = RosterEdit::new(removed.start, removed.len(), inserted.len());
+        if edit.removed == 0 && edit.inserted == 0 {
+            return;
+        }
+        Rc::make_mut(&mut self.rows).splice(removed, inserted);
+        match self.mint.next() {
+            Ok(number) => {
+                self.edit = number;
+                let log = Rc::make_mut(&mut self.log);
+                log.push_back((number, edit));
+                if log.len() > EDIT_LOG_LIMIT {
+                    log.pop_front();
+                }
+            }
+            Err(_) => {
+                // Every edit number of this identity is spent: the rows go on under a new
+                // identity, which a render object meets as a replaced roster and resets.
+                self.id = fresh_id();
+                self.mint = IdMint::new();
+                self.edit = self
+                    .mint
+                    .next()
+                    .expect("BUG: a fresh mint issues its first number");
+                self.log = Rc::default();
+            }
+        }
+    }
+
+    /// The current revision, which no later edit changes.
+    pub(super) fn revision(&self) -> Rc<RosterRevisionRows<N>> {
+        Rc::new(RosterRevisionRows {
+            revision: RosterRevision::new(self.id, self.edit),
+            rows: Rc::clone(&self.rows),
+            log: Rc::clone(&self.log),
+            extent: self.extent.clone(),
+            index: OnceCell::new(),
+        })
+    }
+}
+
+/// An identity no other roster in the process holds.
+fn fresh_id() -> RosterId {
+    RosterId::try_new().expect("BUG: a process issues fewer than 2^64 tree rosters")
+}
+
+/// One revision of a [`Roster`], as the render object reads it.
+pub(super) struct RosterRevisionRows<N> {
+    revision: RosterRevision,
+    rows: Rc<Vec<Row<N>>>,
+    log: Rc<VecDeque<(NonZeroU64, RosterEdit)>>,
+    extent: TreeRowExtent<N>,
+    /// Each node's row, built the first time a key is looked up.
+    #[expect(
+        clippy::disallowed_types,
+        reason = "a map keyed by the application's tree nodes"
+    )]
+    index: OnceCell<HashMap<N, usize>>,
+}
+
+impl<N: Clone + Eq + Hash + fmt::Debug + 'static> RosterRevisionRows<N> {
+    /// The row at `index`.
+    pub(super) fn row(&self, index: usize) -> Option<&Row<N>> {
+        self.rows.get(index)
+    }
+
+    /// The row of `node` in this revision. A node listed twice answers its first row, and the
+    /// duplicate is logged once.
+    pub(super) fn index_of(&self, node: &N) -> Option<usize> {
+        self.index
+            .get_or_init(|| {
+                #[expect(
+                    clippy::disallowed_types,
+                    reason = "a map keyed by the application's tree nodes"
+                )]
+                let mut index = HashMap::with_capacity(self.rows.len());
+                for (at, row) in self.rows.iter().enumerate() {
+                    if let Some(first) = index.get(&row.node) {
+                        tracing::error!(node = ?row.node, first, again = at, "a tree lists one node in two rows; its key finds the first");
+                    } else {
+                        index.insert(row.node.clone(), at);
+                    }
+                }
+                index
+            })
+            .get(node)
+            .copied()
+    }
+}
+
+impl<N> fmt::Debug for RosterRevisionRows<N> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RosterRevisionRows")
+            .field("revision", &self.revision)
+            .field("rows", &self.rows.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl<N: 'static> TreeRowDelegate for RosterRevisionRows<N> {
+    fn len(&self) -> usize {
+        self.rows.len()
+    }
+
+    fn extent(&self, index: usize, dimensions: &ItemExtentDimensions) -> f64 {
+        self.rows
+            .get(index)
+            .map_or(0.0, |row| self.extent.extent(&row.node, dimensions))
+    }
+
+    fn depends_on_dimensions(&self) -> bool {
+        self.extent.reads_dimensions()
+    }
+
+    fn depth(&self, index: usize) -> usize {
+        self.rows.get(index).map_or(0, |row| row.depth)
+    }
+
+    fn revision(&self) -> RosterRevision {
+        self.revision
+    }
+
+    fn edits_since(&self, since: RosterRevision) -> Option<Vec<RosterEdit>> {
+        if since.roster() != self.revision.roster() || since.edit() > self.revision.edit() {
+            return None;
+        }
+        if since == self.revision {
+            return Some(Vec::new());
+        }
+        let next = since.edit().checked_add(1)?;
+        let first = self.log.iter().position(|&(number, _)| number == next)?;
+        Some(self.log.iter().skip(first).map(|&(_, edit)| edit).collect())
+    }
+}
