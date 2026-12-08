@@ -3,7 +3,7 @@
 //! ask for (`ShellExecuteExW`, `IFileOperation` and `ICustomDestinationList`
 //! a single-threaded one, the WinRT storage calls a multithreaded one).
 
-use parking_lot::Mutex;
+use flui_foundation::sync::CrossThreadMutex;
 use std::cell::RefCell;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -93,7 +93,7 @@ impl ShellPool {
         work: impl FnOnce() + Send + 'static,
     ) -> Result<Arc<Place>, Refused> {
         let taken = self.places.place().ok_or(Refused)?;
-        let place = Arc::new(Place(Mutex::new(Some(taken))));
+        let place = Arc::new(Place(CrossThreadMutex::new(Some(taken))));
         let held = PlaceHold(Arc::clone(&place));
         std::thread::Builder::new()
             .name(name.to_owned())
@@ -111,12 +111,14 @@ impl ShellPool {
 /// One running thread's off-owner place: given back once, by the thread as
 /// it ends or by the owner when it abandons the thread.
 #[derive(Debug)]
-pub(crate) struct Place(Mutex<Option<off_owner::Place>>);
+pub(crate) struct Place(CrossThreadMutex<Option<off_owner::Place>>);
 
 impl Place {
     fn release(&self) {
-        // The slot holds a place or none; nothing runs under its lock.
-        drop(self.0.lock().take());
+        // Taken under the lock, dropped after it: giving the place back is
+        // the off-owner count's code, which runs unlocked.
+        let place = self.0.lock().take();
+        drop(place);
     }
 
     fn is_released(&self) -> bool {
@@ -254,12 +256,12 @@ impl ShellThreads {
 /// that does the work, or the owner when that thread never started or was
 /// abandoned. Taking it is the request's ticket: the later taker answers
 /// nothing.
-pub(crate) struct OnceAnswer<T>(Arc<Mutex<Option<Resolver<T>>>>);
+pub(crate) struct OnceAnswer<T: Send>(Arc<CrossThreadMutex<Option<Resolver<T>>>>);
 
-impl<T: 'static> OnceAnswer<T> {
+impl<T: Send + 'static> OnceAnswer<T> {
     /// `answer`'s two takers.
     pub(crate) fn pair(answer: Resolver<T>) -> (Self, Self) {
-        let shared = Arc::new(Mutex::new(Some(answer)));
+        let shared = Arc::new(CrossThreadMutex::new(Some(answer)));
         (Self(Arc::clone(&shared)), Self(shared))
     }
 
@@ -277,7 +279,7 @@ impl<T: 'static> OnceAnswer<T> {
 
 #[cfg(test)]
 mod tests {
-    use parking_lot::Mutex;
+    use flui_foundation::sync::CrossThreadMutex;
     use std::cell::RefCell;
     use std::rc::Rc;
     use std::sync::{Arc, mpsc};
@@ -303,7 +305,7 @@ mod tests {
         let threads = ShellThreads::default();
         let pool = threads.pool();
         let (release, released) = mpsc::channel::<()>();
-        let released = Arc::new(Mutex::new(released));
+        let released = Arc::new(CrossThreadMutex::new(released));
         let (ended, ends) = mpsc::channel::<()>();
         for _ in 0..MAX_IN_FLIGHT {
             let released = Arc::clone(&released);
@@ -353,7 +355,7 @@ mod tests {
         let owner = TestOwner::new();
         let threads = ShellThreads::abandoning_after(Duration::ZERO);
         let (release, released) = mpsc::channel::<()>();
-        let released = Arc::new(Mutex::new(released));
+        let released = Arc::new(CrossThreadMutex::new(released));
         let answers: Vec<Landed> = (0..MAX_IN_FLIGHT)
             .map(|_| {
                 let (completion, answer) = owner.ctx(None).completions().pending();
