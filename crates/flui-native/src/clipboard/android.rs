@@ -401,7 +401,7 @@ fn primary_marks(
     if extras.is_null() {
         return Ok(Some(ClipMarks::NONE));
     }
-    let extras = env.as_cast::<BaseBundle<'_>>(&extras)?;
+    let extras = AsRef::<BaseBundle<'_>>::as_ref(&extras);
     let mut mark = |key: &str| -> jni::errors::Result<i64> {
         let key = env.new_string(key)?;
         extras.get_long(env, &key, 0)
@@ -426,7 +426,7 @@ fn mark_sensitive(
 ) -> jni::errors::Result<()> {
     let description = clip.get_description(env)?;
     let extras = PersistableBundle::new(env)?;
-    let bundle = env.as_cast::<BaseBundle<'_>>(&extras)?;
+    let bundle = AsRef::<BaseBundle<'_>>::as_ref(&extras);
     let key = env.new_string(SENSITIVE_EXTRA)?;
     bundle.put_boolean(env, &key, true)?;
     if let Some(marks) = marks {
