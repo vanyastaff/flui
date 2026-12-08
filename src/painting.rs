@@ -19,7 +19,7 @@ pub use flui_painting::{
 };
 pub use flui_painting::{
     BlurSigma, Canvas, DisplayList, DrawCommand, DrawCommandBuf, DrawCommands, DrawOp,
-    ImagePlacement, ImageRegionPlacement, NestedRRects, Payload, PayloadId,
+    ImagePlacement, ImageRegionPlacement, NestedRRects, PaintValue, Payload, PayloadId,
 };
 pub use flui_painting::{
     Invalidation, ShapedParagraph, TextLayoutError, TextMeasurement, TextMeasurementError,

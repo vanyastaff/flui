@@ -92,6 +92,7 @@ pub mod glyphs;
 mod image_placement;
 mod lerp_impls;
 pub mod paint;
+mod paint_value;
 pub mod scene3d;
 pub mod styling;
 pub mod text_boundaries;
@@ -119,6 +120,7 @@ pub use display_list::{
 };
 pub use error::RegisterFontError;
 pub use image_placement::ImagePlacement;
+pub use paint_value::PaintValue;
 pub use text_layout::{
     FaceRef, FallbackOrder, FontCollection, HostFaceCache, HostFontFeed, HostFonts, ScriptCode,
     SystemFallback, TextContext, TextLayoutError, TextLayoutResult,

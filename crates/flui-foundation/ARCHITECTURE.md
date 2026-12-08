@@ -402,6 +402,19 @@ Items below are concrete cleanups visible from `flui-foundation` outward. Each i
 
 ## Mapping decisions
 
+### A value its readers hold beside its writer is a `NotifyingCell`
+
+`NotifyingCell<T: Copy + PartialEq>` holds a `Cell<T>` and a `ChangeNotifier` and is shared as
+an `Rc`: `get` reads by value and `set(&self)` stores, then notifies only when the value changed,
+with no borrow held while the listeners run (ADR-0287 §1, ADR-0423 §1). A render object holds the
+same `Rc` its owner writes through and reads it at paint; `ValueNotifier` cannot be shared that
+way, since its `set_value` takes `&mut self` and its `value` lends a reference. The cell is not
+`Clone`: a clone would copy the value and share the listeners. `set` notifies directly rather
+than through `panic::commit`, whose queued call boxes one closure per change, because a hover
+writes these cells and allocates nothing. `notifying_cell_contract` (`tests/notifying_cell.rs`)
+covers an equal value, the committed value a listener reads, a panicking listener and a listener
+that sets the cell again.
+
 ### Notification channels retain only the surfaces they serve
 
 `Notifier<T>` lends typed arguments; `ChangeNotifier` adapts it to zero-argument

@@ -1,0 +1,292 @@
+//! A button's state colours are read at paint (ADR-0423): a hover or a press
+//! that moves only its painted fields repaints the surface with the new
+//! values and builds nothing beyond the inner well's attach and detach of its
+//! painter; a state that moves a field the build reads rebuilds; a resolver
+//! that panics reaches the button's error view.
+
+use std::cell::Cell;
+use std::rc::Rc;
+use std::time::Duration;
+
+use flui_material::{ButtonStyle, ElevatedButton, InkWell, Theme, ThemeData};
+use flui_objects::{RenderErrorBox, RenderPadding, RenderPhysicalShape};
+use flui_protocol::geometry::LogicalPoint;
+use flui_sdk::geometry::EdgeInsets;
+use flui_sdk::painting::DrawOp;
+use flui_sdk::painting::styling::Color;
+use flui_sdk::widgets::{
+    SizedBox, Text, WidgetState, WidgetStateProperty, WidgetStates, WidgetStatesController,
+};
+use flui_testing::scenario::{HeldPointer, TestWindow, Tester, WindowSpec, find};
+
+const IDLE: Color = Color::rgb(250, 250, 250);
+const HOVERED: Color = Color::rgb(0, 0, 200);
+const PRESSED: Color = Color::rgb(200, 0, 0);
+
+/// The window a button fills: 120 by 48.
+fn window() -> TestWindow {
+    TestWindow::new(WindowSpec::new(120, 48))
+}
+
+/// Inside the button.
+const ON: LogicalPoint = LogicalPoint::new(60.0, 24.0);
+
+/// The colour for `states`: pressed over hovered over idle.
+fn by_state(states: &WidgetStates) -> Color {
+    if states.contains_state(WidgetState::Pressed) {
+        PRESSED
+    } else if states.contains_state(WidgetState::Hovered) {
+        HOVERED
+    } else {
+        IDLE
+    }
+}
+
+/// A style whose background and elevation follow the states; its overlay
+/// is the theme's, which the well paints through its painter.
+fn colour_style() -> ButtonStyle {
+    ButtonStyle {
+        background_color: Some(WidgetStateProperty::resolve_with(
+            |states: &WidgetStates| Some(by_state(states)),
+        )),
+        elevation: Some(WidgetStateProperty::resolve_with(
+            |states: &WidgetStates| {
+                Some(if states.contains_state(WidgetState::Pressed) {
+                    1.0
+                } else if states.contains_state(WidgetState::Hovered) {
+                    3.0
+                } else {
+                    2.0
+                })
+            },
+        )),
+        ..ButtonStyle::default()
+    }
+}
+
+fn mount(style: ButtonStyle) -> Tester {
+    Tester::mount_in(
+        Theme::new(
+            ThemeData::light(),
+            ElevatedButton::new(Text::new("Save"))
+                .on_pressed(|_ctx| {})
+                .style(style),
+        ),
+        window(),
+    )
+}
+
+/// The surface's fill and elevation as the render object reads them now.
+fn surface(t: &mut Tester) -> (Color, f64) {
+    let mut frame = t.frame();
+    let color = frame
+        .read::<RenderPhysicalShape, Color>(&find::root(), RenderPhysicalShape::color)
+        .expect("the button composes one Material surface");
+    let elevation = frame
+        .read::<RenderPhysicalShape, f64>(&find::root(), RenderPhysicalShape::elevation)
+        .expect("the button composes one Material surface");
+    (color, elevation)
+}
+
+/// Whether the last presented scene fills a path with `color` and casts a
+/// shadow at `elevation`.
+fn painted(t: &mut Tester, color: Color, elevation: f64) -> bool {
+    let commands = t.frame().draw_list();
+    commands.count(|op| matches!(op, DrawOp::Path { paint, .. } if paint.color == color)) > 0
+        && commands.count(|op| matches!(op, DrawOp::Shadow { elevation: e, .. } if *e == elevation))
+            > 0
+}
+
+/// The builds `step` ran, over every frame it played.
+fn builds(t: &mut Tester, step: impl FnOnce(&mut Tester)) -> usize {
+    t.measure(step)
+        .report()
+        .expect("the window is open")
+        .build
+        .builds_run
+}
+
+/// The builds a bare well runs when a hover first attaches its painter, and
+/// when it comes to rest after the pointer left and lets the painter go.
+fn well_painter_builds() -> (usize, usize) {
+    let mut t = Tester::mount_in(
+        Theme::new(
+            ThemeData::light(),
+            InkWell::new()
+                .on_tap(|_ctx| {})
+                .states_controller(WidgetStatesController::default())
+                .child(SizedBox::new(120.0, 48.0).child(Text::new("Save"))),
+        ),
+        window(),
+    );
+    let mouse = HeldPointer::mouse();
+    let attach = builds(&mut t, |t| mouse.move_to(t, ON));
+    let detach = builds(&mut t, |t| {
+        mouse.move_to(t, LogicalPoint::new(500.0, 500.0));
+        t.pump_for(Duration::from_secs(2));
+    });
+    t.finish();
+    (attach, detach)
+}
+
+/// Hovering a button attaches the well's painter and builds nothing else;
+/// pressing, releasing and leaving it repaint the surface with the state's
+/// painter, building what a bare well's detach builds.
+/// painter in one build.
+///
+/// Red-check: rebuild the button from its controller's listener on every
+/// state change, and the press, the release and the leave each build.
+pub fn hovering_and_pressing_a_button_repaints_without_building() {
+    let (attach, detach) = well_painter_builds();
+    assert!(attach >= 1, "a well's first hover attaches its painter");
+
+    let mut t = mount(colour_style());
+    assert_eq!(surface(&mut t), (IDLE, 2.0));
+    let mouse = HeldPointer::mouse();
+
+    let hovered = builds(&mut t, |t| mouse.move_to(t, ON));
+    assert_eq!(surface(&mut t), (HOVERED, 3.0));
+    assert_eq!(
+        hovered, attach,
+        "a hover builds what a well's attach builds, and nothing of the button"
+    );
+    assert!(
+        painted(&mut t, HOVERED, 3.0),
+        "the hover repainted the surface"
+    );
+
+    let pressed = builds(&mut t, |t| mouse.press(t, ON));
+    assert_eq!(surface(&mut t), (PRESSED, 1.0));
+    assert!(
+        painted(&mut t, PRESSED, 1.0),
+        "the press repainted the surface"
+    );
+
+    let released = builds(&mut t, |t| {
+        mouse.release(t);
+        // The well holds `Pressed` a short while after a quick release.
+        t.pump_for(Duration::from_millis(150));
+    });
+    assert_eq!(surface(&mut t), (HOVERED, 3.0));
+    assert!(painted(&mut t, HOVERED, 3.0));
+
+    let left = builds(&mut t, |t| {
+        mouse.move_to(t, LogicalPoint::new(500.0, 500.0));
+    });
+    assert_eq!(surface(&mut t), (IDLE, 2.0));
+    assert!(painted(&mut t, IDLE, 2.0));
+    assert_eq!(
+        [("press", pressed), ("release", released), ("leave", left)],
+        [("press", 0), ("release", 0), ("leave", 0)],
+        "a state change under an attached painter repaints without a build"
+    );
+
+    // The press ripple and the state layer come to rest, and the well
+    // detaches its painter; the button builds nothing.
+    let at_rest = builds(&mut t, |t| t.pump_for(Duration::from_secs(2)));
+    assert_eq!(
+        at_rest, detach,
+        "coming to rest builds what a well's detach builds, and nothing of the button"
+    );
+    t.finish();
+}
+
+/// A state that moves a field the build reads, the padding here, rebuilds
+/// the button, and the new padding is laid out; the colour-only states
+/// around it build nothing.
+pub fn a_state_that_changes_the_padding_rebuilds_the_button() {
+    let narrow = EdgeInsets::all(4.0);
+    let wide = EdgeInsets::all(12.0);
+    let mut t = mount(ButtonStyle {
+        padding: Some(WidgetStateProperty::resolve_with(
+            move |states: &WidgetStates| {
+                Some(if states.contains_state(WidgetState::Pressed) {
+                    wide
+                } else {
+                    narrow
+                })
+            },
+        )),
+        ..colour_style()
+    });
+    let padding = |t: &mut Tester| {
+        t.frame()
+            .read::<RenderPadding, EdgeInsets>(&find::root(), RenderPadding::padding)
+            .expect("the button pads its label once")
+    };
+    assert_eq!(padding(&mut t), narrow);
+    let mouse = HeldPointer::mouse();
+    mouse.move_to(&mut t, ON);
+
+    let pressed = builds(&mut t, |t| mouse.press(t, ON));
+    assert!(pressed >= 1, "a state that moves the padding rebuilds");
+    assert_eq!(padding(&mut t), wide);
+    assert_eq!(surface(&mut t), (PRESSED, 1.0));
+
+    let released = builds(&mut t, |t| {
+        mouse.release(t);
+        // The well holds `Pressed` a short while after a quick release.
+        t.pump_for(Duration::from_millis(150));
+    });
+    assert!(released >= 1, "and rebuilds when it moves back");
+    assert_eq!(padding(&mut t), narrow);
+    t.finish();
+}
+
+/// A background resolver that panics on `Hovered`: the controller's
+/// listener contains the panic, so the hover itself raises nothing, and the
+/// rebuild it schedules raises the panic in the button's build, where the
+/// build boundary contains it and puts the error view in the button's
+/// place. The resolver refuses twice, the listener's resolve and the
+/// build's, then answers: the button builds again and paints its hover.
+///
+/// A resolver that refuses `Hovered` every time flips the button between its
+/// error view and itself each frame while the pointer rests on it: the error
+/// view drops the well that holds `Hovered`, and the rebuilt well is hovered
+/// again. The rebuild on every state change before cells did the same.
+///
+/// Red-check: let the listener resolve uncontained, and the hover step
+/// raises the resolver's panic; let it skip the rebuild on a panic, and no
+/// build raises it.
+pub fn a_resolver_that_panics_on_hover_reaches_the_error_view() {
+    const REFUSAL: &str = "the background resolver refuses Hovered";
+    let refusals = Rc::new(Cell::new(2_u32));
+    let style = ButtonStyle {
+        background_color: Some(WidgetStateProperty::resolve_with({
+            let refusals = Rc::clone(&refusals);
+            move |states: &WidgetStates| {
+                if states.contains_state(WidgetState::Hovered) && refusals.get() > 0 {
+                    refusals.set(refusals.get() - 1);
+                    panic!("{REFUSAL}");
+                }
+                Some(by_state(states))
+            }
+        })),
+        ..colour_style()
+    };
+    let mut t = mount(style);
+    let mouse = HeldPointer::mouse();
+
+    let ((), log) = flui_testing::log_capture::capture(|| mouse.move_to(&mut t, ON));
+    assert_eq!(
+        refusals.get(),
+        0,
+        "the listener and the build both resolved"
+    );
+    let log = log.to_string();
+    assert_eq!(
+        log.lines()
+            .filter(|line| line.contains("lifecycle hook panicked; contained")
+                && line.contains(REFUSAL))
+            .count(),
+        1,
+        "the build raised the resolver's panic once and its boundary contained it: {log}"
+    );
+    assert_eq!(
+        t.frame().render_all::<RenderErrorBox>().len(),
+        0,
+        "no error view stays"
+    );
+    assert_eq!(surface(&mut t), (HOVERED, 3.0));
+    t.finish();
+}

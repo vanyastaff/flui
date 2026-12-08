@@ -16,15 +16,15 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use flui_animation::{MotionSpec, ProxyAnimation, SharedCurve, curves};
-use flui_foundation::TextDirection;
 use flui_foundation::geometry::{EdgeInsets, Matrix4, Offset, RelativeRect, Size};
+use flui_foundation::{NotifyingCell, TextDirection};
 use flui_interaction::pointer::HitTestBehavior;
 use flui_layer::LayerLink;
 use flui_objects::*;
 use flui_painting::paint::{Clip, FilterQuality, ImageFilter, Shader, TextureId};
 use flui_painting::styling::{BoxDecoration, Color};
 use flui_painting::typography::{TextSpan, TextStyle};
-use flui_painting::{Alignment, BoxFit, ImagePlacement};
+use flui_painting::{Alignment, BoxFit, ImagePlacement, PaintValue};
 use flui_rendering::constraints::{AxisDirection, BoxConstraints};
 use flui_rendering::delegates::SliverGridDelegateWithFixedCrossAxisCount;
 use flui_rendering::input_regions::InputRegionKind;
@@ -332,8 +332,14 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
     ("RenderPhysicalModel", || {
         box_node(RenderPhysicalModel::new(Color::WHITE).with_elevation(4.0)).child(leaf())
     }),
+    // Live values: the configuration reads each cell's value, and attaching
+    // subscribes it (ADR-0423 §3).
     ("RenderPhysicalShape", || {
-        box_node(RenderPhysicalShape::new(Color::WHITE)).child(leaf())
+        box_node(
+            RenderPhysicalShape::new(PaintValue::Live(Rc::new(NotifyingCell::new(Color::WHITE))))
+                .with_elevation(PaintValue::Live(Rc::new(NotifyingCell::new(2.0)))),
+        )
+        .child(leaf())
     }),
     ("RenderRepaintBoundary", || {
         box_node(RenderRepaintBoundary::new()).child(leaf())

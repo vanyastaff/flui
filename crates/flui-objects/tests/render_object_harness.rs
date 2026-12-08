@@ -208,10 +208,10 @@ use flui_animation::SharedCurve;
 use flui_animation::{
     Animation, AnimationController, MotionClock, MotionSpec, ProxyAnimation, curves,
 };
-use flui_foundation::TextDirection;
 use flui_foundation::geometry::Axis;
 use flui_foundation::geometry::{EdgeInsets, Matrix4, Offset, Point, Rect, RelativeRect, Size};
 use flui_foundation::inspect::{Fields, Inspect, OwnedValue, Rgba, Variant};
+use flui_foundation::{NotifyingCell, TextDirection};
 use flui_interaction::pointer::InteractionLane;
 use flui_interaction::pointer::{HitTestBehavior, HitTestResult, MouseRegionCallbacks};
 use flui_interaction::pointer::{MouseTracker, PointerMotionKind};
@@ -219,7 +219,7 @@ use flui_layer::{LayerLink, LeaderClip};
 use flui_objects::TrackSize;
 use flui_objects::*;
 use flui_painting::{Alignment, BoxFit, BoxShape, ImagePlacement};
-use flui_painting::{Canvas, DrawOp, paint::Paint};
+use flui_painting::{Canvas, DrawOp, PaintValue, paint::Paint};
 use flui_painting::{
     paint::{Clip, ImageFilter, Path, Shader},
     styling::{BorderSide, BorderStyle, BoxDecoration, Color, TableBorder},
@@ -8135,7 +8135,205 @@ fn harness_physical_model_unusable_elevation_casts_no_shadow() {
                 && commands.count(|op| matches!(op, DrawOp::Rect { .. })) > 0,
             "elevation {requested} still paints the fill and the child; commands:\n{commands:#?}",
         );
+
+        // A live elevation is normalized where it is read: its cell keeps
+        // what its owner wrote, and the model paints no shadow for it.
+        let cell = Rc::new(NotifyingCell::new(4.0));
+        let mut run = RenderTester::mount(
+            box_node(
+                RenderPhysicalShape::new(Color::WHITE)
+                    .with_elevation(PaintValue::Live(Rc::clone(&cell))),
+            )
+            .child(box_node(RenderColoredBox::red(40.0, 40.0))),
+        )
+        .with_constraints(loose(200.0))
+        .run_frame();
+        assert_eq!(
+            run.draw_list()
+                .count(|op| matches!(op, DrawOp::Shadow { .. })),
+            1,
+            "a live elevation of 4 casts a shadow"
+        );
+        cell.set(requested);
+        run.pump();
+        let commands = run.draw_list();
+        assert_eq!(
+            flui_rendering::testing::RenderReads::read::<RenderPhysicalShape, f64>(
+                &run,
+                run.root(),
+                RenderPhysicalShape::elevation,
+            )
+            .expect("one physical shape"),
+            0.0,
+            "a live elevation of {requested} reads as zero"
+        );
+        assert_eq!(
+            commands.count(|op| matches!(op, DrawOp::Shadow { .. })),
+            0,
+            "a live elevation of {requested} casts no shadow; commands:\n{commands:#?}",
+        );
+        assert!(
+            commands.count(|op| matches!(op, DrawOp::Path { .. })) > 0,
+            "a live elevation of {requested} still paints the fill; commands:\n{commands:#?}",
+        );
     }
+}
+
+/// The fill a physical shape painted last, read from its path draw.
+fn shape_fill(run: &FrameRun) -> Option<Color> {
+    run.draw_list()
+        .iter()
+        .find_map(|command| match &command.op {
+            DrawOp::Path { paint, .. } => Some(paint.color),
+            _ => None,
+        })
+}
+
+/// A shape whose fill and shadow colors and elevation are read from the
+/// cells, over a red child.
+fn live_shape(
+    color: &Rc<NotifyingCell<Color>>,
+    shadow: &Rc<NotifyingCell<Color>>,
+    elevation: &Rc<NotifyingCell<f64>>,
+) -> FrameRun {
+    RenderTester::mount(
+        box_node(
+            RenderPhysicalShape::new(PaintValue::Live(Rc::clone(color)))
+                .with_shadow_color(PaintValue::Live(Rc::clone(shadow)))
+                .with_elevation(PaintValue::Live(Rc::clone(elevation))),
+        )
+        .child(box_node(RenderColoredBox::red(40.0, 40.0))),
+    )
+    .with_constraints(loose(200.0))
+    .run_frame()
+}
+
+/// A live fill color, shadow color or elevation that changes repaints the
+/// shape with the new value and lays nothing out (ADR-0423 §3).
+fn harness_physical_shape_live_values_repaint_without_layout() {
+    let color = Rc::new(NotifyingCell::new(Color::WHITE));
+    let shadow = Rc::new(NotifyingCell::new(Color::BLACK));
+    let elevation = Rc::new(NotifyingCell::new(2.0));
+    let mut run = live_shape(&color, &shadow, &elevation);
+    assert_eq!(shape_fill(&run), Some(Color::WHITE));
+
+    let blue = Color::rgb(0, 0, 255);
+    let green = Color::rgb(0, 255, 0);
+    for name in ["color", "shadow", "elevation"] {
+        let before = run.owner().counters();
+        let changed = match name {
+            "color" => color.set(blue),
+            "shadow" => shadow.set(green),
+            _ => elevation.set(6.0),
+        };
+        assert!(changed, "the {name} cell changed");
+        run.pump();
+        let after = run.owner().counters();
+        assert_eq!(
+            after.nodes_laid_out, before.nodes_laid_out,
+            "a live {name} lays nothing out"
+        );
+        assert!(
+            after.nodes_painted > before.nodes_painted,
+            "a live {name} repaints the shape"
+        );
+    }
+    assert_eq!(shape_fill(&run), Some(blue));
+    let shadows = run
+        .draw_list()
+        .iter()
+        .filter_map(|command| match &command.op {
+            DrawOp::Shadow {
+                color, elevation, ..
+            } => Some((*color, *elevation)),
+            _ => None,
+        })
+        .collect::<Vec<(Color, f64)>>();
+    assert_eq!(shadows, [(green, 6.0)]);
+
+    // An equal value notifies nothing, so the next frame is idle.
+    assert!(!color.set(blue));
+    assert_eq!(run.owner_mut().drain_pending_dirty(), 0);
+}
+
+/// A detached shape's cells mark nothing: removing the node withdraws every
+/// live value's subscription.
+fn harness_physical_shape_detached_live_values_mark_nothing() {
+    let color = Rc::new(NotifyingCell::new(Color::WHITE));
+    let shadow = Rc::new(NotifyingCell::new(Color::BLACK));
+    let elevation = Rc::new(NotifyingCell::new(2.0));
+    let mut run = live_shape(&color, &shadow, &elevation);
+    color.set(Color::rgb(1, 2, 3));
+    assert_eq!(
+        run.owner_mut().drain_pending_dirty(),
+        1,
+        "an attached shape is marked once per change"
+    );
+    let root = run.root();
+    assert_eq!(run.owner_mut().remove_render_object(root), 2);
+    run.pump();
+    color.set(Color::rgb(4, 5, 6));
+    shadow.set(Color::rgb(7, 8, 9));
+    elevation.set(9.0);
+    assert_eq!(
+        run.owner_mut().drain_pending_dirty(),
+        0,
+        "detach withdraws the subscriptions of every live value"
+    );
+}
+
+/// A setter given the cell the shape already reads changes nothing; one
+/// given another cell closes the old subscription and subscribes the new one
+/// once.
+fn harness_physical_shape_swapped_live_value_resubscribes_once() {
+    let first = Rc::new(NotifyingCell::new(Color::WHITE));
+    let second = Rc::new(NotifyingCell::new(Color::BLACK));
+    let mut run = RenderTester::mount(
+        box_node(RenderPhysicalShape::new(PaintValue::Live(Rc::clone(
+            &first,
+        ))))
+        .child(box_node(RenderColoredBox::red(40.0, 40.0))),
+    )
+    .with_constraints(loose(200.0))
+    .run_frame();
+    let root = run.root();
+    let set = |run: &mut FrameRun, cell: &Rc<NotifyingCell<Color>>| {
+        let mut impact = flui_rendering::RenderUpdateImpact::NONE;
+        flui_rendering::testing::update_render_object::<RenderPhysicalShape>(
+            run.owner_mut(),
+            root,
+            |node| {
+                impact = node.set_color(PaintValue::Live(Rc::clone(cell)));
+                impact
+            },
+        );
+        impact
+    };
+    assert!(
+        set(&mut run, &first).is_none(),
+        "the same cell, compared by its Rc, changes nothing"
+    );
+    assert_eq!(
+        set(&mut run, &second),
+        flui_rendering::RenderUpdateImpact::PAINT
+    );
+    run.pump();
+    assert_eq!(shape_fill(&run), Some(Color::BLACK));
+
+    first.set(Color::rgb(1, 1, 1));
+    assert_eq!(
+        run.owner_mut().drain_pending_dirty(),
+        0,
+        "the replaced cell is no longer subscribed"
+    );
+    second.set(Color::rgb(2, 2, 2));
+    assert_eq!(
+        run.owner_mut().drain_pending_dirty(),
+        1,
+        "the new cell is subscribed once"
+    );
+    run.pump();
+    assert_eq!(shape_fill(&run), Some(Color::rgb(2, 2, 2)));
 }
 
 // The `usesSaveLayer` fork (research plan trap) — controls WHERE the
@@ -15982,6 +16180,18 @@ fn family_clips_and_effects() {
             (
                 "physical_model_unusable_elevation_casts_no_shadow",
                 harness_physical_model_unusable_elevation_casts_no_shadow,
+            ),
+            (
+                "physical_shape_live_values_repaint_without_layout",
+                harness_physical_shape_live_values_repaint_without_layout,
+            ),
+            (
+                "physical_shape_detached_live_values_mark_nothing",
+                harness_physical_shape_detached_live_values_mark_nothing,
+            ),
+            (
+                "physical_shape_swapped_live_value_resubscribes_once",
+                harness_physical_shape_swapped_live_value_resubscribes_once,
             ),
             (
                 "physical_shape_hit_test_triangular_clipper",

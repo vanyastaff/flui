@@ -46,6 +46,7 @@ mod image;
 mod interaction;
 mod layout;
 mod opacity_sample;
+mod paint_value;
 mod proxy;
 mod shimmer;
 mod shown;

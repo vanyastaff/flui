@@ -478,6 +478,24 @@ which also apply at once.
 body `Text` paints in `MaterialApp`'s red 48 px fallback without the
 publication; a `ListTile` title keeps `body_large`/`on_surface`).
 
+### A button's state colours are written to cells and read at paint
+
+`ButtonStyleButtonCore`'s state owns a `ControlColors` (`control_colors.rs`): cells for the
+background, the foreground and the elevation, and one notifier fired once per commit that changed
+any of them (ADR-0423 §2). One function resolves every painted and build field of the style
+against the controller's states into locals, and only a whole resolve is committed; it runs in
+`create_state`, in the controller's listener, in `did_update_view`, in `did_change_dependencies`
+and in `build`. The `Material` surface takes the background and elevation cells, which
+`RenderPhysicalShape` reads at paint, so a hover or a press builds nothing beyond `InkWell`'s
+attach and detach of its painter. The listener schedules a rebuild only when the padding, a
+size, the shape, the text style or `Disabled` resolves otherwise than at the last build, or when
+a resolver panics: the listener contains the panic, commits nothing, and the rebuild raises it in
+`build`, where the build boundary puts the error view in the button's place. The label still
+takes the foreground at build, folded into its text style, so the text style compared for a
+rebuild carries it; ADR-0423 §4 moves it to paint. `button_states_at_paint` (the hover and press
+counts, a padding that varies by state, a panicking resolver) and
+`a_resolver_that_panics_commits_no_field` pin it.
+
 ### A carousel's card covers the item's mask, its content keeps the item's extent
 
 `CarouselView` lays `flui_widgets::Carousel` out with no item spacing and puts each item's content

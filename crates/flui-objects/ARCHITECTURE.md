@@ -500,6 +500,20 @@ nonrectangular paths, as with ordinary path clips.
 `harness_physical_shape_clips_accessible_bounds_and_updates_without_layout`
 checks initial clipping and transitions through the mounted pipeline.
 
+### A physical surface reads a live colour or elevation at paint
+
+`RenderPhysicalModel` and `RenderPhysicalShape` take a `PaintValue` for the fill, the shadow
+colour and the elevation (ADR-0423 §3). A `Live` value is subscribed with `RenderSubscription`
+(impact `PAINT`) when the object attaches and closed when it detaches or a setter replaces it; a
+setter given the same cell, compared by its `Rc`, or an equal fixed value reports nothing, and a
+fixed value subscribes nothing. The elevation is normalized where it is read, so a live cell
+holding a negative or non-finite value paints no shadow whoever wrote it. Each value keeps its
+subscription beside it in a `SubscribedPaintValue` (`paint_value.rs`), and the objects are
+not `Clone`. `harness_physical_shape_live_values_repaint_without_layout`,
+`harness_physical_shape_detached_live_values_mark_nothing`,
+`harness_physical_shape_swapped_live_value_resubscribes_once` and the live case of
+`harness_physical_model_unusable_elevation_casts_no_shadow` pin it.
+
 ### An overflow clip is one answer, written when layout commits
 
 `RenderStack`, `RenderIndexedStack`, `RenderWrap`, `RenderGrid`, `RenderFittedBox`,
