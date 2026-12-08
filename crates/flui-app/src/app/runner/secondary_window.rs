@@ -53,6 +53,30 @@ use crate::app::AppWindowError;
 ))]
 use crate::app::runtime::WindowPolicy;
 
+#[cfg(all(
+    not(target_os = "android"),
+    not(target_os = "ios"),
+    not(target_arch = "wasm32")
+))]
+mod queue;
+#[cfg(all(
+    not(target_os = "android"),
+    not(target_os = "ios"),
+    not(target_arch = "wasm32")
+))]
+pub(in crate::app) use queue::SecondaryWindowQueue;
+
+/// The loop's secondary-window queue, cloned out of a shared borrow of
+/// `APP_RUNTIME` that ends before the caller uses it.
+#[cfg(all(
+    not(target_os = "android"),
+    not(target_os = "ios"),
+    not(target_arch = "wasm32")
+))]
+fn secondary_windows() -> Rc<SecondaryWindowQueue> {
+    APP_RUNTIME.with(|slot| Rc::clone(&slot.borrow().secondary_windows))
+}
+
 /// A native window-open failure, retained whole as the typed error's
 /// `source` — the same shape `main_window.rs` gives the primary window's.
 #[cfg(all(
@@ -233,14 +257,6 @@ where
     open_window_with_content_impl(config, policy, root)
 }
 
-// Same cfg as `open_secondary_window`/`open_secondary_window_impl`/
-// `finish_open_secondary_window` themselves (desktop-only) -- both statics
-// exist only to serve that family, and `PENDING_SECONDARY_WINDOW_COMPLETIONS`
-// names `WindowPolicy`, which is imported under this exact cfg expression
-// (see this module's own `use crate::app::runtime::WindowPolicy` above). A
-// narrower cfg here (e.g. `not(target_os = "ios")` alone) leaves this type
-// annotation referencing an import that does not exist on android/wasm32,
-// a hard compile error there, not merely dead code.
 /// Configuration retained until a secondary window is installed.
 #[cfg(all(
     not(target_os = "android"),
@@ -316,7 +332,12 @@ type SecondaryWindowInstall = Box<
     not(target_arch = "wasm32")
 ))]
 impl PendingCompletion {
-    fn advance(self) -> Result<Option<flui_foundation::PresentationAddress>, AppWindowError> {
+    /// Moves the completion one stage on; a publication still settling goes back
+    /// to `queue`, the drain's own.
+    fn advance(
+        self,
+        queue: &SecondaryWindowQueue,
+    ) -> Result<Option<flui_foundation::PresentationAddress>, AppWindowError> {
         let Self {
             reply,
             config,
@@ -343,13 +364,11 @@ impl PendingCompletion {
         }
         match receipt.outcome() {
             None => {
-                PENDING_SECONDARY_WINDOW_COMPLETIONS.with(|queue| {
-                    queue.borrow_mut().push(Self {
-                        reply,
-                        config,
-                        window,
-                        stage: CompletionStage::Publishing(receipt),
-                    });
+                queue.push_completion(Self {
+                    reply,
+                    config,
+                    window,
+                    stage: CompletionStage::Publishing(receipt),
                 });
                 Ok(None)
             }
@@ -530,26 +549,6 @@ impl std::task::Wake for PendingOpenWake {
     }
 }
 
-thread_local! {
-    #[cfg(all(not(target_os = "android"), not(target_os = "ios"), not(target_arch = "wasm32")))]
-    static POLLING_PENDING_WINDOWS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    /// Loop-owned requests. Each finite drain removes settled entries and
-    /// returns only unresolved requests to this registry.
-    #[cfg(all(not(target_os = "android"), not(target_os = "ios"), not(target_arch = "wasm32")))]
-    static PENDING_SECONDARY_WINDOW_OPENS: std::cell::RefCell<Vec<PendingOpen>> =
-        const { std::cell::RefCell::new(Vec::new()) };
-
-    /// Resolved windows awaiting installation after UI runtime checkout clears.
-    /// Polling never installs inline; both policies share this completion path.
-    #[cfg(all(
-        not(target_os = "android"),
-        not(target_os = "ios"),
-        not(target_arch = "wasm32")
-    ))]
-    static PENDING_SECONDARY_WINDOW_COMPLETIONS: std::cell::RefCell<Vec<PendingCompletion>> =
-        const { std::cell::RefCell::new(Vec::new()) };
-}
-
 #[cfg(all(
     not(target_os = "android"),
     not(target_os = "ios"),
@@ -567,17 +566,25 @@ fn discard_pending_open(mut request: PendingOpen) {
     // closed above, since dropping an Arc alone need not destroy a native window.
 }
 
-/// Cancel only uninstalled secondary windows; user/native cleanup runs outside TLS borrows.
+/// Cancel only uninstalled secondary windows; user/native cleanup runs outside
+/// the queue's borrows.
 #[cfg(all(
     not(target_os = "android"),
     not(target_os = "ios"),
     not(target_arch = "wasm32")
 ))]
 pub(super) fn cancel_pending_secondary_windows() {
-    let tokens =
-        PENDING_SECONDARY_WINDOW_OPENS.with(|queue| std::mem::take(&mut *queue.borrow_mut()));
-    let completions =
-        PENDING_SECONDARY_WINDOW_COMPLETIONS.with(|queue| std::mem::take(&mut *queue.borrow_mut()));
+    cancel_queued_windows(&secondary_windows());
+}
+
+#[cfg(all(
+    not(target_os = "android"),
+    not(target_os = "ios"),
+    not(target_arch = "wasm32")
+))]
+fn cancel_queued_windows(queue: &SecondaryWindowQueue) {
+    let tokens = queue.take_opens();
+    let completions = queue.take_completions();
     let mut panic = FirstPanic::new();
     for token in tokens {
         // A pending open's discard is contained; the first failure is kept.
@@ -637,10 +644,13 @@ pub(super) fn drain_pending_secondary_window_completions(
     recovery: flui_runtime::owner::RecoveryState,
 ) {
     use std::future::Future;
+    // Held for the whole drain, so the polls, installers and replies below
+    // run with no `APP_RUNTIME` borrow open.
+    let queue = secondary_windows();
     if APP_RUNTIME.with(|slot| {
         slot.borrow().quit_notification != crate::app::runtime::QuitNotification::Active
     }) {
-        cancel_pending_secondary_windows();
+        cancel_queued_windows(&queue);
         return;
     }
     if APP_RUNTIME.with(|slot| {
@@ -650,19 +660,13 @@ pub(super) fn drain_pending_secondary_window_completions(
             .logical()
             .is_executing()
             .unwrap_or(true)
-    }) || POLLING_PENDING_WINDOWS.with(|active| active.replace(true))
-    {
+    }) {
         return;
     }
-    struct PollGuard;
-    impl Drop for PollGuard {
-        fn drop(&mut self) {
-            POLLING_PENDING_WINDOWS.with(|active| active.set(false));
-        }
-    }
-    let _guard = PollGuard;
-    let pending =
-        PENDING_SECONDARY_WINDOW_OPENS.with(|queue| std::mem::take(&mut *queue.borrow_mut()));
+    let Some(_polling) = queue.begin_polling() else {
+        return;
+    };
+    let pending = queue.take_opens();
     let mut first_panic = FirstPanic::new();
     let mut retry_needed = false;
     for mut request in pending {
@@ -677,11 +681,11 @@ pub(super) fn drain_pending_secondary_window_completions(
         }
         if recovery != flui_runtime::owner::RecoveryState::Healthy || first_panic.is_held() {
             retry_needed |= request.config.reservation.0.is_ready();
-            PENDING_SECONDARY_WINDOW_OPENS.with(|queue| queue.borrow_mut().push(request));
+            queue.push_open(request);
             continue;
         }
         if !request.config.reservation.0.take_ready() {
-            PENDING_SECONDARY_WINDOW_OPENS.with(|queue| queue.borrow_mut().push(request));
+            queue.push_open(request);
             continue;
         }
         // Polling a pending open is contained; the window is then failed.
@@ -694,20 +698,18 @@ pub(super) fn drain_pending_secondary_window_completions(
                 if secondary_install_admitted(&request.config.loop_identity)
                     && !request.config.reservation.0.failed() =>
             {
-                PENDING_SECONDARY_WINDOW_OPENS.with(|queue| queue.borrow_mut().push(request));
+                queue.push_open(request);
             }
             // `None`: the poll panicked, and `first_panic` holds it.
             Some(std::task::Poll::Pending) | None => {}
             Some(std::task::Poll::Ready(Ok(opened))) => match super::opened_window(opened) {
                 Ok(window) => {
                     request.routes.adopt(&window);
-                    PENDING_SECONDARY_WINDOW_COMPLETIONS.with(|queue| {
-                        queue.borrow_mut().push(PendingCompletion {
-                            reply: None,
-                            config: request.config,
-                            window,
-                            stage: CompletionStage::Bare,
-                        });
+                    queue.push_completion(PendingCompletion {
+                        reply: None,
+                        config: request.config,
+                        window,
+                        stage: CompletionStage::Bare,
                     });
                 }
                 Err(error) => {
@@ -719,8 +721,7 @@ pub(super) fn drain_pending_secondary_window_completions(
             }
         }
     }
-    let completed =
-        PENDING_SECONDARY_WINDOW_COMPLETIONS.with(|queue| std::mem::take(&mut *queue.borrow_mut()));
+    let completed = queue.take_completions();
     for completion in completed {
         // Settling an accepted publication releases its reservation even during
         // recovery. Starting another installer or polling a future must wait.
@@ -728,7 +729,7 @@ pub(super) fn drain_pending_secondary_window_completions(
             && !matches!(completion.stage, CompletionStage::Publishing(_))
         {
             retry_needed = true;
-            PENDING_SECONDARY_WINDOW_COMPLETIONS.with(|queue| queue.borrow_mut().push(completion));
+            queue.push_completion(completion);
             continue;
         }
         let window = Rc::clone(&completion.window);
@@ -736,7 +737,7 @@ pub(super) fn drain_pending_secondary_window_completions(
         let detail = completion.config.frame_failure_detail;
         // A pending completion's panic is caught so its replies still go out.
         let mut advance_failure = FirstPanic::new();
-        let result = advance_failure.contain(|| completion.advance());
+        let result = advance_failure.contain(|| completion.advance(&queue));
         let failed = !matches!(&result, Some(Ok(_)));
         let (reply_result, error) = match result {
             Some(Ok(address)) => (address.map(Ok), FirstPanic::new()),
@@ -1019,24 +1020,22 @@ where
                 .unwrap_or_default();
             let host = APP_RUNTIME.with(|slot| slot.borrow().main_host_lifecycle);
             let config_for_install = config;
-            PENDING_SECONDARY_WINDOW_COMPLETIONS.with(|queue| {
-                queue.borrow_mut().push(PendingCompletion {
-                    reply: Some(reply),
-                    config: install_config,
-                    window: Rc::clone(&window),
-                    stage: CompletionStage::Content(Box::new(move |window| {
-                        super::desktop::install_desktop_window(
-                            root,
-                            &config_for_install,
-                            reload,
-                            Rc::clone(&window),
-                            host,
-                            opening,
-                            false, // not the run's main window
-                        )
-                        .map(|rendered| rendered.installation)
-                    })),
-                });
+            secondary_windows().push_completion(PendingCompletion {
+                reply: Some(reply),
+                config: install_config,
+                window: Rc::clone(&window),
+                stage: CompletionStage::Content(Box::new(move |window| {
+                    super::desktop::install_desktop_window(
+                        root,
+                        &config_for_install,
+                        reload,
+                        Rc::clone(&window),
+                        host,
+                        opening,
+                        false, // not the run's main window
+                    )
+                    .map(|rendered| rendered.installation)
+                })),
             });
             // Wake the loop so the next owner turn drains the completion.
             // The reservation itself does not wake anything: the loop's
@@ -1079,23 +1078,16 @@ fn spawn_pending_secondary_window_completion(
         request: Arc::clone(&config.reservation.0),
     }));
     let request_id = Arc::new(());
-    PENDING_SECONDARY_WINDOW_OPENS.with(|queue| {
-        queue.borrow_mut().push(PendingOpen {
-            request_id: Arc::clone(&request_id),
-            config,
-            pending,
-            waker,
-            routes,
-        });
+    let queue = secondary_windows();
+    queue.push_open(PendingOpen {
+        request_id: Arc::clone(&request_id),
+        config,
+        pending,
+        waker,
+        routes,
     });
     if let Err(error) = proxy.wake() {
-        let rejected = PENDING_SECONDARY_WINDOW_OPENS.with(|queue| {
-            let mut queue = queue.borrow_mut();
-            queue
-                .iter()
-                .position(|request| Arc::ptr_eq(&request.request_id, &request_id))
-                .map(|position| queue.remove(position))
-        });
+        let rejected = queue.remove_open(&request_id);
         drop(rejected);
         return Err(AppWindowError::Native {
             source: Arc::new(error),
@@ -1246,13 +1238,11 @@ fn finish_open_secondary_window(
         Some(Err(error)) => return Err(error.into()),
         Some(Ok(())) => {}
         None => {
-            PENDING_SECONDARY_WINDOW_COMPLETIONS.with(|queue| {
-                queue.borrow_mut().push(PendingCompletion {
-                    reply: None,
-                    config,
-                    window: host,
-                    stage: CompletionStage::Publishing(receipt),
-                });
+            secondary_windows().push_completion(PendingCompletion {
+                reply: None,
+                config,
+                window: host,
+                stage: CompletionStage::Publishing(receipt),
             });
             uninstalled.0 = None;
             return Ok(None);
@@ -1373,8 +1363,7 @@ mod tests {
                     input_tap: None,
                     dev_tree_observer: None,
                 };
-                PENDING_SECONDARY_WINDOW_COMPLETIONS.with(|queue| {
-                    queue.borrow_mut().push(PendingCompletion {
+                    secondary_windows().push_completion(PendingCompletion {
                         reply: Some(reply),
                         config,
                         window,
@@ -1437,7 +1426,6 @@ mod tests {
                             Ok(receipt)
                         })),
                     });
-                });
                 if case == InstallCase::ObserverDropped {
                     drop(request.take());
                 }
@@ -1611,13 +1599,11 @@ mod tests {
                         input_tap: None,
                         dev_tree_observer: None,
                     };
-                    PENDING_SECONDARY_WINDOW_COMPLETIONS.with(|queue| {
-                        queue.borrow_mut().push(PendingCompletion {
-                            reply: Some(reply),
-                            config,
-                            window,
-                            stage: CompletionStage::Bare,
-                        });
+                    secondary_windows().push_completion(PendingCompletion {
+                        reply: Some(reply),
+                        config,
+                        window,
+                        stage: CompletionStage::Bare,
                     });
                 }
                 let waker = panicking_waker("cancelled receiver wake");
@@ -1723,13 +1709,11 @@ mod tests {
                         ));
                     }
                     saved.borrow_mut().push(request);
-                    PENDING_SECONDARY_WINDOW_COMPLETIONS.with(|queue| {
-                        queue.borrow_mut().push(PendingCompletion {
-                            reply: Some(reply),
-                            config,
-                            window,
-                            stage,
-                        });
+                    secondary_windows().push_completion(PendingCompletion {
+                        reply: Some(reply),
+                        config,
+                        window,
+                        stage,
                     });
                 }
                 with_owner_platform(|owner| owner.proxy().wake())
@@ -1768,28 +1752,36 @@ mod tests {
             Failure::OwnerReplacement,
         ] {
             let _clear = super::super::host::OwnerHostClearGuard::arm();
-            Box::new(HeadlessPlatform::new()).run(crate::app::runner::app_handler(move |owner| {
-                super::super::host::install_owner_platform(owner).expect("owner");
-                let window = with_owner_platform(|owner| owner.open_routed(flui_platform::WindowOptions::default()))
-                    .expect("owner").expect("open").try_ready().expect("headless ready");
-                let identity = APP_RUNTIME.with(|slot| Arc::clone(&slot.borrow().loop_identity));
-                let (reply, mut request) = crate::app::WindowRequest::new();
-                let config = SecondaryWindowInstallConfig {
-                    loop_identity: Arc::clone(&identity),
-                    policy: WindowPolicy::Isolated,
-                    shared_with: None,
-                    reservation: reserve_window().expect("reservation"),
-                    close_request_handler: None,
-                    frame_failure_detail: AppConfig::new().frame_failure_detail,
-                    pointer_resampling: AppConfig::new().pointer_resampling,
-                    motion_override: AppConfig::new().motion_override,
-                    error_view_builder: None,
-                    input_tap: None,
-                    dev_tree_observer: None,
-                };
-                PENDING_SECONDARY_WINDOW_COMPLETIONS.with(|queue| queue.borrow_mut().push(
-                    PendingCompletion {
-                        reply: Some(reply), config, window,
+            Box::new(HeadlessPlatform::new())
+                .run(crate::app::runner::app_handler(move |owner| {
+                    super::super::host::install_owner_platform(owner).expect("owner");
+                    let window = with_owner_platform(|owner| {
+                        owner.open_routed(flui_platform::WindowOptions::default())
+                    })
+                    .expect("owner")
+                    .expect("open")
+                    .try_ready()
+                    .expect("headless ready");
+                    let identity =
+                        APP_RUNTIME.with(|slot| Arc::clone(&slot.borrow().loop_identity));
+                    let (reply, mut request) = crate::app::WindowRequest::new();
+                    let config = SecondaryWindowInstallConfig {
+                        loop_identity: Arc::clone(&identity),
+                        policy: WindowPolicy::Isolated,
+                        shared_with: None,
+                        reservation: reserve_window().expect("reservation"),
+                        close_request_handler: None,
+                        frame_failure_detail: AppConfig::new().frame_failure_detail,
+                        pointer_resampling: AppConfig::new().pointer_resampling,
+                        motion_override: AppConfig::new().motion_override,
+                        error_view_builder: None,
+                        input_tap: None,
+                        dev_tree_observer: None,
+                    };
+                    secondary_windows().push_completion(PendingCompletion {
+                        reply: Some(reply),
+                        config,
+                        window,
                         stage: CompletionStage::Content(Box::new(move |window| match failure {
                             Failure::Renderer => Err(AppWindowError::Renderer {
                                 source: Arc::new(std::io::Error::other("renderer unavailable")),
@@ -1797,30 +1789,53 @@ mod tests {
                             Failure::InstallerPanic => panic!("secondary installer"),
                             Failure::OwnerReplacement => {
                                 let runtime = UiRuntime::for_test();
-                                runtime.attach_root_widget(&flui_widgets::SizedBox::new(20.0, 30.0))
+                                runtime
+                                    .attach_root_widget(&flui_widgets::SizedBox::new(20.0, 30.0))
                                     .expect("root");
-                                let receipt = super::super::owner_dispatch::prepare_ui_runtime_alongside(runtime, window).submit();
-                                APP_RUNTIME.with(|slot| slot.borrow_mut().loop_identity = Arc::new(()));
+                                let receipt =
+                                    super::super::owner_dispatch::prepare_ui_runtime_alongside(
+                                        runtime, window,
+                                    )
+                                    .submit();
+                                APP_RUNTIME
+                                    .with(|slot| slot.borrow_mut().loop_identity = Arc::new(()));
                                 Ok(receipt)
                             }
                         })),
-                    }
-                ));
-                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    drain_pending_secondary_window_completions(flui_runtime::owner::RecoveryState::Healthy);
-                }));
-                APP_RUNTIME.with(|slot| slot.borrow_mut().loop_identity = identity);
-                assert_eq!(result.is_err(), failure == Failure::InstallerPanic);
-                let result = request.try_result().expect("late failure settles its observer");
-                assert!(match (failure, result) {
-                    (Failure::Renderer, Err(AppWindowError::Renderer { source })) => source.to_string() == "renderer unavailable",
-                    (Failure::InstallerPanic, Err(AppWindowError::InstallerPanicked { .. })) |
-                    (Failure::OwnerReplacement, Err(AppWindowError::Cancelled)) => true,
-                    _ => false,
-                }, "receipt retains the installation failure or accepted-request cancellation");
-                assert_eq!(APP_RUNTIME.with(|slot| slot.borrow().pending_window_reservations.load(Ordering::Acquire)), 0);
-                Ok(())
-            })).expect("headless run");
+                    });
+                    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        drain_pending_secondary_window_completions(
+                            flui_runtime::owner::RecoveryState::Healthy,
+                        );
+                    }));
+                    APP_RUNTIME.with(|slot| slot.borrow_mut().loop_identity = identity);
+                    assert_eq!(result.is_err(), failure == Failure::InstallerPanic);
+                    let result = request
+                        .try_result()
+                        .expect("late failure settles its observer");
+                    assert!(
+                        match (failure, result) {
+                            (Failure::Renderer, Err(AppWindowError::Renderer { source })) =>
+                                source.to_string() == "renderer unavailable",
+                            (
+                                Failure::InstallerPanic,
+                                Err(AppWindowError::InstallerPanicked { .. }),
+                            )
+                            | (Failure::OwnerReplacement, Err(AppWindowError::Cancelled)) => true,
+                            _ => false,
+                        },
+                        "receipt retains the installation failure or accepted-request cancellation"
+                    );
+                    assert_eq!(
+                        APP_RUNTIME.with(|slot| slot
+                            .borrow()
+                            .pending_window_reservations
+                            .load(Ordering::Acquire)),
+                        0
+                    );
+                    Ok(())
+                }))
+                .expect("headless run");
         }
     }
 

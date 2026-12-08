@@ -400,6 +400,17 @@ pub(crate) struct AppRuntime {
     pub(super) quit_notification: QuitNotification,
     #[cfg(all(not(target_os = "android"), not(target_os = "ios")))]
     pub(super) loop_identity: Arc<()>,
+    /// Secondary-window opens and installations between owner turns. Each
+    /// caller clones the `Rc` out of a shared borrow and releases the borrow,
+    /// so the polls, installers and replies the queue's drain runs find this
+    /// cell free. Never replaced: the quit notification and a development
+    /// restart cancel its entries (`cancel_pending_secondary_windows`).
+    #[cfg(all(
+        not(target_os = "android"),
+        not(target_os = "ios"),
+        not(target_arch = "wasm32")
+    ))]
+    pub(super) secondary_windows: Rc<super::runner::SecondaryWindowQueue>,
     /// What the loop built from the running application (ADR-0393 §4), which
     /// a development restart drops and builds again. Declared before the
     /// raster host, the engine services and the execution pools, so a
@@ -573,6 +584,12 @@ impl AppRuntime {
             quit_notification: QuitNotification::Active,
             #[cfg(all(not(target_os = "android"), not(target_os = "ios")))]
             loop_identity: Arc::new(()),
+            #[cfg(all(
+                not(target_os = "android"),
+                not(target_os = "ios"),
+                not(target_arch = "wasm32")
+            ))]
+            secondary_windows: Rc::default(),
             raster_host: super::runner::raster_host::SharedRasterHost::default(),
             #[cfg(target_os = "ios")]
             ios_controller: None,
