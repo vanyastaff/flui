@@ -294,7 +294,7 @@ fn a_hook_whose_drop_panics_is_contained_when_the_host_goes() {
     assert_eq!(record.counts(), (1, 1, 0, 1), "detached, then dropped");
 
     let (host, record) = self::host(PanicIn::Nowhere, true);
-    let unwound = std::panic::catch_unwind(AssertUnwindSafe(move || {
+    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
         let _host = host;
         panic!("the host's owner unwinds");
     }));

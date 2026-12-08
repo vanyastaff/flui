@@ -735,7 +735,7 @@ pub struct PresentationState {
     segment_phase: FramePhaseMarker<SegmentPhase>,
     /// Test-only fault injection addressed to one [`SegmentPhase`]. It runs
     /// immediately after that phase is stored and before its matching work,
-    /// so a panic reaches the UI runtime's per-presentation `catch_unwind` with
+    /// so a panic reaches the UI runtime's per-presentation `catch` with
     /// accurate attribution. The closure stays installed across retries and
     /// must arrange its own one-shot behavior when a clean retry is expected.
     #[cfg(test)]
