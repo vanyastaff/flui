@@ -1,6 +1,7 @@
 mod answer_settlement;
 mod carousel;
 mod child_sized_header;
+mod floating_header_state;
 mod item_extent;
 mod max_paint_rect;
 pub(crate) mod pass_through;
@@ -10,6 +11,7 @@ mod sliver_animated_opacity;
 mod sliver_clip;
 mod sliver_constrained_cross_axis;
 mod sliver_cross_axis_group;
+mod sliver_decorated;
 mod sliver_fill_remaining;
 mod sliver_fill_viewport;
 mod sliver_fixed_extent_list;
@@ -34,9 +36,10 @@ pub use carousel::{
     CarouselLayoutError, CarouselLayoutKind, MAX_ITEM_EXTENT, RenderSliverCarousel,
 };
 pub use child_sized_header::{
-    HeaderFrameRecord, HeaderLayout, HeaderPrototypes, RenderPinnedHeaderSliver,
-    RenderSliverResizingHeader,
+    FloatingHeaderSnapMode, HeaderFrameRecord, HeaderLayout, HeaderPrototypes,
+    RenderPinnedHeaderSliver, RenderSliverFloatingHeader, RenderSliverResizingHeader,
 };
+pub use floating_header_state::{FloatingHeaderSnapConfiguration, SnapAction, SnapCommand};
 pub use item_extent::{EAGER_EXTENT_LIMIT, ItemExtentDelegate, ItemExtentDimensions};
 pub use placement::{Placement, PlacementSlot};
 pub use sliver_animated_opacity::*;
@@ -45,13 +48,14 @@ pub use sliver_clip::{
     SliverClipGeometry,
 };
 pub use sliver_constrained_cross_axis::{
-    InvalidSliverCrossAxisExtent, RenderSliverConstrainedCrossAxis,
+    RenderSliverConstrainedCrossAxis, SliverCrossAxisExtentError,
 };
 pub use sliver_cross_axis_group::RenderSliverCrossAxisGroup;
+pub use sliver_decorated::RenderDecoratedSliver;
 pub use sliver_fill_remaining::*;
 pub use sliver_fill_viewport::*;
 pub use sliver_fixed_extent_list::*;
-pub use sliver_fractional_padding::{InvalidSliverPaddingFraction, RenderSliverFractionalPadding};
+pub use sliver_fractional_padding::{RenderSliverFractionalPadding, SliverPaddingFractionError};
 pub use sliver_grid::*;
 pub use sliver_ignore_pointer::*;
 pub use sliver_layout_builder::RenderSliverLayoutBuilder;
@@ -61,11 +65,10 @@ pub use sliver_offstage::*;
 pub use sliver_opacity::*;
 pub use sliver_padding::*;
 pub use sliver_persistent_header::{
-    FloatingHeaderMode, FloatingHeaderSnapConfiguration, FloatingMode, FloatingPinnedMode,
-    OverScrollHeaderStretchConfiguration, RenderSliverFloatingHeaderBase,
-    RenderSliverFloatingPersistentHeader, RenderSliverFloatingPinnedPersistentHeader,
-    RenderSliverPinnedPersistentHeader, RenderSliverScrollingPersistentHeader, SnapAction,
-    SnapCommand, StretchTrigger,
+    FloatingHeaderMode, FloatingMode, FloatingPinnedMode, OverScrollHeaderStretchConfiguration,
+    RenderSliverFloatingExtentHeader, RenderSliverFloatingPersistentHeader,
+    RenderSliverFloatingPinnedPersistentHeader, RenderSliverPinnedPersistentHeader,
+    RenderSliverScrollingPersistentHeader, StretchTrigger,
 };
 pub use sliver_semantics::RenderSliverSemanticsAnnotations;
 pub use sliver_to_box_adapter::*;

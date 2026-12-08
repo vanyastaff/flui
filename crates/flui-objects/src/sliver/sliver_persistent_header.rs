@@ -26,11 +26,12 @@
 //!   two small, independent structs, each embedding [`PersistentHeaderCore`]
 //!   directly.
 //! - **Floating / FloatingPinned** ([`RenderSliverFloatingPersistentHeader`],
-//!   [`RenderSliverFloatingPinnedPersistentHeader`]) share the ~40-line
-//!   re-reveal state machine in `perform_layout` **verbatim**. Hand-copying
-//!   that state machine into two structs is a real duplication-bug risk, so
-//!   this pair follows the `RenderClip<S: ClipGeometry>` pattern instead:
-//!   [`RenderSliverFloatingHeaderBase<M>`] is generic over the sealed
+//!   [`RenderSliverFloatingPinnedPersistentHeader`]) share their layout
+//!   around the floating state, which lives in `floating_header_state.rs`
+//!   and which the child-sized
+//!   [`RenderSliverFloatingHeader`](super::RenderSliverFloatingHeader) keeps
+//!   too. This pair follows the `RenderClip<S: ClipGeometry>` pattern:
+//!   [`RenderSliverFloatingExtentHeader<M>`] is generic over the sealed
 //!   [`FloatingHeaderMode`] trait, which carries only the `update_geometry`
 //!   formula difference between the two. [`RenderSliverFloatingPersistentHeader`]
 //!   and [`RenderSliverFloatingPinnedPersistentHeader`] are type aliases
@@ -56,12 +57,12 @@
 //!    for `paint_extent` but **raw** `constraints.scroll_offset` for
 //!    `layout_extent` — conflating the two breaks the "float back into view
 //!    without pushing siblings" effect.
-//! 3. The re-reveal state machine's outer gate is a conjunction with history:
-//!    "have we laid out before, AND (scrolling backward OR already partially
-//!    revealed)" — both disjuncts matter.
-//! 4. `allow_floating_expansion` has two disjuncts (`user_scroll_direction ==
-//!    Forward` OR `last_started_scroll_direction == Some(Forward)`) — the
-//!    second exists specifically for pointer/wheel scrolling.
+//! 3. The floating state's outer gate (`floating_header_state.rs`) is a
+//!    conjunction with history: "have we laid out before, AND (scrolling
+//!    backward OR already partially revealed)", and both disjuncts matter.
+//! 4. A reveal has two disjuncts there (`user_scroll_direction == Forward`
+//!    OR `last_started_scroll_direction == Some(Forward)`); the second
+//!    exists for pointer and wheel scrolling.
 //! 5. `max_scroll_obstruction_extent` must be reported on the Pinned /
 //!    FloatingPinned variants even though nothing inside this render object
 //!    consumes it: it feeds `RenderViewport::max_scroll_obstruction_extent_before`
@@ -85,11 +86,9 @@
 //!    only on `stretch_configuration.is_some()`, no scroll-offset check).
 //!    Reusing one for the other silently changes stretch behavior.
 
-use std::{fmt, marker::PhantomData, rc::Rc, time::Duration};
+use std::{fmt, marker::PhantomData, rc::Rc};
 
-use flui_animation::{
-    Animatable, Animation, AnimationController, CurvedAnimation, SharedCurve, Tween, curves,
-};
+use flui_animation::AnimationController;
 use flui_foundation::Single;
 use flui_foundation::geometry::Axis;
 use flui_foundation::inspect::{Fields, Inspect, Unit};
@@ -102,6 +101,10 @@ use flui_rendering::{
     protocol::SliverProtocol,
     traits::{RenderObject, RenderSliver},
     view::ScrollDirection,
+};
+
+use super::floating_header_state::{
+    FloatingHeaderSnapConfiguration, FloatingHeaderState, SnapAction, SnapCommand,
 };
 
 // =============================================================================
@@ -134,34 +137,6 @@ impl fmt::Debug for StretchTrigger {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("StretchTrigger").finish_non_exhaustive()
     }
-}
-
-/// A widget-layer instruction for a floating header's snap machinery,
-/// stamped with a monotone epoch so redelivery through view updates is
-/// idempotent — see
-/// `apply_snap_command` on the floating header render objects.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct SnapCommand {
-    /// Strictly increasing per issuing widget; an epoch not newer than the
-    /// last applied one is refused.
-    pub epoch: u64,
-    /// What the snap machinery should do.
-    pub action: SnapAction,
-}
-
-/// The two things a scroll edge asks of a floating header's snap machinery.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[expect(
-    clippy::exhaustive_enums,
-    reason = "a scroll edge either ends a user scroll or begins one"
-)]
-pub enum SnapAction {
-    /// A user scroll ended moving in `ScrollDirection`: settle the reveal
-    /// to the nearest edge (fully open for `Forward`).
-    Settle(ScrollDirection),
-    /// A new user scroll began: an in-flight snap must yield to the finger
-    /// immediately.
-    Stop,
 }
 
 /// Specifies how a header stretches past its maximum extent when the scroll
@@ -197,35 +172,6 @@ impl Default for OverScrollHeaderStretchConfiguration {
         Self {
             stretch_trigger_offset: 100.0,
             on_stretch_trigger: None,
-        }
-    }
-}
-
-/// Specifies how a floating header snaps (animates) into or out of view.
-///
-/// Consumed by `RenderSliverFloatingHeaderBase::maybe_start_snap_animation`
-/// when the widget's scroll-activity host delivers a settle command.
-#[derive(Debug, Clone)]
-pub struct FloatingHeaderSnapConfiguration {
-    /// The snap animation curve.
-    pub curve: SharedCurve,
-    /// The snap animation's duration.
-    pub duration: Duration,
-}
-
-impl FloatingHeaderSnapConfiguration {
-    /// Creates a snap configuration with an explicit curve and duration.
-    #[must_use]
-    pub fn new(curve: SharedCurve, duration: Duration) -> Self {
-        Self { curve, duration }
-    }
-}
-
-impl Default for FloatingHeaderSnapConfiguration {
-    fn default() -> Self {
-        Self {
-            curve: SharedCurve::new(curves::EASE),
-            duration: Duration::from_millis(300),
         }
     }
 }
@@ -770,11 +716,9 @@ mod sealed {
 /// Per-variant `update_geometry` formula for the floating pair.
 ///
 /// Sealed: [`FloatingMode`] (scrolls off) and [`FloatingPinnedMode`] (stays
-/// pinned) are the only implementors. This trait exists purely to
-/// deduplicate the ~40-line re-reveal state machine in
-/// [`RenderSliverFloatingHeaderBase::perform_layout`], which is
-/// verbatim-identical between the two variants — everything else about the
-/// two types is shared.
+/// pinned) are the only implementors. The two variants share one
+/// [`RenderSliverFloatingExtentHeader`], its layout and its floating state, and
+/// differ in this formula alone.
 pub trait FloatingHeaderMode: sealed::Sealed + 'static {
     /// The inspect kind.
     const DIAGNOSTIC_NAME: &'static str;
@@ -908,7 +852,7 @@ impl FloatingHeaderMode for FloatingPinnedMode {
 }
 
 // =============================================================================
-// RenderSliverFloatingHeaderBase<M> — the animated pair
+// RenderSliverFloatingExtentHeader<M>, the animated pair
 // =============================================================================
 
 /// A header that shrinks like [`RenderSliverScrollingPersistentHeader`]
@@ -922,79 +866,38 @@ impl FloatingHeaderMode for FloatingPinnedMode {
 /// object never builds its own [`AnimationController`] — it receives one
 /// already-built (or `None`, meaning snapping is unavailable) at
 /// construction, and subscribes to it in [`attach`](RenderSliver::attach).
-pub type RenderSliverFloatingPersistentHeader = RenderSliverFloatingHeaderBase<FloatingMode>;
+pub type RenderSliverFloatingPersistentHeader = RenderSliverFloatingExtentHeader<FloatingMode>;
 
-/// See `RenderSliverFloatingHeaderBase`, the generic engine both of this
+/// See `RenderSliverFloatingExtentHeader`, the generic engine both of this
 /// family's aliases monomorphize.
 pub type RenderSliverFloatingPinnedPersistentHeader =
-    RenderSliverFloatingHeaderBase<FloatingPinnedMode>;
+    RenderSliverFloatingExtentHeader<FloatingPinnedMode>;
 
 /// Generic engine behind [`RenderSliverFloatingPersistentHeader`] and
 /// [`RenderSliverFloatingPinnedPersistentHeader`] — see the module docs for
-/// why this pair is generic while Scrolling/Pinned are not.
-pub struct RenderSliverFloatingHeaderBase<M: FloatingHeaderMode> {
+/// why this pair is generic while Scrolling/Pinned are not. The floating
+/// state, its snap animation included, is the one
+/// [`RenderSliverFloatingHeader`](super::RenderSliverFloatingHeader) keeps
+/// too (`floating_header_state.rs`), hiding at the maximum extent here.
+pub struct RenderSliverFloatingExtentHeader<M: FloatingHeaderMode> {
     core: PersistentHeaderCore,
-    /// Injected, already-built controller. `None` means this
-    /// header never snaps/expands — `maybe_start_snap_animation` becomes an
-    /// inert no-op.
-    controller: Option<AnimationController>,
-    /// Lazily (re)built by [`Self::update_animation`] on the first retarget —
-    /// rebuilt fresh per call, not fixed at construction.
-    animation: Option<CurvedAnimation<SharedCurve>>,
-    /// The begin/end span the animation interpolates over. Rebuilt alongside
-    /// `animation` in [`Self::update_animation`].
-    float_tween: Tween<f64>,
-    /// The animation-driven value already folded into `effective_scroll_offset`
-    /// as of the last `perform_layout` — a listener guard that needs no
-    /// `&mut self` access from inside the `Arc<dyn Fn>` `attach` callback.
-    /// Deliberately a **separate** field from
-    /// `effective_scroll_offset`, not a direct comparison against it: once a
-    /// drive settles, `effective_scroll_offset` legitimately keeps moving via
-    /// later *real-scroll*-driven `perform_layout` calls, and comparing
-    /// directly against the (now-stale, frozen) animation value would wrongly
-    /// re-clobber that real tracking on every later, unrelated layout. Gating
-    /// on `AnimationController::is_animating()` instead does not work: status
-    /// flips to `ForwardSettled` on the exact same tick the value reaches the
-    /// target, which would then skip applying that final tick's value.
-    last_synced_animation_value: Option<f64>,
-    snap_configuration: Option<FloatingHeaderSnapConfiguration>,
-    last_actual_scroll_offset: Option<f64>,
-    effective_scroll_offset: Option<f64>,
-    /// Pointer/wheel-scrolling bookkeeping (trap #4) — set via
-    /// [`Self::update_scroll_start_direction`], driven by admitted snap commands.
-    last_started_scroll_direction: Option<ScrollDirection>,
-    /// The last [`SnapCommand::epoch`] applied — see
-    /// [`Self::apply_snap_command`]'s idempotency contract.
-    last_snap_epoch: u64,
+    floating: FloatingHeaderState,
     /// Cached return value of `update_geometry`.
     child_position: Option<f64>,
-    /// Value subscription, cancelled on detach or owner release.
-    listener_id: Option<crate::subscription::RenderSubscription>,
-    invalidation: Option<LocalRenderInvalidationHandle>,
     _mode: PhantomData<M>,
 }
 
-header_core_accessors!(impl<M: FloatingHeaderMode> RenderSliverFloatingHeaderBase<M>);
+header_core_accessors!(impl<M: FloatingHeaderMode> RenderSliverFloatingExtentHeader<M>);
 
-impl<M: FloatingHeaderMode> RenderSliverFloatingHeaderBase<M> {
+impl<M: FloatingHeaderMode> RenderSliverFloatingExtentHeader<M> {
     /// Creates a floating persistent header. `controller` is optional: pass
     /// `None` when this header will never snap or programmatically expand.
     #[must_use]
     pub fn new(min_extent: f64, max_extent: f64, controller: Option<AnimationController>) -> Self {
         Self {
             core: PersistentHeaderCore::new(min_extent, max_extent, None),
-            controller,
-            animation: None,
-            float_tween: Tween::new(0.0, 0.0),
-            last_synced_animation_value: None,
-            snap_configuration: None,
-            last_actual_scroll_offset: None,
-            effective_scroll_offset: None,
-            last_started_scroll_direction: None,
-            last_snap_epoch: 0,
+            floating: FloatingHeaderState::new(controller),
             child_position: None,
-            listener_id: None,
-            invalidation: None,
             _mode: PhantomData,
         }
     }
@@ -1002,13 +905,13 @@ impl<M: FloatingHeaderMode> RenderSliverFloatingHeaderBase<M> {
     /// Installs a snap configuration (builder style).
     #[must_use]
     pub fn with_snap_configuration(mut self, snap: FloatingHeaderSnapConfiguration) -> Self {
-        self.snap_configuration = Some(snap);
+        self.floating.set_snap_configuration(Some(snap));
         self
     }
 
     /// Replaces the snap configuration. Inert setter — no dirty-marking.
     pub fn set_snap_configuration(&mut self, snap: Option<FloatingHeaderSnapConfiguration>) {
-        self.snap_configuration = snap;
+        self.floating.set_snap_configuration(snap);
     }
 
     /// Applies a widget-layer snap command exactly once per epoch.
@@ -1020,23 +923,17 @@ impl<M: FloatingHeaderMode> RenderSliverFloatingHeaderBase<M> {
     /// makes redelivery idempotent. A command with an epoch not NEWER than
     /// the last applied one is refused, never re-run: an update pass
     /// rebuilding the view for an unrelated reason must not restart a snap
-    /// the user has since interrupted.
+    /// the user has since interrupted. A settle snaps by the direction of
+    /// the scroll that ended: fully open after a `Forward` scroll, hidden
+    /// after any other.
     pub fn apply_snap_command(&mut self, command: SnapCommand) {
-        if command.epoch <= self.last_snap_epoch {
-            return;
-        }
-        self.last_snap_epoch = command.epoch;
-        match command.action {
-            SnapAction::Settle(direction) => {
+        match self.floating.admit(command) {
+            Some(SnapAction::Settle(direction)) => {
                 self.update_scroll_start_direction(direction);
                 self.maybe_start_snap_animation(direction);
             }
-            SnapAction::Stop => {
-                // The direction parameter is unused by the stop path — Idle
-                // is the honest value for "a new gesture, direction not yet
-                // known".
-                self.maybe_stop_snap_animation(ScrollDirection::Idle);
-            }
+            Some(SnapAction::Stop) => self.floating.stop_snap(),
+            None => {}
         }
     }
 
@@ -1051,123 +948,61 @@ impl<M: FloatingHeaderMode> RenderSliverFloatingHeaderBase<M> {
     /// any in-flight animation keeps its own already-cloned controller and
     /// settles normally.
     pub fn set_snap_controller(&mut self, controller: Option<AnimationController>) {
-        let outgoing = std::mem::replace(&mut self.controller, controller);
-        let listener = self.listener_id.take();
-        let mut failure = flui_foundation::panic::FirstPanic::new();
-        if let Some(listener) = listener {
-            listener.close(&mut failure);
-        }
-        failure.contain(|| self.subscribe_snap_controller());
-        failure.retire(outgoing);
-        failure.resume();
-    }
-
-    fn subscribe_snap_controller(&mut self) {
-        if let (Some(controller), Some(handle)) =
-            (self.controller.as_ref(), self.invalidation.clone())
-        {
-            let mut failure = flui_foundation::panic::FirstPanic::new();
-            self.listener_id = crate::subscription::RenderSubscription::subscribe(
-                || Some(std::rc::Rc::new(controller.clone())),
-                Some(&handle),
-                flui_rendering::RenderUpdateImpact::LAYOUT,
-                &mut failure,
-            );
-            failure.resume();
-        }
+        self.floating.set_controller(controller);
     }
 
     /// The scroll offset currently driving the header's shrink/reveal state
-    /// (post-clamp, as tracked by the re-reveal state machine). `None` before
+    /// (post-clamp, as the floating state tracks it). `None` before
     /// the first layout.
     #[must_use]
     pub fn effective_scroll_offset(&self) -> Option<f64> {
-        self.effective_scroll_offset
+        self.floating.effective_scroll_offset()
     }
 
     /// Records the scroll direction active when the current scroll gesture
-    /// started. An admitted settle command records it before feeding
-    /// [`Self::maybe_start_snap_animation`]'s
-    /// `allow_floating_expansion` disjunct (trap #4).
+    /// started. An admitted settle command records it, and a later layout
+    /// whose own scroll direction is idle still reveals after a `Forward`
+    /// one (trap #4).
     pub fn update_scroll_start_direction(&mut self, direction: ScrollDirection) {
-        self.last_started_scroll_direction = Some(direction);
+        self.floating.update_scroll_start_direction(direction);
     }
 
-    /// If the header isn't already fully exposed, scrolls it into view.
-    /// Mirrors `maybeStartSnapAnimation` (`:622-641`). A no-op if there is no
+    /// If the header isn't already fully exposed, scrolls it into view:
+    /// toward fully open for `Forward`, toward hidden at the maximum extent
+    /// otherwise. A no-op if there is no
     /// [`FloatingHeaderSnapConfiguration`] or no injected controller.
     pub fn maybe_start_snap_animation(&mut self, direction: ScrollDirection) {
-        let Some(snap) = self.snap_configuration.clone() else {
-            return;
-        };
-        let effective = self.effective_scroll_offset.unwrap_or(0.0);
-        if direction == ScrollDirection::Forward && effective <= 0.0 {
-            return;
-        }
-        if direction == ScrollDirection::Reverse && effective >= self.core.max_extent {
-            return;
-        }
-
+        let effective = self.floating.effective_scroll_offset().unwrap_or(0.0);
+        let max_extent = self.core.max_extent;
         let end_value = if direction == ScrollDirection::Forward {
+            if effective <= 0.0 {
+                return;
+            }
             0.0
         } else {
-            self.core.max_extent
+            if direction == ScrollDirection::Reverse && effective >= max_extent {
+                return;
+            }
+            max_extent
         };
-        self.update_animation(snap.duration, end_value, snap.curve);
-        if let Some(controller) = self.controller.as_ref() {
-            let _ = controller.forward_from(0.0);
-        }
-    }
-
-    /// Stops an in-flight snap (or `show_on_screen` expand) animation.
-    /// `direction` is not read; stopping cancels motion in either direction.
-    pub fn maybe_stop_snap_animation(&mut self, _direction: ScrollDirection) {
-        if let Some(controller) = self.controller.as_ref() {
-            let _ = controller.stop();
-        }
-    }
-
-    /// Rebuilds `float_tween`/`animation` targeting `end_value` over
-    /// `duration` with `curve`.
-    ///
-    /// Unlike a controller that is lazily built on the FIRST call (so
-    /// `duration` is silently ignored on every later call), this controller is
-    /// always already-built — there is no "first creation" moment to gate on,
-    /// so this method applies `duration` via `set_duration` on every call.
-    fn update_animation(&mut self, duration: Duration, end_value: f64, curve: SharedCurve) {
-        let Some(controller) = self.controller.as_ref() else {
-            return;
-        };
-        controller.set_duration(duration);
-        let begin = self.effective_scroll_offset.unwrap_or(0.0);
-        self.float_tween = Tween::new(begin, end_value);
-        let parent: std::rc::Rc<dyn Animation<f64>> = std::rc::Rc::new(controller.clone());
-        self.animation = Some(CurvedAnimation::new(parent, curve));
-        // The freshly-built tween's value AT the controller's pre-reset
-        // position may not equal `begin` (the controller hasn't been driven
-        // back to t=0 yet — that's `forward_from(0.0)`'s job, called
-        // by the caller right after this). Seed the sync marker with `begin`
-        // itself so the very next `perform_layout` doesn't spuriously see a
-        // "changed" value before the controller has actually moved.
-        self.last_synced_animation_value = Some(begin);
+        self.floating.snap_to(end_value);
     }
 }
 
-impl<M: FloatingHeaderMode> fmt::Debug for RenderSliverFloatingHeaderBase<M> {
+impl<M: FloatingHeaderMode> fmt::Debug for RenderSliverFloatingExtentHeader<M> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("RenderSliverFloatingHeaderBase")
+        f.debug_struct("RenderSliverFloatingExtentHeader")
             .field("min_extent", &self.core.min_extent)
             .field("max_extent", &self.core.max_extent)
-            .field("effective_scroll_offset", &self.effective_scroll_offset)
             .field(
-                "last_started_scroll_direction",
-                &self.last_started_scroll_direction,
+                "effective_scroll_offset",
+                &self.floating.effective_scroll_offset(),
             )
             .finish_non_exhaustive()
     }
 }
 
-impl<M: FloatingHeaderMode> Inspect for RenderSliverFloatingHeaderBase<M> {
+impl<M: FloatingHeaderMode> Inspect for RenderSliverFloatingExtentHeader<M> {
     fn kind(&self) -> &'static str {
         M::DIAGNOSTIC_NAME
     }
@@ -1177,77 +1012,26 @@ impl<M: FloatingHeaderMode> Inspect for RenderSliverFloatingHeaderBase<M> {
     }
 }
 
-impl<M: FloatingHeaderMode> RenderSliver for RenderSliverFloatingHeaderBase<M> {
+impl<M: FloatingHeaderMode> RenderSliver for RenderSliverFloatingExtentHeader<M> {
     type Arity = Single;
     type ParentData = SliverPhysicalParentData;
 
     fn inspect_layout(&self, out: &mut Fields<'_>) {
-        if let Some(offset) = &self.effective_scroll_offset {
+        if let Some(offset) = &self.floating.effective_scroll_offset() {
             out.field("effective_scroll_offset", offset)
                 .unit(Unit::LogicalPx);
         }
     }
 
-    /// The re-reveal state machine — mirrors `performLayout`
-    /// (`:649-689`) exactly, including traps #2, #3, and #4 (see module
-    /// docs).
+    /// Advances the floating state (traps #3 and #4, see the module docs),
+    /// then lays the child out at the shrink that state leaves and computes
+    /// this mode's geometry (trap #2).
     fn perform_layout(
         &mut self,
         ctx: &mut SliverLayoutContext<'_, Single, Self::ParentData>,
     ) -> flui_rendering::RenderResult<SliverGeometry> {
         let constraints = *ctx.constraints();
-        let max_extent = self.core.max_extent;
-
-        // The animation value must reach `effective_scroll_offset` on every
-        // tick, before the next layout runs, guarded so an unchanged value
-        // does nothing. The `attach` listener can only call
-        // `mark_needs_layout` — ADR-0013's dirty handle grants no `&mut self`
-        // access from inside the `Arc<dyn Fn>` callback — so the
-        // read+guard happens here instead, at the top of the very layout that
-        // listener's `mark_needs_layout` triggered. `last_synced_animation_value`
-        // (not `is_animating()`) is the guard: it changes on every tick
-        // (including the final tick that also flips status to `ForwardSettled`,
-        // which `is_animating()` would already report `false` for — a subtly
-        // different, wrong gate), and stops changing the instant the drive
-        // settles, so later unrelated real-scroll-driven layouts never see a
-        // "changed" value and never get clobbered.
-        if let Some(animation) = self.animation.as_ref() {
-            let value = self.float_tween.transform(animation.value());
-            if self.last_synced_animation_value != Some(value) {
-                self.effective_scroll_offset = Some(value);
-                self.last_synced_animation_value = Some(value);
-            }
-        }
-
-        // Trap #3: the outer gate is a conjunction with history — "have we
-        // laid out before, AND (scrolling backward OR already partially
-        // revealed)". Both disjuncts of the inner condition matter.
-        if let Some(last_actual) = self.last_actual_scroll_offset
-            && (constraints.scroll_offset < last_actual
-                || self.effective_scroll_offset.unwrap_or(0.0) < max_extent)
-        {
-            let mut delta = last_actual - constraints.scroll_offset;
-            // Trap #4: two disjuncts, not one. The second exists specifically
-            // for pointer/wheel scrolling, which has no "hold and release"
-            // concept the way a drag gesture does.
-            let allow_floating_expansion = constraints.user_scroll_direction
-                == ScrollDirection::Forward
-                || self.last_started_scroll_direction == Some(ScrollDirection::Forward);
-            let mut effective = self.effective_scroll_offset.unwrap_or(0.0);
-            if allow_floating_expansion {
-                if effective > max_extent {
-                    effective = max_extent;
-                }
-            } else if delta > 0.0 {
-                delta = 0.0;
-            }
-            self.effective_scroll_offset =
-                Some((effective - delta).clamp(0.0, constraints.scroll_offset));
-        } else {
-            self.effective_scroll_offset = Some(constraints.scroll_offset);
-        }
-
-        let effective_scroll_offset = self.effective_scroll_offset.unwrap_or(0.0);
+        let effective_scroll_offset = self.floating.advance(&constraints, self.core.max_extent);
         let overlaps_content = effective_scroll_offset < constraints.scroll_offset;
 
         let child_extent = self.core.layout_child(
@@ -1265,7 +1049,7 @@ impl<M: FloatingHeaderMode> RenderSliver for RenderSliverFloatingHeaderBase<M> {
             child_extent,
         );
         self.child_position = Some(child_position);
-        self.last_actual_scroll_offset = Some(constraints.scroll_offset);
+        self.floating.finish_layout(constraints.scroll_offset);
 
         position_persistent_header_child(
             ctx,
@@ -1294,22 +1078,13 @@ impl<M: FloatingHeaderMode> RenderSliver for RenderSliverFloatingHeaderBase<M> {
     }
 
     fn attach(&mut self, handle: LocalRenderInvalidationHandle) {
-        self.invalidation = Some(handle);
-        self.set_snap_controller(self.controller.clone());
+        self.floating.attach(handle);
     }
 
+    /// Withdraws the snap subscription. The controller is the widget's, as
+    /// `RenderAnimatedSize::detach` leaves its own: `detach` also runs on a
+    /// remove and insert that attaches again.
     fn detach(&mut self) {
-        self.invalidation = None;
-        // Deliberately does NOT stop/dispose `self.controller` — the same
-        // as `RenderAnimatedSize::detach`: `detach` fires only on structural
-        // tree removal (not on offstage/onstage toggling), and controller
-        // lifecycle belongs to the owning widget/`State`, not this render
-        // object. Stopping here would also race a fresh `attach` on a
-        // remove+insert reparent.
-        if let Some(subscription) = self.listener_id.take() {
-            let mut failure = flui_foundation::panic::FirstPanic::new();
-            subscription.close(&mut failure);
-            failure.resume();
-        }
+        self.floating.detach();
     }
 }

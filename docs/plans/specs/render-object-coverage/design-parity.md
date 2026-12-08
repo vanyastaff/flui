@@ -49,7 +49,7 @@ own it.
   2. *A name* counts only as a whole identifier (`names_whole_identifier`) in the code of a
      row's lines: not preceded or followed by a letter, a digit or an underscore, and not in a
      comment (a row's lines below a block comment left open are not read). A row that names
-     `RenderSliverFloatingHeaderBase` then does not cover `RenderSliverFloatingHeader`, and
+     `RenderSliverFloatingExtentHeader` then does not cover `RenderSliverFloatingHeader`, and
      `// RenderX is covered elsewhere` covers nothing. A name inside a string literal counts:
      by convention a row that names a type in a string, such as an assertion message,
      exercises it.
@@ -254,18 +254,24 @@ rounding, so moving it would change where its child is hit. W4, W5 and W11 add f
 
 ## W5. Decorated sliver
 
-- **Shape.** `RenderDecoratedSliver` *(proposed, `sliver/sliver_decorated.rs`)* with a
-  `BoxDecoration`, a `DecorationPosition` (the enum of `proxy/decorated_box.rs`) and
-  `anti_alias`, pass-through layout, and a paint that calls `decoration.paint(ctx.canvas(),
-  rect, DecorationPaintOptions::with_anti_alias(..))` over `MaxPaintRect`, before or after the
-  child. Hit testing and semantics are the child's.
+- **Shape.** `RenderDecoratedSliver` (`sliver/sliver_decorated.rs`) with a `BoxDecoration` and a
+  `DecorationPosition`, which moves from `proxy/decorated_box.rs` to a module of its own
+  (`decoration_position.rs`) since `proxy` imports `sliver` (ADR-0081 §5). Pass-through layout
+  keeps the `MaxPaintRect` of the pass, and paint calls `decoration.paint(ctx.canvas(), rect,
+  DecorationPaintOptions::default())` over it, before or after the child. Hit testing and
+  semantics are the child's. No `anti_alias`: `RenderDecoratedBox` keeps it for `ColoredBox`,
+  which has no sliver form, so no widget would set it.
 - **Why `MaxPaintRect` and not the paint extent.** The rectangle starts at minus the scroll
   offset and has the whole scroll extent, so a rounded corner is at the sliver's real end
   (#107498), and the overlap and both axes are in its rule. A pinned child changes the
   geometry's obstruction, which the clamp of the leading edge reads (#179801).
-- **Shadows.** The decoration paints inside the viewport's clip. The scroll view's
-  `clip_behavior` is the caller's switch (R4, #156819); the object adds none.
-- **Widget.** `DecoratedSliver::new(decoration, sliver).position(..)`.
+- **Shadows.** The decoration paints inside the viewport's clip, which the viewport pushes while
+  its content overflows. The scroll view's `clip_behavior` is the caller's switch (R4,
+  #156819); the object adds none.
+- **Widget.** `DecoratedSliver::new(decoration).child(sliver).foreground()`, the form
+  `DecoratedBox` has, since the child is optional (the render object paints nothing without
+  one); `DecorationPosition` is not in
+  `flui-widgets`' API.
 - **No alternative considered:** the object is `RenderDecoratedBox` with a different rectangle.
 
 ## W6. Composition widgets and the overflow bar
@@ -603,7 +609,7 @@ gets wrong.
 
 The four persistent headers of `sliver_persistent_header.rs` take explicit minimum and maximum
 extents and share `PersistentHeaderCore`; the floating ones are
-`RenderSliverFloatingHeaderBase<M: FloatingHeaderMode>`. Flutter's three newer headers are the
+`RenderSliverFloatingExtentHeader<M: FloatingHeaderMode>`. Flutter's three newer headers are the
 same three behaviours with extents measured from children.
 
 - **Shape.** Three objects in a new module `sliver/child_sized_header.rs` *(proposed)*, reusing
@@ -616,7 +622,7 @@ same three behaviours with extents measured from children.
     prototypes its configuration says are present. The child is laid out between the minimum
     and `max(minimum, maximum - shrink)`; the scroll obstruction is the minimum (#162661).
   - `RenderSliverFloatingHeader` *(proposed)*: `Single`, the floating state of
-    `RenderSliverFloatingHeaderBase` (effective scroll offset, snap through
+    `RenderSliverFloatingExtentHeader` (effective scroll offset, snap through
     `FloatingHeaderSnapConfiguration` and `SnapCommand`) with the child's extent as the maximum
     and zero as the minimum.
 - **The resizing header's maximum.** With a maximum prototype it is the prototype's extent.
@@ -693,7 +699,7 @@ same three behaviours with extents measured from children.
   a sibling before or after it. R7's test asserts the order a screen reader meets; if it fails,
   the header's node takes its place through ADR-0226's reading order, with no new mechanism.
 - **What moves.** The floating state machine is lifted out of
-  `RenderSliverFloatingHeaderBase` into a private type both families own, in its own file;
+  `RenderSliverFloatingExtentHeader` into a private type both families own, in its own file;
   `sliver_persistent_header.rs` shrinks, and its public names do not change.
 - **Widgets.** `PinnedHeaderSliver::new(child)`, `SliverResizingHeader::new(child)` with
   `.min_extent_prototype(..)` and `.max_extent_prototype(..)`, `SliverFloatingHeader::new(child)`

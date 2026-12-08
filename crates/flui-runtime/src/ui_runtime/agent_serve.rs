@@ -22,8 +22,8 @@
 //! a [`Serve`] impl of one is never run. The answer is sent before the frame the change owes is
 //! requested, under the same containment and stale-presentation rules as every other method.
 
+use flui_foundation::panic::catch;
 use std::cell::RefCell;
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 
 use flui_foundation::PresentationId;
@@ -218,13 +218,7 @@ impl UiRuntime {
         };
         // An annotation reports no element handle.
         let reply = ReplySender::new(reply, window, super::agent::issued_of(state), |_, _| {});
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "ADR-0287: an annotation runs contained so its caller is answered"
-        )]
-        let annotated = catch_unwind(AssertUnwindSafe(|| {
-            M::annotate(&state.build_banner, params)
-        }));
+        let annotated = catch(|| M::annotate(&state.build_banner, params));
         match annotated {
             Ok(result) => {
                 report.invoked += 1;
@@ -278,11 +272,7 @@ impl UiRuntime {
             lease,
             wake_after: false,
         };
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "ADR-0287: a method's serve runs contained so its caller is answered"
-        )]
-        let served = catch_unwind(AssertUnwindSafe(|| M::serve(&mut ctx, params)));
+        let served = catch(|| M::serve(&mut ctx, params));
         let ServeContext {
             reply,
             if_panics,
@@ -290,7 +280,7 @@ impl UiRuntime {
             wake_after,
             ..
         } = ctx;
-        match (served, caught.into_payload()) {
+        match (served, caught.into_caught()) {
             (Ok(answer), None) => {
                 let stale = matches!(answer, Answer::Now(Err(AgentError::PresentationGone)));
                 if stale {
@@ -315,19 +305,15 @@ impl UiRuntime {
             // it, once, so nothing is answered here and the panic continues.
             (Ok(Answer::Later), Some(payload)) => {
                 report.invoked += 1;
-                let mut first = FirstPanic::new();
-                first.record(payload);
+                let mut first = FirstPanic::from(payload);
                 if wake_after || self.has_queued_work() {
                     first.contain(|| self.sender_prototype.wake_owner());
                 }
                 first.resume();
             }
-            // A caught panic is the first failure; one after it is traced and not resumed.
+            // A caught panic is the first failure; one after it is discarded, contained.
             (Err(second), Some(payload)) => {
-                let mut first = FirstPanic::new();
-                first.record(payload);
-                first.record(second);
-                let payload = first.into_payload().expect("BUG: the caught panic is kept");
+                drop(second);
                 self.fail_agent_job(&reply, None, Err(if_panics.take()), payload);
             }
             (Err(payload), None) => {

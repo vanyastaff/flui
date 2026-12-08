@@ -592,8 +592,8 @@ impl BuildOwner {
             // first-time absorb, whether it comes from this element
             // rescheduling itself, a child notifying it back, or one half of
             // an A↔B ping-pong — see `Self::absorb_mid_drain_inbox`.
-            let first_in_pass = self.built_this_frame.insert(id);
-            self.frame_builds.record_build(reasons, first_in_pass);
+            self.built_this_frame.insert(id);
+            self.frame_builds.record_build(reasons);
 
             // ADR-0040: the build ran to completion (the resume_unwind branch
             // can no longer take it) and the slot is restored — safe window

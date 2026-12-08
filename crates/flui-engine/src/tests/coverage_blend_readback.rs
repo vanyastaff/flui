@@ -17,13 +17,13 @@
 //! mode's source factor reads source alpha — so the two differ exactly when the
 //! mode's DESTINATION factor cannot absorb `1 − cov`. That is a property of the
 //! factor pair, not of `Clear`: `Clear`, `Src`, `SrcIn`, `SrcOut`, `Modulate`,
-//! `DstIn` and `DstATop` all fail it, while `DstOut` — the other erase-by-alpha
+//! `DstIn` and `DstAtop` all fail it, while `DstOut`, the other erase-by-alpha
 //! mode — passes, because `(Zero, OneMinusSrcAlpha)` has exactly the absorbing
 //! shape. `crate::pipelines::variants::destination_alpha_scale_for` is the classification
 //! under test; the exhaustive cross-check that it agrees with
 //! `blend_state_for`'s own factor table lives beside it.
 //!
-//! `SrcOut`, `DstATop` and `Modulate` had no readback coverage at all before
+//! `SrcOut`, `DstAtop` and `Modulate` had no readback coverage at all before
 //! this file: they were derived algebraically, and hardware is the authority.
 //!
 //! ## What makes a sample point evidence
@@ -62,7 +62,7 @@ use crate::{
 const DESTINATION: Color = Color::rgba(200, 120, 60, 255);
 
 /// The source every oracle blends. Translucent on purpose: the modes whose
-/// destination factor is `SrcAlpha` (`DstIn`, `DstATop`) reduce to "leave the
+/// destination factor is `SrcAlpha` (`DstIn`, `DstAtop`) reduce to "leave the
 /// destination alone" at full opacity, and would then pass against a broken
 /// blender.
 const SOURCE: Color = Color::rgba(0, 220, 40, 128);
@@ -197,7 +197,7 @@ fn assert_partial_coverage_feathers(
 
 /// The seven modes whose destination factor cannot absorb `1 - coverage`
 /// (`Clear`, `Src`, `SrcIn`, `SrcOut` and `Modulate` scale the destination by
-/// coverage alone; `DstIn` and `DstATop` by `coverage * (1 - alpha)`) each
+/// coverage alone; `DstIn` and `DstAtop` by `coverage * (1 - alpha)`) each
 /// feather a partially covered edge.
 fn modes_that_cannot_absorb_coverage_feather_their_partially_covered_edge(
     feathering: &HeadlessRenderer,
@@ -210,7 +210,7 @@ fn modes_that_cannot_absorb_coverage_feather_their_partially_covered_edge(
         BlendMode::SrcIn,
         BlendMode::DstIn,
         BlendMode::SrcOut,
-        BlendMode::DstATop,
+        BlendMode::DstAtop,
         BlendMode::Modulate,
     ] {
         if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -738,7 +738,7 @@ fn portable_porter_duff_translucent_destination(
         BlendMode::SrcIn,
         BlendMode::SrcOut,
         BlendMode::DstIn,
-        BlendMode::DstATop,
+        BlendMode::DstAtop,
         BlendMode::Modulate,
     ] {
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {

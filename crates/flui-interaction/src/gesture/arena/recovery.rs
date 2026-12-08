@@ -5,12 +5,11 @@
 //! borrowed recovery is stored here. Stack and queue borrows end before callouts.
 //! The usual owner and one nested operation use inline storage.
 
-use std::{
-    cell::RefCell,
-    panic::{AssertUnwindSafe, catch_unwind},
-};
+use std::cell::RefCell;
 
-use flui_foundation::panic::{FailureClass, PanicRecovery, RecoveryFailure, RecoveryScope};
+use flui_foundation::panic::{
+    FailureClass, FirstPanic, PanicRecovery, RecoveryFailure, RecoveryScope,
+};
 use smallvec::SmallVec;
 
 #[derive(Default)]
@@ -85,14 +84,10 @@ impl ArenaRecovery {
         action: impl FnOnce(&mut RecoveryScope<'_>),
     ) -> bool {
         self.drain(scope);
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "ADR-0287: a recognizer callback runs contained so recovery receipts drain"
-        )]
-        let outcome = catch_unwind(AssertUnwindSafe(|| action(scope)));
+        let mut escaped = FirstPanic::new();
+        let returned = escaped.contain(|| action(scope)).is_some();
         self.drain(scope);
-        let returned = outcome.is_ok();
-        if let Err(payload) = outcome {
+        if let Some(payload) = escaped.into_payload() {
             scope.capture_classified(class, payload);
             self.mark_failure();
         }

@@ -32,8 +32,8 @@
   `FontReset`); `ScriptedSlots::rebuilds_take` and `time_frame` are renamed to
   `set_rebuild_duration` and `push_gpu_time`.
 - `SlotConfig` fields are renamed to `surface_color`, `display_color`, and `frame_latency`, with
-  orthogonal `with_visibility`, `with_surface_color`, `with_display_color`, and
-  `with_frame_latency` builders; `SlotChange::{Shown, Color, Latency}` are renamed to
+  orthogonal `visibility`, `surface_color`, `display_color`, and
+  `frame_latency` builders; `SlotChange::{Shown, Color, Latency}` are renamed to
   `Visibility`, `DisplayColor`, and `FrameLatency`; `ExternalTextureError` variants drop the
   repeated `Texture` noun.
 - Benchmark and test-only re-exports (`FramePainter`, `FrameEncoder`, `SurfaceBlitter`,

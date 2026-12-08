@@ -20,7 +20,8 @@
 //!   about the paint extent, as a child is placed from the far edge there.
 //!
 //! The rectangle is a value of one layout: a reader keeps it with the pass that computed it, as
-//! `RenderSliverClip` keeps the shape it builds over it.
+//! `RenderSliverClip` keeps the shape it builds over it and `RenderDecoratedSliver` the rectangle
+//! its decoration covers.
 
 use flui_foundation::geometry::{Axis, Rect};
 use flui_rendering::constraints::{AxisDirection, SliverConstraints, SliverGeometry};
@@ -47,9 +48,11 @@ impl MaxPaintRect {
         let cross = geometry
             .cross_axis_extent
             .unwrap_or(constraints.cross_axis_extent);
+        // `0.0 - leading`, not `-leading`: a sliver at rest starts at 0, not at -0.
+        let start = 0.0 - leading;
         let rect = match constraints.axis() {
-            Axis::Horizontal => Rect::from_ltwh(-leading, 0.0, main, cross),
-            Axis::Vertical => Rect::from_ltwh(0.0, -leading, cross, main),
+            Axis::Horizontal => Rect::from_ltwh(start, 0.0, main, cross),
+            Axis::Vertical => Rect::from_ltwh(0.0, start, cross, main),
         };
         let paint_extent = geometry.paint_extent;
         Self(

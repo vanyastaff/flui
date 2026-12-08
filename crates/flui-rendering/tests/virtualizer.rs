@@ -1,11 +1,11 @@
 //! `Virtualizer`'s structural edit and stored-extent read through the
 //! crate's public surface: `splice` with the `SplicedAnchor` it returns and
-//! the `SpliceOutOfRange` it refuses with, `extent_of`, and the refusal of a
+//! the `SpliceOutOfRangeError` it refuses with, `extent_of`, and the refusal of a
 //! measurement past the end. The cases that read the tree's own invariants
 //! stay beside it, in `src/virtualization/tests.rs`.
 
 use flui_rendering::virtualization::{
-    AnchorCorrection, Extent, ItemExtent, ScrollWindow, SpliceOutOfRange, SplicedAnchor,
+    AnchorCorrection, Extent, ItemExtent, ScrollWindow, SpliceOutOfRangeError, SplicedAnchor,
     Virtualizer,
 };
 
@@ -412,7 +412,7 @@ fn a_splice_or_a_measure_past_the_end_changes_nothing() {
     let total = v.total_extent();
     assert_eq!(
         v.splice(11, 0, 1, (6, 0.0)),
-        Err(SpliceOutOfRange { at: 11, len: 10 })
+        Err(SpliceOutOfRangeError { at: 11, len: 10 })
     );
     assert_eq!(v.len(), 10);
     assert_eq!(v.measured_count(), 10);

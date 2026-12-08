@@ -87,8 +87,8 @@ fn vertexStage(
 // Fragment shading
 // =============================================================================
 //
-// `common/coverage.wgsl` owns `ShadedFragment` and `premultipliedSource`, and
-// `common/fragment_folded.wgsl` / `common/fragment_second_source.wgsl` own the
+// `include/coverage.wgsl` owns `ShadedFragment` and `premultipliedSource`, and
+// `include/fragment_folded.wgsl` / `include/fragment_second_source.wgsl` own the
 // two entry points. All this module owes them is `shadeFragment`.
 
 fn shadeFragment(in: VertexOutput) -> ShadedFragment {

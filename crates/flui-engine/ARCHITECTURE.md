@@ -167,7 +167,7 @@ present                           the pre-present hook runs only for a frame
 
 A slot's frame is synchronous and single-threaded on the executor's one
 mutator; the only `async` in the crate is at the acquisition edges
-(`GpuContext::bootstrap`, a device rebuild, `HeadlessRenderer::new`), because
+(`GpuContext::bootstrap`, a device rebuild, `HeadlessRenderer::try_new`), because
 wgpu's adapter and device requests are.
 
 ### Record/replay boundary
@@ -1275,7 +1275,7 @@ force there (ancestor clip rects, a rounded clip, and a partial frame's
 damage scissor); an unbounded layer's region is the clip itself. The
 pixels the content left transparent are part of the layer, so a mode whose
 `keeps_destination_under_transparent_source()` is false (`Clear`, `Src`,
-`SrcIn`, `DstIn`, `SrcOut`, `DstATop`, `Modulate`) changes every pixel of the
+`SrcIn`, `DstIn`, `SrcOut`, `DstAtop`, `Modulate`) changes every pixel of the
 region, and an empty layer in such a mode still composites. The modes that
 keep the destination (`SrcOver`, `DstOver`, `Xor`, `Plus`, the advanced ones)
 look the same outside the content either way, but are now honoured as

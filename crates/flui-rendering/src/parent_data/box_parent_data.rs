@@ -4,7 +4,7 @@ use std::hash::{Hash, Hasher};
 
 use flui_foundation::geometry::{Offset, canonical_bits_f64};
 
-use super::base::ParentData;
+use super::ParentData;
 
 // ============================================================================
 // BOX PARENT DATA

@@ -308,7 +308,7 @@ host.
   pins this.
 - **A failed presentation segment is contained to that presentation.**
   `draw_frame_entered` runs each presentation's segment under its own
-  `catch_unwind` (ADR-0048); a panic or structured pipeline error is
+  `flui_foundation::panic::catch` (ADR-0048); a panic or structured pipeline error is
   reported through `frame_failure` and re-dirties only that presentation,
   and siblings still frame (pinned by
   `an_escaped_segment_panic_is_contained_to_its_own_presentation_and_the_sibling_still_frames`).

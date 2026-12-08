@@ -1408,6 +1408,64 @@ fn a_request_with_bytes_that_are_no_utf8_in_a_field_nobody_reads_is_answered_by_
     client_bytes_are_answered_or_refused_in_whole_lines(true, |_| vec![request]);
 }
 
+/// A line that is no request is refused as the answer to the id it names when it is a JSON
+/// object that names one, even when a field nobody reads holds a byte that is no UTF-8, and as
+/// an answer to no request otherwise: an array of a request's fields names no id, though it
+/// holds one.
+#[test]
+fn a_line_that_is_no_request_is_refused_by_the_id_its_object_names() {
+    const BROKEN: &str = "a request is a JSON object with an id, a method and its params";
+    const NAMELESS: &str = "a request is a JSON object that carries an id: a number or a string";
+    let no_utf8 = {
+        let mut line = br#"{"id":6,"meparams":{"n"#.to_vec();
+        line.extend_from_slice(&[0xFE, b'"', b':', b'2', b'}', b'}', b'\n']);
+        line
+    };
+    assert!(std::str::from_utf8(&no_utf8).is_err());
+    let cases: [(&str, Vec<u8>, Option<u64>, &str); 4] = [
+        (
+            "an id, no method, no UTF-8 in a field",
+            no_utf8,
+            Some(6),
+            BROKEN,
+        ),
+        (
+            "an id and no method",
+            b"{\"id\":7}\n".to_vec(),
+            Some(7),
+            BROKEN,
+        ),
+        (
+            "a request's fields as an array",
+            b"[8,\"windows.list\",{}]\n".to_vec(),
+            None,
+            NAMELESS,
+        ),
+        ("an id as an array", b"[9]\n".to_vec(), None, NAMELESS),
+    ];
+    for (case, line, id, message) in cases {
+        let service = service(Limits::default(), None);
+        let (mut host, _agent, _presses) = shown(&service);
+        let waker = Waker::from(CountingWaker::new().shared());
+        let now = Instant::now();
+        let mut session = greeted(&service, now, &waker);
+
+        session.receive(&line, now);
+        let refused = exchange(&mut session, &mut host, now, &waker);
+
+        assert_eq!(refused.len(), 1, "{case}: {refused:?}");
+        match id {
+            Some(id) => assert_eq!(refused[0]["id"], id, "{case}: {refused:?}"),
+            None => assert!(refused[0].get("id").is_none(), "{case}: {refused:?}"),
+        }
+        assert_eq!(
+            refused[0]["error"]["message"], message,
+            "{case}: {refused:?}"
+        );
+        client_bytes_are_answered_or_refused_in_whole_lines(true, |_| vec![line]);
+    }
+}
+
 /// What the process did with a build, as the agent reports it.
 fn reassembled(revision: u64) -> ReloadEvent {
     ReloadEvent::new(

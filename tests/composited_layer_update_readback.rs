@@ -111,7 +111,7 @@ fn the_update_path_and_a_repaint_produce_the_same_pixels() {
     // loudly. A readback test that silently skips is counted as passing and
     // then proves nothing, which is exactly how a GPU oracle goes quietly
     // dead.
-    let renderer = pollster::block_on(HeadlessRenderer::new())
+    let renderer = pollster::block_on(HeadlessRenderer::try_new())
         .expect("a GPU adapter for local headless capture");
 
     let updated = frame_after_alpha_change(&renderer, 0.25, false);
@@ -220,7 +220,7 @@ fn frame_after_transform_change(
 /// dropped layer, or a subtree replayed at the wrong offset shows up here as
 /// a byte difference that no layer-tree assertion would catch.
 fn the_transform_update_path_and_a_repaint_produce_the_same_pixels() {
-    let renderer = pollster::block_on(HeadlessRenderer::new())
+    let renderer = pollster::block_on(HeadlessRenderer::try_new())
         .expect("a GPU adapter for local headless capture");
 
     let updated = frame_after_transform_change(&renderer, Matrix4::scaling(3.0, 3.0, 1.0), false);
@@ -349,7 +349,7 @@ fn frame_after_radius_change(
 /// layer, or a subtree replayed at the wrong offset shows up here as a byte
 /// difference no layer-tree assertion would catch.
 fn the_clip_update_path_and_a_repaint_produce_the_same_pixels() {
-    let renderer = pollster::block_on(HeadlessRenderer::new())
+    let renderer = pollster::block_on(HeadlessRenderer::try_new())
         .expect("a GPU adapter for local headless capture");
 
     let updated = frame_after_radius_change(&renderer, 2.0, false);
@@ -438,7 +438,8 @@ fn canvas_clip_stays_in_its_run_when_paint_child_splits_the_picture() {
     let mut scene = flui_rendering::testing::SceneHost::new();
     let frame = scene.run_frame(&mut owner);
     let layer_tree = frame.expect("paint frame").expect("layer tree");
-    let renderer = pollster::block_on(HeadlessRenderer::new()).expect("GPU adapter for readback");
+    let renderer =
+        pollster::block_on(HeadlessRenderer::try_new()).expect("GPU adapter for readback");
     let pixels = renderer
         .render_layer_tree(&layer_tree, (80, 40))
         .expect("readback");
@@ -497,7 +498,8 @@ fn a_slide_tick_moves_pixels_without_rebuilding() {
         vsync,
     );
     laid.pump_for(Duration::ZERO);
-    let renderer = pollster::block_on(HeadlessRenderer::new()).expect("GPU adapter for readback");
+    let renderer =
+        pollster::block_on(HeadlessRenderer::try_new()).expect("GPU adapter for readback");
     let rasterize = |laid: &LaidOut| {
         renderer
             .render_layer_tree(laid.layer_tree().expect("mounted slide scene"), SURFACE)
@@ -604,7 +606,8 @@ fn a_color_tween_preserves_sub_byte_alpha_until_rasterization() {
         vsync,
     );
     laid.pump_for(Duration::ZERO);
-    let renderer = pollster::block_on(HeadlessRenderer::new()).expect("GPU adapter for readback");
+    let renderer =
+        pollster::block_on(HeadlessRenderer::try_new()).expect("GPU adapter for readback");
     owner.controller().forward().expect("fresh color run");
     laid.pump_for(Duration::ZERO);
 
@@ -662,7 +665,8 @@ fn a_color_tween_preserves_sub_byte_alpha_until_rasterization() {
 }
 
 fn group_opacity_retains_fractional_alpha_until_composition() {
-    let renderer = pollster::block_on(HeadlessRenderer::new()).expect("GPU adapter for readback");
+    let renderer =
+        pollster::block_on(HeadlessRenderer::try_new()).expect("GPU adapter for readback");
     for alpha in [0.0025, 0.005] {
         let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
         let (root, _) = tree::mount(
@@ -784,7 +788,8 @@ fn decoration_filters_preserve_tap_order_and_batch_identity() {
     let layers = frame
         .expect("filtered image frame")
         .expect("painted layers");
-    let renderer = pollster::block_on(HeadlessRenderer::new()).expect("GPU adapter for readback");
+    let renderer =
+        pollster::block_on(HeadlessRenderer::try_new()).expect("GPU adapter for readback");
     let pixels = renderer
         .render_layer_tree(&layers, (16, 16))
         .expect("filtered source readback");
@@ -844,7 +849,8 @@ fn decoration_filter_precision(filter: fn(f32) -> flui_painting::paint::ColorFil
         }
     }
 
-    let renderer = pollster::block_on(HeadlessRenderer::new()).expect("GPU adapter for readback");
+    let renderer =
+        pollster::block_on(HeadlessRenderer::try_new()).expect("GPU adapter for readback");
     for filtered in [false, true] {
         let mut interiors = Vec::new();
         for alpha in [0.0025_f32, 0.005_f32] {

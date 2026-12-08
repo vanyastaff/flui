@@ -13,7 +13,7 @@ use crate::presentation::{PresentationState, PresentationWindow, RuntimeCapabili
 use crate::presentation_forest::PresentationForest;
 use crate::runtime_services::{RuntimeHostServices, RuntimeServices};
 use crossbeam_channel::bounded;
-use flui_foundation::panic::FirstPanic;
+use flui_foundation::panic::{FirstPanic, catch, drop_contained};
 use flui_foundation::{PresentationId, UiRuntimeId};
 use flui_interaction::pointer::InteractionLane;
 #[cfg(any(test, feature = "testing"))]
@@ -28,7 +28,6 @@ use flui_scheduler::ClockSource;
 use flui_view::__runtime::{BuildInProgress, GlobalKeyScope};
 use std::cell::{Cell, RefCell};
 use std::marker::PhantomData;
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -565,11 +564,7 @@ impl UiRuntime {
         let consecutive_failures = report.consecutive_failures;
         // Diagnostics are foreign code through tracing subscribers. A failed
         // diagnostic must not prevent the report's callback or sibling frames.
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "ADR-0287: a tracing subscriber's panic must not block the report's callback"
-        )]
-        if let Err(payload) = catch_unwind(AssertUnwindSafe(|| match &report.kind {
+        drop(catch(|| match &report.kind {
             FrameFailureKind::SamplingPanic {
                 first,
                 blocking,
@@ -667,54 +662,30 @@ impl UiRuntime {
                     "application callback panic contained; the ui_runtime keeps running"
                 );
             }
-        })) {
-            flui_foundation::panic::discard_payload(payload);
-        }
+        }));
         let handler = handler.borrow().clone();
         if let Some(handler) = handler {
             // Keep the owning envelope outside the callback's unwind boundary.
             // It may be the final owner after callback-driven unregistration.
-            #[expect(
-                clippy::disallowed_methods,
-                reason = "ADR-0287: a frame failure handler runs contained so frames continue"
-            )]
-            let failed = match catch_unwind(AssertUnwindSafe(|| handler.call(&report))) {
-                Ok(()) => match catch_unwind(AssertUnwindSafe(|| drop(handler))) {
-                    Ok(()) => false,
-                    Err(payload) => {
-                        flui_foundation::panic::discard_payload(payload);
-                        true
-                    }
-                },
-                Err(payload) => {
+            let failed = match catch(|| handler.call(&report)) {
+                Ok(()) => catch(|| drop(handler)).is_err(),
+                Err(_callback) => {
                     // The envelope is destroyed under containment after the
-                    // callback failed too (ADR-0281 §3).
-                    #[expect(
-                        clippy::disallowed_methods,
-                        reason = "ADR-0287: the handler envelope drops contained after the callback failed"
-                    )]
-                    if let Err(dropped) = catch_unwind(AssertUnwindSafe(|| drop(handler))) {
-                        flui_foundation::panic::discard_payload(dropped);
-                    }
-                    flui_foundation::panic::discard_payload(payload);
+                    // callback failed too, before the callback's payload
+                    // (ADR-0281 §3).
+                    drop_contained(handler);
                     true
                 }
             };
-            #[expect(
-                clippy::disallowed_methods,
-                reason = "ADR-0287: a tracing subscriber's panic must not escape the frame failure path"
-            )]
-            if failed
-                && let Err(payload) = catch_unwind(AssertUnwindSafe(|| {
+            if failed {
+                drop(catch(|| {
                     tracing::error!(
                         { flui_foundation::diagnostics::PRESENTATION_ID } =
                             report.address.presentation_id.as_u64(),
                         ui_runtime_id = report.address.ui_runtime_id.as_u64(),
                         "FrameFailureHandler delivery failed; the frame failure remains contained"
                     );
-                }))
-            {
-                flui_foundation::panic::discard_payload(payload);
+                }));
             }
         }
     }
