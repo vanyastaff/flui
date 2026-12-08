@@ -109,9 +109,9 @@ pub(crate) fn agent_playback_drives_independent_windows_and_one_paused_step_fram
     runtime
         .attach_root_widget_to_for_test(b, &flui_widgets::SizedBox::square(10.0))
         .expect("second root");
-    let a_window = runtime.dev_agent_window(a).expect("A agent");
-    let b_window = runtime.dev_agent_window(b).expect("B agent");
-    let edit = |window: &flui_view::dev_agent::AgentWindow, request| {
+    let a_window = runtime.leased_window(a).expect("A agent");
+    let b_window = runtime.leased_window(b).expect("B agent");
+    let edit = |window: &super::LeasedWindow, request| {
         let mut answer = window
             .call::<method::ClockSet>(ClockParams::new(window.id(), request))
             .expect("admitted");
@@ -245,7 +245,7 @@ pub(crate) fn agent_playback_resumes_a_paused_stepped_run_at_normal_speed() {
 
     let mut runtime = mount_root_here();
     let a = runtime.presentation_id();
-    let window = runtime.dev_agent_window(a).expect("agent");
+    let window = runtime.leased_window(a).expect("agent");
     let edit = |runtime: &mut UiRuntime, request| {
         let mut answer = window
             .call::<method::ClockSet>(ClockParams::new(window.id(), request))

@@ -8,6 +8,7 @@ use std::sync::atomic::AtomicU32;
 
 use flui_foundation::RenderId;
 use flui_protocol::method;
+use flui_protocol::session::ClientRole;
 use flui_protocol::{
     act::ActParams, act::EffectKind, error::ErrorCode, error::ErrorObject, error::HandleKind,
     error::Retry, tree::ElementId, tree::ElementRef, tree::ReadParams, tree::ReadQuery, tree::Tree,
@@ -17,7 +18,8 @@ use flui_semantics::{
     SemanticsAction, SemanticsConfiguration, SemanticsNode, SemanticsOwner, SemanticsRole,
 };
 use flui_view::Signal;
-use flui_view::dev_agent::{AgentAnswer, AgentWindow};
+use super::LeasedWindow;
+use flui_view::dev_agent::AgentAnswer;
 use flui_widgets::{Column, RawButton, Text};
 
 use super::*;
@@ -120,20 +122,20 @@ pub(super) fn answer<T>(
 }
 
 /// The parameters of a read of `window` scoped by `query`.
-pub(super) fn read_params(window: &AgentWindow, query: ReadQuery) -> ReadParams {
+pub(super) fn read_params(window: &LeasedWindow, query: ReadQuery) -> ReadParams {
     ReadParams::new(window.id()).query(query)
 }
 
 /// The parameters of `action` on the element `element` of `window`.
 pub(super) fn act_params(
-    window: &AgentWindow,
+    window: &LeasedWindow,
     element: ElementId,
     action: ActionName,
 ) -> ActParams {
     ActParams::new(ElementRef::new(window.id(), element), action)
 }
 
-pub(super) fn read(ui_runtime: &UiRuntime, window: &AgentWindow) -> Tree {
+pub(super) fn read(ui_runtime: &UiRuntime, window: &LeasedWindow) -> Tree {
     let reply = window
         .call::<method::WindowSnapshot>(ReadParams::new(window.id()))
         .expect("the inbox has room");
@@ -177,7 +179,7 @@ fn an_agent_reads_a_widget_tree_as_wire_nodes_that_round_trip_through_json() {
     let ui_runtime = UiRuntime::for_test();
     let _presses = counter(&ui_runtime, None);
     let window = ui_runtime
-        .dev_agent_window(ui_runtime.presentation_id())
+        .leased_window(ui_runtime.presentation_id())
         .expect("the ui_runtime hosts its primary presentation");
     let mut sink = ScriptedSink::always_presents();
     frame(&ui_runtime, &mut sink);
@@ -215,7 +217,7 @@ fn an_agent_tap_reaches_the_widgets_handler_and_writes_its_signal() {
     let ui_runtime = UiRuntime::for_test();
     let presses = counter(&ui_runtime, None);
     let window = ui_runtime
-        .dev_agent_window(ui_runtime.presentation_id())
+        .leased_window(ui_runtime.presentation_id())
         .expect("the ui_runtime hosts its primary presentation");
     let mut sink = ScriptedSink::always_presents();
     frame(&ui_runtime, &mut sink);
@@ -261,7 +263,7 @@ fn a_read_before_the_first_semantics_frame_is_busy_and_that_frame_was_requested(
     let _ = ui_runtime.presentations.primary().take_redraw_pending();
 
     let window = ui_runtime
-        .dev_agent_window(ui_runtime.presentation_id())
+        .leased_window(ui_runtime.presentation_id())
         .expect("the ui_runtime hosts its primary presentation");
     assert!(
         ui_runtime.presentations.primary().take_redraw_pending(),
@@ -305,7 +307,15 @@ fn dropping_the_last_agent_stops_semantics_collection() {
         "a live clone keeps collection on"
     );
 
-    let unanswered = clone
+    let mut asked = clone
+        .lease(ClientRole::Driver)
+        .expect("the inbox has room");
+    let _report = ui_runtime.drain_commands();
+    let lease = asked
+        .try_take()
+        .expect("the drain delivered the lease")
+        .expect("the window admits a driver lease");
+    let unanswered = lease
         .call::<method::WindowSnapshot>(ReadParams::new(clone.id()))
         .expect("the inbox has room");
     drop(clone);
@@ -313,9 +323,10 @@ fn dropping_the_last_agent_stops_semantics_collection() {
     frame(&ui_runtime, &mut sink);
     assert!(
         pipeline.with(|p| p.semantics_owner().is_none()),
-        "the last clone gone, the next frame stops collecting, though a reply is unanswered"
+        "the last clone gone, the next frame stops collecting, though its lease is held and a reply is unanswered"
     );
     drop(unanswered);
+    drop(lease);
 }
 
 #[test]
@@ -323,7 +334,7 @@ fn an_action_on_a_node_that_left_the_tree_is_gone_not_retargeted() {
     let ui_runtime = UiRuntime::for_test();
     let presses = counter(&ui_runtime, Some(1));
     let window = ui_runtime
-        .dev_agent_window(ui_runtime.presentation_id())
+        .leased_window(ui_runtime.presentation_id())
         .expect("the ui_runtime hosts its primary presentation");
     let mut sink = ScriptedSink::always_presents();
     frame(&ui_runtime, &mut sink);
@@ -467,7 +478,7 @@ fn a_panic_while_resolving_is_not_reported_as_the_handlers() {
         );
     });
     let window = ui_runtime
-        .dev_agent_window(ui_runtime.presentation_id())
+        .leased_window(ui_runtime.presentation_id())
         .expect("the ui_runtime hosts its primary presentation");
     let button = find(&read(&ui_runtime, &window), "Press").id;
 
@@ -501,13 +512,13 @@ fn an_agent_for_a_closed_presentation_answers_gone() {
     let mut ui_runtime = UiRuntime::for_test();
     let second = ui_runtime.install_second_presentation_for_test();
     let window = ui_runtime
-        .dev_agent_window(second)
+        .leased_window(second)
         .expect("the ui_runtime hosts the second presentation");
     let again = ui_runtime
         .dev_agent_window(second)
         .expect("the ui_runtime hosts the second presentation");
     assert_eq!(window.id(), again.id());
-    assert!(window.is_open());
+    assert!(window.agent().is_open());
     // A request admitted before the presentation closes, still in the inbox.
     let mut queued = window
         .call::<method::WindowSnapshot>(ReadParams::new(window.id()))
@@ -525,7 +536,7 @@ fn an_agent_for_a_closed_presentation_answers_gone() {
         (fault.code, fault.kind),
         (ErrorCode::Gone, Some(HandleKind::Window))
     );
-    assert!(!window.is_open());
+    assert!(!window.agent().is_open());
     let element = ElementId::from_u64(1).expect("non-zero");
     let fault = window
         .call::<method::ElementPerformAction>(act_params(&window, element, ActionName::Invoke))
@@ -555,7 +566,7 @@ fn a_full_inbox_answers_busy() {
     let ui_runtime =
         new_runtime_with_capacity(2, Arc::new(|| {})).expect("runtime with a tiny inbox");
     let window = ui_runtime
-        .dev_agent_window(ui_runtime.presentation_id())
+        .leased_window(ui_runtime.presentation_id())
         .expect("the ui_runtime hosts its primary presentation");
     let _first = window
         .call::<method::WindowSnapshot>(ReadParams::new(window.id()))
@@ -591,7 +602,7 @@ fn a_panicking_handler_fails_its_act_reply_first_and_the_queued_read_is_served_n
         );
     });
     let window = ui_runtime
-        .dev_agent_window(ui_runtime.presentation_id())
+        .leased_window(ui_runtime.presentation_id())
         .expect("the ui_runtime hosts its primary presentation");
     let button = find(&read(&ui_runtime, &window), "Boom").id;
     assert_eq!(button, element(render_id));
@@ -643,7 +654,7 @@ fn a_dropped_reply_receiver_does_not_fail_the_drain() {
         config.add_action(SemanticsAction::Click, std::rc::Rc::new(|_| {}));
     });
     let window = ui_runtime
-        .dev_agent_window(ui_runtime.presentation_id())
+        .leased_window(ui_runtime.presentation_id())
         .expect("the ui_runtime hosts its primary presentation");
     drop(
         window
@@ -677,7 +688,7 @@ fn agent_traces_carry_no_label_or_value() {
         config.add_action(SemanticsAction::SetValue, std::rc::Rc::new(|_| {}));
     });
     let window = ui_runtime
-        .dev_agent_window(ui_runtime.presentation_id())
+        .leased_window(ui_runtime.presentation_id())
         .expect("the ui_runtime hosts its primary presentation");
     let target = element(render_id);
     drop(

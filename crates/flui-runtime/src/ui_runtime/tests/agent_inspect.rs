@@ -9,7 +9,8 @@ use flui_protocol::{
     error::ErrorCode, error::ErrorObject, error::HandleKind, error::Retry, inspect::InspectLevel,
     inspect::InspectNode, inspect::InspectParams, inspect::InspectReading, tree::WindowId,
 };
-use flui_view::dev_agent::{AgentAnswer, AgentWindow};
+use super::LeasedWindow;
+use flui_view::dev_agent::AgentAnswer;
 
 use super::agent_semantics::{counter, frame};
 use super::pump_transaction::manual_clock_ui_runtime;
@@ -34,7 +35,7 @@ enum InspectTarget {
     )
 )]
 fn ask(
-    window: &AgentWindow,
+    window: &LeasedWindow,
     target: InspectTarget,
     params: InspectParams,
 ) -> Result<AgentAnswer<InspectReading>, ErrorObject> {
@@ -63,12 +64,12 @@ fn assert_window_gone(error: &ErrorObject, window: WindowId) {
 }
 
 /// A counter on a manual clock, one frame in, and its window.
-fn shown() -> (UiRuntime, AgentWindow) {
+fn shown() -> (UiRuntime, LeasedWindow) {
     let clock = flui_foundation::ManualClock::new();
     let ui_runtime = manual_clock_ui_runtime(&clock);
     let _presses = counter(&ui_runtime, None);
     let window = ui_runtime
-        .dev_agent_window(ui_runtime.presentation_id())
+        .leased_window(ui_runtime.presentation_id())
         .expect("the ui_runtime hosts its primary presentation");
     let mut sink = ScriptedSink::always_presents();
     frame(&ui_runtime, &mut sink);
@@ -84,7 +85,7 @@ fn shown() -> (UiRuntime, AgentWindow) {
 )]
 fn inspect(
     ui_runtime: &UiRuntime,
-    window: &AgentWindow,
+    window: &LeasedWindow,
     target: InspectTarget,
     params: InspectParams,
 ) -> Result<InspectReading, ErrorObject> {
@@ -102,7 +103,7 @@ fn inspect(
 )]
 fn whole(
     ui_runtime: &UiRuntime,
-    window: &AgentWindow,
+    window: &LeasedWindow,
     target: InspectTarget,
 ) -> Result<InspectReading, ErrorObject> {
     inspect(
@@ -284,7 +285,7 @@ fn a_window_that_closed_answers_gone() {
     let mut ui_runtime = UiRuntime::for_test();
     let second = ui_runtime.install_second_presentation_for_test();
     let window = ui_runtime
-        .dev_agent_window(second)
+        .leased_window(second)
         .expect("the ui_runtime hosts the second presentation");
     assert!(ui_runtime.close_presentation_entered(second));
 
@@ -303,7 +304,7 @@ fn a_window_that_closed_answers_gone() {
 /// while the returned flag is set, and the agent's window onto it.
 fn runtime_with_an_unnameable_render_object(
     wake: Arc<dyn Fn() + Send + Sync>,
-) -> (UiRuntime, AgentWindow, Arc<AtomicBool>) {
+) -> (UiRuntime, LeasedWindow, Arc<AtomicBool>) {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -379,7 +380,7 @@ fn runtime_with_an_unnameable_render_object(
         })
         .expect("the stack attaches");
     let window = ui_runtime
-        .dev_agent_window(ui_runtime.presentation_id())
+        .leased_window(ui_runtime.presentation_id())
         .expect("the ui_runtime hosts its primary presentation");
     let mut sink = ScriptedSink::always_presents();
     frame(&ui_runtime, &mut sink);
@@ -505,7 +506,7 @@ fn an_answer_nobody_waits_for_is_traced_by_code_alone() {
 
 fn park_layers(
     ui_runtime: &UiRuntime,
-    window: &AgentWindow,
+    window: &LeasedWindow,
     params: InspectParams,
 ) -> AgentAnswer<InspectReading> {
     let reply = ask(window, InspectTarget::Layers, params).expect("the inbox has room");
@@ -633,7 +634,7 @@ fn a_layer_read_whose_window_closes_before_its_scene_is_gone() {
     let mut ui_runtime = UiRuntime::for_test();
     let second = ui_runtime.install_second_presentation_for_test();
     let window = ui_runtime
-        .dev_agent_window(second)
+        .leased_window(second)
         .expect("the ui_runtime hosts the second presentation");
     let mut parked = park_layers(&ui_runtime, &window, InspectParams::new(window.id()));
     assert!(parked.try_take().is_none());
@@ -769,7 +770,7 @@ fn a_reply_that_panics_while_a_window_closes_does_not_strand_its_layer_read() {
     let mut ui_runtime = UiRuntime::for_test();
     let second = ui_runtime.install_second_presentation_for_test();
     let window = ui_runtime
-        .dev_agent_window(second)
+        .leased_window(second)
         .expect("the ui_runtime hosts the second presentation");
     let second_window = WindowId::from_u64(second.as_u64()).expect("a generation");
     // A wait nobody listens to any more: answering it traces, and the trace panics.

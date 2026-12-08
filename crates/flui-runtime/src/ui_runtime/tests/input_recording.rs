@@ -202,24 +202,25 @@ pub(crate) fn an_assistive_focus_move_is_recorded_for_a_hosted_presentation_only
 /// How long a test waits for a reader thread before it calls the read hung.
 const READER_BOUND: std::time::Duration = std::time::Duration::from_secs(20);
 
-/// A recording of `id`'s input, started at a drain, with the rows its start queued taken.
-fn started_recording(
-    ui_runtime: &UiRuntime,
-    id: PresentationId,
-) -> flui_view::dev_agent::AgentRecording {
+/// A recording of `id`'s input, started at a drain through a driver lease, with the lines its
+/// start queued taken: the lease, whose stream carries the recording's rows.
+fn started_recording(ui_runtime: &UiRuntime, id: PresentationId) -> flui_view::dev_agent::WindowLease {
     let window = ui_runtime
-        .dev_agent_window(id)
+        .leased_window(id)
         .expect("the ui_runtime hosts the presentation");
     let mut reply = window
-        .record(flui_protocol::record::RecordParams::input(None))
+        .call::<flui_protocol::method::RecordingStart>(
+            flui_protocol::record::RecordParams::input(None),
+        )
         .expect("the inbox has room");
     let _report = ui_runtime.drain_commands();
-    let mut recording = reply
+    reply
         .try_take()
         .expect("the owner answered at the drain")
         .expect("the runtime admits a recording");
-    while recording.try_next().is_some() {}
-    recording
+    let lease = window.into_lease();
+    while lease.stream().try_next().is_some() {}
+    lease
 }
 
 /// A read parked on a recording gets the row the owner records next, promptly: the push wakes
@@ -230,11 +231,11 @@ pub(crate) fn a_parked_recording_read_gets_the_row_the_owner_records_next() {
         let (row, elapsed) =
             super::agent_events::on_owner_thread(&format!("the read of {timeout:?}"), move || {
                 let (ui_runtime, id) = keyed_runtime();
-                let mut recording = started_recording(&ui_runtime, id);
+                let recording = started_recording(&ui_runtime, id);
                 let (sender, answer) = std::sync::mpsc::channel();
                 std::thread::spawn(move || {
                     let started = std::time::Instant::now();
-                    let row = recording.recv_timeout(timeout);
+                    let row = recording.stream().recv_timeout(timeout);
                     let _ = sender.send((row, started.elapsed()));
                 });
                 std::thread::sleep(Duration::from_millis(200));
@@ -259,12 +260,12 @@ pub(crate) fn a_parked_recording_read_sees_the_recording_end() {
         let (last, end, elapsed) =
             super::agent_events::on_owner_thread(&format!("the read of {timeout:?}"), move || {
                 let (ui_runtime, id) = keyed_runtime();
-                let mut recording = started_recording(&ui_runtime, id);
+                let recording = started_recording(&ui_runtime, id);
                 let (sender, answer) = std::sync::mpsc::channel();
                 std::thread::spawn(move || {
                     let started = std::time::Instant::now();
-                    let last = recording.recv_timeout(timeout);
-                    let end = recording.recv_timeout(timeout);
+                    let last = recording.stream().recv_timeout(timeout);
+                    let end = recording.stream().recv_timeout(timeout);
                     let _ = sender.send((last, end, started.elapsed()));
                 });
                 std::thread::sleep(Duration::from_millis(200));
@@ -287,11 +288,11 @@ pub(crate) fn a_parked_recording_read_sees_the_recording_end() {
 pub(crate) fn a_recording_read_with_no_row_queued_returns_none_at_its_deadline() {
     use std::time::Duration;
     let (ui_runtime, id) = keyed_runtime();
-    let mut recording = started_recording(&ui_runtime, id);
+    let recording = started_recording(&ui_runtime, id);
     let (sender, answer) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let started = std::time::Instant::now();
-        let row = recording.recv_timeout(Duration::from_millis(50));
+        let row = recording.stream().recv_timeout(Duration::from_millis(50));
         let _ = sender.send((row, started.elapsed()));
     });
 

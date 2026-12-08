@@ -527,16 +527,21 @@ mod tests {
     fn a_queued_sampling_failure_wakes_its_readers_only_when_delivered() {
         let (ui_runtime, address) = runtime();
         let window = ui_runtime
-            .dev_agent_window(address.presentation_id)
+            .leased_window(address.presentation_id)
             .expect("the window is open");
         let mut subscribed = window
-            .subscribe(vec![EventFilter::new(EventName::WindowLogEntryAdded)])
+            .call::<flui_protocol::method::EventsSubscribe>(
+                flui_protocol::events::SubscribeParams::new(vec![EventFilter::new(
+                    EventName::WindowLogEntryAdded,
+                )]),
+            )
             .expect("the inbox has room");
         let _report = ui_runtime.drain_commands();
-        let mut events = subscribed
+        subscribed
             .try_take()
             .expect("the owner answered at the drain")
             .expect("the window admits the subscription");
+        let events = window.stream();
         let woken = CountingWaker::new().shared();
         events.register(&woken.waker());
         let state = ui_runtime

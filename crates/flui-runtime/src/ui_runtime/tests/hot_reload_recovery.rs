@@ -23,7 +23,7 @@ fn reload_failure(failures: usize, fail_reassemble: bool) {
         .attach_root_widget_to_for_test(ui_runtime.presentation_id(), &SizedBox::square(20.0))
         .expect("root");
     let window = ui_runtime
-        .dev_agent_window(ui_runtime.presentation_id())
+        .leased_window(ui_runtime.presentation_id())
         .expect("window");
     let sender = ui_runtime.command_sender();
     let frame_sender = sender.clone();

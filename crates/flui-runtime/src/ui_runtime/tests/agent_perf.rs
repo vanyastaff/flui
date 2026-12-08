@@ -2,23 +2,22 @@
 //! presents between the two, counted and judged against its display's refresh period, each
 //! caller's span its own, and the answer to each call out of order.
 
-use std::num::NonZeroU64;
 use std::time::Duration;
 
 use flui_foundation::{FrameEpoch, PresentationAddress};
 use flui_platform::{DisplayKey, DisplayRegistry, RefreshPeriod, WindowDisplay};
-use flui_protocol::error::{ErrorCode, ErrorObject, Retry};
+use flui_protocol::error::{ErrorCode, ErrorObject};
 use flui_protocol::method;
 use flui_protocol::perf::{FramePhase, PerfReport, PerfStartParams};
 use flui_protocol::session::WindowParams;
 use flui_scheduler::{FramePhaseDurations, FrameTimes, PresentOutcome};
-use flui_view::__runtime::LeaseId;
-use flui_view::dev_agent::{AgentWindow, InputLease};
+use flui_protocol::session::ClientRole;
+use flui_view::dev_agent::{AgentWindow, WindowLease};
 
 use super::agent_semantics::{answer, counter, frame};
 use super::*;
 use crate::ui_runtime::agent_perf::{
-    MAX_SAMPLES, MAX_SPANS, MAX_WORST, PerfSpan, SlowFrame, percentile,
+    MAX_SAMPLES, MAX_WORST, PerfSpan, SlowFrame, percentile,
 };
 
 /// A runtime showing a counter, one frame in, and its window.
@@ -93,7 +92,7 @@ fn record_presented(ui_runtime: &UiRuntime, segment: Duration, submit: Duration)
         reason = "the protocol's error object is the answer under test"
     )
 )]
-fn start(ui_runtime: &UiRuntime, lease: &InputLease) -> Result<(), ErrorObject> {
+fn start(ui_runtime: &UiRuntime, lease: &WindowLease) -> Result<(), ErrorObject> {
     start_with(ui_runtime, lease, PerfStartParams::new(lease.window()))
 }
 
@@ -107,7 +106,7 @@ fn start(ui_runtime: &UiRuntime, lease: &InputLease) -> Result<(), ErrorObject> 
 )]
 fn start_with(
     ui_runtime: &UiRuntime,
-    lease: &InputLease,
+    lease: &WindowLease,
     params: PerfStartParams,
 ) -> Result<(), ErrorObject> {
     let reply = lease
@@ -123,25 +122,34 @@ fn start_with(
         reason = "the protocol's error object is the answer under test"
     )
 )]
-fn stop(ui_runtime: &UiRuntime, lease: &InputLease) -> Result<PerfReport, ErrorObject> {
+fn stop(ui_runtime: &UiRuntime, lease: &WindowLease) -> Result<PerfReport, ErrorObject> {
     let reply = lease
         .call::<method::PerfStop>(WindowParams::new(lease.window()))
         .expect("the inbox has room");
     answer(ui_runtime, reply)
 }
 
-/// How many spans the primary window keeps.
+/// A lease on `window` for a caller of its own: an observer's, since perf only reads.
+fn lease_on(ui_runtime: &UiRuntime, window: &AgentWindow) -> WindowLease {
+    let asked = window
+        .lease(ClientRole::Observer)
+        .expect("the inbox has room");
+    answer(ui_runtime, asked).expect("the window admits an observer's lease")
+}
+
+/// How many spans the primary window's leases keep.
 fn running(ui_runtime: &UiRuntime) -> usize {
-    ui_runtime
+    let state = ui_runtime
         .presentations
         .get(ui_runtime.presentation_id())
-        .expect("the primary presentation is hosted")
-        .dev_agent
-        .borrow()
-        .as_ref()
-        .expect("the agent's slot outlives its handles")
-        .perf
-        .running()
+        .expect("the primary presentation is hosted");
+    UiRuntime::with_leases(state, |leases| {
+        leases
+            .each_observed()
+            .filter(|(holds, _)| holds.span.is_some())
+            .count()
+    })
+    .expect("the agent's slot outlives its handles")
 }
 
 /// Asserts `refused` is `code` and its reason names `names`, so the caller knows what to do.
@@ -163,7 +171,7 @@ fn a_perf_span_counts_the_frames_presented_between_start_and_stop() {
         ("an unknown period", None),
     ] {
         let (ui_runtime, window, mut sink) = shown();
-        let lease = window.input_lease().expect("a lease");
+        let lease = lease_on(&ui_runtime, &window);
         if let Some(period) = period {
             on_display(&ui_runtime, period);
         }
@@ -209,7 +217,7 @@ fn a_perf_span_counts_the_frames_presented_between_start_and_stop() {
 #[test]
 fn a_frame_time_is_its_work_without_the_wait_for_the_next_vsync() {
     let (ui_runtime, window, mut sink) = shown();
-    let lease = window.input_lease().expect("a lease");
+    let lease = lease_on(&ui_runtime, &window);
     on_display(&ui_runtime, Duration::from_micros(16_667));
     start(&ui_runtime, &lease).expect("the span starts");
     record_presented(
@@ -265,7 +273,7 @@ fn each_frame_is_dropped_past_one_period_and_janky_past_the_multiplier() {
             (1, 1),
         ),
     ] {
-        let mut span = PerfSpan::new(caller(1), None, multiplier, 5);
+        let mut span = PerfSpan::new(None, multiplier, 5);
         span.sample(slow(1, ms), Some(period));
         let report = span.report(Some(period));
         assert_eq!(
@@ -292,7 +300,7 @@ fn a_report_names_the_period_its_frames_were_judged_against() {
         ("no frame", vec![], twenty, (Some(20.0), Some(0))),
         ("no frame and no period", vec![], None, (None, None)),
     ] {
-        let mut span = PerfSpan::new(caller(1), None, 2.0, 5);
+        let mut span = PerfSpan::new(None, 2.0, 5);
         for (frame, period) in (1..).zip(frames) {
             // 15 ms: dropped at 10 ms, on time at 20 ms.
             span.sample(slow(frame, 15.0), period);
@@ -314,7 +322,7 @@ fn a_report_names_the_period_its_frames_were_judged_against() {
     // one before the stop. The frame that makes the span take it is not presented, so only
     // the recorded frame is counted.
     let (ui_runtime, window, _sink) = shown();
-    let lease = window.input_lease().expect("a lease");
+    let lease = lease_on(&ui_runtime, &window);
     on_display(&ui_runtime, Duration::from_millis(10));
     start(&ui_runtime, &lease).expect("the span starts");
     record_presented(&ui_runtime, Duration::from_millis(15), Duration::ZERO);
@@ -326,25 +334,13 @@ fn a_report_names_the_period_its_frames_were_judged_against() {
     assert_eq!(report.dropped, Some(1), "the 15 ms frame: {report:#?}");
 }
 
-/// Each call out of order has its answer: a call through no lease is refused and starts
-/// nothing, a stop with no span and a second start by the same caller are refused
-/// `invalid_argument`, and a stop after the window closed answers `gone`, whether it was asked
-/// before the close or after.
+/// Each call out of order has its answer: a stop with no span and a second start through the
+/// same lease are refused `invalid_argument`, and a stop after the window closed answers `gone`,
+/// whether it was asked before the close or after.
 #[test]
 fn each_perf_call_out_of_order_has_a_defined_answer() {
     let (mut ui_runtime, window, mut sink) = shown();
-    let lease = window.input_lease().expect("a lease");
-    let reply = window
-        .call::<method::PerfStart>(PerfStartParams::new(window.id()))
-        .expect("the inbox has room");
-    let refused = answer(&ui_runtime, reply).expect_err("no lease names the caller");
-    assert_refused(&refused, ErrorCode::InvalidArgument, "lease");
-    assert_eq!(running(&ui_runtime), 0, "the refusal started nothing");
-    let reply = window
-        .call::<method::PerfStop>(WindowParams::new(window.id()))
-        .expect("the inbox has room");
-    let refused = answer(&ui_runtime, reply).expect_err("no lease names the caller");
-    assert_refused(&refused, ErrorCode::InvalidArgument, "lease");
+    let lease = lease_on(&ui_runtime, &window);
 
     let refused = stop(&ui_runtime, &lease).expect_err("no span runs");
     assert_refused(&refused, ErrorCode::InvalidArgument, "perf.start");
@@ -363,7 +359,7 @@ fn each_perf_call_out_of_order_has_a_defined_answer() {
     let other = ui_runtime
         .dev_agent_window(second)
         .expect("the ui_runtime hosts the second presentation");
-    let other_lease = other.input_lease().expect("a lease");
+    let other_lease = lease_on(&ui_runtime, &other);
     frame(&ui_runtime, &mut sink);
     start(&ui_runtime, &other_lease).expect("the span starts");
     // Asked before the close, answered after it.
@@ -384,11 +380,6 @@ fn each_perf_call_out_of_order_has_a_defined_answer() {
     assert_eq!(gone.code, ErrorCode::Gone, "{gone:?}");
 }
 
-/// The lease `value`.
-fn caller(value: u64) -> LeaseId {
-    LeaseId::new(NonZeroU64::new(value).expect("a lease is never zero"))
-}
-
 /// A presented frame `ms` long.
 fn slow(frame: u64, ms: f64) -> SlowFrame {
     SlowFrame {
@@ -407,7 +398,7 @@ fn slow(frame: u64, ms: f64) -> SlowFrame {
 #[test]
 fn a_span_judges_each_frame_against_the_period_and_keeps_its_slowest() {
     let period = Some(Duration::from_millis(10));
-    let mut span = PerfSpan::new(caller(1), None, 2.0, 3);
+    let mut span = PerfSpan::new(None, 2.0, 3);
     for (frame, ms) in [
         (1, 5.0),
         (2, 10.0),
@@ -442,7 +433,7 @@ fn a_span_judges_each_frame_against_the_period_and_keeps_its_slowest() {
     assert_eq!(report.frame_time.max, 25.0, "{report:#?}");
 
     // Three frames of one time, two kept: the earliest two, in order.
-    let mut span = PerfSpan::new(caller(1), None, 2.0, 2);
+    let mut span = PerfSpan::new(None, 2.0, 2);
     for frame in 1..=3 {
         span.sample(slow(frame, 10.0), period);
     }
@@ -459,7 +450,7 @@ fn a_span_judges_each_frame_against_the_period_and_keeps_its_slowest() {
 /// and the largest time the whole span. An empty span reports zeros.
 #[test]
 fn a_span_keeps_a_bounded_window_of_times() {
-    let mut span = PerfSpan::new(caller(1), None, 2.0, MAX_WORST);
+    let mut span = PerfSpan::new(None, 2.0, MAX_WORST);
     let slow_frames = 50;
     for frame in 1..=slow_frames {
         span.sample(slow(frame, 500.0), None);
@@ -480,7 +471,7 @@ fn a_span_keeps_a_bounded_window_of_times() {
     );
     assert_eq!(report.worst[0].frame, 1);
 
-    let empty = PerfSpan::new(caller(1), None, 2.0, 5).report(None);
+    let empty = PerfSpan::new(None, 2.0, 5).report(None);
     assert_eq!(empty.frames, 0);
     assert_eq!(empty.frame_time.p50, 0.0);
     assert_eq!(percentile(&[], 0.5), 0.0);
@@ -499,7 +490,7 @@ fn a_span_keeps_a_bounded_window_of_times() {
 #[test]
 fn perf_start_checks_its_parameters() {
     let (ui_runtime, window, mut sink) = shown();
-    let lease = window.input_lease().expect("a lease");
+    let lease = lease_on(&ui_runtime, &window);
     for refused in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, 0.5, 0.999] {
         let mut params = PerfStartParams::new(window.id());
         params.jank_multiplier = Some(refused);
@@ -538,7 +529,7 @@ fn perf_start_checks_its_parameters() {
 /// times 1 to 100 ms the 50th, 90th, 95th and 99th percentiles are 50, 90, 95 and 99 ms.
 #[test]
 fn a_report_names_each_percentile_by_nearest_rank() {
-    let mut span = PerfSpan::new(caller(1), None, 2.0, 5);
+    let mut span = PerfSpan::new(None, 2.0, 5);
     // Out of order: the report sorts them.
     for ms in (1..=100).rev() {
         span.sample(slow(ms, f64::from(u32::try_from(ms).expect("fits"))), None);
@@ -554,12 +545,12 @@ fn a_report_names_each_percentile_by_nearest_rank() {
 
 /// Each caller keeps its own span: a second lease starts beside the first, and either stops
 /// only its own, counted from its own start; a lease released without `perf.stop` takes only
-/// its own span; a window keeps at most `MAX_SPANS` and refuses one more `busy` until one ends.
+/// its own span.
 #[test]
 fn each_caller_keeps_its_own_span_until_it_stops_or_goes() {
     let (ui_runtime, window, mut sink) = shown();
-    let first = window.input_lease().expect("a lease");
-    let second = window.input_lease().expect("a lease");
+    let first = lease_on(&ui_runtime, &window);
+    let second = lease_on(&ui_runtime, &window);
 
     start(&ui_runtime, &first).expect("the first caller's span starts");
     presented_frame(&ui_runtime, &mut sink);
@@ -573,8 +564,8 @@ fn each_caller_keeps_its_own_span_until_it_stops_or_goes() {
     let report = stop(&ui_runtime, &first).expect("the first span ran on");
     assert_eq!(report.frames, 3, "the other's stop left it: {report:#?}");
 
-    // The second caller goes without stopping: the drain that serves the next call releases
-    // its lease, and its span alone.
+    // The second caller goes without stopping: its lease's end, served at the next drain,
+    // releases its span alone.
     start(&ui_runtime, &first).expect("a new span starts");
     start(&ui_runtime, &second).expect("a new span starts");
     presented_frame(&ui_runtime, &mut sink);
@@ -584,21 +575,4 @@ fn each_caller_keeps_its_own_span_until_it_stops_or_goes() {
     presented_frame(&ui_runtime, &mut sink);
     let report = stop(&ui_runtime, &first).expect("the first span ran on");
     assert_eq!(report.frames, 2, "{report:#?}");
-
-    // At most MAX_SPANS: one more is refused until one ends.
-    let callers: Vec<InputLease> = (0..MAX_SPANS)
-        .map(|_| window.input_lease().expect("a lease"))
-        .collect();
-    for lease in &callers {
-        start(&ui_runtime, lease).expect("a span starts");
-    }
-    let refused = start(&ui_runtime, &first).expect_err("the window keeps as many as it admits");
-    assert_eq!(
-        (refused.code, refused.retry),
-        (ErrorCode::Busy, Retry::Soon),
-        "{refused:?}"
-    );
-    drop(callers);
-    let _report = ui_runtime.drain_commands();
-    start(&ui_runtime, &first).expect("the released spans made room");
 }

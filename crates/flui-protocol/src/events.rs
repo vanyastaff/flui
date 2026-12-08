@@ -102,6 +102,14 @@ pub struct SubscribeParams {
     pub events: Vec<EventFilter>,
 }
 
+impl SubscribeParams {
+    /// A subscription to the events `events` select.
+    #[must_use]
+    pub fn new(events: Vec<EventFilter>) -> Self {
+        Self { events }
+    }
+}
+
 /// A live subscription, which `events.unsubscribe` ends: the window whose events it selects and
 /// its number there, or the app's events and the conversation's number for them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

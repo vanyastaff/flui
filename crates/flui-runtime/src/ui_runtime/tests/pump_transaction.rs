@@ -199,7 +199,7 @@ pub(crate) fn step_during_a_tick_applies_next_frame() {
             .expect("secondary root");
         let _ = runtime.pump(&mut clock, &mut sink);
         let target = if address_primary { primary } else { secondary };
-        let window = runtime.dev_agent_window(target).expect("addressed agent");
+        let window = runtime.leased_window(target).expect("addressed agent");
         let primary_owner =
             AnimationController::builder(Duration::from_secs(1)).build_on(Some(&runtime.vsync()));
         let secondary_owner = AnimationController::builder(Duration::from_secs(1)).build_on(Some(

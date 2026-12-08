@@ -16,7 +16,7 @@ use flui_protocol::method;
 use flui_protocol::overlay::{
     BuildState, BuildStatusParams, Diagnostic, MAX_DIAGNOSTICS, SourceLocation,
 };
-use flui_view::dev_agent::AgentWindow;
+use super::LeasedWindow;
 use flui_widgets::Listener;
 
 use super::*;
@@ -33,7 +33,7 @@ struct ContactLog {
 
 /// A UI runtime whose root is a `Listener` over the whole surface, logging its contacts, and the
 /// agent's window onto it, held for the test: a window vended afresh asks for a frame of its own.
-fn ui_runtime_at(device_pixel_ratio: f64) -> (UiRuntime, Rc<ContactLog>, AgentWindow) {
+fn ui_runtime_at(device_pixel_ratio: f64) -> (UiRuntime, Rc<ContactLog>, LeasedWindow) {
     let ui_runtime = UiRuntime::try_new(
         test_window(),
         device_pixel_ratio,
@@ -60,7 +60,7 @@ fn ui_runtime_at(device_pixel_ratio: f64) -> (UiRuntime, Rc<ContactLog>, AgentWi
         })
         .expect("attach succeeds");
     let window = ui_runtime
-        .dev_agent_window(ui_runtime.presentation_id())
+        .leased_window(ui_runtime.presentation_id())
         .expect("the ui_runtime hosts its primary presentation");
     (ui_runtime, log, window)
 }
@@ -77,7 +77,7 @@ fn draw(ui_runtime: &UiRuntime) -> Option<flui_layer::Scene> {
 /// a refusal's code.
 fn report(
     ui_runtime: &UiRuntime,
-    window: &AgentWindow,
+    window: &LeasedWindow,
     state: BuildState,
 ) -> Result<(), ErrorCode> {
     let mut answer = window
@@ -110,7 +110,7 @@ fn failed(count: usize, omitted: u32) -> BuildState {
 /// [`report`], and whether serving it asked the primary presentation for a frame.
 fn report_asking(
     ui_runtime: &UiRuntime,
-    window: &AgentWindow,
+    window: &LeasedWindow,
     state: BuildState,
 ) -> (Result<(), ErrorCode>, bool) {
     let owes_frame = || {

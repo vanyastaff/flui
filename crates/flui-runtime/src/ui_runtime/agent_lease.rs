@@ -530,7 +530,10 @@ fn release_lease(
         first.retire(subscriber);
     }
     lines.end();
-    first.contain(|| lines.wake());
+    lines.wake();
+    // The last copy of the stream may hold its reader's waker, whose destructor is the reader's
+    // code: destroyed contained, as the waker is run.
+    flui_foundation::panic::drop_contained(lines);
     if let Some(runtime) = runtime
         && redraw
     {

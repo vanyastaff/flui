@@ -9,7 +9,8 @@ use flui_protocol::{
     error::HandleKind, geometry::LogicalPoint, locator::LocateParams, locator::Locator,
     locator::Matches, tree::ElementRef, tree::WindowId, wire::ActionName, wire::Role,
 };
-use flui_view::dev_agent::{AgentAnswer, AgentWindow};
+use super::LeasedWindow;
+use flui_view::dev_agent::AgentAnswer;
 use std::sync::atomic::AtomicU32;
 
 use super::agent_semantics::{act_params, answer, counter, find, frame, read};
@@ -23,7 +24,7 @@ fn window_of(ui_runtime: &UiRuntime) -> WindowId {
         .expect("a presentation id packs a non-zero generation")
 }
 
-fn locate(ui_runtime: &UiRuntime, window: &AgentWindow, locator: Locator) -> Matches {
+fn locate(ui_runtime: &UiRuntime, window: &LeasedWindow, locator: Locator) -> Matches {
     let reply = window
         .call::<method::ElementLocate>(LocateParams::new(locator))
         .expect("the inbox has room");
@@ -39,7 +40,7 @@ fn locate(ui_runtime: &UiRuntime, window: &AgentWindow, locator: Locator) -> Mat
 )]
 fn actionability(
     ui_runtime: &UiRuntime,
-    window: &AgentWindow,
+    window: &LeasedWindow,
     params: ActionabilityParams,
 ) -> Result<Actionability, ErrorObject> {
     let reply = window
@@ -49,11 +50,11 @@ fn actionability(
 }
 
 /// A mounted counter, its agent and a sink, after the first frame.
-fn shown(hide_at: Option<u32>) -> (UiRuntime, Arc<AtomicU32>, AgentWindow, ScriptedSink) {
+fn shown(hide_at: Option<u32>) -> (UiRuntime, Arc<AtomicU32>, LeasedWindow, ScriptedSink) {
     let ui_runtime = UiRuntime::for_test();
     let presses = counter(&ui_runtime, hide_at);
     let window = ui_runtime
-        .dev_agent_window(ui_runtime.presentation_id())
+        .leased_window(ui_runtime.presentation_id())
         .expect("the ui_runtime hosts its primary presentation");
     let mut sink = ScriptedSink::always_presents();
     frame(&ui_runtime, &mut sink);
@@ -207,7 +208,7 @@ fn locating_before_the_first_semantics_frame_is_busy() {
     let ui_runtime = UiRuntime::for_test();
     let _presses = counter(&ui_runtime, None);
     let window = ui_runtime
-        .dev_agent_window(ui_runtime.presentation_id())
+        .leased_window(ui_runtime.presentation_id())
         .expect("the ui_runtime hosts its primary presentation");
 
     let reply = window
@@ -358,7 +359,7 @@ fn a_render_object_that_panics_in_the_hit_test_answers_platform_before_the_owner
         })
         .expect("the stack attaches");
     let window = ui_runtime
-        .dev_agent_window(ui_runtime.presentation_id())
+        .leased_window(ui_runtime.presentation_id())
         .expect("the ui_runtime hosts its primary presentation");
     let mut sink = ScriptedSink::always_presents();
     frame(&ui_runtime, &mut sink);
