@@ -5,6 +5,8 @@
 //! hook.
 
 use flui_foundation::sync::CrossThreadMutex;
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
@@ -393,12 +395,12 @@ fn a_restart_cancels_and_joins_the_earlier_applications_tasks() {
 fn an_app_handle_of_the_earlier_application_is_refused() {
     let hook = ScriptedReload::new();
     hook.entry(runs(note(&Lives::new())));
-    let earlier: Arc<CrossThreadMutex<Option<AppHandle>>> = Arc::default();
-    let kept = Arc::clone(&earlier);
+    let earlier: Rc<RefCell<Option<AppHandle>>> = Rc::default();
+    let kept = Rc::clone(&earlier);
     let application = Application::new()
         .config(development(&hook))
         .on_ready(move |handle| {
-            kept.lock().replace(handle.clone());
+            kept.borrow_mut().replace(handle.clone());
         });
     let run = running_with(&hook, application, note(&Lives::new()));
 
@@ -406,7 +408,7 @@ fn an_app_handle_of_the_earlier_application_is_refused() {
     turns(&run);
     assert_eq!(hook.take_outcomes(), [restarted(version(2, 2))]);
     let handle = earlier
-        .lock()
+        .borrow_mut()
         .take()
         .expect("the earlier application was ready");
     assert!(

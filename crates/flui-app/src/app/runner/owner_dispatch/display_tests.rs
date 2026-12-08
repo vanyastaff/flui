@@ -347,11 +347,11 @@ fn foreign_thread_invalidation_wakes_the_owner() {
     let rig = boot();
     let win = open_window(&rig, None);
     let owner_thread = std::thread::current().id();
-    let ran_on = Arc::new(flui_foundation::sync::CrossThreadMutex::new(Vec::new()));
-    let log = Arc::clone(&ran_on);
+    let ran_on = Rc::new(RefCell::new(Vec::new()));
+    let log = Rc::clone(&ran_on);
     crate::app::runner::window_routes::WindowRoutes::of(&win.native).route_frame_requested(
         move |_| {
-            log.lock().push(std::thread::current().id());
+            log.borrow_mut().push(std::thread::current().id());
             flui_platform::FrameOutcome::Produced
         },
     );
@@ -369,7 +369,7 @@ fn foreign_thread_invalidation_wakes_the_owner() {
     .join()
     .expect("foreign thread");
     assert!(
-        ran_on.lock().is_empty() && win.period_ms() == Some(16),
+        ran_on.borrow().is_empty() && win.period_ms() == Some(16),
         "application code ran on the foreign thread"
     );
 
@@ -379,7 +379,7 @@ fn foreign_thread_invalidation_wakes_the_owner() {
         Some(8),
         "the invalidation never woke the owner"
     );
-    assert_eq!(*ran_on.lock(), [owner_thread]);
+    assert_eq!(*ran_on.borrow(), [owner_thread]);
 }
 
 fn moving_to_another_display_notifies_once() {

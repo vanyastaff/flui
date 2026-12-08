@@ -2,14 +2,15 @@
 //! shape driven through every stage, its delivery polled by a real
 //! `AsyncDriver`.
 
+use std::cell::RefCell;
 use std::future::Future;
 use std::pin::pin;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::task::{Context, Poll, Waker};
 
 use flui_foundation::DataTransferId;
-use flui_foundation::sync::CrossThreadMutex;
 use flui_platform::{
     transfer::data::DataTransferOffer, transfer::data::DragTransport, transfer::data::DropFeedback,
     transfer::data::RepresentationDescriptor, transfer::data::RepresentationIndex,
@@ -47,7 +48,7 @@ fn poll_once(
 /// completers, and a feedback cache — enough to drive every transport stage
 /// from a test.
 struct MockSource {
-    state: CrossThreadMutex<MockState>,
+    state: RefCell<MockState>,
 }
 
 struct MockState {
@@ -68,7 +69,7 @@ struct MockState {
 impl MockSource {
     fn new() -> Self {
         Self {
-            state: CrossThreadMutex::new(MockState {
+            state: RefCell::new(MockState {
                 minted: 0,
                 live: Vec::new(),
                 payloads: Vec::new(),
@@ -82,7 +83,7 @@ impl MockSource {
     /// Stage 1: announce an offer whose text payload the mock will deliver.
     fn mint_text_offer(&self, text: &str) -> DataTransferOffer {
         let representations = text_representations();
-        let mut state = self.state.lock();
+        let mut state = self.state.borrow_mut();
         let id =
             DataTransferId::new_gen(state.minted, flui_foundation::generation::Generation::FIRST);
         state.minted = state.minted.checked_add(1).expect("few offers");
@@ -94,7 +95,7 @@ impl MockSource {
     /// Producer half: resolve every parked delivery from "the backend".
     fn deliver_all(&self) {
         let (parked, payloads) = {
-            let mut state = self.state.lock();
+            let mut state = self.state.borrow_mut();
             let parked = std::mem::take(&mut state.parked);
             (parked, state.payloads.clone())
         };
@@ -129,7 +130,7 @@ impl MockSource {
 
     fn cached_feedback(&self, id: DataTransferId) -> Option<DropFeedback> {
         self.state
-            .lock()
+            .borrow()
             .feedback
             .iter()
             .rev()
@@ -138,7 +139,7 @@ impl MockSource {
     }
 
     fn concluded(&self) -> Vec<DataTransferId> {
-        self.state.lock().concluded.clone()
+        self.state.borrow().concluded.clone()
     }
 }
 
@@ -149,7 +150,7 @@ impl DragTransport for MockSource {
         representation: RepresentationIndex,
         limits: TransferLimits,
     ) -> TransferRequest {
-        let mut state = self.state.lock();
+        let mut state = self.state.borrow_mut();
         let Some(representations) = Self::live(&state, id) else {
             return TransferRequest::ready(Err(TransferError::StaleOffer(id)));
         };
@@ -165,7 +166,7 @@ impl DragTransport for MockSource {
     }
 
     fn update_drop_feedback(&self, id: DataTransferId, feedback: DropFeedback) {
-        let mut state = self.state.lock();
+        let mut state = self.state.borrow_mut();
         if Self::live(&state, id).is_none() {
             return; // stale ids are a no-op per the trait contract
         }
@@ -173,7 +174,7 @@ impl DragTransport for MockSource {
     }
 
     fn conclude_drop(&self, id: DataTransferId) {
-        let mut state = self.state.lock();
+        let mut state = self.state.borrow_mut();
         let before = state.live.len();
         state.live.retain(|(live, _)| *live != id);
         if state.live.len() < before {
@@ -186,7 +187,7 @@ impl DragTransport for MockSource {
 /// `AsyncDriver` — the exact contour a widget-facing consumer will use.
 #[test]
 fn mock_source_drives_all_seven_stages_through_the_async_driver() {
-    let source = Arc::new(MockSource::new());
+    let source = Rc::new(MockSource::new());
     let scheduler = UpdateScheduler::new();
     let owner_frame =
         OwnerFrame::try_new(&scheduler).expect("the scheduler has no live owner frame");
@@ -224,17 +225,20 @@ fn mock_source_drives_all_seven_stages_through_the_async_driver() {
 
     // Stage 4 — async delivery: the request rides a BoxedTask on the house
     // driver; nothing resolves until the producer completes.
-    let outcome: Arc<CrossThreadMutex<Option<Result<TransferPayload, TransferError>>>> =
-        Arc::new(CrossThreadMutex::new(None));
-    let outcome_for_task = Arc::clone(&outcome);
+    let outcome: Rc<RefCell<Option<Result<TransferPayload, TransferError>>>> =
+        Rc::new(RefCell::new(None));
+    let outcome_for_task = Rc::clone(&outcome);
     let token = driver.spawn_local(Box::pin(async move {
-        *outcome_for_task.lock() = Some(request.await);
+        *outcome_for_task.borrow_mut() = Some(request.await);
     }));
     assert_eq!(
         owner_frame.pump_background(|| {}).expect("live owner turn"),
         1
     );
-    assert!(outcome.lock().is_none(), "no delivery before the producer");
+    assert!(
+        outcome.borrow().is_none(),
+        "no delivery before the producer"
+    );
 
     source.deliver_all();
     assert_eq!(
@@ -244,7 +248,7 @@ fn mock_source_drives_all_seven_stages_through_the_async_driver() {
     );
 
     // Stage 5 — decoding: the payload arrives typed.
-    let delivered = outcome.lock().take().expect("delivery observed");
+    let delivered = outcome.borrow_mut().take().expect("delivery observed");
     let Ok(TransferPayload::Text(text)) = delivered else {
         panic!("expected the typed Text payload, got {delivered:?}");
     };
