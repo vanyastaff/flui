@@ -43,7 +43,7 @@ mod inbox {
     use std::task::Poll;
     use std::time::{Duration, Instant};
 
-    use parking_lot::Mutex;
+    use flui_foundation::sync::CrossThreadMutex;
     use tokio::sync::oneshot;
 
     use flui_platform::Opened;
@@ -158,13 +158,13 @@ mod inbox {
     }
 
     /// The launches waiting for the owner, and the way to wake it.
-    pub(crate) struct Inbox<T> {
+    pub(crate) struct Inbox<T: Send> {
         /// Each launch with its caller's answer. The owner takes and answers
         /// under this lock, and a caller that stops waiting withdraws under
         /// it, so a launch is either taken and answered or handed back.
-        queue: Mutex<VecDeque<Waiting<T>>>,
+        queue: CrossThreadMutex<VecDeque<Waiting<T>>>,
         /// The owner's wake, once the owner is attached.
-        wake: Mutex<Option<Arc<dyn OwnerWake>>>,
+        wake: CrossThreadMutex<Option<Arc<dyn OwnerWake>>>,
         /// How long a launch waits for the owner before it is handed back.
         hold: Duration,
         /// The runtime whose timer measures the hold: a transport may run
@@ -172,13 +172,13 @@ mod inbox {
         timers: tokio::runtime::Handle,
     }
 
-    impl<T> Inbox<T> {
+    impl<T: Send> Inbox<T> {
         /// An inbox that hands a launch back after `hold`, measured on
         /// `timers`.
         pub(crate) fn new(hold: Duration, timers: tokio::runtime::Handle) -> Self {
             Self {
-                queue: Mutex::default(),
-                wake: Mutex::default(),
+                queue: CrossThreadMutex::default(),
+                wake: CrossThreadMutex::default(),
                 hold,
                 timers,
             }
