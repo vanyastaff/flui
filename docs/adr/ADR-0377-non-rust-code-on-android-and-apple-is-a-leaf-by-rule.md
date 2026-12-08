@@ -152,7 +152,8 @@ binding on its first use, so a binding is one class's members of one API level (
 `data/api-versions.xml` gives), named `…Api<N>` above the floor: a newer member never fails the
 older members beside it. `flui-native` and `flui-system` each generate a set of their own
 (`tools/android-sdk-bindings.sh` runs both), since neither depends on the other; what stays
-hand-written is the calls into FLUI's own Java classes, which are not in `android.jar`
+hand-written is the calls into FLUI's own Java classes, which are not in `android.jar`, and the
+accessibility bridge's window-state event, which runs on the jni 0.21 of `accesskit_android`
 ([`docs/gaps.md`](../gaps.md#jni-calls-are-hand-written-signature-strings)). New code in a crate
 that has `android_sdk/` calls the SDK through it.
 
