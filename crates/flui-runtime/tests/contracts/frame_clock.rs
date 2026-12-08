@@ -1383,3 +1383,55 @@ fn a_delivered_vsync_is_the_frames_time_held_between_the_last_frame_and_the_wake
     let _ = runtime.pump(&mut SampledClock(at(500)), &mut Sink);
     assert!((controller.value() - 0.5).abs() < 1e-9);
 }
+
+/// A sink that presents every scene and counts them.
+#[derive(Default)]
+struct SubmitCount(usize);
+
+impl FrameSink for SubmitCount {
+    fn surface_size(&mut self) -> (u32, u32) {
+        (800, 600)
+    }
+
+    fn submit(
+        &mut self,
+        _epoch: flui_foundation::FrameEpoch,
+        _: flui_layer::ScenePublication,
+    ) -> SubmitVerdict {
+        self.0 += 1;
+        SubmitVerdict::Presented
+    }
+}
+
+/// A frame the platform asks for after it discarded what the window showed (an X11 `Expose`)
+/// draws the window again though nothing in the tree changed, where a plain request of a settled
+/// tree draws nothing.
+#[test]
+fn a_frame_request_whose_content_was_lost_draws_a_settled_tree_again() {
+    let host = ManualClock::new();
+    let mut runtime = manual_frame_runtime(&host);
+    let mut sink = SubmitCount::default();
+    let _ = runtime.pump(&mut SampledClock(host.now()), &mut sink);
+    assert_eq!(sink.0, 1, "the first frame draws the tree");
+
+    let vsync = crate::event_at(&host, host.now());
+    let id = runtime.presentation_id();
+    runtime.note_frame_request(id, flui_platform::FrameRequest::new(vsync));
+    assert!(
+        !runtime.needs_redraw(),
+        "a plain request of a settled tree asks for no redraw"
+    );
+    let _ = runtime.pump(&mut SampledClock(host.now()), &mut sink);
+    assert_eq!(
+        sink.0, 1,
+        "a settled tree draws nothing for a plain request"
+    );
+
+    runtime.note_frame_request(id, flui_platform::FrameRequest::new(vsync).content_lost());
+    assert!(
+        runtime.needs_redraw(),
+        "the lost content opens the runner's frame gate"
+    );
+    let _ = runtime.pump(&mut SampledClock(host.now()), &mut sink);
+    assert_eq!(sink.0, 2, "the frame draws the lost content again");
+}

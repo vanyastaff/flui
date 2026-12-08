@@ -145,12 +145,7 @@ impl UiRuntime {
     }
 
     pub(super) fn request_redraw_for(&self, presentation: &PresentationState) {
-        // A presentation that cannot be seen asks for no frame: its mark waits for it to be seen
-        // (`set_presentation_hidden`) or for the frame it owes a kept surface (ADR-0357).
-        if !presentation.clock().is_hidden() {
-            self.needs_redraw.store(true, Ordering::Relaxed);
-        }
-        presentation.mark_redraw_pending();
+        self.mark_redraw_for(presentation);
         // The flags alone are inert while the event loop is parked: nothing
         // converts them into a frame until SOMETHING pokes the platform: an
         // input-driven redraw request (a drag's scroll write) would leave the
@@ -163,6 +158,28 @@ impl UiRuntime {
         // durable and the next ingress or completed command-drain boundary
         // retries the unacknowledged wake generation.
         self.sender_prototype.wake_owner();
+    }
+
+    /// The flags of [`Self::request_redraw_for`] without its wake: the runner's frame gate reads
+    /// the redraw flag, and the presentation's segment runs.
+    fn mark_redraw_for(&self, presentation: &PresentationState) {
+        // A presentation that cannot be seen asks for no frame: its mark waits for it to be seen
+        // (`set_presentation_hidden`) or for the frame it owes a kept surface (ADR-0357).
+        if !presentation.clock().is_hidden() {
+            self.needs_redraw.store(true, Ordering::Relaxed);
+        }
+        presentation.mark_redraw_pending();
+    }
+
+    /// The frame a platform asks for after it discarded what `presentation`'s window showed
+    /// ([`FrameRequest::content_lost`](flui_platform::FrameRequest::content_lost)) draws the
+    /// whole window, though nothing in the tree changed: the root is marked for paint, as
+    /// [`Self::mark_needs_full_repaint_for`] marks it, and the frame's gate opens. It asks for no
+    /// wake, since the platform's request is the frame. A presentation that cannot be seen asks
+    /// for no frame, as a redraw does not; the root's paint mark stays for its first frame seen.
+    pub(super) fn redraw_lost_content(&self, presentation: &PresentationState) {
+        Self::mark_root_needs_paint(presentation);
+        self.mark_redraw_for(presentation);
     }
 
     /// A frame the development agent asks of `presentation` for itself: a held act's next

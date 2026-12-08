@@ -108,6 +108,10 @@ mod cases {
             a_covered_window_reads_occluded_and_shown,
         ),
         (
+            "an_uncovered_window_is_asked_for_a_frame_that_draws_it_again",
+            an_uncovered_window_is_asked_for_a_frame_that_draws_it_again,
+        ),
+        (
             "a_frame_asked_for_on_another_thread_wakes_the_loop",
             a_frame_asked_for_on_another_thread_wakes_the_loop,
         ),
@@ -1290,6 +1294,121 @@ mod cases {
         server.destroy_window(cover).expect("request");
         server.flush().expect("flush");
         settle("the window uncovered", &|| !window.state().occluded);
+        window.close_for_cleanup();
+        run_for(&platform, Duration::from_millis(100)).expect("the loop turns");
+    }
+
+    /// What a window shows is lost on a server no compositing manager
+    /// redirects windows for wherever the window is mapped or uncovered: each
+    /// `Expose` asks for a frame whose request says so, so the handler draws
+    /// the window again though nothing in it changed. A window revealed after
+    /// its first frame takes one at its map, since that frame was drawn into a
+    /// window the server did not show. A frame asked for otherwise says nothing
+    /// was lost.
+    fn an_uncovered_window_is_asked_for_a_frame_that_draws_it_again() {
+        let platform = X11Platform::try_new().expect("the X11 platform");
+        let server = RustConnection::connect(None)
+            .expect("the X server answers")
+            .0;
+        let handler = RecordingWindowHandler::new();
+        let window = platform
+            .open_window(
+                WindowOptions::default().reveal(WindowReveal::AfterFirstFrame),
+                Rc::clone(&handler) as _,
+            )
+            .expect("an X11 window opens");
+        let frames = || -> Vec<flui_platform::FrameRequest> {
+            handler
+                .take_calls()
+                .into_iter()
+                .filter_map(|call| match call {
+                    HandlerCall::FrameRequested(request) => Some(request),
+                    _ => None,
+                })
+                .collect()
+        };
+        let settle = |what: &str, done: &mut dyn FnMut() -> bool| {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while !done() {
+                assert!(Instant::now() < deadline, "timed out waiting for {what}");
+                run_for(&platform, Duration::from_millis(20)).expect("the loop turns");
+            }
+        };
+        // The first frame, drawn while the window waits to be shown.
+        window.request_redraw();
+        let mut unmapped = Vec::new();
+        settle("the first frame", &mut || {
+            unmapped.extend(frames());
+            !unmapped.is_empty()
+        });
+        assert!(
+            unmapped.iter().all(|request| !request.content_lost),
+            "nothing is lost before the window is shown: {unmapped:?}"
+        );
+
+        window.reveal_after_first_frame();
+        let mut mapped = Vec::new();
+        settle("the frame the map asks for", &mut || {
+            mapped.extend(frames());
+            mapped.iter().any(|request| request.content_lost)
+        });
+        settle("the window shown and uncovered", &mut || {
+            let state = window.state();
+            state.visible && !state.occluded
+        });
+        run_for(&platform, Duration::from_millis(200)).expect("the loop turns");
+        let _shown = frames();
+
+        window.request_redraw();
+        let mut asked = Vec::new();
+        settle("the frame asked for", &mut || {
+            asked.extend(frames());
+            !asked.is_empty()
+        });
+        assert!(
+            asked.iter().all(|request| !request.content_lost),
+            "a frame asked for with nothing uncovered says nothing was lost: {asked:?}"
+        );
+
+        // Over the window's left half: a window covered whole reads occluded.
+        let xid = xid_of(window.as_ref());
+        let size = server
+            .get_geometry(xid)
+            .expect("request")
+            .reply()
+            .expect("the window's size");
+        let screen = &server.setup().roots[0];
+        let at = server
+            .translate_coordinates(xid, screen.root, 0, 0)
+            .expect("request")
+            .reply()
+            .expect("where the window is");
+        let cover = server.generate_id().expect("an id");
+        server
+            .create_window(
+                screen.root_depth,
+                cover,
+                screen.root,
+                at.dst_x,
+                at.dst_y,
+                size.width / 2,
+                size.height,
+                0,
+                WindowClass::INPUT_OUTPUT,
+                0,
+                &CreateWindowAux::new()
+                    .override_redirect(1)
+                    .background_pixel(screen.black_pixel),
+            )
+            .expect("request");
+        server.map_window(cover).expect("request");
+        server.destroy_window(cover).expect("request");
+        server.flush().expect("flush");
+        let mut uncovered = Vec::new();
+        settle("the frame the uncovered part asks for", &mut || {
+            uncovered.extend(frames());
+            uncovered.iter().any(|request| request.content_lost)
+        });
         window.close_for_cleanup();
         run_for(&platform, Duration::from_millis(100)).expect("the loop turns");
     }
