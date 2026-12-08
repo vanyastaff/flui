@@ -532,7 +532,8 @@ impl ElementTree {
     ///
     /// This bypasses the soft-remove path even for keyed elements:
     /// the slab entry is freed and the `GlobalKey` registration is
-    /// cleared via `ElementOwner::unregister_global_key`. The finalization
+    /// cleared via `ElementOwner::unregister_global_key` while it still names
+    /// this element (a replacement may have taken the key). The finalization
     /// phase that drains the inactive queue doesn't push back into it.
     ///
     /// # Panics
