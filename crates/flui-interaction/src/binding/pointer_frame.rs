@@ -8,7 +8,7 @@ use smallvec::SmallVec;
 
 use super::{DispatchOutcome, GestureBinding, MotionFlush};
 use crate::{
-    containment::{FirstPanic, caught, try_run},
+    containment::{FirstPanic, catch, caught},
     events::PointerEvent,
     ids::InputSurface,
     pointer::HitTestResult,
@@ -31,7 +31,7 @@ impl GestureBinding {
         self.dispatch(|| {
             let arena = self.arena.arena();
             arena.begin_pointer_frame();
-            let ran = try_run(body);
+            let ran = catch(body);
             let ended = arena.end_pointer_frame();
             match ran {
                 Ok(value) => {
@@ -39,9 +39,12 @@ impl GestureBinding {
                     value
                 }
                 Err(failure) => {
-                    let mut first = failure;
+                    let mut first = FirstPanic::from(failure);
                     keep_first(&mut first, ended, "pointer frame end");
-                    crate::containment::raise(first)
+                    first
+                        .into_caught()
+                        .expect("BUG: the frame body's panic is held first")
+                        .raise()
                 }
             }
         })
@@ -81,7 +84,7 @@ impl GestureBinding {
     pub(super) fn flush_pending_moves_kernel(&self, mode: MotionFlush) -> usize {
         let arena = self.arena.arena();
         arena.begin_pointer_frame();
-        let flushed = try_run(|| self.deliver_pending_moves(mode));
+        let flushed = catch(|| self.deliver_pending_moves(mode));
         let ended = arena.end_pointer_frame();
         match flushed {
             Ok(count) => {
@@ -89,9 +92,12 @@ impl GestureBinding {
                 count
             }
             Err(failure) => {
-                let mut first = failure;
+                let mut first = FirstPanic::from(failure);
                 keep_first(&mut first, ended, "pointer frame end");
-                crate::containment::raise(first)
+                first
+                    .into_caught()
+                    .expect("BUG: the frame body's panic is held first")
+                    .raise()
             }
         }
     }

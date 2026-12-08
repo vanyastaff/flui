@@ -9,7 +9,7 @@ use super::{
 use crate::containment::keep_first;
 use crate::gesture::observer::GestureContest;
 use crate::{
-    containment::{FirstPanic, caught, try_run},
+    containment::{FirstPanic, catch, caught},
     events::{PointerEvent, PointerEventExt, PointerKind},
     gesture::arena::{
         GestureArena, GestureArenaEntry, GestureArenaMember, MotionFrame, MotionRole,
@@ -256,7 +256,7 @@ impl MultiDragGestureRecognizer {
             let delivered = if let Some(dispatch) =
                 dispatch.filter(|d| matches!(d.local, PointerEvent::Up(_)))
             {
-                let clock = match try_run(|| self.membership.arena().sample_now()) {
+                let clock = match catch(|| self.membership.arena().sample_now()) {
                     Ok(now) => now,
                     Err(panic) => {
                         keep_first(first, panic, "multi-drag terminal clock");

@@ -1,11 +1,19 @@
 //! Headers sized by their children. [`RenderPinnedHeaderSliver`] stays at the viewport's leading
 //! edge once reached, at its child's extent; [`RenderSliverResizingHeader`] shrinks from a maximum
-//! to a minimum extent as it scrolls, both measured from children. The persistent headers of
+//! to a minimum extent as it scrolls, both measured from children; [`RenderSliverFloatingHeader`]
+//! leaves with the content and returns as soon as it scrolls back. The persistent headers of
 //! `sliver_persistent_header.rs` take authored extents instead.
 //!
 //! # Geometry
 //!
-//! Both headers are pinned, and one rule places them ([`pinned_geometry`]): the header paints from
+//! The floating header keeps the floating state of `floating_header_state.rs`, hiding at its
+//! child's extent, and [`floating_geometry`] places it from that state's effective scroll offset:
+//! it paints from the overlap a preceding pinned sliver leaves, so it returns below that sliver,
+//! and paints what is left of the child past the effective offset, at most the room after the
+//! overlap. Its layout extent is what is left of the child past the real scroll offset, or its
+//! paint extent under [`FloatingHeaderSnapMode::Scroll`]. Its minimum in the record is zero.
+//!
+//! The other two are pinned, and one rule places them ([`pinned_geometry`]): the header paints from
 //! the overlap a preceding pinned sliver leaves, its paint extent is the child's extent capped by
 //! the remaining paint extent less that overlap, and its layout extent is what is left of its
 //! scroll extent past the scroll offset, at most the child's extent and at most the paint extent.
@@ -77,6 +85,7 @@ use std::cell::{Cell, RefCell};
 use std::fmt;
 use std::rc::Rc;
 
+use flui_animation::AnimationController;
 use flui_foundation::geometry::{Axis, Size};
 use flui_foundation::inspect::{Fields, Inspect, Unit};
 use flui_foundation::panic::Obligation;
@@ -86,10 +95,14 @@ use flui_rendering::{
     constraints::{BoxConstraints, SliverConstraints, SliverGeometry, child_paint_offset},
     context::{PaintContext, SliverHitTestContext, SliverLayoutContext},
     parent_data::{ParentData, SliverPhysicalParentData},
+    pipeline::LocalRenderInvalidationHandle,
     protocol::BoxChildSize,
     traits::RenderSliver,
 };
 
+use super::floating_header_state::{
+    FloatingHeaderSnapConfiguration, FloatingHeaderState, SnapAction, SnapCommand,
+};
 use crate::shown::{PartsBuilder, SliverParts};
 
 /// What a child-sized header's last layout decided for its child to read: its minimum and
@@ -422,6 +435,252 @@ impl RenderSliver for RenderPinnedHeaderSliver {
 
     fn hit_test(&self, ctx: &mut SliverHitTestContext<'_, Single, Self::ParentData>) -> bool {
         ctx.hit_test_child_at_layout_offset(0)
+    }
+}
+
+// =============================================================================
+// RenderSliverFloatingHeader
+// =============================================================================
+
+/// What a floating header takes from the layout while it shows away from its own place.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub enum FloatingHeaderSnapMode {
+    /// The header paints over the content after it, which keeps its place: the layout extent is
+    /// what is left of the header past the scroll offset.
+    #[default]
+    Overlay,
+    /// The header pushes the content after it: the layout extent is the paint extent, so the
+    /// content moves with the header as it returns or snaps.
+    Scroll,
+}
+
+/// The geometry of a floating header `extent` long drawn at `effective` (see
+/// `floating_header_state.rs`) under `constraints`. It paints from the overlap a preceding pinned
+/// sliver leaves, so it returns below that sliver, at most the room the viewport leaves after it.
+fn floating_geometry(
+    constraints: &SliverConstraints,
+    extent: f64,
+    effective: f64,
+    snap_mode: FloatingHeaderSnapMode,
+) -> SliverGeometry {
+    let overlap = constraints.overlap.max(0.0);
+    let room = (constraints.remaining_paint_extent - overlap).max(0.0);
+    let paint_extent = (extent - effective).clamp(0.0, room);
+    let layout_extent = match snap_mode {
+        FloatingHeaderSnapMode::Overlay => extent - constraints.scroll_offset,
+        FloatingHeaderSnapMode::Scroll => paint_extent,
+    }
+    .clamp(0.0, paint_extent);
+    SliverGeometry::new(extent, paint_extent, overlap)
+        .with_layout_extent(layout_extent)
+        .with_max_paint_extent(extent)
+        .with_visual_overflow(true)
+}
+
+/// A header that leaves with the content and returns, by the distance scrolled, as soon as the
+/// content scrolls back toward the start, at its child's extent.
+///
+/// The child is laid out under an unbounded main axis; its extent is the header's scroll extent
+/// and the extent it hides at. Where the header is drawn follows the floating state the
+/// persistent floating headers keep too (`floating_header_state.rs`): it returns under a
+/// preceding pinned sliver, from the overlap that sliver leaves, and its child slides out from
+/// under that sliver's trailing edge. A settle command snaps a partly shown header open when more
+/// than half of it shows and hides it otherwise; a header shown whole or hidden stays.
+///
+/// Each layout that measured the child writes a [`HeaderLayout`] to the header's
+/// [`HeaderFrameRecord`]: a minimum of zero, the child's extent as the maximum, and whether content
+/// is scrolled under it. A layout whose child is a stand-in keeps the last measured extent.
+pub struct RenderSliverFloatingHeader {
+    frame: HeaderFrameRecord,
+    floating: FloatingHeaderState,
+    snap_mode: FloatingHeaderSnapMode,
+    /// The child's extent at the last layout, which a settle snaps against.
+    extent: f64,
+    /// Whether the last layout measured the child, not a stand-in. A layout clears it first, so
+    /// one that returns an error leaves it false.
+    measured: bool,
+}
+
+impl RenderSliverFloatingHeader {
+    /// A floating header that writes its layout to `frame` and snaps with `controller` when one
+    /// is given, over the default [`FloatingHeaderSnapConfiguration`].
+    #[must_use]
+    pub fn new(frame: HeaderFrameRecord, controller: Option<AnimationController>) -> Self {
+        let mut floating = FloatingHeaderState::new(controller);
+        floating.set_snap_configuration(Some(FloatingHeaderSnapConfiguration::default()));
+        Self {
+            frame,
+            floating,
+            snap_mode: FloatingHeaderSnapMode::default(),
+            extent: 0.0,
+            measured: false,
+        }
+    }
+
+    /// Replaces what the header takes from the layout while it shows away from its place; a
+    /// change lays the header out again.
+    pub fn set_snap_mode(&mut self, snap_mode: FloatingHeaderSnapMode) -> RenderUpdateImpact {
+        if self.snap_mode == snap_mode {
+            return RenderUpdateImpact::NONE;
+        }
+        self.snap_mode = snap_mode;
+        RenderUpdateImpact::LAYOUT
+    }
+
+    /// Replaces the curve and duration of a snap. A snap in flight keeps the animation it
+    /// started with.
+    pub fn set_snap_configuration(&mut self, snap: FloatingHeaderSnapConfiguration) {
+        self.floating.set_snap_configuration(Some(snap));
+    }
+
+    /// Applies a snap command once per epoch: a settle snaps a partly shown header to the
+    /// nearer edge, open when more than half of it shows, and a stop halts a snap in flight. The
+    /// next layout decides a settle, once it has laid out the last steps of the scroll that
+    /// ended, so a settle asks for layout.
+    pub fn apply_snap_command(&mut self, command: SnapCommand) -> RenderUpdateImpact {
+        match self.floating.admit(command) {
+            Some(SnapAction::Settle(direction)) => {
+                self.floating.owe_settle(direction);
+                RenderUpdateImpact::LAYOUT
+            }
+            Some(SnapAction::Stop) => {
+                self.floating.stop_snap();
+                RenderUpdateImpact::NONE
+            }
+            None => RenderUpdateImpact::NONE,
+        }
+    }
+
+    /// Snaps a partly shown header to the nearer edge, from where a layout at `scroll_offset`
+    /// shows it. The header can hide no further than its own place, that offset, so a header
+    /// still at its place stays.
+    fn settle(&mut self, scroll_offset: f64) {
+        let Some(effective) = self.floating.effective_scroll_offset() else {
+            return;
+        };
+        let hidden_at = self.extent.min(scroll_offset);
+        if effective >= hidden_at {
+            return;
+        }
+        let target = if self.extent - effective > self.extent / 2.0 {
+            0.0
+        } else {
+            hidden_at
+        };
+        if effective != target {
+            self.floating.snap_to(target);
+        }
+    }
+}
+
+impl fmt::Debug for RenderSliverFloatingHeader {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RenderSliverFloatingHeader")
+            .field("snap_mode", &self.snap_mode)
+            .field("extent", &self.extent)
+            .field(
+                "effective_scroll_offset",
+                &self.floating.effective_scroll_offset(),
+            )
+            .finish_non_exhaustive()
+    }
+}
+
+impl Inspect for RenderSliverFloatingHeader {
+    fn kind(&self) -> &'static str {
+        "RenderSliverFloatingHeader"
+    }
+
+    fn inspect(&self, out: &mut Fields<'_>) {
+        let snap_mode = match self.snap_mode {
+            FloatingHeaderSnapMode::Overlay => "overlay",
+            FloatingHeaderSnapMode::Scroll => "scroll",
+        };
+        out.field("snap_mode", snap_mode);
+    }
+}
+
+impl RenderSliver for RenderSliverFloatingHeader {
+    type Arity = Single;
+    type ParentData = SliverPhysicalParentData;
+
+    /// Whether the last layout measured, the record's facts and the effective scroll offset.
+    fn inspect_layout(&self, out: &mut Fields<'_>) {
+        inspect_header_layout(out, self.measured, &self.frame);
+        if let Some(effective) = self.floating.effective_scroll_offset() {
+            out.field("effective_scroll_offset", &effective)
+                .unit(Unit::LogicalPx);
+        }
+    }
+
+    fn perform_layout(
+        &mut self,
+        ctx: &mut SliverLayoutContext<'_, Single, Self::ParentData>,
+    ) -> RenderResult<SliverGeometry> {
+        let constraints = *ctx.constraints();
+        // Until this pass measures, it has measured nothing: an `Err` below leaves it false.
+        self.measured = false;
+        let measured = if ctx.child_count() > 0 {
+            measured_extent(ctx, 0, constraints.unbounded_main_axis_box_constraints())?
+        } else {
+            Some(0.0)
+        };
+        self.measured = measured.is_some();
+        let extent = measured
+            .or_else(|| self.frame.layout().map(HeaderLayout::max_extent))
+            .unwrap_or(0.0);
+        if let Some(last) = self.floating.last_scroll_offset()
+            && extent != self.extent
+        {
+            self.floating
+                .retarget_hiding_snap(self.extent.min(last), extent.min(constraints.scroll_offset));
+        }
+        self.extent = extent;
+        let effective = self.floating.advance(&constraints, extent);
+        if self.floating.take_owed_settle().is_some() {
+            self.settle(constraints.scroll_offset);
+        }
+        let cache_extent = self.calculate_cache_offset(&constraints, 0.0, extent);
+        let geometry = floating_geometry(&constraints, extent, effective, self.snap_mode)
+            .with_cache_extent(cache_extent);
+        // The child begins the effective offset before the paint origin, so what shows of it is
+        // its trailing part while it returns, under a preceding pinned sliver or past the
+        // viewport's edge, and its leading part once whole; never more than its extent before.
+        let child_position = -(effective.min(extent));
+        let offset = child_paint_offset(
+            &constraints,
+            &geometry,
+            constraints.scroll_offset + child_position,
+            extent,
+        );
+        ctx.position_child(0, offset);
+        self.floating.finish_layout(constraints.scroll_offset);
+        if self.measured {
+            self.frame.commit(HeaderLayout {
+                min_extent: 0.0,
+                max_extent: extent,
+                scrolled_under: scrolled_under(&constraints),
+            });
+        }
+        Ok(geometry)
+    }
+
+    fn paint(&self, ctx: &mut PaintContext<'_, Single>) {
+        ctx.paint_child();
+    }
+
+    fn hit_test(&self, ctx: &mut SliverHitTestContext<'_, Single, Self::ParentData>) -> bool {
+        ctx.hit_test_child_at_layout_offset(0)
+    }
+
+    fn attach(&mut self, handle: LocalRenderInvalidationHandle) {
+        self.floating.attach(handle);
+    }
+
+    /// Withdraws the snap subscription; the controller is the widget's.
+    fn detach(&mut self) {
+        self.floating.detach();
     }
 }
 

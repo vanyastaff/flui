@@ -300,7 +300,9 @@ pub use scroll::{
     EAGER_EXTENT_LIMIT, ItemExtentDelegate, ItemExtentDimensions, SliverVariedExtentList,
 };
 pub use scroll::{
-    HeaderFrame, HeaderFrameState, HeaderLayout, PinnedHeaderSliver, SliverResizingHeader,
+    FloatingHeaderSnapConfiguration, FloatingHeaderSnapMode, HeaderFrame, HeaderFrameState,
+    HeaderLayout, PinnedHeaderSliver, SliverFloatingHeader, SliverFloatingHeaderState,
+    SliverResizingHeader,
 };
 pub use scroll::{
     InteractionEndDetails, InteractionStartDetails, InteractionUpdateDetails, InteractiveViewer,

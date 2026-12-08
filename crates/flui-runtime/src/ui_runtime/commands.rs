@@ -3,9 +3,8 @@
 use super::UiRuntime;
 use crossbeam_channel::{Sender, TrySendError};
 use flui_foundation::PresentationId;
-use flui_foundation::panic::FirstPanic;
+use flui_foundation::panic::{CaughtPanic, FirstPanic, catch, drop_contained};
 use flui_scheduler::SchedulerPhase;
-use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
@@ -434,23 +433,12 @@ impl UiCommandSender {
             Err(CommandSendError::ChannelFull { capacity, rejected }) => {
                 // A failed wake can leave an accepted command in a full inbox.
                 // Backpressure must retry its debt after admission locks retire.
-                #[expect(
-                    clippy::disallowed_methods,
-                    reason = "ADR-0287: the platform wake is user code; a panic must not lose the debt"
-                )]
-                let wake = catch_unwind(AssertUnwindSafe(|| self.retry_wake_debt()));
-                if let Err(wake_payload) = wake {
+                if let Err(wake) = catch(|| self.retry_wake_debt()) {
                     // The rejected envelope is destroyed under containment; a
                     // destructor that panics does not replace the wake failure
                     // (ADR-0281 §3).
-                    #[expect(
-                        clippy::disallowed_methods,
-                        reason = "ADR-0287: a rejected envelope's drop must not replace the wake failure"
-                    )]
-                    if let Err(dropped) = catch_unwind(AssertUnwindSafe(|| drop(rejected))) {
-                        flui_foundation::panic::discard_payload(dropped);
-                    }
-                    resume_unwind(wake_payload);
+                    drop_contained(rejected);
+                    wake.raise();
                 }
                 Err(CommandSendError::ChannelFull { capacity, rejected })
             }
@@ -471,15 +459,9 @@ impl UiCommandSender {
     }
 
     fn deliver_wake(&self, ticket: WakeTicket) {
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "ADR-0287: the platform wake is user code; a panic leaves its ticket unacknowledged"
-        )]
-        let outcome = catch_unwind(AssertUnwindSafe(|| (self.wake)()));
-        match outcome {
-            Ok(()) => self.wake_debt.acknowledge(ticket),
-            Err(payload) => resume_unwind(payload),
-        }
+        // A wake that unwinds leaves its ticket unacknowledged.
+        (self.wake)();
+        self.wake_debt.acknowledge(ticket);
     }
 
     /// Retry a wake that a prior owner-turn rearm failed to deliver.
@@ -521,7 +503,7 @@ impl UiRuntime {
         self.redraw_pending.swap(false, Ordering::AcqRel)
     }
 
-    /// An agent job's user code panicked with `payload`. The reply gets `answer`
+    /// An agent job's user code panicked with `failure`. The reply gets `answer`
     /// first, so the agent learns of it whatever happens next; then a queued
     /// tail gets a future owner turn, since this one is unwinding; then the
     /// original panic resumes, never replaced by a later one.
@@ -530,11 +512,10 @@ impl UiRuntime {
         reply: &super::agent::ReplySender<T>,
         element: Option<flui_protocol::tree::ElementId>,
         answer: Result<T, super::AgentError>,
-        payload: Box<dyn std::any::Any + Send>,
+        failure: CaughtPanic,
     ) -> ! {
         // An agent reply's receiver runs contained before the panic resumes.
-        let mut first_panic = FirstPanic::new();
-        first_panic.record(payload);
+        let mut first_panic = FirstPanic::from(failure);
         first_panic.contain(|| {
             super::agent::send_reply(reply, element, answer);
         });
@@ -544,11 +525,10 @@ impl UiRuntime {
                 self.sender_prototype.wake_owner();
             });
         }
-        resume_unwind(
-            first_panic
-                .into_payload()
-                .expect("BUG: the semantics agent job panic must be preserved"),
-        );
+        first_panic
+            .into_caught()
+            .expect("BUG: the semantics agent job panic must be preserved")
+            .raise()
     }
 
     /// Whether a command or an owner job waits for a later turn: what a
@@ -557,17 +537,16 @@ impl UiRuntime {
         !self.rx.is_empty() || self.owner_jobs.has_queued()
     }
 
-    fn rearm_after_command_panic(&self, payload: Box<dyn std::any::Any + Send>) -> ! {
-        let mut first_panic = FirstPanic::new();
-        first_panic.record(payload);
+    fn rearm_after_command_panic(&self, failure: CaughtPanic) -> ! {
+        let mut first_panic = FirstPanic::from(failure);
         // The owner wake runs contained before the command panic resumes.
         first_panic.contain(|| {
             self.sender_prototype.wake_owner();
         });
-        let payload = first_panic
-            .into_payload()
-            .expect("BUG: the original command panic must be preserved");
-        resume_unwind(payload);
+        first_panic
+            .into_caught()
+            .expect("BUG: the original command panic must be preserved")
+            .raise()
     }
 
     /// Drain the closed command inbox on the owner thread in strict FIFO
@@ -626,7 +605,7 @@ impl UiRuntime {
                     if reassembled.is_some() {
                         self.redraw_pending.store(true, Ordering::Release);
                     }
-                    if let Some(payload) = first.into_payload() {
+                    if let Some(payload) = first.into_caught() {
                         self.rearm_after_command_panic(payload);
                     }
                     report.invoked += 1;
@@ -649,13 +628,7 @@ impl UiRuntime {
                     }
                     // A panicking handler keeps the accepted tail live, as a
                     // failed reassemble does, before resuming.
-                    #[expect(
-                        clippy::disallowed_methods,
-                        reason = "ADR-0287: an accessibility handler's panic keeps the tail live"
-                    )]
-                    match catch_unwind(AssertUnwindSafe(|| {
-                        self.dispatch_accessibility(presentation_id, &request)
-                    })) {
+                    match catch(|| self.dispatch_accessibility(presentation_id, &request)) {
                         Ok(true) => report.invoked += 1,
                         Ok(false) => report.dropped_stale += 1,
                         Err(payload) => self.rearm_after_command_panic(payload),
@@ -667,13 +640,7 @@ impl UiRuntime {
                 } => {
                     // A panicking handler keeps the accepted tail live, as an
                     // action's does, before resuming.
-                    #[expect(
-                        clippy::disallowed_methods,
-                        reason = "ADR-0287: an assistive focus handler's panic keeps the tail live"
-                    )]
-                    match catch_unwind(AssertUnwindSafe(|| {
-                        self.dispatch_assistive_focus(presentation_id, node)
-                    })) {
+                    match catch(|| self.dispatch_assistive_focus(presentation_id, node)) {
                         Ok(true) => report.invoked += 1,
                         Ok(false) => report.dropped_stale += 1,
                         Err(payload) => self.rearm_after_command_panic(payload),
@@ -715,11 +682,7 @@ impl UiRuntime {
                 },
                 UiCommand::SignalWrite { target, mut apply } => {
                     let Some((presentation, source)) = self.signal_writer_for(target) else {
-                        #[expect(
-                            clippy::disallowed_methods,
-                            reason = "ADR-0287: a tracing subscriber's panic must not lose the queued tail"
-                        )]
-                        let diagnosed = catch_unwind(AssertUnwindSafe(|| {
+                        let diagnosed = catch(|| {
                             tracing::warn!(
                                 target: "flui.signals",
                                 graph = target.graph(),
@@ -728,13 +691,13 @@ impl UiRuntime {
                                  ui_runtime owns the slot's graph (its presentation closed, or the \
                                  handle belongs to another ui_runtime)"
                             );
-                        }));
+                        });
                         report.dropped_stale += 1;
                         if let Err(payload) = diagnosed {
                             // Diagnostics failed: the envelope is destroyed
                             // under containment before the failure resumes
                             // (ADR-0281 §3).
-                            flui_foundation::panic::drop_contained(apply);
+                            drop_contained(apply);
                             self.rearm_after_command_panic(payload);
                         }
 
@@ -742,16 +705,12 @@ impl UiRuntime {
                         // captured destructors. Ensure an already-queued FIFO
                         // tail has a future owner turn before its opaque drop
                         // glue runs.
-                        #[expect(
-                            clippy::disallowed_methods,
-                            reason = "ADR-0287: the owner wake runs contained before an opaque drop"
-                        )]
                         if self.has_queued_work()
-                            && let Err(payload) = catch_unwind(AssertUnwindSafe(|| {
+                            && let Err(payload) = catch(|| {
                                 self.sender_prototype.wake_owner();
-                            }))
+                            })
                         {
-                            flui_foundation::panic::drop_contained(apply);
+                            drop_contained(apply);
                             self.rearm_after_command_panic(payload);
                         }
                         // A command envelope's drop runs contained so the tail stays live.
@@ -765,17 +724,14 @@ impl UiRuntime {
                             destroyed.contain(|| {
                                 self.sender_prototype.retry_wake_debt();
                             });
-                            resume_unwind(destroyed.into_payload().expect(
-                                "BUG: the stale command destructor panic must be preserved",
-                            ));
+                            destroyed
+                                .into_caught()
+                                .expect("BUG: the stale command destructor panic must be preserved")
+                                .raise();
                         }
                         continue;
                     };
-                    #[expect(
-                        clippy::disallowed_methods,
-                        reason = "ADR-0287: a signal write callback runs contained so the tail stays live"
-                    )]
-                    let outcome = catch_unwind(AssertUnwindSafe(|| source.write(|ctx| apply(ctx))));
+                    let outcome = catch(|| source.write(|ctx| apply(ctx)));
                     // Keep the command envelope outside the caught invocation.
                     // Consuming a boxed `FnOnce` there would destroy captures
                     // during a callback unwind, where a panicking destructor
@@ -787,18 +743,14 @@ impl UiRuntime {
                     // this presentation's readers.
                     presentation.mark_redraw_pending();
                     self.redraw_pending.store(true, Ordering::Release);
-                    #[expect(
-                        clippy::disallowed_methods,
-                        reason = "ADR-0287: a replaced command envelope's drop runs contained after the write"
-                    )]
                     let command_panic = match outcome {
                         Err(payload) => {
                             // The envelope is destroyed under containment
                             // after the callback failed too (ADR-0281 §3).
-                            flui_foundation::panic::drop_contained(apply);
+                            drop_contained(apply);
                             Some(payload)
                         }
-                        Ok(()) => catch_unwind(AssertUnwindSafe(|| drop(apply))).err(),
+                        Ok(()) => catch(|| drop(apply)).err(),
                     };
                     // The send wake is the owner turn currently unwinding.
                     // Re-arm the platform so the remaining FIFO tail and a
@@ -816,7 +768,7 @@ impl UiRuntime {
         // their readers stopped or let go end, before a panic continues: a recording stopped
         // here holds the release.
         if let Some(agent) = self.agent_side.get()
-            && let Some(payload) = agent.after_drain(self, released).into_payload()
+            && let Some(payload) = agent.after_drain(self, released).into_caught()
         {
             self.rearm_after_command_panic(payload);
         }
@@ -825,11 +777,7 @@ impl UiRuntime {
         // answered. A panicking closure keeps the queued tail live, as a
         // command's does, before resuming.
         report.invoked += self.owner_jobs.drain(|job, scope| {
-            #[expect(
-                clippy::disallowed_methods,
-                reason = "ADR-0287: an owner job's panic keeps the queued tail live before resuming"
-            )]
-            if let Err(payload) = catch_unwind(AssertUnwindSafe(|| job.run(scope))) {
+            if let Err(payload) = catch(|| job.run(scope)) {
                 self.rearm_after_command_panic(payload);
             }
         });
