@@ -127,9 +127,9 @@
 // the root, ADR-0089). The areas
 // import in one direction: `window` names `input`, `text`, `transfer`,
 // `haptics`, `display` and `preferences`; `input` names `text` and
-// `transfer`; `haptics` names `input`. `window` and `capability` still name
-// each other (docs/gaps.md, "The window and capability areas of
-// flui-platform import each other").
+// `transfer`; `haptics` names `input`; `capability` names `window`, and
+// `window` names nothing of `capability`
+// (`the_window_area_names_nothing_of_the_capability_area`).
 pub mod assets;
 mod backoff;
 pub mod capability;
@@ -231,6 +231,7 @@ pub use window::options::{
 };
 pub use window::placement::{PlacementError, PlacementOffset, ResolvedPlacement, WindowPlacement};
 pub use window::platform_window::{PlatformWindow, PreferenceQueryError, WindowAt};
+pub use window::portal_parent::{PortalParent, PortalParentAnswer};
 pub use window::state::{
     AdmissionError, AdmittedCommand, ApplyError, AspectRatio, CommandRefusal, PlatformFailure,
     SizeConstraints, SubmitError, WindowCommand, WindowControl, WindowFocus, WindowInteraction,

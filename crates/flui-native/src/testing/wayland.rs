@@ -9,8 +9,8 @@ use std::time::Duration;
 
 use flui_platform::capability::{
     Completion, CompletionSource, OwnerJob, OwnerPoster, OwnerScope, PendingCompletions,
-    PortalParent,
 };
+use flui_platform::{PortalParent, PortalParentAnswer};
 
 use crate::error::PlatformError;
 use crate::host::Host;
@@ -104,7 +104,9 @@ impl PortalParentRequest {
             Ok(())
         });
         let (completion, answer) = CompletionSource::new(poster, pending.clone()).pending();
-        window.portal_parent(answer);
+        window.portal_parent(PortalParentAnswer::new(move |parent| {
+            let _ = answer.resolve(parent);
+        }));
         Self {
             completion,
             pending,

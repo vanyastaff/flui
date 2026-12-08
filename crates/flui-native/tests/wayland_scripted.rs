@@ -34,7 +34,7 @@ mod cases {
         ToplevelState,
     };
     use flui_native::{HostWindow, Platform as _, WaylandPlatform};
-    use flui_platform::capability::PortalParent;
+    use flui_platform::PortalParent;
     use flui_platform::input::keyboard::{KeyPress, KeyState};
     use flui_platform::input::pointer::{PointerEvent, TouchpadSwipePhase};
     use flui_platform::{Availability, PlatformInput, WindowOptions};

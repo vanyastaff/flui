@@ -10,7 +10,6 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use flui_foundation::geometry::{DevicePixelRatio, Point, Size, WindowMetrics};
 
-use crate::capability::{PortalParent, Resolver};
 use crate::haptics::PlatformHaptics;
 use crate::input::regions::InputRegion;
 use crate::transfer::drag::PlatformDragSource;
@@ -20,6 +19,7 @@ use crate::{
     RedrawRequester, SurfaceTarget, Unsupported, WindowAt, WindowCapabilities, WindowCommand,
     WindowExtent, WindowFocus, WindowGeometry, WindowId, WindowIdMint, WindowState,
 };
+use crate::{PortalParent, PortalParentAnswer};
 
 /// What a gesture-geometry query answers.
 type GeometryAnswer = Result<Option<GestureGeometry>, PreferenceQueryError>;
@@ -72,7 +72,7 @@ mod base {
     use super::{
         AdmittedCommand, ApplyError, Cursor, CursorError, FrameRateHint, GeometryAnswer,
         InputRegion, PlatformDragSource, PlatformHaptics, PlatformSystemChrome, PlatformTextInput,
-        Point, PortalParent, RedrawRequester, Resolver, SurfaceTarget, Unsupported, WindowAt,
+        Point, PortalParentAnswer, RedrawRequester, SurfaceTarget, Unsupported, WindowAt,
         WindowCommand, WindowId, WindowState,
     };
     use std::sync::Arc;
@@ -109,7 +109,7 @@ mod base {
         fn reveal_after_first_frame(&self);
         fn set_cursor(&self, cursor: &Cursor) -> Result<(), CursorError>;
         fn set_frame_rate_hint(&self, hint: FrameRateHint) -> Result<(), Unsupported>;
-        fn portal_parent(&self, answer: Resolver<PortalParent>);
+        fn portal_parent(&self, answer: PortalParentAnswer);
     }
 }
 
@@ -240,9 +240,8 @@ impl Base for Standalone {
         }
     }
 
-    fn portal_parent(&self, answer: Resolver<PortalParent>) {
-        // The owner retiring first leaves nothing waiting for it.
-        let _ = answer.resolve(PortalParent::none());
+    fn portal_parent(&self, answer: PortalParentAnswer) {
+        answer.answer(PortalParent::none());
     }
 }
 
@@ -325,7 +324,7 @@ impl Base for Over {
         self.0.set_frame_rate_hint(hint)
     }
 
-    fn portal_parent(&self, answer: Resolver<PortalParent>) {
+    fn portal_parent(&self, answer: PortalParentAnswer) {
         self.0.portal_parent(answer);
     }
 }
@@ -770,11 +769,10 @@ impl<B: Base> PlatformWindow for MockWindow<B> {
         self.base.set_frame_rate_hint(hint)
     }
 
-    fn portal_parent(&self, answer: Resolver<PortalParent>) {
+    fn portal_parent(&self, answer: PortalParentAnswer) {
         match &self.portal_parent {
             Some(parent) => {
-                // The owner retiring first leaves nothing waiting for it.
-                let _ = answer.resolve(parent());
+                answer.answer(parent());
             }
             None => self.base.portal_parent(answer),
         }

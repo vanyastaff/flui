@@ -1616,7 +1616,7 @@ mod optional {
 
     /// The portal parent `fixture`'s window answers one request, once the
     /// compositor named the export.
-    fn portal_parent(fixture: &WaylandFixture) -> flui_platform::capability::PortalParent {
+    fn portal_parent(fixture: &WaylandFixture) -> flui_platform::PortalParent {
         let mut request = PortalParentRequest::ask(fixture.window.as_ref());
         let deadline = Instant::now() + Duration::from_secs(3);
         loop {

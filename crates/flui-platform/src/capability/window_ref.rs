@@ -7,8 +7,8 @@ use raw_window_handle::{
     DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, WindowHandle,
 };
 
-use super::{PortalParent, Resolver, WindowLifetime};
-use crate::{PlatformWindow, SurfaceTarget, WindowId};
+use super::{Resolver, WindowLifetime};
+use crate::{PlatformWindow, PortalParent, PortalParentAnswer, SurfaceTarget, WindowId};
 
 /// The acquiring widget's window, as a provider sees it: its id, its scale,
 /// its raw window and display handles, its [`WindowLifetime`], and the
@@ -81,7 +81,13 @@ impl WindowRef {
     /// window once the compositor exported it. Owner thread only.
     pub fn portal_parent(&self, answer: Resolver<PortalParent>) {
         match self.window.upgrade() {
-            Some(window) if !self.lifetime.is_closed() => window.portal_parent(answer),
+            Some(window) if !self.lifetime.is_closed() => {
+                // The owner retiring first leaves nothing waiting for the
+                // answer.
+                window.portal_parent(PortalParentAnswer::new(move |parent| {
+                    let _ = answer.resolve(parent);
+                }));
+            }
             // The owner retiring first leaves nothing waiting for the answer.
             _ => {
                 let _ = answer.resolve(PortalParent::none());
@@ -120,12 +126,11 @@ mod tests {
     use std::sync::Arc;
 
     use super::WindowRef;
-    use crate::PlatformWindow;
     use crate::capability::{
-        CompletionSource, OwnerJob, OwnerPoster, OwnerScope, PendingCompletions, PortalParent,
-        WindowCloser,
+        CompletionSource, OwnerJob, OwnerPoster, OwnerScope, PendingCompletions, WindowCloser,
     };
     use crate::testing::MockWindow;
+    use crate::{PlatformWindow, PortalParent};
 
     /// A window whose host names it `x11:2a` whenever it is asked, closed
     /// or not: what the reference itself must refuse to hand on.

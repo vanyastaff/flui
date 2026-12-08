@@ -79,8 +79,10 @@ this one path (ADR-0151 §9).
   `text`, `transfer`, `haptics`, `display` and `preferences`, `input` names
   `text` and `transfer`, and `haptics` names `input`; `transfer::drag` takes
   `PressId` from `flui-foundation`, which defines it, so `transfer` names no
-  other area. `window` and `capability` still name each other, an entry of
-  `docs/gaps.md`. The menu model's area lands with its first implementation
+  other area. `capability` names `window` (a `WindowRef` holds its window)
+  and `window` names nothing of `capability`, which
+  `the_window_area_names_nothing_of_the_capability_area` holds. The menu
+  model's area lands with its first implementation
   and its consumer (ADR-0151 §2's table). `testing` exists only under
   the `testing` feature and in this crate's own unit tests: the doubles of its contracts, among them the
   one window double, `MockWindow` (no crate

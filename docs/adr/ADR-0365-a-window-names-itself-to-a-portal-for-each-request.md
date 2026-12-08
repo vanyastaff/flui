@@ -59,12 +59,15 @@ How does a provider name the window to a portal, and the application?
 Chosen option: 1, because it is the only one whose export ends with its request, and it keeps
 the notion in the seam.
 
-1. **`flui_platform::capability::PortalParent`** is the `parent_window` a request passes and what
-   keeps it valid: `none()` (the empty string), `x11(NonZeroU32)` (`x11:<hex>`), and
-   `wayland(handle, export)` (`wayland:<handle>`), whose `export` (`Any + Send`) is dropped with
-   the value. It is `Send`: a request ending on the portal's thread drops it there.
-2. **`PlatformWindow::portal_parent(&self, Resolver<PortalParent>)`** names the window for one
-   request. An X11 window answers `x11:<XID>` at once. A Wayland window calls
+1. **`flui_platform::PortalParent`**, a type of the window area, is the `parent_window` a request
+   passes and what keeps it valid: `none()` (the empty string), `x11(NonZeroU32)` (`x11:<hex>`),
+   and `wayland(handle, export)` (`wayland:<handle>`), whose `export` (`Any + Send`) is dropped
+   with the value. It is `Send`: a request ending on the portal's thread drops it there.
+2. **`PlatformWindow::portal_parent(&self, PortalParentAnswer)`** names the window for one
+   request. `flui_platform::PortalParentAnswer` is the window area's one-shot answer, a `Send`
+   owner of the deliverer the seam gives it, answered once with `answer(PortalParent)` and
+   counted as no answer when dropped, so the window contract names nothing of the capability
+   area (ADR-0081 §5). An X11 window answers `x11:<XID>` at once. A Wayland window calls
    `zxdg_exporter_v2.export_toplevel` for the request and answers when the compositor's `handle`
    event comes, the answer holding the `zxdg_exported_v2`, whose drop destroys it and flushes the
    connection. **The window's close releases every export a request still holds**, so no export
@@ -75,7 +78,8 @@ the notion in the seam.
 3. **`WindowRef::new(&Rc<dyn PlatformWindow>, WindowLifetime)`** makes the reference from the
    window (its id, scale and surface as before) and keeps a `Weak` to it.
    **`WindowRef::portal_parent(Resolver<PortalParent>)`** answers `none()` for a closed window or
-   one its host let go, else asks the window. No other window method becomes reachable.
+   one its host let go, else asks the window with a `PortalParentAnswer` that resolves the
+   provider's `Resolver`. No other window method becomes reachable.
 4. **A provider holds the parent until its request ends**: `flui-system` moves it into the
    request's task and drops it when the portal answered, the request was closed (the caller
    dropped it, a dialog's window closed, the UI runtime retired), or it failed; whatever the
@@ -100,7 +104,9 @@ the notion in the seam.
 
 ### Confirmation
 
-The compiler: `WindowRef::new` takes the window; `PortalParent` keeps its export private. Tests:
+The compiler: `WindowRef::new` takes the window; `PortalParent` keeps its export private.
+`the_window_area_names_nothing_of_the_capability_area` (flui-platform) finds no path from the
+window area into the capability area. Tests:
 `a_portal_names_each_kind_of_window_and_a_wayland_name_lasts_with_its_export` and
 `a_closed_window_is_named_to_no_portal_whatever_its_host_answers` (flui-platform),
 `a_closed_window_takes_its_exports_with_it_and_names_no_parent` and
@@ -119,7 +125,8 @@ stand-in portal).
 
 - Good, because the export's life is the request's, and one shape answers X11 at once and Wayland
   after its event.
-- Bad, because `PlatformWindow` grows a method and `WindowRef` holds a weak reference to the
+- Bad, because `PlatformWindow` grows a method, its answer boxes the deliverer once per request,
+  and `WindowRef` holds a weak reference to the
   window.
 
 ### 2. One export for the window's life

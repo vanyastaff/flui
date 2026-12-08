@@ -15,7 +15,7 @@ use std::{any::Any, fmt, num::NonZeroU32};
 /// A window answers it through
 /// [`PlatformWindow::portal_parent`](crate::PlatformWindow::portal_parent),
 /// and a provider asks it through
-/// [`WindowRef::portal_parent`](super::WindowRef::portal_parent). `Send`: a
+/// the capability seam's `WindowRef::portal_parent`. `Send`: a
 /// request that ends on the portal's own thread drops it there.
 pub struct PortalParent {
     identifier: String,
@@ -84,6 +84,35 @@ impl fmt::Debug for PortalParent {
     }
 }
 
+/// One portal request's ask for the window's [`PortalParent`], which
+/// [`PlatformWindow::portal_parent`](crate::PlatformWindow::portal_parent)
+/// answers once: at once, or when the window system named the window.
+///
+/// The capability seam makes it from the request's pending answer
+/// (`WindowRef::portal_parent`),
+/// so the window area names nothing of the seam. Dropped without an answer,
+/// the request hears that its provider gave none. `Send`: a Wayland window
+/// answers from the compositor's event, wherever its queue is read.
+pub struct PortalParentAnswer(Box<dyn FnOnce(PortalParent) + Send>);
+
+impl PortalParentAnswer {
+    /// An answer that hands the parent to `deliver`.
+    #[must_use]
+    pub fn new(deliver: impl FnOnce(PortalParent) + Send + 'static) -> Self {
+        Self(Box::new(deliver))
+    }
+
+    /// Answer the request with `parent`, which it holds until it ends.
+    pub fn answer(self, parent: PortalParent) {
+        (self.0)(parent);
+    }
+}
+
+impl fmt::Debug for PortalParentAnswer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PortalParentAnswer").finish_non_exhaustive()
+    }
+}
 #[cfg(test)]
 mod tests {
     use std::num::NonZeroU32;

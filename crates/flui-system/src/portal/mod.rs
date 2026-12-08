@@ -36,7 +36,8 @@ use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 
-use flui_platform::capability::{CompletionSource, PortalParent, ProviderContext, WindowRef};
+use flui_platform::PortalParent;
+use flui_platform::capability::{CompletionSource, ProviderContext, WindowRef};
 use flui_platform::launch::Launcher;
 use flui_platform::{SystemFailure, Unsupported, UnsupportedReason};
 
