@@ -201,6 +201,25 @@ fn a_placement_does_not_flip_back_and_forth_at_the_threshold() {
     assert_eq!(back.side, PlacementSide::Below, "16 to spare takes it back");
     assert!(close(back.offset.dy, 234.0), "{back:?}");
 
+    // On under with 1 to spare, the first listed side is kept, though over
+    // has room to spare: no side before it can take the child.
+    let below = Some(PlacementSide::Below);
+    assert_eq!(
+        placement.place(with_room, child, area(), LTR, below).side,
+        PlacementSide::Below,
+        "the first listed side is kept while it fits"
+    );
+
+    // Along x the spare is a width: after the anchor with 1 and 16 to spare,
+    // the child before it.
+    let beside = AnchoredPlacement::new(PlacementSide::End).fallback(PlacementSide::Start);
+    let before = Some(PlacementSide::Start);
+    for (left, side) in [(299.0, PlacementSide::Start), (284.0, PlacementSide::End)] {
+        let anchor = Rect::from_ltwh(left, 100.0, 40.0, 20.0);
+        let placed = beside.place(anchor, Size::new(60.0, 30.0), area(), LTR, before);
+        assert_eq!(placed.side, side, "after an anchor whose left is {left}");
+    }
+
     // An unlisted current side is not kept.
     let placed = placement.place(with_room, child, area(), LTR, Some(PlacementSide::End));
     assert_eq!(placed.side, PlacementSide::Below);
@@ -525,9 +544,10 @@ fn a_placement_that_overlaps_reports_that_it_covers_its_anchor() {
 
 /// The area a laid-out placement uses is the window less the docked keyboard
 /// and the safe area: a child that would go under an anchor just above
-/// either goes over it and stays clear of it, a keyboard that rises after
-/// the child is shown moves it, and a keyboard taller than the window leaves
-/// an empty area at the window's top.
+/// either goes over it and stays clear of it, a keyboard over a safe area of
+/// its height takes that height once, a keyboard or a safe area that grows
+/// after the child is shown moves it, and a keyboard taller than the window
+/// leaves an empty area at the window's top.
 #[test]
 fn a_placement_stays_above_the_keyboard() {
     const FRAME: Duration = Duration::from_millis(16);
@@ -539,35 +559,56 @@ fn a_placement_stays_above_the_keyboard() {
             .expect("a docked keyboard"),
         )
     };
+    let bottom_100 = EdgeInsets::new(0.0, 0.0, 100.0, 0.0);
     let safe_area = WindowInsets::ZERO
-        .try_with_safe_area(EdgeInsets::new(0.0, 0.0, 100.0, 0.0))
+        .try_with_safe_area(bottom_100)
         .expect("a safe area 100 tall at the bottom");
-    for (name, mounted, later, top) in [
-        ("a keyboard 100 tall", docked(100.0), None, 120.0),
-        ("nothing", WindowInsets::ZERO, None, 190.0),
-        ("a safe area 100 tall", safe_area, None, 120.0),
+    let keyboard_over_safe_area = docked(100.0)
+        .try_with_safe_area(bottom_100)
+        .expect("a safe area 100 tall at the bottom");
+    // The anchor's top, then where the child's top is expected.
+    for (name, mounted, later, anchor_top, top) in [
+        ("a keyboard 100 tall", docked(100.0), None, 170.0, 120.0),
+        ("nothing", WindowInsets::ZERO, None, 170.0, 190.0),
+        ("a safe area 100 tall", safe_area, None, 170.0, 120.0),
+        (
+            "a keyboard 100 tall over a safe area 100 tall",
+            keyboard_over_safe_area,
+            None,
+            120.0,
+            140.0,
+        ),
         (
             "a keyboard that rises after mount",
             WindowInsets::ZERO,
             Some(docked(100.0)),
+            170.0,
+            120.0,
+        ),
+        (
+            "a safe area that grows after mount",
+            WindowInsets::ZERO,
+            Some(safe_area),
+            170.0,
             120.0,
         ),
         (
             "a keyboard taller than the window",
             docked(400.0),
             None,
+            170.0,
             0.0,
         ),
     ] {
         let mut host = HeadlessHost::new(HeadlessWindow::new(400, 300).with_insets(mounted));
         host.enable_semantics();
         host.attach(&Floating::under_or_over(Rect::from_ltwh(
-            100.0, 170.0, 40.0, 20.0,
+            100.0, anchor_top, 40.0, 20.0,
         )))
         .expect("a fresh host has no root yet");
         let floating_top = |host: &mut HeadlessHost| {
-            let _ = host.pump(FRAME);
-            let _ = host.pump(FRAME);
+            host.pump_until_settled(FRAME, 16)
+                .expect("the placement settles");
             let tree = host
                 .published_a11y_tree(host.primary_window())
                 .expect("semantics are on");
@@ -579,7 +620,7 @@ fn a_placement_stays_above_the_keyboard() {
         if let Some(later) = later {
             assert!(
                 (floating_top(&mut host) - 190.0).abs() < 0.5,
-                "{name}: under the anchor before the keyboard"
+                "{name}: under the anchor before the change"
             );
             host.set_window_insets(host.primary_window(), later);
         }

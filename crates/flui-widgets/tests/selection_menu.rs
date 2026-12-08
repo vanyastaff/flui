@@ -765,7 +765,7 @@ impl Scene {
     }
 }
 
-/// The toolbar centres over the middle of the selection, and with a safe
+/// The toolbar centres between the x of the selection's two ends, and with a safe
 /// area over the line it goes under the line, clear of the end's handle.
 /// With room on neither side inside the safe area it keeps its height and
 /// goes on the roomier side, over the line, moved down to stay

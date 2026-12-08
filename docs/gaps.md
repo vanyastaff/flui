@@ -834,6 +834,13 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 - `RenderCustomSingleChildLayoutBox::compute_dry_baseline` (`crates/flui-objects/src/layout/custom_single_child_layout.rs`) calls the delegate's `position_for_child`, as its layout does, and `SingleChildLayoutDelegate` (`crates/flui-rendering/src/delegates/`) gives the delegate no way to tell the two calls apart. `AnchoredLayout` (`crates/flui-widgets/src/overlay/placement.rs`) writes the side it chose into its `PlacementMemory` on each call, so a query writes it too. The side is kept only while the child fits there and no earlier listed side has room to spare, and neither the popup menu nor the selection toolbar sits under a parent that asks a dry baseline.
 - The entry closes when the delegate can place without committing, with a row that asks an anchored placement's dry baseline between two layouts and finds the side of the first.
 
+### An anchored placement takes the window's insets off an overlay that does not reach the window's edges
+
+> **Environments:** all · **Who it hurts:** Apps whose navigator stands inside a `Padding` or beside a sibling, with no `SafeArea` or scaffold consuming the `MediaQuery` insets: a menu or a selection toolbar keeps clear of a status bar or a keyboard that does not cover its overlay, and opens away from the pointer or flips for no reason · **Parity:** [Quality bar](platform-parity.md#quality-bar)
+
+- `PlacementArea::of` (`crates/flui-widgets/src/overlay/placement.rs`) reads `view_insets + padding()` of the nearest `MediaQuery`, measured from the window's edges, and `AnchoredLayout` takes them off the edges of its own rectangle, the overlay's. Neither knows where the overlay stands in the window; the menu and the toolbar convert their anchor into the overlay's space but not the insets.
+- The entry closes when the insets are intersected with the overlay's rectangle in window coordinates, with a row that opens a menu in an inset navigator under a safe area the navigator does not reach and finds it at the pointer.
+
 ### A layout that recovers below a relayout boundary leaves the nodes above it degraded
 
 > **Environments:** all · **Who it hurts:** Apps where one widget's layout fails and is then fixed: an overflow box above it keeps clipping its children's paint, semantics and input regions with nothing outside it, until something unrelated lays the box out again; a first-that-fits layout keeps showing its last alternative after the one it prefers recovers · **Parity:** [Quality bar](platform-parity.md#quality-bar)

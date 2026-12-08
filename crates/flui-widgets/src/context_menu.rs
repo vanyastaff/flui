@@ -47,8 +47,11 @@ use crate::popup_menu::{MenuSession, Presenter};
 ///
 /// The menu sits at the pointer that opened it, or below the area when a key
 /// or assistive technology did, starting at the reading direction's leading
-/// edge, and flips to the other side of that point where the window has no
-/// room for it. While it is open the arrow keys move between its items
+/// edge, inside the overlay less the keyboard and the safe area. It flips to
+/// the other side of that point where it has no room, and once over the point
+/// stays there until the room under it has some to spare. With room on
+/// neither side it keeps its size on the side with more room, kept inside the
+/// area, and may cover the point. While it is open the arrow keys move between its items
 /// (wrapping), Home and End go to the first and the last, Tab stays inside,
 /// and Escape or a tap outside closes it and returns the focus to where it
 /// was. Unmounting the area closes its menu.

@@ -677,9 +677,8 @@ pub(crate) fn the_menu_keeps_its_side_across_the_rebuilds_a_keyboard_causes() {
         )
     };
     let settle = |host: &mut HeadlessHost| {
-        for _ in 0..4 {
-            let _ = host.pump(FRAME);
-        }
+        host.pump_until_settled(FRAME, 32)
+            .expect("the menu settles");
     };
     let height = menu_height();
     let row_top = (height + 20.0).round();

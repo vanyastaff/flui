@@ -4,4 +4,4 @@
 
 ### Changed
 
-- The plain popup menu and the selection toolbar place through `AnchoredLayout`: both keep clear of the keyboard and the safe area (`PlacementArea::of`), and with room on neither side go on the side with more room at their full size. The toolbar centres over the middle of the selection rather than its start, and a toolbar pushed under the selection goes back over it once there is room to spare above, where before it went back as soon as it fitted; a menu pushed over its anchor likewise stays there until under it has room to spare.
+- The plain popup menu and the selection toolbar place through `AnchoredLayout`: both keep clear of the keyboard and the safe area (`PlacementArea::of`), and with room on neither side go on the side with more room at their full size. The toolbar centres between the x of the selection's two ends rather than on its start, and a toolbar pushed under the selection goes back over it once there is room to spare above, where before it went back as soon as it fitted; a menu pushed over its anchor likewise stays there until under it has room to spare.

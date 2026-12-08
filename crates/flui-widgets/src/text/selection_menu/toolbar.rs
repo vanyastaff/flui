@@ -1,8 +1,8 @@
 //! The toolbar a touch shows over a selection, as a field or an area puts it
 //! in the overlay beside its handles: laid out in the overlay's space,
-//! centred over the selection, or under it, clear of the end's handle, while
-//! there is no room above, and pinned to the start's leader so it moves with
-//! the selection.
+//! centred between the selection's two ends over it, or under it, clear of
+//! the end's handle, while there is no room above, and pinned to the start's
+//! leader so it moves with the selection.
 
 use std::rc::Rc;
 
@@ -134,8 +134,8 @@ pub(crate) fn toolbar(
     Some(Positioned::new(pinned).left(0.0).top(0.0).boxed())
 }
 
-/// Where a toolbar goes in the overlay: over the selection with its centre
-/// over the selection's, [`TOOLBAR_GAP`] off it, else under it, where it
+/// Where a toolbar goes in the overlay: over the selection, centred between
+/// the x of its two ends, [`TOOLBAR_GAP`] off it, else under it, where it
 /// stays until over the selection has room to spare again; then moved
 /// sideways and down to stay [`TOOLBAR_GAP`] inside the overlay less the
 /// keyboard and the safe area. A toolbar with room on neither side keeps its

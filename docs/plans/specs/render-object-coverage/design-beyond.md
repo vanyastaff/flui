@@ -456,7 +456,9 @@ single commit of a lazy sliver's shown answer, which W20 and W25 both join
 - **The area.** Every caller gets it from one function, `PlacementArea::of(ctx)`:
   the overlay's rectangle less the `MediaQuery` view insets and padding (the keyboard, a
   cutout), which makes the popup rebuild when the keyboard moves. The caller's margin is
-  applied on top. No popup subtracts an inset by hand.
+  applied on top. No popup subtracts an inset by hand. The insets are measured from the
+  window's edges and taken off the overlay's, so an overlay that does not reach a window edge
+  loses room it need not (`docs/gaps.md`).
 - **Edge cases.** A child larger than the area is placed at the area's start and the result is
   finite. A child whose anchor is outside the area is still placed inside it; no caller hides
   it.
@@ -465,7 +467,8 @@ single commit of a lazy sliver's shown answer, which W20 and W25 both join
   selection toolbar with its over-and-under order, gap and margin, and their placement tests
   stay as they were. The toolbar's anchor is the rectangle from the top of the selection's
   start line to the bottom of its end line, reaching down by the clearance of the handle
-  under the end, so a toolbar is centred over the selection's middle rather than its start.
+  under the end, so a toolbar is centred between the x of the selection's two ends rather
+  than on its start.
   `packages/flui-cupertino/src/navigation_toolbar.rs` has a type of its own named
   `ToolbarLayout`, a multi-child delegate for a navigation bar; it is another concept and
   stays.

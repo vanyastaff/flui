@@ -479,7 +479,10 @@ impl PlacementArea {
     /// The area of a floating child built under `ctx`: the `MediaQuery` view
     /// insets and the padding they leave, so the child's build depends on
     /// both and runs again when the keyboard moves. Nothing is taken without
-    /// a `MediaQuery`.
+    /// a `MediaQuery`. The insets are measured from the window's edges and
+    /// taken off the overlay's, so an overlay that does not reach a window
+    /// edge under a `MediaQuery` that still carries that edge's inset loses
+    /// room it need not (`docs/gaps.md`).
     #[must_use]
     pub fn of(ctx: &dyn BuildContext) -> Self {
         let insets = MediaQuery::depend_on_fields(
