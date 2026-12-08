@@ -26,7 +26,6 @@ tracing = { workspace = true }
 # framework through `flui_sdk::` like any package, and these crates only for
 # what the SDK does not carry.
 [dev-dependencies]
-parking_lot.workspace = true
 flui-painting = { workspace = true }
 # The scenario tester (`flui_testing::scenario`), the kits the tests and the `perf` target
 # read beside it (fixtures, frame costs, heap counts, baselines), and the signal probe

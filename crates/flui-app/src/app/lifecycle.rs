@@ -59,6 +59,7 @@
 //!   application there starts no services.
 
 use flui_foundation::panic::catch;
+use flui_foundation::sync::CrossThreadMutex;
 use std::collections::VecDeque;
 use std::fmt;
 use std::future::Future;
@@ -531,12 +532,12 @@ impl TaskSpawner {
             name,
             signal,
             shared: Arc::new(WorkerShared {
-                inbox: parking_lot::Mutex::new(WorkerInbox {
+                inbox: CrossThreadMutex::new(WorkerInbox {
                     pending: None,
                     pump_active: false,
                 }),
-                latest: parking_lot::Mutex::new(None),
-                run: parking_lot::Mutex::new(Box::new(run)),
+                latest: CrossThreadMutex::new(None),
+                run: CrossThreadMutex::new(Box::new(run)),
             }),
             spawner: self.clone(),
             next_generation: 0,
@@ -571,16 +572,16 @@ struct WorkerInbox<I> {
     pump_active: bool,
 }
 
-struct WorkerShared<I, O> {
+struct WorkerShared<I: Send, O: Send> {
     /// The single-slot, latest-wins inbox: a submission REPLACES an
     /// unprocessed predecessor (inputs coalesce; submit never blocks and
     /// never queues without bound).
-    inbox: parking_lot::Mutex<WorkerInbox<I>>,
+    inbox: CrossThreadMutex<WorkerInbox<I>>,
     /// The single-slot, latest-wins outbox: a newer result replaces an
     /// uncollected older one (stale results drop structurally).
-    latest: parking_lot::Mutex<Option<(WorkerGeneration, O)>>,
+    latest: CrossThreadMutex<Option<(WorkerGeneration, O)>>,
     /// The worker's closure. Locked only by the single active pump.
-    run: parking_lot::Mutex<WorkerJob<I, O>>,
+    run: CrossThreadMutex<WorkerJob<I, O>>,
 }
 
 /// The owning handle of one recurring worker.
@@ -612,7 +613,7 @@ struct WorkerShared<I, O> {
 /// and is re-spawned by the next submission), so an idle worker costs no
 /// pool capacity.
 #[must_use = "dropping a WorkerHandle cancels the worker; hold it to keep submitting"]
-pub struct WorkerHandle<I, O> {
+pub struct WorkerHandle<I: Send, O: Send> {
     name: &'static str,
     signal: CancellationSignal,
     shared: Arc<WorkerShared<I, O>>,
@@ -790,7 +791,7 @@ where
     }
 }
 
-impl<I, O> fmt::Debug for WorkerHandle<I, O> {
+impl<I: Send, O: Send> fmt::Debug for WorkerHandle<I, O> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("WorkerHandle")
             .field("name", &self.name)
@@ -800,7 +801,7 @@ impl<I, O> fmt::Debug for WorkerHandle<I, O> {
     }
 }
 
-impl<I, O> Drop for WorkerHandle<I, O> {
+impl<I: Send, O: Send> Drop for WorkerHandle<I, O> {
     fn drop(&mut self) {
         // Cancel-on-drop; the pump observes the signal before its next
         // item. A pending input drops with the shared state.
@@ -824,8 +825,8 @@ pub enum PublishError {
     OwnerGone,
 }
 
-struct EventQueue<E> {
-    events: parking_lot::Mutex<VecDeque<E>>,
+struct EventQueue<E: Send> {
+    events: CrossThreadMutex<VecDeque<E>>,
     capacity: usize,
     /// Cleared when the [`ServiceEvents`] receiver is dropped, **under the
     /// same mutex** that guards ring mutation. An in-flight `publish` may
@@ -838,12 +839,12 @@ struct EventQueue<E> {
 /// The publishing half of a [`service_events`] channel. `Send + Sync` and
 /// cheap to clone — hand it to OS callbacks, service futures, or worker
 /// threads.
-pub struct ServicePublisher<E> {
+pub struct ServicePublisher<E: Send> {
     name: &'static str,
     queue: Weak<EventQueue<E>>,
 }
 
-impl<E> Clone for ServicePublisher<E> {
+impl<E: Send> Clone for ServicePublisher<E> {
     fn clone(&self) -> Self {
         Self {
             name: self.name,
@@ -852,7 +853,7 @@ impl<E> Clone for ServicePublisher<E> {
     }
 }
 
-impl<E> fmt::Debug for ServicePublisher<E> {
+impl<E: Send> fmt::Debug for ServicePublisher<E> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ServicePublisher")
             .field("name", &self.name)
@@ -929,12 +930,12 @@ impl<E: Send> ServicePublisher<E> {
 /// UI state. Dropping this receiver clears the queue's receiver-alive
 /// flag so in-flight publishers that already upgraded their `Weak` still
 /// observe [`PublishError::OwnerGone`] before committing a ring mutation.
-pub struct ServiceEvents<E> {
+pub struct ServiceEvents<E: Send> {
     name: &'static str,
     queue: Arc<EventQueue<E>>,
 }
 
-impl<E> Drop for ServiceEvents<E> {
+impl<E: Send> Drop for ServiceEvents<E> {
     fn drop(&mut self) {
         // Must serialize with `publish`'s ring mutation: clear liveness only
         // while holding the same mutex. Otherwise a publisher can load
@@ -945,7 +946,7 @@ impl<E> Drop for ServiceEvents<E> {
     }
 }
 
-impl<E> fmt::Debug for ServiceEvents<E> {
+impl<E: Send> fmt::Debug for ServiceEvents<E> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ServiceEvents")
             .field("name", &self.name)
@@ -954,7 +955,7 @@ impl<E> fmt::Debug for ServiceEvents<E> {
     }
 }
 
-impl<E> ServiceEvents<E> {
+impl<E: Send> ServiceEvents<E> {
     /// The oldest pending event, if any. Never blocks.
     ///
     /// The returned value is detached from the ring before this method
@@ -993,7 +994,7 @@ pub fn service_events<E: Send>(
     capacity: usize,
 ) -> (ServicePublisher<E>, ServiceEvents<E>) {
     let queue = Arc::new(EventQueue {
-        events: parking_lot::Mutex::new(VecDeque::new()),
+        events: CrossThreadMutex::new(VecDeque::new()),
         capacity: capacity.max(1),
         receiver_alive: AtomicBool::new(true),
     });
@@ -1392,7 +1393,7 @@ pub(crate) struct ServiceRegistry {
 }
 
 /// The shared exit-notifier slot — see [`ServiceRegistry::exit_notifier`].
-type ExitNotifierSlot = Arc<parking_lot::Mutex<Option<Arc<dyn Fn() + Send + Sync>>>>;
+type ExitNotifierSlot = Arc<CrossThreadMutex<Option<Arc<dyn Fn() + Send + Sync>>>>;
 
 impl fmt::Debug for ServiceRegistry {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -1433,7 +1434,7 @@ impl ServiceRegistry {
         Self {
             accepting: true,
             services: Vec::new(),
-            exit_notifier: Arc::new(parking_lot::Mutex::new(None)),
+            exit_notifier: Arc::new(CrossThreadMutex::new(None)),
             lifecycle: std::cell::RefCell::new(std::rc::Rc::new(ServiceLifecycle::new())),
             work: std::cell::RefCell::new(None),
         }
@@ -1889,7 +1890,7 @@ mod tests {
     fn worker_retirement_keeps_accepted_tail(reenter: bool, fail_diagnostics: bool) {
         let (services, deterministic) = deterministic_services();
         let spawner = spawner_for(&services);
-        let owner = Arc::new(parking_lot::Mutex::new(
+        let owner = Arc::new(flui_foundation::sync::CrossThreadMutex::new(
             None::<WorkerHandle<u32, RetiredOutput>>,
         ));
         let callback_owner = Arc::downgrade(&owner);
@@ -2170,7 +2171,7 @@ mod tests {
     /// and refuses the next job.
     struct RefusingPool {
         queue: DeterministicExecutors,
-        on_refuse: parking_lot::Mutex<Option<Box<dyn FnOnce() + Send>>>,
+        on_refuse: flui_foundation::sync::CrossThreadMutex<Option<Box<dyn FnOnce() + Send>>>,
     }
 
     impl HostComputePool for RefusingPool {
@@ -2194,7 +2195,7 @@ mod tests {
         let deterministic = DeterministicExecutors::new();
         let pool = Arc::new(RefusingPool {
             queue: deterministic.clone(),
-            on_refuse: parking_lot::Mutex::new(None),
+            on_refuse: flui_foundation::sync::CrossThreadMutex::new(None),
         });
         let services = Arc::new(ExecutionServices::with_limits(
             Some(HostExecutors::new(
@@ -2205,7 +2206,7 @@ mod tests {
             IO_ADMISSION,
         ));
         let spawner = spawner_for(&services);
-        let executed = Arc::new(parking_lot::Mutex::new(Vec::new()));
+        let executed = Arc::new(flui_foundation::sync::CrossThreadMutex::new(Vec::new()));
         let record = Arc::clone(&executed);
         let mut worker = spawner
             .spawn_worker("handoff", move |value: u32, _context| {

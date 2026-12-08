@@ -368,14 +368,12 @@ single commit of a lazy sliver's shown answer, which W20 and W25 both join
 
 ## W23. One placement policy for a floating child
 
-- **What exists.** Two private single-child layout delegates: `MenuPlacement`
-  (`crates/flui-widgets/src/popup_menu.rs`), which loosens the constraints, flips across the
-  anchor and then clamps, so a menu that fits on neither side covers its anchor; and
-  `ToolbarLayout` (`crates/flui-widgets/src/text/selection_menu/toolbar.rs`), which goes over
-  or under its anchors with a gap. A layout delegate's methods take `&self`, and a delegate
-  is made anew on each build. No tooltip, dropdown or autocomplete exists yet; each would be
-  a third.
-- **Shape** *(proposed, `crates/flui-widgets/src/overlay/placement.rs`)*:
+- **What exists.** The popup menu (`crates/flui-widgets/src/popup_menu.rs`) and the selection
+  toolbar (`crates/flui-widgets/src/text/selection_menu/toolbar.rs`) both place through
+  `AnchoredLayout`; neither keeps a delegate of its own. A layout delegate's methods take
+  `&self`, and a delegate is made anew on each build. No tooltip, dropdown or autocomplete
+  exists yet; each is a further caller of the same delegate.
+- **Shape** (`crates/flui-widgets/src/overlay/placement.rs`):
 
   ```rust
   #[non_exhaustive]
@@ -390,21 +388,25 @@ single commit of a lazy sliver's shown answer, which W20 and W25 both join
       Shrink,
   }
 
+  /// Where the child stands along its side; a start or end alignment hangs from the
+  /// anchor's other edge where the child would run past the area.
+  #[non_exhaustive]
+  pub enum PlacementAlignment { Start, Center, End }
+
+  /// Built by `new(preferred)` and `fallback`, `alignment`, `gap`, `margin`, `no_fit`.
   pub struct AnchoredPlacement { /* sides in order, alignment, gap, margin, no_fit */ }
 
   #[non_exhaustive]
   pub struct Placed {
       pub offset: Offset,
       pub side: PlacementSide,
+      /// Whether the child's rectangle overlaps the anchor's, computed from the two.
       pub covers_anchor: bool,
-      pub anchor_in_area: bool,
   }
 
   impl AnchoredPlacement {
-      /// The room beside the anchor on one side.
-      pub fn room(&self, anchor: Rect, area: Rect, side: PlacementSide) -> Size;
       /// The largest size the child may take, before a side is known.
-      pub fn limit(&self, anchor: Rect, area: Rect) -> Size;
+      pub fn limit(&self, anchor: Rect, area: Rect, direction: TextDirection) -> Size;
       pub fn place(
           &self,
           anchor: Rect,
@@ -416,39 +418,53 @@ single commit of a lazy sliver's shown answer, which W20 and W25 both join
   }
   ```
 
-  Pure functions, and one `SingleChildLayoutDelegate` over them.
+  Pure functions, and one `SingleChildLayoutDelegate` over them, `AnchoredLayout::new(placement,
+  anchor, area, direction, memory)`. `limit` and `place` take the reading direction, since the
+  room on `Start` is the left or the right of the anchor. The room of one side stays private:
+  no caller reads it.
 - **The order of the rules, fixed.** A delegate must constrain its child before it knows the
   child's size, and the side depends on that size, so the limit cannot depend on the side
   chosen. `limit` is therefore one of two side-independent sizes: under `NoFit::Shrink`, the
   room of the roomiest listed side, so whatever the child's size it fits there; under
-  `NoFit::Overlap`, the area less its margin. Then `place` takes the first listed side whose
-  room holds the child, keeping `current` while the child still fits on it. Then the result
-  is shifted along the side to stay inside the area less its margin.
+  `NoFit::Overlap`, the area less its margin. Then `place` takes the side: `current` while the
+  child still fits on it, unless a side listed before it holds the child with 16 logical
+  pixels to spare along its axis; else the first listed side whose room holds the child. Then
+  the result is shifted along the side to stay inside the area less its margin.
 - **When no side fits.** Only under `Overlap`. `place` takes the listed side with the most
-  room, clamps the child into the area and returns `covers_anchor: true`; the result is
-  finite and inside the area whenever the child is no larger than it. That is what the popup
-  menu does today, now stated and reported. A caller that must never cover its anchor (a
-  tooltip, an autocomplete under a field) asks for `Shrink` and gives its child a scrolling
-  body.
+  room and clamps the child into the area; the result is finite and inside the area whenever
+  the child is no larger than it. `covers_anchor` is computed from the child's and the
+  anchor's rectangles, so a child clamped into a gap beside its anchor covers nothing and
+  says so. That is what the popup menu does today, now stated. A caller that must never cover
+  its anchor (a tooltip, an autocomplete under a field) asks for `Shrink` and gives its child
+  a scrolling body.
 - **Stability, and where the side is remembered.** `current` is kept while the child still
-  fits on it, so an anchor at the threshold does not flip on every frame. The delegate cannot
-  hold it: it is rebuilt each build. The popup's state owns a `PlacementMemory` *(proposed,
-  an `Rc<Cell<Option<PlacementSide>>>`)* created in `create_state` and hands it to each
-  build's delegate, which reads it before and writes it after `place`. It is state only the
-  owner thread touches, written in layout with no user code run, and it takes no part in the
-  delegate's `should_relayout`. It lives as long as the popup, so a new popup starts with no
-  side.
-- **The area.** Every caller gets it from one function, `PlacementArea::of(ctx)` *(proposed)*:
+  fits on it, so an anchor at the threshold does not flip on every frame, and an earlier side
+  takes the child back once it has room to spare, so a toolbar a scroll pushed under the
+  selection goes back over it. The delegate cannot hold the side: it is rebuilt each build.
+  The popup's state owns a `PlacementMemory` (an `Rc<Cell<Option<PlacementSide>>>`) created
+  in `create_state` and hands it to each build's delegate, which reads it before and writes it
+  after `place`. It is state only the owner thread touches, written in layout with no user
+  code run, and it takes no part in the delegate's `should_relayout`. It lives as long as the
+  popup, so a new popup starts with no side. A dry baseline query calls the same delegate
+  method as a layout and writes the side too; telling the two apart needs a hook in
+  `flui-rendering` (`docs/gaps.md`).
+- **The area.** Every caller gets it from one function, `PlacementArea::of(ctx)`:
   the overlay's rectangle less the `MediaQuery` view insets and padding (the keyboard, a
   cutout), which makes the popup rebuild when the keyboard moves. The caller's margin is
-  applied on top. No popup subtracts an inset by hand.
+  applied on top. No popup subtracts an inset by hand. The insets are measured from the
+  window's edges and taken off the overlay's, so an overlay that does not reach a window edge
+  loses room it need not (`docs/gaps.md`).
 - **Edge cases.** A child larger than the area is placed at the area's start and the result is
-  finite. An anchor outside the area gives `anchor_in_area: false`, and the caller hides or
-  keeps the child.
-- **Replaced forms.** `MenuPlacement` and `ToolbarLayout` are deleted in the same change; the
-  popup menu configures the delegate with `NoFit::Overlap` and its present sides, the
-  selection toolbar with its over-and-under order and gap, and their placement tests stay as
-  they are. `packages/flui-cupertino/src/navigation_toolbar.rs` has a type of its own named
+  finite. A child whose anchor is outside the area is still placed inside it; no caller hides
+  it.
+- **Replaced forms.** The menu's and the toolbar's own delegates are gone; the popup menu
+  configures the delegate with `NoFit::Overlap`, below then above and a start alignment, the
+  selection toolbar with its over-and-under order, gap and margin, and their placement tests
+  stay as they were. The toolbar's anchor is the rectangle from the top of the selection's
+  start line to the bottom of its end line, reaching down by the clearance of the handle
+  under the end, so a toolbar is centred between the x of the selection's two ends rather
+  than on its start.
+  `packages/flui-cupertino/src/navigation_toolbar.rs` has a type of its own named
   `ToolbarLayout`, a multi-child delegate for a navigation bar; it is another concept and
   stays.
 - **Crates.** `flui-widgets` only. No render object.

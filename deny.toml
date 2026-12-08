@@ -167,12 +167,9 @@ deny = [
         # The wrapper itself.
         "flui-foundation",
         # Not moved yet.
-        "flui-app",
         "flui-cli",
-        "flui-cupertino",
         "flui-engine",
         "flui-layer",
-        "flui-material",
         "flui-native",
         "flui-painting",
         "flui-rendering",

@@ -3,7 +3,7 @@ description: >-
   Makes Ubuntu packages available without the network where it can: a package the runner image
   has is not fetched, a command the image ships under LLVM's versioned directory is put on PATH,
   and the rest comes from .deb files main cached for this image. Only what is still missing goes
-  to the archive, with retries and mirrors outside ubuntu.com.
+  to the archive, with deadlines, retries, and mirrors that answer.
 
 inputs:
   packages:
@@ -61,30 +61,44 @@ runs:
         echo "key=apt-${ImageOS:-unknown}-${ImageVersion:-unknown}-${RUNNER_ARCH}-${hash}" >> "$GITHUB_OUTPUT"
         echo "dir=$RUNNER_TEMP/apt-debs" >> "$GITHUB_OUTPUT"
 
+    # Restored by prefix (the newest entry under it): main saves a new entry whenever the one it
+    # restored no longer installed alone, so the packages an image update adds reach the cache.
     - name: Restore the packages
       id: restore
       if: steps.need.outputs.missing != ''
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ steps.need.outputs.dir }}
-        key: ${{ steps.need.outputs.key }}
+        key: ${{ steps.need.outputs.key }}-${{ github.run_id }}
+        restore-keys: ${{ steps.need.outputs.key }}
 
     - name: Install
+      id: install
       if: steps.need.outputs.missing != ''
       shell: bash
       env:
         PACKAGES: ${{ steps.need.outputs.missing }}
         DEBS: ${{ steps.need.outputs.dir }}
-        HIT: ${{ steps.restore.outputs.cache-hit }}
+        RESTORED: ${{ steps.restore.outputs.cache-matched-key }}
       run: |
         set -euo pipefail
         start=$SECONDS
-        # A local .deb needs no package list: apt resolves it against the other files and what
-        # the image has installed. When one is missing, the step installs from the archive.
-        if [ "$HIT" = "true" ] && sudo apt-get install -y --no-install-recommends \
-            "$DEBS"/*.deb; then
-          echo "::notice::apt: $(du -sh "$DEBS" | cut -f1) of cached packages installed in $((SECONDS - start)) s"
-          exit 0
+        # The deadlines sit on the network phases only (`update`, `--download-only`): a runner
+        # whose mirror answers slowly fails the attempt in minutes instead of holding the job
+        # for an hour, and dpkg is never killed mid-configure.
+        quick=(-o Acquire::Retries=1 -o Acquire::http::Timeout=10 -o Acquire::https::Timeout=10)
+        # The restored .debs install alone or not at all: a proxy on a closed port makes any
+        # fetch fail at once, before dpkg runs, so a set that lacks a dependency falls through
+        # to the archive below, which reuses the restored files and fetches only the rest.
+        offline=(-o Acquire::Retries=0 -o Acquire::http::Proxy=http://127.0.0.1:9
+          -o Acquire::https::Proxy=http://127.0.0.1:9)
+        if [ -n "$RESTORED" ]; then
+          if sudo apt-get "${offline[@]}" install -y --no-install-recommends "$DEBS"/*.deb; then
+            echo "::notice::apt: $(du -sh "$DEBS" | cut -f1) of cached packages installed in $((SECONDS - start)) s"
+            exit 0
+          fi
+          echo "stale=true" >> "$GITHUB_OUTPUT"
+          echo "::warning::apt: the cached packages need others; fetching them"
         fi
         mkdir -p "$DEBS/partial"
         # The image reaches the archive through ubuntu.com hosts (azure.archive, archive and
@@ -112,10 +126,33 @@ runs:
               's#https?://([a-z0-9.-]*\.)?(archive|security)\.ubuntu\.com/ubuntu/?#https://mirrors.edge.kernel.org/ubuntu/#g' "$file"
           done
         fi
-        retry=(-o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20)
+        # A mirror of the image's list that resolves but does not connect within 5 s or send the
+        # first byte of its Release file within 10 s is dropped, so apt does not wait on it for
+        # each file before its fallback. Kept lines stay as written (with their priority).
+        if [ -f "$list" ] && [ "$resolved" = yes ]; then
+          codename="$(. /etc/os-release && echo "$VERSION_CODENAME")"
+          kept="$(mktemp)"
+          while IFS= read -r line; do
+            case "$line" in ''|'#'*) continue ;; esac
+            mirror="$(printf '%s\n' "$line" | awk '{print $1}')"
+            if curl -fsS -o /dev/null -r 0-0 --connect-timeout 5 --max-time 10 \
+                "${mirror%/}/dists/$codename/Release"; then
+              printf '%s\n' "$line" >> "$kept"
+            else
+              echo "::warning::apt: mirror $mirror did not answer; dropped"
+            fi
+          done < "$list"
+          if [ ! -s "$kept" ]; then
+            printf '%s\n' https://archive.ubuntu.com/ubuntu/ https://mirrors.edge.kernel.org/ubuntu/ > "$kept"
+          fi
+          sudo cp "$kept" "$list"
+          rm -f "$kept"
+        fi
         for attempt in 1 2 3; do
-          if sudo apt-get "${retry[@]}" update -y \
-              && sudo apt-get "${retry[@]}" install -y --no-install-recommends \
+          if sudo timeout 120 apt-get "${quick[@]}" update -y \
+              && sudo timeout 300 apt-get "${quick[@]}" install -y --no-install-recommends \
+                --download-only -o Dir::Cache::Archives="$DEBS" $PACKAGES \
+              && sudo apt-get install -y --no-install-recommends \
                 -o Dir::Cache::Archives="$DEBS" $PACKAGES; then
             sudo chown -R "$(id -u):$(id -g)" "$DEBS"
             rm -rf "$DEBS/partial" "$DEBS/lock"
@@ -123,14 +160,15 @@ runs:
             exit 0
           fi
           echo "::warning::apt: attempt $attempt failed"
-          [ "$attempt" -lt 3 ] && sleep $((attempt * 30))
+          [ "$attempt" -lt 3 ] && sleep $((attempt * 15))
         done
         exit 1
 
-    # Saved from main only, as the Rust caches are: a pull request reads main's entry.
+    # Saved from main only, as the Rust caches are: a pull request reads main's entry. A new
+    # entry is saved when nothing was restored or the restored set needed the archive.
     - name: Save the packages
-      if: steps.need.outputs.missing != '' && steps.restore.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'
+      if: steps.need.outputs.missing != '' && (steps.restore.outputs.cache-matched-key == '' || steps.install.outputs.stale == 'true') && github.ref == 'refs/heads/main'
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ steps.need.outputs.dir }}
-        key: ${{ steps.need.outputs.key }}
+        key: ${{ steps.need.outputs.key }}-${{ github.run_id }}

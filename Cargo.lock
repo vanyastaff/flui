@@ -1908,7 +1908,6 @@ dependencies = [
  "flui-view",
  "flui-widgets",
  "interprocess",
- "parking_lot",
  "pollster",
  "raw-window-handle",
  "rustc-hash 2.1.3",
@@ -1994,7 +1993,6 @@ dependencies = [
  "flui-protocol",
  "flui-sdk",
  "flui-testing",
- "parking_lot",
  "tracing",
 ]
 
@@ -2289,7 +2287,6 @@ dependencies = [
  "flui-testing",
  "flui-view",
  "kurbo",
- "parking_lot",
  "regex",
  "roxmltree 0.21.2",
  "tracing",
