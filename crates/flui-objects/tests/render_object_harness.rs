@@ -110,7 +110,7 @@
 //! | `RenderWrap` | `harness_render_wrap_*`, `harness_wrap_*` | yes | yes | yes | yes | shown clip |
 //! | `RenderOverflowBar` | `harness_overflow_bar_*` | yes | yes | — | yes | dry layout, intrinsics, baseline, rtl, updates |
 //! | `RenderFirstThatFits` | `harness_first_that_fits_*` | yes | yes | yes | yes | dry layout, baseline, shown record |
-//! | `RenderGrid` | `harness_grid_*` | yes | yes | — | yes | intrinsics, dry layout, dry baseline, rtl, errors |
+//! | `RenderGrid` | `harness_grid_*` | yes | yes | no | yes | intrinsics, dry layout, dry baseline, rtl, errors |
 //! | `RenderIntrinsicWidth` | `harness_intrinsic_width_*` | yes | — | — | yes | queries |
 //! | `RenderIntrinsicHeight` | `harness_intrinsic_height_*` | yes | — | — | yes | queries |
 //! | `RenderConstrainedOverflowBox` | `harness_constrained_overflow_box_*` | yes | — | — | yes | — |

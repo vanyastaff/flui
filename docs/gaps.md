@@ -868,6 +868,20 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 - `RenderSliverVariedExtentList` and `RenderTreeSliver` refuse the answer with `RenderError::contract_violation` (`crates/flui-objects/src/sliver/item_extent.rs`), whose fields are `&'static str`, and `flui-rendering`, frozen, has no variant that carries an index. The pipeline poisons the sliver, so its own geometry is never published from the answer; `harness_varied_extent_list_refuses_a_non_finite_extent` and `harness_tree_sliver_refuses_a_non_finite_extent` hold that.
 - The entry closes when a layout error can carry the index it refuses, with both rows asserting it.
 
+### A grid's refusal of overlapping cells does not name the two children in its error
+
+> **Environments:** all · **Who it hurts:** Apps whose `GridCell`s name overlapping cells: the layout error the pipeline records says only that two children name overlapping cells, and the indices of the two children are in a `tracing` warning, so an app that reads the error without a subscriber cannot tell which cells to fix · **Parity:** [Quality bar](platform-parity.md#quality-bar)
+
+- `RenderGrid` refuses the placement with `RenderError::contract_violation` (`crates/flui-objects/src/layout/grid.rs`), whose fields are `&'static str`, for the reason given in [A lazy sliver's refusal of an authored extent does not name the index in its error](#a-lazy-slivers-refusal-of-an-authored-extent-does-not-name-the-index-in-its-error). `harness_grid_refuses_overlapping_explicit_cells` holds the refusal.
+- The entry closes when a layout error can carry the indices it refuses, with that row asserting them.
+
+### The render-object harness seeds no parent-data type defined outside flui-rendering
+
+> **Environments:** all · **Who it hurts:** Contributors writing a harness row for a render object whose parent data is defined in `flui-objects` (`RenderGrid`'s `GridParentData`): `ParentDataSeed`, which a test tree hands a child at mount, has a variant for each parent-data type of `flui-rendering` only, so a row mounts the child with the default and writes the parent data it needs after mount · **Parity:** [Quality bar](platform-parity.md#quality-bar)
+
+- The rows of `crates/flui-objects/tests/harness/grid.rs` mount the tree without laying it out (`RenderTester::run_mount`), write each child's `GridParentData` through `PipelineOwner::update_parent_data`, as `GridCell` does through the view, and then lay it out. The shared rows that take a tree from `ParentDataSeed` (the configuration contracts, the overflow row of `harness/shown.rs`) see a grid only with every child placed by the grid.
+- The entry closes when a test tree can seed any `ParentData` type at mount (`flui-rendering`, frozen), and the grid rows seed their cells there.
+
 ### The varied-extent list's eager limit is held by its calls, not by its time
 
 > **Environments:** all · **Who it hurts:** Nobody yet: the limit (`EAGER_EXTENT_LIMIT`, 10,000) is the number of delegate calls one layout makes after an invalidation, and the perf scenario `varied_extent_list_eager_layout` holds that number and the rows the frame builds, not what the frame costs in instructions or heap traffic, so a change that makes each call dearer passes it · **Parity:** [Quality bar](platform-parity.md#quality-bar)

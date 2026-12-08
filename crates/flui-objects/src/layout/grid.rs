@@ -829,9 +829,7 @@ impl RenderGrid {
     ) -> RenderResult<(Size, bool)> {
         self.reported_baselines = [None; 2];
         let constraints = *ctx.constraints();
-        let specs: Vec<GridParentData> = (0..ctx.child_count())
-            .map(|child| ctx.child_parent_data(child).copied().unwrap_or_default())
-            .collect();
+        let specs = specs_of(ctx.child_count(), |child| ctx.child_parent_data(child));
         let sized = self.size_tracks(&specs, constraints, &mut measure_with!(ctx))?;
         let size = constraints.constrain(sized.content_size(self.column_gap, self.row_gap));
 

@@ -1,6 +1,7 @@
 //! Rows of `RenderGrid` (`crates/flui-objects/src/layout/grid.rs`): its parent data, defined in
 //! `flui-objects`, places a child; flex tracks share the free room after the gaps; a content track
-//! takes its widest child and a spanning child shares its excess among the tracks that can grow;
+//! takes its widest child, as a `RenderTable` column does, and a spanning child shares its excess
+//! among the tracks that can grow;
 //! rows are sized at the resolved column widths; unplaced children flow in row order; overlapping
 //! cells, cells past the track limit and flexing tracks on an unbounded axis are layout errors;
 //! the intrinsic sizes, the dry layout and the dry baseline are the layout's; and the columns
@@ -10,10 +11,13 @@
 //! (`ParentDataSeed`), so these rows mount the tree, write each child's `GridParentData` through
 //! `PipelineOwner::update_parent_data` as the `GridCell` view does, and then lay it out.
 
+use std::collections::HashMap;
+
 use flui_foundation::TextDirection;
 use flui_foundation::geometry::{Offset, Size};
 use flui_objects::{
-    GridParentData, MAX_GRID_TRACKS, RenderColoredBox, RenderGrid, RenderParagraph, TrackSize,
+    GridParentData, MAX_GRID_TRACKS, RenderColoredBox, RenderGrid, RenderParagraph, RenderTable,
+    TrackSize,
 };
 use flui_painting::typography::TextSpan;
 use flui_painting::{Alignment, AlignmentDirectional, AlignmentGeometry};
@@ -252,6 +256,34 @@ pub(super) fn harness_grid_sizes_a_content_track_to_its_widest_child() {
         has_visual_overflow(&mut narrow),
         "the 50-wide column ends at 120"
     );
+
+    // With no spans, the columns are the ones `RenderTable` computes for the same tracks and
+    // cells, at both widths.
+    for max_width in [400.0, 100.0] {
+        let finite = || {
+            children()
+                .into_iter()
+                .filter(|child| child.label != "unbounded")
+        };
+        let grid = lay_out(grid(), finite(), up_to(max_width, 400.0));
+        let mut table = box_node(RenderTable::new(2).with_column_widths(HashMap::from([
+            (0, TrackSize::Intrinsic { flex: None }),
+            (1, TrackSize::Fixed(50.0)),
+        ])));
+        for child in finite() {
+            table = table.child(child.node);
+        }
+        let table = RenderTester::mount(table)
+            .with_constraints(up_to(max_width, 400.0))
+            .run_layout();
+        for label in ["a", "b", "c", "d", "f"] {
+            assert_eq!(
+                placed(&grid, label).0.dx,
+                table.offset(table.id(label)).dx,
+                "{label} at {max_width}"
+            );
+        }
+    }
 }
 
 pub(super) fn harness_grid_shares_a_spanning_childs_width_among_its_tracks() {
