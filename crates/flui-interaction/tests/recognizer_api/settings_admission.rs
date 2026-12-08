@@ -4,7 +4,6 @@ use flui_interaction::gesture::GestureContest;
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
-    sync::Arc,
     time::Duration,
 };
 
@@ -226,7 +225,7 @@ fn scale_retains_first_contact_profile_until_last_release() {
 }
 
 fn double_tap_candidate_retains_policy() {
-    let clock = Arc::new(ManualClock::new());
+    let clock = Rc::new(ManualClock::new());
     let arena = GestureArena::with_clock(clock.clone());
     let old = GestureSettings::default();
     let source = GestureSettingsSource::new(old.clone());
@@ -311,7 +310,7 @@ fn double_tap_candidate_retains_policy() {
 }
 
 fn tap_and_drag_retains_consecutive_candidate_profile() {
-    let clock = Arc::new(ManualClock::new());
+    let clock = Rc::new(ManualClock::new());
     let arena = GestureArena::with_clock(clock.clone());
     let old = GestureSettings::default();
     let source = GestureSettingsSource::new(old.clone());
@@ -419,7 +418,7 @@ fn independent_multidrags_snapshot_each_admission() {
 }
 
 fn consecutive_candidates_do_not_cross_pointer_kinds() {
-    let clock = Arc::new(ManualClock::new());
+    let clock = Rc::new(ManualClock::new());
     let arena = GestureArena::with_clock(clock.clone());
     let doubles = Rc::new(Cell::new(0));
     let output = doubles.clone();
@@ -485,7 +484,7 @@ fn consecutive_candidates_compare_device_identity() {
         (Some(9), Some(9), 1),
         (None, None, 1),
     ] {
-        let clock = Arc::new(ManualClock::new());
+        let clock = Rc::new(ManualClock::new());
         let arena = GestureArena::with_clock(clock.clone());
         let doubles = Rc::new(Cell::new(0));
         let output = doubles.clone();
@@ -559,7 +558,7 @@ fn native_mouse_interval_starts_at_first_down() {
         (PointerKind::Mouse, false, 1),
         (PointerKind::Touch, true, 1),
     ] {
-        let clock = Arc::new(ManualClock::new());
+        let clock = Rc::new(ManualClock::new());
         let arena = GestureArena::with_clock(clock.clone());
         let baseline =
             GestureSettings::default().with_double_tap_timeout(Duration::from_millis(300));
@@ -594,7 +593,7 @@ fn native_mouse_interval_starts_at_first_down() {
 
 fn native_double_click_full_area_is_halved_per_axis() {
     for (x, y, expected) in [(3.0, 4.0, 1), (3.01, 0.0, 0), (0.0, 4.01, 0)] {
-        let clock = Arc::new(ManualClock::new());
+        let clock = Rc::new(ManualClock::new());
         let arena = GestureArena::with_clock(clock.clone());
         let geometry = GestureGeometry::new(DevicePixelRatio::ONE)
             .with_mouse_double_click_area(Size::new(6.0, 8.0))
@@ -757,7 +756,7 @@ fn native_touch_projection_preserves_authored_tier_ratios() {
 }
 
 fn long_press_retains_deadline_and_next_contact_observes_replacement() {
-    let clock = Arc::new(ManualClock::new());
+    let clock = Rc::new(ManualClock::new());
     let arena = GestureArena::binding_driven(clock.clone());
     let old = GestureSettings::default().with_long_press_timeout(Duration::from_millis(500));
     let source = GestureSettingsSource::new(old.clone());
@@ -820,7 +819,7 @@ fn terminal_fling_retains_profile_and_preserves_measured_velocity() {
         VelocityEstimator::Ios,
         VelocityEstimator::Macos,
     ] {
-        let arena = GestureArena::binding_driven(Arc::new(ManualClock::new()));
+        let arena = GestureArena::binding_driven(Rc::new(ManualClock::new()));
         let old = GestureSettings::default()
             .with_velocity_estimator(estimator)
             .try_with_fling_velocity(50.0, 15000.0)
@@ -935,7 +934,7 @@ fn mouse_rectangle_is_compared_per_axis() {
 
 fn drag_continuation_retains_group_profile_on_handoff() {
     use flui_interaction::gesture::DragPointerStrategy;
-    let arena = GestureArena::binding_driven(Arc::new(ManualClock::new()));
+    let arena = GestureArena::binding_driven(Rc::new(ManualClock::new()));
     let old = GestureSettings::default()
         .try_with_fling_velocity(50.0, 15000.0)
         .expect("valid range");
@@ -1009,7 +1008,7 @@ fn terminal_fling_handles_diagonal_slow_zero_and_extreme_measurements() {
                 1000.0 / std::f64::consts::SQRT_2,
             ),
         ] {
-            let arena = GestureArena::binding_driven(Arc::new(ManualClock::new()));
+            let arena = GestureArena::binding_driven(Rc::new(ManualClock::new()));
             // No slop: a slow drag starts on its first measured motion.
             let settings = GestureSettings::default()
                 .with_velocity_estimator(estimator)
@@ -1124,7 +1123,7 @@ fn nonrepresentable_component_estimate_is_refused() {
         VelocityEstimator::Ios,
         VelocityEstimator::Macos,
     ] {
-        let arena = GestureArena::binding_driven(Arc::new(ManualClock::new()));
+        let arena = GestureArena::binding_driven(Rc::new(ManualClock::new()));
         let ends = Rc::new(RefCell::new(Vec::new()));
         let output = ends.clone();
         let drag = DragGestureRecognizer::builder(arena.clone(), DragAxis::Free)

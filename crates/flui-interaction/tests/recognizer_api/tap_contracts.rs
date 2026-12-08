@@ -85,7 +85,7 @@ fn an_undecided_press_shows_before_its_release() {
     ];
     for (wait, then, heard) in rows {
         let clock = flui_foundation::ManualClock::new();
-        let arena = GestureArena::binding_driven(std::sync::Arc::new(clock.clone()));
+        let arena = GestureArena::binding_driven(Rc::new(clock.clone()));
         let log = Rc::new(RefCell::new(Vec::new()));
         let entry = |name: &'static str| {
             let log = Rc::clone(&log);
@@ -489,7 +489,7 @@ fn cancel_during_up_suppresses_tap() {
 
 fn cancel_reuses_double_tap() {
     let clock = flui_foundation::ManualClock::new();
-    let arena = GestureArena::with_clock(std::sync::Arc::new(clock.clone()));
+    let arena = GestureArena::with_clock(Rc::new(clock.clone()));
     let doubles = Rc::new(Cell::new(0));
     let recognizer = DoubleTapGestureRecognizer::builder(arena.clone())
         .on_double_tap({

@@ -55,8 +55,7 @@ fn up_before_acceptance_rejects_drag_and_preserves_the_competitor() {
 }
 
 fn cancelling_drag_from_start_drops_the_stale_update_and_recovers() {
-    let arena =
-        GestureArena::binding_driven(std::sync::Arc::new(flui_foundation::ManualClock::new()));
+    let arena = GestureArena::binding_driven(Rc::new(flui_foundation::ManualClock::new()));
     let pointer = PointerId::new(std::num::NonZeroU64::new(2).expect("nonzero pointer"));
     let slot: Rc<RefCell<std::rc::Weak<DragGestureRecognizer>>> = Rc::default();
     let callback_slot = Rc::clone(&slot);
@@ -189,8 +188,7 @@ fn drag_lifecycle_contracts() {
 /// crosses its own slop, never from the lift.
 fn a_successor_starts_the_drag_only_past_its_own_slop() {
     use flui_interaction::gesture::DragPointerStrategy;
-    let arena =
-        GestureArena::binding_driven(std::sync::Arc::new(flui_foundation::ManualClock::new()));
+    let arena = GestureArena::binding_driven(Rc::new(flui_foundation::ManualClock::new()));
     let starts = Rc::new(Cell::new(0));
     let s = starts.clone();
     let drag = DragGestureRecognizer::builder(arena.clone(), DragAxis::Horizontal)
@@ -327,8 +325,7 @@ fn fling_row(
         },
     };
     {
-        let arena =
-            GestureArena::binding_driven(std::sync::Arc::new(flui_foundation::ManualClock::new()));
+        let arena = GestureArena::binding_driven(Rc::new(flui_foundation::ManualClock::new()));
         let ends = Rc::new(RefCell::new(Vec::new()));
         let e = ends.clone();
         let drag = builder(arena.clone())
@@ -419,8 +416,7 @@ fn fling_row(
 fn continuation_cancel_commits_before_reentry_and_retains_the_first_failure() {
     use flui_interaction::gesture::DragPointerStrategy;
     for callback_panics in [false, true] {
-        let arena =
-            GestureArena::binding_driven(std::sync::Arc::new(flui_foundation::ManualClock::new()));
+        let arena = GestureArena::binding_driven(Rc::new(flui_foundation::ManualClock::new()));
         let starts = Rc::new(Cell::new(0));
         let ends = Rc::new(Cell::new(0));
         let slot: Rc<RefCell<std::rc::Weak<DragGestureRecognizer>>> = Rc::default();
@@ -515,8 +511,7 @@ fn continuation_does_not_take_a_rejected_or_other_device_contact() {
     use flui_interaction::gesture::DragPointerStrategy;
     use flui_platform::input::pointer::DeviceId;
     for secondary_device in [Some(1_u64), Some(2), None] {
-        let arena =
-            GestureArena::binding_driven(std::sync::Arc::new(flui_foundation::ManualClock::new()));
+        let arena = GestureArena::binding_driven(Rc::new(flui_foundation::ManualClock::new()));
         let ends = Rc::new(Cell::new(0));
         let e = ends.clone();
         let drag = DragGestureRecognizer::builder(arena.clone(), DragAxis::Horizontal)
@@ -565,8 +560,7 @@ fn continuation_does_not_take_a_rejected_or_other_device_contact() {
         arena.drain_deferred_resolutions();
         assert!(arena.is_empty());
     }
-    let arena =
-        GestureArena::binding_driven(std::sync::Arc::new(flui_foundation::ManualClock::new()));
+    let arena = GestureArena::binding_driven(Rc::new(flui_foundation::ManualClock::new()));
     let ends = Rc::new(Cell::new(0));
     let e = ends.clone();
     let drag = DragGestureRecognizer::builder(arena.clone(), DragAxis::Horizontal)
@@ -635,8 +629,7 @@ fn remaining_touches_continue_in_admission_order_without_a_jump() {
         DragPointerStrategy::PrimaryOnly,
         DragPointerStrategy::ContinueWithRemaining,
     ] {
-        let arena =
-            GestureArena::binding_driven(std::sync::Arc::new(flui_foundation::ManualClock::new()));
+        let arena = GestureArena::binding_driven(Rc::new(flui_foundation::ManualClock::new()));
         let starts = Rc::new(Cell::new(0));
         let updates = Rc::new(RefCell::new(Vec::new()));
         let ends = Rc::new(RefCell::new(Vec::new()));

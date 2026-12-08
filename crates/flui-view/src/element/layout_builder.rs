@@ -369,7 +369,6 @@ impl ElementBehavior<LayoutBuilder, Variable> for LayoutBuilderBehavior {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
 
     use super::*;
 
@@ -500,9 +499,9 @@ mod tests {
     }
 
     /// A builder that records every constraint it was called with.
-    fn recording_builder(log: Arc<parking_lot::Mutex<Vec<BoxConstraints>>>) -> LayoutWidgetBuilder {
+    fn recording_builder(log: Rc<std::cell::RefCell<Vec<BoxConstraints>>>) -> LayoutWidgetBuilder {
         Rc::new(move |_ctx, constraints| {
-            log.lock().push(constraints);
+            log.borrow_mut().push(constraints);
             FixedBox(20.0, 20.0).into_view().boxed()
         })
     }
@@ -539,9 +538,9 @@ mod tests {
 
     #[test]
     fn layout_builder_constraint_change_rebuilds_in_the_same_frame() {
-        let log = Arc::new(parking_lot::Mutex::new(Vec::new()));
+        let log = Rc::new(std::cell::RefCell::new(Vec::new()));
         let view = LayoutBuilder {
-            builder: recording_builder(Arc::clone(&log)),
+            builder: recording_builder(Rc::clone(&log)),
         };
 
         let first = tight(120.0, 80.0);
@@ -549,13 +548,13 @@ mod tests {
 
         let mut h = Harness::mount(&view.boxed(), first);
         h.frame();
-        assert_eq!(log.lock().as_slice(), &[first]);
+        assert_eq!(log.borrow().as_slice(), &[first]);
 
         h.set_constraints(second);
         h.frame();
 
         assert_eq!(
-            log.lock().as_slice(),
+            log.borrow().as_slice(),
             &[first, second],
             "a resized parent must re-invoke the builder with the new constraints"
         );

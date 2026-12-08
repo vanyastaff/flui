@@ -49,7 +49,7 @@ impl PresentationState {
     ) -> GestureBinding {
         // The arena's deadlines read the ui_runtime's clock: a recognizer's
         // timeout and the frame that polls it share one timeline.
-        let gestures = GestureBinding::with_settings_and_clock(preset, Arc::new(clock.clone()));
+        let gestures = GestureBinding::with_settings_and_clock(preset, Rc::new(clock.clone()));
         flui_interaction::__runtime::set_pointer_capture_wake(&gestures, Rc::downgrade(window));
         let cursor_window = Rc::downgrade(window);
         gestures
@@ -353,6 +353,7 @@ impl PresentationState {
             window: Rc::downgrade(&window),
             accessibility: accessibility.as_ref().map(Arc::downgrade),
             gestures,
+            embedded_roots: RefCell::default(),
             haptics,
             wheel_preferences: flui_interaction::pointer::WheelPreferencesSource::new(
                 flui_platform::WheelPreferences::default(),
@@ -388,6 +389,7 @@ impl PresentationState {
             occluded_frame: Cell::new(OccludedFrame::NotOwed),
             owed_frame_asked: Rc::default(),
             owed_frame_served: Cell::new(false),
+            lost_content: Cell::default(),
             occluded_surface,
             performance_overlay: Cell::new(false),
             build_banner: crate::build_overlay::BuildBanner::default(),
@@ -506,6 +508,7 @@ impl PresentationState {
             window: Rc::downgrade(&window),
             accessibility: accessibility.as_ref().map(Arc::downgrade),
             gestures,
+            embedded_roots: RefCell::default(),
             haptics,
             wheel_preferences: flui_interaction::pointer::WheelPreferencesSource::new(
                 flui_platform::WheelPreferences::default(),
@@ -544,6 +547,7 @@ impl PresentationState {
             occluded_frame: Cell::new(OccludedFrame::NotOwed),
             owed_frame_asked: Rc::default(),
             owed_frame_served: Cell::new(false),
+            lost_content: Cell::default(),
             occluded_surface: flui_platform::OccludedSurface::Discarded,
             performance_overlay: Cell::new(false),
             build_banner: crate::build_overlay::BuildBanner::default(),

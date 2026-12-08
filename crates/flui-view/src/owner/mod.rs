@@ -82,7 +82,7 @@ pub(crate) use recovered_panic::{LifecyclePanicHandoff, StagedRecoveredPanic};
 ///   called — the observer just proved it cannot be trusted to run) and the
 ///   detachment is logged. The frame survives.
 pub(crate) fn emit_observation(
-    slot: &mut Option<std::sync::Arc<dyn flui_foundation::observe::TreeObserver>>,
+    slot: &mut Option<std::rc::Rc<dyn flui_foundation::observe::TreeObserver>>,
     f: impl FnOnce(&dyn flui_foundation::observe::TreeObserver),
 ) {
     let Some(observer) = slot.as_deref() else {

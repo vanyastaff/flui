@@ -604,7 +604,7 @@ impl AppConfig {
         mut self,
         factory: impl Fn(
             flui_foundation::UiRuntimeId,
-        ) -> std::sync::Arc<dyn flui_foundation::observe::TreeObserver>
+        ) -> std::rc::Rc<dyn flui_foundation::observe::TreeObserver>
         + Send
         + Sync
         + 'static,

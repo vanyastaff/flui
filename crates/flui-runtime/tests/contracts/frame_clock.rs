@@ -1314,6 +1314,11 @@ fn one_pump_shares_its_selected_time_across_parent_and_child() {
 }
 
 fn manual_frame_runtime(host: &ManualClock) -> UiRuntime {
+    manual_frame_runtime_of(host, &flui_widgets::SizedBox::square(10.0))
+}
+
+/// A runtime on `host`'s manual clock showing `root`.
+fn manual_frame_runtime_of<V: View + Clone + 'static>(host: &ManualClock, root: &V) -> UiRuntime {
     let runtime = UiRuntime::try_new(
         crate::owner_publication::window(),
         1.0,
@@ -1325,9 +1330,7 @@ fn manual_frame_runtime(host: &ManualClock) -> UiRuntime {
         ),
     )
     .expect("manual-clock runtime");
-    runtime
-        .attach_root_widget(&flui_widgets::SizedBox::square(10.0))
-        .expect("mounted root");
+    runtime.attach_root_widget(root).expect("mounted root");
     runtime
 }
 
@@ -1382,4 +1385,113 @@ fn a_delivered_vsync_is_the_frames_time_held_between_the_last_frame_and_the_wake
     // A pump with no delivered frame samples the host's reading, as before.
     let _ = runtime.pump(&mut SampledClock(at(500)), &mut Sink);
     assert!((controller.value() - 0.5).abs() < 1e-9);
+}
+
+/// A raster side that keeps the image it showed: each frame is drawn with the damage
+/// `RasterBase` gives its publication on one surface, as the raster host draws it, and answered
+/// with the next scripted verdict, `Presented` once the script is spent.
+#[derive(Default)]
+struct RetainedScreen {
+    base: flui_layer::RasterBase,
+    verdicts: std::collections::VecDeque<SubmitVerdict>,
+    drawn: Vec<flui_layer::DamageRegion>,
+}
+
+impl RetainedScreen {
+    const SURFACE: flui_layer::SurfaceKey = flui_layer::SurfaceKey {
+        size: (800, 600),
+        generation: flui_foundation::SurfaceGeneration::ZERO,
+    };
+}
+
+impl FrameSink for RetainedScreen {
+    fn surface_size(&mut self) -> (u32, u32) {
+        Self::SURFACE.size
+    }
+
+    fn submit(
+        &mut self,
+        _epoch: flui_foundation::FrameEpoch,
+        publication: flui_layer::ScenePublication,
+    ) -> SubmitVerdict {
+        self.drawn
+            .push(self.base.damage_for(&publication, Self::SURFACE));
+        let verdict = self
+            .verdicts
+            .pop_front()
+            .unwrap_or(SubmitVerdict::Presented);
+        if matches!(verdict, SubmitVerdict::Presented | SubmitVerdict::NoPresent) {
+            self.base.shown(publication.scene.id(), Self::SURFACE);
+        }
+        verdict
+    }
+}
+
+/// A frame the platform asks for after it discarded what the window showed (an X11 `Expose`)
+/// draws the whole window from the retained scene though nothing in the tree changed, with every
+/// child under a nested boundary, whose content the root's own region does not hold; a plain
+/// request of a settled tree draws nothing. A frame that is not shown leaves its retry drawing
+/// the whole window too, and the first frame shown ends it.
+#[test]
+fn a_frame_request_whose_content_was_lost_draws_the_whole_window_again() {
+    use flui_layer::{DamageRegion, FullReason, ResyncReason};
+
+    let host = ManualClock::new();
+    let mut runtime = manual_frame_runtime_of(
+        &host,
+        &flui_widgets::RepaintBoundary::new().child(flui_widgets::ColoredBox::new(
+            flui_painting::styling::Color::rgb(40, 80, 120),
+        )),
+    );
+    let mut screen = RetainedScreen::default();
+    let _ = runtime.pump(&mut SampledClock(host.now()), &mut screen);
+    assert_eq!(screen.drawn.len(), 1, "the first frame draws the tree");
+
+    let id = runtime.presentation_id();
+    let request =
+        |host: &ManualClock| flui_platform::FrameRequest::new(crate::event_at(host, host.now()));
+    runtime.note_frame_request(id, request(&host));
+    assert!(
+        !runtime.needs_redraw(),
+        "a plain request of a settled tree asks for no redraw"
+    );
+    let _ = runtime.pump(&mut SampledClock(host.now()), &mut screen);
+    assert_eq!(screen.drawn.len(), 1, "a settled tree draws nothing");
+
+    let lost = DamageRegion::Full(FullReason::Resync(ResyncReason::RasterReset));
+    runtime.note_frame_request(id, request(&host).content_lost());
+    assert!(
+        runtime.needs_redraw(),
+        "the lost content opens the runner's frame gate"
+    );
+    let _ = runtime.pump(&mut SampledClock(host.now()), &mut screen);
+    assert_eq!(
+        screen.drawn[1..],
+        [lost],
+        "the frame draws the whole window though nothing changed"
+    );
+
+    screen.verdicts.push_back(SubmitVerdict::NotShown);
+    runtime.note_frame_request(id, request(&host).content_lost());
+    let _ = runtime.pump(&mut SampledClock(host.now()), &mut screen);
+    for _ in 0..4 {
+        if screen.drawn.len() == 4 {
+            break;
+        }
+        host.advance(Duration::from_millis(17));
+        let _ = runtime.pump(&mut SampledClock(host.now()), &mut screen);
+    }
+    assert_eq!(
+        screen.drawn[2..],
+        [lost, lost],
+        "the retry of a frame that was not shown draws the whole window too"
+    );
+
+    runtime.note_frame_request(id, request(&host));
+    let _ = runtime.pump(&mut SampledClock(host.now()), &mut screen);
+    assert_eq!(
+        screen.drawn.len(),
+        4,
+        "the frame shown ended the debt: a plain request draws nothing"
+    );
 }
