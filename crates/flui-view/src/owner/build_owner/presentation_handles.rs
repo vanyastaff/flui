@@ -260,7 +260,7 @@ impl BuildOwner {
         }
     }
 
-    /// The installed observer, if any. Clones the `Rc` out — no reference
+    /// The installed observer, if any. Clones the `Rc` out: no reference
     /// into private state, no guard.
     #[must_use]
     pub fn tree_observer(&self) -> Option<Rc<dyn flui_foundation::observe::TreeObserver>> {
