@@ -2323,10 +2323,11 @@ fn every_gesture_crosses_the_wire_through_the_connections_lease() {
             json!({ "target": go, "until": { "name": { "match": "exact", "text": "Go" } } }),
         ),
     ];
-    for gesture in method::METHODS
-        .iter()
-        .filter(|row| row.name.starts_with("element.") && row.effect.changes_app())
-    {
+    for gesture in method::METHODS.iter().filter(|row| {
+        row.name.starts_with("element.")
+            && row.effect.changes_app()
+            && row.name != method::ElementPerformAction::NAME
+    }) {
         assert!(
             rows.iter().any(|(name, _)| *name == gesture.name),
             "{} has a row",

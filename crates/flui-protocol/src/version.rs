@@ -304,7 +304,6 @@ pub const BREAKING: &[Break] = &[
             "/MotionState",
             "/$defs/BuildReportParams",
             "/$defs/CaptureParams",
-            "/$defs/CaptureMeta",
             "/$defs/WindowList",
             "/$defs/EventKind",
             "/$defs/ScrollUntilParams",

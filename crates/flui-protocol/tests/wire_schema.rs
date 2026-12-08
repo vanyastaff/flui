@@ -853,3 +853,56 @@ fn an_inspect_snapshot_keeps_its_wire_spelling() {
         "the schema names every value kind"
     );
 }
+
+/// A path a break removed that its schema holds again, because the change gave the name a new
+/// shape: the version, the path, and what the name is now.
+const REUSED_NAMES: &[(ProtocolVersion, &str, &str)] = &[(
+    ProtocolVersion::new(0, 25),
+    "/$defs/WindowGeometry/properties/position",
+    "a position on a named display, in that display's logical pixels",
+)];
+
+/// What a break lists as removed or respelled is gone from its version's schema: a listed path or
+/// old method name still present means a field was left in place, which the entry that permits its
+/// removal would pass.
+#[test]
+fn nothing_a_break_removed_is_in_its_schema() {
+    for change in BREAKING {
+        let path = golden_path(change.version);
+        if !path.exists() {
+            continue;
+        }
+        let surface = Surface::of(&read_schema(&path));
+        let present = |gone: &str| {
+            surface
+                .properties
+                .iter()
+                .chain(&surface.strings)
+                .chain(&surface.required)
+                .any(|item| {
+                    item == gone
+                        || item
+                            .strip_prefix(gone)
+                            .is_some_and(|rest| rest.starts_with(['/', '=']))
+                })
+        };
+        for gone in change.removed.iter().filter(|gone| {
+            !REUSED_NAMES
+                .iter()
+                .any(|(version, path, _)| *version == change.version && path == *gone)
+        }) {
+            assert!(
+                !present(gone),
+                "protocol {} lists `{gone}` as removed, and its schema still holds it",
+                change.version
+            );
+        }
+        for (old, _) in change.renamed {
+            assert!(
+                !surface.strings.contains(&format!("/methods={old}")),
+                "protocol {} respelled `{old}`, and its schema still has the method",
+                change.version
+            );
+        }
+    }
+}

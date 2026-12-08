@@ -79,7 +79,7 @@ impl BlobRef {
     }
 }
 
-/// What a capture answers; the pixels are the blob.
+/// What a screenshot answers; the pixels are the blob.
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 // The schema keeps the definition name it published as `CaptureMeta`: renaming a definition is a
