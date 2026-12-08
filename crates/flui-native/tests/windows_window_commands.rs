@@ -2103,11 +2103,9 @@ fn a_deadline_a_turn_sets_during_an_idle_modal_loop_is_delivered_in_it() {
                     drawn.borrow_mut().push(Instant::now());
                 }
             });
-            owner
-                .on_wake(Box::new(move || {
-                    armed.set(Some(Instant::now() + Duration::from_millis(60)));
-                }))
-                .expect("the owner takes a wake callback");
+            owner.on_wake(Box::new(move || {
+                armed.set(Some(Instant::now() + Duration::from_millis(60)));
+            }));
             let hwnd = hwnd_of(&window);
             // SAFETY: a plain query of the live window.
             let thread = unsafe { GetWindowThreadProcessId(hwnd, None) };
