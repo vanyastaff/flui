@@ -379,8 +379,8 @@ pub(crate) trait WaylandDrag: DragTransport {
     /// a session it started ends cancelled.
     fn detach(&self, id: WindowId);
 
-    /// Tell the windows what the drags over them did since the last
-    /// turn, and answer each drag's source.
+    /// Answer the fetches that ended, tell the windows what the drags over
+    /// them did since the last turn, and answer each drag's source.
     fn deliver(&self);
 
     /// The window `window`'s way to start a drag session.

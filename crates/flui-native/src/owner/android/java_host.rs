@@ -300,12 +300,12 @@ mod queue {
     use std::sync::{Arc, Weak};
 
     use android_activity::AndroidApp;
+    use flui_foundation::sync::CrossThreadMutex;
     use flui_platform::OpenedFile;
     use jni::objects::{JClass, JIntArray, JObject, JObjectArray, JString};
     use jni::refs::Global;
     use jni::sys::jlong;
     use jni::{Env, EnvUnowned, JValue, JavaVM, NativeMethod, jni_sig, jni_str};
-    use parking_lot::Mutex;
 
     use super::{HOST_CLASS, HostEntry, load_class};
     use crate::android_sdk::android::content::Context;
@@ -358,7 +358,10 @@ mod queue {
     pub(crate) struct HostQueue {
         app: AndroidApp,
         inbox: Arc<Inbox>,
-        binding: Mutex<Binding>,
+        /// Whether the Java side holds the queue. Only the Java main thread
+        /// changes it, but the queue is an `Arc` the `Send` closures of
+        /// `main_thread::run` carry, so its fields are `Sync`.
+        binding: CrossThreadMutex<Binding>,
     }
 
     impl std::fmt::Debug for HostQueue {
@@ -377,7 +380,7 @@ mod queue {
                     pending: AtomicBool::new(false),
                     signal,
                 }),
-                binding: Mutex::new(Binding::Pending),
+                binding: CrossThreadMutex::new(Binding::Pending),
             });
             let binding = Arc::clone(&queue);
             main_thread::run(&queue.app, "FluiHost.bind", move || binding.bind());

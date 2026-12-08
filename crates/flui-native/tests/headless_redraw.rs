@@ -8,12 +8,12 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::thread::{self, ThreadId};
 
+use flui_foundation::sync::CrossThreadMutex;
 use flui_native::testing::{HeadlessHostWindow, HeadlessOwnerTurns, HeadlessPlatform};
 use flui_native::{HostWindow, OwnerPlatform, Platform as _};
 use flui_platform::{EventTime, FramePresented, WindowOptions};
 use flui_testing::window_conformance::fixture_frame as frame;
 use flui_testing::window_handler::{HandlerCall, RecordingWindowHandler};
-use parking_lot::Mutex;
 
 struct Session {
     owner: OwnerPlatform,
@@ -37,9 +37,9 @@ fn session() -> Session {
 
 impl Session {
     /// A window, and the threads its handler's `frame_requested` ran on.
-    fn open(&self) -> (Rc<dyn HostWindow>, Arc<Mutex<Vec<ThreadId>>>) {
+    fn open(&self) -> (Rc<dyn HostWindow>, Arc<CrossThreadMutex<Vec<ThreadId>>>) {
         let handler = RecordingWindowHandler::new();
-        let log = Arc::new(Mutex::new(Vec::new()));
+        let log = Arc::new(CrossThreadMutex::new(Vec::new()));
         let sink = Arc::clone(&log);
         handler.react_to_frame(move |_| sink.lock().push(thread::current().id()));
         let window = self

@@ -13,7 +13,7 @@
 
 use std::fmt;
 
-use parking_lot::Mutex;
+use flui_foundation::sync::CrossThreadMutex;
 
 /// The JNI calls of the installation. Java main thread only.
 pub(crate) trait ViewHost {
@@ -76,15 +76,15 @@ pub(crate) enum Released {
 
 /// The installation's state; the owner reads it, the Java main thread moves
 /// it.
-pub(crate) struct ViewInstall<V, H> {
-    stage: Mutex<Stage<V, H>>,
+pub(crate) struct ViewInstall<V: Send, H: Send> {
+    stage: CrossThreadMutex<Stage<V, H>>,
 }
 
-impl<V: Clone, H: Copy> ViewInstall<V, H> {
+impl<V: Clone + Send, H: Copy + Send> ViewInstall<V, H> {
     /// No view yet.
     pub(crate) fn new() -> Self {
         Self {
-            stage: Mutex::new(Stage::Absent),
+            stage: CrossThreadMutex::new(Stage::Absent),
         }
     }
 
