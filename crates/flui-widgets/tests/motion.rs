@@ -3,37 +3,52 @@
 //! tree, read back from the laid-out opacity and the composed transform of the
 //! child. `Shimmer` and `Skeleton`: the shared band read back from the painted
 //! gradients.
+//!
+//! A row mounts the tree on the scenario tester, whose first frame anchors a run started on
+//! mount; after a root replacement the next frame does. The child is a [`probe`], so its
+//! matrix into the window is the composed transform of the stages above it.
 
 use std::rc::Rc;
 use std::time::Duration;
 
-use crate::common::{LaidOut, lay_out_animated, loose};
 use flui_animation::{
-    Animation, AnimationController, MotionOverride, Stagger, StaggerOrigin, Vsync, curves,
+    Animation, AnimationController, MotionOverride, Stagger, StaggerOrigin, curves,
 };
-use flui_foundation::RenderId;
-use flui_foundation::geometry::{Offset, Size};
-use flui_objects::ShimmerBand;
+use flui_foundation::geometry::{Matrix4, Offset, Size};
 use flui_objects::TranslationFraction;
+use flui_objects::{RenderAnimatedOpacity, RenderSemanticsAnnotations, ShimmerBand};
 use flui_painting::Alignment;
 use flui_painting::DrawOp;
 use flui_painting::paint::Shader;
 use flui_painting::styling::Color;
-use flui_testing::a11y::Role;
+use flui_protocol::wire::Role as WireRole;
+use flui_testing::fixture::Constrain;
+use flui_testing::frame::RenderGeometry;
+use flui_testing::scenario::{Tester, find};
 use flui_view::environment::VsyncScope;
-use flui_view::{BoxedView, ViewExt};
+use flui_view::{BoxedView, IntoView, ViewExt};
 use flui_widgets::{Animate, AnimateExt, Effect, Effects, Shimmer, Skeleton, Transition, Trigger};
-use flui_widgets::{AnimatedSwitcher, ColoredBox, Column, Row, SizedBox, Text, TickerMode};
+use flui_widgets::{
+    AnimatedSwitcher, ColoredBox, Column, Row, Semantics, SizedBox, Text, TickerMode,
+};
 
 /// The animated child's side.
 const SIDE: f64 = 40.0;
+
+/// The name of the animated child.
+const CHILD: &str = "child";
 
 fn ms(millis: u64) -> Duration {
     Duration::from_millis(millis)
 }
 
-fn child() -> SizedBox {
-    SizedBox::new(SIDE, SIDE)
+/// `child`, named `name` so that [`to_window`] finds it.
+fn probe(name: &'static str, child: impl IntoView) -> Semantics {
+    Semantics::new().identifier(name).child(child)
+}
+
+fn child() -> Semantics {
+    probe(CHILD, SizedBox::new(SIDE, SIDE))
 }
 
 /// Linear 100 ms entries, so a sample's expected value is its elapsed share.
@@ -41,36 +56,55 @@ fn linear(duration: u64) -> Effects {
     Effects::new().duration(ms(duration)).curve(curves::LINEAR)
 }
 
-fn mount(registry: &Vsync, view: impl flui_view::View) -> LaidOut {
-    lay_out_animated(
-        VsyncScope::new(registry.clone(), view),
-        loose(400.0),
-        registry.clone(),
-    )
+/// `view` laid out under loose 400 × 400 constraints at the window's top-left corner.
+fn shown(view: impl IntoView) -> Constrain {
+    Constrain::loose(Size::new(400.0, 400.0)).child(view)
+}
+
+fn mount(view: impl IntoView) -> Tester {
+    Tester::mount(shown(view))
+}
+
+/// The fade stages in the frame, in tree order, with their opacity.
+fn fades(t: &mut Tester) -> Vec<(RenderGeometry, f64)> {
+    t.frame()
+        .read_all::<RenderAnimatedOpacity, f64>(RenderAnimatedOpacity::opacity)
 }
 
 /// The single animated opacity in the tree.
-fn opacity(laid: &LaidOut) -> f64 {
-    let nodes = laid.find_all_by_render_type("RenderAnimatedOpacity");
-    assert_eq!(nodes.len(), 1, "one fade stage");
-    laid.opacity(nodes[0])
+fn opacity(t: &mut Tester) -> f64 {
+    let fades = fades(t);
+    let [(_, opacity)] = fades.as_slice() else {
+        panic!("one fade stage expected, found {}", fades.len());
+    };
+    *opacity
+}
+
+/// The matrices into the window of every view [`probe`] named `name`.
+fn probes(t: &mut Tester, name: &str) -> Vec<Matrix4> {
+    t.frame()
+        .read_all::<RenderSemanticsAnnotations, Option<String>>(|annotations| {
+            annotations.configuration().identifier().map(str::to_owned)
+        })
+        .into_iter()
+        .filter(|(_, identifier)| identifier.as_deref() == Some(name))
+        .map(|(geometry, _)| geometry.to_window.expect("the probe is laid out"))
+        .collect()
+}
+
+/// The matrix into the window of the one view [`probe`] named `name`.
+fn to_window(t: &mut Tester, name: &str) -> Matrix4 {
+    let matrices = probes(t, name);
+    let [matrix] = matrices.as_slice() else {
+        panic!("one {name} expected, found {}", matrices.len());
+    };
+    *matrix
 }
 
 /// Where the composed stages map the child's local point `(x, y)` in the
-/// coordinate space of `top`.
-fn map_from(laid: &LaidOut, top: RenderId, (x, y): (f64, f64)) -> (f64, f64) {
-    let mut leaf = top;
-    while !laid.children(leaf).is_empty() {
-        leaf = laid.only_child(leaf);
-    }
-    laid.pipeline_owner()
-        .with(|owner| owner.transform_to(leaf, top))
-        .expect("the child is laid out below the stages")
-        .transform_point(x, y)
-}
-
-fn map(laid: &LaidOut, point: (f64, f64)) -> (f64, f64) {
-    map_from(laid, laid.current_root(), point)
+/// window, whose origin the mounted tree's top-left corner stands at.
+fn map(t: &mut Tester, (x, y): (f64, f64)) -> (f64, f64) {
+    to_window(t, CHILD).transform_point(x, y)
 }
 
 fn close(actual: f64, expected: f64, tolerance: f64, what: &str) {
@@ -183,29 +217,23 @@ pub(crate) fn transition_merge_keeps_the_right_operand_per_slot() {
         ),
     ];
     for (name, transition, alpha, dy) in rows {
-        let registry = Vsync::new();
-        let laid = mount(
-            &registry,
-            Animate::transition(transition, child()).trigger(Trigger::Target(0.0)),
-        );
-        close(opacity(&laid), alpha, 1e-9, name);
-        close(map(&laid, (0.0, 0.0)).1, dy, 1e-9, name);
+        let mut t = mount(Animate::transition(transition, child()).trigger(Trigger::Target(0.0)));
+        close(opacity(&mut t), alpha, 1e-9, name);
+        close(map(&mut t, (0.0, 0.0)).1, dy, 1e-9, name);
     }
 }
 
 /// A scale about a corner keeps that corner fixed; the slide composes after it.
 pub(crate) fn a_scale_effect_keeps_its_alignment_fixed() {
-    let registry = Vsync::new();
     let scale = Effect::Scale {
         from: 0.5,
         alignment: Alignment::BOTTOM_RIGHT,
     };
-    let laid = mount(
-        &registry,
+    let mut t = mount(
         Animate::new(Effects::new().effect(scale).slide_x(0.25), child())
             .trigger(Trigger::Target(0.0)),
     );
-    let corner = map(&laid, (SIDE, SIDE));
+    let corner = map(&mut t, (SIDE, SIDE));
     close(
         corner.0,
         SIDE + SIDE / 4.0,
@@ -213,7 +241,7 @@ pub(crate) fn a_scale_effect_keeps_its_alignment_fixed() {
         "the corner, then the slide",
     );
     close(corner.1, SIDE, 1e-9, "the corner stays put vertically");
-    let origin = map(&laid, (0.0, 0.0));
+    let origin = map(&mut t, (0.0, 0.0));
     close(
         origin.0,
         SIDE / 2.0 + SIDE / 4.0,
@@ -225,126 +253,111 @@ pub(crate) fn a_scale_effect_keeps_its_alignment_fixed() {
 /// Mounting plays the timeline once: the first entry, then the one after
 /// `then`, each from its start look to its rest.
 pub(crate) fn on_mount_plays_the_timeline_in_order() {
-    let registry = Vsync::new();
-    let mut laid = mount(
-        &registry,
-        child().animate(linear(100).fade_in().then().slide_y(1.0)),
-    );
-    close(opacity(&laid), 0.0, 1e-9, "mounted at the start");
-    close(map(&laid, (0.0, 0.0)).1, SIDE, 1e-9, "the slide waits");
+    let mut t = mount(child().animate(linear(100).fade_in().then().slide_y(1.0)));
+    close(opacity(&mut t), 0.0, 1e-9, "mounted at the start");
+    close(map(&mut t, (0.0, 0.0)).1, SIDE, 1e-9, "the slide waits");
 
-    laid.pump_for(Duration::ZERO);
-    laid.pump_for(ms(50));
-    close(opacity(&laid), 0.5, 0.05, "halfway through the fade");
+    t.pump_for(ms(50));
+    close(opacity(&mut t), 0.5, 0.05, "halfway through the fade");
     close(
-        map(&laid, (0.0, 0.0)).1,
+        map(&mut t, (0.0, 0.0)).1,
         SIDE,
         1e-9,
         "the slide still waits",
     );
 
-    laid.pump_for(ms(100));
-    close(opacity(&laid), 1.0, 1e-9, "the fade is done");
+    t.pump_for(ms(100));
+    close(opacity(&mut t), 1.0, 1e-9, "the fade is done");
     close(
-        map(&laid, (0.0, 0.0)).1,
+        map(&mut t, (0.0, 0.0)).1,
         SIDE / 2.0,
         2.0,
         "halfway through the slide",
     );
 
-    laid.pump_for(ms(100));
-    close(map(&laid, (0.0, 0.0)).1, 0.0, 1e-9, "the slide is done");
+    t.pump_for(ms(100));
+    close(map(&mut t, (0.0, 0.0)).1, 0.0, 1e-9, "the slide is done");
 }
 
 /// `OnChange` replays from the start for a new value, and only then.
 pub(crate) fn on_change_replays_only_for_a_new_value() {
-    let registry = Vsync::new();
     let tree = |value| {
-        VsyncScope::new(
-            registry.clone(),
-            Animate::new(linear(100).fade_in(), child()).trigger(Trigger::OnChange(value)),
-        )
+        shown(Animate::new(linear(100).fade_in(), child()).trigger(Trigger::OnChange(value)))
     };
-    let mut laid = lay_out_animated(tree(1), loose(400.0), registry.clone());
-    laid.pump_for(Duration::ZERO);
-    laid.pump_for(ms(200));
-    close(opacity(&laid), 1.0, 1e-9, "the mount run finished");
+    let mut t = Tester::mount(tree(1));
+    t.pump_for(ms(200));
+    close(opacity(&mut t), 1.0, 1e-9, "the mount run finished");
 
-    laid.pump_widget(tree(1));
-    laid.pump_for(ms(20));
-    close(opacity(&laid), 1.0, 1e-9, "the same value does not replay");
+    t.replace_root(tree(1));
+    t.pump_for(ms(20));
+    close(opacity(&mut t), 1.0, 1e-9, "the same value does not replay");
 
-    laid.pump_widget(tree(2));
+    t.replace_root(tree(2));
     close(
-        opacity(&laid),
+        opacity(&mut t),
         0.0,
         1e-9,
         "a new value restarts at the start",
     );
-    laid.pump_for(Duration::ZERO);
-    laid.pump_for(ms(50));
-    close(opacity(&laid), 0.5, 0.05, "and plays again");
+    t.pump();
+    t.pump_for(ms(50));
+    close(opacity(&mut t), 0.5, 0.05, "and plays again");
 }
 
 /// A target reached mid-run reverses from the displayed pose along the same
 /// side of an asymmetric transition; from rest, each direction plays its side.
 pub(crate) fn target_reverses_mid_flight_without_a_jump() {
-    let registry = Vsync::new();
     let transition = Transition::asymmetric(Transition::fade(), Transition::scale_in(0.5))
         .duration(ms(100))
         .curve(curves::LINEAR);
     let tree = |position| {
-        VsyncScope::new(
-            registry.clone(),
-            Animate::transition(transition.clone(), child()).trigger(Trigger::Target(position)),
-        )
+        shown(Animate::transition(transition.clone(), child()).trigger(Trigger::Target(position)))
     };
-    let scale = |laid: &LaidOut| {
-        let (a, b) = (map(laid, (0.0, 0.0)), map(laid, (SIDE, 0.0)));
+    let scale = |t: &mut Tester| {
+        let (a, b) = (map(t, (0.0, 0.0)), map(t, (SIDE, 0.0)));
         (b.0 - a.0) / SIDE
     };
-    let mut laid = lay_out_animated(tree(0.0), loose(400.0), registry.clone());
-    close(opacity(&laid), 0.0, 1e-9, "hidden at rest");
+    let mut t = Tester::mount(tree(0.0));
+    close(opacity(&mut t), 0.0, 1e-9, "hidden at rest");
 
-    laid.pump_widget(tree(1.0));
-    laid.pump_for(Duration::ZERO);
-    laid.pump_for(ms(50));
-    let seam = opacity(&laid);
+    t.replace_root(tree(1.0));
+    t.pump();
+    t.pump_for(ms(50));
+    let seam = opacity(&mut t);
     assert!(seam > 0.2 && seam < 0.8, "entering: {seam}");
-    close(scale(&laid), 1.0, 1e-9, "the entry does not scale");
+    close(scale(&mut t), 1.0, 1e-9, "the entry does not scale");
 
-    laid.pump_widget(tree(0.0));
-    laid.pump_for(Duration::ZERO);
+    t.replace_root(tree(0.0));
     close(
-        opacity(&laid),
+        opacity(&mut t),
         seam,
         1e-9,
         "the reversal starts at the seam",
     );
     close(
-        scale(&laid),
+        scale(&mut t),
         1.0,
         1e-9,
         "the reversal keeps the entry's effects",
     );
-    laid.pump_for(ms(5));
-    let next = opacity(&laid);
+    t.pump_for(ms(5));
+    let next = opacity(&mut t);
     assert!(
         next <= seam && seam - next < 0.1,
         "moving back continuously: {seam} -> {next}"
     );
-    laid.pump_for(ms(200));
-    close(opacity(&laid), 0.0, 1e-9, "back to hidden");
+    t.pump_for(ms(200));
+    close(opacity(&mut t), 0.0, 1e-9, "back to hidden");
 
-    laid.pump_widget(tree(1.0));
-    laid.pump_for(Duration::ZERO);
-    laid.pump_for(ms(200));
-    close(opacity(&laid), 1.0, 1e-9, "shown");
-    laid.pump_widget(tree(0.0));
-    laid.pump_for(Duration::ZERO);
-    laid.pump_for(ms(50));
-    close(opacity(&laid), 1.0, 1e-9, "the exit does not fade");
-    let exiting = scale(&laid);
+    t.replace_root(tree(1.0));
+    t.pump();
+    t.pump_for(ms(200));
+    close(opacity(&mut t), 1.0, 1e-9, "shown");
+    t.replace_root(tree(0.0));
+    t.pump();
+    t.pump_for(ms(50));
+    close(opacity(&mut t), 1.0, 1e-9, "the exit does not fade");
+    let exiting = scale(&mut t);
     assert!(
         exiting > 0.55 && exiting < 0.95,
         "the exit scales: {exiting}"
@@ -353,7 +366,6 @@ pub(crate) fn target_reverses_mid_flight_without_a_jump() {
 
 /// The same effects staggered by index start one step apart.
 pub(crate) fn staggered_effects_start_one_step_apart() {
-    let registry = Vsync::new();
     let stagger = Stagger::new(ms(100), StaggerOrigin::First);
     let children: Vec<BoxedView> = (0..3)
         .map(|index| {
@@ -362,15 +374,9 @@ pub(crate) fn staggered_effects_start_one_step_apart() {
                 .boxed()
         })
         .collect();
-    let mut laid = mount(&registry, Column::new(children));
-    laid.pump_for(Duration::ZERO);
-    laid.pump_for(ms(150));
-    let column = laid.current_root();
-    let alphas: Vec<f64> = laid
-        .children(column)
-        .into_iter()
-        .map(|fade| laid.opacity(fade))
-        .collect();
+    let mut t = mount(Column::new(children));
+    t.pump_for(ms(150));
+    let alphas: Vec<f64> = fades(&mut t).into_iter().map(|(_, alpha)| alpha).collect();
     close(alphas[0], 1.0, 1e-9, "the first finished");
     close(alphas[1], 0.5, 0.05, "the second is halfway");
     close(alphas[2], 0.0, 1e-9, "the third has not started");
@@ -378,19 +384,17 @@ pub(crate) fn staggered_effects_start_one_step_apart() {
 
 /// A caller's controller is the progress itself.
 pub(crate) fn a_controller_trigger_follows_its_animation() {
-    let registry = Vsync::new();
     let controller = AnimationController::builder(ms(100)).build();
     let progress: Rc<dyn Animation<f64>> = Rc::new(controller.clone());
-    let mut laid = mount(
-        &registry,
+    let mut t = mount(
         child()
             .animate(linear(100).fade_in())
             .trigger(Trigger::Controller(progress)),
     );
-    close(opacity(&laid), 0.0, 1e-9, "at the controller's start");
+    close(opacity(&mut t), 0.0, 1e-9, "at the controller's start");
     controller.set_value(0.25).expect("no build is running");
-    laid.pump_for(Duration::ZERO);
-    close(opacity(&laid), 0.25, 1e-9, "at the controller's value");
+    t.pump();
+    close(opacity(&mut t), 0.25, 1e-9, "at the controller's value");
 }
 
 /// Under reduced motion a mounting effect paints its end on the first frame;
@@ -400,9 +404,8 @@ pub(crate) fn reduced_motion_paints_the_end_on_the_first_frame() {
         (MotionOverride::Full, 0.0, SIDE),
         (MotionOverride::Reduce, 1.0, 0.0),
     ] {
-        let registry = Vsync::new();
-        let tree = |shown: bool| -> BoxedView {
-            let content = if shown {
+        let tree = |animated: bool| -> Constrain {
+            let content = if animated {
                 child()
                     .animate(
                         Effects::new()
@@ -414,15 +417,20 @@ pub(crate) fn reduced_motion_paints_the_end_on_the_first_frame() {
             } else {
                 child().boxed()
             };
-            VsyncScope::new(registry.clone(), content).boxed()
+            shown(content)
         };
-        let mut laid = lay_out_animated(tree(false), loose(400.0), registry.clone());
-        laid.set_motion_override(policy);
-        laid.pump_widget(tree(true));
-        laid.pump_for(Duration::ZERO);
-        close(opacity(&laid), alpha, 1e-6, &format!("{policy:?}: opacity"));
+        let mut t = Tester::mount(tree(false));
+        t.platform().set_motion(policy);
+        t.replace_root(tree(true));
+        t.pump();
         close(
-            map(&laid, (0.0, 0.0)).1,
+            opacity(&mut t),
+            alpha,
+            1e-6,
+            &format!("{policy:?}: opacity"),
+        );
+        close(
+            map(&mut t, (0.0, 0.0)).1,
             dy,
             1e-3,
             &format!("{policy:?}: slide"),
@@ -461,15 +469,11 @@ pub(crate) fn extreme_scales_compose_without_overflow() {
         ("a huge start rests exactly", &[f64::MAX], 1.0, 1.0),
     ];
     for (name, scales, position, expected) in rows {
-        let registry = Vsync::new();
         let effects = scales
             .iter()
             .fold(linear(100), |effects, &from| effects.effect(scale(from)));
-        let laid = mount(
-            &registry,
-            Animate::new(effects, child()).trigger(Trigger::Target(position)),
-        );
-        let (left, right) = (map(&laid, (0.0, 0.0)), map(&laid, (SIDE, 0.0)));
+        let mut t = mount(Animate::new(effects, child()).trigger(Trigger::Target(position)));
+        let (left, right) = (map(&mut t, (0.0, 0.0)), map(&mut t, (SIDE, 0.0)));
         close((right.0 - left.0) / SIDE, expected, 1e-9, name);
     }
 }
@@ -477,11 +481,9 @@ pub(crate) fn extreme_scales_compose_without_overflow() {
 /// Handing progress to a caller's controller stops the owned run, so the
 /// presentation stops requesting frames for it.
 pub(crate) fn adopting_a_controller_stops_the_owned_run() {
-    let registry = Vsync::new();
     let idle: Rc<dyn Animation<f64>> = Rc::new(AnimationController::builder(ms(100)).build());
     let tree = |trigger| {
-        VsyncScope::new(
-            registry.clone(),
+        shown(
             Animate::new(
                 Effects::new().duration(Duration::from_secs(10)).fade_in(),
                 child(),
@@ -489,14 +491,16 @@ pub(crate) fn adopting_a_controller_stops_the_owned_run() {
             .trigger(trigger),
         )
     };
-    let mut laid = lay_out_animated(tree(Trigger::OnMount), loose(400.0), registry.clone());
-    laid.pump_for(Duration::ZERO);
-    laid.pump_for(ms(20));
-    assert!(registry.has_running(), "the mount run is playing");
-    laid.pump_widget(tree(Trigger::Controller(Rc::clone(&idle))));
-    laid.pump_for(ms(20));
+    let mut t = Tester::mount(tree(Trigger::OnMount));
+    t.pump_for(ms(20));
     assert!(
-        !registry.has_running(),
+        t.freeze_at(Duration::ZERO).ticking(),
+        "the mount run is playing"
+    );
+    t.replace_root(tree(Trigger::Controller(Rc::clone(&idle))));
+    t.pump_for(ms(20));
+    assert!(
+        !t.freeze_at(Duration::ZERO).ticking(),
         "no seat keeps running once the controller drives progress"
     );
 }
@@ -548,37 +552,30 @@ impl Animation<f64> for RemovalPanics {
 /// controller still completes the handoff: the owned run takes over from the
 /// controller's value.
 pub(crate) fn a_panicking_controller_release_still_hands_progress_back() {
-    let registry = Vsync::new();
     let inner = AnimationController::builder(ms(100)).build();
     inner.set_value(0.5).expect("no build is running");
     let controller: Rc<dyn Animation<f64>> = Rc::new(RemovalPanics {
         inner,
         anchor: Rc::new(()),
     });
-    let tree = |trigger| {
-        VsyncScope::new(
-            registry.clone(),
-            Animate::new(linear(100).fade_in(), child()).trigger(trigger),
-        )
-    };
-    let mut laid = lay_out_animated(
-        tree(Trigger::Controller(controller)),
-        loose(400.0),
-        registry.clone(),
-    );
-    close(opacity(&laid), 0.5, 1e-9, "at the controller's value");
+    let tree = |trigger| shown(Animate::new(linear(100).fade_in(), child()).trigger(trigger));
+    let mut t = Tester::mount(tree(Trigger::Controller(controller)));
+    close(opacity(&mut t), 0.5, 1e-9, "at the controller's value");
     // The lifecycle boundary contains the removal panic; the identical
     // rebuild after it changes nothing.
-    laid.pump_widget(tree(Trigger::Target(1.0)));
-    laid.pump_widget(tree(Trigger::Target(1.0)));
-    laid.pump_for(Duration::ZERO);
-    laid.pump_for(ms(200));
-    close(opacity(&laid), 1.0, 1e-9, "the owned run took over");
+    t.replace_root(tree(Trigger::Target(1.0)));
+    t.replace_root(tree(Trigger::Target(1.0)));
+    t.pump();
+    t.pump_for(ms(200));
+    close(opacity(&mut t), 1.0, 1e-9, "the owned run took over");
 }
 
 /// The side of the switcher's second child, a coloured box of a different
 /// type than the first, so swapping them starts a transition.
 const SMALL: f64 = SIDE / 2.0;
+
+/// The name of the switcher's second child.
+const SECOND: &str = "second";
 
 fn first() -> BoxedView {
     child().boxed()
@@ -586,45 +583,56 @@ fn first() -> BoxedView {
 
 fn second() -> BoxedView {
     ColoredBox::new(Color::rgb(10, 20, 30))
-        .child(SizedBox::new(SMALL, SMALL))
+        .child(probe(SECOND, SizedBox::new(SMALL, SMALL)))
         .boxed()
 }
 
 /// A switcher whose own duration is far longer than any transition here, so
 /// a run that settles in time follows the transition's duration.
-fn switcher(registry: &Vsync, transition: &Transition, shown: BoxedView) -> VsyncScope {
-    VsyncScope::new(
-        registry.clone(),
+fn switcher(transition: &Transition, child: BoxedView) -> Constrain {
+    shown(
         AnimatedSwitcher::new(Duration::from_secs(10))
             .transition(transition.clone())
-            .child(shown),
+            .child(child),
     )
 }
 
-/// The fade stage of each switcher entry showing a child of `side`.
-fn entries_of(laid: &LaidOut, side: f64) -> Vec<RenderId> {
-    laid.find_all_by_render_type("RenderAnimatedOpacity")
+/// The fade stage of each switcher entry showing a child of `side`, with its opacity.
+fn entries_of(t: &mut Tester, side: f64) -> Vec<(RenderGeometry, f64)> {
+    fades(t)
         .into_iter()
-        .filter(|&fade| {
-            let mut leaf = fade;
-            while !laid.children(leaf).is_empty() {
-                leaf = laid.only_child(leaf);
-            }
-            (laid.size(leaf).width - side).abs() < 1e-9
+        .filter(|(fade, _)| {
+            fade.size
+                .is_some_and(|size| (size.width - side).abs() < 1e-9)
         })
         .collect()
 }
 
-/// The single entry showing a child of `side`: its opacity and scale.
-fn entry_pose(laid: &LaidOut, side: f64) -> (f64, f64) {
-    let fades = entries_of(laid, side);
-    assert_eq!(fades.len(), 1, "one entry shows the {side} child");
-    let fade = fades[0];
-    let (a, b) = (
-        map_from(laid, fade, (0.0, 0.0)),
-        map_from(laid, fade, (side, 0.0)),
-    );
-    (laid.opacity(fade), (b.0 - a.0) / side)
+/// The single entry showing a child of `side`: its fade's matrix into the window and opacity,
+/// and the child's matrix into the window.
+fn entry(t: &mut Tester, side: f64) -> (Matrix4, f64, Matrix4) {
+    let fades = entries_of(t, side);
+    let [(fade, opacity)] = fades.as_slice() else {
+        panic!("one entry shows the {side} child, found {}", fades.len());
+    };
+    let name = if side == SIDE { CHILD } else { SECOND };
+    let fade = fade.to_window.expect("the entry is laid out");
+    (fade, *opacity, to_window(t, name))
+}
+
+/// The single entry showing a child of `side`: its opacity, and the child's scale in the
+/// fade's space.
+fn entry_pose(t: &mut Tester, side: f64) -> (f64, f64) {
+    let (fade, opacity, child) = entry(t, side);
+    let width =
+        |matrix: Matrix4| matrix.transform_point(side, 0.0).0 - matrix.transform_point(0.0, 0.0).0;
+    (opacity, width(child) / width(fade))
+}
+
+/// How far the child of the entry showing `side` stands below its fade's origin.
+fn entry_dy(t: &mut Tester, side: f64) -> f64 {
+    let (fade, _, child) = entry(t, side);
+    child.transform_point(0.0, 0.0).1 - fade.transform_point(0.0, 0.0).1
 }
 
 /// Enter fades, exit scales: the asymmetric transition shows which side plays.
@@ -638,35 +646,30 @@ fn fade_in_scale_out() -> Transition {
 /// exit on the outgoing one, over the transition's duration rather than the
 /// switcher's, and drops the outgoing child once the exit settles.
 pub(crate) fn a_switcher_plays_its_transition_on_both_sides() {
-    let registry = Vsync::new();
     let transition = fade_in_scale_out();
-    let mut laid = lay_out_animated(
-        switcher(&registry, &transition, first()),
-        loose(400.0),
-        registry.clone(),
-    );
+    let mut t = Tester::mount(switcher(&transition, first()));
     close(
-        entry_pose(&laid, SIDE).0,
+        entry_pose(&mut t, SIDE).0,
         1.0,
         1e-9,
         "the first child rests shown",
     );
 
-    laid.pump_widget(switcher(&registry, &transition, second()));
-    laid.pump_for(Duration::ZERO);
-    laid.pump_for(ms(50));
-    let (alpha, scale) = entry_pose(&laid, SMALL);
+    t.replace_root(switcher(&transition, second()));
+    t.pump();
+    t.pump_for(ms(50));
+    let (alpha, scale) = entry_pose(&mut t, SMALL);
     close(alpha, 0.5, 0.1, "the incoming child fades in");
     close(scale, 1.0, 1e-9, "the entry does not scale");
-    let (alpha, scale) = entry_pose(&laid, SIDE);
+    let (alpha, scale) = entry_pose(&mut t, SIDE);
     close(alpha, 1.0, 1e-9, "the exit does not fade");
     close(scale, 0.75, 0.05, "the outgoing child scales out");
 
-    laid.pump_for(ms(100));
-    laid.pump_for(Duration::ZERO);
-    assert!(entries_of(&laid, SIDE).is_empty(), "the exit has settled");
+    t.pump_for(ms(100));
+    t.pump();
+    assert!(entries_of(&mut t, SIDE).is_empty(), "the exit has settled");
     close(
-        entry_pose(&laid, SMALL).0,
+        entry_pose(&mut t, SMALL).0,
         1.0,
         1e-9,
         "the entry has settled",
@@ -677,38 +680,32 @@ pub(crate) fn a_switcher_plays_its_transition_on_both_sides() {
 /// from the pose it reached, along the exit's effects, instead of a fresh
 /// entry fading in beside it.
 pub(crate) fn switching_back_mid_exit_reverses_from_current_progress() {
-    let registry = Vsync::new();
     let transition = fade_in_scale_out();
-    let mut laid = lay_out_animated(
-        switcher(&registry, &transition, first()),
-        loose(400.0),
-        registry.clone(),
-    );
-    laid.pump_widget(switcher(&registry, &transition, second()));
-    laid.pump_for(Duration::ZERO);
-    laid.pump_for(ms(50));
-    let (_, seam) = entry_pose(&laid, SIDE);
+    let mut t = Tester::mount(switcher(&transition, first()));
+    t.replace_root(switcher(&transition, second()));
+    t.pump();
+    t.pump_for(ms(50));
+    let (_, seam) = entry_pose(&mut t, SIDE);
     assert!(seam > 0.6 && seam < 0.9, "mid-exit: {seam}");
 
-    laid.pump_widget(switcher(&registry, &transition, first()));
-    laid.pump_for(Duration::ZERO);
-    let (alpha, scale) = entry_pose(&laid, SIDE);
+    t.replace_root(switcher(&transition, first()));
+    let (alpha, scale) = entry_pose(&mut t, SIDE);
     close(alpha, 1.0, 1e-9, "the returning child does not fade in");
     close(scale, seam, 1e-9, "the reversal starts at the seam");
-    laid.pump_for(ms(5));
-    let (_, next) = entry_pose(&laid, SIDE);
+    t.pump_for(ms(5));
+    let (_, next) = entry_pose(&mut t, SIDE);
     assert!(
         next >= seam && next - seam < 0.05,
         "growing back continuously: {seam} -> {next}"
     );
 
-    laid.pump_for(ms(200));
-    laid.pump_for(Duration::ZERO);
-    let (alpha, scale) = entry_pose(&laid, SIDE);
+    t.pump_for(ms(200));
+    t.pump();
+    let (alpha, scale) = entry_pose(&mut t, SIDE);
     close(alpha, 1.0, 1e-9, "shown");
     close(scale, 1.0, 1e-9, "back at full size");
     assert!(
-        entries_of(&laid, SMALL).is_empty(),
+        entries_of(&mut t, SMALL).is_empty(),
         "the interrupted entry has left"
     );
 }
@@ -721,31 +718,24 @@ pub(crate) fn reduced_motion_switches_at_once() {
         (MotionOverride::Full, 0.0, SMALL, 1),
         (MotionOverride::Reduce, 1.0, 0.0, 0),
     ] {
-        let registry = Vsync::new();
-        let mut laid = lay_out_animated(
-            switcher(&registry, &transition, first()),
-            loose(400.0),
-            registry.clone(),
-        );
-        laid.set_motion_override(policy);
-        laid.pump_widget(switcher(&registry, &transition, second()));
-        laid.pump_for(Duration::ZERO);
-        laid.pump_for(Duration::ZERO);
+        let mut t = Tester::mount(switcher(&transition, first()));
+        t.platform().set_motion(policy);
+        t.replace_root(switcher(&transition, second()));
+        t.pump();
         close(
-            entry_pose(&laid, SMALL).0,
+            entry_pose(&mut t, SMALL).0,
             alpha,
             1e-6,
             &format!("{policy:?}: the incoming child"),
         );
-        let incoming = entries_of(&laid, SMALL)[0];
         close(
-            map_from(&laid, incoming, (0.0, 0.0)).1,
+            entry_dy(&mut t, SMALL),
             dy,
             1e-6,
             &format!("{policy:?}: the incoming slide"),
         );
         assert_eq!(
-            entries_of(&laid, SIDE).len(),
+            entries_of(&mut t, SIDE).len(),
             remaining,
             "{policy:?}: the outgoing child"
         );
@@ -759,10 +749,11 @@ pub(crate) fn reduced_motion_switches_at_once() {
 type Fill = (Color, Option<(Offset, Offset)>);
 
 /// Every rounded rectangle painted in the last frame, in paint order.
-fn skeleton_fills(laid: &LaidOut) -> Vec<Fill> {
-    laid.draw_ops()
+fn skeleton_fills(t: &mut Tester) -> Vec<Fill> {
+    t.frame()
+        .draw_list()
         .into_iter()
-        .filter_map(|command| match command.op {
+        .filter_map(|command| match &command.op {
             DrawOp::RRect { paint, .. } => Some((
                 paint.color,
                 match &paint.shader {
@@ -790,13 +781,11 @@ fn two_skeletons() -> Row {
 /// frame, and the band moves with the phase. Quarter periods keep every
 /// coordinate exact in `f64`.
 pub(crate) fn skeletons_share_one_band() {
-    let registry = Vsync::new();
-    let mut laid = mount(&registry, Shimmer::new(two_skeletons()));
-    laid.pump_for(Duration::ZERO);
+    let mut t = mount(Shimmer::new(two_skeletons()));
     let mut previous = None;
     for _ in 0..3 {
-        laid.pump_for(ms(375));
-        let fills = skeleton_fills(&laid);
+        t.pump_for(ms(375));
+        let fills = skeleton_fills(&mut t);
         assert_eq!(fills.len(), 2, "{fills:?}");
         let first = fills[0].1.expect("the first skeleton shimmers");
         let second = fills[1].1.expect("the second skeleton shimmers");
@@ -811,27 +800,25 @@ pub(crate) fn skeletons_share_one_band() {
 /// of the 400 px shimmer) leads at 0.5 × 560 − 160 = 120 px, and a whole
 /// period later it is back where it started.
 pub(crate) fn a_shimmer_sweeps_once_per_default_period() {
-    let registry = Vsync::new();
-    let mut laid = mount(&registry, Shimmer::new(two_skeletons()));
-    laid.pump_for(Duration::ZERO);
-    let lead = |laid: &LaidOut| skeleton_fills(laid)[0].1.expect("shimmering").0.dx;
+    let mut t = mount(Shimmer::new(two_skeletons()));
+    let lead = |t: &mut Tester| skeleton_fills(t)[0].1.expect("shimmering").0.dx;
     close(
-        lead(&laid),
+        lead(&mut t),
         -160.0,
         1e-9,
         "the band starts before the leading edge",
     );
-    laid.pump_for(ms(750));
-    close(lead(&laid), 120.0, 1e-9, "half a period");
-    laid.pump_for(ms(750));
-    close(lead(&laid), -160.0, 1e-9, "a whole period");
+    t.pump_for(ms(750));
+    close(lead(&mut t), 120.0, 1e-9, "half a period");
+    t.pump_for(ms(750));
+    close(lead(&mut t), -160.0, 1e-9, "a whole period");
 }
 
 /// Pumps two frames and checks every skeleton painted flat both times.
-fn assert_flat(laid: &mut LaidOut, what: &str) {
+fn assert_flat(t: &mut Tester, what: &str) {
     for _ in 0..2 {
-        laid.pump_for(ms(300));
-        let fills = skeleton_fills(laid);
+        t.pump_for(ms(300));
+        let fills = skeleton_fills(t);
         assert_eq!(fills.len(), 2, "{what}: {fills:?}");
         assert!(
             fills.iter().all(|(_, gradient)| gradient.is_none()),
@@ -841,55 +828,39 @@ fn assert_flat(laid: &mut LaidOut, what: &str) {
 }
 
 fn flat_under_reduced_motion() {
-    let registry = Vsync::new();
-    let mut laid = mount(&registry, SizedBox::shrink());
-    laid.set_motion_override(MotionOverride::Reduce);
-    laid.pump_widget(VsyncScope::new(registry, Shimmer::new(two_skeletons())));
-    laid.pump_for(Duration::ZERO);
-    assert_flat(&mut laid, "reduced motion");
+    let mut t = mount(SizedBox::shrink());
+    t.platform().set_motion(MotionOverride::Reduce);
+    t.replace_root(shown(Shimmer::new(two_skeletons())));
+    assert_flat(&mut t, "reduced motion");
 }
 
 fn flat_once_motion_is_reduced_mid_sweep() {
-    let registry = Vsync::new();
-    let mut laid = mount(&registry, Shimmer::new(two_skeletons()));
-    laid.set_motion_override(MotionOverride::Full);
-    laid.pump_for(Duration::ZERO);
-    laid.pump_for(ms(300));
-    assert!(skeleton_fills(&laid)[0].1.is_some(), "full motion sweeps");
-    laid.set_motion_override(MotionOverride::Reduce);
-    laid.pump_for(Duration::ZERO);
-    assert_flat(&mut laid, "reduced while running");
+    let mut t = mount(Shimmer::new(two_skeletons()));
+    t.platform().set_motion(MotionOverride::Full);
+    t.pump_for(ms(300));
+    assert!(skeleton_fills(&mut t)[0].1.is_some(), "full motion sweeps");
+    t.platform().set_motion(MotionOverride::Reduce);
+    t.pump();
+    assert_flat(&mut t, "reduced while running");
 }
 
 fn flat_when_disabled() {
-    let registry = Vsync::new();
-    let mut laid = mount(&registry, Shimmer::new(two_skeletons()).enabled(false));
-    laid.pump_for(Duration::ZERO);
-    assert_flat(&mut laid, "enabled(false)");
+    let mut t = mount(Shimmer::new(two_skeletons()).enabled(false));
+    assert_flat(&mut t, "enabled(false)");
     assert!(
-        !registry.has_running(),
+        !t.freeze_at(Duration::ZERO).ticking(),
         "a disabled shimmer asks for no frames"
     );
 }
 
 fn flat_under_a_disabled_ticker_mode() {
-    let registry = Vsync::new();
-    let mut laid = mount(
-        &registry,
-        TickerMode::new(Shimmer::new(two_skeletons())).enabled(false),
-    );
-    laid.pump_for(Duration::ZERO);
-    assert_flat(&mut laid, "disabled ticker mode");
+    let mut t = mount(TickerMode::new(Shimmer::new(two_skeletons())).enabled(false));
+    assert_flat(&mut t, "disabled ticker mode");
 }
 
 fn flat_without_a_clock() {
-    let registry = Vsync::new();
-    let mut laid = mount(
-        &registry,
-        VsyncScope::detached(Shimmer::new(two_skeletons())),
-    );
-    laid.pump_for(Duration::ZERO);
-    assert_flat(&mut laid, "no clock");
+    let mut t = mount(VsyncScope::detached(Shimmer::new(two_skeletons())));
+    assert_flat(&mut t, "no clock");
 }
 
 /// A shimmer that holds still paints every skeleton in its flat base
@@ -911,20 +882,17 @@ pub(crate) fn a_still_shimmer_paints_skeletons_flat() {
 /// Assistive technology hears one loading indicator for the whole
 /// placeholder region and none of the placeholders inside it.
 pub(crate) fn a_shimmer_announces_one_loading_region() {
-    let registry = Vsync::new();
-    let mut laid = mount(
-        &registry,
+    let mut t = mount(
         Shimmer::new(Column::new((Text::new("Inbox"), Skeleton::text(2)))).label("Loading mail"),
     );
-    laid.enable_semantics();
-    laid.tick();
-    let tree = laid.a11y_tree().expect("semantics enabled");
-    let region = tree
-        .find_by_label("Loading mail")
-        .expect("the shimmer announces the loading region");
-    assert_eq!(region.role(), Role::ProgressIndicator);
+    let region = t.read(&find::role(WireRole::ProgressIndicator));
+    assert_eq!(
+        region.name.as_deref(),
+        Some("Loading mail"),
+        "the shimmer announces the loading region"
+    );
     assert!(
-        tree.find_by_label("Inbox").is_err(),
+        t.find_all(&find::text("Inbox").all()).is_empty(),
         "placeholder content is not announced"
     );
 }
@@ -932,55 +900,48 @@ pub(crate) fn a_shimmer_announces_one_loading_region() {
 /// The shimmer effect sweeps a shader mask over arbitrary content once:
 /// masked mid-sweep, unmasked before and after.
 pub(crate) fn a_shimmer_effect_masks_the_child_mid_sweep() {
-    let registry = Vsync::new();
-    let mut laid = mount(
-        &registry,
-        Animate::new(linear(100).shimmer(ShimmerBand::new(Color::WHITE)), child()),
-    );
-    let masked = |laid: &LaidOut| laid.layer_kinds().contains(&"ShaderMask");
-    laid.pump_for(Duration::ZERO);
-    assert!(!masked(&laid), "the band starts off the child");
-    laid.pump_for(ms(50));
-    assert!(masked(&laid), "{:?}", laid.layer_kinds());
-    laid.pump_for(ms(60));
-    assert!(!masked(&laid), "the band rests past the child");
+    let mut t = mount(Animate::new(
+        linear(100).shimmer(ShimmerBand::new(Color::WHITE)),
+        child(),
+    ));
+    let masked = |t: &mut Tester| t.frame().layers().kinds().any(|kind| kind == "ShaderMask");
+    assert!(!masked(&mut t), "the band starts off the child");
+    t.pump_for(ms(50));
+    assert!(masked(&mut t), "{:?}", t.frame().layers());
+    t.pump_for(ms(60));
+    assert!(!masked(&mut t), "the band rests past the child");
 }
 /// A non-finite effect value is the identity; its siblings still apply.
 pub(crate) fn a_non_finite_effect_leaves_its_siblings_applied() {
-    let registry = Vsync::new();
     let effects = linear(100)
         .effect(Effect::Fade { from: 0.5, to: 1.0 })
         .slide(TranslationFraction::new(f64::INFINITY, 0.0))
         .slide_y(0.5);
-    let laid = mount(
-        &registry,
-        Animate::new(effects, child()).trigger(Trigger::Target(0.0)),
-    );
-    close(opacity(&laid), 0.5, 1e-9, "the fade applies");
-    let origin = map(&laid, (0.0, 0.0));
+    let mut t = mount(Animate::new(effects, child()).trigger(Trigger::Target(0.0)));
+    close(opacity(&mut t), 0.5, 1e-9, "the fade applies");
+    let origin = map(&mut t, (0.0, 0.0));
     close(origin.0, 0.0, 1e-9, "the infinite slide is left out");
     close(origin.1, SIDE / 2.0, 1e-9, "the finite slide applies");
 }
 
 /// A transition with no effect settles at once and drives no frames.
 pub(crate) fn replacing_a_running_transition_with_none_stops_frames() {
-    let registry = Vsync::new();
     let tree = |transition: Transition, position| {
-        VsyncScope::new(
-            registry.clone(),
-            Animate::transition(transition, child()).trigger(Trigger::Target(position)),
-        )
+        shown(Animate::transition(transition, child()).trigger(Trigger::Target(position)))
     };
     let slow = || Transition::fade().duration(Duration::from_secs(10));
-    let mut laid = lay_out_animated(tree(slow(), 0.0), loose(400.0), registry.clone());
-    laid.pump_widget(tree(slow(), 1.0));
-    laid.pump_for(Duration::ZERO);
-    laid.pump_for(ms(20));
-    assert!(registry.has_running(), "the entry is playing");
-    laid.pump_widget(tree(Transition::none(), 1.0));
-    laid.pump_for(ms(20));
+    let mut t = Tester::mount(tree(slow(), 0.0));
+    t.replace_root(tree(slow(), 1.0));
+    t.pump();
+    t.pump_for(ms(20));
     assert!(
-        !registry.has_running(),
+        t.freeze_at(Duration::ZERO).ticking(),
+        "the entry is playing"
+    );
+    t.replace_root(tree(Transition::none(), 1.0));
+    t.pump_for(ms(20));
+    assert!(
+        !t.freeze_at(Duration::ZERO).ticking(),
         "an empty transition settles the run in flight"
     );
 }
@@ -988,7 +949,6 @@ pub(crate) fn replacing_a_running_transition_with_none_stops_frames() {
 /// Scales about a corner whose intermediate offset overflows `f64` still
 /// compose to the representable translation the last tiny scale brings back.
 pub(crate) fn a_scaled_alignment_offset_survives_intermediate_overflow() {
-    let registry = Vsync::new();
     let scale = |from| Effect::Scale {
         from,
         alignment: Alignment::BOTTOM_RIGHT,
@@ -996,16 +956,13 @@ pub(crate) fn a_scaled_alignment_offset_survives_intermediate_overflow() {
     let effects = [1e200, 1e200, 1e-300]
         .into_iter()
         .fold(linear(100), |effects, from| effects.effect(scale(from)));
-    let laid = mount(
-        &registry,
-        Animate::new(effects, child()).trigger(Trigger::Target(0.0)),
-    );
+    let mut t = mount(Animate::new(effects, child()).trigger(Trigger::Target(0.0)));
     // Σ (1 − sᵢ)·½·Π_{j>i} sⱼ, each term evaluated in a representable order.
     let offset = (1.0 - 1e200) * 0.5 * (1e200 * 1e-300)
         + (1.0 - 1e200) * 0.5 * 1e-300
         + (1.0 - 1e-300) * 0.5;
     let expected = SIDE / 2.0 + SIDE * offset;
-    let centre = map(&laid, (SIDE / 2.0, SIDE / 2.0)).0;
+    let centre = map(&mut t, (SIDE / 2.0, SIDE / 2.0)).0;
     assert!(
         ((centre - expected) / expected).abs() < 1e-9,
         "the centre moves with the corner-anchored scales: expected {expected}, got {centre}"
@@ -1015,7 +972,6 @@ pub(crate) fn a_scaled_alignment_offset_survives_intermediate_overflow() {
 /// A subnormal alignment is still non-centre: halving it must not underflow
 /// before later scales multiply it back into a visible translation.
 pub(crate) fn a_subnormal_alignment_is_not_treated_as_centre() {
-    let registry = Vsync::new();
     let corner = Effect::Scale {
         from: -1.0,
         alignment: Alignment::new(f64::from_bits(1), 0.0),
@@ -1030,12 +986,9 @@ pub(crate) fn a_subnormal_alignment_is_not_treated_as_centre() {
         .effect(corner)
         .effect(grow(1e160))
         .effect(grow(1e160));
-    let laid = mount(
-        &registry,
-        Animate::new(effects, child()).trigger(Trigger::Target(0.0)),
-    );
+    let mut t = mount(Animate::new(effects, child()).trigger(Trigger::Target(0.0)));
     let expected = SIDE * f64::from_bits(1) * 1e160 * 1e160;
-    let shifted = map(&laid, (0.0, 0.0)).0;
+    let shifted = map(&mut t, (0.0, 0.0)).0;
     close(
         shifted,
         expected,
@@ -1045,12 +998,10 @@ pub(crate) fn a_subnormal_alignment_is_not_treated_as_centre() {
 }
 
 pub(crate) fn an_empty_transition_drives_no_frames() {
-    let registry = Vsync::new();
-    let mut laid = mount(&registry, Animate::transition(Transition::none(), child()));
-    laid.pump_for(Duration::ZERO);
-    laid.pump_for(ms(20));
+    let mut t = mount(Animate::transition(Transition::none(), child()));
+    t.pump_for(ms(20));
     assert!(
-        !registry.has_running(),
+        !t.freeze_at(Duration::ZERO).ticking(),
         "nothing to animate, nothing ticking"
     );
 }
@@ -1134,24 +1085,22 @@ impl Animation<f64> for StatusByHand {
 pub(crate) fn a_side_switch_at_an_unchanged_value_repaints() {
     use flui_animation::AnimationStatus;
 
-    let registry = Vsync::new();
     let caller = Rc::new(StatusByHand {
         value: AnimationController::builder(ms(100)).build(),
         status: std::cell::Cell::new(AnimationStatus::ReverseSettled),
         observers: Rc::default(),
     });
     let transition = Transition::asymmetric(Transition::fade(), Transition::scale_in(0.5));
-    let mut laid = mount(
-        &registry,
+    let mut t = mount(
         Animate::transition(transition, child()).trigger(Trigger::Controller(
             Rc::clone(&caller) as Rc<dyn Animation<f64>>
         )),
     );
-    close(opacity(&laid), 0.0, 1e-9, "the entry starts transparent");
+    close(opacity(&mut t), 0.0, 1e-9, "the entry starts transparent");
 
     caller.set_status(AnimationStatus::Reverse);
-    laid.pump_for(Duration::ZERO);
-    close(opacity(&laid), 1.0, 1e-9, "the exit has no fade");
-    let (left, right) = (map(&laid, (0.0, 0.0)), map(&laid, (SIDE, 0.0)));
+    t.pump();
+    close(opacity(&mut t), 1.0, 1e-9, "the exit has no fade");
+    let (left, right) = (map(&mut t, (0.0, 0.0)), map(&mut t, (SIDE, 0.0)));
     close((right.0 - left.0) / SIDE, 0.5, 1e-9, "the exit scales");
 }
