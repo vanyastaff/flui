@@ -182,7 +182,7 @@ pub(crate) fn exec_on_owner<R: Send>(
 /// simply never runs and is dropped WITH ITS CAPTURES — which is exactly why
 /// `f` must be `'static` and own its state, and why a caller hands it only
 /// work that may lapse with the loop. `f` runs under the
-/// [`OnOwnerQueueGuard`] and is catch_unwind-wrapped (the GCD `exec_async`
+/// [`OnOwnerQueueGuard`] and runs inside `os_entry` (the GCD `exec_async`
 /// trampoline is `extern "C"` with no panic catch, the same hazard
 /// `exec_on_owner`'s shield exists for); a caught panic is logged here —
 /// fire-and-forget has no caller frame to resume to.
