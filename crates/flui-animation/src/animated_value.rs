@@ -71,8 +71,9 @@ struct ComponentRun<V: AnimationVector> {
     /// Borrowed mutably only to re-plan the rest, which calls no user code;
     /// a sample holds a shared borrow while it evaluates the segments.
     segments: RefCell<SmallVec<[Segment; 4]>>,
-    /// `None` for curve motion, which ignores rest distances.
-    rest: Option<RestPlan<V>>,
+    /// `None` for curve motion, which ignores rest distances, and for a
+    /// spring whose distances are all in fixed units, which no ratio moves.
+    rest: Option<Box<RestPlan<V>>>,
     goal: V,
     published: Rc<Cell<Sample<V>>>,
     staged: Cell<Sample<V>>,
@@ -620,18 +621,29 @@ impl<T: MotionValue + 'static> AnimatedValue<T> {
         );
         // The converter runs once per spring admission, outside state borrows;
         // its distances resolve at the ratio of the registry the run ticks on.
-        let rest = matches!(segment_motion.get(), MotionSpec::Spring(_)).then(|| RestPlan {
-            distances: T::rest_distances(),
-            ratio: Cell::new(self.driven.controller().device_pixel_ratio()),
-            replanned: RefCell::new(Vec::with_capacity(T::Vector::COMPONENTS)),
-        });
+        let spring_distances =
+            matches!(segment_motion.get(), MotionSpec::Spring(_)).then(T::rest_distances);
+        let ratio = self.driven.controller().device_pixel_ratio();
         // Empty for curve motion, which ignores rest distances.
-        let distances: &[RestDistance] = rest
+        let distances: &[RestDistance] = spring_distances
             .as_ref()
-            .map_or(&[], |plan| AsRef::<[RestDistance]>::as_ref(&plan.distances));
-        let ratio = rest
-            .as_ref()
-            .map_or(DevicePixelRatio::ONE, |plan| plan.ratio.get());
+            .map_or(&[], AsRef::<[RestDistance]>::as_ref);
+        // Only a distance in device pixels changes with the ratio, so only a
+        // run that has one keeps a plan to re-plan from; the plan is boxed so
+        // a curve run or a run in fixed units carries one pointer for it.
+        let rest = spring_distances
+            .filter(|distances| {
+                AsRef::<[RestDistance]>::as_ref(distances)
+                    .iter()
+                    .any(|distance| matches!(distance, RestDistance::DevicePixels(_)))
+            })
+            .map(|distances| {
+                Box::new(RestPlan {
+                    distances,
+                    ratio: Cell::new(ratio),
+                    replanned: RefCell::new(Vec::with_capacity(T::Vector::COMPONENTS)),
+                })
+            });
         let mut components = sample
             .value
             .as_ref()
