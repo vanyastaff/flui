@@ -14,7 +14,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use flui_foundation::geometry::Size;
-use flui_objects::{RenderSemanticsAnnotations, RenderTreeSliver, RosterRevision};
+use flui_objects::{RenderSemanticsAnnotations, RenderTreeSliver};
 use flui_protocol::wire::Role;
 use flui_testing::fixture::Constrain;
 use flui_testing::scenario::{Tester, find, matcher};
@@ -22,7 +22,7 @@ use flui_view::prelude::{BuildContext, LifecycleContext, StatefulView};
 use flui_view::{IntoView, ViewExt, ViewState};
 use flui_widgets::{
     CustomScrollView, ScrollController, ScrollView, SizedBox, SliverLayoutBuilder, Text,
-    TreeNodeSource, TreeRow, TreeRowExtent, TreeSliver, TreeSliverController,
+    TreeCommandError, TreeNodeSource, TreeRow, TreeRowExtent, TreeSliver, TreeSliverController,
 };
 
 /// The window every test lays its tree out in.
@@ -126,13 +126,6 @@ fn row_count(t: &mut Tester) -> usize {
         .read_all::<RenderTreeSliver, usize>(RenderTreeSliver::row_count);
     assert_eq!(counts.len(), 1, "one tree sliver");
     counts[0].1
-}
-
-/// The revision the tree's render object lays out.
-fn revision(t: &mut Tester) -> RosterRevision {
-    t.frame()
-        .read_all::<RenderTreeSliver, RosterRevision>(RenderTreeSliver::revision)[0]
-        .1
 }
 
 /// Half the default toggle duration.
@@ -438,12 +431,13 @@ impl ViewState<StatefulB> for StatefulBState {
     }
 }
 
-/// Another extent rule is another roster: the revision's roster changes and the rows take the
-/// new extent. An equal fixed extent, or the same function, keeps the roster, and a toggle asks
-/// a function only for the rows it adds.
+/// Another extent rule is another roster: the rows take the new extent and a running reveal is
+/// dropped. An equal fixed extent, or the same function, keeps the roster: a collapse halfway
+/// through stays halfway, and a function is asked only for the rows a toggle adds, never again
+/// for the rows it answered; another function is asked for every row.
 #[test]
 fn a_changed_extent_rule_starts_a_new_roster() {
-    let source = Folders::new(&["A", "B", "C"], &[("A", &["A1", "A2"])]);
+    let source = Folders::starting_expanded(&["A", "B", "C"], &[("A", &["A1", "A2"])], &["A"]);
     let controller = TreeSliverController::new();
     let with = |extent: f64| {
         scrolled(
@@ -454,33 +448,40 @@ fn a_changed_extent_rule_starts_a_new_roster() {
     };
     let mut t = Tester::mount(with(40.0));
     t.pump();
-    let first = revision(&mut t);
+    controller.collapse(&"A".to_owned()).expect("attached");
+    t.pump();
+    t.pump_for(HALF);
+    let halfway = top(&mut t, "C");
+    assert!(
+        (110.0..=130.0).contains(&halfway),
+        "precondition: C halfway up A's 80 px block, at {halfway}"
+    );
     t.replace_root(with(40.0));
     t.pump();
-    assert_eq!(
-        revision(&mut t).roster(),
-        first.roster(),
-        "an equal rule keeps the roster"
+    let kept = top(&mut t, "C");
+    assert!(
+        (kept - halfway).abs() < 10.0,
+        "an equal rule keeps the roster and its reveal: C at {kept}"
     );
     t.replace_root(with(60.0));
     t.pump();
-    assert_ne!(
-        revision(&mut t).roster(),
-        first.roster(),
-        "another rule, another roster"
+    assert_eq!(
+        top(&mut t, "C"),
+        120.0,
+        "another rule, another roster: A's rows have left and the rows are 60 px"
     );
-    assert_eq!(top(&mut t, "C"), 120.0);
 
     // A rule that is a function: the same rule kept across rebuilds keeps the roster, and a
     // toggle asks it only for the rows it adds; another function is another roster.
     let asked = Rc::new(RefCell::new(Vec::<String>::new()));
-    let counting = {
-        let asked = Rc::clone(&asked);
+    let counting = |asked: &Rc<RefCell<Vec<String>>>| {
+        let asked = Rc::clone(asked);
         TreeRowExtent::by(move |node: &String, _| {
             asked.borrow_mut().push(node.clone());
             50.0
         })
     };
+    let rule = counting(&asked);
     let by = |rule: &TreeRowExtent<String>| {
         scrolled(
             TreeSliver::new(Rc::clone(&source), rule.clone(), named)
@@ -489,28 +490,30 @@ fn a_changed_extent_rule_starts_a_new_roster() {
             &ScrollController::new(),
         )
     };
-    t.replace_root(by(&counting));
+    t.replace_root(by(&rule));
     t.pump();
-    let roster = revision(&mut t).roster();
     asked.borrow_mut().clear();
     controller.toggle(&"A".to_owned()).expect("attached");
     t.pump();
     let mut rows = std::mem::take(&mut *asked.borrow_mut());
     rows.sort_unstable();
     assert_eq!(rows, ["A1", "A2"], "a toggle asks only the rows it adds");
-    t.replace_root(by(&counting));
+    t.replace_root(by(&rule));
     t.pump();
     assert_eq!(
-        revision(&mut t).roster(),
-        roster,
-        "the same function keeps the roster"
+        std::mem::take(&mut *asked.borrow_mut()),
+        Vec::<String>::new(),
+        "the same function keeps the roster and asks nothing again"
     );
-    t.replace_root(by(&TreeRowExtent::by(|_: &String, _| 50.0)));
+    let other = Rc::new(RefCell::new(Vec::<String>::new()));
+    t.replace_root(by(&counting(&other)));
     t.pump();
-    assert_ne!(
-        revision(&mut t).roster(),
-        roster,
-        "another function, another roster"
+    let mut rows = std::mem::take(&mut *other.borrow_mut());
+    rows.sort_unstable();
+    assert_eq!(
+        rows,
+        ["A", "A1", "A2", "B", "C"],
+        "another function, another roster: every row is asked"
     );
     t.finish();
 }
@@ -594,5 +597,369 @@ fn a_tree_row_publishes_its_level_and_expanded_state() {
     t.pump();
     let expanded = t.read(&find::text("A")).expanded;
     assert_eq!(expanded, Some(false));
+    t.finish();
+}
+
+/// A1 expands inside A, then A and B collapse in one frame, and A1 is turned back before its
+/// reveal ends, so it ends after theirs: A's and B's settle on one tick, A's rows leave with
+/// A1's reveal, and B's rows leave too, though A1's reveal, older than both, was dropped while
+/// the tree finished A's.
+#[test]
+fn collapses_that_settle_together_each_remove_their_rows() {
+    let source = Folders::starting_expanded(
+        &["A", "B"],
+        &[("A", &["A1", "A2"]), ("A1", &["A1x"]), ("B", &["B1"])],
+        &["A", "B"],
+    );
+    let controller = TreeSliverController::new();
+    let mut t = Tester::mount(scrolled(
+        tree(&source, &controller),
+        &ScrollController::new(),
+    ));
+    t.pump();
+    assert_eq!(row_count(&mut t), 5, "precondition: A and B start expanded");
+    controller.expand(&"A1".to_owned()).expect("attached");
+    t.pump();
+    t.pump_for(Duration::from_millis(30));
+    controller.collapse(&"A".to_owned()).expect("attached");
+    controller.collapse(&"B".to_owned()).expect("attached");
+    t.pump();
+    t.pump_for(Duration::from_millis(90));
+    controller.collapse(&"A1".to_owned()).expect("attached");
+    t.pump();
+    t.settle();
+    assert_eq!(row_count(&mut t), 2, "only the roots are left");
+    t.expect(&find::text("B1"), matcher::gone());
+    t.finish();
+}
+
+/// A node of [`Fragile`]'s tree, named by `name`, whose `Drop` panics once when `bomb` names
+/// it.
+#[derive(Clone, Debug)]
+struct FragileNode {
+    name: &'static str,
+    bomb: Rc<Cell<Option<&'static str>>>,
+}
+
+impl PartialEq for FragileNode {
+    fn eq(&self, other: &Self) -> bool {
+        self.name == other.name
+    }
+}
+
+impl Eq for FragileNode {}
+
+impl std::hash::Hash for FragileNode {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.name.hash(state);
+    }
+}
+
+impl Drop for FragileNode {
+    fn drop(&mut self) {
+        if self.bomb.get() == Some(self.name) {
+            self.bomb.set(None);
+            panic!("{} panics in its Drop", self.name);
+        }
+    }
+}
+
+/// Roots A and R1 to R9, A holding A1 to A4.
+struct Fragile {
+    bomb: Rc<Cell<Option<&'static str>>>,
+}
+
+impl Fragile {
+    fn node(&self, name: &'static str) -> FragileNode {
+        FragileNode {
+            name,
+            bomb: Rc::clone(&self.bomb),
+        }
+    }
+}
+
+impl TreeNodeSource for Fragile {
+    type Node = FragileNode;
+
+    fn roots(&self) -> Vec<FragileNode> {
+        ["A", "R1", "R2", "R3", "R4", "R5", "R6", "R7", "R8", "R9"]
+            .into_iter()
+            .map(|name| self.node(name))
+            .collect()
+    }
+
+    fn children(&self, node: &FragileNode) -> Vec<FragileNode> {
+        if node.name == "A" {
+            ["A1", "A2", "A3", "A4"]
+                .into_iter()
+                .map(|name| self.node(name))
+                .collect()
+        } else {
+            Vec::new()
+        }
+    }
+
+    fn has_children(&self, node: &FragileNode) -> bool {
+        node.name == "A"
+    }
+}
+
+/// A node's `Drop` that panics during a collapse, the expanded node's own or a removed row's,
+/// leaves the tree's expansion, its rows and its render object's extent in step: the collapse
+/// commits before the node is dropped and the panic reaches the caller after, the next frame
+/// shows the ten roots, and the next expansion lists A's rows once.
+#[test]
+fn a_node_whose_drop_panics_in_a_collapse_leaves_rows_and_expansion_in_step() {
+    for armed in ["A", "A1"] {
+        let bomb = Rc::new(Cell::new(None));
+        let source = Rc::new(Fragile {
+            bomb: Rc::clone(&bomb),
+        });
+        let controller = TreeSliverController::new();
+        let scroll = ScrollController::new();
+        let mut t = Tester::mount(scrolled(
+            TreeSliver::new(Rc::clone(&source), TreeRowExtent::fixed(50.0), |row| {
+                Text::new(row.node.name).boxed()
+            })
+            .controller(controller.clone())
+            .duration(Duration::ZERO),
+            &scroll,
+        ));
+        t.pump();
+        let a = source.node("A");
+        controller.expand(&a).expect("attached");
+        t.pump();
+        assert_eq!(row_count(&mut t), 14, "{armed}: precondition");
+        bomb.set(Some(armed));
+        let caught = flui_foundation::panic::catch(|| controller.collapse(&a))
+            .expect_err("precondition: the node's Drop panics");
+        let expected = format!("{armed} panics in its Drop");
+        assert_eq!(caught.text(), Some(expected.as_str()), "{armed}");
+        t.pump();
+        assert_eq!(row_count(&mut t), 10, "{armed}: A's rows left");
+        assert_eq!(
+            scroll.max_scroll_extent(),
+            10.0 * 50.0 - WINDOW.height,
+            "{armed}: the scroll extent is the rows'"
+        );
+        assert!(
+            !controller.is_expanded(&a).expect("attached"),
+            "{armed}: A is collapsed"
+        );
+        controller.expand(&a).expect("attached");
+        t.pump();
+        assert_eq!(row_count(&mut t), 14, "{armed}: A's rows are listed once");
+        t.finish();
+    }
+}
+
+/// One controller handed to two trees drives the first that holds it: the second logs the
+/// refusal and its rows toggle it through a controller of its own. Once the second tree is
+/// gone, the controller still drives the first.
+#[test]
+fn a_controller_drives_the_first_tree_that_holds_it() {
+    let first = Folders::new(&["A"], &[("A", &["A1"])]);
+    let second = Folders::new(&["X"], &[("X", &["X1"])]);
+    let controller = TreeSliverController::new();
+    let rows_controller = Rc::new(RefCell::new(None::<TreeSliverController<String>>));
+    let second_tree = {
+        let saved = Rc::clone(&rows_controller);
+        TreeSliver::new(Rc::clone(&second), TreeRowExtent::fixed(50.0), move |row| {
+            *saved.borrow_mut() = Some(row.controller.clone());
+            named(row)
+        })
+        .controller(controller.clone())
+        .duration(Duration::ZERO)
+    };
+    let first_tree = tree(&first, &controller).duration(Duration::ZERO);
+    let mut t = Tester::mount(
+        Constrain::tight(WINDOW)
+            .child(CustomScrollView::new((
+                first_tree.clone().boxed(),
+                second_tree.boxed(),
+            )))
+            .boxed(),
+    );
+    t.pump();
+    controller.toggle(&"A".to_owned()).expect("attached");
+    controller.toggle(&"X".to_owned()).expect("attached");
+    t.pump();
+    t.expect(&find::text("A1"), matcher::exists());
+    t.expect(&find::text("X1"), matcher::gone());
+    let own = rows_controller
+        .borrow()
+        .clone()
+        .expect("precondition: the second tree built its row");
+    assert!(own != controller, "the second tree's rows carry its own");
+    own.toggle(&"X".to_owned()).expect("attached");
+    t.pump();
+    t.expect(&find::text("X1"), matcher::exists());
+
+    t.replace_root(
+        Constrain::tight(WINDOW)
+            .child(CustomScrollView::new((first_tree.boxed(),)))
+            .boxed(),
+    );
+    t.pump();
+    t.expect(&find::text("X"), matcher::gone());
+    controller
+        .toggle(&"A".to_owned())
+        .expect("the first tree still holds the controller");
+    t.pump();
+    t.expect(&find::text("A1"), matcher::gone());
+    t.finish();
+}
+
+/// A source whose children loop back: A holds B, which holds A, both starting expanded. The
+/// tree mounts, expanding each node once: A, B, and A again without its children.
+#[test]
+fn a_source_whose_children_loop_back_expands_each_node_once() {
+    let source = Folders::starting_expanded(&["A"], &[("A", &["B"]), ("B", &["A"])], &["A", "B"]);
+    let controller = TreeSliverController::new();
+    let mut t = Tester::mount(scrolled(
+        tree(&source, &controller),
+        &ScrollController::new(),
+    ));
+    t.pump();
+    assert_eq!(row_count(&mut t), 3);
+    t.expect(&find::text("B"), matcher::exists());
+    t.finish();
+}
+
+/// A controller no tree holds answers `Detached`, before the tree mounts and after it is gone; a
+/// command from the source while the tree asks it for children answers `Busy`.
+#[test]
+fn a_controller_answers_detached_and_busy() {
+    /// Folders A and B, whose `children` asks the controller it is handed.
+    struct Asking {
+        controller: RefCell<Option<TreeSliverController<String>>>,
+        answers: RefCell<Vec<Result<bool, TreeCommandError>>>,
+    }
+
+    impl TreeNodeSource for Asking {
+        type Node = String;
+
+        fn roots(&self) -> Vec<String> {
+            vec!["A".to_owned(), "B".to_owned()]
+        }
+
+        fn children(&self, node: &String) -> Vec<String> {
+            if let Some(controller) = self.controller.borrow().as_ref() {
+                self.answers.borrow_mut().push(controller.is_expanded(node));
+            }
+            vec![format!("{node}1")]
+        }
+
+        fn has_children(&self, node: &String) -> bool {
+            !node.ends_with('1')
+        }
+    }
+
+    let controller = TreeSliverController::new();
+    assert_eq!(
+        controller.toggle(&"A".to_owned()),
+        Err(TreeCommandError::Detached),
+        "no tree holds it yet"
+    );
+    let source = Rc::new(Asking {
+        controller: RefCell::new(None),
+        answers: RefCell::new(Vec::new()),
+    });
+    let mut t = Tester::mount(scrolled(
+        TreeSliver::new(Rc::clone(&source), TreeRowExtent::fixed(50.0), named)
+            .controller(controller.clone())
+            .duration(Duration::ZERO),
+        &ScrollController::new(),
+    ));
+    t.pump();
+    *source.controller.borrow_mut() = Some(controller.clone());
+    controller.toggle(&"A".to_owned()).expect("attached");
+    assert_eq!(
+        *source.answers.borrow(),
+        vec![Err(TreeCommandError::Busy)],
+        "a command from the source while the tree changes its rows"
+    );
+    *source.controller.borrow_mut() = None;
+    t.pump();
+    t.expect(&find::text("A1"), matcher::exists());
+    t.replace_root(SizedBox::new(10.0, 10.0));
+    t.pump();
+    assert_eq!(
+        controller.toggle(&"A".to_owned()),
+        Err(TreeCommandError::Detached),
+        "the tree that held it is gone"
+    );
+    t.finish();
+}
+
+/// Another controller is another tree: the old controller answers `Detached`, the new one
+/// toggles the tree, and a collapse halfway through ends at once in the new roster. Another
+/// source is another tree too: its roots replace the old ones.
+#[test]
+fn a_replaced_controller_or_source_starts_a_new_roster() {
+    let source = Folders::starting_expanded(&["A", "B"], &[("A", &["A1", "A2"])], &["A"]);
+    let first = TreeSliverController::new();
+    let second = TreeSliverController::new();
+    let mut t = Tester::mount(scrolled(tree(&source, &first), &ScrollController::new()));
+    t.pump();
+    first.collapse(&"A".to_owned()).expect("attached");
+    t.pump();
+    t.pump_for(HALF);
+    let halfway = top(&mut t, "B");
+    assert!(
+        (95.0..=105.0).contains(&halfway),
+        "precondition: B halfway up, at {halfway}"
+    );
+    t.replace_root(scrolled(tree(&source, &second), &ScrollController::new()));
+    t.pump();
+    assert_eq!(top(&mut t, "B"), 50.0, "the new roster has no reveal");
+    assert_eq!(
+        first.toggle(&"A".to_owned()),
+        Err(TreeCommandError::Detached)
+    );
+    second.toggle(&"A".to_owned()).expect("attached");
+    t.settle();
+    t.expect(&find::text("A1"), matcher::exists());
+
+    let other = Folders::new(&["X", "Y"], &[]);
+    t.replace_root(scrolled(tree(&other, &second), &ScrollController::new()));
+    t.pump();
+    t.expect(&find::text("X"), matcher::exists());
+    t.expect(&find::text("A"), matcher::gone());
+    assert_eq!(row_count(&mut t), 2);
+    t.finish();
+}
+
+/// Thirty-three nodes expanded in one frame: the tree animates at most 32 blocks, so the oldest
+/// is finished at once and shows its row whole, and R1 lies below it at 100 while the others
+/// reveal.
+#[test]
+fn a_thirty_third_reveal_finishes_the_oldest() {
+    let roots: Vec<String> = (0..33).map(|index| format!("R{index}")).collect();
+    let root_names: Vec<&str> = roots.iter().map(String::as_str).collect();
+    let kids: Vec<String> = roots.iter().map(|root| format!("{root}/c")).collect();
+    let pairs: Vec<(&str, [&str; 1])> = root_names
+        .iter()
+        .zip(&kids)
+        .map(|(root, kid)| (*root, [kid.as_str()]))
+        .collect();
+    let children: Vec<(&str, &[&str])> = pairs
+        .iter()
+        .map(|(root, kid)| (*root, kid.as_slice()))
+        .collect();
+    let source = Folders::new(&root_names, &children);
+    let controller = TreeSliverController::new();
+    let mut t = Tester::mount(scrolled(
+        tree(&source, &controller),
+        &ScrollController::new(),
+    ));
+    t.pump();
+    for root in &roots {
+        controller.expand(root).expect("attached");
+    }
+    t.pump();
+    t.pump_for(HALF);
+    assert_eq!(top(&mut t, "R1"), 100.0, "R0's block is shown whole");
+    t.settle();
     t.finish();
 }

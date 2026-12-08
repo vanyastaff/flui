@@ -968,19 +968,23 @@ object reads a row's extent, its depth and the revision's identity, and nothing
 else of the tree.
 
 - **The revision is the count's one source.** `set_item_count` is ignored, and a
-  row whose builder fails ends the band for that layout and leaves the count as
-  it is. A `RosterRevision` is a `RosterId` and an edit number: the id comes from
-  a process-wide `AtomicIdMint`, the edit numbers from the roster's own `IdMint`,
-  so a roster replaced by another with the same edit number is told apart.
+  row not built yet stays requested while the count stays the revision's. A
+  `RosterRevision` is a `RosterId` and an edit number: the id comes from a
+  process-wide `AtomicIdMint`, the edit numbers from the roster's own `IdMint`
+  (the first revision is number 1), so a roster replaced by another with the same
+  edit number is told apart.
 - **Edits are spliced, anything else resets.** A revision of the same roster
   names its edits since the revision the index applied (`edits_since`), and each
   is spliced into the offset index with `Virtualizer::splice` in order, so every
-  other row keeps its answer and the eager pass asks only the rows the edits
-  inserted. Another roster, an edit log that no longer reaches the applied
-  revision, an edit past the rows or edits that do not add up to the revision's
-  length reset the index, and every row is asked again. Extents are asked as the
-  varied-extent list asks them (`EAGER_EXTENT_LIMIT`, the same refusal of an
-  answer that is not finite or is negative).
+  other row keeps its answer; the eager pass visits every row and asks those the
+  index holds no answer for, which are the rows the edits inserted (the index is
+  the one record of which rows are answered). An edit naming more removed rows
+  than run from its start removes all of them. Another roster, an edit log that
+  no longer reaches the applied revision, an edit past the rows or edits that do
+  not add up to the revision's length reset the index, and every row is asked
+  again. Extents are asked as the varied-extent list asks them
+  (`EAGER_EXTENT_LIMIT`, the same refusal of an answer that is not finite or is
+  negative).
 - **A reveal moves rows without changing the index.** `set_reveals` takes up to
   `MAX_TREE_REVEALS` (32) blocks, each a range of rows and an animation of the
   fraction it shows; the rest are shown whole. A block's hidden extent is
@@ -999,11 +1003,15 @@ else of the tree.
   rows as laid out, reveals included. An edit moves the recorded row with its
   index. The next layout at the same offset returns how far the rows moved that
   point as the correction of a pass that does nothing else, owed until a layout
-  at another offset shows it applied. This is ADR-0051 decision 1's correction,
-  taken on the rows as laid out instead of summed from `splice`: a splice's
-  correction is in the index's coordinates and is wrong by what the blocks above
-  hide while a reveal runs, so the object discards it and the walk's own
-  index-space correction alike. Over a whole reveal the two agree.
+  at another offset shows it applied. A walk that fails part-way owes what its
+  answers moved the point in the same way, and a layout at an offset that still
+  owes a correction walks the band and returns it with whatever moved the point
+  since (an edit, a reveal's tick, an answer). This departs from ADR-0051
+  decision 1, which sums the corrections `splice` returns: a splice's correction
+  is in the index's coordinates and is wrong by what the blocks above hide while
+  a reveal runs, so the object discards it and the walk's own index-space
+  correction alike. Over a whole reveal the two agree
+  ([gaps](../../docs/gaps.md#accepted-adr-sections-not-built-yet)).
 - **Rows are set in by depth.** `TreeIndentation` (`try_new` refuses a width that
   is not finite or is negative; `STANDARD` is 10, `NONE` is 0) gives each row
   `depth * per_level` of the cross axis, never more than the cross extent. When
@@ -1027,7 +1035,8 @@ child out under the band's child constraints, at the place the band would give
 it: the virtualizer's offset (`RenderSliverList` at the extent its index
 holds; the varied-extent list at its answer, asked once for a row the index
 holds none for and kept beside it, since a pin moves no offset; the tree sliver
-where the reveals put its row, at the extent its index holds),
+where the reveals put its row, at its answer as the list takes it, with the same
+`PinnedAnswers`),
 `index × item_extent`, the tile layout's cell, or
 the carousel item's rest place on the large keyline. `PinnedChildren::lay_out`
 announces the slots it lays out on the sliver's pass and keeps none.

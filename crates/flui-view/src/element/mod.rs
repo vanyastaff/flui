@@ -73,8 +73,8 @@ pub(crate) use render_object_element::RenderTreeRootElement;
 // The lazy multi-box adaptor and its extension point: a render object that
 // implements `LazyMultiBoxRender` gets the element-owned child lifecycle by
 // constructing `SliverMultiBoxAdaptor::with_config` (ADR-0053). `SliverList`,
-// `SliverGrid`, `SliverFixedExtentList`, `SliverCarousel` and
-// `SliverVariedExtentList` are the in-tree instantiations.
+// `SliverGrid`, `SliverFixedExtentList`, `SliverCarousel`, `SliverVariedExtentList` and
+// `SliverTree` are the in-tree instantiations.
 pub use sliver_adaptor::{
     CarouselSliverConfig, FixedExtentConfig, ItemCount, LazyMultiBoxRender, ListConfig,
     SemanticSetMapping, SliverCarousel, SliverFixedExtentList, SliverGrid, SliverList,

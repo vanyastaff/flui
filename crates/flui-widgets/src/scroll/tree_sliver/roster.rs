@@ -171,13 +171,22 @@ impl<N: Clone + Eq + Hash + fmt::Debug + 'static> Roster<N> {
         at + 1..end
     }
 
-    /// Replaces the rows in `removed` with `inserted`, as one edit.
-    pub(super) fn splice(&mut self, removed: Range<usize>, inserted: Vec<Row<N>>) {
+    /// Replaces the rows in `removed` with `inserted`, as one edit, and returns the rows it
+    /// removed.
+    ///
+    /// The rows and the edit number change together, with no code the tree does not own between
+    /// them: the removed rows are handed back rather than dropped, since a node's `Drop` is the
+    /// application's, and the caller releases them once its state is committed. Copying rows a
+    /// revision still holds clones nodes before anything changes.
+    #[must_use = "the removed rows are released once the tree's state is committed"]
+    pub(super) fn splice(&mut self, removed: Range<usize>, inserted: Vec<Row<N>>) -> Vec<Row<N>> {
         let edit = RosterEdit::new(removed.start, removed.len(), inserted.len());
         if edit.removed == 0 && edit.inserted == 0 {
-            return;
+            return Vec::new();
         }
-        Rc::make_mut(&mut self.rows).splice(removed, inserted);
+        let gone: Vec<Row<N>> = Rc::make_mut(&mut self.rows)
+            .splice(removed, inserted)
+            .collect();
         if let Ok(number) = self.mint.next() {
             self.edit = number;
             let log = Rc::make_mut(&mut self.log);
@@ -196,6 +205,7 @@ impl<N: Clone + Eq + Hash + fmt::Debug + 'static> Roster<N> {
                 .expect("BUG: a fresh mint issues its first number");
             self.log = Rc::default();
         }
+        gone
     }
 
     /// The current revision, which no later edit changes.
