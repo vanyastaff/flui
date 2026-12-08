@@ -148,12 +148,32 @@ pub(crate) enum Error {
         .path.display()
     )]
     ProfileTooLarge { path: PathBuf, limit: u64 },
-    /// The certificate's common name names another team than `team`.
+    /// The common name of a certificate issued to a team names another team
+    /// than `team`.
     #[error(
         "flui.toml: [signing.apple] identity is a certificate of team {named}, by the Team ID its \
          common name ends with, not of [signing.apple] team {team}"
     )]
     IdentityOfOtherTeam { named: String, team: TeamId },
+    /// `security find-identity` could not list the keychain's identities.
+    #[error(
+        "`security find-identity -v -p codesigning` could not list the keychain's signing \
+         identities: {reason}"
+    )]
+    KeychainUnlisted { reason: String },
+    /// No valid signing identity's common name contains `identity`.
+    #[error(
+        "flui.toml: [signing.apple] identity `{name}` names no valid code-signing identity in the \
+         keychain; `security find-identity -v -p codesigning` lists those `codesign` signs with"
+    )]
+    IdentityNotInKeychain { name: String },
+    /// Several certificates match `identity`, which `codesign` refuses.
+    #[error(
+        "flui.toml: [signing.apple] identity `{name}` matches several certificates in the \
+         keychain, which `codesign` refuses: {matches}; name one by its whole common name or its \
+         SHA-1 hash"
+    )]
+    IdentityAmbiguous { name: String, matches: String },
     /// Signing was asked for on a host without `codesign` and `security`.
     #[error(
         "flui.toml's [signing.apple] signs with `codesign` and `security`, which only macOS has: \

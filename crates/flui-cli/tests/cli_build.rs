@@ -554,9 +554,9 @@ fn an_apple_signing_refusal_is_made_before_the_compile() {
         ),
         (
             &["build", "ios"],
-            format!(
-                "{CERTIFICATE}team = \"ZZZZZ99999\"\nios_profile = \"signing/notes.mobileprovision\"\n"
-            ),
+            "identity = \"Apple Distribution: Acme Inc (ABCDE12345)\"\nteam = \"ZZZZZ99999\"\n\
+             ios_profile = \"signing/notes.mobileprovision\"\n"
+                .to_owned(),
             "is a certificate of team ABCDE12345",
         ),
         (

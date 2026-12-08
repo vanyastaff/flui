@@ -92,16 +92,131 @@ impl Identity {
         }
     }
 
-    /// The Team ID a common name ends with in parentheses, as Apple names a
-    /// development or distribution certificate (`Apple Development: Jane
-    /// Doe (ABCDE12345)`); `None` for a hash, `-` or another name.
+    /// The Team ID a common name ends with in parentheses, for the kinds of
+    /// certificate the Developer website issues to a team
+    /// ([`TEAM_CERTIFICATE_KINDS`]: `Apple Distribution: Acme Inc
+    /// (ABCDE12345)`); `None` for a hash, `-`, a development certificate,
+    /// whose parentheses hold the Team Member ID of the person it was issued
+    /// to, or another name.
     #[must_use]
     pub(crate) fn named_team(&self) -> Option<&str> {
         let Self::Certificate(name) = self else {
             return None;
         };
+        let (kind, _) = name.split_once(": ")?;
         let team = name.strip_suffix(')')?.rsplit_once('(')?.1;
-        (!is_sha1_hex(name) && TeamId::is_team_id(team)).then_some(team)
+        (!is_sha1_hex(name) && TEAM_CERTIFICATE_KINDS.contains(&kind) && TeamId::is_team_id(team))
+            .then_some(team)
+    }
+
+    /// The common name `codesign --sign` searches the keychain for; `None`
+    /// for `-` and a SHA-1 hash, which name no common name.
+    #[must_use]
+    pub(crate) fn common_name(&self) -> Option<&str> {
+        match self {
+            Self::Certificate(name) if !is_sha1_hex(name) => Some(name),
+            _ => None,
+        }
+    }
+}
+
+/// The kinds of certificate whose common name ends with the Team ID in
+/// parentheses: those the Developer website issues to a team, not to a
+/// person in it. "When the Developer website issues a certificate to a
+/// team, as opposed to a user in that team, it embeds the Team ID in the
+/// Subject > Common Name field", while a certificate issued to a user (an
+/// `Apple Development` or `iPhone Developer` one) embeds the Team Member ID
+/// there; the Team ID of either is its Organisational Unit ("Code Signing
+/// Identifiers Explained", <https://developer.apple.com/forums/thread/811970>;
+/// TN3161, "For code signing certificates, Apple places the developer's
+/// Team ID into the subject's Organization Unit (OU) field",
+/// <https://developer.apple.com/documentation/technotes/tn3161-inside-code-signing-certificates>).
+const TEAM_CERTIFICATE_KINDS: &[&str] = &[
+    "Apple Distribution",
+    "iPhone Distribution",
+    "Developer ID Application",
+];
+
+/// A code-signing identity in the keychain, as `security find-identity -v
+/// -p codesigning` lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct KeychainIdentity {
+    /// Its certificate's SHA-1 hash, upper-case.
+    pub(crate) sha1: String,
+    /// Its certificate's common name.
+    pub(crate) name: String,
+}
+
+/// The identities `security find-identity -v -p codesigning` lists in
+/// `output`, one per line: `  1) <40 hex digits> "<common name>"`. Any
+/// other line (the count at the end) is no identity.
+#[must_use]
+pub(crate) fn keychain_identities(output: &str) -> Vec<KeychainIdentity> {
+    output
+        .lines()
+        .filter_map(|line| {
+            let (index, rest) = line.trim_start().split_once(") ")?;
+            if index.is_empty() || !index.bytes().all(|byte| byte.is_ascii_digit()) {
+                return None;
+            }
+            let (sha1, name) = rest.split_once(' ')?;
+            let name = name.trim_end().strip_prefix('"')?.strip_suffix('"')?;
+            is_sha1_hex(sha1).then(|| KeychainIdentity {
+                sha1: sha1.to_ascii_uppercase(),
+                name: name.to_owned(),
+            })
+        })
+        .collect()
+}
+
+/// Why a common name selects no one certificate of the keychain.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum NameMatch {
+    /// No valid code-signing identity's common name contains it.
+    None,
+    /// Several certificates match it, none of them exactly or more than one
+    /// exactly: each by its common name and hash.
+    Several(Vec<String>),
+}
+
+/// The SHA-1 of the certificate `codesign --sign <name>` signs with among
+/// `identities`, by the rule of codesign(1): "the identity is located by
+/// searching all keychains for a certificate whose subject common name
+/// (only) contains the identity string given. If there are multiple
+/// matches, the operation fails and no signing is performed; however, an
+/// exact match is preferred over a partial match. These comparisons are
+/// case sensitive. Multiple instances of the exactly same certificate in
+/// multiple keychains are tolerated as harmless." An identity preference
+/// of that name, which codesign consults first, is not read.
+///
+/// # Errors
+///
+/// [`NameMatch`] when no certificate or several match.
+pub(crate) fn certificate_named<'a>(
+    name: &str,
+    identities: &'a [KeychainIdentity],
+) -> Result<&'a str, NameMatch> {
+    let containing: Vec<&KeychainIdentity> = identities
+        .iter()
+        .filter(|identity| identity.name.contains(name))
+        .collect();
+    let exact: Vec<&KeychainIdentity> = containing
+        .iter()
+        .copied()
+        .filter(|identity| identity.name == name)
+        .collect();
+    let mut chosen = if exact.is_empty() { containing } else { exact };
+    chosen.sort_by(|one, other| one.sha1.cmp(&other.sha1));
+    chosen.dedup_by(|one, other| one.sha1 == other.sha1);
+    match chosen.as_slice() {
+        [] => Err(NameMatch::None),
+        [one] => Ok(&one.sha1),
+        several => Err(NameMatch::Several(
+            several
+                .iter()
+                .map(|identity| format!("{} ({})", identity.name, identity.sha1))
+                .collect(),
+        )),
     }
 }
 
@@ -182,7 +297,9 @@ impl From<TeamId> for String {
 
 #[cfg(test)]
 mod tests {
-    use super::{Identity, TeamId};
+    use super::{
+        Identity, KeychainIdentity, NameMatch, TeamId, certificate_named, keychain_identities,
+    };
 
     /// An identity is `-`, a certificate's SHA-1 hash or its common name; a
     /// value `codesign` would read otherwise is refused naming the key.
@@ -250,9 +367,11 @@ mod tests {
         }
     }
 
-    /// A hash identity gives its SHA-1 upper-case and no team; a common
-    /// name ending in a Team ID in parentheses gives that team and no hash;
-    /// `-` and any other name give neither.
+    /// A hash identity gives its SHA-1 upper-case and no team; the common
+    /// name of a certificate issued to a team (distribution, Developer ID)
+    /// gives the Team ID in its parentheses, while a development
+    /// certificate's parentheses hold a person's Team Member ID and give no
+    /// team; `-` and any other name give neither.
     #[test]
     fn an_identity_names_its_hash_or_its_team() {
         let identity = |text: &str| Identity::try_new(text).expect("an identity");
@@ -260,17 +379,105 @@ mod tests {
         for (text, sha1, team) in [
             (hash, Some("0123456789ABCDEF0123456789ABCDEF01234567"), None),
             (
-                "Apple Development: Jane Doe (ABCDE12345)",
+                "Apple Distribution: Acme Inc (ABCDE12345)",
                 None,
                 Some("ABCDE12345"),
             ),
-            ("Apple Development: Jane Doe (abcde12345)", None, None),
-            ("Apple Development: Jane Doe", None, None),
+            (
+                "iPhone Distribution: Acme Inc (ABCDE12345)",
+                None,
+                Some("ABCDE12345"),
+            ),
+            (
+                "Developer ID Application: Acme Inc (ABCDE12345)",
+                None,
+                Some("ABCDE12345"),
+            ),
+            ("Apple Development: Jane Doe (ABCDE12345)", None, None),
+            ("iPhone Developer: Jane Doe (ABCDE12345)", None, None),
+            ("Apple Distribution: Acme Inc (abcde12345)", None, None),
+            ("Apple Distribution: Acme Inc", None, None),
+            ("Apple Distribution (ABCDE12345)", None, None),
             ("-", None, None),
         ] {
             let found = identity(text);
             assert_eq!(found.sha1().as_deref(), sha1, "{text}");
             assert_eq!(found.named_team(), team, "{text}");
+        }
+        assert_eq!(identity(hash).common_name(), None);
+        assert_eq!(Identity::AdHoc.common_name(), None);
+        assert_eq!(
+            identity("Apple Development: Jane Doe (ABCDE12345)").common_name(),
+            Some("Apple Development: Jane Doe (ABCDE12345)")
+        );
+    }
+
+    /// `security find-identity -v -p codesigning` lists each identity as an
+    /// index, the certificate's hash and its quoted common name; the count
+    /// line and anything else list none.
+    #[test]
+    fn the_keychain_identities_are_read_from_find_identity() {
+        let output = "  1) 8CEF1273B13E1C6E7F6E73EBBEF42278F0D88C97 \"Apple Development: Jane \
+                      Doe (XYZ9876543)\"\n  2) adc03b244f4c1018384dcaffc920f26136f6b59b \
+                      \"Developer ID Application: Acme \"Inc\" (ABCDE12345)\"\n  \
+                      3) NOTAHASH \"Broken\"\n     2 valid identities found\n";
+        assert_eq!(
+            keychain_identities(output),
+            vec![
+                KeychainIdentity {
+                    sha1: "8CEF1273B13E1C6E7F6E73EBBEF42278F0D88C97".to_owned(),
+                    name: "Apple Development: Jane Doe (XYZ9876543)".to_owned(),
+                },
+                KeychainIdentity {
+                    sha1: "ADC03B244F4C1018384DCAFFC920F26136F6B59B".to_owned(),
+                    name: "Developer ID Application: Acme \"Inc\" (ABCDE12345)".to_owned(),
+                },
+            ]
+        );
+        assert_eq!(
+            keychain_identities("     0 valid identities found\n"),
+            vec![]
+        );
+    }
+
+    /// A common name selects the one certificate whose common name contains
+    /// it, case-sensitive, an exact match before a partial one, the same
+    /// certificate listed twice once; none or several are refused, as
+    /// `codesign` refuses them.
+    #[test]
+    fn a_common_name_selects_one_certificate_as_codesign_does() {
+        let identity = |sha1: char, name: &str| KeychainIdentity {
+            sha1: sha1.to_string().repeat(40),
+            name: name.to_owned(),
+        };
+        let keychain = vec![
+            identity('A', "Apple Development: Jane Doe (XYZ9876543)"),
+            identity('B', "Apple Distribution: Acme Inc (ABCDE12345)"),
+            identity('C', "Apple Distribution: Acme Inc (ABCDE12345) 2"),
+            identity('D', "Developer ID Application: Acme Inc (ABCDE12345)"),
+            identity('D', "Developer ID Application: Acme Inc (ABCDE12345)"),
+        ];
+        let a = "A".repeat(40);
+        let b = "B".repeat(40);
+        let d = "D".repeat(40);
+        for (name, expected) in [
+            ("Apple Development", Ok(a.as_str())),
+            ("Apple Distribution: Acme Inc (ABCDE12345)", Ok(b.as_str())),
+            ("Developer ID Application", Ok(d.as_str())),
+            (
+                "Apple Distribution",
+                Err(NameMatch::Several(vec![
+                    format!("Apple Distribution: Acme Inc (ABCDE12345) ({b})"),
+                    format!(
+                        "Apple Distribution: Acme Inc (ABCDE12345) 2 ({})",
+                        "C".repeat(40)
+                    ),
+                ])),
+            ),
+            ("apple development", Err(NameMatch::None)),
+            ("Mac Developer", Err(NameMatch::None)),
+        ] {
+            assert_eq!(certificate_named(name, &keychain), expected, "{name}");
         }
     }
 }

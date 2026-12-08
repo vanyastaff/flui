@@ -11,6 +11,7 @@ use super::codesign::{
     sign_args, verify_args,
 };
 use super::entitlements::Entitlements;
+use super::identity::{NameMatch, certificate_named, keychain_identities};
 use super::profile::ProvisioningProfile;
 use super::{Error, Identity, Settings, Signature, TeamId};
 use crate::build::apple_opening::ApplePlatform;
@@ -96,6 +97,10 @@ pub(crate) type ReadProfile<'a> = dyn Fn(&Path) -> std::io::Result<ProfileFile> 
 /// prints, or what the tool wrote when it fails.
 pub(crate) type DecodeProfile<'a> = dyn Fn(&[u8]) -> Result<Vec<u8>, String> + 'a;
 
+/// Runs `security find-identity -v -p codesigning`: what it prints, or
+/// what it wrote when it fails.
+pub(crate) type ListIdentities<'a> = dyn Fn() -> Result<Vec<u8>, String> + 'a;
+
 /// What a plan reads the time from: the system's clock in a build, a fixed
 /// instant in a test, so no test depends on the day it runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -118,11 +123,11 @@ impl Clock {
 }
 
 /// What a plan is resolved from. `host_signs` says whether this host has
-/// `codesign` and `security`; `read_profile` reads at most
-/// [`MAX_PROFILE_BYTES`] and one more of the regular file at a path (`None`
-/// when none is there), and `decode` runs `security cms -D` over the bytes
-/// read, so a test states both; `clock` is what the profile's expiry is
-/// checked against, now and again when the plan signs.
+/// `codesign` and `security`; `read_profile` reads the profile file
+/// ([`ProfileFile`]), `decode` runs `security cms -D` over the bytes read,
+/// and `list_identities` lists the keychain's signing identities, so a test
+/// states all three; `clock` is what the profile's expiry is checked
+/// against, now and again when the plan signs.
 pub(crate) struct Request<'a> {
     pub(crate) platform: BundlePlatform,
     pub(crate) settings: Option<&'a Settings>,
@@ -133,6 +138,7 @@ pub(crate) struct Request<'a> {
     pub(crate) host_signs: bool,
     pub(crate) read_profile: &'a ReadProfile<'a>,
     pub(crate) decode: &'a DecodeProfile<'a>,
+    pub(crate) list_identities: &'a ListIdentities<'a>,
     pub(crate) clock: Clock,
 }
 
@@ -169,9 +175,19 @@ struct Profile {
     /// The file's bytes, read once: the ones decoded and checked, and the
     /// ones the bundle embeds.
     bytes: Vec<u8>,
-    /// What it states, read on a host that signs; `None` in a dry run on a
-    /// host that cannot decode it.
-    decoded: Option<ProvisioningProfile>,
+    /// What it states and the certificate checked against it, read on a
+    /// host that signs; `None` in a dry run on a host that cannot decode it.
+    decoded: Option<Decoded>,
+}
+
+/// A decoded profile and the certificate that signs with it.
+#[derive(Debug, Clone, PartialEq)]
+struct Decoded {
+    profile: ProvisioningProfile,
+    /// The upper-case SHA-1 of the certificate that signs: the hash
+    /// `identity` names, or the one the keychain holds under its common
+    /// name, as `codesign` finds it.
+    certificate: String,
 }
 
 /// What `--dry-run` shows of a plan.
@@ -344,14 +360,17 @@ impl Plan {
                 path: source.clone(),
                 reason,
             })?;
-            let decoded =
+            let profile =
                 ProvisioningProfile::try_new(&plist, platform.apple()).map_err(|refusal| {
                     Error::Profile {
                         path: source.clone(),
                         refusal,
                     }
                 })?;
-            Some(decoded)
+            Some(Decoded {
+                profile,
+                certificate: signing_certificate(&identity, request.list_identities)?,
+            })
         } else {
             None
         };
@@ -421,7 +440,7 @@ impl Plan {
                 },
                 _,
             ) if !domains.is_empty() => {
-                let prefix = profile.decoded.as_ref()?.app_id_prefix();
+                let prefix = profile.decoded.as_ref()?.profile.app_id_prefix();
                 (prefix != profile.team.as_str()).then(|| {
                     format!(
                         "The profile's App ID prefix is {prefix}, not the team {}: the \
@@ -454,12 +473,16 @@ impl Plan {
             return None;
         };
         let platform = self.platform.apple();
-        let (prefix, get_task_allow) = profile
-            .decoded
-            .as_ref()
-            .map_or((profile.team.as_str(), None), |decoded| {
-                (decoded.app_id_prefix(), decoded.get_task_allow(platform))
-            });
+        let (prefix, get_task_allow) =
+            profile
+                .decoded
+                .as_ref()
+                .map_or((profile.team.as_str(), None), |decoded| {
+                    (
+                        decoded.profile.app_id_prefix(),
+                        decoded.profile.get_task_allow(platform),
+                    )
+                });
         Some(Entitlements::new(
             platform,
             prefix,
@@ -479,8 +502,8 @@ impl Plan {
     ) -> Result<(), Error> {
         let (
             Signer::Certificate {
-                identity,
                 profile: Some(profile),
+                ..
             },
             Some(entitlements),
         ) = (
@@ -494,10 +517,11 @@ impl Plan {
             return Ok(());
         };
         decoded
+            .profile
             .check(
                 self.platform.apple(),
                 &profile.team,
-                identity,
+                &decoded.certificate,
                 &entitlements,
                 self.clock.now(),
             )
@@ -647,7 +671,7 @@ impl Plan {
         let mut notes = Vec::new();
         if let Signer::Certificate {
             profile: Some(profile),
-            ..
+            identity,
         } = &self.signer
         {
             before_compile.push(format!(
@@ -662,12 +686,27 @@ impl Plan {
                 "{} <a temporary file holding the bytes read>",
                 shell_line("security", &decode)
             ));
+            if let Some(name) = identity.common_name() {
+                // The certificate `codesign` finds under the name, whose hash
+                // the profile must list.
+                before_compile.push(format!(
+                    "security find-identity -v -p codesigning, to find the one certificate \
+                     whose common name contains {}",
+                    shell_line("", &[OsString::from(name)]).trim_start()
+                ));
+            }
             if profile.decoded.is_none() {
-                notes.push(
-                    "The profile is decoded and checked only on macOS: the entitlements show \
-                     the team as the App ID prefix and leave out the profile's get-task-allow"
-                        .to_owned(),
-                );
+                let certificate = if identity.common_name().is_some() {
+                    ", where the certificate `identity` names is found in the keychain and \
+                     checked against the profile"
+                } else {
+                    ""
+                };
+                notes.push(format!(
+                    "The profile is decoded and checked only on macOS{certificate}: the \
+                     entitlements show the team as the App ID prefix and leave out the profile's \
+                     get-task-allow"
+                ));
             }
         }
         let remark = self.remark(bundle_identifier, declarations);
@@ -820,6 +859,7 @@ impl BundlePlan {
             host_signs,
             read_profile: &read_profile,
             decode: &decode_profile,
+            list_identities: &list_identities,
             clock: Clock::System,
         })?;
         Ok(Self {
@@ -910,6 +950,56 @@ fn decode_profile(bytes: &[u8]) -> Result<Vec<u8>, String> {
     ToolRunner::new(scratch.path(), None)
         .run("security", &decode_profile_args(&copy))
         .map_err(|error| error.to_string())
+}
+
+/// The signing identities of the keychain, as `security find-identity -v
+/// -p codesigning` lists them: those `codesign` can sign with, each a
+/// certificate with its key, valid now and allowed to sign code (TN3161).
+fn list_identities() -> Result<Vec<u8>, String> {
+    let scratch = tempfile::tempdir().map_err(|error| error.to_string())?;
+    ToolRunner::new(scratch.path(), None)
+        .run(
+            "security",
+            &[
+                OsString::from("find-identity"),
+                OsString::from("-v"),
+                OsString::from("-p"),
+                OsString::from("codesigning"),
+            ],
+        )
+        .map_err(|error| error.to_string())
+}
+
+/// The upper-case SHA-1 of the certificate `identity` signs with: the hash
+/// it names, or the one certificate the keychain holds under its common
+/// name, found as `codesign` finds it ([`certificate_named`]), so the
+/// profile's `DeveloperCertificates` are checked whichever way `identity`
+/// names it.
+///
+/// # Errors
+///
+/// The keychain cannot be listed, or its common name selects no
+/// certificate or several, which `codesign` refuses too.
+fn signing_certificate(identity: &Identity, list: &ListIdentities<'_>) -> Result<String, Error> {
+    if let Some(sha1) = identity.sha1() {
+        return Ok(sha1);
+    }
+    let name = identity
+        .common_name()
+        .expect("BUG: a certificate identity is a hash or a common name");
+    let listed = list().map_err(|reason| Error::KeychainUnlisted { reason })?;
+    let identities = keychain_identities(&String::from_utf8_lossy(&listed));
+    certificate_named(name, &identities)
+        .map(str::to_owned)
+        .map_err(|unmatched| match unmatched {
+            NameMatch::None => Error::IdentityNotInKeychain {
+                name: name.to_owned(),
+            },
+            NameMatch::Several(matches) => Error::IdentityAmbiguous {
+                name: name.to_owned(),
+                matches: matches.join(", "),
+            },
+        })
 }
 
 #[cfg(test)]

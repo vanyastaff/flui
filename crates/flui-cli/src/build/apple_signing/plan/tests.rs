@@ -17,6 +17,8 @@ use crate::declarations::Declarations;
 /// 2026-01-01T00:00:00Z.
 const NOW: Duration = Duration::from_hours(490_896);
 const CERTIFICATE: &str = "Apple Development: Jane Doe (ABCDE12345)";
+/// A certificate issued to the team, whose parentheses hold its Team ID.
+const DISTRIBUTION: &str = "Apple Distribution: Acme Inc (ABCDE12345)";
 
 /// The bytes the tests' profile file holds; `security cms -D` is a
 /// stand-in that returns the host's decoded plist for them.
@@ -51,12 +53,26 @@ fn domains() -> Declarations {
 }
 
 /// The host a plan is resolved on: whether it signs, what reading the
-/// profile file gives, and what `security cms -D` prints.
+/// profile file gives, what `security cms -D` prints, and what `security
+/// find-identity -v -p codesigning` lists.
 struct Host {
     signs: bool,
     profile: std::io::Result<ProfileFile>,
     decoded: Result<String, String>,
+    identities: Result<String, String>,
 }
+
+/// The keychain of the tests' Mac: the certificate the profile lists, by
+/// [`CERTIFICATE`], and a distribution certificate it does not list.
+fn keychain() -> String {
+    format!(
+        "  1) {CERTIFICATE_SHA1} \"{CERTIFICATE}\"\n  2) {OTHER_SHA1} \"Apple Distribution: \
+         Acme Inc (ABCDE12345)\"\n     2 valid identities found\n"
+    )
+}
+
+/// The hash of a certificate the tests' profile does not list.
+const OTHER_SHA1: &str = "0123456789ABCDEF0123456789ABCDEF01234567";
 
 impl Host {
     fn mac(decoded: String) -> Self {
@@ -64,6 +80,7 @@ impl Host {
             signs: true,
             profile: Ok(ProfileFile::Read(ENVELOPE.to_vec())),
             decoded: Ok(decoded),
+            identities: Ok(keychain()),
         }
     }
 
@@ -72,6 +89,7 @@ impl Host {
             signs: false,
             profile: Ok(ProfileFile::Read(ENVELOPE.to_vec())),
             decoded: Err("BUG: no `security` off macOS".to_owned()),
+            identities: Err("BUG: no `security` off macOS".to_owned()),
         }
     }
 
@@ -98,6 +116,10 @@ impl Host {
                 assert!(self.signs, "decoded off macOS");
                 assert_eq!(bytes, ENVELOPE, "the bytes read are the bytes decoded");
                 self.decoded.clone().map(String::into_bytes)
+            },
+            list_identities: &|| {
+                assert!(self.signs, "the keychain listed off macOS");
+                self.identities.clone().map(String::into_bytes)
             },
             clock: Clock::Fixed(SystemTime::UNIX_EPOCH + NOW),
         })
@@ -201,15 +223,84 @@ fn every_refusal_is_made_before_the_compile() {
             Err(Error::DeviceNeedsProfile),
         ),
         (
-            "a certificate of another team",
+            "a distribution certificate of another team",
             Host::mac(signed.clone()),
             mac,
-            settings(Some(CERTIFICATE), Some("ZZZZZ99999"), false, false),
+            settings(Some(DISTRIBUTION), Some("ZZZZZ99999"), false, false),
             &none,
             Mode::DryRun,
             Err(Error::IdentityOfOtherTeam {
                 named: "ABCDE12345".to_owned(),
                 team: TeamId::try_new("ZZZZZ99999").expect("team"),
+            }),
+        ),
+        (
+            "a development certificate whose parentheses are not the team",
+            Host::mac(signed.clone()),
+            mac,
+            settings(Some(CERTIFICATE), Some("ZZZZZ99999"), false, false),
+            &none,
+            Mode::DryRun,
+            Ok(Signature::Signed),
+        ),
+        (
+            "a common name whose certificate the profile does not list",
+            Host::mac(ios_profile("")),
+            device,
+            settings(Some(DISTRIBUTION), Some("ABCDE12345"), true, false),
+            &none,
+            Mode::DryRun,
+            Err(Error::Profile {
+                path: profile.clone(),
+                refusal: Refusal::CertificateNotListed {
+                    sha1: OTHER_SHA1.to_owned(),
+                    listed: vec![CERTIFICATE_SHA1.to_owned()],
+                },
+            }),
+        ),
+        (
+            "a common name the keychain does not hold",
+            Host::mac(ios_profile("")),
+            device,
+            settings(
+                Some("Mac Developer: Nobody"),
+                Some("ABCDE12345"),
+                true,
+                false,
+            ),
+            &none,
+            Mode::Build,
+            Err(Error::IdentityNotInKeychain {
+                name: "Mac Developer: Nobody".to_owned(),
+            }),
+        ),
+        (
+            "a common name several certificates contain",
+            Host::mac(ios_profile("")),
+            device,
+            settings(Some("Apple"), Some("ABCDE12345"), true, false),
+            &none,
+            Mode::Build,
+            Err(Error::IdentityAmbiguous {
+                name: "Apple".to_owned(),
+                matches: format!(
+                    "Apple Distribution: Acme Inc (ABCDE12345) ({OTHER_SHA1}), {CERTIFICATE} \
+                     ({CERTIFICATE_SHA1})"
+                ),
+            }),
+        ),
+        (
+            "a keychain that cannot be listed",
+            Host {
+                identities: Err("security: no keychain".to_owned()),
+                ..Host::mac(ios_profile(""))
+            },
+            device,
+            full.clone(),
+            &none,
+            Mode::Build,
+            Err(Error::KeychainUnlisted {
+                reason: "security: no keychain".to_owned(),
             }),
         ),
         (
@@ -617,6 +708,8 @@ fn a_dry_run_lists_the_commands_for_the_bundle_as_staged() {
         vec![
             "read /project/signing/notes.mobileprovision, refused past 1048576 bytes",
             "security cms -D -i <a temporary file holding the bytes read>",
+            "security find-identity -v -p codesigning, to find the one certificate whose common \
+             name contains 'Apple Development: Jane Doe (ABCDE12345)'",
         ]
     );
     assert_eq!(
@@ -694,10 +787,10 @@ fn a_dry_run_lists_the_commands_for_the_bundle_as_staged() {
         .expect("a plan")
         .describe(Path::new("/out/Notes.app"), "com.example.notes", &domains());
     assert!(
-        off_macos
-            .notes
-            .iter()
-            .any(|note| note.contains("decoded and checked only on macOS")),
+        off_macos.notes.iter().any(|note| note.starts_with(
+            "The profile is decoded and checked only on macOS, where the certificate \
+                 `identity` names is found in the keychain and checked against the profile:"
+        )),
         "{:?}",
         off_macos.notes
     );
@@ -780,6 +873,7 @@ fn signing_embeds_the_bytes_checked_and_signs_inside_out() {
             assert_eq!(bytes, ENVELOPE);
             Ok(decoded.clone().into_bytes())
         },
+        list_identities: &|| Ok(keychain().into_bytes()),
         clock: Clock::Fixed(SystemTime::UNIX_EPOCH + NOW),
     })
     .expect("a plan");
@@ -1049,6 +1143,7 @@ fn signing_checks_the_expiry_against_the_clock_the_plan_was_resolved_with() {
             host_signs: true,
             read_profile: &|_| Ok(ProfileFile::Read(ENVELOPE.to_vec())),
             decode: &|_| Ok(decoded.clone().into_bytes()),
+            list_identities: &|| Ok(keychain().into_bytes()),
             clock,
         })
     };

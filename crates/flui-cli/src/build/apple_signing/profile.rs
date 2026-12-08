@@ -17,10 +17,10 @@ use std::time::SystemTime;
 
 use sha1::{Digest as _, Sha1};
 
+use super::TeamId;
 use super::entitlements::{
     ASSOCIATED_DOMAINS, Claim, Entitlements, application_identifier_key, get_task_allow_key,
 };
-use super::{Identity, TeamId};
 use crate::build::apple_opening::ApplePlatform;
 
 /// Why a profile does not allow a bundle to be signed with it.
@@ -35,7 +35,7 @@ pub(crate) enum Refusal {
     },
     /// The profile belongs to another team.
     OtherTeam { team: TeamId, listed: Vec<String> },
-    /// The certificate `identity` names by its SHA-1 hash is not among the
+    /// The certificate that signs, by its SHA-1 hash, is not among the
     /// profile's `DeveloperCertificates`.
     CertificateNotListed { sha1: String, listed: Vec<String> },
     /// The profile's App ID does not cover the bundle.
@@ -223,11 +223,11 @@ impl ProvisioningProfile {
             .and_then(plist::Value::as_boolean)
     }
 
-    /// Whether this profile lets `identity` of `team` sign a bundle of
-    /// `platform` claiming `entitlements`, at `now`. An identity named by
-    /// its SHA-1 hash is compared with the hash of each listed certificate;
-    /// one named by its common name is not, since the profile lists the
-    /// certificates' DER, not their names.
+    /// Whether this profile lets the certificate whose upper-case SHA-1 is
+    /// `certificate`, of `team`, sign a bundle of `platform` claiming
+    /// `entitlements`, at `now`: the hash is compared with the hash of each
+    /// certificate the profile lists, since it lists their DER, not their
+    /// names.
     ///
     /// # Errors
     ///
@@ -238,7 +238,7 @@ impl ProvisioningProfile {
         &self,
         platform: ApplePlatform,
         team: &TeamId,
-        identity: &Identity,
+        certificate: &str,
         entitlements: &Entitlements,
         now: SystemTime,
     ) -> Result<(), Refusal> {
@@ -258,11 +258,9 @@ impl ProvisioningProfile {
                 listed: self.teams.clone(),
             });
         }
-        if let Some(sha1) = identity.sha1()
-            && !self.certificates.contains(&sha1)
-        {
+        if !self.certificates.iter().any(|listed| listed == certificate) {
             return Err(Refusal::CertificateNotListed {
-                sha1,
+                sha1: certificate.to_owned(),
                 listed: self.certificates.clone(),
             });
         }
@@ -352,11 +350,11 @@ mod tests {
 
     use super::{ProvisioningProfile, Refusal, refused_value};
     use crate::build::apple_opening::ApplePlatform;
+    use crate::build::apple_signing::TeamId;
     use crate::build::apple_signing::entitlements::Claim;
     use crate::build::apple_signing::entitlements::Entitlements;
     use crate::build::apple_signing::testing::CERTIFICATE_SHA1;
     use crate::build::apple_signing::testing::{ASSOCIATED_DOMAINS_ANY, profile_plist};
-    use crate::build::apple_signing::{Identity, TeamId};
     use crate::declarations::Declarations;
 
     /// 2026-01-01T00:00:00Z.
@@ -402,19 +400,20 @@ mod tests {
             ApplePlatform::Ios,
             profile,
             signer,
-            &Identity::try_new("Apple Development: Jane Doe (ABCDE12345)").expect("an identity"),
+            CERTIFICATE_SHA1,
             declarations,
             SystemTime::UNIX_EPOCH + NOW,
         )
     }
 
     /// The checks of `profile` for a bundle `com.example.notes` of
-    /// `platform` signed by `identity` of team `signer` at `now`.
+    /// `platform` signed by the certificate of hash `certificate`, of team
+    /// `signer`, at `now`.
     fn check_on(
         platform: ApplePlatform,
         profile: &str,
         signer: &str,
-        identity: &Identity,
+        certificate: &str,
         declarations: &Declarations,
         now: SystemTime,
     ) -> Result<Option<bool>, Refusal> {
@@ -429,7 +428,7 @@ mod tests {
             declarations,
         );
         profile
-            .check(platform, &team(signer), identity, &entitlements, now)
+            .check(platform, &team(signer), certificate, &entitlements, now)
             .map(|()| get_task_allow)
     }
 
@@ -590,35 +589,21 @@ mod tests {
         );
     }
 
-    /// An identity named by its SHA-1 hash signs only with a profile that
-    /// lists the certificate of that hash, in either case of hex; one named
-    /// by its common name is not compared with the certificates.
+    /// A certificate signs only with a profile that lists it, compared by
+    /// the hash of each certificate's DER; the plan gives the hash
+    /// upper-case, whether `identity` names it or the keychain resolves a
+    /// common name to it.
     #[test]
     fn a_hash_identity_signs_only_with_a_profile_listing_its_certificate() {
         let profile = ios_profile("ABCDE12345.com.example.notes", "2027-01-01T00:00:00Z", "");
-        let identity = |text: &str| Identity::try_new(text).expect("an identity");
         let at = SystemTime::UNIX_EPOCH + NOW;
         let none = Declarations::default();
         let other = "0123456789ABCDEF0123456789ABCDEF01234567";
         for (label, signer, expected) in [
-            (
-                "the listed hash",
-                identity(CERTIFICATE_SHA1),
-                Ok(Some(true)),
-            ),
-            (
-                "the listed hash in lower case",
-                identity(&CERTIFICATE_SHA1.to_ascii_lowercase()),
-                Ok(Some(true)),
-            ),
-            (
-                "a common name",
-                identity("Apple Distribution: Jane Doe (ABCDE12345)"),
-                Ok(Some(true)),
-            ),
+            ("the listed hash", CERTIFICATE_SHA1, Ok(Some(true))),
             (
                 "another hash",
-                identity(other),
+                other,
                 Err(Refusal::CertificateNotListed {
                     sha1: other.to_owned(),
                     listed: vec![CERTIFICATE_SHA1.to_owned()],
@@ -630,7 +615,7 @@ mod tests {
                     ApplePlatform::Ios,
                     &profile,
                     "ABCDE12345",
-                    &signer,
+                    signer,
                     &none,
                     at
                 ),
@@ -685,14 +670,14 @@ mod tests {
                 && macos.contains("<key>com.apple.security.get-task-allow</key>"),
             "{macos}"
         );
-        let identity = Identity::try_new(CERTIFICATE_SHA1).expect("an identity");
+        let identity = CERTIFICATE_SHA1;
         let at = SystemTime::UNIX_EPOCH + NOW;
         assert_eq!(
             check_on(
                 ApplePlatform::Macos,
                 &macos,
                 "ABCDE12345",
-                &identity,
+                identity,
                 &with_domains(),
                 at
             ),
@@ -704,7 +689,7 @@ mod tests {
                 ApplePlatform::Ios,
                 &ios_keys,
                 "ABCDE12345",
-                &identity,
+                identity,
                 &with_domains(),
                 at
             ),
@@ -721,7 +706,7 @@ mod tests {
                     "<key>com.apple.application-identifier</key>"
                 ),
                 "ABCDE12345",
-                &identity,
+                identity,
                 &Declarations::default(),
                 at
             ),
@@ -920,15 +905,15 @@ mod tests {
                 &Declarations::default(),
             )
         };
-        let identity = Identity::try_new(CERTIFICATE_SHA1).expect("an identity");
+        let identity = CERTIFICATE_SHA1;
         let at = SystemTime::UNIX_EPOCH + NOW;
         let team = team("ABCDE12345");
         assert_eq!(
-            profile.check(ApplePlatform::Ios, &team, &identity, &claiming(false), at),
+            profile.check(ApplePlatform::Ios, &team, identity, &claiming(false), at),
             Ok(())
         );
         assert_eq!(
-            profile.check(ApplePlatform::Ios, &team, &identity, &claiming(true), at),
+            profile.check(ApplePlatform::Ios, &team, identity, &claiming(true), at),
             Err(Refusal::MissingEntitlement {
                 key: "get-task-allow"
             })
