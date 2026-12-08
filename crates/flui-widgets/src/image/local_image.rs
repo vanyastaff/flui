@@ -4,8 +4,9 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use flui_assets::{EncodedImage, ImageRequest, ImageSource};
+use flui_assets::{EncodedImage, ImageSource};
 use flui_painting::paint::Image as PixelImage;
+use flui_painting::paint::ImageRequest;
 
 use super::cache_key::ImageCacheKey;
 use super::provider::{ImageProvider, ImageProviderError, ImageServices, Resolving};

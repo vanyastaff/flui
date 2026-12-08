@@ -4,8 +4,9 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
-use flui_assets::{ImageRequest, ImageSource};
+use flui_assets::ImageSource;
 use flui_painting::paint::Image as PixelImage;
+use flui_painting::paint::ImageRequest;
 use flui_platform::assets::{AssetKey, AssetKeyError};
 
 use super::cache_key::ImageCacheKey;

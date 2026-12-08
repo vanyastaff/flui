@@ -176,7 +176,7 @@ impl ImageServices {
         // A provider is given no layout size: it keeps the full source.
         let load = cache.load(
             source,
-            &flui_assets::ImageRequest::full(),
+            &flui_painting::paint::ImageRequest::full(),
             &self.load_services(),
         );
         Box::pin(async move {

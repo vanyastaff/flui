@@ -49,7 +49,7 @@ fn network_image_loads_with_the_hosts_http_client() {
     let source = flui_assets::ImageSource::network(URL, &host.http().handle());
     let deadline = Instant::now() + DECODE_BUDGET;
     while cache
-        .get(&source, &flui_assets::ImageRequest::full())
+        .get(&source, &flui_painting::paint::ImageRequest::full())
         .is_none()
     {
         assert!(
@@ -60,7 +60,7 @@ fn network_image_loads_with_the_hosts_http_client() {
         std::thread::sleep(POLL_INTERVAL);
     }
     let image = cache
-        .get(&source, &flui_assets::ImageRequest::full())
+        .get(&source, &flui_painting::paint::ImageRequest::full())
         .expect("the image is kept")
         .pixels;
     assert_eq!((image.width(), image.height()), (5, 3));

@@ -385,7 +385,7 @@ fn asset_images_share_their_runtimes_cache_until_memory_pressure() {
     );
     let deadline = Instant::now() + DECODE_BUDGET;
     while cache
-        .get(&source, &flui_assets::ImageRequest::full())
+        .get(&source, &flui_painting::paint::ImageRequest::full())
         .is_none()
     {
         assert!(
@@ -408,7 +408,7 @@ fn asset_images_share_their_runtimes_cache_until_memory_pressure() {
     assert!(
         !Arc::ptr_eq(&cache, &other_cache)
             && other_cache
-                .get(&source, &flui_assets::ImageRequest::full())
+                .get(&source, &flui_painting::paint::ImageRequest::full())
                 .is_none(),
         "another UI runtime keeps its own"
     );
@@ -418,7 +418,7 @@ fn asset_images_share_their_runtimes_cache_until_memory_pressure() {
     ));
     assert!(
         cache
-            .get(&source, &flui_assets::ImageRequest::full())
+            .get(&source, &flui_painting::paint::ImageRequest::full())
             .is_none(),
         "critical pressure drops the runtime's decoded images"
     );
@@ -432,7 +432,7 @@ fn pump_until_kept(
 ) {
     let deadline = Instant::now() + DECODE_BUDGET;
     while cache
-        .get(source, &flui_assets::ImageRequest::full())
+        .get(source, &flui_painting::paint::ImageRequest::full())
         .is_none()
     {
         assert!(
