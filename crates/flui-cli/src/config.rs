@@ -18,6 +18,15 @@
 //! [platforms.ios]
 //! min = "15.0"
 //!
+//! # Optional: the certificate `flui build ios|macos` signs the bundle with
+//! # (from the keychain, by its common name or SHA-1 hash; "-" signs ad hoc),
+//! # its team, and the provisioning profiles that allow the entitlements.
+//! [signing.apple]
+//! identity = "Apple Development: Jane Doe (ABCDE12345)"
+//! team = "ABCDE12345"
+//! ios_profile = "signing/Notes.mobileprovision"
+//! macos_profile = "signing/Notes.provisionprofile"
+//!
 //! # Optional: the key a release APK is signed with; its passwords come from
 //! # FLUI_ANDROID_KEYSTORE_PASSWORD (and FLUI_ANDROID_KEY_PASSWORD).
 //! [signing.android]
@@ -87,10 +96,14 @@ impl AssetsConfig {
     }
 }
 
-/// `[signing]`: the key each environment's release packages are signed
+/// `[signing]`: the key each environment's packages are signed
 /// with, when the application names one.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub(crate) struct SigningConfig {
+    /// `[signing.apple]`: the certificate, team and profiles an Apple
+    /// bundle is signed with.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) apple: Option<crate::build::apple_signing::Settings>,
     /// `[signing.android]`: the release key of the APK.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) android: Option<AndroidReleaseKey>,
@@ -98,7 +111,7 @@ pub(crate) struct SigningConfig {
 
 impl SigningConfig {
     fn is_empty(&self) -> bool {
-        self.android.is_none()
+        self.android.is_none() && self.apple.is_none()
     }
 }
 
@@ -511,6 +524,51 @@ mod tests {
             signing: SigningConfig::default(),
             web: WebConfig::default(),
             assets: AssetsConfig::default(),
+        }
+    }
+
+    /// `[signing.apple]` is read with its four keys, and each value the
+    /// signing cannot use is refused when the file loads, naming its key; a
+    /// key the table does not have is refused by name.
+    #[test]
+    fn the_apple_signing_table_is_checked_when_it_loads() {
+        let with = |table: &str| {
+            format!(
+                "[app]\nname = \"a\"\nversion = \"0.1.0\"\nid = \"com.example.a\"\n\n\
+                 [signing.apple]\n{table}"
+            )
+        };
+        let read = toml::from_str::<FluiConfig>(&with(
+            "identity = \"Apple Development: Jane Doe (ABCDE12345)\"\nteam = \"ABCDE12345\"\n\
+             ios_profile = \"signing/a.mobileprovision\"\nmacos_profile = \"signing/a.provisionprofile\"\n",
+        ))
+        .expect("a signing table");
+        let apple = read.signing.apple.as_ref().expect("[signing.apple]");
+        assert_eq!(
+            apple
+                .identity
+                .as_ref()
+                .map(crate::build::apple_signing::SigningIdentity::as_str),
+            Some("Apple Development: Jane Doe (ABCDE12345)")
+        );
+        assert_eq!(
+            apple.team.as_ref().map(|team| team.as_str()),
+            Some("ABCDE12345")
+        );
+        assert_eq!(
+            toml::from_str::<FluiConfig>(&toml::to_string_pretty(&read).expect("written"))
+                .expect("read back"),
+            read
+        );
+        for (table, key) in [
+            ("identity = \"--deep\"\n", "[signing.apple] identity"),
+            ("identity = \"\"\n", "[signing.apple] identity"),
+            ("team = \"abcde12345\"\n", "[signing.apple] team"),
+            ("team = \"ABCDE1234\"\n", "[signing.apple] team"),
+            ("password = \"secret\"\n", "password"),
+        ] {
+            let refused = toml::from_str::<FluiConfig>(&with(table)).expect_err(table);
+            assert!(refused.to_string().contains(key), "{table}: {refused}");
         }
     }
 

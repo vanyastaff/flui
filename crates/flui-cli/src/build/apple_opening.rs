@@ -10,11 +10,12 @@
 //! the iOS and the macOS bundle.
 //!
 //! The associated domains are not here: they are an entitlement
-//! (`com.apple.developer.associated-domains`), which a signed build carries.
+//! (`com.apple.developer.associated-domains`), which `apple_signing` writes
+//! into the bundle's signature when `[signing.apple]` names a certificate and
+//! a profile.
 
 use serde_json::{Map, Value, json};
 
-#[cfg(any(target_os = "macos", test))]
 use crate::build::util::xml::xml_escape;
 use crate::declarations::{Declarations, FileType};
 
@@ -22,7 +23,6 @@ use crate::declarations::{Declarations, FileType};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ApplePlatform {
     Ios,
-    #[cfg(any(target_os = "macos", test))]
     Macos,
 }
 
@@ -160,7 +160,6 @@ pub(crate) fn warn_about_types_only_a_linked_crate_declares(declarations: &Decla
 /// `keys` as a whole XML property list document, its top `<dict>` holding
 /// them in key order.
 #[must_use]
-#[cfg(any(target_os = "macos", test))]
 pub(crate) fn plist_xml_document(keys: &Map<String, Value>) -> String {
     let mut document = String::from(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
@@ -176,7 +175,6 @@ pub(crate) fn plist_xml_document(keys: &Map<String, Value>) -> String {
 /// `keys` as the entries of an XML property list's top `<dict>`, each line
 /// indented by `depth` levels of four spaces.
 #[must_use]
-#[cfg(any(target_os = "macos", test))]
 pub(crate) fn plist_xml_entries(keys: &Map<String, Value>, depth: usize) -> String {
     let mut out = String::new();
     for (key, value) in keys {
@@ -189,7 +187,6 @@ pub(crate) fn plist_xml_entries(keys: &Map<String, Value>, depth: usize) -> Stri
     out
 }
 
-#[cfg(any(target_os = "macos", test))]
 fn plist_xml_value(out: &mut String, value: &Value, depth: usize) {
     indent(out, depth);
     match value {
@@ -229,7 +226,6 @@ fn plist_xml_value(out: &mut String, value: &Value, depth: usize) {
     }
 }
 
-#[cfg(any(target_os = "macos", test))]
 fn indent(out: &mut String, depth: usize) {
     for _ in 0..depth {
         out.push_str("    ");

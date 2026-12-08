@@ -136,6 +136,12 @@ zip = { workspace = true }
 # list FLUI did not write, to list what the linked crates declare and it lacks.
 roxmltree = { workspace = true }
 
+# `flui build ios|macos` signing: reads the property list `security cms -D`
+# decodes from a provisioning profile (its team, App ID, expiry date and
+# entitlements), typed dates included. No `serde` feature: the profile is
+# read as a `plist::Value`.
+plist = { version = "1.10", default-features = false }
+
 # `flui doctor --domains`: fetches each associated domain's files with the
 # client the built-in HTTP capability runs on Linux (ADR-0280), rustls with
 # the platform's verifier, so the system's trust store decides.

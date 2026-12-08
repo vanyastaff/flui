@@ -1,0 +1,160 @@
+//! Signing an Apple bundle, decided before the build compiles.
+//!
+//! `flui.toml` names the certificate, the team and the provisioning profiles:
+//!
+//! ```toml
+//! [signing.apple]
+//! identity = "Apple Development: Jane Doe (ABCDE12345)"  # or its SHA-1 hash, or "-" for ad hoc
+//! team = "ABCDE12345"
+//! ios_profile = "signing/Notes_Development.mobileprovision"     # relative to flui.toml
+//! macos_profile = "signing/Notes_Development.provisionprofile"
+//! ```
+//!
+//! The keychain holds the certificate's key, so no password is named.
+//!
+//! - An iOS device build with an identity is signed with it, its entitlements
+//!   derived from the profile and from what the application declares
+//!   ([`entitlements`]); it needs `ios_profile`, since a device installs an
+//!   application only with its profile, and a certificate, since a device runs
+//!   no ad hoc signature.
+//! - A Simulator build is always signed ad hoc, with no device entitlements.
+//! - A macOS build with a certificate takes the hardened runtime and a secure
+//!   timestamp; it needs `macos_profile` only when it claims an entitlement a
+//!   profile must allow, the associated domains among them. Without a
+//!   profile it claims no entitlement.
+//! - A build without an identity is not signed, and says so.
+//!
+//! [`Plan::resolve`] makes every refusal the project or the host decides
+//! before cargo runs: the keys, the profile file, and on macOS the profile
+//! decoded by `security cms -D` and checked against what the bundle claims
+//! ([`profile`]). [`Plan::sign`] runs after the bundle is staged and before it
+//! is published: the profile copied into the bundle, then `codesign` on each
+//! nested item and on the bundle, then `codesign --verify` ([`codesign`]).
+
+mod codesign;
+mod entitlements;
+mod identity;
+mod plan;
+mod profile;
+#[cfg(test)]
+mod testing;
+
+use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
+
+pub(crate) use identity::{SigningIdentity, TeamId};
+pub(crate) use plan::{BundlePlatform, Description, Mode, Plan, Planned, Request, plan_bundle};
+
+/// `[signing.apple]` in `flui.toml`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Settings {
+    /// The certificate `codesign` signs with, or `-` for ad hoc.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) identity: Option<SigningIdentity>,
+    /// The team the certificate and the profiles belong to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) team: Option<TeamId>,
+    /// The iOS provisioning profile (`.mobileprovision`), relative to the
+    /// directory of `flui.toml` unless absolute.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) ios_profile: Option<PathBuf>,
+    /// The macOS provisioning profile (`.provisionprofile`), relative to the
+    /// directory of `flui.toml` unless absolute.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) macos_profile: Option<PathBuf>,
+}
+
+/// How an Apple bundle is signed, as the build reports it in its text and in
+/// its `--json` result.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum BundleSigning {
+    /// With the certificate `[signing.apple] identity` names.
+    Signed,
+    /// Ad hoc: no certificate, so it runs only on the Simulator or the Mac
+    /// that built it.
+    AdHoc,
+    /// Not signed.
+    Unsigned,
+}
+
+impl std::fmt::Display for BundleSigning {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::Signed => "signed with the application's certificate",
+            Self::AdHoc => "signed ad hoc",
+            Self::Unsigned => "unsigned",
+        })
+    }
+}
+
+/// Why an Apple bundle cannot be signed as `flui.toml` asks.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub(crate) enum Error {
+    /// A profile is named without a certificate to sign with it.
+    #[error(
+        "flui.toml: [signing.apple] names `{key}` but no `identity`: name the certificate that \
+         signs with the profile"
+    )]
+    ProfileWithoutIdentity { key: &'static str },
+    /// A profile is named without the team to check it against.
+    #[error(
+        "flui.toml: [signing.apple] names `{key}` but no `team`: name the Team ID the profile is \
+         checked against"
+    )]
+    ProfileWithoutTeam { key: &'static str },
+    /// An iOS device build asks for an ad hoc signature.
+    #[error(
+        "flui.toml: [signing.apple] identity is `-`, but an iOS device runs no ad hoc signed \
+         application: name a certificate"
+    )]
+    AdHocDevice,
+    /// An iOS device build names a certificate but no profile.
+    #[error(
+        "flui.toml: [signing.apple] names an identity but no `ios_profile`: an iOS device \
+         installs an application only with the provisioning profile that lists it"
+    )]
+    DeviceNeedsProfile,
+    /// An ad hoc signature is asked for with a profile.
+    #[error(
+        "flui.toml: [signing.apple] identity is `-`, an ad hoc signature, which takes no \
+         profile: remove `{key}` or name a certificate"
+    )]
+    AdHocWithProfile { key: &'static str },
+    /// A Mac bundle with associated domains names no profile to allow them.
+    #[error(
+        "the application declares the associated domains {domains}, an entitlement only a \
+         provisioning profile allows: name `macos_profile` in flui.toml's [signing.apple]"
+    )]
+    DomainsNeedProfile { domains: String },
+    /// The profile `flui.toml` names is not a file.
+    #[error("flui.toml: [signing.apple] {key} {} is not a file", .path.display())]
+    ProfileMissing { key: &'static str, path: PathBuf },
+    /// The profile is larger than any profile is.
+    #[error(
+        "the provisioning profile {} holds {bytes} bytes, more than the {limit} a profile needs",
+        .path.display()
+    )]
+    ProfileTooLarge {
+        path: PathBuf,
+        bytes: u64,
+        limit: u64,
+    },
+    /// Signing was asked for on a host without `codesign` and `security`.
+    #[error(
+        "flui.toml's [signing.apple] signs with `codesign` and `security`, which only macOS has: \
+         build on a Mac, or list what would run with `--dry-run`"
+    )]
+    NeedsMacos,
+    /// `security cms -D` could not decode the profile.
+    #[error("`security cms -D` could not decode the provisioning profile {}: {reason}", .path.display())]
+    Undecodable { path: PathBuf, reason: String },
+    /// The profile does not allow the bundle.
+    #[error("the provisioning profile {} {refusal}", .path.display())]
+    Profile {
+        path: PathBuf,
+        refusal: profile::Refusal,
+    },
+}
