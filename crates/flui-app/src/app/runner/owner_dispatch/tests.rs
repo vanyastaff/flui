@@ -512,6 +512,7 @@ fn explicit_platform_quit_detaches_every_installed_ui_runtime() {
             Ok(())
         }))
         .expect("headless run");
+    crate::app::runner::terminal::resume_held_terminal();
     for dispatcher in installed.take() {
         observe_runtime(dispatcher, |ui_runtime| {
             assert_eq!(

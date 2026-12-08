@@ -36,6 +36,7 @@ fn with_window_reaches_the_host_window_of_its_presentation_and_no_other() {
             Ok(())
         }))
         .expect("headless run");
+    crate::app::runner::terminal::resume_held_terminal();
     let host =
         with_owner_platform(|owner| owner.open_routed(flui_platform::WindowOptions::default()))
             .expect("an installed owner")
@@ -129,6 +130,7 @@ fn each_presentations_native_window_reaches_its_own_window() {
             Ok(())
         }))
         .expect("headless run");
+    crate::app::runner::terminal::resume_held_terminal();
     let open = || {
         let host =
             with_owner_platform(|owner| owner.open_routed(flui_platform::WindowOptions::default()))

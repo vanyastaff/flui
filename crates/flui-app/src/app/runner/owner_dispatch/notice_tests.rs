@@ -41,6 +41,7 @@ fn boot() -> Rig {
             Ok(())
         }))
         .expect("headless run");
+    crate::app::runner::terminal::resume_held_terminal();
     Rig {
         events,
         _clear: clear,

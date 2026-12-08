@@ -66,6 +66,16 @@ pub(super) fn take_terminal() -> Option<Box<dyn Any + Send>> {
     })
 }
 
+/// Resume the panic a headless run held as its terminal failure. A test that
+/// calls `Platform::run` itself skips the runner's exit, which resumes it, so
+/// without this an assertion inside the application handler fails no test.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+pub(super) fn resume_held_terminal() {
+    if let Some(payload) = take_terminal() {
+        std::panic::resume_unwind(payload);
+    }
+}
+
 /// Run `body`, a step of the loop's exit that drops application values: a
 /// panic in it is the loop's terminal failure (ADR-0258 §2), held for the
 /// exit's end while the rest of the exit runs.

@@ -231,6 +231,7 @@ mod handler_containment {
                 Ok(())
             }))
             .expect("headless run");
+            crate::app::runner::terminal::resume_held_terminal();
             let host_window = super::super::with_owner_platform(|owner| {
                 owner.open_routed(flui_platform::WindowOptions::default())
             })

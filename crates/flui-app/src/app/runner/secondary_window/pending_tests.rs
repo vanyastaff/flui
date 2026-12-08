@@ -1,8 +1,9 @@
 //! The asynchronous secondary-window open: a request the platform answers
 //! later waits in the loop's queue, and quit cancels what is still in it.
 //!
-//! Every assertion runs after `Platform::run` returns. A panic inside the
-//! application handler is contained by the headless host and fails nothing.
+//! The headless host holds a panic inside the application handler as the
+//! run's terminal failure, and `resume_held_terminal` raises it once
+//! `Platform::run` returns.
 
 use super::super::owner_dispatch::{RuntimeTask, dispatch_platform_ui_runtime};
 use super::*;
@@ -24,6 +25,7 @@ fn deferred_owner() -> HeadlessDeferredWindowOpens {
             Ok(())
         }))
         .expect("headless run");
+    crate::app::runner::terminal::resume_held_terminal();
     deferred
 }
 
@@ -338,6 +340,7 @@ fn an_open_whose_first_wake_fails_is_refused_and_leaves_the_queue_empty() {
             Ok(())
         }))
         .expect("headless run");
+    crate::app::runner::terminal::resume_held_terminal();
     turns.fail_next_wake();
 
     let refused = open_secondary_window_impl(AppConfig::new(), WindowPolicy::Isolated);

@@ -913,6 +913,7 @@ mod tests {
                 Ok(())
             }))
             .expect("headless run");
+        crate::app::runner::terminal::resume_held_terminal();
         assert_eq!(
             *heard.lock(),
             [true, false],

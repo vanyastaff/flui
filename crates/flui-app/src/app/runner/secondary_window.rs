@@ -1505,6 +1505,7 @@ mod tests {
                 Ok(())
             }))
             .expect("headless run");
+        crate::app::runner::terminal::resume_held_terminal();
     }
 
     #[test]
@@ -1641,6 +1642,7 @@ mod tests {
                 Ok(())
             }))
             .expect("headless run");
+        crate::app::runner::terminal::resume_held_terminal();
     }
 
     fn receipt_wake_failure_retries_the_accepted_installation_tail() {
@@ -1723,6 +1725,7 @@ mod tests {
                 Ok(())
             }))
             .expect("headless run");
+        crate::app::runner::terminal::resume_held_terminal();
         turns.drive();
         assert!(matches!(requests.borrow_mut()[0].try_result(), Some(Ok(_))));
         assert_eq!(calls.get(), 0, "failure defers new construction");
@@ -1837,6 +1840,7 @@ mod tests {
                     Ok(())
                 }))
                 .expect("headless run");
+            crate::app::runner::terminal::resume_held_terminal();
         }
     }
 
@@ -1871,6 +1875,7 @@ mod tests {
                     Ok(())
                 }))
                 .expect("headless run");
+            crate::app::runner::terminal::resume_held_terminal();
         }
     }
 }

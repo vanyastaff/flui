@@ -417,6 +417,7 @@ fn after_bootstrap(
             Ok(())
         }))
         .expect("headless run");
+    crate::app::runner::terminal::resume_held_terminal();
     let owner = Rc::new(kept.take().expect("the bootstrap kept the owner"));
     scenario(owner).expect("the scenario");
 }
