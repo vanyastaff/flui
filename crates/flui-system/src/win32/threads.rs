@@ -208,7 +208,13 @@ impl ShellThreads {
         let spawned = self
             .pool
             .spawn(name, ApartmentKind::SingleThreaded, move || {
-                worker.resolve(work);
+                // The work runs before the resolver is taken, so an owner that
+                // abandons the thread meanwhile still answers the refusal; work
+                // that unwinds drops the resolver as it goes, ending the
+                // completion `ProviderDropped`.
+                let unwinding = worker.dropped_on_unwind();
+                let value = work();
+                unwinding.answer(value);
             });
         match spawned {
             Ok(place) => self.running.borrow_mut().push(Running {
@@ -273,6 +279,47 @@ impl<T: Send + 'static> OnceAnswer<T> {
         let taken = self.0.lock().take();
         if let Some(answer) = taken {
             let _ = answer.resolve(value());
+        }
+    }
+
+    /// Answer with `value`, which the work already made, unless the other
+    /// taker answered: a thread the owner abandoned while it worked finds
+    /// the resolver gone, and its late value is dropped.
+    pub(crate) fn answer(self, value: T) {
+        let taken = self.0.lock().take();
+        if let Some(answer) = taken {
+            let _ = answer.resolve(value);
+        }
+    }
+
+    /// This taker, dropping the resolver if the thread unwinds before it
+    /// answers.
+    pub(crate) fn dropped_on_unwind(self) -> AnswerOrDrop<T> {
+        AnswerOrDrop(Some(self))
+    }
+}
+
+/// A worker's taker that drops the resolver when its thread unwinds before
+/// answering, so the caller hears `ProviderDropped` at once rather than when
+/// the owner next reclaims the thread's place.
+pub(crate) struct AnswerOrDrop<T: Send + 'static>(Option<OnceAnswer<T>>);
+
+impl<T: Send + 'static> AnswerOrDrop<T> {
+    /// Answer with `value`, unless the other taker answered.
+    pub(crate) fn answer(mut self, value: T) {
+        if let Some(taker) = self.0.take() {
+            taker.answer(value);
+        }
+    }
+}
+
+impl<T: Send + 'static> Drop for AnswerOrDrop<T> {
+    fn drop(&mut self) {
+        if let Some(taker) = self.0.take() {
+            // Taken under the lock, dropped after it: the resolver's drop
+            // posts the end to the owner.
+            let taken = taker.0.lock().take();
+            drop(taken);
         }
     }
 }
@@ -355,20 +402,29 @@ mod tests {
         let owner = TestOwner::new();
         let threads = ShellThreads::abandoning_after(Duration::ZERO);
         let (release, released) = mpsc::channel::<()>();
+        // Each request is past its first line of work before the next one
+        // reclaims it, so the refusal must reach a caller whose thread is
+        // already working.
+        let (started, has_started) = mpsc::channel::<()>();
         let released = Arc::new(CrossThreadMutex::new(released));
         let answers: Vec<Landed> = (0..MAX_IN_FLIGHT)
             .map(|_| {
                 let (completion, answer) = owner.ctx(None).completions().pending();
                 let released = Arc::clone(&released);
+                let started = started.clone();
                 threads.answer(
                     "flui-shell-test",
                     answer,
                     || "abandoned",
                     move || {
+                        let _ = started.send(());
                         let _ = released.lock().recv();
                         "answered late"
                     },
                 );
+                has_started
+                    .recv()
+                    .expect("the request's thread starts its work");
                 let slot = Rc::new(RefCell::new(None));
                 let into = Rc::clone(&slot);
                 completion.on_complete(move |outcome| *into.borrow_mut() = Some(outcome));

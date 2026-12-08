@@ -162,6 +162,31 @@ fn malformed_shortcuts_end_the_binding_before_the_system_is_asked() {
     );
 }
 
+/// The end answers every `next` still waiting, not only the first: each later
+/// `next` answers it too, so a caller waiting when it came hears it as well.
+#[test]
+fn the_end_answers_every_waiting_next() {
+    let scenario = Scenario::new();
+    let (mut host, plugin) = scripted(&scenario);
+    let shortcuts =
+        acquire_on::<GlobalShortcutCapability>(&mut host).expect("the scripted plugin provides it");
+    let binding = shortcuts.bind(vec![Shortcut::new(id("record"), "Record")]);
+    let system = plugin.shortcuts().bindings().remove(0);
+
+    let first = binding.next();
+    let second = binding.next();
+    system.send(ShortcutEvent::Ended(ShortcutError::Revoked));
+    assert_eq!(
+        settled(&mut host, first),
+        Ok(ShortcutEvent::Ended(ShortcutError::Revoked))
+    );
+    assert_eq!(
+        settled(&mut host, second),
+        Ok(ShortcutEvent::Ended(ShortcutError::Revoked)),
+        "the second waiter hears the end too"
+    );
+}
+
 /// A binding hands out what the system said in order, answers its end again
 /// after it, and unbinds when dropped.
 #[test]
