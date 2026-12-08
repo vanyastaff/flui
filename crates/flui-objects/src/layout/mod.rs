@@ -40,6 +40,7 @@ mod theater;
 mod toolbar_items;
 mod tracks;
 mod transform;
+pub(crate) use transform::matrix_collapses;
 mod vertical_direction;
 mod wrap;
 mod wrap_alignment;

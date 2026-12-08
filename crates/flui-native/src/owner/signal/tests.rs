@@ -62,19 +62,17 @@ fn worker_burst_coalesces_and_reentrant_wake_gets_a_later_finite_turn() {
     let recorded = Arc::clone(&calls);
     let weak = Arc::downgrade(&signal);
     let weak_slot = std::rc::Rc::downgrade(&slot);
-    signal
-        .register_in(
-            &slot,
-            Box::new(move || {
-                if recorded.fetch_add(1, Ordering::SeqCst) == 0 {
-                    let signal = weak.upgrade().expect("live");
-                    let slot = weak_slot.upgrade().expect("live");
-                    signal.wake().expect("reentrant wake");
-                    assert!(!signal.drive_in(&slot));
-                }
-            }),
-        )
-        .expect("register");
+    signal.register_in(
+        &slot,
+        Box::new(move || {
+            if recorded.fetch_add(1, Ordering::SeqCst) == 0 {
+                let signal = weak.upgrade().expect("live");
+                let slot = weak_slot.upgrade().expect("live");
+                signal.wake().expect("reentrant wake");
+                assert!(!signal.drive_in(&slot));
+            }
+        }),
+    );
     signal.start().expect("start");
     let worker = Arc::clone(&signal);
     std::thread::spawn(move || {
@@ -108,14 +106,12 @@ fn a_wake_while_the_loop_reads_gets_a_turn_that_reads_again() {
     }));
     let calls = Arc::new(AtomicUsize::new(0));
     let counted = Arc::clone(&calls);
-    signal
-        .register_in(
-            &slot,
-            Box::new(move || {
-                counted.fetch_add(1, Ordering::SeqCst);
-            }),
-        )
-        .expect("register");
+    signal.register_in(
+        &slot,
+        Box::new(move || {
+            counted.fetch_add(1, Ordering::SeqCst);
+        }),
+    );
     signal.start().expect("start");
     // What a background source records for the loop to read, and wakes
     // the owner for.
@@ -163,14 +159,12 @@ fn an_undriven_turn_posts_the_next_one() {
     }));
     let calls = Arc::new(AtomicUsize::new(0));
     let counted = Arc::clone(&calls);
-    signal
-        .register_in(
-            &slot,
-            Box::new(move || {
-                counted.fetch_add(1, Ordering::SeqCst);
-            }),
-        )
-        .expect("register");
+    signal.register_in(
+        &slot,
+        Box::new(move || {
+            counted.fetch_add(1, Ordering::SeqCst);
+        }),
+    );
     signal.start().expect("start");
     signal.wake().expect("wake");
     assert_eq!(posts.load(Ordering::SeqCst), 1);

@@ -1,10 +1,9 @@
 //! The seats' text inputs as the dispatch reaches them: what a seat's text
 //! input reported reaches its window in order with the seat's going.
 
-use parking_lot::Mutex;
+use std::cell::RefCell;
 use std::os::unix::net::UnixStream;
-use std::rc::Rc;
-use std::sync::{Arc, Weak};
+use std::rc::{Rc, Weak};
 
 use flui_platform::WindowId;
 use flui_platform::text::store::{TextStore, TextStoreHost};
@@ -21,17 +20,17 @@ use crate::owner::linux::wayland::{
 
 /// The seats' queue as the dispatch fills it.
 #[derive(Default)]
-struct Queued(Mutex<Vec<TextWire>>);
+struct Queued(RefCell<Vec<TextWire>>);
 
 impl Queued {
     fn take(&self) -> Vec<TextWire> {
-        std::mem::take(&mut *self.0.lock())
+        std::mem::take(&mut *self.0.borrow_mut())
     }
 }
 
 impl TextRecorder for Queued {
     fn record_text(&self, wire: TextWire) {
-        self.0.lock().push(wire);
+        self.0.borrow_mut().push(wire);
     }
 }
 
@@ -45,9 +44,9 @@ fn a_seat_gone_in_a_dispatch_keeps_what_its_input_method_sent_first() {
         let connection = Connection::from_socket(socket).expect("a connection over the socket");
         let backend = connection.backend().downgrade();
         let queue = connection.new_event_queue::<WaylandState>();
-        let queued = Arc::new(Queued::default());
+        let queued = Rc::new(Queued::default());
         let recorder: Weak<dyn TextRecorder> =
-            Arc::downgrade(&(Arc::clone(&queued) as Arc<dyn TextRecorder>));
+            Rc::downgrade(&(Rc::clone(&queued) as Rc<dyn TextRecorder>));
         let seat = WlSeat::inert(backend.clone());
         let surface = WlSurface::inert(backend.clone());
 

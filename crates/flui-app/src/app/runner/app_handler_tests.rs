@@ -40,7 +40,7 @@ fn a_nested_run_leaves_the_outer_runs_routes() {
             route_wake_deadline(move || Some(deadline));
             let _clear = OwnerHostClearGuard::arm();
             run_raising(app_handler(|owner| {
-                install_owner_platform(owner).expect("install the inner owner");
+                install_owner_platform(owner);
                 route_exit_policy(|| false);
                 route_wake_deadline(|| None);
                 route_quit(|| {});
@@ -234,7 +234,7 @@ mod handler_containment {
 
             let clear = OwnerHostClearGuard::arm();
             run(app_handler(|owner| {
-                install_owner_platform(owner)?;
+                install_owner_platform(owner);
                 Ok(())
             }))
             .expect("headless run");

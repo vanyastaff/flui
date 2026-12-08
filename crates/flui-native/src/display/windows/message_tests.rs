@@ -54,7 +54,7 @@ fn display_change_message_invalidates_the_snapshot_and_wakes_the_owner() {
                     observer.snapshot().expect("sample on the owner turn");
                     turn.store(observer.sample_count(), Ordering::Release);
                     quit.request_quit().expect("observed the wake");
-                }))?;
+                }));
                 watchdog_tx
                     .send(std::thread::spawn(move || {
                         if finished

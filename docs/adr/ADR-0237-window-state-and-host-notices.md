@@ -102,7 +102,7 @@ Web ignored page freeze and GPU context loss.
    subscriber has run: when a runtime's turn is busy (a session end arriving inside another
    callback) the answer is "proceed" with a diagnostic. The answer closes the request's book, so a
    later block is refused (`SessionEndBlockError::Answered`), and dropping the last block after a
-   "wait" answer reaches the platform through `Platform::release_session_end`.
+   "wait" answer reaches the platform through `OwnerPlatform::release_session_end`.
 9. **The framework reclaims its own caches first.** On memory pressure the host reclaims the image
    cache, the text service's buffers and the renderer's pools (on the raster thread) according to the
    level, then notifies subscribers. Repeated notices of one level within one owner turn coalesce.

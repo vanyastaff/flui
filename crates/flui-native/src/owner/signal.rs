@@ -19,7 +19,7 @@ use super::call_point::{Called, HandlerSlot, call, retire};
 use super::panic_boundary::contain_owner_callback;
 use crate::{
     HostWindow, OpenWindowError, OpenedWindow, PendingWindow, PlatformError, ProxySendError,
-    WakeRegistrationError, WindowRequest, platform::Platform,
+    WindowRequest, platform::Platform,
 };
 use flui_foundation::{
     AtomicIdMint, ClaimSlot, IdExhausted, IdMint, claim_slot, panic::FirstPanic,
@@ -537,12 +537,10 @@ impl OwnerSignal {
     pub(crate) fn owner(&self) -> ThreadId {
         *self.owner.lock()
     }
-    /// Registers into `slot`, which the host's loop keeps.
-    pub(crate) fn register_in(
-        &self,
-        slot: &OwnerTurnSlot,
-        callback: Callback,
-    ) -> Result<(), WakeRegistrationError> {
+    /// Registers into `slot`, which the host's loop keeps, replacing the
+    /// callback there. Once the signal no longer accepts owner work the
+    /// callback is dropped instead, since no turn would run it.
+    pub(crate) fn register_in(&self, slot: &OwnerTurnSlot, callback: Callback) {
         debug_assert_eq!(self.owner(), std::thread::current().id());
         let mut incoming = Some(callback);
         let (previous, accepted) = {
@@ -559,7 +557,7 @@ impl OwnerSignal {
         contain_owner_callback(|| drop(previous));
         contain_owner_callback(|| drop(incoming));
         if !accepted {
-            return Err(WakeRegistrationError::OwnerGone);
+            return;
         }
         // A wake that found no callback is owed to this one.
         if let Err(error) = self.schedule() {
@@ -567,7 +565,6 @@ impl OwnerSignal {
                 || tracing::error!(%error, "owed owner turn could not be posted"),
             );
         }
-        Ok(())
     }
     pub(crate) fn start(&self) -> Result<(), ProxySendError<()>> {
         self.state.lock().running = true;

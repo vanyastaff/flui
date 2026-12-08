@@ -45,7 +45,7 @@ impl Host for Web {
 }
 
 impl WebHost for Web {
-    fn displays() -> Arc<dyn HostDisplays> {
+    fn displays() -> Rc<dyn HostDisplays> {
         WebDisplays::new()
     }
 
