@@ -7,6 +7,7 @@
 //! The looper holds the window as its [`ActivityWindow`] and records the
 //! Activity's lifecycle facts ([`ActivityFlags`]) the window reads.
 
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::{
     Arc, Weak,
@@ -73,7 +74,7 @@ pub struct AndroidWindow {
     geometry_live: Arc<AtomicBool>,
     insets: Arc<Mutex<insets::Capture>>,
     /// The exclusion rectangles last handed to the decor view, as projected.
-    input_regions: Arc<Mutex<ProjectedInputRegions>>,
+    input_regions: Rc<RefCell<ProjectedInputRegions>>,
     /// What the table's positions made for the window: its actuator (the
     /// decor view and the vibrator, ADR-0210), its text input (the field the
     /// input method edits, and the capture of its text size), its bridge,
@@ -90,14 +91,14 @@ pub struct AndroidWindow {
     /// The platform's API level, for the safe-area gates.
     api: AndroidApi,
     /// The night mode last reported, which the snapshot's appearance reads.
-    appearance: Arc<Mutex<Brightness>>,
+    appearance: Rc<Cell<Brightness>>,
     displays: Arc<dyn crate::owner::android::HostDisplays>,
     /// The last refresh-rate request, applied again to every native window that
     /// replaces the one it was made on.
-    frame_rate_hint: Arc<Mutex<FrameRateHint>>,
+    frame_rate_hint: Rc<Cell<FrameRateHint>>,
     /// Whether the last density the loop read was refused, so a run of
     /// refusals is reported once.
-    scale_streak: Arc<Mutex<ScaleStreak>>,
+    scale_streak: Rc<RefCell<ScaleStreak>>,
     /// The published window state (ADR-0237).
     snapshot: Arc<WindowStateCell>,
     /// Whether the system last said the window has the mouse
@@ -158,7 +159,7 @@ impl AndroidWindow {
         Self {
             id,
             facets: positions.for_window(window),
-            appearance: Arc::new(Mutex::new(appearance)),
+            appearance: Rc::new(Cell::new(appearance)),
             app,
             delivery,
             redraw_requested: Arc::new(crate::owner::frame_demand::FrameDemand::new()),
@@ -167,13 +168,13 @@ impl AndroidWindow {
             owner_signal,
             geometry_live: Arc::new(AtomicBool::new(true)),
             insets: Arc::new(Mutex::new(insets::Capture::default())),
-            input_regions: Arc::default(),
+            input_regions: Rc::default(),
             java_view,
             drag_source,
             preferences,
             displays,
-            frame_rate_hint: Arc::new(Mutex::new(FrameRateHint::Default)),
-            scale_streak: Arc::default(),
+            frame_rate_hint: Rc::new(Cell::new(FrameRateHint::Default)),
+            scale_streak: Rc::default(),
             snapshot,
             api,
             pointer_capture: Arc::default(),
@@ -296,7 +297,7 @@ impl AndroidWindow {
             self.api,
             &self.activity,
             &Kept {
-                appearance: *self.appearance.lock(),
+                appearance: self.appearance.get(),
                 insets: self.insets.lock().accepted,
                 hovered: self.delivery.hovered(),
                 pointer_grab: self.pointer_capture.grab(),
@@ -328,11 +329,11 @@ impl ActivityWindow for AndroidWindow {
     }
 
     fn scale(&self) -> DevicePixelRatio {
-        // The streak's lock is let go before the refusal is reported.
+        // The streak is let go of before the refusal is reported.
         let (scale, refused) = native_scale(
             &self.app,
             self.preferences.as_ref(),
-            &mut self.scale_streak.lock(),
+            &mut self.scale_streak.borrow_mut(),
         );
         if let Some(refused) = refused {
             refused.report();
@@ -432,7 +433,7 @@ impl ActivityWindow for AndroidWindow {
                 return;
             }
         };
-        if std::mem::replace(&mut *self.appearance.lock(), appearance) != appearance {
+        if self.appearance.replace(appearance) != appearance {
             ActivityWindow::publish_state(self);
         }
     }
@@ -473,7 +474,7 @@ impl ActivityWindow for AndroidWindow {
     /// native window it has now. A request rides on one `ANativeWindow`, so a
     /// replacement starts without it.
     fn apply_frame_rate_hint(&self) {
-        let hint = *self.frame_rate_hint.lock();
+        let hint = self.frame_rate_hint.get();
         if let Some(native) = self.app.native_window() {
             self.displays.request_frame_rate(&native, hint);
         }
@@ -853,7 +854,7 @@ impl PlatformWindow for AndroidWindow {
         if !self.displays.frame_rate_hint().is_available() {
             return Err(Unsupported::new(UnsupportedReason::NotOnThisDevice));
         }
-        *self.frame_rate_hint.lock() = hint;
+        self.frame_rate_hint.set(hint);
         self.apply_frame_rate_hint();
         Ok(())
     }
@@ -1007,7 +1008,7 @@ impl PlatformWindow for AndroidWindow {
         }
         let scale = self.scale();
         let rects: Vec<[i32; 4]> = {
-            let mut projection = self.input_regions.lock();
+            let mut projection = self.input_regions.borrow_mut();
             let Some(sent) = projection.update(regions, scale, None) else {
                 return Ok(());
             };
