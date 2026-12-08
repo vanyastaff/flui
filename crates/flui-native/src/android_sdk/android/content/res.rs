@@ -42,3 +42,13 @@ bind_java_type! {
         fn get_display_metrics() -> crate::android_sdk::android::util::DisplayMetrics,
     },
 }
+
+bind_java_type! {
+    pub ResourcesTheme => "android.content.res.Resources$Theme",
+    type_map = {
+        crate::android_sdk::android::util::TypedValue => "android.util.TypedValue",
+    },
+    methods {
+        fn resolve_attribute(arg0: jint, arg1: crate::android_sdk::android::util::TypedValue, arg2: jboolean) -> jboolean,
+    },
+}
