@@ -636,7 +636,13 @@ accepted work, and the first failure resumes after the input pass completes.
 Ambient hover refresh uses each presentation's own hit-test tree only when
 that tree's terminal revision has been acknowledged. A failed or uncommitted
 sibling supplies neither another window's tree nor a reason to skip a
-committed window's refresh.
+committed window's refresh. Within a presentation the refresh covers each
+surface's devices against that surface's tree (ADR-0207 §5): the window's from
+the tree's root, an embedded surface's from the root it is bound to, in that
+root's coordinates. A device a window leave swept is not probed until its next
+motion, and a surface that is rebound or released has no devices left to
+probe: the end of its input exits what they hovered and forgets them
+(`rebinding_or_releasing_a_surface_ends_what_it_had_open`).
 
 The public `flui-testing` rows
 `a_secondary_contact_move_is_delivered_by_the_next_frame`,

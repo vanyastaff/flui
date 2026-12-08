@@ -6,7 +6,6 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::sync::Arc;
 use std::time::Duration;
 
 use flui_devtools::{ContestReport, GestureInspector, InspectedMember, MemberReport, Verdict};
@@ -89,7 +88,7 @@ fn number(member: InspectedMember) -> u64 {
 /// member's deadline elapses and it withdraws, then the preferred branch
 /// withdraws and the fallback's claim wins; a second contact is abandoned.
 fn a_scripted_contest_builds_the_inspector_model() {
-    let clock = Arc::new(ManualClock::new());
+    let clock = Rc::new(ManualClock::new());
     let arena = GestureArena::with_clock(clock.clone());
     let inspector = GestureInspector::attach(&arena).expect("observer registration");
     let (preferred, fallback) = arena

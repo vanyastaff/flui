@@ -28,9 +28,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::{Context, Poll, Waker};
 
+use flui_foundation::sync::CrossThreadMutex;
 use flui_platform::capability::{Abandoned, Capability, Completion, CompletionSource, Resolver};
 use flui_platform::executor::{ComputeJob, Executor, IoFuture, SpawnError};
-use parking_lot::Mutex;
 
 /// The background-work capability: `ctx.capability::<BackgroundCapability>()`
 /// hands out a [`Background`].
@@ -140,7 +140,7 @@ impl Background {
             cancel: Arc::clone(&cancel),
         };
         let answer = Answer {
-            resolver: Arc::new(Mutex::new(Some(resolver))),
+            resolver: Arc::new(CrossThreadMutex::new(Some(resolver))),
             cancel,
         };
         (task, answer)
@@ -293,7 +293,7 @@ struct CancelState {
     cancelled: AtomicBool,
     /// The IO future's waker, so a cancel reaches a future parked on an
     /// await.
-    waker: Mutex<Option<Waker>>,
+    waker: CrossThreadMutex<Option<Waker>>,
 }
 
 impl CancelState {
@@ -320,11 +320,11 @@ impl Drop for CancelOnDrop {
 }
 
 /// Where the work's answer goes until one side takes it.
-type ResolverSlot<T> = Mutex<Option<Resolver<Result<T, BackgroundError>>>>;
+type ResolverSlot<T> = CrossThreadMutex<Option<Resolver<Result<T, BackgroundError>>>>;
 
 /// The work's side of a task: the resolver, shared with the spawn call so a
 /// refusal answers it, and the cancellation.
-struct Answer<T> {
+struct Answer<T: Send> {
     resolver: Arc<ResolverSlot<T>>,
     cancel: Arc<CancelState>,
 }
@@ -359,9 +359,10 @@ impl<T: Send + 'static> Answer<T> {
         }
     }
 }
+
 /// An IO future that stops at its next poll once cancelled, contains its
 /// panics, and answers its task.
-struct Cancellable<T: 'static> {
+struct Cancellable<T: Send + 'static> {
     /// `None` once a poll panicked: the failed future is kept, never
     /// dropped, since its captures may panic as they drop.
     future: Option<Pin<Box<dyn Future<Output = T> + Send>>>,

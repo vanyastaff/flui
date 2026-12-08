@@ -67,6 +67,47 @@ impl ReplaySupersession {
     }
 }
 
+/// Pointers whose contact sequence a replay holds open, in the order their
+/// Downs opened them, each with the surface that Down addressed. A pointer
+/// appears once: the queue keeps one open sequence per pointer.
+#[derive(Debug, Default)]
+struct OpenPointers(Vec<(PointerId, InputSurface)>);
+
+impl OpenPointers {
+    fn contains(&self, pointer_id: PointerId) -> bool {
+        self.0.iter().any(|(open, _)| *open == pointer_id)
+    }
+
+    /// Open `pointer_id`'s sequence on `surface`; a pointer already open
+    /// keeps its place and takes the newer Down's surface.
+    fn open(&mut self, pointer_id: PointerId, surface: InputSurface) {
+        match self.0.iter_mut().find(|(open, _)| *open == pointer_id) {
+            Some(entry) => entry.1 = surface,
+            None => self.0.push((pointer_id, surface)),
+        }
+    }
+
+    fn close(&mut self, pointer_id: PointerId) {
+        self.0.retain(|(open, _)| *open != pointer_id);
+    }
+
+    fn close_surface(&mut self, surface: InputSurface) {
+        self.0.retain(|(_, on)| *on != surface);
+    }
+
+    fn retain(&mut self, mut keep: impl FnMut(PointerId) -> bool) {
+        self.0.retain(|(open, _)| keep(*open));
+    }
+
+    fn clear(&mut self) {
+        self.0.clear();
+    }
+
+    fn pointers(&self) -> impl Iterator<Item = PointerId> + '_ {
+        self.0.iter().map(|(open, _)| *open)
+    }
+}
+
 #[derive(Debug, Default)]
 struct QueueCounters {
     coalesced_events: usize,
@@ -85,12 +126,16 @@ pub(crate) struct HeldPointerQueue {
     events: VecDeque<HeldEvent>,
     replay_in_flight: bool,
     replay_reserved: usize,
-    replay_tail_open_pointers: Vec<PointerId>,
-    replay_dispatched_open_pointers: Vec<PointerId>,
+    replay_tail_open_pointers: OpenPointers,
+    replay_dispatched_open_pointers: OpenPointers,
     replay_supersessions: Vec<ReplaySupersession>,
     active_route_terminal_pointers: Vec<PointerId>,
     replay_active_route_terminal_pointers: Vec<PointerId>,
     replay_discard_remaining: bool,
+    /// Surfaces whose events an in-flight replay discards before it exposes
+    /// another: each was released or rebound while the batch was detached.
+    /// Holds each surface once, so it is bounded by the surfaces that exist.
+    replay_dropped_surfaces: Vec<InputSurface>,
     saturation_warned: bool,
     saturation_episodes: usize,
     counters: QueueCounters,
@@ -116,12 +161,13 @@ impl HeldPointerQueue {
             events: VecDeque::new(),
             replay_in_flight: false,
             replay_reserved: 0,
-            replay_tail_open_pointers: Vec::new(),
-            replay_dispatched_open_pointers: Vec::new(),
+            replay_tail_open_pointers: OpenPointers::default(),
+            replay_dispatched_open_pointers: OpenPointers::default(),
             replay_supersessions: Vec::new(),
             active_route_terminal_pointers: Vec::new(),
             replay_active_route_terminal_pointers: Vec::new(),
             replay_discard_remaining: false,
+            replay_dropped_surfaces: Vec::new(),
             saturation_warned: false,
             saturation_episodes: 0,
             counters: QueueCounters::default(),
@@ -199,10 +245,10 @@ impl HeldPointerQueue {
             && matches!(held.event, PointerEvent::Down(_))
         {
             let replay_supersession =
-                if self.replay_in_flight && self.replay_tail_open_pointers.contains(&pointer_id) {
+                if self.replay_in_flight && self.replay_tail_open_pointers.contains(pointer_id) {
                     Some(ReplaySupersession::FinalUndispatched(pointer_id))
                 } else if self.replay_in_flight
-                    && self.replay_dispatched_open_pointers.contains(&pointer_id)
+                    && self.replay_dispatched_open_pointers.contains(pointer_id)
                 {
                     Some(ReplaySupersession::DispatchedOpen(pointer_id))
                 } else {
@@ -318,9 +364,8 @@ impl HeldPointerQueue {
             .filter_map(|held| held.event.pointer_id());
         for pointer_id in self
             .replay_tail_open_pointers
-            .iter()
-            .chain(&self.replay_dispatched_open_pointers)
-            .copied()
+            .pointers()
+            .chain(self.replay_dispatched_open_pointers.pointers())
             .chain(queued_downs)
         {
             if !candidates.contains(&pointer_id) {
@@ -353,7 +398,7 @@ impl HeldPointerQueue {
             // An epoch that began inside the detached batch is discarded
             // from it before the replay exposes another event.
             if self.replay_in_flight && queued_start.is_none() {
-                let supersession = if self.replay_tail_open_pointers.contains(&pointer_id) {
+                let supersession = if self.replay_tail_open_pointers.contains(pointer_id) {
                     ReplaySupersession::FinalUndispatched(pointer_id)
                 } else {
                     ReplaySupersession::DispatchedOpen(pointer_id)
@@ -368,16 +413,37 @@ impl HeldPointerQueue {
             }
             // The epoch is closed from here on: contact input arriving for
             // it before the next Down is refused at admission.
-            self.replay_tail_open_pointers
-                .retain(|open| *open != pointer_id);
-            self.replay_dispatched_open_pointers
-                .retain(|open| *open != pointer_id);
+            self.replay_tail_open_pointers.close(pointer_id);
+            self.replay_dispatched_open_pointers.close(pointer_id);
         }
         self.retain_recorded_active_route_terminals();
         self.counters.dropped_events = self.counters.dropped_events.saturating_add(dropped);
         self.counters.dropped_sequences = self.counters.dropped_sequences.saturating_add(sequences);
         if sequences != 0 {
             self.trace_counts("dropped open held pointer sequences", sequences);
+        }
+    }
+
+    /// Drop every held event `surface` reported, open sequences and complete
+    /// ones alike: the surface stopped showing the subtree whose coordinates
+    /// they are in. A replay in flight discards the surface's events it has
+    /// not yet dispatched before it exposes another, and the sequences its
+    /// Downs on the surface opened close, so their contact input is refused
+    /// until a fresh Down. Other surfaces' input stays.
+    pub fn drop_surface(&mut self, surface: InputSurface) {
+        let before = self.events.len();
+        self.events.retain(|held| held.surface != surface);
+        let dropped = before.saturating_sub(self.events.len());
+        // As in `drop_open_sequences`, a closed sequence admits no tail.
+        self.replay_tail_open_pointers.close_surface(surface);
+        self.replay_dispatched_open_pointers.close_surface(surface);
+        self.retain_recorded_active_route_terminals();
+        if self.replay_in_flight && !self.replay_dropped_surfaces.contains(&surface) {
+            self.replay_dropped_surfaces.push(surface);
+        }
+        self.counters.dropped_events = self.counters.dropped_events.saturating_add(dropped);
+        if dropped != 0 {
+            self.trace_counts("dropped a surface's held pointer input", dropped);
         }
     }
 
@@ -407,6 +473,7 @@ impl HeldPointerQueue {
         self.active_route_terminal_pointers.clear();
         self.replay_active_route_terminal_pointers.clear();
         self.replay_discard_remaining = self.replay_in_flight;
+        self.replay_dropped_surfaces.clear();
         self.counters.dropped_events = self.counters.dropped_events.saturating_add(dropped);
         if dropped != 0 {
             self.trace_counts("dropped held pointer input", dropped);
@@ -426,8 +493,8 @@ impl HeldPointerQueue {
     }
 
     fn has_open_epoch(&self, pointer_id: PointerId) -> bool {
-        let mut is_open = self.replay_tail_open_pointers.contains(&pointer_id)
-            || self.replay_dispatched_open_pointers.contains(&pointer_id);
+        let mut is_open = self.replay_tail_open_pointers.contains(pointer_id)
+            || self.replay_dispatched_open_pointers.contains(pointer_id);
         for event in &self.events {
             if event.pointer_id() != Some(pointer_id) {
                 continue;
@@ -859,6 +926,7 @@ impl HeldPointerQueue {
         self.replay_dispatched_open_pointers.clear();
         self.replay_supersessions.clear();
         self.replay_discard_remaining = false;
+        self.replay_dropped_surfaces.clear();
         self.trace_counts(
             if completed {
                 "drained held pointer input"
@@ -889,6 +957,7 @@ impl HeldPointerQueue {
         self.active_route_terminal_pointers.clear();
         self.replay_active_route_terminal_pointers.clear();
         self.replay_discard_remaining = false;
+        self.replay_dropped_surfaces.clear();
         self.trace_counts("discarded cleared held pointer replay", discarded);
         debug_assert!(self.total_len() <= HELD_POINTER_CAPACITY);
     }
@@ -937,14 +1006,12 @@ impl<'a> HeldPointerReplay<'a> {
                 };
                 match &event.event {
                     PointerEvent::Down(_) => {
-                        if !queue.replay_tail_open_pointers.contains(&pointer_id) {
-                            queue.replay_tail_open_pointers.push(pointer_id);
-                        }
-                    }
-                    PointerEvent::Up(_) | PointerEvent::Cancel(_) => {
                         queue
                             .replay_tail_open_pointers
-                            .retain(|open| *open != pointer_id);
+                            .open(pointer_id, event.surface);
+                    }
+                    PointerEvent::Up(_) | PointerEvent::Cancel(_) => {
+                        queue.replay_tail_open_pointers.close(pointer_id);
                     }
                     _ => {}
                 }
@@ -986,6 +1053,30 @@ impl<'a> HeldPointerReplay<'a> {
         self.queue.borrow_mut().finish_cleared_replay(discarded);
         self.completed = true;
         true
+    }
+
+    /// Discard the events of the surfaces dropped while this batch was
+    /// detached ([`HeldPointerQueue::drop_surface`]), before exposing another.
+    fn discard_dropped_surfaces(&mut self) {
+        let surfaces = std::mem::take(&mut self.queue.borrow_mut().replay_dropped_surfaces);
+        if surfaces.is_empty() {
+            return;
+        }
+        let before = self.remaining.len();
+        // The discarded events, and their input rows, drop with no borrow of
+        // the queue held.
+        self.remaining
+            .retain(|held| !surfaces.contains(&held.surface));
+        let removed = before.saturating_sub(self.remaining.len());
+        let mut queue = self.queue.borrow_mut();
+        queue.replay_reserved = queue.replay_reserved.saturating_sub(removed);
+        // A pointer with nothing left in the batch has no open tail in it.
+        let remaining = &self.remaining;
+        queue
+            .replay_tail_open_pointers
+            .retain(|open| remaining.iter().any(|held| held.pointer_id() == Some(open)));
+        queue.retain_replay_active_route_terminals(remaining);
+        queue.counters.dropped_events = queue.counters.dropped_events.saturating_add(removed);
     }
 
     /// Apply replay-time repeated-Down requests before exposing another old
@@ -1059,14 +1150,10 @@ impl<'a> HeldPointerReplay<'a> {
 
             let mut queue = self.queue.borrow_mut();
             if matches!(supersession, ReplaySupersession::DispatchedOpen(_)) {
-                queue
-                    .replay_dispatched_open_pointers
-                    .retain(|open| *open != pointer_id);
+                queue.replay_dispatched_open_pointers.close(pointer_id);
             }
             if clears_tail_open {
-                queue
-                    .replay_tail_open_pointers
-                    .retain(|open| *open != pointer_id);
+                queue.replay_tail_open_pointers.close(pointer_id);
             }
         }
 
@@ -1090,6 +1177,7 @@ impl Iterator for HeldPointerReplay<'_> {
         if self.discard_remaining_if_cleared() {
             return None;
         }
+        self.discard_dropped_surfaces();
         self.discard_superseded_suffixes();
         let event = self.remaining.pop_front();
         if let Some(event) = &event {
@@ -1105,17 +1193,15 @@ impl Iterator for HeldPointerReplay<'_> {
                 match &event.event {
                     PointerEvent::Down(_) => {
                         if !final_open_down_remains {
-                            queue
-                                .replay_tail_open_pointers
-                                .retain(|open| *open != pointer_id);
+                            queue.replay_tail_open_pointers.close(pointer_id);
                         }
-                        if !queue.replay_dispatched_open_pointers.contains(&pointer_id) {
-                            queue.replay_dispatched_open_pointers.push(pointer_id);
-                        }
+                        queue
+                            .replay_dispatched_open_pointers
+                            .open(pointer_id, event.surface);
                     }
-                    PointerEvent::Up(_) | PointerEvent::Cancel(_) => queue
-                        .replay_dispatched_open_pointers
-                        .retain(|open| *open != pointer_id),
+                    PointerEvent::Up(_) | PointerEvent::Cancel(_) => {
+                        queue.replay_dispatched_open_pointers.close(pointer_id);
+                    }
                     _ => {}
                 }
                 if matches!(event.event, PointerEvent::Up(_) | PointerEvent::Cancel(_)) {
@@ -1131,7 +1217,12 @@ impl Iterator for HeldPointerReplay<'_> {
     fn size_hint(&self) -> (usize, Option<usize>) {
         let remaining = self.remaining.len();
         let lower_bound = match self.queue.try_borrow() {
-            Ok(queue) if queue.replay_supersessions.is_empty() => remaining,
+            Ok(queue)
+                if queue.replay_supersessions.is_empty()
+                    && queue.replay_dropped_surfaces.is_empty() =>
+            {
+                remaining
+            }
             Ok(_) | Err(_) => 0,
         };
         (lower_bound, Some(remaining))
@@ -1150,6 +1241,7 @@ impl Drop for HeldPointerReplay<'_> {
         if self.discard_remaining_if_cleared() {
             return;
         }
+        self.discard_dropped_surfaces();
         self.discard_superseded_suffixes();
         let restored = self.remaining.len();
         let mut queue = self.queue.borrow_mut();
@@ -1224,6 +1316,10 @@ mod tests {
         let events = replay.by_ref().map(|held| held.event).collect();
         replay.complete();
         events
+    }
+
+    fn open_pointers(open: &super::OpenPointers) -> Vec<PointerId> {
+        open.pointers().collect()
     }
 
     fn queue() -> RefCell<HeldPointerQueue> {
@@ -1376,13 +1472,379 @@ mod tests {
         assert!(queue.borrow().is_empty());
     }
 
+    /// `N` surfaces `UiRuntime::embed_surface` embedded at the root of a
+    /// mounted tree, as an embedder mints them: distinct identities of one
+    /// window.
+    fn embedded_surfaces<const N: usize>() -> [flui_interaction::ids::InputSurface; N] {
+        let ui_runtime = crate::ui_runtime::UiRuntime::for_test();
+        ui_runtime
+            .attach_root_widget(&flui_widgets::SizedBox::new(10.0, 10.0))
+            .expect("root attaches");
+        ui_runtime.enter(|ui_runtime| {
+            ui_runtime.render_frame(&mut crate::testing::ScriptedSink::always_presents())
+        });
+        let root = ui_runtime
+            .widgets()
+            .pipeline_owner()
+            .and_then(|owner| owner.with(flui_rendering::pipeline::PipelineOwner::root_id))
+            .expect("a mounted tree");
+        std::array::from_fn(|_| {
+            ui_runtime
+                .embed_surface(ui_runtime.presentation_id(), root)
+                .expect("a surface identity")
+        })
+    }
+
+    /// A surface `UiRuntime::embed_surface` embedded at the root of a mounted
+    /// tree, as an embedder mints one.
+    fn embedded_surface() -> flui_interaction::ids::InputSurface {
+        let [surface] = embedded_surfaces::<1>();
+        surface
+    }
+
+    /// Dropping a surface's held input removes its events, held or detached
+    /// for an in-flight replay, and keeps the window's and other surfaces'.
+    fn dropping_a_surface_discards_its_events_held_and_mid_replay() {
+        let queue = queue();
+        let dropped = embedded_surface();
+        queue
+            .borrow_mut()
+            .append_on(dropped, down(pointer(2)), false);
+        queue.borrow_mut().append(down(pointer(3)));
+        queue
+            .borrow_mut()
+            .append_on(dropped, contact_move(pointer(2), 1.0), false);
+        queue.borrow_mut().append(up(pointer(3)));
+        queue.borrow_mut().drop_surface(dropped);
+        let held: Vec<_> = drain(&queue)
+            .iter()
+            .map(flui_interaction::events::PointerEventExt::pointer_id)
+            .collect();
+        assert_eq!(held, [Some(pointer(3)), Some(pointer(3))]);
+
+        queue
+            .borrow_mut()
+            .append_on(dropped, down(pointer(4)), false);
+        queue.borrow_mut().append(down(pointer(5)));
+        queue.borrow_mut().append_on(dropped, up(pointer(4)), false);
+        let mut replay = HeldPointerReplay::begin(&queue).expect("no replay is already in flight");
+        assert_eq!(
+            replay.next().map(|held| held.surface),
+            Some(dropped),
+            "the surface's Down is dispatched before the drop"
+        );
+        queue.borrow_mut().drop_surface(dropped);
+        let rest: Vec<_> = replay
+            .by_ref()
+            .map(|held| (held.surface, held.event.pointer_id()))
+            .collect();
+        replay.complete();
+        assert_eq!(
+            rest,
+            [(
+                flui_interaction::ids::InputSurface::Window,
+                Some(pointer(5))
+            )],
+            "the surface's detached Up is discarded"
+        );
+        assert!(queue.borrow().is_empty());
+    }
+
+    /// The records of `log` that report `operation`, with their `affected`.
+    fn traced(log: &flui_testing::log_capture::CapturedLog, operation: &str) -> Vec<String> {
+        log.records()
+            .iter()
+            .filter(|record| {
+                record
+                    .field("operation")
+                    .is_some_and(|op| op.contains(operation))
+            })
+            .filter_map(|record| record.field("affected").map(str::to_owned))
+            .collect()
+    }
+
+    /// Dropping a surface's held input counts and traces what it removed, and
+    /// forgets the recorded active-route terminals of the events it removed
+    /// only; a drop that removes nothing is silent. With no replay in flight
+    /// it leaves nothing for a replay to discard.
+    fn dropping_a_surface_counts_traces_and_prunes_terminals() {
+        use flui_interaction::ids::InputSurface;
+
+        let queue = queue();
+        let [surface] = embedded_surfaces::<1>();
+        queue.borrow_mut().append_on(surface, up(pointer(4)), true);
+        queue
+            .borrow_mut()
+            .append_on(surface, hover(pointer(6), 1.0), false);
+        queue
+            .borrow_mut()
+            .append_on(InputSurface::Window, up(pointer(5)), true);
+        assert_eq!(
+            queue.borrow().active_route_terminal_pointers,
+            [pointer(4), pointer(5)]
+        );
+        assert_eq!(queue.borrow().counters.dropped_events, 0);
+
+        let ((), log) =
+            flui_testing::log_capture::capture(|| queue.borrow_mut().drop_surface(surface));
+        let queue_ref = queue.borrow();
+        assert_eq!(queue_ref.counters.dropped_events, 2);
+        assert_eq!(
+            queue_ref.active_route_terminal_pointers,
+            [pointer(5)],
+            "the dropped surface's terminal is forgotten, the window's stays"
+        );
+        assert!(
+            queue_ref.replay_dropped_surfaces.is_empty(),
+            "no replay is in flight to be told"
+        );
+        assert_eq!(
+            traced(&log, "dropped a surface's held pointer input"),
+            ["2"],
+            "{log}"
+        );
+        drop(queue_ref);
+
+        let ((), log) =
+            flui_testing::log_capture::capture(|| queue.borrow_mut().drop_surface(surface));
+        assert_eq!(queue.borrow().counters.dropped_events, 2);
+        assert!(
+            traced(&log, "dropped a surface's held pointer input").is_empty(),
+            "a drop that removed nothing is not reported: {log}"
+        );
+    }
+
+    /// A replay in flight is told once per surface dropped, and a cleared
+    /// queue forgets what the replay was told.
+    fn a_replay_in_flight_is_told_each_dropped_surface_once() {
+        let queue = queue();
+        let [first, second] = embedded_surfaces::<2>();
+        queue.borrow_mut().append(down(pointer(2)));
+        let replay = HeldPointerReplay::begin(&queue).expect("no replay is already in flight");
+        queue.borrow_mut().drop_surface(first);
+        queue.borrow_mut().drop_surface(first);
+        queue.borrow_mut().drop_surface(second);
+        assert_eq!(queue.borrow().replay_dropped_surfaces, [first, second]);
+        queue.borrow_mut().clear();
+        assert!(
+            queue.borrow().replay_dropped_surfaces.is_empty(),
+            "a clear discards the replay's remainder, and with it the surfaces to discard from"
+        );
+        drop(replay);
+    }
+
+    /// A replay discards a dropped surface's remaining events before exposing
+    /// another, and the queue's books follow: the reserved room, the pointers
+    /// whose tail it still owes, the protected terminals and the counters. The
+    /// surface's sequences the replay opened, dispatched or not, close at the
+    /// drop, so their contact input is refused at admission.
+    fn a_replay_discards_a_dropped_surfaces_remainder_and_its_books() {
+        use flui_interaction::ids::InputSurface;
+
+        let queue = queue();
+        let [surface] = embedded_surfaces::<1>();
+        queue
+            .borrow_mut()
+            .append_on(surface, down(pointer(8)), false);
+        queue.borrow_mut().append(down(pointer(6)));
+        queue.borrow_mut().append(up(pointer(6)));
+        queue
+            .borrow_mut()
+            .append_on(surface, down(pointer(4)), false);
+        queue.borrow_mut().append(down(pointer(5)));
+        queue.borrow_mut().append_on(surface, up(pointer(7)), true);
+        let mut replay = HeldPointerReplay::begin(&queue).expect("no replay is already in flight");
+        assert_eq!(
+            open_pointers(&queue.borrow().replay_tail_open_pointers),
+            [pointer(8), pointer(4), pointer(5)]
+        );
+        assert_eq!(
+            queue.borrow().replay_active_route_terminal_pointers,
+            [pointer(7)]
+        );
+        let opened = replay.next().expect("the surface's Down");
+        assert_eq!(
+            (opened.surface, opened.pointer_id()),
+            (surface, Some(pointer(8)))
+        );
+        assert_eq!(
+            open_pointers(&queue.borrow().replay_dispatched_open_pointers),
+            [pointer(8)]
+        );
+        queue.borrow_mut().drop_surface(surface);
+        assert_eq!(
+            open_pointers(&queue.borrow().replay_tail_open_pointers),
+            [pointer(5)],
+            "the surface's undispatched Down closes at the drop"
+        );
+        assert!(
+            open_pointers(&queue.borrow().replay_dispatched_open_pointers).is_empty(),
+            "the surface's dispatched Down closes at the drop"
+        );
+        queue.borrow_mut().append_on(surface, up(pointer(8)), false);
+        queue.borrow_mut().append_on(surface, up(pointer(4)), false);
+        assert!(
+            queue.borrow().events.is_empty(),
+            "the closed sequences' tails are refused at admission"
+        );
+        assert_eq!(queue.borrow().counters.dropped_events, 2);
+
+        let first = replay.next().expect("the window's Down");
+        assert_eq!(first.pointer_id(), Some(pointer(6)));
+        let queue_ref = queue.borrow();
+        assert_eq!(
+            queue_ref.len(),
+            2,
+            "the Up of 6 and the Down of 5 are what the batch still holds"
+        );
+        assert_eq!(
+            open_pointers(&queue_ref.replay_tail_open_pointers),
+            [pointer(5)]
+        );
+        assert!(
+            queue_ref.replay_active_route_terminal_pointers.is_empty(),
+            "the discarded Up was the protected terminal"
+        );
+        assert_eq!(queue_ref.counters.dropped_events, 4);
+        drop(queue_ref);
+        let rest: Vec<_> = replay
+            .by_ref()
+            .map(|held| (held.surface, held.event.pointer_id()))
+            .collect();
+        replay.complete();
+        assert_eq!(
+            rest,
+            [
+                (InputSurface::Window, Some(pointer(6))),
+                (InputSurface::Window, Some(pointer(5))),
+            ]
+        );
+        assert_eq!(
+            queue.borrow().counters.dropped_events,
+            0,
+            "a finished replay starts the counters over"
+        );
+    }
+
+    /// An iterator over a batch with a dropped surface or a superseded
+    /// suffix promises no minimum, and one over an untouched batch promises
+    /// every event it holds.
+    fn a_replay_promises_a_minimum_only_while_its_batch_is_untouched() {
+        let queue = queue();
+        let [surface] = embedded_surfaces::<1>();
+        for round in 0..3 {
+            queue.borrow_mut().append(down(pointer(2)));
+            queue.borrow_mut().append(down(pointer(3)));
+            let mut replay =
+                HeldPointerReplay::begin(&queue).expect("no replay is already in flight");
+            assert_eq!(replay.size_hint(), (2, Some(2)), "round {round}");
+            match round {
+                0 => queue.borrow_mut().drop_surface(surface),
+                1 => queue.borrow_mut().append(down(pointer(3))),
+                _ => {}
+            }
+            let expected_lower = if round == 2 { 2 } else { 0 };
+            assert_eq!(
+                replay.size_hint(),
+                (expected_lower, Some(2)),
+                "round {round}"
+            );
+            let rest: Vec<_> = replay.by_ref().collect();
+            replay.complete();
+            assert_eq!(rest.len(), if round == 1 { 1 } else { 2 }, "round {round}");
+            let carried = drain(&queue).len();
+            assert_eq!(carried, usize::from(round == 1), "round {round}");
+        }
+    }
+
+    /// A batch dropped before it is finished restores the window's events and
+    /// not those of a surface dropped meanwhile.
+    fn an_unfinished_replay_restores_nothing_of_a_dropped_surface() {
+        let queue = queue();
+        let [surface] = embedded_surfaces::<1>();
+        queue
+            .borrow_mut()
+            .append_on(surface, down(pointer(4)), false);
+        queue.borrow_mut().append(down(pointer(5)));
+        let replay = HeldPointerReplay::begin(&queue).expect("no replay is already in flight");
+        queue.borrow_mut().drop_surface(surface);
+        drop(replay);
+        let restored: Vec<_> = drain(&queue)
+            .iter()
+            .map(flui_interaction::events::PointerEventExt::pointer_id)
+            .collect();
+        assert_eq!(restored, [Some(pointer(5))]);
+    }
+
+    /// Whatever a replay ends with, the surfaces it was told of do not outlive
+    /// it: a later replay delivers a surface's new events.
+    fn a_finished_replay_forgets_the_surfaces_it_was_told_of() {
+        let [surface] = embedded_surfaces::<1>();
+        for cleared in [false, true] {
+            let queue = queue();
+            queue.borrow_mut().append(down(pointer(2)));
+            queue.borrow_mut().append(down(pointer(3)));
+            let mut replay =
+                HeldPointerReplay::begin(&queue).expect("no replay is already in flight");
+            assert!(replay.next().is_some());
+            if cleared {
+                queue.borrow_mut().clear();
+                queue.borrow_mut().drop_surface(surface);
+                assert!(replay.next().is_none(), "a cleared replay yields nothing");
+            } else {
+                assert!(replay.next().is_some());
+                queue.borrow_mut().drop_surface(surface);
+                replay.complete();
+            }
+            assert!(
+                queue.borrow().replay_dropped_surfaces.is_empty(),
+                "cleared: {cleared}"
+            );
+            queue
+                .borrow_mut()
+                .append_on(surface, down(pointer(9)), false);
+            let delivered: Vec<_> = drain(&queue)
+                .iter()
+                .map(flui_interaction::events::PointerEventExt::pointer_id)
+                .collect();
+            assert_eq!(delivered, [Some(pointer(9))], "cleared: {cleared}");
+        }
+    }
+
+    /// A replay reports the events it drained, and the events a cleared
+    /// replay discarded.
+    fn a_replay_traces_how_many_events_it_finished_or_discarded() {
+        let queue = queue();
+        queue.borrow_mut().append(down(pointer(2)));
+        queue.borrow_mut().append(down(pointer(3)));
+        let ((), log) = flui_testing::log_capture::capture(|| {
+            let drained = drain(&queue);
+            assert_eq!(drained.len(), 2);
+        });
+        assert_eq!(traced(&log, "drained held pointer input"), ["2"], "{log}");
+
+        queue.borrow_mut().append(down(pointer(2)));
+        queue.borrow_mut().append(down(pointer(3)));
+        queue.borrow_mut().append(down(pointer(4)));
+        let ((), log) = flui_testing::log_capture::capture(|| {
+            let mut replay =
+                HeldPointerReplay::begin(&queue).expect("no replay is already in flight");
+            assert!(replay.next().is_some());
+            queue.borrow_mut().clear();
+            assert!(replay.next().is_none());
+        });
+        assert_eq!(
+            traced(&log, "discarded cleared held pointer replay"),
+            ["2"],
+            "{log}"
+        );
+    }
+
     /// Held input replays to the surface that reported it, so a contact an
     /// embedded surface began while the tree was uncommitted stays its own.
     fn held_events_replay_to_the_surface_they_addressed() {
         let queue = queue();
-        let embedded = flui_interaction::binding::GestureBinding::new()
-            .embed_surface()
-            .expect("a surface identity");
+        let embedded = embedded_surface();
         queue
             .borrow_mut()
             .append_on(embedded, down(pointer(2)), false);
@@ -1468,6 +1930,38 @@ mod tests {
                 (
                     "held_events_replay_to_the_surface_they_addressed",
                     held_events_replay_to_the_surface_they_addressed as fn(),
+                ),
+                (
+                    "dropping_a_surface_discards_its_events_held_and_mid_replay",
+                    dropping_a_surface_discards_its_events_held_and_mid_replay as fn(),
+                ),
+                (
+                    "dropping_a_surface_counts_traces_and_prunes_terminals",
+                    dropping_a_surface_counts_traces_and_prunes_terminals as fn(),
+                ),
+                (
+                    "a_replay_in_flight_is_told_each_dropped_surface_once",
+                    a_replay_in_flight_is_told_each_dropped_surface_once as fn(),
+                ),
+                (
+                    "a_replay_discards_a_dropped_surfaces_remainder_and_its_books",
+                    a_replay_discards_a_dropped_surfaces_remainder_and_its_books as fn(),
+                ),
+                (
+                    "a_replay_promises_a_minimum_only_while_its_batch_is_untouched",
+                    a_replay_promises_a_minimum_only_while_its_batch_is_untouched as fn(),
+                ),
+                (
+                    "an_unfinished_replay_restores_nothing_of_a_dropped_surface",
+                    an_unfinished_replay_restores_nothing_of_a_dropped_surface as fn(),
+                ),
+                (
+                    "a_finished_replay_forgets_the_surfaces_it_was_told_of",
+                    a_finished_replay_forgets_the_surfaces_it_was_told_of as fn(),
+                ),
+                (
+                    "a_replay_traces_how_many_events_it_finished_or_discarded",
+                    a_replay_traces_how_many_events_it_finished_or_discarded as fn(),
                 ),
                 (
                     "held_motion_keeps_a_bounded_history",

@@ -15,6 +15,9 @@
 mod link;
 mod wire;
 
+#[cfg(feature = "testing")]
+pub(crate) use self::wire::server_bytes_decode_or_are_refused;
+
 use std::collections::VecDeque;
 
 use rustc_hash::FxHashMap;
