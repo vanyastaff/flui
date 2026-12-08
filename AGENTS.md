@@ -194,13 +194,14 @@ conversation:
   the rest.
 - Commits are `area: what changed`. On a pull request `ci.yml` runs one fixed gate, `clippy` and
   `test` on Linux (ADR-0375): main checks wasm32, type-checks the Windows, macOS, iOS and Android
-  backends and runs the nested, compile-fail and feature-gated suites, the sizes, perf and miri,
+  backends and runs the nested, compile-fail and feature-gated suites, the sizes and miri,
   and Windows, macOS, the iOS Simulator and an Android emulator run nightly on main
   (`nightly-platforms.yml`). So a change to a native backend, a shader or a trybuild case is run
   locally before the PR, and a change that can move a size (the changes
   [testing](docs/testing.md) lists beside the `size` job) or that changes the steps of a job only
   main runs ("Before each push" item 14) is run on its branch with
-  `gh workflow run CI --ref <branch>`. A red
+  `gh workflow run CI --ref <branch>`. The perf scenarios run in `perf.yml` on request only, and a change
+  that moves a perf count runs `gh workflow run Perf --ref <branch>`. A red
   `main` is fixed forward within the hour or reverted.
 - No process markers (`Cycle N`, `PR #NNN review`, `Phase B`, slice labels) in code or docs.
   Archival roots are exempt (`docs/plans`). That root holds the live specs, and their task IDs

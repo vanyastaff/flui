@@ -120,6 +120,7 @@ mod motion;
 // routes and heroes an application names are re-exported below, and the stack,
 // its lifecycle and the result channel are not public.
 mod navigator;
+mod observe;
 // `Overlay` / `OverlayEntry` (ADR-0076): the types and the lookup contract are
 // re-exported below; `OverlayScope` and the `Theater`/`OverlayState`
 // machinery are not.
@@ -246,6 +247,7 @@ pub use navigator::{
     RouteContentBuilder, RouteId, RoutePageBuilder, RouteResult, RouteResultError, RouteSettings,
     RouteTransitionsBuilder,
 };
+pub use observe::{GeometryObserver, GeometryObserverState, ObservedGeometry};
 pub use popup_menu::PlainSelectionMenu;
 // The `Overlay::of`/`maybe_of` lookup contract (ADR-0076) and the types it
 // resolves. The mutation surface (`insert`/`rearrange`/…) stays private to
@@ -370,29 +372,30 @@ pub mod prelude {
         EditableTextState, ExcludeFocus, ExcludeSemantics, Expanded, ExpansionState, FirstThatFits,
         FittedBox, Flex, Flexible, FlightDirection, Flow, Focus, FocusScope, FocusTraversalGroup,
         Form, FormField, FormFieldHandle, FormHandle, FractionalTranslation, FractionallySizedBox,
-        FutureBuilder, GestureDetector, GridView, HandleInfo, HandleSide, Hero, HeroController,
-        HeroMode, HitSlop, Icon, IconData, IconTheme, IconThemeData, IgnoreBaseline, IgnorePointer,
-        Image, ImageProvider, IndexedSemantics, IndexedStack, InheritedTheme, Intent,
-        IntrinsicHeight, IntrinsicWidth, LayoutBuilder, LayoutId, LimitedBox, ListBody, ListView,
-        Listener, Localizations, LocalizationsDelegate, MergeSemantics, MouseRegion,
-        NextFocusAction, NextFocusIntent, Offstage, Opacity, OverflowBar, OverflowBox, Overlay,
-        OverlayEntry, OverlayEntryId, OverlayHandle, Padding, PageController, PageHandle,
-        PageRoute, PageView, PanClaimRegion, PasteTextIntent, PhysicalModel, PhysicalShape,
-        PopScope, PopupRoute, Positioned, PreferredSize, PreferredSizeView, PreviousFocusAction,
-        PreviousFocusIntent, RawButton, RawTextField, RawTextFieldState, RawTextFormField,
-        RepaintBoundary, RichText, RotatedBox, Routable, Router, RouterHandle, Row, SafeArea,
-        ScrollController, ScrollListener, ScrollView, Scrollable, Scrollbar, SelectAllTextIntent,
-        SelectionArea, SelectionContainer, SelectionController, SelectionHandles, SelectionStyle,
-        Semantics, Shortcuts, ShrinkWrappingViewport, SingleActivator, SingleChildScrollView,
-        SizedBox, SizedOverflowBox, Slider, SliderState, SliverChildBuilderDelegate,
-        SliverClipRRect, SliverClipRect, SliverFadeTransition, SliverFillRemaining,
-        SliverFillRemainingAndOverscroll, SliverFillRemainingWithScrollable, SliverFillViewport,
-        SliverFixedExtentList, SliverGrid, SliverIgnorePointer, SliverList, SliverOffstage,
-        SliverOpacity, SliverPadding, SliverToBoxAdapter, SliverVisibility, Spacer, Stack,
-        StreamBuilder, SubmitCallback, Table, TableCell, TableRow, Text, TextEditingController,
-        TickerMode, Transform, UnconstrainedBox, ValueListenableBuilder, Viewport, Visibility,
-        VisibilityGate, WidgetState, WidgetStateConstraint, WidgetStateProperty, WidgetStates,
-        WidgetStatesController, WidgetsApp, WidgetsLocalizations, Wrap,
+        FutureBuilder, GeometryObserver, GestureDetector, GridView, HandleInfo, HandleSide, Hero,
+        HeroController, HeroMode, HitSlop, Icon, IconData, IconTheme, IconThemeData,
+        IgnoreBaseline, IgnorePointer, Image, ImageProvider, IndexedSemantics, IndexedStack,
+        InheritedTheme, Intent, IntrinsicHeight, IntrinsicWidth, LayoutBuilder, LayoutId,
+        LimitedBox, ListBody, ListView, Listener, Localizations, LocalizationsDelegate,
+        MergeSemantics, MouseRegion, NextFocusAction, NextFocusIntent, Offstage, Opacity,
+        OverflowBar, OverflowBox, Overlay, OverlayEntry, OverlayEntryId, OverlayHandle, Padding,
+        PageController, PageHandle, PageRoute, PageView, PanClaimRegion, PasteTextIntent,
+        PhysicalModel, PhysicalShape, PopScope, PopupRoute, Positioned, PreferredSize,
+        PreferredSizeView, PreviousFocusAction, PreviousFocusIntent, RawButton, RawTextField,
+        RawTextFieldState, RawTextFormField, RepaintBoundary, RichText, RotatedBox, Routable,
+        Router, RouterHandle, Row, SafeArea, ScrollController, ScrollListener, ScrollView,
+        Scrollable, Scrollbar, SelectAllTextIntent, SelectionArea, SelectionContainer,
+        SelectionController, SelectionHandles, SelectionStyle, Semantics, Shortcuts,
+        ShrinkWrappingViewport, SingleActivator, SingleChildScrollView, SizedBox, SizedOverflowBox,
+        Slider, SliderState, SliverChildBuilderDelegate, SliverClipRRect, SliverClipRect,
+        SliverFadeTransition, SliverFillRemaining, SliverFillRemainingAndOverscroll,
+        SliverFillRemainingWithScrollable, SliverFillViewport, SliverFixedExtentList, SliverGrid,
+        SliverIgnorePointer, SliverList, SliverOffstage, SliverOpacity, SliverPadding,
+        SliverToBoxAdapter, SliverVisibility, Spacer, Stack, StreamBuilder, SubmitCallback, Table,
+        TableCell, TableRow, Text, TextEditingController, TickerMode, Transform, UnconstrainedBox,
+        ValueListenableBuilder, Viewport, Visibility, VisibilityGate, WidgetState,
+        WidgetStateConstraint, WidgetStateProperty, WidgetStates, WidgetStatesController,
+        WidgetsApp, WidgetsLocalizations, Wrap,
     };
 
     // The implicit widgets' duration/curve/spring builders.

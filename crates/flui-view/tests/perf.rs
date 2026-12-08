@@ -13,7 +13,7 @@
 //! a tree of 500 rows and on one of 5 000, and holds both windows with
 //! `Baselines::hold_scaling`: the window's work counters equal on both
 //! trees and held in both files, equal heap counts, and instructions within
-//! 5% when CI's `perf-gates` job counts them (ADR-0396 §3). A build whose
+//! 5% when `perf.yml`'s `perf-gates` job counts them (ADR-0396 §3). A build whose
 //! cost grows with elements it does not touch fails there, though its counts
 //! of elements rebuilt stay put. The mount scenario holds the cost of replacing a leaf with a
 //! tree of 1 000 rows.
