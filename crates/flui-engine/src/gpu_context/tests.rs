@@ -2370,26 +2370,10 @@ fn a_slot_detached_while_its_device_is_requested_is_not_served_by_the_new_device
     );
 }
 
+/// An opacity group over a rect and a glyph: its frame leaves an offscreen
+/// texture in the pool, buffers in the buffer pool and glyphs in the atlas.
 #[cfg(feature = "testing")]
-#[test]
-fn hiding_all_slots_reclaims_transient_scratch_while_preserving_glyph_atlas() {
-    use crate::executor::{RasterBackend, SlotMint, SlotVisibility};
-
-    let Some(mut context) = context_or_skip() else {
-        return;
-    };
-    let mut mint = SlotMint::default();
-    let first = mint.mint().expect("first slot");
-    let second = mint.mint().expect("second slot");
-    context
-        .attach_offscreen(first, (64, 64), wgpu::TextureFormat::Rgba8Unorm)
-        .expect("first attaches");
-    context
-        .attach_offscreen(second, (64, 64), wgpu::TextureFormat::Rgba8Unorm)
-        .expect("second attaches");
-
-    // Draw an opacity group over a glyph + rect so both `TexturePool` scratch
-    // and `GlyphAtlas` hold live allocations after the frame completes.
+fn opacity_over_text() -> Scene {
     let mut text = TextPainter::new()
         .with_text(
             TextSpan::new("Hi").with_style(
@@ -2415,44 +2399,142 @@ fn hiding_all_slots_reclaims_transient_scratch_while_preserving_glyph_atlas() {
     builder.push_opacity(0.5);
     builder.add_picture(canvas.finish());
     builder.pop();
-    let scene = builder.build();
+    builder.build()
+}
+
+#[cfg(feature = "testing")]
+fn render_opacity_over_text(context: &mut GpuContext, slot: SlotId) {
+    use crate::executor::RasterBackend;
 
     context
         .render(
-            first,
+            slot,
             drawn_frame(),
-            &scene,
+            &opacity_over_text(),
             DamageRegion::Full(flui_layer::FullReason::FirstFrame),
         )
-        .expect("first slot renders");
+        .expect("the slot renders");
+}
+
+/// Hiding every slot gives the pooled offscreen textures and buffers back
+/// while the glyph atlas stays, and a slot shown again warms the pool again.
+///
+/// Red-check: drop the explicit `TexturePool::release` of the opacity
+/// layer's texture and the pool holds no texture after the frame; drop the
+/// reclaim from `set_visibility` and hiding both slots keeps them.
+#[cfg(feature = "testing")]
+#[test]
+fn hiding_all_slots_reclaims_transient_scratch_while_preserving_glyph_atlas() {
+    use crate::executor::{RasterBackend, SlotMint, SlotVisibility};
+
+    let Some(mut context) = context_or_skip() else {
+        return;
+    };
+    let mut mint = SlotMint::default();
+    let first = mint.mint().expect("first slot");
+    let second = mint.mint().expect("second slot");
+    context
+        .attach_offscreen(first, (64, 64), wgpu::TextureFormat::Rgba8Unorm)
+        .expect("first attaches");
+    context
+        .attach_offscreen(second, (64, 64), wgpu::TextureFormat::Rgba8Unorm)
+        .expect("second attaches");
+    render_opacity_over_text(&mut context, first);
 
     let scratch_before = context.transient_scratch_bytes().expect("painter built");
+    let (textures, buffers) = scratch_before;
     let glyph_before = context
         .glyph_atlas_occupancy_permille()
         .expect("painter built");
-    assert!(scratch_before > 0, "transient scratch holds pooled buffers");
+    assert!(
+        textures > 0,
+        "the opacity layer's texture went back to the pool"
+    );
+    assert!(buffers > 0, "the buffer pool holds the frame's buffers");
     assert!(glyph_before > 0, "glyph atlas holds shaped glyphs");
 
     // Hiding one slot while another remains shown keeps transient pools warm.
     context.set_visibility(first, SlotVisibility::Hidden);
     assert_eq!(context.transient_scratch_bytes(), Some(scratch_before));
 
-    // Once all slots are hidden, transient scratch drops below 8 MiB (to 0)
-    // while the glyph atlas stays populated for instant restore.
+    // Once all slots are hidden the pools are empty, while the glyph atlas
+    // stays populated for instant restore.
     context.set_visibility(second, SlotVisibility::Hidden);
-    let scratch_hidden = context.transient_scratch_bytes().expect("painter kept");
-    assert_eq!(scratch_hidden, 0);
-    assert!(scratch_hidden < 8 * 1024 * 1024);
+    assert_eq!(context.transient_scratch_bytes(), Some((0, 0)));
     assert_eq!(
         context.glyph_atlas_occupancy_permille(),
         Some(glyph_before),
         "glyph atlas preserved while windows are hidden"
     );
+
+    // Shown again, the next frame refills the pool.
+    context.set_visibility(first, SlotVisibility::Shown);
+    render_opacity_over_text(&mut context, first);
+    let (textures, _) = context.transient_scratch_bytes().expect("painter kept");
+    assert!(textures > 0, "a shown slot's frame pools its texture again");
+}
+
+/// The last shown slot detached leaves only hidden slots, which reclaims the
+/// pools as hiding it would; a slot attached hidden counts as hidden.
+///
+/// Red-check: drop the reclaim from `GpuContext::detach` and the pools stay
+/// full after the detach; attach every offscreen slot shown whatever its
+/// configuration and hiding the last shown slot keeps them.
+#[cfg(feature = "testing")]
+#[test]
+fn a_detach_or_a_hidden_attach_leaving_no_shown_slot_reclaims_transient_scratch() {
+    use flui_foundation::geometry::DeviceSize;
+
+    use crate::executor::{RasterBackend, SlotMint, SlotTarget, SlotVisibility};
+
+    let Some(mut context) = context_or_skip() else {
+        return;
+    };
+    let mut mint = SlotMint::default();
+    let shown = mint.mint().expect("shown slot");
+    let hidden = mint.mint().expect("hidden slot");
+    context
+        .attach_offscreen(shown, (64, 64), wgpu::TextureFormat::Rgba8Unorm)
+        .expect("the shown slot attaches");
+    context
+        .attach_offscreen(hidden, (64, 64), wgpu::TextureFormat::Rgba8Unorm)
+        .expect("the hidden slot attaches");
+    context.set_visibility(hidden, SlotVisibility::Hidden);
+    render_opacity_over_text(&mut context, shown);
+    let (textures, _) = context.transient_scratch_bytes().expect("painter built");
+    assert!(textures > 0, "the frame pooled its texture");
+
+    assert!(context.detach(shown), "the shown slot detaches");
+    assert_eq!(
+        context.transient_scratch_bytes(),
+        Some((0, 0)),
+        "only a hidden slot is left"
+    );
+
+    // A slot shown again draws; a third attached hidden is not shown, so
+    // hiding the drawn one leaves none.
+    context.set_visibility(hidden, SlotVisibility::Shown);
+    render_opacity_over_text(&mut context, hidden);
+    let attached_hidden = mint.mint().expect("third slot");
+    RasterBackend::attach(
+        &mut context,
+        attached_hidden,
+        SlotTarget::Offscreen {
+            size: DeviceSize::new(64, 64),
+            format: wgpu::TextureFormat::Rgba8Unorm,
+        },
+        SlotConfig::new().visibility(SlotVisibility::Hidden),
+    )
+    .expect("the hidden slot attaches");
+    let (textures, _) = context.transient_scratch_bytes().expect("painter kept");
+    assert!(textures > 0, "attaching a hidden slot reclaims nothing");
+    context.set_visibility(hidden, SlotVisibility::Hidden);
+    assert_eq!(context.transient_scratch_bytes(), Some((0, 0)));
 }
 
 #[cfg(feature = "testing")]
 #[test]
-fn executor_drains_pass_timings_on_demand_and_records_queue_timings() {
+fn executor_frames_carry_queue_wait_and_raster_time_with_the_profiler_off() {
     use std::rc::Rc;
 
     use flui_foundation::geometry::{DeviceSize, Matrix4, Rect};
@@ -2541,10 +2623,8 @@ fn executor_drains_pass_timings_on_demand_and_records_queue_timings() {
     assert_eq!(
         executor.backend().pass_profiler_map_async_calls(),
         0,
-        "disarmed pass profiler issues zero map_async calls"
+        "an executor never arms the pass profiler, so it maps no readback"
     );
-    let mut timings = Vec::new();
-    assert_eq!(sender.drain_pass_timings(&mut timings), 0);
 
     let mut outcomes: Vec<FrameOutcome> = Vec::new();
     assert_eq!(sender.drain_outcomes(slot, &mut outcomes), 1);
@@ -2554,30 +2634,118 @@ fn executor_drains_pass_timings_on_demand_and_records_queue_timings() {
     assert!(counters.gpu.render_passes > 0);
     assert!(counters.inbox_wait_us > 0, "{counters:?}");
     assert!(counters.raster_cpu_us > 0, "{counters:?}");
+}
 
-    sender.set_pass_profiling(true);
-    for raw_epoch in [2_u64, 3_u64] {
-        let stamp = flui_foundation::FrameStamp::new(
-            address,
-            flui_foundation::FrameEpoch::from_raw(raw_epoch),
-            required,
-        );
-        sender
-            .send(RasterCommand::Frame {
+/// A frame that compiles a pipeline and then fails reports nothing, and its
+/// build is not reported by the next frame of another slot that shares the
+/// painter's pipelines.
+///
+/// Red-check: drop the `PainterTallies::discard_unreported_frame` call from
+/// the unwound path of `GpuContext::render_slot` and the other slot's frame
+/// reports the build.
+#[test]
+fn a_failed_frames_pipeline_builds_are_not_reported_by_another_slots_frame() {
+    use flui_painting::paint::{FragmentProgram, Shader};
+
+    use crate::executor::FrameOutcome;
+
+    let Some(context) = context_or_skip() else {
+        return;
+    };
+    let (mut executor, sender) = RasterExecutor::new(
+        context,
+        std::rc::Rc::new(flui_foundation::SystemClock),
+        || {},
+        || {},
+    );
+    let address = PresentationAddress {
+        ui_runtime_id: UiRuntimeId::new(1),
+        presentation_id: PresentationId::new(1),
+    };
+    let attach = |slot: SlotId| {
+        let receipt = sender
+            .send(RasterCommand::Attach {
                 slot,
-                snapshot: SceneSnapshot::new(
-                    stamp,
-                    DamageRegion::Full(FullReason::DamageOff),
-                    make_scene(),
-                ),
+                address,
+                target: SlotTarget::Offscreen {
+                    size: DeviceSize::new(32, 16),
+                    format: wgpu::TextureFormat::Rgba8Unorm,
+                },
+                config: SlotConfig::new(),
             })
-            .expect("send profiled frame");
+            .expect("the attach is accepted");
+        let SendOutcome::Configured(generation) = receipt else {
+            panic!("an attach of a positive size configures the slot: {receipt:?}");
+        };
+        generation
+    };
+    let failing = sender.mint_slot().expect("a slot id is left");
+    let reporting = sender.mint_slot().expect("a slot id is left");
+    let failing_generation = attach(failing);
+    let reporting_generation = attach(reporting);
+    let draw = |executor: &mut RasterExecutor<GpuContext>,
+                slot: SlotId,
+                generation: SurfaceGeneration,
+                scene: Scene| {
+        sender
+            .send(frame(slot, address, generation, scene))
+            .expect("the frame is accepted");
         let _ = executor.step();
-        let _ = sender.drain_outcomes(slot, &mut outcomes);
-        let _ = sender.drain_pass_timings(&mut timings);
-    }
+        let mut settled: Vec<FrameOutcome> = Vec::new();
+        sender.drain_outcomes(slot, &mut settled);
+        assert_eq!(settled.len(), 1, "the frame settles once");
+        settled.remove(0)
+    };
+    let program = FragmentProgram::try_new(
+        "compiled_on_the_frame_path",
+        "fn flui_fragment(_fc: vec2<f32>, _uv: vec2<f32>) -> vec4<f32> {
+            return vec4<f32>(0.0, 1.0, 0.0, 1.0);
+        }",
+        0,
+    )
+    .expect("a constant colour is a valid fragment program");
+    let fragment_scene = {
+        let mut canvas = Canvas::new();
+        canvas.draw_rect(
+            Rect::from_xywh(0.0, 0.0, 16.0, 16.0),
+            &Paint::fill(Color::WHITE).with_shader(Shader::fragment(program.shader())),
+        );
+        let mut builder = SceneBuilder::new();
+        builder.add_picture(canvas.finish());
+        builder.build()
+    };
+
+    let warm = draw(
+        &mut executor,
+        reporting,
+        reporting_generation,
+        square_and_glyph(),
+    );
+    assert_eq!(warm.status, FrameStatus::Presented);
+
+    executor.backend_mut().panic_in_next_frame();
+    let failed = draw(&mut executor, failing, failing_generation, fragment_scene);
+    assert_eq!(failed.status, FrameStatus::Retry);
     assert!(
-        !timings.is_empty() && timings.iter().all(|t| !t.label.is_empty()),
-        "armed pass profiler drains RenderGraph pass timings through RasterSender: {timings:?}"
+        failed.counters.is_none(),
+        "a failed frame reports no counters"
+    );
+    if let Some(crate::executor::SlotFailure::Panicked(payload)) = sender.take_failure(failing) {
+        flui_foundation::panic::discard_payload(payload);
+    }
+
+    let next = draw(
+        &mut executor,
+        reporting,
+        reporting_generation,
+        square_and_glyph(),
+    );
+    assert_eq!(next.status, FrameStatus::Presented);
+    let counters = next
+        .counters
+        .expect("a presented offscreen frame reports counters");
+    assert_eq!(
+        counters.pipeline_builds, 0,
+        "the other slot's frame compiled nothing: the failed frame's build is not its own"
     );
 }

@@ -281,28 +281,22 @@ impl DrawBatcher {
     /// contract in [`DrawBatcher::add_tessellated_with_key`], or by the final
     /// flush before GPU submission — routes through here.
     ///
-    /// # Allocation strategy — `mem::take` over `mem::replace(…, segment.empty_sibling())`
-    ///
-    /// The previous implementation called `mem::replace(segment, segment.empty_sibling())`
-    /// on every seal, which triggered 7 `InstanceBatch::new(1024)` allocation calls
-    /// (7 × `Vec::with_capacity(1024 × sizeof(T))`) plus 11 more `Vec::new()` calls.
-    /// `mem::take` leaves the slot as `DrawSegment::default()` (zero-capacity Vecs)
-    /// so no heap allocation occurs at seal time — constituent `Vec`s grow lazily
-    /// on first push in the next batch.
+    /// The successor is [`DrawSegment::empty_successor`]: zero-capacity arenas
+    /// that carry the frame budget on, so a seal allocates nothing and the
+    /// next batch grows its arenas on first push.
     pub(crate) fn finish_current_segment(
         segment: &mut DrawSegment,
         draw_order: &mut Vec<DrawItem>,
     ) {
-        // `mem::take` moves completed data out in O(1); `segment` becomes a
-        // zero-capacity `DrawSegment::default()` — no allocation at seal time.
-        let replacement = segment.empty_sibling();
+        // The completed data moves out in O(1); `segment` becomes the
+        // zero-capacity successor.
+        let replacement = segment.empty_successor();
         let completed = std::mem::replace(segment, replacement);
         if !completed.is_empty() {
             draw_order.push(DrawItem::Segment(completed.seal()));
         }
-        // If the segment was empty `completed` is dropped immediately (no data,
-        // no capacity worth recycling). `segment` already holds the zero-cap
-        // default from `take`.
+        // An empty `completed` is dropped here: it holds no data and no
+        // capacity worth recycling.
     }
 
     /// Append tessellated vertices/indices to `segment` under the given pipeline
@@ -362,27 +356,28 @@ impl DrawBatcher {
             Self::finish_current_segment(segment, draw_order);
 
             let clip_for_isolated = state.active_clip();
-            let mut shape_segment = segment.empty_sibling();
-            // Indices reference vertices[0..], so base_index = 0.
-            shape_segment
-                .vertices
-                .extend(&mut shape_segment.budget, vertices);
-            let device_bounds = vertices_aabb(&shape_segment.vertices);
-            shape_segment
-                .indices
-                .extend_from_slice(&mut shape_segment.budget, indices);
-            shape_segment.tess_batches.push(
-                &mut shape_segment.budget,
-                TessellatedBatch {
-                    pipeline_key: PipelineKey::alpha_blend(),
-                    scissor: state.current_scissor(),
-                    index_start: 0,
-                    index_count: indices.len() as u32,
-                    clip: clip_for_isolated,
-                },
-            );
-            shape_segment.record_run(DrawRun::Tess(0..1), state.clip_chain_ref());
-            segment.budget = shape_segment.budget.clone();
+            let (shape_segment, device_bounds) = segment.record_sibling(|shape_segment| {
+                // Indices reference vertices[0..], so base_index = 0.
+                shape_segment
+                    .vertices
+                    .extend(&mut shape_segment.budget, vertices);
+                let device_bounds = vertices_aabb(&shape_segment.vertices);
+                shape_segment
+                    .indices
+                    .extend_from_slice(&mut shape_segment.budget, indices);
+                shape_segment.tess_batches.push(
+                    &mut shape_segment.budget,
+                    TessellatedBatch {
+                        pipeline_key: PipelineKey::alpha_blend(),
+                        scissor: state.current_scissor(),
+                        index_start: 0,
+                        index_count: indices.len() as u32,
+                        clip: clip_for_isolated,
+                    },
+                );
+                shape_segment.record_run(DrawRun::Tess(0..1), state.clip_chain_ref());
+                device_bounds
+            });
 
             draw_order.push(DrawItem::AdvancedShape(AdvancedShapeOp {
                 segment: shape_segment.seal(),

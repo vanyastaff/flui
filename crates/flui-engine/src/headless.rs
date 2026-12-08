@@ -964,16 +964,8 @@ impl crate::frame::protocol::FrameSteps for CaptureFrame<'_> {
             .map(|_| ())
     }
 
-    fn recording_cache_counts(&mut self) -> (u64, u64) {
-        self.painter.take_recording_cache_counts()
-    }
-
-    fn atlas_occupancies_permille(&self) -> (u16, u16) {
-        self.painter.atlas_occupancies_permille()
-    }
-
-    fn take_pipeline_builds(&self) -> u32 {
-        self.painter.take_pipeline_builds()
+    fn painter(&mut self) -> &mut crate::painter::FramePainter {
+        self.painter
     }
 
     fn unwound(&mut self) {

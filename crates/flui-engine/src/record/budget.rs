@@ -31,6 +31,13 @@ impl RecordingBudget {
         Self::new(128 * 1024 * 1024, 1_000_000)
     }
 
+    /// Live elements charged so far.
+    #[cfg(all(test, feature = "testing"))]
+    #[must_use]
+    pub(crate) const fn used_elements(&self) -> usize {
+        self.used_elements
+    }
+
     #[must_use]
     pub(crate) fn error(&self) -> Option<RecordError> {
         self.error.clone()

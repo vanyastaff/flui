@@ -562,13 +562,14 @@ impl GpuResources {
         self.scene3d.reclaim(level);
     }
 
-    /// Total idle GPU bytes held across transient offscreen texture and
-    /// vertex/index buffer pools.
+    /// Idle bytes of the pooled offscreen textures and capacity bytes of the
+    /// vertex/index buffer pool, apart: `(textures, buffers)`.
     #[cfg(all(test, feature = "testing"))]
-    pub(crate) fn transient_scratch_bytes(&self) -> usize {
-        self.layer_texture_pool
-            .idle_bytes()
-            .saturating_add(self.buffer_pool.total_capacity_bytes())
+    pub(crate) fn transient_scratch_bytes(&self) -> (usize, usize) {
+        (
+            self.layer_texture_pool.idle_bytes(),
+            self.buffer_pool.total_capacity_bytes(),
+        )
     }
 
     pub(crate) fn scene3d(&self) -> &crate::scene3d::Scene3dResources {

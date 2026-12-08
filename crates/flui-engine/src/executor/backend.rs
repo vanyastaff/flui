@@ -193,16 +193,6 @@ pub trait RasterBackend {
         let _ = slot;
         None
     }
-
-    /// Enables or disables per-pass GPU `RenderGraph` timestamp profiling.
-    fn set_pass_profiling(&mut self, enabled: bool) {
-        let _ = enabled;
-    }
-
-    /// Drains resolved per-pass GPU [`PassTiming`](crate::device::PassTiming) records.
-    fn take_pass_timings(&mut self) -> Vec<crate::device::PassTiming> {
-        Vec::new()
-    }
 }
 
 /// A boxed backend is one, so a host that picks its backend at run time (a
@@ -303,13 +293,5 @@ impl<B: RasterBackend + ?Sized> RasterBackend for Box<B> {
         slot: SlotId,
     ) -> Option<crate::frame::protocol::RasterCounters> {
         (**self).take_last_counters(slot)
-    }
-
-    fn set_pass_profiling(&mut self, enabled: bool) {
-        (**self).set_pass_profiling(enabled);
-    }
-
-    fn take_pass_timings(&mut self) -> Vec<crate::device::PassTiming> {
-        (**self).take_pass_timings()
     }
 }

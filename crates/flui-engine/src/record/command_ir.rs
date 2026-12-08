@@ -415,9 +415,44 @@ impl DrawSegment {
     pub(crate) fn new() -> Self {
         Self::with_budget(crate::record::budget::RecordingBudget::default_frame())
     }
-    pub(crate) fn empty_sibling(&self) -> Self {
+    /// An empty segment that takes this one's place: it carries this
+    /// segment's budget on, so the caller replaces this segment with it
+    /// (sealing) and records nothing more here.
+    pub(crate) fn empty_successor(&self) -> Self {
         Self::with_budget(self.budget.clone())
     }
+
+    /// Records `record` into an empty sibling segment that draws on this
+    /// segment's budget, the one frame cap every segment shares, and keeps
+    /// the sibling: its charges and its first failure are this segment's
+    /// once `record` returns.
+    pub(crate) fn record_sibling<T>(&mut self, record: impl FnOnce(&mut Self) -> T) -> (Self, T) {
+        let mut sibling = Self::with_budget(self.budget.clone());
+        let kept = record(&mut sibling);
+        self.budget = sibling.budget.clone();
+        (sibling, kept)
+    }
+
+    /// [`Self::record_sibling`] for a recording that may discard its sibling.
+    ///
+    /// A sibling `record` keeps (`Some`) hands its budget back whole. A
+    /// sibling it discards (`None`) hands back only its first failure, so a
+    /// refused or invalid draw still fails the frame while the content no one
+    /// draws is not charged. The budget returns on every exit of `record`,
+    /// which is why no other path branches a sibling off.
+    pub(crate) fn try_record_sibling<T>(
+        &mut self,
+        record: impl FnOnce(&mut Self) -> Option<T>,
+    ) -> Option<(Self, T)> {
+        let mut sibling = Self::with_budget(self.budget.clone());
+        let Some(kept) = record(&mut sibling) else {
+            self.budget.adopt_error_from(&sibling.budget);
+            return None;
+        };
+        self.budget = sibling.budget.clone();
+        Some((sibling, kept))
+    }
+
     pub(crate) fn with_budget(budget: crate::record::budget::RecordingBudget) -> Self {
         Self {
             budget,
@@ -1041,8 +1076,8 @@ pub(crate) struct SsaaPathOp {
 }
 
 impl SsaaPathOp {
-    /// Materialize a `DrawSegment` for GPU replay, propagating any recording
-    /// budget exhaustion on the shared frame budget.
+    /// Materialize a `DrawSegment` for GPU replay, charged against the copy of
+    /// the frame budget taken when the path was recorded.
     pub(crate) fn try_to_segment(&self) -> crate::error::Result<DrawSegment> {
         let mut seg = DrawSegment::with_budget(self.budget.clone());
         seg.vertices

@@ -894,7 +894,7 @@ impl GpuContext {
     }
 
     #[cfg(all(test, feature = "testing"))]
-    pub(crate) fn transient_scratch_bytes(&self) -> Option<usize> {
+    pub(crate) fn transient_scratch_bytes(&self) -> Option<(usize, usize)> {
         self.painter
             .as_ref()
             .map(FramePainter::transient_scratch_bytes)
@@ -1111,17 +1111,20 @@ impl GpuContext {
                 if let (Some((timer, _)), Some(timed)) = (timer.as_mut(), timed) {
                     timer.submitted(timed);
                 }
-                let (evictions, bytes) = painter.take_recording_cache_counts();
-                let (glyph_occ, tex_occ) = painter.atlas_occupancies_permille();
-                let pipeline_builds = painter.take_pipeline_builds();
-                counters.recording_cache_evictions = evictions;
-                counters.recording_cache_bytes = bytes;
-                counters.pipeline_builds = counters.pipeline_builds.saturating_add(pipeline_builds);
-                counters.glyph_atlas_occupancy_permille = glyph_occ;
-                counters.texture_atlas_occupancy_permille = tex_occ;
                 counters.gpu = gpu;
                 Ok::<_, Error>(counters)
             })();
+            // A frame that commits reports the painter's tallies; one that fails
+            // drops the pipelines it built, so the next frame, which may be
+            // another slot's, does not report them.
+            let drawn = match drawn {
+                Ok(counters) => Ok(crate::frame::protocol::PainterTallies::take(&mut painter)
+                    .into_counters(counters)),
+                Err(error) => {
+                    crate::frame::protocol::PainterTallies::discard_unreported_frame(&painter);
+                    Err(error)
+                }
+            };
             // Earlier frames the GPU has finished are read back once this
             // one is submitted, whose poll ran their readbacks' callbacks.
             if let Some((timer, _)) = timer {
@@ -1136,6 +1139,9 @@ impl GpuContext {
         self.take_back_textures(slot, &mut painter, own_textures);
         drop(submission_scope);
         let Some(drawn) = drawn else {
+            // A frame that unwound reports nothing, and drops the pipelines it
+            // built.
+            crate::frame::protocol::PainterTallies::discard_unreported_frame(&painter);
             self.keep_pipelines(painter, &mut caught);
             if wrote {
                 let _flushed = caught.contain(|| self.flush_texture_writes());
@@ -1328,21 +1334,18 @@ impl GpuContext {
         painter.precompile_fragment_program(program)
     }
 
-    /// Arms or disarms per-pass GPU [`PassTiming`](crate::device::PassTiming) capture.
+    /// Arms or disarms per-pass GPU [`PassTiming`](crate::device::PassTiming) capture
+    /// on this context's painter and every painter it builds later. Only
+    /// [`HeadlessRenderer::set_pass_profiling`](crate::HeadlessRenderer::set_pass_profiling)
+    /// arms it.
     ///
     /// When disabled (the default), `RenderGraph` passes write no timestamps and
     /// submit no `map_async` readback buffers.
-    pub fn set_pass_profiling(&mut self, enabled: bool) {
+    pub(crate) fn set_pass_profiling(&mut self, enabled: bool) {
         self.pass_profiling = enabled;
         if let Some(painter) = self.painter.as_mut() {
             painter.set_pass_profiling(enabled);
         }
-    }
-
-    /// Whether per-pass GPU [`PassTiming`](crate::device::PassTiming) capture is armed.
-    #[must_use]
-    pub const fn is_pass_profiling_enabled(&self) -> bool {
-        self.pass_profiling
     }
 
     #[cfg(all(test, feature = "testing"))]
@@ -1354,7 +1357,7 @@ impl GpuContext {
 
     /// Drains the latest resolved per-pass GPU [`PassTiming`](crate::device::PassTiming)
     /// records from `RenderGraph` execution.
-    pub fn take_pass_timings(&mut self) -> Vec<crate::device::PassTiming> {
+    pub(crate) fn take_pass_timings(&mut self) -> Vec<crate::device::PassTiming> {
         let _ = self.domain.poll();
         let Some(painter) = self.painter.as_mut() else {
             return Vec::new();
@@ -1937,14 +1940,6 @@ impl RasterBackend for GpuContext {
         slot: SlotId,
     ) -> Option<crate::frame::protocol::RasterCounters> {
         self.unread_counters.remove(&slot)
-    }
-
-    fn set_pass_profiling(&mut self, enabled: bool) {
-        GpuContext::set_pass_profiling(self, enabled);
-    }
-
-    fn take_pass_timings(&mut self) -> Vec<crate::device::PassTiming> {
-        GpuContext::take_pass_timings(self)
     }
 }
 

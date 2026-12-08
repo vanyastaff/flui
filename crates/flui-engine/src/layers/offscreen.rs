@@ -95,7 +95,7 @@ impl GpuReplay {
             let mut layer = PendingOpacityLayer {
                 items: std::mem::take(&mut op.items),
                 final_segment: {
-                    let replacement = op.input.empty_sibling();
+                    let replacement = op.input.empty_successor();
                     std::mem::replace(&mut op.input, replacement.seal())
                 },
                 opacity: 1.0,
@@ -263,8 +263,8 @@ impl GpuReplay {
     ///
     /// ## Caller contract
     ///
-    /// The returned [`PooledTexture`] is RAII: returning to the pool on drop.
-    /// The caller must composite or otherwise use the texture before dropping it.
+    /// The caller composites or otherwise uses the returned [`PooledTexture`],
+    /// then hands it back with `TexturePool::release`: a dropped one is freed.
     pub(crate) fn render_segment_to_offscreen(
         &mut self,
         segment: &DrawSegment,
@@ -400,9 +400,9 @@ impl GpuReplay {
     /// ## Caller contract
     ///
     /// The caller (`flush_opacity_layer`) must composite the returned texture onto
-    /// the parent surface before dropping it.  Dropping without compositing is not
-    /// a correctness error — the texture simply returns to the pool — but would
-    /// produce a blank opacity layer.
+    /// the parent surface, then hand it back with `TexturePool::release`: a
+    /// dropped texture is freed rather than pooled, and one never composited
+    /// leaves a blank opacity layer.
     ///
     /// ## R3 — `LoadOp` correctness
     ///
@@ -870,7 +870,7 @@ impl GpuReplay {
 /// ## Non-empty chain (ping-pong)
 ///
 /// Each pass acquires its own destination texture, reads `acc` as source, then
-/// `acc = next` drops the prior texture back to the pool. At most 2 live textures
+/// releases the prior texture to the pool before `acc = next`. At most 2 live textures
 /// at any instant regardless of chain length N.
 ///
 /// ## Exhaustiveness discipline
@@ -956,7 +956,7 @@ fn fold_layer_filter_chain(
 ///
 /// Folds the chain for [`DrawItem::Filter`] replay. Each arm acquires a fresh
 /// destination texture sized to `fb_dim` (the integer-aligned grown bounds),
-/// renders the pass, and drops the prior `acc` (returning it to the pool) —
+/// renders the pass, and releases the prior `acc` to the pool:
 /// the bounded ping-pong discipline, identical to `fold_layer_filter_chain`.
 ///
 /// The match has **no `_ =>` catch-all**: a new `LayerFilter` variant fails to
@@ -1014,7 +1014,9 @@ pub(crate) fn apply_image_filter_passes(
                 });
         if !matches!(pass, ImageFilterPass::Identity) {
             let next = match pass {
-                ImageFilterPass::Identity => unreachable!(),
+                ImageFilterPass::Identity => {
+                    unreachable!("BUG: an Identity pass is skipped by the guard above")
+                }
 
                 ImageFilterPass::Morph { radius, op } => apply_morphology(
                     *radius,

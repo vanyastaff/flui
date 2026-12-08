@@ -40,6 +40,13 @@ pub struct HeadlessSink {
     /// What the frame presented last took from its presentation's registry,
     /// kept so a frame takes them without allocating.
     textures: TextureUpdates,
+    /// The raster counters the sink reports for the next frame it presents,
+    /// as a sink over a raster backend does ([`FrameSink::take_raster_counters`]).
+    #[cfg(test)]
+    pub(super) next_raster: Option<flui_foundation::RasterCounters>,
+    /// What the frame presented last reports, until the UI runtime takes it.
+    #[cfg(test)]
+    reported_raster: Option<flui_foundation::RasterCounters>,
 }
 
 /// Why a [`HeadlessSink`] leaves a frame unshown, as a real surface does:
@@ -104,6 +111,10 @@ impl HeadlessSink {
             registries: Vec::new(),
             unclaimed: None,
             textures: TextureUpdates::default(),
+            #[cfg(test)]
+            next_raster: None,
+            #[cfg(test)]
+            reported_raster: None,
         }
     }
 
@@ -209,6 +220,15 @@ impl FrameSink for HeadlessSink {
             self.presented.pop_front();
         }
         self.presented.push_back(epoch);
+        #[cfg(test)]
+        {
+            self.reported_raster = self.next_raster.take();
+        }
         SubmitVerdict::Presented
+    }
+
+    #[cfg(test)]
+    fn take_raster_counters(&mut self) -> Option<flui_foundation::RasterCounters> {
+        self.reported_raster.take()
     }
 }

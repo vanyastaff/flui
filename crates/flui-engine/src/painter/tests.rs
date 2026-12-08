@@ -802,7 +802,7 @@ fn retained_presentation_preserves_bytes_and_fallbacks() {
 /// composites with its own blend mode.
 #[test]
 fn painter_images_and_offscreen_results_read_back_as_specified() {
-    let cases: [(&str, fn()); 101] = [
+    let cases: [(&str, fn()); 103] = [
         (
             "degenerate rounded path coverage",
             degenerate_rounded_paths_preserve_contour_coverage,
@@ -1097,6 +1097,14 @@ fn painter_images_and_offscreen_results_read_back_as_specified() {
         (
             "recording quota shared by layers",
             recording_quota_is_shared_by_isolated_layers,
+        ),
+        (
+            "recording quota shared by advanced siblings",
+            advanced_sibling_segments_charge_one_frame_budget,
+        ),
+        (
+            "clip and effect work restart each frame",
+            clip_and_effect_work_restart_each_frame,
         ),
         (
             "foreground filter within recording allowance",
@@ -1734,6 +1742,146 @@ fn recording_quota_is_shared_by_isolated_layers() {
         painter.restore_layer();
     });
 }
+fn advanced_sibling_segments_charge_one_frame_budget() {
+    use flui_foundation::geometry::{Matrix4, Offset};
+    use flui_painting::{
+        paint::{BlendMode, Image, Paint, Shader, TileMode},
+        styling::Color,
+    };
+
+    use crate::record::{budget::RecordingBudget, command_ir::DrawSegment};
+
+    let (device, queue) = test_device_and_queue();
+    let mut painter = FramePainter::with_shared_device(
+        Arc::clone(&device),
+        Arc::clone(&queue),
+        READBACK_FORMAT,
+        (64, 64),
+    );
+    let rect = Rect::from_xywh(0.0, 0.0, 32.0, 32.0);
+    let gradient = Paint::fill(Color::WHITE)
+        .with_shader(Shader::linear_gradient(
+            Offset::new(0.0, 0.0),
+            Offset::new(32.0, 0.0),
+            vec![Color::RED, Color::BLUE],
+            None,
+            TileMode::Clamp,
+        ))
+        .with_blend_mode(BlendMode::Multiply);
+    let limited = |painter: &mut FramePainter, elements: usize| {
+        painter.begin_frame().expect("painter frame must begin");
+        *painter.current_segment =
+            DrawSegment::with_budget(RecordingBudget::new(1024 * 1024, elements));
+    };
+    let refused = |painter: &FramePainter| {
+        matches!(
+            painter.current_segment.recording_result(),
+            Err(crate::Error::PreparedResourceLimit { .. })
+        )
+    };
+
+    // Each advanced gradient records into its own sibling, and every sibling
+    // charges the one frame budget.
+    limited(&mut painter, 1_000_000);
+    painter.draw_rect(rect, &gradient);
+    let one = painter.current_segment.budget.used_elements();
+    assert!(one > 0, "an advanced gradient charges the frame budget");
+    painter.draw_rect(rect, &gradient);
+    assert_eq!(
+        painter.current_segment.budget.used_elements(),
+        2 * one,
+        "a second advanced gradient adds its charge to the first"
+    );
+    painter.finish_frame();
+
+    limited(&mut painter, one);
+    painter.draw_rect(rect, &gradient);
+    assert!(
+        !refused(&painter),
+        "one advanced gradient fits its own charge"
+    );
+    painter.draw_rect(rect, &gradient);
+    assert!(
+        refused(&painter),
+        "the second advanced gradient exceeds the frame cap and fails the frame"
+    );
+    painter.finish_frame();
+
+    // A sibling the image paths discard on a refused append still hands its
+    // failure back.
+    let image = Image::from_rgba8(4, 4, vec![255; 64]);
+    let multiply = Paint::fill(Color::WHITE).with_blend_mode(BlendMode::Multiply);
+    limited(&mut painter, 0);
+    painter.draw_image_nine_slice_painted(
+        &image,
+        Rect::from_xywh(1.0, 1.0, 2.0, 2.0),
+        rect,
+        Some(&multiply),
+    );
+    assert!(
+        refused(&painter),
+        "a refused advanced 9-patch fails the frame"
+    );
+    painter.finish_frame();
+
+    limited(&mut painter, 0);
+    painter.draw_atlas_painted(
+        &image,
+        &[Rect::from_xywh(0.0, 0.0, 4.0, 4.0)],
+        &[Matrix4::IDENTITY],
+        None,
+        Some(&multiply),
+    );
+    assert!(
+        refused(&painter),
+        "a refused advanced atlas fails the frame"
+    );
+    painter.finish_frame();
+}
+
+/// The clip membership and effect sampling work a frame admits is that
+/// frame's: each frame, whichever way it begins, starts from none, so frames
+/// that each fit never add up to a refusal.
+///
+/// Red-check: drop `reset_frame_work` from `FramePainter::reset_frame_state`
+/// and the second frame's admission is refused.
+fn clip_and_effect_work_restart_each_frame() {
+    let (device, queue) = test_device_and_queue();
+    let mut painter = FramePainter::with_shared_device(
+        Arc::clone(&device),
+        Arc::clone(&queue),
+        READBACK_FORMAT,
+        (64, 64),
+    );
+    // Over half the per-frame cap of each, so two frames' work does not fit
+    // in one.
+    let most = 600_000_000;
+    let admit = |painter: &mut FramePainter, frame: &str| {
+        painter
+            .resources
+            .admit_clip_work(most)
+            .unwrap_or_else(|error| panic!("{frame}: clip work refused: {error}"));
+        painter
+            .resources
+            .admit_effect_work(most)
+            .unwrap_or_else(|error| panic!("{frame}: effect work refused: {error}"));
+    };
+    painter.begin_frame().expect("the first frame begins");
+    admit(&mut painter, "first frame");
+    assert!(
+        painter.resources.admit_clip_work(most).is_err()
+            && painter.resources.admit_effect_work(most).is_err(),
+        "one frame's work is capped"
+    );
+    painter.finish_frame();
+    painter.begin_frame().expect("the second frame begins");
+    admit(&mut painter, "a frame begun by begin_frame");
+    painter.finish_frame();
+    painter.begin_frame_in_scope();
+    admit(&mut painter, "a frame begun in an outer scope");
+    painter.finish_frame();
+}
+
 fn foreground_filter_renders_within_recording_allowance() {
     use flui_painting::{paint::Paint, styling::Color};
     let (device, queue) = test_device_and_queue();

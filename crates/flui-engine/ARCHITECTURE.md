@@ -75,8 +75,8 @@ and `scene3d/`, each group's root file stating what it holds. The entry points
 | Render graph & 3D | `graph.rs`, `graph/{node,compile,transient}.rs`, `scene3d.rs`, `scene3d/{uniforms,pipelines,resources,pbr,cards,record}.rs` | `RenderGraph` DAG (RAW/WAW/WAR pass sort, dead-pass culling, empty `Clear` pass folding, transient texture aliasing, TBDR `StoreOp::Discard`, ADR-0414); `Scene3d` (`3D-in-2D` MSAA 4x + `Depth32Float` Cook-Torrance GGX PBR + lazy directional PCF shadow map + live 2D `SurfacePicture` textures) and `CardScene3d` (`2D-in-3D` `4x4` `Mat4` projective `Card3d` quads with shared `Depth32Float` Z-testing, McGuire-Bavoil `WBOIT`, and `ClipChain` group compositing) |
 | Presentation blit | `blit.rs`, `blit/` | Cached intermediate-to-surface copy, independent of layer effects |
 | GPU resources | `resources.rs`, `resources/texture_pool.rs`, `resources/texture_cache.rs`, `resources/mipmap.rs`, `resources/buffer_pool.rs`, `resources/uniform_pool.rs`, `record/path_cache.rs`, `resources/external_textures.rs`, `resources/atlas.rs`, `resources/glyph_atlas.rs`, `record/tessellator.rs` | Pooling, caching, GPU mipmap generator and KTX2 `BC1`/`BC3`/`BC7`/`ETC2`/`ASTC`/`RGBA8` uploads, `StagingBelt`-staged vertex and index buffers (`buffer_pool.rs`), `queue.write_buffer` sub-allocated uniform ring buffers and `@group(2)` `ClipTable` uniform buffers (`uniform_pool.rs`), the 2-page glyph atlas (`R8Unorm` mask and `Rgba8Unorm` colour / `COLRv0`/`COLRv1` / bitmap / 3-channel MSDF, ADR-0413), and the `lyon` tessellator adapter |
-| Raster protocol | `executor.rs`, `executor/`, `device/worker.rs` | `RasterExecutor` (ADR-0305 §3–§6, §8 for the device request a worker answers under a `DeviceRequestId`): slot ids the owner mints, the closed commands, each slot's inbox (a mutex held only to swap values; the device record has another) and settlement ring, the inline step and the raster thread (`RasterExecutor::spawn`, `ExecutorHandle`, a doorbell every send rings, a deadline-bounded wait for an attach's answer, a detach and a stop, each settlement marked when a call on its slot panicked since the previous one and the owner has not taken the panic, a panic held in place of a refusal), and `RasterBackend`, its GPU-free seam; `PresentOutcome`, what a frame became; per-frame `RasterCounters` (with `inbox_wait_us` and `raster_cpu_us`), carried on `FrameOutcome::counters`; a frame's GPU time (`flui_foundation::GpuFrameTime`), which `RasterSender::drain_gpu_times` hands the owner; and on-demand per-pass timings (`RasterSender::set_pass_profiling` / `drain_pass_timings`) |
-| GPU frame time | `device/timer.rs`, `device/pass_profiler.rs` | `FrameGpuTimer` (ADR-0388): per slot, a ring of three timestamp query sets around a frame's encoder, read back after the GPU finished; `GpuPassProfiler` (`PassTiming`): lazy on-demand per-render-pass GPU nanosecond profiling via `RenderPassTimestampWrites`, disabled by default (`0` query allocations and `0` `map_async` calls until armed), absent without `TIMESTAMP_QUERY` |
+| Raster protocol | `executor.rs`, `executor/`, `device/worker.rs` | `RasterExecutor` (ADR-0305 §3–§6, §8 for the device request a worker answers under a `DeviceRequestId`): slot ids the owner mints, the closed commands, each slot's inbox (a mutex held only to swap values; the device record has another) and settlement ring, the inline step and the raster thread (`RasterExecutor::spawn`, `ExecutorHandle`, a doorbell every send rings, a deadline-bounded wait for an attach's answer, a detach and a stop, each settlement marked when a call on its slot panicked since the previous one and the owner has not taken the panic, a panic held in place of a refusal), and `RasterBackend`, its GPU-free seam; `PresentOutcome`, what a frame became; per-frame `RasterCounters` (with `inbox_wait_us` and `raster_cpu_us`), carried on `FrameOutcome::counters`; a frame's GPU time (`flui_foundation::GpuFrameTime`), which `RasterSender::drain_gpu_times` hands the owner |
+| GPU frame time | `device/timer.rs`, `device/pass_profiler.rs` | `FrameGpuTimer` (ADR-0388): per slot, a ring of three timestamp query sets around a frame's encoder, read back after the GPU finished; `GpuPassProfiler` (`PassTiming`): per-render-pass GPU nanoseconds through `RenderPassTimestampWrites`, off by default (no query set and no `map_async` until armed) and armed only by `HeadlessRenderer::set_pass_profiling`, whose `take_pass_timings` reads the newest profiled frame; without `TIMESTAMP_QUERY` an armed profiler records each pass's label with no duration |
 | GPU work tally | `frame/encoder.rs` | `FrameEncoder`, the command encoder a frame records into, and `CountedPass`, the render pass it begins: every render pass, pipeline bind, bind group bind, draw, texture copy and clip mask of a frame is tallied into `flui_foundation::GpuWork` (a clip mask through `FrameEncoder::begin_clip_mask_pass`), which `flui_foundation::RasterCounters::gpu` carries to the engine's gate tests, settled frames, `flui.frame` telemetry, `FrameReport` and `flui-devtools`. `wgpu::CommandEncoder::begin_render_pass` and `copy_texture_to_texture` are disallowed methods (`clippy.toml`), so no pass or copy escapes the count; the GPU timer's timestamp passes go through `FrameEncoder::untallied` and are not counted |
 | Damage | `frame/damage.rs`, `frame/region_cost.rs`, `frame/retained_target.rs`, `frame/protocol.rs` | The damage accumulator, a `Region` (ADR-0061, ADR-0304 §5), `plan_frame` (where a frame renders), `frame/region_cost.rs` (whether a partial frame redraws its region in one pass per rect or one under its bounding box, by their predicted cost, ADR-0304 §9), `begin_partial` (a pass's scissored clear), the retained target a partial frame repaints into (ADR-0087 §4), and `FrameProtocol`, the plan-to-GPU sequence the renderer and the readback capture share |
 | Test support | `testing.rs`, `surface/target.rs`, `tests.rs`, `tests/` | The `testing` kit (`ScriptedSlots`, a `RasterBackend` without a GPU, and `noop_surface_factory`); device acquisition, staged readback, `tests/pixel_diff.rs` (`compare_rgba8` / `PixelDiff`), the CPU blender oracle, and the readback suites (`cfg(test)`, most under the `testing` feature) |
@@ -189,12 +189,17 @@ tables and viewport uniforms are immutable per encoded flush, and buffer-pool
 slots stay distinct until the frame's encoders are submitted or discarded.
 
 `RecordingBudget` bounds requested arena capacity and live element count for a
-painter recording session, shared across sealed, isolated and remapped segments.
-Admission precedes growth; the first failure stays latched until a new frame.
-It excludes allocator slack, `DrawItem` container metadata, Lyon output, caches,
-image decoding and separate painters. `DeviceDomain` separately admits the
-listed prepared GPU payloads and retains submission charges until callbacks.
-Neither quota is a whole-process memory or physical VRAM limit.
+painter recording session. It is a value the recording segment owns: a sealed
+segment hands it to its successor (`DrawSegment::empty_successor`), and an
+isolated segment hands its charges and first failure back to the parent on
+every exit: the batcher records one only through `DrawSegment::record_sibling`
+or `try_record_sibling` (a discarded sibling hands back only its failure), and
+the painter's isolated surface returns its budget when it closes, so the frame
+has one cap. Admission precedes growth; the first failure stays latched until
+a new frame. It excludes allocator slack, `DrawItem` container metadata, Lyon
+output, caches, image decoding and separate painters. `DeviceDomain` separately
+admits the listed prepared GPU payloads and retains submission charges until
+callbacks. Neither quota is a whole-process memory or physical VRAM limit.
 
 `RecordingCache` (`record/cache.rs`, ADR-0304 §9) captures a chunk's
 recording only on the second frame that draws it under one key, as Flutter's
@@ -858,7 +863,7 @@ caller set was accepted and discarded. Consequence: the gradient fragment
 emits premultiplied colour and `SrcOver` moved to
 `PREMULTIPLIED_ALPHA_BLENDING`, which is not byte-identical to the old
 straight-alpha path (below one part in 255; the readback tolerances absorb
-it). Current admission accepts at most 256 stops per draw; excess stops produce
+it). Admission accepts at most `MAX_GRADIENT_STOPS` stops per draw; excess stops produce
 `PreparedResourceLimit` instead of truncation, as described in bounded gradient work.
 
 ### 6. Path clips use bounded geometric membership
@@ -1508,8 +1513,14 @@ Gradient instances retain local extents plus an affine matrix; the local origin
 is transformed in f64 before packing, preserving small shapes at large offsets.
 Cropped replay composes the attachment rebase with that matrix. Rounded coverage
 uses derivatives without a fixed local-distance cutoff. Nonrepresentable matrix
-packing is refused. Sweep gradients wrap angular position while retaining the full span,
-so a complete turn remains a gradient. The phase is reduced modulo TAU in f64
+packing is refused. A sweep gradient keeps its signed parameter: inside `[0, 2*PI]` an angle
+before `start_angle` gives `t < 0` and one past `end_angle` gives `t > 1`, which the tile mode
+clamps, repeats, mirrors or leaves out, as Skia and Impeller do; a sweep that crosses the +X seam
+(an end past `2*PI` or below `0`) unwraps across it, cutting at the start for a sweep of a full
+turn or more, so a complete turn remains a gradient
+(`sector_sweep_gradients_with_nonzero_start_clamp_and_decal_correctly`,
+`sweeps_past_the_seam_backward_and_past_a_full_turn_read_back_their_parameter`). The
+phase is reduced modulo TAU in f64
 before packing. Linear gradients carry a local affine parameter `t = a*x + b*y + c`,
 computed in f64, instead of subtracting distant f32 endpoints per fragment.
 `large_sweep_phase_preserves_pixels` and `distant_linear_projection_preserves_pixels`

@@ -111,10 +111,9 @@ pub struct SlotStatus {
 
 /// The values one slot's owner and executor exchange.
 pub(crate) struct InboxState {
-    /// The frame waiting for the executor; a later frame supersedes it.
-    pub(crate) frame: Option<SceneSnapshot>,
-    /// When `frame` was placed in this inbox, for `inbox_wait_us` telemetry.
-    pub(crate) frame_queued_at: Option<web_time::Instant>,
+    /// The frame waiting for the executor, with when it was placed here (the
+    /// start of its `inbox_wait_us`); a later frame supersedes it and its time.
+    pub(crate) frame: Option<(SceneSnapshot, web_time::Instant)>,
     /// The slot's surface and size, changed only through
     /// [`SlotSurface::on`]: a [`SlotSize::Pending`](super::SlotSize::Pending) size is the one the
     /// executor applies next.
@@ -168,7 +167,6 @@ impl SlotInbox {
             depth,
             state: Mutex::new(InboxState {
                 frame: None,
-                frame_queued_at: None,
                 surface: SlotSurface::attached(size),
                 visibility: None,
                 color: None,
@@ -211,7 +209,6 @@ impl SlotInbox {
 impl Drop for InboxState {
     fn drop(&mut self) {
         let frame = self.frame.take();
-        self.frame_queued_at = None;
         let failure = self.failure.take();
         let mut caught = FirstPanic::new();
         if let Some(frame) = frame {

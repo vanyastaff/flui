@@ -1,0 +1,100 @@
+//! A summed `RasterCounters` adds every count, keeps the higher of each level
+//! (cache bytes, atlas occupancy) and saturates instead of wrapping.
+
+use flui_foundation::{GpuWork, RasterCounters};
+
+/// Every field non-zero and distinct from every other, so a sum that drops,
+/// swaps or takes the maximum of a count shows in the field it moved.
+fn counters(base: u64) -> RasterCounters {
+    let mut counters = RasterCounters::new();
+    counters.nodes_entered = base + 1;
+    counters.cull_tests = base + 2;
+    counters.chunks_recorded = base + 3;
+    counters.region_passes = base + 4;
+    counters.recording_cache_hits = base + 5;
+    counters.recording_cache_evictions = base + 6;
+    counters.recording_cache_bytes = base + 7;
+    counters.pipeline_builds = u32::try_from(base + 8).expect("a small test count");
+    counters.glyph_atlas_occupancy_permille = u16::try_from(base + 9).expect("a small test count");
+    counters.texture_atlas_occupancy_permille =
+        u16::try_from(base + 10).expect("a small test count");
+    counters.inbox_wait_us = base + 11;
+    counters.raster_cpu_us = base + 12;
+    counters.gpu = GpuWork::new()
+        .render_passes(base + 13)
+        .pipeline_binds(base + 14)
+        .bind_group_binds(base + 15)
+        .draws(base + 16)
+        .texture_copies(base + 17)
+        .clip_masks(base + 18);
+    counters
+}
+
+#[test]
+fn a_sum_adds_each_count_and_keeps_the_higher_level() {
+    let mut sum = counters(100);
+    sum += counters(0);
+
+    let mut expected = RasterCounters::new();
+    expected.nodes_entered = 101 + 1;
+    expected.cull_tests = 102 + 2;
+    expected.chunks_recorded = 103 + 3;
+    expected.region_passes = 104 + 4;
+    expected.recording_cache_hits = 105 + 5;
+    expected.recording_cache_evictions = 106 + 6;
+    // A level: the higher of the two, not their sum.
+    expected.recording_cache_bytes = 107;
+    expected.pipeline_builds = 108 + 8;
+    expected.glyph_atlas_occupancy_permille = 109;
+    expected.texture_atlas_occupancy_permille = 110;
+    expected.inbox_wait_us = 111 + 11;
+    expected.raster_cpu_us = 112 + 12;
+    expected.gpu = GpuWork::new()
+        .render_passes(113 + 13)
+        .pipeline_binds(114 + 14)
+        .bind_group_binds(115 + 15)
+        .draws(116 + 16)
+        .texture_copies(117 + 17)
+        .clip_masks(118 + 18);
+    assert_eq!(sum, expected);
+
+    // The level is the higher of the two whichever side holds it.
+    let mut lower_first = counters(0);
+    lower_first += counters(100);
+    assert_eq!(lower_first.recording_cache_bytes, 107);
+    assert_eq!(lower_first.glyph_atlas_occupancy_permille, 109);
+    assert_eq!(lower_first.texture_atlas_occupancy_permille, 110);
+}
+
+#[test]
+fn a_sum_saturates_every_count() {
+    let mut full = RasterCounters::new();
+    full.nodes_entered = u64::MAX;
+    full.cull_tests = u64::MAX;
+    full.chunks_recorded = u64::MAX;
+    full.region_passes = u64::MAX;
+    full.recording_cache_hits = u64::MAX;
+    full.recording_cache_evictions = u64::MAX;
+    full.pipeline_builds = u32::MAX;
+    full.inbox_wait_us = u64::MAX;
+    full.raster_cpu_us = u64::MAX;
+    full.gpu = GpuWork::new()
+        .render_passes(u64::MAX)
+        .pipeline_binds(u64::MAX)
+        .bind_group_binds(u64::MAX)
+        .draws(u64::MAX)
+        .texture_copies(u64::MAX)
+        .clip_masks(u64::MAX);
+    let mut sum = full;
+    sum += counters(0);
+    assert_eq!(sum.nodes_entered, u64::MAX);
+    assert_eq!(sum.cull_tests, u64::MAX);
+    assert_eq!(sum.chunks_recorded, u64::MAX);
+    assert_eq!(sum.region_passes, u64::MAX);
+    assert_eq!(sum.recording_cache_hits, u64::MAX);
+    assert_eq!(sum.recording_cache_evictions, u64::MAX);
+    assert_eq!(sum.pipeline_builds, u32::MAX);
+    assert_eq!(sum.inbox_wait_us, u64::MAX);
+    assert_eq!(sum.raster_cpu_us, u64::MAX);
+    assert_eq!(sum.gpu, full.gpu);
+}

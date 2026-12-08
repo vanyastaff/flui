@@ -107,11 +107,6 @@ pub(crate) struct SharedState {
     sending: AtomicUsize,
     /// The strongest trim asked for since the last turn: 0 for none.
     trim: AtomicU8,
-    /// Whether per-pass GPU `RenderGraph` profiling has been requested.
-    pass_profiling: AtomicBool,
-    /// Resolved per-pass GPU timings awaiting consumer drain, bounded to
-    /// [`MAX_UNDRAINED_PASS_TIMINGS`].
-    pass_timings: Mutex<Vec<crate::device::PassTiming>>,
     device: Mutex<DeviceRecord>,
     /// How many settlements a slot holds undrained (ADR-0305 §5).
     depth: usize,
@@ -147,8 +142,6 @@ pub(crate) struct SharedState {
 
 const RUNNING: u8 = 0;
 const SHUT_DOWN: u8 = 1;
-/// Bound on undrained [`PassTiming`](crate::device::PassTiming) records kept in [`SharedState`].
-const MAX_UNDRAINED_PASS_TIMINGS: usize = 256;
 #[cfg_attr(
     target_arch = "wasm32",
     expect(
@@ -192,8 +185,6 @@ impl SharedState {
             health: AtomicU8::new(RUNNING),
             sending: AtomicUsize::new(0),
             trim: AtomicU8::new(0),
-            pass_profiling: AtomicBool::new(false),
-            pass_timings: Mutex::new(Vec::new()),
             device: Mutex::new(DeviceRecord::default()),
             depth,
             doorbell,
@@ -227,37 +218,6 @@ impl SharedState {
 
     pub(crate) fn depth(&self) -> usize {
         self.depth
-    }
-
-    pub(crate) fn set_pass_profiling(&self, enabled: bool) {
-        self.pass_profiling.store(enabled, Ordering::Release);
-        if !enabled {
-            self.pass_timings.lock().clear();
-        }
-        self.ring();
-    }
-
-    pub(crate) fn is_pass_profiling(&self) -> bool {
-        self.pass_profiling.load(Ordering::Acquire)
-    }
-
-    pub(crate) fn push_pass_timings(&self, timings: Vec<crate::device::PassTiming>) {
-        if timings.is_empty() {
-            return;
-        }
-        let mut held = self.pass_timings.lock();
-        held.extend(timings);
-        if held.len() > MAX_UNDRAINED_PASS_TIMINGS {
-            let excess = held.len() - MAX_UNDRAINED_PASS_TIMINGS;
-            held.drain(..excess);
-        }
-    }
-
-    pub(crate) fn drain_pass_timings(&self, into: &mut Vec<crate::device::PassTiming>) -> usize {
-        let mut held = self.pass_timings.lock();
-        let count = held.len();
-        into.append(&mut *held);
-        count
     }
 
     /// Wake the raster thread, if there is one.

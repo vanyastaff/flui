@@ -151,6 +151,7 @@ fn scene3d_glb_pbr_shadow_msaa_live_2d_surface_and_bvh_raycast() {
     assert_eq!((diff.width(), diff.height()), (96, 96));
 
     let timings = renderer.take_pass_timings().expect("take pass timings");
+    assert!(!timings.is_empty(), "an armed frame's passes are timed");
     for timing in &timings {
         assert_ne!(timing.label, "");
         if let Some(ns) = timing.duration_ns {
@@ -159,6 +160,54 @@ fn scene3d_glb_pbr_shadow_msaa_live_2d_surface_and_bvh_raycast() {
     }
 }
 
+/// A renderer armed before it drew anything, so before its painter exists,
+/// times its first frame's passes: the context keeps the arm and hands it to
+/// the painter it builds.
+///
+/// Red-check: drop `painter.set_pass_profiling(self.pass_profiling)` from
+/// `GpuContext::take_painter` and the first frame records no timing.
+#[test]
+fn a_renderer_armed_before_its_first_frame_times_that_frame() {
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+    renderer
+        .set_pass_profiling(true)
+        .expect("arm pass profiling");
+    let camera = Camera3d {
+        eye: [0.0, 0.0, 2.5],
+        target: [0.0, 0.0, 0.0],
+        up: [0.0, 1.0, 0.0],
+        projection: Projection3d::Orthographic {
+            half_height: 1.0,
+            z_near: 0.1,
+            z_far: 10.0,
+        },
+    };
+    let scene3d = Scene3d::new(camera)
+        .with_lights(vec![DirectionalLight3d::new(
+            [0.0, -0.5, -1.0],
+            [1.0, 1.0, 1.0],
+            2.5,
+        )])
+        .with_instance(MeshInstance3d::new(
+            Mesh3d::quad(1.5, 1.5),
+            PbrMaterial::from_color(Color::RED, 0.4),
+            Matrix4::IDENTITY,
+        ));
+    let mut canvas = Canvas::new();
+    canvas.draw_scene3d(Rect::from_xywh(4.0, 4.0, 56.0, 56.0), scene3d);
+    let mut builder = SceneBuilder::new();
+    builder.add_picture(canvas.finish());
+    let _pixels = renderer
+        .render_scene(&builder.build(), (64, 64))
+        .expect("the first frame renders");
+    let timings = renderer.take_pass_timings().expect("take pass timings");
+    assert!(
+        !timings.is_empty() && timings.iter().all(|timing| !timing.label.is_empty()),
+        "the first frame's passes are timed: {timings:?}"
+    );
+}
 #[test]
 fn scene3d_exceeding_mesh_cache_cap_in_one_frame_keeps_earlier_meshes_alive() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {

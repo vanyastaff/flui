@@ -639,4 +639,42 @@ mod tests {
             }
         }
     }
+
+    /// `Plus` keeps an extended-range sum on every float target and clamps it
+    /// to `1.0` on every unit-range one.
+    #[test]
+    fn plus_clamps_on_unit_range_targets_and_keeps_float_sums() {
+        use wgpu::TextureFormat as F;
+        let float = [
+            F::R16Float,
+            F::Rg16Float,
+            F::Rgba16Float,
+            F::R32Float,
+            F::Rg32Float,
+            F::Rgba32Float,
+            F::Rg11b10Ufloat,
+        ];
+        let unit = [
+            F::Rgba8Unorm,
+            F::Rgba8UnormSrgb,
+            F::Bgra8Unorm,
+            F::Bgra8UnormSrgb,
+            F::Rgb10a2Unorm,
+            F::Rgba16Unorm,
+        ];
+        for format in float {
+            assert_eq!(
+                super::clamp_plus_constant(format),
+                [("clamp_plus", 0.0)],
+                "{format:?} keeps a Plus sum above 1.0"
+            );
+        }
+        for format in unit {
+            assert_eq!(
+                super::clamp_plus_constant(format),
+                [("clamp_plus", 1.0)],
+                "{format:?} clamps a Plus sum to 1.0"
+            );
+        }
+    }
 }

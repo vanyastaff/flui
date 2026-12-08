@@ -3197,3 +3197,86 @@ fn a_windows_sink_hands_back_the_gpu_times_of_its_frames() {
     flui_runtime::sink::FrameSink::take_gpu_times(&mut frame, &mut times);
     assert_eq!(times.len(), 1, "each time is handed back once");
 }
+
+/// Raster counters with distinct non-zero counts and no timings.
+fn distinct_counters() -> flui_foundation::RasterCounters {
+    let mut counters = flui_foundation::RasterCounters::new();
+    counters.nodes_entered = 1;
+    counters.cull_tests = 2;
+    counters.chunks_recorded = 3;
+    counters.recording_cache_hits = 4;
+    counters.pipeline_builds = 5;
+    counters.gpu = flui_foundation::GpuWork::new().render_passes(7).draws(8);
+    counters
+}
+
+/// `counters` without the two timings the executor measures and writes over
+/// whatever its backend reported.
+fn counts(mut counters: flui_foundation::RasterCounters) -> flui_foundation::RasterCounters {
+    counters.inbox_wait_us = 0;
+    counters.raster_cpu_us = 0;
+    counters
+}
+
+/// A frame its inline slot presented carries the counters its backend
+/// reported into the frame's snapshot, and the next frame, whose backend
+/// reported none, carries none: never the earlier frame's.
+///
+/// Red-check: leave `HostSlot::last_counters` unset in `RasterHost::submit`,
+/// or answer `None` from `SlotFrame::take_raster_counters`, and the first
+/// snapshot has no counters; keep them past the next submit and the second
+/// has the first frame's.
+#[test]
+fn an_inline_frame_carries_the_counters_its_backend_reported_and_no_others() {
+    let (mut ui_runtime, mut slot, slots) = window_shown();
+    let at = slot.address;
+    let latest = |ui_runtime: &crate::app::ui_runtime::UiRuntime| {
+        ui_runtime
+            .latest_frame_snapshot(at.presentation_id)
+            .expect("the frame is recorded")
+            .raster
+    };
+
+    slots.report_counters(Some(distinct_counters()));
+    assert!(
+        window_frame(&mut slot, &mut ui_runtime),
+        "the frame presents"
+    );
+    assert_eq!(latest(&ui_runtime).map(counts), Some(distinct_counters()));
+
+    slots.report_counters(None);
+    assert!(
+        window_frame(&mut slot, &mut ui_runtime),
+        "the frame presents"
+    );
+    assert_eq!(
+        latest(&ui_runtime),
+        None,
+        "a frame with no counters of its own"
+    );
+}
+
+/// A frame a raster thread presented settles with the counters its backend
+/// reported for it.
+///
+/// Red-check: build the settlement in `RasterHost::drain_settled` without
+/// `.counters(settlement.counters)` and it carries none.
+#[test]
+fn a_threaded_frame_settles_with_the_counters_its_backend_reported() {
+    let (shared, slots, _wakes) = threaded_host();
+    slots.report_counters(Some(distinct_counters()));
+    let mut scene = TestScene::new(AT);
+    let (epoch, verdict) = submit_threaded(&shared, &mut scene);
+    assert_eq!(verdict, SubmitVerdict::Queued);
+    let settled = settle_threaded(&shared, 1);
+    assert_eq!(settled.len(), 1, "the frame settles");
+    assert_eq!(
+        (settled[0].epoch, settled[0].verdict),
+        (epoch, SubmitVerdict::Presented)
+    );
+    assert_eq!(
+        settled[0].counters.map(counts),
+        Some(distinct_counters()),
+        "the settlement carries its backend's counts"
+    );
+}

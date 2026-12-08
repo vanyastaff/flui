@@ -35,8 +35,8 @@ mod pipeline;
 ///
 /// The `foreground` texture holds the layer's content pre-rendered into an
 /// offscreen target (premultiplied RGBA).  Ownership is transferred in so the
-/// caller's `PooledTexture` RAII handle is not dropped until after the render
-/// pass that reads it completes.
+/// texture outlives the render pass that reads it; the composite hands it back
+/// with [`TexturePool::release`](crate::resources::texture_pool::TexturePool::release).
 pub(crate) struct AdvancedBlendOp {
     /// Pre-rendered foreground layer content (premultiplied RGBA).
     pub(crate) foreground: PooledTexture,
@@ -182,7 +182,8 @@ pub(crate) fn copy_backdrop_region(
 /// 2. Build the per-draw bind group (uniform + foreground + backdrop + sampler).
 /// 3. Issue one render pass over `op.device_bounds` with `LoadOp::Load` (preserving
 ///    existing surface content outside the blend region).
-/// 4. Pooled textures (foreground, backdrop copy) are returned to the pool on drop.
+/// 4. Pooled textures (foreground, backdrop copy) go back to the pool through
+///    `TexturePool::release`; one dropped instead is freed, not pooled.
 #[expect(
     clippy::too_many_arguments,
     reason = "device, encoder, pipeline and resources are independent borrows of the frame's GPU state that the caller holds as separate locals"

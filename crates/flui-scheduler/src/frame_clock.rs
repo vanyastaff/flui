@@ -909,6 +909,9 @@ impl FrameClock {
     /// pump does submit, so an event is never attributed to a frame that
     /// never reached the screen).
     ///
+    /// `raster` is what the raster side counted for the frame when its sink
+    /// reported it, carried as [`FrameSnapshot::raster`].
+    ///
     /// # Panics
     ///
     /// Panics if no frame has ever been produced by THIS clock
@@ -918,19 +921,6 @@ impl FrameClock {
     /// `ProduceWithheld`, which increments `produced_count` before the
     /// caller can reach a submit point at all.
     pub fn record_frame(
-        &self,
-        cut: FrameTelemetryCut,
-        address: PresentationAddress,
-        epoch: FrameEpoch,
-        times: FrameTimes,
-        present_outcome: PresentOutcome,
-    ) -> FrameSnapshot {
-        self.record_frame_with_raster(cut, address, epoch, times, present_outcome, None)
-    }
-
-    /// Like [`Self::record_frame`], carrying the raster counters settled with
-    /// the frame when the sink reported them.
-    pub fn record_frame_with_raster(
         &self,
         cut: FrameTelemetryCut,
         address: PresentationAddress,
@@ -971,26 +961,6 @@ impl FrameClock {
     ///
     /// Same panic precondition as [`Self::record_frame`].
     pub fn record_frame_retaining_epochs(
-        &self,
-        cut: FrameTelemetryCut,
-        address: PresentationAddress,
-        epoch: FrameEpoch,
-        times: FrameTimes,
-        present_outcome: PresentOutcome,
-    ) -> FrameSnapshot {
-        self.record_frame_retaining_epochs_with_raster(
-            cut,
-            address,
-            epoch,
-            times,
-            present_outcome,
-            None,
-        )
-    }
-
-    /// Like [`Self::record_frame_retaining_epochs`], carrying the raster
-    /// counters settled with the attempt when the sink reported them.
-    pub fn record_frame_retaining_epochs_with_raster(
         &self,
         cut: FrameTelemetryCut,
         address: PresentationAddress,

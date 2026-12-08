@@ -142,15 +142,8 @@ pub(crate) trait FrameSteps {
         permits: crate::device::domain::SubmissionPermits,
     ) -> Result<()>;
 
-    /// How many kept recordings left the painter's cache since it was last
-    /// asked and the bytes it holds, read once the frame is submitted.
-    fn recording_cache_counts(&mut self) -> (u64, u64);
-
-    /// Current `(glyph_atlas, texture_atlas)` occupancy in permille (`0..=1000`).
-    fn atlas_occupancies_permille(&self) -> (u16, u16);
-
-    /// Fallback render pipelines compiled synchronously since the previous frame.
-    fn take_pipeline_builds(&self) -> u32;
+    /// The painter the frame records with.
+    fn painter(&mut self) -> &mut crate::painter::FramePainter;
 
     /// Drops the recordings the painter keeps for later frames, as a raster
     /// panic does (ADR-0304 §10): called while the frame unwinds.
@@ -168,7 +161,62 @@ impl<S: FrameSteps> Drop for FrameCleanup<'_, S> {
         if std::thread::panicking() {
             self.0.unwound();
         }
+        // A frame that failed or unwound reports nothing; a committed frame
+        // took its tallies already.
+        PainterTallies::discard_unreported_frame(self.0.painter());
         self.0.finish();
+    }
+}
+
+/// What a painter tallied since a frame last took them: the recordings its
+/// cache evicted and the bytes it holds, the pipelines compiled on the frame
+/// path, and the atlases' occupancy. The pipelines are the work of the frame
+/// that built them: one that fails or unwinds drops its count
+/// ([`Self::discard_unreported_frame`]), so the next frame, which may draw
+/// another window with the same painter, does not report it. The cache's
+/// evictions are the cache's, and stay counted until a frame that commits
+/// reports them.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct PainterTallies {
+    recording_cache_evictions: u64,
+    recording_cache_bytes: u64,
+    pipeline_builds: u32,
+    glyph_atlas_occupancy_permille: u16,
+    texture_atlas_occupancy_permille: u16,
+}
+
+impl PainterTallies {
+    pub(crate) fn take(painter: &mut crate::painter::FramePainter) -> Self {
+        let (recording_cache_evictions, recording_cache_bytes) =
+            painter.take_recording_cache_counts();
+        let (glyph_atlas_occupancy_permille, texture_atlas_occupancy_permille) =
+            painter.atlas_occupancies_permille();
+        Self {
+            recording_cache_evictions,
+            recording_cache_bytes,
+            pipeline_builds: painter.take_pipeline_builds(),
+            glyph_atlas_occupancy_permille,
+            texture_atlas_occupancy_permille,
+        }
+    }
+
+    /// `counters` with these tallies in; the pipeline builds the walk counted
+    /// are added to.
+    pub(crate) fn into_counters(self, mut counters: RasterCounters) -> RasterCounters {
+        counters.recording_cache_evictions = self.recording_cache_evictions;
+        counters.recording_cache_bytes = self.recording_cache_bytes;
+        counters.pipeline_builds = counters
+            .pipeline_builds
+            .saturating_add(self.pipeline_builds);
+        counters.glyph_atlas_occupancy_permille = self.glyph_atlas_occupancy_permille;
+        counters.texture_atlas_occupancy_permille = self.texture_atlas_occupancy_permille;
+        counters
+    }
+
+    /// Drops what only the frame that ran reports: the pipelines it built. A
+    /// frame that committed took them already, so this finds none.
+    pub(crate) fn discard_unreported_frame(painter: &crate::painter::FramePainter) {
+        let _built = painter.take_pipeline_builds();
     }
 }
 
@@ -534,18 +582,8 @@ impl FrameProtocol {
         // The frame committed: the full retry armed when it began is withdrawn.
         self.force_full_next_frame = false;
         self.damage_off = false;
-        self.counters = recorded;
+        self.counters = PainterTallies::take(steps.0.painter()).into_counters(recorded);
         self.counters.gpu = gpu;
-        let (evictions, bytes) = steps.0.recording_cache_counts();
-        let (glyph_occ, tex_occ) = steps.0.atlas_occupancies_permille();
-        self.counters.recording_cache_evictions = evictions;
-        self.counters.recording_cache_bytes = bytes;
-        self.counters.pipeline_builds = self
-            .counters
-            .pipeline_builds
-            .saturating_add(steps.0.take_pipeline_builds());
-        self.counters.glyph_atlas_occupancy_permille = glyph_occ;
-        self.counters.texture_atlas_occupancy_permille = tex_occ;
         tracing::trace!(
             nodes_entered = self.counters.nodes_entered,
             cull_tests = self.counters.cull_tests,

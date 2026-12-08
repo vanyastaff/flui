@@ -286,24 +286,6 @@ impl RasterSender {
         drained
     }
 
-    /// Arms or disarms per-pass `RenderGraph` GPU timestamp profiling on the
-    /// executor's backend.
-    pub fn set_pass_profiling(&self, enabled: bool) {
-        self.shared.set_pass_profiling(enabled);
-    }
-
-    /// Whether per-pass `RenderGraph` GPU timestamp profiling is armed.
-    #[must_use]
-    pub fn is_pass_profiling_enabled(&self) -> bool {
-        self.shared.is_pass_profiling()
-    }
-
-    /// Moves resolved per-pass GPU [`PassTiming`](crate::device::PassTiming)
-    /// records into `into`, oldest first, and returns how many moved.
-    pub fn drain_pass_timings(&self, into: &mut Vec<crate::device::PassTiming>) -> usize {
-        self.shared.drain_pass_timings(into)
-    }
-
     /// [`drain_outcomes`](Self::drain_outcomes) and
     /// [`take_failure`](Self::take_failure) under one lock. A panic taken
     /// here came with a settlement moved into `into`, marked; with a frame
@@ -398,8 +380,7 @@ impl RasterSender {
                 if behind_a_render {
                     continue;
                 }
-                let frame = state.frame.take();
-                state.frame_queued_at = None;
+                let frame = state.frame.take().map(|(frame, _queued_at)| frame);
                 if let Some(frame) = frame {
                     state.settle(&frame, super::FrameStatus::Failed, None);
                     drop(state);
@@ -678,7 +659,7 @@ impl RasterSender {
             // what the target shows.
             // Its texture updates are accepted work too: the new frame
             // applies them before its own.
-            if let Some(pending) = state.frame.as_mut() {
+            if let Some((pending, _queued_at)) = state.frame.as_mut() {
                 snapshot.damage = snapshot.damage.union(pending.damage);
                 let mut textures = std::mem::take(&mut pending.textures);
                 textures.merge(std::mem::take(&mut snapshot.textures));
@@ -686,8 +667,10 @@ impl RasterSender {
             } else {
                 state.in_flight += 1;
             }
-            state.frame_queued_at = Some(queued_at);
-            state.frame.replace(snapshot)
+            state
+                .frame
+                .replace((snapshot, queued_at))
+                .map(|(frame, _queued_at)| frame)
         };
         // The owner learns which frame it replaced by its stamp, so the record
         // it folds is that frame's and never one the executor took.

@@ -1489,7 +1489,7 @@ impl UiRuntime {
                 presentation_id: presentation.id(),
             };
             let snapshot = match epochs {
-                EpochDisposition::Drain => presentation.clock().record_frame_with_raster(
+                EpochDisposition::Drain => presentation.clock().record_frame(
                     telemetry.cut,
                     address,
                     telemetry.epoch,
@@ -1497,16 +1497,14 @@ impl UiRuntime {
                     present_outcome,
                     raster,
                 ),
-                EpochDisposition::Retain => presentation
-                    .clock()
-                    .record_frame_retaining_epochs_with_raster(
-                        telemetry.cut,
-                        address,
-                        telemetry.epoch,
-                        times,
-                        present_outcome,
-                        raster,
-                    ),
+                EpochDisposition::Retain => presentation.clock().record_frame_retaining_epochs(
+                    telemetry.cut,
+                    address,
+                    telemetry.epoch,
+                    times,
+                    present_outcome,
+                    raster,
+                ),
             };
             // A GPU time that arrived before this frame was recorded rides on its snapshot. Each
             // event runs contained, so a subscriber that panics on the first still gets the

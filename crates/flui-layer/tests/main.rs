@@ -288,6 +288,10 @@ fn scene_apply_contract() {
                 s::a_version_flattens_to_the_tree_it_paints,
             ),
             ("a_version_is_send_and_sync", s::a_version_is_send_and_sync),
+            (
+                "the_retired_log_names_the_newest_retirements_in_order",
+                s::the_retired_log_names_the_newest_retirements_in_order,
+            ),
         ],
     );
 }

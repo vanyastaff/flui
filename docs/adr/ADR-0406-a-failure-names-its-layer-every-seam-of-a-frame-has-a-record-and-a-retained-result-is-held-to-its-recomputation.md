@@ -43,7 +43,7 @@ host that fed the frame its input. At `af8d59a`:
 | That reassemble sets the layout flag on every node itself, past the invalidation walk, so it does to each node what the walk does besides: it discards the node's layout cache and lifts its layout poison | `PipelineOwner::reassemble`; the walk is `commit_needs_layout` (`crates/flui-rendering/src/pipeline/scheduler.rs`); Flutter's `reassemble` goes through `markNeedsLayout`, which clears the box's cache (`flutter/flutter@3.50.1 rendering/object.dart:2033`, `rendering/box.dart:2861`) |
 | The engine computes a frame in two steps with a typed value between them, and no test above the engine reads it: the painter records a Command IR, and replay turns it into render passes | `record::command_ir::{DrawItem, DrawRun}`, `pub(crate)` (`crates/flui-engine/src/record/command_ir.rs:830`, `:1342`); `crates/flui-engine/ARCHITECTURE.md`, "Record/replay boundary" |
 | A headless window's frames are drawn by nothing: its sink keeps the scene. The capture that runs a window slot's frame protocol and reads it back is the engine's own, for its own tests | `HeadlessSink` (`crates/flui-testing/src/host/sink.rs:22`); `#[cfg(test)] pub(crate) struct RetainedCapture` (`crates/flui-engine/src/headless.rs:462`) |
-| What the raster side did for a frame is private to the engine's own tests | `pub(crate) struct RasterCounters` (`crates/flui-engine/src/frame/protocol.rs:27`), `RetainedCapture::counters` (`headless.rs:936`) |
+| What the raster side did for a frame reaches the frame's record only from a window a raster backend draws, and no perf scenario holds it | `flui_foundation::RasterCounters` (`crates/flui-foundation/src/raster_counters.rs`), carried by `FrameSettlement::counters`, `FrameSnapshot::raster` and `FrameReport::raster`, which `FrameReport::counters` does not list; `RetainedCapture::counters` (`crates/flui-engine/src/headless.rs`) |
 
 The defects reviews find most often here are a copy of state that misses its source and a mark
 that was not made ([`AGENTS.md`](../../AGENTS.md), "Recurring defects"). Both are invisible at the
@@ -61,9 +61,10 @@ returning?
   ([`AGENTS.md`](../../AGENTS.md), "Rules a reader holds").
 - A release binary, and a scenario a perf file holds, pay nothing for a diagnostic.
 - One kit per layer; the tester composes the kits and owns no layer's knowledge.
-- The pipeline crates take only render-scaling's tasks and defect fixes for now
-  ([`AGENTS.md`](../../AGENTS.md), "Working here"): what this record adds to them is test support,
-  one defect fix (§3) and one rule moved to its seam (§5).
+- A change to the pipeline crates builds a render-scaling task, closes an item of
+  `docs/gaps.md`, fixes a defect or carries an ADR ([`AGENTS.md`](../../AGENTS.md), "Working
+  here"): what this record adds to them is test support, one defect fix (§3) and one rule moved
+  to its seam (§5).
 
 ## Considered options
 
@@ -384,7 +385,7 @@ pub trait Present {
         &mut self,
         version: &SceneVersion,
         damage: DamageRegion,
-    ) -> Result<RasterCounts, Self::Error>;
+    ) -> Result<flui_foundation::RasterCounters, Self::Error>;
     /// The kept image: the `Pixels` record.
     fn kept(&mut self) -> Result<RasterImage, Self::Error>;
 }
@@ -430,15 +431,17 @@ branch, `WGPU_BACKEND=gl` on a desk). Both are Mesa's software rasterizers: a fr
 in the same pixels rules out one backend's translation of a shader, not a fault the two share,
 and a device's adapter is a run on that device.
 
-The fourth row is cost. `RasterCounts` is the engine's `RasterCounters` field by field: counts of
-the path to a frame, which `Frame::report` holds as its `raster` section at a window with the
-renderer. A perf scenario that renders hands them to `Baselines::hold` beside its other counts,
-under their own keys, so no file of a scenario without a renderer changes; a hold that fails
-prints the keys that moved under the report section that declares each: build, pipeline, scene,
-raster. The heap and the instructions of a window that renders include the driver's, so such a
-scenario holds counts only. The engine's cost in those two instruments is held in a `perf` target
-of `flui-engine`'s own (ADR-0396 §5), whose scenarios draw scenes with no render object above
-them: what moves there is the engine's by construction.
+The fourth row is cost. `flui_foundation::RasterCounters` holds the counts of the path to a
+frame, and `FrameReport::raster` carries them for a frame a raster backend settled; its two
+timings (`inbox_wait_us`, `raster_cpu_us`) and `FrameReport::gpu_time` are measurements, not
+counts, and no baseline holds them. A perf scenario that renders hands the counts to
+`Baselines::hold` beside its other counts, as the report's `raster` section under their own keys,
+so no file of a scenario without a renderer changes; a hold that fails prints the keys that moved
+under the report section that declares each: build, pipeline, scene, raster. The heap and the
+instructions of a window that renders include the driver's, so such a scenario holds counts only.
+The engine's cost in those two instruments is held in a `perf` target of `flui-engine`'s own
+(ADR-0396 §5), whose scenarios draw scenes with no render object above them: what moves there is
+the engine's by construction.
 
 A defect found by any row is pinned in `flui-engine` (§6). Three of its oracles stand: the CPU
 model of the blender (`blend_oracle.rs`), the analytic coverage reference (`crates/flui-engine/src/tests/aa_oracle.rs`),

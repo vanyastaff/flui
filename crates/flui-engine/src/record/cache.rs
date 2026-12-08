@@ -1406,4 +1406,131 @@ mod tests {
         assert_eq!(cache.len(), 1);
         cache.check_indexes();
     }
+
+    /// Every node retired since the cache last looked loses its recordings,
+    /// whether the version's retired-node log still holds it or so many
+    /// nodes retired since that the log no longer reaches back to it.
+    #[test]
+    fn retirements_since_the_last_check_evict_inside_and_past_the_log_window() {
+        const LEAVES: usize = 600;
+        let surface = SurfaceKey {
+            size: (64, 64),
+            generation: SurfaceGeneration::ZERO,
+        };
+        let mut owner = SceneOwner::new();
+        let root = owner.current().root();
+        let (nodes, leaves, versions, contents) = {
+            let mut writer = owner.writer();
+            let nodes: [SceneNodeId; 3] = std::array::from_fn(|_| writer.mint_node());
+            let leaves: Vec<SceneNodeId> = (0..LEAVES).map(|_| writer.mint_node()).collect();
+            let versions: [ContentVersion; 3] =
+                std::array::from_fn(|_| writer.next_content_version().expect("version"));
+            let contents: [Arc<BoundaryContent>; 3] = std::array::from_fn(|index| {
+                let mut builder = BoundaryContent::builder();
+                builder.chunk(Arc::new(Chunk::new(
+                    RenderId::new(10 + index),
+                    0,
+                    versions[index],
+                    DisplayList::new(),
+                )));
+                Arc::new(builder.finish())
+            });
+            for (node, content) in nodes.iter().zip(&contents) {
+                writer.push(SceneOp::Publish {
+                    node: *node,
+                    content: Arc::clone(content),
+                });
+            }
+            for leaf in &leaves {
+                writer.push(SceneOp::Publish {
+                    node: *leaf,
+                    content: Arc::new(BoundaryContent::default()),
+                });
+            }
+            let mut root_builder = BoundaryContent::builder();
+            for child in nodes.iter().chain(&leaves) {
+                root_builder.slot(*child);
+            }
+            writer.push(SceneOp::Publish {
+                node: root,
+                content: Arc::new(root_builder.finish()),
+            });
+            (nodes, leaves, versions, contents)
+        };
+        let _ = owner.apply(surface).expect("the first version applies");
+        let all: Vec<SceneNodeId> = nodes.iter().chain(&leaves).copied().collect();
+        // Publishes the root over `children` and retires `retired`, in order.
+        let patch = |owner: &mut SceneOwner, children: &[SceneNodeId], retired: &[SceneNodeId]| {
+            let mut writer = owner.writer();
+            let mut root_builder = BoundaryContent::builder();
+            for child in children {
+                root_builder.slot(*child);
+            }
+            writer.push(SceneOp::Publish {
+                node: root,
+                content: Arc::new(root_builder.finish()),
+            });
+            for node in retired {
+                writer.push(SceneOp::Retire { node: *node });
+            }
+            let _ = owner.apply(surface).expect("the patch applies");
+        };
+
+        let mut cache = RecordingCache::new();
+        let keys: [RecordingKey; 3] = std::array::from_fn(|index| {
+            let key = key(&cache, versions[index], 0.0);
+            cache.insert_at(
+                key,
+                Some(ChunkOrigin {
+                    slot: ChunkSlot {
+                        node: nodes[index],
+                        owner: RenderId::new(10 + index),
+                        ordinal: 0,
+                    },
+                    content: &contents[index],
+                }),
+                recording(UNIT),
+            );
+            key
+        });
+        cache.evict_retired_nodes(owner.current());
+        assert_eq!(cache.len(), 3, "nothing retired yet");
+
+        // Two patches before the next look: the earlier one's node is not the
+        // log's last entry.
+        let live: Vec<SceneNodeId> = all
+            .iter()
+            .copied()
+            .filter(|node| *node != nodes[1] && *node != leaves[0])
+            .collect();
+        let without_early: Vec<SceneNodeId> = all
+            .iter()
+            .copied()
+            .filter(|node| *node != nodes[1])
+            .collect();
+        patch(&mut owner, &without_early, &[nodes[1]]);
+        patch(&mut owner, &live, &[leaves[0]]);
+        cache.evict_retired_nodes(owner.current());
+        assert!(cache.get(&keys[1]).is_none(), "a node in the log window");
+        assert!(cache.get(&keys[0]).is_some() && cache.get(&keys[2]).is_some());
+
+        // More retirements since the last look than the log keeps, the
+        // recorded node first, so the log no longer names it.
+        let retired: Vec<SceneNodeId> = std::iter::once(nodes[2])
+            .chain(leaves[1..].iter().copied())
+            .collect();
+        patch(&mut owner, &[nodes[0]], &retired);
+        assert!(
+            !owner.current().retired_nodes().contains(&nodes[2]),
+            "the log no longer reaches the recorded node"
+        );
+        cache.evict_retired_nodes(owner.current());
+        assert!(cache.get(&keys[2]).is_none(), "a node past the log window");
+        assert!(
+            cache.get(&keys[0]).is_some(),
+            "the live node keeps its recording"
+        );
+        assert_eq!(cache.len(), 1);
+        cache.check_indexes();
+    }
 }

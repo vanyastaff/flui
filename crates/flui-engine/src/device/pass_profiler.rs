@@ -4,10 +4,12 @@
 //! Uses only `Features::TIMESTAMP_QUERY` (pass-boundary timestamps, supported
 //! without `TIMESTAMP_QUERY_INSIDE_ENCODERS`). Disabled by default so ordinary
 //! frames allocate zero query sets, encode zero `resolve_query_set` commands,
-//! and issue zero `map_async` calls. Once enabled by a profiler caller, ring
-//! slots are allocated lazily on the next frame; when the adapter lacks
-//! timestamp queries, pass labels and structural execution order are recorded
-//! with `duration_ns = None` so diagnostic callers inspect the scheduled DAG.
+//! and issue zero `map_async` calls. Once `HeadlessRenderer::set_pass_profiling`
+//! arms it, the query ring is allocated on the next frame; when the adapter
+//! lacks timestamp queries, pass labels and structural execution order are
+//! recorded with `duration_ns = None` so diagnostic callers inspect the
+//! scheduled DAG. Disarming drops every record not yet taken, so a later arm
+//! never hands back an earlier session's timings.
 
 use std::sync::{
     Arc,
@@ -44,6 +46,10 @@ struct TimestampRingSlot {
     readback: wgpu::Buffer,
     state: Arc<AtomicU8>,
     labels: Vec<&'static str>,
+    /// The submission this slot's readback belongs to, from
+    /// `TimestampQueries::submissions`: the ring harvests in this order, so the
+    /// newest frame's records are the ones left when both slots are ready.
+    submission: u64,
 }
 
 impl TimestampRingSlot {
@@ -71,6 +77,7 @@ impl TimestampRingSlot {
             readback,
             state: Arc::new(AtomicU8::new(MAP_IDLE)),
             labels: Vec::with_capacity(MAX_PROFILED_PASSES),
+            submission: 0,
         }
     }
 }
@@ -106,6 +113,8 @@ struct TimestampQueries {
     active_slot: Option<usize>,
     active_count: usize,
     pending_bytes: u64,
+    /// Readbacks armed by this ring, the last one's number.
+    submissions: u64,
 }
 
 impl TimestampQueries {
@@ -120,13 +129,19 @@ impl TimestampQueries {
             active_slot: None,
             active_count: 0,
             pending_bytes: 0,
+            submissions: 0,
         }
     }
 
     /// Harvests every ring slot whose readback completed into `completed`,
-    /// and frees the slots whose readback finished or failed.
+    /// oldest submission first so the newest frame's records are what
+    /// `completed` holds, and frees the slots whose readback finished or
+    /// failed.
     fn collect_ready(&mut self, completed: &mut Vec<PassTiming>) {
-        for slot in &mut self.slots {
+        let mut order: [usize; RING_DEPTH] = std::array::from_fn(|idx| idx);
+        order.sort_unstable_by_key(|&idx| self.slots[idx].submission);
+        for idx in order {
+            let slot = &mut self.slots[idx];
             match slot.state.load(Ordering::Acquire) {
                 MAP_READY => {
                     let count = slot.labels.len();
@@ -208,7 +223,9 @@ impl GpuPassProfiler {
     }
 
     /// Enables or disables per-pass timestamp queries and readbacks. Turning
-    /// it off aborts the frame in flight and lets the query ring go.
+    /// it off aborts the frame in flight, lets the query ring go with the
+    /// readbacks still in it, and drops the records not yet taken: a record
+    /// belongs to the arm it was measured under.
     pub(crate) fn set_enabled(&mut self, enabled: bool) {
         if matches!(self.state, ProfilerState::On(_)) == enabled {
             return;
@@ -217,6 +234,7 @@ impl GpuPassProfiler {
             self.state = ProfilerState::On(None);
         } else {
             self.abort_frame();
+            self.completed.clear();
             self.state = ProfilerState::Off;
         }
     }
@@ -380,7 +398,9 @@ impl GpuPassProfiler {
         {
             self.map_async_calls = self.map_async_calls.saturating_add(1);
         }
-        let slot = &hw.slots[slot_idx];
+        hw.submissions = hw.submissions.saturating_add(1);
+        let slot = &mut hw.slots[slot_idx];
+        slot.submission = hw.submissions;
         slot.state.store(MAP_IN_FLIGHT, Ordering::Release);
         let flag = Arc::clone(&slot.state);
         slot.readback
@@ -426,6 +446,54 @@ mod tests {
         );
         assert_eq!(profiler.map_async_calls(), 0);
         assert_eq!(profiler.take_timings().as_slice(), &[]);
+    }
+
+    #[test]
+    fn the_newest_frame_wins_a_ring_harvest_and_a_disarm_drops_untaken_records() {
+        let (device, queue) = crate::tests::support::test_device_and_queue("Pass Profiler Order");
+        let mut profiler = GpuPassProfiler::new(&device, &queue);
+        profiler.set_enabled(true);
+        let frame = |profiler: &mut GpuPassProfiler, label: &'static str| {
+            let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
+            profiler.begin_frame(&device);
+            let _ = profiler.pass_writes(label);
+            profiler.resolve_before_submit(&mut encoder);
+            let _ = queue.submit([encoder.finish()]);
+            profiler.submitted();
+        };
+        let wait = || {
+            let _ = device.poll(wgpu::PollType::wait_indefinitely());
+        };
+
+        // "first" reads back in slot 0; "second" takes slot 1 and "third"
+        // slot 0 again, so a harvest that finds both ready walks the newer
+        // frame first by index.
+        frame(&mut profiler, "first");
+        wait();
+        frame(&mut profiler, "second");
+        frame(&mut profiler, "third");
+        wait();
+        let labels: Vec<&'static str> = profiler
+            .take_timings()
+            .iter()
+            .map(|timing| timing.label)
+            .collect();
+        assert_eq!(labels, ["third"]);
+
+        frame(&mut profiler, "fourth");
+        wait();
+        profiler.collect_ready();
+        assert!(
+            !profiler.completed.is_empty(),
+            "an armed frame leaves records"
+        );
+        profiler.set_enabled(false);
+        profiler.set_enabled(true);
+        assert_eq!(
+            profiler.take_timings().as_slice(),
+            &[],
+            "a re-arm hands back none of the earlier arm's records"
+        );
     }
 
     #[test]

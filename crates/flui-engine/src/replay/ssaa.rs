@@ -290,8 +290,8 @@ impl GpuReplay {
     ///    Run `SsaaDownsamplePipeline` to box-average the 2× → 1×.
     /// 5. Composite the 1× tile using the routing above.
     ///
-    /// Both pooled textures are RAII (return to pool on drop).  The 2× tile is
-    /// dropped before the composite step; the 1× tile drops after the composite.
+    /// Both pooled textures go back through `TexturePool::release`.  The 2× tile is
+    /// released before the composite step; the 1× tile after the composite.
     pub(crate) fn render_ssaa_path(
         &mut self,
         op: &SsaaPathOp,
@@ -705,7 +705,7 @@ impl GpuReplay {
             encoder,
         );
 
-        // 2× tile is no longer needed — drop it back to the pool now, before
+        // The 2× tile is no longer needed: release it to the pool now, before
         // the composite pass, to minimise peak texture memory.
         // Geometry coverage is independent of paint alpha, including alpha zero.
         // The membership plane travels with the backdrop it composites over.
@@ -885,7 +885,8 @@ impl GpuReplay {
     /// `crop_uv` = (1.0, 1.0) and the output is bit-identical to the
     /// pre-bucketing path.
     ///
-    /// Returns the 1× [`PooledTexture`]; the caller composites then drops it.
+    /// Returns the 1× [`PooledTexture`]; the caller composites it, then
+    /// releases it to the pool.
     fn downsample_ssaa_tile(
         &self,
         source_tex: &PooledTexture,

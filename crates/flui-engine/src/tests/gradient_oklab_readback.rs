@@ -200,3 +200,97 @@ fn sector_sweep_gradients_with_nonzero_start_clamp_and_decal_correctly() {
     );
     assert_eq!(pixel_at(&seam_bytes, 64, 16, 32), [0, 0, 0, 255]);
 }
+
+/// One pixel of a 64×64 sweep from RED to BLUE about (32.5, 32.5) over
+/// `start..end`, drawn over BLACK so a fragment `Decal` leaves out stays black.
+fn sweep_pixel(
+    renderer: &crate::HeadlessRenderer,
+    (start, end): (f64, f64),
+    tile_mode: TileMode,
+    (x, y): (u32, u32),
+) -> [u8; 4] {
+    let mut builder = SceneBuilder::new();
+    let mut canvas = Canvas::new();
+    canvas.draw_rect(
+        Rect::from_xywh(0.0, 0.0, 64.0, 64.0),
+        &Paint::fill(Color::BLACK),
+    );
+    canvas.draw_rect(
+        Rect::from_xywh(0.0, 0.0, 64.0, 64.0),
+        &Paint::fill(Color::WHITE).with_shader(Shader::sweep_gradient(
+            Offset::new(32.5, 32.5),
+            vec![Color::rgb(255, 0, 0), Color::rgb(0, 0, 255)],
+            None,
+            tile_mode,
+            start,
+            end,
+        )),
+    );
+    builder.add_picture(canvas.finish());
+    let bytes = renderer
+        .render_scene(&builder.build(), (64, 64))
+        .expect("the sweep renders");
+    pixel_at(&bytes, 64, x, y)
+}
+
+/// A sweep whose end the packing places below zero (a backward sector across
+/// the +X seam), one that turns more than once from a start past zero, in
+/// either direction, and `Repeat` and `Mirror` over a `t` below zero each
+/// draw the parameter their angles give. Each pixel's `t` is in its comment,
+/// for RED at 0 and BLUE at 1; the wrong arm of the shader's seam unwrap, or
+/// a cut at the sweep's midpoint for a sweep past a full turn, gives another.
+#[test]
+fn sweeps_past_the_seam_backward_and_past_a_full_turn_read_back_their_parameter() {
+    use std::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI};
+
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+    let redder = |pixel: [u8; 4]| pixel[0] > pixel[2] + 64 && pixel[3] == 255;
+    let bluer = |pixel: [u8; 4]| pixel[2] > pixel[0] + 64 && pixel[3] == 255;
+
+    // Backward across +X: PI/4 down to -PI/4, which packs to an end below 0.
+    let backward = (FRAC_PI_4, -FRAC_PI_4);
+    let above_x = sweep_pixel(&renderer, backward, TileMode::Decal, (46, 26)); // t ≈ 0.76
+    let below_x = sweep_pixel(&renderer, backward, TileMode::Decal, (46, 38)); // t ≈ 0.24
+    let behind = sweep_pixel(&renderer, backward, TileMode::Decal, (16, 32)); // t = -1.5
+    assert!(bluer(above_x), "past the seam, unwrapped: {above_x:?}");
+    assert!(redder(below_x), "before the seam: {below_x:?}");
+    assert_eq!(behind, [0, 0, 0, 255], "outside the sector under Decal");
+
+    // One and a half turns forward from PI/2: the cut is the start, so 3PI/4
+    // is just past it.
+    let forward = sweep_pixel(
+        &renderer,
+        (FRAC_PI_2, FRAC_PI_2 + 3.0 * PI),
+        TileMode::Clamp,
+        (22, 42),
+    ); // t = 1/12
+    assert!(
+        redder(forward),
+        "just past a forward turn's start: {forward:?}"
+    );
+
+    // One and a half turns backward from PI/2: PI/4 is just past the start.
+    let back_turns = sweep_pixel(
+        &renderer,
+        (FRAC_PI_2, FRAC_PI_2 - 3.0 * PI),
+        TileMode::Clamp,
+        (42, 42),
+    ); // t = 1/12
+    assert!(
+        redder(back_turns),
+        "just past a backward turn's start: {back_turns:?}"
+    );
+
+    // Before a [PI/2, PI] sector's start, t ≈ -0.23: Repeat wraps it to 0.77,
+    // Mirror reflects it to 0.23.
+    let sector = (FRAC_PI_2, PI);
+    let repeated = sweep_pixel(&renderer, sector, TileMode::Repeat, (37, 45));
+    let mirrored = sweep_pixel(&renderer, sector, TileMode::Mirror, (37, 45));
+    assert!(bluer(repeated), "Repeat wraps a negative t: {repeated:?}");
+    assert!(
+        redder(mirrored),
+        "Mirror reflects a negative t: {mirrored:?}"
+    );
+}

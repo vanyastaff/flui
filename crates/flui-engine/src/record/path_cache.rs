@@ -621,4 +621,58 @@ mod tests {
         assert!(cache.is_empty());
         assert_eq!(cache.bytes(), 0);
     }
+
+    /// The cached byte count follows every way an entry changes: replaced in
+    /// place, replaced by geometry that evicts its neighbours, removed for
+    /// outgrowing the cache, and dropped once idle.
+    #[test]
+    fn byte_count_follows_replacement_eviction_and_idle_retirement() {
+        // `n` vertices (8 bytes each) and three indices (12 bytes).
+        let geometry = |vertices: usize| (vec![[0.0_f32, 0.0]; vertices], vec![0_u32; 3]);
+        let bytes_of = |vertices: usize| vertices * 8 + 12;
+        let mut cache = PathCache::with_limits(64, 200);
+        let paint = Paint::default();
+        let (replaced, neighbour) = (triangle(2.0), triangle(4.0));
+
+        let (vertices, indices) = geometry(2);
+        cache.insert(&cache.key(&replaced, &paint, 1.0), vertices, indices);
+        let (vertices, indices) = geometry(2);
+        cache.insert(&cache.key(&neighbour, &paint, 1.0), vertices, indices);
+        assert_eq!((cache.len(), cache.bytes()), (2, 2 * bytes_of(2)));
+
+        // Replaced in place: the old geometry's bytes leave, the new ones come.
+        let (vertices, indices) = geometry(5);
+        cache.insert(&cache.key(&replaced, &paint, 1.0), vertices, indices);
+        assert_eq!((cache.len(), cache.bytes()), (2, bytes_of(2) + bytes_of(5)));
+        assert_eq!(
+            cache
+                .get(&cache.key(&replaced, &paint, 1.0))
+                .map(|(vertices, _)| vertices.len()),
+            Some(5)
+        );
+
+        // Replaced by geometry that fits only alone: the neighbour is evicted.
+        let (vertices, indices) = geometry(21);
+        cache.insert(&cache.key(&replaced, &paint, 1.0), vertices, indices);
+        assert_eq!((cache.len(), cache.bytes()), (1, bytes_of(21)));
+        assert!(cache.get(&cache.key(&neighbour, &paint, 1.0)).is_none());
+
+        // Replaced by geometry larger than the cache: the entry goes.
+        let (vertices, indices) = geometry(30);
+        cache.insert(&cache.key(&replaced, &paint, 1.0), vertices, indices);
+        assert_eq!((cache.len(), cache.bytes()), (0, 0));
+
+        // An entry left unused for the idle threshold retires with its bytes,
+        // while one used meanwhile keeps them.
+        let (vertices, indices) = geometry(2);
+        cache.insert(&cache.key(&neighbour, &paint, 1.0), vertices, indices);
+        cache.advance_frame();
+        let (vertices, indices) = geometry(3);
+        cache.insert(&cache.key(&replaced, &paint, 1.0), vertices, indices);
+        for _ in 0..super::EVICTION_THRESHOLD {
+            cache.advance_frame();
+            assert!(cache.get(&cache.key(&replaced, &paint, 1.0)).is_some());
+        }
+        assert_eq!((cache.len(), cache.bytes()), (1, bytes_of(3)));
+    }
 }

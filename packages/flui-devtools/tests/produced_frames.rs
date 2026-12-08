@@ -459,3 +459,122 @@ fn raster_executor_gpu_telemetry_flows_into_runtime_frame_report_and_devtools() 
     assert_eq!(args["inbox_wait_us"].as_u64(), Some(expected.inbox_wait_us));
     assert_eq!(args["raster_cpu_us"].as_u64(), Some(expected.raster_cpu_us));
 }
+
+/// Every raster counter an inline sink reports for the frame it presented rides the frame's
+/// snapshot, its `frame_telemetry` event, the captured [`ProducedFrame`] and the Chrome trace
+/// args under its own key. Every counter is distinct, so a key read into another field, or one
+/// the trace leaves out, shows.
+///
+/// Fails when the runtime does not take the inline sink's counters
+/// (`FrameSink::take_raster_counters`) before it records the frame, and when the capture or the
+/// timeline maps a key onto another field.
+#[cfg(not(any(target_os = "android", target_os = "ios", target_arch = "wasm32")))]
+#[test]
+fn every_raster_counter_an_inline_sink_reports_reaches_the_snapshot_and_the_trace() {
+    use flui_runtime::{
+        sink::{FrameSink, SubmitVerdict},
+        ui_runtime::UiRuntime,
+    };
+    use flui_sdk::foundation::{FrameEpoch, GpuWork, ManualClock, RasterCounters};
+
+    struct CountingSink {
+        counters: RasterCounters,
+        reported: Option<RasterCounters>,
+    }
+
+    impl FrameSink for CountingSink {
+        fn surface_size(&mut self) -> (u32, u32) {
+            (64, 64)
+        }
+
+        fn submit(
+            &mut self,
+            _epoch: FrameEpoch,
+            _publication: flui_layer::ScenePublication,
+        ) -> SubmitVerdict {
+            self.reported = Some(self.counters);
+            SubmitVerdict::Presented
+        }
+
+        fn take_raster_counters(&mut self) -> Option<RasterCounters> {
+            self.reported.take()
+        }
+    }
+
+    let mut counters = RasterCounters::new();
+    counters.nodes_entered = 1;
+    counters.cull_tests = 2;
+    counters.chunks_recorded = 3;
+    counters.region_passes = 4;
+    counters.recording_cache_hits = 5;
+    counters.recording_cache_evictions = 6;
+    counters.recording_cache_bytes = 7;
+    counters.pipeline_builds = 8;
+    counters.glyph_atlas_occupancy_permille = 9;
+    counters.texture_atlas_occupancy_permille = 10;
+    counters.inbox_wait_us = 11;
+    counters.raster_cpu_us = 12;
+    counters.gpu = GpuWork::new()
+        .render_passes(13)
+        .pipeline_binds(14)
+        .bind_group_binds(15)
+        .draws(16)
+        .texture_copies(17)
+        .clip_masks(18);
+
+    let mut runtime = UiRuntime::for_test();
+    runtime
+        .attach_root_widget(&SizedBox::new(32.0, 32.0))
+        .expect("the box attaches");
+    let mut clock = ManualClock::new();
+    let mut sink = CountingSink {
+        counters,
+        reported: None,
+    };
+    let capture = Capture::new();
+    let timeline = Timeline::over(&capture);
+    crate::profiler::capturing(&capture, || {
+        let _pump = runtime.pump(&mut clock, &mut sink);
+    });
+
+    let snapshot = runtime
+        .latest_frame_snapshot(runtime.presentation_id())
+        .expect("the frame is recorded");
+    assert_eq!(snapshot.raster, Some(counters));
+    let produced = capture.produced_frames_of(runtime.id());
+    assert_eq!(produced.len(), 1, "{produced:?}");
+    assert_eq!(produced[0].raster(), Some(counters));
+
+    let trace: serde_json::Value =
+        serde_json::from_str(&timeline.export_chrome_trace()).expect("the export is JSON");
+    let frame_event = trace["traceEvents"]
+        .as_array()
+        .expect("traceEvents")
+        .iter()
+        .find(|event| event["cat"] == "ProducedFrame")
+        .expect("the frame's trace event");
+    let args = &frame_event["args"];
+    let keys = [
+        "nodes_entered",
+        "cull_tests",
+        "chunks_recorded",
+        "region_passes",
+        "recording_cache_hits",
+        "recording_cache_evictions",
+        "recording_cache_bytes",
+        "pipeline_builds",
+        "glyph_atlas_occupancy_permille",
+        "texture_atlas_occupancy_permille",
+        "inbox_wait_us",
+        "raster_cpu_us",
+        "render_passes",
+        "pipeline_binds",
+        "bind_group_binds",
+        "draws",
+        "texture_copies",
+        "clip_masks",
+    ];
+    for (value, key) in (1_u64..).zip(keys) {
+        assert_eq!(args[key].as_u64(), Some(value), "{key}: {args}");
+    }
+}

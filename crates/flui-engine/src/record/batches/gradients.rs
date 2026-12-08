@@ -794,107 +794,119 @@ impl DrawBatcher {
         // for a pipeline that cannot exist. Every other mode is expressible as
         // a blend state, so its run carries `paint.blend_mode` and
         // `GradientPipelines` keys the pipeline by it.
-        let mut isolated = paint.blend_mode.is_advanced().then(|| {
-            Self::finish_current_segment(segment, draw_order);
-            segment.empty_sibling()
-        });
-        let (target, order_opt, blend) = match isolated.as_mut() {
-            Some(isolated) => (isolated, None, BlendMode::SrcOver),
-            None => (&mut *segment, Some(&mut *draw_order), paint.blend_mode),
+        let draw = |target: &mut DrawSegment,
+                    order_opt: Option<&mut Vec<crate::record::command_ir::DrawItem>>,
+                    blend: BlendMode|
+         -> bool {
+            match shader {
+                Shader::Solid { .. } => {
+                    Self::draw_gradient_rect(
+                        target,
+                        order_opt,
+                        state,
+                        bounds,
+                        [0.0; 4],
+                        GradientPaintSpec {
+                            stops: &stops,
+                            flags: 0,
+                            geometry,
+                            blend,
+                        },
+                    );
+                }
+                Shader::LinearGradient {
+                    from,
+                    to,
+                    tile_mode,
+                    ..
+                } => {
+                    let parameter =
+                        packed_linear_parameter([from.dx, from.dy], [to.dx, to.dy], bounds)
+                            .expect("BUG: linear parameter validated before recording");
+                    let flags = crate::record::effects::gradient::pack_gradient_flags(
+                        *tile_mode,
+                        color_space,
+                    );
+                    Self::draw_gradient_rect(
+                        target,
+                        order_opt,
+                        state,
+                        bounds,
+                        parameter,
+                        GradientPaintSpec {
+                            stops: &stops,
+                            flags,
+                            geometry,
+                            blend,
+                        },
+                    );
+                }
+                Shader::RadialGradient { tile_mode, .. } => {
+                    let radial = packed_radial(shader, bounds)
+                        .expect("BUG: radial circles validated before recording");
+                    let flags = crate::record::effects::gradient::pack_gradient_flags(
+                        *tile_mode,
+                        color_space,
+                    );
+                    Self::draw_radial_gradient_rect(
+                        target,
+                        order_opt,
+                        state,
+                        bounds,
+                        radial,
+                        GradientPaintSpec {
+                            stops: &stops,
+                            flags,
+                            geometry,
+                            blend,
+                        },
+                    );
+                }
+                Shader::SweepGradient {
+                    center,
+                    start_angle,
+                    end_angle,
+                    tile_mode,
+                    ..
+                } => {
+                    let c = glam::Vec2::new(
+                        (center.dx - bounds.left()) as f32,
+                        (center.dy - bounds.top()) as f32,
+                    );
+                    let flags = crate::record::effects::gradient::pack_gradient_flags(
+                        *tile_mode,
+                        color_space,
+                    );
+                    let angles = packed_sweep_angles(*start_angle, *end_angle)
+                        .expect("BUG: sweep angles validated before recording");
+                    Self::draw_sweep_gradient_rect(
+                        target,
+                        order_opt,
+                        state,
+                        bounds,
+                        (c, angles),
+                        GradientPaintSpec {
+                            stops: &stops,
+                            flags,
+                            geometry,
+                            blend,
+                        },
+                    );
+                }
+                _ => return false,
+            }
+            true
         };
-
-        match shader {
-            Shader::Solid { .. } => {
-                Self::draw_gradient_rect(
-                    target,
-                    order_opt,
-                    state,
-                    bounds,
-                    [0.0; 4],
-                    GradientPaintSpec {
-                        stops: &stops,
-                        flags: 0,
-                        geometry,
-                        blend,
-                    },
-                );
-            }
-            Shader::LinearGradient {
-                from,
-                to,
-                tile_mode,
-                ..
-            } => {
-                let parameter = packed_linear_parameter([from.dx, from.dy], [to.dx, to.dy], bounds)
-                    .expect("BUG: linear parameter validated before recording");
-                let flags =
-                    crate::record::effects::gradient::pack_gradient_flags(*tile_mode, color_space);
-                Self::draw_gradient_rect(
-                    target,
-                    order_opt,
-                    state,
-                    bounds,
-                    parameter,
-                    GradientPaintSpec {
-                        stops: &stops,
-                        flags,
-                        geometry,
-                        blend,
-                    },
-                );
-            }
-            Shader::RadialGradient { tile_mode, .. } => {
-                let radial = packed_radial(shader, bounds)
-                    .expect("BUG: radial circles validated before recording");
-                let flags =
-                    crate::record::effects::gradient::pack_gradient_flags(*tile_mode, color_space);
-                Self::draw_radial_gradient_rect(
-                    target,
-                    order_opt,
-                    state,
-                    bounds,
-                    radial,
-                    GradientPaintSpec {
-                        stops: &stops,
-                        flags,
-                        geometry,
-                        blend,
-                    },
-                );
-            }
-            Shader::SweepGradient {
-                center,
-                start_angle,
-                end_angle,
-                tile_mode,
-                ..
-            } => {
-                let c = glam::Vec2::new(
-                    (center.dx - bounds.left()) as f32,
-                    (center.dy - bounds.top()) as f32,
-                );
-                let flags =
-                    crate::record::effects::gradient::pack_gradient_flags(*tile_mode, color_space);
-                let angles = packed_sweep_angles(*start_angle, *end_angle)
-                    .expect("BUG: sweep angles validated before recording");
-                Self::draw_sweep_gradient_rect(
-                    target,
-                    order_opt,
-                    state,
-                    bounds,
-                    (c, angles),
-                    GradientPaintSpec {
-                        stops: &stops,
-                        flags,
-                        geometry,
-                        blend,
-                    },
-                );
-            }
-            _ => return false,
+        if !paint.blend_mode.is_advanced() {
+            return draw(segment, Some(draw_order), paint.blend_mode);
         }
-
-        if let Some(isolated) = isolated {
+        Self::finish_current_segment(segment, draw_order);
+        // The isolated segment charges the frame budget like any other: it
+        // hands its charges and first failure back, so a refused gradient
+        // fails the frame and every advanced draw counts toward one cap.
+        let (isolated, drawn) =
+            segment.record_sibling(|isolated| draw(isolated, None, BlendMode::SrcOver));
+        if drawn {
             draw_order.push(crate::record::command_ir::DrawItem::AdvancedShape(
                 crate::record::command_ir::AdvancedShapeOp {
                     segment: isolated.seal(),
@@ -903,7 +915,7 @@ impl DrawBatcher {
                 },
             ));
         }
-        true
+        drawn
     }
 
     /// Whether [`Self::dispatch_shader`] paints `paint` through a gradient
