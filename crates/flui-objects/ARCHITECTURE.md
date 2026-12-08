@@ -992,8 +992,10 @@ else of the tree.
   the one record of which rows are answered). An edit naming more removed rows
   than run from its start removes all of them. Another roster, an edit log that
   no longer reaches the applied revision, an edit past the rows or edits that do
-  not add up to the revision's length reset the index, and every row is asked
-  again; the revision then says where the row at the top of the viewport went
+  not add up to the revision's length reset the index, which forgets every
+  answer: the eager pass asks every row again while the rows number at most
+  `EAGER_EXTENT_LIMIT`, and past that the walk asks the rows of its band and
+  estimates the rest; the revision then says where the row at the top of the viewport went
   (`TreeRowDelegate::row_of`, which a roster answers by the row's identity and
   whose default answers nowhere), and the settlement follows it there. Extents
   are asked as the varied-extent list asks them

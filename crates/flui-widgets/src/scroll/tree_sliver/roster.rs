@@ -4,9 +4,8 @@
 //! The rows are shared copy on write: a revision holds the rows as they were when it was taken,
 //! and the next edit copies them once if a revision still holds them. The roster hands out one
 //! revision between two edits, so the builds between them share it and the index of its nodes.
-//! Each edit is numbered by
-//! the roster's own [`IdMint`] and kept in a log of the latest [`EDIT_LOG_LIMIT`], so a revision
-//! names the edits since any revision the log still reaches.
+//! Each edit is numbered by the roster's own [`IdMint`] and kept in a log of the latest
+//! [`EDIT_LOG_LIMIT`], so a revision names the edits since any revision the log still reaches.
 //!
 //! [`TreeSliver`]: super::TreeSliver
 
@@ -30,7 +29,7 @@ use flui_objects::{ItemExtentDimensions, RosterEdit, RosterId, RosterRevision, T
 use super::retired::Retired;
 
 /// How many of a roster's latest edits its log keeps. A render object that applied a revision
-/// older than the log reaches resets its offset index and asks every row again, and finds the
+/// older than the log reaches forgets every extent it was told, and finds the
 /// row at the top of the viewport by its node ([`TreeRowDelegate::row_of`]).
 pub(super) const EDIT_LOG_LIMIT: usize = 64;
 

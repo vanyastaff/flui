@@ -1,8 +1,9 @@
 //! [`TreeSliver`]: a lazy list of a tree's visible rows, each set in by its depth, whose nodes
 //! expand and collapse with their rows sliding in and out as one block.
 //!
-//! One owner holds the tree's expansion: the set of nodes the application wants expanded, the
-//! roster of visible rows, and the animation of each block that is revealing or hiding. A
+//! One owner holds the tree's expansion: what was decided for each node (a node starts as its
+//! source says when it first gets a row), the roster of visible rows, and the animation of each
+//! block that is revealing or hiding. A
 //! toggle edits the roster at once (an expansion inserts the node's visible descendants, asking
 //! the source for its children then and not before) and starts the block's animation; a
 //! collapse keeps the block's rows until its animation ends, and the build that follows removes
@@ -81,7 +82,10 @@ pub trait TreeNodeSource: 'static {
     /// Whether `node` has children to show, so its row offers to expand.
     fn has_children(&self, node: &Self::Node) -> bool;
 
-    /// Whether `node` starts expanded.
+    /// Whether `node` starts expanded. Asked of a node with children when it gets a row and
+    /// the tree keeps no expansion for it: at mount, and under a node that expands later. Once
+    /// the node was expanded, by this answer or by the controller, the tree keeps what the
+    /// controller decides for it, so a node the application collapsed does not reopen.
     fn is_initially_expanded(&self, _node: &Self::Node) -> bool {
         false
     }

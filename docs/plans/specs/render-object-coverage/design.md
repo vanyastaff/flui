@@ -515,9 +515,11 @@ two things the new users need are not there.
   extents are authored states every operation that writes it, because a write the design
   missed is a row that asks its delegate at the wrong revision. For the walk these are
   `set_count` at the start of each pass (`virtualized_band.rs`), `set_measured`, the
-  truncation on `ChildLayout::NoChild`, the lazy element's `set_item_count` and the adaptive
-  default estimate; outside it, the splices of a revision's edits at the start of a layout,
-  and the answer settlement's
+  truncation on `ChildLayout::NoChild`, the lazy element's `set_item_count` (the list's; the
+  tree takes its count from its roster and ignores it) and the adaptive
+  default estimate; outside it, for the tree, the splices of a revision's edits at the start
+  of a layout and the reset of a roster it cannot edit into (`set_count` and
+  `invalidate_from(0)`), and for both the answer settlement's
   `invalidate_from`, eager `set_measured` and `set_default_estimate`. W8 and W9 give
   the rule for each.
 - **Why this is enough.** The index stores extents and derives offsets, so an authored

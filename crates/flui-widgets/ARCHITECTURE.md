@@ -2837,9 +2837,9 @@ stagger delay for its index. Rows `a_removed_item_plays_its_exit_and_then_drops`
 
 ### A tree sliver owns its expansion, its rows and its reveals in one model
 
-`TreeSliver` (`scroll/tree_sliver/`) keeps the nodes the application wants
-expanded, the roster of visible rows and the animation of each block that is
-revealing or hiding in one `Model`, held by its state and reached by a
+`TreeSliver` (`scroll/tree_sliver/`) keeps what was decided for each node's
+expansion (`Expansion`), the roster of visible rows and the animation of each
+block that is revealing or hiding in one `Model`, held by its state and reached by a
 `TreeSliverController` through a `Weak`. A command that finds the model gone is
 refused with `TreeCommandError::Detached`, and one that arrives from code the
 model runs while it holds itself (a `TreeNodeSource`, a node's `Eq`, `Hash` or `Clone`) with
@@ -2866,36 +2866,60 @@ model runs while it holds itself (a `TreeNodeSource`, a node's `Eq`, `Hash` or `
   own. A walk of the source shows each node's children once: a node the walk
   met already, the node being expanded and a node whose children the roster
   already shows are shown without their children, on a mount and on a toggle
-  alike, and the walk stops at 2^20 rows; both refusals are logged.
-- **Rows shown mean the node is expanded.** An expansion marks the node before
-  its rows arrive, and a collapse removes or hides the rows before it unmarks
-  the node, so a panic between the two leaves an expanded node whose rows are
-  missing, which the next toggle collapses, never a collapsed node whose rows
-  show.
+  alike, and the walk stops at 2^20 rows; both refusals are logged. The mount
+  is one walk from the roots, so a node that starts expanded has its children
+  asked once.
+- **A node starts as its source says when it gets a row.** The walk asks
+  `is_initially_expanded` of each node with children that nothing was decided
+  for, at mount and under a node that expands later alike, and a node that
+  starts expanded is walked as expanded and decided so. `Expansion`
+  (`expansion.rs`) keeps every expanded node and each collapsed node that would
+  start expanded, so a node a command collapsed does not reopen, and a node
+  with no row and no decision answers a command as its source says it starts.
+- **A toggle runs the application's code before its first change.** The
+  source's answers, a node's `Eq`, `Hash` and `Clone`, the copy of rows a
+  revision still holds (`Roster::unshare`) and the end of the oldest animation
+  when the tree is at `MAX_TREE_REVEALS` all run before the node's expansion,
+  its rows or its clock change, so a panic in any of them leaves the three as
+  they were. The node is decided before its clock turns or starts: a clock that
+  turned under a node decided the other way would settle where nothing ends
+  its block.
 - **Code the tree does not own runs after the model commits.** Every command,
-  `build` and lifecycle hook runs through `flui_foundation::panic::commit`: the
-  nodes, rows, animations and rosters the model lets go of are retired and
-  released through the `Outbox` once the borrow ends, so a `Drop` that panics
-  finds the expansion, the roster and its edit number already in step, and the
-  first panic resumes after every release.
+  `build` and lifecycle hook runs through `commit_model`, a
+  `flui_foundation::panic::commit` that queues the release of what the model
+  retired before the change runs: the nodes, rows, animations and rosters the
+  model lets go of are kept by `Retired` (`retired.rs`) and released once the
+  borrow ends, whether the change returned or panicked, each on its own, so a
+  `Drop` that panics finds the expansion, the roster and its edit number
+  already in step, and the first panic resumes after every release. A value
+  the model may still hand on (the rows and levels of a walk, a copy of the
+  rows, the node of a new animation) is held (`Held`), so a panic that unwinds
+  past it keeps it for that release and drops it nowhere else. A walk clones
+  no node: it tells the nodes it met apart by their hash and their rows.
 - **Settling happens in `build`.** A clock that settles schedules a rebuild,
   and `build` ends every settled block, looking again from the oldest after
   each, since ending one drops the animations of the blocks inside its rows: a
   collapsed node's rows leave the roster with them. A block's animation stays
   in the model until its rows are gone: finding and removing them runs the
   node's `Eq`, `Hash` and `Clone`, and a panic there leaves the block with the
-  animation that ends it, for the next build to end again. At most
-  `MAX_TREE_REVEALS` blocks animate; a toggle past that finishes the oldest.
+  animation that ends it. A settled clock asks for one build, so the build that
+  failed asks for the one that ends the block again, `SETTLE_RETRIES` (3) times
+  until a settlement completes: a panic that persists stops asking for frames,
+  and the next command builds the tree again. At most `MAX_TREE_REVEALS` blocks
+  animate; a toggle that may start one more ends the oldest first.
 - **The roster is copy on write.** Each revision handed to `RenderTreeSliver`
   holds the rows as they were (`scroll/tree_sliver/roster.rs`); the next edit
   copies them once, `O(n)` per batch of edits between two builds, is numbered
   in a log of the latest 64, and hands the rows it removes back to the model to
-  retire. A changed source, extent rule (`TreeRowExtent::same_as`) or controller
+  retire. The roster hands out one revision between two edits, so the builds
+  between them share it and the node index it builds on the first key lookup.
+  A changed source, extent rule (`TreeRowExtent::same_as`) or controller
   starts a new roster, which the render object resets on, and drops every
   running animation; the expansion is kept. A revision tells the render object
   where a row of an earlier one went by its node (`TreeRowDelegate::row_of`),
   so the row at the top of the viewport stays there across a new roster and
-  across more edits than the log keeps (ADR-0417 §4).
+  across more edits than the log keeps, when the new revision still holds that
+  row's node (ADR-0417 §4).
 - **A row follows its node.** Each row is keyed by its node (`ValueKey`), and
   the sliver finds a key's row through the revision's node index, so a row's
   element and state move with it when rows are inserted or removed above it.

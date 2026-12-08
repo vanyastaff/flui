@@ -715,17 +715,17 @@ impl Eq for FragileNode {}
 
 impl std::hash::Hash for FragileNode {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-        if let Some((name, pass)) = self.bombs.hash.get() {
-            if name == self.name {
-                if pass == 0 {
-                    match self.bombs.hash_again.get() {
-                        0 => self.bombs.hash.set(None),
-                        more => self.bombs.hash_again.set(more - 1),
-                    }
-                    panic!("{} panics in its Hash", self.name);
+        if let Some((name, pass)) = self.bombs.hash.get()
+            && name == self.name
+        {
+            if pass == 0 {
+                match self.bombs.hash_again.get() {
+                    0 => self.bombs.hash.set(None),
+                    more => self.bombs.hash_again.set(more - 1),
                 }
-                self.bombs.hash.set(Some((name, pass - 1)));
+                panic!("{} panics in its Hash", self.name);
             }
+            self.bombs.hash.set(Some((name, pass - 1)));
         }
         self.name.hash(state);
     }
@@ -1044,6 +1044,13 @@ fn a_node_whose_hash_panics_in_a_collapse_leaves_the_node_its_rows_and_its_clock
                 controller.is_expanded(&a).expect("attached"),
                 "{case}, hash {pass}: A is still expanded"
             );
+            // The tree is built again, so the rows the render object lays out are the tree's.
+            t.replace_root(Fragile::mounted_over(
+                &source,
+                &controller,
+                &scroll,
+                duration,
+            ));
             t.settle();
             assert_eq!(row_count(&mut t), 14, "{case}, hash {pass}: A's rows");
             assert_eq!(
@@ -1247,6 +1254,30 @@ fn a_mount_asks_the_children_of_a_node_that_starts_expanded_once() {
     t.pump();
     assert_eq!(row_count(&mut t), 4, "precondition: A starts expanded");
     assert_eq!(source.take_asked(), ["A"]);
+    t.finish();
+}
+
+/// A build that changes no row hands the sliver the revision it already holds, so finding a
+/// row's key copies no node again. R9 lies far below the window and is in no row the sliver
+/// builds: once a rebuild has looked the resident keys up, the next rebuild leaves the bomb on
+/// R9's `Clone` armed.
+#[test]
+fn a_build_that_changes_no_row_copies_no_node_for_its_keys() {
+    let source = Rc::new(Fragile::with_parents(33));
+    let controller = TreeSliverController::new();
+    let scroll = ScrollController::new();
+    let mut t = Tester::mount(Fragile::mounted(&source, &controller, &scroll));
+    t.pump();
+    t.replace_root(Fragile::mounted(&source, &controller, &scroll));
+    t.pump();
+    source.bombs.clone.set(Some("R9"));
+    t.replace_root(Fragile::mounted(&source, &controller, &scroll));
+    t.pump();
+    assert_eq!(
+        source.bombs.clone.take(),
+        Some("R9"),
+        "the rebuild copied no node of a row it does not build"
+    );
     t.finish();
 }
 
@@ -1767,9 +1798,11 @@ fn an_expansion_stops_at_the_limit_of_rows_and_drops_no_node_while_it_changes_it
     t.finish();
 }
 
-/// A tree given another source, and a tree that is disposed, run no node's `Drop` while they
-/// change their rows: the rows of the roster a new source replaces are dropped when the
-/// controller answers, and so are the nodes a disposed tree's animations held.
+/// A tree given another source runs no node's `Drop` while it changes its rows: the rows of the
+/// roster the new source replaces are dropped when the controller answers. A tree that is
+/// disposed releases the nodes its animations held, and none of them meets a busy tree. A
+/// disposed tree has let go of its controller by then, so a node's `Drop` is answered
+/// `Detached` wherever it runs: this half pins the release, not where it runs.
 #[test]
 fn a_restart_and_a_dispose_drop_no_node_while_the_tree_changes_its_rows() {
     let asked = Rc::new(Asked::default());
@@ -1817,10 +1850,7 @@ fn a_restart_and_a_dispose_drop_no_node_while_the_tree_changes_its_rows() {
         answers > 0,
         "the disposed tree's nodes were dropped, {answers}"
     );
-    assert_eq!(
-        busy, 0,
-        "a dispose: no node was dropped under the tree's state"
-    );
+    assert_eq!(busy, 0, "a dispose: no node met a busy tree");
     *asked.controller.borrow_mut() = None;
     t.finish();
 }
