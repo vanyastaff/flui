@@ -118,45 +118,66 @@ library is the one `cargo ndk -o` copied for the scene crate
 `codesign` and the profile checks read, `Identity` (`-`, a SHA-1 hash or a common name that
 cannot be read as a flag) and `TeamId`, refused when the file loads with the key named
 (`an_identity_is_ad_hoc_a_hash_or_a_common_name`, `a_team_id_is_ten_capitals_and_digits`,
-`the_apple_signing_table_is_checked_when_it_loads`).
+`an_identity_names_its_hash_or_its_team`, `the_apple_signing_table_is_checked_when_it_loads`).
 
 Invariant: every refusal the project or the host decides is made before cargo compiles.
-`Plan::resolve` (`plan.rs`) takes the table, the declarations, the host's ability to sign and the
-decoder of a profile as inputs, so `every_refusal_is_made_before_the_compile` states each case
-headless: a profile without an identity or a team, an ad hoc device build, a device certificate
-without `ios_profile`, a Mac certificate without `macos_profile` while the application declares
-associated domains, a missing or oversized profile file, a host without `codesign`, and what the
-decoded profile does not allow. `flui build` resolves the plan right after reading `flui.toml` and
-before validating the toolchain (`an_apple_signing_refusal_is_made_before_the_compile` holds that
-no `target` directory exists after each refusal). A Simulator bundle is always signed ad hoc with
-no entitlement, and a device or Mac bundle without an identity is unsigned with one remark.
+`Plan::resolve` (`plan.rs`) takes the table, the declarations, the host's ability to sign, the
+reader of the profile file and its decoder as inputs, so `every_refusal_is_made_before_the_compile`
+states each case headless: a profile without an identity or a team, a common name naming another
+team, an ad hoc device build, a device certificate without `ios_profile`, a Mac certificate without
+`macos_profile` while the application declares associated domains, a missing, unreadable or
+oversized profile file (one byte past 1 MiB, `a_profile_is_read_to_one_byte_past_its_bound`), a
+host without `codesign`, and what the decoded profile does not allow. `flui build` resolves the
+plan right after reading `flui.toml` and before validating the toolchain
+(`an_apple_signing_refusal_is_made_before_the_compile` holds that no `target` directory exists
+after each refusal), and only where a bundle is staged: `flui build macos` off a Mac copies the
+bare executable, resolves no plan and says it is not signed, as `--universal` does
+(`a_mac_build_off_a_mac_signs_nothing_and_says_so`, `an_unbundled_mac_build_says_it_signs_nothing`).
+A Simulator bundle is always signed ad hoc with no entitlement, a device or Mac bundle without an
+identity is unsigned, and `Plan::remark` chooses what the build says of each
+(`each_plan_says_what_it_signs`), the App ID prefix each domain's `apple-app-site-association`
+names when the profile's is not the team among it.
 
-The pure parts run on any host. `entitlements.rs` renders the plist through the writer of the
-bundles' `Info.plist` (XML, LF, no byte-order mark, keys in byte order): the App ID under the
+The profile is read once: the bytes `security cms -D` decodes and `profile.rs` checks are the
+ones the bundle embeds. `profile.rs` reads the plist and refuses one missing a key or of another
+shape (`a_profile_missing_a_key_or_of_another_shape_is_malformed`), then checks, in the order a
+person fixes them, the platform, the team, the certificate an identity names by its SHA-1 against
+`DeveloperCertificates`, the App ID (a trailing `*` matches a prefix), the expiry and each claimed
+entitlement against the allowlist, naming the Associated Domains capability when that is the one
+missing (`a_profile_signs_only_the_bundle_it_allows`,
+`a_hash_identity_signs_only_with_a_profile_listing_its_certificate`,
+`a_profile_expires_at_its_expiration_date`, `a_macos_profile_signs_a_mac_bundle`,
+`the_first_defect_in_order_is_reported`, `an_absent_flag_allows_only_false`,
+`a_profile_value_allows_by_its_type`). `entitlements.rs` renders the plist through the writer of
+the bundles' `Info.plist` (XML, LF, no byte-order mark, keys in byte order): the App ID under the
 profile's prefix, the team, the profile's own `get-task-allow` and `applinks:<domain>` per
 declared domain (`the_ios_entitlements_match_their_golden`,
-`the_macos_entitlements_take_the_macos_keys`). `profile.rs` reads the plist `security cms -D`
-prints and checks, in the order a person fixes them, the platform, the team, the App ID (a
-trailing `*` matches a prefix), the expiry and each claimed entitlement against the allowlist,
-naming the Associated Domains capability when that is the one missing
-(`a_profile_signs_only_the_bundle_it_allows`, `a_profile_states_its_platform_and_its_debugging`).
-`codesign.rs` builds each argument list: the nested frameworks first, `--entitlements` only on the
-bundle, `--options runtime` and `--timestamp` for a Mac certificate, never `--deep`, then
-`--verify --strict --verbose=2` (`a_device_bundle_is_signed_with_its_entitlements`,
+`the_macos_entitlements_take_the_macos_keys`). `codesign.rs` builds each argument list and finds
+the nested code where Apple's "Placing content in a bundle" puts it, library code first:
+`--entitlements` only on the bundle, on a Mac with a certificate `--timestamp` on every item and
+`--options runtime` on each main executable, never signing with `--deep`, then
+`--verify --deep --strict --verbose=2` (`a_device_bundle_is_signed_with_its_entitlements`,
 `a_simulator_bundle_is_signed_ad_hoc`, `a_mac_bundle_takes_the_runtime_and_a_timestamp`,
-`the_signature_is_verified_strictly`).
+`the_signature_is_verified_strictly`, `the_nested_code_is_found_where_a_bundle_places_it`).
 
 `Plan::sign` runs once the bundle is staged and before it is published: the profile is checked
-again, copied in before any signature seals the bundle, and each command runs through the
-packager's runner (`signing_copies_the_profile_and_signs_inside_out`). The iOS packager signs in
-its scratch directory, so a failed signature publishes nothing; the macOS stager removes the
-`.app` it staged. `--dry-run` prints `Plan::describe` and returns before the compile, refused for
-any other target (`a_dry_run_lists_the_entitlements_and_every_command`,
+again, its bytes written in before any signature seals the bundle, the nested code signed, then
+the bundle, and each command runs through the packager's runner with absolute paths
+(`signing_embeds_the_bytes_checked_and_signs_inside_out`,
+`a_mac_bundle_embeds_its_profile_and_signs_its_nested_code`,
+`a_plan_whose_profile_was_not_decoded_signs_nothing`, `an_ad_hoc_plan_signs_by_absolute_paths`).
+Both packagers stage in `build/staging.rs`'s scratch directory beside the output and publish by
+rename after the verification, so a failed or interrupted signature leaves the earlier bundle
+(`a_mac_bundle_is_published_only_once_signed`). `--dry-run` prints `Plan::describe` and returns
+before the compile, refused for any other target
+(`a_dry_run_lists_the_commands_for_the_bundle_as_staged`,
 `a_dry_run_prints_the_signing_plan_and_builds_nothing`,
 `a_dry_run_is_refused_where_no_bundle_is_signed`). The `--json` artifact's `signing` is
 `signed`, `ad-hoc` or `unsigned` (`the_json_result_says_how_a_package_was_signed`), and
-`flui doctor --domains` compares the `apple-app-site-association` app IDs with `[signing.apple]
-team` when it is set (`an_apple_association_names_the_team_flui_toml_signs_with`).
+`flui doctor --domains` reads the domains of the member the build selects and compares the
+`apple-app-site-association` app IDs with `[signing.apple] team` when it is set
+(`the_domains_checked_are_those_of_the_member_the_build_selects`,
+`an_apple_association_names_the_team_flui_toml_signs_with`).
 
 ### Manifests declare what the linked crates declare
 

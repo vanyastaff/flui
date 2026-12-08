@@ -6,13 +6,21 @@
   `get-task-allow` and an `applinks:` entry for each associated domain the application declares,
   so a universal link can open it
   ([ADR-0307](/docs/adr/ADR-0307-platform-declarations-are-crate-metadata.md)). The profile is
-  decoded with `security cms -D` and checked for its team, App ID, expiry and every claimed
-  entitlement before anything compiles; nested code is signed before the bundle, never with
-  `--deep`, a Mac certificate adds the hardened runtime and a secure timestamp, and
-  `codesign --verify --strict` checks the result. A Simulator bundle is signed ad hoc; a device or
-  Mac bundle without an identity is left unsigned, and the build says so.
-- **`flui-cli`**: `flui build ios|macos --dry-run` prints the signing plan, each command and the
-  entitlements plist, and compiles nothing. The `--json` artifact of an Apple bundle states
-  `signing` as `signed`, `ad-hoc` or `unsigned`.
-- **`flui-cli`**: `flui doctor --domains` checks that the `apple-app-site-association` names the
-  application under `[signing.apple] team` when `flui.toml` sets it.
+  read once and those bytes are decoded with `security cms -D`, checked for their platform, team,
+  certificate (an `identity` given by its SHA-1 must be among the profile's
+  `DeveloperCertificates`), App ID, expiry and every claimed entitlement before anything compiles,
+  and embedded in the bundle. The bundle is staged and signed in a scratch directory and published
+  only once `codesign --verify --deep --strict` passes; nested code in Apple's code locations is
+  signed before the bundle, never with `--deep`, and on a Mac a certificate adds a secure
+  timestamp to every item and the hardened runtime to each main executable. A Simulator bundle is
+  signed ad hoc; a device or Mac bundle without an identity is left unsigned, and the build says
+  so, as does `flui build macos` off a Mac and with `--universal`, which stage no bundle.
+- **`flui-cli`**: `flui build ios|macos --dry-run` prints the signing plan: the profile's
+  decoding, where nested code is looked for and the command each item is signed with, the
+  commands for the bundle as staged, and the entitlements plist; it compiles nothing. With
+  `--json` it is a `build.plan` event between `build.start` and a `build.done` with
+  `"dry_run": true`. The `--json` artifact of an Apple bundle states `signing` as `signed`,
+  `ad-hoc` or `unsigned`.
+- **`flui-cli`**: `flui doctor --domains` checks the associated domains of the member `flui build`
+  selects, and that the `apple-app-site-association` names the application under
+  `[signing.apple] team` when `flui.toml` sets it.

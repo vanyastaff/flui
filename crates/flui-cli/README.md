@@ -365,8 +365,8 @@ both on the acceptance application (ADR-0396 §4).
 
 ```bash
 flui build desktop --release                # this machine's binary
-flui build macos --release                  # staged .app bundle, signed with [signing.apple]
-flui build macos --universal                # arm64 + x86_64 binary fused with lipo (not bundled)
+flui build macos --release                  # .app bundle on a Mac, signed with [signing.apple]
+flui build macos --universal                # arm64 + x86_64 binary fused with lipo (not bundled or signed)
 flui build ios --simulator <UDID>           # native app for one simulator
 flui build ios --lib --universal            # XCFramework instead of an app
 flui build ios --dry-run                    # how the bundle is signed; compiles nothing
@@ -439,15 +439,25 @@ declares: the App ID (`application-identifier` on iOS,
 bundle identifier), `com.apple.developer.team-identifier`, the profile's own
 `get-task-allow`, and `com.apple.developer.associated-domains` with an
 `applinks:<domain>` entry per declared associated domain. Before anything
-compiles, the profile is decoded with `security cms -D` and checked: its team,
-its App ID (a wildcard such as `ABCDE12345.com.example.*` covers the bundle),
-its expiry, and every entitlement the bundle claims, a missing one named (an
-App ID without the Associated Domains capability is the usual case). Once the
-bundle is staged the profile is copied in (`embedded.mobileprovision` on iOS,
-`Contents/embedded.provisionprofile` on macOS), each nested framework is signed
-before the bundle, never with `--deep`, the entitlements go to the bundle
-alone, and `codesign --verify --strict` checks the result. A macOS bundle
-signed with a certificate takes the hardened runtime and a secure timestamp.
+compiles, the profile file is read once (a file over 1 MiB is refused), those
+bytes are decoded with `security cms -D` and checked: its platform, its team,
+the certificate when `identity` is a SHA-1 hash (it must be one of the
+profile's `DeveloperCertificates`), its App ID (a wildcard such as
+`ABCDE12345.com.example.*` covers the bundle), its expiry, and every
+entitlement the bundle claims, a missing one named (an App ID without the
+Associated Domains capability is the usual case). An `identity` common name
+ending in a Team ID in parentheses must name `team`.
+
+The bundle is staged and signed in a scratch directory beside its output and
+moved there only once its signature is verified, so a failed signature leaves
+the earlier bundle in place. The bytes checked are written into it
+(`embedded.mobileprovision` on iOS, `Contents/embedded.provisionprofile` on
+macOS); the code it nests where Apple places code (`Frameworks`, `PlugIns`,
+and on macOS `XPCServices`, `Helpers` and `Library/LoginItems`) is signed
+before the bundle, never with `--deep`; the entitlements go to the bundle
+alone, and `codesign --verify --deep --strict` checks the result. On macOS a
+certificate adds a secure timestamp to every code item and the hardened
+runtime to the bundle and each nested executable.
 
 - A Simulator build is signed ad hoc, with no device entitlements, whatever
   the table says.
@@ -458,19 +468,27 @@ signed with a certificate takes the hardened runtime and a secure timestamp.
   profile and claims no entitlement.
 - Without an identity a device or Mac bundle is not signed, and the build says
   so, adding that the declared domains' links will not open it.
+- When the profile's App ID prefix is not `team`, the build names the prefix
+  each domain's `apple-app-site-association` must use.
 
 Every refusal is made before cargo compiles. Signing runs `codesign` and
-`security`, so it needs a Mac; elsewhere a build naming an identity is refused.
+`security`, so it needs a Mac; elsewhere an iOS build naming an identity is
+refused, and `flui build macos`, which stages no bundle off a Mac, copies the
+bare executable and says it is not signed, as `--universal` does on any host.
 The `--json` artifact's `signing` is `signed`, `ad-hoc` or `unsigned`.
 
-`--dry-run` resolves the same plan and prints it: the commands run before the
-compile and after staging, the notes, and the entitlements plist. It compiles,
-stages and signs nothing; with `--json` it is one `build.plan` event. Off a Mac
-the profile is not decoded, so the entitlements show the team as the App ID
-prefix and leave out `get-task-allow`. Reading what the application declares
-runs `cargo metadata`, which writes `Cargo.lock` when the project has none.
-`--dry-run` is refused for every other target and with `--lib` or
-`--universal`.
+`--dry-run` resolves the same plan and prints it: the command that decodes the
+profile before the compile, the places nested code is looked for with the
+command each item found there is signed with, then the commands that sign and
+verify the bundle, shown at the path it is published at, the notes, and the
+entitlements plist, which the build writes in its scratch directory. It
+compiles, stages and signs nothing. With `--json` it emits `build.start`, one
+`build.plan` event carrying that plan, and `build.done` with `"dry_run": true`
+and no artifact. Off a Mac the profile is not decoded, so the entitlements
+show the team as the App ID prefix and leave out `get-task-allow`. Reading
+what the application declares runs `cargo metadata`, which writes
+`Cargo.lock` when the project has none. `--dry-run` is refused for every
+other target and with `--lib` or `--universal`.
 
 ```bash
 flui build ios --dry-run
@@ -517,9 +535,13 @@ Android (`/.well-known/assetlinks.json`) read to verify the application's
 `https` links, over the built-in HTTP client and without following a redirect, as the platforms
 do: one `project.apple-app-site-association` and one `project.assetlinks`
 check per domain, the address in the event's `url`. It is the only network
-`flui doctor` touches, so it runs only when asked. When `flui.toml` names
-`[signing.apple] team`, the Apple file must name the application under that
-team; the certificate fingerprints are not compared with the signing key.
+`flui doctor` touches, so it runs only when asked. The domains are those of
+the application `flui build` compiles, the member it selects in a workspace.
+When `flui.toml` names `[signing.apple] team`, the Apple file must name the
+application under that team, and a passing check notes that the App ID prefix
+is taken to be the team, not read from the profile; without it the note says
+the team was not compared. The Android certificate fingerprints are not
+compared with the signing key.
 
 ## Devices and emulators
 
@@ -555,6 +577,7 @@ object with an `event` field; human text, if any, goes to stderr.
 | `run.web.serve {url, dir}`, `run.web.open {browser, url, agent?}` | `run --device browser:…` |
 | `run.agent.ready {endpoint, session, forwarded?, relayed?, run?}` | `run --agent` (`forwarded` on Android, `relayed` in a browser, `run` where it serves reloads) |
 | `build.start`, `build.phase`, `build.done` | `build` |
+| `build.plan` | `build ios --dry-run` and `build macos --dry-run`: the signing plan, between `build.start` and a `build.done` with `"dry_run": true` |
 | `test.start`, `test.done`, `analyze.skill`, `analyze.done`, `format.done` | `test`, `analyze`, `format` |
 | `clean.removed`, `clean.done` | `clean` |
 | `upgrade.check`, `upgrade.check_dependencies` | `upgrade --check` (crates.io) / `--check --dependencies` (`cargo update --dry-run`) |
