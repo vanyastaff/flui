@@ -10,8 +10,8 @@ use std::thread;
 use std::time::Duration;
 
 use flui_foundation::testing::{CountingWaker, panicking_waker};
+use flui_platform::testing::MemoryStorage;
 use flui_platform::{Storage, StorageName};
-use flui_testing::storage::MemoryStorage;
 
 const NOTES: StorageName = StorageName::from_static("notes");
 

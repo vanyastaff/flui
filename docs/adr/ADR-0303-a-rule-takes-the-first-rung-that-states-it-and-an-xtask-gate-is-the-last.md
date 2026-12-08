@@ -269,13 +269,10 @@ of its own. The five jobs ADR-0370 §2 moves to main run there without one.
   filters. `plan` sets `miri_required` when a changed file sits under one of those roots, or is
   the job's plan or its rule (`change_scope::miri_scope`). A change that reaches only a narrower
   filter is left to main.
-- **What runs for every node of a frame is read by its path.** The `perf-gates` job compares the
-  perf scenarios' counts with their baseline. `plan` sets `perf_required` when a changed file
-  sits under the element tree and its owners, the render tree's storage, the pipeline owner's
-  passes, the layer crate or the semantics model, where one more allocation is a rise
-  in every scenario, or is the baseline, the scenarios, their allocator, the task or the rule
-  (`change_scope::perf_scope`). A pull request then runs the comparison; callgrind, a renamed
-  counter and a rise from any other source are left to main.
+- **What runs for every node of a frame is held by a manual run.** `perf.yml` compares the
+  perf scenarios' counts with their baseline (`perf-counts`) and their instructions
+  (`perf-gates`); it runs on request only, so no pull request or push to `main` waits on it and a
+  rise from any source is found by the run someone asks for.
 - **What a build without the agent compiles is read by its path.** The `test-without-agent` job
   runs flui-app's agent tests with debug assertions off, the one build that leaves the driver
   agent out. `plan` sets `without_agent_required` when a changed file sits under the agent's

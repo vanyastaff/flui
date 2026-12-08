@@ -650,9 +650,9 @@ forms.
   builds during layout instead (ADR-0017, with ADR-0308's bound) and says so.
 - **Rejected: a loop that re-registers a post-frame callback and compares.**
   `PostFrameHandle::schedule` asks for no frame (ADR-0367), so such a loop is free while the
-  presentation is idle, and runs once per observer on every frame of any animation
-  otherwise; it also needs its own answers for a panic, a disposed state and a rebuilt
-  configuration, which the two owners above already have. A tap region does not need the
+  presentation is idle, and otherwise costs about what the owner's pass costs each watch on
+  each applied scene; it also adds a registration per observer on every frame, which the
+  owner's pass avoids by queuing a delivery only for a leader that changed. A tap region does not need the
   value over time at all: it is asked once, at the down (W12).
 
 ## Covered by a different design
@@ -896,10 +896,14 @@ What is still unknown, and what would settle each. Nothing below is built on unr
   (`crates/flui-testing/src/tester.rs`). Whether the verb is the testing-platform spec's or
   lands with the tap task is that spec owner's answer; until then the activation tests run
   through the runtime's dispatch, the door every host uses.
-- **A leader around an observed child (W19).** That a leader layer per observer costs nothing
-  the retained scene notices at a few hundred observers, and that the clip a leader's chain
-  resolves (ADR-0276) is the clip `presented_placement` reports for the same node. The perf
-  scenario and the first row of the leader-watch task settle them.
+- **A leader around an observed child (W19).** That the clip a leader's chain resolves
+  (ADR-0276) is the clip `presented_placement` reports for the same node; the first row of
+  the leader-watch task settles it. The cost of the leaders was measured by
+  `perf_observers_under_a_spinner_report_nothing_while_nothing_moves`: a few hundred leaders
+  leave a frame's scene work as it is over plain rows, and each leader is a layer that an
+  animation's composited-layer update copies, so the heap grows faster than the observers
+  ([gaps.md](../../../gaps.md), "A composited-layer update copies every observer's leader in
+  its boundary").
 - **Layout after build for a roster edit (W9).** The tree's snapshot is replaced in
   `update`, in the build that follows an edit. That no layout of the sliver can run between
   the edit and that build with rows built from the newer roster was argued from the frame

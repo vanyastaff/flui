@@ -8,13 +8,13 @@ use std::task::{Context, Waker};
 use std::time::{Duration, Instant};
 
 use flui_foundation::geometry::{Bounds, DevicePixelRatio, Point, Size};
+use flui_platform::testing::MemoryStorage;
 use flui_platform::{AppTitleBar, PlacementOffset, WindowFrame, WindowOptions};
 use flui_platform::{
     DisplayDescription, DisplayId, DisplayKey, DisplayRegistry, DisplaySnapshot, Storage,
     StorageError, StorageFuture, StorageName, Stored, WindowCapabilities, WindowExtent,
     WindowGeometry, WindowInteraction, WindowMode, WindowPlacement, WindowPosition, WindowState,
 };
-use flui_testing::storage::MemoryStorage;
 use flui_view::persist::StorageHandle;
 
 use super::{
