@@ -17,3 +17,4 @@ mod lanes;
 mod local_sources;
 mod network_load;
 mod pixel_limit;
+mod sized_entries;

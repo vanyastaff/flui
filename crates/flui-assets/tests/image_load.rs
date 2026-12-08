@@ -177,7 +177,7 @@ fn a_lane_shutting_down_ends_the_wait_for_room() {
     drop(load);
 }
 
-fn poll<F: std::future::Future + Unpin>(load: &mut F) -> std::task::Poll<F::Output> {
+pub(crate) fn poll<F: std::future::Future + Unpin>(load: &mut F) -> std::task::Poll<F::Output> {
     std::pin::Pin::new(load).poll(&mut std::task::Context::from_waker(std::task::Waker::noop()))
 }
 

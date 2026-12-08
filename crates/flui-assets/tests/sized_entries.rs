@@ -1,0 +1,354 @@
+//! `ImageCache::load` with an `ImageRequest`: one entry per source, holding
+//! the largest decode its requests needed and, while that decode is below the
+//! source, the encoded bytes a larger request decodes again (ADR-0422 §4).
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::task::Poll;
+
+use flui_assets::{ImageCache, ImageCacheConfig, ImageLoad, ImageRequest, ImageSource};
+use flui_foundation::memory::{MemoryPressureLevel, ReclaimMemory};
+use flui_foundation::sync::CrossThreadMutex;
+use flui_painting::paint::DecodedImage;
+use flui_platform::assets::{AssetBundle, AssetFuture, AssetKey, AssetSource};
+
+use crate::image_load::poll;
+use crate::lanes::{QueuedLanes, block_on};
+
+/// The source size every case decodes.
+const SOURCE: (u32, u32) = (400, 300);
+
+/// A PNG of `width` by `height` pixels whose colours vary, so it does not
+/// compress to nothing.
+fn png(width: u32, height: u32) -> Vec<u8> {
+    let image = image::RgbaImage::from_fn(width, height, |x, y| {
+        let shade = u8::try_from((x * 7 + y * 13) % 256).expect("BUG: a value below 256");
+        image::Rgba([shade, shade.wrapping_mul(3), 255 - shade, 255])
+    });
+    let mut bytes = Vec::new();
+    image
+        .write_to(
+            &mut std::io::Cursor::new(&mut bytes),
+            image::ImageFormat::Png,
+        )
+        .expect("the test image encodes");
+    bytes
+}
+
+/// An asset source holding one image under every key, which a case may
+/// replace, counting the reads it is asked for.
+struct CountingAssets {
+    bytes: CrossThreadMutex<Vec<u8>>,
+    reads: AtomicUsize,
+}
+
+impl AssetSource for CountingAssets {
+    fn load(&self, _key: &AssetKey, _limit: u64) -> AssetFuture<Vec<u8>> {
+        self.reads.fetch_add(1, Ordering::SeqCst);
+        let bytes = self.bytes.lock().clone();
+        Box::pin(std::future::ready(Ok(bytes)))
+    }
+}
+
+/// One cache, the asset it loads and the lanes it loads on.
+struct Fixture {
+    cache: Arc<ImageCache>,
+    assets: Arc<CountingAssets>,
+    source: ImageSource,
+    lanes: Arc<QueuedLanes>,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        Self::budgeted(ImageCacheConfig::default())
+    }
+
+    fn budgeted(config: ImageCacheConfig) -> Self {
+        let assets = Arc::new(CountingAssets {
+            bytes: CrossThreadMutex::new(png(SOURCE.0, SOURCE.1)),
+            reads: AtomicUsize::new(0),
+        });
+        let bundle = AssetBundle::new(Arc::clone(&assets) as Arc<dyn AssetSource>);
+        let key = AssetKey::try_new("photo.png").expect("the test's asset key is valid");
+        Self {
+            cache: Arc::new(ImageCache::new(config)),
+            assets,
+            source: ImageSource::asset(key, &bundle),
+            lanes: QueuedLanes::new(),
+        }
+    }
+
+    fn load(&self, request: &ImageRequest) -> ImageLoad {
+        self.cache
+            .load(&self.source, request, &self.lanes.services())
+    }
+
+    /// Loads `request` and runs the lanes until it answers.
+    fn settle(&self, request: &ImageRequest) -> DecodedImage {
+        let mut load = self.load(request);
+        self.lanes.run_until_idle();
+        answered(&mut load)
+    }
+
+    fn reads(&self) -> usize {
+        self.assets.reads.load(Ordering::SeqCst)
+    }
+}
+
+/// The answer of a load that has settled.
+fn answered(load: &mut ImageLoad) -> DecodedImage {
+    let Poll::Ready(answer) = poll(load) else {
+        panic!("the load has not answered");
+    };
+    answer.expect("the test image decodes")
+}
+
+fn sized(width: u32, height: u32) -> ImageRequest {
+    ImageRequest::new(move |_source| (width, height))
+}
+
+fn pixels(image: &DecodedImage) -> (u32, u32) {
+    (image.pixels.width(), image.pixels.height())
+}
+
+/// A request answering 100x75 for the 400x300 source keeps 100x75, and
+/// reports the source's size beside it.
+///
+/// Red-check: decode with `Image::decode` (the load keeps 400x300).
+fn a_request_keeps_the_size_it_answers() {
+    let fixture = Fixture::new();
+    let request = ImageRequest::new(|(width, height)| (width / 4, height / 4));
+    let decoded = block_on(fixture.cache.load(
+        &fixture.source,
+        &request,
+        &flui_assets::LoadServices::new(),
+    ))
+    .expect("the test image decodes");
+    assert_eq!(pixels(&decoded), (100, 75));
+    assert_eq!(decoded.source_size, SOURCE);
+    let kept = fixture
+        .cache
+        .get(&fixture.source, &request)
+        .expect("the entry covers its own request");
+    assert_eq!((pixels(&kept), kept.source_size), ((100, 75), SOURCE));
+}
+
+/// Two requests of different sizes joined to one load read the source once
+/// and decode it once, at the per-axis largest of the two.
+///
+/// Red-check: decode at the lead's request alone (200x50, and the joined
+/// request is answered short or decodes again).
+fn joined_requests_decode_once_at_their_largest() {
+    let fixture = Fixture::new();
+    let mut wide = fixture.load(&sized(200, 50));
+    let mut tall = fixture.load(&sized(100, 150));
+    assert_eq!(fixture.lanes.pending_io(), 1, "one load for both requests");
+    fixture.lanes.run_until_idle();
+    let (wide, tall) = (answered(&mut wide), answered(&mut tall));
+    assert_eq!((pixels(&wide), pixels(&tall)), ((200, 150), (200, 150)));
+    assert_eq!(
+        (fixture.reads(), fixture.lanes.computes()),
+        (1, 1),
+        "one read and one decode"
+    );
+}
+
+/// A request the entry covers answers at once: nothing is read, spawned or
+/// decoded.
+///
+/// Red-check: treat every request as a miss (a second read and decode).
+fn a_covered_request_loads_nothing() {
+    let fixture = Fixture::new();
+    fixture.settle(&sized(200, 150));
+    let mut covered = fixture.load(&sized(100, 75));
+    assert_eq!(fixture.lanes.pending_io(), 0, "nothing is spawned");
+    let answer = answered(&mut covered);
+    assert_eq!(pixels(&answer), (200, 150), "the entry answers");
+    assert_eq!((fixture.reads(), fixture.lanes.computes()), (1, 1));
+}
+
+/// A request larger than the entry decodes again from the bytes the entry
+/// kept, without a second read, and the entry grows.
+///
+/// Red-check: keep no encoded bytes in the entry (the upgrade reads again).
+fn an_upgrade_decodes_from_the_kept_bytes() {
+    let fixture = Fixture::new();
+    fixture.settle(&sized(100, 75));
+    let upgraded = fixture.settle(&sized(200, 150));
+    assert_eq!(pixels(&upgraded), (200, 150));
+    assert_eq!(
+        (fixture.reads(), fixture.lanes.computes()),
+        (1, 2),
+        "decoded again, read once"
+    );
+    let full = fixture.settle(&ImageRequest::full());
+    assert_eq!(pixels(&full), SOURCE);
+    assert_eq!((fixture.reads(), fixture.lanes.computes()), (1, 3));
+    assert_eq!(
+        fixture
+            .cache
+            .get(&fixture.source, &sized(100, 75))
+            .map(|kept| pixels(&kept)),
+        Some(SOURCE),
+        "the entry holds the largest decode"
+    );
+}
+
+/// Moderate memory pressure drops the kept bytes and leaves the entry: an
+/// upgrade after it reads the source again.
+///
+/// Red-check: leave the kept bytes under pressure (one read).
+fn an_upgrade_after_pressure_reads_again() {
+    let fixture = Fixture::new();
+    fixture.settle(&sized(100, 75));
+    fixture.cache.reclaim(MemoryPressureLevel::Moderate);
+    assert!(
+        fixture
+            .cache
+            .get(&fixture.source, &sized(100, 75))
+            .is_some(),
+        "the entry stays within half the budget"
+    );
+    let upgraded = fixture.settle(&sized(200, 150));
+    assert_eq!(pixels(&upgraded), (200, 150));
+    assert_eq!(fixture.reads(), 2, "the source is read again");
+}
+
+/// A source has one upgrade in flight. A request the entry covers answers
+/// at once during it; one that joins before its decode chose a size is
+/// served by it; one that joins after waits for it, then upgrades once more.
+///
+/// Red-check: answer a request joined after the decode chose its size with
+/// that decode (the 400x300 request gets 200x150).
+fn one_upgrade_in_flight_and_the_late_request_upgrades_after_it() {
+    let fixture = Arc::new(Fixture::new());
+    fixture.settle(&sized(100, 75));
+
+    // Joins the upgrade from inside its decode, after its size is chosen.
+    let late: Arc<CrossThreadMutex<Option<ImageLoad>>> = Arc::default();
+    let armed = Arc::new(AtomicBool::new(false));
+    let upgrade_request = {
+        let (fixture, late, armed) = (Arc::clone(&fixture), Arc::clone(&late), Arc::clone(&armed));
+        ImageRequest::new(move |_source| {
+            if armed.swap(false, Ordering::SeqCst) {
+                *late.lock() = Some(fixture.load(&ImageRequest::full()));
+            }
+            (200, 150)
+        })
+    };
+    let mut upgrade = fixture.load(&upgrade_request);
+    let mut joined = fixture.load(&sized(150, 100));
+    assert_eq!(fixture.lanes.pending_io(), 1, "one upgrade in flight");
+    let mut covered = fixture.load(&sized(50, 50));
+    assert_eq!(
+        pixels(&answered(&mut covered)),
+        (100, 75),
+        "the entry answers during the upgrade"
+    );
+
+    armed.store(true, Ordering::SeqCst);
+    fixture.lanes.run_until_idle();
+    assert_eq!(pixels(&answered(&mut upgrade)), (200, 150));
+    assert_eq!(
+        pixels(&answered(&mut joined)),
+        (200, 150),
+        "served by the upgrade it joined"
+    );
+    assert_eq!(fixture.lanes.computes(), 2, "the upgrade decoded once");
+
+    let mut late = late.lock().take().expect("the decode chose its size");
+    assert!(
+        poll(&mut late).is_pending(),
+        "the late request upgrades again"
+    );
+    fixture.lanes.run_until_idle();
+    assert_eq!(pixels(&answered(&mut late)), SOURCE);
+    assert_eq!(
+        (fixture.reads(), fixture.lanes.computes()),
+        (1, 3),
+        "one more decode, from the kept bytes"
+    );
+}
+
+/// An upgrade whose source now answers another size keeps the entry and
+/// answers it: the image decoded first shows until it is evicted.
+///
+/// Red-check: replace the entry with whatever the upgrade decoded (the
+/// answer is 200x100 of a 200x100 source).
+fn an_upgrade_of_another_source_size_keeps_the_entry() {
+    let fixture = Fixture::new();
+    fixture.settle(&sized(100, 75));
+    // The kept bytes go, so the upgrade reads the rewritten source.
+    fixture.cache.reclaim(MemoryPressureLevel::Moderate);
+    *fixture.assets.bytes.lock() = png(200, 100);
+    let answer = fixture.settle(&ImageRequest::full());
+    assert_eq!(fixture.reads(), 2, "the upgrade read the rewritten source");
+    assert_eq!((pixels(&answer), answer.source_size), ((100, 75), SOURCE));
+    let kept = fixture
+        .cache
+        .get(&fixture.source, &sized(100, 75))
+        .expect("the entry is kept");
+    assert_eq!((pixels(&kept), kept.source_size), ((100, 75), SOURCE));
+}
+
+/// The budget counts the encoded bytes an entry keeps beside its pixels: an
+/// entry that fits by its pixels alone but not with its bytes is not kept.
+///
+/// Red-check: charge an entry its pixels alone (the smaller budget keeps it).
+fn the_budget_counts_the_kept_bytes() {
+    let encoded = png(SOURCE.0, SOURCE.1).len();
+    let pixel_bytes = 100 * 75 * 4;
+    for (budget, kept) in [
+        (pixel_bytes + encoded, true),
+        (pixel_bytes + encoded - 1, false),
+    ] {
+        let fixture = Fixture::budgeted(ImageCacheConfig::default().budget(budget));
+        let answer = fixture.settle(&sized(100, 75));
+        assert_eq!(pixels(&answer), (100, 75), "answered either way");
+        assert_eq!(
+            fixture
+                .cache
+                .get(&fixture.source, &sized(100, 75))
+                .is_some(),
+            kept,
+            "a budget of {budget} for {pixel_bytes} pixel and {encoded} encoded bytes"
+        );
+    }
+}
+
+/// Every request for a source shares its one entry and its one load, which
+/// decodes at the size the requests need.
+#[test]
+fn image_requests_share_one_entry_per_source() {
+    crate::cases::run_cases(&[
+        (
+            "a request keeps the size it answers",
+            a_request_keeps_the_size_it_answers,
+        ),
+        (
+            "joined requests decode once at their largest",
+            joined_requests_decode_once_at_their_largest,
+        ),
+        ("a covered request", a_covered_request_loads_nothing),
+        (
+            "an upgrade decodes from the kept bytes",
+            an_upgrade_decodes_from_the_kept_bytes,
+        ),
+        (
+            "an upgrade after pressure",
+            an_upgrade_after_pressure_reads_again,
+        ),
+        (
+            "one upgrade in flight",
+            one_upgrade_in_flight_and_the_late_request_upgrades_after_it,
+        ),
+        (
+            "an upgrade of another source size",
+            an_upgrade_of_another_source_size_keeps_the_entry,
+        ),
+        (
+            "the budget counts the kept bytes",
+            the_budget_counts_the_kept_bytes,
+        ),
+    ]);
+}
