@@ -958,8 +958,10 @@ that way, in release, in the `full` lane, which main runs; it owns the
 each run writes the other's lines back unchanged. Release and opt-level 0 do
 different work for the same frame, so no line is compared across the two.
 Instructions are blessed on the runner alone, since callgrind's counts follow
-the host's valgrind and processor: on a miss `perf-gates` blesses them, prints
-the diff, and uploads the files as its `perf-instructions` artifact. A pull
+the host's valgrind and processor: on a miss `perf-gates` copies the files its
+run recorded (`FLUI_PERF_OUT`, written as a bless writes them) over the
+baselines, prints the diff, and uploads the files as its `perf-instructions`
+artifact, without a second run under callgrind. A pull
 request whose change raises a window's cost runs the full lane on its branch
 (`gh workflow run CI --ref <branch>`) and commits the artifact's files, so
 main's `perf-gates` stays green when it merges.

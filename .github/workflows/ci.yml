@@ -1255,7 +1255,10 @@ jobs:
           tool: cargo-nextest@0.9
 
       # The features of the `test` job's run, so the windows build the same
-      # tree as the files' other lines describe.
+      # tree as the files' other lines describe. Each scenario writes the file
+      # a bless of this run would write to FLUI_PERF_OUT before it compares,
+      # so a miss needs no second run under callgrind: a second run doubled
+      # the job and took it past its limit.
       - name: cargo nextest run --release --test perf (instructions, under callgrind)
         id: instructions
         run: >-
@@ -1263,14 +1266,22 @@ jobs:
           --features flui/material,flui/cupertino,flui/native,flui/serde --test perf
         env:
           FLUI_PERF_BASELINE: check
+          FLUI_PERF_OUT: ${{ runner.temp }}/perf-records
 
       - name: Bless the instructions that moved
         if: failure() && steps.instructions.outcome == 'failure'
+        env:
+          RECORDS: ${{ runner.temp }}/perf-records
         run: |
           set -euo pipefail
-          FLUI_PERF_BASELINE=bless cargo nextest run --locked --release --no-fail-fast \
-            --workspace --exclude flui-native \
-            --features flui/material,flui/cupertino,flui/native,flui/serde --test perf
+          for file in perf/baseline/*.toml crates/*/perf/baseline/*.toml packages/*/perf/baseline/*.toml; do
+            record="$RECORDS/$(basename "$file")"
+            if [ -f "$record" ]; then
+              cp "$record" "$file"
+            else
+              echo "::warning::no scenario reached its baseline hold for $file in this run; the artifact keeps the file as it was"
+            fi
+          done
           git diff -- 'perf/baseline/*.toml' 'crates/*/perf/baseline/*.toml' 'packages/*/perf/baseline/*.toml'
           echo "::error::the instructions above moved; a change that was meant takes the files of the perf-instructions artifact"
 
