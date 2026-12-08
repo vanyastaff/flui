@@ -4013,12 +4013,13 @@ its registration in
 built) and the "Unverified" bullet of design.md on a parent-data type outside `flui-rendering`,
 now settled.
 
-Checks: `cargo fmt --all`; `cargo clippy -p flui-objects -p flui-widgets -p flui-gallery
+Checks: `cargo fmt --all`; `cargo clippy -p flui-objects -p flui-widgets -p flui-testing -p flui-gallery
 --all-targets -- -D warnings`: clean. `cargo test --no-fail-fast` per package: flui-objects 18
 unit, 67 harness (1 ignored), 20 and 2 doc; flui-gallery 22 `main`, with
 `every_catalog_export_is_shown_or_classified` and `every_page_opens_at_its_route_and_settles`
 over the new page; flui-widgets 38 unit, 2 `image_target`, 1 `nested_scroll_ui`, 31 perf, 1
-`routable_ui`, 392 `main`, 76 and 3 doc passed. The facade, whose `rendering::objects` and widget
+`routable_ui`, 393 `main`, 76 and 3 doc passed; flui-testing 50 unit, 358 and 1 integration, 18
+and 0 doc passed (2 and 1 ignored). The facade, whose `rendering::objects` and widget
 roots take the new names by glob: `cargo clippy -p flui --all-targets -- -D warnings` clean, and
 flui 2 unit, 13 `main` (4 ignored, GPU), 1 `wasm_consumer`, 15 and 7 doc passed; its
 `thread_boundary_ui` fails the 4 trybuild cases RC36 records (one of flui-animation, three
