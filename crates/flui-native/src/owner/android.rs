@@ -322,11 +322,10 @@ impl ActivityWindowId {
 }
 
 /// The identities the loop issues, in increasing order, without wrapping:
-/// once the last is issued, no window opens. The loop is shared with the
-/// threads the Activity's callbacks run on; the lock covers one step of the
-/// mint.
+/// once the last is issued, no window opens. Held by the owner-local loop,
+/// so a cell, not a lock, holds the mint (ADR-0327 §1).
 #[derive(Debug, Default)]
-pub(crate) struct ActivityWindowIds(parking_lot::Mutex<flui_platform::WindowIdMint>);
+pub(crate) struct ActivityWindowIds(std::cell::RefCell<flui_platform::WindowIdMint>);
 
 impl ActivityWindowIds {
     /// The next identity.
@@ -336,7 +335,7 @@ impl ActivityWindowIds {
     /// [`IdExhausted`](flui_foundation::IdExhausted) once the space is used
     /// up, for good.
     pub(crate) fn next(&self) -> Result<ActivityWindowId, flui_foundation::IdExhausted> {
-        self.0.lock().next().map(ActivityWindowId)
+        self.0.borrow_mut().next().map(ActivityWindowId)
     }
 }
 
