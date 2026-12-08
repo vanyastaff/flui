@@ -1,12 +1,12 @@
 //! The owner inbox: `UiCommand`, `UiCommandSender`, and draining it on the owner thread.
 
 use super::UiRuntime;
-use crossbeam_channel::{Sender, TrySendError};
+use crossbeam_channel::{SendError, Sender};
 use flui_foundation::PresentationId;
 use flui_foundation::panic::{CaughtPanic, FirstPanic, catch, drop_contained};
 use flui_scheduler::SchedulerPhase;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 /// Errors returned by [`UiCommandSender`] sends.
 ///
@@ -85,33 +85,32 @@ pub enum UiCommand {
         /// The node the cursor is on, or `None` off the tree.
         node: Option<accesskit::NodeId>,
     },
-    /// One window method of the development agent's, for the addressed presentation: run at
-    /// the drain, answered through the call's reply (`agent_serve`).
+    /// One window method of the development agent's, asked through a lease of the addressed
+    /// presentation: run at the drain, answered through the call's reply (`agent_serve`).
     Agent {
         /// The presentation the agent's window addresses.
         presentation_id: PresentationId,
+        /// The lease the call was asked through.
+        lease: flui_view::__runtime::LeaseId,
         /// The method, its parameters and its reply.
         call: flui_view::__runtime::WindowCall,
     },
-    /// Register a subscription to the addressed presentation's events and answer with its
-    /// stream.
-    AgentSubscribe {
+    /// Admit a lease on the addressed presentation and deliver it (ADR-0421 §2).
+    AgentLeaseOpen {
         /// The presentation the agent's window addresses.
         presentation_id: PresentationId,
-        /// The events to stream.
-        filters: Vec<flui_protocol::events::EventFilter>,
-        /// Where the stream goes.
-        reply: flui_view::__runtime::Reply<flui_view::dev_agent::AgentEvents>,
+        /// What the lease may do.
+        role: flui_protocol::session::ClientRole,
+        /// Where the lease goes; a lease nobody takes is withdrawn.
+        reply: flui_view::__runtime::Reply<flui_view::dev_agent::WindowLease>,
     },
-    /// Start a recording of the UI runtime that hosts the addressed presentation and answer
-    /// with it (`agent_record`).
-    AgentRecord {
-        /// The presentation the agent's window addresses.
+    /// End a lease: release everything it holds, in this owner turn. Sent with the place its
+    /// lease keeps outside the inbox's bound, so it is never refused for room.
+    AgentLeaseEnd {
+        /// The presentation the lease stands in.
         presentation_id: PresentationId,
-        /// What to record.
-        params: flui_protocol::record::RecordParams,
-        /// Where the recording goes.
-        reply: flui_view::__runtime::Reply<flui_view::dev_agent::AgentRecording>,
+        /// The lease.
+        lease: flui_view::__runtime::LeaseId,
     },
     /// Run a write against the reactive graph that minted `target` (ADR-0074
     /// §5.8, routed per ADR-0085 §1) on the owner thread: the cross-thread
@@ -153,30 +152,31 @@ impl std::fmt::Debug for UiCommand {
                 .finish(),
             UiCommand::Agent {
                 presentation_id,
+                lease,
                 call,
             } => f
                 .debug_struct("UiCommand::Agent")
                 .field("presentation_id", presentation_id)
+                .field("lease", &lease.get())
                 .field("call", call)
                 .finish(),
-            UiCommand::AgentSubscribe {
+            UiCommand::AgentLeaseOpen {
                 presentation_id,
-                filters,
+                role,
                 ..
             } => f
-                .debug_struct("UiCommand::AgentSubscribe")
+                .debug_struct("UiCommand::AgentLeaseOpen")
                 .field("presentation_id", presentation_id)
-                .field("filters", filters)
+                .field("role", role)
                 .finish_non_exhaustive(),
-            UiCommand::AgentRecord {
+            UiCommand::AgentLeaseEnd {
                 presentation_id,
-                params,
-                ..
+                lease,
             } => f
-                .debug_struct("UiCommand::AgentRecord")
+                .debug_struct("UiCommand::AgentLeaseEnd")
                 .field("presentation_id", presentation_id)
-                .field("layers", &params.layers)
-                .finish_non_exhaustive(),
+                .field("lease", &lease.get())
+                .finish(),
             UiCommand::SignalWrite { target, .. } => f
                 .debug_struct("UiCommand::SignalWrite")
                 .field("target", target)
@@ -261,6 +261,11 @@ impl WakeDebt {
 pub struct UiCommandSender {
     pub(super) tx: Sender<UiCommand>,
     pub(super) capacity: usize,
+    /// The inbox's free places, of [`Self::capacity`]: a command takes one before it is sent
+    /// ([`Self::reserve`]) and the owner frees it when it takes the command. A lease's end takes
+    /// none: it is sent with the place its lease keeps outside the bound (ADR-0421 §2), so the
+    /// channel itself is unbounded and its length never passes the places and the ends unspent.
+    pub(super) places: Arc<AtomicUsize>,
     pub(super) redraw_pending: Arc<AtomicBool>,
     /// A platform wake accepts each command/redraw ticket only once that exact
     /// ticket is acknowledged. A panicking wake leaves debt so the
@@ -406,17 +411,60 @@ impl UiCommandSender {
         self.deliver_enqueued(self.enqueue(command))
     }
 
+    /// Take one of the inbox's places for a command not made yet: one compare-and-swap on the
+    /// count, no allocation. `None` when every place is taken.
+    pub(super) fn reserve(&self) -> Option<InboxPermit<'_>> {
+        self.places
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |free| free.checked_sub(1))
+            .ok()
+            .map(|_| InboxPermit {
+                places: &self.places,
+                spent: false,
+            })
+    }
+
+    /// Enqueue `command` in the place `place` took: never refused for room.
+    ///
+    /// # Errors
+    ///
+    /// [`CommandSendError::OwnerGone`] once the runtime has dropped; the place is freed.
+    pub(super) fn send_reserved(
+        &self,
+        mut place: InboxPermit<'_>,
+        command: UiCommand,
+    ) -> Result<(), CommandSendError> {
+        self.tx
+            .send(command)
+            .map_err(|SendError(rejected)| CommandSendError::OwnerGone { rejected })?;
+        place.spent = true;
+        Ok(())
+    }
+
+    /// Enqueue a lease's end with the place `place` names, outside the inbox's bound: never
+    /// refused for room. Does not wake the owner.
+    ///
+    /// # Errors
+    ///
+    /// [`CommandSendError::OwnerGone`] once the runtime has dropped: nothing is held then.
+    pub(super) fn send_end(
+        &self,
+        place: super::agent_lease::EndPermit,
+        command: UiCommand,
+    ) -> Result<(), CommandSendError> {
+        drop(place);
+        self.tx
+            .send(command)
+            .map_err(|SendError(rejected)| CommandSendError::OwnerGone { rejected })
+    }
+
     /// Serialize only durable admission; delivery runs after any caller's fence.
     pub(super) fn enqueue(&self, command: UiCommand) -> Result<(), CommandSendError> {
-        match self.tx.try_send(command) {
-            Ok(()) => Ok(()),
-            Err(TrySendError::Full(rejected)) => Err(CommandSendError::ChannelFull {
+        match self.reserve() {
+            Some(place) => self.send_reserved(place, command),
+            None => Err(CommandSendError::ChannelFull {
                 capacity: self.capacity,
-                rejected,
+                rejected: command,
             }),
-            Err(TrySendError::Disconnected(rejected)) => {
-                Err(CommandSendError::OwnerGone { rejected })
-            }
         }
     }
 
@@ -575,12 +623,6 @@ impl UiRuntime {
              never inside the frame transaction"
         );
         let mut report = DrainReport::default();
-        // Counted before the commands are: a lease let go is released after the calls asked
-        // through it, which were enqueued before it was let go.
-        let released = self
-            .agent_side
-            .get()
-            .map_or_default(|agent| agent.count_released_leases(self));
         // Bound the pass by the pre-read length: `try_iter` is NOT a
         // snapshot — it keeps yielding messages that arrive during
         // iteration, so an unbounded loop could be extended indefinitely by
@@ -592,6 +634,11 @@ impl UiRuntime {
             let Ok(command) = self.rx.try_recv() else {
                 break;
             };
+            // The place the command took is free once the owner holds it; a lease's end took
+            // none.
+            if !matches!(command, UiCommand::AgentLeaseEnd { .. }) {
+                self.sender_prototype.places.fetch_add(1, Ordering::AcqRel);
+            }
             match command {
                 #[cfg(feature = "hot-reload")]
                 UiCommand::Reassemble => {
@@ -652,31 +699,47 @@ impl UiRuntime {
                 // answer of an owner that went without answering.
                 UiCommand::Agent {
                     presentation_id,
+                    lease,
                     call,
                 } => match self.agent_side.get() {
                     Some(agent) => {
-                        agent.serve_window_call(self, presentation_id, call, &mut report);
+                        let served = agent.serve_lease_call(
+                            self,
+                            presentation_id,
+                            lease,
+                            call,
+                            &mut report,
+                        );
+                        if let Some(payload) = served.into_caught() {
+                            self.rearm_after_command_panic(payload);
+                        }
                     }
                     None => report.dropped_stale += 1,
                 },
-                UiCommand::AgentSubscribe {
+                UiCommand::AgentLeaseOpen {
                     presentation_id,
-                    filters,
+                    role,
                     reply,
                 } => match self.agent_side.get() {
                     Some(agent) => {
-                        agent.subscribe(self, presentation_id, filters, reply, &mut report);
-                    }
-                    None => report.dropped_stale += 1,
-                },
-                UiCommand::AgentRecord {
-                    presentation_id,
-                    params,
-                    reply,
-                } => match self.agent_side.get() {
-                    Some(agent) => {
-                        agent.record(self, presentation_id, &params, &reply);
+                        let opened = agent.open_lease(self, presentation_id, role, reply);
                         report.invoked += 1;
+                        if let Some(payload) = opened.into_caught() {
+                            self.rearm_after_command_panic(payload);
+                        }
+                    }
+                    None => report.dropped_stale += 1,
+                },
+                UiCommand::AgentLeaseEnd {
+                    presentation_id,
+                    lease,
+                } => match self.agent_side.get() {
+                    Some(agent) => {
+                        let ended = agent.end_lease(self, presentation_id, lease);
+                        report.invoked += 1;
+                        if let Some(payload) = ended.into_caught() {
+                            self.rearm_after_command_panic(payload);
+                        }
                     }
                     None => report.dropped_stale += 1,
                 },
@@ -764,15 +827,7 @@ impl UiRuntime {
                 }
             }
         }
-        // The input of the leases let go is released, every window's, and then the recordings
-        // their readers stopped or let go end, before a panic continues: a recording stopped
-        // here holds the release.
-        if let Some(agent) = self.agent_side.get()
-            && let Some(payload) = agent.after_drain(self, released).into_caught()
-        {
-            self.rearm_after_command_panic(payload);
-        }
-        // Then what providers posted back: settled completions run their
+        // What providers posted back: settled completions run their
         // waiting closures here, at the owner turn, never on the thread that
         // answered. A panicking closure keeps the queued tail live, as a
         // command's does, before resuming.
@@ -788,5 +843,23 @@ impl UiRuntime {
         // escapes with the debt still armed for a later ingress/boundary.
         self.sender_prototype.retry_wake_debt();
         report
+    }
+}
+
+/// One of the inbox's places, taken before its command exists ([`UiCommandSender::reserve`]).
+/// Not `Clone`. The owner frees the place when it takes the command, and a permit dropped unsent
+/// frees its own.
+#[must_use = "a place dropped unsent is freed"]
+pub(super) struct InboxPermit<'a> {
+    places: &'a AtomicUsize,
+    /// The command was enqueued: the owner frees the place when it takes it.
+    spent: bool,
+}
+
+impl Drop for InboxPermit<'_> {
+    fn drop(&mut self) {
+        if !self.spent {
+            self.places.fetch_add(1, Ordering::AcqRel);
+        }
     }
 }

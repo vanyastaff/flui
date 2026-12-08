@@ -12,7 +12,7 @@ use crate::frame_failure::{
 use crate::presentation::{PresentationState, PresentationWindow, RuntimeCapabilities};
 use crate::presentation_forest::PresentationForest;
 use crate::runtime_services::{RuntimeHostServices, RuntimeServices};
-use crossbeam_channel::bounded;
+use crossbeam_channel::unbounded;
 use flui_foundation::panic::{FirstPanic, catch, drop_contained};
 use flui_foundation::{PresentationId, UiRuntimeId};
 use flui_interaction::pointer::InteractionLane;
@@ -122,7 +122,8 @@ impl UiRuntime {
         device_pixel_ratio: Option<flui_foundation::geometry::DevicePixelRatio>,
         services: RuntimeServices,
     ) -> Result<Self, UiRuntimeError> {
-        let (tx, rx) = bounded(capacity);
+        // Unbounded: the places count bounds the commands (ADR-0421 §2).
+        let (tx, rx) = unbounded();
         let redraw_pending = Arc::new(AtomicBool::new(false));
         let command_wake_debt = Arc::new(WakeDebt::default());
         let RuntimeServices {
@@ -158,6 +159,7 @@ impl UiRuntime {
         let sender_prototype = UiCommandSender {
             tx,
             capacity,
+            places: Arc::new(std::sync::atomic::AtomicUsize::new(capacity)),
             redraw_pending: Arc::clone(&redraw_pending),
             wake_debt: command_wake_debt,
             presentation_id,
