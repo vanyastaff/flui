@@ -19,6 +19,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use super::{Check, Fix, Status};
+use crate::build::apple_signing::TeamId;
 use crate::config::FluiConfig;
 use crate::declarations::verify::ManifestKind;
 use crate::declarations::{Build, Declarations};
@@ -42,9 +43,10 @@ const HANDLE_ALL_URLS: &str = "delegate_permission/common.handle_all_urls";
 const FINGERPRINTS_NOT_COMPARED: &str = "the fingerprints are not compared with the certificate \
                                          the release is signed with";
 
-/// The note on a passing `apple-app-site-association`.
+/// The note on a passing `apple-app-site-association` of a project whose
+/// `flui.toml` names no `[signing.apple] team` to compare it with.
 const TEAM_NOT_COMPARED: &str = "the team identifier is not compared with the one the release is \
-                                 signed by";
+                                 signed by: flui.toml's [signing.apple] names no team";
 
 /// An HTTP answer, as the check reads it.
 #[derive(Debug)]
@@ -106,17 +108,22 @@ pub(super) fn domain_checks(dir: &Path, fetch: &dyn Fetch) -> Vec<Check> {
     }
     let bundle = config.app.id.apple_bundle_id();
     let package = config.app.id.android_package();
+    let team = config
+        .signing
+        .apple
+        .as_ref()
+        .and_then(|apple| apple.team.as_ref());
     let apple_checks = apple.iter().map(|domain| {
         let url = format!("https://{domain}/.well-known/apple-app-site-association");
         let verdict = fetch
             .fetch(&url)
-            .and_then(|answer| apple_association(&answer, &bundle));
+            .and_then(|answer| apple_association(&answer, &bundle, team));
         domain_check(
             "project.apple-app-site-association",
             "Apple app site association",
             url,
             verdict,
-            TEAM_NOT_COMPARED,
+            team.is_none().then_some(TEAM_NOT_COMPARED),
         )
     });
     let android_checks = android.iter().map(|domain| {
@@ -129,7 +136,7 @@ pub(super) fn domain_checks(dir: &Path, fetch: &dyn Fetch) -> Vec<Check> {
             "Android asset links",
             url,
             verdict,
-            FINGERPRINTS_NOT_COMPARED,
+            Some(FINGERPRINTS_NOT_COMPARED),
         )
     });
     apple_checks.chain(android_checks).collect()
@@ -141,12 +148,17 @@ fn domain_check(
     title: &'static str,
     url: String,
     verdict: Result<String, String>,
-    passing_note: &'static str,
+    passing_note: Option<&'static str>,
 ) -> Check {
     match verdict {
-        Ok(detail) => Check::ok(id, SECTION, title, detail)
-            .with_note(passing_note)
-            .with_url(url),
+        Ok(detail) => {
+            let passing = Check::ok(id, SECTION, title, detail);
+            match passing_note {
+                Some(note) => passing.with_note(note),
+                None => passing,
+            }
+            .with_url(url)
+        }
         Err(detail) => Check::failing(
             id,
             SECTION,
@@ -195,8 +207,14 @@ fn served(answer: &Answer, json_type: bool) -> Result<&[u8], String> {
 }
 
 /// What an `apple-app-site-association` grants `bundle`: an `applinks`
-/// entry naming `<team>.<bundle>` with the components or paths it opens.
-fn apple_association(answer: &Answer, bundle: &str) -> Result<String, String> {
+/// entry naming `<team>.<bundle>` with the components or paths it opens;
+/// when `flui.toml` names the `team` the bundle is signed by, under that
+/// team.
+fn apple_association(
+    answer: &Answer,
+    bundle: &str,
+    team: Option<&TeamId>,
+) -> Result<String, String> {
     let body = served(answer, false)?;
     let file: serde_json::Value =
         serde_json::from_slice(body).map_err(|error| format!("is not JSON: {error}"))?;
@@ -206,6 +224,7 @@ fn apple_association(answer: &Answer, bundle: &str) -> Result<String, String> {
         .and_then(serde_json::Value::as_array)
         .ok_or("has no `applinks.details` array")?;
     let mut named = Vec::new();
+    let mut other_teams = Vec::new();
     for detail in details {
         // `appIDs`, or the single `appID` of the format before iOS 13.
         let ids: Vec<&str> = match detail.get("appIDs") {
@@ -216,7 +235,18 @@ fn apple_association(answer: &Answer, bundle: &str) -> Result<String, String> {
                 .into_iter()
                 .collect(),
         };
-        let Some(id) = ids.iter().copied().find(|id| names_bundle(id, bundle)) else {
+        let of_team = |id: &&str| {
+            team.is_none_or(|team| {
+                id.split_once('.')
+                    .is_some_and(|(prefix, _)| prefix == team.as_str())
+            })
+        };
+        let Some(id) = ids
+            .iter()
+            .copied()
+            .find(|id| names_bundle(id, bundle) && of_team(id))
+        else {
+            other_teams.extend(ids.iter().copied().filter(|id| names_bundle(id, bundle)));
             named.extend(ids);
             continue;
         };
@@ -231,28 +261,37 @@ fn apple_association(answer: &Answer, bundle: &str) -> Result<String, String> {
                 "names {id} with no `components` or `paths`, so no link opens the application"
             ));
         }
-        return Ok(format!("opens the application's links for {id}"));
+        return Ok(match team {
+            Some(_) => format!(
+                "opens the application's links for {id}, the team flui.toml's [signing.apple] \
+                 names"
+            ),
+            None => format!("opens the application's links for {id}"),
+        });
     }
-    Err(if named.is_empty() {
-        format!("names no application; it needs `<team>.{bundle}` in an `appIDs` entry")
-    } else {
-        format!(
-            "does not name `<team>.{bundle}`; it names {}",
-            listed(&named)
-        )
-    })
+    Err(
+        if let (Some(team), false) = (team, other_teams.is_empty()) {
+            format!(
+                "names {}, but not `{team}.{bundle}`: flui.toml's [signing.apple] signs the \
+             application by team {team}, so these links do not open it",
+                listed(&other_teams)
+            )
+        } else if named.is_empty() {
+            format!("names no application; it needs `<team>.{bundle}` in an `appIDs` entry")
+        } else {
+            format!(
+                "does not name `<team>.{bundle}`; it names {}",
+                listed(&named)
+            )
+        },
+    )
 }
 
 /// Whether the application identifier `id` is `bundle` under a team
 /// identifier: ten ASCII capitals and digits, a dot, the bundle identifier.
 fn names_bundle(id: &str, bundle: &str) -> bool {
-    id.split_once('.').is_some_and(|(team, rest)| {
-        team.len() == 10
-            && team
-                .bytes()
-                .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit())
-            && rest == bundle
-    })
+    id.split_once('.')
+        .is_some_and(|(team, rest)| TeamId::is_team_id(team) && rest == bundle)
 }
 
 /// What an `assetlinks.json` grants `package`: a statement letting the
@@ -428,6 +467,7 @@ impl Fetch for Https {
 #[cfg(test)]
 mod tests {
     use super::{Answer, Fetch, apple_association, asset_links, domain_checks};
+    use crate::build::apple_signing::TeamId;
 
     fn answer(status: u16, content_type: &str, body: &str) -> Answer {
         Answer {
@@ -637,26 +677,118 @@ mod tests {
         ];
         let mut failures = Vec::new();
         for (name, answer, expected) in cases {
-            let verdict = apple_association(&answer, bundle);
+            let verdict = apple_association(&answer, bundle, None);
             if verdict.as_deref() != expected.map_err(str::to_owned).as_deref() {
                 failures.push(format!("{name}: {verdict:?}"));
             }
         }
         assert!(failures.is_empty(), "{failures:#?}");
         assert!(
-            apple_association(&answer(200, "", "<html>"), bundle)
+            apple_association(&answer(200, "", "<html>"), bundle, None)
                 .is_err_and(|reason| reason.starts_with("is not JSON")),
         );
         // What the server names is listed escaped, the first few of it.
         let many = r#"{"applinks":{"details":[{"appIDs":["A\u001b[2J","B","C","D","E","F","G"],"components":[{"/":"*"}]}]}}"#;
         assert_eq!(
-            apple_association(&answer(200, "", many), bundle),
+            apple_association(&answer(200, "", many), bundle, None),
             Err(
                 "does not name `<team>.com.example.notes`; it names A\\u{1b}[2J, B, C, D, E, and 2 \
                  more"
                     .to_owned()
             ),
         );
+    }
+
+    /// When `flui.toml` names the `[signing.apple] team`, an
+    /// `apple-app-site-association` opens the application's links only by
+    /// an `appIDs` or `appID` entry under that team; one naming the bundle
+    /// under another team is reported as the mismatch, and a passing check
+    /// carries no note that the team was not compared.
+    #[test]
+    fn an_apple_association_names_the_team_flui_toml_signs_with() {
+        let bundle = "com.example.notes";
+        let team = TeamId::try_new("ABCDE12345").expect("a Team ID");
+        let file = |details: &str| answer(200, "application/json", details);
+        let mismatch = "names ZZZZZ99999.com.example.notes, but not \
+                        `ABCDE12345.com.example.notes`: flui.toml's [signing.apple] signs the \
+                        application by team ABCDE12345, so these links do not open it";
+        let cases: [(&str, Answer, Result<&str, &str>); 4] = [
+            (
+                "appIDs of another team",
+                file(
+                    r#"{"applinks":{"details":[{"appIDs":["ZZZZZ99999.com.example.notes"],"components":[{"/":"*"}]}]}}"#,
+                ),
+                Err(mismatch),
+            ),
+            (
+                "appID of another team",
+                file(
+                    r#"{"applinks":{"details":[{"appID":"ZZZZZ99999.com.example.notes","paths":["*"]}]}}"#,
+                ),
+                Err(mismatch),
+            ),
+            (
+                "appIDs of both teams",
+                file(
+                    r#"{"applinks":{"details":[{"appIDs":["ZZZZZ99999.com.example.notes","ABCDE12345.com.example.notes"],"components":[{"/":"*"}]}]}}"#,
+                ),
+                Ok(
+                    "opens the application's links for ABCDE12345.com.example.notes, the team \
+                     flui.toml's [signing.apple] names",
+                ),
+            ),
+            (
+                "appID of the team",
+                file(
+                    r#"{"applinks":{"details":[{"appID":"ABCDE12345.com.example.notes","paths":["*"]}]}}"#,
+                ),
+                Ok(
+                    "opens the application's links for ABCDE12345.com.example.notes, the team \
+                     flui.toml's [signing.apple] names",
+                ),
+            ),
+        ];
+        let mut failures = Vec::new();
+        for (name, answer, expected) in cases {
+            let verdict = apple_association(&answer, bundle, Some(&team));
+            if verdict.as_deref() != expected.map_err(str::to_owned).as_deref() {
+                failures.push(format!("{name}: {verdict:?}"));
+            }
+        }
+        assert!(failures.is_empty(), "{failures:#?}");
+
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        std::fs::create_dir_all(dir.path().join("src")).expect("src");
+        std::fs::write(dir.path().join("src/lib.rs"), "").expect("lib.rs");
+        std::fs::write(
+            dir.path().join("Cargo.toml"),
+            "[package]\nname = \"notes\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[workspace]\n\
+             [package.metadata.flui.declares]\nschema = 3\n\
+             associated-domains = [\"notes.example.com\"]\n",
+        )
+        .expect("Cargo.toml");
+        std::fs::write(
+            dir.path().join("flui.toml"),
+            "[app]\nname = \"notes\"\nversion = \"0.1.0\"\nid = \"com.example.notes\"\n\
+             [signing.apple]\nteam = \"ABCDE12345\"\n",
+        )
+        .expect("flui.toml");
+        let answers = Answers {
+            answers: vec![(
+                "https://notes.example.com/.well-known/apple-app-site-association",
+                200,
+                "application/json",
+                r#"{"applinks":{"details":[{"appIDs":["ABCDE12345.com.example.notes"],"components":[{"/":"*"}]}]}}"#
+                    .to_owned(),
+            )],
+            asked: std::cell::RefCell::default(),
+        };
+        let apple = domain_checks(dir.path(), &answers)
+            .into_iter()
+            .find(|check| check.id == "project.apple-app-site-association")
+            .expect("the Apple check");
+        assert_eq!(apple.status, super::Status::Ok, "{}", apple.detail);
+        assert_eq!(apple.note, None);
     }
 
     /// An `assetlinks.json` lets the application handle its links when a
