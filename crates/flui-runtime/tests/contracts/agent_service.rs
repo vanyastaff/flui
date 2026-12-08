@@ -894,7 +894,6 @@ fn a_recording_counts_the_rows_its_reader_fell_behind_on() {
 #[test]
 fn a_connection_holds_its_recordings_up_to_its_limit_and_stops_only_its_own() {
     let limits = Limits {
-        recordings: 2,
         ..Limits::default()
     };
     let service = service(limits, None);

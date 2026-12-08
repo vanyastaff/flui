@@ -181,7 +181,7 @@ impl Rig {
     /// The window's input journal, read within 30 frames.
     pub(crate) fn journal(&mut self) -> Journal {
         let mut read = self
-            .window
+            .lease
             .call::<method::InputJournal>(JournalParams::new(self.window.id()))
             .expect("the inbox has room");
         for _ in 0..30 {

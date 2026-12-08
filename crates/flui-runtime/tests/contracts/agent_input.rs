@@ -390,14 +390,14 @@ fn input_the_window_cannot_play_as_asked_is_refused_whole() {
     let (mut host, _agent, window, seen) = shown();
     let tap = || ActionSequence::new(vec![pointer(vec![to(50.0, 50.0), down(), up()])]);
 
-    let mut unleased = window
+    let mut unleased = host.lease(&window, ClientRole::Observer).expect("an observer's lease")
         .call::<InputInject>(InputParams::new(window.id(), tap()))
         .expect("the inbox has room");
     let refused = answered(&mut host, &mut unleased, 2)
         .0
         .expect_err("asked without a lease");
     assert_eq!(refused.code, ErrorCode::InvalidArgument, "{refused:?}");
-    let mut unleased = window
+    let mut unleased = host.lease(&window, ClientRole::Observer).expect("an observer's lease")
         .call::<InputReleaseActions>(WindowParams::new(window.id()))
         .expect("the inbox has room");
     let refused = answered(&mut host, &mut unleased, 2)
@@ -1381,7 +1381,7 @@ fn read_journal(
     let mut params = JournalParams::new(window.id());
     params.since = since;
     params.max_entries = max_entries;
-    let mut read = window
+    let mut read = host.lease(&window, ClientRole::Observer).expect("an observer's lease")
         .call::<method::InputJournal>(params)
         .expect("the inbox has room");
     answered(host, &mut read, 2).0.expect("the journal is read")
@@ -1482,12 +1482,18 @@ fn a_virtual_pointer_is_delivered_as_no_physical_device() {
 #[test]
 fn each_journal_entry_goes_out_as_an_input_event() {
     let (mut host, _agent, window, _seen) = shown();
-    let mut subscribed = window
-        .subscribe(vec![EventFilter::new(EventName::InputEntryAdded)])
+    let subscriber = host
+        .lease(&window, ClientRole::Observer)
+        .expect("an observer's lease");
+    let mut subscribed = subscriber
+        .call::<method::EventsSubscribe>(flui_protocol::events::SubscribeParams::new(vec![
+            EventFilter::new(EventName::InputEntryAdded),
+        ]))
         .expect("the inbox has room");
-    let mut events = answered(&mut host, &mut subscribed, 2)
+    answered(&mut host, &mut subscribed, 2)
         .0
         .expect("subscribed");
+    let events = subscriber.stream();
     let lease = host.lease(&window, ClientRole::Driver)
         .expect("an open window leases its input");
     let mut tap = inject(&lease, vec![pointer(vec![to(50.0, 50.0), down(), up()])]);

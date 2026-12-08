@@ -431,7 +431,7 @@ fn a_gesture_on_a_clipped_element_stays_inside_the_part_shown() {
             .0
             .unwrap_or_else(|error| panic!("{case}: {error:?}"));
         let span = outcome.observed.expect("its input went out");
-        let mut read = window
+        let mut read = host.lease(&window, ClientRole::Observer).expect("an observer's lease")
             .call::<method::InputJournal>(JournalParams::new(window.id()))
             .expect("the inbox has room");
         let journal = answered(&mut host, &mut read, 2)
@@ -522,7 +522,7 @@ fn entries_made(
     outcome: &ActOutcome,
 ) -> Vec<flui_protocol::input::JournalEntry> {
     let span = outcome.observed.expect("its input went out");
-    let mut read = window
+    let mut read = host.lease(&window, ClientRole::Observer).expect("an observer's lease")
         .call::<method::InputJournal>(JournalParams::new(window.id()))
         .expect("the inbox has room");
     answered(host, &mut read, 2)
