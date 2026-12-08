@@ -274,6 +274,11 @@ fn an_untrusted_image_is_bounded_before_it_is_held() {
         matches!(&refused, Err(ImageProviderError::AssetLoadFailed { reason }) if reason.contains("larger than")),
         "an oversized file is refused by its length, got {refused:?}"
     );
+    assert_eq!(
+        refused.as_ref().map_err(ImageProviderError::kind).err(),
+        Some("asset-load-failed"),
+        "the kind a log names carries no path"
+    );
 }
 
 /// `Image::memory` and `Image::file` decode once per key on the background

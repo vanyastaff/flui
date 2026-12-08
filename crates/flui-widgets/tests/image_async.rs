@@ -490,7 +490,9 @@ fn memory_and_file_images_share_their_runtimes_cache() {
     assert!(
         matches!(
             flui_widgets::FileImage::new(&path).resolve(),
-            Err(ImageProviderError::RequiresAsyncResolve { .. })
+            Err(ImageProviderError::RequiresAsyncResolve {
+                provider_name: "FileImage"
+            })
         ),
         "a file is never read on the calling thread"
     );
@@ -528,6 +530,15 @@ fn memory_and_file_images_decode_without_a_cache() {
         let image = image.expect("an image without a cache still decodes");
         assert_eq!((image.width(), image.height()), (5, 3));
     }
+    assert!(
+        memory.cached(&services).is_none() && file.cached(&services).is_none(),
+        "without a cache a probe finds nothing and does not fail"
+    );
+    assert_eq!(
+        memory.bytes(),
+        bytes,
+        "the provider holds the bytes it was given"
+    );
 }
 
 /// Polls `load`, which runs where it is polled, to its answer within the
