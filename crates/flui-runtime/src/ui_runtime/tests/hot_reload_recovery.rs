@@ -116,17 +116,20 @@ pub(crate) fn a_hot_reload_renews_every_scene_lineage() {
     let window: Rc<dyn PlatformWindow> = Rc::new(flui_platform::testing::MockWindow::new());
     let assembled = ui_runtime.assemble_presentation(Rc::clone(&window));
     let secondary = ui_runtime.install_presentation(assembled);
-    let seen = Arc::new(flui_foundation::sync::CrossThreadMutex::new(Vec::new()));
+    let seen = Rc::new(RefCell::new(Vec::new()));
     let mut sink = {
-        let seen = Arc::clone(&seen);
+        let seen = Rc::clone(&seen);
         crate::testing::ScriptedSink::new(move |_, publication| {
-            seen.lock()
+            seen.borrow_mut()
                 .push((publication.scene.id(), publication.base, publication.damage));
             crate::sink::SubmitVerdict::Presented
         })
     };
     ui_runtime.render_frame(&mut sink);
-    let shown = seen.lock().pop().expect("the first frame is published");
+    let shown = seen
+        .borrow_mut()
+        .pop()
+        .expect("the first frame is published");
     assert!(
         matches!(shown.2, flui_layer::DamageRegion::Full(_)),
         "the first frame is drawn in full"
@@ -172,7 +175,10 @@ pub(crate) fn a_hot_reload_renews_every_scene_lineage() {
     }
 
     ui_runtime.render_frame(&mut sink);
-    let (id, base, damage) = seen.lock().pop().expect("the reloaded tree is published");
+    let (id, base, damage) = seen
+        .borrow_mut()
+        .pop()
+        .expect("the reloaded tree is published");
     assert_ne!(id.lineage(), shown.0.lineage());
     assert_eq!(base, None);
     assert_eq!(

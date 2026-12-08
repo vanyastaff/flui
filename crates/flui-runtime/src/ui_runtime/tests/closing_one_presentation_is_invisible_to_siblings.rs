@@ -1087,17 +1087,17 @@ pub(crate) fn run_presentation_close_child(kind: &str) {
     } else {
         None
     };
-    let scenes = Arc::new(flui_foundation::sync::CrossThreadMutex::new(Vec::new()));
-    let submitted = Arc::clone(&scenes);
+    let scenes = Rc::new(RefCell::new(Vec::new()));
+    let submitted = Rc::clone(&scenes);
     let mut sink = ScriptedSink::new(move |_, scene| {
-        submitted.lock().push(layer_content(scene));
+        submitted.borrow_mut().push(layer_content(scene));
         crate::sink::SubmitVerdict::Presented
     });
     let mut clock = flui_foundation::ManualClock::new();
     assert!(ui_runtime.pump(&mut clock, &mut sink).presented());
     assert_close_frames_healthy(&frame_reports, "initial");
     let b_scene = scenes
-        .lock()
+        .borrow()
         .last()
         .cloned()
         .expect("B presents before close");
@@ -1529,7 +1529,7 @@ pub(crate) fn run_presentation_close_child(kind: &str) {
         sink.submit_calls, 2,
         "surviving B presents on the next frame"
     );
-    assert_eq!(scenes.lock().last(), Some(&b_scene));
+    assert_eq!(scenes.borrow().last(), Some(&b_scene));
     assert_close_frames_healthy(&frame_reports, "sibling after close");
     // Mount through the same public widget producer with A's identical key.
     // Its failed BuildOwner remains retained; explicit withdrawal must make
