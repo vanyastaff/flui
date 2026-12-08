@@ -3980,10 +3980,23 @@ given to a fixed, fraction or flex track is never read); `valid_gap` keeping a g
 (`gap >= 0.0`), which compares equal to `0.0` and sums the same; in the widget, the text
 direction left out of `create_render_object` (the element pushes the configuration through
 `update_render_object` on every build, the first included, `push_config` in
-`crates/flui-view/src/element/behavior.rs`), and `apply_parent_data` reporting `LAYOUT` for an
-unchanged cell (one more layout of the same result).
+`crates/flui-view/src/element/behavior.rs`).
 Each survivor was run again after its case was added and is caught (six in a second round, and
 the unnamed row once more after its first case placed the cell in an empty row of no height).
+
+The review's fixes were mutated the same way, 22 mutants over their lines, the flui-objects ones
+against the `grid` family: caught at once the flowed areas dropped from the search or cleared at
+each new row, the rows counted by the smallest end, the finite check always passing or dropped
+from the layout's width, its height, the intrinsic width or the intrinsic height, a fraction read
+against the whole maximum in `tracks::resolve`, the intrinsic height's columns resolved from a
+minimum of 0, each new `inspect` field dropped or renamed (the text direction, the clip, the row
+tracks written as the columns, the implicit track, both alignments, both spans), and, in the
+widget, `apply_parent_data` reporting `LAYOUT` for an unchanged cell (no node laid out after an
+equal tree). Survived and now caught: the room of the rows and of the columns taken as the
+whole maximum when a spanning child reads a fraction track (a span over a fraction track and a
+content track, 10 apart, under 100), and `tracks::room` not clamped at zero (gaps wider than the
+maximum). Equivalent: the flowed areas never pruned (the search reads more areas that cannot
+overlap the cursor's row and finds the same run).
 
 Files outside the task's list: `crates/flui-objects/src/layout/tracks.rs` (the gap,
 `reads_content`, `flexes`) and `table.rs` (the zero gap), `src/layout/mod.rs` and `src/lib.rs` of

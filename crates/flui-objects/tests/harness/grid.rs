@@ -270,6 +270,17 @@ pub(super) fn harness_grid_shares_free_space_among_fraction_tracks() {
     assert_eq!(grid_size(&run), Size::new(100.0, 100.0));
     assert!(!has_visual_overflow(&mut run));
 
+    // Gaps wider than the maximum leave no room: the halves are 0 wide, not negative, and the
+    // second starts after the gap.
+    let run = lay_out(
+        RenderGrid::new()
+            .with_columns(vec![TrackSize::Fraction(0.5); 2])
+            .with_column_gap(150.0),
+        [leaf("a", 10.0, 10.0), leaf("b", 10.0, 10.0)],
+        up_to(100.0, 100.0),
+    );
+    assert_eq!(placed(&run, "b").0, Offset::new(150.0, 0.0));
+
     // A content track with a flex grows past its content into the free room: 200 less the fixed
     // 20 leaves 180 for the 30-wide child's column.
     let run = lay_out(
@@ -507,6 +518,25 @@ pub(super) fn harness_grid_shares_the_width_of_a_spanning_child_among_its_tracks
     );
     assert_eq!(grid_size(&run).width, 150.0);
     assert_eq!(placed(&run, "narrow").0, Offset::new(70.0, 20.0));
+
+    // A span over a fraction column reads the fraction of the room the gaps leave: half of 90 is
+    // 45, so the 80-wide child over it, the gap and a content column needs 25 more, which the
+    // content column takes.
+    let run = lay_out(
+        RenderGrid::new()
+            .with_columns(vec![
+                TrackSize::Fraction(0.5),
+                TrackSize::Intrinsic { flex: None },
+            ])
+            .with_column_gap(10.0),
+        [
+            leaf("wide", 80.0, 10.0).at(GridParentData::new().row(0).column_span(2)),
+            leaf("beside", 10.0, 10.0).at(GridParentData::new().row(1).column(1)),
+        ],
+        up_to(100.0, 100.0),
+    );
+    assert_eq!(placed(&run, "beside").0, Offset::new(55.0, 10.0));
+    assert_eq!(grid_size(&run).width, 80.0);
 }
 
 pub(super) fn harness_grid_sizes_rows_after_columns() {
@@ -1136,6 +1166,22 @@ pub(super) fn harness_grid_shares_the_height_of_a_spanning_child_among_its_rows(
         "the flowed child takes the free row 0"
     );
     assert_eq!(grid_size(&run), Size::new(10.0, 40.0));
+
+    // A span over a fraction row reads the fraction of the room the gaps leave: half of 90 is
+    // 45, so the 80-tall child over it, the gap and a content row needs 25 more, which the
+    // content row takes.
+    let run = lay_out(
+        RenderGrid::new()
+            .with_columns(vec![TrackSize::Fixed(10.0)])
+            .with_rows(vec![
+                TrackSize::Fraction(0.5),
+                TrackSize::Intrinsic { flex: None },
+            ])
+            .with_row_gap(10.0),
+        [leaf("tall", 10.0, 80.0).at(GridParentData::new().row(0).row_span(2))],
+        up_to(100.0, 100.0),
+    );
+    assert_eq!(grid_size(&run), Size::new(10.0, 80.0));
 }
 
 pub(super) fn harness_grid_refuses_tracks_and_gaps_past_the_largest_finite_length() {
