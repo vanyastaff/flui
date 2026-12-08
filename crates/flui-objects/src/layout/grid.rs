@@ -1042,8 +1042,9 @@ impl RenderBox for RenderGrid {
     }
 
     fn paint(&self, ctx: &mut PaintContext<'_, Variable>) {
-        // Child order is the paint order: the children do not overlap, so it decides nothing
-        // the eye sees, and it keeps paint in the reading order.
+        // Child order is the paint order, the reading order: a child aligned past its cell (an
+        // alignment beyond -1..=1) paints over the earlier children it reaches, and `hit_test`
+        // tries the children from the last for the same reason.
         if let Some(bounds) = self.overflow.clip(self.clip_behavior, ctx.size()) {
             ctx.with_clip_rect(bounds, self.clip_behavior, PaintContext::paint_children);
         } else {

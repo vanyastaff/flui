@@ -170,6 +170,23 @@ pub(super) fn harness_grid_places_a_child_at_the_cell_its_parent_data_names() {
         GridParentData::new(),
         "a span of 0 spans one track"
     );
+
+    // A child aligned past its cell reaches the next cell; the later child, painted over it, is
+    // the one hit there.
+    let run = lay_out(
+        RenderGrid::new().with_columns(vec![TrackSize::Fixed(20.0); 2]),
+        [
+            leaf("reaching", 10.0, 10.0).at(GridParentData::new()
+                .row(0)
+                .column(0)
+                .alignment(Alignment::new(3.0, -1.0).into())),
+            leaf("next", 10.0, 10.0),
+        ],
+        up_to(400.0, 400.0),
+    );
+    assert_eq!(placed(&run, "reaching").0, Offset::new(20.0, 0.0));
+    assert_eq!(placed(&run, "next").0, Offset::new(20.0, 0.0));
+    assert_eq!(run.hit_first(25.0, 5.0), Some(run.id("next")));
 }
 
 pub(super) fn harness_grid_shares_free_space_among_fraction_tracks() {
