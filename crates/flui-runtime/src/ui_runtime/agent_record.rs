@@ -930,6 +930,11 @@ mod tests {
         lines.join(&queue, Privacy::Redact);
 
         lines.line(3, false, Some(&row("sleep")), Some(&row("wake")));
+        assert_eq!(
+            wakes.0.load(Ordering::SeqCst),
+            1,
+            "a queued line wakes its reader"
+        );
         lines.line(3, false, Some(&row("session_locked")), None);
 
         assert_eq!(native_rows(&queue), [(3, row("wake"))]);
