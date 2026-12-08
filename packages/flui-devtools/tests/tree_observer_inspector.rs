@@ -144,9 +144,9 @@ fn mount_root_with_pipeline(
 /// clear, asserting exact counts at each step. Fails when any emission site is missing: a
 /// specific assertion names it.
 fn inspector_counts_mounts_moves_rebuilds_and_unmounts_exactly() {
-    let counters = Rc::new(InspectorCounters::new());
+    let counters = InspectorCounters::new();
     let mut owner = BuildOwner::new();
-    owner.set_tree_observer(Rc::clone(&counters) as Rc<dyn TreeObserver>);
+    owner.set_tree_observer(Rc::new(counters.clone()) as Rc<dyn TreeObserver>);
     let mut tree = ElementTree::new();
 
     // Mount the root; its three keyed children mount during the first
@@ -241,9 +241,9 @@ fn inspector_counts_mounts_moves_rebuilds_and_unmounts_exactly() {
 /// A build is counted under each cause it carries, the last cause
 /// `RebuildReason` declares included.
 fn every_rebuild_cause_is_counted() {
-    let counters = Rc::new(InspectorCounters::new());
+    let counters = InspectorCounters::new();
     let mut owner = BuildOwner::new();
-    owner.set_tree_observer(Rc::clone(&counters) as Rc<dyn TreeObserver>);
+    owner.set_tree_observer(Rc::new(counters.clone()) as Rc<dyn TreeObserver>);
     let mut tree = ElementTree::new();
     let root_id = mount_root_with_pipeline(&mut tree, &MultiBox::keyed(&[1]).boxed(), &mut owner);
     owner.schedule_build_for(root_id, 0, RebuildReason::InitialMount);

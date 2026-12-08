@@ -1,10 +1,8 @@
 //! Shared mounted-frame fixture for timing and allocation observations.
 //! Scene inspection and frame telemetry allocate; keep them outside measurement.
 
-use std::sync::{
-    Arc,
-    atomic::{AtomicUsize, Ordering},
-};
+use std::cell::Cell;
+use std::rc::Rc;
 use std::time::Duration;
 
 use flui_animation::{Linear, SharedCurve, Vsync, curves};
@@ -169,15 +167,15 @@ pub(super) struct FrameSnapshot {
 pub(super) struct MountedMotion {
     pub(super) laid: LaidOut,
     target: SharedSignal<bool>,
-    builds: Arc<BuildCounter>,
+    builds: Rc<BuildCounter>,
 }
 
 #[derive(Default)]
-struct BuildCounter(AtomicUsize);
+struct BuildCounter(Cell<usize>);
 
 impl flui_foundation::observe::TreeObserver for BuildCounter {
     fn element_rebuilt(&self, _event: &flui_foundation::observe::ElementRebuilt) {
-        self.0.fetch_add(1, Ordering::Relaxed);
+        self.0.set(self.0.get() + 1);
     }
 }
 
@@ -203,7 +201,7 @@ impl MountedMotion {
         Self {
             laid,
             target,
-            builds: Arc::default(),
+            builds: Rc::default(),
         }
     }
 
@@ -235,7 +233,7 @@ impl MountedMotion {
     pub(super) fn work_before(&self) -> FrameSnapshot {
         FrameSnapshot {
             frames: self.laid.binding_scheduler().frame_count(),
-            builds: self.builds.0.load(Ordering::Relaxed),
+            builds: self.builds.0.get(),
             submitted: self.laid.painted_frame_count(),
             layout_roots: self
                 .laid
@@ -249,7 +247,7 @@ impl MountedMotion {
         FrameWork {
             frames,
             submitted: self.laid.painted_frame_count() - before.submitted,
-            builds: self.builds.0.load(Ordering::Relaxed) - before.builds,
+            builds: self.builds.0.get() - before.builds,
             layout_roots: self
                 .laid
                 .pipeline_owner()
@@ -403,7 +401,7 @@ impl MountedScroll {
 
 pub(super) fn verify_scroll() {
     let mut scroll = MountedScroll::new();
-    let builds = Arc::new(BuildCounter::default());
+    let builds = Rc::new(BuildCounter::default());
     scroll
         .laid
         .with_build_owner_mut(|owner| owner.set_tree_observer(builds.clone()));
@@ -442,7 +440,7 @@ pub(super) fn verify_scroll() {
     scroll.interrupt();
     scroll.assert_marker();
     let idle_paints = scroll.laid.painted_frame_count();
-    let idle_builds = builds.0.load(Ordering::Relaxed);
+    let idle_builds = builds.0.get();
     let idle_layout = scroll
         .laid
         .pipeline_owner()
@@ -457,7 +455,7 @@ pub(super) fn verify_scroll() {
         scroll.assert_marker();
     }
     assert_eq!(scroll.laid.painted_frame_count(), idle_paints);
-    assert_eq!(builds.0.load(Ordering::Relaxed), idle_builds);
+    assert_eq!(builds.0.get(), idle_builds);
     assert_eq!(
         scroll
             .laid

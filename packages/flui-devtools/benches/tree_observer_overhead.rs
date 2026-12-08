@@ -179,9 +179,9 @@ fn bench_observer_overhead(c: &mut Criterion) {
     });
 
     group.bench_function("counting_inspector", |b| {
-        let counters = Rc::new(InspectorCounters::new());
+        let counters = InspectorCounters::new();
         let (mut owner, mut tree, root, mut order) =
-            setup(Some(Rc::clone(&counters) as Rc<dyn TreeObserver>));
+            setup(Some(Rc::new(counters.clone()) as Rc<dyn TreeObserver>));
         b.iter(|| {
             drive_rotation(&mut owner, &mut tree, root, &mut order);
             black_box(counters.snapshot().rebuilds);

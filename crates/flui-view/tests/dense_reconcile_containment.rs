@@ -181,12 +181,12 @@ pub(super) enum DenseObservation {
 
 #[derive(Default)]
 pub(super) struct DenseObserver {
-    events: parking_lot::Mutex<Vec<DenseObservation>>,
+    events: std::cell::RefCell<Vec<DenseObservation>>,
 }
 
 impl flui_foundation::observe::TreeObserver for DenseObserver {
     fn element_mounted(&self, event: &flui_foundation::observe::ElementMounted) {
-        self.events.lock().push(DenseObservation::Mount {
+        self.events.borrow_mut().push(DenseObservation::Mount {
             element: event.element,
             parent: event.parent,
             slot: event.slot,
@@ -195,13 +195,13 @@ impl flui_foundation::observe::TreeObserver for DenseObserver {
     }
 
     fn element_unmounted(&self, event: &flui_foundation::observe::ElementUnmounted) {
-        self.events.lock().push(DenseObservation::Unmount {
+        self.events.borrow_mut().push(DenseObservation::Unmount {
             element: event.element,
         });
     }
 
     fn element_moved(&self, event: &flui_foundation::observe::ElementMoved) {
-        self.events.lock().push(DenseObservation::Move {
+        self.events.borrow_mut().push(DenseObservation::Move {
             element: event.element,
             parent: event.parent,
             slot: event.slot,
@@ -209,7 +209,7 @@ impl flui_foundation::observe::TreeObserver for DenseObserver {
     }
 
     fn element_rebuilt(&self, event: &flui_foundation::observe::ElementRebuilt) {
-        self.events.lock().push(DenseObservation::Rebuilt {
+        self.events.borrow_mut().push(DenseObservation::Rebuilt {
             element: event.element,
             view_type_id: event.view_type_id,
             reasons: event.reasons,
@@ -219,7 +219,7 @@ impl flui_foundation::observe::TreeObserver for DenseObserver {
 
 impl DenseObserver {
     pub(super) fn events(&self) -> Vec<DenseObservation> {
-        self.events.lock().clone()
+        self.events.borrow().clone()
     }
 
     fn lifecycle_events_for(&self, element: ElementId) -> Vec<DenseObservation> {

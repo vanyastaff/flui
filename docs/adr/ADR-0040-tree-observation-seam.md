@@ -117,9 +117,7 @@ pub trait TreeObserver {
   appending a field is not a consumer break.
 - **No thread bound** (ADR-0323 §4): emission happens on the UI runtime's owner thread, and the
   observer is called there alone. A reader on another thread (a devtools server, one collector
-  for several UI runtimes) is reached through a `handle` or a `job` the observer holds; an
-  `Arc` of shared state is installed as `Rc::new(Arc::clone(&state))`, since `Arc<T>` observes
-  for its `T`.
+  for several UI runtimes) is reached through a `handle` or a `job` the observer holds.
 
 ### 3. Registration is per-UI runtime, one slot, on `BuildOwner` — with a seeded install for mid-run attach
 
@@ -197,15 +195,16 @@ Emission is unconditionally compiled; the runtime `Option` is the per-UI runtime
 
 ### 6. Threading, non-reentrancy, and the panic policy
 
-Callbacks run on the UI runtime's owner thread, inside frame phases, with the UI runtime's locks held.
+Callbacks run on the UI runtime's owner thread, inside frame phases, with the UI runtime's tree borrowed.
 
-1. **Same-thread deadlock.** Emissions run while the frame drive holds the binding's `inner`
-   write lock; every binding accessor (`with_build_owner`, `with_element_tree`, `root_element`)
-   takes `inner.read()` on a non-reentrant `parking_lot` lock. A callback must not call any
-   flui-view binding, UI runtime or owner API. It may touch only its own state (atomics, lock-free
-   structures, `try_send` into its own channel) and must return promptly.
+1. **Same-thread re-entry.** Emissions run while the frame drive borrows the binding's tree
+   exclusively (`TreeCell`, a `RefCell` that names its phase); a binding accessor
+   (`with_build_owner`, `with_element_tree`, `root_element`) called from a callback finds it
+   busy and panics with `TreeBusy`, which the seam contains as an observer failure. A callback
+   must not call any flui-view binding, UI runtime or owner API. It may touch only its own state
+   (cells, `try_send` into its own channel) and must return promptly.
 2. **No scheduling into the emitter.** Synchronous re-entry into the build is a debug assertion,
-   which covers neither the deadlock nor release builds. A smuggled `RebuildHandle` called from a
+   which covers neither the busy tree nor release builds. A smuggled `RebuildHandle` called from a
    callback is not statically prevented; inspection-driven mutation must go through out-of-frame
    channels (post-frame callbacks, a handle used outside the callback).
 3. **A panicking observer is detached; the frame survives.** An unwind in the window where an

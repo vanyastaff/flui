@@ -54,10 +54,10 @@ impl TreeObserver for FailingObserver {
     }
 }
 #[derive(Default)]
-struct HealthyObserver(AtomicUsize);
+struct HealthyObserver(std::cell::Cell<usize>);
 impl TreeObserver for HealthyObserver {
     fn element_rebuilt(&self, _: &ElementRebuilt) {
-        self.0.fetch_add(1, Ordering::SeqCst);
+        self.0.set(self.0.get() + 1);
     }
 }
 struct FailedTelemetry {
@@ -160,13 +160,13 @@ fn run_child(kind: &str) {
     tree.mark_needs_build(root);
     owner.schedule_build_for(root, 0, RebuildReason::InitialMount);
     owner.build_scope(&mut tree);
-    let built = healthy.0.load(Ordering::SeqCst);
+    let built = healthy.0.get();
     assert!(built > 0, "a new observer sees the next real build");
     tree.mark_needs_build(root);
     owner.schedule_build_for(root, 0, RebuildReason::StateChange);
     owner.build_scope(&mut tree);
     assert_eq!(
-        healthy.0.load(Ordering::SeqCst),
+        healthy.0.get(),
         built + 1,
         "later frames still emit normally"
     );

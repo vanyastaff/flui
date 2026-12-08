@@ -1900,11 +1900,11 @@ pub(crate) fn run_teardown_child(kind: &str) -> bool {
 
 /// Counts the `detached()` calls it receives.
 #[derive(Default)]
-struct DetachCounter(AtomicUsize);
+struct DetachCounter(std::cell::Cell<usize>);
 
 impl flui_foundation::observe::TreeObserver for DetachCounter {
     fn detached(&self) {
-        self.0.fetch_add(1, Ordering::SeqCst);
+        self.0.set(self.0.get() + 1);
     }
 }
 
@@ -1942,7 +1942,7 @@ fn a_close_that_holds_a_failure_detaches_once() {
     );
     flui_foundation::panic::discard_payload(payload);
     assert_eq!(
-        observer.0.load(Ordering::SeqCst),
+        observer.0.get(),
         1,
         "the destroyed owner ends the stream once"
     );

@@ -8,8 +8,8 @@ use flui_objects::RenderSizedBox;
 use flui_rendering::protocol::BoxProtocol;
 use flui_view::__runtime::{BuildOwner, ElementTree, FrameBuildReport, WidgetsBinding};
 use flui_view::{RebuildReason, RenderView, View, ViewExt};
+use std::cell::Cell;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 // ============================================================================
 // Test View
@@ -137,17 +137,17 @@ pub(crate) fn clean_binding_frames_report_no_builds() {
 
 /// Counts the `detached()` calls it receives.
 #[derive(Default)]
-struct DetachCounter(AtomicUsize);
+struct DetachCounter(Cell<usize>);
 
 impl TreeObserver for DetachCounter {
     fn detached(&self) {
-        self.0.fetch_add(1, Ordering::SeqCst);
+        self.0.set(self.0.get() + 1);
     }
 }
 
 impl DetachCounter {
     fn detached_count(&self) -> usize {
-        self.0.load(Ordering::SeqCst)
+        self.0.get()
     }
 }
 
