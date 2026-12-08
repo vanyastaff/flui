@@ -353,6 +353,13 @@ fn reuse_decoded_source(fail_first: bool) {
             .expect("first decode completes")
             .expect("available source decodes");
             assert_eq!((first.pixels.width(), first.pixels.height()), (5, 3));
+            assert_eq!(
+                provider
+                    .cached(&services, &flui_painting::paint::ImageRequest::full())
+                    .map(|kept| (kept.pixels.width(), kept.pixels.height())),
+                Some((5, 3)),
+                "a decoded source is kept for the probe"
+            );
             std::fs::remove_file(&path).expect("remove source after successful decode");
             let repeated = tokio::time::timeout(
                 DECODE_BUDGET,

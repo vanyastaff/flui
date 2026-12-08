@@ -9,10 +9,12 @@ use std::future::Future;
 use std::pin::Pin;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::task::{Poll, Waker};
 
 use flui_assets::{EncodedImage, ImageCache, ImageSource};
 use flui_foundation::geometry::{DevicePixelRatio, Rect, Size};
 use flui_foundation::panic::catch;
+use flui_foundation::sync::CrossThreadMutex;
 use flui_objects::RenderImage;
 use flui_painting::paint::{DecodedImage, Image as PixelImage, ImageRequest};
 use flui_painting::{Alignment, BoxFit, DrawOp, ImagePlacement};
@@ -21,6 +23,7 @@ use flui_rendering::pipeline::PipelineCell;
 use flui_rendering::testing::{BoxQueryRun, Probe, RenderTester, box_node};
 use flui_scheduler::{OwnerFrame, PostFrameHandle, UpdateScheduler};
 use flui_testing::fixture::Constrain;
+use flui_testing::log_capture::capture;
 use flui_testing::scenario::{Headless, Observed, TestWindow, Tester, WindowSpec};
 use flui_view::__runtime::{BuildOwner, ElementTree};
 use flui_view::environment::{MediaQuery, MediaQueryData};
@@ -95,6 +98,19 @@ fn shown(t: &mut Tester<Headless<Observed>>) -> Shown {
     }
 }
 
+/// How many builds an answer scheduled over the next `frames` frames.
+fn answered_builds(t: &mut Tester<Headless<Observed>>, frames: usize) -> usize {
+    (0..frames)
+        .map(|_| {
+            t.pump();
+            t.frame()
+                .report()
+                .build
+                .count(RebuildReason::AsyncCompletion)
+        })
+        .sum()
+}
+
 /// The requests a provider was asked to load, each as the size it keeps of [`SOURCE`], and the
 /// image cache it was handed.
 #[derive(Debug, Default)]
@@ -141,9 +157,9 @@ impl ImageProvider for CountedMemory {
     }
 }
 
-/// A source of `source` pixels that answers each load at once with pixels of the size it asks
-/// for, or, from the indexes `fails_from`, `short_from` and `panics` name, with a failure, a size
-/// of their own or a panic; with `stalls` set it never answers, and with `cached_panics` set its
+/// A source of `source` pixels that answers each load with pixels of the size it asks for, or,
+/// from the indexes `fails_from`, `short_from` and `panics` name, with a failure, a size of their
+/// own or a panic; a load answers once its `gate` is open, and with `cached_panics` set its
 /// `cached` panics.
 #[derive(Debug, Clone)]
 struct SizedSource {
@@ -156,10 +172,57 @@ struct SizedSource {
     short_from: Rc<Cell<Option<Short>>>,
     /// The loads that panic.
     panics: Rc<Cell<Option<Panics>>>,
-    /// Whether every load stays pending.
-    stalls: Rc<Cell<bool>>,
+    /// Holds the answers of the loads while it is closed.
+    gate: Gate,
     /// Whether `cached` panics.
     cached_panics: Rc<Cell<bool>>,
+}
+
+/// Holds back the answers of loads while it is closed; opening it releases every answer it holds.
+/// Open as it is made, so a load answers as soon as it is polled.
+#[derive(Debug, Clone, Default)]
+struct Gate(Arc<CrossThreadMutex<GateState>>);
+
+#[derive(Debug, Default)]
+struct GateState {
+    closed: bool,
+    /// The wakers of the answers held.
+    held: Vec<Waker>,
+}
+
+impl Gate {
+    fn close(&self) {
+        self.0.lock().closed = true;
+    }
+
+    fn open(&self) {
+        let held = {
+            let mut state = self.0.lock();
+            state.closed = false;
+            std::mem::take(&mut state.held)
+        };
+        for waker in held {
+            waker.wake();
+        }
+    }
+
+    /// `answer`, once the gate is open.
+    fn hold<T: Send + 'static>(&self, answer: T) -> impl Future<Output = T> + Send + 'static {
+        let gate = self.clone();
+        let mut answer = Some(answer);
+        std::future::poll_fn(move |ctx| {
+            let mut state = gate.0.lock();
+            if state.closed {
+                state.held.push(ctx.waker().clone());
+                return Poll::Pending;
+            }
+            Poll::Ready(
+                answer
+                    .take()
+                    .expect("BUG: an answer is polled once it is ready"),
+            )
+        })
+    }
 }
 
 /// Loads from index `from` on answer `size`, whatever they asked for.
@@ -186,7 +249,7 @@ impl SizedSource {
             fails_from: Rc::new(Cell::new(usize::MAX)),
             short_from: Rc::new(Cell::new(None)),
             panics: Rc::new(Cell::new(None)),
-            stalls: Rc::new(Cell::new(false)),
+            gate: Gate::default(),
             cached_panics: Rc::new(Cell::new(false)),
         }
     }
@@ -211,15 +274,10 @@ impl ImageProvider for SizedSource {
             }
             panic!("the provider fails");
         }
-        if self.stalls.get() {
-            return Box::pin(std::future::pending());
-        }
         if index >= self.fails_from.get() {
-            return Box::pin(std::future::ready(Err(
-                ImageProviderError::AssetLoadFailed {
-                    reason: "offline".to_owned(),
-                },
-            )));
+            return Box::pin(self.gate.hold(Err(ImageProviderError::AssetLoadFailed {
+                reason: "offline".to_owned(),
+            })));
         }
         if let Some(Short { from, size: short }) = self.short_from.get()
             && index >= from
@@ -231,7 +289,7 @@ impl ImageProvider for SizedSource {
             size.1,
             [0, 0, 255, 255].repeat((size.0 * size.1) as usize),
         );
-        Box::pin(std::future::ready(Ok(DecodedImage {
+        Box::pin(self.gate.hold(Ok(DecodedImage {
             pixels,
             source_size: self.source,
         })))
@@ -448,6 +506,11 @@ fn growing_past_a_step_loads_once_and_keeps_the_old_pixels_until_the_answer() {
         Some((100, 75)),
         "the frame the box grew in shows the pixels held"
     );
+    assert_eq!(
+        answered_builds(&mut t, 3),
+        1,
+        "the answer shown rebuilds the image once"
+    );
     t.settle();
     assert_eq!(
         asked.loads(),
@@ -491,11 +554,12 @@ fn shrinking_loads_nothing() {
     t.finish();
 }
 
-/// A failed upgrade keeps the pixels shown and is not asked again on later frames or layouts
-/// within its step; a new source is asked again.
+/// A failed upgrade keeps the pixels shown, warns once, and is not asked again on later frames or
+/// layouts within its step; a new source is asked for that step again.
 ///
 /// Red-check: leave the failure unrecorded in `Resolution::fail` (every layout loads again);
-/// clear the frame on a failed answer (the placeholder shows).
+/// clear the frame on a failed answer (the placeholder shows); keep the refused sizes across a
+/// key change in `Resolution::next_generation` (the new source's step is not asked).
 #[test]
 fn a_failed_upgrade_keeps_the_pixels_and_is_not_asked_again() {
     let source = SizedSource::new("offline", SOURCE);
@@ -504,9 +568,16 @@ fn a_failed_upgrade_keeps_the_pixels_and_is_not_asked_again() {
     let mut t = Tester::mount_in(boxed(50.0, Image::new(source.clone())), window(2.0));
     t.settle();
 
-    t.replace_root(boxed(150.0, Image::new(source.clone())));
-    t.settle();
+    let ((), log) = capture(|| {
+        t.replace_root(boxed(150.0, Image::new(source.clone())));
+        t.settle();
+    });
     assert_eq!(asked.loads(), [(100, 75), (337, 253)]);
+    assert_eq!(
+        log.count_containing("failed to resolve asynchronously"),
+        1,
+        "the failure of the current source warns: {log}"
+    );
     assert_eq!(
         shown(&mut t).pixels,
         Some((100, 75)),
@@ -522,17 +593,50 @@ fn a_failed_upgrade_keeps_the_pixels_and_is_not_asked_again() {
 
     let another = SizedSource::new("online", SOURCE);
     let asked_again = Rc::clone(&another.asked);
+    t.replace_root(boxed(50.0, Image::new(another.clone())));
+    t.settle();
     t.replace_root(boxed(150.0, Image::new(another)));
     t.settle();
-    assert_eq!(asked_again.loads(), [(337, 253)], "a new source is asked");
+    assert_eq!(
+        asked_again.loads(),
+        [(100, 75), (337, 253)],
+        "a new source is asked for the step refused of the old one"
+    );
     assert_eq!(shown(&mut t).pixels, Some((337, 253)));
     t.finish();
 }
 
-/// An answer smaller than the pixels shown of its source does not replace them, and the step it
-/// did not cover is not asked again.
+/// A source whose first load fails loads nothing more as its box grows, and a new source in its
+/// place loads.
 ///
-/// Red-check: publish every answer of the current generation in `Resolution::publish`.
+/// Red-check: keep the failed first load across a key change in `Resolution::next_generation`
+/// (the new source never loads).
+#[test]
+fn a_failed_first_load_asks_nothing_more_of_its_source_and_a_new_source_loads() {
+    let source = SizedSource::new("broken", SOURCE);
+    source.fails_from.set(0);
+    let asked = Rc::clone(&source.asked);
+    let mut t = Tester::mount_in(boxed(50.0, Image::new(source.clone())), window(2.0));
+    t.settle();
+    t.replace_root(boxed(150.0, Image::new(source)));
+    t.settle();
+    assert_eq!(asked.loads(), [(100, 75)]);
+    assert_eq!(shown(&mut t).pixels, None);
+
+    let mended = SizedSource::new("mended", SOURCE);
+    let asked_again = Rc::clone(&mended.asked);
+    t.replace_root(boxed(150.0, Image::new(mended)));
+    t.settle();
+    assert_eq!(asked_again.loads(), [(337, 253)]);
+    assert_eq!(shown(&mut t).pixels, Some((337, 253)));
+    t.finish();
+}
+
+/// An answer smaller than the pixels shown of its source does not replace them nor rebuild the
+/// image, and the step it did not cover is not asked again.
+///
+/// Red-check: publish every answer of the current generation in `Resolution::publish`; schedule
+/// a rebuild for every answer in `Core::settle` (the answer not shown rebuilds the image).
 #[test]
 fn an_answer_smaller_than_the_pixels_shown_does_not_replace_them() {
     let source = SizedSource::new("short", SOURCE);
@@ -545,6 +649,7 @@ fn an_answer_smaller_than_the_pixels_shown_does_not_replace_them() {
     t.settle();
 
     t.replace_root(boxed(150.0, Image::new(source.clone())));
+    assert_eq!(answered_builds(&mut t, 3), 0, "the answer not shown");
     t.settle();
     assert_eq!(asked.loads(), [(100, 75), (337, 253)]);
     assert_eq!(shown(&mut t).pixels, Some((100, 75)));
@@ -590,6 +695,121 @@ fn a_gapless_source_change_shows_the_new_sources_first_answer() {
             size: Size::new(50.0, 50.0),
         }
     );
+    t.finish();
+}
+
+/// A source change clears the frame in the frame it lands unless the new view is gapless: the
+/// flag the new view carries decides, not the one the image mounted with.
+///
+/// Red-check: keep the frame on every key change in `Resolution::next_generation` (the first
+/// row holds the old pixels); leave the flag of the mount in `ImageResolver::did_update` (the
+/// last two rows swap).
+#[test]
+fn a_source_change_clears_the_frame_unless_the_new_view_is_gapless() {
+    for (case, mounted, changed, held) in [
+        ("neither gapless", false, false, None),
+        ("gapless from the change", false, true, Some((100, 75))),
+        ("gapless until the change", true, false, None),
+    ] {
+        let old = SizedSource::new("old", SOURCE);
+        let mut t = Tester::mount_in(
+            boxed(50.0, Image::new(old).gapless_playback(mounted)),
+            window(2.0),
+        );
+        t.settle();
+        let new = SizedSource::new("new", SOURCE);
+        new.gate.close();
+        t.replace_root(boxed(
+            50.0,
+            Image::new(new.clone()).gapless_playback(changed),
+        ));
+        assert_eq!(
+            shown(&mut t).pixels,
+            held,
+            "{case}: while the new source loads"
+        );
+        new.gate.open();
+        t.settle();
+        assert_eq!(
+            shown(&mut t).pixels,
+            Some((100, 75)),
+            "{case}: the new source shows"
+        );
+        t.finish();
+    }
+}
+
+/// An upgrade in flight is kept while its box changes within the step it asked for, and a box
+/// grown past that step starts one load in its place. The load it replaces is cancelled, and its
+/// end does not end the record of the load that replaced it, so the boxes after that start
+/// nothing either.
+///
+/// Red-check: leave the upgrade in flight out of `Resolution::due` (each frame loads again); end
+/// the record in `Resolution::end_load` whatever ticket ends it, or hand every load the same
+/// ticket in `Core::load` (the cancelled upgrade ends its replacement's record, and the next
+/// frame loads again).
+#[test]
+fn an_upgrade_in_flight_is_kept_until_its_box_grows_past_the_step_it_asked_for() {
+    let source = SizedSource::new("upgrading", SOURCE);
+    let asked = Rc::clone(&source.asked);
+    let mut t = Tester::mount_in(boxed(50.0, Image::new(source.clone())), window(2.0));
+    t.settle();
+    source.gate.close();
+    for side in [150.0, 151.0, 152.0, 149.0] {
+        t.replace_root(boxed(side, Image::new(source.clone())));
+        t.pump();
+    }
+    assert_eq!(
+        asked.loads(),
+        [(100, 75), (337, 253)],
+        "one upgrade for the boxes within its step"
+    );
+    for side in [300.0, 301.0, 302.0] {
+        t.replace_root(boxed(side, Image::new(source.clone())));
+        t.pump();
+    }
+    assert_eq!(
+        asked.loads(),
+        [(100, 75), (337, 253), SOURCE],
+        "one more for the boxes past it"
+    );
+    assert_eq!(
+        shown(&mut t).pixels,
+        Some((100, 75)),
+        "premise: the upgrades are in flight"
+    );
+    source.gate.open();
+    t.settle();
+    assert_eq!(shown(&mut t).pixels, Some(SOURCE));
+    assert_eq!(asked.loads().len(), 3);
+    t.finish();
+}
+
+/// The answer of a first load checks the size again after its frame: a box grown past the step
+/// that load asked for while it was in flight loads its own step once the answer gives the
+/// source's size, with no layout after the answer to ask for it.
+///
+/// Red-check: drop the check `Core::settle` registers after an answer (the grown box keeps the
+/// first step).
+#[test]
+fn a_box_grown_while_its_first_load_is_in_flight_loads_its_step_after_the_answer() {
+    let source = SizedSource::new("late", SOURCE);
+    source.gate.close();
+    let asked = Rc::clone(&source.asked);
+    let mut t = Tester::mount_in(boxed(50.0, Image::new(source.clone())), window(2.0));
+    t.pump();
+    t.replace_root(boxed(150.0, Image::new(source.clone())));
+    t.pump();
+    assert_eq!(
+        asked.loads(),
+        [(100, 75)],
+        "premise: the first load is kept"
+    );
+
+    source.gate.open();
+    t.settle();
+    assert_eq!(asked.loads(), [(100, 75), (337, 253)]);
+    assert_eq!(shown(&mut t).pixels, Some((337, 253)));
     t.finish();
 }
 
@@ -700,7 +920,7 @@ fn an_image_under_intrinsic_height_loads_once_more_when_its_source_size_lands() 
 #[test]
 fn a_first_load_in_flight_is_kept_while_its_box_changes() {
     let source = SizedSource::new("animated", SOURCE);
-    source.stalls.set(true);
+    source.gate.close();
     let asked = Rc::clone(&source.asked);
     let mut t = Tester::mount_in(boxed(50.0, Image::new(source.clone())), window(2.0));
     t.pump();
@@ -793,24 +1013,41 @@ fn a_device_pixel_ratio_that_is_not_finite_and_positive_reads_as_one() {
     }
 }
 
-/// A rebuild that changes the placement and `full_resolution` at once asks for what both say:
-/// the whole source.
+/// A rebuild that changes the fit, `full_resolution`, or both at once asks for what the new view
+/// says: the cover's step, or the whole source.
 ///
 /// Red-check: compare the three in one `||` chain in `ImageResolver::apply` (the placement's
-/// change stores no `full_resolution`, and the cover's step is asked).
+/// change stores no `full_resolution`, and the cover's step is asked); check again on a change
+/// of the placement alone, or of `full_resolution` alone (the other row asks nothing).
 #[test]
-fn a_rebuild_that_changes_the_placement_and_full_resolution_asks_for_both() {
-    let source = SizedSource::new("both", SOURCE);
-    let asked = Rc::clone(&source.asked);
-    let mut t = Tester::mount_in(boxed(50.0, Image::new(source.clone())), window(2.0));
-    t.settle();
-    t.replace_root(boxed(
-        50.0,
-        Image::new(source).fit(BoxFit::Cover).full_resolution(),
-    ));
-    t.settle();
-    assert_eq!(asked.loads(), [(100, 75), SOURCE]);
-    t.finish();
+fn a_rebuild_that_changes_the_placement_or_full_resolution_asks_again() {
+    let cases: [Placed; 3] = [
+        (
+            "the fit",
+            |source| Image::new(source).fit(BoxFit::Cover),
+            (142, 107),
+        ),
+        (
+            "full resolution",
+            |source| Image::new(source).full_resolution(),
+            SOURCE,
+        ),
+        (
+            "both",
+            |source| Image::new(source).fit(BoxFit::Cover).full_resolution(),
+            SOURCE,
+        ),
+    ];
+    for (case, image, asked_again) in cases {
+        let source = SizedSource::new("rebuilt", SOURCE);
+        let asked = Rc::clone(&source.asked);
+        let mut t = Tester::mount_in(boxed(50.0, Image::new(source.clone())), window(2.0));
+        t.settle();
+        t.replace_root(boxed(50.0, image(source)));
+        t.settle();
+        assert_eq!(asked.loads(), [(100, 75), asked_again], "{case}");
+        t.finish();
+    }
 }
 
 /// A memory image whose loads stay pending: it shows only what the cache already keeps.
@@ -873,11 +1110,43 @@ fn a_nine_slice_of_a_source_cached_reduced_draws_at_its_scaled_centre() {
     t.finish();
 }
 
+/// A source the cache keeps at one pixel on an axis shows those pixels as a new image of it
+/// mounts: the probe a mount makes asks for one pixel on each axis, which any decode covers.
+///
+/// Red-check: probe the cache for two pixels on an axis in `Core::start` (the one-pixel entry is
+/// not found, and the placeholder shows).
+#[test]
+fn a_source_cached_at_one_pixel_shows_as_an_image_of_it_mounts() {
+    let bytes = png(SOURCE.0, SOURCE.1);
+    let mut t = Tester::mount_in(
+        Constrain::tight(Size::ZERO).child(Image::memory(bytes.clone())),
+        window(2.0),
+    );
+    t.settle();
+    assert_eq!(
+        shown(&mut t).pixels,
+        Some((1, 1)),
+        "premise: the cache keeps one pixel"
+    );
+
+    // Under a parent of another type, a new `Image` mounts and probes the cache.
+    let room = Size::new(50.0, 50.0);
+    t.replace_root(
+        Constrain::tight(room).child(
+            Constrain::tight(room).child(Image::new(StalledMemory(MemoryImage::new(bytes)))),
+        ),
+    );
+    assert_eq!(shown(&mut t).pixels, Some((1, 1)));
+    t.finish();
+}
+
 /// In a context with no post-frame queue, where no check can run after a frame, an image loads
 /// its whole source as it mounts, with no layout, as every keyed image did before it decoded at
-/// its layout's size. A bare `BuildOwner` given only an async driver is such a context.
+/// its layout's size, and warns once: a new source loads in full too, with no second warning. A
+/// bare `BuildOwner` given only an async driver is such a context.
 ///
-/// Red-check: return from `Core::start` before `Core::load_unchecked` (nothing loads).
+/// Red-check: return from `Core::start` before `Core::load_unchecked` (nothing loads); warn on
+/// each unchecked load (the new source warns again).
 #[test]
 fn without_a_post_frame_queue_an_image_loads_its_whole_source_as_it_mounts() {
     let scheduler = UpdateScheduler::new();
@@ -887,10 +1156,69 @@ fn without_a_post_frame_queue_an_image_loads_its_whole_source_as_it_mounts() {
     let source = SizedSource::new("unchecked", SOURCE);
     let asked = Rc::clone(&source.asked);
     let mut tree = ElementTree::new();
-    let root = tree.mount_root(&Image::new(source).boxed(), &mut owner.element_owner_mut());
+    let (root, mounted) = capture(|| {
+        let root = tree.mount_root(&Image::new(source).boxed(), &mut owner.element_owner_mut());
+        owner.schedule_build_for(root, 0, RebuildReason::InitialMount);
+        owner.build_scope(&mut tree);
+        root
+    });
+    assert_eq!(asked.loads(), [SOURCE]);
+    let warning = "no post-frame queue runs checks";
+    assert_eq!(mounted.count_containing(warning), 1, "{mounted}");
+
+    let another = SizedSource::new("unchecked again", SOURCE);
+    let asked_again = Rc::clone(&another.asked);
+    let ((), changed) = capture(|| {
+        tree.update(root, &Image::new(another), &mut owner.element_owner_mut());
+        owner.schedule_build_for(root, 0, RebuildReason::InitialMount);
+        owner.build_scope(&mut tree);
+    });
+    assert_eq!(asked_again.loads(), [SOURCE]);
+    assert_eq!(
+        changed.count_containing(warning),
+        0,
+        "warned once per state: {changed}"
+    );
+}
+
+/// A load the async driver refuses, its UI runtime gone, ends as it is refused: the state counts
+/// no load in flight, so the next build that loads asks again. A bare `BuildOwner` whose owner
+/// frame has dropped refuses every spawn, and its post-frame queue refuses every check, so a
+/// placement change loads the whole source at the next build.
+///
+/// Red-check: leave the record of a load whose future is dropped in place in `LoadEnd::drop`
+/// (the load counts as in flight forever, and the later builds ask nothing).
+#[test]
+fn a_load_the_driver_refuses_is_not_counted_in_flight() {
+    let scheduler = UpdateScheduler::new();
+    let frame = OwnerFrame::try_new(&scheduler).expect("the scheduler has no live owner frame");
+    let mut owner = BuildOwner::new();
+    owner.set_async_driver(frame.async_driver());
+    drop(frame);
+    owner.set_post_frame_handle(PostFrameHandle::new(&UpdateScheduler::new()));
+    let source = SizedSource::new("refused", SOURCE);
+    let asked = Rc::clone(&source.asked);
+    let mut tree = ElementTree::new();
+    let root = tree.mount_root(
+        &Image::new(source.clone()).boxed(),
+        &mut owner.element_owner_mut(),
+    );
     owner.schedule_build_for(root, 0, RebuildReason::InitialMount);
     owner.build_scope(&mut tree);
-    assert_eq!(asked.loads(), [SOURCE]);
+    for fit in [BoxFit::Cover, BoxFit::Fill, BoxFit::Contain] {
+        tree.update(
+            root,
+            &Image::new(source.clone()).fit(fit),
+            &mut owner.element_owner_mut(),
+        );
+        owner.schedule_build_for(root, 0, RebuildReason::InitialMount);
+        owner.build_scope(&mut tree);
+    }
+    assert_eq!(
+        asked.loads(),
+        [SOURCE, SOURCE],
+        "each build after a refused check asks again"
+    );
 }
 
 /// `image` laid out at exactly `width` by `height` logical pixels, filling it.
@@ -1048,10 +1376,12 @@ impl ImageProvider for TreeFreeAtLoad {
 /// Where the post-frame queue refuses the check a layout registers, the whole source loads at
 /// the next build and not inside the layout that asked: a provider's code does not run in
 /// `perform_layout`. The harness's build owner is given a queue that refuses every
-/// registration, as a retired UI runtime's does, before the image mounts.
+/// registration, as a retired UI runtime's does, before the image mounts. A new source, whose
+/// check the queue refuses too, loads at the build that brings it.
 ///
 /// Red-check: load the whole source at once in `Core::register_check` when the queue refuses
-/// (the load runs inside the layout, with the render tree checked out).
+/// (the load runs inside the layout, with the render tree checked out); keep the check marked
+/// registered after a refusal in `Core::register_check` (the new source never loads).
 #[test]
 fn a_refused_check_loads_the_whole_source_at_the_next_build_not_in_layout() {
     let mut harness = crate::common::harness::mount(Constrain::tight(Size::new(50.0, 50.0)));
@@ -1078,4 +1408,57 @@ fn a_refused_check_loads_the_whole_source_at_the_next_build_not_in_layout() {
         "the next build loads the whole source"
     );
     assert_eq!(*source.free.borrow(), [true], "outside the layout");
+
+    let another = TreeFreeAtLoad {
+        inner: SizedSource::new("refused again", SOURCE),
+        pipeline: harness.pipeline_owner(),
+        free: Rc::clone(&source.free),
+    };
+    let asked_again = Rc::clone(&another.inner.asked);
+    harness.swap_root(boxed(50.0, Image::new(another)));
+    assert_eq!(
+        asked_again.loads(),
+        [SOURCE],
+        "a new source, whose check the queue refuses too, loads at the build that brings it"
+    );
+    assert_eq!(*source.free.borrow(), [true, true], "outside the layout");
+}
+
+/// A provider with no cache key, resolved inline on every build, never loads, even where the
+/// post-frame queue refuses the check each placement change registers and the next build would
+/// load a keyed source in its place.
+///
+/// Red-check: load in `Core::load_due` whether or not a key subscribes (the build after a
+/// refused check asks the provider for the whole source).
+#[test]
+fn a_provider_without_a_key_never_loads() {
+    let mut harness = crate::common::harness::mount(Constrain::tight(Size::new(50.0, 50.0)));
+    harness.with_build_owner_mut(|owner| {
+        owner.set_post_frame_handle(PostFrameHandle::new(&UpdateScheduler::new()));
+    });
+    let source = Keyless(SizedSource::new("keyless", SOURCE));
+    let asked = Rc::clone(&source.0.asked);
+    for fit in [
+        BoxFit::Contain,
+        BoxFit::Cover,
+        BoxFit::Fill,
+        BoxFit::Contain,
+    ] {
+        harness.swap_root(boxed(50.0, Image::new(source.clone()).fit(fit)));
+    }
+    assert_eq!(asked.loads(), []);
+}
+
+/// A [`SizedSource`] with no cache key: it resolves inline, and counts any load asked of it.
+#[derive(Debug, Clone)]
+struct Keyless(SizedSource);
+
+impl ImageProvider for Keyless {
+    fn resolve(&self) -> Result<PixelImage, ImageProviderError> {
+        Ok(PixelImage::from_rgba8(1, 1, vec![0, 0, 255, 255]))
+    }
+
+    fn resolve_async(&self, services: &ImageServices, request: &ImageRequest) -> Answer {
+        self.0.resolve_async(services, request)
+    }
 }

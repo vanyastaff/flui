@@ -943,7 +943,7 @@ mod tests {
 
     use flui_painting::paint::{DecodedImage, Image};
 
-    use super::{Refused, Resolution};
+    use super::{Refused, Resolution, device_ratio};
 
     fn decoded(width: u32, height: u32) -> DecodedImage {
         DecodedImage {
@@ -1096,5 +1096,19 @@ mod tests {
         refused.record((50, 10));
         assert_eq!(refused.len(), 1, "past the bound the sizes fold");
         assert!(refused.covers((50, 50)), "their per-axis maximum");
+    }
+
+    #[test]
+    fn a_device_ratio_is_kept_where_it_is_finite_and_positive() {
+        for (ratio, read) in [
+            (0.5, 0.5),
+            (2.0, 2.0),
+            (0.0, 1.0),
+            (-2.0, 1.0),
+            (f64::INFINITY, 1.0),
+        ] {
+            assert_eq!(device_ratio(ratio), read, "{ratio}");
+        }
+        assert_eq!(device_ratio(f64::NAN), 1.0, "NaN");
     }
 }

@@ -116,3 +116,170 @@ pub(super) struct Held {
     /// The pixels' own size.
     pub(super) pixels: (u32, u32),
 }
+
+#[cfg(test)]
+mod tests {
+    //! [`DisplaySize`] is the pure part of the size an `Image` asks for: each axis it answers
+    //! lies in `1..=source`, at the step its layout draws, and a request raises it to the pixels
+    //! held only for the source those pixels were decoded from.
+
+    use flui_foundation::geometry::Size;
+    use flui_painting::{Alignment, BoxFit, ImagePlacement};
+    use flui_rendering::constraints::BoxConstraints;
+
+    use super::{DisplaySize, Held};
+
+    const SOURCE: (u32, u32) = (400, 300);
+
+    fn laid(constraints: BoxConstraints, ratio: f64, fit: BoxFit) -> DisplaySize {
+        DisplaySize::Laid {
+            constraints,
+            ratio,
+            fit,
+        }
+    }
+
+    fn tight(width: f64, height: f64) -> BoxConstraints {
+        BoxConstraints::tight(Size::new(width, height))
+    }
+
+    #[test]
+    fn each_axis_kept_is_the_step_drawn_within_the_source() {
+        let cases: [(&str, DisplaySize, (u32, u32), (u32, u32)); 13] = [
+            ("the whole source", DisplaySize::Full, SOURCE, SOURCE),
+            (
+                "the whole of an empty source",
+                DisplaySize::Full,
+                (0, 0),
+                (1, 1),
+            ),
+            ("the whole of one pixel", DisplaySize::Full, (1, 1), (1, 1)),
+            (
+                "a box of no size",
+                laid(tight(0.0, 0.0), 2.0, BoxFit::Contain),
+                SOURCE,
+                (1, 1),
+            ),
+            (
+                "a box of a quarter pixel",
+                laid(tight(0.25, 0.25), 1.0, BoxFit::Contain),
+                SOURCE,
+                (1, 1),
+            ),
+            (
+                "a cover of a box of no width",
+                laid(tight(0.0, 50.0), 2.0, BoxFit::Cover),
+                SOURCE,
+                (1, 1),
+            ),
+            (
+                "a cover of a box of no height",
+                laid(tight(50.0, 0.0), 2.0, BoxFit::Cover),
+                SOURCE,
+                (1, 1),
+            ),
+            (
+                "a source one pixel wide",
+                laid(tight(50.0, 50.0), 2.0, BoxFit::Contain),
+                (1, 300),
+                (1, 107),
+            ),
+            (
+                "a source one pixel tall",
+                laid(tight(50.0, 50.0), 2.0, BoxFit::Contain),
+                (400, 1),
+                (100, 1),
+            ),
+            // A cover of 106.5 draws the width at 142 device pixels, the step of 141.4 rounded
+            // up; a pixel more of source would draw it past that step.
+            (
+                "a width drawn at its step",
+                laid(tight(106.5, 106.5), 1.0, BoxFit::Cover),
+                SOURCE,
+                (142, 107),
+            ),
+            // The box is the source's at a scale of one, 400 by 300, not the 1000 by 750 the
+            // constraints allow.
+            (
+                "a loose box larger than the source, below a ratio of one",
+                laid(
+                    BoxConstraints::loose(Size::new(1000.0, 1000.0)),
+                    0.5,
+                    BoxFit::Contain,
+                ),
+                SOURCE,
+                (200, 150),
+            ),
+            (
+                "a contained box",
+                laid(tight(50.0, 50.0), 2.0, BoxFit::Contain),
+                SOURCE,
+                (100, 75),
+            ),
+            (
+                "a box past the source",
+                laid(tight(300.0, 300.0), 2.0, BoxFit::Contain),
+                SOURCE,
+                SOURCE,
+            ),
+        ];
+        for (case, size, source, kept) in cases {
+            assert_eq!(size.decode_size(source), kept, "{case}");
+        }
+    }
+
+    #[test]
+    fn a_placement_whose_drawn_size_does_not_follow_the_box_keeps_the_source() {
+        let constraints = tight(50.0, 50.0);
+        for (case, placement, full_resolution, expected) in [
+            (
+                "none, below a ratio of one",
+                ImagePlacement::fitted(BoxFit::None, Alignment::CENTER),
+                false,
+                DisplaySize::Full,
+            ),
+            (
+                "a nine-slice",
+                ImagePlacement::sliced(flui_foundation::geometry::Rect::from_ltrb(
+                    1.0, 1.0, 2.0, 2.0,
+                )),
+                false,
+                DisplaySize::Full,
+            ),
+            (
+                "contain at full resolution",
+                ImagePlacement::fitted(BoxFit::Contain, Alignment::CENTER),
+                true,
+                DisplaySize::Full,
+            ),
+            (
+                "contain",
+                ImagePlacement::fitted(BoxFit::Contain, Alignment::CENTER),
+                false,
+                laid(constraints, 0.5, BoxFit::Contain),
+            ),
+        ] {
+            assert_eq!(
+                DisplaySize::of(constraints, 0.5, placement, full_resolution),
+                expected,
+                "{case}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_request_keeps_the_pixels_held_only_of_the_source_they_were_decoded_from() {
+        let size = laid(tight(50.0, 50.0), 2.0, BoxFit::Contain);
+        let pixels = (200, 150);
+        for (case, held_source, kept) in [
+            ("the same source", SOURCE, pixels),
+            ("a source of another size", (800, 600), (100, 75)),
+        ] {
+            let request = size.request(Some(Held {
+                source: held_source,
+                pixels,
+            }));
+            assert_eq!(request.decode_size(SOURCE), kept, "{case}");
+        }
+    }
+}
