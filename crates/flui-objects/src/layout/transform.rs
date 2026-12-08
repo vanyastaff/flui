@@ -177,21 +177,14 @@ impl RenderTransform {
     /// it answers `None` on both sides, whatever happened to the other
     /// entries. Neither branch can disagree.
     ///
-    /// The agreement also fails outright on non-finite matrices:
-    /// `Matrix4::translation(f64::INFINITY, 0.0, 0.0)` is `Some` before
-    /// conjugation and `None` after, because the products contaminate every
-    /// entry. Such a matrix has a non-finite determinant, so the
-    /// `!skip_paint(self)` clause rejects it first — that clause is
-    /// **load-bearing for this predicate**, not merely an independent gate,
-    /// and reordering the three below would reintroduce the disagreement.
+    /// The agreement also fails outright on non-finite matrices, which
+    /// [`matrix_owns_transform_layer`] rejects first, by their determinant.
     ///
-    /// With those two clauses in place the predicate is independent of `size`
+    /// With that order in place the predicate is independent of `size`
     /// and of the pivot, which is also what lets `set_alignment`/`set_origin`
     /// know it cannot flip under them.
     fn owns_effect_layer(&self) -> bool {
-        self.has_child
-            && !<Self as RenderBox>::skip_paint(self)
-            && self.transform.as_translation().is_none()
+        self.has_child && matrix_owns_transform_layer(&self.transform)
     }
 
     /// Sets the transformation matrix.
@@ -420,8 +413,7 @@ impl RenderBox for RenderTransform {
         // Painting rejects a collapsed or non-finite determinant. Hit testing
         // separately requires the computed finite inverse (ADR-0113), so a
         // finite determinant alone does not promise a usable inverse.
-        let determinant = self.transform.determinant();
-        determinant == 0.0 || !determinant.is_finite()
+        matrix_collapses(&self.transform)
     }
 
     /// Paints the child through the effective transform — or, when that
@@ -522,4 +514,29 @@ impl RenderBox for RenderTransform {
         }
         Some(self.effective_transform(size))
     }
+}
+
+/// Whether a subtree painted through `matrix` cannot occupy a pixel: a zero
+/// determinant compresses it to a line or a point, and a non-finite one
+/// leaves no geometry. `RenderTransform` and `RenderContainer` skip painting
+/// it.
+pub(crate) fn matrix_collapses(matrix: &Matrix4) -> bool {
+    let determinant = matrix.determinant();
+    determinant == 0.0 || !determinant.is_finite()
+}
+
+/// Whether painting through `matrix` takes a `TransformLayer`: a matrix that
+/// paints at all ([`matrix_collapses`]) and is not a pure translation, which
+/// is painted as a plain child offset. This decides whether a matrix change
+/// patches the layer (`COMPOSITED_LAYER_UPDATE`) or repaints (`PAINT`) for
+/// `RenderTransform` and `RenderContainer`, each adding its own condition for
+/// having something to paint.
+///
+/// The collapse check comes first and is load-bearing:
+/// `Matrix4::translation(f64::INFINITY, 0.0, 0.0)` is a translation before an
+/// origin conjugation and not one after, because the products contaminate
+/// every entry; its non-finite determinant rejects it before
+/// [`Matrix4::as_translation`] is asked.
+pub(crate) fn matrix_owns_transform_layer(matrix: &Matrix4) -> bool {
+    !matrix_collapses(matrix) && matrix.as_translation().is_none()
 }

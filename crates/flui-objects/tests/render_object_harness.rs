@@ -3896,6 +3896,51 @@ fn harness_container_childless_fills_bounded_and_collapses_unbounded() {
     assert_eq!(half.box_geometry(half.root()), Size::new(300.0, 0.0),);
 }
 
+/// A matrix change that keeps the container's `TransformLayer` patches it;
+/// one that makes or removes the layer (none, a translation painted as an
+/// offset, a matrix that collapses or is not finite) repaints. A childless
+/// container owns the layer too, since it paints its chrome through it.
+fn harness_container_transform_change_patches_only_a_kept_layer() {
+    use flui_rendering::RenderUpdateImpact;
+    let turn = Matrix4::rotation_z(0.1);
+    let flat = Matrix4::scaling(0.0, 1.0, 1.0);
+    let endless = Matrix4::translation(f64::INFINITY, 0.0, 0.0);
+    let moved = Matrix4::translation(10.0, 0.0, 0.0);
+    for (case, from, to, patched) in [
+        (
+            "a turn to another turn",
+            Some(turn),
+            Some(Matrix4::rotation_z(0.2)),
+            true,
+        ),
+        ("a translation to a turn", Some(moved), Some(turn), false),
+        ("a turn to a translation", Some(turn), Some(moved), false),
+        (
+            "a turn to a flattened matrix",
+            Some(turn),
+            Some(flat),
+            false,
+        ),
+        (
+            "a turn to a non-finite translation",
+            Some(turn),
+            Some(endless),
+            false,
+        ),
+        ("none to a turn", None, Some(turn), false),
+    ] {
+        let mut container = RenderContainer::new();
+        let _ = container.set_transform(from);
+        let impact = container.set_transform(to);
+        let expected = if patched {
+            RenderUpdateImpact::COMPOSITED_LAYER_UPDATE
+        } else {
+            RenderUpdateImpact::PAINT
+        } | RenderUpdateImpact::SEMANTICS_GEOMETRY;
+        assert_eq!(impact, expected, "{case}");
+    }
+}
+
 /// A singular matrix compresses the subtree below a pixel, so nothing is
 /// painted and nothing is hit.
 fn harness_container_singular_transform_paints_and_hits_nothing() {
@@ -15627,6 +15672,10 @@ fn family_content_paint() {
             (
                 "container_singular_transform_paints_and_hits_nothing",
                 harness_container_singular_transform_paints_and_hits_nothing,
+            ),
+            (
+                "container_transform_change_patches_only_a_kept_layer",
+                harness_container_transform_change_patches_only_a_kept_layer,
             ),
         ],
     );
