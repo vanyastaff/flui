@@ -160,19 +160,21 @@ impl Image {
     /// Creates an `Image` that decodes `bytes` (PNG, JPEG, GIF, …) on the
     /// compute lane through the UI runtime's image cache: every `Image` of
     /// equal bytes in that runtime shares one decode, and a rebuild that
-    /// passes equal bytes decodes nothing again.
+    /// passes equal bytes decodes nothing again. Each call copies and hashes
+    /// the bytes, and the cache keeps them alive while it keeps the image.
     ///
     /// Shows the placeholder until the decode answers. Requires the
     /// `flui-widgets/images` feature.
     #[cfg(feature = "images")]
     #[track_caller]
-    pub fn memory(bytes: impl Into<std::sync::Arc<[u8]>>) -> Self {
+    pub fn memory(bytes: impl Into<Vec<u8>>) -> Self {
         Self::new(super::MemoryImage::new(bytes))
     }
 
     /// Creates an `Image` that reads a local file on the IO lane and decodes
     /// it on the compute lane through the UI runtime's image cache: every
-    /// `Image` of one path in that runtime shares one decode.
+    /// `Image` of one path in that runtime shares one decode, and a file that
+    /// changes on disk keeps the image decoded first while the cache keeps it.
     ///
     /// Shows the placeholder until the decode answers. Requires the
     /// `flui-widgets/images` feature.

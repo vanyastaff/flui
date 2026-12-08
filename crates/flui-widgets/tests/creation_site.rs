@@ -428,10 +428,10 @@ fn every_image_constructor_records_its_caller() {
         return;
     }
     #[cfg(feature = "images")]
-    assert_caller(
-        line!(),
-        &Image::new(flui_widgets::MemoryImage::new(vec![0_u8])),
-    );
+    {
+        let memory = flui_widgets::MemoryImage::new(vec![0_u8]);
+        assert_caller(line!(), &Image::new(memory));
+    }
     let pixels = PixelImage::from_rgba8(1, 1, vec![255_u8; 4]);
     assert_caller(line!(), &Image::from_image(pixels));
     #[cfg(feature = "images")]

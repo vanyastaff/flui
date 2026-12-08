@@ -434,9 +434,9 @@ fn pump_until_kept(
 }
 
 /// `Image::memory` and `Image::file` load through their UI runtime's image
-/// cache: the image a widget decoded is kept under its bytes or its path, so
-/// a second widget of equal bytes in another allocation, or of the same
-/// path, finds it without a decode of its own.
+/// cache: the image each widget decoded is kept under its bytes or its path,
+/// and a provider of equal bytes in another allocation, or of the same path
+/// after the file is gone, finds it there. Another path is another image.
 ///
 /// Red-check: decode `MemoryImage` or `FileImage` per widget (a `DecodeJob`
 /// of their own): nothing is kept and the probe never hits.
@@ -482,4 +482,76 @@ fn memory_and_file_images_share_their_runtimes_cache() {
             .is_some(),
         "a provider of the same path finds the kept image after the file is gone"
     );
+    assert!(
+        flui_widgets::FileImage::new(directory.join("other.png"))
+            .cached(&flui_widgets::ImageServices::new().with_image_cache(Arc::clone(&cache)))
+            .is_none(),
+        "another path is not the kept image"
+    );
+    assert_ne!(
+        flui_widgets::FileImage::new(&path).cache_key(),
+        flui_widgets::FileImage::new(directory.join("other.png")).cache_key(),
+        "two paths are two keys"
+    );
+    assert!(
+        matches!(
+            flui_widgets::FileImage::new(&path).resolve(),
+            Err(ImageProviderError::RequiresAsyncResolve { .. })
+        ),
+        "a file is never read on the calling thread"
+    );
+}
+
+/// A host that keeps no image cache still shows `Image::memory` and
+/// `Image::file`: each request decodes on its own and nothing is kept.
+///
+/// Red-check: answer `ImageCacheUnavailable` without a cache, as an asset or
+/// network image does: both loads fail.
+#[test]
+fn memory_and_file_images_decode_without_a_cache() {
+    let bytes = include_bytes!("fixtures/tiny.png");
+    let directory = std::env::temp_dir().join(format!(
+        "flui-uncached-local-images-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("test clock is after epoch")
+            .as_nanos()
+    ));
+    std::fs::create_dir(&directory).expect("test directory created");
+    let path = directory.join("image.png");
+    std::fs::write(&path, bytes).expect("source fixture writes");
+
+    let services = flui_widgets::ImageServices::new();
+    let memory = flui_widgets::MemoryImage::new(bytes.to_vec());
+    let file = flui_widgets::FileImage::new(&path);
+    let decoded = [
+        poll_to_end(memory.resolve_async(&services)),
+        poll_to_end(file.resolve_async(&services)),
+    ];
+    std::fs::remove_dir_all(&directory).expect("remove test directory");
+    for image in decoded {
+        let image = image.expect("an image without a cache still decodes");
+        assert_eq!((image.width(), image.height()), (5, 3));
+    }
+    assert!(memory.cached(&services).is_none(), "nothing is kept");
+}
+
+/// Polls `load`, which runs where it is polled, to its answer within the
+/// decode budget.
+fn poll_to_end(
+    mut load: Pin<Box<dyn Future<Output = Result<PixelImage, ImageProviderError>> + Send>>,
+) -> Result<PixelImage, ImageProviderError> {
+    let deadline = Instant::now() + DECODE_BUDGET;
+    let mut ctx = std::task::Context::from_waker(std::task::Waker::noop());
+    loop {
+        if let std::task::Poll::Ready(answer) = load.as_mut().poll(&mut ctx) {
+            return answer;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the load did not answer within the {DECODE_BUDGET:?} budget"
+        );
+        std::thread::sleep(POLL_INTERVAL);
+    }
 }

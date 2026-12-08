@@ -182,7 +182,7 @@ impl ImageResolver {
             Ok(cache) => services = services.with_image_cache(cache),
             Err(unsupported) => tracing::debug!(
                 %unsupported,
-                "Image: no image cache; an asset or network image fails to load"
+                "Image: no image cache; an asset or network image fails to load, and a memory or file image decodes again for each request"
             ),
         }
         #[cfg(feature = "images")]

@@ -1,32 +1,14 @@
 //! [`MemoryImage`] and [`FileImage`]: images the application holds as bytes
 //! or names by a local path, decoded through the UI runtime's image cache.
 
-use std::future::Future;
 use std::path::Path;
-use std::pin::Pin;
 use std::sync::Arc;
 
 use flui_assets::{EncodedImage, ImageSource};
 use flui_painting::paint::Image as PixelImage;
 
 use super::cache_key::ImageCacheKey;
-use super::provider::{ImageProvider, ImageProviderError, ImageServices};
-
-/// What `resolve_async` answers: the cache's load, or why there is none.
-type Resolving = Pin<Box<dyn Future<Output = Result<PixelImage, ImageProviderError>> + Send>>;
-
-/// Loads `source` through `services`' image cache, on its lanes.
-fn load_through_cache(services: &ImageServices, source: &ImageSource) -> Resolving {
-    let Some(cache) = services.image_cache() else {
-        let image = source.to_string();
-        return Box::pin(async move { Err(ImageProviderError::ImageCacheUnavailable { image }) });
-    };
-    let load = cache.load(source, &services.load_services());
-    Box::pin(async move {
-        load.await
-            .map_err(|error| ImageProviderError::from_load_error(&error))
-    })
-}
+use super::provider::{ImageProvider, ImageProviderError, ImageServices, Resolving};
 
 /// An [`ImageProvider`] that decodes an encoded image (PNG, JPEG, GIF, …)
 /// the application holds.
@@ -35,8 +17,9 @@ fn load_through_cache(services: &ImageServices, source: &ImageSource) -> Resolvi
 /// on the compute lane: equal bytes are one image wherever they are stored,
 /// so every `Image::memory` of equal bytes in one UI runtime shares one
 /// decode and its pixels, and a rebuild with equal bytes decodes nothing
-/// again. [`resolve`](ImageProvider::resolve) decodes synchronously, for a
-/// caller outside the widget.
+/// again. The cache keeps the encoded bytes alive beside the pixels while it
+/// keeps the image, charged to its budget. [`resolve`](ImageProvider::resolve)
+/// decodes synchronously, for a caller outside the widget.
 ///
 /// Prefer [`Image::memory`](crate::Image::memory) as the ergonomic
 /// constructor.
@@ -48,12 +31,11 @@ pub struct MemoryImage {
 impl MemoryImage {
     /// Creates a provider that decodes `bytes`.
     ///
-    /// Hashes the bytes once, and copies them unless they come as an
-    /// `Arc<[u8]>`, so a rebuild that makes an equal provider is recognised
-    /// without decoding.
-    pub fn new(bytes: impl Into<Arc<[u8]>>) -> Self {
+    /// Copies the bytes into a shared buffer and hashes them once, so a
+    /// rebuild that makes an equal provider is recognised without decoding.
+    pub fn new(bytes: impl Into<Vec<u8>>) -> Self {
         Self {
-            image: EncodedImage::new(bytes),
+            image: EncodedImage::new(bytes.into()),
         }
     }
 
@@ -75,10 +57,10 @@ impl ImageProvider for MemoryImage {
     }
 
     /// Shares the cache's decoded image, or its load in flight, for equal
-    /// bytes. Without a cache it fails with
-    /// [`ImageProviderError::ImageCacheUnavailable`] and decodes nothing.
+    /// bytes. On a host that keeps no cache it decodes for this request
+    /// alone, on the same lanes, and keeps nothing.
     fn resolve_async(&self, services: &ImageServices) -> Resolving {
-        load_through_cache(services, &self.source())
+        services.load_or_decode_alone(&self.source())
     }
 
     fn cached(&self, services: &ImageServices) -> Option<PixelImage> {
@@ -96,9 +78,10 @@ impl ImageProvider for MemoryImage {
 /// `flui_platform::file::read_bounded` (a regular file only, refused past
 /// `MAX_ENCODED_IMAGE_BYTES` before it is read whole) and decodes it on the
 /// compute lane, through its UI runtime's image cache: every `Image::file`
-/// of one path shares one decode. A file that changes on disk under the same
-/// path shows its new content once its image leaves the cache and the
-/// widget's key changes.
+/// of one path shares one decode. The image is kept under the path as given:
+/// a file that changes on disk keeps showing the image decoded first, on a
+/// remount too, until the cache evicts it or gives it back under memory
+/// pressure.
 ///
 /// Prefer [`Image::file`](crate::Image::file) as the ergonomic constructor.
 #[derive(Debug, Clone)]
@@ -131,10 +114,10 @@ impl ImageProvider for FileImage {
     }
 
     /// Shares the cache's decoded image, or its load in flight, for this
-    /// path. Without a cache it fails with
-    /// [`ImageProviderError::ImageCacheUnavailable`] and reads nothing.
+    /// path. On a host that keeps no cache it reads and decodes for this
+    /// request alone, on the same lanes, and keeps nothing.
     fn resolve_async(&self, services: &ImageServices) -> Resolving {
-        load_through_cache(services, &ImageSource::file(&self.path))
+        services.load_or_decode_alone(&ImageSource::file(&self.path))
     }
 
     fn cached(&self, services: &ImageServices) -> Option<PixelImage> {

@@ -138,7 +138,53 @@ impl ImageServices {
         }
         services
     }
+
+    /// `source` loaded through the image cache on these lanes: the kept
+    /// image or the load in flight for an equal source, else a new load.
+    /// Without a cache it fails with
+    /// [`ImageProviderError::ImageCacheUnavailable`] and reads nothing.
+    #[cfg(feature = "images")]
+    pub(crate) fn load(&self, source: &flui_assets::ImageSource) -> Resolving {
+        let Some(cache) = self.image_cache() else {
+            let image = source.to_string();
+            return Box::pin(
+                async move { Err(ImageProviderError::ImageCacheUnavailable { image }) },
+            );
+        };
+        self.load_through(cache, source)
+    }
+
+    /// `source` loaded through the image cache, or, on a host that keeps
+    /// none, through a cache of its own with a budget of zero: the image
+    /// still shows, decoded again for each request.
+    #[cfg(feature = "images")]
+    pub(crate) fn load_or_decode_alone(&self, source: &flui_assets::ImageSource) -> Resolving {
+        if let Some(cache) = self.image_cache() {
+            return self.load_through(cache, source);
+        }
+        let alone =
+            flui_assets::ImageCache::new(flui_assets::ImageCacheConfig::default().budget(0));
+        self.load_through(&alone, source)
+    }
+
+    #[cfg(feature = "images")]
+    fn load_through(
+        &self,
+        cache: &flui_assets::ImageCache,
+        source: &flui_assets::ImageSource,
+    ) -> Resolving {
+        let load = cache.load(source, &self.load_services());
+        Box::pin(async move {
+            load.await
+                .map_err(|error| ImageProviderError::from_load_error(&error))
+        })
+    }
 }
+
+/// What [`ImageProvider::resolve_async`] answers.
+#[cfg(feature = "images")]
+pub(crate) type Resolving =
+    Pin<Box<dyn Future<Output = Result<PixelImage, ImageProviderError>> + Send + 'static>>;
 
 /// Describes how to obtain a decoded image, synchronously or asynchronously.
 ///
