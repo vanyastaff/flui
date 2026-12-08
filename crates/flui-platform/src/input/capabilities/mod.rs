@@ -55,14 +55,14 @@ use crate::input::regions::InputRegionKind;
 /// use flui_platform::input::capabilities::InputCapabilities;
 /// use flui_platform::input::capabilities::PointerKindSet;
 ///
-/// let wayland = InputCapabilities::builder()
+/// let capabilities = InputCapabilities::builder()
 ///     .pen(Availability::Native)
 ///     .precise_scroll(Availability::Native)
 ///     .present(PointerKindSet::MOUSE)
 ///     .build();
-/// assert_eq!(wayland.pen(), Availability::Native);
-/// assert!(!wayland.present().contains(PointerKindSet::PEN)); // implemented, none attached
-/// assert_eq!(wayland.outgoing_drag(), Availability::Unavailable);
+/// assert_eq!(capabilities.pen(), Availability::Native);
+/// assert!(!capabilities.present().contains(PointerKindSet::PEN)); // implemented, none attached
+/// assert_eq!(capabilities.outgoing_drag(), Availability::Unavailable); // not stated
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct InputCapabilities {

@@ -4,14 +4,15 @@
 use flui_platform::Availability;
 use flui_platform::input::regions::InputRegionKind;
 
-/// Each backend states what it implements, as the code stands; X11 has no
-/// pen, trackpad gestures or outgoing drags (ADR-0213 §1); input regions reach
-/// the OS on iOS, and on Android from API 29 (ADR-0217 §5); an Android
+/// Each backend states what it implements, as the code stands: input regions
+/// reach the OS on iOS, and on Android from API 29 (ADR-0217 §5); an Android
 /// touchpad's scroll and pinch arrive from API 34; Win32 starts OS drags
-/// through OLE and the web through HTML drags (ADR-0211); the web emulates
-/// trackpad pinch from Control-held wheel events unless the browser has
-/// WebKit gesture events. Columns: pen, precise scroll, trackpad
-/// gestures, input regions, outgoing drags.
+/// through OLE, X11 over XDND, Wayland through `wl_data_device` and the web
+/// through HTML drags (ADR-0211); X11's smooth scrolling has no phases and
+/// its gestures need XInput 2.4; Wayland's pen and gestures follow the
+/// compositor's globals; the web emulates trackpad pinch from Control-held
+/// wheel events unless the browser has WebKit gesture events. Columns: pen,
+/// precise scroll, trackpad gestures, input regions, outgoing drags.
 #[test]
 fn every_backend_states_its_availability() {
     use crate::input::availability::{self as table, AndroidInputApis};
@@ -78,6 +79,30 @@ fn every_backend_states_its_availability() {
             "web with gesture events",
             table::web(true),
             [Native, Unavailable, Native, Unavailable, Native],
+        ),
+        (
+            "x11 with XInput 2.4",
+            table::x11(true),
+            [Native, Unavailable, Native, Unavailable, Native],
+        ),
+        (
+            "x11 before XInput 2.4",
+            table::x11(false),
+            [Native, Unavailable, Unavailable, Unavailable, Native],
+        ),
+        (
+            "wayland with tablet and gestures",
+            table::wayland(table::WaylandInputGlobals {
+                tablet: true,
+                pointer_gestures: true,
+                pointer_gesture_hold: true,
+            }),
+            [Native, Native, Native, Unavailable, Native],
+        ),
+        (
+            "wayland with neither",
+            table::wayland(table::WaylandInputGlobals::default()),
+            [Unavailable, Native, Unavailable, Unavailable, Native],
         ),
     ];
     for (backend, capabilities, expected) in rows {

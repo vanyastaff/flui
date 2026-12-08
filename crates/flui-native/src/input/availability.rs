@@ -143,7 +143,8 @@ pub struct WaylandInputGlobals {
 /// `pointer-gestures`, its hold through that protocol's version 3, where the
 /// compositor has them (a compositor keeps the swipes it binds to its own
 /// gestures). No system gesture can
-/// be excluded, and no drag leaves the window yet (`wl_data_device`). A window
+/// be excluded. Every window starts OS drag sessions through `wl_data_device`
+/// (`start_drag`). A window
 /// whose application draws the title bar keeps the margins of its own frame,
 /// and the compositor moves and resizes it from its regions
 /// (`xdg_toplevel.move` and `resize`, ADR-0286 §11); no compositor draws
@@ -152,6 +153,7 @@ pub struct WaylandInputGlobals {
 pub const fn wayland(globals: WaylandInputGlobals) -> InputCapabilities {
     let mut builder = InputCapabilities::builder()
         .precise_scroll(Native)
+        .outgoing_drag(Native)
         .window_move(Native)
         .window_resize(Native);
     if globals.tablet {
@@ -191,11 +193,12 @@ pub const fn x11(gestures: bool) -> InputCapabilities {
     }
 }
 
-/// When an OS drag session can start on Win32, X11, AppKit and Android: the
+/// When an OS drag session can start on Win32, X11, Wayland and Android: the
 /// drag runs in its window and escalates when the pointer leaves
-/// it (ADR-0211 §2). Win32 starts them through OLE, X11 over XDND and Android
-/// through `startDragAndDrop` (ADR-0348); the other backends report outgoing
-/// drags `Unavailable` until their native session lands.
+/// it (ADR-0211 §2). Win32 starts them through OLE, X11 over XDND, Wayland
+/// through `wl_data_device` and Android
+/// through `startDragAndDrop` (ADR-0348); AppKit reports outgoing
+/// drags `Unavailable` until its native session lands.
 pub const DESKTOP_DRAG_START: flui_platform::transfer::drag::OsDragStart =
     flui_platform::transfer::drag::OsDragStart::OnLeavingWindow;
 
