@@ -1347,7 +1347,7 @@ order. `a_last_kept_soft_line_retains_native_justification` pins the policy that
 truncation without ellipsis does not turn a kept soft line into a hard or final
 line of the original paragraph.
 
-The dependency adapter confines Parley 0.11.1's public but doc-hidden line-width
+The dependency adapter confines Parley 0.13's public but doc-hidden line-width
 escape hatch. Upstream describes the separate alignment-width use while warning
 that the escape hatch has not been carefully evaluated; the behavioral controls
 pin the contract on which FLUI relies. This adds a line-break pass and makes no

@@ -400,7 +400,7 @@ separating from recording.
 
 ### 2. `parley_engine` alone, FLUI's own line breaking
 
-- Good, because the CR LF rule, alignment widths and the base direction would be FLUI's code, with
+- Good, because the CR LF rule and alignment widths would be FLUI's code, with
   no doc-hidden adapter.
 - Bad, because FLUI would own UAX #14 breaking, UAX #9 L1 reordering after breaking and the
   reshaping at line edges that Parley 0.14 just added, each a source of the cluster and caret
