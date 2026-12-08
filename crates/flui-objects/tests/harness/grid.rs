@@ -374,7 +374,7 @@ pub(super) fn harness_grid_sizes_a_content_track_to_its_widest_child() {
     }
 }
 
-pub(super) fn harness_grid_shares_a_spanning_childs_width_among_its_tracks() {
+pub(super) fn harness_grid_shares_the_width_of_a_spanning_child_among_its_tracks() {
     // Two content columns of 40 and 60 and a fixed one of 20, 10 apart. A 200-wide child over
     // the two content columns needs 90 more than their 110, and each takes 45 (85 and 105). A
     // 200-wide child over the second content column and the fixed one needs 65 more than their

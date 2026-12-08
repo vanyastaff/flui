@@ -16874,8 +16874,8 @@ fn family_grid() {
                 grid::harness_grid_sizes_a_content_track_to_its_widest_child,
             ),
             (
-                "grid_shares_a_spanning_childs_width_among_its_tracks",
-                grid::harness_grid_shares_a_spanning_childs_width_among_its_tracks,
+                "grid_shares_the_width_of_a_spanning_child_among_its_tracks",
+                grid::harness_grid_shares_the_width_of_a_spanning_child_among_its_tracks,
             ),
             (
                 "grid_sizes_rows_after_columns",

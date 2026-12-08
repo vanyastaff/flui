@@ -3888,7 +3888,7 @@ Decisions the spec left open, taken here:
 
 Tests: R21's nine rows as R21 names them (`harness_grid_shares_free_space_among_fraction_tracks`,
 `harness_grid_sizes_a_content_track_to_its_widest_child`,
-`harness_grid_shares_a_spanning_childs_width_among_its_tracks`,
+`harness_grid_shares_the_width_of_a_spanning_child_among_its_tracks`,
 `harness_grid_sizes_rows_after_columns`, `harness_grid_places_unplaced_children_in_row_order`,
 `harness_grid_refuses_overlapping_explicit_cells`, `harness_grid_intrinsics_match_its_layout`,
 `harness_grid_mirrors_its_columns_in_rtl`,
