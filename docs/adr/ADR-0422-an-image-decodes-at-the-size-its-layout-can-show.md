@@ -89,7 +89,7 @@ Option 3, with downscale b in premultiplied alpha.
    `RenderImage` a `DisplayDemand`, a cell the `Image`'s state owns. After a layout whose folded
    constraints (its own `width` and `height` folded in by the `BoxConstraints::tighten` its
    `compute_size` applies) differ from the cell's, the render object writes them and registers
-   the state's check with the `PostFrameHandle` the state acquired in `init_state` (a
+   the state's check with the `PostFrameHandle` the state acquired in `create_state` (a
    registration asks for no frame, ADR-0367). Nothing is scheduled from layout (the
    `RebuildHandle` rule, ADR-0078). The check runs after the frame, computes the size needed, and
    starts a load only when that size grows past the step shown; a resize that stays within a
@@ -97,7 +97,8 @@ Option 3, with downscale b in premultiplied alpha.
 2. **The request.** The check builds an `ImageRequest` from the cell's constraints in physical
    pixels at the device pixel ratio `build` read through `MediaQuery::device_pixel_ratio_of`
    (tracked, so a move to a screen of another ratio rebuilds and runs the check; the pipeline's
-   ratio where no `MediaQuery` is above), and from the placement of the current view (a
+   ratio where no `MediaQuery` is above, read at each check and not tracked; a ratio that is not
+   finite and positive reads as 1), and from the placement of the current view (a
    placement change repaints without a layout, so the cell does not carry it). Every first load
    waits for the first layout: one frame later than today, and one load where a request before
    layout could be clamped by the parent and load twice. `Image::full_resolution()` requests the
@@ -126,16 +127,20 @@ Option 3, with downscale b in premultiplied alpha.
 5. **The answer carries its ticket.** A load answers `DecodedImage { pixels, source_size }`, and
    the resolve transaction tags each request with the source generation it was made for. It
    publishes an answer of the current generation when nothing of that generation is shown yet, or
-   when the answer is larger on an axis than the pixels of that generation shown; an answer of an
-   older generation is dropped, as now, so a `gapless_playback` image shows the old source's
-   pixels only until the new source's first answer, whatever its size. A failed upgrade keeps the
-   pixels shown and records the step that failed: the state asks for that step again only after
-   the source changes or the `Image` remounts, so an offline resize starts no fetch per frame.
+   when the answer covers the pixels of that generation shown on both axes and exceeds them on one
+   (the cache keeps at least its entry's size, so a later answer of one source covers an earlier
+   one); an answer of an older generation is dropped, as now, so a `gapless_playback` image shows
+   the old source's pixels only until the new source's first answer, whatever its size. A failed
+   upgrade, or a provider that panics, keeps the pixels shown and records the step that failed:
+   the state asks for that step again only after the source changes or the `Image` remounts, so
+   an offline resize starts no fetch per frame. A first load in flight is kept while the size
+   needed stays within the step it asked for.
    `ImageCacheKey` stays the source alone.
 6. **The natural size is the source's.** `RenderImage` takes `source_size` apart from its pixels:
    its intrinsic size, `natural_size`, box and intrinsics read `source_size / scale`, and its
    paint maps the whole decoded image onto the rectangle the full source would fill, per axis, as
-   `ImagePlacement::paint` already maps logical size to decoded pixels. A layout whose
+   `ImagePlacement::paint` already maps logical size to decoded pixels; a nine-slice's `center`,
+   in source pixels, is scaled by the pixels' share of the source per axis. A layout whose
    constraints depend on the image's intrinsics (`IntrinsicHeight` above it) lays out first with
    the empty image's and upgrades once when the source size lands.
 7. **The downscale.** `flui_painting::paint::Image::decode_at(bytes, size_for)` decodes in full
