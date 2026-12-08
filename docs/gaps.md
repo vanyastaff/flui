@@ -968,11 +968,19 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 
 ### A leader watch reports a corner in device pixels beside a size in logical pixels
 
-> **Environments:** all · **Who it hurts:** `GeometryObserver` callbacks, which hear a change of the window's scale factor, for a child off the window's origin, once with an unchanged `ObservedGeometry` · **Parity:** none (layout has no row)
+> **Environments:** all · **Who it hurts:** `GeometryObserver` callbacks: a logical move that a change of the window's scale factor cancels in device pixels is never reported · **Parity:** none (layout has no row)
 
 - `LeaderGeometry` (`crates/flui-rendering/src/pipeline/owner/leader_watch.rs`) carries the leader's laid-out `size` in logical pixels and its `origin` in the coordinates of the scene's root, which are device pixels: on a window of two device pixels each, a box 50 logical pixels down reads an origin of 100. The watch compares both, so a scale-factor change that moves no box in logical pixels changes the origin of a box off the window's origin and queues a delivery; a box at the origin stays at (0, 0) and queues none.
-- `GeometryObserver` divides the origin by the pipeline's device pixel ratio when it reports (`crates/flui-widgets/src/observe/geometry.rs`); `a_geometry_observer_reports_a_scroll_that_moves_it` runs on such a window. The scale-factor case has no test: a scenario `Tester` fixes its window's scale factor before the mount and has no call that changes it, so only `HeadlessHost` could, and ADR-0400 makes that private.
-- The entry closes when `LeaderGeometry` states its origin in logical pixels (its fields change with the visibility observer's transform and clip, `docs/plans/specs/render-object-coverage/`), the observer reports it as it is, and a test changes the scale factor and sees no report.
+- `GeometryObserver` divides the origin by the pipeline's device pixel ratio when it reports (`crates/flui-widgets/src/observe/geometry.rs`) and compares that logical geometry with the one it last reported, so the delivery a scale-factor change queues for a stationary child runs no callback. `a_geometry_observer_reports_a_scroll_that_moves_it` runs on a window of two device pixels. The scale-factor path has no test: a scenario `Tester` fixes its window's scale factor before the mount and has no call that changes it, so only `HeadlessHost` could, and ADR-0400 makes that private.
+- The reverse case is lost: a child at x = 20 at scale 1 that moves to x = 10 as the scale becomes 2 keeps its device x of 20, so the watch compares equal and queues nothing, and the observer hears a logical move it never learns of. Only the watch can see it.
+- The entry closes when `LeaderGeometry` states its origin in logical pixels (its fields change with the visibility observer's transform and clip, `docs/plans/specs/render-object-coverage/`), the observer reports it as it is, and a test changes the scale factor and sees the move reported and a stationary child not.
+
+### A leader watch coalesces an offstage round trip that a deferred delivery spans
+
+> **Environments:** all · **Who it hurts:** `GeometryObserver` callbacks after a post-frame callback panicked: a child that leaves the scene and returns at its former place before the next frame is not reported on its return · **Parity:** none (layout has no row)
+
+- The watch (`crates/flui-rendering/src/pipeline/owner/leader_watch.rs`) queues one delivery and compares each applied scene with the one before it. When an earlier post-frame callback panics, the delivery that follows waits for the next frame; if the child left the scene and came back at its former place meanwhile, the watch reads the same geometry on both sides, the observer's `reported` never saw the `None` of the removal, and the return is suppressed although an offstage round trip otherwise reports.
+- The observer cannot see a removal the watch coalesced. The entry closes when the watch delivers each transition, or the delivery carries the sequence of scenes it spans, so the observer clears its last report on the removal.
 
 ### The notification transport has no production listener or sender
 

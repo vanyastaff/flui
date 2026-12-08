@@ -3119,13 +3119,15 @@ Decisions the spec left open, taken here:
 
 - The corner is reported in logical pixels. The watch reads it in the scene root's device
   pixels, so the observer divides by the pipeline's device pixel ratio when it reports. A
-  scale-factor change is therefore heard once with an unchanged `ObservedGeometry`; the
-  documentation says so, and `docs/gaps.md` records it ("A leader watch reports a corner in
-  device pixels beside a size in logical pixels"), untested because a scenario `Tester` cannot change a
-  window's scale factor.
+  scale-factor change queues a delivery for a stationary child, which the observer filters by
+  comparing the logical geometry with the last report and runs no callback for; a logical move
+  that a scale change cancels in device pixels is not seen. `docs/gaps.md` records both ("A
+  leader watch reports a corner in device pixels beside a size in logical pixels"), and the
+  scale-factor path is untested because a scenario `Tester` cannot change a window's scale
+  factor.
 - The first frame that paints the child reports, unlike Flutter's `SizeChangedLayoutNotifier`,
   which skips the first size. A child taken offstage is not reported while it is out, and
-  painted again it reports even at the place it left. A hidden window draws no frame and keeps
+  painted again it reports even at the place it left, except across a deferred delivery that coalesced the round trip (`docs/gaps.md`). A hidden window draws no frame and keeps
   its scene, so the last report stands and the window's return reports only what changed
   meanwhile.
 - A callback that panics stops that frame's post-frame lane: the reports queued after it run in

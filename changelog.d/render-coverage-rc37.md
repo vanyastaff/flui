@@ -8,4 +8,5 @@
   panics is contained and the observer reports its next change; a report the panic put off
   runs nothing when the child is back where it was last reported. A child taken offstage is not
   reported until it is painted again, and a window shown again after it was hidden reports only
-  what changed meanwhile.
+  what changed meanwhile. A change of the window's scale factor that leaves the child's logical
+  geometry as it was runs no callback.

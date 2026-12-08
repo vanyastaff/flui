@@ -473,11 +473,15 @@ in its boundary").
 
 ### An observer keeps the geometry it last reported
 
-**Choice:** the record a report reads (`Observation`) keeps the `LeaderGeometry` its last
-report carried, `None` before the first and after a report that found the leader out of
-the scene. A delivery reads the watch when it runs and reports nothing when the value
-equals the kept one; the kept value is set before the callback runs, so a change the
-callback panicked on is not delivered again.
+**Choice:** the record a report reads (`Observation`) keeps the `ObservedGeometry` its last
+report carried, in logical pixels, `None` before the first and after a report that found the
+leader out of the scene. A delivery reads the watch when it runs, converts it with the
+pipeline's scale at that moment and reports nothing when the logical value equals the kept
+one, so the delivery a change of scale factor queues for a stationary child runs no
+callback; the kept value is set before the callback runs, so a change the callback
+panicked on is not delivered again. An offstage round trip that a deferred delivery
+spans is coalesced by the watch and not reported (`docs/gaps.md`, "A leader watch
+coalesces an offstage round trip that a deferred delivery spans").
 
 **Why:** the watch compares each applied scene with the one before it, not with what a
 listener heard. A delivery that a panic in the post-frame lane puts off to the next frame
