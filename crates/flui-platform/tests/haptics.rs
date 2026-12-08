@@ -69,6 +69,24 @@ fn out_of_range_values() {
             Err(HapticPatternError::OutOfRange),
             "sharpness {value}"
         );
+        // A control point is checked like a transient: its intensity, then
+        // its sharpness.
+        assert_eq!(
+            built(
+                HapticPattern::builder()
+                    .continuous(ms(0), [(ms(40), value, 0.5), (ms(90), 0.0, 0.5)])
+            ),
+            Err(HapticPatternError::OutOfRange),
+            "control point intensity {value}"
+        );
+        assert_eq!(
+            built(
+                HapticPattern::builder()
+                    .continuous(ms(0), [(ms(40), 0.5, value), (ms(90), 0.0, 0.5)])
+            ),
+            Err(HapticPatternError::OutOfRange),
+            "control point sharpness {value}"
+        );
     }
 }
 
