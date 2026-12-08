@@ -1441,14 +1441,14 @@ impl flui_interaction::gesture::GestureArenaMember for VerdictMember {
     fn reject_gesture(&self, _: flui_interaction::gesture::GestureContest) {}
 }
 
-/// One dispatch whose handler (`on_pointer_down`) and whose flush (a deferred
-/// arena verdict) panic as the row says: the flush runs after a handler panic,
-/// and the first panic of the two is the one the dispatch raises.
+/// One dispatch whose handler (`on_pointer_down`) and whose deferred arena
+/// verdict panic as the row says: the first panic of the two is the one the
+/// dispatch raises, and a verdict's panic alone is raised too.
 ///
-/// Fails against a dispatch that skips the flush after a handler panic, that
-/// swallows a flush panic, or that resumes the later panic of two.
+/// The UI runtime drains deferred verdicts itself, after a handler panic
+/// included, so these rows do not tell the host's own flush from none.
 #[test]
-fn a_dispatch_runs_its_flush_and_raises_the_first_panic() {
+fn a_dispatch_raises_the_first_of_its_handler_and_verdict_panics() {
     use flui_foundation::geometry::Offset;
     use flui_interaction::{events::PointerKind, ids::PointerId, testing::input::pointer_down};
     use flui_platform::PlatformInput;
