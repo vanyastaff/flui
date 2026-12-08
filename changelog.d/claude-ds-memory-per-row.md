@@ -3,9 +3,9 @@
 - **`flui-material`**: a determinate `LinearProgressIndicator` makes no animation controller,
   curves or bar tracks until it first turns indeterminate, so a table that shows one per row keeps
   about 3.9 kB less per row.
-- **`flui-painting`**: a `TextPainter` holds the buffers it keeps for its next layout behind a
-  pointer made at its first invalidation; a painter laid out once takes about 620 bytes less, and
-  every `RenderParagraph` with it.
+- **`flui-painting`**: a `TextPainter` holds room for one layout: an invalidation leaves the layout
+  in place as stale for the next one to reshape into, where its buffers used to move into a second
+  inline slot. A painter takes about 620 bytes less, and every `RenderParagraph` with it.
 
 ### Fixed
 

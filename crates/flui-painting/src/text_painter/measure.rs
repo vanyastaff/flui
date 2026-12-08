@@ -5,7 +5,7 @@ use crate::typography::{InlineSpan, TextStyle};
 use flui_foundation::TextDirection;
 use flui_foundation::geometry::Size;
 
-use super::{LayoutMetrics, TextBaseline, TextLayoutCache, TextPainter};
+use super::{LayoutMetrics, LayoutSlot, TextBaseline, TextLayoutCache, TextPainter};
 use crate::text_layout::{FontsKey, TextContext, TextLayoutError, TextLayoutResult};
 
 impl TextPainter {
@@ -44,12 +44,8 @@ impl TextPainter {
         sizing: super::TextSizing,
     ) -> Result<(), TextLayoutError> {
         let fonts = Self::font_key(text_ctx);
-        if let Some(spare) = &mut self.spare_layout {
-            // The box stays for the next invalidation; what it held moves on.
-            text_ctx.recycle(std::mem::replace(
-                &mut **spare,
-                crate::parley_text::ParagraphLayout::vacant(),
-            ));
+        if let Some(stale) = self.layout_cache.take_stale() {
+            text_ctx.recycle(stale);
         }
 
         // One layout measures and paints: the paragraph the display list
@@ -79,7 +75,7 @@ impl TextPainter {
             None => self.intrinsic_widths(text_ctx, &resolved)?,
         };
 
-        self.layout_cache = Some(TextLayoutCache {
+        self.layout_cache = LayoutSlot::Current(TextLayoutCache {
             fonts,
             sizing,
             answers: resolved.answers,
@@ -274,7 +270,7 @@ impl TextPainter {
     )]
     pub fn size(&self) -> Size<f64> {
         self.layout_cache
-            .as_ref()
+            .current()
             .expect("layout() must be called before accessing size")
             .size
     }
@@ -304,7 +300,7 @@ impl TextPainter {
     pub fn compute_distance_to_actual_baseline(&self, baseline: TextBaseline) -> f64 {
         let cache = self
             .layout_cache
-            .as_ref()
+            .current()
             .expect("layout() must be called before accessing baseline");
 
         match baseline {
@@ -325,7 +321,7 @@ impl TextPainter {
     )]
     pub fn did_exceed_max_lines(&self) -> bool {
         self.layout_cache
-            .as_ref()
+            .current()
             .expect("layout() must be called before accessing did_exceed_max_lines")
             .did_exceed_max_lines
     }
