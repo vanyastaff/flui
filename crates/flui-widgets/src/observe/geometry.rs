@@ -183,42 +183,49 @@ impl Observation {
     }
 }
 
+impl Observing {
+    /// Takes a watch on `link` and listens to it, or `None` where `ctx` has
+    /// no pipeline or no post-frame lane to report through.
+    fn start(
+        link: LayerLink,
+        ctx: &dyn LifecycleContext,
+        on_change: &ValueCallback<ObservedGeometry>,
+    ) -> Option<Self> {
+        let (Some(pipeline), Some(lane)) = (ctx.pipeline_owner(), ctx.post_frame_handle()) else {
+            tracing::warn!(
+                "GeometryObserver: the element has no pipeline or post-frame lane; \
+                 its child's geometry is not reported"
+            );
+            return None;
+        };
+        let observation = Rc::new(Observation {
+            watch: pipeline.watch_leader(link, lane),
+            pipeline,
+            writer: ctx.writer_source(),
+            on_change: RefCell::new(Rc::clone(on_change)),
+        });
+        let target: Weak<Observation> = Rc::downgrade(&observation);
+        let listening = observation.watch.listen(Rc::new(move || {
+            if let Some(observation) = target.upgrade() {
+                observation.report();
+            }
+        }));
+        Some(Self {
+            _listening: listening,
+            observation,
+        })
+    }
+}
+
 impl StatefulView for GeometryObserver {
     type State = GeometryObserverState;
 
     fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
         let link = LayerLink::new();
-        let observing = match (ctx.pipeline_owner(), ctx.post_frame_handle()) {
-            (Some(pipeline), Some(lane)) => {
-                let observation = Rc::new(Observation {
-                    watch: pipeline.watch_leader(link, lane),
-                    pipeline,
-                    writer: ctx.writer_source(),
-                    on_change: RefCell::new(Rc::clone(&self.on_change)),
-                });
-                let target: Weak<Observation> = Rc::downgrade(&observation);
-                let listening = observation.watch.listen(Rc::new(move || {
-                    if let Some(observation) = target.upgrade() {
-                        observation.report();
-                    }
-                }));
-                Some(Observing {
-                    _listening: listening,
-                    observation,
-                })
-            }
-            _ => {
-                tracing::warn!(
-                    "GeometryObserver: the element has no pipeline or post-frame lane; \
-                     its child's geometry is not reported"
-                );
-                None
-            }
-        };
         GeometryObserverState {
             link,
             child: self.child.clone(),
-            observing,
+            observing: Observing::start(link, ctx, &self.on_change),
         }
     }
 }

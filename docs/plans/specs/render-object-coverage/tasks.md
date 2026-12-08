@@ -110,7 +110,7 @@
 | RC34 | `RenderFirstThatFits`, `FirstThatFits` | R24 | `flui-objects`, `flui-widgets` | RC43 | | done |
 | RC35 | The leading-run rule; `RenderWrap` with `max_runs`, an indicator and a keyed reserve; a stateful `Wrap` that relabels it on the split's wake | R22 | `flui-objects`, `flui-widgets` | RC43 | | done |
 | RC36 | The `tracks` module; `TableColumnWidth` becomes `TrackSize` in every crate and package; `RenderTable` moves onto it | R21 | `flui-objects`, `flui-widgets`, `flui-sdk`, `flui-material` | — | | not started |
-| RC37 | `GeometryObserver`, a leader watch around its child | R19 | `flui-widgets` | — | | not started |
+| RC37 | `GeometryObserver`, a leader watch around its child | R19 | `flui-widgets` | — | | in review |
 | RC44 | `LeaderGeometry` reports the leader chain's transform and clip; `VisibilityObserver` with thresholds and a margin | R19 | `flui-rendering`, `flui-layer`, `flui-widgets` | RC37 | yes | not started |
 | RC38 | Sticky rows in `RenderSliverList` and `RenderSliverVariedExtentList`; the lazy element's one set kept outside the band | R20 | `flui-objects`, `flui-view`, `flui-widgets` | RC8, RC43 | | not started |
 | RC39 | `ItemEffect` on the four lazy slivers | R25 | `flui-objects`, `flui-view`, `flui-widgets` | RC31, RC38 | | not started |
@@ -3096,3 +3096,98 @@ written for a non-zero correction on an unshown list landed where the estimate's
 them, so none gives an expected value; the arm stays, with its comment, untested. The
 `Changing` half of the arm is not reachable: a walk runs only once its layout settled any
 change.
+
+### RC37
+
+Built: `GeometryObserver`, `ObservedGeometry` and `GeometryObserverState` in the new module
+`crates/flui-widgets/src/observe/` (`geometry.rs`, and `leader.rs` with the private
+`ObservedLeader`, a `RenderLeaderLayer` under the observer's own `LayerLink`), exported from
+`flui_widgets` and the observer from its prelude. The state mints the link and, in
+`create_state`, takes `PipelineCell::watch_leader` on it with the element's post-frame lane. It
+owns the watch and the listener's `Subscription` in one `Option`, dropped with the state; the
+listener holds a `Weak` to the record that keeps the latest callback, and delivers through
+`commit` and `WriterSource::write`, so the callback receives an `EventContext` and writes
+signals. The observer keeps no copy of the last geometry: the pipeline owner's comparison of
+each watch with each applied scene is the one source of "changed". The crate's `ARCHITECTURE.md`
+states the shape ("An observer is a watch on a leader it places"), and the gallery page
+`examples/gallery/src/pages/widgets/layout/geometry_observer.rs` shows a scrolled row and a
+scaled box reporting.
+
+Decisions the spec left open, taken here:
+
+- The corner is reported in logical pixels. The watch reads it in the scene root's device
+  pixels, so the observer divides by the pipeline's device pixel ratio when it reports. A
+  scale-factor change is therefore heard once with an unchanged `ObservedGeometry`; the
+  documentation says so, and `docs/gaps.md` records it ("A leader watch reports a corner in
+  device pixels beside a size in logical pixels"), untested because `Tester` cannot change a
+  window's scale factor.
+- The first frame that paints the child reports, unlike Flutter's `SizeChangedLayoutNotifier`,
+  which skips the first size. A child that is not painted (offstage, a hidden presentation) is
+  not reported and the last report stands; shown again, it reports even at the place it left.
+- A callback that panics stops that frame's post-frame lane: the reports queued after it run in
+  the next frame, which the lane asks for, and the change it panicked on is not delivered again.
+  R19 asks only for containment and later reports, and the lane's behaviour is `flui-rendering`'s.
+- No `dispose` hook: the watch and the subscription drop with the state. A `dispose` that
+  cleared the field was a hand mutation no test could catch (below), since the state's drop
+  follows it in the same unmount.
+- An element with no pipeline or no post-frame lane logs a `tracing` warning and reports
+  nothing. No `Tester` window reaches that branch.
+- The perf scenario holds each window with `Baselines::hold_measured`, not `hold_scaling`: the
+  frozen watch pass allocates per live watch on every applied scene, so the heap grows with the
+  observers. The scene work equals that of plain rows. `docs/gaps.md` records the cost ("A leader
+  watch costs every applied scene a pass over every live watch"), which closes on `hold_scaling`
+  at an empty heap.
+- Pitfalls checked (design-beyond W19): Compose's `onGloballyPositioned` runs when the position
+  "may have changed", and its newer `registerOnGlobalLayoutListener` throttles and debounces;
+  the observer reports a change alone. flutter/flutter#95974 and #96959 (a leader that moves to
+  another render object within a frame), seen as search results only, are pinned by the
+  global-key move of `a_geometry_observer_reports_where_its_moved_or_shown_subtree_lands`.
+
+Tests: the module `crates/flui-widgets/tests/geometry_observer.rs` of `widgets_it`:
+`a_geometry_observer_reports_a_size_change_once`,
+`a_geometry_observer_reports_a_scroll_that_moves_it` (a `CustomScrollView` under a
+`Transform::translate` on a window of two device pixels each, the corner in logical pixels),
+`a_geometry_observer_reports_nothing_when_nothing_changed`,
+`an_observer_whose_subtree_does_not_move_runs_nothing_in_a_frame` (an `AnimatedOpacity` beside
+it at full motion, five frames or more that each apply a scene),
+`a_rebuilt_observer_calls_its_new_callback`,
+`an_observer_that_changes_nothing_requests_no_frame` (one frame after a resize for a quiet
+callback, two for one that writes a signal),
+`an_observer_callback_that_resizes_its_subtree_settles` (reports 60, 20, 40, 60 over three
+frames, then none), `a_panicking_observer_leaves_the_others_reporting`,
+`an_observer_that_panicked_reports_its_next_change`, `a_disposed_observer_runs_no_callback`
+(removed in the frame that would have moved it, its captures released) and
+`a_geometry_observer_reports_where_its_moved_or_shown_subtree_lands` (a global-key move and an
+offstage round trip). `perf_observers_under_a_spinner_report_nothing_while_nothing_moves`
+(`crates/flui-widgets/tests/perf.rs`, baselines `spinner_over_100_observed_rows.toml` and
+`spinner_over_300_observed_rows.toml`): 30 spinner frames over 100 and 300 observed rows, each
+observer reports once, the scene counters equal those over plain rows, and plain rows ask the
+heap for nothing. The tests RC44 names are left to RC44.
+
+Checks: `cargo fmt --all`; `cargo clippy --locked -p flui-widgets -p flui-gallery --all-targets
+-- -D warnings` and `cargo clippy --locked -p flui --no-default-features --test facade_it -- -D
+warnings`: clean. `cargo test --locked --no-fail-fast -p flui-widgets`: 35 unit, 2 `image`, 1
+`nested_scroll_ui`, 31 perf, 1 routable, 320 `widgets_it` and 75 and 3 doc tests passed.
+`cargo test --locked -p flui-gallery`: 22 passed, `every_catalog_export_is_shown_or_classified`
+and `every_page_opens_at_its_route_and_settles` among them. FACADE_RESULT
+`tools/prose-check.sh` against the merge base prints nothing. Heli, nextest and cargo-gamma are
+not installed in this session, so the mutations were made by hand.
+
+Mutations, each run against the module's eleven tests: the corner left in device pixels, and
+its `y` alone left so, caught by the scroll test; the callback never called and the report
+never made, caught by all eleven; the rebuilt view's child kept and its callback kept, caught
+by `a_rebuilt_observer_calls_its_new_callback`; the leader created under a fresh link and
+`update_render_object` never setting the link, applied together, caught by all eleven.
+Equivalent: each of those two alone, since the element runs `update_render_object` after
+`create_render_object` on the first build, so either line alone places the leader under the
+observer's link; and the `None` branch of `report` made to deliver, which `LeaderGeometry`'s
+`#[non_exhaustive]` keeps from compiling and the offstage case pins. A `dispose` that cleared
+the watch survived and was removed. The no-pipeline branch is not reachable from `Tester`.
+
+Files outside the task's list: `crates/flui-widgets/src/lib.rs` (the module, exports and
+prelude), `crates/flui-widgets/tests/main.rs` (the module), `crates/flui-widgets/tests/perf.rs`
+and `tests/perf/baseline.rs` with the two baselines, `crates/flui-widgets/ARCHITECTURE.md`, the
+gallery page and `examples/gallery/coverage.toml` (`GeometryObserverState` and
+`ObservedGeometry` under `support`), `changelog.d/render-coverage-rc37.md`, `docs/gaps.md` (two
+entries, and the notification transport entry's "Who it hurts"), and R19, W19 and the
+"Unverified" leader bullet of this spec.

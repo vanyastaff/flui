@@ -579,7 +579,7 @@ fn a_geometry_observer_reports_where_its_moved_or_shown_subtree_lands() {
     let reports = Reports::default();
     let key = GlobalKey::<HeldState>::new();
     let held = Held {
-        key: key.clone(),
+        key,
         observer: GeometryObserver::new(recording(&reports), SizedBox::new(20.0, 20.0)),
     };
     let view = |right: bool, offstage: bool| {
