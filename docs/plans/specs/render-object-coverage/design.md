@@ -616,9 +616,10 @@ for its last run. The rule moves to a private module both call; the two objects 
 
 *Users: W21; `RenderTable` today.*
 
-`TableColumnWidth` (`crates/flui-objects/src/layout/table_column.rs`) has six forms: fixed,
-flex, intrinsic, fraction, and the maximum and minimum of two. A grid's tracks are the same
-problem on two axes. A `tracks` module resolves both ([design-beyond.md](design-beyond.md), W21).
+`TrackSize` (`crates/flui-objects/src/layout/tracks.rs`) has six forms: fixed, flex,
+intrinsic, fraction, and the maximum and minimum of two, and the module's `resolve` sizes a
+table's columns. A grid's tracks are the same problem on two axes, which the same module
+resolves ([design-beyond.md](design-beyond.md), W21).
 
 ### A value a frame decided reaches a widget on a change
 
@@ -826,7 +827,7 @@ so a different answer can be given per item.
     and a different concept (if that reads badly the new one is `PopupPlacement`).
 12. **Is `Virtualizer::splice` a defect fix the freeze admits?** Recommended: yes. ADR-0003
     decided "`O(log n)` insert/delete", the module documentation of
-    `crates/flui-rendering/src/virtualization/mod.rs` said a mid-list insert or delete went
+    `crates/flui-rendering/src/virtualization.rs` said a mid-list insert or delete went
     through `set_count`, and `set_count` appends or truncates only: code and a document that
     disagreed with an accepted ADR. The fix is RC42 and it blocks the tree (W9). Alternative: the
     tree waits for the freeze to lift. There is no ungated form: without the splice a toggle
@@ -942,10 +943,6 @@ What is still unknown, and what would settle each. Nothing below is built on unr
   needs; no code begins one contact on two owners today, and the function is private to
   `scroll_owner.rs`. The first step of the two-axis widget's task adds the entry that begins
   both and its two tests.
-- **A parent-data type outside `flui-rendering` (W21).** `ParentData` is a public trait and
-  `position_child` stores the offset, so `GridParentData` should be definable in
-  `flui-objects`; every such type on `main` is in `flui-rendering`. The grid task's first step
-  defines it and mounts one child. If it fails, the type is a one-file gated addition.
 - **The engine cost of an isolated group (W26).** What an offscreen group costs in the
   retained scene, and whether damage tracking can patch a blend-mode change without redrawing
   the group. The ADR measures it with the perf scenarios of ADR-0396.

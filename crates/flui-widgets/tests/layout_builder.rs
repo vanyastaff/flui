@@ -13,7 +13,6 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::sync::Arc;
 
 use crate::common::boxes_under_fixture;
 use flui_foundation::geometry::Size;
@@ -21,7 +20,6 @@ use flui_objects::RenderLayoutBuilder;
 use flui_rendering::constraints::BoxConstraints;
 use flui_testing::fixture::Constrain;
 use flui_testing::scenario::Tester;
-use parking_lot::Mutex;
 
 // Exercise the public prelude import path: if `LayoutBuilder` were not exported
 // from `flui_widgets::prelude`, this file would not compile.
@@ -32,10 +30,10 @@ use flui_widgets::{ConstrainedBox, CustomMultiChildLayout, LayoutId, Padding, Si
 
 /// A builder that records the constraints it was handed.
 fn recorder(
-    log: Arc<Mutex<Vec<BoxConstraints>>>,
-) -> impl Fn(&dyn BuildContext, BoxConstraints) -> SizedBox + Send + Sync + 'static {
+    log: Rc<RefCell<Vec<BoxConstraints>>>,
+) -> impl Fn(&dyn BuildContext, BoxConstraints) -> SizedBox + 'static {
     move |_ctx, constraints| {
-        log.lock().push(constraints);
+        log.borrow_mut().push(constraints);
         SizedBox::new(constraints.max_width / 2.0, constraints.max_height / 2.0)
     }
 }
@@ -47,18 +45,18 @@ fn recorder(
 /// discriminates: under tight constraints the child would be stretched to fill
 /// and the assertion would hold for the wrong reason.
 pub(crate) fn layout_builder_constraint_change_rebuilds_in_the_same_frame() {
-    let log = Arc::new(Mutex::new(Vec::new()));
+    let log = Rc::new(RefCell::new(Vec::new()));
 
     let bounds = |w: f64, h: f64| BoxConstraints::new(0.0, w, 0.0, h);
 
     let view = |width: f64, height: f64| {
         Constrain::loose(Size::new(400.0, 400.0)).child(
             ConstrainedBox::new(bounds(width, height))
-                .child(LayoutBuilder::new(recorder(Arc::clone(&log)))),
+                .child(LayoutBuilder::new(recorder(Rc::clone(&log)))),
         )
     };
     let mut t = Tester::mount(view(200.0, 100.0));
-    assert_eq!(log.lock().len(), 1);
+    assert_eq!(log.borrow().len(), 1);
     assert_eq!(
         builder_size(&mut t),
         Size::new(100.0, 50.0),
@@ -68,7 +66,7 @@ pub(crate) fn layout_builder_constraint_change_rebuilds_in_the_same_frame() {
     // A new root imposes different constraints on the same LayoutBuilder.
     t.replace_root(view(80.0, 60.0));
 
-    let seen = log.lock().clone();
+    let seen = log.borrow().clone();
     assert_eq!(
         seen.last().copied(),
         Some(bounds(80.0, 60.0)),

@@ -5,7 +5,6 @@
 use std::cell::RefCell;
 use std::num::NonZeroU64;
 use std::rc::Rc;
-use std::sync::Arc;
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
@@ -34,7 +33,7 @@ const LINK: TransferActions = TransferActions::LINK;
 /// and what that window saw.
 struct Desktop {
     dnd: HeadlessDragAndDrop,
-    transfer: Arc<dyn DragTransport>,
+    transfer: Rc<dyn DragTransport>,
     window: Rc<dyn HostWindow>,
     seen: Rc<RefCell<Vec<DragDropEvent>>>,
     _owner: flui_native::OwnerPlatform,
@@ -43,7 +42,6 @@ struct Desktop {
 fn desktop(accept: Option<TransferActions>) -> Desktop {
     let platform = HeadlessPlatform::new().with_os_drag(OsDragStart::OnLeavingWindow);
     let dnd = platform.drag_and_drop();
-    let transfer = platform.data_transfer();
     let saved = Rc::new(RefCell::new(None));
     let installed = Rc::clone(&saved);
     Box::new(platform)
@@ -53,6 +51,7 @@ fn desktop(accept: Option<TransferActions>) -> Desktop {
         }))
         .expect("headless owner");
     let owner: flui_native::OwnerPlatform = saved.borrow_mut().take().expect("started owner");
+    let transfer = owner.data_transfer();
     let handler = flui_testing::window_handler::RecordingWindowHandler::new();
     let window = owner
         .open_window(WindowOptions::default(), handler.clone())
@@ -60,7 +59,7 @@ fn desktop(accept: Option<TransferActions>) -> Desktop {
         .try_ready()
         .expect("ready");
     let seen = Rc::new(RefCell::new(Vec::new()));
-    let (target, answering) = (Rc::clone(&seen), Arc::clone(&transfer));
+    let (target, answering) = (Rc::clone(&seen), Rc::clone(&transfer));
     handler.react_to_input(move |input| {
         if let PlatformInput::DragDrop(event) = input {
             let hovered = match &event {

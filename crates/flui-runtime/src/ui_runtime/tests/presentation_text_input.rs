@@ -6,11 +6,11 @@ use super::*;
 /// A concrete headless recorder and the same value viewed through the
 /// platform capability supplied to the presentation.
 fn headless_text_input() -> (
-    Arc<flui_native::testing::FakeTextInput>,
-    Arc<dyn flui_platform::PlatformTextInput>,
+    Rc<flui_native::testing::FakeTextInput>,
+    Rc<dyn flui_platform::PlatformTextInput>,
 ) {
-    let fake = Arc::new(flui_native::testing::FakeTextInput::new());
-    let capability: Arc<dyn flui_platform::PlatformTextInput> = fake.clone();
+    let fake = Rc::new(flui_native::testing::FakeTextInput::new());
+    let capability: Rc<dyn flui_platform::PlatformTextInput> = fake.clone();
     (fake, capability)
 }
 
@@ -456,7 +456,10 @@ pub(crate) fn a_press_outside_the_field_commits_the_composition_before_its_handl
 }
 
 /// A payload that logs its name when it is destroyed.
-struct NamedPayload(&'static str, Arc<parking_lot::Mutex<Vec<&'static str>>>);
+struct NamedPayload(
+    &'static str,
+    Arc<flui_foundation::sync::CrossThreadMutex<Vec<&'static str>>>,
+);
 
 impl Drop for NamedPayload {
     fn drop(&mut self) {
@@ -480,7 +483,7 @@ pub(crate) fn a_pump_whose_owed_anchor_and_frame_both_fail_resumes_the_anchors_f
         Ok(LockOutcome::Deferred)
     );
     drop(blocked);
-    let destroyed: Arc<parking_lot::Mutex<Vec<&'static str>>> = Arc::default();
+    let destroyed: Arc<flui_foundation::sync::CrossThreadMutex<Vec<&'static str>>> = Arc::default();
     let log = Arc::clone(&destroyed);
     ui_runtime
         .scheduler()

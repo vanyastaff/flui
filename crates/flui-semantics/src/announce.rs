@@ -10,11 +10,12 @@
 //! holds.
 //!
 //! An accepted message is queued before the frame is requested, and leaves
-//! the queue only once an update carrying it is delivered: a failed delivery,
+//! the queue once an update carrying it is delivered, or when the full queue
+//! drops it for a later one ([`Announcer::MAX_PENDING`]): a failed delivery,
 //! or a frame request that does not lead to a frame, leaves it for the next
 //! one.
 
-use parking_lot::{Mutex, MutexGuard};
+use flui_foundation::sync::{CrossThreadMutex, CrossThreadMutexGuard};
 use std::collections::VecDeque;
 use std::sync::{Arc, Weak};
 
@@ -32,13 +33,30 @@ const REPEAT_MARK: char = '\u{200B}';
 /// What one urgency's node shows and what waits to replace it.
 #[derive(Debug, Default)]
 struct Channel {
-    /// Accepted, undelivered messages, oldest first.
-    pending: Vec<String>,
+    /// Accepted, undelivered messages, oldest first, each with the number it
+    /// was accepted under: at most [`Announcer::MAX_PENDING`], the oldest
+    /// dropped to make room.
+    pending: VecDeque<(u64, Arc<str>)>,
+    /// The number the next accepted message takes.
+    next_seq: u64,
     /// The value the node was last delivered with.
     shown: String,
 }
 
 impl Channel {
+    /// Accepts `message`, dropping the oldest pending one when the channel
+    /// is full ([`Announcer::MAX_PENDING`]); `true` when one was dropped.
+    fn push(&mut self, message: &str) -> bool {
+        let full = self.pending.len() == Announcer::MAX_PENDING;
+        if full {
+            self.pending.pop_front();
+        }
+        // A `u64` taken one per accepted message does not reach its end.
+        self.pending.push_back((self.next_seq, Arc::from(message)));
+        self.next_seq += 1;
+        full
+    }
+
     /// The value the node shows once the pending messages, and `extra` after
     /// them, are delivered: one line per message, marked when it repeats what
     /// the node shows.
@@ -46,13 +64,16 @@ impl Channel {
         if self.pending.is_empty() && extra.is_none() {
             return None;
         }
-        let joined = self
+        let mut joined = self
             .pending
             .iter()
-            .map(String::as_str)
+            .map(|(_, message)| &**message)
             .chain(extra)
             .collect::<Vec<&str>>()
             .join("\n");
+        // A message may end in the mark itself; trimmed, the value alternates
+        // against what the node shows for every message, so it always changes.
+        joined.truncate(joined.trim_end_matches(REPEAT_MARK).len());
         let shown = self.shown.trim_end_matches(REPEAT_MARK);
         Some(if joined == shown && !self.shown.ends_with(REPEAT_MARK) {
             let mut marked = joined;
@@ -140,11 +161,35 @@ pub(crate) struct PreparedAnnouncements {
     pub(crate) polite: String,
     /// The assertive node's value.
     pub(crate) assertive: String,
-    consumed: [usize; 2],
+    /// Per urgency, polite first: the messages the value carries, which are
+    /// journaled once it is delivered, and the number below which every
+    /// accepted message is in it. A message the full queue dropped while the
+    /// update was out was still spoken, so it is journaled from here.
+    consumed: [Consumed; 2],
     /// A polite message this publication alone carries, after the queued
     /// ones: it is journaled once delivered and never queued, so an attempt
     /// that fails leaves nothing to speak on the next one.
     transient: Option<String>,
+}
+
+/// One urgency's share of a [`PreparedAnnouncements`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Consumed {
+    messages: Vec<Arc<str>>,
+    below: u64,
+}
+
+impl Consumed {
+    fn of(channel: &Channel) -> Self {
+        Self {
+            messages: channel
+                .pending
+                .iter()
+                .map(|(_, message)| Arc::clone(message))
+                .collect(),
+            below: channel.next_seq,
+        }
+    }
 }
 
 /// A presentation's announcement queue and the identities of its two
@@ -156,7 +201,10 @@ pub(crate) struct PreparedAnnouncements {
 /// ([`SemanticsOwner::set_announcements`](crate::SemanticsOwner::set_announcements)).
 #[derive(Debug, Clone)]
 pub struct Announcements {
-    queue: Arc<Mutex<Queue>>,
+    /// Locked because an [`Announcer`] is a `handle` (ADR-0323 §2): it
+    /// queues from whichever thread holds it, while the owner thread
+    /// prepares and commits.
+    queue: Arc<CrossThreadMutex<Queue>>,
     polite: AccessibilityNodeId,
     assertive: AccessibilityNodeId,
 }
@@ -212,11 +260,16 @@ impl Announcements {
     }
 
     /// The values the next publication carries, with `transient` spoken
-    /// politely after the queued messages by this publication only. Nothing
+    /// politely after the queued messages by this publication only, unless it
+    /// is longer than [`Announcer::MAX_MESSAGE_BYTES`]. Nothing
     /// leaves the queue until [`Self::commit`].
     pub(crate) fn prepare(&self, transient: Option<&str>) -> PreparedAnnouncements {
         let queue = self.lock();
-        let transient = transient.filter(|message| queue.listening && !message.is_empty());
+        // The bound `Announcer::announce` refuses past holds here too, so a
+        // route name an application wrote is not spoken past it.
+        let transient = transient.filter(|message| {
+            queue.listening && !message.is_empty() && message.len() <= Announcer::MAX_MESSAGE_BYTES
+        });
         PreparedAnnouncements {
             polite: queue
                 .polite
@@ -226,14 +279,15 @@ impl Announcements {
                 .assertive
                 .next_value(None)
                 .unwrap_or_else(|| queue.assertive.shown.clone()),
-            consumed: [queue.polite.pending.len(), queue.assertive.pending.len()],
+            consumed: [Consumed::of(&queue.polite), Consumed::of(&queue.assertive)],
             transient: transient.map(str::to_owned),
         }
     }
 
     /// Records `delivered` as what the nodes show and removes the messages
     /// it consumed, journaling them as delivered with `revision`. A message
-    /// queued after [`Self::prepare`] stays.
+    /// accepted after [`Self::prepare`] stays, whatever the queue dropped
+    /// meanwhile.
     pub(crate) fn commit(&self, delivered: &PreparedAnnouncements, revision: TreeRevision) {
         let mut queue = self.lock();
         let Queue {
@@ -242,21 +296,29 @@ impl Announcements {
             journal,
             ..
         } = &mut *queue;
-        for (urgency, channel, (value, consumed)) in [
+        for (urgency, channel, value, consumed) in [
             (
                 Urgency::Polite,
                 polite,
-                (&delivered.polite, delivered.consumed[0]),
+                &delivered.polite,
+                &delivered.consumed[0],
             ),
             (
                 Urgency::Assertive,
                 assertive,
-                (&delivered.assertive, delivered.consumed[1]),
+                &delivered.assertive,
+                &delivered.consumed[1],
             ),
         ] {
-            let consumed = consumed.min(channel.pending.len());
-            for message in channel.pending.drain(..consumed) {
-                journal.record(urgency, message, revision);
+            while channel
+                .pending
+                .front()
+                .is_some_and(|(seq, _)| *seq < consumed.below)
+            {
+                channel.pending.pop_front();
+            }
+            for message in &consumed.messages {
+                journal.record(urgency, message.to_string(), revision);
             }
             channel.shown.clone_from(value);
         }
@@ -273,24 +335,33 @@ impl Announcements {
         self.lock().journal.read(since, max_entries)
     }
 
-    fn lock(&self) -> MutexGuard<'_, Queue> {
+    fn lock(&self) -> CrossThreadMutexGuard<'_, Queue> {
         lock(&self.queue)
     }
 }
 
 /// The queue's lock. No user code runs under it.
-fn lock(queue: &Mutex<Queue>) -> MutexGuard<'_, Queue> {
+fn lock(queue: &CrossThreadMutex<Queue>) -> CrossThreadMutexGuard<'_, Queue> {
     queue.lock()
 }
 
-/// Queues `message`; returns whether anyone listens.
-fn enqueue(queue: &Mutex<Queue>, message: &str, urgency: Urgency) -> bool {
+/// What [`enqueue`] did with a message.
+enum Enqueued {
+    /// No one listens, so nothing was queued and no frame is owed.
+    NotListening,
+    /// Queued, or empty and not spoken; `dropped` when the full queue let
+    /// its oldest message go to make room.
+    Queued { dropped: bool },
+}
+
+/// Queues `message`.
+fn enqueue(queue: &CrossThreadMutex<Queue>, message: &str, urgency: Urgency) -> Enqueued {
     let mut queue = lock(queue);
-    if !queue.listening || message.is_empty() {
-        return queue.listening;
+    if !queue.listening {
+        return Enqueued::NotListening;
     }
-    queue.channel(urgency).pending.push(message.to_owned());
-    true
+    let dropped = !message.is_empty() && queue.channel(urgency).push(message);
+    Enqueued::Queued { dropped }
 }
 
 /// Speaks a message to the user through assistive technology, without a
@@ -303,9 +374,16 @@ fn enqueue(queue: &Mutex<Queue>, message: &str, urgency: Urgency) -> bool {
 /// "Message sent".
 #[derive(Clone)]
 pub struct Announcer {
-    queue: Weak<Mutex<Queue>>,
+    queue: Weak<CrossThreadMutex<Queue>>,
     request_frame: Arc<dyn Fn() + Send + Sync>,
 }
+
+// A completion on another thread announces through a clone: the queue's lock
+// exists for that, so the handle staying `Send + Sync` is held here.
+const _: fn() = || {
+    fn assert_send_sync<T: Send + Sync>() {}
+    assert_send_sync::<Announcer>();
+};
 
 /// Why an announcement was refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -314,33 +392,73 @@ pub enum AnnounceError {
     /// The presentation the announcer belongs to has closed.
     #[error("the presentation that would announce has closed")]
     PresentationClosed,
+    /// The message is longer than [`Announcer::MAX_MESSAGE_BYTES`].
+    #[error(
+        "an announcement of {bytes} bytes is longer than the {max} an announcer accepts",
+        max = Announcer::MAX_MESSAGE_BYTES
+    )]
+    #[non_exhaustive]
+    MessageTooLong {
+        /// The message's length in bytes.
+        bytes: usize,
+    },
 }
 
 impl Announcer {
+    /// The longest message, in UTF-8 bytes, that [`Self::announce`] accepts:
+    /// several hundred words, past what a screen reader user hears out, so a
+    /// longer one is a mistake the author is told of rather than a backlog.
+    pub const MAX_MESSAGE_BYTES: usize = 4096;
+
+    /// How many messages of one urgency wait for a frame. Past it the oldest
+    /// is dropped, with a `debug` event: the waiting messages are spoken as
+    /// one value when the next frame publishes them, and the latest are the
+    /// ones still current then.
+    pub const MAX_PENDING: usize = 16;
+
     /// Queues `message` for the next frame and requests that frame.
     ///
     /// Messages of one frame are spoken together, one per line; a message
     /// equal to the last one is still spoken. While no assistive technology
     /// listens the message is accepted and dropped. An empty message is
-    /// accepted and not spoken.
+    /// accepted and not spoken. At most [`Self::MAX_PENDING`] messages of one
+    /// urgency wait: one more drops the oldest that waits.
     ///
     /// # Errors
-    /// [`AnnounceError::PresentationClosed`] once the presentation is gone.
+    /// [`AnnounceError::PresentationClosed`] once the presentation is gone;
+    /// [`AnnounceError::MessageTooLong`] for a message longer than
+    /// [`Self::MAX_MESSAGE_BYTES`], which is not queued.
     pub fn announce(
         &self,
         message: impl AsRef<str>,
         urgency: Urgency,
     ) -> Result<(), AnnounceError> {
+        let message = message.as_ref();
         let queue = self
             .queue
             .upgrade()
             .ok_or(AnnounceError::PresentationClosed)?;
+        if message.len() > Self::MAX_MESSAGE_BYTES {
+            return Err(AnnounceError::MessageTooLong {
+                bytes: message.len(),
+            });
+        }
         // Queued first, so a frame that runs before the request returns
         // still finds the message.
-        if enqueue(&queue, message.as_ref(), urgency) {
-            drop(queue);
-            (self.request_frame)();
+        let Enqueued::Queued { dropped } = enqueue(&queue, message, urgency) else {
+            return Ok(());
+        };
+        drop(queue);
+        // After the lock is let go: a subscriber is the application's code.
+        if dropped {
+            tracing::debug!(
+                target: "flui_semantics::announce",
+                ?urgency,
+                max_pending = Self::MAX_PENDING,
+                "the announcement queue was full; its oldest message was dropped"
+            );
         }
+        (self.request_frame)();
         Ok(())
     }
 }

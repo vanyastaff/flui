@@ -489,9 +489,13 @@ the outer one, because under `cargo test` the outer Cargo holds its build lock
 for the whole run. The template and facade-consumer builds use
 `cli-template-check/` and `facade-consumer-check/` under the workspace target
 directory as Cargo resolves it (`cargo metadata`'s `target_directory`), so a
-`CARGO_TARGET_DIR` is honored. Before this, they wrote to `<checkout>/target`
-whatever `CARGO_TARGET_DIR` said. trybuild keeps its own `tests/trybuild/` there, since
-it builds with a different `--cfg` and would thrash a shared cache. Nothing
+`CARGO_TARGET_DIR` is honored. Each of their builds also names `build/` inside its
+cache as Cargo's build directory (`CARGO_BUILD_BUILD_DIR`, pinned by
+`a_nested_build_keeps_its_intermediates_in_the_shared_cache`), so a user-wide
+`build.build-dir` with `{workspace-path-hash}` does not give every temporary project
+cold intermediates of its own. trybuild keeps its own `tests/trybuild/` there, since
+it builds with a different `--cfg` and would thrash a shared cache; it runs Cargo with
+the test's environment and does not set the build directory yet. Nothing
 prunes these three directories: they grow with every FLUI version and feature
 set built through them (1.5-3 GB each is normal). Delete them by hand while no test runs:
 `target/cli-template-check/`, `target/facade-consumer-check/` and `target/tests/trybuild/`;
@@ -1165,7 +1169,7 @@ tests/benches/examples via a self dev-dependency; downstream crates opt in with
 |-------|-----|-------------|
 | `flui-rendering` | [crates/flui-rendering/docs/TESTING.md](../crates/flui-rendering/docs/TESTING.md) | `RenderTester`, `Probe`, `box_node` / `sliver_node`, multi-frame `FrameRun` |
 | `flui-layer` | [crates/flui-layer/README.md](../crates/flui-layer/README.md) | `SceneBuilder`, `inspect::structure` / `clip_rects` / `first_picture_bounds` |
-| `flui-painting` | [crates/flui-painting/src/testing/mod.rs](../crates/flui-painting/src/testing/mod.rs) | `record`, `command_count`, `bounds` |
+| `flui-painting` | [crates/flui-painting/src/testing.rs](../crates/flui-painting/src/testing.rs) | `record`, `command_count`, `bounds` |
 | `flui-foundation` | [crates/flui-foundation/docs/TESTING.md](../crates/flui-foundation/docs/TESTING.md) | `inspect::{Inspect, SnapshotNode}` for structured assertions (no `testing` module) |
 | `flui-testing` | [crates/flui-testing/README.md](../crates/flui-testing/README.md) | `HeadlessHost` (`pump`, `run_script`), `replay::PointerScript`, `a11y::A11yQuery` — a **dev-dependency**, not a `testing` feature |
 | `flui-testing` (widgets) | [crates/flui-testing/ARCHITECTURE.md](../crates/flui-testing/ARCHITECTURE.md) | `scenario::Tester` for a new widget test; `widgets::{lay_out, LaidOut, settle_lazy}` and `widgets::harness::{mount, mount_with_ime}`, shared by `flui-widgets` / `flui-material` / `flui-cupertino`, for the cases the tester cannot reach yet |
@@ -1660,7 +1664,7 @@ measurements): of those, `wasm-check` and `cross-typecheck` are the ones
 that fail alone, so a change to the web or a native backend is the one to
 check by hand before its pull request. Native application
 Windows/macOS and GPU runtime checks are local commands; no labels enable
-them in CI. `tools/test-desktop` is Windows-only and its tests run in the Windows leg of
+them in CI. `tools/test-desktop` and flui-system's Win32 providers are Windows-only, and their tests run in the Windows leg of
 `nightly-platforms.yml`. Native cache-key,
 host-lock and platform driver regressions are not covered per pull request, and this
 does not replace application or device runtime validation.

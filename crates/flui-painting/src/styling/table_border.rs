@@ -53,6 +53,7 @@ impl TableBorder {
 
     /// Creates a border with explicit per-side styling.
     #[inline]
+    #[must_use]
     pub const fn new(
         top: BorderSide,
         right: BorderSide,
@@ -74,6 +75,7 @@ impl TableBorder {
 
     /// A uniform border: every side (outer and interior) uses `side`.
     #[inline]
+    #[must_use]
     pub const fn all(side: BorderSide) -> Self {
         Self {
             top: side,
@@ -89,6 +91,7 @@ impl TableBorder {
     /// A border where every outer side uses `outside` and every interior side
     /// uses `inside`.
     #[inline]
+    #[must_use]
     pub const fn symmetric(inside: BorderSide, outside: BorderSide) -> Self {
         Self {
             top: outside,

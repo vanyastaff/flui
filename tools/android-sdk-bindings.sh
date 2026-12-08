@@ -3,7 +3,9 @@
 # written by `jbindgen` from `android.jar`, for the members a crate lists and no others.
 #
 # Each binding set is a directory holding `members.txt` (one DEX signature a line) and a hand-written
-# `mod.rs`; the script writes `android.rs` and one file per Java package below it. A member's type is
+# `mod.rs`; the script writes `android.rs` and one file per Java package below it. The sets are the
+# `sets` array below, one `crate::android_sdk` module in each crate that calls the SDK (`flui-native`,
+# `flui-system`; a crate does not depend on the other's). A member's type is
 # named after its class, with `Api<N>` appended when the member needs an API level above the floor
 # `platform-support.toml` states (`[android] api`): `jni` looks up every method of a binding when the
 # binding is first used, so a binding that held a newer member would fail as a whole on an older
@@ -21,7 +23,7 @@
 # and a JDK's `javap` on PATH.
 set -euo pipefail
 
-sets=(crates/flui-native/src/android_sdk)
+sets=(crates/flui-native/src/android_sdk crates/flui-system/src/android_sdk)
 jbindgen_version="0.1.0"
 root_module="crate::android_sdk"
 
@@ -92,18 +94,19 @@ class_members() {
     }'
 }
 
-# The API level a member needs: its own `since` in api-versions.xml, else its class's.
-member_since() {
-  local class="$1" member="$2" key kind block class_since since
-  block=$(awk -v open="<class name=\"$class\" " '
+# The `<class>` element of api-versions.xml for `class`, empty when there is none.
+class_block() {
+  awk -v open="<class name=\"$1\" " '
     index($0, open) { inside = 1 }
     inside { print }
-    inside && /<\/class>/ { exit }' "$versions")
-  if [ -z "$block" ]; then
-    echo "android-sdk-bindings: $class is not in $versions" >&2
-    return 1
-  fi
-  class_since=$(printf '%s\n' "$block" | head -n1 | sed -n 's/.* since="\([0-9]*\)".*/\1/p')
+    inside && /<\/class>/ { exit }' "$versions"
+}
+
+# The API level a member needs: its own `since` in api-versions.xml, else its class's. A member the
+# class inherits is listed on the superclass that declares it, so the lookup climbs `<extends>`; the
+# level is never below the listed class's own.
+member_since() {
+  local class="$1" member="$2" key kind block class_since since entry current="$1" own_since
   if [[ "$member" == *"("* ]]; then
     kind=method
     key=$(printf '%s' "$member" | sed 's/<init>/\&lt;init>/')
@@ -111,18 +114,33 @@ member_since() {
     kind=field
     key="${member%%:*}"
   fi
-  local entry
-  entry=$(printf '%s\n' "$block" | grep -F "<$kind name=\"$key\"" || true)
-  if [ -z "$entry" ]; then
-    echo "android-sdk-bindings: L$class;->$member is not public API of $platform_label" >&2
-    return 1
-  fi
-  since=$(printf '%s\n' "$entry" | sed -n 's/.* since="\([0-9]*\)".*/\1/p')
-  since="${since:-${class_since:-1}}"
-  if [ -n "$class_since" ] && [ "$class_since" -gt "$since" ]; then
-    since="$class_since"
-  fi
-  echo "$since"
+  while [ -n "$current" ]; do
+    block=$(class_block "$current")
+    if [ -z "$block" ]; then
+      echo "android-sdk-bindings: $current is not in $versions" >&2
+      return 1
+    fi
+    class_since=$(printf '%s\n' "$block" | head -n1 | sed -n 's/.* since="\([0-9]*\)".*/\1/p')
+    if [ "$current" = "$class" ]; then
+      own_since="${class_since:-1}"
+    fi
+    entry=$(printf '%s\n' "$block" | grep -F "<$kind name=\"$key\"" || true)
+    if [ -n "$entry" ]; then
+      since=$(printf '%s\n' "$entry" | sed -n 's/.* since="\([0-9]*\)".*/\1/p')
+      since="${since:-${class_since:-1}}"
+      if [ -n "$class_since" ] && [ "$class_since" -gt "$since" ]; then
+        since="$class_since"
+      fi
+      if [ "$own_since" -gt "$since" ]; then
+        since="$own_since"
+      fi
+      echo "$since"
+      return 0
+    fi
+    current=$(printf '%s\n' "$block" | grep -m1 '<extends ' | sed -n 's/.*name="\([^"]*\)".*/\1/p')
+  done
+  echo "android-sdk-bindings: L$class;->$member is not public API of $platform_label" >&2
+  return 1
 }
 
 generate_set() {
@@ -130,7 +148,12 @@ generate_set() {
   local members="$set/members.txt"
   mkdir -p "$out"
   local listed="$work/listed"
-  grep -v '^#' "$members" | sed '/^[[:space:]]*$/d' | sort -u >"$listed"
+  grep -v '^#' "$members" | sed '/^[[:space:]]*$/d' | sort -u >"$work/entries"
+  # A line may end in `=rust_name`, which names a method where its generated name would shadow one
+  # that `bind_java_type!` calls itself (`is_null`).
+  sed 's/=.*//' "$work/entries" | sort -u >"$listed"
+  local renames="$work/renames"
+  grep = "$work/entries" >"$renames" || true
 
   # One line per member: class, API group, member.
   local grouped="$work/grouped"
@@ -179,7 +202,10 @@ generate_set() {
     local simple="${class##*/}"
     local name="${simple//\$/}${group:+Api$group}"
     local raw="$work/raw.rs"
-    local maps=() mapped
+    local maps=() mapped renamed=() line
+    while read -r line; do
+      renamed+=(--name "$line")
+    done < <(grep -F "L$class;->" "$renames" || true)
     while read -r mapped; do
       maps+=(--type-map "$mapped")
     done < <(awk -F'\t' -v self="$class" -v level="${group:-$floor}" -v root="$root_module" '
@@ -193,14 +219,14 @@ generate_set() {
         }
       }' "$types" | sort)
     jbindgen classfile "$classes/$class.class" --rust-name "$name" --root "$root_module" \
-      --no-jni-init "${skips[@]}" "${maps[@]}" -o "$raw" >/dev/null || {
+      --no-jni-init "${skips[@]}" "${maps[@]}" "${renamed[@]}" -o "$raw" >/dev/null || {
       echo "android-sdk-bindings: jbindgen failed on L$class;" >&2
       return 1
     }
     local block="$work/block.rs"
     sed -n '/^    bind_java_type! {$/,/^    }$/p' "$raw" | sed 's/^    //' >"$block"
     local emitted wanted
-    emitted=$(grep -cE '^        (static )?fn |^        static [A-Za-z_][A-Za-z0-9_]* \{|^        [a-z_][a-z0-9_]*: ' "$block" || true)
+    emitted=$(grep -cE '^        (static )?fn |^        (static )?[A-Za-z_][A-Za-z0-9_]* \{|^        [a-z_][a-z0-9_]*: ' "$block" || true)
     wanted=$(wc -l <"$keep")
     if [ "$emitted" -ne "$wanted" ]; then
       echo "android-sdk-bindings: $name binds $emitted members, $wanted listed" >&2

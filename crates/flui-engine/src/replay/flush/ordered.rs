@@ -5,15 +5,22 @@
 
 use super::{
     Arc, DrawRun, DrawSegment, GpuResources, GradientKind, GradientMesh, PipelineSet, ScissorRect,
-    clamp_scissor_to_attachment,
+    scissor_texels,
 };
-use crate::{record::command_ir::spans_within, replay::clip::MaskFootprint};
+use crate::{
+    pixel_space::{AttachmentOrigin, TexelRect},
+    record::command_ir::spans_within,
+    replay::clip::MaskFootprint,
+};
 
 // Render-pass state is local: barriers start a fresh cache. Pipeline families
-// share group zero, while glyph and gradient group one have distinct layouts.
+// share group zero, while the clipped shape (empty), glyph and gradient group
+// one have distinct layouts.
 #[derive(Default)]
 struct QuadReplayState {
-    scissor: Option<(u32, u32, u32, u32)>,
+    scissor: Option<TexelRect>,
+    /// What group 1 holds: `0` the clipped shape layout's empty group, `1` the
+    /// glyph atlas, `2` a gradient's stops; `None` when unknown.
     secondary: Option<u8>,
     instanced_pipeline: Option<u8>,
     gradient_pipeline: Option<(GradientKind, flui_painting::paint::BlendMode)>,
@@ -21,7 +28,7 @@ struct QuadReplayState {
     /// Slot 0 and the index buffer hold a gradient mesh, not the unit quad.
     mesh_bound: bool,
     /// Prefix layout family under which group 2 (`clip_table`) is currently bound:
-    /// `1` = shape (`[viewport, None, clip_table]`),
+    /// `1` = shape (`[viewport, empty, clip_table]`, `PipelineSet::shape_group_one`),
     /// `2` = glyph (`[viewport, glyph_atlas, clip_table]`),
     /// `3` = gradient (`[viewport, gradient_stops, clip_table]`),
     /// `4` = texture (`[viewport, texture, clip_table]`).
@@ -33,19 +40,14 @@ impl QuadReplayState {
         &mut self,
         pass: &mut crate::frame::encoder::CountedPass<'_>,
         rect: ScissorRect,
-        w: u32,
-        h: u32,
-        origin: (i64, i64),
+        size: (u32, u32),
+        origin: AttachmentOrigin,
     ) -> bool {
-        let rect = match rect {
-            Some((x, y, rw, rh)) => clamp_scissor_to_attachment(x, y, rw, rh, w, h, origin),
-            None => Some((0, 0, w, h)),
-        };
-        let Some(rect) = rect else {
+        let Some(rect) = scissor_texels(rect, size, origin) else {
             return false;
         };
         if self.scissor != Some(rect) {
-            pass.set_scissor_rect(rect.0, rect.1, rect.2, rect.3);
+            pass.set_scissor(rect);
             self.scissor = Some(rect);
         }
         true
@@ -100,7 +102,7 @@ impl super::GpuReplay {
         {
             for run in &segment.runs {
                 let check = |mode| -> crate::error::Result<()> {
-                    if super::coverage::needs_portable(device, mode) {
+                    if crate::pipelines::variants::needs_portable(device, mode) {
                         let texture = target
                             .texture
                             .ok_or(crate::error::Error::UnsupportedCoverageBlend { mode })?;
@@ -221,8 +223,8 @@ impl super::GpuReplay {
             (GradientKind::Sweep, &segment.sweep_gradient_runs),
         ] {
             for run in runs {
-                if !super::coverage::needs_portable(device, run.blend) {
-                    pipelines.gradients.ensure(device, kind, run.blend);
+                if !crate::pipelines::variants::needs_portable(device, run.blend) {
+                    pipelines.ensure_gradient(device, kind, run.blend);
                 }
             }
         }
@@ -817,13 +819,18 @@ impl super::GpuReplay {
                 pass.set_bind_group(1, binding, &[]);
                 state.secondary = Some(1);
             }
+        } else if target_family == Some(1) {
+            if state.secondary != Some(0) {
+                pass.set_bind_group(1, &pipelines.shape_group_one, &[]);
+                state.secondary = Some(0);
+            }
         } else {
             // A pipeline without group one is a layout barrier for its reuse.
             state.secondary = None;
         }
         let (w, h) = viewport_size;
         for (piece, region) in spans_within(regions, range.clone()) {
-            if state.scissor(pass, region.scissor, w, h, self.attachment_origin) {
+            if state.scissor(pass, region.scissor, (w, h), self.attachment_origin) {
                 pass.draw_indexed(0..6, 0, piece.start as u32..piece.end as u32);
             }
         }
@@ -890,7 +897,7 @@ impl super::GpuReplay {
                 }
                 0..6
             };
-            if state.scissor(pass, run.scissor, w, h, origin) {
+            if state.scissor(pass, run.scissor, (w, h), origin) {
                 pass.draw_indexed(indices, 0, piece.start as u32..piece.end as u32);
             }
         }

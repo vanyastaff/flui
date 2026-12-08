@@ -1543,9 +1543,9 @@ agent per presentation, keeps it on the `PresentationState`, and hands out
 `flui_view::__runtime::AgentPort`, so the hook never keeps a closed window alive: closing the
 presentation drops the agent and every call on a window answers `gone` (kind `window`), at once
 and before anything is enqueued, even while another thread's call still holds the port: the port
-carries an open flag the presentation clears as it closes, and a call enqueues under the flag's
-read lock while the close takes its write lock, so nothing is admitted for a closed window. The
-wake runs after the read guard retires, including a full-inbox debt retry. A wake
+carries an open flag the presentation clears as it closes, and a call enqueues while it holds the flag's
+lock, which the close takes too, so nothing is admitted for a closed window. The lock spans only a non-blocking enqueue, and the
+wake runs after the guard retires, including a full-inbox debt retry. A wake
 may therefore re-enter close without deadlocking the admission fence; the
 already admitted command keeps its place in the inbox. The bounded child rows
 in `agent_port_admission_matrix` exercise both public reads and actions, then

@@ -1,7 +1,7 @@
 //! The `flui.<subsystem>` targets through the real `Targets` filter: a directive selects a
 //! target and everything under it.
 
-use parking_lot::Mutex;
+use flui_foundation::sync::CrossThreadMutex;
 use std::sync::Arc;
 
 use flui_log::filter::{FilterConfig, FilterError};
@@ -11,7 +11,7 @@ use tracing_subscriber::layer::{Context, SubscriberExt as _};
 use tracing_subscriber::{Layer, Registry};
 
 #[derive(Clone, Default)]
-struct Seen(Arc<Mutex<Vec<&'static str>>>);
+struct Seen(Arc<CrossThreadMutex<Vec<&'static str>>>);
 
 impl<S: tracing::Subscriber> Layer<S> for Seen {
     fn on_event(&self, event: &tracing::Event<'_>, _: Context<'_, S>) {

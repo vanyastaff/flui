@@ -3,15 +3,13 @@
 use std::rc::Rc;
 use std::sync::Arc;
 
-use crate::host::SharedClipboard;
-
 use crate::accessibility::web::WebAccessibility;
 use crate::clipboard::web::WebClipboard;
 use crate::display::web::WebDisplays;
 use crate::drag::web::WebTransfer;
 use crate::error::PlatformError;
 use crate::haptics::web::WebHaptics;
-use crate::host::{Absent, Host, position};
+use crate::host::{Absent, Host, NativeClipboard, position};
 use crate::input::web::events::WebInput;
 use crate::lifecycle::web::PageSession;
 use crate::owner::signal::OwnerSignal;
@@ -47,7 +45,7 @@ impl Host for Web {
 }
 
 impl WebHost for Web {
-    fn displays() -> Arc<dyn HostDisplays> {
+    fn displays() -> Rc<dyn HostDisplays> {
         WebDisplays::new()
     }
 
@@ -62,13 +60,13 @@ impl WebHost for Web {
     }
 
     /// The Navigator Clipboard API, falling back to what the page wrote.
-    fn clipboard() -> Arc<dyn SharedClipboard> {
-        Arc::new(WebClipboard::new())
+    fn clipboard() -> Rc<dyn NativeClipboard> {
+        Rc::new(WebClipboard::new())
     }
 
     /// HTML drag and drop.
-    fn drag() -> Arc<dyn HostDrag> {
-        Arc::new(WebTransfer::default())
+    fn drag() -> Rc<dyn HostDrag> {
+        Rc::new(WebTransfer::default())
     }
 
     /// The DOM's pointer, keyboard, wheel and gesture events on the canvas.

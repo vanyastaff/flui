@@ -21,6 +21,7 @@ use crate::app::{
 };
 use flui_engine::RasterPlacement;
 use flui_foundation::panic::catch;
+use flui_foundation::sync::CrossThreadMutex;
 use flui_native::{HostWindow, PendingWindow, PlatformProxy, WindowOpen};
 use flui_view::View;
 use flui_view::dev_reload::Unapplied;
@@ -103,7 +104,7 @@ struct OpenWake {
     ingress: std::sync::Weak<Ingress>,
     batch: Arc<()>,
     ready: AtomicBool,
-    state: parking_lot::Mutex<CompletionState>,
+    state: CrossThreadMutex<CompletionState>,
 }
 impl OpenWake {
     fn failure(&self) -> Option<AppWindowError> {
@@ -351,7 +352,7 @@ impl MainController {
                     ingress: Arc::downgrade(&self.ingress),
                     batch: self.ingress.active_batch(),
                     ready: AtomicBool::new(true),
-                    state: parking_lot::Mutex::new(CompletionState::Waiting),
+                    state: CrossThreadMutex::new(CompletionState::Waiting),
                 }));
                 // Poll once to install the completion waker; no repeated idle polling.
                 self.drive();
@@ -1130,7 +1131,7 @@ where
             move |owner| {
                 let mut application = application;
                 let proxy = owner.proxy();
-                install_owner_platform(owner)?;
+                install_owner_platform(owner);
                 APP_RUNTIME.with(|slot| {
                     let mut runtime = slot.borrow_mut();
                     runtime.main_host_lifecycle = flui_scheduler::AppLifecycleState::Resumed;
@@ -1501,10 +1502,10 @@ impl MainController {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::runner::RunRaising as _;
 
     use std::sync::atomic::AtomicUsize;
 
-    use flui_native::Platform;
     use flui_native::testing::HeadlessPlatform;
     use flui_testing::window_commands::AdmitAndApply as _;
 
@@ -1516,7 +1517,7 @@ mod tests {
         observer: Option<WindowErrorObserver>,
     ) -> AppHandle {
         let proxy = owner.proxy();
-        install_owner_platform(owner).expect("owner signal");
+        install_owner_platform(owner);
         let ingress = Ingress::new(proxy, false);
         let handle = ingress.handle();
         APP_RUNTIME.with(|slot| {
@@ -1554,7 +1555,7 @@ mod tests {
         let saved = Rc::new(RefCell::new(None));
         let output = Rc::clone(&saved);
         Box::new(platform)
-            .run(crate::app::runner::app_handler(move |owner| {
+            .run_raising(crate::app::runner::app_handler(move |owner| {
                 let handle = install_test_controller(
                     owner,
                     Box::new(move |_, _, _, _| {
@@ -1609,7 +1610,7 @@ mod tests {
             let _owner = OwnerHostClearGuard::arm();
             let _cleanup = LoopTeardown::default();
             Box::new(HeadlessPlatform::new())
-                .run(crate::app::runner::app_handler(move |owner| {
+                .run_raising(crate::app::runner::app_handler(move |owner| {
                     let handle = install_test_controller(
                         owner,
                         Box::new(move |_, window, host, _| {
@@ -1712,7 +1713,7 @@ mod tests {
             let leased = Rc::new(Cell::new(None));
             let leased_in_run = Rc::clone(&leased);
             Box::new(HeadlessPlatform::new())
-                .run(crate::app::runner::app_handler(move |owner| {
+                .run_raising(crate::app::runner::app_handler(move |owner| {
                     let _handle = install_test_controller(
                         owner,
                         Box::new(move |_, window, host, _| {
@@ -1850,7 +1851,7 @@ mod tests {
         let installs_seen = Rc::clone(&installs);
         let reopened = Rc::clone(&reopens);
         let (ran, log) = flui_testing::log_capture::capture(|| {
-            Box::new(platform).run(crate::app::runner::opening_app_handler(
+            Box::new(platform).run_raising(crate::app::runner::opening_app_handler(
                 settings,
                 move |owner| {
                     let handle = install_test_controller(
@@ -1948,7 +1949,7 @@ mod tests {
         let _owner = OwnerHostClearGuard::arm();
         let _cleanup = LoopTeardown::default();
         Box::new(HeadlessPlatform::new())
-            .run(crate::app::runner::app_handler(move |owner| {
+            .run_raising(crate::app::runner::app_handler(move |owner| {
                 let calls = Rc::new(Cell::new(0));
                 let called = Rc::clone(&calls);
                 let handle = install_test_controller(

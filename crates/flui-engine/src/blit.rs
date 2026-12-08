@@ -22,6 +22,9 @@ pub struct SurfaceBlitter {
     transform_pipelines: rustc_hash::FxHashMap<wgpu::TextureFormat, transform::TransformPipeline>,
     /// The driver's pipeline cache both kinds of pipeline are created through.
     driver_cache: Option<wgpu::PipelineCache>,
+    /// The pipelines a frame built because no attach had built them for its
+    /// format, until [`Self::take_pipeline_builds`] reports them.
+    demanded: std::cell::Cell<u32>,
 }
 
 impl std::fmt::Debug for SurfaceBlitter {
@@ -65,13 +68,28 @@ impl SurfaceBlitter {
             blit_pipelines: rustc_hash::FxHashMap::default(),
             transform_pipelines: rustc_hash::FxHashMap::default(),
             driver_cache,
+            demanded: std::cell::Cell::new(0),
         }
     }
 
-    /// Pre-build both identity and colour-transform presentation pipelines for `format`.
+    /// Builds both the identity and the colour-transform presentation
+    /// pipelines for `format` at a slot's attach, ahead of its first frame,
+    /// so they are no frame's build: neither is counted, however this ends.
     pub(crate) fn warm_format(&mut self, format: wgpu::TextureFormat) {
-        let _ = self.get_or_create_blit_pipeline(format);
-        let _ = self.transform_pipeline(format);
+        let _ = self.blit_pipeline(format, Asked::Ahead);
+        let _ = self.transform_pipeline(format, Asked::Ahead);
+    }
+
+    /// Whether both presentation pipelines of `format` are built.
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) fn holds(&self, format: wgpu::TextureFormat) -> bool {
+        self.blit_pipelines.contains_key(&format) && self.transform_pipelines.contains_key(&format)
+    }
+
+    /// The pipelines frames built since this was last asked, which starts
+    /// the count again.
+    pub(crate) fn take_pipeline_builds(&self) -> u32 {
+        self.demanded.replace(0)
     }
 
     /// Release cached intermediate-texture bind groups under memory pressure.
@@ -85,6 +103,29 @@ impl SurfaceBlitter {
         }
     }
 }
+/// Who asks for a presentation pipeline.
+#[derive(Clone, Copy)]
+enum Asked {
+    /// A frame under way, whose report counts the build.
+    ByFrame,
+    /// A slot's attach, ahead of its frames: no frame's build.
+    Ahead,
+}
+
+/// The device a presentation pipeline is created on for whoever `asked`
+/// (ADR-0420 §1).
+fn creator<'a>(
+    device: &'a wgpu::Device,
+    cache: Option<&'a wgpu::PipelineCache>,
+    demanded: &'a std::cell::Cell<u32>,
+    asked: Asked,
+) -> crate::pipelines::PipelineDevice<'a> {
+    match asked {
+        Asked::ByFrame => crate::pipelines::PipelineDevice::on_frame(device, cache, demanded),
+        Asked::Ahead => crate::pipelines::PipelineDevice::ahead(device, cache),
+    }
+}
+
 /// Vertex for fullscreen quad rendering
 ///
 /// Used by the intermediate-to-surface presentation blit.

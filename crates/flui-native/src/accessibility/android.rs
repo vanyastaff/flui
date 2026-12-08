@@ -11,8 +11,8 @@
 //! # Threads
 //!
 //! The adapter lives on the Java main thread, in a
-//! [`ProvidedTree`] made there by the first call that reaches it and held
-//! in an [`OwnerSlot`] of that thread, which every other thread reaches as
+//! [`ProvidedTree`] made there by the first call that reaches it and pinned
+//! to that thread, which every other thread reaches as
 //! nothing. The node provider's calls arrive there and are answered at once
 //! from the tree the adapter holds. A publish from the owner thread retains
 //! a self-contained update and posts the update to the main thread, where
@@ -75,7 +75,6 @@ use crate::accessibility::provided_tree::{Provided, ProvidedAdapter, ProvidedTre
 use crate::owner::android::ActivityRef;
 use crate::owner::android::java_view::{JavaView, ViewAccessibility};
 use crate::owner::android::native_call::{ClearsPending, EnvSlot};
-use crate::owner::slot::OwnerSlot;
 use flui_semantics::platform::{
     AccessibilityActionListener, AccessibilityActivationListener, PlatformAccessibility,
     RouteChange, RouteChangeSupport,
@@ -96,27 +95,17 @@ struct NodeProvider {
     shared: Arc<BridgeShared>,
     /// Made by the first call that reaches it, on the Java main thread, and
     /// bound to that thread: every call into the adapter runs there.
-    tree: OnceLock<OwnerSlot<Rc<ProvidedTree<Adapter>>>>,
+    tree: OnceLock<(std::thread::ThreadId, ProvidedTree<Adapter>)>,
 }
 
 impl NodeProvider {
     /// The tree, made on first use. Java main thread; `None` elsewhere.
-    fn tree(&self) -> Option<Rc<ProvidedTree<Adapter>>> {
-        self.tree
-            .get_or_init(|| {
-                let slot = OwnerSlot::new();
-                if slot
-                    .replace(Rc::new(ProvidedTree::new(Arc::clone(&self.shared))))
-                    .is_err()
-                {
-                    tracing::error!(
-                        target: "flui_native::android",
-                        "TalkBack's tree holds nothing: owner slots are exhausted"
-                    );
-                }
-                slot
-            })
-            .cloned()
+    fn tree(&self) -> Option<&ProvidedTree<Adapter>> {
+        let current = std::thread::current().id();
+        let (owner, tree) = self
+            .tree
+            .get_or_init(|| (current, ProvidedTree::new(Arc::clone(&self.shared))));
+        (*owner == current).then_some(tree)
     }
 
     /// Run `f` with the adapter, or answer `None` when a call on this thread
@@ -387,7 +376,7 @@ pub struct AndroidAccessibility {
 /// The Activity's window answers TalkBack through its view's node provider,
 /// which this fills as the window opens.
 impl crate::host::Accessibility<ActivityRef> for AndroidAccessibility {
-    fn for_window(window: &ActivityRef) -> Arc<dyn crate::host::WindowAccessibility> {
+    fn for_window(window: &ActivityRef) -> Rc<dyn crate::host::WindowAccessibility> {
         let shared = Arc::new(BridgeShared::new());
         let provider = Arc::new(NodeProvider {
             shared: Arc::clone(&shared),
@@ -396,7 +385,7 @@ impl crate::host::Accessibility<ActivityRef> for AndroidAccessibility {
         window
             .view
             .provide_accessibility(Arc::clone(&provider) as Arc<dyn ViewAccessibility>);
-        Arc::new(Self {
+        Rc::new(Self {
             shared,
             provider,
             view: Arc::clone(&window.view),

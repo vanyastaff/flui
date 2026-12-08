@@ -46,7 +46,6 @@ use web_sys::{
 use super::aria::{self, ElementIds, ElementSpec, Placement, Scroll, Tag};
 use super::mirror::{Mirror, Op, Refused};
 use crate::accessibility::bridge::BridgeShared;
-use crate::owner::slot::OwnerSlot;
 use crate::owner::web::listener::{CanvasListener, viewport_listeners, warn_failure};
 use crate::owner::web::{Accepting, CanvasEditor, CanvasKeys, CanvasRef, FocusedField};
 
@@ -71,8 +70,8 @@ const SCALE_TOLERANCE: f64 = 1e-3;
 /// The Web's accessibility for one canvas window.
 pub struct WebAccessibility {
     shared: Arc<BridgeShared>,
-    /// The page's side, on the page's thread; empty once the window closed.
-    page: OwnerSlot<Rc<Page>>,
+    /// The page's side; empty once the window closed.
+    page: RefCell<Option<Rc<Page>>>,
 }
 
 impl WebAccessibility {
@@ -81,31 +80,32 @@ impl WebAccessibility {
     pub(crate) const ASSISTIVE_FOCUS: AssistiveFocusSupport = AssistiveFocusSupport::Unreported;
 
     fn page(&self) -> Option<Rc<Page>> {
-        self.page.cloned()
+        self.page.borrow().clone()
     }
 }
 
 /// Each canvas window gets its placeholder in its semantics slot when it opens.
 impl crate::host::Accessibility<CanvasRef> for WebAccessibility {
-    fn for_window(window: &CanvasRef) -> Arc<dyn crate::host::WindowAccessibility> {
+    fn for_window(window: &CanvasRef) -> Rc<dyn crate::host::WindowAccessibility> {
         let shared = Arc::new(BridgeShared::new());
-        let page = OwnerSlot::new();
-        match Page::try_new(window, &shared) {
-            Ok(made) => {
-                if page.replace(made).is_err() {
-                    tracing::warn!("a canvas's accessibility was made off the page's thread");
-                }
+        let page = match Page::try_new(window, &shared) {
+            Ok(made) => Some(made),
+            Err(error) => {
+                warn_failure("the accessibility placeholder could not be added", &error);
+                None
             }
-            Err(error) => warn_failure("the accessibility placeholder could not be added", &error),
-        }
-        Arc::new(Self { shared, page })
+        };
+        Rc::new(Self {
+            shared,
+            page: RefCell::new(page),
+        })
     }
 }
 
 impl crate::host::WindowAccessibility for WebAccessibility {
     /// Remove the placeholder or the semantics host and their listeners.
     fn detach(&self) {
-        if let Some(page) = self.page.take() {
+        if let Some(page) = self.page.borrow_mut().take() {
             page.retire();
         }
     }

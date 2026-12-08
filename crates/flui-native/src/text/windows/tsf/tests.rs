@@ -10,6 +10,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use flui_foundation::geometry::Size;
+use flui_foundation::sync::CrossThreadMutex;
 use flui_platform::ImeEvent;
 use flui_platform::text::store::{
     CommitGate, CompositionEnd, LockGrant, LockOutcome, LockTiming, OwnerCalls, TextStore,
@@ -27,6 +28,7 @@ use windows_core::Interface as _;
 
 use super::document::{TsfStore, TsfStore_Impl, ts_status};
 use super::{Serving, TextServices, same_object};
+use crate::owner::windows::com_state::ComState;
 use crate::platform::Platform;
 use flui_platform::{WindowExtent, WindowOptions};
 
@@ -108,6 +110,32 @@ fn a_queued_completion_commits_in_place_without_a_document(hwnd: HWND) {
     services.leave(entered);
     assert_eq!(store.composition(), None, "committed in place");
     assert_eq!(store.text(), "abかな", "keeping the text");
+    services.shutdown();
+}
+
+/// A document's text store called on a thread other than its window's
+/// refuses the call and stays in service: no lock is granted, nothing is
+/// poisoned, and the owner's next call is answered.
+fn a_document_called_on_another_thread_is_refused(hwnd: HWND) {
+    use crate::owner::windows::com_state::testing::on_another_thread;
+    use windows::Win32::Foundation::RPC_E_WRONG_THREAD;
+
+    let services =
+        TextServices::activate(window_ref(hwnd), unscaled(), apartment()).expect("TSF activates");
+    let store = composing_store();
+    services.focus_store(Some(erased(&store)));
+    let document = document_store(&services);
+    let refused = on_another_thread(&document, |document| {
+        // SAFETY: a plain COM call.
+        unsafe { document.GetStatus() }
+            .map(|_| ())
+            .map_err(|refused| refused.code())
+    });
+    assert_eq!(refused, Err(RPC_E_WRONG_THREAD));
+    // SAFETY: a plain COM call on the window's owner thread.
+    let status = unsafe { document.GetStatus() };
+    assert!(status.is_ok(), "the refused call left the document serving");
+    assert_eq!(store.text(), "abかな", "the store was not touched");
     services.shutdown();
 }
 
@@ -317,7 +345,7 @@ fn a_queued_unfocus_whose_teardown_and_diagnostic_panic_stays_in_the_com_entry(h
     services.shutdown();
 }
 
-use edit_session::{StartsComposition, TakesRange};
+use edit_session::{Composing, StartsComposition, TakesRange, Taking};
 
 /// The `#[implement]` expansion, in a module of its own so the lints its
 /// generated code trips are expected here and nowhere else.
@@ -337,10 +365,15 @@ mod edit_session {
     use windows_core::Ref;
     use windows_core::{Interface as _, implement};
 
+    use crate::owner::windows::com_state::ComState;
+
     /// A TSF edit session that starts a composition over the last `length`
     /// characters of its context, as a text service does when it composes.
-    #[implement(ITfEditSession)]
-    pub(in super::super) struct StartsComposition {
+    #[implement(ITfEditSession, Agile = false)]
+    pub(in super::super) struct StartsComposition(pub(in super::super) ComState<Composing>);
+
+    /// What a [`StartsComposition`] works on, and the composition it started.
+    pub(in super::super) struct Composing {
         pub(in super::super) context: ITfContext,
         pub(in super::super) length: i32,
         pub(in super::super) started: RefCell<Option<ITfComposition>>,
@@ -362,16 +395,17 @@ mod edit_session {
 
     impl ITfEditSession_Impl for StartsComposition_Impl {
         fn DoEditSession(&self, cookie: u32) -> windows_core::Result<()> {
-            let compositions: ITfContextComposition = self.context.cast()?;
+            let session = self.0.get()?;
+            let compositions: ITfContextComposition = session.context.cast()?;
             // SAFETY: plain COM calls inside the edit session TSF granted.
             let started = unsafe {
-                let range = self.context.GetEnd(cookie)?;
+                let range = session.context.GetEnd(cookie)?;
                 let mut moved = 0;
-                range.ShiftStart(cookie, -self.length, &raw mut moved, std::ptr::null())?;
+                range.ShiftStart(cookie, -session.length, &raw mut moved, std::ptr::null())?;
                 let sink: ITfCompositionSink = IgnoresTermination.into();
                 compositions.StartComposition(cookie, &range, &sink)?
             };
-            *self.started.borrow_mut() = Some(started);
+            *session.started.borrow_mut() = Some(started);
             Ok(())
         }
     }
@@ -379,8 +413,15 @@ mod edit_session {
     /// A TSF edit session that takes the range over the first `length`
     /// characters of its context, as a text service does before it asks to
     /// reconvert them.
-    #[implement(ITfEditSession)]
-    pub(in super::super) struct TakesRange {
+    #[implement(ITfEditSession, Agile = false)]
+    pub(in super::super) struct TakesRange(pub(in super::super) ComState<Taking>);
+
+    static_assertions::assert_impl_all!(StartsComposition: Send, Sync);
+    static_assertions::assert_impl_all!(IgnoresTermination: Send, Sync);
+    static_assertions::assert_impl_all!(TakesRange: Send, Sync);
+
+    /// What a [`TakesRange`] works on, and the range it took.
+    pub(in super::super) struct Taking {
         pub(in super::super) context: ITfContext,
         pub(in super::super) length: i32,
         pub(in super::super) taken: RefCell<Option<ITfRange>>,
@@ -388,14 +429,15 @@ mod edit_session {
 
     impl ITfEditSession_Impl for TakesRange_Impl {
         fn DoEditSession(&self, cookie: u32) -> windows_core::Result<()> {
+            let session = self.0.get()?;
             // SAFETY: plain COM calls inside the edit session TSF granted.
             let range = unsafe {
-                let range = self.context.GetStart(cookie)?;
+                let range = session.context.GetStart(cookie)?;
                 let mut moved = 0;
-                range.ShiftEnd(cookie, self.length, &raw mut moved, std::ptr::null())?;
+                range.ShiftEnd(cookie, session.length, &raw mut moved, std::ptr::null())?;
                 range
             };
-            *self.taken.borrow_mut() = Some(range);
+            *session.taken.borrow_mut() = Some(range);
             Ok(())
         }
     }
@@ -409,13 +451,12 @@ fn start_tsf_composition(services: &TextServices, length: i32) -> ITfComposition
         Serving::Field(document) => document.context.clone(),
         Serving::Nothing | Serving::Shutdown => panic!("no document is open"),
     };
-    let session = StartsComposition {
+    let session = Rc::new(Composing {
         context: context.clone(),
         length,
         started: RefCell::new(None),
-    };
-    let started = windows_core::ComObject::new(session);
-    let as_session: ITfEditSession = started.to_interface();
+    });
+    let as_session: ITfEditSession = StartsComposition(ComState::new(Rc::clone(&session))).into();
     // SAFETY: a plain COM call on the window's owner thread.
     let answer = unsafe {
         context.RequestEditSession(
@@ -429,7 +470,7 @@ fn start_tsf_composition(services: &TextServices, length: i32) -> ITfComposition
         Ok(0),
         "TSF ran the edit session"
     );
-    started
+    session
         .started
         .borrow_mut()
         .take()
@@ -495,12 +536,12 @@ fn document_range(services: &TextServices, length: i32) -> ITfRange {
         Serving::Field(document) => document.context.clone(),
         Serving::Nothing | Serving::Shutdown => panic!("no document is open"),
     };
-    let session = windows_core::ComObject::new(TakesRange {
+    let session = Rc::new(Taking {
         context: context.clone(),
         length,
         taken: RefCell::new(None),
     });
-    let as_session: ITfEditSession = session.to_interface();
+    let as_session: ITfEditSession = TakesRange(ComState::new(Rc::clone(&session))).into();
     // SAFETY: a plain COM call on the window's owner thread.
     let answer = unsafe {
         context.RequestEditSession(services.client_id, &as_session, TF_ES_SYNC | TF_ES_READ)
@@ -989,7 +1030,7 @@ fn a_window_offers_its_text_services_as_its_host() {
 }
 
 /// Records which sink notifications the text services sent.
-struct SinkNotifications(Arc<parking_lot::Mutex<Vec<String>>>);
+struct SinkNotifications(Arc<CrossThreadMutex<Vec<String>>>);
 
 impl tracing::Subscriber for SinkNotifications {
     fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
@@ -1061,7 +1102,7 @@ fn a_moved_window_tells_tsf_its_layout_changed() {
     let host = win32
         .text_store_host(OwnerThreadToken::new())
         .expect("a real window offers its host");
-    fn count(notifications: &parking_lot::Mutex<Vec<String>>) -> usize {
+    fn count(notifications: &CrossThreadMutex<Vec<String>>) -> usize {
         notifications
             .lock()
             .iter()
@@ -1086,7 +1127,7 @@ fn a_moved_window_tells_tsf_its_layout_changed() {
             .expect("move the window");
         }
     }
-    let notifications = Arc::new(parking_lot::Mutex::new(Vec::new()));
+    let notifications = Arc::new(CrossThreadMutex::new(Vec::new()));
     let layout_changes = || count(&notifications);
     let move_by = |dx: i32| move_window(hwnd, dx);
     tracing::subscriber::with_default(SinkNotifications(Arc::clone(&notifications)), || {
@@ -1229,6 +1270,10 @@ fn the_text_services_answer_a_completion_for_its_store() {
         (
             "no document",
             a_queued_completion_commits_in_place_without_a_document,
+        ),
+        (
+            "called on another thread",
+            a_document_called_on_another_thread_is_refused,
         ),
         (
             "window destroyed inside a TSF call",

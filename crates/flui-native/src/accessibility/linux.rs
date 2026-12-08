@@ -33,11 +33,12 @@
 //!
 //! [`ActivationHandler::request_initial_tree`]: accesskit::ActivationHandler::request_initial_tree
 
+use std::rc::Rc;
 use std::sync::Arc;
 
 use accesskit::TreeUpdate;
 use flui_foundation::geometry::Bounds;
-use parking_lot::Mutex;
+use flui_foundation::sync::CrossThreadMutex;
 
 use crate::accessibility::bridge::{Action, Activation, BridgeShared, Deactivation};
 use crate::host::ScreenBounds;
@@ -101,9 +102,9 @@ fn accesskit_rect(bounds: Bounds<i32>) -> accesskit::Rect {
 /// AT-SPI accessibility for one window.
 pub struct UnixAccessibility {
     shared: Arc<BridgeShared>,
-    /// The adapter needs `&mut` to publish, and the capability is shared behind
-    /// an `Arc`, so the mutability lives here rather than in the trait.
-    adapter: Mutex<Box<dyn AtSpiAdapter>>,
+    /// The adapter needs `&mut` to publish, and its AT-SPI D-Bus backend
+    /// stays synchronized behind a lock (`docs/gaps.md`, ADR-0327 §1).
+    adapter: CrossThreadMutex<Box<dyn AtSpiAdapter>>,
 }
 
 impl UnixAccessibility {
@@ -130,7 +131,7 @@ impl UnixAccessibility {
         let adapter = adapter(&shared);
         Self {
             shared,
-            adapter: Mutex::new(adapter),
+            adapter: CrossThreadMutex::new(adapter),
         }
     }
 }
@@ -170,8 +171,8 @@ impl crate::host::WindowAccessibility for UnixAccessibility {
 /// adapter needs nothing of the window itself, so one implementation serves
 /// the windows of every Linux host, whatever their reference.
 impl<W: ?Sized> crate::host::Accessibility<W> for UnixAccessibility {
-    fn for_window(_: &W) -> Arc<dyn crate::host::WindowAccessibility> {
-        Arc::new(Self::new())
+    fn for_window(_: &W) -> Rc<dyn crate::host::WindowAccessibility> {
+        Rc::new(Self::new())
     }
 }
 
@@ -283,7 +284,7 @@ mod tests {
     }
 
     /// An adapter that records what it is told.
-    struct ToldLog(Arc<Mutex<Told>>);
+    struct ToldLog(Arc<CrossThreadMutex<Told>>);
 
     impl AtSpiAdapter for ToldLog {
         fn publish(&mut self, _: TreeUpdate) {}
@@ -304,7 +305,7 @@ mod tests {
         use crate::host::WindowAccessibility as _;
         use flui_foundation::geometry::{Point, Size};
 
-        let told = Arc::new(Mutex::new(Told::default()));
+        let told = Arc::new(CrossThreadMutex::new(Told::default()));
         let log = Arc::clone(&told);
         let bridge = UnixAccessibility::over(move |_| Box::new(ToldLog(log)));
         let bounds = |x, y, width, height| Bounds::new(Point::new(x, y), Size::new(width, height));
@@ -344,7 +345,7 @@ mod tests {
     fn the_bridge_tells_the_adapter_the_windows_focus() {
         use crate::host::WindowAccessibility as _;
 
-        let told = Arc::new(Mutex::new(Told::default()));
+        let told = Arc::new(CrossThreadMutex::new(Told::default()));
         let log = Arc::clone(&told);
         let bridge = UnixAccessibility::over(move |_| Box::new(ToldLog(log)));
         bridge.focus_changed(true);

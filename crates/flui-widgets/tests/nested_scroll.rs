@@ -4025,7 +4025,7 @@ pub(crate) fn shared_connection_hears_a_sequence_once() {
         laid.replay(&press(device, at(150.0, 100.0)));
         settle(&mut laid);
         let unique = |ids: &[InputSequenceId]| {
-            let mut seen = std::collections::HashSet::new();
+            let mut seen = rustc_hash::FxHashSet::default();
             ids.iter().all(|id| seen.insert(*id))
         };
         let started = top.started();
@@ -4398,7 +4398,7 @@ impl HoveringDrag {
         let owner = DragOwner::new(
             ProcessNonce::from_raw(std::num::NonZeroU64::new(7).expect("nonzero")),
             UiRuntimeId::new(7),
-            Arc::new(flui_platform::transfer::data::NullDragTransport),
+            std::rc::Rc::new(flui_platform::transfer::data::NullDragTransport),
             Arc::new(|| {}),
         );
         let representations: Arc<[RepresentationDescriptor]> =

@@ -6,6 +6,9 @@
   clauses only: its refusal of a trackpad gesture as `not_supported`, its list of what a sequence
   leaves held and a release lets go, and its list of what is refused whole before anything
   plays. §1 to §5 below state the rule that replaces them.
+- **Superseded-by:** [ADR-0421](ADR-0421-a-windows-runtime-owns-every-hold-a-development-client-leaves.md)
+  where it lets a window give more than one lease that holds input only: a window gives one
+  driver lease, and an observer's lease holds no input.
 - **Related:** [ADR-0400](ADR-0400-a-test-is-one-tester-over-a-connection-and-every-claim-has-one-instrument.md)
   §2 (held input has one owner on each path, and the tester plays what this record decides);
   [ADR-0217](ADR-0217-interaction-module-layers-and-pointer-assembly.md) §4 (a trackpad reaches a window as

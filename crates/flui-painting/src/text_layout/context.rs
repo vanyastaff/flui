@@ -433,6 +433,10 @@ impl HostFontFeed {
     /// feed installs (ADR-0271). Returns the collection's one
     /// [`FallbackOrder`], which installs a later answer, such as one for a
     /// new locale.
+    #[expect(
+        clippy::must_use_candidate,
+        reason = "run for its effect on the collection; the order is for a caller that installs a later answer"
+    )]
     pub fn run(self) -> FallbackOrder {
         if self.faces_fed {
             let locale = sys_locale::get_locale().unwrap_or_else(|| "en-US".to_owned());

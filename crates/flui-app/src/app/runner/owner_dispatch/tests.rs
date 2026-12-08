@@ -1,6 +1,7 @@
 //! Unit tests for `owner_dispatch.rs`, declared there as its child module `owner_dispatch_tests`
 //! through `#[path]`, so `super::*` still reaches the dispatcher's private items.
 
+use crate::app::runner::RunRaising as _;
 use crate::app::runner::window_routes::{OpenRouted as _, OwnerOpenRouted as _};
 use flui_testing::window_commands::AdmitAndApply as _;
 use std::{
@@ -175,8 +176,8 @@ fn web_startup_samples_native_changes_after_mount_and_observer_registration() {
     ] {
         let _clear = OwnerHostClearGuard::arm();
         flui_native::headless_platform()
-            .run(crate::app::runner::app_handler(move |owner| {
-                install_owner_platform(owner)?;
+            .run_raising(crate::app::runner::app_handler(move |owner| {
+                install_owner_platform(owner);
                 let host = with_owner_platform(|owner| {
                     owner.open_routed(flui_platform::WindowOptions::default())
                 })
@@ -489,8 +490,8 @@ fn explicit_platform_quit_detaches_every_installed_ui_runtime() {
     // The quit the re-evaluation decides is a report: the handler hears it
     // once the bootstrap returned.
     platform
-        .run(crate::app::runner::app_handler(move |owner| {
-            install_owner_platform(owner).expect("install owner wake transport");
+        .run_raising(crate::app::runner::app_handler(move |owner| {
+            install_owner_platform(owner);
             let primary = install_test_ui_runtime();
             let secondary = install_ui_runtime_alongside(
                 crate::app::ui_runtime::UiRuntime::for_test(),
@@ -1053,8 +1054,8 @@ fn install_ui_runtime_a_with_driver(
     let platform = flui_native::headless_platform();
     let dispatcher_a_slot: Rc<Cell<Option<PresentationDispatcher>>> = Rc::new(Cell::new(None));
     let dispatcher_a_slot_for_on_ready = Rc::clone(&dispatcher_a_slot);
-    let ready = platform.run(crate::app::runner::app_handler(move |owner| {
-        install_owner_platform(owner).expect("install owner wake transport");
+    let ready = platform.run_raising(crate::app::runner::app_handler(move |owner| {
+        install_owner_platform(owner);
         let window_a: Rc<dyn PlatformWindow> =
             with_owner_platform(|owner| owner.open_routed(flui_platform::WindowOptions::default()))
                 .expect("BUG: install_owner_platform just ran above")
@@ -1188,8 +1189,8 @@ fn first_build_text_sizing(runtime: &mut crate::app::ui_runtime::UiRuntime) -> T
 fn deferred_native_reads_preserve_accepted_preferences() {
     let _clear = OwnerHostClearGuard::arm();
     flui_native::headless_platform()
-        .run(crate::app::runner::app_handler(|owner| {
-            install_owner_platform(owner)?;
+        .run_raising(crate::app::runner::app_handler(|owner| {
+            install_owner_platform(owner);
             super::super::host::refresh_preferences_with(|_| {
                 Ok(flui_platform::SystemPreferences::default()
                     .with_text_scale(2.0)
@@ -1241,8 +1242,8 @@ fn an_accepted_locale_reaches_the_host_font_feed() {
     let sent = Rc::new(RefCell::new(Vec::<Vec<String>>::new()));
     let seen = Rc::clone(&sent);
     flui_native::headless_platform()
-        .run(crate::app::runner::app_handler(move |owner| {
-            install_owner_platform(owner)?;
+        .run_raising(crate::app::runner::app_handler(move |owner| {
+            install_owner_platform(owner);
             super::super::host::refresh_preferences_with(in_locale("ja-JP"))?;
             let _ = super::super::host::runtime_font_collection();
             let crate::app::runtime::ParkedHostFeed {
@@ -1296,7 +1297,7 @@ fn an_accepted_locale_reaches_the_host_font_feed() {
 
 fn preferences_wake_each_isolated_window() {
     use super::super::frame_driver::{FrameDriver, TestFrameDriver};
-    use flui_native::Platform;
+
     use flui_native::testing::HeadlessPlatform;
     use flui_view::prelude::*;
 
@@ -1314,8 +1315,8 @@ fn preferences_wake_each_isolated_window() {
     let outputs = Rc::new(RefCell::new(Vec::new()));
     let installed = Rc::clone(&outputs);
     Box::new(HeadlessPlatform::new())
-        .run(crate::app::runner::app_handler(move |owner| {
-            install_owner_platform(owner)?;
+        .run_raising(crate::app::runner::app_handler(move |owner| {
+            install_owner_platform(owner);
             for id in [101, 102] {
                 let mock = Rc::new(flui_platform::testing::MockWindow::new().with_id(
                     flui_platform::WindowId::try_from_raw(id).expect("a nonzero window id"),
@@ -1483,8 +1484,6 @@ impl SourceDrivenReader {
         ) -> Result<Presented, flui_native::BootstrapError>
         + 'static,
     ) -> Self {
-        use flui_native::Platform;
-
         let source = platform.preference_source();
         let turns = platform.owner_turns();
         let log = SizingLog::default();
@@ -1492,7 +1491,7 @@ impl SourceDrivenReader {
         let (output, mounted_log, bootstrap_source) =
             (Rc::clone(&mounted), Rc::clone(&log), source.clone());
         Box::new(platform)
-            .run(crate::app::runner::app_handler(move |owner| {
+            .run_raising(crate::app::runner::app_handler(move |owner| {
                 output.replace(Some(bootstrap(owner, &bootstrap_source, &mounted_log)?));
                 Ok(())
             }))
@@ -1530,7 +1529,7 @@ fn the_platform_preference_source_reaches_installed_consumers() {
     let reader = SourceDrivenReader::boot(
         flui_native::testing::HeadlessPlatform::new().with_preferences(text_scale_preferences(2.0)),
         |owner, _, log| {
-            install_owner_platform(owner)?;
+            install_owner_platform(owner);
             Ok(present_built_sizing_reader(log)?)
         },
     );
@@ -1569,7 +1568,7 @@ fn a_change_before_the_first_owner_turn_reaches_consumers_once() {
     let reader = SourceDrivenReader::boot(
         flui_native::testing::HeadlessPlatform::new().with_preferences(text_scale_preferences(2.0)),
         |owner, source, log| {
-            install_owner_platform(owner)?;
+            install_owner_platform(owner);
             // The hook is installed and the first value accepted, but the loop has
             // not started: this change is owed to a turn that has not run.
             source.set(text_scale_preferences(3.0));
@@ -1607,7 +1606,7 @@ fn a_change_before_the_wake_hook_exists_reaches_consumers_once() {
             // the value.
             source.fail_next_read("the settings service was not up yet");
             source.set(text_scale_preferences(3.0));
-            install_owner_platform(owner)?;
+            install_owner_platform(owner);
             Ok(present_built_sizing_reader(log)?)
         },
     );
@@ -1639,7 +1638,7 @@ fn a_replaced_wake_hook_is_the_only_one_later_changes_reach() {
     let reader = SourceDrivenReader::boot(
         flui_native::testing::HeadlessPlatform::new().with_preferences(text_scale_preferences(2.0)),
         |owner, _, log| {
-            install_owner_platform(owner)?;
+            install_owner_platform(owner);
             Ok(present_built_sizing_reader(log)?)
         },
     );
@@ -1677,10 +1676,9 @@ fn a_replaced_wake_hook_is_the_only_one_later_changes_reach() {
         owner.on_wake(Box::new(move || {
             let _ = &retire;
             counted.fetch_add(1, Ordering::SeqCst);
-        }))
+        }));
     })
-    .expect("owner installed")
-    .expect("the loop accepts a replacement hook");
+    .expect("owner installed");
     for (turn, scale) in [4.0, 5.0].into_iter().enumerate() {
         reader.source.set(text_scale_preferences(scale));
         reader.next_frame();
@@ -1695,9 +1693,7 @@ fn a_replaced_wake_hook_is_the_only_one_later_changes_reach() {
             "the replaced hook ran again"
         );
     }
-    with_owner_platform(|owner| owner.on_wake(Box::new(|| {})))
-        .expect("owner installed")
-        .expect("the loop accepts a replacement hook");
+    with_owner_platform(|owner| owner.on_wake(Box::new(|| {}))).expect("owner installed");
     assert!(
         retired.load(Ordering::SeqCst),
         "the replaced hook's captures were kept, or retired where they could not re-enter"
@@ -1729,7 +1725,7 @@ fn a_panicking_preference_delivery_does_not_stop_later_changes() {
             flui_native::testing::HeadlessPlatform::new()
                 .with_preferences(text_scale_preferences(2.0)),
             move |owner, _, log| {
-                install_owner_platform(owner)?;
+                install_owner_platform(owner);
                 if matches!(failure, Failure::WakeHook) {
                     return Ok(present_built_sizing_reader(log)?);
                 }
@@ -1771,10 +1767,9 @@ fn a_panicking_preference_delivery_does_not_stop_later_changes() {
                         flui_native::OwnerPlatform::preferences,
                     )
                     .expect("a healthy hook reads the source");
-                }))
+                }));
             })
-            .expect("owner installed")
-            .expect("the loop accepts a replacement hook");
+            .expect("owner installed");
         }
         reader.frame();
         assert_eq!(reader.sizings(), [linear_sizing(2.0)]);
@@ -1825,7 +1820,7 @@ fn a_panicking_preference_delivery_does_not_stop_later_changes() {
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn a_frame_turn_applies_queued_window_commands_after_its_frame() {
     use super::super::frame_driver::{FrameDriver, TestFrameDriver};
-    use flui_native::Platform;
+
     use flui_native::testing::HeadlessPlatform;
 
     let _clear = OwnerHostClearGuard::arm();
@@ -1838,8 +1833,8 @@ fn a_frame_turn_applies_queued_window_commands_after_its_frame() {
     let installed = Rc::new(RefCell::new(None));
     let output = Rc::clone(&installed);
     Box::new(platform)
-        .run(crate::app::runner::app_handler(move |owner| {
-            install_owner_platform(owner)?;
+        .run_raising(crate::app::runner::app_handler(move |owner| {
+            install_owner_platform(owner);
             let runtime = super::super::host::build_ui_runtime(Rc::clone(&native), 1.0)?;
             let address = flui_foundation::PresentationAddress {
                 ui_runtime_id: runtime.id(),
@@ -1897,7 +1892,7 @@ fn a_frame_turn_applies_queued_window_commands_after_its_frame() {
 
 fn platform_brightness_follows_the_window_appearance() {
     use super::super::frame_driver::{FrameDriver, TestFrameDriver};
-    use flui_native::Platform;
+
     use flui_native::testing::HeadlessPlatform;
     use flui_platform::Brightness;
     use flui_view::prelude::*;
@@ -1929,8 +1924,8 @@ fn platform_brightness_follows_the_window_appearance() {
     let installed = Rc::new(RefCell::new(None));
     let output = Rc::clone(&installed);
     Box::new(HeadlessPlatform::new())
-        .run(crate::app::runner::app_handler(move |owner| {
-            install_owner_platform(owner)?;
+        .run_raising(crate::app::runner::app_handler(move |owner| {
+            install_owner_platform(owner);
             let runtime = super::super::host::build_ui_runtime(Rc::clone(&window), 1.0)?;
             runtime.attach_root_widget(&Reader(reader))?;
             let mut installation = prepare_platform_ui_runtime(runtime, window);
@@ -1984,13 +1979,13 @@ fn obsolete_native_observation_cannot_update_a_replacement_host() {
         for read_fails in [false, true] {
             let _clear = OwnerHostClearGuard::arm();
             flui_native::headless_platform()
-                .run(crate::app::runner::app_handler(move |owner| {
-                    install_owner_platform(owner)?;
+                .run_raising(crate::app::runner::app_handler(move |owner| {
+                    install_owner_platform(owner);
                     let result = super::super::host::refresh_preferences_with(|_| {
                         if replace_platform {
                             flui_native::headless_platform()
-                                .run(crate::app::runner::app_handler(|owner| {
-                                    install_owner_platform(owner)?;
+                                .run_raising(crate::app::runner::app_handler(|owner| {
+                                    install_owner_platform(owner);
                                     Ok(())
                                 }))
                                 .expect("replace native owner during getter");
@@ -2042,17 +2037,15 @@ fn obsolete_native_observation_cannot_update_a_replacement_host() {
 
 #[cfg(target_os = "windows")]
 fn windows_bootstrap_accepts_preferences_before_the_first_window() {
-    use flui_native::Platform;
-
     let _clear = OwnerHostClearGuard::arm();
     Box::new(flui_native::WindowsPlatform::try_new().expect("native platform"))
-        .run(crate::app::runner::app_handler(|owner| {
+        .run_raising(crate::app::runner::app_handler(|owner| {
             let expected = owner
                 .preferences()?
                 .text_scale()
                 .expect("Windows text scale");
             let proxy = owner.proxy();
-            install_owner_platform(owner)?;
+            install_owner_platform(owner);
             let host = APP_RUNTIME.with(|slot| slot.borrow().installed_host.clone());
             assert!(
                 host.logical().preferences()?.is_some(),
@@ -2073,8 +2066,8 @@ fn windows_bootstrap_accepts_preferences_before_the_first_window() {
 fn bootstrap_keeps_the_host_that_seeded_the_first_build() {
     let _clear = OwnerHostClearGuard::arm();
     flui_native::headless_platform()
-        .run(crate::app::runner::app_handler(|owner| {
-            install_owner_platform(owner)?;
+        .run_raising(crate::app::runner::app_handler(|owner| {
+            install_owner_platform(owner);
             let host = APP_RUNTIME.with(|slot| slot.borrow().installed_host.clone());
             host.logical().update_preferences(
                 flui_platform::SystemPreferences::default().with_text_scale(2.0)?,
@@ -2115,8 +2108,8 @@ fn a_replacement_platform_starts_a_new_preference_owner() {
     let previous = Rc::new(RefCell::new(None));
     let captured = Rc::clone(&previous);
     flui_native::headless_platform()
-        .run(crate::app::runner::app_handler(move |owner| {
-            install_owner_platform(owner)?;
+        .run_raising(crate::app::runner::app_handler(move |owner| {
+            install_owner_platform(owner);
             let host = APP_RUNTIME.with(|slot| slot.borrow().installed_host.clone());
             host.logical().update_preferences(
                 flui_platform::SystemPreferences::default().with_text_scale(2.0)?,
@@ -2128,8 +2121,8 @@ fn a_replacement_platform_starts_a_new_preference_owner() {
         .expect("first native owner");
     let _second_clear = OwnerHostClearGuard::arm();
     flui_native::headless_platform()
-        .run(crate::app::runner::app_handler(move |owner| {
-            install_owner_platform(owner)?;
+        .run_raising(crate::app::runner::app_handler(move |owner| {
+            install_owner_platform(owner);
             let previous = previous.borrow_mut().take().expect("first host retained");
             assert!(
                 matches!(
@@ -2216,8 +2209,8 @@ fn platform_replacement_contains_reentrant_retirement() {
         let retired = Arc::new(AtomicUsize::new(0));
         let first_retired = Arc::clone(&retired);
         flui_native::headless_platform()
-            .run(crate::app::runner::app_handler(move |owner| {
-                install_owner_platform(owner)?;
+            .run_raising(crate::app::runner::app_handler(move |owner| {
+                install_owner_platform(owner);
                 let hook = RetiredProducer {
                     retired: Arc::clone(&first_retired),
                     scale: 1.5,
@@ -2243,7 +2236,7 @@ fn platform_replacement_contains_reentrant_retirement() {
             .expect("first owner");
         let _second_clear = OwnerHostClearGuard::arm();
         flui_native::headless_platform()
-            .run(crate::app::runner::app_handler(move |owner| {
+            .run_raising(crate::app::runner::app_handler(move |owner| {
                 let result = catch_unwind(AssertUnwindSafe(|| install_owner_platform(owner)));
                 if wake_fails || clipboard_fails {
                     let failure = result.expect_err("retirement failure escapes after cleanup");
@@ -2256,9 +2249,7 @@ fn platform_replacement_contains_reentrant_retirement() {
                         })
                     );
                 } else {
-                    result
-                        .expect("healthy retirement")
-                        .expect("replacement installed");
+                    result.expect("healthy retirement");
                 }
                 assert_eq!(
                     retired.load(Ordering::SeqCst),
@@ -2573,8 +2564,8 @@ fn install_ui_runtime_a_with_exit_policy_quit_counter_and_reevaluation() -> (
     let quit_calls_for_on_ready = Arc::clone(&quit_calls);
     let installed_slot: Rc<RefCell<Option<Installed>>> = Rc::new(RefCell::new(None));
     let installed_slot_for_on_ready = Rc::clone(&installed_slot);
-    let ready = platform.run(crate::app::runner::app_handler(move |owner| {
-        install_owner_platform(owner).expect("install owner wake transport");
+    let ready = platform.run_raising(crate::app::runner::app_handler(move |owner| {
+        install_owner_platform(owner);
         install_exit_policy_hook(ExitPolicy::OnLastWindowClosed);
 
         let quit_calls_for_handler = Arc::clone(&quit_calls_for_on_ready);

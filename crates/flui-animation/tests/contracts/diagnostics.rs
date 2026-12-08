@@ -1,7 +1,7 @@
 //! Observation is optional and cannot become an animation failure boundary.
 
 use flui_animation::__runtime::VsyncDriver;
-use parking_lot::Mutex;
+use flui_foundation::sync::CrossThreadMutex;
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -80,7 +80,7 @@ impl Drop for OpaqueFault {
 }
 
 struct Observer {
-    records: Arc<Mutex<Vec<Fields>>>,
+    records: Arc<CrossThreadMutex<Vec<Fields>>>,
     armed: Arc<AtomicBool>,
     borrow_failures: Arc<AtomicUsize>,
     optional_spans: Arc<AtomicUsize>,
@@ -163,7 +163,7 @@ impl<S: Subscriber + for<'a> LookupSpan<'a>> Layer<S> for Observer {
 
 fn transitions_follow_real_run_outcomes() {
     flui_testing::log_capture::disarm_interest_cache();
-    let records = Arc::new(Mutex::new(Vec::new()));
+    let records = Arc::new(CrossThreadMutex::new(Vec::new()));
     let optional_spans = Arc::new(AtomicUsize::new(0));
     let observer = Observer {
         records: Arc::clone(&records),
@@ -251,7 +251,7 @@ fn transitions_follow_real_run_outcomes() {
 
 fn filtered_diagnostics_do_not_emit() {
     flui_testing::log_capture::disarm_interest_cache();
-    let records = Arc::new(Mutex::new(Vec::new()));
+    let records = Arc::new(CrossThreadMutex::new(Vec::new()));
     let optional_spans = Arc::new(AtomicUsize::new(0));
     let observer = Observer {
         records: Arc::clone(&records),
@@ -332,7 +332,7 @@ fn subscriber_failures_preserve_delivery_and_recovery() {
             let borrow_failures = Arc::new(AtomicUsize::new(0));
             let payload_retired = Arc::new(AtomicBool::new(false));
             let observer = Observer {
-                records: Arc::new(Mutex::new(Vec::new())),
+                records: Arc::new(CrossThreadMutex::new(Vec::new())),
                 armed: Arc::clone(&armed),
                 borrow_failures: Arc::clone(&borrow_failures),
                 optional_spans: Arc::new(AtomicUsize::new(0)),
@@ -436,7 +436,7 @@ fn subscriber_commands_preserve_committed_receipts() {
         }
     }
     flui_testing::log_capture::disarm_interest_cache();
-    let records = Arc::new(Mutex::new(Vec::new()));
+    let records = Arc::new(CrossThreadMutex::new(Vec::new()));
     let observer = Observer {
         records: Arc::clone(&records),
         armed: Arc::new(AtomicBool::new(false)),
@@ -480,7 +480,7 @@ fn subscriber_commands_preserve_committed_receipts() {
 #[cfg(feature = "diagnostics")]
 fn playback_and_motion_policy_changes_are_observable() {
     flui_testing::log_capture::disarm_interest_cache();
-    let records = Arc::new(Mutex::new(Vec::new()));
+    let records = Arc::new(CrossThreadMutex::new(Vec::new()));
     let observer = Observer {
         records: Arc::clone(&records),
         armed: Arc::new(AtomicBool::new(false)),
@@ -621,7 +621,7 @@ fn source_failure_survives_failed_observation_and_keeps_peers_deliverable() {
     flui_testing::log_capture::disarm_interest_cache();
     let armed = Arc::new(AtomicBool::new(false));
     let observer = Observer {
-        records: Arc::new(Mutex::new(Vec::new())),
+        records: Arc::new(CrossThreadMutex::new(Vec::new())),
         armed: Arc::clone(&armed),
         borrow_failures: Arc::new(AtomicUsize::new(0)),
         optional_spans: Arc::new(AtomicUsize::new(0)),
@@ -914,7 +914,7 @@ fn observer_admission_round(admissions: &[Admission]) {
 #[cfg(feature = "diagnostics")]
 fn controller_events_keep_their_owning_dispatcher() {
     type Receipt = (Fields, Option<&'static str>);
-    struct Capture(Arc<Mutex<Vec<Receipt>>>);
+    struct Capture(Arc<CrossThreadMutex<Vec<Receipt>>>);
     impl<S: Subscriber + for<'a> LookupSpan<'a>> Layer<S> for Capture {
         fn on_event(&self, event: &Event<'_>, ctx: Context<'_, S>) {
             let target = event.metadata().target();
@@ -934,8 +934,8 @@ fn controller_events_keep_their_owning_dispatcher() {
         }
     }
     flui_testing::log_capture::disarm_interest_cache();
-    let first = Arc::new(Mutex::new(Vec::new()));
-    let second = Arc::new(Mutex::new(Vec::new()));
+    let first = Arc::new(CrossThreadMutex::new(Vec::new()));
+    let second = Arc::new(CrossThreadMutex::new(Vec::new()));
     let dispatcher_a =
         tracing::Dispatch::new(tracing_subscriber::registry().with(Capture(Arc::clone(&first))));
     let dispatcher_b =
@@ -1215,7 +1215,7 @@ fn subscriber_cancellation_silences_the_displaced_source(use_simulation: bool) {
 /// The events a command emits on [`REFUSAL_TARGET`]: level, operation, kind.
 type Refusal = (tracing::Level, String, String);
 
-struct RefusalCapture(Arc<Mutex<Vec<Refusal>>>);
+struct RefusalCapture(Arc<CrossThreadMutex<Vec<Refusal>>>);
 
 impl<S: Subscriber> Layer<S> for RefusalCapture {
     fn on_event(&self, event: &Event<'_>, _: Context<'_, S>) {
@@ -1233,7 +1233,7 @@ impl<S: Subscriber> Layer<S> for RefusalCapture {
 
 fn refusals(command: impl FnOnce()) -> Vec<Refusal> {
     flui_testing::log_capture::disarm_interest_cache();
-    let captured = Arc::new(Mutex::new(Vec::new()));
+    let captured = Arc::new(CrossThreadMutex::new(Vec::new()));
     let subscriber = tracing_subscriber::registry().with(RefusalCapture(Arc::clone(&captured)));
     tracing::subscriber::with_default(subscriber, command);
     captured.lock().clone()
@@ -1672,7 +1672,7 @@ struct Origins {
 }
 
 #[cfg(feature = "diagnostics")]
-struct OriginCapture(Arc<Mutex<Origins>>);
+struct OriginCapture(Arc<CrossThreadMutex<Origins>>);
 
 #[cfg(feature = "diagnostics")]
 impl<S: Subscriber> Layer<S> for OriginCapture {
@@ -1727,7 +1727,7 @@ fn twin() -> (
 #[test]
 fn controllers_carry_their_label_and_creation_site() {
     flui_testing::log_capture::disarm_interest_cache();
-    let captured = Arc::new(Mutex::new(Origins::default()));
+    let captured = Arc::new(CrossThreadMutex::new(Origins::default()));
     let subscriber = tracing_subscriber::registry().with(OriginCapture(Arc::clone(&captured)));
     tracing::subscriber::with_default(subscriber, || {
         let (mut first, first_site) = twin();
@@ -1761,7 +1761,7 @@ fn controllers_carry_their_label_and_creation_site() {
 #[cfg(feature = "diagnostics")]
 fn settle_reasons(scenario: impl FnOnce()) -> Vec<String> {
     flui_testing::log_capture::disarm_interest_cache();
-    let records = Arc::new(Mutex::new(Vec::new()));
+    let records = Arc::new(CrossThreadMutex::new(Vec::new()));
     let observer = Observer {
         records: Arc::clone(&records),
         armed: Arc::new(AtomicBool::new(false)),
@@ -1850,7 +1850,7 @@ fn completion_receipts_state_why_the_run_settled() {
 /// `(phase, payload, label)` of each contained-panic report; the layer
 /// itself panics on the first report when `fails`.
 struct ContainedPanics {
-    reports: Arc<Mutex<Vec<(String, String, String)>>>,
+    reports: Arc<CrossThreadMutex<Vec<(String, String, String)>>>,
     fails: bool,
 }
 
@@ -1873,7 +1873,7 @@ impl<S: Subscriber> Layer<S> for ContainedPanics {
 /// a run. Returns the payload that escaped `forward` and the reports.
 fn competing_status_panics(fails: bool) -> (String, Vec<(String, String, String)>) {
     flui_testing::log_capture::disarm_interest_cache();
-    let reports = Arc::new(Mutex::new(Vec::new()));
+    let reports = Arc::new(CrossThreadMutex::new(Vec::new()));
     let layer = ContainedPanics {
         reports: Arc::clone(&reports),
         fails,
@@ -1932,7 +1932,7 @@ fn competing_panics_are_reported_and_the_first_is_resumed() {
 /// The labels of every never-settles report `scenario` produces.
 #[cfg(any(debug_assertions, feature = "diagnostics"))]
 fn never_settles_reports(scenario: impl FnOnce()) -> Vec<String> {
-    struct Reports(Arc<Mutex<Vec<String>>>);
+    struct Reports(Arc<CrossThreadMutex<Vec<String>>>);
     impl<S: Subscriber> Layer<S> for Reports {
         fn on_event(&self, event: &Event<'_>, _: Context<'_, S>) {
             if event.metadata().target() == flui_animation::NEVER_SETTLES_TARGET {
@@ -1945,7 +1945,7 @@ fn never_settles_reports(scenario: impl FnOnce()) -> Vec<String> {
         }
     }
     flui_testing::log_capture::disarm_interest_cache();
-    let reports = Arc::new(Mutex::new(Vec::new()));
+    let reports = Arc::new(CrossThreadMutex::new(Vec::new()));
     let subscriber = tracing_subscriber::registry().with(Reports(Arc::clone(&reports)));
     tracing::subscriber::with_default(subscriber, scenario);
     reports.lock().clone()

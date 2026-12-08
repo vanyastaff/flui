@@ -1,10 +1,10 @@
 //! Closed cross-thread application commands. UI factories never enter this state.
+use flui_foundation::sync::{CrossThreadMutex, CrossThreadMutexGuard};
 use flui_foundation::{ClaimHandle, ClaimOutcome, ClaimSlot, PresentationAddress, claim_slot};
 use flui_native::PlatformProxy;
 use flui_runtime::owner_turn::{
     QuitAnswered, QuitConsultation, QuitFinished, QuitRequest, QuitVerdict,
 };
-use parking_lot::Mutex;
 use std::{
     future::Future,
     pin::Pin,
@@ -251,7 +251,7 @@ pub(crate) struct DeviceRetry {
     requests: AtomicU64,
     /// Each rendering window's frame wake, held weakly so a closed window's
     /// UI runtime is not kept alive.
-    wakes: Mutex<Vec<Weak<dyn Fn() + Send + Sync>>>,
+    wakes: CrossThreadMutex<Vec<Weak<dyn Fn() + Send + Sync>>>,
 }
 impl DeviceRetry {
     /// Follow the requests on behalf of a window that `wake` asks a frame of.
@@ -292,7 +292,7 @@ impl DeviceRetryWatch {
     }
 }
 pub(crate) struct Ingress {
-    state: Mutex<State>,
+    state: CrossThreadMutex<State>,
     proxy: PlatformProxy,
     device_retry: Arc<DeviceRetry>,
 }
@@ -301,7 +301,7 @@ impl Ingress {
         Arc::new(Self {
             device_retry: Arc::default(),
             proxy,
-            state: Mutex::new(State {
+            state: CrossThreadMutex::new(State {
                 phase: Phase::Accepting,
                 quit: QuitRequest::new(),
                 intent: startup_open,
@@ -372,10 +372,7 @@ impl Ingress {
 
     /// Ask the owner to show the main window for a reopen, unless one is
     /// shown and stays; whether the owner was asked.
-    fn show_for_reopen(
-        mut state: parking_lot::MutexGuard<'_, State>,
-        proxy: &PlatformProxy,
-    ) -> bool {
+    fn show_for_reopen(mut state: CrossThreadMutexGuard<'_, State>, proxy: &PlatformProxy) -> bool {
         if let Err(error) = proxy.wake() {
             drop(state);
             tracing::error!(%error, "native reopen could not notify application owner");
@@ -407,7 +404,7 @@ impl Ingress {
 
     /// The quit was abandoned: show the main window a reopen asked for while
     /// it was pending.
-    fn quit_abandoned(mut state: parking_lot::MutexGuard<'_, State>, proxy: &PlatformProxy) {
+    fn quit_abandoned(mut state: CrossThreadMutexGuard<'_, State>, proxy: &PlatformProxy) {
         if std::mem::take(&mut state.reopen_after_quit) {
             Self::show_for_reopen(state, proxy);
         }
@@ -579,7 +576,7 @@ impl Ingress {
 
     /// Carry out what a change of the quit asks: commit it, or show the main
     /// window a reopen asked for while it was pending.
-    fn follow_quit(&self, mut state: parking_lot::MutexGuard<'_, State>, verdict: QuitVerdict) {
+    fn follow_quit(&self, mut state: CrossThreadMutexGuard<'_, State>, verdict: QuitVerdict) {
         match verdict {
             QuitVerdict::Commit => {
                 if let Err(error) = Self::commit_quit(&mut state, &self.proxy) {
@@ -719,7 +716,8 @@ pub(crate) use crate::app::runner::discard_contained as contain;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use flui_native::Platform;
+    use crate::app::runner::RunRaising as _;
+
     use flui_native::testing::HeadlessPlatform;
     use std::{cell::RefCell, rc::Rc};
 
@@ -727,7 +725,7 @@ mod tests {
         let saved = Rc::new(RefCell::new(None));
         let returned = Rc::clone(&saved);
         Box::new(HeadlessPlatform::new())
-            .run(crate::app::runner::app_handler(move |owner| {
+            .run_raising(crate::app::runner::app_handler(move |owner| {
                 returned.replace(Some(owner));
                 Ok(())
             }))

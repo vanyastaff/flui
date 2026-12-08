@@ -33,7 +33,7 @@ struct OfferSlot {
 
 /// Slab of live offers, each the representations it announced, with
 /// generation-checked lookup. One per platform instance, private inside its
-/// one `DragTransport`, behind the source's own state lock.
+/// one `DragTransport`, in the state its host keeps for its drags.
 ///
 /// This is the **single minting authority** for [`DataTransferId`]s
 /// (ADR-0312 §2): a generational check is only a defense within one table,

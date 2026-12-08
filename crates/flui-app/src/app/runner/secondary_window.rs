@@ -403,7 +403,7 @@ enum PendingPhase {
     not(target_arch = "wasm32")
 ))]
 struct PendingRequestState {
-    state: parking_lot::Mutex<(PendingPhase, bool)>,
+    state: flui_foundation::sync::CrossThreadMutex<(PendingPhase, bool)>,
     count: Arc<std::sync::atomic::AtomicUsize>,
     proxy: flui_native::PlatformProxy,
 }
@@ -497,7 +497,7 @@ fn reserve_window() -> Result<WindowReservation, AppWindowError> {
     let count = APP_RUNTIME.with(|slot| Arc::clone(&slot.borrow().pending_window_reservations));
     count.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
     Ok(WindowReservation(Arc::new(PendingRequestState {
-        state: parking_lot::Mutex::new((PendingPhase::Waiting, true)),
+        state: flui_foundation::sync::CrossThreadMutex::new((PendingPhase::Waiting, true)),
         count,
         proxy,
     })))
@@ -1278,8 +1278,9 @@ fn warn_window_storage_dir(config: &AppConfig) {
 mod tests {
     use super::super::owner_dispatch::{RuntimeTask, dispatch_platform_ui_runtime};
     use super::*;
+    use crate::app::runner::RunRaising as _;
     use crate::app::runner::window_routes::OwnerOpenRouted as _;
-    use flui_native::Platform;
+
     use flui_native::testing::HeadlessPlatform;
     use flui_runtime::{owner::WindowObservation, ui_runtime::UiRuntime};
     use flui_testing::window_commands::AdmitAndApply as _;
@@ -1324,13 +1325,13 @@ mod tests {
     fn installation_case(case: InstallCase) {
         let _clear = super::super::host::OwnerHostClearGuard::arm();
         Box::new(HeadlessPlatform::new())
-            .run(crate::app::runner::app_handler(move |owner| {
+            .run_raising(crate::app::runner::app_handler(move |owner| {
                 let window = owner.open_routed(flui_platform::WindowOptions::default())
                     .expect("native window");
                 let flui_native::WindowOpen::Ready(window) = window else {
                     panic!("headless ready window")
                 };
-                super::super::host::install_owner_platform(owner).expect("install owner");
+                super::super::host::install_owner_platform(owner);
                 let outer = super::super::owner_dispatch::install_platform_ui_runtime(
                     UiRuntime::for_test(),
                     &crate::app::window_test_support::headless_test_window(),
@@ -1342,8 +1343,8 @@ mod tests {
                 let retained = Arc::clone(&count);
                 let address = Rc::new(Cell::new(None));
                 let installed_address = Rc::clone(&address);
-                let failures = Arc::new(parking_lot::Mutex::new(Vec::new()));
-                let reports = Arc::clone(&failures);
+                let failures = Rc::new(std::cell::RefCell::new(Vec::new()));
+                let reports = Rc::clone(&failures);
                 let (reply, mut request) = crate::app::WindowRequest::new();
                 assert!(
                     request.try_result().is_none(),
@@ -1373,7 +1374,7 @@ mod tests {
                             runtime.set_frame_failure_handler(Some(
                                 flui_runtime::frame_failure::FrameFailureHandler::new(
                                     move |report| {
-                                        reports.lock().push(report.address);
+                                        reports.borrow_mut().push(report.address);
                                     },
                                 ),
                             ));
@@ -1471,7 +1472,7 @@ mod tests {
                     "only a completed installation retains membership"
                 );
                 assert_eq!(
-                    *failures.lock(),
+                    *failures.borrow(),
                     if matches!(case, InstallCase::InitializationPanic | InstallCase::ClosedDuringInitializationThenPanic) {
                         vec![address.get().expect("prepared address")]
                     } else {
@@ -1566,8 +1567,8 @@ mod tests {
         };
         let _clear = super::super::host::OwnerHostClearGuard::arm();
         Box::new(HeadlessPlatform::new())
-            .run(crate::app::runner::app_handler(|owner| {
-                super::super::host::install_owner_platform(owner).expect("owner");
+            .run_raising(crate::app::runner::app_handler(|owner| {
+                super::super::host::install_owner_platform(owner);
                 let closed = Arc::new(AtomicUsize::new(0));
                 let mut requests = Vec::new();
                 for _ in 0..2 {
@@ -1658,8 +1659,8 @@ mod tests {
         let calls = Rc::new(Cell::new(0));
         let called = Rc::clone(&calls);
         Box::new(platform)
-            .run(crate::app::runner::app_handler(move |owner| {
-                super::super::host::install_owner_platform(owner).expect("owner");
+            .run_raising(crate::app::runner::app_handler(move |owner| {
+                super::super::host::install_owner_platform(owner);
                 for first in [true, false] {
                     let window = with_owner_platform(|owner| {
                         owner.open_routed(flui_platform::WindowOptions::default())
@@ -1754,8 +1755,8 @@ mod tests {
         ] {
             let _clear = super::super::host::OwnerHostClearGuard::arm();
             Box::new(HeadlessPlatform::new())
-                .run(crate::app::runner::app_handler(move |owner| {
-                    super::super::host::install_owner_platform(owner).expect("owner");
+                .run_raising(crate::app::runner::app_handler(move |owner| {
+                    super::super::host::install_owner_platform(owner);
                     let window = with_owner_platform(|owner| {
                         owner.open_routed(flui_platform::WindowOptions::default())
                     })
@@ -1844,8 +1845,8 @@ mod tests {
         for policy in [WindowPolicy::Isolated, WindowPolicy::Shared] {
             let _clear = super::super::host::OwnerHostClearGuard::arm();
             Box::new(HeadlessPlatform::new())
-                .run(crate::app::runner::app_handler(move |owner| {
-                    super::super::host::install_owner_platform(owner).expect("owner");
+                .run_raising(crate::app::runner::app_handler(move |owner| {
+                    super::super::host::install_owner_platform(owner);
                     let outer = super::super::owner_dispatch::install_platform_ui_runtime(
                         UiRuntime::for_test(),
                         &crate::app::window_test_support::headless_test_window(),

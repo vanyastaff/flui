@@ -227,6 +227,7 @@ pub trait RenderBox: RenderObject<BoxProtocol> + flui_foundation::inspect::Inspe
     ///
     /// Called when a child is adopted. Override if you need custom
     /// initialization.
+    #[must_use]
     fn create_default_parent_data() -> Self::ParentData {
         Self::ParentData::default()
     }

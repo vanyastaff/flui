@@ -36,6 +36,7 @@ use std::{fmt, sync::Arc};
 
 #[cfg(all(not(target_os = "android"), not(target_arch = "wasm32")))]
 use flui_foundation::UiRuntimeId;
+use flui_foundation::sync::CrossThreadMutex;
 use flui_view::dev_reload::DevReloadHook;
 #[cfg(all(not(target_os = "android"), not(target_arch = "wasm32")))]
 use flui_view::dev_reload::ReloadWake;
@@ -47,7 +48,6 @@ use flui_view::dev_reload::ReloadWake;
 use flui_view::dev_reload::Unapplied;
 #[cfg(all(not(target_os = "android"), not(target_arch = "wasm32")))]
 use flui_view::dev_reload::{CodeVersion, ReloadOutcome, RestartFailure};
-use parking_lot::Mutex;
 
 #[cfg(not(target_arch = "wasm32"))]
 use crate::app::AppConfig;
@@ -98,7 +98,7 @@ use record::Record;
 /// at each UI runtime's frame boundary, and each version applied once to every
 /// UI runtime through the one record of versions they share.
 #[derive(Clone)]
-pub struct DevReload(Arc<Mutex<Slot>>);
+pub struct DevReload(Arc<CrossThreadMutex<Slot>>);
 
 // The web runner drives no hook, and the Android runner only asks it for
 // scene frames, so neither reads the ui_runtime bookkeeping.
@@ -135,7 +135,7 @@ struct Slot {
 
 impl DevReload {
     pub(crate) fn new(hook: impl DevReloadHook) -> Self {
-        Self(Arc::new(Mutex::new(Slot {
+        Self(Arc::new(CrossThreadMutex::new(Slot {
             hook: Some(Box::new(hook)),
             attached: false,
             detach_owed: false,

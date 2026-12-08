@@ -82,6 +82,7 @@ pub struct SliverMultiBoxAdaptorParentData {
 
 impl SliverMultiBoxAdaptorParentData {
     /// Create with a logical index that is also its semantic position.
+    #[must_use]
     pub const fn new(index: usize) -> Self {
         Self {
             layout_offset: 0.0,
@@ -103,17 +104,20 @@ impl SliverMultiBoxAdaptorParentData {
     }
 
     /// Create at origin with index 0.
+    #[must_use]
     pub const fn zero() -> Self {
         Self::new(0)
     }
 
     /// Builder: set layout offset.
+    #[must_use]
     pub const fn with_layout_offset(mut self, offset: f64) -> Self {
         self.layout_offset = offset;
         self
     }
 
     /// Builder: set index.
+    #[must_use]
     pub const fn with_index(mut self, index: usize) -> Self {
         self.index = index;
         // Both halves, or neither. Moving the logical index while leaving the
@@ -127,6 +131,7 @@ impl SliverMultiBoxAdaptorParentData {
 
     /// Check if at origin.
     #[inline]
+    #[must_use]
     pub fn is_zero(&self) -> bool {
         self.layout_offset == 0.0
     }
@@ -166,16 +171,19 @@ pub struct SliverPhysicalParentData {
 
 impl SliverPhysicalParentData {
     /// Create with paint offset.
+    #[must_use]
     pub const fn new(paint_offset: Offset) -> Self {
         Self { paint_offset }
     }
 
     /// Create at origin.
+    #[must_use]
     pub const fn zero() -> Self {
         Self::new(Offset::ZERO)
     }
 
     /// Builder: set paint offset.
+    #[must_use]
     pub const fn with_paint_offset(mut self, offset: Offset) -> Self {
         self.paint_offset = offset;
         self
@@ -183,6 +191,7 @@ impl SliverPhysicalParentData {
 
     /// Check if at origin.
     #[inline]
+    #[must_use]
     pub fn is_zero(&self) -> bool {
         self.paint_offset == Offset::ZERO
     }

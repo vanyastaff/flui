@@ -9,6 +9,7 @@ use std::sync::Arc;
 use std::thread::{self, ThreadId};
 use std::time::{Duration, Instant};
 
+use flui_foundation::sync::CrossThreadMutex;
 use flui_native::testing::{
     HeadlessExitReevaluation, HeadlessOpenWindows, HeadlessOwnerTurns, HeadlessPlatform,
 };
@@ -16,8 +17,8 @@ use flui_native::{
     OpenWindowError, OwnerPlatform, PendingWindow, Platform as _, ProxySendError, WindowRequest,
 };
 use flui_platform::{WindowHandler, WindowOptions};
+use flui_testing::window_commands::AdmitAndApply as _;
 use flui_testing::window_handler::RecordingWindowHandler;
-use parking_lot::Mutex;
 
 #[test]
 fn proxy_open_window_contract() {
@@ -43,6 +44,10 @@ fn proxy_open_window_contract() {
             (
                 "a_quit_refuses_the_opens_still_queued",
                 a_quit_refuses_the_opens_still_queued,
+            ),
+            (
+                "opened_window_resolves_only_on_its_own_owner_while_open",
+                opened_window_resolves_only_on_its_own_owner_while_open,
             ),
         ],
     );
@@ -81,7 +86,7 @@ fn session_of(platform: HeadlessPlatform) -> Session {
 }
 
 /// The threads each request's factory ran on, by the request's number.
-type Built = Arc<Mutex<Vec<(usize, ThreadId)>>>;
+type Built = Arc<CrossThreadMutex<Vec<(usize, ThreadId)>>>;
 
 /// A request whose factory records `label` and the thread it runs on.
 fn request(label: usize, built: &Built) -> WindowRequest {
@@ -248,6 +253,50 @@ fn a_quit_refuses_the_opens_still_queued() {
             Err(ProxySendError::OwnerGone { .. })
         ),
         "a later open is refused"
+    );
+}
+
+fn opened_window_resolves_only_on_its_own_owner_while_open() {
+    let first = session();
+    let other = session();
+    let built = Built::default();
+    let proxy = first.owner.proxy();
+
+    // Abandoned slots at capacity are swept before refusing a new request.
+    let mut queued: Vec<PendingWindow> = (0..64)
+        .map(|label| {
+            proxy
+                .open_window(request(label, &built))
+                .expect("the queue has room")
+        })
+        .collect();
+    drop(queued.pop().expect("one abandoned slot"));
+    let mut kept = proxy
+        .open_window(request(99, &built))
+        .expect("sweeping the abandoned slot admits the new request");
+    drop(queued);
+
+    first.turns.drive();
+    let opened = kept
+        .try_take()
+        .expect("answered in that turn")
+        .expect("opened");
+    assert!(
+        other.owner.opened_window(&opened).is_none(),
+        "another owner never resolves a foreign OpenedWindow"
+    );
+    let live = first
+        .owner
+        .opened_window(&opened)
+        .expect("the owning platform keeps the live window until it closes");
+    assert_eq!(live.id(), opened.id());
+
+    live.admit_and_apply(flui_platform::WindowCommand::Close)
+        .expect("close applies");
+    drop(live);
+    assert!(
+        first.owner.opened_window(&opened).is_none(),
+        "a closed window is pruned and no longer resolves"
     );
 }
 

@@ -4,10 +4,10 @@
 
 use std::sync::Arc;
 
+use flui_foundation::sync::CrossThreadMutex;
 use flui_view::dev_reload::{
     CodeVersion, DevReloadHook, ReloadEvent, ReloadOutcome, ReloadWake, RestartFailure, Unapplied,
 };
-use parking_lot::Mutex;
 
 /// A [`DevReloadHook`] a test drives: installed with
 /// [`AppConfig::dev_reload`](crate::AppConfig::dev_reload) on a
@@ -16,7 +16,7 @@ use parking_lot::Mutex;
 /// [`entry`](Self::entry) when the loop restarts, and keeps every outcome
 /// for [`take_outcomes`](Self::take_outcomes). Clones share one script.
 #[derive(Clone, Default)]
-pub struct ScriptedReload(Arc<Mutex<Script>>);
+pub struct ScriptedReload(Arc<CrossThreadMutex<Script>>);
 
 #[derive(Default)]
 struct Script {
@@ -150,7 +150,7 @@ impl DevReloadHook for ScriptedReload {
 /// Puts the entry back after it ran, an entry that panicked included, so the
 /// next restart runs it again.
 struct Restore<'a> {
-    script: &'a Mutex<Script>,
+    script: &'a CrossThreadMutex<Script>,
     entry: Option<Box<dyn FnMut() + Send>>,
 }
 

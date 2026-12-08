@@ -1176,11 +1176,11 @@ mod tests {
             .register(
                 id,
                 texture,
-                ExternalTextureDescriptor {
-                    sampling: ExternalSampling::Nearest,
-                    alpha: ExternalAlpha::Straight,
-                    color: ExternalColorEncoding::EncodedSrgb,
-                },
+                ExternalTextureDescriptor::new(
+                    ExternalSampling::Nearest,
+                    ExternalAlpha::Straight,
+                    ExternalColorEncoding::EncodedSrgb,
+                ),
             )
             .expect("validated allocation");
         registry

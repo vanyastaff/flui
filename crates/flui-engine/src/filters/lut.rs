@@ -36,6 +36,7 @@ pub(crate) struct CachedLutGpu {
 }
 
 /// Pre-compiled AOT pipelines for 1D and 3D LUT color grading.
+#[derive(Clone)]
 pub(crate) struct LutPipeline {
     pub(crate) pipeline_1d: wgpu::RenderPipeline,
     pub(crate) pipeline_3d: wgpu::RenderPipeline,
@@ -106,7 +107,7 @@ impl LutPipeline {
                     label: Some(label),
                     source: wgpu::ShaderSource::Wgsl(std::borrow::Cow::Borrowed(wgsl)),
                 });
-                device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                gpu.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                     label: Some(label),
                     layout: Some(&pipe_layout),
                     vertex: wgpu::VertexState {
@@ -132,7 +133,7 @@ impl LutPipeline {
                     depth_stencil: None,
                     multisample: wgpu::MultisampleState::default(),
                     multiview_mask: None,
-                    cache: gpu.cache(),
+                    cache: None,
                 })
             };
 

@@ -1,57 +1,203 @@
 //! Coalesced, loop-scoped owner turns. No user work crosses the sender boundary.
 //!
 //! The signal carries admission and scheduling state only; the owner-turn
-//! callback waits between turns in the [`OwnerTurnSlot`] the host's loop keeps,
-//! passed to [`OwnerSignal::register_in`] and `OwnerTurn::drive_in`. The slot
-//! is owner-only state, so the callback is never `Send` and is dropped on the
-//! owner thread, never by whichever thread closes or drops the last
+//! callback and owner-local window wakes wait between turns in the
+//! [`OwnerTurnSlot`] the host's loop keeps, passed to
+//! [`OwnerSignal::register_in`] and `OwnerTurn::drive_in`. The slot is
+//! owner-only state, so callbacks in it are never `Send` and are dropped on
+//! the owner thread, never by whichever thread closes or drops the last
 //! `Arc<OwnerSignal>` (ADR-0327 §5).
 //!
 //! A posted turn is begun before the loop reads anything a wake asked it to
 //! read ([`OwnerSignal::begin_turn`]), and driven after: a wake that lands
 //! while the loop reads posts the next turn, which reads again.
 /// Work a window asks its owner to run in an owner turn of its own (a frame
-/// requested from another thread), through [`OwnerSignal::window_wake`].
+/// requested from another thread), through [`OwnerSignal::owner_wake`].
 pub(crate) type WindowWake = Arc<dyn Fn() + Send + Sync>;
 
 use super::call_point::{Called, HandlerSlot, call, retire};
 use super::panic_boundary::contain_owner_callback;
-use super::slot::OwnerSlot;
 use crate::{
-    OpenWindowError, OpenedWindow, PendingWindow, PlatformError, ProxySendError,
-    WakeRegistrationError, WindowRequest, platform::Platform,
+    HostWindow, OpenWindowError, OpenedWindow, PendingWindow, PlatformError, ProxySendError,
+    WindowRequest, platform::Platform,
 };
-use flui_foundation::{ClaimSlot, claim_slot, panic::FirstPanic};
-use parking_lot::Mutex;
+use flui_foundation::sync::CrossThreadMutex;
+use flui_foundation::{
+    AtomicIdMint, ClaimSlot, IdExhausted, IdMint, claim_slot, panic::FirstPanic,
+};
+use flui_platform::WindowId;
+use rustc_hash::FxHashMap;
 use std::cell::RefCell;
 use std::collections::VecDeque;
+use std::marker::PhantomData;
+use std::num::NonZeroU64;
 use std::rc::Rc;
 use std::sync::{Arc, Weak};
 use std::thread::ThreadId;
 
 type Notify = Arc<dyn Fn() -> Result<(), PlatformError> + Send + Sync>;
+type ImmediateExit = Arc<dyn Fn() + Send + Sync>;
 pub(crate) type Callback = Box<dyn FnMut()>;
-/// The owner thread's slot of the platform the signal asks through.
-type PlatformSlot = OwnerSlot<std::rc::Weak<dyn Platform>>;
 
-/// Where the owner-turn callback waits between turns: owner-only state the
-/// host's loop keeps, `!Send` and `!Sync`, so the callback in it is dropped on
-/// the owner thread, never by the thread that closes or drops the signal.
-/// The signal reaches it only with its state lock held, and runs no user code
-/// then.
-#[derive(Default)]
-pub(crate) struct OwnerTurnSlot(RefCell<Option<Callback>>);
+static TURN_SLOT_IDS: AtomicIdMint<NonZeroU64> = AtomicIdMint::new();
+
+/// Where the owner-turn callback, the loop's platform reference, windows
+/// opened asynchronously, and owner-local wake closures wait between turns:
+/// owner-only state the host's loop keeps, `!Send` and `!Sync`, so every
+/// owner value in it is dropped on the owner thread, never by the thread that
+/// closes or drops the signal.
+pub(crate) struct OwnerTurnSlot {
+    owner_id: Option<NonZeroU64>,
+    callback: RefCell<Option<Callback>>,
+    platform: RefCell<Option<std::rc::Weak<dyn Platform>>>,
+    opened_windows: RefCell<FxHashMap<WindowId, Rc<dyn HostWindow>>>,
+    owner_wakes: RefCell<FxHashMap<NonZeroU64, Rc<dyn Fn()>>>,
+    wake_ids: IdMint<NonZeroU64>,
+    _owner_affine: PhantomData<*const ()>,
+}
+
+impl Default for OwnerTurnSlot {
+    fn default() -> Self {
+        Self {
+            owner_id: TURN_SLOT_IDS.next().ok(),
+            callback: RefCell::new(None),
+            platform: RefCell::new(None),
+            opened_windows: RefCell::new(FxHashMap::default()),
+            owner_wakes: RefCell::new(FxHashMap::default()),
+            wake_ids: IdMint::new(),
+            _owner_affine: PhantomData,
+        }
+    }
+}
+
+impl Drop for OwnerTurnSlot {
+    fn drop(&mut self) {
+        self.clear();
+    }
+}
 
 impl OwnerTurnSlot {
-    /// Drops the registered callback, if any, on the calling (owner) thread.
+    /// Drops the registered callback and owner-local wakes on the calling
+    /// (owner) thread.
     pub(crate) fn clear(&self) {
-        let callback = self.0.borrow_mut().take();
+        let callback = self.callback.borrow_mut().take();
+        let platform = self.platform.borrow_mut().take();
+        let opened = std::mem::take(&mut *self.opened_windows.borrow_mut());
+        let wakes = std::mem::take(&mut *self.owner_wakes.borrow_mut());
         retire(callback);
+        retire(platform);
+        for (_, window) in opened {
+            retire(Some(window));
+        }
+        for (_, wake) in wakes {
+            retire(Some(wake));
+        }
+    }
+
+    pub(crate) fn owner_id(&self) -> Result<NonZeroU64, IdExhausted> {
+        self.owner_id.ok_or(IdExhausted)
+    }
+
+    /// Drops any opened windows whose delivery has already retired, outside
+    /// the table's borrow.
+    pub(crate) fn prune_opened_windows(&self) {
+        let mut retired = Vec::new();
+        {
+            let mut opened = self.opened_windows.borrow_mut();
+            let retired_ids: Vec<WindowId> = opened
+                .iter()
+                .filter_map(|(&id, window)| {
+                    crate::host_window::delivery_of(&**window)
+                        .retirement()
+                        .is_retired()
+                        .then_some(id)
+                })
+                .collect();
+            for id in retired_ids {
+                if let Some(window) = opened.remove(&id) {
+                    retired.push(window);
+                }
+            }
+        }
+        for window in retired {
+            retire(Some(window));
+        }
     }
 
     /// Whether a callback waits here for the next turn.
     fn is_registered(&self) -> bool {
-        self.0.borrow().is_some()
+        self.callback.borrow().is_some()
+    }
+
+    fn set_platform(&self, platform: &Rc<dyn Platform>) {
+        let replaced = self.platform.borrow_mut().replace(Rc::downgrade(platform));
+        retire(replaced);
+    }
+
+    fn platform(&self) -> Option<Rc<dyn Platform>> {
+        let weak = self.platform.borrow().clone()?;
+        weak.upgrade()
+    }
+
+    pub(crate) fn record_opened_window(
+        &self,
+        owner_id: NonZeroU64,
+        window: Rc<dyn HostWindow>,
+    ) -> OpenedWindow {
+        self.prune_opened_windows();
+        let id = window.id();
+        let replaced = if crate::host_window::delivery_of(&*window)
+            .retirement()
+            .is_retired()
+        {
+            Some(window)
+        } else {
+            self.opened_windows.borrow_mut().insert(id, window)
+        };
+        retire(replaced);
+        OpenedWindow::new(owner_id, id)
+    }
+
+    pub(crate) fn opened_window(&self, opened: &OpenedWindow) -> Option<Rc<dyn HostWindow>> {
+        if self.owner_id != Some(opened.owner_id()) {
+            return None;
+        }
+        self.prune_opened_windows();
+        self.opened_windows.borrow().get(&opened.id()).cloned()
+    }
+
+    fn register_wake(&self, resume: Rc<dyn Fn()>) -> Option<NonZeroU64> {
+        let Ok(id) = self.wake_ids.next() else {
+            contain_owner_callback(|| {
+                tracing::error!("owner turn wake ids are exhausted");
+            });
+            retire(Some(resume));
+            return None;
+        };
+        self.owner_wakes.borrow_mut().insert(id, resume);
+        Some(id)
+    }
+
+    fn take_retired_wakes(&self, ids: &[NonZeroU64]) {
+        if ids.is_empty() {
+            return;
+        }
+        let mut removed = Vec::with_capacity(ids.len());
+        {
+            let mut wakes = self.owner_wakes.borrow_mut();
+            for id in ids {
+                if let Some(wake) = wakes.remove(id) {
+                    removed.push(wake);
+                }
+            }
+        }
+        for wake in removed {
+            retire(Some(wake));
+        }
+    }
+
+    fn wake_for(&self, id: NonZeroU64) -> Option<Rc<dyn Fn()>> {
+        self.owner_wakes.borrow().get(&id).cloned()
     }
 }
 
@@ -62,15 +208,15 @@ impl HandlerSlot for OwnerTurnSlot {
     type Handler = Callback;
 
     fn replace(&self, callback: Callback) -> Option<Callback> {
-        self.0.borrow_mut().replace(callback)
+        self.callback.borrow_mut().replace(callback)
     }
 
     fn take(&self) -> Option<Callback> {
-        self.0.borrow_mut().take()
+        self.callback.borrow_mut().take()
     }
 
     fn restore(&self, callback: Callback) -> Option<Callback> {
-        let mut slot = self.0.borrow_mut();
+        let mut slot = self.callback.borrow_mut();
         if slot.is_none() {
             *slot = Some(callback);
             None
@@ -87,8 +233,12 @@ struct State {
     queued: bool,
     active: bool,
     quit: bool,
-    /// Windows whose work waits for an owner turn.
-    window_wakes: Vec<WindowWake>,
+    /// Owner-local window wakes registered in [`OwnerTurnSlot`] whose work
+    /// waits for an owner turn.
+    queued_owner_wakes: Vec<NonZeroU64>,
+    /// Owner-local wake handles dropped since the last turn, removed on the
+    /// owner thread.
+    retired_wakes: Vec<NonZeroU64>,
     /// Work that runs code the owner does not own (a message the queue
     /// refused, sent to its window), run once the turn released its state
     /// (`OwnerSignal::run_outside_turn`, which only the Windows host builds).
@@ -99,6 +249,8 @@ struct State {
     /// Another thread asked the owner to ask the exit policy again;
     /// coalesced, settled in the owner's next turn.
     reevaluate_exit: bool,
+    /// Whether the owner serves exit-policy requests through a platform.
+    serves_platform: bool,
     /// Whether the owner opens the windows other threads ask for.
     opens_windows: bool,
     /// The application's turn (the owner-turn callback) runs.
@@ -122,7 +274,7 @@ impl State {
     /// Whether work the owner runs before the application's turn waits: a
     /// window's work, a window open, an exit-policy request.
     fn has_owner_work(&self) -> bool {
-        !self.window_wakes.is_empty()
+        !self.queued_owner_wakes.is_empty()
             || !self.outside_turn.is_empty()
             || !self.opens.is_empty()
             || self.reevaluate_exit
@@ -145,75 +297,73 @@ struct QueuedOpen {
 }
 
 pub(crate) struct OwnerSignal {
-    state: Mutex<State>,
+    state: CrossThreadMutex<State>,
     notify: Notify,
-    owner: Mutex<ThreadId>,
-    /// The platform the owner opens the windows other threads ask for
-    /// through, and asks the exit policy again through; `None` where the
-    /// owner opens none for them. The platform itself is the owner thread's:
-    /// the slot holds it in that thread's table, and no other thread reaches
-    /// it (ADR-0327 §2).
-    platform: Mutex<Option<Arc<PlatformSlot>>>,
+    owner: CrossThreadMutex<ThreadId>,
+    /// Asks the host's exit policy at once when called on the owner thread;
+    /// `None` where the owner serves no platform for other threads. The
+    /// platform itself stays in [`OwnerTurnSlot`] on the owner thread
+    /// (ADR-0327 §2).
+    immediate_exit: CrossThreadMutex<Option<ImmediateExit>>,
 }
 
 impl OwnerSignal {
     pub(crate) fn new(notify: Notify) -> Arc<Self> {
         Arc::new(Self {
-            state: Mutex::new(State {
+            state: CrossThreadMutex::new(State {
                 accepting: true,
                 running: false,
                 pending: false,
                 queued: false,
                 active: false,
                 quit: false,
-                window_wakes: Vec::new(),
+                queued_owner_wakes: Vec::new(),
+                retired_wakes: Vec::new(),
                 outside_turn: Vec::new(),
                 opens: VecDeque::new(),
                 reevaluate_exit: false,
+                serves_platform: false,
                 opens_windows: false,
                 application_turn: false,
                 delivery_owed: false,
                 unreported_window_post: None,
             }),
             notify,
-            owner: Mutex::new(std::thread::current().id()),
-            platform: Mutex::new(None),
+            owner: CrossThreadMutex::new(std::thread::current().id()),
+            immediate_exit: CrossThreadMutex::new(None),
         })
     }
     /// Let the owner ask `platform`'s exit policy again when another thread
     /// asks
     /// ([`PlatformProxy::request_exit_policy_reevaluation`](crate::PlatformProxy::request_exit_policy_reevaluation)).
-    /// Called on the owner thread, whose table keeps the platform.
-    pub(crate) fn serve_platform(&self, platform: &Rc<dyn Platform>) {
-        let slot = OwnerSlot::new();
-        if slot.replace(Rc::downgrade(platform)).is_err() {
-            tracing::error!("the owner's platform has no slot: owner slots are exhausted");
-            return;
-        }
-        // The slot it replaces drops its value on this, its owner, thread.
-        let replaced = self.platform.lock().replace(Arc::new(slot));
+    /// Called on the owner thread, whose [`OwnerTurnSlot`] keeps the platform.
+    pub(crate) fn serve_platform_in(
+        &self,
+        slot: &OwnerTurnSlot,
+        platform: &Rc<dyn Platform>,
+        immediate_exit: ImmediateExit,
+    ) {
+        slot.set_platform(platform);
+        let replaced = self.immediate_exit.lock().replace(immediate_exit);
         drop(replaced);
+        self.state.lock().serves_platform = true;
     }
-    /// [`serve_platform`](Self::serve_platform), and let the owner open the
-    /// windows other threads ask for
+    /// [`serve_platform_in`](Self::serve_platform_in), and let the owner open
+    /// the windows other threads ask for
     /// ([`PlatformProxy::open_window`](crate::PlatformProxy::open_window))
     /// through `platform`, whose loop keeps each until it closes, as it keeps
     /// the windows the owner opens itself.
-    pub(crate) fn open_windows_through(&self, platform: &Rc<dyn Platform>) {
-        self.serve_platform(platform);
+    pub(crate) fn open_windows_through_in(
+        &self,
+        slot: &OwnerTurnSlot,
+        platform: &Rc<dyn Platform>,
+        immediate_exit: ImmediateExit,
+    ) {
+        self.serve_platform_in(slot, platform, immediate_exit);
         self.state.lock().opens_windows = true;
     }
-    /// The owner's platform, on the owner thread while it lives.
-    fn owner_platform(&self) -> Option<Rc<dyn Platform>> {
-        // The slot is read outside the lock: reading it first drops what
-        // slots dropped on other threads left with this one, and a
-        // destructor there may ask this signal again.
-        let slot = self.platform.lock().clone()?;
-        slot.cloned().and_then(|platform| platform.upgrade())
-    }
-    /// Ask the owner to ask the exit policy again: on the owner, whose table
-    /// holds the platform, at once; from another thread, in the owner's next
-    /// turn, coalesced.
+    /// Ask the owner to ask the exit policy again: on the owner at once; from
+    /// another thread, in the owner's next turn, coalesced.
     ///
     /// # Errors
     ///
@@ -221,15 +371,17 @@ impl OwnerSignal {
     /// it has no platform to ask through, `WakeFailed` when the turn could not
     /// be posted (the request stays owed).
     pub(crate) fn request_exit_policy_reevaluation(&self) -> Result<(), ProxySendError<()>> {
-        if self.platform.lock().is_none() {
+        if !self.state.lock().serves_platform {
             return Err(ProxySendError::Unsupported { rejected: () });
         }
         if !self.accepting() {
             return Err(ProxySendError::OwnerGone { rejected: () });
         }
-        if let Some(platform) = self.owner_platform() {
+        if std::thread::current().id() == self.owner()
+            && let Some(immediate) = self.immediate_exit.lock().clone()
+        {
             // The owner asks its own platform: no turn is spent on it.
-            platform.request_exit_policy_reevaluation();
+            immediate();
             return Ok(());
         }
         {
@@ -242,11 +394,11 @@ impl OwnerSignal {
         self.schedule()
     }
     /// Ask the platform's exit policy again, when another thread asked.
-    fn run_exit_reevaluation(&self) {
+    fn run_exit_reevaluation_in(&self, slot: &OwnerTurnSlot) {
         if !std::mem::take(&mut self.state.lock().reevaluate_exit) {
             return;
         }
-        if let Some(platform) = self.owner_platform().filter(|_| self.accepting()) {
+        if let Some(platform) = slot.platform().filter(|_| self.accepting()) {
             contain_owner_callback(|| platform.request_exit_policy_reevaluation());
         }
     }
@@ -262,47 +414,66 @@ impl OwnerSignal {
         if !self.state.lock().opens_windows {
             return Err(ProxySendError::Unsupported { rejected: request });
         }
-        // No owner parks on an abandoned request: the drain finds it.
+        // No owner parks on an abandoned request: the drain finds it, and an
+        // enqueue at capacity sweeps abandoned slots first so dropped
+        // `PendingWindow`s cannot wedge the lane.
         let (slot, handle) = claim_slot::<OpenWindowResult>(Arc::new(|| {}));
+        let mut abandoned = Vec::new();
         let refused = {
             let mut state = self.state.lock();
-            if !state.accepting {
-                Err(ProxySendError::OwnerGone { rejected: request })
-            } else if state.opens.len() >= OPEN_LANE_CAPACITY {
-                Err(ProxySendError::Full {
-                    capacity: OPEN_LANE_CAPACITY,
-                    rejected: request,
-                })
-            } else {
-                state.opens.push_back(QueuedOpen { request, slot });
-                match self.post_locked(&mut state) {
-                    Ok(()) => Ok(()),
-                    Err(source) => {
-                        // The request goes back to its sender: nothing of it
-                        // stays queued.
-                        let QueuedOpen { request, slot } = state
-                            .opens
-                            .pop_back()
-                            .expect("BUG: the open queued under this lock is the last one");
-                        drop(state);
-                        drop(slot);
-                        Err(ProxySendError::WakeFailed {
-                            rejected: request,
-                            source,
-                        })
+            if state.accepting {
+                if state.opens.len() >= OPEN_LANE_CAPACITY {
+                    let mut retained = VecDeque::with_capacity(state.opens.len());
+                    for queued in std::mem::take(&mut state.opens) {
+                        if queued.slot.is_abandoned() {
+                            abandoned.push(queued);
+                        } else {
+                            retained.push_back(queued);
+                        }
+                    }
+                    state.opens = retained;
+                }
+                if state.opens.len() >= OPEN_LANE_CAPACITY {
+                    Err(ProxySendError::Full {
+                        capacity: OPEN_LANE_CAPACITY,
+                        rejected: request,
+                    })
+                } else {
+                    state.opens.push_back(QueuedOpen { request, slot });
+                    match self.post_locked(&mut state) {
+                        Ok(()) => Ok(()),
+                        Err(source) => {
+                            // The request goes back to its sender: nothing of it
+                            // stays queued.
+                            let QueuedOpen { request, slot } = state
+                                .opens
+                                .pop_back()
+                                .expect("BUG: the open queued under this lock is the last one");
+                            drop(state);
+                            drop(slot);
+                            Err(ProxySendError::WakeFailed {
+                                rejected: request,
+                                source,
+                            })
+                        }
                     }
                 }
+            } else {
+                Err(ProxySendError::OwnerGone { rejected: request })
             }
         };
+        for queued in abandoned {
+            contain_owner_callback(|| drop(queued));
+        }
         refused.map(|()| PendingWindow::new(handle, self.owner()))
     }
     /// Open the windows other threads asked for, outside the state lock: a
     /// handler's factory and its window's first delivery are application
     /// code. Each request is answered: with its window, with why it did not
     /// open, or, when the owner stops meanwhile, with `OwnerGone`.
-    fn run_opens(&self) {
+    fn run_opens_in(&self, turn_slot: &OwnerTurnSlot) {
         let opens = std::mem::take(&mut self.state.lock().opens);
-        let platform = self.owner_platform();
+        let platform = turn_slot.platform();
         for QueuedOpen { request, slot } in opens {
             // Each request is answered in its own containment: a requester's
             // waker that panics on delivery leaves the rest answered and the
@@ -311,7 +482,7 @@ impl OwnerSignal {
                 let platform = platform.as_ref().filter(|_| self.accepting());
                 match platform {
                     Some(platform) if !slot.is_abandoned() => {
-                        let result = open_requested(&**platform, request);
+                        let result = open_requested_in(turn_slot, &**platform, request);
                         if let Err(unclaimed) = slot.deliver(result) {
                             // Its requester let go meanwhile; an opened window
                             // stays with the loop until it closes.
@@ -366,12 +537,10 @@ impl OwnerSignal {
     pub(crate) fn owner(&self) -> ThreadId {
         *self.owner.lock()
     }
-    /// Registers into `slot`, which the host's loop keeps.
-    pub(crate) fn register_in(
-        &self,
-        slot: &OwnerTurnSlot,
-        callback: Callback,
-    ) -> Result<(), WakeRegistrationError> {
+    /// Registers into `slot`, which the host's loop keeps, replacing the
+    /// callback there. Once the signal no longer accepts owner work the
+    /// callback is dropped instead, since no turn would run it.
+    pub(crate) fn register_in(&self, slot: &OwnerTurnSlot, callback: Callback) {
         debug_assert_eq!(self.owner(), std::thread::current().id());
         let mut incoming = Some(callback);
         let (previous, accepted) = {
@@ -388,7 +557,7 @@ impl OwnerSignal {
         contain_owner_callback(|| drop(previous));
         contain_owner_callback(|| drop(incoming));
         if !accepted {
-            return Err(WakeRegistrationError::OwnerGone);
+            return;
         }
         // A wake that found no callback is owed to this one.
         if let Err(error) = self.schedule() {
@@ -396,7 +565,6 @@ impl OwnerSignal {
                 || tracing::error!(%error, "owed owner turn could not be posted"),
             );
         }
-        Ok(())
     }
     pub(crate) fn start(&self) -> Result<(), ProxySendError<()>> {
         self.state.lock().running = true;
@@ -443,30 +611,6 @@ impl OwnerSignal {
         }
         Ok(())
     }
-    /// Ask for an owner turn that runs `resume`, a window's work for its
-    /// owner; one queued run per window.
-    pub(crate) fn run_for_window(&self, resume: WindowWake) {
-        {
-            let mut state = self.state.lock();
-            if !state.accepting {
-                return;
-            }
-            if !state
-                .window_wakes
-                .iter()
-                .any(|queued| Arc::ptr_eq(queued, &resume))
-            {
-                state.window_wakes.push(resume);
-            }
-        }
-        if let Err(error) = self.schedule() {
-            self.state
-                .lock()
-                .unreported_window_post
-                .get_or_insert_with(|| error.to_string());
-        }
-    }
-
     /// Ask for an owner turn that runs `work` once the turn has released its
     /// state, as a message taken from the queue would run: `work` reaches code
     /// the owner does not own (a window procedure), so a modal loop it opens
@@ -507,28 +651,65 @@ impl OwnerSignal {
         self.state.lock().outside_turn.len()
     }
 
-    /// The wake for a window's work in an owner turn of its own: `resume`
-    /// runs there. It holds the signal weakly, so a queued turn never keeps
-    /// the loop alive; `resume` holds its window weakly for the same reason.
-    pub(crate) fn window_wake(
+    /// The cross-thread wake for an owner-local window's work in an owner turn
+    /// of its own: `resume` stays in `slot` on the owner thread (`!Send`) and
+    /// only its minted key crosses threads. Dropping the returned [`WindowWake`]
+    /// marks the key retired so the next turn drops `resume` on the owner thread.
+    pub(crate) fn owner_wake(
         signal: &Arc<Self>,
-        resume: impl Fn() + Send + Sync + 'static,
+        slot: &OwnerTurnSlot,
+        resume: impl Fn() + 'static,
     ) -> WindowWake {
-        let signal = Arc::downgrade(signal);
-        let resume: WindowWake = Arc::new(resume);
+        debug_assert_eq!(signal.owner(), std::thread::current().id());
+        let retired = std::mem::take(&mut signal.state.lock().retired_wakes);
+        slot.take_retired_wakes(&retired);
+        let Some(id) = slot.register_wake(Rc::new(resume)) else {
+            return Arc::new(|| {});
+        };
+        let registration = RegisteredOwnerWake {
+            id,
+            signal: Arc::downgrade(signal),
+        };
         Arc::new(move || {
-            if let Some(signal) = signal.upgrade() {
-                signal.run_for_window(Arc::clone(&resume));
+            if let Some(signal) = registration.signal.upgrade() {
+                signal.run_registered_wake(registration.id);
             }
         })
     }
 
-    /// Resume every window that asked, outside the state lock.
-    fn run_window_wakes(&self) {
-        let (resumes, unreported) = {
+    fn run_registered_wake(&self, id: NonZeroU64) {
+        {
+            let mut state = self.state.lock();
+            if !state.accepting {
+                return;
+            }
+            if !state.queued_owner_wakes.contains(&id) {
+                state.queued_owner_wakes.push(id);
+            }
+        }
+        if let Err(error) = self.schedule() {
+            self.state
+                .lock()
+                .unreported_window_post
+                .get_or_insert_with(|| error.to_string());
+        }
+    }
+
+    fn retire_registered_wake(&self, id: NonZeroU64) {
+        let mut state = self.state.lock();
+        if state.accepting {
+            state.retired_wakes.push(id);
+        }
+    }
+
+    /// Resume every window that asked, outside the state lock, then drop any
+    /// wake handles retired since the last turn.
+    fn run_window_wakes_in(&self, slot: &OwnerTurnSlot) {
+        let (owner_ids, retired, unreported) = {
             let mut state = self.state.lock();
             (
-                std::mem::take(&mut state.window_wakes),
+                std::mem::take(&mut state.queued_owner_wakes),
+                std::mem::take(&mut state.retired_wakes),
                 state.unreported_window_post.take(),
             )
         };
@@ -537,10 +718,13 @@ impl OwnerSignal {
                 || tracing::error!(%error, "a window's owner turn could not be posted"),
             );
         }
-        for resume in resumes {
-            contain_owner_callback(|| resume());
-            contain_owner_callback(|| drop(resume));
+        for id in owner_ids {
+            if let Some(resume) = slot.wake_for(id) {
+                contain_owner_callback(|| resume());
+                contain_owner_callback(|| drop(resume));
+            }
         }
+        slot.take_retired_wakes(&retired);
     }
 
     /// Begin the turn the loop was woken for: from here on a wake posts a
@@ -595,7 +779,7 @@ impl OwnerSignal {
     /// The window opens still queued are refused: each waiting requester
     /// hears `OwnerGone`.
     pub(crate) fn close(&self) {
-        let opens = {
+        let (opens, immediate) = {
             let mut state = self.state.lock();
             state.accepting = false;
             state.running = false;
@@ -603,8 +787,14 @@ impl OwnerSignal {
             state.queued = false;
             state.quit = false;
             state.reevaluate_exit = false;
-            std::mem::take(&mut state.opens)
+            state.queued_owner_wakes.clear();
+            state.retired_wakes.clear();
+            (
+                std::mem::take(&mut state.opens),
+                self.immediate_exit.lock().take(),
+            )
         };
+        drop(immediate);
         for open in opens {
             contain_owner_callback(|| drop(open));
         }
@@ -616,11 +806,30 @@ impl OwnerSignal {
         slot.clear();
     }
 }
+
+struct RegisteredOwnerWake {
+    id: NonZeroU64,
+    signal: Weak<OwnerSignal>,
+}
+
+impl Drop for RegisteredOwnerWake {
+    fn drop(&mut self) {
+        if let Some(signal) = self.signal.upgrade() {
+            signal.retire_registered_wake(self.id);
+        }
+    }
+}
+
 /// Open the window `request` asks for on the owner thread. A factory that
 /// panics is contained and the open fails with what it said. So does a handler
 /// that panics on its window's first delivery, but that window, which the loop
 /// already holds, stays open as it would for an open on the owner itself.
-fn open_requested(platform: &dyn Platform, request: WindowRequest) -> OpenWindowResult {
+fn open_requested_in(
+    slot: &OwnerTurnSlot,
+    platform: &dyn Platform,
+    request: WindowRequest,
+) -> OpenWindowResult {
+    let owner_id = slot.owner_id()?;
     let (options, handler) = request.build_on_owner()?;
     let mut caught = FirstPanic::new();
     let Some(opened) = caught.contain(|| platform.open_window(options, handler)) else {
@@ -639,9 +848,7 @@ fn open_requested(platform: &dyn Platform, request: WindowRequest) -> OpenWindow
         return Err(OpenWindowError::Backend { message });
     };
     let window = opened?;
-    let id = OpenedWindow::new(&window);
-    contain_owner_callback(|| drop(window));
-    Ok(id)
+    Ok(slot.record_opened_window(owner_id, window))
 }
 
 impl Drop for OwnerSignal {
@@ -673,6 +880,15 @@ impl OwnerTurn<'_> {
             if state.active {
                 return false;
             }
+            if state.accepting && !state.has_owner_work() && !state.retired_wakes.is_empty() {
+                let retired = std::mem::take(&mut state.retired_wakes);
+                state.active = true;
+                drop(state);
+                slot.take_retired_wakes(&retired);
+                slot.prune_opened_windows();
+                state = signal.state.lock();
+                state.active = false;
+            }
             if state.quit {
                 state.quit = false;
                 return true;
@@ -684,9 +900,10 @@ impl OwnerTurn<'_> {
                 // gets a later turn.
                 state.active = true;
                 drop(state);
-                signal.run_opens();
-                signal.run_exit_reevaluation();
-                signal.run_window_wakes();
+                signal.run_opens_in(slot);
+                signal.run_exit_reevaluation_in(slot);
+                signal.run_window_wakes_in(slot);
+                slot.prune_opened_windows();
                 signal.state.lock().active = false;
                 // A turn a message sent here asks for nests and runs.
                 signal.run_outside_turn_work();

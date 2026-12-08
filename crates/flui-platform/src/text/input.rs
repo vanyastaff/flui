@@ -6,7 +6,7 @@
 //! through [`PlatformWindow::text_input`](crate::PlatformWindow::text_input) — the same
 //! capability-discovery pattern as [`PlatformWindow::haptics`](crate::PlatformWindow::haptics):
 //! a fallible accessor
-//! returning `Option<Arc<dyn _>>`, not a method bolted directly onto
+//! returning `Option<Rc<dyn _>>`, not a method bolted directly onto
 //! `PlatformWindow` with a panicking/no-op default. A window whose input
 //! method reads the field's store instead (the pull model, ADR-0135), or that
 //! has no input method, returns `None` from the accessor instead of every
@@ -28,9 +28,8 @@ use flui_foundation::geometry::Bounds;
 /// method reads and edits is the field's [`TextStore`](crate::text::store::TextStore)
 /// (ADR-0090), attached through `flui-interaction`'s presentation-owned
 /// text-input owner, which projects incoming [`ImeEvent`](crate::ImeEvent)s onto
-/// it. A backend cannot hold that store through this trait yet: the trait is
-/// `Send + Sync` and the store is owner-thread (ADR-0082 §4).
-pub trait PlatformTextInput: Send + Sync {
+/// it. The capability lives on the owner thread (ADR-0323 §4, ADR-0327 §1).
+pub trait PlatformTextInput {
     /// Enable or disable IME composition for this window's active input.
     ///
     /// Disabling mid-composition drops the in-progress composing text rather

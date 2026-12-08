@@ -873,16 +873,7 @@ thread_local! {
 /// anything consumes either. UI runtime construction and prepared
 /// installation resolve these services; merely installing the platform
 /// owner does not.
-#[cfg_attr(
-    any(target_os = "android", target_os = "ios"),
-    expect(
-        clippy::unnecessary_wraps,
-        reason = "portable bootstrap keeps one fallible contract; desktop and web wake registration can fail, mobile only installs the owner"
-    )
-)]
-pub(crate) fn install_owner_platform(
-    owner: flui_native::OwnerPlatform,
-) -> Result<(), flui_native::WakeRegistrationError> {
+pub(crate) fn install_owner_platform(owner: flui_native::OwnerPlatform) {
     #[cfg(not(target_os = "android"))]
     let owner_turn_wake: Rc<dyn Fn() -> bool> = {
         let proxy = owner.proxy();
@@ -978,7 +969,7 @@ pub(crate) fn install_owner_platform(
                     commands.resume();
                 });
             }
-        }))?;
+        }));
         identity
     };
     #[cfg(all(
@@ -1064,7 +1055,6 @@ pub(crate) fn install_owner_platform(
     first.contain(|| drop(previous_clipboard));
     first.contain(|| drop(previous));
     first.resume();
-    Ok(())
 }
 
 // ============================================================================
@@ -1227,7 +1217,8 @@ struct RunnerHandler {
     routes: Rc<std::cell::RefCell<AppRoutes>>,
 }
 
-/// The application handler a test passes to `Platform::run`, with
+/// The application handler a test passes to `RunRaising::run_raising`, or to
+/// `Platform::run` when it takes the terminal failure itself, with
 /// `bootstrap` as its `ready`, for a run that declares nothing it opens
 /// ([`opening_app_handler`] with the default settings).
 #[cfg(test)]

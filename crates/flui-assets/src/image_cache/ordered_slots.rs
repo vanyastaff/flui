@@ -22,7 +22,7 @@ use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 use std::sync::Arc;
 
-use parking_lot::Mutex;
+use flui_foundation::sync::CrossThreadMutex;
 use tokio::sync::oneshot;
 
 /// A load's place in admission order: lower is earlier.
@@ -36,7 +36,7 @@ pub(crate) type Start = Box<dyn FnOnce(Slot) -> Option<Slot> + Send>;
 /// Hands out at most `slots` [`Slot`]s: a free one to any caller while none
 /// waits, each freed one to the earliest-admitted waiter.
 pub(crate) struct OrderedSlots {
-    state: Mutex<QueueState>,
+    state: CrossThreadMutex<QueueState>,
 }
 
 struct QueueState {
@@ -114,7 +114,7 @@ impl Reservation {
 impl OrderedSlots {
     pub(crate) fn new(slots: usize) -> Self {
         Self {
-            state: Mutex::new(QueueState {
+            state: CrossThreadMutex::new(QueueState {
                 free: slots,
                 waiting: BinaryHeap::new(),
             }),

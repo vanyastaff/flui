@@ -867,7 +867,7 @@ fn os_options_for(config: &AppConfig) -> flui_platform::window::os_options::OsWi
 
 #[cfg(test)]
 mod tests {
-    use parking_lot::Mutex;
+    use flui_foundation::sync::CrossThreadMutex;
     use std::sync::Arc;
 
     use flui_interaction::events::Code;
@@ -919,8 +919,9 @@ mod tests {
     /// configured factory, and only its own input.
     #[test]
     fn a_configured_input_tap_records_each_runtime_it_is_installed_on() {
-        let seen: Arc<Mutex<Vec<(usize, String)>>> = Arc::new(Mutex::new(Vec::new()));
-        let made = Arc::new(Mutex::new(0_usize));
+        let seen: Arc<CrossThreadMutex<Vec<(usize, String)>>> =
+            Arc::new(CrossThreadMutex::new(Vec::new()));
+        let made = Arc::new(CrossThreadMutex::new(0_usize));
         let config = AppConfig::new().input_tap(InputTapFactory::new({
             let seen = Arc::clone(&seen);
             let made = Arc::clone(&made);

@@ -8,9 +8,10 @@
 //!
 //! Every call reaches it on the Java main thread: the node provider's
 //! native methods, the updates and hovers the owner posts there, and the
-//! accessibility manager's report. The adapter is a [`RefCell`], and a call
-//! that finds it borrowed is a call made from inside another one on the same
-//! thread: it answers [`Busy`].
+//! accessibility manager's report. The adapter is checked out of a
+//! [`CrossThreadMutex<Option<_>>`] for the duration of a call, and a call that
+//! finds it already checked out is a call made from inside another one on the
+//! same thread: it answers [`Busy`].
 //!
 //! # When the tree is built
 //!
@@ -38,18 +39,18 @@
 //! for a whole tree. A fragment reaching it then is dropped, and the root is
 //! asked for the whole tree again.
 
-use std::cell::{Cell, RefCell};
-use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use accesskit::{ActivationHandler, TreeUpdate};
+use flui_foundation::sync::CrossThreadMutex;
 
 use crate::accessibility::bridge::{Action, Activation, BridgeShared};
 use crate::owner::panic_boundary::{AfterPanic, os_entry};
 
 /// What the tree needs of an AccessKit adapter: its first state, which holds
 /// no tree, and an update applied only while a tree is held.
-pub(crate) trait ProvidedAdapter: Default {
+pub(crate) trait ProvidedAdapter: Default + Send {
     /// The events an applied update raises, which the caller raises once the
     /// adapter is no longer borrowed.
     type Events;
@@ -74,15 +75,15 @@ enum Held {
 /// What the tree and its activation handler share on the one thread.
 struct Watch {
     /// Whether Android reports an accessibility service enabled.
-    services_enabled: Cell<bool>,
-    held: Cell<Held>,
+    services_enabled: AtomicBool,
+    held: CrossThreadMutex<Held>,
 }
 
 /// The adapter's activation handler: the bridge's own while a service is
 /// enabled, and otherwise one that answers no tree and tells nobody.
 pub(crate) struct ServiceActivation {
     activation: Activation,
-    watch: Rc<Watch>,
+    watch: Arc<Watch>,
 }
 
 impl ActivationHandler for ServiceActivation {
@@ -92,16 +93,16 @@ impl ActivationHandler for ServiceActivation {
             (),
             AfterPanic::Answer(|()| None),
             || {
-                let answer = if self.watch.services_enabled.get() {
+                let answer = if self.watch.services_enabled.load(Ordering::Acquire) {
                     self.activation.request_initial_tree()
                 } else {
                     None
                 };
-                self.watch.held.set(if answer.is_some() {
+                *self.watch.held.lock() = if answer.is_some() {
                     Held::Tree
                 } else {
                     Held::Placeholder
-                });
+                };
                 answer
             },
         )
@@ -122,35 +123,35 @@ pub(crate) struct Provided<A> {
 pub(crate) struct Busy;
 
 /// The tree one view's node provider answers from (see the module doc).
-pub(crate) struct ProvidedTree<A> {
+pub(crate) struct ProvidedTree<A: Send> {
     shared: Arc<BridgeShared>,
-    provided: RefCell<Provided<A>>,
-    watch: Rc<Watch>,
+    provided: CrossThreadMutex<Option<Provided<A>>>,
+    watch: Arc<Watch>,
     /// Set by a report of no service that must tell the composition root;
     /// it takes effect once no call is inside the adapter.
-    stop_pending: Cell<bool>,
+    stop_pending: AtomicBool,
 }
 
 impl<A: ProvidedAdapter> ProvidedTree<A> {
     /// A tree not started yet, over the bridge's `shared` state, with no
     /// service reported enabled.
     pub(crate) fn new(shared: Arc<BridgeShared>) -> Self {
-        let watch = Rc::new(Watch {
-            services_enabled: Cell::new(false),
-            held: Cell::new(Held::Nothing),
+        let watch = Arc::new(Watch {
+            services_enabled: AtomicBool::new(false),
+            held: CrossThreadMutex::new(Held::Nothing),
         });
         Self {
-            provided: RefCell::new(Provided {
+            provided: CrossThreadMutex::new(Some(Provided {
                 adapter: A::default(),
                 activation: ServiceActivation {
                     activation: Activation(Arc::clone(&shared)),
-                    watch: Rc::clone(&watch),
+                    watch: Arc::clone(&watch),
                 },
                 action: Action(Arc::clone(&shared)),
-            }),
+            })),
             shared,
             watch,
-            stop_pending: Cell::new(false),
+            stop_pending: AtomicBool::new(false),
         }
     }
 
@@ -161,9 +162,26 @@ impl<A: ProvidedAdapter> ProvidedTree<A> {
     ///
     /// [`Busy`] when a call on this thread is already inside the adapter.
     pub(crate) fn with<R>(&self, f: impl FnOnce(&mut Provided<A>) -> R) -> Result<R, Busy> {
+        struct Lease<'a, A: Send> {
+            slot: &'a CrossThreadMutex<Option<Provided<A>>>,
+            provided: Option<Provided<A>>,
+        }
+        impl<A: Send> Drop for Lease<'_, A> {
+            fn drop(&mut self) {
+                if let Some(provided) = self.provided.take() {
+                    *self.slot.lock() = Some(provided);
+                }
+            }
+        }
+        let Some(taken) = self.provided.lock().take() else {
+            return Err(Busy);
+        };
         let answer = {
-            let mut provided = self.provided.try_borrow_mut().map_err(|_| Busy)?;
-            f(&mut provided)
+            let mut lease = Lease {
+                slot: &self.provided,
+                provided: Some(taken),
+            };
+            f(lease.provided.as_mut().expect("checked out"))
         };
         self.settle();
         Ok(answer)
@@ -180,16 +198,19 @@ impl<A: ProvidedAdapter> ProvidedTree<A> {
     /// the adapter, so a posted update does not meet it.
     pub(crate) fn apply(&self, update: TreeUpdate) -> Result<Option<A::Events>, Busy> {
         let mut fragment_refused = false;
-        let events = self.with(|provided| match self.watch.held.get() {
-            Held::Nothing => None,
-            Held::Placeholder if update.tree.is_none() => {
-                fragment_refused = true;
-                None
-            }
-            Held::Placeholder | Held::Tree => {
-                let events = provided.adapter.update_if_active(update);
-                self.watch.held.set(Held::Tree);
-                events
+        let events = self.with(|provided| {
+            let held = *self.watch.held.lock();
+            match held {
+                Held::Nothing => None,
+                Held::Placeholder if update.tree.is_none() => {
+                    fragment_refused = true;
+                    None
+                }
+                Held::Placeholder | Held::Tree => {
+                    let events = provided.adapter.update_if_active(update);
+                    *self.watch.held.lock() = Held::Tree;
+                    events
+                }
             }
         })?;
         if fragment_refused {
@@ -205,9 +226,9 @@ impl<A: ProvidedAdapter> ProvidedTree<A> {
     /// nobody. With a call inside the adapter, the tree ends as that call
     /// returns.
     pub(crate) fn services_changed(&self, enabled: bool) {
-        let was_enabled = self.watch.services_enabled.replace(enabled);
+        let was_enabled = self.watch.services_enabled.swap(enabled, Ordering::AcqRel);
         if !enabled && (was_enabled || self.shared.is_active()) {
-            self.stop_pending.set(true);
+            self.stop_pending.store(true, Ordering::Release);
         }
         self.settle();
     }
@@ -217,18 +238,21 @@ impl<A: ProvidedAdapter> ProvidedTree<A> {
     /// is dropped and the borrow released before the composition root is
     /// told: its listener is user code, which may call back in.
     fn settle(&self) {
-        let tell = self.stop_pending.get();
-        let unread = !self.watch.services_enabled.get() && self.watch.held.get() != Held::Nothing;
+        let tell = self.stop_pending.load(Ordering::Acquire);
+        let unread = !self.watch.services_enabled.load(Ordering::Acquire)
+            && *self.watch.held.lock() != Held::Nothing;
         if !tell && !unread {
             return;
         }
-        let Ok(mut provided) = self.provided.try_borrow_mut() else {
-            return;
+        let ended = {
+            let mut slot = self.provided.lock();
+            let Some(provided) = slot.as_mut() else {
+                return;
+            };
+            self.stop_pending.store(false, Ordering::Release);
+            *self.watch.held.lock() = Held::Nothing;
+            std::mem::take(&mut provided.adapter)
         };
-        self.stop_pending.set(false);
-        self.watch.held.set(Held::Nothing);
-        let ended = std::mem::take(&mut provided.adapter);
-        drop(provided);
         drop(ended);
         if tell {
             self.shared.deactivate();
@@ -243,7 +267,7 @@ mod tests {
     use std::sync::Arc;
 
     use accesskit::{ActivationHandler, Node, NodeId, Role, TreeId, TreeInfo, TreeUpdate};
-    use parking_lot::Mutex;
+    use flui_foundation::sync::CrossThreadMutex;
 
     use super::{Busy, Provided, ProvidedAdapter, ProvidedTree};
     use crate::accessibility::bridge::BridgeShared;
@@ -318,13 +342,13 @@ mod tests {
     }
 
     /// What the composition root was told, in order.
-    type Heard = Arc<Mutex<Vec<bool>>>;
+    type Heard = Arc<CrossThreadMutex<Vec<bool>>>;
 
     /// A tree over a bridge whose composition root records what it is told,
     /// with a service reported enabled.
     fn heard_tree() -> (Rc<ProvidedTree<HeldTree>>, Arc<BridgeShared>, Heard) {
         let shared = Arc::new(BridgeShared::new());
-        let heard = Arc::new(Mutex::new(Vec::new()));
+        let heard = Arc::new(CrossThreadMutex::new(Vec::new()));
         let log = Arc::clone(&heard);
         shared.set_activation_listener(Arc::new(move |active| log.lock().push(active)));
         let tree = Rc::new(ProvidedTree::new(Arc::clone(&shared)));
@@ -423,7 +447,7 @@ mod tests {
     #[test]
     fn a_question_with_no_service_enabled_tells_nobody_and_keeps_nothing() {
         let shared = Arc::new(BridgeShared::new());
-        let heard: Heard = Arc::new(Mutex::new(Vec::new()));
+        let heard: Heard = Arc::new(CrossThreadMutex::new(Vec::new()));
         let log = Arc::clone(&heard);
         shared.set_activation_listener(Arc::new(move |active| log.lock().push(active)));
         let _ = shared.publish(whole("Submit"));
@@ -482,7 +506,7 @@ mod tests {
         let tree = Rc::new(ProvidedTree::<HeldTree>::new(Arc::clone(&shared)));
         tree.services_changed(true);
         TOLD_TREE.with(|told| *told.borrow_mut() = Some(Rc::clone(&tree)));
-        let seen = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::new(CrossThreadMutex::new(Vec::new()));
         let (log, bridge) = (Arc::clone(&seen), Arc::clone(&shared));
         shared.set_activation_listener(Arc::new(move |active| {
             if active {
@@ -534,7 +558,7 @@ mod tests {
         use accesskit::ActionHandler as _;
 
         let (tree, shared, _) = heard_tree();
-        let actions = Arc::new(Mutex::new(Vec::new()));
+        let actions = Arc::new(CrossThreadMutex::new(Vec::new()));
         let log = Arc::clone(&actions);
         shared.set_action_listener(Arc::new(move |request| log.lock().push(request.action)));
         let inner = tree

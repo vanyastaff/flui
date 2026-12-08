@@ -3,7 +3,7 @@
 //! and input-region walks read the reported clip.
 //!
 //! [`OverflowClip`] is the answer of a box that clips its children to its own size only while
-//! one of them lies outside it (`RenderStack`, `RenderIndexedStack`, `RenderWrap`,
+//! one of them lies outside it (`RenderStack`, `RenderIndexedStack`, `RenderWrap`, `RenderGrid`,
 //! `RenderFittedBox`, `RenderAnimatedSize`, `RenderConstraintsTransformBox`,
 //! `RenderAnimatedInset`). [`SliverParts`] is the answer of a sliver that shows some of the
 //! children it lays out, whole or each under a clip of its own (`RenderSliverList`,

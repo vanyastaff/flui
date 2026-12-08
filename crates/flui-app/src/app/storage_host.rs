@@ -28,13 +28,13 @@ use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 use std::sync::{Arc, Weak};
 
+use flui_foundation::sync::CrossThreadMutex;
 use flui_native::storage::DataStore;
 use flui_platform::{
     CopiedAside, Storage, StorageError, StorageFuture, StorageName, Stored, StoredVersion,
     Unsupported, UnsupportedReason, WriteMode,
 };
 use flui_runtime::execution::{ExecutionServices, IoFuture, SpawnError};
-use parking_lot::Mutex;
 use tokio::sync::oneshot;
 
 /// The host's storage: `store`, its calls run on `io`.
@@ -52,7 +52,7 @@ pub(crate) fn host_storage(store: DataStore, io: Weak<ExecutionServices>) -> Arc
 struct HostStorage {
     store: Arc<DataStore>,
     io: Weak<ExecutionServices>,
-    lanes: Arc<Mutex<HashMap<StorageName, Lane>>>,
+    lanes: Arc<CrossThreadMutex<HashMap<StorageName, Lane>>>,
 }
 
 /// A name whose writer task is queued or running. Present exactly while that
@@ -189,7 +189,7 @@ impl Storage for HostStorage {
             let _ = older.reply.send(Err(StorageError::Superseded));
         }
         if start {
-            let handoff = Arc::new(Mutex::new(Handoff::Pending));
+            let handoff = Arc::new(CrossThreadMutex::new(Handoff::Pending));
             let writer = LaneWriter {
                 store: Arc::clone(&self.store),
                 lanes: Arc::clone(&self.lanes),
@@ -253,7 +253,7 @@ enum Handoff {
 
 /// Remove `name`'s lane and fail the value it still holds with `error`.
 fn release_lane(
-    lanes: &Mutex<HashMap<StorageName, Lane>>,
+    lanes: &CrossThreadMutex<HashMap<StorageName, Lane>>,
     name: &StorageName,
     error: StorageError,
 ) {
@@ -269,10 +269,10 @@ fn release_lane(
 /// [`Handoff`]).
 struct LaneWriter {
     store: Arc<DataStore>,
-    lanes: Arc<Mutex<HashMap<StorageName, Lane>>>,
+    lanes: Arc<CrossThreadMutex<HashMap<StorageName, Lane>>>,
     io: Weak<ExecutionServices>,
     name: StorageName,
-    handoff: Arc<Mutex<Handoff>>,
+    handoff: Arc<CrossThreadMutex<Handoff>>,
     finished: bool,
 }
 
@@ -504,11 +504,11 @@ mod tests {
     /// the same name in: the race of two threads publishing before the first
     /// reaches `spawn`.
     fn a_refused_lane_gives_each_request_its_own_answer() {
+        use flui_foundation::sync::CrossThreadMutex;
         use flui_platform::StorageFuture;
         use flui_runtime::execution::{
             ComputeJob, HostComputePool, HostExecutors, HostIoPool, IoFuture, SpawnError,
         };
-        use parking_lot::Mutex;
 
         type During = Box<dyn FnOnce() + Send>;
         struct Inline;
@@ -522,7 +522,7 @@ mod tests {
                 flui_runtime::execution::RoomFuture::ready(Ok(()))
             }
         }
-        struct Refusing(Mutex<Option<During>>);
+        struct Refusing(CrossThreadMutex<Option<During>>);
         impl HostIoPool for Refusing {
             fn spawn_future(&self, future: IoFuture) -> Result<(), SpawnError> {
                 let during = self.0.lock().take();
@@ -539,7 +539,7 @@ mod tests {
         }
 
         let roots = tempfile::tempdir().expect("temporary data root");
-        let pool = Arc::new(Refusing(Mutex::new(None)));
+        let pool = Arc::new(Refusing(CrossThreadMutex::new(None)));
         let services = Arc::new(ExecutionServices::with_host(HostExecutors::new(
             Arc::new(Inline),
             Arc::clone(&pool) as Arc<dyn HostIoPool>,
@@ -551,7 +551,7 @@ mod tests {
             }),
             Arc::downgrade(&services),
         );
-        let second: Arc<Mutex<Option<StorageFuture<StoredVersion>>>> = Arc::default();
+        let second: Arc<CrossThreadMutex<Option<StorageFuture<StoredVersion>>>> = Arc::default();
         {
             let storage = Arc::clone(&storage);
             let second = Arc::clone(&second);
@@ -672,7 +672,7 @@ mod tests {
             std::fs::write(dirs.roaming.join("notes"), b"kept").expect("a kept value");
             let roaming = dirs.roaming.clone();
             let (release, released) = std::sync::mpsc::channel::<()>();
-            let released = parking_lot::Mutex::new(released);
+            let released = flui_foundation::sync::CrossThreadMutex::new(released);
             let (starting, started) = std::sync::mpsc::channel();
             let finds = Arc::new(AtomicUsize::new(0));
             let counting = Arc::clone(&finds);

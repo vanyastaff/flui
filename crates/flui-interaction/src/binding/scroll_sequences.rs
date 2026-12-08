@@ -24,7 +24,7 @@ use crate::{
 pub(super) struct ScrollSequence {
     /// The wheel or trackpad sequence this latch serves (ADR-0207 §4).
     pub(super) id: InputSequenceId,
-    pub(super) route: Cell<Option<ScrollRoute>>,
+    pub(super) route: RefCell<Option<ScrollRoute>>,
     /// The arena contact this sequence opened because feeds were on the hit
     /// path at its start (ADR-0251). Such a sequence never claims a route.
     pub(super) contact: RefCell<Option<ScrollContact>>,
@@ -135,7 +135,7 @@ impl ScrollSequences {
         };
         let sequence = Rc::new(ScrollSequence {
             id,
-            route: Cell::new(None),
+            route: RefCell::new(None),
             contact: RefCell::new(None),
             last_packet: Cell::new(now),
             idle: Cell::new(idle),

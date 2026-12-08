@@ -3,7 +3,7 @@
 //! documents live in the test, so the dialogs' whole path runs on every
 //! host.
 
-use parking_lot::Mutex;
+use flui_foundation::sync::CrossThreadMutex;
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::ffi::c_void;
@@ -353,7 +353,7 @@ pub(crate) enum Step {
 
 /// The steps a stand-in answer's documents went through, in order.
 #[derive(Clone, Default)]
-pub(crate) struct Steps(Arc<Mutex<Vec<Step>>>);
+pub(crate) struct Steps(Arc<CrossThreadMutex<Vec<Step>>>);
 
 impl Steps {
     /// Record `step`.

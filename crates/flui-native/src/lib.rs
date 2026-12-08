@@ -20,8 +20,8 @@
 //!   │                         Absent<F> for a position a platform lacks
 //!   ├─ hosts/               - One table per host and its constructor
 //!   ├─ owner/               - The owner thread (ADR-0039) and each platform's
-//!   │                         loop: the capability, its signal and slot, the
-//!   │                         panic boundary, the one call point for handlers
+//!   │                         loop: the capability, its signal, the panic
+//!   │                         boundary, the one call point for handlers
 //!   ├─ version/             - The OS version floors and gates (ADR-0244)
 //!   │
 //!   ├─ window/              - A feature each (ADR-0151 §10): its model beside
@@ -199,8 +199,6 @@
 // first on every target.
 // Every public item is documented; keep it that way.
 #![deny(missing_docs)]
-// Ids the process or the OS mints hash with `rustc_hash`; std tables keyed by application values say so.
-#![warn(clippy::disallowed_types)]
 
 pub(crate) mod accessibility;
 // The typed Android SDK bindings `tools/android-sdk-bindings.sh` generates (ADR-0377 §5).
@@ -345,9 +343,8 @@ pub use process::end_process;
 // The owner-thread capability (ADR-0039 §1): minted only by a backend,
 // handed to `on_ready`, never re-exported with a public minting seam.
 pub use owner::{
-    OpenWindowError, OpenedWindow, OpenedWindowReach, OwnerPlatform, PendingWindow, PlatformProxy,
-    ProxySendError, WaitError, WakeRegistrationError, WindowHandlerFactory, WindowOpen,
-    WindowRequest,
+    OpenWindowError, OpenedWindow, OwnerPlatform, PendingWindow, PlatformProxy, ProxySendError,
+    WaitError, WindowHandlerFactory, WindowOpen, WindowRequest,
 };
 
 /// Get the current platform implementation
@@ -401,19 +398,15 @@ pub use owner::{
 /// - **iOS**: Returns `IOSPlatform` - the native UIKit backend: windows, touch
 ///   input, clipboard, displays, a `CADisplayLink` frame source, and the
 ///   background/foreground lifecycle (verified on a real simulator)
-/// - **Web/WASM**: Returns `WebPlatform` - stub (unimplemented, roadmap
-///   available)
+/// - **Web/WASM**: Returns `WebPlatform` - the browser backend: canvas
+///   surfaces, DOM pointer/keyboard/wheel/touch input, text input, clipboard,
+///   drag and drop, storage and the ARIA accessibility mirror
 ///
 /// # Platform Status
 ///
-/// | Platform | Status | Quality | Features |
-/// |----------|--------|---------|----------|
-/// | Windows | ✅ Production | 10/10 | Full featured; no executing coverage in CI (lint-only via `cross-typecheck`) |
-/// | macOS | ✅ Native AppKit | 9/10 | Windowing, input, clipboard, IME, displays, vsync-paced frame loop; lint-only + bundled probes locally, no CI test job |
-/// | Linux | ✅ Native Wayland and X11 | 7/10 | Windowing, input, IME, clipboard, drag and drop, displays, preferences, lifecycle and AT-SPI; run on Weston, sway and Xvfb in CI, not yet on GNOME or KDE |
-/// | Android | 📋 Stub | 2/10 | Roadmap complete |
-/// | iOS | ✅ Native UIKit | 7/10 | Windowing, touch, clipboard, displays, `CADisplayLink` frame source; lint-only in CI (simulator verified) |
-/// | Web | 📋 Stub | 2/10 | Roadmap complete |
+/// Each host's supported capabilities, verification lane and open gaps are
+/// recorded in `docs/platform-parity.md` (generated from
+/// `crates/flui-native/platform-parity.toml`) and `docs/gaps.md`.
 ///
 /// # Errors
 ///

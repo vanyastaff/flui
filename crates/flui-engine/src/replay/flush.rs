@@ -16,6 +16,7 @@ use crate::{
     pipelines::effects::GradientKind,
     pipelines::set::PipelineSet,
     pipelines::variants::PipelineKey,
+    pixel_space::{AttachmentOrigin, TexelRect},
     record::command_ir::{DrawRun, DrawSegment, ScissorRect},
     resources::GpuResources,
 };
@@ -90,70 +91,42 @@ impl GradientMesh {
 // Scissor clamping
 // =============================================================================
 //
-// Recorded scissors remain signed in root device pixels. Translate by the
-// actual attachment origin before intersecting its dimensions; only this final
-// result becomes a wgpu scissor. SSAA remaps its geometry and scissors into its
-// local supersample attachment and replays with origin zero. An empty or
-// off-target sentinel skips drawing instead of reaching wgpu validation.
+// A recorded scissor stays signed, in root device pixels (`RootRect`). Only
+// `scissor_texels` turns one into texels of the attachment a pass draws into,
+// and a pass takes a scissor as a `TexelRect` alone. SSAA remaps its geometry
+// and scissors into its local supersample attachment and replays with origin
+// zero. A scissor with no texel in the attachment skips its draw.
 
-/// Clamp a `(x, y, w, h)` scissor rect (physical pixels) to fit inside a
-/// `(full_w, full_h)` render attachment.
-///
-/// Returns `None` when the clamped rect has zero area — the region has no
-/// visible intersection with the attachment and the caller must skip its
-/// draw call. Returns `Some` with the rect clamped to
-/// `[0, full_w) × [0, full_h)` otherwise (a no-op for an already in-bounds
-/// rect).
-pub(super) fn clamp_scissor_to_attachment(
-    x: i64,
-    y: i64,
-    w: u32,
-    h: u32,
-    full_w: u32,
-    full_h: u32,
-    origin: (i64, i64),
-) -> Option<(u32, u32, u32, u32)> {
-    let x = x.saturating_sub(origin.0);
-    let y = y.saturating_sub(origin.1);
-    let clamped_x = x.clamp(0, i64::from(full_w));
-    let clamped_y = y.clamp(0, i64::from(full_h));
-    let right = x.saturating_add(i64::from(w)).clamp(0, i64::from(full_w));
-    let bottom = y.saturating_add(i64::from(h)).clamp(0, i64::from(full_h));
-    let clamped_w = right.saturating_sub(clamped_x).max(0) as u32;
-    let clamped_h = bottom.saturating_sub(clamped_y).max(0) as u32;
-    if clamped_w == 0 || clamped_h == 0 {
-        None
-    } else {
-        Some((clamped_x as u32, clamped_y as u32, clamped_w, clamped_h))
+/// The texels of `scissor` in an attachment of `size` at `origin`: the whole
+/// attachment when no clip is active, `None` when the draw has no texel to
+/// write and the caller skips it.
+pub(super) fn scissor_texels(
+    scissor: ScissorRect,
+    size: (u32, u32),
+    origin: AttachmentOrigin,
+) -> Option<TexelRect> {
+    match scissor {
+        Some(rect) => rect.in_attachment(origin, size),
+        None => TexelRect::whole(size),
     }
 }
 
-/// Set `render_pass`'s scissor rect for one draw region, clamped to the
-/// attachment, and report whether the caller should issue its draw call.
+/// Sets `render_pass`'s scissor for one draw region and reports whether the
+/// caller issues its draw: `false` when the region has no texel in the
+/// attachment.
 ///
-/// `scissor` is `None` for "no active clip" (the full attachment) or
-/// `Some((x, y, w, h))` for a recorded per-region clip in full-viewport
-/// device-pixel space. Returns `false` when the clamped region has no
-/// visible area, in which case the caller must skip its `draw_indexed` call
-/// rather than pass a possibly out-of-bounds rect to wgpu.
-///
-/// Texture and tessellation replay use this helper directly; ordered quad
-/// replay caches the same normalized rectangle within its render pass.
+/// Texture and tessellation replay call this; ordered quad replay keeps the
+/// same rect across the draws of its render pass.
 pub(super) fn set_clamped_scissor(
     render_pass: &mut crate::frame::encoder::CountedPass<'_>,
     scissor: ScissorRect,
-    full_w: u32,
-    full_h: u32,
-    origin: (i64, i64),
+    size: (u32, u32),
+    origin: AttachmentOrigin,
 ) -> bool {
-    let clamped = match scissor {
-        Some((x, y, w, h)) => clamp_scissor_to_attachment(x, y, w, h, full_w, full_h, origin),
-        None => Some((0, 0, full_w, full_h)),
-    };
-    let Some((x, y, w, h)) = clamped else {
+    let Some(rect) = scissor_texels(scissor, size, origin) else {
         return false;
     };
-    render_pass.set_scissor_rect(x, y, w, h);
+    render_pass.set_scissor(rect);
     true
 }
 
@@ -311,9 +284,7 @@ impl GpuReplay {
             if active_key != Some(batch.pipeline_key) {
                 // `pipelines` and `device` are disjoint from the encoder/render_pass
                 // borrows — no borrow conflict.
-                let pipeline = pipelines
-                    .shape_cache_mut()
-                    .get_or_create(device, batch.pipeline_key);
+                let pipeline = pipelines.shape_pipeline(device, batch.pipeline_key);
                 render_pass.set_pipeline(pipeline);
                 active_key = Some(batch.pipeline_key);
             }
@@ -321,12 +292,10 @@ impl GpuReplay {
             if !set_clamped_scissor(
                 render_pass,
                 batch.scissor,
-                full_w,
-                full_h,
+                (full_w, full_h),
                 self.attachment_origin,
             ) {
-                // Fully clipped (a zero-area clamp, or the SSAA/opacity-layer
-                // remap's off-target sentinel) — nothing to draw for this batch.
+                // The batch's scissor has no texel in this attachment.
                 continue;
             }
 
@@ -452,7 +421,7 @@ impl GpuReplay {
         let (vp_w, vp_h) = viewport_size;
         let mut active_mode: Option<flui_painting::paint::BlendMode> = None;
         let mut bound_texture = BoundTexture::None;
-        let mut active_scissor: Option<(u32, u32, u32, u32)> = None;
+        let mut active_scissor: Option<TexelRect> = None;
 
         let mut idx = range.start;
         while idx < range.end {
@@ -483,12 +452,7 @@ impl GpuReplay {
                 }
             }
 
-            let clamped = match first.scissor {
-                Some((sx, sy, sw, sh)) => {
-                    clamp_scissor_to_attachment(sx, sy, sw, sh, vp_w, vp_h, self.attachment_origin)
-                }
-                None => Some((0, 0, vp_w, vp_h)),
-            };
+            let clamped = scissor_texels(first.scissor, (vp_w, vp_h), self.attachment_origin);
             if let Some(rect) = clamped {
                 if active_mode != Some(first.mode) {
                     render_pass.set_pipeline(pipelines.texture_composite_for(first.mode));
@@ -513,7 +477,7 @@ impl GpuReplay {
                     }
                 }
                 if active_scissor != Some(rect) {
-                    render_pass.set_scissor_rect(rect.0, rect.1, rect.2, rect.3);
+                    render_pass.set_scissor(rect);
                     active_scissor = Some(rect);
                 }
                 render_pass.draw_indexed(0..6, 0, idx as u32..end as u32);
@@ -738,7 +702,7 @@ impl GpuReplay {
         let mut active_premul: Option<bool> = None;
         let mut active_key: Option<(usize, crate::resources::external_textures::ExternalSampling)> =
             None;
-        let mut active_scissor: Option<(u32, u32, u32, u32)> = None;
+        let mut active_scissor: Option<TexelRect> = None;
 
         let mut idx = range.start;
         while idx < range.end {
@@ -765,12 +729,7 @@ impl GpuReplay {
                 }
             }
 
-            let clamped = match *scissor {
-                Some((sx, sy, sw, sh)) => {
-                    clamp_scissor_to_attachment(sx, sy, sw, sh, vp_w, vp_h, self.attachment_origin)
-                }
-                None => Some((0, 0, vp_w, vp_h)),
-            };
+            let clamped = scissor_texels(*scissor, (vp_w, vp_h), self.attachment_origin);
             if let Some(rect) = clamped {
                 if active_premul != Some(premul) {
                     let pipeline = if premul {
@@ -791,7 +750,7 @@ impl GpuReplay {
                     active_key = Some(key);
                 }
                 if active_scissor != Some(rect) {
-                    render_pass.set_scissor_rect(rect.0, rect.1, rect.2, rect.3);
+                    render_pass.set_scissor(rect);
                     active_scissor = Some(rect);
                 }
                 render_pass.draw_indexed(0..6, 0, idx as u32..end as u32);
@@ -932,12 +891,10 @@ impl GpuReplay {
             wgpu::IndexFormat::Uint16,
         );
 
-        let (full_w, full_h) = viewport_size;
         if set_clamped_scissor(
             &mut render_pass,
             scissor,
-            full_w,
-            full_h,
+            viewport_size,
             self.attachment_origin,
         ) {
             render_pass.draw_indexed(0..6, 0, 0..self.texture_batch.len() as u32);
@@ -1150,12 +1107,10 @@ impl GpuReplay {
             wgpu::IndexFormat::Uint16,
         );
 
-        let (full_w, full_h) = viewport_size;
         if set_clamped_scissor(
             &mut render_pass,
             scissor,
-            full_w,
-            full_h,
+            viewport_size,
             self.attachment_origin,
         ) {
             render_pass.draw_indexed(0..6, 0, 0..self.texture_batch.len() as u32);

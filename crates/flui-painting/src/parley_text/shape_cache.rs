@@ -29,7 +29,7 @@ use std::sync::{Arc, OnceLock};
 use flui_foundation::TextDirection;
 use parley::Layout;
 
-use super::shape::{ParagraphLayout, ParagraphSpec, SpanBrush, SpanInfo};
+use super::shape::{ParagraphLayout, ParagraphSpec, ShapedSpan, SpanBrush};
 use crate::display_list::ShapedParagraph;
 use crate::styling::Color;
 use crate::text_layout::TextLayoutResult;
@@ -86,7 +86,7 @@ pub(super) struct Shaping {
     pub(super) layout: Layout<SpanBrush>,
     /// The text the layout holds, an appended ellipsis included.
     pub(super) text: String,
-    pub(super) spans: Vec<SpanInfo>,
+    pub(super) spans: Vec<ShapedSpan>,
     /// The colour each paint run paints with, by the run's index in its
     /// glyph runs' [`SpanBrush`], as the spans gave them.
     pub(super) run_colors: Box<[Option<Color>]>,

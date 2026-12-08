@@ -4,9 +4,8 @@
 use std::cell::{Cell, RefCell};
 use std::path::Path;
 use std::rc::Rc;
-use std::sync::atomic::AtomicU64;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
-use std::thread::ThreadId;
 use std::time::Duration;
 
 use flui_foundation::panic::FirstPanic;
@@ -135,20 +134,22 @@ pub(crate) struct WindowSeed {
     pub(crate) table: std::rc::Weak<WindowTable>,
     /// The owner signal, which delivers what other threads raise.
     pub(crate) signal: Arc<OwnerSignal>,
+    /// The owner's turn slot, into which parked panics record.
+    pub(crate) turn: Rc<OwnerTurnSlot>,
     /// What a redraw asked for on another thread wakes.
     pub(crate) waker: Weak<LoopWaker>,
     /// The channel a wake from sleep marks the window's state stale
     /// through.
-    pub(crate) notices: Arc<dyn NoticeChannel>,
+    pub(crate) notices: Rc<dyn NoticeChannel>,
     /// The loop's frame count, which the window's handler counts into
     /// each frame it produces.
     pub(crate) frames: Arc<AtomicU64>,
     /// The seats' input, which the window joins as it opens and leaves
     /// as it closes, and which shows its cursor.
-    pub(crate) input: Arc<dyn WaylandInput>,
+    pub(crate) input: Rc<dyn WaylandInput>,
     /// Drag and drop, which the window joins as it opens and leaves as it
     /// closes.
-    pub(crate) drag: Arc<dyn WaylandDrag>,
+    pub(crate) drag: Rc<dyn WaylandDrag>,
     /// The loop's background work, on which a window's own frame has
     /// the host's fonts read once.
     pub(crate) executor: NativeExecutor,
@@ -170,6 +171,9 @@ struct Sources {
 
 /// The Wayland host's loop: the connection to the compositor and what the
 /// owner thread keeps for the positions of its table.
+///
+/// Neither `Send` nor `Sync` (its `Rc` fields): the loop and every borrow of
+/// it stay on the thread that made it, which owns its windows and runs it.
 pub struct WaylandLoop {
     connection: Connection,
     /// The event queue: owner-only, so a dispatch re-entered from a
@@ -180,17 +184,14 @@ pub struct WaylandLoop {
     signal: Arc<OwnerSignal>,
     /// The application's wake callback between owner turns.
     turn: Rc<OwnerTurnSlot>,
-    app: Arc<AppDelivery>,
+    app: Rc<AppDelivery>,
     windows: Rc<WindowTable>,
-    /// The thread that made the platform, which owns its windows and
-    /// runs its loop.
-    owner_thread: ThreadId,
     displays: Arc<dyn WaylandDisplays>,
-    input: Arc<dyn WaylandInput>,
-    clipboard: Arc<dyn WaylandClipboard>,
+    input: Rc<dyn WaylandInput>,
+    clipboard: Rc<dyn WaylandClipboard>,
     devices: DataDevices,
-    drag: Arc<dyn WaylandDrag>,
-    notices: Arc<dyn NoticeChannel>,
+    drag: Rc<dyn WaylandDrag>,
+    notices: Rc<dyn NoticeChannel>,
     portal: PortalSlot,
     start_preferences: fn(&NativeExecutor, &Arc<OwnerSignal>) -> Arc<dyn LinuxPreferences>,
     start_host_notices: fn(&NativeExecutor, &Arc<OwnerSignal>) -> Arc<dyn LinuxNotices>,
@@ -207,7 +208,7 @@ pub struct WaylandLoop {
     /// deadline a delivery a frame served from one that reached nothing.
     frames: FrameCount,
     /// The exit policy is asked again on the next turn.
-    reevaluate: Cell<bool>,
+    reevaluate: Arc<AtomicBool>,
     /// The loop ran once; a platform runs once.
     ran: Cell<bool>,
     /// The application's name on the session bus, while this process is
@@ -273,8 +274,8 @@ impl WaylandLoop {
         let mut state = WaylandState {
             outputs: Vec::new(),
             live: live.clone(),
-            input: Arc::clone(&input),
-            clipboard: Arc::clone(&clipboard),
+            input: Rc::clone(&input),
+            clipboard: Rc::clone(&clipboard),
             devices: devices.clone(),
             starting: Some(LoopGlobals::default()),
         };
@@ -321,6 +322,7 @@ impl WaylandLoop {
         // selection reaches only a device that exists when the keyboard
         // enters.
         devices.seats(&input.seats());
+        input.drag_sessions(devices.starts_drags());
         clipboard.seats(&input.seats());
         let waker = Arc::new(
             LoopWaker::try_new().map_err(|error| init("the loop's wake descriptor", &error))?,
@@ -349,7 +351,7 @@ impl WaylandLoop {
         if let Some(instance) = &instance {
             instance.attach(&signal);
         }
-        let app = Arc::new(AppDelivery::new());
+        let app = Rc::new(AppDelivery::new());
         // What launched the application waits for its `ready`.
         app.opened(crate::owner::launch_arguments::launched_by(
             H::launch_arguments(),
@@ -385,7 +387,6 @@ impl WaylandLoop {
             windows: Rc::new(WindowTable::new(launch_token(std::env::var_os(
                 LAUNCH_TOKEN_VARIABLE,
             )))),
-            owner_thread: std::thread::current().id(),
             displays: H::displays(socket),
             input,
             clipboard,
@@ -400,7 +401,7 @@ impl WaylandLoop {
             deadline: RefCell::default(),
             turn_deadline: RefCell::default(),
             frames: FrameCount::default(),
-            reevaluate: Cell::new(false),
+            reevaluate: Arc::new(AtomicBool::new(false)),
             ran: Cell::new(false),
             instance,
         })
@@ -410,18 +411,10 @@ impl WaylandLoop {
     /// reports to.
     ///
     /// # Errors
-    /// [`OpenWindowError::Unavailable`] off the thread that owns the
-    /// platform, [`OpenWindowError::OwnerGone`] once the loop has ended,
+    /// [`OpenWindowError::OwnerGone`] once the loop has ended,
     /// [`OpenWindowError::Backend`] when the window identities are used
     /// up.
     pub(crate) fn seed(&self) -> Result<WindowSeed, OpenWindowError> {
-        if std::thread::current().id() != self.owner_thread {
-            return Err(OpenWindowError::Unavailable {
-                message: "a Wayland window opens on the thread that owns its platform, \
-                          which its handler lives on"
-                    .to_owned(),
-            });
-        }
         if !self.signal.accepting() {
             return Err(OpenWindowError::OwnerGone { rejected: None });
         }
@@ -433,11 +426,12 @@ impl WaylandLoop {
             portal: self.portal.clone(),
             table: Rc::downgrade(&self.windows),
             signal: Arc::clone(&self.signal),
+            turn: Rc::clone(&self.turn),
             waker: Arc::downgrade(&self.waker),
-            notices: Arc::clone(&self.notices),
+            notices: Rc::clone(&self.notices),
             frames: self.frames.counter(),
-            input: Arc::clone(&self.input),
-            drag: Arc::clone(&self.drag),
+            input: Rc::clone(&self.input),
+            drag: Rc::clone(&self.drag),
             executor: self.executor.clone(),
         })
     }
@@ -716,7 +710,7 @@ impl WaylandLoop {
     /// decision to the host (a desktop loop ends with its last window).
     fn exit_due(&self) -> bool {
         let emptied = self.windows.take_emptied();
-        let reevaluate = self.reevaluate.replace(false);
+        let reevaluate = self.reevaluate.swap(false, Ordering::AcqRel);
         if !(emptied || reevaluate) || !self.windows.is_empty() {
             return false;
         }
@@ -870,13 +864,6 @@ impl host::Loop for WaylandLoop {
         platform: Rc<dyn Platform>,
         handler: Rc<dyn AppHandler>,
     ) -> Result<(), PlatformError> {
-        if std::thread::current().id() != self.owner_thread {
-            return Err(PlatformError::EventLoop {
-                message: "a Wayland platform runs on the thread that made it, which owns its \
-                          windows"
-                    .to_owned(),
-            });
-        }
         if self.ran.replace(true) {
             return Err(PlatformError::EventLoop {
                 message: "a Wayland platform runs once".to_owned(),
@@ -887,12 +874,21 @@ impl host::Loop for WaylandLoop {
         let hooks: Rc<dyn OwnerHooks> = Rc::new(DirectOwnerHooks::with_signal(
             Rc::clone(&platform),
             Arc::clone(&self.signal),
-            Rc::clone(&self.turn),
+            &self.turn,
+            {
+                let reevaluate = Arc::clone(&self.reevaluate);
+                let waker = Arc::downgrade(&self.waker);
+                Arc::new(move || {
+                    reevaluate.store(true, Ordering::Release);
+                    if let Some(waker) = waker.upgrade() {
+                        waker.wake();
+                    }
+                })
+            },
         ));
         // The delivery holds the run's hooks weakly and mints the owner
         // capability of every later call from them: the run keeps them.
         self.app.bind(handler, &platform, &hooks);
-        self.app.resume_through_signal(&self.signal);
         let mut guard = RunGuard(Some(&self));
         self.start_sources();
         // A turn's panic leaves the loop here and the run still ends in
@@ -928,7 +924,7 @@ impl host::Loop for WaylandLoop {
     }
 
     fn request_exit_policy_reevaluation(&self) {
-        self.reevaluate.set(true);
+        self.reevaluate.store(true, Ordering::Release);
         self.waker.wake();
     }
 }
@@ -955,7 +951,7 @@ impl host::Displays<WaylandLoop> for WaylandLoop {
 /// the clipboard the table registered.
 impl host::Clipboard<WaylandLoop> for WaylandLoop {
     fn clipboard(owner: &WaylandLoop) -> Rc<dyn host::NativeClipboard> {
-        Rc::new(Arc::clone(&owner.clipboard))
+        Rc::clone(&owner.clipboard) as Rc<dyn host::NativeClipboard>
     }
 }
 
@@ -963,8 +959,8 @@ impl host::Clipboard<WaylandLoop> for WaylandLoop {
 /// the drag the table registered, the platform's one data-transfer
 /// source.
 impl host::Drag<WaylandLoop> for WaylandLoop {
-    fn data_transfer(owner: &WaylandLoop) -> Arc<dyn DragTransport> {
-        Arc::clone(&owner.drag) as Arc<dyn DragTransport>
+    fn data_transfer(owner: &WaylandLoop) -> Rc<dyn DragTransport> {
+        Rc::clone(&owner.drag) as Rc<dyn DragTransport>
     }
 }
 
@@ -976,7 +972,7 @@ impl host::PrimarySelection<WaylandLoop> for WaylandLoop {
             .clipboard
             .has_primary_selection()
             .then(|| -> Rc<dyn host::NativePrimarySelection> {
-                Rc::new(Arc::clone(&owner.clipboard))
+                Rc::clone(&owner.clipboard) as Rc<dyn host::NativePrimarySelection>
             })
     }
 }
@@ -997,9 +993,9 @@ impl host::Input<WaylandLoop> for WaylandLoop {
 /// runs, read on the owner thread only.
 impl host::Preferences<WaylandLoop> for WaylandLoop {
     fn sample(owner: &WaylandLoop) -> Result<flui_platform::SystemPreferences, PlatformError> {
-        if std::thread::current().id() != owner.owner_thread || !owner.signal.accepting() {
+        if !owner.signal.accepting() {
             return Err(PlatformError::Preferences {
-                message: "the system's preferences require the live Wayland loop's owner".into(),
+                message: "the system's preferences require the live Wayland loop".into(),
             });
         }
         owner
@@ -1125,8 +1121,7 @@ mod tests {
         ));
     }
 
-    /// The last input recorded is the one an activation token names,
-    /// on the owner thread only: another thread reads none.
+    /// The last input recorded is the one an activation token names.
     #[test]
     fn the_last_input_is_the_one_recorded_last() {
         let (ours, _theirs) = std::os::unix::net::UnixStream::pair().expect("a socket pair");
@@ -1145,10 +1140,6 @@ mod tests {
         last.record(input(7));
         last.record(input(42));
         assert_eq!(last.latest().map(|input| input.serial), Some(42));
-        let off_owner = std::thread::spawn(move || last.latest().map(|input| input.serial))
-            .join()
-            .expect("the other thread");
-        assert_eq!(off_owner, None, "off the owner thread");
     }
 
     /// A grab is the first press a seat's pointer holds, kept until its

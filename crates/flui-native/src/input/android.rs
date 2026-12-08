@@ -1443,13 +1443,13 @@ use rustc_hash::FxHashMap;
 #[cfg(target_os = "android")]
 use android_activity::input::{Axis, KeyAction, MotionAction as NdkAction, ToolType};
 #[cfg(target_os = "android")]
+use flui_foundation::sync::CrossThreadMutex;
+#[cfg(target_os = "android")]
 use flui_platform::input::keyboard::{Key, KeyEvent, KeyPress, KeyState};
 #[cfg(target_os = "android")]
 use flui_platform::{EventTime, input::keyboard::Modifiers as OwnedModifiers};
 #[cfg(target_os = "android")]
 use keyboard_types::{Modifiers, NamedKey as UpstreamNamedKey};
-#[cfg(target_os = "android")]
-use parking_lot::Mutex;
 
 #[cfg(target_os = "android")]
 use crate::{
@@ -1514,7 +1514,8 @@ fn motion_device(
     event: &android_activity::input::MotionEvent<'_>,
     cached: Option<CachedDevice>,
 ) -> DeviceReading {
-    use jni::{JValue, JavaVM, jni_sig, jni_str};
+    use crate::android_sdk::android::view::InputDevice;
+    use jni::JavaVM;
 
     if let Some(cached) = cached.as_ref()
         && !needs_device_query(
@@ -1537,14 +1538,7 @@ fn motion_device(
     let vm = unsafe { JavaVM::from_raw(app.vm_as_ptr().cast()) };
     let result = vm.attach_current_thread(|env| -> jni::errors::Result<_> {
         let result = (|| {
-            let device = env
-                .call_static_method(
-                    jni_str!("android/view/InputDevice"),
-                    jni_str!("getDevice"),
-                    jni_sig!("(I)Landroid/view/InputDevice;"),
-                    &[JValue::Int(event.device_id())],
-                )?
-                .l()?;
+            let device = InputDevice::get_device(env, event.device_id())?;
             if device.is_null() {
                 return Ok(DeviceReading::Removed);
             }
@@ -1564,19 +1558,11 @@ fn motion_device(
             }
             let mut reported = Vec::with_capacity(axis::SENSORS.len());
             for axis in axis::SENSORS {
-                let range = env
-                    .call_method(
-                        &device,
-                        jni_str!("getMotionRange"),
-                        jni_sig!("(II)Landroid/view/InputDevice$MotionRange;"),
-                        &[
-                            JValue::Int(
-                                i32::try_from(axis).expect("BUG: Android sensor axes fit i32"),
-                            ),
-                            JValue::Int(i32::from_ne_bytes(source.to_ne_bytes())),
-                        ],
-                    )?
-                    .l()?;
+                let range = device.get_motion_range(
+                    env,
+                    i32::try_from(axis).expect("BUG: Android sensor axes fit i32"),
+                    i32::from_ne_bytes(source.to_ne_bytes()),
+                )?;
                 if !range.is_null() {
                     reported.push(axis);
                 }
@@ -1584,7 +1570,9 @@ fn motion_device(
             Ok(DeviceReading::Present {
                 cached: CachedDevice {
                     capabilities: DeviceCapabilities::new(source, reported),
-                    object: Arc::new(env.new_global_ref(&device)?),
+                    object: Arc::new(
+                        env.new_global_ref(AsRef::<jni::objects::JObject<'_>>::as_ref(&device))?,
+                    ),
                 },
                 replaced,
             })
@@ -1607,11 +1595,11 @@ fn motion_device(
 #[derive(Default)]
 #[cfg(target_os = "android")]
 pub(crate) struct AndroidInput {
-    state: Mutex<AndroidInputState>,
-    scroll_factors: Mutex<scroll::FactorCache>,
+    state: CrossThreadMutex<AndroidInputState>,
+    scroll_factors: CrossThreadMutex<scroll::FactorCache>,
     /// The accent a hardware dead key left pending, and the key each held key
-    /// was pressed as. A `Mutex` because `ActivityInput` is `Send + Sync`.
-    held_keys: Mutex<HeldKeys>,
+    /// was pressed as. A `CrossThreadMutex` because `ActivityInput` is `Send + Sync`.
+    held_keys: CrossThreadMutex<HeldKeys>,
 }
 
 #[cfg(target_os = "android")]
@@ -2100,103 +2088,38 @@ fn scroll_factors(
     app: &android_activity::AndroidApp,
     api: crate::version::gate::android::AndroidApi,
 ) -> Result<scroll::PixelFactors, flui_platform::PreferenceQueryError> {
+    use crate::android_sdk::android::Rattr;
+    use crate::android_sdk::android::content::Context;
+    use crate::android_sdk::android::util::TypedValue;
+    use crate::android_sdk::android::view::{ViewConfiguration, ViewConfigurationApi26};
     use crate::owner::android::activity::with_activity;
     use flui_foundation::geometry::DevicePixelRatio;
     use flui_platform::PreferenceQueryError;
-    use jni::{JValue, jni_sig, jni_str};
     use scroll::{FactorApi, PixelFactors};
 
     let factors = with_activity(app, |env, activity| {
-        let resources = env
-            .call_method(
-                activity,
-                jni_str!("getResources"),
-                jni_sig!("()Landroid/content/res/Resources;"),
-                &[],
-            )?
-            .l()?;
-        let metrics = env
-            .call_method(
-                &resources,
-                jni_str!("getDisplayMetrics"),
-                jni_sig!("()Landroid/util/DisplayMetrics;"),
-                &[],
-            )?
-            .l()?;
-        let density = env
-            .get_field(&metrics, jni_str!("density"), jni_sig!("F"))?
-            .f()?;
+        let resources = env.as_cast::<Context<'_>>(activity)?.get_resources(env)?;
+        let metrics = resources.get_display_metrics(env)?;
+        let density = metrics.density(env)?;
         if FactorApi::for_api(api) == FactorApi::ThemeAttribute {
-            let value =
-                env.new_object(jni_str!("android/util/TypedValue"), jni_sig!("()V"), &[])?;
-            let theme = env
-                .call_method(
-                    activity,
-                    jni_str!("getTheme"),
-                    jni_sig!("()Landroid/content/res/Resources$Theme;"),
-                    &[],
-                )?
-                .l()?;
-            let attribute = env
-                .get_static_field(
-                    jni_str!("android/R$attr"),
-                    jni_str!("listPreferredItemHeight"),
-                    jni_sig!("I"),
-                )?
-                .i()?;
-            let resolved = env
-                .call_method(
-                    &theme,
-                    jni_str!("resolveAttribute"),
-                    jni_sig!("(ILandroid/util/TypedValue;Z)Z"),
-                    &[
-                        JValue::Int(attribute),
-                        JValue::Object(&value),
-                        JValue::Bool(true),
-                    ],
-                )?
-                .z()?;
+            let value = TypedValue::new(env)?;
+            let theme = env.as_cast::<Context<'_>>(activity)?.get_theme(env)?;
+            let attribute = Rattr::list_preferred_item_height(env)?;
+            let resolved = theme.resolve_attribute(env, attribute, &value, true)?;
             if !resolved {
                 return Ok(None);
             }
-            let factor = env
-                .call_method(
-                    &value,
-                    jni_str!("getDimension"),
-                    jni_sig!("(Landroid/util/DisplayMetrics;)F"),
-                    &[JValue::Object(&metrics)],
-                )?
-                .f()?;
+            let factor = value.get_dimension(env, &metrics)?;
             return Ok(Some((
                 f64::from(factor),
                 f64::from(factor),
                 f64::from(density),
             )));
         }
-        let config = env
-            .call_static_method(
-                jni_str!("android/view/ViewConfiguration"),
-                jni_str!("get"),
-                jni_sig!("(Landroid/content/Context;)Landroid/view/ViewConfiguration;"),
-                &[JValue::Object(activity)],
-            )?
-            .l()?;
-        let x = env
-            .call_method(
-                &config,
-                jni_str!("getScaledHorizontalScrollFactor"),
-                jni_sig!("()F"),
-                &[],
-            )?
-            .f()?;
-        let y = env
-            .call_method(
-                &config,
-                jni_str!("getScaledVerticalScrollFactor"),
-                jni_sig!("()F"),
-                &[],
-            )?
-            .f()?;
+        let config = ViewConfiguration::get(env, activity)?;
+        let config = env.as_cast::<ViewConfigurationApi26<'_>>(&config)?;
+        let x = config.get_scaled_horizontal_scroll_factor(env)?;
+        let y = config.get_scaled_vertical_scroll_factor(env)?;
         Ok(Some((f64::from(x), f64::from(y), f64::from(density))))
     })?;
     let (horizontal, vertical, density) = factors.ok_or_else(|| {

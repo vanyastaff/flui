@@ -1,6 +1,7 @@
 //! The Apple host: macOS (AppKit) and iOS (UIKit) share one table, and the
 //! target operating system picks the type that fills each position.
 
+use std::rc::Rc;
 use std::sync::Arc;
 
 #[cfg(target_os = "ios")]
@@ -192,15 +193,16 @@ impl MacosHost for Apple {
         Box::new(AppKitPreferences::new(signal))
     }
 
-    fn notices(app: &Arc<AppDelivery>) -> Arc<dyn NoticeChannel> {
-        Arc::new(SystemNotices::new(Arc::clone(app)))
+    fn notices(app: &Rc<AppDelivery>) -> Rc<dyn NoticeChannel> {
+        Rc::new(SystemNotices::new(Rc::clone(app)))
     }
 
     fn notice_sources(
-        notices: &Arc<dyn NoticeChannel>,
+        notices: &Rc<dyn NoticeChannel>,
         control: &Arc<LoopControl>,
+        main: objc2::MainThreadMarker,
     ) -> Box<dyn NoticeSources> {
-        Box::new(SystemNoticeSources::new(notices, control))
+        Box::new(SystemNoticeSources::new(notices, control, main))
     }
 
     fn view_hooks() -> ViewHooks {
@@ -226,8 +228,8 @@ impl IosHost for Apple {
         Box::new(IOSPreferences::new(signal, marker))
     }
 
-    fn notices(app: &Arc<AppDelivery>) -> Arc<dyn NoticeChannel> {
-        Arc::new(SystemNotices::new(Arc::clone(app)))
+    fn notices(app: &Rc<AppDelivery>) -> Rc<dyn NoticeChannel> {
+        Rc::new(SystemNotices::new(Rc::clone(app)))
     }
 
     fn view_touches() -> Box<dyn ViewTouches> {
@@ -266,7 +268,7 @@ impl HostPlatform<Apple> {
     pub fn try_new() -> Result<Self, PlatformError> {
         crate::version::gate::refuse_below_floor(crate::version::gate::apple::AppleVersion::read())?;
         Self::try_from_parts(IOSWindows::new, |windows| {
-            IOSLoop::try_new::<Apple>(Arc::clone(windows) as _)
+            IOSLoop::try_new::<Apple>(Rc::clone(windows) as _)
         })
     }
 }

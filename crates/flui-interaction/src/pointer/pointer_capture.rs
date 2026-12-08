@@ -1,7 +1,7 @@
 //! Exact-contact logical routing capture (ADR-0164).
 
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     fmt,
     rc::{Rc, Weak},
 };
@@ -31,7 +31,7 @@ pub enum PointerCaptureError {
     ClosedOwner,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum CaptureStatus {
     Unclaimed,
     Claimed(PointerTarget),
@@ -45,12 +45,12 @@ enum CaptureStatus {
 pub(crate) struct ContactCapture {
     pointer: PointerSource,
     sequence: u64,
-    status: Cell<CaptureStatus>,
+    status: RefCell<CaptureStatus>,
     deliveries: Cell<usize>,
     wake: Option<Weak<dyn PlatformWindow>>,
     /// The target feeding the arena member that won the continuing contact
     /// (ADR-0208 rule 5). Later packets reach it alone.
-    owner: Cell<Option<PointerTarget>>,
+    owner: RefCell<Option<PointerTarget>>,
     /// One `Cancel(Claimed)` owed to every other target of the route.
     claim_debt: Cell<bool>,
 }
@@ -67,7 +67,7 @@ impl ContactFeeder {
     /// The arena gave the continuing contact to the member this target feeds.
     pub(crate) fn hand_off(&self) {
         if let Some(contact) = self.contact.upgrade() {
-            contact.hand_off(self.target);
+            contact.hand_off(self.target.clone());
         }
     }
 }
@@ -81,34 +81,38 @@ impl ContactCapture {
         Rc::new(Self {
             pointer,
             sequence,
-            status: Cell::new(CaptureStatus::Unclaimed),
+            status: RefCell::new(CaptureStatus::Unclaimed),
             deliveries: Cell::new(0),
             wake,
-            owner: Cell::new(None),
+            owner: RefCell::new(None),
             claim_debt: Cell::new(false),
         })
     }
 
     pub(crate) fn target(&self) -> Option<PointerTarget> {
-        match self.status.get() {
+        match &*self.status.borrow() {
             CaptureStatus::Unclaimed => None,
-            CaptureStatus::Claimed(target) | CaptureStatus::Released(target) => Some(target),
-            CaptureStatus::Ended(target) | CaptureStatus::Closed(target) => target,
+            CaptureStatus::Claimed(target) | CaptureStatus::Released(target) => {
+                Some(target.clone())
+            }
+            CaptureStatus::Ended(target) | CaptureStatus::Closed(target) => target.clone(),
         }
     }
 
     /// The one target later packets reach: the explicit capture, else the
     /// target feeding the arena's winner.
     pub(crate) fn delivery_target(&self) -> Option<PointerTarget> {
-        self.target().or(self.owner.get())
+        self.target().or_else(|| self.owner.borrow().clone())
     }
 
     /// Record the winner's feeding target once, while no explicit capture
     /// already restricts delivery and the contact continues. Commits the
     /// `Cancel(Claimed)` debt before any callback can run.
     fn hand_off(&self, target: PointerTarget) {
-        if matches!(self.status.get(), CaptureStatus::Unclaimed) && self.owner.get().is_none() {
-            self.owner.set(Some(target));
+        if matches!(*self.status.borrow(), CaptureStatus::Unclaimed)
+            && self.owner.borrow().is_none()
+        {
+            *self.owner.borrow_mut() = Some(target);
             self.claim_debt.set(true);
         }
     }
@@ -116,7 +120,7 @@ impl ContactCapture {
     /// Take the owed `Cancel(Claimed)`, naming the target it skips.
     pub(crate) fn take_claim_debt(&self) -> Option<PointerTarget> {
         if self.claim_debt.replace(false) {
-            self.owner.get()
+            self.owner.borrow().clone()
         } else {
             None
         }
@@ -127,7 +131,7 @@ impl ContactCapture {
     }
 
     pub(crate) fn release_requested(&self) -> bool {
-        matches!(self.status.get(), CaptureStatus::Released(_))
+        matches!(*self.status.borrow(), CaptureStatus::Released(_))
     }
 
     pub(crate) fn is_delivering(&self) -> bool {
@@ -145,11 +149,13 @@ impl ContactCapture {
     }
 
     pub(crate) fn end(&self) {
-        self.status.set(CaptureStatus::Ended(self.target()));
+        let target = self.target();
+        *self.status.borrow_mut() = CaptureStatus::Ended(target);
     }
 
     pub(crate) fn close(&self) {
-        self.status.set(CaptureStatus::Closed(self.target()));
+        let target = self.target();
+        *self.status.borrow_mut() = CaptureStatus::Closed(target);
     }
 
     fn claim(
@@ -160,9 +166,10 @@ impl ContactCapture {
         if pointer != self.pointer {
             return Err(PointerCaptureError::StaleSequence);
         }
-        match self.status.get() {
+        let mut status = self.status.borrow_mut();
+        match &*status {
             CaptureStatus::Unclaimed => {
-                self.status.set(CaptureStatus::Claimed(target));
+                *status = CaptureStatus::Claimed(target.clone());
                 Ok(PointerCapture {
                     contact: Rc::downgrade(self),
                     pointer,
@@ -179,15 +186,18 @@ impl ContactCapture {
     }
 
     fn release(&self, pointer: PointerSource, sequence: u64, target: PointerTarget) {
-        if pointer != self.pointer
-            || sequence != self.sequence
-            || !matches!(self.status.get(), CaptureStatus::Claimed(current) if current == target)
-        {
+        if pointer != self.pointer || sequence != self.sequence {
             return;
         }
-        // Debt is committed before platform code can reenter or fail. There
-        // is no contact-map borrow and no handler ownership in this state.
-        self.status.set(CaptureStatus::Released(target));
+        {
+            // Debt is committed before platform code can reenter or fail. There
+            // is no contact-map borrow and no handler ownership in this state.
+            let mut status = self.status.borrow_mut();
+            if !matches!(&*status, CaptureStatus::Claimed(current) if *current == target) {
+                return;
+            }
+            *status = CaptureStatus::Released(target);
+        }
         let Some(window) = self.wake.as_ref().and_then(Weak::upgrade) else {
             return;
         };
@@ -209,7 +219,7 @@ impl Drop for CaptureDelivery<'_> {
 #[derive(Clone, Copy)]
 pub(crate) struct CaptureRequest<'a> {
     pub(crate) contact: &'a Rc<ContactCapture>,
-    pub(crate) target: PointerTarget,
+    pub(crate) target: &'a PointerTarget,
 }
 
 impl CaptureRequest<'_> {
@@ -217,13 +227,13 @@ impl CaptureRequest<'_> {
         self,
         pointer: PointerSource,
     ) -> Result<PointerCapture, PointerCaptureError> {
-        self.contact.claim(pointer, self.target)
+        self.contact.claim(pointer, self.target.clone())
     }
 
     pub(crate) fn feeder(self) -> ContactFeeder {
         ContactFeeder {
             contact: Rc::downgrade(self.contact),
-            target: self.target,
+            target: self.target.clone(),
         }
     }
 }
@@ -270,7 +280,7 @@ impl fmt::Debug for PointerCapture {
 impl Drop for PointerCapture {
     fn drop(&mut self) {
         if let Some(contact) = self.contact.upgrade() {
-            contact.release(self.pointer, self.sequence, self.target);
+            contact.release(self.pointer, self.sequence, self.target.clone());
         }
     }
 }

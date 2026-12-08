@@ -30,12 +30,16 @@ use std::sync::{Arc, Weak};
 
 use android_activity::AndroidApp;
 use flui_foundation::geometry::DevicePixelRatio;
+use flui_foundation::sync::CrossThreadMutex;
 use flui_platform::DragDropEvent;
 use jni::objects::{JClass, JObject, JObjectArray, JString};
 use jni::refs::Global;
 use jni::sys::{jboolean, jfloat, jint, jlong};
 use jni::{Env, EnvUnowned, JValue, JavaVM, NativeMethod, jni_sig, jni_str};
-use parking_lot::Mutex;
+
+use crate::android_sdk::android::app::Activity;
+use crate::android_sdk::android::content::Context;
+use crate::android_sdk::android::view::{ViewGroup, Window};
 
 use super::EditorState;
 use super::bridge_slot::BridgeSlot;
@@ -58,7 +62,9 @@ const VIEW_CLASS: &str = "dev.flui.platform.FluiView";
 /// ADR-0348). The transport is the host's one [`DragTransport`].
 ///
 /// [`DragTransport`]: flui_platform::transfer::data::DragTransport
-pub(crate) trait ViewTransfer: flui_platform::transfer::data::DragTransport {
+pub(crate) trait ViewTransfer:
+    flui_platform::transfer::data::DragTransport + Send + Sync
+{
     /// The media types `nativeDrag` received, another application's, read
     /// within the bounds every host's drag holds a source to; a `null` array
     /// is empty.
@@ -104,7 +110,11 @@ pub(crate) trait ViewTransfer: flui_platform::transfer::data::DragTransport {
 
     /// The system drag source of a window over `view`, at `api`: the drags
     /// that window starts are the view's (`View.startDragAndDrop`).
-    fn drag_source(&self, view: Arc<JavaView>, api: AndroidApi) -> Arc<dyn ActivityDragSource>;
+    fn drag_source(
+        &self,
+        view: Arc<JavaView>,
+        api: AndroidApi,
+    ) -> std::rc::Rc<dyn ActivityDragSource>;
 }
 
 /// A window's system drag source as the window that holds it reaches it:
@@ -215,7 +225,7 @@ pub(crate) type WindowWork = Box<dyn FnOnce(&dyn ActivityWindow) + Send>;
 /// Each of `edited`, `editor_action` and `cursor_updates` comes from a native
 /// method of the view, on the Java main thread under no lock of the view, and
 /// answers what the view applies and queues.
-pub(crate) trait InputMethod: Send + Sync {
+pub(crate) trait InputMethod: std::any::Any + Send + Sync {
     /// `nativeImeState`: what the view holds after an input method edit;
     /// `None` before the view holds a snapshot.
     fn edited(&self, state: EditorState) -> Option<InputMethodReply>;
@@ -232,23 +242,6 @@ pub(crate) trait InputMethod: Send + Sync {
     /// take the stroke. Android's own initiation sees only the stylus events
     /// native code leaves unhandled.
     fn pen_down(&self, window: &dyn ActivityWindow, at: flui_foundation::geometry::Point<f64>);
-
-    /// The window `window` opened over `view` at `api`: from now on the input
-    /// method edits its field, which this keeps until the window closes. On
-    /// the owner thread.
-    fn window_opened(&self, window: ActivityWindowId, view: &Arc<JavaView>, api: AndroidApi);
-
-    /// `window` is going away: its field is detached for good, and work the
-    /// input method made for it finds none. On the owner thread.
-    fn window_closed(&self, window: ActivityWindowId);
-
-    /// The store host of `window`'s field, which serves the focused field to
-    /// the input method; `None` for a window this does not hold. On the owner
-    /// thread.
-    fn store_host(
-        &self,
-        window: ActivityWindowId,
-    ) -> Option<std::rc::Rc<dyn flui_platform::text::store::TextStoreHost>>;
 }
 
 /// TalkBack's calls through `FluiView`'s node provider, which the window's
@@ -347,21 +340,21 @@ pub(crate) struct JavaView {
     accessibility: BridgeSlot<dyn ViewAccessibility>,
     installation: ViewInstall<InstalledView, ViewHandle>,
     /// What the view reported, oldest first.
-    events: Mutex<VecDeque<ViewEvent>>,
+    events: CrossThreadMutex<VecDeque<ViewEvent>>,
     /// Whether the input method composes, as the view last reported.
     composing: AtomicBool,
     /// The window's scale factor, as the owner last read it, for the view's
     /// pixel coordinates. A lock held only to copy the value: its type, not a
     /// check at each read, keeps it a ratio.
-    scale: Mutex<DevicePixelRatio>,
+    scale: CrossThreadMutex<DevicePixelRatio>,
     /// The Activity's pointer capture, which every window's commands and
     /// every system answer go through on the Java main thread. A lock, though
     /// that one thread alone touches it: the bridge is an `Arc` the owner
-    /// thread shares, so its fields are `Sync`, and no dependency binds a
-    /// value to the Java main thread without an `unsafe impl Send`/`Sync`
-    /// (the debt `docs/gaps.md` names under ADR-0327 §1). Never contended,
-    /// and no JNI call runs under it.
-    capture: Mutex<CaptureOwner<ActivityWindowId>>,
+    /// thread shares, so its fields are `Sync`; binding a value to the Java
+    /// main thread alone would take a new `unsafe impl Send`/`Sync`, which
+    /// the send-impls gate of ADR-0323 §3 fails. Never contended, and no JNI
+    /// call runs under it.
+    capture: CrossThreadMutex<CaptureOwner<ActivityWindowId>>,
 }
 
 impl std::fmt::Debug for JavaView {
@@ -390,10 +383,10 @@ impl JavaView {
             settings_notice,
             accessibility: BridgeSlot::default(),
             installation: ViewInstall::new(),
-            events: Mutex::new(VecDeque::new()),
+            events: CrossThreadMutex::new(VecDeque::new()),
             composing: AtomicBool::new(false),
-            scale: Mutex::new(DevicePixelRatio::ONE),
-            capture: Mutex::new(CaptureOwner::default()),
+            scale: CrossThreadMutex::new(DevicePixelRatio::ONE),
+            capture: CrossThreadMutex::new(CaptureOwner::default()),
         });
         let (installing, unsettled) = (Arc::clone(&view), Arc::clone(&view));
         main_thread::post(
@@ -750,34 +743,12 @@ impl ViewHost for Arc<JavaView> {
     fn withdraw(&self, handle: ViewHandle) -> Result<bool, String> {
         with_activity(&self.app, |env, activity| {
             let class = view_class(env, activity)?;
-            let window = env
-                .call_method(
-                    activity,
-                    jni_str!("getWindow"),
-                    jni_sig!("()Landroid/view/Window;"),
-                    &[],
-                )?
-                .l()?;
-            let decor = env
-                .call_method(
-                    &window,
-                    jni_str!("getDecorView"),
-                    jni_sig!("()Landroid/view/View;"),
-                    &[],
-                )?
-                .l()?;
-            let children = env
-                .call_method(&decor, jni_str!("getChildCount"), jni_sig!("()I"), &[])?
-                .i()?;
+            let window = env.as_cast::<Activity<'_>>(activity)?.get_window(env)?;
+            let decor = env.as_cast::<Window<'_>>(&window)?.get_decor_view(env)?;
+            let decor = env.as_cast::<ViewGroup<'_>>(&decor)?;
+            let children = decor.get_child_count(env)?;
             for index in 0..children {
-                let child = env
-                    .call_method(
-                        &decor,
-                        jni_str!("getChildAt"),
-                        jni_sig!("(I)Landroid/view/View;"),
-                        &[JValue::Int(index)],
-                    )?
-                    .l()?;
+                let child = decor.get_child_at(env, index)?;
                 if !env.is_instance_of(&child, &class)? {
                     continue;
                 }
@@ -804,23 +775,10 @@ pub(crate) fn view_class<'local>(
     activity: &JObject<'_>,
 ) -> jni::errors::Result<JClass<'local>> {
     let loader = env
-        .call_method(
-            activity,
-            jni_str!("getClassLoader"),
-            jni_sig!("()Ljava/lang/ClassLoader;"),
-            &[],
-        )?
-        .l()?;
+        .as_cast::<Context<'_>>(activity)?
+        .get_class_loader(env)?;
     let name = env.new_string(VIEW_CLASS)?;
-    let class = env
-        .call_method(
-            &loader,
-            jni_str!("loadClass"),
-            jni_sig!("(Ljava/lang/String;)Ljava/lang/Class;"),
-            &[JValue::Object(&name)],
-        )?
-        .l()?;
-    env.cast_local::<JClass<'_>>(class)
+    loader.load_class(env, &name)
 }
 
 #[expect(unsafe_code, reason = "RegisterNatives takes function pointers")]

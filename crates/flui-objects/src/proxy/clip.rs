@@ -656,6 +656,7 @@ impl<S: ClipGeometry> RenderClip<S> {
             .and_then(|border_radius| S::resolve_border_radius(border_radius, size))
             .or_else(|| {
                 self.path_clip_target
+                    .clone()
                     .and_then(|target| S::resolve_path_clip_target(target, size))
             })
             .unwrap_or_else(|| S::default_for_size(size))
@@ -687,6 +688,7 @@ impl<S: ClipGeometry> RenderClip<S> {
         }
         if let Some(descriptor) = self
             .path_clip_target
+            .clone()
             .and_then(|target| S::path_target_descriptor(target, size, self.clip_behavior))
         {
             return descriptor;
@@ -767,8 +769,8 @@ impl RenderClip<Path> {
 
     /// Returns the owner-local path clip target, if one is installed.
     #[must_use]
-    pub const fn path_clip_target(&self) -> Option<PathClipTarget> {
-        self.path_clip_target
+    pub fn path_clip_target(&self) -> Option<PathClipTarget> {
+        self.path_clip_target.clone()
     }
 
     /// Replaces the owner-local path clip target.
@@ -792,7 +794,7 @@ impl<S: ClipGeometry> Clone for RenderClip<S> {
         Self {
             clip_behavior: self.clip_behavior,
             border_radius_source: self.border_radius_source,
-            path_clip_target: self.path_clip_target,
+            path_clip_target: self.path_clip_target.clone(),
             path_clip_source_token: self.path_clip_source_token.clone(),
             clip_shape: self.clip_shape.clone(),
             has_child: self.has_child,

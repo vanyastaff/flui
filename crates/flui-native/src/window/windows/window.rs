@@ -8,7 +8,7 @@ use std::{
 };
 
 use flui_foundation::geometry::{Bounds, DevicePixelRatio, Point, Size};
-use parking_lot::Mutex;
+use flui_foundation::sync::CrossThreadMutex;
 use raw_window_handle::{
     HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle, Win32WindowHandle,
     WindowsDisplayHandle,
@@ -86,7 +86,7 @@ pub struct WindowsWindow {
 
     /// The windows the platform tracks, which this one leaves when the last
     /// wrapper drops.
-    windows: Arc<WindowSet>,
+    windows: Rc<WindowSet>,
 
     /// The platform's monitors, by which this window names its display.
     displays: Arc<dyn crate::owner::windows::HostDisplays>,
@@ -114,13 +114,11 @@ pub struct WindowsWindow {
     facets: WindowFacets,
 
     /// Starts this window's OS drag sessions through OLE (ADR-0211).
-    drag_source: Arc<dyn flui_platform::transfer::drag::PlatformDragSource>,
+    drag_source: Rc<dyn flui_platform::transfer::drag::PlatformDragSource>,
 
     /// What the window delivers to its handler, shared with its owner-thread
-    /// context, which raises every delivery from the window procedure. The
-    /// handler itself lives in an owner-thread slot of it, so this field
-    /// reaches nothing off that thread.
-    delivery: Arc<WindowDelivery>,
+    /// context, which raises every delivery from the window procedure.
+    delivery: Rc<WindowDelivery>,
 
     /// The window's frame requests, shared with its context and its
     /// surfaces.
@@ -242,10 +240,10 @@ impl WindowsWindow {
         window_id: WindowId,
         mut options: WindowOptions,
         handler: Rc<dyn flui_platform::WindowHandler>,
-        windows: Arc<WindowSet>,
+        windows: Rc<WindowSet>,
         shares: crate::owner::windows::control::OwnerShares,
         apartment: Rc<crate::owner::windows::com_apartment::ComApartment>,
-        drag: Arc<dyn crate::owner::windows::HostDrag>,
+        drag: Rc<dyn crate::owner::windows::HostDrag>,
     ) -> Result<Rc<Self>, OpenWindowError> {
         // The numbers the window is built from: the open checked them before
         // the id was taken, so this answers the same.
@@ -407,12 +405,12 @@ impl WindowsWindow {
         options: WindowOptions,
         opening: flui_platform::OpeningGeometry,
         handler: Rc<dyn flui_platform::WindowHandler>,
-        windows: Arc<WindowSet>,
+        windows: Rc<WindowSet>,
         app_hooks: Rc<RefCell<AppHooks>>,
         frames: Rc<crate::owner::windows::FrameCount>,
         exit_policy: crate::owner::windows::control::ExitPolicyRequest,
         displays: Arc<dyn crate::owner::windows::HostDisplays>,
-        notices: Arc<dyn crate::owner::notices::NoticeChannel>,
+        notices: Rc<dyn crate::owner::notices::NoticeChannel>,
         identity: crate::owner::windows::WindowIdentity,
         window_id: WindowId,
         hwnd: HWND,
@@ -420,7 +418,7 @@ impl WindowsWindow {
         scale_factor: f64,
         normal: Option<RECT>,
         apartment: Rc<crate::owner::windows::com_apartment::ComApartment>,
-        drag: Arc<dyn crate::owner::windows::HostDrag>,
+        drag: Rc<dyn crate::owner::windows::HostDrag>,
         window_hooks: crate::owner::windows::WindowHooks,
         preferences: Rc<dyn crate::owner::windows::control::OwnerPreferences>,
         modal_loops: Rc<crate::owner::windows::ModalLoops>,
@@ -532,7 +530,7 @@ impl WindowsWindow {
 
             // The window class's input hook gives the capabilities of the
             // devices attached before the handler hears its snapshot.
-            let delivery = Arc::new(WindowDelivery::counting_frames(
+            let delivery = Rc::new(WindowDelivery::counting_frames(
                 handler,
                 flui_platform::input::capabilities::InputCapabilities::UNAVAILABLE,
                 frames.counter(),
@@ -566,7 +564,7 @@ impl WindowsWindow {
             delivery.set_state_publisher({
                 let address = hwnd.0 as isize;
                 let cell = Arc::downgrade(&snapshot);
-                Arc::new(move || {
+                Rc::new(move || {
                     let hwnd = HWND(address as *mut std::ffi::c_void);
                     let read = super::proc::with_window_context(hwnd, "publish state", |ctx| {
                         (ctx.identity == identity).then(|| ctx.read_window_state(hwnd))
@@ -586,14 +584,14 @@ impl WindowsWindow {
             let context = Box::new(WindowContext {
                 window_id,
                 capabilities: windows.capabilities(),
-                windows: Arc::downgrade(&windows),
+                windows: Rc::downgrade(&windows),
                 window_state: Rc::downgrade(&state),
                 snapshot: Arc::clone(&snapshot),
                 exit_policy,
                 queue,
                 deliveries,
                 frame_post: frame_post.clone(),
-                delivery: Arc::clone(&delivery),
+                delivery: Rc::clone(&delivery),
                 hooks: Rc::clone(&window_hooks),
                 preferences: Rc::clone(&preferences),
                 scale: scale.clone(),
@@ -630,9 +628,9 @@ impl WindowsWindow {
                 last_resize: std::cell::Cell::new(None),
                 modal_pacing: crate::owner::windows::modal_loop::ModalPacing::new(
                     crate::owner::windows::modal_loop::ModalFrames::new(
-                        std::sync::Arc::clone(&app_hooks.borrow().app),
-                        Arc::downgrade(&windows)
-                            as std::sync::Weak<dyn crate::owner::windows::ClassWindows>,
+                        Rc::clone(&app_hooks.borrow().app),
+                        Rc::downgrade(&windows)
+                            as std::rc::Weak<dyn crate::owner::windows::ClassWindows>,
                         Rc::clone(&frames),
                         std::sync::Weak::clone(&app_hooks.borrow().signal),
                     ),
@@ -667,8 +665,8 @@ impl WindowsWindow {
                 // On the creating (owning) thread, as Win32 subclassing
                 // requires; `hwnd` was validated just above.
                 facets: positions.for_window(&this),
-                drag_source: Arc::clone(&drag).drag_source(this),
-                delivery: Arc::clone(&delivery),
+                drag_source: Rc::clone(&drag).drag_source(this),
+                delivery: Rc::clone(&delivery),
                 frame_post,
                 apartment: Rc::clone(&apartment),
             });
@@ -887,7 +885,7 @@ impl WindowsWindow {
             retirement: self.delivery.retirement(),
             presented: self.delivery.presentation_reports(),
             frame_post: self.frame_post.clone(),
-            tracker: Mutex::default(),
+            tracker: CrossThreadMutex::default(),
         }
     }
 
@@ -1380,8 +1378,8 @@ impl crate::host_window::HostWindow for WindowsWindow {
 
     /// The window's own bridge — the capability the composition root's
     /// accessibility wire discovers.
-    fn accessibility(&self) -> Option<Arc<dyn flui_semantics::platform::PlatformAccessibility>> {
-        Some(Arc::clone(&self.facets.accessibility) as _)
+    fn accessibility(&self) -> Option<Rc<dyn flui_semantics::platform::PlatformAccessibility>> {
+        Some(Rc::clone(&self.facets.accessibility) as _)
     }
 
     fn capture_text_sizing(
@@ -1416,23 +1414,23 @@ impl PlatformWindow for WindowsWindow {
         self.window_id
     }
 
-    fn text_input(&self) -> Option<Arc<dyn flui_platform::PlatformTextInput>> {
+    fn text_input(&self) -> Option<Rc<dyn flui_platform::PlatformTextInput>> {
         self.facets
             .text
             .window_text_input()
             .and_then(WindowTextInput::ime)
     }
 
-    fn haptics(&self) -> Option<Arc<dyn flui_platform::haptics::PlatformHaptics>> {
-        Some(Arc::clone(&self.facets.haptics))
+    fn haptics(&self) -> Option<Rc<dyn flui_platform::haptics::PlatformHaptics>> {
+        Some(Rc::clone(&self.facets.haptics))
     }
 
-    fn system_chrome(&self) -> Option<Arc<dyn flui_platform::PlatformSystemChrome>> {
-        Some(Arc::clone(&self.facets.chrome))
+    fn system_chrome(&self) -> Option<Rc<dyn flui_platform::PlatformSystemChrome>> {
+        Some(Rc::clone(&self.facets.chrome))
     }
 
-    fn drag_source(&self) -> Option<Arc<dyn flui_platform::transfer::drag::PlatformDragSource>> {
-        Some(Arc::clone(&self.drag_source))
+    fn drag_source(&self) -> Option<Rc<dyn flui_platform::transfer::drag::PlatformDragSource>> {
+        Some(Rc::clone(&self.drag_source))
     }
 
     fn window_at(&self, position: Point<f64>) -> flui_platform::WindowAt {
@@ -2009,7 +2007,7 @@ pub(crate) struct Win32Surface {
     presented: crate::owner::frame_timing::PresentationReports,
     /// What the statistics last reported, so each read reports only a new
     /// present.
-    tracker: Mutex<super::frame_timing::PresentTracker>,
+    tracker: CrossThreadMutex<super::frame_timing::PresentTracker>,
     /// The window's frame requests.
     frame_post: super::proc::FramePost,
 }
@@ -2162,7 +2160,7 @@ impl Clone for WindowsWindow {
             state: Rc::clone(&self.state),
             identity: self.identity,
             window_id: self.window_id,
-            windows: Arc::clone(&self.windows),
+            windows: Rc::clone(&self.windows),
             displays: Arc::clone(&self.displays),
             snapshot: Arc::clone(&self.snapshot),
             // Same window, same identity token.
@@ -2172,8 +2170,8 @@ impl Clone for WindowsWindow {
             // one actuator, so a newer request replaces an older one
             // whichever wrapper made it.
             facets: self.facets.clone(),
-            drag_source: Arc::clone(&self.drag_source),
-            delivery: Arc::clone(&self.delivery),
+            drag_source: Rc::clone(&self.drag_source),
+            delivery: Rc::clone(&self.delivery),
             frame_post: self.frame_post.clone(),
             apartment: Rc::clone(&self.apartment),
         }

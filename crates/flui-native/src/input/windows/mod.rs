@@ -29,7 +29,6 @@ pub mod direct_manipulation;
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
-    sync::Arc,
 };
 
 #[cfg(windows)]
@@ -153,7 +152,7 @@ struct InputWindow {
     /// The window.
     window: WindowRef,
     /// Its callbacks, which its input is dispatched to.
-    delivery: Arc<WindowDelivery>,
+    delivery: Rc<WindowDelivery>,
     /// What the application gave the loop: a keyboard layout change reaches
     /// its callback.
     app_hooks: Rc<RefCell<AppHooks>>,
@@ -217,7 +216,7 @@ impl InputWindow {
         let click_settings = raw::click_settings(&*window.preferences, window.scale.dpi());
         Self {
             window: window.window(),
-            delivery: Arc::clone(&window.delivery),
+            delivery: Rc::clone(&window.delivery),
             app_hooks: Rc::clone(&window.app_hooks),
             preferences: Rc::clone(&window.preferences),
             scale: window.scale.clone(),

@@ -39,6 +39,7 @@ mod provider;
 
 #[cfg(any(wayland_host, x11_host, windows, test))]
 pub(crate) use clipboard::MAX_TEXT;
+pub(crate) use clipboard::SyncClipboard;
 #[cfg(any(target_arch = "wasm32", wayland_host, x11_host, test))]
 pub(crate) use clipboard::owned_text;
 #[cfg(windows)]
@@ -48,7 +49,6 @@ pub(crate) use clipboard::{ClearDecision, ExpiringRecord};
 pub use clipboard::{
     ExpiredClear, ExpiredEntry, MemoryClipboard, NativeClipboard, NativePrimarySelection,
 };
-pub(crate) use clipboard::{SharedClipboard, SyncClipboard};
 #[cfg(any(
     windows,
     target_os = "android",
@@ -211,7 +211,7 @@ pub trait Window<O> {
     /// What [`Platform::open_window`] reports.
     fn open(
         owner: &O,
-        shared: &Arc<Self::Shared>,
+        shared: &Rc<Self::Shared>,
         options: WindowOptions,
         handler: Rc<dyn WindowHandler>,
     ) -> Result<Rc<dyn HostWindow>, OpenWindowError>;
@@ -245,13 +245,13 @@ pub trait Window<O> {
 /// what it answers and tells it when the window goes.
 pub trait Text<W: ?Sized> {
     /// The text input `window` holds.
-    fn for_window(window: &W) -> Arc<dyn TextInput>;
+    fn for_window(window: &W) -> Rc<dyn TextInput>;
 }
 
 /// The accessibility position: the bridge one window, `W`, holds.
 pub trait Accessibility<W: ?Sized> {
     /// The bridge of `window`, made as it opens, on its owner thread.
-    fn for_window(window: &W) -> Arc<dyn WindowAccessibility>;
+    fn for_window(window: &W) -> Rc<dyn WindowAccessibility>;
 }
 
 /// An accessibility bridge as the window that holds it reaches it: what it
@@ -346,13 +346,13 @@ pub enum InvalidScreenBounds {
 /// The haptics position: the actuator one window, `W`, hands out.
 pub trait Haptics<W: ?Sized> {
     /// The actuator of `window`, made for it on its owner thread.
-    fn for_window(window: &W) -> Arc<dyn PlatformHaptics>;
+    fn for_window(window: &W) -> Rc<dyn PlatformHaptics>;
 }
 
 /// The system chrome position: the system bars one window, `W`, styles.
 pub trait Chrome<W: ?Sized> {
     /// The system chrome of `window`, made for it on its owner thread.
-    fn for_window(window: &W) -> Arc<dyn PlatformSystemChrome>;
+    fn for_window(window: &W) -> Rc<dyn PlatformSystemChrome>;
 }
 
 /// What the windows of one platform hand out of the window-level positions,
@@ -364,10 +364,10 @@ pub trait Chrome<W: ?Sized> {
 /// windows share), so a window holds exactly the types its table names and
 /// cannot build others.
 pub struct WindowPositions<W: ?Sized + 'static> {
-    text: fn(&W) -> Arc<dyn TextInput>,
-    accessibility: fn(&W) -> Arc<dyn WindowAccessibility>,
-    haptics: fn(&W) -> Arc<dyn PlatformHaptics>,
-    chrome: fn(&W) -> Arc<dyn PlatformSystemChrome>,
+    text: fn(&W) -> Rc<dyn TextInput>,
+    accessibility: fn(&W) -> Rc<dyn WindowAccessibility>,
+    haptics: fn(&W) -> Rc<dyn PlatformHaptics>,
+    chrome: fn(&W) -> Rc<dyn PlatformSystemChrome>,
 }
 
 impl<W: ?Sized + 'static> WindowPositions<W> {
@@ -403,13 +403,13 @@ impl<W: ?Sized + 'static> WindowPositions<W> {
 #[derive(Clone)]
 pub(crate) struct WindowFacets {
     /// Its text input.
-    pub(crate) text: Arc<dyn TextInput>,
+    pub(crate) text: Rc<dyn TextInput>,
     /// Its accessibility bridge.
-    pub(crate) accessibility: Arc<dyn WindowAccessibility>,
+    pub(crate) accessibility: Rc<dyn WindowAccessibility>,
     /// Its haptic actuator.
-    pub(crate) haptics: Arc<dyn PlatformHaptics>,
+    pub(crate) haptics: Rc<dyn PlatformHaptics>,
     /// The system chrome it styles.
-    pub(crate) chrome: Arc<dyn PlatformSystemChrome>,
+    pub(crate) chrome: Rc<dyn PlatformSystemChrome>,
 }
 
 impl std::fmt::Debug for WindowFacets {
@@ -483,8 +483,8 @@ pub trait PrimarySelection<O> {
 
 /// The drag-and-drop position.
 pub trait Drag<O> {
-    /// [`Platform::data_transfer`].
-    fn data_transfer(owner: &O) -> Arc<dyn DragTransport>;
+    /// [`OwnerPlatform::data_transfer`](crate::OwnerPlatform::data_transfer).
+    fn data_transfer(owner: &O) -> Rc<dyn DragTransport>;
 }
 
 /// The system preferences position.
@@ -502,7 +502,7 @@ pub trait Preferences<O> {
 
 /// The lifecycle position: session end, host notices, reopen and activation.
 pub trait Lifecycle<O> {
-    /// [`Platform::release_session_end`].
+    /// [`OwnerPlatform::release_session_end`](crate::OwnerPlatform::release_session_end).
     fn release_session_end(owner: &O);
 
     /// [`Platform::session_end_support`].
@@ -514,7 +514,7 @@ pub trait Lifecycle<O> {
 
 /// The storage position.
 pub trait Storage<O> {
-    /// [`Platform::data_store`].
+    /// [`OwnerPlatform::data_store`](crate::OwnerPlatform::data_store).
     fn data_store(owner: &O, app: &AppDataDir) -> Option<DataStore>;
 }
 
@@ -606,7 +606,7 @@ impl<O> Window<O> for Absent<position::Window> {
 
     fn open(
         _: &O,
-        _: &Arc<()>,
+        _: &Rc<()>,
         _: WindowOptions,
         _: Rc<dyn WindowHandler>,
     ) -> Result<Rc<dyn HostWindow>, OpenWindowError> {
@@ -677,15 +677,15 @@ impl WindowAccessibility for Absent<position::Accessibility> {
 
 /// Every window hands out a bridge that is never active.
 impl<W: ?Sized> Accessibility<W> for Absent<position::Accessibility> {
-    fn for_window(_: &W) -> Arc<dyn WindowAccessibility> {
-        Arc::new(Self::NEW)
+    fn for_window(_: &W) -> Rc<dyn WindowAccessibility> {
+        Rc::new(Self::NEW)
     }
 }
 
 /// Every window holds a text input that hands out none.
 impl<W: ?Sized> Text<W> for Absent<position::Text> {
-    fn for_window(_: &W) -> Arc<dyn TextInput> {
-        Arc::new(Self::NEW)
+    fn for_window(_: &W) -> Rc<dyn TextInput> {
+        Rc::new(Self::NEW)
     }
 }
 
@@ -733,8 +733,8 @@ impl<O> PrimarySelection<O> for Absent<position::PrimarySelection> {
 }
 
 impl<O> Drag<O> for Absent<position::Drag> {
-    fn data_transfer(_: &O) -> Arc<dyn DragTransport> {
-        Arc::new(NullDragTransport)
+    fn data_transfer(_: &O) -> Rc<dyn DragTransport> {
+        Rc::new(NullDragTransport)
     }
 }
 
@@ -757,8 +757,8 @@ impl PlatformHaptics for Absent<position::Haptics> {
 /// Every window hands out an actuator that plays nothing, for want of the
 /// platform.
 impl<W: ?Sized> Haptics<W> for Absent<position::Haptics> {
-    fn for_window(_: &W) -> Arc<dyn PlatformHaptics> {
-        Arc::new(Self::NEW)
+    fn for_window(_: &W) -> Rc<dyn PlatformHaptics> {
+        Rc::new(Self::NEW)
     }
 }
 
@@ -789,8 +789,8 @@ impl PlatformSystemChrome for Absent<position::Chrome> {
 
 /// Every window styles system bars that are not there.
 impl<W: ?Sized> Chrome<W> for Absent<position::Chrome> {
-    fn for_window(_: &W) -> Arc<dyn PlatformSystemChrome> {
-        Arc::new(Self::NEW)
+    fn for_window(_: &W) -> Rc<dyn PlatformSystemChrome> {
+        Rc::new(Self::NEW)
     }
 }
 

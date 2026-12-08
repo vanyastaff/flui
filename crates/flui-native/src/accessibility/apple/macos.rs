@@ -36,11 +36,12 @@
     reason = "calls the operating system directly, which has no safe wrapper"
 )]
 
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use accesskit::TreeUpdate;
 use accesskit_macos::SubclassingAdapter;
-use parking_lot::Mutex;
 
 use crate::accessibility::bridge::{Action, Activation, BridgeShared};
 use flui_semantics::{
@@ -52,63 +53,19 @@ use flui_semantics::{
 pub struct MacosAccessibility {
     shared: Arc<BridgeShared>,
     /// The adapter needs `&mut` to publish, and the capability is shared
-    /// behind an `Arc`, so the mutability lives here rather than in the
+    /// behind an `Rc`, so the mutability lives here rather than in the
     /// trait. `Option` because the adapter's lifetime is deliberately
     /// shorter than the capability's: `detach` (window teardown,
-    /// **before** the content view is released) or a same-thread [`Drop`]
-    /// takes it out, and every later call through a still-live `Arc` clone
-    /// is a guarded no-op instead of a dereference of a dead view.
-    adapter: Mutex<Option<SubclassingAdapter>>,
-    /// The thread that owns the subclass (the main thread, where the window
-    /// constructor runs) — the only thread allowed to run the adapter's
-    /// destructor, since unhooking dereferences the view.
-    owner_thread: std::thread::ThreadId,
+    /// **before** the content view is released) or [`Drop`] takes it out,
+    /// and every later call through a still-live `Rc` clone is a guarded
+    /// no-op instead of a dereference of a dead view.
+    adapter: RefCell<Option<SubclassingAdapter>>,
 }
-
-// SAFETY: per field, `shared` is `Arc<BridgeShared>`, `Send + Sync` by
-// construction; `owner_thread` is a plain `ThreadId`. The
-// `Mutex<Option<SubclassingAdapter>>` serializes every touch of the
-// adapter, whose auto-trait opt-outs come from (a) the type-erased handler
-// boxes, filled here only with `Activation`/`Action` over
-// `Arc<BridgeShared>` — concrete `Send + Sync` types — and (b) the raw
-// NSView-adjacent subclass state, which is main-thread-AFFINE AppKit
-// state: the accessibility-protocol overrides run where AppKit delivers
-// them (the main thread), and `update_if_active` hands the update to
-// AccessKit's adapter, which serializes internally.
-//
-// The remaining affinity + lifetime obligations — the destructor unhooks
-// the dynamic subclass, which dereferences the view and must happen on the
-// main thread while the view is alive — are ENFORCED, not merely
-// documented: the window's own teardown calls `detach`
-// before releasing the view, and `Self::drop` runs the destructor only on
-// `owner_thread`, otherwise leaking (with a warning) rather than touching
-// AppKit state cross-thread. Safe code can therefore move or drop the last
-// `Arc` anywhere without reaching an unsound path.
-unsafe impl Send for MacosAccessibility {}
-// SAFETY: see `Send` above — all interior mutability is `Mutex`-guarded.
-unsafe impl Sync for MacosAccessibility {}
 
 impl Drop for MacosAccessibility {
     fn drop(&mut self) {
-        let Some(adapter) = self.adapter.get_mut().take() else {
-            return;
-        };
-        if std::thread::current().id() == self.owner_thread {
-            drop(adapter);
-        } else {
-            // Unhooking the dynamic subclass dereferences the view and
-            // must happen on the main thread; leaking the hook is safe
-            // (the view is on its way down with its window) and sound, so
-            // it is the only acceptable fallback. Reaching here at all
-            // means the window's own teardown (which calls `detach`
-            // first) was bypassed.
-            crate::owner::panic_boundary::retain_off_owner_resource(adapter, || {
-                tracing::warn!(
-                    "leaking an NSAccessibility subclass adapter dropped off the \
-                     main thread (unhooking would touch AppKit state cross-thread)"
-                );
-            });
-        }
+        let adapter = self.adapter.get_mut().take();
+        drop(adapter);
     }
 }
 
@@ -140,8 +97,7 @@ impl MacosAccessibility {
 
         Self {
             shared,
-            adapter: Mutex::new(Some(adapter)),
-            owner_thread: std::thread::current().id(),
+            adapter: RefCell::new(Some(adapter)),
         }
     }
 }
@@ -153,7 +109,7 @@ impl crate::host::WindowAccessibility for MacosAccessibility {
     /// view the subclass dereferences on unhook). Every later call through
     /// a still-live capability `Arc` is a no-op. Idempotent.
     fn detach(&self) {
-        let adapter = self.adapter.lock().take();
+        let adapter = self.adapter.borrow_mut().take();
         drop(adapter);
     }
 
@@ -164,7 +120,7 @@ impl crate::host::WindowAccessibility for MacosAccessibility {
     /// `handle_focus_lost`), on the main thread.
     fn focus_changed(&self, focused: bool) {
         let events = {
-            let mut adapter = self.adapter.lock();
+            let mut adapter = self.adapter.borrow_mut();
             adapter
                 .as_mut()
                 .and_then(|adapter| adapter.update_view_focus_state(focused))
@@ -183,12 +139,12 @@ impl crate::host::WindowAccessibility for MacosAccessibility {
 impl crate::host::Accessibility<crate::owner::apple::macos::ContentViewRef> for MacosAccessibility {
     fn for_window(
         window: &crate::owner::apple::macos::ContentViewRef,
-    ) -> Arc<dyn crate::host::WindowAccessibility> {
+    ) -> Rc<dyn crate::host::WindowAccessibility> {
         // SAFETY: the window makes its part as it opens, on the main thread,
         // after installing `window.view` as its content view; the view lives
         // until the window's own teardown, which detaches the bridge (unhooking
         // the subclass) before it releases the window and then the view.
-        Arc::new(unsafe { Self::new(window.view.cast::<std::ffi::c_void>()) })
+        Rc::new(unsafe { Self::new(window.view.cast::<std::ffi::c_void>()) })
     }
 }
 
@@ -213,7 +169,7 @@ impl PlatformAccessibility for MacosAccessibility {
         // re-enter. A shut-down capability (adapter taken by teardown)
         // drops the update instead — see the `adapter` field doc.
         let events = {
-            let mut adapter = self.adapter.lock();
+            let mut adapter = self.adapter.borrow_mut();
             adapter
                 .as_mut()
                 .and_then(|adapter| adapter.update_if_active(move || update))

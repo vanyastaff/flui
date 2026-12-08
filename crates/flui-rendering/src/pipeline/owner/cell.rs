@@ -465,6 +465,7 @@ impl PipelineCell {
     ///
     /// assert!(cell.is_free(), "free again once with_mut returns");
     /// ```
+    #[must_use]
     pub fn is_free(&self) -> bool {
         self.0.owner.try_borrow_mut().is_ok()
     }

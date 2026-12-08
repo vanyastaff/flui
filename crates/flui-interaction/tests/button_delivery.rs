@@ -94,7 +94,7 @@ fn assert_button_contacts(move_panics: bool, edge_panics: bool, resampling: bool
             .expect("register listener route");
         let route = |_| {
             let mut path = HitTestResult::new();
-            path.add(HitTestEntry::new(RenderId::new(1)).pointer_target(target));
+            path.add(HitTestEntry::new(RenderId::new(1)).pointer_target(target.clone()));
             path
         };
         let primary = PointerButtons::only(PointerButton::PRIMARY);

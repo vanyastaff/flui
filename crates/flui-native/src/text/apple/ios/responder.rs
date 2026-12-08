@@ -19,8 +19,7 @@
 //! coordinates are its own.
 
 use std::cell::{Cell, OnceCell, RefCell};
-use std::rc::Rc;
-use std::sync::Weak;
+use std::rc::{Rc, Weak};
 
 use flui_foundation::TextDirection;
 use flui_foundation::geometry::{Bounds, Point};

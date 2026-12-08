@@ -5,7 +5,7 @@
 //! CI runs the crate's tests under `xvfb-run`, which sets `DISPLAY`; the
 //! live cases skip without it. The model's cases need no server.
 
-use parking_lot::Mutex;
+use flui_foundation::sync::{CrossThreadMutex, CrossThreadMutexGuard};
 use std::cell::Cell;
 use std::num::NonZeroU64;
 use std::rc::Rc;
@@ -41,7 +41,9 @@ use x11rb::{COPY_DEPTH_FROM_PARENT, COPY_FROM_PARENT, CURRENT_TIME, NONE};
 use super::X11Drag;
 use super::model::{self, ActionAtoms, Message, MessageAtoms};
 use super::source::{FINISH_TIMEOUT, MAX_CHUNK};
-use crate::owner::linux::x11::{InputTarget, LoopDrag as _, WindowRef, WindowScale, X11Connection};
+use crate::owner::linux::x11::{
+    InputTarget, LoopDrag as _, PeerWindows, WindowRef, WindowScale, X11Connection,
+};
 use crate::owner::window_delivery::WindowDelivery;
 
 // ============================================================================
@@ -390,11 +392,11 @@ const QUIET: Duration = Duration::from_secs(1);
 /// process per case, the `xdnd-selection` test group does. The connection
 /// it holds keeps the server from resetting between cases, as Xvfb does
 /// once its last client leaves.
-static SERVER: Mutex<Option<RustConnection>> = Mutex::new(None);
+static SERVER: CrossThreadMutex<Option<RustConnection>> = CrossThreadMutex::new(None);
 
 /// The server for this case alone; a case that finds no server opens no
 /// window and skips.
-fn server() -> parking_lot::MutexGuard<'static, Option<RustConnection>> {
+fn server() -> CrossThreadMutexGuard<'static, Option<RustConnection>> {
     let mut server = SERVER.lock();
     let present = std::env::var_os("DISPLAY").is_some_and(|display| !display.is_empty());
     if present && server.is_none() {
@@ -434,7 +436,10 @@ fn assert_no_window_manager(connection: &RustConnection) {
 /// The transfer and one window of its connection a source drags over.
 struct Target {
     connection: Arc<X11Connection>,
-    drag: Arc<X11Drag>,
+    /// The table of peers' windows the transfer hears them through, as the
+    /// loop shares it.
+    peers: Rc<PeerWindows>,
+    drag: Rc<X11Drag>,
     xid: xproto::Window,
     handler: Rc<RecordingWindowHandler>,
     /// How often the transfer asked for the loop to wake.
@@ -457,7 +462,8 @@ impl Target {
         let wake = Box::new(move || {
             rung.fetch_add(1, Ordering::SeqCst);
         });
-        let drag = X11Drag::try_new(&connection, wake).expect("the transfer is made");
+        let peers = PeerWindows::new(Arc::clone(&connection));
+        let drag = X11Drag::try_new(&peers, wake).expect("the transfer is made");
         let xcb = connection.xcb();
         let xid = xcb.generate_id().expect("an X id");
         xcb.create_window(
@@ -480,7 +486,7 @@ impl Target {
                 xid,
                 id: WindowId::try_from_raw(1).expect("a nonzero window id"),
             },
-            delivery: Arc::new(WindowDelivery::new(
+            delivery: Rc::new(WindowDelivery::new(
                 Rc::clone(&handler) as _,
                 InputCapabilities::UNAVAILABLE,
             )),
@@ -492,6 +498,7 @@ impl Target {
         xcb.flush().expect("the requests are sent");
         Some(Self {
             connection,
+            peers,
             drag,
             xid,
             handler,
@@ -510,7 +517,7 @@ impl Target {
             .expect("the connection holds")
         {
             if let Event::DestroyNotify(destroyed) = &event {
-                self.connection.peer_destroyed(destroyed.window);
+                self.peers.peer_destroyed(destroyed.window);
                 self.drag.window_destroyed(destroyed.window);
             }
             self.drag.event(&event);
@@ -533,7 +540,7 @@ impl Target {
     /// Have the window cache `accept` as its answer to every offer it hears
     /// of.
     fn answer(&self, accept: Option<TransferActions>) {
-        let drag = Arc::downgrade(&self.drag);
+        let drag = Rc::downgrade(&self.drag);
         self.handler.react_to_input(move |input| {
             let id = match &input {
                 PlatformInput::DragDrop(DragDropEvent::Entered { offer, .. }) => Some(offer.id()),
@@ -1543,7 +1550,7 @@ fn a_type_unnamed_or_named_past_a_media_type_is_refused_once() {
     );
     source.position(target.xid, (20, 30), 10, atoms.copy);
     source.expect_message(&target, atoms.status);
-    let names = &target.drag.state.lock().names;
+    let names = &target.drag.state.borrow().names;
     assert!(
         dropped.iter().all(|atom| names.get(atom) == Some(&None)),
         "not refused: {names:?}"
@@ -1613,7 +1620,7 @@ fn requests_are_answered_though_the_handler_and_a_waker_fail() {
     let Some(target) = Target::open(1.0) else {
         return;
     };
-    let drag = Arc::downgrade(&target.drag);
+    let drag = Rc::downgrade(&target.drag);
     target.handler.react_to_input(move |input| {
         match &input {
             PlatformInput::DragDrop(DragDropEvent::Exited { .. }) => {
@@ -1697,7 +1704,7 @@ fn a_drop_whose_handler_fails_finishes_unaccepted() {
     let Some(target) = Target::open(1.0) else {
         return;
     };
-    let drag = Arc::downgrade(&target.drag);
+    let drag = Rc::downgrade(&target.drag);
     target.handler.react_to_input(move |input| {
         match &input {
             PlatformInput::DragDrop(DragDropEvent::Dropped { .. }) => {
@@ -1896,7 +1903,7 @@ impl Drop for Held<'_> {
 impl Target {
     /// Start `request`'s session from the window.
     fn start(&self, request: OsDragRequest) -> Result<(), DragError> {
-        let source = Arc::clone(&self.drag).drag_source(WindowRef {
+        let source = Rc::clone(&self.drag).drag_source(WindowRef {
             xid: self.xid,
             id: WindowId::try_from_raw(1).expect("a nonzero window id"),
         });
@@ -2504,7 +2511,7 @@ fn a_closed_windows_drag_source_starts_no_session() {
     };
     let other = Source::new();
     let _held = Held::press(&other.connection);
-    let source = Arc::clone(&target.drag).drag_source(WindowRef {
+    let source = Rc::clone(&target.drag).drag_source(WindowRef {
         xid: target.xid,
         id: WindowId::try_from_raw(1).expect("a nonzero window id"),
     });
@@ -2518,7 +2525,7 @@ fn a_closed_windows_drag_source_starts_no_session() {
         "a closed window's source is refused"
     );
     assert!(
-        target.drag.session.with(|session| session.is_none()) == Some(true),
+        target.drag.session.borrow().is_none(),
         "no session holds the drag"
     );
     assert_eq!(ended.get(), None, "a refused start has no end");
@@ -3062,10 +3069,13 @@ fn a_drag_entered_over_a_failing_exit_offers_its_types() {
     assert_eq!(offers, [1, 1], "each drag offers its text");
 }
 
-/// Records whether the transfer's lock was held as a diagnostic was
-/// emitted: a subscriber that reached the transfer then would deadlock.
+thread_local! {
+    static PROBED_DRAG: std::cell::RefCell<Option<Rc<X11Drag>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Records whether the transfer's state was borrowed as a diagnostic was
+/// emitted: a subscriber that reached the transfer then would panic.
 struct LockedAtDiagnostic {
-    drag: Arc<X11Drag>,
     events: Arc<AtomicUsize>,
     locked: Arc<AtomicUsize>,
 }
@@ -3081,7 +3091,12 @@ impl tracing::Subscriber for LockedAtDiagnostic {
     fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
     fn event(&self, _: &tracing::Event<'_>) {
         self.events.fetch_add(1, Ordering::SeqCst);
-        if self.drag.state.try_lock().is_none() {
+        let borrowed = PROBED_DRAG.with(|slot| {
+            slot.borrow()
+                .as_ref()
+                .is_some_and(|drag| drag.state.try_borrow_mut().is_err())
+        });
+        if borrowed {
             self.locked.fetch_add(1, Ordering::SeqCst);
         }
     }
@@ -3090,7 +3105,7 @@ impl tracing::Subscriber for LockedAtDiagnostic {
 }
 
 /// The diagnostic for a source too old to answer is emitted with the
-/// transfer's lock let go: a subscriber is user code and may reach the
+/// transfer's borrow let go: a subscriber is user code and may reach the
 /// transfer.
 #[test]
 fn a_diagnostic_is_emitted_with_the_lock_let_go() {
@@ -3108,11 +3123,11 @@ fn a_diagnostic_is_emitted_with_the_lock_let_go() {
     let events = Arc::new(AtomicUsize::new(0));
     let locked = Arc::new(AtomicUsize::new(0));
     let subscriber = LockedAtDiagnostic {
-        drag: Arc::clone(&target.drag),
         events: Arc::clone(&events),
         locked: Arc::clone(&locked),
     };
     let deadline = Instant::now() + STEP;
+    PROBED_DRAG.with(|slot| *slot.borrow_mut() = Some(Rc::clone(&target.drag)));
     tracing::subscriber::with_default(subscriber, || {
         while events.load(Ordering::SeqCst) == 0 {
             target.deliver_events();
@@ -3120,7 +3135,8 @@ fn a_diagnostic_is_emitted_with_the_lock_let_go() {
             std::thread::sleep(Duration::from_millis(2));
         }
     });
-    assert_eq!(locked.load(Ordering::SeqCst), 0, "emitted under the lock");
+    PROBED_DRAG.with(|slot| *slot.borrow_mut() = None);
+    assert_eq!(locked.load(Ordering::SeqCst), 0, "emitted under the borrow");
 }
 
 /// A conversion into the property an `INCR` answer is written into replaces
@@ -3197,7 +3213,6 @@ fn a_conversion_into_an_incr_answers_property_replaces_it() {
 /// Records whether the drag session was out of its cell as a diagnostic was
 /// emitted: a subscriber that reached the session then would find none.
 struct SessionAtDiagnostic {
-    drag: Arc<X11Drag>,
     events: Arc<AtomicUsize>,
     out: Arc<AtomicUsize>,
 }
@@ -3214,7 +3229,12 @@ impl tracing::Subscriber for SessionAtDiagnostic {
     fn event(&self, _: &tracing::Event<'_>) {
         self.events.fetch_add(1, Ordering::SeqCst);
         // A dropped session has a deadline while it is in its cell.
-        if self.drag.session_deadline().is_none() {
+        let missing = PROBED_DRAG.with(|slot| {
+            slot.borrow()
+                .as_ref()
+                .is_some_and(|drag| drag.session_deadline().is_none())
+        });
+        if missing {
             self.out.fetch_add(1, Ordering::SeqCst);
         }
     }
@@ -3250,13 +3270,14 @@ fn an_incr_diagnostic_is_emitted_with_the_session_in_its_cell() {
     let events = Arc::new(AtomicUsize::new(0));
     let out = Arc::new(AtomicUsize::new(0));
     let subscriber = SessionAtDiagnostic {
-        drag: Arc::clone(&target.drag),
         events: Arc::clone(&events),
         out: Arc::clone(&out),
     };
+    PROBED_DRAG.with(|slot| *slot.borrow_mut() = Some(Rc::clone(&target.drag)));
     tracing::subscriber::with_default(subscriber, || {
         target.drag.expire(due);
     });
+    PROBED_DRAG.with(|slot| *slot.borrow_mut() = None);
     assert!(events.load(Ordering::SeqCst) > 0, "the stall is told of");
     assert_eq!(
         out.load(Ordering::SeqCst),

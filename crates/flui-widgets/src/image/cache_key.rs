@@ -5,7 +5,9 @@
 use std::any::{Any, TypeId};
 use std::fmt;
 use std::hash::{Hash, Hasher};
-use std::{rc::Rc, sync::Arc};
+use std::rc::Rc;
+#[cfg(feature = "images")]
+use std::sync::Arc;
 
 /// Identifies the image an async provider resolves, for the subscription an
 /// [`Image`](super::Image) holds while it is mounted: a rebuild whose provider
@@ -26,15 +28,17 @@ pub struct ImageCacheKey(Repr);
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 enum Repr {
     /// `AssetImage`: its asset key as written.
-    #[cfg(feature = "asset-images")]
+    #[cfg(feature = "images")]
     Asset(Arc<str>),
     /// `NetworkImage`: its URL.
-    #[cfg(feature = "asset-images")]
+    #[cfg(feature = "images")]
     Network(Arc<str>),
     /// `MemoryImage`: its encoded bytes.
-    Memory(MemoryKey),
+    #[cfg(feature = "images")]
+    Memory(flui_assets::EncodedImage),
     /// `FileImage`: its path.
-    File(std::path::PathBuf),
+    #[cfg(feature = "images")]
+    File(Arc<std::path::Path>),
     Custom(CustomKey),
 }
 
@@ -48,18 +52,20 @@ impl ImageCacheKey {
         Self(Repr::Custom(CustomKey(Rc::new(key))))
     }
 
-    /// The key of encoded `bytes` whose hash is `hash`.
-    pub(super) fn memory(bytes: Arc<[u8]>, hash: u64) -> Self {
-        Self(Repr::Memory(MemoryKey { bytes, hash }))
+    /// The key of the encoded image `image`.
+    #[cfg(feature = "images")]
+    pub(super) fn memory(image: flui_assets::EncodedImage) -> Self {
+        Self(Repr::Memory(image))
     }
 
     /// The key of the file at `path`.
-    pub(super) fn file(path: std::path::PathBuf) -> Self {
+    #[cfg(feature = "images")]
+    pub(super) fn file(path: Arc<std::path::Path>) -> Self {
         Self(Repr::File(path))
     }
 
     /// The key of the asset `key` names, as written.
-    #[cfg(feature = "asset-images")]
+    #[cfg(feature = "images")]
     pub(super) fn asset(key: Arc<str>) -> Self {
         Self(Repr::Asset(key))
     }
@@ -68,43 +74,9 @@ impl ImageCacheKey {
     /// [`Image`](super::Image) holding it acquired: one `Image`'s client does
     /// not change while it is mounted, so the key need not name it, while the
     /// cache keeps two clients' images apart.
-    #[cfg(feature = "asset-images")]
+    #[cfg(feature = "images")]
     pub(super) fn network(url: Arc<str>) -> Self {
         Self(Repr::Network(url))
-    }
-}
-
-/// Encoded bytes, compared by allocation first, then by hash and length,
-/// then byte for byte: equal bytes in two allocations are one image.
-#[derive(Clone)]
-struct MemoryKey {
-    bytes: Arc<[u8]>,
-    hash: u64,
-}
-
-impl PartialEq for MemoryKey {
-    fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.bytes, &other.bytes)
-            || (self.hash == other.hash
-                && self.bytes.len() == other.bytes.len()
-                && self.bytes == other.bytes)
-    }
-}
-
-impl Eq for MemoryKey {}
-
-impl Hash for MemoryKey {
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        self.hash.hash(state);
-    }
-}
-
-impl fmt::Debug for MemoryKey {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("MemoryKey")
-            .field("len", &self.bytes.len())
-            .field("hash", &self.hash)
-            .finish()
     }
 }
 

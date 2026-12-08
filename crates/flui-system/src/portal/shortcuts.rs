@@ -19,11 +19,12 @@
 //! [`RETRIES`] times in a row, and then ends the binding with that failure;
 //! nothing is polled.
 
-use std::collections::HashMap;
+use super::Vardict;
 use std::rc::Rc;
 use std::time::Duration;
 
-use flui_platform::capability::{CompletionSource, PortalParent, ProviderContext, WindowRef};
+use flui_platform::PortalParent;
+use flui_platform::capability::{CompletionSource, ProviderContext, WindowRef};
 use flui_platform::{Backoff, SystemFailure, UnsupportedReason};
 use futures_util::StreamExt;
 use futures_util::future::{Either, select};
@@ -206,7 +207,7 @@ async fn session(
     let mut departures = request::subscribe_departures(connection).await?;
 
     let create = tokens.next();
-    let options = HashMap::from([
+    let options = Vardict::from([
         ("handle_token", Variant::from(create.clone())),
         ("session_handle_token", Variant::from(session_token)),
     ]);
@@ -246,7 +247,7 @@ async fn session(
         session_object,
         requested(shortcuts),
         parent_window,
-        HashMap::from([("handle_token", Variant::from(bind.clone()))]),
+        Vardict::from([("handle_token", Variant::from(bind.clone()))]),
     );
     let bound = request::call(
         &desktop,
@@ -354,12 +355,12 @@ async fn close(desktop: &Desktop, path: &str) {
 }
 
 /// `shortcuts` as `BindShortcuts` takes them (`a(sa{sv})`).
-fn requested(shortcuts: &[Shortcut]) -> Vec<(String, HashMap<&'static str, Variant<'static>>)> {
+fn requested(shortcuts: &[Shortcut]) -> Vec<(String, Vardict<&'static str, Variant<'static>>)> {
     shortcuts
         .iter()
         .map(|shortcut| {
             let mut options =
-                HashMap::from([("description", Variant::from(shortcut.description.clone()))]);
+                Vardict::from([("description", Variant::from(shortcut.description.clone()))]);
             if let Some(trigger) = &shortcut.preferred {
                 options.insert("preferred_trigger", Variant::from(trigger.to_xdg()));
             }
@@ -381,7 +382,7 @@ fn listed(shortcuts: Option<&OwnedVariant>) -> Result<Vec<BoundShortcut>, System
 }
 
 /// One shortcut as the portal lists it: its id and its details.
-type Entry = (String, HashMap<String, OwnedVariant>);
+type Entry = (String, Vardict<String, OwnedVariant>);
 
 /// The shortcuts `entries` list, each with the trigger the portal shows.
 fn bound(entries: Vec<Entry>) -> Vec<BoundShortcut> {
@@ -408,7 +409,7 @@ fn event(message: &zbus::Message, session: &str) -> Option<ShortcutEvent> {
     match member.as_str() {
         "Activated" | "Deactivated" => {
             let (handle, id, _timestamp, _options) = body
-                .deserialize::<(zbus::ObjectPath<'_>, &str, u64, HashMap<&str, OwnedVariant>)>()
+                .deserialize::<(zbus::ObjectPath<'_>, &str, u64, Vardict<&str, OwnedVariant>)>()
                 .ok()?;
             if handle.as_str() != session {
                 return None;
@@ -439,7 +440,7 @@ fn shortcut_error(error: PortalError) -> ShortcutError {
 
 /// The session a `CreateSession` answer names: a string, as the
 /// specification types it, or an object path, as some portals send it.
-fn session_handle(results: &HashMap<String, OwnedVariant>) -> Option<String> {
+fn session_handle(results: &Vardict<String, OwnedVariant>) -> Option<String> {
     let handle = results.get("session_handle")?;
     String::try_from(handle.clone()).ok().or_else(|| {
         zbus::OwnedObjectPath::try_from(handle.clone())
@@ -450,7 +451,7 @@ fn session_handle(results: &HashMap<String, OwnedVariant>) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
+    use super::Vardict;
 
     use zbus::{OwnedVariant, Variant};
 
@@ -460,7 +461,7 @@ mod tests {
     fn a_session_handle_is_read_as_a_string_or_an_object_path() {
         let path = "/org/freedesktop/portal/desktop/session/1_7/flui3_1";
         let answer = |value: Variant<'static>| {
-            HashMap::from([(
+            Vardict::from([(
                 "session_handle".to_owned(),
                 OwnedVariant::try_from(value).expect("an owned value"),
             )])
@@ -470,7 +471,7 @@ mod tests {
             (answer(Variant::from(path)), Some(path)),
             (answer(Variant::from(object)), Some(path)),
             (answer(Variant::from(7_u32)), None),
-            (HashMap::new(), None),
+            (Vardict::new(), None),
         ];
         for (results, expected) in cases {
             assert_eq!(session_handle(&results).as_deref(), expected, "{results:?}");

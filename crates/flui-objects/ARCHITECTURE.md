@@ -397,6 +397,21 @@ The intrinsic sizes are the first alternative's. `harness_first_that_fits_*` in
 `a_layout_builder_in_an_alternative_builds_once_per_pass_and_settles` in `flui-widgets` the
 builder's.
 
+### A grid's parent data is defined beside the grid
+
+`GridParentData` is the first parent-data type defined outside `flui-rendering`: `ParentData` is
+a public trait whose copy is the type's `Clone`, `RenderBox::ParentData` is any such type with a
+`Default`, and the layout walk stores a child's offset apart from its parent data
+(`position_child`), so the type holds only what the `GridCell` view writes and the view replaces
+it whole. The harness seeds only the types of `flui-rendering` at mount (`ParentDataSeed`), so the
+rows of `tests/harness/grid.rs` write it through `PipelineOwner::update_parent_data` after mount,
+as the view does
+([gaps](../../docs/gaps.md#the-render-object-harness-seeds-no-parent-data-type-defined-outside-flui-rendering)).
+`RenderGrid` sizes its columns and then its rows with `tracks::resolve`, the resolver
+`RenderTable`'s columns use, and the gap between tracks is a parameter of that resolver, zero for
+the table. Placement, the sharing of a spanning child's excess and the errors are in the module
+documentation of `src/layout/grid.rs`; `harness_grid_*` pins each rule.
+
 ### Custom-painted accessibility follows paint traversal order
 
 `RenderCustomPaint` supplies background regions, real child semantics, then
@@ -487,7 +502,7 @@ checks initial clipping and transitions through the mounted pipeline.
 
 ### An overflow clip is one answer, written when layout commits
 
-`RenderStack`, `RenderIndexedStack`, `RenderWrap`, `RenderFittedBox`,
+`RenderStack`, `RenderIndexedStack`, `RenderWrap`, `RenderGrid`, `RenderFittedBox`,
 `RenderAnimatedSize`, `RenderConstraintsTransformBox` and `RenderAnimatedInset`
 keep whether they must clip to their size in one `OverflowClip`
 (`src/shown.rs`), and nothing else writes it. `perform_layout` begins with
@@ -1065,7 +1080,11 @@ Which of its children a sliver shows is one record, its `SliverParts`
 (`src/shown.rs`), written once by each layout: `perform_layout` begins it, lays
 out and commits. A child the band positions is shown (painted, hit and
 published; under its mask, for the carousel), a pinned child is announced
-(published, neither painted nor hit), and every other attached child is absent.
+(published, neither painted nor hit), and every other attached child is absent,
+but for the stuck header of a list with sticky rows (`RenderSliverList`,
+`RenderSliverVariedExtentList`): `sliver/band_parts.rs` lays the band, the
+pinned children and then the header out, leaves the header out of the first two,
+and shows it last, inside the band or outside it, held or not.
 Paint, hit testing, the semantics visit and the reported clip read the record
 and compute nothing of their own. The pinned child gets a fresh
 placed-generation stamp, so the pipeline's walks reach it and semantics and

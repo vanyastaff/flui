@@ -4,9 +4,23 @@
 
 pub mod app;
 pub mod content;
+pub mod graphics;
+pub mod hardware;
 pub mod media;
 pub mod os;
 pub mod provider;
 pub mod text;
 pub mod util;
 pub mod view;
+
+use jni::bind_java_type;
+
+bind_java_type! {
+    pub Rattr => "android.R$attr",
+    fields {
+        static list_preferred_item_height {
+            sig = jint,
+            get = list_preferred_item_height,
+        },
+    },
+}

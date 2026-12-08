@@ -168,7 +168,7 @@ use crate::{
     pointer::{
         HitTestResult, MouseTracker, PanZoomAdmissionAuthority, PointerEventResampler,
         PointerMotionKind, PointerRouter, ResolvedRouteToken, SamplingClock,
-        active_dispatch_handle, pointer_capture::ContactCapture,
+        pointer_capture::ContactCapture,
     },
 };
 
@@ -1093,7 +1093,7 @@ impl GestureBinding {
                         let _in_flight = self.deliver_packet_of(snapshot.pointer_id);
                         let delivered = self.dispatch_event_with_capture(
                             &event,
-                            snapshot.token,
+                            snapshot.token.as_ref(),
                             Some(&snapshot.capture),
                         );
                         keep_first(&mut first_panic, delivered, "measured motion before input");
@@ -1121,7 +1121,7 @@ impl GestureBinding {
                 resampler.sample(sample_time, next_sample_time, |resampled| {
                     if self.contacts.is_current(pointer_id, sequence) {
                         let _in_flight = self.deliver_packet_of(pointer_id);
-                        let delivered = self.dispatch_event(&resampled, token);
+                        let delivered = self.dispatch_event(&resampled, token.as_ref());
                         keep_first(&mut first_panic, delivered, "resampled pointer move");
                         count += 1;
                     }
@@ -1287,8 +1287,8 @@ impl GestureBinding {
         failure.invoke(|| self.pointer_router.close_with_mode(router_mode));
         for (_, route) in routes {
             route.resampler.clear();
-            if let Some(token) = route.token
-                && let Ok(handle) = active_dispatch_handle()
+            if let Some(token) = route.token.clone()
+                && let Ok(handle) = token.lane_handle()
             {
                 let _ = handle.release_route_for_close(token, &mut failure);
             }
@@ -1779,7 +1779,7 @@ impl GestureBinding {
                 self.contacts.admit(
                     pointer_id,
                     CachedPointerRoute {
-                        token,
+                        token: token.clone(),
                         sequence,
                         surface,
                         capture,
@@ -1789,7 +1789,7 @@ impl GestureBinding {
                     },
                 );
 
-                let delivered = self.dispatch_event(event, token);
+                let delivered = self.dispatch_event(event, token.as_ref());
                 keep_first(&mut first_panic, delivered, "pointer Down dispatch");
                 let lifecycle = caught(|| self.arena.arena().close(pointer_id));
                 keep_first(&mut first_panic, lifecycle, "pointer Down arena close");
@@ -1963,7 +1963,7 @@ impl GestureBinding {
                         && *queued == sequence
                         && self.contacts.is_current(pointer_id, sequence)
                     {
-                        let delivered = self.dispatch_event(movement, token);
+                        let delivered = self.dispatch_event(movement, token.as_ref());
                         keep_first(&mut first_panic, delivered, "button pending Move dispatch");
                     }
                     if self.is_resampling_enabled()
@@ -1971,7 +1971,7 @@ impl GestureBinding {
                     {
                         resampler.flush_through(time, |movement| {
                             if self.contacts.is_current(pointer_id, sequence) {
-                                let delivered = self.dispatch_event(&movement, token);
+                                let delivered = self.dispatch_event(&movement, token.as_ref());
                                 keep_first(
                                     &mut first_panic,
                                     delivered,
@@ -1983,7 +1983,7 @@ impl GestureBinding {
                     // A failed movement still owes the accepted edge, but an
                     // ended or replaced sequence must not receive stale input.
                     if self.contacts.is_current(pointer_id, sequence) {
-                        let delivered = self.dispatch_event(event, token);
+                        let delivered = self.dispatch_event(event, token.as_ref());
                         keep_first(&mut first_panic, delivered, "pointer button edge dispatch");
                     }
                 } else {
@@ -2118,7 +2118,8 @@ impl GestureBinding {
     ) -> bool {
         match sequence {
             ScrollAdmission::Terminal(ended) => {
-                match ended.as_ref().and_then(|s| s.route.get()) {
+                let claimed = ended.as_ref().and_then(|s| s.route.borrow().clone());
+                match claimed {
                     Some(route) => route.dispatch(scroll, || {}),
                     // A final delta may be the first meaningful packet.
                     // It is deliverable, but cannot publish a lasting lease.
@@ -2127,14 +2128,15 @@ impl GestureBinding {
             }
             ScrollAdmission::Refused => false,
             ScrollAdmission::Active(sequence) => {
-                if let Some(route) = sequence.route.get() {
+                let claimed = sequence.route.borrow().clone();
+                if let Some(route) = claimed {
                     // A gone target stays inert until the sequence ends;
                     // it never hands this gesture to a new hit path.
                     route.dispatch(scroll, || {})
                 } else if self.scrolls.is_current(surface, scroll.pointer, sequence) {
                     fresh_result.dispatch_scroll_with_claim(scroll, |route| {
                         if self.scrolls.is_current(surface, scroll.pointer, sequence) {
-                            sequence.route.set(Some(route));
+                            *sequence.route.borrow_mut() = Some(route);
                         }
                     })
                 } else {
@@ -2202,7 +2204,8 @@ impl GestureBinding {
                     let mut handled = false;
                     let mut first = std::mem::take(&mut first_panic);
                     let delivery = caught(|| {
-                        handled = sequence.route.get().map_or_else(
+                        let claimed = sequence.route.borrow().clone();
+                        handled = claimed.map_or_else(
                             || {
                                 path.dispatch_pan_zoom_admitted(
                                     gesture,
@@ -2213,18 +2216,18 @@ impl GestureBinding {
                                             &preserving_failure,
                                         );
                                     },
-                                    Some(&|route| sequence.terminal_is_current(route)),
+                                    Some(&|route| sequence.terminal_is_current(&route)),
                                 )
                             },
                             |route| {
-                                let current = || sequence.terminal_is_current(route);
+                                let current = || sequence.terminal_is_current(&route);
                                 route.dispatch_admitted(
                                     gesture,
                                     || {},
                                     Some(PanZoomAdmissionAuthority {
                                         stage: &|ticket| {
                                             pan_zoom_sequences::retire_tickets(
-                                                vec![(route, ticket)],
+                                                vec![(route.clone(), ticket)],
                                                 &preserving_failure,
                                             );
                                         },
@@ -2253,7 +2256,8 @@ impl GestureBinding {
                 ),
                 PanZoomAdmission::Refused => false,
                 PanZoomAdmission::Active(sequence) => {
-                    if let Some(route) = sequence.route.get()
+                    let claimed = sequence.route.borrow().clone();
+                    if let Some(route) = claimed
                         && self.pan_zooms.is_current(surface, pointer, sequence)
                     {
                         let stage = |ticket| {
@@ -2261,7 +2265,7 @@ impl GestureBinding {
                                 surface,
                                 pointer,
                                 sequence,
-                                (route, ticket),
+                                (route.clone(), ticket),
                                 &preserving_failure,
                             );
                         };
@@ -2270,7 +2274,7 @@ impl GestureBinding {
                                 surface,
                                 pointer,
                                 sequence,
-                                route,
+                                route.clone(),
                                 &preserving_failure,
                             );
                         };
@@ -2427,7 +2431,8 @@ impl GestureBinding {
             return FirstPanic::new();
         }
         let cancel = PointerEvent::Cancel(PointerCancel::new(pointer, time, CancelReason::Claimed));
-        match active_dispatch_handle()
+        match token
+            .lane_handle()
             .and_then(|handle| handle.invoke_pointer_route_except(token, &cancel, owner))
         {
             Ok(panic) => panic,
@@ -2595,7 +2600,7 @@ impl GestureBinding {
             caught(|| GestureArena::abandon_detached(arena, ContestCancel::Abandoned));
         if let Some(cached) = cached {
             cached.resampler.clear();
-            let release = Self::release_route_capturing_panic(cached.token);
+            let release = Self::release_route_capturing_panic(cached.token.clone());
             keep_first(&mut first_panic, release, "abandoned pointer route release");
             let dropped = caught(|| drop(cached));
             keep_first(&mut first_panic, dropped, "abandoned cached route drop");
@@ -2634,8 +2639,11 @@ impl GestureBinding {
                 _ => None,
             })
         {
-            let delivered =
-                self.dispatch_event_with_capture(event, cached.token, Some(&cached.capture));
+            let delivered = self.dispatch_event_with_capture(
+                event,
+                cached.token.as_ref(),
+                Some(&cached.capture),
+            );
             keep_first(
                 &mut first_panic,
                 delivered,
@@ -2647,8 +2655,11 @@ impl GestureBinding {
             && cached.resampler.is_tracked()
         {
             cached.resampler.stop(|event| {
-                let delivered =
-                    self.dispatch_event_with_capture(&event, cached.token, Some(&cached.capture));
+                let delivered = self.dispatch_event_with_capture(
+                    &event,
+                    cached.token.as_ref(),
+                    Some(&cached.capture),
+                );
                 keep_first(
                     &mut first_panic,
                     delivered,
@@ -2659,7 +2670,7 @@ impl GestureBinding {
 
         let delivered = self.dispatch_event_with_capture(
             terminal,
-            cached.as_ref().and_then(|route| route.token),
+            cached.as_ref().and_then(|route| route.token.as_ref()),
             cached.as_ref().map(|route| &route.capture),
         );
         keep_first(&mut first_panic, delivered, "terminal pointer dispatch");
@@ -2672,7 +2683,7 @@ impl GestureBinding {
         );
 
         if let Some(cached) = cached {
-            let release = Self::release_route_capturing_panic(cached.token);
+            let release = Self::release_route_capturing_panic(cached.token.clone());
             keep_first(&mut first_panic, release, "terminal route release");
             let dropped = caught(|| drop(cached));
             keep_first(&mut first_panic, dropped, "terminal cached route drop");
@@ -2689,10 +2700,11 @@ impl GestureBinding {
     /// UI runtime) — the failure is traced, never a panic, and the pointer router
     /// still routes the sequence.
     fn resolve_route(result: &HitTestResult) -> Option<ResolvedRouteToken> {
-        if !result.iter().any(|entry| entry.pointer_target.is_some()) {
-            return None;
-        }
-        match active_dispatch_handle()
+        let first = result
+            .iter()
+            .find_map(|entry| entry.pointer_target.as_ref())?;
+        match first
+            .lane_handle()
             .and_then(|handle| handle.resolve_pointer_route(result.path()))
         {
             Ok(resolution) => {
@@ -2720,7 +2732,11 @@ impl GestureBinding {
         let Some(token) = token else {
             return FirstPanic::new();
         };
-        match catch(|| active_dispatch_handle().and_then(|handle| handle.release_route(token))) {
+        match catch(|| {
+            token
+                .lane_handle()
+                .and_then(|handle| handle.release_route(token))
+        }) {
             Ok(Ok(())) => FirstPanic::new(),
             Ok(Err(error)) => {
                 tracing::debug!(
@@ -2758,7 +2774,7 @@ impl GestureBinding {
 
         for (_, cached) in cached_routes {
             cached.resampler.clear();
-            let route_cleanup = Self::release_route_capturing_panic(cached.token);
+            let route_cleanup = Self::release_route_capturing_panic(cached.token.clone());
             keep_first(
                 &mut first_panic,
                 route_cleanup,
@@ -2799,7 +2815,7 @@ impl GestureBinding {
     fn dispatch_event(
         &self,
         event: &PointerEvent,
-        token: Option<ResolvedRouteToken>,
+        token: Option<&ResolvedRouteToken>,
     ) -> FirstPanic {
         let capture = crate::events::PointerEventExt::pointer_id(event)
             .and_then(|pointer| self.contacts.capture_for(pointer, token));
@@ -2809,22 +2825,24 @@ impl GestureBinding {
     fn dispatch_event_with_capture(
         &self,
         event: &PointerEvent,
-        token: Option<ResolvedRouteToken>,
+        token: Option<&ResolvedRouteToken>,
         capture: Option<&Rc<ContactCapture>>,
     ) -> FirstPanic {
         // A close requested from a callback withdraws the binding's routes for
         // the rest of the dispatch in flight; only the cancellations its own
         // drain owes still reach them.
         let mut first_panic = match token {
-            Some(token) if !self.close.withholds_delivery() => match active_dispatch_handle()
-                .and_then(|handle| handle.invoke_pointer_route_with_capture(token, event, capture))
-            {
-                Ok(panic) => panic,
-                Err(error) => {
-                    tracing::error!(?error, "cached pointer route invocation failed");
-                    FirstPanic::new()
+            Some(token) if !self.close.withholds_delivery() => {
+                match token.lane_handle().and_then(|handle| {
+                    handle.invoke_pointer_route_with_capture(token.clone(), event, capture)
+                }) {
+                    Ok(panic) => panic,
+                    Err(error) => {
+                        tracing::error!(?error, "cached pointer route invocation failed");
+                        FirstPanic::new()
+                    }
                 }
-            },
+            }
             _ => FirstPanic::new(),
         };
 
@@ -2835,13 +2853,13 @@ impl GestureBinding {
 
     /// Dispatch on the route cached for `pointer_id`, if any.
     ///
-    /// The cached token is copied out before dispatch so no map borrow
+    /// The cached token is cloned out before dispatch so no map borrow
     /// guard is held while handlers re-enter the binding.
     fn dispatch_on_cached_route(&self, pointer_id: PointerId, event: &PointerEvent) -> FirstPanic {
         let Some(token) = self.contacts.token(pointer_id) else {
             return FirstPanic::new();
         };
-        self.dispatch_event(event, token)
+        self.dispatch_event(event, token.as_ref())
     }
 
     /// Route `event` and deliver it over a one-shot route for `result`.

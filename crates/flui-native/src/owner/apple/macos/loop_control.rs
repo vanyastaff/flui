@@ -59,22 +59,22 @@ enum Reply {
 /// crosses the queue.
 pub(crate) struct LoopControl {
     pub(crate) owner_signal: Arc<crate::owner::signal::OwnerSignal>,
-    windows: super::WindowRegistry,
-    app: Arc<AppDelivery>,
-    /// The loop's wake pump, which looks at the wake deadline after every
-    /// owner turn: a turn can leave one no redraw request starts the pump for
-    /// (a deadline a task sleeps until).
-    wake_pump: Weak<super::wake_pump::WakePump>,
     owner: NativeOwner<OwnerPart>,
 }
 
 /// What the loop control keeps on the main thread.
 ///
-/// Each value is a `Cell` of a `Copy` state, read and stored around a
+/// Each state value is a `Cell` of a `Copy` state, read and stored around a
 /// transition that runs no code of anyone else's: the application is told
 /// only after the new state is stored, so a callback that re-enters the
 /// control reads it, and nothing is ever found busy.
 struct OwnerPart {
+    windows: super::WindowRegistry,
+    app: Rc<AppDelivery>,
+    /// The loop's wake pump, which looks at the wake deadline after every
+    /// owner turn: a turn can leave one no redraw request starts the pump for
+    /// (a deadline a task sleeps until).
+    wake_pump: std::rc::Weak<super::wake_pump::WakePump>,
     /// Where the loop is in its life and the reopens it owes, with the
     /// owner signal and the application around it.
     requests: LoopRequests,
@@ -120,8 +120,8 @@ impl LoopControl {
     /// The control of a loop made on the main thread `main` proves.
     pub(super) fn new(
         windows: super::WindowRegistry,
-        app: Arc<AppDelivery>,
-        wake_pump: Weak<super::wake_pump::WakePump>,
+        app: Rc<AppDelivery>,
+        wake_pump: std::rc::Weak<super::wake_pump::WakePump>,
         main: MainThreadMarker,
     ) -> Arc<Self> {
         Arc::new_cyclic(|weak: &Weak<Self>| {
@@ -139,7 +139,7 @@ impl LoopControl {
                                 control.schedule_turn_deadline(main);
                                 // The turn may have left a wake deadline that
                                 // no redraw request reaches the pump for.
-                                if let Some(pump) = control.wake_pump.upgrade() {
+                                if let Some(pump) = control.owner(main).wake_pump.upgrade() {
                                     pump.after_owner_turn();
                                 }
                             }
@@ -150,11 +150,11 @@ impl LoopControl {
             }));
             Self {
                 owner_signal,
-                windows,
-                app,
-                wake_pump,
                 owner: NativeOwner::new(
                     OwnerPart {
+                        windows,
+                        app,
+                        wake_pump,
                         requests: LoopRequests::new(),
                         terminate_gate: Cell::new(TerminateGate::new()),
                         turn: Rc::default(),
@@ -166,24 +166,19 @@ impl LoopControl {
         })
     }
 
-    /// `NSWorkspaceWillPowerOffNotification`: the user's session is about to
-    /// end. The application is asked whether it needs the user to wait; the
-    /// terminate request that follows carries the answer out. If none follows,
-    /// the session end was called off, which AppKit does not announce, and the
-    /// application is told so.
     pub(crate) fn session_end_announced(self: &Arc<Self>, main: MainThreadMarker) {
-        let blocked = self.ask_session_end(SessionEndPhase::Query) == SessionEndAnswer::Block;
+        let blocked = self.ask_session_end(main, SessionEndPhase::Query) == SessionEndAnswer::Block;
         if let Some(epoch) = self.gate(main, |gate| gate.announced(blocked)) {
             self.run_after(ANNOUNCEMENT_LIFETIME, move |control, main| {
                 if control.gate(main, |gate| gate.announcement_lapsed(epoch)) {
-                    control.ask_session_end(SessionEndPhase::Cancelled);
+                    control.ask_session_end(main, SessionEndPhase::Cancelled);
                 }
             });
         }
     }
 
     /// The application released its last hold on the session end
-    /// (`Platform::release_session_end`): answer the terminate request that
+    /// (`OwnerPlatform::release_session_end`): answer the terminate request that
     /// waits, if one does.
     ///
     /// The release happens wherever the last `SessionEndBlock` is dropped,
@@ -264,7 +259,7 @@ impl LoopControl {
     /// ([`TurnDeadline`]).
     pub(crate) fn schedule_turn_deadline(self: &Arc<Self>, main: MainThreadMarker) {
         let answer = if self.owner_signal.accepting() {
-            self.app.turn_deadline().or_resume(None)
+            self.owner(main).app.turn_deadline().or_resume(None)
         } else {
             None
         };
@@ -347,6 +342,7 @@ impl LoopControl {
             return;
         }
         let answer = self
+            .owner(main)
             .app
             .quit_asked()
             .or_contain(crate::QuitAnswer::Quit, "the application's quit question");
@@ -359,7 +355,7 @@ impl LoopControl {
     /// it is waiting. The quit callback is not run: the process ends with the
     /// session, and the application has been told what to save.
     fn finish_session_end(&self, main: MainThreadMarker, reply: Reply) {
-        self.ask_session_end(SessionEndPhase::Ending);
+        self.ask_session_end(main, SessionEndPhase::Ending);
         if reply == Reply::ToAppKit {
             NSApplication::sharedApplication(main).replyToApplicationShouldTerminate(true);
         }
@@ -368,8 +364,9 @@ impl LoopControl {
     /// Ask the application's handler about a session end through the call
     /// point. A handler that panics lets the session end; a run with no
     /// handler does too.
-    fn ask_session_end(&self, phase: SessionEndPhase) -> SessionEndAnswer {
-        self.app
+    fn ask_session_end(&self, main: MainThreadMarker, phase: SessionEndPhase) -> SessionEndAnswer {
+        self.owner(main)
+            .app
             .session_end(phase)
             .or_contain(SessionEndAnswer::Proceed, "the session-end handler")
     }
@@ -383,7 +380,8 @@ impl LoopControl {
         } else {
             Launch::Cold
         };
-        self.app
+        self.owner(main)
+            .app
             .opened(crate::owner::file_uri::opened_by_urls(
                 urls,
                 crate::owner::file_uri::PathConvention::HOST,
@@ -427,9 +425,10 @@ impl LoopControl {
     fn drain_reopens(self: &Arc<Self>, main: MainThreadMarker) {
         // What arrived while the drain ran is queued once it, and its
         // callback's captures, are gone.
-        self.owner(main)
+        let owner = self.owner(main);
+        owner
             .requests
-            .drain_reopens(&self.owner_signal, &self.app, || {
+            .drain_reopens(&self.owner_signal, &owner.app, || {
                 cleanup_step(|| self.schedule_reopens(main));
             });
     }
@@ -471,13 +470,14 @@ impl LoopControl {
             self.quit(main);
             return;
         }
-        if !self.windows.is_empty() {
+        let owner = self.owner(main);
+        if !owner.windows.borrow().is_empty() {
             return;
         }
         // The handler may open a window, request another turn, or quit: it is
         // asked with nothing borrowed. A run with no handler, or one whose
         // handler panicked (contained by the delivery), allows the exit.
-        let allowed = self
+        let allowed = owner
             .app
             .exit_policy()
             .or_contain(
@@ -485,7 +485,7 @@ impl LoopControl {
                 "the application's exit policy",
             )
             .ends_loop(true);
-        if allowed && self.owner(main).requests.get().running() && self.windows.is_empty() {
+        if allowed && owner.requests.get().running() && owner.windows.borrow().is_empty() {
             self.quit(main);
         }
     }
@@ -509,10 +509,12 @@ impl LoopControl {
             return;
         }
         self.close_signal(main);
+        let owner = self.owner(main);
         // No queued cleanup: these resources must be released while main is alive.
-        let windows = self.windows.values();
+        let windows: Vec<Rc<dyn crate::HostWindow>> =
+            owner.windows.borrow().values().cloned().collect();
         for window in &windows {
-            cleanup_step(|| window.delivery().clear());
+            cleanup_step(|| crate::host_window::delivery_of(window.as_ref()).clear());
         }
         for window in &windows {
             cleanup_step(|| {
@@ -525,18 +527,19 @@ impl LoopControl {
                 }
             });
         }
-        let remaining: Vec<_> = self
+        let remaining: Vec<Rc<dyn crate::HostWindow>> = owner
             .windows
-            .keys()
-            .into_iter()
-            .filter_map(|key| self.windows.remove(&key))
+            .borrow_mut()
+            .drain()
+            .map(|(_, window)| window)
             .collect();
         cleanup_step(|| drop(remaining));
         cleanup_step(|| drop(windows));
-        self.app
+        owner
+            .app
             .quit_requested()
             .or_contain((), "the application's quit");
-        self.app.release();
+        owner.app.release();
         self.update(main, LoopState::stopped);
     }
 }

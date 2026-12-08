@@ -215,7 +215,7 @@ impl RenderTreeSliver {
     /// in logical pixels from the sliver's start, before any reveal moves it. `None` at or past
     /// that revision's row count. The keyboard traversal of a tree is to read it, as the
     /// focusable list reads
-    /// [`RenderSliverVariedExtentList::item_offset`](crate::RenderSliverVariedExtentList::item_offset)
+    /// [`RenderSliverVariedExtentList::reveal_offset`](crate::RenderSliverVariedExtentList::reveal_offset)
     /// (`docs/gaps.md`, "A tree sliver has no keyboard traversal").
     ///
     /// Complexity: `O(log n)`.

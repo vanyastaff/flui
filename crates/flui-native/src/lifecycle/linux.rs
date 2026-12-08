@@ -32,9 +32,9 @@ use std::{
 };
 
 #[cfg(linux_host)]
-use flui_platform::SystemNotice;
+use flui_foundation::sync::CrossThreadMutex;
 #[cfg(linux_host)]
-use parking_lot::Mutex;
+use flui_platform::SystemNotice;
 #[cfg(linux_host)]
 use tokio::sync::oneshot;
 
@@ -99,7 +99,7 @@ impl Delivery {
 /// The events waiting for the owner, and the way to wake it.
 #[cfg(linux_host)]
 struct Inbox {
-    queue: Mutex<VecDeque<Delivery>>,
+    queue: CrossThreadMutex<VecDeque<Delivery>>,
     signal: Weak<OwnerSignal>,
 }
 
@@ -163,7 +163,7 @@ impl HostNoticeSource {
     /// held weakly.
     pub(crate) fn start(executor: &NativeExecutor, signal: &Arc<OwnerSignal>) -> Self {
         let inbox = Arc::new(Inbox {
-            queue: Mutex::new(VecDeque::new()),
+            queue: CrossThreadMutex::new(VecDeque::new()),
             signal: Arc::downgrade(signal),
         });
         let logind = executor.handle().spawn(logind::watch(Arc::clone(&inbox)));
@@ -240,7 +240,7 @@ mod tests {
 
     fn inbox() -> Inbox {
         Inbox {
-            queue: Mutex::new(VecDeque::new()),
+            queue: CrossThreadMutex::new(VecDeque::new()),
             signal: Weak::new(),
         }
     }

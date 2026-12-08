@@ -1193,35 +1193,59 @@ observer: [design-beyond.md](design-beyond.md), W19.
   built while its section is in view, however far its own row has scrolled out of the band the
   list retains. It is not one of ADR-0265's pinned children, which are published and neither
   painted nor hit: the list keeps one index outside its band for it.
-- The lazy element has one set of children kept outside the band, the held ones and the
-  stuck header, and every check that spares or admits a child outside the band reads it. A
-  stuck header whose row content changes is rebuilt, and one whose index moves because a
-  keyed row was inserted above it keeps its element and its state.
-- One rule lays a stuck header out in a pass. A header that is both stuck and held (it has
-  focus) is laid out, placed and measured by the sticky rule alone.
-- The list reports the stuck header's extent as its scroll obstruction, so a reveal of a row
-  stops below the header.
+- The lazy element forms one set of children kept outside the band before its reconcile, the
+  held ones and the stuck header's index, which the reconcile and the build admission read. The
+  band eviction reads the stuck header's index from it and resolves the holds again, after the
+  reconcile, so a hold an update takes or releases counts. A stuck header whose row content
+  changes is rebuilt, and one whose index moves because a keyed row was inserted above it keeps
+  its element and its state.
+- One rule lays a stuck header out in a pass: inside the band the walk lays it out and measures
+  it, and the sticky step only places and shows it; outside the band the sticky step lays it out,
+  measures it, places and shows it, also when it is held (it has focus).
+- The list reports the stuck header's extent as its scroll obstruction. A focusable
+  varied-extent list reveals a row below the header through
+  `RenderSliverVariedExtentList::reveal_offset`; the other reveals do not yet
+  ([gaps.md](../../../gaps.md#a-reveal-inside-a-list-lands-a-row-behind-its-stuck-header)).
 - Finding the header for an offset costs O(log n) in the number of headers.
 
-Acceptance: `harness_sticky_row_stays_at_the_leading_edge_within_its_section`,
+Acceptance: `harness_sticky_row_stays_at_the_leading_edge_within_its_section` (the header
+drawn once),
 `harness_sticky_row_is_pushed_off_by_the_next_header`,
 `harness_sticky_row_is_hit_before_the_row_it_covers`,
-`harness_sticky_row_reports_its_extent_as_obstruction`,
+`harness_sticky_row_reports_its_extent_as_obstruction` (the scroll-offset correction of a header
+first laid out past the band, and the leading edge at the list's end),
 `harness_sticky_row_works_in_all_four_axis_directions`,
-`harness_the_list_without_sticky_rows_paints_and_hits_as_before`; widget tests
+`harness_sticky_row_sticks_below_a_pinned_sliver_before_the_list`,
+`harness_sticky_row_sticks_nothing_in_a_list_the_viewport_has_not_reached`,
+`harness_sticky_row_ignores_a_header_past_the_item_count`,
+`harness_the_list_without_sticky_rows_paints_and_hits_as_before`,
+`harness_a_stuck_header_that_is_also_pinned_is_shown_at_the_sticky_offset` (a counting child;
+its offset is the sticky rule's); widget tests
 `a_sticky_header_far_above_the_band_stays_built_and_painted` (a section of a thousand rows,
-scrolled to its end), `a_sticky_header_that_is_no_longer_current_is_released`,
+scrolled to its end, on both lists), `changing_the_sticky_rows_sticks_the_new_header`,
+`a_sticky_header_that_is_no_longer_current_is_released`,
 `a_focused_sticky_header_is_painted_and_hit`,
-`harness_a_stuck_header_that_is_also_pinned_is_laid_out_once` (a counting child; its offset
-is the sticky rule's),
 `a_stuck_header_outside_the_band_rebuilds_when_its_data_changes` (keyless rows),
+`a_stuck_header_whose_view_type_changes_is_replaced_in_one_pass`,
 `a_stuck_header_keeps_its_state_when_a_row_is_inserted_above_it` (keyed rows),
+`a_hold_taken_in_an_update_keeps_a_row_the_band_leaves`,
 `revealing_a_row_stops_below_the_sticky_header`,
 `a_sticky_header_is_read_before_its_sections_rows`,
-`a_list_of_ten_thousand_sections_builds_only_its_window`.
+`a_list_of_ten_thousand_sections_builds_only_its_window`; element tests
+`the_kept_index_is_rebuilt_not_carried_over`, `the_kept_index_is_mounted_outside_the_band`,
+`the_band_eviction_spares_a_child_held_after_the_kept_set_formed`.
 
-Pitfalls elsewhere (recollection): scrolling to an index lands the item behind the sticky
-header; sticky headers flicker with item placement animations; only one level pins.
+Pitfalls elsewhere, checked in flutter/flutter's tracker for sticky rows (search results, titles
+read, threads not opened): pinned headers in a `SliverMainAxisGroup` overlapped with no push-off
+in 3.38 (flutter/flutter#178973), pinned by
+`harness_sticky_row_is_pushed_off_by_the_next_header`; a pinned header pushed off by the end of
+its group stays in the semantics tree (flutter/flutter#195985), pinned by
+`a_sticky_header_that_is_no_longer_current_is_released`; a `showOnScreen` from inside a pinned
+header resets the scroll position (flutter/flutter#177453), not pinned. Recollected and not
+checked: scrolling to an index lands the item behind the sticky header (a focusable
+varied-extent list's reach is pinned by `revealing_a_row_stops_below_the_sticky_header`, the
+other reveals are an entry of `docs/gaps.md`); sticky headers flicker with item placement
+animations; only one level pins.
 
 ### R21. A box lays its children out on a grid of tracks
 
@@ -1243,12 +1267,12 @@ header; sticky headers flicker with item placement animations; only one level pi
 
 Acceptance: `harness_grid_shares_free_space_among_fraction_tracks`,
 `harness_grid_sizes_a_content_track_to_its_widest_child`,
-`harness_grid_shares_a_spanning_childs_width_among_its_tracks`,
+`harness_grid_shares_the_width_of_a_spanning_child_among_its_tracks`,
 `harness_grid_sizes_rows_after_columns` (a wrapping paragraph),
 `harness_grid_places_unplaced_children_in_row_order`,
 `harness_grid_refuses_overlapping_explicit_cells`,
 `harness_grid_intrinsics_match_its_layout`, `harness_grid_mirrors_its_columns_in_rtl`,
-`harness_grid_of_fraction_tracks_under_an_unbounded_axis_is_a_layout_error`; the rows of
+`harness_grid_of_flex_tracks_under_an_unbounded_axis_is_a_layout_error`; the rows of
 `RenderTable` unchanged over the shared module; `flui-sdk`'s surface test and the material
 data table's tests green under the new name.
 

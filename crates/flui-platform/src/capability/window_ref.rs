@@ -7,8 +7,8 @@ use raw_window_handle::{
     DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, WindowHandle,
 };
 
-use super::{PortalParent, Resolver, WindowLifetime};
-use crate::{PlatformWindow, SurfaceTarget, WindowId};
+use super::{Resolver, WindowLifetime};
+use crate::{PlatformWindow, PortalParent, PortalParentAnswer, SurfaceTarget, WindowId};
 
 /// The acquiring widget's window, as a provider sees it: its id, its scale,
 /// its raw window and display handles, its [`WindowLifetime`], and the
@@ -81,12 +81,24 @@ impl WindowRef {
     /// window once the compositor exported it. Owner thread only.
     pub fn portal_parent(&self, answer: Resolver<PortalParent>) {
         match self.window.upgrade() {
-            Some(window) if !self.lifetime.is_closed() => window.portal_parent(answer),
+            Some(window) if !self.lifetime.is_closed() => {
+                window.portal_parent(PortalParentAnswer::from(answer));
+            }
             // The owner retiring first leaves nothing waiting for the answer.
             _ => {
                 let _ = answer.resolve(PortalParent::none());
             }
         }
+    }
+}
+
+impl From<Resolver<PortalParent>> for PortalParentAnswer {
+    /// The window's answer resolves the provider's request; the owner
+    /// retiring first leaves nothing waiting for it.
+    fn from(answer: Resolver<PortalParent>) -> Self {
+        Self::new(move |parent| {
+            let _ = answer.resolve(parent);
+        })
     }
 }
 
@@ -114,18 +126,17 @@ impl fmt::Debug for WindowRef {
 
 #[cfg(test)]
 mod tests {
-    use parking_lot::Mutex;
+    use flui_foundation::sync::CrossThreadMutex;
     use std::num::NonZeroU32;
     use std::rc::Rc;
     use std::sync::Arc;
 
     use super::WindowRef;
-    use crate::PlatformWindow;
     use crate::capability::{
-        CompletionSource, OwnerJob, OwnerPoster, OwnerScope, PendingCompletions, PortalParent,
-        WindowCloser,
+        CompletionSource, OwnerJob, OwnerPoster, OwnerScope, PendingCompletions, WindowCloser,
     };
     use crate::testing::MockWindow;
+    use crate::{PlatformWindow, PortalParent};
 
     /// A window whose host names it `x11:2a` whenever it is asked, closed
     /// or not: what the reference itself must refuse to hand on.
@@ -140,7 +151,7 @@ mod tests {
     /// What `window` answers one ask, on an owner of the test's own.
     fn ask(window: &WindowRef) -> String {
         let pending = PendingCompletions::new();
-        let posted: Arc<Mutex<Vec<OwnerJob>>> = Arc::default();
+        let posted: Arc<CrossThreadMutex<Vec<OwnerJob>>> = Arc::default();
         let sink = Arc::clone(&posted);
         let poster = OwnerPoster::new(move |job| {
             sink.lock().push(job);
@@ -159,6 +170,55 @@ mod tests {
             .expect("not abandoned")
             .as_str()
             .to_owned()
+    }
+
+    /// The window's answer, made from the request's `Resolver`: answered, the
+    /// request holds the parent; dropped unanswered, it hears that its
+    /// provider gave none, as a dropped `Resolver` tells it.
+    #[test]
+    fn a_window_answer_resolves_its_request_or_tells_it_the_provider_gave_none() {
+        use crate::PortalParentAnswer;
+        use crate::capability::Abandoned;
+
+        let pending = PendingCompletions::new();
+        let posted: Arc<CrossThreadMutex<Vec<OwnerJob>>> = Arc::default();
+        let sink = Arc::clone(&posted);
+        let poster = OwnerPoster::new(move |job| {
+            sink.lock().push(job);
+            Ok(())
+        });
+        let source = CompletionSource::new(poster, pending.clone());
+        let run = || {
+            let jobs = std::mem::take(&mut *posted.lock());
+            for job in jobs {
+                job.run(&OwnerScope::new(&pending));
+            }
+        };
+
+        let (mut answered, resolver) = source.pending::<PortalParent>();
+        PortalParentAnswer::from(resolver).answer(PortalParent::x11(
+            NonZeroU32::new(0x2a).expect("a window id"),
+        ));
+        run();
+        let parent = answered.poll().expect("answered").expect("not abandoned");
+        assert_eq!(parent.as_str(), "x11:2a");
+
+        let (mut dropped, resolver) = source.pending::<PortalParent>();
+        drop(PortalParentAnswer::from(resolver));
+        run();
+        assert!(matches!(
+            dropped.poll(),
+            Some(Err(Abandoned::ProviderDropped))
+        ));
+    }
+
+    /// A window whose host names it to no portal answers the empty parent,
+    /// not an abandoned request.
+    #[test]
+    fn a_window_without_a_portal_name_answers_none() {
+        let window: Rc<dyn PlatformWindow> = Rc::new(MockWindow::new());
+        let (_closer, lifetime) = WindowCloser::new();
+        assert_eq!(ask(&WindowRef::new(&window, lifetime)), "");
     }
 
     #[test]

@@ -27,7 +27,7 @@
 - **`flui-widgets`**: `ImageProvider::resolve_async` takes `&ImageServices` instead of
   `Option<&Background>`. `Image` acquires `HttpCapability` beside `BackgroundCapability`, so
   `Image::network` loads on the headless host. `NetworkImage` and `Image::network` need only the
-  `asset-images` feature. `ImageProvider::cached` takes `&ImageServices`, and
+  `images` feature. `ImageProvider::cached` takes `&ImageServices`, and
   `NetworkImage::resolve` always answers `RequiresAsyncResolve`: which image is cached depends on
   the client.
 

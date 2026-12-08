@@ -14,12 +14,12 @@ use flui_protocol::{
     wire::ActionName,
 };
 
+use flui_foundation::sync::CrossThreadMutex;
 use flui_testing::host::{HeadlessDevAgent, HeadlessHost, HeadlessWindow};
 use flui_view::Signal;
 use flui_view::dev_agent::{AgentAnswer, AgentWindow, DevAgentHook};
 use flui_view::prelude::*;
 use flui_widgets::{Center, Column, RawButton, Text};
-use parking_lot::Mutex;
 
 /// A button named "Go" that moves under a new parent each time it is pressed, so every press
 /// commits a frame in which the button is a new element; and two buttons named "Same".
@@ -64,7 +64,7 @@ impl ViewState<Moving> for MovingState {
 }
 
 /// Keeps every window the host hands it, as a tool serving agents does.
-struct Windows(Arc<Mutex<Vec<AgentWindow>>>);
+struct Windows(Arc<CrossThreadMutex<Vec<AgentWindow>>>);
 
 impl DevAgentHook for Windows {
     fn attach(&mut self) -> bool {
@@ -119,7 +119,7 @@ fn locate(host: &mut HeadlessHost, window: &AgentWindow, locator: Locator) -> Ma
 /// The view shown in a host whose development agent holds its window, with the first
 /// semantics tree committed.
 fn shown() -> (HeadlessHost, HeadlessDevAgent, AgentWindow, Arc<AtomicU32>) {
-    let windows = Arc::new(Mutex::new(Vec::new()));
+    let windows = Arc::new(CrossThreadMutex::new(Vec::new()));
     let mut agent = HeadlessDevAgent::attach(Windows(Arc::clone(&windows)));
     let mut host = HeadlessHost::new(HeadlessWindow::new(200, 200)).with_dev_agent(&mut agent);
     let presses = Arc::new(AtomicU32::new(0));

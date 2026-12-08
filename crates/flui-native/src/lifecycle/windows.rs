@@ -168,12 +168,12 @@ mod host_events {
     use std::{
         cell::{Cell, RefCell},
         ffi::c_void,
-        sync::Arc,
+        rc::Rc,
         time::Instant,
     };
 
+    use flui_foundation::sync::CrossThreadMutex;
     use flui_platform::{MemoryPressureLevel, SessionEndAnswer, SessionEndPhase, SystemNotice};
-    use parking_lot::Mutex;
     use windows::Win32::{
         Foundation::{CloseHandle, HANDLE, HWND, INVALID_HANDLE_VALUE, LPARAM, LRESULT, WPARAM},
         System::{
@@ -212,8 +212,8 @@ mod host_events {
     /// The host's side of the receiver. `!Send`: it is created, used and dropped
     /// on the owner thread.
     pub(crate) struct HostEvents {
-        app: Arc<AppDelivery>,
-        notices: Arc<dyn NoticeChannel>,
+        app: Rc<AppDelivery>,
+        notices: Rc<dyn NoticeChannel>,
         clock_origin: Instant,
         /// The window a shutdown-blocking reason is registered on, while one is.
         blocking: Cell<Option<HWND>>,
@@ -235,8 +235,8 @@ mod host_events {
 
     impl HostEvents {
         pub(crate) fn new(
-            app: Arc<AppDelivery>,
-            notices: Arc<dyn NoticeChannel>,
+            app: Rc<AppDelivery>,
+            notices: Rc<dyn NoticeChannel>,
             queue: OwnerQueue,
         ) -> Self {
             Self {
@@ -553,7 +553,7 @@ mod host_events {
     /// What the pool thread that waits on the low-memory event shares with the
     /// owner.
     struct LowMemoryShared {
-        watch: Mutex<MemoryWatch>,
+        watch: CrossThreadMutex<MemoryWatch>,
         /// The receiver's handle as an integer: only posted to.
         receiver: isize,
         /// Where the report goes: the owner thread's queue, and the owner's
@@ -608,7 +608,7 @@ mod host_events {
             // SAFETY: creating the event takes a plain enum value.
             let event = unsafe { CreateMemoryResourceNotification(LowMemoryResourceNotification)? };
             let shared = Box::new(LowMemoryShared {
-                watch: Mutex::new(MemoryWatch::armed()),
+                watch: CrossThreadMutex::new(MemoryWatch::armed()),
                 receiver: receiver.0 as isize,
                 queue,
                 identity,
@@ -625,7 +625,7 @@ mod host_events {
         fn register(&mut self) -> windows::core::Result<()> {
             let mut handle = HANDLE::default();
             // SAFETY: the event is open, and the context outlives the wait: `drop`
-            // unregisters it and waits for a running callback before the `Arc`
+            // unregisters it and waits for a running callback before the `Box`
             // goes. Fires once; the hold decides when it is registered again.
             unsafe {
                 RegisterWaitForSingleObject(

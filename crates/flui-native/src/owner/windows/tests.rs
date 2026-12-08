@@ -1,10 +1,10 @@
 //! The window class's dispatch rule, through a hook set of the tests' own
 //! over the quiet host's sources.
 
-use parking_lot::Mutex;
+use flui_foundation::sync::CrossThreadMutex;
 use std::cell::RefCell;
-use std::rc::Rc;
-use std::sync::{Arc, Weak};
+use std::rc::{Rc, Weak};
+use std::sync::Arc;
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -176,19 +176,19 @@ fn created(hwnd: HWND) -> CreatedWindow {
         identity: WindowIdentity::mint_from(&std::sync::atomic::AtomicU64::new(1)),
         client_size: (0, 0),
         scale: super::WindowScale::unscaled(),
-        delivery: Arc::new(crate::owner::window_delivery::WindowDelivery::new(
+        delivery: Rc::new(crate::owner::window_delivery::WindowDelivery::new(
             flui_testing::window_handler::RecordingWindowHandler::new(),
             flui_platform::input::capabilities::InputCapabilities::UNAVAILABLE,
         )),
         app_hooks: Rc::new(RefCell::new(super::AppHooks::new(
-            Arc::new(crate::owner::app_delivery::AppDelivery::new()),
+            Rc::new(crate::owner::app_delivery::AppDelivery::new()),
             std::sync::Weak::new(),
         ))),
         preferences: Rc::new(NoPreferences),
         hooks: test_hooks(),
         apartment: super::com_apartment::ComApartment::enter()
             .expect("the test thread enters its COM apartment"),
-        drag: Arc::new(super::testing::NoDrag),
+        drag: Rc::new(super::testing::NoDrag),
     }
 }
 
@@ -338,7 +338,7 @@ fn broadcast_subscribers_hear_a_message_in_order() {
 
 /// A `tracing` subscriber that keeps the `entry` and `panic` fields of every
 /// event that has a panic.
-struct Logged(Arc<Mutex<Vec<(String, String)>>>);
+struct Logged(Arc<CrossThreadMutex<Vec<(String, String)>>>);
 
 impl tracing::Subscriber for Logged {
     fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
@@ -398,7 +398,7 @@ fn a_failing_subscriber_is_logged_and_a_session_end_still_granted() {
         Rc::default(),
     )
     .expect("receiver");
-    let log = Arc::new(Mutex::new(Vec::new()));
+    let log = Arc::new(CrossThreadMutex::new(Vec::new()));
     let answer = tracing::subscriber::with_default(Logged(Arc::clone(&log)), || {
         receiver.send_with_for_test(WM_QUERYENDSESSION, 0, 0)
     });
@@ -440,18 +440,18 @@ fn every_owner_hook_hears_the_window_go_after_one_panics() {
         WindowIdentity::mint_from(WindowIdentity::source()),
         Weak::<NoWindows>::new(),
         vec![
-            Arc::new(Ending {
+            Rc::new(Ending {
                 name: "first",
                 panics: true,
             }),
-            Arc::new(Ending {
+            Rc::new(Ending {
                 name: "second",
                 panics: false,
             }),
         ],
         Arc::new(NoDisplays),
-        Arc::new(crate::owner::notices::testing::NoNotices),
-        Arc::new(crate::owner::app_delivery::AppDelivery::new()),
+        Rc::new(crate::owner::notices::testing::NoNotices),
+        Rc::new(crate::owner::app_delivery::AppDelivery::new()),
     )
     .expect("the owner control");
     HEARD.with(|heard| heard.borrow_mut().clear());
@@ -467,9 +467,9 @@ fn every_owner_hook_hears_the_window_go_after_one_panics() {
 /// this test alone in, as it runs every test.
 #[test]
 fn a_second_host_is_refused_the_window_class() {
-    let _first = WindowsLoop::try_new::<QuietHost>(Arc::new(NoWindows), None)
+    let _first = WindowsLoop::try_new::<QuietHost>(Rc::new(NoWindows), None)
         .expect("the first host registers the class");
-    match WindowsLoop::try_new::<TestHost>(Arc::new(NoWindows), None) {
+    match WindowsLoop::try_new::<TestHost>(Rc::new(NoWindows), None) {
         Err(PlatformError::Init { message }) => assert!(
             message.contains("another host"),
             "the refusal names the class's other host: {message}"

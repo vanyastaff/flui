@@ -3,9 +3,9 @@
 
 use std::cell::Cell;
 use std::rc::{Rc, Weak};
-use std::sync::Arc;
 
 use cursor_icon::CursorIcon;
+use flui_foundation::sync::CrossThreadMutex;
 use flui_platform::DispatchEventResult;
 use flui_platform::input::capabilities::InputCapabilities;
 use flui_platform::{
@@ -65,7 +65,7 @@ fn target(input: &Rc<X11Input>, window: WindowRef, dropped: &Rc<Cell<bool>>) -> 
     });
     InputTarget {
         window,
-        delivery: Arc::new(WindowDelivery::new(handler, InputCapabilities::UNAVAILABLE)),
+        delivery: Rc::new(WindowDelivery::new(handler, InputCapabilities::UNAVAILABLE)),
         scale: WindowScale::new(flui_foundation::geometry::DevicePixelRatio::ONE),
     }
 }
@@ -100,7 +100,7 @@ fn a_handler_dropped_with_its_entry_may_set_a_cursor() {
 /// The windows a pointer press reached, as the text input heard them.
 #[derive(Debug, Default)]
 struct PressesHeard {
-    windows: parking_lot::Mutex<Vec<x11rb::protocol::xproto::Window>>,
+    windows: CrossThreadMutex<Vec<x11rb::protocol::xproto::Window>>,
 }
 
 impl crate::owner::linux::x11::LoopText for PressesHeard {
@@ -108,7 +108,7 @@ impl crate::owner::linux::x11::LoopText for PressesHeard {
         &self,
         _: WindowRef,
         _: WindowScale,
-        _: Option<Arc<dyn crate::owner::linux::x11::X11WindowText>>,
+        _: Option<Rc<dyn crate::owner::linux::x11::X11WindowText>>,
         _: std::rc::Weak<dyn crate::owner::linux::x11::KeyTypist>,
     ) {
     }
@@ -312,7 +312,7 @@ fn a_forwarded_key_reaches_its_window_as_the_input_method_made_it() {
     };
     input.window_opened(InputTarget {
         window,
-        delivery: Arc::new(WindowDelivery::new(
+        delivery: Rc::new(WindowDelivery::new(
             Rc::clone(&handler) as _,
             InputCapabilities::UNAVAILABLE,
         )),

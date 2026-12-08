@@ -51,6 +51,7 @@ pub struct ShaderMaskLayer {
 
 impl ShaderMaskLayer {
     /// Masks the subtree with `shader` inside `bounds`, compositing with `blend_mode`.
+    #[must_use]
     pub fn new(shader: Shader, blend_mode: BlendMode, bounds: Rect<f64>) -> Self {
         Self {
             shader,
@@ -60,16 +61,19 @@ impl ShaderMaskLayer {
     }
 
     /// The mask shader (gradient, solid, …).
+    #[must_use]
     pub fn shader(&self) -> &Shader {
         &self.shader
     }
 
     /// How the masked subtree composites onto its parent.
+    #[must_use]
     pub fn blend_mode(&self) -> BlendMode {
         self.blend_mode
     }
 
     /// The rectangle the mask covers.
+    #[must_use]
     pub fn bounds(&self) -> Rect<f64> {
         self.bounds
     }

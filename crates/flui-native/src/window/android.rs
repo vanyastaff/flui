@@ -7,6 +7,7 @@
 //! The looper holds the window as its [`ActivityWindow`] and records the
 //! Activity's lifecycle facts ([`ActivityFlags`]) the window reads.
 
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::{
     Arc, Weak,
@@ -16,12 +17,12 @@ use std::sync::{
 use android_activity::AndroidApp;
 use android_activity::ndk::configuration::UiModeNight;
 use flui_foundation::geometry::{DevicePixelRatio, Size};
+use flui_foundation::sync::CrossThreadMutex;
 use flui_platform::input::regions::{InputRegion, InputRegionKind};
 use flui_platform::{
     AdmittedCommand, ApplyError, Brightness, FrameRateHint, Unsupported, UnsupportedReason,
     WindowCapabilities, WindowGeometry, WindowOptions, WindowState,
 };
-use parking_lot::Mutex;
 
 use crate::display::scale::{RefusedScale, ScaleStreak};
 use crate::host::{self, WindowFacets, WindowPositions};
@@ -65,15 +66,15 @@ pub struct AndroidWindow {
     /// The window's identity, by which features keep what they hold of it.
     id: ActivityWindowId,
     app: AndroidApp,
-    delivery: Arc<WindowDelivery>,
+    delivery: Rc<WindowDelivery>,
     redraw_requested: Arc<crate::owner::frame_demand::FrameDemand>,
     activity: Arc<ActivityFlags>,
     owner: std::thread::ThreadId,
     owner_signal: Weak<crate::owner::signal::OwnerSignal>,
     geometry_live: Arc<AtomicBool>,
-    insets: Arc<Mutex<insets::Capture>>,
+    insets: Arc<CrossThreadMutex<insets::Capture>>,
     /// The exclusion rectangles last handed to the decor view, as projected.
-    input_regions: Arc<Mutex<ProjectedInputRegions>>,
+    input_regions: Rc<RefCell<ProjectedInputRegions>>,
     /// What the table's positions made for the window: its actuator (the
     /// decor view and the vibrator, ADR-0210), its text input (the field the
     /// input method edits, and the capture of its text size), its bridge,
@@ -83,26 +84,26 @@ pub struct AndroidWindow {
     /// source (ADR-0348).
     java_view: Arc<JavaView>,
     /// The system drag source the drag transport made for the window.
-    drag_source: Arc<dyn ActivityDragSource>,
+    drag_source: Rc<dyn ActivityDragSource>,
     /// The preference source the loop keeps: the night mode, the density and
     /// the touch geometry the window reports, as it reads them.
     preferences: Arc<dyn ActivityPreferences>,
     /// The platform's API level, for the safe-area gates.
     api: AndroidApi,
     /// The night mode last reported, which the snapshot's appearance reads.
-    appearance: Arc<Mutex<Brightness>>,
+    appearance: Rc<Cell<Brightness>>,
     displays: Arc<dyn crate::owner::android::HostDisplays>,
     /// The last refresh-rate request, applied again to every native window that
     /// replaces the one it was made on.
-    frame_rate_hint: Arc<Mutex<FrameRateHint>>,
+    frame_rate_hint: Rc<Cell<FrameRateHint>>,
     /// Whether the last density the loop read was refused, so a run of
     /// refusals is reported once.
-    scale_streak: Arc<Mutex<ScaleStreak>>,
+    scale_streak: Rc<RefCell<ScaleStreak>>,
     /// The published window state (ADR-0237).
     snapshot: Arc<WindowStateCell>,
     /// Whether the system last said the window has the mouse
     /// (`onPointerCaptureChange`), which the snapshot publishes as the lock.
-    pointer_capture: Arc<CaptureMirror>,
+    pointer_capture: Rc<CaptureMirror>,
 }
 
 impl std::fmt::Debug for AndroidWindow {
@@ -124,10 +125,10 @@ impl AndroidWindow {
         activity: Arc<ActivityFlags>,
         displays: Arc<dyn crate::owner::android::HostDisplays>,
         preferences: Arc<dyn ActivityPreferences>,
-        drag_source: Arc<dyn ActivityDragSource>,
+        drag_source: Rc<dyn ActivityDragSource>,
         delivery: crate::owner::android::CountedDelivery,
     ) -> Self {
-        let delivery = Arc::new(delivery.into_inner());
+        let delivery = Rc::new(delivery.into_inner());
         let ActivityRef {
             id,
             app,
@@ -135,10 +136,11 @@ impl AndroidWindow {
             api,
             owner,
             signal: owner_signal,
+            turn,
         } = window.clone();
-        // What another thread raises for the window waits for a looper turn.
+        // What a read queues for the window waits for a looper turn.
         if let Some(signal) = owner_signal.upgrade() {
-            delivery.resume_through_signal(&signal);
+            delivery.resume_through_signal(&signal, &turn);
         }
         let appearance = night_mode(&app, preferences.as_ref());
         let snapshot = Arc::new(WindowStateCell::open(sample_state(
@@ -157,7 +159,7 @@ impl AndroidWindow {
         Self {
             id,
             facets: positions.for_window(window),
-            appearance: Arc::new(Mutex::new(appearance)),
+            appearance: Rc::new(Cell::new(appearance)),
             app,
             delivery,
             redraw_requested: Arc::new(crate::owner::frame_demand::FrameDemand::new()),
@@ -165,17 +167,17 @@ impl AndroidWindow {
             owner,
             owner_signal,
             geometry_live: Arc::new(AtomicBool::new(true)),
-            insets: Arc::new(Mutex::new(insets::Capture::default())),
-            input_regions: Arc::default(),
+            insets: Arc::new(CrossThreadMutex::new(insets::Capture::default())),
+            input_regions: Rc::default(),
             java_view,
             drag_source,
             preferences,
             displays,
-            frame_rate_hint: Arc::new(Mutex::new(FrameRateHint::Default)),
-            scale_streak: Arc::default(),
+            frame_rate_hint: Rc::new(Cell::new(FrameRateHint::Default)),
+            scale_streak: Rc::default(),
             snapshot,
             api,
-            pointer_capture: Arc::default(),
+            pointer_capture: Rc::default(),
         }
     }
 
@@ -295,7 +297,7 @@ impl AndroidWindow {
             self.api,
             &self.activity,
             &Kept {
-                appearance: *self.appearance.lock(),
+                appearance: self.appearance.get(),
                 insets: self.insets.lock().accepted,
                 hovered: self.delivery.hovered(),
                 pointer_grab: self.pointer_capture.grab(),
@@ -315,6 +317,10 @@ impl ActivityWindow for AndroidWindow {
         self.id
     }
 
+    fn window_text(&self) -> &dyn std::any::Any {
+        &*self.facets.text
+    }
+
     /// The Activity reported a change: read its surface again, and raise
     /// `WindowHandler::state_changed` when that produced a new revision.
     fn publish_state(&self) {
@@ -323,11 +329,11 @@ impl ActivityWindow for AndroidWindow {
     }
 
     fn scale(&self) -> DevicePixelRatio {
-        // The streak's lock is let go before the refusal is reported.
+        // The streak is let go of before the refusal is reported.
         let (scale, refused) = native_scale(
             &self.app,
             self.preferences.as_ref(),
-            &mut self.scale_streak.lock(),
+            &mut self.scale_streak.borrow_mut(),
         );
         if let Some(refused) = refused {
             refused.report();
@@ -427,7 +433,7 @@ impl ActivityWindow for AndroidWindow {
                 return;
             }
         };
-        if std::mem::replace(&mut *self.appearance.lock(), appearance) != appearance {
+        if self.appearance.replace(appearance) != appearance {
             ActivityWindow::publish_state(self);
         }
     }
@@ -468,7 +474,7 @@ impl ActivityWindow for AndroidWindow {
     /// native window it has now. A request rides on one `ANativeWindow`, so a
     /// replacement starts without it.
     fn apply_frame_rate_hint(&self) {
-        let hint = *self.frame_rate_hint.lock();
+        let hint = self.frame_rate_hint.get();
         if let Some(native) = self.app.native_window() {
             self.displays.request_frame_rate(&native, hint);
         }
@@ -637,8 +643,8 @@ impl crate::host_window::HostWindow for AndroidWindow {
         flui_platform::OccludedSurface::Discarded
     }
 
-    fn accessibility(&self) -> Option<Arc<dyn flui_semantics::platform::PlatformAccessibility>> {
-        Some(Arc::clone(&self.facets.accessibility) as _)
+    fn accessibility(&self) -> Option<Rc<dyn flui_semantics::platform::PlatformAccessibility>> {
+        Some(Rc::clone(&self.facets.accessibility) as _)
     }
 
     fn capture_text_sizing(
@@ -683,7 +689,7 @@ impl host::Window<AndroidLoop> for AndroidWindow {
 
     fn open(
         owner: &AndroidLoop,
-        positions: &Arc<WindowPositions<ActivityRef>>,
+        positions: &Rc<WindowPositions<ActivityRef>>,
         options: WindowOptions,
         handler: Rc<dyn flui_platform::WindowHandler>,
     ) -> Result<Rc<dyn crate::host_window::HostWindow>, OpenWindowError> {
@@ -754,12 +760,13 @@ impl host::Window<AndroidLoop> for AndroidWindow {
             api: owner.api,
             owner: std::thread::current().id(),
             signal: Arc::downgrade(&owner.owner_signal),
+            turn: Rc::clone(&owner.turn),
         };
         let drag_source = owner
             .java_view
             .transfer()
             .drag_source(Arc::clone(&owner.java_view), owner.api);
-        let window = Arc::new(AndroidWindow::new(
+        let window = Rc::new(AndroidWindow::new(
             &reference,
             positions,
             Arc::clone(&owner.activity),
@@ -776,11 +783,11 @@ impl host::Window<AndroidLoop> for AndroidWindow {
         ));
         window
             .delivery
-            .publish_through(Arc::downgrade(&window), AndroidWindow::read_state);
+            .publish_through_owner(&window, AndroidWindow::read_state);
         let previous = owner
             .window
             .borrow_mut()
-            .replace(Arc::clone(&window) as Arc<dyn ActivityWindow>);
+            .replace(Rc::clone(&window) as Rc<dyn ActivityWindow>);
         if let Some(previous) = previous {
             previous.retire_java_view();
             previous.revoke_geometry();
@@ -789,9 +796,7 @@ impl host::Window<AndroidLoop> for AndroidWindow {
             }
         }
         tracing::info!("Android window created (wrapping ANativeWindow)");
-        // The application holds its own handle on the same window; the looper
-        // keeps this one.
-        Ok(Rc::new(AndroidWindow::clone(&window)))
+        Ok(window)
     }
 
     fn capabilities(owner: &AndroidLoop, _: &WindowPositions<ActivityRef>) -> WindowCapabilities {
@@ -849,7 +854,7 @@ impl PlatformWindow for AndroidWindow {
         if !self.displays.frame_rate_hint().is_available() {
             return Err(Unsupported::new(UnsupportedReason::NotOnThisDevice));
         }
-        *self.frame_rate_hint.lock() = hint;
+        self.frame_rate_hint.set(hint);
         self.apply_frame_rate_hint();
         Ok(())
     }
@@ -885,11 +890,11 @@ impl PlatformWindow for AndroidWindow {
     /// defer.
     fn reveal_after_first_frame(&self) {}
 
-    fn system_chrome(&self) -> Option<Arc<dyn flui_platform::PlatformSystemChrome>> {
-        Some(Arc::clone(&self.facets.chrome))
+    fn system_chrome(&self) -> Option<Rc<dyn flui_platform::PlatformSystemChrome>> {
+        Some(Rc::clone(&self.facets.chrome))
     }
 
-    fn text_input(&self) -> Option<Arc<dyn flui_platform::PlatformTextInput>> {
+    fn text_input(&self) -> Option<Rc<dyn flui_platform::PlatformTextInput>> {
         self.facets
             .text
             .window_text_input()
@@ -914,7 +919,7 @@ impl PlatformWindow for AndroidWindow {
         Arc::new(AndroidSurface {
             app: self.app.clone(),
             looper: self.owner,
-            kept: Mutex::new(None),
+            kept: CrossThreadMutex::new(None),
             retirement: self.delivery.retirement(),
         })
     }
@@ -975,16 +980,16 @@ impl PlatformWindow for AndroidWindow {
         Err(Unsupported::from(pointer_icon_absence(self.api)).into())
     }
 
-    fn haptics(&self) -> Option<Arc<dyn flui_platform::haptics::PlatformHaptics>> {
-        Some(Arc::clone(&self.facets.haptics))
+    fn haptics(&self) -> Option<Rc<dyn flui_platform::haptics::PlatformHaptics>> {
+        Some(Rc::clone(&self.facets.haptics))
     }
 
     /// `FluiView.startDragAndDrop`, once the view is installed, from API 24:
     /// what `InputCapabilities::outgoing_drag` claims.
-    fn drag_source(&self) -> Option<Arc<dyn flui_platform::transfer::drag::PlatformDragSource>> {
+    fn drag_source(&self) -> Option<Rc<dyn flui_platform::transfer::drag::PlatformDragSource>> {
         (self.java_view.is_ready() && self.api.since::<DragSource>().is_some()).then(|| {
-            Arc::clone(&self.drag_source)
-                as Arc<dyn flui_platform::transfer::drag::PlatformDragSource>
+            Rc::clone(&self.drag_source)
+                as Rc<dyn flui_platform::transfer::drag::PlatformDragSource>
         })
     }
 
@@ -1002,19 +1007,20 @@ impl PlatformWindow for AndroidWindow {
             return Err(Unsupported::new(UnsupportedReason::NotOnThisDevice));
         }
         let scale = self.scale();
-        let rects: Vec<[i32; 4]> = {
-            let mut projection = self.input_regions.lock();
-            let Some(sent) = projection.update(regions, scale, None) else {
-                return Ok(());
-            };
-            sent.iter()
-                .filter(|region| region.kind() == InputRegionKind::SystemGestureExclusion)
-                .map(|region| {
-                    let rect = region.rect();
-                    [rect.left(), rect.top(), rect.right(), rect.bottom()]
-                })
-                .collect()
-        };
+        if !ProjectedInputRegions::update_in(&self.input_regions, |p| p, regions, scale, None) {
+            return Ok(());
+        }
+        let rects: Vec<[i32; 4]> = self
+            .input_regions
+            .borrow()
+            .sent()
+            .iter()
+            .filter(|region| region.kind() == InputRegionKind::SystemGestureExclusion)
+            .map(|region| {
+                let rect = region.rect();
+                [rect.left(), rect.top(), rect.right(), rect.bottom()]
+            })
+            .collect();
         let app = self.app.clone();
         // Posted in call order to the main looper, so the last projection is the one the
         // view keeps.
@@ -1073,8 +1079,9 @@ struct AndroidSurface {
     /// A counted reference to the native window the target last handed out,
     /// so the pointer in that handle stays valid, whatever the glue does
     /// with its own reference, until the target drops or hands out the
-    /// window that replaced it.
-    kept: Mutex<Option<android_activity::ndk::native_window::NativeWindow>>,
+    /// window that replaced it. Only the looper thread locks it (`native_window`
+    /// answers no other), and a lock because `SurfaceTarget` is `Send + Sync`.
+    kept: CrossThreadMutex<Option<android_activity::ndk::native_window::NativeWindow>>,
     retirement: crate::owner::window_delivery::Retirement,
 }
 
@@ -1196,8 +1203,15 @@ mod insets {
     use android_activity::AndroidApp;
     use flui_foundation::geometry::Size;
     use flui_platform::WindowInsets;
+    use jni::Env;
     use jni::objects::JObject;
-    use jni::{Env, JValue, jni_sig, jni_str};
+
+    use crate::android_sdk::android::app::Activity;
+    use crate::android_sdk::android::graphics::InsetsApi29;
+    use crate::android_sdk::android::view::{
+        View, Window, WindowInsetsApi28, WindowInsetsApi29, WindowInsetsApi30,
+        WindowInsetsTypeApi30,
+    };
 
     use crate::version::gate::android::{
         AndroidApi, DisplayCutout, InsetsByType, SystemGestureInsets,
@@ -1253,98 +1267,57 @@ mod insets {
     /// regions are read from API 29.
     pub(super) fn sample(app: &AndroidApp, api: AndroidApi) -> Option<Sample> {
         crate::owner::android::activity::with_activity(app, |env, activity| {
-            let window = env
-                .call_method(
-                    activity,
-                    jni_str!("getWindow"),
-                    jni_sig!("()Landroid/view/Window;"),
-                    &[],
-                )?
-                .l()?;
-            let decor = env
-                .call_method(
-                    &window,
-                    jni_str!("getDecorView"),
-                    jni_sig!("()Landroid/view/View;"),
-                    &[],
-                )?
-                .l()?;
-            let insets = env
-                .call_method(
-                    &decor,
-                    jni_str!("getRootWindowInsets"),
-                    jni_sig!("()Landroid/view/WindowInsets;"),
-                    &[],
-                )?
-                .l()?;
+            let window = env.as_cast::<Activity<'_>>(activity)?.get_window(env)?;
+            let decor = env.as_cast::<Window<'_>>(&window)?.get_decor_view(env)?;
+            let view = env.as_cast::<View<'_>>(&decor)?;
+            let insets = view.get_root_window_insets(env)?;
             if insets.is_null() {
                 return Ok(None);
             }
-            let width = env
-                .call_method(&decor, jni_str!("getWidth"), jni_sig!("()I"), &[])?
-                .i()?;
-            let height = env
-                .call_method(&decor, jni_str!("getHeight"), jni_sig!("()I"), &[])?
-                .i()?;
-            let mut safe_area = [0; 4];
+            let width = view.get_width(env)?;
+            let height = view.get_height(env)?;
+            let mut safe_area: [i32; 4];
             let mut keyboard = [0; 4];
             if api.since::<InsetsByType>().is_some() {
-                let bars = insets_type(env, jni_str!("systemBars"))?;
-                let cutout = insets_type(env, jni_str!("displayCutout"))?;
+                let bars = WindowInsetsTypeApi30::system_bars(env)?;
+                let cutout = WindowInsetsTypeApi30::display_cutout(env)?;
                 safe_area = insets_of_type(env, &insets, bars | cutout)?;
-                let ime = insets_type(env, jni_str!("ime"))?;
+                let ime = WindowInsetsTypeApi30::ime(env)?;
                 keyboard = insets_of_type(env, &insets, ime)?;
             } else {
-                for (edge, name) in safe_area.iter_mut().zip([
-                    jni_str!("getStableInsetTop"),
-                    jni_str!("getStableInsetRight"),
-                    jni_str!("getStableInsetBottom"),
-                    jni_str!("getStableInsetLeft"),
-                ]) {
-                    *edge = env.call_method(&insets, name, jni_sig!("()I"), &[])?.i()?;
-                }
-                let system_bottom = env
-                    .call_method(
-                        &insets,
-                        jni_str!("getSystemWindowInsetBottom"),
-                        jni_sig!("()I"),
-                        &[],
-                    )?
-                    .i()?;
+                let stable =
+                    env.as_cast::<crate::android_sdk::android::view::WindowInsets<'_>>(&insets)?;
+                safe_area = [
+                    stable.get_stable_inset_top(env)?,
+                    stable.get_stable_inset_right(env)?,
+                    stable.get_stable_inset_bottom(env)?,
+                    stable.get_stable_inset_left(env)?,
+                ];
+                let system_bottom = stable.get_system_window_inset_bottom(env)?;
                 if system_bottom > safe_area[2] {
                     keyboard[2] = system_bottom;
                 }
             }
             if api.since::<DisplayCutout>().is_some() && api.since::<InsetsByType>().is_none() {
                 let cutout = env
-                    .call_method(
-                        &insets,
-                        jni_str!("getDisplayCutout"),
-                        jni_sig!("()Landroid/view/DisplayCutout;"),
-                        &[],
-                    )?
-                    .l()?;
+                    .as_cast::<WindowInsetsApi28<'_>>(&insets)?
+                    .get_display_cutout(env)?;
                 if !cutout.is_null() {
-                    for (edge, name) in safe_area.iter_mut().zip([
-                        jni_str!("getSafeInsetTop"),
-                        jni_str!("getSafeInsetRight"),
-                        jni_str!("getSafeInsetBottom"),
-                        jni_str!("getSafeInsetLeft"),
-                    ]) {
-                        *edge =
-                            (*edge).max(env.call_method(&cutout, name, jni_sig!("()I"), &[])?.i()?);
+                    let safe_insets = [
+                        cutout.get_safe_inset_top(env)?,
+                        cutout.get_safe_inset_right(env)?,
+                        cutout.get_safe_inset_bottom(env)?,
+                        cutout.get_safe_inset_left(env)?,
+                    ];
+                    for (edge, inset) in safe_area.iter_mut().zip(safe_insets) {
+                        *edge = (*edge).max(inset);
                     }
                 }
             }
             let system_gestures = if api.since::<SystemGestureInsets>().is_some() {
                 let gestures = env
-                    .call_method(
-                        &insets,
-                        jni_str!("getSystemGestureInsets"),
-                        jni_sig!("()Landroid/graphics/Insets;"),
-                        &[],
-                    )?
-                    .l()?;
+                    .as_cast::<WindowInsetsApi29<'_>>(&insets)?
+                    .get_system_gesture_insets(env)?;
                 edges_of(env, &gestures)?
             } else {
                 [0; 4]
@@ -1360,17 +1333,6 @@ mod insets {
         .flatten()
     }
 
-    /// The `WindowInsets.Type` mask its static method `name` answers (API 30).
-    fn insets_type(env: &mut Env<'_>, name: &jni::strings::JNIStr) -> jni::errors::Result<i32> {
-        env.call_static_method(
-            jni_str!("android/view/WindowInsets$Type"),
-            name,
-            jni_sig!("()I"),
-            &[],
-        )?
-        .i()
-    }
-
     /// The edges `insets` gives the types in `mask` (API 30).
     fn insets_of_type(
         env: &mut Env<'_>,
@@ -1378,28 +1340,19 @@ mod insets {
         mask: i32,
     ) -> jni::errors::Result<Edges> {
         let edges = env
-            .call_method(
-                insets,
-                jni_str!("getInsets"),
-                jni_sig!("(I)Landroid/graphics/Insets;"),
-                &[JValue::Int(mask)],
-            )?
-            .l()?;
+            .as_cast::<WindowInsetsApi30<'_>>(insets)?
+            .get_insets(env, mask)?;
         edges_of(env, &edges)
     }
 
     /// The fields of an `android.graphics.Insets`, as top, right, bottom, left.
-    fn edges_of(env: &mut Env<'_>, insets: &JObject<'_>) -> jni::errors::Result<Edges> {
-        let mut edges = [0; 4];
-        for (edge, name) in edges.iter_mut().zip([
-            jni_str!("top"),
-            jni_str!("right"),
-            jni_str!("bottom"),
-            jni_str!("left"),
-        ]) {
-            *edge = env.get_field(insets, name, jni_sig!("I"))?.i()?;
-        }
-        Ok(edges)
+    fn edges_of(env: &mut Env<'_>, insets: &InsetsApi29<'_>) -> jni::errors::Result<Edges> {
+        Ok([
+            insets.top(env)?,
+            insets.right(env)?,
+            insets.bottom(env)?,
+            insets.left(env)?,
+        ])
     }
 }
 
@@ -1408,7 +1361,9 @@ mod color_mode {
     //! API 26+).
 
     use android_activity::AndroidApp;
-    use jni::{JValue, jni_sig, jni_str};
+
+    use crate::android_sdk::android::app::Activity;
+    use crate::android_sdk::android::view::WindowApi26;
 
     /// Set the window's colour mode to the `ActivityInfo.COLOR_MODE_*` value
     /// `mode`. Must run on Android's Java main thread, which owns the window's
@@ -1418,20 +1373,9 @@ mod color_mode {
         mode: i32,
     ) -> Result<(), flui_platform::PreferenceQueryError> {
         crate::owner::android::activity::with_activity(app, |env, activity| {
-            let window = env
-                .call_method(
-                    activity,
-                    jni_str!("getWindow"),
-                    jni_sig!("()Landroid/view/Window;"),
-                    &[],
-                )?
-                .l()?;
-            env.call_method(
-                &window,
-                jni_str!("setColorMode"),
-                jni_sig!("(I)V"),
-                &[JValue::Int(mode)],
-            )?;
+            let window = env.as_cast::<Activity<'_>>(activity)?.get_window(env)?;
+            env.as_cast::<WindowApi26<'_>>(&window)?
+                .set_color_mode(env, mode)?;
             Ok(())
         })
     }
@@ -1442,7 +1386,9 @@ mod unbuffered_input {
     //! (`View.requestUnbufferedDispatch(int)`, API 30+).
 
     use android_activity::AndroidApp;
-    use jni::{JValue, jni_sig, jni_str};
+
+    use crate::android_sdk::android::app::Activity;
+    use crate::android_sdk::android::view::{ViewApi30, Window};
 
     /// Ask the decor view to take the `InputDevice.SOURCE_CLASS_*` mask
     /// `sources` as soon as the system has it, or to return to per-frame
@@ -1454,28 +1400,10 @@ mod unbuffered_input {
         sources: i32,
     ) -> Result<(), flui_platform::PreferenceQueryError> {
         crate::owner::android::activity::with_activity(app, |env, activity| {
-            let window = env
-                .call_method(
-                    activity,
-                    jni_str!("getWindow"),
-                    jni_sig!("()Landroid/view/Window;"),
-                    &[],
-                )?
-                .l()?;
-            let decor = env
-                .call_method(
-                    &window,
-                    jni_str!("getDecorView"),
-                    jni_sig!("()Landroid/view/View;"),
-                    &[],
-                )?
-                .l()?;
-            env.call_method(
-                &decor,
-                jni_str!("requestUnbufferedDispatch"),
-                jni_sig!("(I)V"),
-                &[JValue::Int(sources)],
-            )?;
+            let window = env.as_cast::<Activity<'_>>(activity)?.get_window(env)?;
+            let decor = env.as_cast::<Window<'_>>(&window)?.get_decor_view(env)?;
+            env.as_cast::<ViewApi30<'_>>(&decor)?
+                .request_unbuffered_dispatch(env, sources)?;
             Ok(())
         })
     }
@@ -1486,7 +1414,12 @@ mod gesture_exclusion {
     //! (`View.setSystemGestureExclusionRects`, API 29+).
 
     use android_activity::AndroidApp;
-    use jni::{JValue, jni_sig, jni_str};
+    use jni::objects::JList;
+
+    use crate::android_sdk::android::app::Activity;
+    use crate::android_sdk::android::graphics::Rect;
+    use crate::android_sdk::android::view::{ViewApi29, Window};
+    use crate::android_sdk::java::util::{ArrayList, Collection};
 
     /// Replaces the decor view's exclusion rectangles with `rects` (`[left, top, right,
     /// bottom]` in the view's pixels). Must run on Android's Java main thread, which owns
@@ -1496,52 +1429,18 @@ mod gesture_exclusion {
         rects: &[[i32; 4]],
     ) -> Result<(), flui_platform::PreferenceQueryError> {
         crate::owner::android::activity::with_activity(app, |env, activity| {
-            let window = env
-                .call_method(
-                    activity,
-                    jni_str!("getWindow"),
-                    jni_sig!("()Landroid/view/Window;"),
-                    &[],
-                )?
-                .l()?;
-            let decor = env
-                .call_method(
-                    &window,
-                    jni_str!("getDecorView"),
-                    jni_sig!("()Landroid/view/View;"),
-                    &[],
-                )?
-                .l()?;
+            let window = env.as_cast::<Activity<'_>>(activity)?.get_window(env)?;
+            let decor = env.as_cast::<Window<'_>>(&window)?.get_decor_view(env)?;
             let capacity = i32::try_from(rects.len()).unwrap_or(i32::MAX);
-            let list = env.new_object(
-                jni_str!("java/util/ArrayList"),
-                jni_sig!("(I)V"),
-                &[JValue::Int(capacity)],
-            )?;
+            let list = ArrayList::new(env, capacity)?;
+            let collection = env.as_cast::<Collection<'_>>(&list)?;
             for &[left, top, right, bottom] in rects {
-                let rect = env.new_object(
-                    jni_str!("android/graphics/Rect"),
-                    jni_sig!("(IIII)V"),
-                    &[
-                        JValue::Int(left),
-                        JValue::Int(top),
-                        JValue::Int(right),
-                        JValue::Int(bottom),
-                    ],
-                )?;
-                env.call_method(
-                    &list,
-                    jni_str!("add"),
-                    jni_sig!("(Ljava/lang/Object;)Z"),
-                    &[JValue::Object(&rect)],
-                )?;
+                let rect = Rect::new(env, left, top, right, bottom)?;
+                collection.add(env, &rect)?;
             }
-            env.call_method(
-                &decor,
-                jni_str!("setSystemGestureExclusionRects"),
-                jni_sig!("(Ljava/util/List;)V"),
-                &[JValue::Object(&list)],
-            )?;
+            let list = env.as_cast::<JList<'_>>(&list)?;
+            env.as_cast::<ViewApi29<'_>>(&decor)?
+                .set_system_gesture_exclusion_rects(env, &list)?;
             Ok(())
         })
     }
@@ -1557,8 +1456,9 @@ pub(crate) mod system_chrome {
     //! `SYSTEM_UI_FLAG_LIGHT_STATUS_BAR` visibility flag, which the floor (API 23)
     //! has. View calls run on the Java main thread, in submission order.
 
+    use crate::android_sdk::android::app::Activity;
+    use crate::android_sdk::android::view::{View, Window, WindowApi30};
     use android_activity::AndroidApp;
-    use jni::{JValue, jni_sig, jni_str};
 
     use flui_platform::{PlatformSystemChrome, SystemUiOverlayStyle};
 
@@ -1587,8 +1487,8 @@ pub(crate) mod system_chrome {
     impl crate::host::Chrome<crate::owner::android::ActivityRef> for AndroidSystemChrome {
         fn for_window(
             window: &crate::owner::android::ActivityRef,
-        ) -> std::sync::Arc<dyn PlatformSystemChrome> {
-            std::sync::Arc::new(Self {
+        ) -> std::rc::Rc<dyn PlatformSystemChrome> {
+            std::rc::Rc::new(Self {
                 app: window.app.clone(),
                 api: window.api,
             })
@@ -1619,68 +1519,34 @@ pub(crate) mod system_chrome {
         dark_icons: bool,
     ) -> Result<(), flui_platform::PreferenceQueryError> {
         crate::owner::android::activity::with_activity(app, |env, activity| {
-            let window = env
-                .call_method(
-                    activity,
-                    jni_str!("getWindow"),
-                    jni_sig!("()Landroid/view/Window;"),
-                    &[],
-                )?
-                .l()?;
+            let window = env.as_cast::<Activity<'_>>(activity)?.get_window(env)?;
             if api.since::<InsetsController>().is_some() {
                 let controller = env
-                    .call_method(
-                        &window,
-                        jni_str!("getInsetsController"),
-                        jni_sig!("()Landroid/view/WindowInsetsController;"),
-                        &[],
-                    )?
-                    .l()?;
+                    .as_cast::<WindowApi30<'_>>(&window)?
+                    .get_insets_controller(env)?;
                 if !controller.is_null() {
                     let appearance = if dark_icons {
                         APPEARANCE_LIGHT_STATUS_BARS
                     } else {
                         0
                     };
-                    env.call_method(
-                        &controller,
-                        jni_str!("setSystemBarsAppearance"),
-                        jni_sig!("(II)V"),
-                        &[
-                            JValue::Int(appearance),
-                            JValue::Int(APPEARANCE_LIGHT_STATUS_BARS),
-                        ],
+                    controller.set_system_bars_appearance(
+                        env,
+                        appearance,
+                        APPEARANCE_LIGHT_STATUS_BARS,
                     )?;
                     return Ok(());
                 }
             }
-            let decor = env
-                .call_method(
-                    &window,
-                    jni_str!("getDecorView"),
-                    jni_sig!("()Landroid/view/View;"),
-                    &[],
-                )?
-                .l()?;
-            let flags = env
-                .call_method(
-                    &decor,
-                    jni_str!("getSystemUiVisibility"),
-                    jni_sig!("()I"),
-                    &[],
-                )?
-                .i()?;
+            let decor = env.as_cast::<Window<'_>>(&window)?.get_decor_view(env)?;
+            let decor = env.as_cast::<View<'_>>(&decor)?;
+            let flags = decor.get_system_ui_visibility(env)?;
             let flags = if dark_icons {
                 flags | SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
             } else {
                 flags & !SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
             };
-            env.call_method(
-                &decor,
-                jni_str!("setSystemUiVisibility"),
-                jni_sig!("(I)V"),
-                &[JValue::Int(flags)],
-            )?;
+            decor.set_system_ui_visibility(env, flags)?;
             Ok(())
         })
     }

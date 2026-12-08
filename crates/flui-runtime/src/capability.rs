@@ -24,6 +24,7 @@ use std::{
 
 use crossbeam_channel::{Receiver, SendError, Sender, unbounded};
 use flui_foundation::panic::FirstPanic;
+use flui_foundation::sync::CrossThreadMutex;
 use flui_platform::{
     PlatformWindow, Unsupported, UnsupportedReason,
     capability::{
@@ -33,7 +34,6 @@ use flui_platform::{
     },
 };
 use flui_view::__runtime::CapabilitySource;
-use parking_lot::Mutex;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 mod built_ins;
@@ -265,13 +265,13 @@ pub(crate) struct OwnerJobs {
     locals: flui_platform::capability::RuntimeLocals,
 }
 
-type Admission = Arc<Mutex<Option<Sender<OwnerJob>>>>;
+type Admission = Arc<CrossThreadMutex<Option<Sender<OwnerJob>>>>;
 
 impl OwnerJobs {
     /// A queue whose poster wakes the owner through `wake` after each post.
     pub(crate) fn new(wake: impl Fn() + Send + Sync + 'static) -> Self {
         let (tx, rx): (Sender<OwnerJob>, _) = unbounded();
-        let admission: Admission = Arc::new(Mutex::new(Some(tx)));
+        let admission: Admission = Arc::new(CrossThreadMutex::new(Some(tx)));
         let sink = Arc::clone(&admission);
         let poster = OwnerPoster::new(move |job| {
             // A refused job is dropped after the lock is released: its

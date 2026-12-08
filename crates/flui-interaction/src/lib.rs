@@ -102,8 +102,6 @@
 )]
 // Public items keep their contract documentation at the API boundary.
 #![deny(missing_docs)]
-// Id-keyed tables hash with `rustc_hash` (`clippy.toml`, `disallowed-types`).
-#![warn(clippy::disallowed_types)]
 
 // Layer 0: values and identities.
 pub mod events;
@@ -140,31 +138,36 @@ pub mod testing;
 // Static Assertions: Send + Sync (data-plane only)
 // ============================================================================
 
-/// Compile-time assertions that identity/data types remain Send + Sync.
-///
-/// Gesture arenas, recognizers, and focus ownership are intentionally
-/// owner-local under ADR-0027; executable gesture callbacks must not regain a
-/// thread-safe bound through these assertions.
+/// Compile-time assertions that value IDs stay `Send + Sync` while owner-local
+/// lane tickets, probes and resamplers stay `!Send + !Sync`.
 #[cfg(test)]
 mod static_assertions {
     use crate::ids::{FocusNodeId, PointerId};
     use crate::pointer::{
-        LocalPayloadTarget, PathClipTarget, ScrollTarget, ShaderMaskTarget, SmartZoomTarget,
+        InteractionDispatchHandle, LocalPayloadTarget, MouseRegionTarget, PanZoomTarget,
+        PathClipTarget, PointerEventResampler, PointerTarget, PressProbe, ResolvedRouteToken,
+        ScrollTarget, ShaderMaskTarget, SmartZoomTarget,
     };
+    use ::static_assertions::assert_not_impl_any;
 
-    // Helper trait for static assertions
     #[expect(
         dead_code,
         reason = "the trait is only a compile-time bound checked by the impls below"
     )]
     trait AssertSendSync: Send + Sync {}
 
-    // IDs should be Send + Sync (they are Copy)
     impl AssertSendSync for PointerId {}
     impl AssertSendSync for FocusNodeId {}
-    impl AssertSendSync for ScrollTarget {}
-    impl AssertSendSync for SmartZoomTarget {}
-    impl AssertSendSync for PathClipTarget {}
-    impl AssertSendSync for ShaderMaskTarget {}
-    impl AssertSendSync for LocalPayloadTarget {}
+    assert_not_impl_any!(InteractionDispatchHandle: Send, Sync);
+    assert_not_impl_any!(PressProbe: Send, Sync);
+    assert_not_impl_any!(PointerTarget: Send, Sync);
+    assert_not_impl_any!(MouseRegionTarget: Send, Sync);
+    assert_not_impl_any!(ScrollTarget: Send, Sync);
+    assert_not_impl_any!(PanZoomTarget: Send, Sync);
+    assert_not_impl_any!(SmartZoomTarget: Send, Sync);
+    assert_not_impl_any!(PathClipTarget: Send, Sync);
+    assert_not_impl_any!(ShaderMaskTarget: Send, Sync);
+    assert_not_impl_any!(LocalPayloadTarget: Send, Sync);
+    assert_not_impl_any!(ResolvedRouteToken: Send, Sync);
+    assert_not_impl_any!(PointerEventResampler: Send, Sync);
 }

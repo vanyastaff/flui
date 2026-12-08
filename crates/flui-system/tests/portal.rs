@@ -2,7 +2,7 @@
 //! stand-in desktop portal served on a private bus, and its answers come
 //! back through the `Request` objects as the real portal sends them.
 
-use parking_lot::Mutex;
+use flui_foundation::sync::CrossThreadMutex;
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
 use std::io::{BufRead, BufReader};
@@ -147,28 +147,28 @@ pub(crate) type Results = HashMap<String, OwnedVariant>;
 /// What the stand-in received and how it answers.
 #[derive(Default)]
 pub(crate) struct Script {
-    calls: Mutex<Vec<Call>>,
+    calls: CrossThreadMutex<Vec<Call>>,
     /// The version each interface reports, by its last name; the newest the
     /// stand-in knows when unset.
-    versions: Mutex<HashMap<&'static str, u32>>,
+    versions: CrossThreadMutex<HashMap<&'static str, u32>>,
     /// The sessions a caller closed, oldest first.
-    sessions_closed: Mutex<Vec<String>>,
+    sessions_closed: CrossThreadMutex<Vec<String>>,
     /// The sessions the portal made, oldest first.
-    sessions: Mutex<Vec<String>>,
+    sessions: CrossThreadMutex<Vec<String>>,
     /// The triggers `BindShortcuts` answers each shortcut with.
-    triggers: Mutex<HashMap<String, String>>,
+    triggers: CrossThreadMutex<HashMap<String, String>>,
     /// The next `Request` answers, oldest first; `(0, {})` when none.
-    responses: Mutex<VecDeque<(u32, Results)>>,
+    responses: CrossThreadMutex<VecDeque<(u32, Results)>>,
     /// What `TrashFile` answers.
-    trashed: Mutex<u32>,
+    trashed: CrossThreadMutex<u32>,
     /// The options each dialog was asked with, by name.
-    dialog_options: Mutex<Vec<Results>>,
+    dialog_options: CrossThreadMutex<Vec<Results>>,
     /// Whether requests are held unanswered instead of answered.
     holding: AtomicBool,
     /// The held requests: the caller's unique name and the `Request` path.
-    held: Mutex<Vec<(String, String)>>,
+    held: CrossThreadMutex<Vec<(String, String)>>,
     /// The `Request` paths a caller closed, oldest first.
-    closed: Mutex<Vec<String>>,
+    closed: CrossThreadMutex<Vec<String>>,
 }
 
 /// A held request's `org.freedesktop.portal.Request` object, which records

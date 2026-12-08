@@ -244,8 +244,8 @@ impl Tsf {
 /// ADR-0135), on the window's own thread only.
 #[cfg(windows)]
 impl crate::host::Text<WindowRef> for Tsf {
-    fn for_window(window: &WindowRef) -> std::sync::Arc<dyn crate::text::TextInput> {
-        std::sync::Arc::new(TsfHandle(*window))
+    fn for_window(window: &WindowRef) -> Rc<dyn crate::text::TextInput> {
+        Rc::new(TsfHandle(*window))
     }
 }
 
@@ -265,13 +265,8 @@ struct TsfHandle(WindowRef);
 #[cfg(windows)]
 impl crate::text::TextInput for TsfHandle {
     /// The window's text-store host: its TSF connection, read on the thread
-    /// that created the window (any other gets `None`); `None` when TSF did
-    /// not activate for it, or once it closed.
-    ///
-    /// The handle reaches the hook through the class of the thread it is read
-    /// on rather than holding it: a text input is `Send + Sync`, and the hook
-    /// is an `Rc` of the owner thread. The lookup is the thread rule itself,
-    /// since a thread that holds no class finds no connection.
+    /// that created the window; `None` when TSF did not activate for it, or
+    /// once it closed.
     fn window_text_input(&self) -> Option<crate::text::WindowTextInput> {
         let host = crate::owner::windows::window_texts()?.store_host(self.0)?;
         Some(crate::text::WindowTextInput::Store(host))

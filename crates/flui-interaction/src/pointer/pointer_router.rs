@@ -84,10 +84,9 @@ impl RouteRegistration {
 ///
 /// # Thread affinity
 ///
-/// `PointerRouter` is owner-local under ADR-0027. It deliberately stores
-/// executable callbacks in `Rc`/`RefCell` rather than thread-safe shared
-/// storage; render hit-test data stays on the separate `Send + Sync` data
-/// plane.
+/// `PointerRouter` is owner-local under ADR-0027 and ADR-0323: it stores
+/// executable callbacks and route registrations in `Rc`/`RefCell` on the owner
+/// thread, alongside the owner-local hit-test path and lane tickets.
 ///
 /// The module example demonstrates delivery and
 /// removal through the same public router.

@@ -2,7 +2,8 @@
 //! ownership and the recovery that keeps the first failure of a close.
 
 use std::cell::Cell;
-use std::sync::{Arc, Weak};
+use std::rc::Weak;
+use std::sync::Arc;
 
 use flui_foundation::panic::FirstPanic;
 use flui_platform::{Cursor, CursorIcon};

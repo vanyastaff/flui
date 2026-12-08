@@ -659,13 +659,11 @@ impl BackendUnderTest for X11Window {
         heard.into_iter()
     }
 
-    fn haptics(&mut self) -> Option<std::sync::Arc<dyn flui_platform::haptics::PlatformHaptics>> {
+    fn haptics(&mut self) -> Option<Rc<dyn flui_platform::haptics::PlatformHaptics>> {
         self.fixture.window.haptics()
     }
 
-    fn drag_source(
-        &mut self,
-    ) -> Option<std::sync::Arc<dyn flui_platform::transfer::drag::PlatformDragSource>> {
+    fn drag_source(&mut self) -> Option<Rc<dyn flui_platform::transfer::drag::PlatformDragSource>> {
         self.fixture.window.drag_source()
     }
 

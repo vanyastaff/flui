@@ -5,7 +5,7 @@
 //! evaluate it over what the backend declares, so a backend that claims a drag source it lacks,
 //! or starts its sessions at another moment than it declares, fails.
 
-use std::sync::Arc;
+use std::rc::Rc;
 
 use flui_platform::Availability;
 use flui_platform::transfer::data::TransferActions;
@@ -20,7 +20,7 @@ use super::{BackendUnderTest, RowFailure, RowOutcome};
 const OUTSIDE: AllowedActions = AllowedActions::new(TransferActions::MOVE, TransferActions::COPY);
 const WITHIN: AllowedActions = AllowedActions::within(TransferActions::MOVE);
 
-fn source<B: BackendUnderTest>(backend: &mut B) -> Result<Arc<dyn PlatformDragSource>, Outcome> {
+fn source<B: BackendUnderTest>(backend: &mut B) -> Result<Rc<dyn PlatformDragSource>, Outcome> {
     backend.drag_source().ok_or(Ok(RowOutcome::NotApplicable(
         "the backend starts no OS drag session",
     )))

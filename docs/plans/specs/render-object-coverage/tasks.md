@@ -106,16 +106,16 @@
 | RC30 | Native views, broken into tasks when RC29 is accepted | R17 | set by RC29 | RC29 | yes | not started |
 | RC31 | The sliver per-child transform seam: the hook, the hit-test transform, a twice-painted child walked once | R15, R25 | `flui-rendering` | RC26 | yes | not started |
 | RC32 | Tap regions, accessibility activations: one production door, a class for every action, classification by ancestry, the consuming stop and its typed outcome | R12 | `flui-protocol`, `flui-view`, `flui-runtime`, `flui-testing`, `flui-widgets` (tests) | RC15 | | not started |
-| RC33 | `AnchoredPlacement`; the popup menu and the selection toolbar move onto it | R23 | `flui-widgets` | — | | not started |
+| RC33 | `AnchoredPlacement`; the popup menu and the selection toolbar move onto it | R23 | `flui-widgets` | none | | done |
 | RC34 | `RenderFirstThatFits`, `FirstThatFits` | R24 | `flui-objects`, `flui-widgets` | RC43 | | done |
 | RC35 | The leading-run rule; `RenderWrap` with `max_runs`, an indicator and a keyed reserve; a stateful `Wrap` that relabels it on the split's wake | R22 | `flui-objects`, `flui-widgets` | RC43 | | done |
-| RC36 | The `tracks` module; `TableColumnWidth` becomes `TrackSize` in every crate and package; `RenderTable` moves onto it | R21 | `flui-objects`, `flui-widgets`, `flui-sdk`, `flui-material` | — | | not started |
+| RC36 | The `tracks` module; `TableColumnWidth` becomes `TrackSize` in every crate and package; `RenderTable` moves onto it | R21 | `flui-objects`, `flui-widgets`, `flui-sdk`, `flui-material` | none | | done |
 | RC37 | `GeometryObserver`, a leader watch around its child | R19 | `flui-widgets` | none | | done |
 | RC44 | `LeaderGeometry` reports the leader chain's transform and clip; `VisibilityObserver` with thresholds and a margin | R19 | `flui-rendering`, `flui-layer`, `flui-widgets` | RC37 | yes | not started |
-| RC38 | Sticky rows in `RenderSliverList` and `RenderSliverVariedExtentList`; the lazy element's one set kept outside the band | R20 | `flui-objects`, `flui-view`, `flui-widgets` | RC8, RC43 | | not started |
+| RC38 | Sticky rows in `RenderSliverList` and `RenderSliverVariedExtentList`; the lazy element's one set kept outside the band | R20 | `flui-objects`, `flui-view`, `flui-widgets` | RC8, RC43 | | done |
 | RC39 | `ItemEffect` on the four lazy slivers | R25 | `flui-objects`, `flui-view`, `flui-widgets` | RC31, RC38 | | not started |
 | RC40 | The group layer, the blend mode on `PaintOpacity`, `RenderBlendGroup`, `RenderMask`, `BlendGroup`, `Mask` | R26 | `flui-layer`, `flui-engine`, `flui-rendering`, `flui-objects`, `flui-widgets` | RC16, RC17 | yes | not started |
-| RC41 | `RenderGrid`, `GridParentData`, `Grid`, `GridCell` | R21 | `flui-objects`, `flui-widgets` | RC36, RC1, RC0 | | not started |
+| RC41 | `RenderGrid`, `GridParentData`, `Grid`, `GridCell` | R21 | `flui-objects`, `flui-widgets` | RC36, RC1, RC0 | | done |
 | RC42 | `Virtualizer::splice`, which returns the anchor it moved with its correction, and `extent_of`; the module documentation states what the code does | R5, R6 | `flui-rendering` | none | defect fix | done |
 
 "Defect fix" in the Gated column: the task edits a frozen crate and the freeze admits it as a
@@ -224,7 +224,7 @@ The cheapest tasks are RC2, RC6, RC7 and RC33, then RC4 and RC34; RC5 and RC37 a
   `system_gesture_exclusion.rs`, sized so the stack's clip keeps every region; in
   `flui-rendering`, the `docs/TESTING.md` section on reading an overflow answer, the
   overflow-gated clips of `ARCHITECTURE.md` (the paint-scope producers and the deferred
-  producers' row), and two stale comments in `src/testing/harness.rs` and `src/testing/mod.rs`,
+  producers' row), and two stale comments in `src/testing/harness.rs` and `src/testing.rs`,
   which change no code there.
 - **Tests:** R2's rows for the seven overflow objects, as named there, among them
   `harness_overflow_clip_publishes_what_a_clip_rect_publishes`; the shared row and the
@@ -413,12 +413,12 @@ The cheapest tasks are RC2, RC6, RC7 and RC33, then RC4 and RC34; RC5 and RC37 a
   inserted, anchor) -> Result<SplicedAnchor, SpliceOutOfRangeError>` in O(log n) plus the runs
   removed, with the caller's anchor moved with its item and returned with the change of that
   item's offset; `Virtualizer::extent_of(index) -> Option<ItemExtent>`; the module
-  documentation of `virtualization/mod.rs` corrected where it says a mid-list insert or delete
+  documentation of `virtualization.rs` corrected where it says a mid-list insert or delete
   goes through `set_count`. ADR-0003 decided both the edit and the public `ItemExtent`; the
   code and the document disagree with it, which is why the freeze admits the change
   ("Decisions for the owner", 12 and 13). If the owner declines 13, `extent_of` is dropped
   here and RC8 keeps its resident band's answers itself.
-- **Frozen-crate files:** `crates/flui-rendering/src/virtualization/mod.rs`, `sumtree.rs`.
+- **Frozen-crate files:** `crates/flui-rendering/src/virtualization.rs`, `virtualization/sumtree.rs`.
 - **Owns:** those and their tests (`src/virtualization/tests.rs`, and the new
   `tests/virtualizer.rs` with its line in `tests/main.rs`); the other statements of the rule
   the splice changes: `crates/flui-rendering/benches/virtualizer.rs`,
@@ -944,11 +944,12 @@ The cheapest tasks are RC2, RC6, RC7 and RC33, then RC4 and RC34; RC5 and RC37 a
 ### RC33. Anchored placement
 
 - **What:** W23. `AnchoredPlacement`, `PlacementSide`, `NoFit`, `Placed`, `PlacementMemory`,
-  `PlacementArea::of`, the one layout delegate over them. `MenuPlacement` and the selection
-  toolbar's `ToolbarLayout` are deleted; the popup menu configures the delegate with
+  `PlacementArea::of`, the one layout delegate over them. The popup menu's and the selection
+  toolbar's own delegates are deleted; the popup menu configures the delegate with
   `NoFit::Overlap` and the selection toolbar with its over-and-under order, each holding a
   `PlacementMemory` in its state.
-- **Owns:** `crates/flui-widgets/src/overlay/placement.rs` (new) and its test module; the
+- **Owns:** `crates/flui-widgets/src/overlay/placement.rs` (new) and
+  `crates/flui-widgets/tests/anchored_placement.rs` (new); the
   placement code of `crates/flui-widgets/src/popup_menu.rs` and
   `crates/flui-widgets/src/text/selection_menu/toolbar.rs`.
 - **Tests:** `a_placement_takes_its_preferred_side_when_it_fits`,
@@ -958,9 +959,14 @@ The cheapest tasks are RC2, RC6, RC7 and RC33, then RC4 and RC34; RC5 and RC37 a
   `a_placement_of_a_child_larger_than_the_area_is_finite`,
   `a_placement_that_shrinks_fits_on_its_roomiest_side`,
   `a_placement_that_overlaps_reports_that_it_covers_its_anchor`,
-  `a_placement_stays_above_the_keyboard`; the popup menu's and the selection toolbar's
-  placement tests unchanged. `rg 'MenuPlacement'` finds nothing in the repository, and
-  `rg 'ToolbarLayout' crates/` finds nothing; `packages/flui-cupertino/src/
+  `a_placement_stays_above_the_keyboard`; through the widgets,
+  `the_menu_keeps_clear_of_the_safe_area_and_overlaps_on_the_roomier_side`,
+  `the_menu_keeps_its_side_until_its_preferred_side_has_room_to_spare`,
+  `the_menu_keeps_its_side_across_the_rebuilds_a_keyboard_causes`,
+  `the_toolbar_centres_over_the_selection_and_keeps_clear_of_the_safe_area` and
+  `the_toolbar_goes_back_over_the_selection_once_it_has_room_to_spare`; the popup menu's and
+  the selection toolbar's earlier placement tests unchanged. A search for the menu's old delegate finds nothing in the repository,
+  and `rg 'ToolbarLayout' crates/` finds nothing; `packages/flui-cupertino/src/
   navigation_toolbar.rs` keeps its own type of that name, which is another concept.
 - **Checks:** clippy and nextest for `flui-widgets`; clippy and nextest for
   `packages/flui-material` and `packages/flui-cupertino` (users of the menu and the toolbar).
@@ -1025,16 +1031,16 @@ The cheapest tasks are RC2, RC6, RC7 and RC33, then RC4 and RC34; RC5 and RC37 a
   the data table's tests green under the new name; the mutation run over `resolve` is caught
   by them, or the task adds the row that catches it. `rg 'TableColumnWidth'` across `crates/`,
   `packages/`, `docs/`, `changelog.d/` and each `ARCHITECTURE.md` finds it only in this spec,
-  in the task's own fragment and in released entries of `CHANGELOG.md`.
+  in the task's own fragment, in the "formerly" note of `changelog.d/widgets-one-path.md` and
+  in released entries of `CHANGELOG.md`.
 - **Checks:** clippy and nextest for `flui-objects`, `flui-widgets`, `flui-sdk`,
   `packages/flui-material`, and the facade's own tests.
 - **Depends:** — **Size:** M
 
 ### RC41. Grid
 
-- **What:** W21. `RenderGrid`, `GridParentData`, `Grid`, `GridCell`. The first step defines the
-  parent-data type in `flui-objects` and mounts one child ([design.md](design.md),
-  "Unverified"); if that cannot work the task stops and is marked gated here.
+- **What:** W21. `RenderGrid`, `GridParentData`, `Grid`, `GridCell`. `GridParentData` is defined in
+  `flui-objects`, beside the grid.
 - **Owns:** `crates/flui-objects/src/layout/grid.rs` (new),
   `crates/flui-objects/tests/harness/grid.rs` (new),
   `crates/flui-widgets/src/layout/grid.rs` (new) and its test module.
@@ -1087,11 +1093,13 @@ The cheapest tasks are RC2, RC6, RC7 and RC33, then RC4 and RC34; RC5 and RC37 a
 - **What:** W20. `StickyRows`, `sliver/sticky_rows.rs`, the mode on `RenderSliverList` and
   `RenderSliverVariedExtentList`, `.sticky_rows(..)` on their widgets and on `ListView`.
   `LazyMultiBoxRender::kept_outside_band`. The lazy element's manager forms one kept set
-  per service pass, from the held children and that index, resolved to resident elements
-  before the reconcile, and its reconcile, its eviction and its build admission read it. The
-  function that builds a lazy sliver's pass in one order and commits once
-  (`sliver/band_parts.rs`) is built here with its band, pinned and sticky steps; the pinned
-  step leaves out the index the sticky rule takes.
+  per service pass before the reconcile, from the held children and that index, resolved to
+  resident elements; its reconcile and its build admission read it, and its eviction reads its
+  kept index and resolves the holds again after the reconcile. The function that builds a lazy
+  sliver's pass in one order and commits once (`sliver/band_parts.rs`) is built here with its
+  band, pinned and sticky steps: the pinned step leaves out the index the sticky rule takes, a
+  stuck header inside the band is laid out by the walk and only moved and shown by the sticky
+  step, and one outside the band is laid out by the sticky step.
 - **Owns:** `crates/flui-objects/src/sliver/sticky_rows.rs`, `band_parts.rs` (new),
   `sliver_list.rs`, `sliver_varied_extent_list.rs` (after RC8), `virtualized_band.rs`;
   `crates/flui-objects/tests/harness/sticky_rows.rs` (new);
@@ -3485,6 +3493,176 @@ gallery page, its place in `examples/gallery/src/pages/widgets/layout/mod.rs` an
 the stale record of `crates/flui-rendering/ARCHITECTURE.md`, and the notification transport
 entry's "Who it hurts"), and R19, W19 and the "Unverified" leader bullet of this spec.
 
+### RC38
+
+Built: `StickyRows` and `StickyRowsError` (`crates/flui-objects/src/sliver/sticky_rows.rs`):
+the header indices, strictly rising (`try_new`), `header_of` and `header_after` by binary
+search, so finding the header for an offset is a virtualizer query and an `O(log n)` search in
+the headers. `band_parts.rs` lays a lazy sliver's pass out in one order and commits once: the
+band's placed children (the list hands them over without the stuck header), then the pinned
+residents outside the band (`PinnedChildren::lay_out`, whose place callback answers `None` for
+the index the sticky rule takes), then the stuck header, settled outside the band through
+`BandExtents::settle` (`virtualized_band.rs`, now `pub(super)`), placed by `child_paint_offset`
+at the leading edge or pushed off by the next header, and shown last, so it paints over the rows
+and is hit first. `RenderSliverList` and `RenderSliverVariedExtentList` take the mode
+(`set_sticky_rows`), report the header's extent as `max_scroll_obstruction_extent`, add what a
+header first measured or asked by the sticky step moves to their scroll-offset correction, and
+name the header in `kept_outside_band` while its row is outside the band; the varied-extent list
+also answers `reveal_offset`, a row's offset less its stuck header's extent, which the focusable
+list's `row_offset` reads (`crates/flui-widgets/src/scroll/list_focus.rs`). `flui-view`:
+`LazyMultiBoxRender::kept_outside_band`, `ListConfig::sticky_rows` (`ListConfig` is `Clone`, no
+longer `Copy`), `VariedExtentConfig` as the varied-extent list's configuration, and
+`.sticky_rows(..)` on `element::SliverList` (through `ListConfig::sticky_rows`) and
+`element::SliverVariedExtentList`. The manager forms one `KeptOutsideBand` per service pass
+(`sparse_children.rs`) from the held children and the kept index, before the reconcile; the
+reconcile's carry-over and its mount, and the build admission, read it, and `retain_band` reads
+its kept index and resolves the holds again after the reconcile. `flui-widgets`:
+`.sticky_rows(..)` on `SliverList`, `SliverVariedExtentList` and `ListView` (the lazy forms),
+`StickyRows` and `StickyRowsError` exported. The paragraph "A lazy element keeps one set of
+children outside its band" of `crates/flui-view/ARCHITECTURE.md` states the set.
+
+Decisions the spec left open, taken here:
+
+- The kept set is resolved before the reconcile, as the task states, and also keeps whichever
+  resident stands at the kept index: the kept index comes from the last layout, and a layout
+  that ran after a keyed row was inserted above the header names the header's new index while
+  its element still stands at the old one, so a set of elements alone evicted the header and
+  mounted it again (`a_stuck_header_keeps_its_state_when_a_row_is_inserted_above_it` failed so
+  before the change).
+- The holds are resolved twice in a pass: before the reconcile for its carry-over, and again by
+  the band eviction, since the reconcile's updates run `did_update_view`, which may take or drop
+  a hold. ADR-0056 and the keep-alive documents ("resolved when eviction asks") stay as written.
+- The reconcile mounts a view built for the kept index that claims no resident (a stuck header
+  whose view type changed), as it mounts one in the band; any other unclaimed view outside the
+  band is dropped.
+- The stuck header is not one of ADR-0265's pinned children: a header that is both held and
+  stuck is shown by the sticky step alone and announced by no other, as ADR-0265 §2 states. The
+  pinned step leaving it out is an economy, stated in `band_parts.rs`'s module documentation:
+  the sticky step's layout under the same constraints is answered from the pipeline's cache and
+  its place and its showing come last, so the pinned step's layout of it changes nothing a reader
+  sees (the survivor below).
+- Only a focusable `ListView::varied_extent` list reaches a row below its stuck header. The
+  semantics scroll into view, the focus reveal scope and the measured list's reach count no
+  sliver's own obstruction; `docs/gaps.md` records it ("A reveal inside a list lands a row behind
+  its stuck header"), and R20 links it.
+- A `ListView::new` list (fixed extent, static children) takes the mode and does not honour it,
+  as its documentation says; the fixed-extent list is outside R20.
+- `GrowthDirection::Reverse` is not run: no harness kit here builds a reversed sliver cheaply.
+- Pitfalls: three flutter/flutter issues found by search, titles only, are in R20.
+
+Tests: harness rows (`crates/flui-objects/tests/harness/sticky_rows.rs`, `family_sticky_rows`,
+each over the measured and the authored list):
+`harness_sticky_row_stays_at_the_leading_edge_within_its_section` (header 0 drawn once at each
+offset, inside the band and past it),
+`harness_sticky_row_is_pushed_off_by_the_next_header`,
+`harness_sticky_row_is_hit_before_the_row_it_covers`,
+`harness_sticky_row_reports_its_extent_as_obstruction` (the viewport's sum; none with the leading
+edge at the list's end or past it; `reveal_offset`; a fresh mount past the band whose header,
+10 px longer than it was taken for, leaves the viewport's offset 10 px past the same list's
+without sticky rows, the authored list at a count above its eager limit),
+`harness_sticky_row_works_in_all_four_axis_directions`,
+`harness_sticky_row_sticks_below_a_pinned_sliver_before_the_list` (an overlap of 30 px: header 0
+sticks at its end, and header 100 sticks where the list's own offset would still stick header 0),
+`harness_sticky_row_sticks_nothing_in_a_list_the_viewport_has_not_reached` (behind a filler 100
+px and 900 px longer than the viewport at scroll 0: no obstruction, no header drawn, no kept
+index), `harness_sticky_row_ignores_a_header_past_the_item_count` (headers at 0, 100 and five
+times the count: header 100 sticks to the list's end, no panic),
+`harness_the_list_without_sticky_rows_paints_and_hits_as_before`,
+`harness_a_stuck_header_that_is_also_pinned_is_shown_at_the_sticky_offset` (a counting child laid
+out once, at the sticky rule's offset, hit). Widget tests (`crates/flui-widgets/tests/sticky_rows.rs`
+in `widgets_it`): `a_sticky_header_far_above_the_band_stays_built_and_painted` (on both lists, a
+section of a thousand rows scrolled to its end: built, drawn, pressed, the row under it takes no
+hit), `changing_the_sticky_rows_sticks_the_new_header` (on both lists: new rows stick header 400
+and release header 0, no rows stick none),
+`a_sticky_header_that_is_no_longer_current_is_released` (disposed once),
+`a_focused_sticky_header_is_painted_and_hit`,
+`a_stuck_header_outside_the_band_rebuilds_when_its_data_changes` (keyless rows, renamed),
+`a_stuck_header_whose_view_type_changes_is_replaced_in_one_pass` (shown in the rebuild's frame,
+the builder asked once for it), `a_stuck_header_keeps_its_state_when_a_row_is_inserted_above_it`
+(keyed rows, `find_index_by_key`, mounted once),
+`a_hold_taken_in_an_update_keeps_a_row_the_band_leaves` (a keyed row that holds in
+`did_update_view` in the frame of a jump that leaves it, not disposed),
+`revealing_a_row_stops_below_the_sticky_header` (Page Down to an unbuilt row of a focusable
+varied-extent list), `a_sticky_header_is_read_before_its_sections_rows`,
+`a_list_of_ten_thousand_sections_builds_only_its_window` (sections of forty rows, so the header
+is the kept index: the builder asked only near the window and for the header, and the elements
+those of the list without sticky rows mounted at that offset plus one row's). Unit tests in
+`sticky_rows.rs`: `try_new_refuses_an_index_that_is_not_above_the_one_before`,
+`a_row_belongs_to_the_last_header_at_or_before_it`. Element tests in `flui-view`
+(`sparse_children/reconcile_tests.rs`, `sparse_reconcile_containment_matrix`), each passing a
+kept set that names something: `the_kept_index_is_rebuilt_not_carried_over` (the builder asked
+for the kept keyless resident and not its carried-over neighbour),
+`the_kept_index_is_mounted_outside_the_band` (a view of another type replaces the resident at
+the kept index outside the band), `the_band_eviction_spares_a_child_held_after_the_kept_set_formed`
+(a host that is a lazy list, a hold taken between the kept set and `retain_band`). The gallery
+page of `SliverVariedExtentList` gains a story of sticky sections.
+
+Checks:
+`cargo fmt --all`; `cargo clippy -p flui-objects -p flui-view -p flui-widgets -p
+flui-gallery --all-targets -- -D warnings`: clean. `cargo test -p flui-objects`: 18 unit, 66
+`render_object_harness` (1 ignored; `family_sticky_rows` runs ten rows), 2 more and 20 doc
+tests passed. `cargo test -p flui-view`: 40 unit (`sparse_reconcile_containment_matrix` runs
+six rows), 1 `error_view_recovery`, 8 perf, 114 `main`, 16 more and 25 doc tests (53 ignored)
+passed. `cargo test -p flui-widgets`: 37 unit, 2 `image`, 1 `nested_scroll_ui`, 31 perf, 1
+routable, 388 `widgets_it`, 76 and 3 doc tests passed, after the merge of `main`. `cargo test -p
+flui-gallery`: 22 `gallery_it` passed, `every_catalog_export_is_shown_or_classified` and
+`every_page_opens_at_its_route_and_settles` among them. `tools/prose-check.sh` against the merge
+base prints nothing. Heli, nextest and cargo-gamma were not used in this session;
+`tools/preflight.sh --no-mutants`, over the branch and `--since fad2c7ce` (the merge of `main`
+over 57c057ea, which `--since 57c057ea` refuses), lists no removed name still named and no
+edited expectation; it ran without the mutation run, so the
+mutations below were made by hand.
+
+Mutations, made by hand. On the widget module: the kept index never passed to the manager,
+caught by five tests (far above, released, rebuild, keyed, read before); the measured list's
+`kept_outside_band` answering `None`, caught by eight; the varied-extent list's answering
+`None`, caught by the far-above and the changed-rows tests; either list's update not setting the
+sticky rows, caught by the changed-rows test (and the keyed test for the measured list); the
+focusable list reading `item_offset` instead of `reveal_offset`, caught by the reveal test; the
+kept set without the resident at the kept index, caught by the keyed test; a kept keyless
+resident carried over, caught by the rebuild test; the band eviction reading the holds resolved
+before the reconcile, caught by the hold test; the reconcile mounting only in-band views, caught
+by the type-change test; the render object never dropping its kept index, caught by the released
+and the keyed tests; the stuck header announced instead of shown, caught by the far-above and the
+focused tests; every resident kept, caught by the released and the ten-thousand tests. On the
+harness: the sticky step's settlement removed, caught by
+`harness_a_stuck_header_that_is_also_pinned_is_shown_at_the_sticky_offset`; the measured list's
+correction taken and dropped, and the authored list's `sticky_moves` not added, each caught by
+the obstruction row's offset assertion; the overlap left out of the leading edge, caught by the
+overlap row; the guard on a next header past the count removed, caught by the past-the-count row
+(the offset index asserts); the end test `>=` made `>`, caught by the obstruction row; the
+`remaining_paint_extent <= 0.0` clause of `StickyRows::stuck` removed, caught by
+`harness_sticky_row_sticks_nothing_in_a_list_the_viewport_has_not_reached` (the unreached list
+obstructs 20 px); the `placed.retain` that takes the stuck header out of the band step removed,
+in `sliver_list.rs` and in `sliver_varied_extent_list.rs` each, caught by the leading-edge row
+(header 0 drawn twice at scroll 0). On the element tests: the reconcile's carry-over not reading
+the kept set, caught by `the_kept_index_is_rebuilt_not_carried_over` and
+`the_kept_index_is_mounted_outside_the_band`; the reconcile mounting only in-band views, caught by
+`the_kept_index_is_mounted_outside_the_band`; `retain_band` reading the holds of the kept set
+instead of resolving them, caught by
+`the_band_eviction_spares_a_child_held_after_the_kept_set_formed`. The
+filter on the stuck header's index in `StickyRows::stuck` is equivalent: `header_of(first)` is at
+most `first`, below the count once the leading edge is inside the list. Survives: the pinned
+step's exclusion of the stuck index removed (`band_parts.rs`, the module documentation and the
+pinned step's comment). The pinned step then lays the header out and announces it, and the
+sticky step lays it out again under the same constraints, which the pipeline answers from its
+cache, places it and shows it; a slot both announced and shown publishes once, so nothing a test
+reads changes.
+
+Files outside the task's list: `crates/flui-objects/src/lib.rs` and `sliver/mod.rs` (exports),
+`crates/flui-objects/ARCHITECTURE.md` (the stuck header in the paragraph on the shown record),
+`sliver/sliver_tree/mod.rs` (a comment naming what the focusable list reads),
+`crates/flui-objects/tests/render_object_harness.rs` (the family and the coverage table),
+`crates/flui-view/src/element/mod.rs` (the export), `sparse_children/reconcile_tests.rs` (the
+kept set its calls take, and the three element tests),
+`crates/flui-widgets/src/scroll/list_focus.rs`, `scroll/mod.rs` and `lib.rs`,
+`crates/flui-widgets/tests/main.rs` and `sticky_rows.rs`, the gallery page and
+`examples/gallery/coverage.toml` (`StickyRows`, `StickyRowsError` under `support`),
+`changelog.d/render-coverage-sticky-rows.md`, `docs/gaps.md` (the reveal entry, and the tree
+sliver entry's name of what the focusable list reads), ADR-0265 (§2 and its confirmation name
+the stuck header as the sticky rule's, and a decision driver points there), and R20's bullets,
+acceptance list and pitfalls.
+
 ### RC13
 
 Built: six entries in "Mapping decisions" of `crates/flui-objects/ARCHITECTURE.md`, one for each
@@ -3553,3 +3731,482 @@ expectation; the mutation run was not made, since cargo-gamma is not installed.
 Files outside the task's list: `crates/flui-widgets/tests/contracts.rs` (the four rows of
 `nested_scroll_channel`) and `crates/flui-widgets/tests/collapsing_header.rs`, where the two
 header rows sit beside the screen they build on.
+
+### RC33
+
+Built: `crates/flui-widgets/src/overlay/placement.rs`, exported from the crate root:
+`PlacementSide`, `PlacementAlignment`, `NoFit`, `Placed` (`offset`, `side`, `covers_anchor`),
+`AnchoredPlacement` (`new`, `fallback`, `alignment`, `gap`, `margin`, `no_fit`; `limit`,
+`place`), `PlacementMemory`, `PlacementArea` (`of`) and the delegate `AnchoredLayout`. `limit`
+is the room of the roomiest listed side under `NoFit::Shrink` and the area less the margin under
+`NoFit::Overlap`; `place` keeps `current` while the child still fits there unless a side listed
+before it holds the child with `FLIP_BACK_SLACK` (16) to spare along its axis, else takes the
+first listed side with room, else the roomiest, then clamps into the area less the margin, a
+child larger than it standing at the area's start (the right in right-to-left text), and
+computes `covers_anchor` from the rectangles. `AnchoredLayout` limits the child to `limit`,
+reads the memory before `place` and writes the side after it, and leaves the memory out of
+`should_relayout`. `PlacementArea::of` depends on `view_padding` and `view_insets` of the
+nearest `MediaQuery` and takes `view_insets + padding()`. The popup menu's own delegate and the
+selection toolbar's `ToolbarLayout` are deleted: `MenuPanel` builds `AnchoredLayout` with below
+then above, a start alignment and `NoFit::Overlap`, its state holding the memory; the toolbar's
+look is built by a stateful `PlacedToolbar` whose state holds the memory, with above then below,
+gap and margin 8 and `NoFit::Overlap`.
+
+Decisions the spec left open, taken here:
+
+- `limit` and `place` take the reading direction, which the proposed signatures left out: the
+  room on `Start` is the left or the right of the anchor. The room of one side stays private, and
+  `Placed` has no `anchor_in_area`: no caller reads either.
+- The alignment along a side is `PlacementAlignment` (`Start`, `Center`, `End`). A start or end
+  alignment hangs from the anchor's other edge where the child would run past the area: that is
+  the menu's horizontal flip at a window edge, which its placement row
+  ("a click by the right edge flips left") pins and which a shift into the area alone would not
+  give.
+- The toolbar placed against two anchor points, the top of the start's line and the bottom of
+  the end's line, with a gap of 8 over and 32 under. Its anchor is now one rectangle between the
+  two points, reaching 24 further down for the handle under the end, with one gap of 8. A
+  toolbar is centred between the x of the selection's two ends rather than over its start, the
+  changelog's "Changed" line.
+- The remembered side is given back: a side listed before the current one takes the child back
+  once it has 16 to spare. The deleted toolbar delegate went back over the selection as soon as
+  it fitted; the menu, whose anchor does not move while it is open, changes only when its window
+  does.
+- A child with room on no side goes on the roomiest listed side, compared by the area of each
+  room, the earlier on a tie. The menu and the toolbar went to their second side before.
+- `covers_anchor` is computed: the child's rectangle overlaps the anchor's interior, a
+  zero-size anchor (the menu's pointer) included. A child with room on no side that ends in the
+  gap covers nothing and says so.
+- A dry baseline query of `RenderCustomSingleChildLayoutBox` calls `position_for_child` too,
+  which writes the memory; the delegate cannot tell it from a layout without a hook in the frozen
+  `flui-rendering`, so it is the `docs/gaps.md` entry "A dry baseline query of an anchored
+  placement writes the side it remembers".
+- `NoFit::Shrink` is the default of `AnchoredPlacement::new`, so a caller asks for a covered
+  anchor by name.
+- The tests are integration tests (`crates/flui-widgets/tests/anchored_placement.rs`), as the
+  Definition of Done asks, in place of a test module beside `placement.rs`.
+- `a_placement_stays_above_the_keyboard` runs on `HeadlessHost`: a scenario `Tester` window has
+  no keyboard inset, which the ADR-0400 entry of `docs/gaps.md` lists.
+- `PlacementArea::of` takes the window's insets off the overlay's edges: an overlay that does not
+  reach a window edge under a `MediaQuery` still carrying its inset loses room, the `docs/gaps.md`
+  entry "An anchored placement takes the window's insets off an overlay that does not reach the
+  window's edges".
+
+Tests (`crates/flui-widgets/tests/anchored_placement.rs`):
+`a_placement_takes_its_preferred_side_when_it_fits` (each of the four sides, with gap 4),
+`a_placement_falls_back_in_order` (below and after without room, over taken; after taken over
+over), `a_placement_shifts_to_stay_inside` (margin 8 at both edges; a negative, NaN or infinite
+gap and margin are none; an area narrower than twice the margin is its middle line),
+`a_placement_does_not_flip_back_and_forth_at_the_threshold` (room 49 and 51 alternated, the side
+kept; 15 to spare kept, 16 taken back; the first listed side kept with 1 to spare; along x,
+after the anchor with 1 to spare not taken back and with 16 taken; afresh, the preferred side;
+an unlisted current side not
+kept; a child taller than the room by 1e-6 fits, by 1e-5 does not),
+`a_placement_keeps_its_side_across_a_rebuild` (`Tester`: an anchor moved by a signal keeps the
+child over it, 16 to spare takes it back under, a new placement lays it out again, a fresh mount
+goes under), `a_placement_mirrors_in_rtl` (both sides and both edge alignments in both
+directions, the flip at the left edge, the limit on `Start` right-to-left, a mounted child
+following a change of direction),
+`a_placement_of_a_child_larger_than_the_area_is_finite` (the area's start in both directions,
+infinite and NaN sizes and anchors, an unbounded area, inside the area for anchors in and out of
+it), `a_placement_that_shrinks_fits_on_its_roomiest_side` (`Shrink` the default, the limit, and a
+mounted child of 1000 held to 384 by 168 at 8, 124),
+`a_placement_that_overlaps_reports_that_it_covers_its_anchor` (the limit with and without a
+margin), `a_placement_stays_above_the_keyboard` (a docked keyboard 100 tall, a bottom safe area
+100 tall, a keyboard 100 tall over a bottom safe area 100 tall, a keyboard and a safe area that
+rise after mount, a keyboard taller than the window, and none).
+Through the widgets: `contracts::context_menu_area` gains
+`the_menu_keeps_clear_of_the_safe_area_and_overlaps_on_the_roomier_side`,
+`the_menu_keeps_its_side_until_its_preferred_side_has_room_to_spare` (the window grown under an
+open menu) and `the_menu_keeps_its_side_across_the_rebuilds_a_keyboard_causes` (`HeadlessHost`:
+a keyboard rising and falling under a menu assistive technology opened, each move rebuilding
+the menu), and `contracts::selection_menu` gains
+`the_toolbar_centres_over_the_selection_and_keeps_clear_of_the_safe_area` (centred between the ends of "beta";
+a top safe area puts it 32 under the line; room on neither side keeps its height at the safe
+area's top) and `the_toolbar_goes_back_over_the_selection_once_it_has_room_to_spare` (a scroll
+under, 4 to spare kept under, 20 to spare back over). The earlier rows of both and of
+`contracts::selection_area_menu` pass unchanged.
+
+Each rule was broken by hand once, the file restored after each run (`cargo test -p
+flui-widgets --test widgets_it` with the module's or the contract's filter), each caught:
+the side given back without the 16 to spare (`a_placement_does_not_flip_back_and_forth_at_the_threshold`,
+`a_placement_keeps_its_side_across_a_rebuild`, `contracts::context_menu_area`,
+`contracts::selection_menu`); never given back (the same four); a slack of 15
+(`a_placement_does_not_flip_back_and_forth_at_the_threshold`); the fit strict, and the fit
+without its tolerance (the same); the two `End` alignments swapped (`a_placement_mirrors_in_rtl`);
+`End` read left to right (`a_placement_mirrors_in_rtl` and two more); the gap and margin taken
+raw, and no middle line for a narrow area (`a_placement_shifts_to_stay_inside`); crossed edges
+kept (`a_placement_stays_above_the_keyboard`, the keyboard taller than the window); `Overlap` the
+default (`a_placement_mirrors_in_rtl`, `a_placement_that_shrinks_fits_on_its_roomiest_side`); the
+delegate's width limit dropped (`a_placement_that_shrinks_fits_on_its_roomiest_side`); the
+padding left out of the area, and the area depending on the padding alone
+(`a_placement_stays_above_the_keyboard`); each term of `should_relayout` dropped: the placement
+(`a_placement_keeps_its_side_across_a_rebuild`), the area (`a_placement_stays_above_the_keyboard`)
+and the direction (`a_placement_mirrors_in_rtl`); the roomiest side taken as the first
+(`a_placement_that_shrinks_fits_on_its_roomiest_side`,
+`a_placement_that_overlaps_reports_that_it_covers_its_anchor`, `contracts::context_menu_area`).
+Through the widgets: the menu's and the toolbar's `PlacementArea::default()` for
+`PlacementArea::of`, a new `PlacementMemory` on each build, and `NoFit::Shrink` for `Overlap`,
+each caught by `contracts::context_menu_area` or `contracts::selection_menu`; the toolbar centred
+on the selection's start, and its anchor without the handle's clearance, each caught by
+`contracts::selection_menu`. The menu's new memory on each build survived the first run (a
+window resize lays the menu out again without building it) and is caught by
+`the_menu_keeps_its_side_across_the_rebuilds_a_keyboard_causes`, added for it. The earlier rules
+of the first round (the current side never kept, no fallback but the roomiest, no shift into the
+area, the start alignment and the fallback above of the menu, the margin, gap and fallback below
+of the toolbar, `covers_anchor` always false, the non-finite guards) were broken by hand at
+`416d8194` and caught. For the second round's rows: the flip-back allowed past the current side,
+caught by `a_placement_does_not_flip_back_and_forth_at_the_threshold`; the area taking
+`view_padding` whole, and depending on the insets alone, each caught by
+`a_placement_stays_above_the_keyboard`; the spare along x read as a height, caught by
+`a_placement_does_not_flip_back_and_forth_at_the_threshold`. cargo-gamma is not installed in this session, so no mutation run was made.
+
+Checks: `cargo fmt --all`; `cargo clippy -p flui-widgets -p flui-material -p flui-cupertino -p
+flui-gallery --all-targets -- -D warnings`: clean. `cargo test --no-fail-fast` of the same four:
+`flui-widgets` 38 unit, 3 `image`, 3 `image_async`, 4 `image_network`, 1 `nested_scroll_ui`, 31
+perf, 1 `routable_ui`, 398 `widgets_it` and 76 doc tests passed; `flui-material` 8 unit, 23
+`material_it`, 12 perf, 47 doc tests; `flui-cupertino` 6 `cupertino_it`, 3 perf, 12 doc tests;
+`flui-gallery` 22 `gallery_it`, among them `every_catalog_export_is_shown_or_classified` with the
+eight names under `support`. `tools/prose-check.sh` against the merge base prints nothing.
+
+Searches: `rg` for the menu's old delegate finds nothing in the repository, and
+`rg 'ToolbarLayout' crates/` finds nothing; `rg 'anchor_in_area'` finds only this record; the
+room of one side is the private `room_inside`.
+
+Files outside the task's list: `crates/flui-widgets/src/overlay/mod.rs` and
+`crates/flui-widgets/src/lib.rs` (the module and the exports), `crates/flui-widgets/tests/main.rs`
+(the module), `crates/flui-widgets/tests/context_menu_area.rs`,
+`crates/flui-widgets/tests/selection_menu.rs` and `crates/flui-widgets/tests/contracts.rs` (the
+widgets' placement rows), the doc of `ContextMenuArea` in `context_menu.rs`, the doc of `toolbar` in `editable_text/handles.rs` and
+`selection_area/menu.rs`, the menu paragraph of `crates/flui-widgets/ARCHITECTURE.md`,
+`examples/gallery/coverage.toml` (the eight names under `support`: none is a view),
+`changelog.d/render-coverage-anchored-placement.md`, `docs/gaps.md` (the floating keyboard
+clause of "No text input on mobile and the Web", and the entries "An anchored placement takes the
+window's insets off an overlay that does not reach the window's edges" and "A dry baseline query of an
+anchored placement writes the side it remembers") and W23 of `design-beyond.md`.
+
+### RC36
+
+Built: `crates/flui-objects/src/layout/tracks.rs` with `TrackSize` (the six variants, the
+`serde` derive and the `max`/`min` builders of the deleted `TableColumnWidth`), `resolve` (the
+three passes `RenderTable` ran itself, the third in two rounds) and `intrinsic_extent` (the sum the table's intrinsic
+widths take). Both answer a content track through one closure, `query(track, kind)`, which
+`RenderTable` answers with the widest cell of the column. `table_column.rs` is deleted, and
+every user moves to the new name: `RenderTable`, `Table`, the re-exports of `flui_objects`,
+`flui_widgets`'s prelude and `flui_sdk::rendering::objects`, `DataColumn::column_width` in
+flui-material, the gallery's table page, and the two unreleased fragments:
+`changelog.d/claude-project-thread-wzs1nq.md` names `TrackSize`, and
+`changelog.d/widgets-one-path.md`, which ships in the same release as the rename, names
+`TrackSize` (formerly `TableColumnWidth`). `rg TableColumnWidth` over `crates/`, `packages/`,
+`docs/`, `changelog.d/`, `src/` and `examples/` finds it only in this spec, in
+`changelog.d/render-coverage-tracks.md` and in that "formerly" note.
+
+One defect fixed beside the move: `RenderTable::compute_dry_layout` answered `Size::ZERO` for any
+row holding a baseline-aligned cell. It now lines the cells' dry baselines up as
+`perform_layout` lines their baselines up, so its answer is the layout's size.
+
+Decisions the spec left open, taken here:
+
+- `resolve` takes the parent's minimum and maximum, not one available extent, since the table
+  grows to its minimum when no column flexes and toward it when the maximum is unbounded.
+- `resolve` takes no gap: the table has none, so a gap would be a parameter no caller sets
+  above zero and no test pins. RC41 adds it with the grid's rows; W21 says so.
+- `resolve` takes the tracks as an iterator of references, so the table no longer clones each
+  column's `TrackSize` (a boxed combinator allocated on every clone) per pass.
+
+`crates/flui-sdk/tests/surface.rs` changes two lines: the `use … as _` that pins the re-export
+and the expected `pub use flui_objects::TableColumnWidth;` line. The old expectation names the
+type this task deletes, so it is the record the rename makes untrue, not a check moved to pass.
+
+Tests: the cases joined to `harness_table_resolves_each_column_width_kind` ("the combinators
+fold their operands' flex", "one operand's flex passes through a combinator", "a flexing column
+wider than its share keeps its width", "an unbounded width") and to
+`harness_table_shrinks_columns_to_their_minimums_and_stacks_rows`, now a table of seven cases
+that each also check the intrinsic widths, the dry layout (equal to the layout's size), the
+minimum intrinsic height at the maximum width and the dry baseline ("flexing columns shrink
+first, in proportion", "the widest cell of a later row", "cells whose height follows their
+width", "baseline cells whose height follows their width", "combinators over a content
+column", "a fraction keeps its share in a shrink"). The two area cases lay out `AreaLeaf`
+cells, which keep their area, so each prediction depends on the column widths, and whose
+intrinsic widths read the height they are asked at. The baseline row of
+`harness_table_lines_baseline_cells_up_and_grows_the_row_below` also checks its dry layout. `fractions_are_clamped_to_zero_and_one` (1.5 and -0.5) replaces the unit test that
+moved with the code into `tracks.rs`.
+
+Mutations, made by hand over `resolve`, `TrackSize::extent`, `combine_flex`,
+`intrinsic_extent` and the table's `widest_cell`, 40 in the first round, each run against `cargo test -p
+flui-objects --lib --test render_object_harness`. Caught before the new cases: a fixed width of
+zero, a flex column without its flex, a fraction without its factor, an intrinsic column without
+its flex or asking only the maximum, `max` and `min` folding the other way, the floor taken
+from the maximum, the unflexed sum counting the flexed columns, no grow pass, a target always the
+minimum, the remaining width not reduced by the unflexed, the flex share ignoring the flex, no
+grow toward the minimum or without the division, no shrink pass, the equal shrink skipped, taking
+the whole deficit, never stopping at a floor or never counting a column out, a sum of cells in
+place of the widest, and the clamp's upper bound (by the unit test). Survived
+and now caught by the new cases: a fraction of an unbounded width taken as infinite, a target
+always the maximum ("an unbounded width"); the flex folds of `max` and `min` reversed or taking
+the first operand, and either operand's lone flex dropped (the two combinator cases); a flexing
+column always set to its share, and the table width not raised by the grow ("a flexing column
+wider than its share keeps its width"); the proportional shrink skipped, taking the whole
+deficit, never stopping a flexing column at its floor, or not carrying the remaining flex ("the
+flexing columns shrink first, in proportion"); the intrinsic width as the widest column and not
+the sum (the intrinsic widths of "shrink past the maximum"); a cell index without its row stride
+("the widest cell of a later row"). Equivalent: the table width not set to the minimum after the
+grow without flex, since it only feeds the shrink's `total > max_extent`, false for both the
+minimum and anything below it; and the flexing column not counted out of the equal shrink when it
+reaches its floor, since that count is only the first round's divisor, each later round recounts
+the columns with room, and an equal shrink clamped at the floors ends at the same widths whatever
+the size of its first step. After the first review, a second round of eight, each caught by the cases of
+`harness_table_shrinks_columns_to_their_minimums_and_stacks_rows`: the `Min` and `Max` arms of
+the cell-width closure swapped in `perform_layout`, `compute_dry_layout` (dry layout 80 by 60
+for 100 by 40), `compute_min_intrinsic_width`, `compute_max_intrinsic_width`,
+`compute_min_intrinsic_height` (45 for 40) and `compute_dry_baseline` (60 for 40); `widest_cell`
+asking at a height of 0 in place of an unbounded one. The clamp's lower bound (`min(1.0)` for
+`clamp(0.0, 1.0)`) is caught by `fractions_are_clamped_to_zero_and_one`.
+After the second review, a third round of eleven, each caught: the content operand of a `max` or
+a `min` asked for the maximum or the minimum in place of the kind asked, four mutations, and a
+fraction's floor taken against the minimum width ("combinators over a content column" and "a
+fraction keeps its share in a shrink"); in `compute_dry_layout`, the fix taken out (the row
+answered 0 by 0 again), the cell's dry baseline not asked, the descent below the baseline
+dropped, the baseline row never marked, the row not grown to the ascent plus the descent (the dry layout of
+`harness_table_lines_baseline_cells_up_and_grows_the_row_below`), and a baseline cell with no
+baseline not counted ("baseline cells whose height follows their width").
+
+Checks: `cargo fmt --all`; `cargo clippy -p flui-objects -p flui-widgets -p flui-sdk -p
+flui-material -p flui -p flui-gallery --all-targets -- -D warnings`: clean. `cargo test
+--no-fail-fast` per package: flui-objects 18 unit, 66 harness (1 ignored), 20 and 2 doc;
+flui-sdk 4 unit, 1 `compiler_guards`, 10 `surface`, 2 doc; flui-material 8 unit, 23 `main`, 12
+perf, 47 doc; flui-widgets 38 unit, 2 `image_target`, 1 `nested_scroll_ui`, 31 perf, 1
+`routable_ui`, 388 `main`, 76 and 3 doc; flui-gallery 22 `main`; flui 2 unit, 13 `main` (4
+ignored, GPU), 1 `wasm_consumer`, 15 and 7 doc passed. flui's `thread_boundary_ui` fails 4 of 34
+trybuild cases (one of flui-animation, three thread-boundary cases) on a `help:` snippet of
+`$RUST/core` that rustc prints only with the `rust-src` component, which this session's
+toolchain lacks; none names a table. `tools/prose-check.sh` against the merge base prints
+nothing. Heli, nextest and cargo-gamma are not installed in this session. After each review
+round, clippy over the crates it touched (flui-objects, and flui-material after the first) is
+clean and their tests pass at the counts above, and flui-gallery's 22 after the dry-layout fix.
+
+Files outside the task's list: `crates/flui-objects/src/layout/mod.rs` and `src/lib.rs` (the
+module and its re-export), `crates/flui-objects/tests/harness/layout_geometry.rs` (three
+table tests and the `AreaLeaf` cell), `crates/flui-widgets/src/lib.rs` (the prelude), the gallery's
+`examples/gallery/src/pages/widgets/layout/table.rs`, and W21 of design-beyond.md and "Track
+sizing" of design.md, which named the deleted file.
+
+### RC41
+
+Built: `crates/flui-objects/src/layout/grid.rs` with `RenderGrid`, `GridParentData` and
+`MAX_GRID_TRACKS`, and `crates/flui-widgets/src/layout/grid.rs` with `Grid` and `GridCell`, both
+exported from `flui-widgets`' root and prelude. The first step held: `GridParentData` is defined
+in `flui-objects`, a `RenderBox` with `type ParentData = GridParentData` mounts and lays a child
+out at the cell it names (`harness_grid_places_a_child_at_the_cell_its_parent_data_names`), and
+`GridCell` writes it through `ParentDataView` (`a_grid_cell_places_its_child_and_moves_it_when_it_changes`).
+The track sizing is `tracks::resolve` and `tracks::intrinsic_extent`, which take the gap between
+tracks as a parameter; `RenderTable` passes 0, and its rows pass unchanged. The gap is pinned by
+`harness_grid_shares_free_space_among_fraction_tracks` (a column gap of 10 and a row gap of 20
+taken from the room the flex tracks share, and a minimum grown into after the gap) and by the
+intrinsic widths of `harness_grid_intrinsics_match_its_layout`. `TrackSize` gains
+`reads_content` and `flexes`, crate-private, which the grid's placement and its unbounded check
+read.
+
+Decisions the spec left open, taken here:
+
+- A spanning child's excess goes to the spanned content tracks: the share is the excess divided
+  by the spanned tracks that can grow (content or flex), and a flex track's share is dropped,
+  since a flex track has no content floor and grows only with the free room. W21's "or among all
+  of them when none can" is not built: a child that spans no content track is not measured and
+  overflows its cell when it is wider, because a fixed or fraction track keeps the size it
+  states. W21 of design-beyond.md now states the rule as built.
+- A cell that names only a column starts in row 0, and one that names only a row starts in
+  column 0; both are placed with the explicit cells, before the unplaced children.
+- A track whose `TrackSize::flexes()` is true (a `Flex`, an `Intrinsic` with a flex, a
+  combinator over either) on an axis whose maximum is unbounded is the layout error
+  `RenderError::unbounded_constraint("RenderGrid")`, implicit tracks included.
+- Two overlapping explicit cells are `RenderError::contract_violation`, whose fields are static,
+  so the indices of the two children are in a `tracing` warning only
+  ([gaps](../../../gaps.md#a-grids-refusal-of-overlapping-cells-does-not-name-the-two-children-in-its-error)).
+- `MAX_GRID_TRACKS` (65 536) bounds the tracks on each axis, declared and implicit: a grid that
+  declares more, or a cell or span reaching past it, is a contract violation, so an index an
+  application computed wrongly does not allocate without bound. An unplaced span is checked
+  before the cursor adds it to a column: a span of `usize::MAX` after another unplaced child
+  overflowed that sum (a debug panic, "attempt to add with overflow"), which the case of
+  `harness_grid_refuses_a_cell_past_its_track_limit` shows when the check is taken out.
+- A child's intrinsic extent that is not finite counts as zero, so one child asking for
+  unbounded room does not stretch its tracks (R21's last pitfall).
+- A `Fraction` is a share of the axis's maximum less its gaps (`tracks::room`), as CSS's `fr`
+  shares what the gaps leave: two halves 10 apart under 100 are 45 each and fill the grid, where
+  a share of the whole maximum overflowed it by the gap. The table passes no gap, so its
+  fractions are unchanged. `TrackSize::Fraction`'s doc, `tracks.rs`, the grid's module doc,
+  `Grid`'s doc and W21 state it.
+- An axis whose tracks and gaps sum to a length that is not finite (a gap of `1e308` between
+  three tracks, two tracks of `f64::MAX`) is `RenderError::contract_violation`, in the layout,
+  the dry layout and the intrinsic sizes; the columns are checked where they are resolved, so
+  the intrinsic height refuses them too. A child's offset is held to the finite range: a child
+  aligned past a cell near the largest finite length sits at `f64::MAX`, and a NaN alignment
+  leaves it at its cell's start. No cell, offset or size the grid publishes is infinite.
+- A negative or NaN `Fixed` length or `Fraction`, and a flex factor that is negative or not
+  finite, is zero in `TrackSize::extent`, the seam the table shares: no track resolves to a
+  negative extent, so no child is offered a maximum below its minimum.
+- `RenderGrid::inspect` writes the counts, the track lists and the implicit track (as `Debug`
+  fields, as `RenderTable` writes its `TrackSize`), the gaps, the alignment (`alignment`, or
+  `alignment_directional` with `x` standing for the start, as `GridParentData` reports its own),
+  the text direction and the clip.
+- The flow pass of the placement reads the named areas and only the flowed areas that reach
+  past the cursor's row, which leave the list when the cursor moves to a later row. A row the
+  cursor scanned from column 0 and found blocked at every column sends it to the lowest end of
+  the areas that blocked it, since every row before that end is blocked alike: 400 columns
+  blocked to the last row cost one jump, not 65 535 rows of probes. The overlap check among
+  named cells stays quadratic in the number of children that name a cell.
+- Under `TextDirection::Rtl` column 0 is the rightmost; a directional alignment resolves against
+  the grid's direction, which `Grid` reads from the ambient `Directionality`.
+- The grid clips through `OverflowClip` when a child lies outside it, so it joins the boxes of
+  `crate::shown` and runs the shared row
+  (`harness_grid_hits_and_publishes_a_child_only_where_it_paints`); `has_visual_overflow` is a
+  layout fact of its configuration row.
+- The harness seeds no parent-data type outside `flui-rendering` (`ParentDataSeed`, frozen): the
+  grid rows mount without layout, write each `GridParentData` through
+  `PipelineOwner::update_parent_data` and then lay out
+  ([gaps](../../../gaps.md#the-render-object-harness-seeds-no-parent-data-type-defined-outside-flui-rendering)).
+- The widget tests use `flui_testing::scenario::Tester`: AGENTS.md lists
+  `flui_testing::tester::Tester` as deprecated.
+
+Tests: R21's nine rows as R21 names them (`harness_grid_shares_free_space_among_fraction_tracks`,
+`harness_grid_sizes_a_content_track_to_its_widest_child`,
+`harness_grid_shares_the_width_of_a_spanning_child_among_its_tracks`,
+`harness_grid_sizes_rows_after_columns`, `harness_grid_places_unplaced_children_in_row_order`,
+`harness_grid_refuses_overlapping_explicit_cells`, `harness_grid_intrinsics_match_its_layout`,
+`harness_grid_mirrors_its_columns_in_rtl`,
+`harness_grid_of_flex_tracks_under_an_unbounded_axis_is_a_layout_error`), in
+`crates/flui-objects/tests/harness/grid.rs` under the `render_object_harness` family `grid`, with
+six more: `harness_grid_places_a_child_at_the_cell_its_parent_data_names` (the first step, a
+span of 0, and a child aligned past its cell hit under the later child),
+`harness_grid_shares_the_height_of_a_spanning_child_among_its_rows` (a named row span over two
+content rows, and one past the declared rows),
+`harness_grid_refuses_a_cell_past_its_track_limit`,
+`harness_grid_refuses_tracks_and_gaps_past_the_largest_finite_length` (a gap of `1e308` and
+tracks of `f64::MAX` on each axis, refused by the layout, the dry layout and every intrinsic
+size, the height included, each on a tree of its own since a failed query marks the node; a
+large finite sum that lays out; and children aligned past a cell of `1e308` or by a NaN
+alignment, whose offsets and baselines stay finite),
+`harness_grid_setters_report_what_they_change` and
+`harness_grid_describes_its_tracks_alignment_and_direction` (every field of `RenderGrid::inspect`
+and the spans and both alignments of `GridParentData`'s). The fraction row also lays out two
+halves on each axis with their gaps, a content track with a flex grown into the free room and a
+`min(40, content)` track, and negative and NaN lengths, a NaN fraction and flex factors that
+are negative or infinite, each zero (`tracks.rs` holds the same for the table's path in
+`invalid_lengths_and_flex_factors_are_zero`). The flex-tracks row also lays a fraction column out
+0 wide under an unbounded width. The unplaced-children row also flows a child that spans two
+rows, jumps a row blocked at every column to the lowest end of its blockers, does not jump a row
+scanned from a later column, and places a child below 400 columns blocked to the last row. The
+content-track row also lays a `RenderTable` out over the same tracks and three full rows of
+cells, one of which shrinks from 90 to 20, and checks each child's offset and the width against
+the grid's at a width where the content column takes its widest and one where it shrinks
+(R21: "with no spans, the column widths are the ones `RenderTable` computes"). The intrinsics row
+checks the dry layout and the dry baseline against the layout under five constraints, the
+intrinsic heights at the laid-out width and at a tight width above the natural one (a box half
+as tall as its column is wide), and at 120 for a flex column holding a wrapping paragraph, the
+intrinsic widths against the layout's width at the widest and narrowest, and the baseline as the
+upper paragraph's own plus its offset.
+`RenderGrid` has its `render_object_harness` coverage row, its `configuration.rs` row and layout
+fact, and its overflow keeper in `harness/shown.rs`. `flui-widgets`' `tests/grid.rs`, a module
+of `tests/main.rs`: `a_grid_cell_places_its_child_and_moves_it_when_it_changes`,
+`a_grid_updates_its_render_object_when_its_configuration_changes`,
+`a_grid_puts_column_zero_at_the_start_edge_of_the_ambient_direction`,
+`a_grid_reads_its_children_in_their_order` (the semantics nodes in child order against the cells'
+order) and `a_grid_cell_spans_rows_and_an_equal_cell_lays_nothing_out` (`GridCell::row_span`,
+and no node laid out after an equal tree replaces the root). `flui-testing`'s
+`has_visual_overflow` reads a grid, and `overflow_probe`'s table holds a grid row. The gallery's `examples/gallery/src/pages/widgets/layout/grid.rs` shows `Grid` and
+`GridCell` in three stories.
+
+Mutations, made by hand one at a time over the new and changed lines (`grid.rs` and `tracks.rs`
+in flui-objects, the `0.0` gaps `table.rs` passes, and `grid.rs` in flui-widgets), 78 in the
+first round, the file restored after each, the flui-objects ones run against `cargo test -p
+flui-objects --lib --test render_object_harness` and the flui-widgets ones against
+`cargo test -p flui-widgets --test widgets_it grid::`. Caught at once: the gap left out of the
+maximum, of the intrinsic sum or counted once per track; `Intrinsic` not reading its content; an
+`Intrinsic` flex or a combinator's flex not flexing; a gap of 5 passed by the table to either
+call; neighbours sharing an edge taken as overlapping; the overlap check skipped; an unnamed
+column taken as 1; an explicit cell not widening the grid; each declared-limit check dropped or
+moved to `>=`; the auto cursor reset to column 0 after a placement; a span that exactly fills
+the row wrapped; either side of `within_limit` moved to `>=`; spanning children counted as
+singles; the span sort skipped; flex tracks not counted as growable; a negative excess shared;
+the unplaced spans not widening the grid; the unbounded check skipped or the rows' half
+dropped; rows measured at an unbounded width, in layout and in the intrinsic height; the
+intrinsic height's columns resolved for any width; the RTL mirror dropped; the directional
+alignment resolved as LTR; the grid's default alignment ignored (by the widget update test);
+children laid out tight in layout or in the dry baseline; the overflow answer dropped; the
+lowest baseline taken; the cell's offset left out of either baseline; the two baselines
+swapped; a gap that is not finite kept; the children hit from the first; `parent.column` not
+described; each setter reporting nothing, the clip reporting paint only; in the widget,
+`gap` setting one axis only, each line of `update_render_object` dropped, the cell's parent data
+not written or reported as `NONE`, and the cell's alignment and column builders ignored.
+Survived and now caught by the added cases: the minimum not reduced by the gaps (the fraction
+row's grow case now has a maximum of 200, since a tight maximum shrank the mutant back); a
+combinator over a content operand not reading its content (`max(10, content)`); an unnamed row
+taken as 1 (a column-only cell above a second declared row, since an empty implicit row 0 has no height); a child's unbounded intrinsic width kept (a column whose other
+child's widest is above its floor, which the shrink pass of an unbounded ideal would reach); the
+content minimum taken as the maximum (no overflow at the narrowest width); the own-size check
+of `hit_test` dropped (a hit past the narrow grid's edge). Removed: the finite guard of
+`highest`, which no harness child can reach and no other box in the crate holds; a child's
+baseline is published as the child reports it. Equivalent: the auto cursor stepping one column
+past a blocking area in place of jumping to its end (it reaches the same first free run, only
+in more steps); a spanning share added to every spanned track in place of the content tracks,
+and spanning children over no content track taken onto the list (a track's content entry is read
+only through `query`, which `TrackSize::extent` calls for an `Intrinsic` operand, so a share
+given to a fixed, fraction or flex track is never read); `valid_gap` keeping a gap of `-0.0`
+(`gap >= 0.0`), which compares equal to `0.0` and sums the same; in the widget, the text
+direction left out of `create_render_object` (the element pushes the configuration through
+`update_render_object` on every build, the first included, `push_config` in
+`crates/flui-view/src/element/behavior.rs`).
+Each survivor was run again after its case was added and is caught (six in a second round, and
+the unnamed row once more after its first case placed the cell in an empty row of no height).
+
+The review's fixes were mutated the same way, 22 mutants over their lines, the flui-objects ones
+against the `grid` family: caught at once the flowed areas dropped from the search or cleared at
+each new row, the rows counted by the smallest end, the finite check always passing or dropped
+from the layout's width, its height, the intrinsic width or the intrinsic height, a fraction read
+against the whole maximum in `tracks::resolve`, the intrinsic height's columns resolved from a
+minimum of 0, each new `inspect` field dropped or renamed (the text direction, the clip, the row
+tracks written as the columns, the implicit track, both alignments, both spans), and, in the
+widget, `apply_parent_data` reporting `LAYOUT` for an unchanged cell (no node laid out after an
+equal tree). Survived and now caught: the room of the rows and of the columns taken as the
+whole maximum when a spanning child reads a fraction track (a span over a fraction track and a
+content track, 10 apart, under 100), and `tracks::room` not clamped at zero (gaps wider than the
+maximum). Equivalent: the flowed areas never pruned (the search reads more areas that cannot
+overlap the cursor's row and finds the same run).
+
+The fixes of the last review were mutated the same way, 14 mutants: caught at once the
+columns' or the rows' finite check dropped, the NaN branch or the clamp of `finite_coordinate`
+dropped, the jump taken from a row scanned from a later column, to the highest end or always,
+and each of the five zeroed track values passed through raw. Survived and now caught: the
+baselines of the layout and of the dry baseline summed raw (a child whose baseline is 1e300
+below its top, in place of a paragraph's, whose small baseline rounds into `f64::MAX`).
+Equivalent in result: the jump replaced by a step of one row, which only costs time; the grid
+family runs in 6 s with it and 0.08 s without, the 400 blocked columns being the difference.
+
+Files outside the task's list: `crates/flui-objects/src/layout/tracks.rs` (the gap,
+`reads_content`, `flexes`) and `table.rs` (the zero gap), `src/layout/mod.rs` and `src/lib.rs` of
+both crates (the modules and re-exports), `src/shown.rs` and `ARCHITECTURE.md` of flui-objects
+(the grid among the keepers of `OverflowClip`, and a mapping decision for its parent data),
+`tests/render_object_harness.rs`, `tests/harness/configuration.rs` and `tests/harness/shown.rs`
+(the coverage row, the family, the configuration row and the overflow keeper),
+`crates/flui-widgets/tests/main.rs`, `tests/overflow_probe.rs` and `ARCHITECTURE.md` of
+flui-widgets (a grid row, and `GridCell` among the parent-data views),
+`crates/flui-testing/src/widgets.rs` (`has_visual_overflow` reads a grid), the gallery page and
+its registration in
+`examples/gallery/src/pages/widgets/layout/mod.rs`, `docs/gaps.md` (two entries),
+`changelog.d/render-coverage-grid.md`, W21 of design-beyond.md (the gap parameter and the rules as
+built) and the "Unverified" bullet of design.md on a parent-data type outside `flui-rendering`,
+now settled.
+
+Checks: `cargo fmt --all`; `cargo clippy -p flui-objects -p flui-widgets -p flui-testing -p flui-gallery
+--all-targets -- -D warnings`: clean. `cargo test --no-fail-fast` per package: flui-objects 19
+unit, 67 harness (1 ignored), 20 and 2 doc; flui-gallery 22 `main`, with
+`every_catalog_export_is_shown_or_classified` and `every_page_opens_at_its_route_and_settles`
+over the new page; flui-widgets 38 unit, 2 `image_target`, 1 `nested_scroll_ui`, 31 perf, 1
+`routable_ui`, 393 `main`, 76 and 3 doc passed; flui-testing 50 unit, 358 and 1 integration, 18
+and 0 doc passed (2 and 1 ignored). The facade, whose `rendering::objects` and widget
+roots take the new names by glob: `cargo clippy -p flui --all-targets -- -D warnings` clean, and
+flui 2 unit, 13 `main` (4 ignored, GPU), 1 `wasm_consumer`, 15 and 7 doc passed; its
+`thread_boundary_ui` fails the 4 trybuild cases RC36 records (one of flui-animation, three
+thread-boundary cases), none of which names a grid. `tools/preflight.sh --no-mutants` finds no
+removed name still named and no edited expectation. `tools/prose-check.sh` against the merge base
+prints nothing. Heli, nextest and cargo-gamma are not installed in this session, so the
+mutations above were made by hand.

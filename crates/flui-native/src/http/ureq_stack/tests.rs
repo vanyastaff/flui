@@ -2,7 +2,7 @@
 //! answers, when an agent goes back to the pool, and what each `ureq` error
 //! means to the caller.
 
-use parking_lot::Mutex;
+use flui_foundation::sync::CrossThreadMutex;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::Arc;
@@ -25,7 +25,7 @@ struct Seen {
 struct Server {
     address: SocketAddr,
     accepted: Arc<AtomicUsize>,
-    seen: Arc<Mutex<Vec<Seen>>>,
+    seen: Arc<CrossThreadMutex<Vec<Seen>>>,
 }
 
 impl Server {
@@ -35,7 +35,7 @@ impl Server {
             .local_addr()
             .expect("a bound listener has an address");
         let accepted = Arc::new(AtomicUsize::new(0));
-        let seen = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::new(CrossThreadMutex::new(Vec::new()));
         let (count, log) = (Arc::clone(&accepted), Arc::clone(&seen));
         std::thread::spawn(move || {
             for stream in listener.incoming() {
@@ -61,7 +61,7 @@ impl Server {
     }
 }
 
-fn serve(stream: TcpStream, respond: fn(&str) -> Vec<u8>, log: &Mutex<Vec<Seen>>) {
+fn serve(stream: TcpStream, respond: fn(&str) -> Vec<u8>, log: &CrossThreadMutex<Vec<Seen>>) {
     let Ok(mut writer) = stream.try_clone() else {
         return;
     };

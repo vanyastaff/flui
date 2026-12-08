@@ -8,7 +8,7 @@
 //! browser without a real gesture, which the tests of that path read as its
 //! answer, and a folder's files are stand-ins that say where they are.
 
-use parking_lot::Mutex;
+use flui_foundation::sync::CrossThreadMutex;
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -59,7 +59,7 @@ use crate::user_dirs::UserDirCapability;
 
 wasm_bindgen_test_configure!(run_in_browser);
 
-type Jobs = Arc<Mutex<Vec<OwnerJob>>>;
+type Jobs = Arc<CrossThreadMutex<Vec<OwnerJob>>>;
 
 /// An owner whose turns the test runs.
 struct TestOwner {

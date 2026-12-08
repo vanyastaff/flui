@@ -1,5 +1,6 @@
-//! A delivery another thread raises for a Win32 window reaches its handler in
-//! a turn of the window's own message queue, with nothing else to carry it.
+//! A delivery a read queues for a Win32 window without draining reaches its
+//! handler in a turn of the window's own message queue, with nothing else to
+//! carry it.
 
 use std::cell::RefCell;
 use std::sync::Arc;
@@ -45,13 +46,13 @@ fn pump_until(done: impl Fn() -> bool) -> bool {
 }
 
 #[test]
-fn a_delivery_raised_on_another_thread_reaches_the_handler_with_no_other_input() {
+fn a_queued_delivery_reaches_the_handler_with_no_other_input() {
     let platform = WindowsPlatform::try_new().expect("native platform");
     let handler = RecordingWindowHandler::new();
     let window = platform
         .open_window(
             WindowOptions::default()
-                .title("delivery from another thread")
+                .title("delivery queued by a read")
                 .visible(false),
             handler.clone(),
         )
@@ -59,16 +60,10 @@ fn a_delivery_raised_on_another_thread_reaches_the_handler_with_no_other_input()
     pump_until(|| false);
     handler.take_calls();
 
-    let raised = window.delivery();
-    std::thread::scope(|scope| {
-        scope
-            .spawn(|| raised.dispatch_state_changed())
-            .join()
-            .expect("the worker");
-    });
+    window.delivery().state_changed_after_read();
     assert!(
         handler.calls().is_empty(),
-        "nothing ran on the worker: {:?}",
+        "nothing ran inside the read: {:?}",
         handler.calls()
     );
     assert!(
@@ -111,11 +106,11 @@ fn hwnd_of(window: &dyn crate::HostWindow) -> HWND {
     HWND(handle.hwnd.get() as *mut std::ffi::c_void)
 }
 
-/// A thousand deliveries another thread raises are one `DELIVER_QUEUED`
+/// A thousand deliveries queued without draining are one `DELIVER_QUEUED`
 /// waiting in the queue, and, when the queue is full, one item for the
 /// owner's turn.
 #[test]
-fn a_burst_of_deliveries_from_another_thread_is_one_post_and_one_debt() {
+fn a_burst_of_queued_deliveries_is_one_post_and_one_debt() {
     let platform = WindowsPlatform::try_new().expect("native platform");
     let handler = RecordingWindowHandler::new();
     let window = platform
@@ -131,16 +126,9 @@ fn a_burst_of_deliveries_from_another_thread_is_one_post_and_one_debt() {
     let hwnd = hwnd_of(window.as_ref());
     let raised = window.delivery();
     let burst = || {
-        std::thread::scope(|scope| {
-            scope
-                .spawn(|| {
-                    for _ in 0..1000 {
-                        raised.dispatch_state_changed();
-                    }
-                })
-                .join()
-                .expect("the worker");
-        });
+        for _ in 0..1000 {
+            raised.state_changed_after_read();
+        }
     };
 
     burst();
@@ -170,7 +158,7 @@ fn a_burst_of_deliveries_from_another_thread_is_one_post_and_one_debt() {
 
 /// With the thread's queue full, every post a window makes to itself is
 /// refused: a burst of frame requests on a hidden window from another thread,
-/// a delivery another thread raises for it, a close posted for it, and, once
+/// a delivery queued for it without draining, a close posted for it, and, once
 /// the last window closes, the exit policy's request. Each still runs, from
 /// the owner's turn, and the burst is one frame.
 fn refused_work_runs_from_the_owners_turn_and_the_loop_still_ends(close: Close) {
@@ -208,14 +196,15 @@ fn refused_work_runs_from_the_owners_turn_and_the_loop_still_ends(close: Close) 
             let requester = window.redraw_requester();
             {
                 let _full = FullQueue::fill();
-                let raised = window.delivery();
+                window
+                    .delivery()
+                    .diagnose(move || heard.store(true, Ordering::SeqCst));
                 std::thread::scope(|scope| {
                     scope
                         .spawn(move || {
                             for _ in 0..1000 {
                                 requester.request_redraw();
                             }
-                            raised.diagnose(move || heard.store(true, Ordering::SeqCst));
                         })
                         .join()
                         .expect("the requesting thread");
@@ -245,7 +234,7 @@ fn refused_work_runs_from_the_owners_turn_and_the_loop_still_ends(close: Close) 
                         }
                     }
                 }
-            }))?;
+            }));
             worker_tx
                 .send(std::thread::spawn(move || {
                     // Time for what the owner's turn runs, and for any frame

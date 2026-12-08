@@ -3,7 +3,7 @@
 //! modal loop, and the stand-ins of the OS seams (the shell, the hot keys,
 //! the taskbar), each answering as the test sets it.
 
-use parking_lot::Mutex;
+use flui_foundation::sync::CrossThreadMutex;
 use std::cell::{Cell, RefCell};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -86,7 +86,7 @@ pub(crate) struct FakeShell {
     pub(crate) directory: bool,
     pub(crate) dangerous: bool,
     pub(crate) hold_error: Option<i32>,
-    pub(crate) executed: Mutex<Vec<String>>,
+    pub(crate) executed: CrossThreadMutex<Vec<String>>,
     pub(crate) trashed: Result<Trashed, i32>,
 }
 
@@ -98,7 +98,7 @@ impl FakeShell {
             directory: false,
             dangerous: false,
             hold_error: None,
-            executed: Mutex::new(Vec::new()),
+            executed: CrossThreadMutex::new(Vec::new()),
             trashed: Ok(Trashed::Done),
         }
     }

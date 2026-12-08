@@ -430,7 +430,9 @@ fn an_element_that_turns_actionable_on_the_last_frame_is_acted_on() {
 /// are asked for at most that long, and its failure names the bound.
 #[test]
 fn a_composed_gesture_waits_no_longer_than_a_day_whatever_its_timeout() {
-    let asked = Arc::new(parking_lot::Mutex::new(Vec::<u64>::new()));
+    let asked = Arc::new(flui_foundation::sync::CrossThreadMutex::new(
+        Vec::<u64>::new(),
+    ));
     let log = Arc::clone(&asked);
     let agent = ScriptedAgent::start(
         &[
@@ -930,6 +932,49 @@ fn a_lane_worker_serves_past_job_values_that_panic_as_they_drop() {
     assert_eq!(worker.run(|_| 7).expect("the worker serves on"), 7);
     drop(worker);
     assert_eq!(log.releases(), 1, "the worker's release at its end ran");
+}
+
+/// A value that counts its drop, then panics.
+struct CountsThenPanics(Arc<AtomicUsize>);
+
+impl Drop for CountsThenPanics {
+    fn drop(&mut self) {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        panic!("a job's value panics as it drops");
+    }
+}
+
+/// A ticket dropped after its job answered destroys the buffered answer on the caller's thread
+/// under containment: a value whose destructor panics, and a panic the job raised whose payload
+/// panics as it drops, are destroyed once each, end nothing, and the worker serves on.
+#[test]
+fn a_ticket_dropped_after_its_answer_destroys_it_quietly() {
+    let (lane, _log) = ScriptedLane::new(Isolation::Xvfb);
+    let worker = LaneWorker::start(lane).expect("the worker starts");
+    let dropped = Arc::new(AtomicUsize::new(0));
+    let value = Arc::clone(&dropped);
+    let answered = worker
+        .submit(move |_| CountsThenPanics(value))
+        .expect("the job is queued");
+    let payload = Arc::clone(&dropped);
+    let raised = worker
+        .submit(move |_| -> () { std::panic::panic_any(CountsThenPanics(payload)) })
+        .expect("the panicking job is queued");
+    // The lane runs its jobs in order: once this one answers, both answers above are buffered.
+    assert_eq!(worker.run(|_| 7).expect("the worker serves"), 7);
+    assert_eq!(
+        dropped.load(Ordering::SeqCst),
+        0,
+        "both answers wait in their tickets"
+    );
+    drop(answered);
+    drop(raised);
+    assert_eq!(
+        dropped.load(Ordering::SeqCst),
+        2,
+        "each answer is destroyed once"
+    );
+    assert_eq!(worker.run(|_| 8).expect("the worker serves on"), 8);
 }
 
 /// A lane whose destructor panics, with a payload whose own destructor panics too, ends its

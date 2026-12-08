@@ -4,6 +4,9 @@
 - **Date:** 2026-10-20
 - **Superseded-by:** [ADR-0277](ADR-0277-a-window-publishes-its-insets-and-the-keyboards-motion.md)
   in part: the snapshot field `safe_area` is `insets: WindowInsets`.
+- **Superseded-by:** [ADR-0327](ADR-0327-the-native-host-is-owner-local-and-runs-its-io-on-the-runtime-its-creator-hands-it.md) §1
+  for §4's `OpenedWindow::window` and `OpenedWindowReach` only: `OpenedWindow` carries the owner-scoped
+  identity alone and resolves its live handle on the owner thread through `OwnerPlatform::opened_window`.
 - **Superseded-by:** [ADR-0349](ADR-0349-the-window-contract-states-each-fact-in-one-shape-and-every-window-says-what-it-does.md)
   for §2's paragraph on `reveal_after_first_frame`: the reveal stays a required method the
   embedder calls

@@ -2,10 +2,9 @@
 //! binding mints one id per contact, latch and contactless source, and never
 //! reissues one.
 
+use rustc_hash::FxHashSet;
 use std::cell::Cell;
-use std::collections::HashSet;
 use std::rc::Rc;
-use std::sync::Arc;
 
 use flui_foundation::geometry::Offset;
 use flui_foundation::{IdExhausted, InputSequenceId};
@@ -106,7 +105,7 @@ fn a_wheel_latch_carries_one_sequence_until_it_ends() {
 fn contactless_sequences_get_binding_minted_devices() {
     let binding = GestureBinding::new();
     let contact = send(&binding, &down(1)).expect("contact");
-    let mut seen = HashSet::from([contact]);
+    let mut seen = FxHashSet::from_iter([contact]);
     for (source, device) in [
         (ContactlessSource::Assistive, DeviceId::ASSISTIVE),
         (ContactlessSource::Programmatic, DeviceId::PROGRAMMATIC),
@@ -254,9 +253,9 @@ fn a_wheel_under_a_held_button_belongs_to_its_latch() {
 #[test]
 fn haptics_requested_in_a_contactless_dispatch_carry_its_sequence() {
     let binding = GestureBinding::new();
-    let fake = Arc::new(FakeHaptics::new());
-    let actuator: Arc<dyn PlatformHaptics> = fake.clone();
-    let host = HapticsHost::builder(&binding, move || Some(Arc::clone(&actuator))).build();
+    let fake = Rc::new(FakeHaptics::new());
+    let actuator: Rc<dyn PlatformHaptics> = fake.clone();
+    let host = HapticsHost::builder(&binding, move || Some(Rc::clone(&actuator))).build();
     let haptics = host.handle();
     let action = binding
         .begin_contactless(ContactlessSource::Assistive)

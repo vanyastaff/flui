@@ -17,7 +17,7 @@ order it paints; the reference for everything below the `Scene` is wgpu itself.
 Cross-crate contracts carry an ADR; crate-local shapes are recorded under
 [Mapping decisions](#mapping-decisions).
 
-[`flui_layer::Scene`]: ../flui-layer/src/scene/mod.rs
+[`flui_layer::Scene`]: ../flui-layer/src/scene.rs
 [`RasterBackend`]: src/executor/backend.rs
 
 ---
@@ -70,7 +70,7 @@ and `scene3d/`, each group's root file stating what it holds. The entry points
 | Window ownership | `surface/target.rs`, `surface/lease.rs`, `device/adapter.rs` | The owned `'static` handle source a surface is created over; the lease that pins surface-before-target drop order; adapter/device acquisition policy |
 | Frame walk | `layers/walk.rs`, `layers/render.rs`, `layers/dispatcher.rs`, `layers/offscreen.rs`, `layers/compositor.rs` | Iterative layer traversal; per-variant lowering of `Layer`; `DrawCommand` → painter routing; offscreen layer rendering and compositing; save/restore layer state |
 | Recording | `painter.rs`, `painter/`, `record/batches/`, `record/command_ir.rs`, `record/command_ir/`, `record/state_stack.rs`, `record/cache.rs`, `record/recency.rs` | `FramePainter` (per-frame coordinator), `DrawBatcher` (per-primitive record methods), the Command IR they write, the transform/clip stacks, the recordings of unchanged chunks kept across frames and the recency order they are evicted in |
-| Replay | `replay.rs`, `replay/`, `pipelines/variants.rs`, `pipelines/set.rs`, `record/instancing.rs`, `record/vertex.rs`, `shaders.rs` | Command IR → wgpu encoding; pipeline caching keyed by blend/coverage state; instance layouts; WGSL |
+| Replay | `replay.rs`, `replay/`, `pixel_space.rs`, `pipelines.rs`, `pipelines/variants.rs`, `pipelines/set.rs`, `pipelines/warmup.rs`, `pipelines/store.rs`, `record/instancing.rs`, `record/vertex.rs`, `shaders.rs` | Command IR → wgpu encoding; the root-pixel and attachment-texel rects a scissor passes through; pipeline caching keyed by blend/coverage state; the one seam that creates and counts a pipeline, the worker that builds a format's key space ahead of its frames and the pipeline cache kept between runs (ADR-0420); instance layouts; WGSL |
 | Offscreen effects | `filters/`, `pipelines/effects.rs`, `pipelines/fragment_program.rs`, `replay/ssaa.rs` | Ordered shader masks, separable Gaussian and Dual Kawase backdrop/image blurs (`filters/blur.rs`), morphological dilate/erode (`filters/morphology.rs`), colour matrices, 1D and 3D hardware-interpolated colour LUTs (`filters/lut.rs`), Naga AST-validated WGSL `FragmentProgram` shaders (`pipelines/fragment_program.rs`), dst-read blends and supersampled path AA over pooled textures |
 | Render graph & 3D | `graph.rs`, `graph/{node,compile,transient}.rs`, `scene3d.rs`, `scene3d/{uniforms,pipelines,resources,pbr,cards,record}.rs` | `RenderGraph` DAG (RAW/WAW/WAR pass sort, dead-pass culling, empty `Clear` pass folding, transient texture aliasing, TBDR `StoreOp::Discard`, ADR-0414); `Scene3d` (`3D-in-2D` MSAA 4x + `Depth32Float` Cook-Torrance GGX PBR + lazy directional PCF shadow map + live 2D `SurfacePicture` textures) and `CardScene3d` (`2D-in-3D` `4x4` `Mat4` projective `Card3d` quads with shared `Depth32Float` Z-testing, McGuire-Bavoil `WBOIT`, and `ClipChain` group compositing) |
 | Presentation blit | `blit.rs`, `blit/` | Cached intermediate-to-surface copy, independent of layer effects |
@@ -448,9 +448,9 @@ drivers stay local runs.
 
 ## Ownership and thread safety
 
-`flui-engine` runs on the render thread; one worker builds the first format's pipelines
-on the shared device while the first frame is built (ADR-0305 §1), and another asks for a lost
-device's replacement (§8). No `Arc<Mutex<_>>` guards any
+`flui-engine` runs on the render thread; one worker builds each format's pipelines
+on the shared device ahead of the frames that draw with them (ADR-0420 §2), and another asks
+for a lost device's replacement (ADR-0305 §8). No `Arc<Mutex<_>>` guards any
 engine subsystem, and none should come back; every
 shared handle is a wgpu ref-count.
 
@@ -462,8 +462,8 @@ shared handle is a wgpu ref-count.
 | `GpuContext::_one_mutator` | `PhantomData<Cell<()>>` | Makes `GpuContext: !Sync` by declaration rather than by whichever field happens to be `!Sync`; pinned by `assert_impl_all!(GpuContext: Send)` / `assert_not_impl_any!(GpuContext: Sync)` |
 | `TexturePool` | directly owned inventory (`Vec<GpuTexture>`) | Single-mutator inventory with zero locks; finished `PooledTexture` handles return explicitly through `TexturePool::release(&mut self, tex)` |
 | `GpuContext::requested` | `Option<DeviceWorker<(Adapter, Device, Queue)>>` over an `mpsc::Receiver` | Owned. The worker asks the adapter for its device and hands the answer, or the payload of its panic, over once; it is deliberately not joined, so a driver that hangs holds no owner: dropping the request (a newer one, an adoption, the context's retirement) leaves the worker to drop its device when it finds nobody to take it, and an answer already handed over is dropped with the request, on the dropping thread |
-| `GpuContext::warmup` | `Option<PipelineWarmup>` over a `JoinHandle<PipelineLibrary>` | Owned. The worker holds its own `Arc<DeviceDomain>` and hands the library back whole at the join; dropping the warm-up joins the worker, so no build outlives the context or the device a rebuild let go |
-| `GpuContext::pipeline_store` | `Option<PipelineStore>`: a `wgpu::PipelineCache`, its adapter key and an `Arc<dyn Storage>` | Owned; cloned into the warm-up worker, which saves the cache once its library is built. Every pipeline is created through it (`PipelineDevice`); a structure that builds pipelines on first use keeps a clone of the cache handle. A rebuild replaces it with a cold cache on the new device, unsaved from the lost one; nothing saves at retirement, since the runners stop admitting storage writes before the context drops. `Storage::publish` accepts the bytes before returning and writes them on the store's threads, so no save waits on a disk or takes a lock on the frame path |
+| `GpuContext::warmup` | `Option<PipelineWarmup>`: a `JoinHandle<()>`, an order `Sender` and a `Receiver<Warmed>` | Owned. The worker holds its own `Arc<DeviceDomain>`, takes orders (a format, a `WarmupScope` and the answer the order names, a `WarmupStart`) and hands back a `PipelineLibrary` or a `PipelineSet` as a value: a copy of the set it keeps building, which `PipelineSet::absorb` merges into the painter's (ADR-0420 §2). Each frame orders what the context lacks of its format before it takes its painter, so a library or a set the context lost is ordered again and answered from the worker's copy. Shared with the worker: wgpu's handles, the `DeviceDomain`, whose loss flag it reads through the ledger's mutex before each list entry and each save, and the pipeline store's storage. Dropping the warm-up closes the order channel and joins the worker, which looks for the close before each order and each entry of its list, so the wait is for the set or the entry under way and the save after its hand-over, and no build outlives the context or the device a rebuild let go. A worker that panicked stays in the field, ended, and takes no order |
+| `GpuContext::pipeline_store` | `Option<PipelineStore>`: a `wgpu::PipelineCache`, its adapter key and an `Arc<dyn Storage>` | Owned; cloned into the warm-up worker, which saves the cache after each set it hands over and before it waits for its next order. Every pipeline is created through it by `PipelineDevice::create_render_pipeline`, the one caller of wgpu's method (ADR-0420 §1); a `PipelineSet` keeps a clone of the cache handle for the pipelines a frame builds. A rebuild replaces it with a cold cache on the new device, unsaved from the lost one; nothing saves at retirement, since the runners stop admitting storage writes before the context drops. `Storage::publish` accepts the bytes before returning and writes them on the store's threads, so no save waits on a disk or takes a lock on the frame path |
 | `RasterExecutor` shared state | one `Mutex` per slot inbox (`SlotInbox`); in `SharedState` (`executor/shared.rs`) one `Mutex` for the device's record, the atomics `health`, `sending` and `trim`, and the bounded `crossbeam_channel` lifecycle queue | The mutexes are held only to swap values and nothing that can run user code runs under them (`executor` module doc); the atomics take no lock, and the executor only `try_recv`s the queue and waits on no lock |
 
 **Unsafe.** `#![cfg_attr(not(test), deny(unsafe_code))]` in `lib.rs`, and two
@@ -936,7 +936,12 @@ Flat and nested input share a signed root-to-attachment mapping. Immutable
 viewport bindings carry the attachment origin; primitive geometry, gradient
 coordinates and analytic clips remain in root space. Scissors clamp only after
 mapping to their actual attachment, and membership masks compose the same origin
-into their attachment-to-root mapping. An integer texel grid keeps the final
+into their attachment-to-root mapping. The two whole-pixel spaces are types
+(`pixel_space.rs`): a recorded scissor is a `RootRect`, an attachment's place in
+root space is an `AttachmentOrigin`, and a pass takes its scissor as a
+`TexelRect` (`CountedPass::set_scissor`), which `RootRect::in_attachment` alone
+derives from a recorded one and which always holds a texel: its fields are
+private to that module. An integer texel grid keeps the final
 composite aligned while cropping it independently of the input working domain.
 Replay restores the previous attachment state on both success and refusal.
 The frame boundary resets it after a contained unwind.
@@ -1603,11 +1608,12 @@ pixel center; an all-hard chain uses one sample. The sample count is supplied
 in the immutable mapping uniform rather than fixed nested shader loops.
 
 Membership pipelines specialize only on geometry: rectangles, curves with
-rectangles, or the general path/mixed case. These three lazy entries share the
+rectangles, or the general path/mixed case. These three entries share the
 same bind-group layout and shader module; pipeline constants remove unreachable
 path and corner evaluation before driver compilation. No cache key contains
-coordinates, node count, edge count or sample count. Each newly materialized
-pipeline is admitted as a prepared object before creation.
+coordinates, node count, edge count or sample count. A window's warm-up builds
+all three ahead of the frames (ADR-0420 §2); one a frame has to build itself
+is admitted as a prepared object before creation.
 
 A mask resolves its uniform interior without sampling. `uniform_interior`
 finds, from the tape and mapping the shader reads in their `f32` values, two boxes

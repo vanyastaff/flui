@@ -12,8 +12,8 @@
 //! window is the foreground window. The probe types through the host the
 //! window itself offers (ADR-0135 §3), into a store of its own.
 
+use flui_foundation::sync::CrossThreadMutex;
 use flui_testing::window_commands::AdmitAndApply as _;
-use parking_lot::Mutex;
 use std::cell::Cell;
 use std::io::Write as _;
 use std::ops::{Deref, DerefMut};
@@ -423,7 +423,7 @@ fn type_keys(hwnd: HWND, keys: &str, probe: &Probe) {
 #[test]
 #[ignore = "drives the real TSF and the keyboard; run on request with --ignored --nocapture"]
 fn text_services_probe() {
-    let journal = Arc::new(Mutex::new(Vec::<u8>::new()));
+    let journal = Arc::new(CrossThreadMutex::new(Vec::<u8>::new()));
     let sink = Arc::clone(&journal);
     let subscriber = tracing_subscriber::layer::SubscriberExt::with(
         tracing_subscriber::fmt()
@@ -919,7 +919,7 @@ impl ScreenCapture {
     }
 }
 /// Journal writer: every line to stdout and to the shared buffer.
-struct JournalWriter(Arc<Mutex<Vec<u8>>>);
+struct JournalWriter(Arc<CrossThreadMutex<Vec<u8>>>);
 
 impl std::io::Write for JournalWriter {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {

@@ -9,10 +9,8 @@
 //! stateful wrapper through the `RebuildHandle` it captured at mount
 //! (ADR-0018).
 
-use parking_lot::Mutex;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::sync::Arc;
 
 use flui_cupertino::{
     CupertinoApp, CupertinoColor, CupertinoColors, CupertinoTheme, CupertinoThemeData,
@@ -40,13 +38,13 @@ struct Observed {
 
 #[derive(Clone, Debug, StatelessView)]
 struct Probe {
-    captured: Arc<Mutex<Option<Observed>>>,
+    captured: Rc<RefCell<Option<Observed>>>,
 }
 
 impl StatelessView for Probe {
     fn build(&self, ctx: &dyn BuildContext) -> impl IntoView {
         let theme = CupertinoTheme::of(ctx);
-        *self.captured.lock() = Some(Observed {
+        *self.captured.borrow_mut() = Some(Observed {
             brightness: CupertinoTheme::brightness_of(ctx),
             published_primary: theme.primary_color,
             label_resolved_here: CupertinoColor::Dynamic(CupertinoColors::LABEL).resolve(ctx),
@@ -57,18 +55,18 @@ impl StatelessView for Probe {
     }
 }
 
-fn probe() -> (Probe, Arc<Mutex<Option<Observed>>>) {
-    let captured = Arc::new(Mutex::new(None));
+fn probe() -> (Probe, Rc<RefCell<Option<Observed>>>) {
+    let captured = Rc::new(RefCell::new(None));
     (
         Probe {
-            captured: Arc::clone(&captured),
+            captured: Rc::clone(&captured),
         },
         captured,
     )
 }
 
-fn observed(cell: &Arc<Mutex<Option<Observed>>>) -> Observed {
-    cell.lock()
+fn observed(cell: &Rc<RefCell<Option<Observed>>>) -> Observed {
+    cell.borrow()
         .clone()
         .expect("the probe below CupertinoApp must have built")
 }

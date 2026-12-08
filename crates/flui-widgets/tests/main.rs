@@ -42,6 +42,7 @@ mod actions;
 #[path = "activity_indicator.rs"]
 mod activity_indicator;
 mod anchored_drag;
+mod anchored_placement;
 #[expect(
     deprecated,
     reason = "ADR-0400: moves to Tester with its lay_out harness"
@@ -82,6 +83,8 @@ mod collection_semantics;
 mod component_child_ordering;
 #[path = "composition.rs"]
 mod composition;
+#[path = "control_cursor.rs"]
+mod control_cursor;
 #[path = "controller_labels.rs"]
 mod controller_labels;
 #[path = "custom_multi_child_layout.rs"]
@@ -134,6 +137,8 @@ mod geometry_observer;
 mod gesture_detector;
 #[path = "gesture_detector_advanced.rs"]
 mod gesture_detector_advanced;
+#[path = "grid.rs"]
+mod grid;
 mod haptics;
 #[path = "hero.rs"]
 mod hero;
@@ -289,6 +294,8 @@ mod sliver_persistent_header;
 mod sliver_visibility;
 #[path = "stack_positioned.rs"]
 mod stack_positioned;
+#[path = "sticky_rows.rs"]
+mod sticky_rows;
 #[path = "stream_builder.rs"]
 mod stream_builder;
 mod swipe_actions;

@@ -27,17 +27,7 @@
 //! actions is decided in [`mapping`] with no DOM call, so every host compiles
 //! and checks it; the DOM side around it is the browser's alone.
 
-// The page has one thread, so the transport and the drag source claim
-// `Send`/`Sync` by hand: the workspace lint `unsafe_code = "warn"` is opted out
-// here, at the module boundary, rather than for the whole crate (see `lib.rs`).
-// Its pure part forbids it.
-#![cfg_attr(
-    target_arch = "wasm32",
-    expect(
-        unsafe_code,
-        reason = "the browser drag state is marked Send and Sync by hand"
-    )
-)]
+#![forbid(unsafe_code)]
 
 /// The decidable half of the backend (ADR-0312, ADR-0211 §11): how
 /// `DataTransfer` types and effect names map to transfer formats and actions,
@@ -300,8 +290,6 @@ use flui_platform::{
     },
 };
 #[cfg(target_arch = "wasm32")]
-use parking_lot::Mutex;
-#[cfg(target_arch = "wasm32")]
 use wasm_bindgen::JsCast;
 
 #[cfg(target_arch = "wasm32")]
@@ -351,7 +339,7 @@ struct Offers {
 #[derive(Default)]
 #[cfg(target_arch = "wasm32")]
 pub struct WebTransfer {
-    offers: Mutex<Offers>,
+    offers: RefCell<Offers>,
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -361,21 +349,12 @@ impl std::fmt::Debug for WebTransfer {
     }
 }
 
-// SAFETY: the page has one thread (the module refuses `+atomics`), so the JS
-// handles a held offer keeps (its files) are never reached from another; the
-// trait's bounds are those every backend's transport meets.
-#[cfg(target_arch = "wasm32")]
-unsafe impl Send for WebTransfer {}
-// SAFETY: as for `Send`: there is no second thread to share it with.
-#[cfg(target_arch = "wasm32")]
-unsafe impl Sync for WebTransfer {}
-
 #[cfg(target_arch = "wasm32")]
 impl WebTransfer {
     fn open_offer(&self, offered: Vec<(DomSource, RepresentationDescriptor)>) -> DataTransferOffer {
         let (sources, representations): (Vec<_>, Vec<_>) = offered.into_iter().unzip();
         let representations: Arc<[RepresentationDescriptor]> = Arc::from(representations);
-        let mut offers = self.offers.lock();
+        let mut offers = self.offers.borrow_mut();
         let id = offers.table.mint(Arc::clone(&representations));
         offers.feedback.insert(id, DropFeedback::default());
         offers
@@ -386,7 +365,7 @@ impl WebTransfer {
 
     fn feedback(&self, id: DataTransferId) -> DropFeedback {
         self.offers
-            .lock()
+            .borrow()
             .feedback
             .get(&id)
             .copied()
@@ -397,7 +376,7 @@ impl WebTransfer {
     /// browser still allows it.
     fn materialize(&self, id: DataTransferId, transfer: &web_sys::DataTransfer) {
         let sources: Vec<(usize, DomSource)> = {
-            let offers = self.offers.lock();
+            let offers = self.offers.borrow();
             let Some(held) = offers.held.get(&id) else {
                 return;
             };
@@ -410,13 +389,13 @@ impl WebTransfer {
                 .collect()
         };
         let representations = {
-            let offers = self.offers.lock();
+            let offers = self.offers.borrow();
             offers.table.get(id).map(Arc::clone)
         };
         let Some(representations) = representations else {
             return;
         };
-        // DOM reads run outside the lock: a getter can reach page script.
+        // DOM reads run outside the borrow: a getter can reach page script.
         let files = transfer.files();
         let read: Vec<(usize, Held)> = sources
             .into_iter()
@@ -434,7 +413,7 @@ impl WebTransfer {
                 (index, held)
             })
             .collect();
-        let mut offers = self.offers.lock();
+        let mut offers = self.offers.borrow_mut();
         if let Some(held) = offers.held.get_mut(&id) {
             for (index, value) in read {
                 held[index] = value;
@@ -444,7 +423,7 @@ impl WebTransfer {
 
     fn close_offer(&self, id: DataTransferId) {
         let removed = {
-            let mut offers = self.offers.lock();
+            let mut offers = self.offers.borrow_mut();
             let _ = offers.table.retire(id);
             offers.feedback.remove(&id);
             offers.held.remove(&id)
@@ -458,9 +437,9 @@ impl WebTransfer {
 #[cfg(target_arch = "wasm32")]
 impl HostDrag for WebTransfer {
     fn register(
-        self: Arc<Self>,
+        self: Rc<Self>,
         canvas: &web_sys::HtmlCanvasElement,
-        delivery: &Arc<WindowDelivery>,
+        delivery: &Rc<WindowDelivery>,
         registration: &mut dyn CanvasRegistration,
     ) -> Result<Box<dyn CanvasDrag>, crate::OpenWindowError> {
         Ok(Box::new(register(canvas, &self, delivery, registration)?))
@@ -481,7 +460,7 @@ impl DragTransport for WebTransfer {
             File(web_sys::File, TransferFormat),
         }
         let found = {
-            let offers = self.offers.lock();
+            let offers = self.offers.borrow();
             let Some(held) = offers.held.get(&id) else {
                 return TransferRequest::ready(Err(TransferError::StaleOffer(id)));
             };
@@ -542,7 +521,7 @@ impl DragTransport for WebTransfer {
     }
 
     fn update_drop_feedback(&self, id: DataTransferId, feedback: DropFeedback) {
-        if let Some(cached) = self.offers.lock().feedback.get_mut(&id) {
+        if let Some(cached) = self.offers.borrow_mut().feedback.get_mut(&id) {
             *cached = feedback;
         }
     }
@@ -581,15 +560,6 @@ struct WebDragSource {
     /// Whether the window still accepts sessions.
     open: Cell<bool>,
 }
-
-// SAFETY: the page has one thread (the module refuses `+atomics`); the request
-// a waiting session holds (its provider and hook) is reached only from the
-// owner thread there is.
-#[cfg(target_arch = "wasm32")]
-unsafe impl Send for WebDragSource {}
-// SAFETY: as for `Send`.
-#[cfg(target_arch = "wasm32")]
-unsafe impl Sync for WebDragSource {}
 
 #[cfg(target_arch = "wasm32")]
 impl WebDragSource {
@@ -709,15 +679,15 @@ fn page_draggable(canvas: &web_sys::HtmlCanvasElement) -> bool {
 /// The source and target of one canvas, from registration to retirement.
 #[cfg(target_arch = "wasm32")]
 struct HtmlCanvasDrag {
-    source: Arc<WebDragSource>,
+    source: Rc<WebDragSource>,
     canvas: web_sys::HtmlCanvasElement,
     was_draggable: bool,
 }
 
 #[cfg(target_arch = "wasm32")]
 impl CanvasDrag for HtmlCanvasDrag {
-    fn source(&self) -> Arc<dyn PlatformDragSource> {
-        Arc::clone(&self.source) as Arc<dyn PlatformDragSource>
+    fn source(&self) -> Rc<dyn PlatformDragSource> {
+        Rc::clone(&self.source) as Rc<dyn PlatformDragSource>
     }
 
     fn arm(&self) {
@@ -778,20 +748,17 @@ fn offered_by(transfer: &web_sys::DataTransfer) -> Vec<(DomSource, Representatio
 #[cfg(target_arch = "wasm32")]
 fn register(
     canvas: &web_sys::HtmlCanvasElement,
-    transfer: &Arc<WebTransfer>,
-    delivery: &Arc<WindowDelivery>,
+    transfer: &Rc<WebTransfer>,
+    delivery: &Rc<WindowDelivery>,
     registration: &mut dyn CanvasRegistration,
 ) -> Result<HtmlCanvasDrag, crate::OpenWindowError> {
     let hover: Hover = Rc::default();
-    let source = Arc::new(WebDragSource::new());
+    let source = Rc::new(WebDragSource::new());
 
     // The target.
     for kind in ["dragenter", "dragover"] {
-        let (transfer, delivery, hover) = (
-            Arc::clone(transfer),
-            Arc::clone(delivery),
-            Rc::clone(&hover),
-        );
+        let (transfer, delivery, hover) =
+            (Rc::clone(transfer), Rc::clone(delivery), Rc::clone(&hover));
         registration.listen(
             canvas.as_ref(),
             kind,
@@ -840,11 +807,8 @@ fn register(
         )?;
     }
     {
-        let (transfer, delivery, hover) = (
-            Arc::clone(transfer),
-            Arc::clone(delivery),
-            Rc::clone(&hover),
-        );
+        let (transfer, delivery, hover) =
+            (Rc::clone(transfer), Rc::clone(delivery), Rc::clone(&hover));
         registration.listen(
             canvas.as_ref(),
             "dragleave",
@@ -860,11 +824,8 @@ fn register(
         )?;
     }
     {
-        let (transfer, delivery, hover) = (
-            Arc::clone(transfer),
-            Arc::clone(delivery),
-            Rc::clone(&hover),
-        );
+        let (transfer, delivery, hover) =
+            (Rc::clone(transfer), Rc::clone(delivery), Rc::clone(&hover));
         registration.listen(
             canvas.as_ref(),
             "drop",
@@ -896,7 +857,7 @@ fn register(
 
     // The source.
     {
-        let source = Arc::clone(&source);
+        let source = Rc::clone(&source);
         registration.listen(
             canvas.as_ref(),
             "pointerdown",
@@ -910,7 +871,7 @@ fn register(
         )?;
     }
     for kind in ["pointerup", "pointercancel"] {
-        let source = Arc::clone(&source);
+        let source = Rc::clone(&source);
         registration.listen(
             canvas.as_ref(),
             kind,
@@ -924,7 +885,7 @@ fn register(
         )?;
     }
     {
-        let source = Arc::clone(&source);
+        let source = Rc::clone(&source);
         registration.listen(
             canvas.as_ref(),
             "dragstart",
@@ -936,7 +897,7 @@ fn register(
         )?;
     }
     {
-        let source = Arc::clone(&source);
+        let source = Rc::clone(&source);
         registration.listen(
             canvas.as_ref(),
             "dragend",

@@ -9,7 +9,8 @@
 //! names the lanes a load runs on, and a network source the client that
 //! fetches it.
 //!
-//! `flui-widgets` resolves `Image::asset` and `Image::network` through it: each
+//! `flui-widgets` resolves `Image::memory`, `Image::file`, `Image::asset` and
+//! `Image::network` through it: each
 //! UI runtime keeps one, which a widget acquires as [`ImageCacheCapability`]
 //! and the runtime trims under memory pressure (ADR-0387).
 //!
@@ -38,7 +39,8 @@
     )
 )]
 #![deny(missing_docs)]
-#![warn(clippy::disallowed_types)]
+// A result nothing reads is a defect: a query and a builder that returns `Self` are `#[must_use]`.
+#![warn(clippy::must_use_candidate, clippy::return_self_not_must_use)]
 
 mod capability;
 mod error;
@@ -46,4 +48,6 @@ mod image_cache;
 
 pub use crate::capability::ImageCacheCapability;
 pub use crate::error::{ImageLoadError, ImageLoadErrorKind};
-pub use crate::image_cache::{ImageCache, ImageCacheConfig, ImageLoad, ImageSource, LoadServices};
+pub use crate::image_cache::{
+    EncodedImage, ImageCache, ImageCacheConfig, ImageLoad, ImageSource, LoadServices,
+};

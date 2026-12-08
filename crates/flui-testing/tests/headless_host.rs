@@ -422,7 +422,7 @@ fn a_window_opened_after_another_closed_has_an_id_of_its_own() {
         "{reopened:?} is an id another window had: {seen:?}"
     );
     seen.push(reopened);
-    let distinct: std::collections::HashSet<_> = seen.iter().collect();
+    let distinct: rustc_hash::FxHashSet<_> = seen.iter().collect();
     assert_eq!(
         distinct.len(),
         seen.len(),

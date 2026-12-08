@@ -1,6 +1,7 @@
 //! Private driver fault matrix. Scene assertions use the product pump/sink;
 //! the seam injects native prelude and capture destruction failures without GPU.
 
+use crate::app::runner::RunRaising as _;
 use crate::app::runner::window_routes::OwnerOpenRouted as _;
 use flui_testing::window_commands::AdmitAndApply as _;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -407,12 +408,10 @@ struct ReentrantCapture(Arc<AtomicUsize>);
 fn after_bootstrap(
     scenario: impl FnOnce(Rc<flui_native::OwnerPlatform>) -> Result<(), flui_native::BootstrapError>,
 ) {
-    use flui_native::Platform;
-
     let kept = Rc::new(std::cell::RefCell::new(None));
     let keep = Rc::clone(&kept);
     Box::new(flui_native::testing::HeadlessPlatform::new())
-        .run(crate::app::runner::app_handler(move |owner| {
+        .run_raising(crate::app::runner::app_handler(move |owner| {
             keep.replace(Some(owner));
             Ok(())
         }))
@@ -1509,7 +1508,7 @@ fn a_desktop_window_draws_its_scene_plugins_frame_in_place_of_the_widget_frame()
     /// for.
     struct SceneHook {
         answer: Answer,
-        asked: Arc<parking_lot::Mutex<Vec<(f64, f64)>>>,
+        asked: Arc<flui_foundation::sync::CrossThreadMutex<Vec<(f64, f64)>>>,
         /// The reassembles reported to the hook, and whether its first poll delivered its version.
         reassembled: Arc<std::sync::atomic::AtomicUsize>,
         loaded: bool,
@@ -1681,7 +1680,7 @@ fn a_desktop_window_draws_its_scene_plugins_frame_in_place_of_the_widget_frame()
             .attach_root_widget(&flui_widgets::SizedBox::new(20.0, 30.0))
             .expect("the root attaches");
         let window = crate::app::window_test_support::headless_test_window();
-        let asked = Arc::new(parking_lot::Mutex::new(Vec::new()));
+        let asked = Arc::new(flui_foundation::sync::CrossThreadMutex::new(Vec::new()));
         let reassembled = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let reload = CodeReload::from_config(&crate::app::AppConfig::new().dev_reload(SceneHook {
             answer,

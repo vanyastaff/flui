@@ -25,8 +25,12 @@
     reason = "calls the operating system directly, which has no safe wrapper"
 )]
 
-use std::sync::{Arc, OnceLock};
+use std::cell::OnceCell;
+use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
+
+use flui_foundation::sync::{CrossThreadCondvar, CrossThreadMutex, WaitEnd};
 
 use windows::Devices::Haptics::{
     KnownSimpleHapticsControllerWaveforms, SimpleHapticsController, SimpleHapticsControllerFeedback,
@@ -260,10 +264,11 @@ impl<S: PenSink> Playback<S> {
 /// The worker's one pending playback. A newer request replaces one the
 /// worker has not taken yet, so requests the owner thread made while the
 /// worker was busy never queue up to play late in a burst: only the newest
-/// is left (ADR-0210 §8).
-struct Mailbox<P> {
-    slot: parking_lot::Mutex<Slot<P>>,
-    ready: parking_lot::Condvar,
+/// is left (ADR-0210 §8). The worker is the one waiter, so `notify_all` wakes
+/// it alone.
+struct Mailbox<P: Send> {
+    slot: CrossThreadMutex<Slot<P>>,
+    ready: CrossThreadCondvar,
 }
 
 struct Slot<P> {
@@ -281,14 +286,14 @@ enum Taken<P> {
     Closed,
 }
 
-impl<P> Mailbox<P> {
+impl<P: Send> Mailbox<P> {
     fn new() -> Self {
         Self {
-            slot: parking_lot::Mutex::new(Slot {
+            slot: CrossThreadMutex::new(Slot {
                 pending: None,
                 closed: false,
             }),
-            ready: parking_lot::Condvar::new(),
+            ready: CrossThreadCondvar::new(),
         }
     }
 
@@ -301,14 +306,14 @@ impl<P> Mailbox<P> {
         }
         let replaced = slot.pending.replace(playback);
         drop(slot);
-        self.ready.notify_one();
+        self.ready.notify_all();
         Ok(replaced)
     }
 
     /// Stop the worker once it has taken what is pending.
     fn close(&self) {
         self.slot.lock().closed = true;
-        self.ready.notify_one();
+        self.ready.notify_all();
     }
 
     /// The newest playback, waiting for one until `until` (or for ever).
@@ -323,7 +328,7 @@ impl<P> Mailbox<P> {
             }
             match until {
                 Some(until) => {
-                    if self.ready.wait_until(&mut slot, until).timed_out() {
+                    if self.ready.wait_until(&mut slot, until) == WaitEnd::TimedOut {
                         return slot.pending.take().map_or(Taken::Timeout, Taken::Newer);
                     }
                 }
@@ -397,7 +402,7 @@ pub struct WindowsHaptics {
     /// handle still names it.
     window: WindowRef,
     /// The worker's mailbox, started on the first playback.
-    worker: OnceLock<Option<Arc<Mailbox<Playback<SimpleHapticsController>>>>>,
+    worker: OnceCell<Option<Arc<Mailbox<Playback<SimpleHapticsController>>>>>,
 }
 
 impl Drop for WindowsHaptics {
@@ -419,16 +424,16 @@ impl std::fmt::Debug for WindowsHaptics {
 
 /// Each Win32 window's actuator is the pen in range of it.
 impl crate::host::Haptics<WindowRef> for WindowsHaptics {
-    fn for_window(window: &WindowRef) -> Arc<dyn PlatformHaptics> {
+    fn for_window(window: &WindowRef) -> Rc<dyn PlatformHaptics> {
         WindowsHaptics::new(*window)
     }
 }
 
 impl WindowsHaptics {
-    pub(crate) fn new(window: WindowRef) -> Arc<Self> {
-        Arc::new(Self {
+    pub(crate) fn new(window: WindowRef) -> Rc<Self> {
+        Rc::new(Self {
             window,
-            worker: OnceLock::new(),
+            worker: OnceCell::new(),
         })
     }
 
@@ -535,6 +540,7 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use flui_foundation::geometry::{DevicePixelRatio, Size};
+    use flui_foundation::sync::{CrossThreadCondvar, CrossThreadMutex};
     use flui_platform::EventTime;
     use flui_platform::haptics::{
         HapticCapabilities, HapticOutcome, HapticPattern, HapticRequest, HapticTiming,
@@ -681,8 +687,8 @@ mod tests {
     /// A controller that records each waveform it plays and blocks in the
     /// first until released, as a pen's HID write can.
     struct Stalling {
-        played: Arc<parking_lot::Mutex<Vec<u32>>>,
-        release: Arc<(parking_lot::Mutex<bool>, parking_lot::Condvar)>,
+        played: Arc<CrossThreadMutex<Vec<u32>>>,
+        release: Arc<(CrossThreadMutex<bool>, CrossThreadCondvar)>,
     }
 
     impl super::PenSink for Stalling {
@@ -710,8 +716,8 @@ mod tests {
     fn click(
         id: u32,
         started: Instant,
-        played: &Arc<parking_lot::Mutex<Vec<u32>>>,
-        release: &Arc<(parking_lot::Mutex<bool>, parking_lot::Condvar)>,
+        played: &Arc<CrossThreadMutex<Vec<u32>>>,
+        release: &Arc<(CrossThreadMutex<bool>, CrossThreadCondvar)>,
     ) -> super::Playback<Stalling> {
         super::Playback {
             sink: Stalling {
@@ -736,8 +742,8 @@ mod tests {
     /// waveform reached past its latest start is skipped (ADR-0210 §4, §8).
     #[test]
     fn a_stalled_pen_worker_plays_only_the_newest_request_and_never_late() {
-        let played = Arc::new(parking_lot::Mutex::new(Vec::new()));
-        let release = Arc::new((parking_lot::Mutex::new(false), parking_lot::Condvar::new()));
+        let played = Arc::new(CrossThreadMutex::new(Vec::new()));
+        let release = Arc::new((CrossThreadMutex::new(false), CrossThreadCondvar::new()));
         let mailbox = super::spawn_worker::<Stalling>().expect("the worker starts");
         let posted = |id, started| {
             mailbox

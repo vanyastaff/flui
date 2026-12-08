@@ -14,5 +14,6 @@ mod image_load;
     reason = "shared with the decode-scheduling binary, which uses the IO handle"
 )]
 mod lanes;
+mod local_sources;
 mod network_load;
 mod pixel_limit;

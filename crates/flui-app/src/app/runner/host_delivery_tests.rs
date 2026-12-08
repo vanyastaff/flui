@@ -1,9 +1,9 @@
 use super::*;
 use crate::app::application::{DesktopRun, StartupWindow};
 use crate::app::lifecycle::{ServiceDefinition, ServiceLifetime};
+use crate::app::runner::RunRaising as _;
 use crate::app::runner::window_routes::OwnerOpenRouted as _;
 use crate::app::runtime::{ExitPolicy, WindowPolicy};
-use flui_native::Platform;
 use flui_native::testing::HeadlessPlatform;
 use std::sync::atomic::AtomicUsize;
 
@@ -132,8 +132,8 @@ fn runtime_frame_wake_reaches_its_window_after_sibling_installation() {
     let a_seen = Arc::clone(&a_calls);
     let b_seen = Arc::clone(&b_calls);
     Box::new(HeadlessPlatform::new())
-        .run(crate::app::runner::app_handler(move |owner| {
-            install_owner_platform(owner)?;
+        .run_raising(crate::app::runner::app_handler(move |owner| {
+            install_owner_platform(owner);
             let a_host = with_owner_platform(|owner| {
                 owner.open_routed(flui_platform::WindowOptions::default())
             })
@@ -254,8 +254,8 @@ fn service_factory_replacement_refuses_obsolete_work_and_preserves_the_new_owner
     let seen_spawned = Arc::clone(&spawned);
     let seen_retired = Arc::clone(&retired);
     Box::new(HeadlessPlatform::new())
-        .run(crate::app::runner::app_handler(move |owner| {
-            install_owner_platform(owner)?;
+        .run_raising(crate::app::runner::app_handler(move |owner| {
+            install_owner_platform(owner);
             APP_RUNTIME.with(|slot| {
                 let mut state = slot.borrow_mut();
                 state.reopen_lifecycles();
@@ -272,8 +272,8 @@ fn service_factory_replacement_refuses_obsolete_work_and_preserves_the_new_owner
                     let previous =
                         APP_RUNTIME.with(|slot| Arc::clone(&slot.borrow().loop_identity));
                     Box::new(HeadlessPlatform::new())
-                        .run(crate::app::runner::app_handler(|replacement| {
-                            install_owner_platform(replacement)?;
+                        .run_raising(crate::app::runner::app_handler(|replacement| {
+                            install_owner_platform(replacement);
                             Ok(())
                         }))
                         .expect("replacement owner installed");

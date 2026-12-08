@@ -28,8 +28,8 @@ use crate::host_window::HostWindow;
 use crate::owner::OpenWindowError;
 use crate::owner::OpenWindows;
 use crate::owner::linux::x11::{
-    InputTarget, KeyTypist, LoopWindows, PeerHeard, PeerInterest, PeerSelect, WindowRef,
-    WindowScale, X11Connection, X11Loop,
+    InputTarget, KeyTypist, LoopWindows, PeerHeard, PeerInterest, PeerSelect, PeerWindows,
+    WindowRef, WindowScale, X11Connection, X11Loop,
 };
 use crate::owner::wake_deadline::FrameCount;
 use crate::owner::window_delivery::WindowDelivery;
@@ -60,6 +60,9 @@ pub(super) struct WindowTable {
 pub struct X11Windows {
     positions: WindowPositions<WindowRef>,
     pub(super) connection: Arc<X11Connection>,
+    /// What the platform's features hear of peers' windows, the window
+    /// manager's among them, shared with the drag and the loop.
+    peers: Rc<PeerWindows>,
     atoms: WindowAtoms,
     /// The class every window carries in `WM_CLASS`.
     class: AppClass,
@@ -106,7 +109,8 @@ impl std::fmt::Debug for X11Windows {
 }
 
 impl X11Windows {
-    /// The windows of `connection`, each handing out what `positions` make,
+    /// The windows of the connection of `peers`, the table of peers' windows
+    /// the platform's features share, each handing out what `positions` make,
     /// with the atoms interned on it, and each carrying `class`, the machine
     /// `uname` names and the process (`ClientProcess`). Hears the root window's property changes from
     /// here on (the window manager's support and the active window) and the
@@ -115,10 +119,11 @@ impl X11Windows {
     /// and reads what the window manager supports.
     pub(crate) fn new(
         positions: WindowPositions<WindowRef>,
-        connection: Arc<X11Connection>,
+        peers: Rc<PeerWindows>,
         atoms: WindowAtoms,
         class: AppClass,
     ) -> Self {
+        let connection = Arc::clone(peers.connection());
         // The root window's mask is this connection's: a feature that needs
         // more of the root's events adds them here, since a second
         // `ChangeWindowAttributes` replaces the first.
@@ -161,6 +166,7 @@ impl X11Windows {
             last_focused: Cell::new(None),
             forwarded_activation: Cell::new(None),
             connection,
+            peers,
         };
         windows.read_support();
         windows
@@ -263,7 +269,7 @@ impl X11Windows {
     /// window, between the read and the selection, so `still` reads it again
     /// after (as GDK's `fetch_net_wm_check_window` does). Its events are
     /// selected beside what the platform's other features hear there
-    /// (`X11Connection::hear_peer`), and a window found not to be the window
+    /// (`PeerWindows::hear_peer`), and a window found not to be the window
     /// manager's is let go of again.
     fn hear_end_of(
         &self,
@@ -273,10 +279,11 @@ impl X11Windows {
         if self.window_manager.get() == Some(window) {
             return true;
         }
-        // A window whose end goes unheard (a peer's no longer there, a call
-        // off the owner thread) names no window manager the platform follows.
+        // A window whose end goes unheard (a peer's no longer there, one the
+        // server refused to select on) names no window manager the platform
+        // follows.
         let heard = matches!(
-            self.connection.hear_peer(
+            self.peers.hear_peer(
                 window,
                 PeerInterest::WindowManager,
                 EventMask::STRUCTURE_NOTIFY,
@@ -293,9 +300,7 @@ impl X11Windows {
     /// Stop hearing `window`, no longer the window manager's: what the
     /// platform's other features hear there stays selected.
     fn forget_window_manager(&self, window: xproto::Window) {
-        if let PeerSelect::Sent(sent) = self
-            .connection
-            .forget_peer(window, PeerInterest::WindowManager)
+        if let PeerSelect::Sent(sent) = self.peers.forget_peer(window, PeerInterest::WindowManager)
         {
             let _: Result<(), _> = sent.map(x11rb::cookie::VoidCookie::ignore_error);
         }
@@ -351,7 +356,7 @@ impl X11Windows {
     /// Open a window on the owner thread of `owner`, delivering to
     /// `handler`.
     pub(super) fn open(
-        self: &Arc<Self>,
+        self: &Rc<Self>,
         owner: &X11Loop,
         options: WindowOptions,
         handler: Rc<dyn WindowHandler>,
@@ -445,18 +450,18 @@ impl X11Windows {
             _ => WindowMode::Normal,
         };
         let input = Rc::clone(owner.input());
-        let delivery = Arc::new(WindowDelivery::counting_frames(
+        let delivery = Rc::new(WindowDelivery::counting_frames(
             handler,
             input.capabilities(),
             self.frames.counter(),
         ));
-        delivery.resume_through_signal(owner.signal());
+        delivery.resume_through_signal(owner.signal(), owner.turn_slot());
         let window = Rc::new(X11Window {
             id,
             xid,
             connection: Arc::clone(&self.connection),
             atoms: self.atoms,
-            windows: Arc::downgrade(self),
+            windows: Rc::downgrade(self),
             delivery,
             facets,
             cell: Arc::new(WindowStateCell::new(initial)),
@@ -465,7 +470,7 @@ impl X11Windows {
             doorbell: owner.doorbell().clone(),
             displays: Arc::clone(owner.displays()),
             input,
-            drag: Arc::clone(owner.drag()),
+            drag: Rc::clone(owner.drag()),
             text: Rc::clone(owner.text()),
             input_scale: WindowScale::new(scale),
             record: RefCell::new(Record {
@@ -522,14 +527,14 @@ impl X11Windows {
         }
         let target = InputTarget {
             window: window.window_ref(),
-            delivery: Arc::clone(&window.delivery),
+            delivery: Rc::clone(&window.delivery),
             scale: window.input_scale.clone(),
         };
         window.drag.window_opened(target.clone());
         window.text.window_opened(
             window.window_ref(),
             window.input_scale.clone(),
-            Arc::clone(&window.facets.text).x11_text(),
+            Rc::clone(&window.facets.text).x11_text(),
             Rc::downgrade(&window.input) as std::rc::Weak<dyn KeyTypist>,
         );
         window.input.window_opened(target);
@@ -744,6 +749,10 @@ impl OpenWindows for X11Windows {
 }
 
 impl LoopWindows for X11Windows {
+    fn peers(&self) -> &Rc<PeerWindows> {
+        &self.peers
+    }
+
     fn event(&self, event: &Event) {
         self.route(event);
     }
