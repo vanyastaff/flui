@@ -714,7 +714,7 @@ impl Serve for method::InputJournal {
     }
 }
 
-impl Serve for method::LogJournal {
+impl Serve for method::WindowLog {
     fn serve(ctx: &mut ServeContext<'_, LogJournal>, params: LogParams) -> Answer<LogJournal> {
         Answer::Now(Ok(agent_log::read(ctx.state, &params)))
     }

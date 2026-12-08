@@ -39,10 +39,10 @@ vocabulary! {
         /// application's, not a window's: a filter that names a window selects none, and a
         /// wait, which watches one window, never sees one.
         Reload => "reload",
-        /// An entry joined a window's log journal (`log.journal`): a panic in a view or a
+        /// An entry joined a window's log journal (`window.log`): a panic in a view or a
         /// callback, or a dropped frame.
-        #[cfg_attr(feature = "serde", serde(rename = "log.entry_added"))]
-        LogEntryAdded => "log.entry_added",
+        #[cfg_attr(feature = "serde", serde(rename = "window.log_entry_added"))]
+        WindowLogEntryAdded => "window.log_entry_added",
     }
 }
 
@@ -238,8 +238,8 @@ pub enum Event {
     /// The process applied a version of the code, or failed to.
     Reload(ReloadEvent),
     /// An entry joined the window's log journal.
-    #[cfg_attr(feature = "serde", serde(rename = "log.entry_added"))]
-    LogEntryAdded(LogEntryAdded),
+    #[cfg_attr(feature = "serde", serde(rename = "window.log_entry_added"))]
+    WindowLogEntryAdded(LogEntryAdded),
 }
 
 impl Event {
@@ -255,7 +255,7 @@ impl Event {
             Self::Gap(_) => EventKind::Gap,
             Self::Record(_) | Self::RecordNative(_) => EventKind::Record,
             Self::Reload(_) => EventKind::Reload,
-            Self::LogEntryAdded(_) => EventKind::LogEntryAdded,
+            Self::WindowLogEntryAdded(_) => EventKind::WindowLogEntryAdded,
         }
     }
 }

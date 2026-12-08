@@ -1,13 +1,13 @@
-//! The application's log as an agent reads it: the failures a window contained (`log.journal`,
-//! the `log.entry_added` event; `log` is an instrument group of ADR-0403 §1).
+//! The application's log as an agent reads it: the failures a window contained (`window.log`,
+//! the `window.log_entry_added` event; a journal of the `window` subject, ADR-0403 §1 rule 4).
 //!
 //! A FLUI application keeps running through a panic in a view, a callback or a frame: the UI
 //! runtime contains it, drops the frame or substitutes an error view, and reports it (ADR-0281,
 //! ADR-0287). Once an agent has been handed the window, each report also takes the next sequence
 //! number of the window's log journal, from 1, and goes out to the window's subscribers as a
-//! `log.entry_added` event. The journal holds a bounded number of the latest entries and counts,
-//! for a reader, the ones it no longer holds; a reader passes the last `seq` it read as `since`
-//! to read only what is new (ADR-0403 §4, "Journals").
+//! `window.log_entry_added` event. The journal holds a bounded number of the latest entries and
+//! counts, for a reader, the ones it no longer holds; a reader passes the last `seq` it read as
+//! `since` to read only what is new (ADR-0403 §4, "Journals").
 //!
 //! An entry's `message` and `path` follow the application's failure-detail policy: the panic's
 //! text and the element path in a debug build, absent in a release build unless the application
@@ -148,7 +148,7 @@ impl LogEntry {
     }
 }
 
-/// `log.journal`: the entries after `since`.
+/// `window.log`: the entries after `since`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
@@ -183,7 +183,7 @@ impl LogParams {
     }
 }
 
-/// What `log.journal` answers.
+/// What `window.log` answers.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
@@ -207,7 +207,7 @@ impl LogJournal {
     }
 }
 
-/// `log.entry_added`: an entry joined the journal `log.journal` reads.
+/// `window.log_entry_added`: an entry joined the journal `window.log` reads.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]

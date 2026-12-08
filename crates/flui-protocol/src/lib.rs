@@ -31,7 +31,7 @@
 //! - [`wait`]: the [`Condition`](wait::Condition)s a wait holds out for and its [`WaitOutcome`](wait::WaitOutcome);
 //! - [`events`]: the [`Event`](events::Event)s a subscriber streams;
 //! - [`log`]: the [`LogEntry`](log::LogEntry)s for the failures a window contained, in its bounded
-//!   journal (`log.journal`) and as `log.entry_added` events;
+//!   journal (`window.log`) and as `window.log_entry_added` events;
 //! - [`inspect`]: the owned snapshot of an inspected tree, [`InspectNode`](inspect::InspectNode), with typed
 //!   [`InspectValue`](inspect::InspectValue) fields (ADR-0242);
 //! - [`capture`], [`perf`] and [`audit`]: pixels, frame performance and audits, each with

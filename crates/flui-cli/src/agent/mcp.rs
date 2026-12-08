@@ -12,7 +12,7 @@
 //! | `flui_act` | `semantics.act` | performs an advertised action on an element |
 //! | `flui_wait` | `wait.until` | holds out until a condition holds or its timeout passes |
 //! | `flui_motion` | `motion.set` | reads, pauses or steps the animation clock |
-//! | `log_journal` | `log.journal` | reads a window's log: the failures it contained, panics in views and callbacks, dropped frames |
+//! | `window_log` | `window.log` | reads a window's log: the failures it contained, panics in views and callbacks, dropped frames |
 //! | `flui_reload` | `run.reload` | rebuilds the app and applies the build, through the `flui run` that started it |
 //!
 //! `run.reload` is the run's, not the app's (ADR-0401): it goes to the run endpoint the session
@@ -36,8 +36,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use flui_protocol::method::{
-    Addressed, LogJournal, Method, MotionSet, RunReload, SemanticsAct, SemanticsLocate,
-    SemanticsRead, ServedBy, WaitUntil, WindowsList,
+    Addressed, Method, MotionSet, RunReload, SemanticsAct, SemanticsLocate, SemanticsRead,
+    ServedBy, WaitUntil, WindowLog, WindowsList,
 };
 use flui_protocol::session::ClientRole;
 use serde::Serialize;
@@ -72,7 +72,7 @@ matches or the window settles, instead of reading in a loop. flui_motion \
 pauses or steps the animation clock so a read sees a settled frame. After an \
 edit to the app's sources, flui_reload rebuilds it and says whether the build \
 failed and why. The app keeps running through a panic in a view or a callback: \
-log_journal reads what a window contained, with the panic's text and where \
+window_log reads what a window contained, with the panic's text and where \
 it happened, so read it when an action or a reload did not do what you \
 expected. A tool's \
 failure carries a stable `code` and a `retry` hint; \
@@ -244,7 +244,7 @@ fn tools() -> Value {
             "annotations": { "readOnlyHint": false, "idempotentHint": false },
         },
         {
-            "name": "log_journal",
+            "name": "window_log",
             "description": "Read a window's log, the failures it contained: a panic in a view's build or another lifecycle hook (recovered, often by an error view), a panic in a callback such as a press or in a sampling step, a frame dropped by a panic or a layout or paint error. The reply's `entries` each carry `seq`, `kind`, `message` (the panic's text in a debug build), `site` (the hook, frame step or sampling stage), `path` (the element path of a view's failure) and `frame_dropped`. Pass the last entry's `seq` as `since` next time to read only new entries; `dropped` counts entries the bounded journal let go. Read it after an action or a reload that did not do what you expected.",
             "inputSchema": {
                 "type": "object",
@@ -322,10 +322,10 @@ fn call_tool(params: &Value, agent: &mut impl Agent) -> Result<Value, (i32, Stri
             let request = picked(args, &["rate", "step_ms"]);
             send::<MotionSet>(agent, json!({ "window": window, "request": request }))
         }),
-        "log_journal" => window_of(args, agent).and_then(|window| {
+        "window_log" => window_of(args, agent).and_then(|window| {
             let mut params = picked(args, &["since", "max_entries"]);
             params["window"] = Value::String(window);
-            send::<LogJournal>(agent, params)
+            send::<WindowLog>(agent, params)
         }),
         "flui_reload" => {
             let params = picked(args, &["at_least"]);
@@ -663,14 +663,14 @@ mod tests {
         );
     }
 
-    /// `log_journal` reads the window's log after the cursor it is given, in the
+    /// `window_log` reads the window's log after the cursor it is given, in the
     /// app's only window when it names none; a cursor that is not a number is not sent.
     #[test]
     fn the_log_is_read_after_the_cursor() {
         let mut agent = Canned::with_windows(&["w1"]);
         let reply = call(
             &mut agent,
-            "log_journal",
+            "window_log",
             json!({ "since": 4, "max_entries": 10 }),
         );
         assert_eq!(reply["result"]["isError"], false, "{reply}");
@@ -679,7 +679,7 @@ mod tests {
             [
                 ("windows.list".to_owned(), json!({})),
                 (
-                    "log.journal".to_owned(),
+                    "window.log".to_owned(),
                     json!({ "window": "w1", "since": 4, "max_entries": 10 })
                 ),
             ]
@@ -687,7 +687,7 @@ mod tests {
 
         let refused = call(
             &mut agent,
-            "log_journal",
+            "window_log",
             json!({ "window": "w1", "since": "latest" }),
         );
         assert_eq!(refused["result"]["isError"], true, "{refused}");
@@ -879,7 +879,7 @@ mod tests {
                 "flui_act",
                 "flui_wait",
                 "flui_motion",
-                "log_journal",
+                "window_log",
                 "flui_reload"
             ]
         );

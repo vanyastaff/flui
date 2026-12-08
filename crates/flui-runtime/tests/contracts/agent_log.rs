@@ -1,5 +1,6 @@
 //! A view whose build panics while an agent drives the window reaches the agent as an entry of
-//! the window's log: `log.journal` returns it and a subscriber is sent it as `log.entry_added`.
+//! the window's log: `window.log` returns it and a subscriber is sent it as
+//! `window.log_entry_added`.
 //! The journal's numbering, bound and paging, and the reports a host makes of the panics it
 //! contains, are pinned beside the journal (`ui_runtime::agent_log`'s tests).
 
@@ -117,7 +118,7 @@ fn log(
     params.since = since;
     params.max_entries = max_entries;
     let call = window
-        .call::<method::LogJournal>(params)
+        .call::<method::WindowLog>(params)
         .expect("the inbox has room");
     answer(host, call).expect("the journal is read")
 }
@@ -143,7 +144,7 @@ fn shown() -> (HeadlessHost, HeadlessDevAgent, AgentWindow) {
 fn a_view_whose_build_panics_reaches_the_log_and_the_stream() {
     let (mut host, _agent, window) = shown();
     let subscribed = window
-        .subscribe(vec![EventFilter::new(EventKind::LogEntryAdded)])
+        .subscribe(vec![EventFilter::new(EventKind::WindowLogEntryAdded)])
         .expect("the inbox has room");
     let mut events = answer(&mut host, subscribed).expect("subscribed");
     assert_eq!(log(&mut host, &window, None, None), LogJournal::default());
@@ -165,8 +166,8 @@ fn a_view_whose_build_panics_reaches_the_log_and_the_stream() {
     assert!(path.contains("Breaking"), "{path}");
 
     let streamed: Vec<Event> = std::iter::from_fn(|| events.try_next()).collect();
-    let [Event::LogEntryAdded(event)] = streamed.as_slice() else {
-        panic!("one log.entry_added event: {streamed:?}");
+    let [Event::WindowLogEntryAdded(event)] = streamed.as_slice() else {
+        panic!("one window.log_entry_added event: {streamed:?}");
     };
     assert_eq!(event.window, window.id());
     assert_eq!(&event.entry, entry);

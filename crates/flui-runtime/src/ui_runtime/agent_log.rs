@@ -1,13 +1,13 @@
-//! A window's log as an agent reads it (`log.journal`, the `log.entry_added` event): the failures
-//! the window contained.
+//! A window's log as an agent reads it (`window.log`, the `window.log_entry_added` event): the
+//! failures the window contained.
 //!
 //! Once an agent has been handed the window ([`UiRuntime::dev_agent_window`]), every
 //! [`FrameFailureReport`] the runtime makes for it is journaled before the application's handler
 //! sees it: a report the runtime delivers at once where it is delivered, and a sampling report
 //! where the pass queues it. Each entry takes the next sequence number, from 1, as it is queued
-//! for the window's subscribers as a `log.entry_added` event. Their wakers run where the report
-//! is delivered: at once for an immediate report, and after the pass and the owner checkout for
-//! a sampling report. The journal holds the last [`ENTRIES_HELD`] and counts, for a reader, the
+//! for the window's subscribers as a `window.log_entry_added` event. Their wakers run where the
+//! report is delivered: at once for an immediate report, and after the pass and the owner
+//! checkout for a sampling report. The journal holds the last [`ENTRIES_HELD`] and counts, for a reader, the
 //! ones it no longer holds.
 //!
 //! The text an entry carries is the text the runtime's [`FrameFailureDetail`] keeps: what
@@ -204,7 +204,7 @@ pub(super) fn journal(
         .log
         .next_entry(report, detail);
     let window = super::agent::window_of(state.id());
-    let wakes = state.publish_agent_event(&Event::LogEntryAdded(LogEntryAdded::new(
+    let wakes = state.publish_agent_event(&Event::WindowLogEntryAdded(LogEntryAdded::new(
         window,
         entry.clone(),
     )));
@@ -214,7 +214,7 @@ pub(super) fn journal(
     Some(wakes)
 }
 
-/// What `log.journal` answers for `state`.
+/// What `window.log` answers for `state`.
 pub(super) fn read(state: &PresentationState, params: &LogParams) -> LogJournal {
     state
         .dev_agent
@@ -253,7 +253,7 @@ mod tests {
         (ui_runtime, address)
     }
 
-    /// What `log.journal` answers for the runtime's window, after `since`, at most `max`.
+    /// What `window.log` answers for the runtime's window, after `since`, at most `max`.
     fn read(ui_runtime: &UiRuntime, since: Option<u64>, max: Option<u32>) -> LogJournal {
         let id = ui_runtime.presentation_id();
         let state = ui_runtime
@@ -530,7 +530,7 @@ mod tests {
             .dev_agent_window(address.presentation_id)
             .expect("the window is open");
         let mut subscribed = window
-            .subscribe(vec![EventFilter::new(EventKind::LogEntryAdded)])
+            .subscribe(vec![EventFilter::new(EventKind::WindowLogEntryAdded)])
             .expect("the inbox has room");
         let _report = ui_runtime.drain_commands();
         let mut events = subscribed
@@ -560,7 +560,7 @@ mod tests {
         ui_runtime.take_pending_sampling_reports().deliver();
 
         assert_eq!(woken.count(), 1, "the delivery wakes the reader");
-        let Some(Event::LogEntryAdded(added)) = events.try_next() else {
+        let Some(Event::WindowLogEntryAdded(added)) = events.try_next() else {
             panic!("the entry was queued for the reader");
         };
         assert_eq!(added.entry, journal.entries[0]);

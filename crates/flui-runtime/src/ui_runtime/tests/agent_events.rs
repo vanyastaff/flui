@@ -582,6 +582,10 @@ fn a_window_vended_again_after_collection_stopped_reports_the_rebuilt_tree() {
 /// A waker whose destructor panics.
 struct PanicsWhenDropped;
 
+#[expect(
+    clippy::manual_noop_waker,
+    reason = "the waker exists for its destructor, which `Waker::noop` has not"
+)]
 impl std::task::Wake for PanicsWhenDropped {
     fn wake(self: std::sync::Arc<Self>) {}
 }

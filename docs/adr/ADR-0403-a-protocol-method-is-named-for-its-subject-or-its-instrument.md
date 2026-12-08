@@ -149,14 +149,13 @@ pub const GROUPS: &[(&str, GroupKind)];
 |-------|------|----|-------|
 | `session` | subject | the client's connection to one target | `attach`, `capabilities`, `close` |
 | `app` | subject | the application: its process, its build, its launch configuration | `launch`, `reload`, `build`, `config` |
-| `window` | subject | one window | `list`, `placement`, `environment`, `snapshot`, `screenshot`, `rendered_screenshot`, `announcements` |
+| `window` | subject | one window | `list`, `placement`, `environment`, `snapshot`, `screenshot`, `rendered_screenshot`, `announcements`, `log` |
 | `element` | subject | one element, named by a target | `locate`, `actionability`, the gestures, `type_text`, `press_keys`, `perform_action` |
 | `input` | instrument | the input a client plays, what of it is held, and the journal of what a window was delivered | `inject`, `perform_actions`, `release_actions`, `journal` |
 | `events` | instrument | the connection's event streams | `subscribe`, `unsubscribe` |
 | `clock` | instrument | a window's animation clock, the presentation's `MotionClock` (ADR-0176) | `set` |
 | `overlay` | instrument | what development tools draw over a window | `show_build_status` |
 | `perf` | instrument | frame performance over a span | `start`, `stop`, `expect` |
-| `log` | instrument | the journal of the failures a window contained: a panic contained in a view, a callback or a sampling step, and each frame a failure dropped | `journal` |
 | `recording` | instrument | the input recording of ADR-0215: what a runtime applied, row by row | `start`, `stop` |
 | `inspect` | examination (`InspectReading`) | the framework's own trees | `widget_tree`, `render_tree`, `layer_tree` |
 | `audit` | examination (`AuditReport`) | rule checks that answer findings | `accessibility`, `screen`; the spec's `layout`, and its `text_scale` and `alternatives`, which act |
@@ -169,7 +168,7 @@ record that lands its first row:
 |-------|-----|
 | `os`, `device` | the lane's rows: `os.snapshot`, `os.screenshot`, `os.perform_actions`, `os.compare_projection`; `device.list` and the device's lifecycle |
 | `emulation` | overrides of what the platform reports, `emulation.set_preferences` first |
-| `navigation`, `clipboard`, `storage`, `display`, `assets`, `permission`, `network` | a window's route stack; the device's clipboard, documents and displays |
+| `navigation`, `log`, `clipboard`, `storage`, `display`, `assets`, `permission`, `network` | a window's route stack; the app's own log; the device's clipboard, documents and displays |
 | `layout`, `pixels`, `baseline`, `trace`, `explore`, `report` | the driver spec's facilities |
 
 A contributor places a new method by these steps, taking the first that applies:
@@ -183,7 +182,8 @@ A contributor places a new method by these steps, taking the first that applies:
    that instrument holds or recorded: that instrument. A journal belongs to the instrument one
    of whose methods produces its entries (`input.inject` makes the entries `input.journal`
    reads), and to the subject where no method does (`window.announcements`: nothing speaks an
-   announcement but the app).
+   announcement but the app; `window.log`: nothing makes the failures a window contained but
+   the app).
 5. It works one of the facilities the table of reserved names lists: that group, which the
    record that lands the row adds to `GROUPS` with its kind.
 6. It is about the client's own connection: `session`.
@@ -495,10 +495,10 @@ vocabulary! {
         WindowSnapshotChanged => "window.snapshot_changed",
         /// An announcement joined the journal `window.announcements` reads.
         WindowAnnouncementAdded => "window.announcement_added",
+        /// An entry joined the journal `window.log` reads.
+        WindowLogEntryAdded => "window.log_entry_added",
         /// An entry joined the journal `input.journal` reads.
         InputEntryAdded => "input.entry_added",
-        /// An entry joined the journal `log.journal` reads.
-        LogEntryAdded => "log.entry_added",
         /// The subscriber's queue overflowed. Sent unasked.
         EventsGap => "events.gap",
         /// One row of a recording. Sent unasked to the connection that started it.
@@ -541,7 +541,7 @@ Which events an app emits is as it was; the names do not change it:
 
 | Name | Today |
 |------|-------|
-| `window.frame`, `window.snapshot_changed`, `window.closed`, `input.entry_added` | emitted to a subscription that selects it |
+| `window.frame`, `window.snapshot_changed`, `window.closed`, `window.log_entry_added`, `input.entry_added` | emitted to a subscription that selects it |
 | `events.gap`, `recording.row`, `recording.native_line` | sent unasked; a filter that names one selects nothing (ADR-0288 §11) |
 | `window.opened`, `window.announcement_added` | named and accepted by a filter, emitted by nothing: a wait on one ends at its timeout. `window.opened` is the half of the old `window` event that no code sends (`crates/flui-runtime/src/ui_runtime/agent_events.rs:351` sends the close alone) |
 

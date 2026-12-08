@@ -2672,7 +2672,7 @@
         {
           "properties": {
             "event": {
-              "const": "log.entry_added",
+              "const": "window.log_entry_added",
               "type": "string"
             },
             "params": {
@@ -2743,7 +2743,7 @@
           "type": "string"
         },
         {
-          "const": "log.entry_added",
+          "const": "window.log_entry_added",
           "type": "string"
         }
       ]
@@ -14546,17 +14546,6 @@
       "served_by": "agent",
       "tier": "inspect"
     },
-    "log.journal": {
-      "effect": "read_only",
-      "output": {
-        "$ref": "#/$defs/LogJournal"
-      },
-      "params": {
-        "$ref": "#/$defs/LogParams"
-      },
-      "served_by": "agent",
-      "tier": "record"
-    },
     "motion.set": {
       "effect": "acts",
       "output": {
@@ -14754,6 +14743,17 @@
       },
       "served_by": "agent",
       "tier": "core"
+    },
+    "window.log": {
+      "effect": "read_only",
+      "output": {
+        "$ref": "#/$defs/LogJournal"
+      },
+      "params": {
+        "$ref": "#/$defs/LogParams"
+      },
+      "served_by": "agent",
+      "tier": "record"
     },
     "window.placement": {
       "effect": "read_only",
