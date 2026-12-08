@@ -130,12 +130,12 @@ fn unit_value_boundaries() {
         (f32::INFINITY, false),
     ] {
         assert_eq!(
-            Intensity::new(value).is_some(),
+            Intensity::try_new(value).is_some(),
             admitted,
             "intensity {value}"
         );
         assert_eq!(
-            Sharpness::new(value).is_some(),
+            Sharpness::try_new(value).is_some(),
             admitted,
             "sharpness {value}"
         );
@@ -143,14 +143,14 @@ fn unit_value_boundaries() {
         assert_eq!(converted.is_ok(), admitted, "try_from {value}");
     }
     assert!(
-        Intensity::new(-0.0)
+        Intensity::try_new(-0.0)
             .expect("admitted")
             .get()
             .is_sign_positive(),
         "negative zero is admitted as zero"
     );
-    assert_eq!(Intensity::new(0.0), Some(Intensity::MIN));
-    assert_eq!(Sharpness::new(1.0), Some(Sharpness::MAX));
+    assert_eq!(Intensity::try_new(0.0), Some(Intensity::MIN));
+    assert_eq!(Sharpness::try_new(1.0), Some(Sharpness::MAX));
 }
 
 fn a_valid_pattern_keeps_its_events() {
