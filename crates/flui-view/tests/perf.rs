@@ -38,6 +38,7 @@ use std::time::{Duration, Instant};
 
 use flui_foundation::testing::CountingWaker;
 use flui_objects::{RenderFlex, RenderSizedBox};
+use flui_platform::testing::MemoryStorage;
 use flui_platform::{Storage, StorageName, WriteMode};
 use flui_rendering::RenderUpdateImpact;
 use flui_rendering::protocol::BoxProtocol;
@@ -45,7 +46,6 @@ use flui_testing::FrameReport;
 use flui_testing::heap::{CountingAllocator, HeapCounts};
 use flui_testing::perf::{Baselines, Cost, Held};
 use flui_testing::scenario::{Headless, TestWindow, Tester, Unobserved};
-use flui_testing::storage::MemoryStorage;
 use flui_testing::widgets::SharedSignal;
 use flui_view::__runtime::{FlushHost, OwnerNotify};
 use flui_view::element::ElementKind;

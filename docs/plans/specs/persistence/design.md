@@ -191,7 +191,7 @@ pub mod persist {
 **`flui-app`** (H) — `flui::app::AppConfig`, фича `persist`: `with_storage_dir(self, name: StorageName)
 -> Self` (данные — `<dirs::data_dir>/<name>/`, сеанс — `<dirs::data_local_dir>/<name>/`).
 
-**`flui-testing`** — `flui::testing::…`: `storage::MemoryStorage` (`put`, `contents`,
+**`flui-testing`** — `flui::testing::…`: `MemoryStorage` из `flui_platform::testing` (`put`, `contents`,
 `hold_writes`, `hold_commits`, `fail_next`, `fail_reads`, `live_requests`),
 `widgets::lay_out_with_storage`, `LaidOut::request_close(CloseReason)`, `LaidOut::end_session()`,
 `LaidOut::set_lifecycle_state`. Двойник завершает запросы на owner-потоке при `pump`.

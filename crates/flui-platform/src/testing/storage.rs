@@ -15,7 +15,7 @@
 //! use std::task::{Context, Poll, Waker};
 //!
 //! use flui_platform::{Storage, StorageName, WriteMode};
-//! use flui_testing::storage::MemoryStorage;
+//! use flui_platform::testing::MemoryStorage;
 //!
 //! const NOTES: StorageName = StorageName::from_static("notes");
 //! let storage = MemoryStorage::new();
@@ -40,11 +40,11 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll, Waker};
 
-use flui_foundation::IdMint;
-use flui_platform::{
+use crate::{
     CopiedAside, Storage, StorageError, StorageFuture, StorageName, Stored, StoredVersion,
     WriteMode,
 };
+use flui_foundation::IdMint;
 use parking_lot::Mutex;
 use rustc_hash::FxHashMap;
 
@@ -64,7 +64,7 @@ pub struct MemoryStorage {
 /// One run of the application over a [`MemoryStorage`], so a kill finds the
 /// writes that run left held.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct RunId(NonZeroU64);
+pub struct RunId(NonZeroU64);
 
 #[derive(Default)]
 struct State {
@@ -226,7 +226,7 @@ impl MemoryStorage {
     /// it publishes are that run's, which
     /// [`kill_run`](Self::kill_run) finds again when the
     /// run is killed.
-    pub(crate) fn for_run(&self) -> (Self, RunId) {
+    pub fn for_run(&self) -> (Self, RunId) {
         let run = RunId(
             self.state
                 .lock()
@@ -251,7 +251,7 @@ impl MemoryStorage {
     /// writes is lost too. A future of a discarded write gets no answer, as the killed
     /// process would get none. Another run's writes and the test's own are
     /// kept.
-    pub(crate) fn kill_run(&self, run: RunId) {
+    pub fn kill_run(&self, run: RunId) {
         let mut state = self.state.lock();
         if !state.killed.contains(&run) {
             state.killed.push(run);
@@ -275,7 +275,7 @@ impl MemoryStorage {
     /// use std::task::{Context, Poll, Waker};
     ///
     /// use flui_platform::{Storage, StorageError, StorageName, WriteMode};
-    /// use flui_testing::storage::MemoryStorage;
+    /// use flui_platform::testing::MemoryStorage;
     ///
     /// const NOTES: StorageName = StorageName::from_static("notes");
     /// let storage = MemoryStorage::new();
@@ -341,7 +341,7 @@ impl MemoryStorage {
     /// use std::task::{Context, Poll, Waker};
     ///
     /// use flui_platform::{Storage, StorageName};
-    /// use flui_testing::storage::MemoryStorage;
+    /// use flui_platform::testing::MemoryStorage;
     ///
     /// const NOTES: StorageName = StorageName::from_static("notes");
     /// let storage = MemoryStorage::new();
@@ -374,7 +374,7 @@ impl MemoryStorage {
     /// use std::task::{Context, Poll, Waker};
     ///
     /// use flui_platform::{Storage, StorageName};
-    /// use flui_testing::storage::MemoryStorage;
+    /// use flui_platform::testing::MemoryStorage;
     ///
     /// const NOTES: StorageName = StorageName::from_static("notes");
     /// let storage = MemoryStorage::new();
@@ -832,7 +832,7 @@ mod tests {
     use std::pin::pin;
     use std::task::{Context, Poll, Waker};
 
-    use flui_platform::{Storage, StorageError, StorageName, WriteMode};
+    use crate::{Storage, StorageError, StorageName, WriteMode};
 
     use super::MemoryStorage;
 

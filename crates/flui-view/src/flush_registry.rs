@@ -862,9 +862,9 @@ mod tests {
     use std::task::{Context, Waker};
     use std::time::{Duration, Instant};
 
+    use flui_platform::testing::MemoryStorage;
     use flui_platform::{Storage, StorageError, StorageName, StoredVersion, WriteMode};
     use flui_scheduler::AppLifecycleState;
-    use flui_testing::storage::MemoryStorage;
     use parking_lot::Mutex;
 
     use super::{FlushHost, FlushState, FlushWrite};
