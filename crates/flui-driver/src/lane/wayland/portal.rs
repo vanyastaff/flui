@@ -8,7 +8,7 @@
 
 #![expect(
     clippy::disallowed_types,
-    reason = "the maps are the D-Bus option and result dictionaries `zbus` dictates, keyed by the portal's own names"
+    reason = "the D-Bus option and result dictionaries are keyed by the portal's own names, which come from outside the process"
 )]
 
 use std::collections::HashMap;
