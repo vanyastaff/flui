@@ -54,6 +54,7 @@ impl AssetSource for CountingAssets {
 struct Fixture {
     cache: Arc<ImageCache>,
     assets: Arc<CountingAssets>,
+    bundle: AssetBundle,
     source: ImageSource,
     lanes: Arc<QueuedLanes>,
 }
@@ -74,20 +75,41 @@ impl Fixture {
             cache: Arc::new(ImageCache::new(config)),
             assets,
             source: ImageSource::asset(key, &bundle),
+            bundle,
             lanes: QueuedLanes::new(),
         }
     }
 
+    /// Another source of the same bundle, which answers the same image.
+    fn other(&self, name: &str) -> ImageSource {
+        let key = AssetKey::try_new(name).expect("the test's asset key is valid");
+        ImageSource::asset(key, &self.bundle)
+    }
+
     fn load(&self, request: &ImageRequest) -> ImageLoad {
-        self.cache
-            .load(&self.source, request, &self.lanes.services())
+        self.load_of(&self.source, request)
+    }
+
+    fn load_of(&self, source: &ImageSource, request: &ImageRequest) -> ImageLoad {
+        self.cache.load(source, request, &self.lanes.services())
     }
 
     /// Loads `request` and runs the lanes until it answers.
     fn settle(&self, request: &ImageRequest) -> DecodedImage {
-        let mut load = self.load(request);
+        self.settle_of(&self.source, request)
+    }
+
+    /// Loads `request` of `source` and runs the lanes until it answers.
+    fn settle_of(&self, source: &ImageSource, request: &ImageRequest) -> DecodedImage {
+        let mut load = self.load_of(source, request);
         self.lanes.run_until_idle();
         answered(&mut load)
+    }
+
+    /// Whether the cache keeps `source` at a size covering 100x75. A covering
+    /// probe makes the entry most recently used.
+    fn keeps(&self, source: &ImageSource) -> bool {
+        self.cache.get(source, &sized(100, 75)).is_some()
     }
 
     fn reads(&self) -> usize {
@@ -330,6 +352,43 @@ fn the_budget_counts_the_kept_bytes() {
     }
 }
 
+/// `get` asks the request for its size contained: one that panics answers
+/// `None` without unwinding into the caller, and the entry stays.
+///
+/// Red-check: ask the request bare in `get` (the case unwinds).
+fn a_get_whose_request_panics_answers_none() {
+    let fixture = Fixture::new();
+    fixture.settle(&sized(100, 75));
+    let panicking = ImageRequest::new(|_source| panic!("the request's size panics"));
+    assert!(fixture.cache.get(&fixture.source, &panicking).is_none());
+    assert!(fixture.keeps(&fixture.source), "the entry stays");
+}
+
+/// A `get` the entry does not cover leaves the entry's place in the
+/// eviction order: the entry probed and missed is still the first evicted.
+///
+/// Red-check: make the entry most recently used before checking that it
+/// covers the request (the other entry is evicted instead).
+fn a_get_miss_keeps_the_eviction_order() {
+    let encoded = png(SOURCE.0, SOURCE.1).len();
+    let entry_bytes = 100 * 75 * 4 + encoded;
+    let fixture = Fixture::budgeted(ImageCacheConfig::default().budget(2 * entry_bytes));
+    let (first, second, third) = (
+        fixture.source.clone(),
+        fixture.other("second.png"),
+        fixture.other("third.png"),
+    );
+    fixture.settle_of(&first, &sized(100, 75));
+    fixture.settle_of(&second, &sized(100, 75));
+    assert!(
+        fixture.cache.get(&first, &sized(200, 150)).is_none(),
+        "the entry does not cover the larger request"
+    );
+    fixture.settle_of(&third, &sized(100, 75));
+    assert!(!fixture.keeps(&first), "the least recently used goes");
+    assert!(fixture.keeps(&second) && fixture.keeps(&third));
+}
+
 /// Every request for a source shares its one entry and its one load, which
 /// decodes at the size the requests need.
 #[test]
@@ -364,5 +423,10 @@ fn image_requests_share_one_entry_per_source() {
             "the budget counts the kept bytes",
             the_budget_counts_the_kept_bytes,
         ),
+        (
+            "a get whose request panics",
+            a_get_whose_request_panics_answers_none,
+        ),
+        ("a get miss", a_get_miss_keeps_the_eviction_order),
     ]);
 }

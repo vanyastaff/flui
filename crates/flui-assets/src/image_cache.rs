@@ -172,7 +172,12 @@ impl ImageCache {
 
     /// The entry this cache keeps for `source`, made most recently used, when
     /// it covers `request`: the synchronous probe a frame makes before
-    /// starting a load. `request` runs on this thread.
+    /// starting a load. An entry that does not cover it keeps its place in
+    /// the eviction order.
+    ///
+    /// `request` runs on this thread, contained: one that panics answers
+    /// `None`, its payload is discarded, and the panic does not unwind into
+    /// the caller.
     #[must_use]
     pub fn get(&self, source: &ImageSource, request: &ImageRequest) -> Option<DecodedImage> {
         self.images.cached(source, request)

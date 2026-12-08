@@ -589,7 +589,9 @@ impl DecodedImages {
     }
 
     /// The entry for `source`, made most recently used, when it covers
-    /// `request`. The request runs on this thread, outside the lock.
+    /// `request`; an entry that does not keeps its place. The request runs
+    /// on this thread, outside the lock and contained: one that panics
+    /// answers `None`, and its payload is discarded.
     pub(crate) fn cached(
         &self,
         source: &ImageSource,
@@ -599,10 +601,16 @@ impl DecodedImages {
             .state
             .lock()
             .entries
-            .get(&source.key)
+            .peek(&source.key)
             .map(|entry| entry.decoded.clone())?;
-        kept.covers(request.decode_size(kept.source_size))
-            .then_some(kept)
+        // Dropping the collector discards a held payload under containment.
+        let size = FirstPanic::new().contain(|| request.decode_size(kept.source_size))?;
+        if !kept.covers(size) {
+            return None;
+        }
+        // Recency only: an entry evicted since the peek is not brought back.
+        self.state.lock().entries.promote(&source.key);
+        Some(kept)
     }
 
     /// Serves `source` from the cache, joins its load in flight, or starts
