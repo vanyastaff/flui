@@ -37,9 +37,7 @@
 use std::any::Any;
 use std::cell::RefCell;
 use std::rc::{self, Rc};
-use std::thread::ThreadId;
 
-use flui_foundation::sync::CrossThreadMutex as Mutex;
 use wayland_client::protocol::wl_data_device::{self, WlDataDevice};
 use wayland_client::protocol::wl_data_device_manager::{self, DndAction, WlDataDeviceManager};
 use wayland_client::protocol::wl_data_offer::{self, WlDataOffer};
@@ -121,6 +119,8 @@ struct State {
     /// to.
     queue: Option<QueueHandle<WaylandState>>,
     devices: Vec<SeatDevice>,
+    /// What the compositor told of each live offer, a device's or a drag's.
+    told: ToldOffers<WlDataOffer>,
 }
 
 /// The offers one device holds: the one it introduced last that no event
@@ -442,21 +442,83 @@ impl DataDevices {
     pub(crate) fn queue(&self) -> Option<QueueHandle<WaylandState>> {
         self.shared.state.borrow().queue.clone()
     }
+
+    /// Run `f` with what the compositor told of `offer`; `None` for an offer
+    /// it told nothing of.
+    pub(crate) fn told<R>(
+        &self,
+        offer: &WlDataOffer,
+        f: impl FnOnce(&OfferTold) -> R,
+    ) -> Option<R> {
+        self.shared.state.borrow().told.get(offer).map(f)
+    }
+
+    /// Record with `f` what the compositor told of `offer`.
+    fn tell(&self, offer: &WlDataOffer, f: impl FnOnce(&mut OfferTold)) {
+        self.shared.state.borrow_mut().told.tell(offer, f);
+    }
 }
 
 // ---- The dispatch of the devices' objects on the owner's queue: each
 // records what the compositor said, and runs no handler.
 
-/// A data offer's user data: the MIME types it offers, as its `offer`
-/// events name them, read on the owner thread alone.
-pub(crate) struct OfferData {
-    owner: ThreadId,
-    told: Mutex<OfferTold>,
+/// A data offer's user data, none of its state: what the compositor told of
+/// the offer is the devices' ([`ToldOffers`]), on the owner thread.
+pub(crate) struct OfferData;
+
+/// A protocol object that can tell whether it is still alive: a destroyed
+/// proxy is not.
+pub(crate) trait LiveObject: Clone + PartialEq {
+    fn is_live(&self) -> bool;
+}
+
+impl<P: Proxy + PartialEq> LiveObject for P {
+    fn is_live(&self) -> bool {
+        self.is_alive()
+    }
+}
+
+/// What the compositor told of each live offer of one kind, owner-local: an
+/// offer's user data hold none of it, since `wayland-client` requires them
+/// to be `Send + Sync`. An offer destroyed since is dropped as the next one
+/// is first told of, so the table holds the live offers and one more at most.
+#[derive(Debug)]
+pub(crate) struct ToldOffers<Offer> {
+    told: Vec<(Offer, OfferTold)>,
+}
+
+impl<Offer> Default for ToldOffers<Offer> {
+    fn default() -> Self {
+        Self { told: Vec::new() }
+    }
+}
+
+impl<Offer: LiveObject> ToldOffers<Offer> {
+    /// What the compositor told of `offer`; `None` for an offer it told
+    /// nothing of.
+    pub(crate) fn get(&self, offer: &Offer) -> Option<&OfferTold> {
+        self.told
+            .iter()
+            .find(|(held, _)| held == offer)
+            .map(|(_, told)| told)
+    }
+
+    /// Record with `f` what the compositor told of `offer`. The first event
+    /// of an offer drops the record of every offer destroyed since.
+    pub(crate) fn tell(&mut self, offer: &Offer, f: impl FnOnce(&mut OfferTold)) {
+        if !self.told.iter().any(|(held, _)| held == offer) {
+            self.told.retain(|(held, _)| held.is_live());
+            self.told.push((offer.clone(), OfferTold::default()));
+        }
+        if let Some((_, told)) = self.told.iter_mut().find(|(held, _)| held == offer) {
+            f(told);
+        }
+    }
 }
 
 /// What the compositor told of one offer.
-#[derive(Default)]
-struct OfferTold {
+#[derive(Debug, Default)]
+pub(crate) struct OfferTold {
     /// Each type offered, once, in the order first offered, of the first
     /// [`MAX_OFFERED_TYPES`] `offer` events, none longer than
     /// [`MAX_TYPE_LEN`]: the types every host's drag reads of its source.
@@ -472,50 +534,35 @@ struct OfferTold {
     action: Option<DndAction>,
 }
 
-impl OfferData {
-    /// An offer's data, made by the dispatch on the owner thread.
-    pub(crate) fn new() -> Self {
-        Self {
-            owner: std::thread::current().id(),
-            told: Mutex::default(),
-        }
-    }
-
-    fn with<R>(&self, f: impl FnOnce(&mut OfferTold) -> R) -> Option<R> {
-        (std::thread::current().id() == self.owner).then(|| f(&mut self.told.lock()))
-    }
-
+impl OfferTold {
     /// Record an `offer` event: one of the first [`MAX_OFFERED_TYPES`] keeps
     /// its type when it is no longer than [`MAX_TYPE_LEN`] and not offered
     /// before; every later one is ignored.
-    pub(crate) fn offer(&self, mime_type: String) {
-        self.with(|told| {
-            if told.read == MAX_OFFERED_TYPES {
-                return;
-            }
-            told.read += 1;
-            if mime_type.len() <= MAX_TYPE_LEN && !told.types.contains(&mime_type) {
-                told.types.push(mime_type);
-            }
-        });
+    pub(crate) fn offer(&mut self, mime_type: String) {
+        if self.read == MAX_OFFERED_TYPES {
+            return;
+        }
+        self.read += 1;
+        if mime_type.len() <= MAX_TYPE_LEN && !self.types.contains(&mime_type) {
+            self.types.push(mime_type);
+        }
     }
 
-    /// Run `f` with the types offered, in the order first offered; `None`
-    /// off the owner thread.
-    pub(crate) fn types<R>(&self, f: impl FnOnce(&[String]) -> R) -> Option<R> {
-        self.with(|told| f(&told.types))
+    /// The types offered, in the order first offered.
+    pub(crate) fn types(&self) -> &[String] {
+        &self.types
     }
 
     /// The actions a drag's source permits; `None` before the compositor
     /// told them, as below version 3 it never does.
     pub(crate) fn source_actions(&self) -> Option<DndAction> {
-        self.with(|told| told.source_actions).flatten()
+        self.source_actions
     }
 
     /// The action the compositor chose for a drag; `None` before it chose
     /// one, as below version 3 it never does.
     pub(crate) fn action(&self) -> Option<DndAction> {
-        self.with(|told| told.action).flatten()
+        self.action
     }
 }
 
@@ -652,28 +699,31 @@ impl Dispatch<WlDataDevice, ()> for WaylandState {
     }
 
     event_created_child!(WaylandState, WlDataDevice, [
-        wl_data_device::EVT_DATA_OFFER_OPCODE => (WlDataOffer, OfferData::new()),
+        wl_data_device::EVT_DATA_OFFER_OPCODE => (WlDataOffer, OfferData),
     ]);
 }
 
 impl Dispatch<WlDataOffer, OfferData> for WaylandState {
     fn event(
-        _: &mut Self,
-        _: &WlDataOffer,
+        wayland: &mut Self,
+        offer: &WlDataOffer,
         event: wl_data_offer::Event,
-        data: &OfferData,
+        _: &OfferData,
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
+        let devices = &wayland.devices;
         match event {
-            wl_data_offer::Event::Offer { mime_type } => data.offer(mime_type),
+            wl_data_offer::Event::Offer { mime_type } => {
+                devices.tell(offer, |told| told.offer(mime_type));
+            }
             wl_data_offer::Event::SourceActions { source_actions } => {
-                data.with(|told| {
-                    told.source_actions = Some(actions(u32::from(source_actions)));
-                });
+                let source_actions = actions(u32::from(source_actions));
+                devices.tell(offer, |told| told.source_actions = Some(source_actions));
             }
             wl_data_offer::Event::Action { dnd_action } => {
-                data.with(|told| told.action = Some(actions(u32::from(dnd_action))));
+                let action = actions(u32::from(dnd_action));
+                devices.tell(offer, |told| told.action = Some(action));
             }
             _ => {}
         }
@@ -728,29 +778,83 @@ mod tests {
     /// nothing past them is read, however many the owner sends.
     #[test]
     fn an_offer_keeps_each_type_once_and_no_more_than_its_bound() {
-        let data = OfferData::new();
+        let mut data = OfferTold::default();
         data.offer("text/plain;charset=UTF-8".to_owned());
         data.offer("x".repeat(MAX_TYPE_LEN + 1));
         data.offer("text/plain;charset=UTF-8".to_owned());
         data.offer("UTF8_STRING".to_owned());
         assert_eq!(
-            data.types(<[String]>::to_vec),
-            Some(vec![
+            data.types(),
+            [
                 "text/plain;charset=UTF-8".to_owned(),
                 "UTF8_STRING".to_owned()
-            ])
+            ]
         );
         for n in 0..10_000 {
             data.offer(format!("application/x-{n}"));
         }
         assert_eq!(
-            data.types(<[String]>::len),
-            Some(2 + MAX_OFFERED_TYPES - 4),
+            data.types().len(),
+            2 + MAX_OFFERED_TYPES - 4,
             "the events past the first {MAX_OFFERED_TYPES} are not read"
         );
         assert_eq!(
-            data.types(|types| types.last().cloned()),
-            Some(Some(format!("application/x-{}", MAX_OFFERED_TYPES - 5)))
+            data.types().last().cloned(),
+            Some(format!("application/x-{}", MAX_OFFERED_TYPES - 5))
         );
+    }
+
+    /// An offer a test makes: its id, and whether it is still alive.
+    #[derive(Clone)]
+    struct Live(u32, std::rc::Rc<std::cell::Cell<bool>>);
+
+    impl PartialEq for Live {
+        fn eq(&self, other: &Self) -> bool {
+            self.0 == other.0
+        }
+    }
+
+    impl LiveObject for Live {
+        fn is_live(&self) -> bool {
+            self.1.get()
+        }
+    }
+
+    /// What the compositor told of an offer is kept per offer, and an offer
+    /// destroyed since is dropped as the next is first told of: offers made
+    /// and destroyed one after another leave the table at two, the live one
+    /// and the one before it, however many there were.
+    #[test]
+    fn told_offers_keep_each_offer_and_drop_the_destroyed() {
+        let mut table = ToldOffers::default();
+        let first = Live(0, std::rc::Rc::new(std::cell::Cell::new(true)));
+        let second = Live(1, std::rc::Rc::new(std::cell::Cell::new(true)));
+        table.tell(&first, |told| told.offer("UTF8_STRING".to_owned()));
+        table.tell(&second, |told| told.source_actions = Some(DndAction::Move));
+        table.tell(&first, |told| told.offer("text/plain".to_owned()));
+        assert_eq!(
+            table.get(&first).map(OfferTold::types),
+            Some(&["UTF8_STRING".to_owned(), "text/plain".to_owned()][..])
+        );
+        assert_eq!(
+            table.get(&second).and_then(OfferTold::source_actions),
+            Some(DndAction::Move)
+        );
+        assert!(
+            table.get(&Live(2, first.1.clone())).is_none(),
+            "told nothing"
+        );
+
+        let mut previous = second;
+        for id in 2..1_000 {
+            previous.1.set(false);
+            let offer = Live(id, std::rc::Rc::new(std::cell::Cell::new(true)));
+            table.tell(&offer, |told| told.offer("UTF8_STRING".to_owned()));
+            previous = offer;
+        }
+        // `first` is still alive, and each destroyed one went as the next came.
+        assert_eq!(table.told.len(), 2);
+        assert!(table.get(&first).is_some());
+        assert!(table.get(&previous).is_some());
     }
 }

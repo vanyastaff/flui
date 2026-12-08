@@ -74,7 +74,7 @@ use crate::drag::offers::{Kind, OfferTable, representations, too_large};
 use crate::owner::linux::wayland::{DragWindow, LastInput, WaylandDrag};
 use crate::owner::window_delivery::WindowDelivery;
 use crate::transfer::linux::wayland::pipe::{self, PipeError};
-use crate::transfer::linux::wayland::{DataDevices, DragListener, DragWire, OfferData};
+use crate::transfer::linux::wayland::{DataDevices, DragListener, DragWire, OfferTold};
 
 mod source;
 
@@ -110,12 +110,10 @@ pub(crate) fn dnd_action(action: Option<TransferActions>) -> DndAction {
     }
 }
 
-/// The actions the source of `offer` permits: what it named (version 3), copy
-/// before it named any.
-fn allowed_by(offer: &OfferData) -> TransferActions {
-    offer
-        .source_actions()
-        .map_or(TransferActions::COPY, transfer_actions)
+/// The actions an offer's source permits, from those it named
+/// (`source_actions`, version 3): copy before it named any.
+fn allowed_by(source_actions: Option<DndAction>) -> TransferActions {
+    source_actions.map_or(TransferActions::COPY, transfer_actions)
 }
 
 /// What a drag over the windows is over.
@@ -539,9 +537,15 @@ impl SeatDrag {
             let mut state = self.shared.state.lock();
             state.end_hover(&mut after);
             let window = state.window_of(surface);
-            let data = offer.as_ref().and_then(|offer| offer.data::<OfferData>());
-            if let (Some(window), Some(proxy), Some(data)) = (window, offer.clone(), data) {
-                let names = data.types(<[String]>::to_vec).unwrap_or_default();
+            // An offer told nothing yet offers no type and permits copy.
+            let (names, source_actions) = offer
+                .as_ref()
+                .and_then(|offer| {
+                    self.devices
+                        .told(offer, |told| (told.types().to_vec(), told.source_actions()))
+                })
+                .unwrap_or_default();
+            if let (Some(window), Some(proxy)) = (window, offer.clone()) {
                 let named: Vec<(usize, &str)> = names
                     .iter()
                     .enumerate()
@@ -558,7 +562,7 @@ impl SeatDrag {
                         declared_len: None,
                     })
                     .collect();
-                let allowed = allowed_by(data);
+                let allowed = allowed_by(source_actions);
                 let id = state.table.mint(Arc::clone(&described));
                 state.offers.insert(
                     id,
@@ -604,9 +608,11 @@ impl SeatDrag {
         let moved = {
             let mut state = self.shared.state.lock();
             state.hovering(seat).map(|(id, offer)| {
-                if let Some(data) = offer.proxy.data::<OfferData>() {
-                    offer.allowed = allowed_by(data);
-                }
+                offer.allowed = allowed_by(
+                    self.devices
+                        .told(&offer.proxy, OfferTold::source_actions)
+                        .flatten(),
+                );
                 offer.position = position;
                 after.dispatch = Some((
                     offer.window,
@@ -663,7 +669,10 @@ impl SeatDrag {
                 let chosen = if offer.proxy.version() >= ACTIONS_VERSION {
                     // The compositor's choice among what the source permits
                     // and the window was told it accepts.
-                    let chosen = offer.proxy.data::<OfferData>()?.action()?;
+                    let chosen = self
+                        .devices
+                        .told(&offer.proxy, OfferTold::action)
+                        .flatten()?;
                     transfer_actions(chosen)
                 } else {
                     action

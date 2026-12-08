@@ -54,7 +54,7 @@ use super::{MAX_WRITERS, TRANSFER_TIMEOUT, clipboard_of};
 use crate::clipboard::linux::offered::{SelectionText, answer_with, ask, drop_retired};
 use crate::clipboard::text::TextForm;
 use crate::owner::linux::wayland::WaylandState;
-use crate::transfer::linux::wayland::{DeviceOffers, OfferData, pipe};
+use crate::transfer::linux::wayland::{DeviceOffers, OfferData, ToldOffers, pipe};
 
 /// The primary selection's part of the clipboard's state, reached on the
 /// owner thread.
@@ -64,6 +64,8 @@ pub(super) struct Primary {
     manager: Option<(u32, ZwpPrimarySelectionDeviceManagerV1)>,
     queue: Option<QueueHandle<WaylandState>>,
     devices: Vec<PrimaryDevice>,
+    /// What the compositor told of each live offer of the devices.
+    told: ToldOffers<ZwpPrimarySelectionOfferV1>,
     /// The application's selection.
     owned: Option<Owned>,
     /// The application's closures the dispatch retired, dropped at the
@@ -198,6 +200,7 @@ impl Primary {
     /// Everything to let go of as the loop ends.
     pub(super) fn take(&mut self) -> Released {
         self.released = true;
+        self.told = ToldOffers::default();
         Released {
             devices: std::mem::take(&mut self.devices),
             owned: self.owned.take(),
@@ -307,7 +310,7 @@ impl super::SeatClipboard {
                     device
                         .and_then(|device| device.offers.selection())
                         .and_then(|offer| {
-                            let (form, mime) = super::preferred(offer.data::<OfferData>()?)?;
+                            let (form, mime) = super::preferred(primary.told.get(offer)?)?;
                             Some(Read::Offer(offer.clone(), form, mime))
                         })
                         .unwrap_or(Read::Now(Ok(None)))
@@ -471,21 +474,27 @@ impl Dispatch<ZwpPrimarySelectionDeviceV1, DeviceData> for WaylandState {
     }
 
     event_created_child!(WaylandState, ZwpPrimarySelectionDeviceV1, [
-        zwp_primary_selection_device_v1::EVT_DATA_OFFER_OPCODE => (ZwpPrimarySelectionOfferV1, OfferData::new()),
+        zwp_primary_selection_device_v1::EVT_DATA_OFFER_OPCODE => (ZwpPrimarySelectionOfferV1, OfferData),
     ]);
 }
 
 impl Dispatch<ZwpPrimarySelectionOfferV1, OfferData> for WaylandState {
     fn event(
-        _: &mut Self,
-        _: &ZwpPrimarySelectionOfferV1,
+        state: &mut Self,
+        offer: &ZwpPrimarySelectionOfferV1,
         event: zwp_primary_selection_offer_v1::Event,
-        data: &OfferData,
+        _: &OfferData,
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        if let zwp_primary_selection_offer_v1::Event::Offer { mime_type } = event {
-            data.offer(mime_type);
+        if let zwp_primary_selection_offer_v1::Event::Offer { mime_type } = event
+            && let Some(clipboard) = clipboard_of(state)
+        {
+            let mut primary = clipboard.primary.borrow_mut();
+            // After the loop's release no read asks an offer.
+            if !primary.released {
+                primary.told.tell(offer, |told| told.offer(mime_type));
+            }
         }
     }
 }
