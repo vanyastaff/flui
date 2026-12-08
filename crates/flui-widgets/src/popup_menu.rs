@@ -196,10 +196,12 @@ impl Presenter {
 // The menu
 // ============================================================================
 
-/// Where the menu goes inside the overlay: hanging from its anchor towards
-/// the reading direction's trailing side and down, flipped across the anchor
-/// on an axis without room, then kept inside the overlay. A menu with room
-/// on neither side keeps its size and covers its anchor.
+/// Where the menu goes inside the overlay less the keyboard and the safe
+/// area: hanging from its anchor towards the reading direction's trailing
+/// side and down, flipped across the anchor on an axis without room (over
+/// the anchor until under it has room to spare again), then kept inside the
+/// area. A menu with room on neither side keeps its size on the side with
+/// more room and may cover its anchor.
 fn menu_placement() -> AnchoredPlacement {
     AnchoredPlacement::new(PlacementSide::Below)
         .fallback(PlacementSide::Above)

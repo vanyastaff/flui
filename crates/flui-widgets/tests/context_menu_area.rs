@@ -22,12 +22,12 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use flui_foundation::TextDirection;
-use flui_foundation::geometry::Offset;
+use flui_foundation::geometry::{EdgeInsets, Offset};
 use flui_interaction::drag::{DragItem, DragTrigger};
 use flui_painting::styling::Color;
-use flui_platform::EventTime;
 use flui_platform::input::keyboard::{Code, Key, KeyEvent, KeyPress, KeyState, NamedKey};
 use flui_platform::input::pointer::PointerButton;
+use flui_platform::{EventTime, KeyboardPlacement, SoftKeyboard, WindowInsets};
 use flui_protocol::geometry::{LogicalPoint, LogicalRect};
 use flui_protocol::input::PointerButton as WireButton;
 use flui_protocol::locator::Locator;
@@ -36,6 +36,7 @@ use flui_testing::a11y::{A11yRect, A11yTree, Action, ActionRequest, Role, TreeId
 use flui_testing::gesture_alternatives::{
     AlternativesSubject, GestureAlternativesCheck, assert_gesture_alternatives,
 };
+use flui_testing::host::{HeadlessHost, HeadlessWindow};
 use flui_testing::replay::{MouseScript, PointerScript};
 use flui_testing::scenario::tree::nodes_below_window;
 use flui_testing::scenario::{Find, TestWindow, Tester, WindowSpec, find};
@@ -360,8 +361,18 @@ struct Live {
 impl Live {
     /// `view`, in a 400 × 300 window.
     fn over(view: impl IntoView, log: Log, shown: SharedSignal<bool>) -> Self {
+        Self::over_in(view, log, shown, WindowSpec::new(400, 300))
+    }
+
+    /// `view`, in the window `window` describes.
+    fn over_in(
+        view: impl IntoView,
+        log: Log,
+        shown: SharedSignal<bool>,
+        window: WindowSpec,
+    ) -> Self {
         Self {
-            t: Tester::mount_in(view, TestWindow::new(WindowSpec::new(400, 300))),
+            t: Tester::mount_in(view, TestWindow::new(window)),
             log,
             shown,
         }
@@ -425,6 +436,13 @@ impl Scene {
         let shown = SharedSignal::new(true);
         let (view, log) = self.view(&shown);
         Live::over(view, log, shown)
+    }
+
+    /// The scene on the scenario tester, in the window `window` describes.
+    fn live_in(self, window: WindowSpec) -> Live {
+        let shown = SharedSignal::new(true);
+        let (view, log) = self.view(&shown);
+        Live::over_in(view, log, shown, window)
     }
 }
 
@@ -558,6 +576,173 @@ pub(crate) fn the_menu_opens_where_the_pointer_points() {
     }
 }
 
+/// The height of the menu a secondary click opens, in a 400 × 300 window.
+fn menu_height() -> f64 {
+    let mut live = Scene::new().live();
+    live.secondary_click(LogicalPoint::new(150.0, 25.0));
+    let height = live.menu().expect("the menu opens").height;
+    live.t.finish();
+    height
+}
+
+/// The menu keeps clear of the safe area: a click whose menu would reach
+/// into the safe area under it opens the menu over the click. With room on
+/// neither side of the click, the menu keeps its size and goes on the side
+/// with more room, moved down to the window's top.
+///
+/// Red-check: place the menu in the whole overlay (the first row opens
+/// under the click); shrink it to the roomier side (the second row's menu
+/// is shorter).
+pub(crate) fn the_menu_keeps_clear_of_the_safe_area_and_overlaps_on_the_roomier_side() {
+    let height = menu_height();
+
+    let safe_area = 40.0;
+    let tall = (2.0 * height + 100.0).ceil();
+    let click = tall - safe_area - height + 10.0;
+    let mut live = Scene::new().row_at(0.0, click - 25.0).live_in(
+        WindowSpec::new(400, tall as u32).safe_area(EdgeInsets::new(0.0, 0.0, safe_area, 0.0)),
+    );
+    live.secondary_click(LogicalPoint::new(150.0, click));
+    let menu = live.menu().expect("the menu opens");
+    assert!(
+        (menu.y + menu.height - click).abs() < 0.5,
+        "the menu stands over the click, clear of the safe area: {menu:?}"
+    );
+    live.t.finish();
+
+    // Over the click is 90% of the menu's height, under it 60%.
+    let short = (1.5 * height).round();
+    let click = (0.6 * short).round();
+    let mut live = Scene::new()
+        .row_at(0.0, click - 25.0)
+        .live_in(WindowSpec::new(400, short as u32));
+    live.secondary_click(LogicalPoint::new(150.0, click));
+    let menu = live.menu().expect("the menu opens");
+    assert!(
+        menu.y.abs() < 0.5 && (menu.height - height).abs() < 0.5,
+        "the menu keeps its height over the click, at the window's top: {menu:?}"
+    );
+    live.t.finish();
+}
+
+/// A menu pushed over the click by the window's bottom stays there while
+/// the window grows to leave room under the click only just, and goes back
+/// under the click once the room under it has some to spare.
+///
+/// Red-check: place the menu afresh on each layout (it goes under the click
+/// at the first growth).
+pub(crate) fn the_menu_keeps_its_side_until_its_preferred_side_has_room_to_spare() {
+    let height = menu_height();
+    let click = (height + 50.0).round();
+    // Under the click there is 10 less than the menu's height.
+    let window = (click + height - 10.0).ceil() as u32;
+    let mut live = Scene::new()
+        .row_at(0.0, click - 25.0)
+        .live_in(WindowSpec::new(400, window));
+    live.secondary_click(LogicalPoint::new(150.0, click));
+    let one_frame = std::num::NonZeroU32::MIN;
+    for (grown, over, what) in [
+        (0, true, "no room under the click: over it"),
+        (20, true, "10 to spare under the click: still over it"),
+        (40, false, "30 to spare under the click: back under it"),
+    ] {
+        if grown > 0 {
+            live.t.resize(400, window + grown, one_frame);
+            live.settle();
+        }
+        let menu = live
+            .menu()
+            .unwrap_or_else(|| panic!("{what}: the menu stays open"));
+        let edge = if over { menu.y + menu.height } else { menu.y };
+        assert!((edge - click).abs() < 0.5, "{what}: {menu:?}");
+    }
+    live.t.finish();
+}
+
+/// A menu a keyboard pushed over its row stays there, through the rebuilds
+/// each move of the keyboard causes, while under the row has room only just,
+/// and goes back under the row once the room there has some to spare. It
+/// runs on `HeadlessHost`: a scenario `Tester` window cannot move a keyboard.
+///
+/// Red-check: give each build of the menu a new memory (it goes back under
+/// the row at the first lowering of the keyboard).
+pub(crate) fn the_menu_keeps_its_side_across_the_rebuilds_a_keyboard_causes() {
+    const FRAME: Duration = Duration::from_millis(16);
+    let docked = |bottom: f64| {
+        WindowInsets::ZERO.with_keyboard(
+            SoftKeyboard::try_at_rest(KeyboardPlacement::Docked {
+                inset: EdgeInsets::new(0.0, 0.0, bottom, 0.0),
+            })
+            .expect("a docked keyboard"),
+        )
+    };
+    let settle = |host: &mut HeadlessHost| {
+        for _ in 0..4 {
+            let _ = host.pump(FRAME);
+        }
+    };
+    let height = menu_height();
+    let row_top = (height + 20.0).round();
+    let row_bottom = row_top + ROW.1;
+    let window = (2.0 * height + 200.0).ceil() as u32;
+    let shown = SharedSignal::new(true);
+    let (view, _log) = Scene::new().row_at(0.0, row_top).view(&shown);
+    let mut host = HeadlessHost::new(HeadlessWindow::new(400, window));
+    host.enable_semantics();
+    host.attach(&view).expect("a fresh host has no root yet");
+    settle(&mut host);
+    let row = host
+        .published_a11y_tree(host.primary_window())
+        .expect("semantics are on")
+        .nodes()
+        .find(|node| node.supports_action(Action::ShowContextMenu))
+        .expect("the row offers ShowContextMenu")
+        .id();
+    let listener = host
+        .accessibility_action_listener()
+        .expect("the window takes assistive technology's actions");
+    listener(ActionRequest {
+        action: Action::ShowContextMenu,
+        target_tree: TreeId::ROOT,
+        target_node: row,
+        data: None,
+    });
+    settle(&mut host);
+    // Under the row the room is the menu's height and 130, then less 10,
+    // plus 10 and plus 30.
+    for (keyboard, over, what) in [
+        (None, false, "no keyboard: under the row"),
+        (Some(140.0), true, "no room under the row: over it"),
+        (
+            Some(120.0),
+            true,
+            "10 to spare under the row: still over it",
+        ),
+        (
+            Some(100.0),
+            false,
+            "30 to spare under the row: back under it",
+        ),
+    ] {
+        if let Some(keyboard) = keyboard {
+            host.set_window_insets(host.primary_window(), docked(keyboard));
+            settle(&mut host);
+        }
+        let tree = host
+            .published_a11y_tree(host.primary_window())
+            .expect("semantics are on");
+        let menu = tree
+            .find(Role::Menu)
+            .unwrap_or_else(|error| panic!("{what}: the menu stays open: {error}"));
+        let menu = tree.window_bounds(&menu).expect("the menu has bounds");
+        let (edge, expected) = if over {
+            (menu.y1, row_top)
+        } else {
+            (menu.y0, row_bottom)
+        };
+        assert!((edge - expected).abs() < 0.5, "{what}: {menu:?}");
+    }
+}
 /// Assistive technology's `ShowContextMenu`, which carries no position,
 /// opens the menu below the row from its leading edge, mirrored
 /// right-to-left. It stays on the widget harness: the tester has no verb that

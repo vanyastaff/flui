@@ -3,8 +3,9 @@
 //! to stay inside the area, mirrored right-to-left, finite for any input;
 //! a child with room on no side is shrunk to the roomiest side or overlaps
 //! and says so. `AnchoredLayout` keeps the side a child is on across
-//! rebuilds through the state's `PlacementMemory`, and its area keeps clear
-//! of the keyboard. The popup menu's and the selection toolbar's own
+//! rebuilds through the state's `PlacementMemory`, gives the preferred side
+//! back once it has room to spare, and its area keeps clear of the keyboard
+//! and the safe area. The popup menu's and the selection toolbar's own
 //! placement rows are in `context_menu_area` and `selection_menu`.
 
 use std::time::Duration;
@@ -64,7 +65,7 @@ fn a_placement_takes_its_preferred_side_when_it_fits() {
             "{preferred:?}: the child is at {:?}, expected {expected:?}",
             placed.offset
         );
-        assert!(!placed.covers_anchor && placed.anchor_in_area);
+        assert!(!placed.covers_anchor, "{preferred:?}: {placed:?}");
     }
 }
 
@@ -94,7 +95,9 @@ fn a_placement_falls_back_in_order() {
 }
 
 /// A child centred on an anchor by an edge is moved along its side to stay
-/// `margin` inside the area, at either edge; the side it is on is kept.
+/// `margin` inside the area, at either edge; the side it is on is kept. A gap
+/// or margin that is negative or not finite is none, and an area narrower
+/// than twice the margin keeps the child on its middle line.
 #[test]
 fn a_placement_shifts_to_stay_inside() {
     let child = Size::new(120.0, 40.0);
@@ -124,12 +127,39 @@ fn a_placement_shifts_to_stay_inside() {
             placed.offset
         );
     }
+
+    let by_left = Rect::from_ltwh(10.0, 100.0, 20.0, 20.0);
+    for bad in [-8.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let placed = AnchoredPlacement::new(PlacementSide::Below)
+            .gap(bad)
+            .margin(bad)
+            .place(by_left, child, area(), LTR, None);
+        assert!(
+            close(placed.offset.dx, 0.0) && close(placed.offset.dy, 120.0),
+            "a gap and margin of {bad} are none: {placed:?}"
+        );
+    }
+
+    let narrow = Rect::from_ltwh(0.0, 0.0, 10.0, 300.0);
+    let placed = placement.place(
+        Rect::from_ltwh(3.0, 100.0, 4.0, 20.0),
+        Size::new(4.0, 10.0),
+        narrow,
+        LTR,
+        None,
+    );
+    assert!(
+        close(placed.offset.dx, 5.0) && close(placed.offset.dy, 120.0),
+        "a 10 wide area with a margin of 8 is its middle line: {placed:?}"
+    );
 }
 
 /// The side a child is on is kept while it still has room there: an anchor
 /// moving back and forth across the point where the preferred side has room
 /// again only just leaves the child where it is, though a child placed
-/// afresh there would take the preferred side.
+/// afresh there would take the preferred side. With `FLIP_BACK_SLACK` (16)
+/// to spare the preferred side takes it back. A child that exceeds a room by
+/// the rounding tolerance still fits it.
 #[test]
 fn a_placement_does_not_flip_back_and_forth_at_the_threshold() {
     let child = Size::new(60.0, 50.0);
@@ -156,18 +186,65 @@ fn a_placement_does_not_flip_back_and_forth_at_the_threshold() {
         "the child stays over the anchor"
     );
 
+    // Rooms of 65 and 66 under the anchor: 15 and 16 to spare.
+    let above = Some(PlacementSide::Above);
+    let short_of_slack = Rect::from_ltwh(100.0, 215.0, 40.0, 20.0);
+    let with_slack = Rect::from_ltwh(100.0, 214.0, 40.0, 20.0);
+    assert_eq!(
+        placement
+            .place(short_of_slack, child, area(), LTR, above)
+            .side,
+        PlacementSide::Above,
+        "15 to spare is not enough to flip back"
+    );
+    let back = placement.place(with_slack, child, area(), LTR, above);
+    assert_eq!(back.side, PlacementSide::Below, "16 to spare takes it back");
+    assert!(close(back.offset.dy, 234.0), "{back:?}");
+
     // An unlisted current side is not kept.
     let placed = placement.place(with_room, child, area(), LTR, Some(PlacementSide::End));
     assert_eq!(placed.side, PlacementSide::Below);
+
+    // The room under this anchor is exactly 50.
+    let exact = Rect::from_ltwh(100.0, 230.0, 40.0, 20.0);
+    for (extra, side) in [(1e-6, PlacementSide::Below), (1e-5, PlacementSide::Above)] {
+        let child = Size::new(60.0, 50.0 + extra);
+        assert_eq!(
+            placement.place(exact, child, area(), LTR, None).side,
+            side,
+            "a child {extra} taller than the room"
+        );
+    }
 }
 
-/// A floating child whose anchor a signal moves, laid out by
-/// `AnchoredLayout` with the memory its state was born with.
+/// A floating child whose anchor, placement and reading direction signals
+/// set, laid out by `AnchoredLayout` with the memory its state was born with.
 #[derive(Clone, StatefulView)]
 struct Floating {
     anchor: SharedSignal<Rect>,
-    placement: AnchoredPlacement,
+    placement: SharedSignal<AnchoredPlacement>,
+    direction: SharedSignal<TextDirection>,
     child: Size,
+}
+
+impl Floating {
+    fn new(anchor: Rect, placement: AnchoredPlacement, child: Size) -> Self {
+        Self {
+            anchor: SharedSignal::new(anchor),
+            placement: SharedSignal::new(placement),
+            direction: SharedSignal::new(LTR),
+            child,
+        }
+    }
+
+    /// A 60 × 50 child placed by [`under_or_over`].
+    fn under_or_over(anchor: Rect) -> Self {
+        Self::new(anchor, under_or_over(), Size::new(60.0, 50.0))
+    }
+
+    fn mount(&self) -> Tester {
+        Tester::mount_in(self.clone(), TestWindow::new(WindowSpec::new(400, 300)))
+    }
 }
 
 struct FloatingState {
@@ -179,6 +256,8 @@ impl StatefulView for Floating {
 
     fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
         self.anchor.bind(ctx);
+        self.placement.bind(ctx);
+        self.direction.bind(ctx);
         FloatingState {
             memory: PlacementMemory::new(),
         }
@@ -188,10 +267,10 @@ impl StatefulView for Floating {
 impl ViewState<Floating> for FloatingState {
     fn build(&self, view: &Floating, ctx: &dyn BuildContext) -> impl IntoView {
         let layout = AnchoredLayout::new(
-            view.placement,
+            view.placement.get(ctx),
             view.anchor.get(ctx),
             PlacementArea::of(ctx),
-            LTR,
+            view.direction.get(ctx),
             self.memory.clone(),
         );
         CustomSingleChildLayout::new(layout).child(
@@ -204,22 +283,11 @@ impl ViewState<Floating> for FloatingState {
     }
 }
 
-/// Over-or-under placement of a 60 × 50 child, preferring under.
+/// Over-or-under placement, preferring under.
 fn under_or_over() -> AnchoredPlacement {
     AnchoredPlacement::new(PlacementSide::Below)
         .fallback(PlacementSide::Above)
         .no_fit(NoFit::Overlap)
-}
-
-fn mount_floating(anchor: &SharedSignal<Rect>) -> Tester {
-    Tester::mount_in(
-        Floating {
-            anchor: anchor.clone(),
-            placement: under_or_over(),
-            child: Size::new(60.0, 50.0),
-        },
-        TestWindow::new(WindowSpec::new(400, 300)),
-    )
 }
 
 /// The top edge of the floating child in the window.
@@ -229,26 +297,42 @@ fn floating_top(t: &mut Tester) -> f64 {
 
 /// A rebuild of the popup with its anchor moved to where under has room
 /// again only just keeps the child over the anchor, where it went first; a
-/// popup opened afresh there goes under.
+/// move that leaves under 16 to spare takes it back under, and a new
+/// placement lays it out again. A popup opened afresh where under has room
+/// only just goes under.
 #[test]
 fn a_placement_keeps_its_side_across_a_rebuild() {
-    let anchor = SharedSignal::new(Rect::from_ltwh(100.0, 231.0, 40.0, 20.0));
-    let mut t = mount_floating(&anchor);
-    assert!(
-        (floating_top(&mut t) - 181.0).abs() < 0.5,
-        "no room under: over the anchor"
-    );
+    let floating = Floating::under_or_over(Rect::from_ltwh(100.0, 231.0, 40.0, 20.0));
+    let mut t = floating.mount();
+    for (anchor_top, top, what) in [
+        (231.0, 181.0, "no room under: over the anchor"),
+        (
+            229.0,
+            179.0,
+            "rebuilt with room under, the child stays over the anchor",
+        ),
+        (213.0, 233.0, "with room to spare under, back under"),
+    ] {
+        floating
+            .anchor
+            .set(Rect::from_ltwh(100.0, anchor_top, 40.0, 20.0));
+        t.pump();
+        assert!((floating_top(&mut t) - top).abs() < 0.5, "{what}");
+    }
 
-    anchor.set(Rect::from_ltwh(100.0, 229.0, 40.0, 20.0));
+    floating.placement.set(
+        AnchoredPlacement::new(PlacementSide::Above)
+            .fallback(PlacementSide::Below)
+            .no_fit(NoFit::Overlap),
+    );
     t.pump();
     assert!(
-        (floating_top(&mut t) - 179.0).abs() < 0.5,
-        "rebuilt with room under, the child stays over the anchor"
+        (floating_top(&mut t) - 163.0).abs() < 0.5,
+        "a placement preferring over lays the child out over the anchor"
     );
     t.finish();
 
-    let moved = SharedSignal::new(Rect::from_ltwh(100.0, 229.0, 40.0, 20.0));
-    let mut fresh = mount_floating(&moved);
+    let mut fresh = Floating::under_or_over(Rect::from_ltwh(100.0, 229.0, 40.0, 20.0)).mount();
     assert!(
         (floating_top(&mut fresh) - 249.0).abs() < 0.5,
         "a new popup there goes under the anchor"
@@ -257,34 +341,28 @@ fn a_placement_keeps_its_side_across_a_rebuild() {
 }
 
 /// Start and end follow the reading direction, for the side and for the
-/// alignment along it.
+/// alignment along it, and a laid-out child follows a change of direction.
 #[test]
 fn a_placement_mirrors_in_rtl() {
     let anchor = Rect::from_ltwh(150.0, 100.0, 40.0, 20.0);
     let child = Size::new(60.0, 30.0);
     let start = AnchoredPlacement::new(PlacementSide::Start).alignment(PlacementAlignment::Start);
-    let ltr = start.place(anchor, child, area(), LTR, None);
-    let rtl = start.place(anchor, child, area(), RTL, None);
-    assert!(
-        close(ltr.offset.dx, 90.0) && close(ltr.offset.dy, 100.0),
-        "{ltr:?}"
-    );
-    assert!(
-        close(rtl.offset.dx, 190.0) && close(rtl.offset.dy, 100.0),
-        "{rtl:?}"
-    );
-
+    let end = AnchoredPlacement::new(PlacementSide::End).alignment(PlacementAlignment::Start);
     let below = AnchoredPlacement::new(PlacementSide::Below).alignment(PlacementAlignment::Start);
-    let ltr = below.place(anchor, child, area(), LTR, None);
-    let rtl = below.place(anchor, child, area(), RTL, None);
-    assert!(
-        close(ltr.offset.dx, 150.0),
-        "LTR hangs from the left edge: {ltr:?}"
-    );
-    assert!(
-        close(rtl.offset.dx, 130.0),
-        "RTL hangs from the right edge: {rtl:?}"
-    );
+    let below_end = below.alignment(PlacementAlignment::End);
+    for (name, placement, ltr_x, rtl_x) in [
+        ("before the anchor", start, 90.0, 190.0),
+        ("after the anchor", end, 190.0, 90.0),
+        ("under, from its start edge", below, 150.0, 130.0),
+        ("under, from its end edge", below_end, 130.0, 150.0),
+    ] {
+        let ltr = placement.place(anchor, child, area(), LTR, None);
+        let rtl = placement.place(anchor, child, area(), RTL, None);
+        assert!(close(ltr.offset.dx, ltr_x), "{name} LTR: {ltr:?}");
+        assert!(close(rtl.offset.dx, rtl_x), "{name} RTL: {rtl:?}");
+    }
+    let beside = start.place(anchor, child, area(), LTR, None);
+    assert!(close(beside.offset.dy, 100.0), "{beside:?}");
 
     // By the edge it would run past, the child hangs from the anchor's other edge.
     let by_left = Rect::from_ltwh(20.0, 100.0, 10.0, 20.0);
@@ -293,10 +371,27 @@ fn a_placement_mirrors_in_rtl() {
         close(rtl.offset.dx, 20.0),
         "RTL by the left edge flips: {rtl:?}"
     );
-    assert_eq!(
-        start.room(anchor, area(), PlacementSide::Start, RTL),
-        Size::new(210.0, 300.0)
+    let ltr = below_end.place(by_left, child, area(), LTR, None);
+    assert!(
+        close(ltr.offset.dx, 20.0),
+        "end alignment by the left edge flips: {ltr:?}"
     );
+    assert_eq!(
+        start.limit(anchor, area(), RTL),
+        Size::new(210.0, 300.0),
+        "before the anchor right-to-left is the room on its right"
+    );
+
+    let floating = Floating::new(anchor, start.no_fit(NoFit::Overlap), child);
+    let mut t = floating.mount();
+    assert!((t.rect(&find::id("floating")).x - 90.0).abs() < 0.5);
+    floating.direction.set(RTL);
+    t.pump();
+    assert!(
+        (t.rect(&find::id("floating")).x - 190.0).abs() < 0.5,
+        "a change of direction lays the child out again"
+    );
+    t.finish();
 }
 
 /// A child larger than the area stands at its start, the right in
@@ -358,27 +453,24 @@ fn a_placement_of_a_child_larger_than_the_area_is_finite() {
         let offset = (placed.offset.dx, placed.offset.dy);
         assert!(inside(area(), offset, child), "{anchor:?}: {placed:?}");
     }
-    let out = placement.place(
-        Rect::from_ltwh(-500.0, -500.0, 10.0, 10.0),
-        child,
-        area(),
-        LTR,
-        None,
-    );
-    assert!(!out.anchor_in_area, "an anchor out of the area says so");
 }
 
-/// Under `NoFit::Shrink` the limit is the room of the roomiest listed side,
-/// whatever side the child ends on, so a child that takes all of it fits
-/// there and covers nothing; laid out, a child that wants more is held to it.
+/// Under `NoFit::Shrink`, the default, the limit is the room of the roomiest
+/// listed side, whatever side the child ends on, so a child that takes all of
+/// it fits there and covers nothing; laid out, a child that wants more is
+/// held to it on both axes.
 #[test]
 fn a_placement_that_shrinks_fits_on_its_roomiest_side() {
     let anchor = Rect::from_ltwh(100.0, 100.0, 40.0, 20.0);
     let placement = AnchoredPlacement::new(PlacementSide::Above)
         .fallback(PlacementSide::Below)
         .gap(4.0)
-        .margin(8.0)
-        .no_fit(NoFit::Shrink);
+        .margin(8.0);
+    assert_eq!(
+        placement,
+        placement.no_fit(NoFit::Shrink),
+        "a placement shrinks unless told otherwise"
+    );
     let limit = placement.limit(anchor, area(), LTR);
     assert_eq!(limit, Size::new(384.0, 168.0), "the room under the anchor");
     let placed = placement.place(anchor, limit, area(), LTR, None);
@@ -386,18 +478,13 @@ fn a_placement_that_shrinks_fits_on_its_roomiest_side() {
     assert!(!placed.covers_anchor, "{placed:?}");
     assert!(close(placed.offset.dy, 124.0), "{placed:?}");
 
-    let anchor_signal = SharedSignal::new(anchor);
-    let mut t = Tester::mount_in(
-        Floating {
-            anchor: anchor_signal,
-            placement,
-            child: Size::new(1000.0, 1000.0),
-        },
-        TestWindow::new(WindowSpec::new(400, 300)),
-    );
+    let mut t = Floating::new(anchor, placement, Size::new(1000.0, 1000.0)).mount();
     let laid = t.rect(&find::id("floating"));
     assert!(
-        (laid.height - 168.0).abs() < 0.5 && (laid.y - 124.0).abs() < 0.5,
+        (laid.width - 384.0).abs() < 0.5
+            && (laid.x - 8.0).abs() < 0.5
+            && (laid.height - 168.0).abs() < 0.5
+            && (laid.y - 124.0).abs() < 0.5,
         "the child is held to the room under the anchor: {laid:?}"
     );
     t.finish();
@@ -416,6 +503,11 @@ fn a_placement_that_overlaps_reports_that_it_covers_its_anchor() {
         placement.limit(anchor, area(), LTR),
         Size::new(400.0, 300.0)
     );
+    assert_eq!(
+        placement.margin(8.0).limit(anchor, area(), LTR),
+        Size::new(384.0, 284.0),
+        "the area less the margin"
+    );
     let tall = Size::new(60.0, 200.0);
     let placed = placement.place(anchor, tall, area(), LTR, None);
     assert!(placed.covers_anchor, "{placed:?}");
@@ -431,40 +523,70 @@ fn a_placement_that_overlaps_reports_that_it_covers_its_anchor() {
     assert!(!placed.covers_anchor, "{placed:?}");
 }
 
-/// The area a laid-out placement uses is the window less the docked
-/// keyboard: a child that would go under an anchor just above the keyboard
-/// goes over it, and stays clear of the keyboard.
+/// The area a laid-out placement uses is the window less the docked keyboard
+/// and the safe area: a child that would go under an anchor just above
+/// either goes over it and stays clear of it, a keyboard that rises after
+/// the child is shown moves it, and a keyboard taller than the window leaves
+/// an empty area at the window's top.
 #[test]
 fn a_placement_stays_above_the_keyboard() {
     const FRAME: Duration = Duration::from_millis(16);
-    let keyboard = SoftKeyboard::try_at_rest(KeyboardPlacement::Docked {
-        inset: EdgeInsets::new(0.0, 0.0, 100.0, 0.0),
-    })
-    .expect("a docked keyboard 100 tall");
-    for (insets, top) in [
-        (WindowInsets::ZERO.with_keyboard(keyboard), 120.0),
-        (WindowInsets::ZERO, 190.0),
+    let docked = |bottom: f64| {
+        WindowInsets::ZERO.with_keyboard(
+            SoftKeyboard::try_at_rest(KeyboardPlacement::Docked {
+                inset: EdgeInsets::new(0.0, 0.0, bottom, 0.0),
+            })
+            .expect("a docked keyboard"),
+        )
+    };
+    let safe_area = WindowInsets::ZERO
+        .try_with_safe_area(EdgeInsets::new(0.0, 0.0, 100.0, 0.0))
+        .expect("a safe area 100 tall at the bottom");
+    for (name, mounted, later, top) in [
+        ("a keyboard 100 tall", docked(100.0), None, 120.0),
+        ("nothing", WindowInsets::ZERO, None, 190.0),
+        ("a safe area 100 tall", safe_area, None, 120.0),
+        (
+            "a keyboard that rises after mount",
+            WindowInsets::ZERO,
+            Some(docked(100.0)),
+            120.0,
+        ),
+        (
+            "a keyboard taller than the window",
+            docked(400.0),
+            None,
+            0.0,
+        ),
     ] {
-        let mut host = HeadlessHost::new(HeadlessWindow::new(400, 300).with_insets(insets));
+        let mut host = HeadlessHost::new(HeadlessWindow::new(400, 300).with_insets(mounted));
         host.enable_semantics();
-        host.attach(&Floating {
-            anchor: SharedSignal::new(Rect::from_ltwh(100.0, 170.0, 40.0, 20.0)),
-            placement: under_or_over(),
-            child: Size::new(60.0, 50.0),
-        })
+        host.attach(&Floating::under_or_over(Rect::from_ltwh(
+            100.0, 170.0, 40.0, 20.0,
+        )))
         .expect("a fresh host has no root yet");
-        let _ = host.pump(FRAME);
-        let _ = host.pump(FRAME);
-        let tree = host
-            .published_a11y_tree(host.primary_window())
-            .expect("semantics are on");
-        let node = tree
-            .find_by_label("floating")
-            .expect("the child is published");
-        let bounds = tree.window_bounds(&node).expect("the child has bounds");
+        let floating_top = |host: &mut HeadlessHost| {
+            let _ = host.pump(FRAME);
+            let _ = host.pump(FRAME);
+            let tree = host
+                .published_a11y_tree(host.primary_window())
+                .expect("semantics are on");
+            let node = tree
+                .find_by_label("floating")
+                .expect("the child is published");
+            tree.window_bounds(&node).expect("the child has bounds").y0
+        };
+        if let Some(later) = later {
+            assert!(
+                (floating_top(&mut host) - 190.0).abs() < 0.5,
+                "{name}: under the anchor before the keyboard"
+            );
+            host.set_window_insets(host.primary_window(), later);
+        }
+        let y = floating_top(&mut host);
         assert!(
-            (bounds.y0 - top).abs() < 0.5,
-            "with {insets:?} the child's top is at {top}: {bounds:?}"
+            (y - top).abs() < 0.5,
+            "with {name} the child's top is at {top}, not {y}"
         );
     }
 }

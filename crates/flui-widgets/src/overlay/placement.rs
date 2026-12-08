@@ -8,13 +8,16 @@
 //! size, so the size limit cannot depend on the side:
 //! [`AnchoredPlacement::limit`] is one of two sizes that hold for every side.
 //! Under [`NoFit::Shrink`] it is the room of the roomiest listed side, so the
-//! child always fits there; under [`NoFit::Overlap`] it is the whole area, and
-//! a child with room on no side is clamped into the area and reported as
-//! covering its anchor. Then [`AnchoredPlacement::place`] takes the side,
-//! keeping the one the child is already on while it still fits, so an anchor
-//! at the threshold does not flip the child on every frame. The side is
-//! remembered across rebuilds by a [`PlacementMemory`] the popup's state owns,
-//! since a delegate is made anew on each build.
+//! child always fits there; under [`NoFit::Overlap`] it is the area less the
+//! margin, and a child with room on no side is clamped into it on the
+//! roomiest side, [`Placed::covers_anchor`] saying whether it covers its
+//! anchor. Then [`AnchoredPlacement::place`] takes the side. The child keeps
+//! the side it is on while it still fits there, unless an earlier listed side
+//! holds it with `FLIP_BACK_SLACK` to spare, so an anchor at the threshold
+//! does not flip the child on every frame and a child pushed to a fallback
+//! goes back once there is room again. The side is remembered across rebuilds
+//! by a [`PlacementMemory`] the popup's state owns, since a delegate is made
+//! anew on each build.
 //!
 //! The area is the overlay less what covers the window ([`PlacementArea::of`]):
 //! the keyboard and the safe area, taken by this one function for every caller.
@@ -37,6 +40,12 @@ use flui_view::prelude::BuildContext;
 /// How far, in logical pixels, a child may exceed a room and still fit it:
 /// the rounding a size limited to a room picks up on its way through layout.
 const FIT_TOLERANCE: f64 = 1e-6;
+
+/// How much room, in logical pixels along its axis, an earlier listed side
+/// must have beyond the child's size to take the child back from the side it
+/// is on: less than that and the child stays, so an anchor moving across the
+/// point where the earlier side fits again only just does not flip it.
+const FLIP_BACK_SLACK: f64 = 16.0;
 
 /// A side of the anchor a child is placed on. `Start` and `End` follow the
 /// reading direction: `Start` is the left in left-to-right text.
@@ -90,16 +99,13 @@ pub enum NoFit {
 pub struct Placed {
     /// The child's top-left corner, in the coordinates of the area.
     pub offset: Offset<f64>,
-    /// The side the child is on: the first listed side with room, the side
-    /// it was already on while that still has room, or the roomiest listed
-    /// side when none has.
+    /// The side the child is on: the side it was already on while that still
+    /// has room and no earlier side has room to spare, else the first listed
+    /// side with room, else the roomiest listed side.
     pub side: PlacementSide,
-    /// Whether the child covers part of its anchor, which happens only when
-    /// it fits on no side under [`NoFit::Overlap`].
+    /// Whether the child's rectangle overlaps the anchor's, computed from the
+    /// two: only a child with room on no side under [`NoFit::Overlap`] can.
     pub covers_anchor: bool,
-    /// Whether the anchor touches the area. An anchor scrolled out of it
-    /// leaves the child at the area's edge, and the caller hides or keeps it.
-    pub anchor_in_area: bool,
 }
 
 /// The policy that places a floating child against its anchor: the sides in
@@ -173,19 +179,6 @@ impl AnchoredPlacement {
         self
     }
 
-    /// The room beside `anchor` on `side`, inside `area` less the margin and
-    /// past the gap: never negative.
-    #[must_use]
-    pub fn room(
-        &self,
-        anchor: Rect,
-        area: Rect,
-        side: PlacementSide,
-        direction: TextDirection,
-    ) -> Size {
-        self.room_inside(anchor, self.inside(area), side, direction)
-    }
-
     /// The largest size the child may take, the same whatever side it is
     /// placed on: under [`NoFit::Shrink`], the room of the roomiest listed
     /// side; under [`NoFit::Overlap`], `area` less the margin.
@@ -202,10 +195,12 @@ impl AnchoredPlacement {
     }
 
     /// Where a child of size `child` goes beside `anchor` inside `area`:
-    /// on `current`, the side it is already on, while it still fits there;
-    /// else on the first listed side that has room for it; else on the
-    /// roomiest listed side. Then it is shifted to stay inside `area` less
-    /// the margin, and a child larger than that stands at its start.
+    /// on `current`, the side it is already on, while it still fits there,
+    /// unless a side listed before it has room for the child with
+    /// `FLIP_BACK_SLACK` to spare, which then takes it back; else on the first
+    /// listed side that has room for it; else on the roomiest listed side.
+    /// Then it is shifted to stay inside `area` less the margin, and a child
+    /// larger than that stands at its start.
     #[must_use]
     pub fn place(
         &self,
@@ -216,14 +211,29 @@ impl AnchoredPlacement {
         current: Option<PlacementSide>,
     ) -> Placed {
         let inside = self.inside(area);
-        let fits = |side: PlacementSide| {
+        // Whether `side` holds the child with `spare` left along its axis.
+        let fits = |side: PlacementSide, spare: f64| {
             let room = self.room_inside(anchor, inside, side, direction);
-            child.width <= room.width + FIT_TOLERANCE && child.height <= room.height + FIT_TOLERANCE
+            let (spare_x, spare_y) = match Edge::of(side, direction) {
+                Edge::Top | Edge::Bottom => (0.0, spare),
+                Edge::Left | Edge::Right => (spare, 0.0),
+            };
+            child.width + spare_x <= room.width + FIT_TOLERANCE
+                && child.height + spare_y <= room.height + FIT_TOLERANCE
         };
-        let side = current
-            .filter(|&current| self.sides().any(|listed| listed == current) && fits(current))
-            .or_else(|| self.sides().find(|&side| fits(side)))
-            .unwrap_or_else(|| self.roomiest(anchor, inside, direction));
+        let current = current
+            .filter(|&current| self.sides().any(|listed| listed == current) && fits(current, 0.0));
+        let side = match current {
+            Some(current) => self
+                .sides()
+                .take_while(|&side| side != current)
+                .find(|&side| fits(side, FLIP_BACK_SLACK))
+                .unwrap_or(current),
+            None => self
+                .sides()
+                .find(|&side| fits(side, 0.0))
+                .unwrap_or_else(|| self.roomiest(anchor, inside, direction)),
+        };
         let (x, y) = self.beside(anchor, child, inside, side, direction);
         let x = within(
             x,
@@ -237,15 +247,10 @@ impl AnchoredPlacement {
         };
         let covers_anchor = overlaps((x, x + child.width), (anchor.left(), anchor.right()))
             && overlaps((y, y + child.height), (anchor.top(), anchor.bottom()));
-        let anchor_in_area = anchor.left() <= area.right()
-            && area.left() <= anchor.right()
-            && anchor.top() <= area.bottom()
-            && area.top() <= anchor.bottom();
         Placed {
             offset: Offset::new(x, y),
             side,
             covers_anchor,
-            anchor_in_area,
         }
     }
 
@@ -438,9 +443,11 @@ fn non_negative_room(value: f64) -> f64 {
 /// the popup that shows it. The popup's state creates one, so a new popup
 /// starts with no side, and hands it to each build's [`AnchoredLayout`],
 /// which reads it before and writes it after it places the child, in
-/// layout, on the thread that owns the tree. A dry baseline query places
-/// the child too and writes its side; a side written so is kept only while
-/// the child still fits there.
+/// layout, on the thread that owns the tree. A dry baseline query of the
+/// layout calls the same delegate method, which cannot tell it from a layout,
+/// so it writes the side it chose for that query's size too; such a side is
+/// kept only while the child fits there and no earlier side has room to
+/// spare (`docs/gaps.md`).
 #[derive(Clone, Default)]
 pub struct PlacementMemory(Rc<Cell<Option<PlacementSide>>>);
 
@@ -492,15 +499,16 @@ impl PlacementArea {
         }
     }
 
-    /// `bounds` (the overlay's rectangle) less what this area keeps clear of;
-    /// insets larger than `bounds` leave an empty area at its start.
-    #[must_use]
-    pub fn within(&self, bounds: Rect) -> Rect {
-        let left = bounds.left() + self.insets.left;
-        let top = bounds.top() + self.insets.top;
-        let right = (bounds.right() - self.insets.right).max(left);
-        let bottom = (bounds.bottom() - self.insets.bottom).max(top);
-        Rect::from_ltrb(left, top, right, bottom)
+    /// `bounds` (the overlay's rectangle) less what this area keeps clear of.
+    /// Insets larger than `bounds` cross its edges, which
+    /// [`AnchoredPlacement`] reads as an empty area at the start.
+    fn within(&self, bounds: Rect) -> Rect {
+        Rect::from_ltrb(
+            bounds.left() + self.insets.left,
+            bounds.top() + self.insets.top,
+            bounds.right() - self.insets.right,
+            bounds.bottom() - self.insets.bottom,
+        )
     }
 }
 

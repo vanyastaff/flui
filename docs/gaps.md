@@ -827,6 +827,13 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 - A `RenderWrap` with `max_runs` and an indicator keeps the room it holds for the indicator, with its key, from its last measured layout (`crates/flui-objects/src/layout/wrap.rs`), and its dry layout and dry baseline read it. `flui-rendering` clears a node's layout cache only when the node is marked (`crates/flui-rendering/src/pipeline/scheduler.rs`), so a dry answer cached after the mark and before the layout, or under the constraints of an earlier layout whose room a later layout under other constraints replaced, is served with the room it was computed from.
 - The entry closes when a node's layout can drop the cached answers that read what the layout writes, with a row in `flui-objects` that asks a wrap's dry layout before its layout and after it.
 
+### A dry baseline query of an anchored placement writes the side it remembers
+
+> **Environments:** all · **Who it hurts:** Apps that put an `AnchoredLayout` under a parent that asks its dry baseline: the popup's next layout can start from a side chosen for the query's size rather than the side it is on · **Parity:** [Quality bar](platform-parity.md#quality-bar)
+
+- `RenderCustomSingleChildLayoutBox::compute_dry_baseline` (`crates/flui-objects/src/layout/custom_single_child_layout.rs`) calls the delegate's `position_for_child`, as its layout does, and `SingleChildLayoutDelegate` (`crates/flui-rendering/src/delegates/`) gives the delegate no way to tell the two calls apart. `AnchoredLayout` (`crates/flui-widgets/src/overlay/placement.rs`) writes the side it chose into its `PlacementMemory` on each call, so a query writes it too. The side is kept only while the child fits there and no earlier listed side has room to spare, and neither the popup menu nor the selection toolbar sits under a parent that asks a dry baseline.
+- The entry closes when the delegate can place without committing, with a row that asks an anchored placement's dry baseline between two layouts and finds the side of the first.
+
 ### A layout that recovers below a relayout boundary leaves the nodes above it degraded
 
 > **Environments:** all · **Who it hurts:** Apps where one widget's layout fails and is then fixed: an overflow box above it keeps clipping its children's paint, semantics and input regions with nothing outside it, until something unrelated lays the box out again; a first-that-fits layout keeps showing its last alternative after the one it prefers recovers · **Parity:** [Quality bar](platform-parity.md#quality-bar)

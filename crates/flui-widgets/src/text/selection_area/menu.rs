@@ -257,9 +257,9 @@ impl SelectionModel {
     }
 }
 
-/// The menu's toolbar over the selection's start, or under its end where
-/// there is no room above: see [`crate::text::toolbar`]. Choosing an item
-/// takes it away.
+/// The menu's toolbar centred over the selection, or under it, clear of the
+/// end's handle, while there is no room above: see
+/// [`crate::text::toolbar`]. Choosing an item takes it away.
 pub(super) fn toolbar(model: &Rc<SelectionModel>) -> Option<BoxedView> {
     let start = model.end_line(HandleSide::Start)?;
     let end = model.end_line(HandleSide::End)?;

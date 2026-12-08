@@ -30,7 +30,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use flui_foundation::TextDirection;
-use flui_foundation::geometry::Offset;
+use flui_foundation::geometry::{EdgeInsets, Offset};
 use flui_interaction::focus::FocusNode;
 use flui_objects::{RenderEditable, RenderFollowerLayer};
 use flui_painting::typography::TextStyle;
@@ -52,7 +52,7 @@ use flui_view::{BoxedView, BuildContext, ViewExt};
 use flui_widgets::{
     Actions, CallbackAction, CaretHandle, Column, ContextMenuArea, DefaultSelectionControls,
     Directionality, EditableText, Focus, GestureCommand, HandleInfo, Intent, LongPressSelection,
-    ScrollController, ScrollView, SelectionHandles, SelectionMenuPolicy, Semantics,
+    Padding, ScrollController, ScrollView, SelectionHandles, SelectionMenuPolicy, Semantics,
     ShowContextMenuIntent, SingleChildScrollView, SizedBox, Text, TextEditingController,
     WidgetsApp,
 };
@@ -201,10 +201,20 @@ impl Scene {
         controls: Option<fn(DefaultSelectionControls) -> DefaultSelectionControls>,
         frame: impl FnOnce(BoxedView) -> BoxedView,
     ) -> Self {
+        Self::framed_in(field, controls, frame, window())
+    }
+
+    /// [`Self::framed`], in `window`.
+    fn framed_in(
+        field: impl FnOnce(EditableText) -> EditableText,
+        controls: Option<fn(DefaultSelectionControls) -> DefaultSelectionControls>,
+        frame: impl FnOnce(BoxedView) -> BoxedView,
+        window: TestWindow,
+    ) -> Self {
         let parts = Parts::new(true, true);
         let app = parts.app(field, controls, frame);
         Self {
-            t: Tester::mount_in(app, window()),
+            t: Tester::mount_in(app, window),
             parts,
         }
     }
@@ -722,6 +732,140 @@ pub(crate) fn a_caret_long_press_shows_the_toolbar_over_the_caret() {
     assert_eq!(quiet.toolbar(), Vec::<String>::new());
     assert_eq!(quiet.followers(), 0, "nothing follows the caret");
     quiet.t.finish();
+}
+
+/// Where the toolbar stands against the line of a selection: its bottom
+/// [`TOOLBAR_GAP`] over the line, or its top [`TOOLBAR_BELOW_GAP`] under the
+/// line, clear of the handle hanging there.
+#[derive(Clone, Copy, Debug)]
+enum Stands {
+    Over,
+    Under,
+}
+
+/// How far under the line a toolbar under the selection stands.
+const TOOLBAR_BELOW_GAP: f64 = 32.0;
+
+impl Scene {
+    /// Whether the toolbar stands as `stands` against the field's line.
+    fn assert_toolbar_stands(&mut self, stands: Stands, what: &str) {
+        let bar = self.t.rect(&find::role(WireRole::Toolbar));
+        let line = self.editable();
+        let (edge, expected) = match stands {
+            Stands::Over => (bar.y + bar.height, line.y - TOOLBAR_GAP),
+            Stands::Under => (
+                bar.y,
+                line.y + self.parts.line_height.get() + TOOLBAR_BELOW_GAP,
+            ),
+        };
+        assert!(
+            (edge - expected).abs() < 0.5,
+            "{what}: the toolbar stands {stands:?} the line at {expected}: {bar:?}"
+        );
+    }
+}
+
+/// The toolbar centres over the middle of the selection, and with a safe
+/// area over the line it goes under the line, clear of the end's handle.
+/// With room on neither side inside the safe area it keeps its height and
+/// goes on the roomier side, over the line, moved down to stay
+/// [`TOOLBAR_GAP`] inside the safe area.
+///
+/// Red-check: centre the toolbar on the selection's start (it stands half
+/// the selected word to the left); place it in the whole overlay (the second
+/// row stands over the line, in the safe area); leave out the handle's
+/// clearance (the second row stands 8 under the line); shrink it to the
+/// roomier side (the third row's toolbar is shorter).
+pub(crate) fn the_toolbar_centres_over_the_selection_and_keeps_clear_of_the_safe_area() {
+    // The middle of "beta", which a long press in it selects.
+    let middle = f64::midpoint(start_of("alpha "), width_of("alpha beta"));
+    let mut height = None;
+    for (name, safe_area, stands) in [
+        ("room over the line", EdgeInsets::ZERO, Some(Stands::Over)),
+        (
+            "a safe area over the line",
+            EdgeInsets::new(70.0, 0.0, 0.0, 0.0),
+            Some(Stands::Under),
+        ),
+        (
+            "room on neither side",
+            EdgeInsets::new(30.0, 0.0, 140.0, 0.0),
+            None,
+        ),
+    ] {
+        // A wide window and the field away from its left edge, so the
+        // centred toolbar meets no edge.
+        let mut scene = Scene::framed_in(
+            |field| field.menu_policy(SelectionMenuPolicy::ALWAYS),
+            None,
+            |page| Padding::only(300.0, 0.0, 0.0, 0.0).child(page).boxed(),
+            TestWindow::new(WindowSpec::new(800, 300).safe_area(safe_area)),
+        );
+        let at = scene.along(width_of("alpha be"));
+        scene.long_press(at);
+        assert_eq!(scene.toolbar(), strings(&EDITING), "{name}");
+        let bar = scene.t.rect(&find::role(WireRole::Toolbar));
+        let centre = scene.editable().x + middle;
+        assert!(
+            (bar.x + bar.width / 2.0 - centre).abs() < 1.0,
+            "{name}: the toolbar centres at {centre}: {bar:?}"
+        );
+        if let Some(stands) = stands {
+            scene.assert_toolbar_stands(stands, name);
+            height.get_or_insert(bar.height);
+        } else {
+            let height = height.expect("an earlier row measured the toolbar");
+            assert!(
+                (bar.y - (safe_area.top + TOOLBAR_GAP)).abs() < 0.5
+                    && (bar.height - height).abs() < 0.5,
+                "{name}: the toolbar keeps its height {height} at the safe area's top: {bar:?}"
+            );
+        }
+        scene.t.finish();
+    }
+}
+
+/// A toolbar a scroll pushed under the selection stays there while a
+/// scroll back leaves room over the line only just, and goes back over the
+/// line once the room there has some to spare.
+///
+/// Red-check: place the toolbar afresh on each rebuild (it goes back over
+/// the line at the first scroll back).
+pub(crate) fn the_toolbar_goes_back_over_the_selection_once_it_has_room_to_spare() {
+    let scroll = ScrollController::new();
+    let page = scroll.clone();
+    let mut scene = Scene::framed(
+        |field| field.menu_policy(SelectionMenuPolicy::ALWAYS),
+        None,
+        move |content| {
+            SingleChildScrollView::new()
+                .controller(page)
+                .child(Column::new((
+                    SizedBox::new(400.0, 100.0),
+                    content,
+                    SizedBox::new(400.0, 600.0),
+                )))
+                .boxed()
+        },
+    );
+    let at = scene.along(width_of("alpha be"));
+    scene.long_press(at);
+    scene.assert_toolbar_stands(Stands::Over, "shown");
+    let height = scene.t.rect(&find::role(WireRole::Toolbar)).height;
+    // The scroll at which the room over the line, inside the margin, is
+    // the toolbar's height.
+    let fits = scene.editable().y - 2.0 * TOOLBAR_GAP - height;
+    for (offset, stands, what) in [
+        (fits + 20.0, Stands::Under, "no room over the line"),
+        (fits - 4.0, Stands::Under, "4 to spare over the line"),
+        (fits - 20.0, Stands::Over, "20 to spare over the line"),
+    ] {
+        scroll.jump_to(offset).expect("no build is running");
+        scene.settle();
+        assert_eq!(scene.toolbar(), strings(&EDITING), "{what}");
+        scene.assert_toolbar_stands(stands, what);
+    }
+    scene.t.finish();
 }
 // ============================================================================
 // Tests that stay on the widget harness
