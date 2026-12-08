@@ -16,8 +16,9 @@
 //! the index's coordinates would be wrong by what the blocks above hide.
 //!
 //! A correction is owed until it is seen applied: a layout at the offset that returned it is
-//! one the viewport ran without applying it (a pass it stopped over a failed descendant), and
-//! walks the band and returns it again on its geometry.
+//! one the viewport ran without applying it (a pass it stopped over a failed descendant, or a
+//! layout that failed during or after its walk), and walks the band and returns it again on its
+//! geometry, with what an edit, a reveal or an answer moved the shown row since.
 
 use flui_rendering::virtualization::Virtualizer;
 
@@ -68,10 +69,10 @@ impl Shown {
     fn edited(self, edit: RosterEdit) -> Self {
         match self {
             Self::Row { row, at } if row >= edit.at => {
-                let row = if row < edit.at + edit.removed {
+                let row = if row - edit.at < edit.removed {
                     edit.at
                 } else {
-                    row - edit.removed + edit.inserted
+                    (row - edit.removed).saturating_add(edit.inserted)
                 };
                 Self::Row { row, at }
             }
@@ -129,36 +130,52 @@ impl TreeAnchor {
     }
 
     /// The correction a layout at `scroll`, over the rows `map` lays out, owes before it walks.
+    ///
+    /// A correction an earlier layout returned at `scroll` is still owed, and the point it
+    /// recorded at `scroll` plus that correction is where the viewport's content stands: what an
+    /// edit, a reveal or an answer moved that point since is owed beside it, and this layout walks
+    /// the band and returns the sum on its geometry.
     pub(super) fn prepare(
         &mut self,
         scroll: f64,
         map: &RevealMap,
         virtualizer: &Virtualizer,
     ) -> Step {
-        let from = Shown::at(map, virtualizer, scroll);
-        match self.owing {
-            Some((at, owed)) if at == scroll => return Step::Walk { owed, from },
-            Some(_) => self.owing = None,
-            None => {}
-        }
-        let Some((recorded_at, shown)) = self.point else {
-            return Step::Walk { owed: 0.0, from };
+        let carried = match self.owing {
+            Some((at, owed)) if at == scroll => Some(owed),
+            Some(_) => {
+                self.owing = None;
+                None
+            }
+            None => None,
         };
-        if recorded_at != scroll {
-            return Step::Walk { owed: 0.0, from };
+        let stands_at = scroll + carried.unwrap_or(0.0);
+        let moved = match self.point {
+            Some((recorded_at, shown)) if recorded_at == stands_at => shown.shift(map, virtualizer),
+            _ => 0.0,
+        };
+        let owed = carried.unwrap_or(0.0) + moved;
+        if carried.is_some() {
+            return Step::Walk {
+                owed,
+                from: Shown::at(map, virtualizer, scroll + owed),
+            };
         }
-        let owed = shown.shift(map, virtualizer);
         if moves(scroll, owed) {
             self.owing = Some((scroll, owed));
             self.point =
                 Shown::at(map, virtualizer, scroll + owed).map(|shown| (scroll + owed, shown));
             return Step::Alone(owed);
         }
-        Step::Walk { owed: 0.0, from }
+        Step::Walk {
+            owed: 0.0,
+            from: Shown::at(map, virtualizer, scroll),
+        }
     }
 
-    /// Records a layout at `scroll` that walked its band and returned `correction` on its
-    /// geometry, over the rows `map` lays out after the walk.
+    /// Records a layout at `scroll` that walked its band and owes `correction`, over the rows
+    /// `map` lays out after the walk: returned on its geometry, or left unreturned by a failure
+    /// during or after the walk, which a later layout at `scroll` returns.
     pub(super) fn walked(
         &mut self,
         scroll: f64,

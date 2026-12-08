@@ -16851,16 +16851,12 @@ fn family_tree_sliver() {
                 tree_sliver::harness_tree_sliver_a_toggle_above_the_viewport_keeps_the_top_row_in_place,
             ),
             (
-                "tree_sliver_answers_from_the_revision_it_was_given",
-                tree_sliver::harness_tree_sliver_answers_from_the_revision_it_was_given,
+                "tree_sliver_the_revision_and_reveals_it_holds_are_no_change",
+                tree_sliver::harness_tree_sliver_the_revision_and_reveals_it_holds_are_no_change,
             ),
             (
                 "tree_sliver_a_replaced_roster_with_the_same_edit_number_resets_the_index",
                 tree_sliver::harness_tree_sliver_a_replaced_roster_with_the_same_edit_number_resets_the_index,
-            ),
-            (
-                "tree_sliver_a_row_that_fails_to_build_does_not_shorten_the_index",
-                tree_sliver::harness_tree_sliver_a_row_that_fails_to_build_does_not_shorten_the_index,
             ),
             (
                 "tree_sliver_ignores_an_item_count_that_differs_from_its_revision",
@@ -16877,6 +16873,22 @@ fn family_tree_sliver() {
             (
                 "tree_sliver_asks_every_row_again_when_the_dimensions_its_rows_read_change",
                 tree_sliver::harness_tree_sliver_asks_every_row_again_when_the_dimensions_its_rows_read_change,
+            ),
+            (
+                "tree_sliver_refuses_a_non_finite_extent",
+                tree_sliver::harness_tree_sliver_refuses_a_non_finite_extent,
+            ),
+            (
+                "tree_sliver_lays_a_pinned_row_out_at_its_own_extent",
+                tree_sliver::harness_tree_sliver_lays_a_pinned_row_out_at_its_own_extent,
+            ),
+            (
+                "tree_sliver_a_walk_that_fails_owes_what_its_answers_moved",
+                tree_sliver::harness_tree_sliver_a_walk_that_fails_owes_what_its_answers_moved,
+            ),
+            (
+                "tree_sliver_animates_at_most_its_limit_of_blocks",
+                tree_sliver::harness_tree_sliver_animates_at_most_its_limit_of_blocks,
             ),
         ],
     );

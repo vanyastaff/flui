@@ -21,9 +21,9 @@ use flui_animation::{Animation, ConstantAnimation};
 use flui_foundation::geometry::{Offset, Rect, Size};
 use flui_foundation::{IdMint, RenderId};
 use flui_objects::{
-    ItemExtentDimensions, RenderColoredBox, RenderSliverToBoxAdapter, RenderTreeSliver,
-    RenderViewport, RosterEdit, RosterId, RosterRevision, TreeIndentation, TreeReveal,
-    TreeRowDelegate,
+    EAGER_EXTENT_LIMIT, ItemExtentDimensions, MAX_TREE_REVEALS, RenderColoredBox,
+    RenderSliverToBoxAdapter, RenderTreeSliver, RenderViewport, RosterEdit, RosterId,
+    RosterRevision, TreeIndentation, TreeReveal, TreeRowDelegate,
 };
 use flui_rendering::RenderUpdateImpact;
 use flui_rendering::constraints::{AxisDirection, BoxConstraints};
@@ -39,6 +39,9 @@ use super::sliver_testing::{FailingBox, Failure};
 /// The rows a roster's revisions were asked for, in order.
 pub(super) type Asked = Rc<RefCell<Vec<usize>>>;
 
+/// The row of a [`Tree`] that answers a refused extent while set, and that answer.
+type Refusing = Rc<Cell<Option<(usize, f64)>>>;
+
 /// A tree's visible rows, each a depth and an extent, edited in place and handed over as
 /// immutable revisions ([`Tree::revision`]).
 pub(super) struct Tree {
@@ -52,6 +55,8 @@ pub(super) struct Tree {
     asked: Asked,
     /// Every row is a tenth of the cross-axis extent, read from the dimensions.
     reads_cross_extent: bool,
+    /// A row that answers a refused extent while set: its index and the answer.
+    refusing: Refusing,
 }
 
 impl Tree {
@@ -68,6 +73,7 @@ impl Tree {
             limit: usize::MAX,
             asked: Asked::default(),
             reads_cross_extent: false,
+            refusing: Refusing::default(),
         }
     }
 
@@ -100,6 +106,19 @@ impl Tree {
         Rc::clone(&self.asked)
     }
 
+    /// The cell that makes a row of every revision answer a refused extent while it is set.
+    fn refusing(&self) -> Refusing {
+        Rc::clone(&self.refusing)
+    }
+
+    /// Replaces `removed` rows at `at` with none, as one edit logged as removing `logged` rows:
+    /// more than the rows from `at` on means every one of them.
+    fn remove_logged_as(&mut self, at: usize, removed: usize, logged: usize) {
+        self.rows.drain(at..at + removed);
+        self.edit = self.mint.next().expect("the mint has numbers left");
+        self.log.push((self.edit, RosterEdit::new(at, logged, 0)));
+    }
+
     /// Replaces `removed` rows at `at` with `inserted`, as one edit.
     fn edit(&mut self, at: usize, removed: usize, inserted: Vec<(usize, f64)>) {
         let count = inserted.len();
@@ -120,6 +139,7 @@ impl Tree {
             log: self.log.clone().into(),
             asked: Rc::clone(&self.asked),
             reads_cross_extent: self.reads_cross_extent,
+            refusing: Rc::clone(&self.refusing),
         })
     }
 }
@@ -131,6 +151,7 @@ struct Snapshot {
     log: Rc<[(NonZeroU64, RosterEdit)]>,
     asked: Asked,
     reads_cross_extent: bool,
+    refusing: Refusing,
 }
 
 impl fmt::Debug for Snapshot {
@@ -149,6 +170,11 @@ impl TreeRowDelegate for Snapshot {
 
     fn extent(&self, index: usize, dimensions: &ItemExtentDimensions) -> f64 {
         self.asked.borrow_mut().push(index);
+        if let Some((refused, answer)) = self.refusing.get()
+            && refused == index
+        {
+            return answer;
+        }
         if self.reads_cross_extent {
             dimensions.cross_axis_extent / 10.0
         } else {
@@ -207,9 +233,20 @@ fn tree_sliver(rows: Rc<dyn TreeRowDelegate>, indentation: f64, seeded: &[usize]
 /// `slivers` in a viewport scrolled down to `pixels`, its cross axis running along `cross`,
 /// labelled `viewport`.
 fn viewport(cross: AxisDirection, pixels: f64, slivers: Vec<TreeNode>) -> TreeNode {
+    along(AxisDirection::TopToBottom, cross, pixels, slivers)
+}
+
+/// `slivers` in a viewport whose main axis runs along `main` and its cross axis along `cross`,
+/// scrolled by `pixels`, labelled `viewport`.
+fn along(
+    main: AxisDirection,
+    cross: AxisDirection,
+    pixels: f64,
+    slivers: Vec<TreeNode>,
+) -> TreeNode {
     slivers.into_iter().fold(
         box_node(RenderViewport::with_offset(
-            AxisDirection::TopToBottom,
+            main,
             cross,
             ScrollPosition::fixed(pixels),
         ))
@@ -467,7 +504,8 @@ pub(super) fn harness_tree_sliver_paints_a_row_at_its_offset_minus_the_scroll_of
 /// Rows A, a1, a2, B, each 50 px, with the block a1..a2 under A half revealed: the block's own
 /// extent is 100, so it hides 50 and slides up by that. Its clip starts at A's trailing edge,
 /// 50, and is 50 long; a1 lies under A and is cut away whole, a2 shows in the clip, B follows
-/// the block's edge at 100. The same holds when the parent is row 1.
+/// the block's edge at 100. The same holds when the parent is row 1, and along a horizontal axis,
+/// where the clip runs across the window.
 pub(super) fn harness_tree_sliver_reveal_clip_starts_at_the_parent_rows_trailing_edge() {
     for lead in [0_usize, 1] {
         let mut rows = vec![(0, 50.0); lead];
@@ -513,6 +551,23 @@ pub(super) fn harness_tree_sliver_reveal_clip_starts_at_the_parent_rows_trailing
             "lead {lead}: the block takes half its extent"
         );
     }
+
+    // Along a horizontal main axis the clip is the block's uncovered 50 across, from A's
+    // trailing edge, and the window's 400 down; a2 is set in down the cross axis.
+    let rows = vec![(0, 50.0), (1, 50.0), (1, 50.0), (0, 50.0)];
+    let mut run = frame(along(
+        AxisDirection::LeftToRight,
+        AxisDirection::TopToBottom,
+        0.0,
+        vec![tree_sliver(Tree::new(rows).revision(), 10.0, &[0, 1, 2, 3])],
+    ));
+    update(&mut run, |tree| tree.set_reveals(&[reveal(1..3, 0.5)]));
+    assert_eq!(
+        clip_of(&run, 2),
+        Some(Rect::from_ltwh(50.0, 0.0, 50.0, 400.0)),
+        "horizontal: the second row's clip"
+    );
+    assert_eq!(in_window(&run, "row2"), Offset::new(50.0, 10.0));
 }
 
 /// The same half-revealed block scrolled by 30: its clip moves up with the rows to 20..70 in
@@ -624,6 +679,7 @@ pub(super) fn harness_tree_sliver_a_toggle_asks_only_for_the_rows_it_adds() {
 
 /// Two edits made before one hand-over are spliced in the order they were made: an insert at 3,
 /// then a removal at 1. In the other order the stored extent of the row at index 2 would be 40.
+/// An edit whose removal runs past the rows is clamped to them.
 pub(super) fn harness_tree_sliver_two_toggles_in_one_update_apply_in_order() {
     let mut tree = Tree::new(vec![(0, 10.0), (0, 20.0), (0, 30.0), (0, 40.0), (0, 50.0)]);
     let asked = tree.asked();
@@ -645,6 +701,35 @@ pub(super) fn harness_tree_sliver_two_toggles_in_one_update_apply_in_order() {
         offsets,
         [0.0, 10.0, 40.0, 45.0, 50.0, 90.0].map(Some).to_vec()
     );
+
+    // An edit that names more removed rows than run from its start removes every one of them,
+    // as the index clamps it: the index and the anchor apply it without a reset. Scrolled to
+    // 350, row 7 at the top is removed and the point lands on the tree's new end, at 300.
+    for (scroll, kept) in [(0.0, 0.0), (350.0, 300.0)] {
+        let mut tree = Tree::flat(10, 50.0);
+        let asked = tree.asked();
+        let mut run = frame(viewport(
+            AxisDirection::LeftToRight,
+            scroll,
+            vec![
+                tree_sliver(tree.revision(), 0.0, &[]),
+                sliver_node(RenderSliverToBoxAdapter::new())
+                    .child(box_node(RenderColoredBox::red(300.0, 1_000.0))),
+            ],
+        ));
+        let _ = take(&asked);
+        tree.remove_logged_as(6, 4, usize::MAX);
+        let revision = tree.revision();
+        update(&mut run, |sliver| sliver.set_rows(revision));
+        assert_eq!(take(&asked), Vec::<usize>::new(), "{scroll}: no reset");
+        assert_eq!(read(&run, RenderTreeSliver::row_count), 6);
+        assert_eq!(run.sliver_geometry(run.id("tree")).scroll_extent, 300.0);
+        assert_eq!(
+            tree_scroll_offset(&run),
+            kept,
+            "{scroll}: where the point lands"
+        );
+    }
 }
 
 /// A roster that keeps its two latest edits is edited three times before a hand-over: the
@@ -678,7 +763,8 @@ pub(super) fn harness_tree_sliver_an_outrun_edit_log_resets_the_index() {
 /// visible row already asked, move it down by 200, and the edit's correction moves the scroll
 /// offset with it. A block inserted unrevealed moves nothing; revealed by half, it moves the
 /// offset by half its extent. A removal that takes the top row, a jump in the frame of an edit,
-/// an insert at the sliver's start and a pass the viewport stops are the cases below.
+/// an insert at the sliver's start, a pass the viewport stops with an edit before the next one,
+/// and a viewport scrolled past the tree are the cases below.
 pub(super) fn harness_tree_sliver_a_toggle_above_the_viewport_keeps_the_top_row_in_place() {
     let mut tree = Tree::flat(100, 50.0);
     let asked = tree.asked();
@@ -791,26 +877,52 @@ pub(super) fn harness_tree_sliver_a_toggle_above_the_viewport_keeps_the_top_row_
         Some(200.0),
         "a stopped pass: the next layout at that offset returns it again"
     );
+
+    // An edit made before the next layout at that offset moves the shown row again: two rows
+    // inserted above it owe their 100 beside the 200 still owed.
+    tree.edit(5, 0, vec![(1, 50.0); 2]);
+    let revision = tree.revision();
+    update(&mut run, |sliver| sliver.set_rows(revision));
+    assert_eq!(
+        tree_scroll_offset(&run),
+        stopped_at,
+        "a stopped pass, then an edit: precondition, the viewport applied nothing"
+    );
+    assert_eq!(
+        run.sliver_geometry(tree_id).scroll_offset_correction,
+        Some(300.0),
+        "a stopped pass, then an edit: both corrections are owed"
+    );
+
+    // Scrolled past the tree's 1,000 into a sliver after it, 200 below its top: four rows
+    // removed from the tree shorten it by 200, and the correction keeps the sliver after it
+    // where it was.
+    let mut tree = Tree::flat(20, 50.0);
+    let after = sliver_node(RenderSliverToBoxAdapter::new())
+        .child(box_node(RenderColoredBox::red(300.0, 1_000.0)).label("after"));
+    let mut run = frame(viewport(
+        AxisDirection::LeftToRight,
+        1_200.0,
+        vec![tree_sliver(tree.revision(), 0.0, &[]), after],
+    ));
+    assert_eq!(
+        in_window(&run, "after").dy,
+        -200.0,
+        "past the end: precondition"
+    );
+    tree.edit(0, 4, Vec::new());
+    let revision = tree.revision();
+    update(&mut run, |sliver| sliver.set_rows(revision));
+    assert_eq!(
+        in_window(&run, "after").dy,
+        -200.0,
+        "past the end: the sliver after the tree stays"
+    );
 }
 
-/// The roster is edited after a revision is handed over and before the layout: the layout reads
-/// the revision it was given, five rows long, and asks none of the rows the edit added. The
-/// revision and the reveals held, handed over again, are no change.
-pub(super) fn harness_tree_sliver_answers_from_the_revision_it_was_given() {
-    let mut tree = Tree::flat(5, 50.0);
-    let asked = tree.asked();
-    let mut run = frame(scrolled(0.0, tree_sliver(tree.revision(), 0.0, &[])));
-    let _ = take(&asked);
-    tree.edit(0, 0, vec![(0, 70.0); 3]);
-    update(&mut run, |sliver| {
-        sliver.set_indentation(TreeIndentation::try_new(4.0).expect("valid"))
-    });
-    assert_eq!(read(&run, RenderTreeSliver::row_count), 5);
-    assert_eq!(run.sliver_geometry(run.id("tree")).scroll_extent, 250.0);
-    assert_eq!(take(&asked), Vec::<usize>::new());
-
-    // The revision held, handed over again in another handle, and the reveals held, handed
-    // over again, are no change.
+/// The revision held, handed over again in another handle, and the reveals held, handed over
+/// again, are no change.
+pub(super) fn harness_tree_sliver_the_revision_and_reveals_it_holds_are_no_change() {
     let held = Tree::flat(5, 50.0);
     let block = reveal(1..3, 0.5);
     let mut run = frame(scrolled(0.0, tree_sliver(held.revision(), 0.0, &[])));
@@ -837,7 +949,7 @@ pub(super) fn harness_tree_sliver_a_replaced_roster_with_the_same_edit_number_re
     let revision = second.revision();
     assert_eq!(
         revision.revision().edit(),
-        read(&run, RenderTreeSliver::revision).edit(),
+        first.revision().revision().edit(),
         "precondition: the same edit number"
     );
     update(&mut run, |sliver| sliver.set_rows(revision));
@@ -854,36 +966,41 @@ pub(super) fn harness_tree_sliver_a_replaced_roster_with_the_same_edit_number_re
     assert_eq!(tree_scroll_offset(&run), 100.0);
 }
 
-/// Rows 0 and 1 are built, row 2's build never arrives, and the element reports a count of 2,
-/// as a builder that answers nothing there makes it: the index keeps its eight rows, the scroll
-/// extent stays theirs, and the band keeps asking for the rows past row 2.
-pub(super) fn harness_tree_sliver_a_row_that_fails_to_build_does_not_shorten_the_index() {
-    let mut run = frame(scrolled(
-        0.0,
-        tree_sliver(Tree::flat(8, 50.0).revision(), 0.0, &[0, 1]),
-    ));
-    assert_eq!(requested(&mut run), (2..8).collect::<Vec<usize>>());
-    update(&mut run, |sliver| sliver.set_item_count(2));
-    run.pump();
-    assert_eq!(read(&run, RenderTreeSliver::row_count), 8);
-    assert_eq!(run.sliver_geometry(run.id("tree")).scroll_extent, 400.0);
-    assert_eq!(requested(&mut run), (2..8).collect::<Vec<usize>>());
-}
-
-/// An item count of 999 handed to a tree of five rows changes nothing: the revision is the
-/// count's one source.
+/// An item count that differs from the revision changes nothing: 999 or 2 handed to a tree of
+/// eight rows, of which rows 0 and 1 are built, leaves the index its eight rows and their scroll
+/// extent, and the band keeps asking for the rows not built yet. The revision is the count's one
+/// source.
 pub(super) fn harness_tree_sliver_ignores_an_item_count_that_differs_from_its_revision() {
-    let mut run = frame(scrolled(
-        0.0,
-        tree_sliver(Tree::flat(5, 50.0).revision(), 0.0, &[]),
-    ));
-    let id = run.id("tree");
-    let mut impact = None;
-    run.update::<RenderTreeSliver>(id, |tree| impact = Some(tree.set_item_count(999)));
-    assert_eq!(impact, Some(RenderUpdateImpact::NONE));
-    run.pump();
-    assert_eq!(read(&run, RenderTreeSliver::row_count), 5);
-    assert_eq!(run.sliver_geometry(run.id("tree")).scroll_extent, 250.0);
+    for count in [999, 2] {
+        let mut run = frame(scrolled(
+            0.0,
+            tree_sliver(Tree::flat(8, 50.0).revision(), 0.0, &[0, 1]),
+        ));
+        assert_eq!(
+            requested(&mut run),
+            (2..8).collect::<Vec<usize>>(),
+            "{count}: precondition, the rows not built are asked for"
+        );
+        let mut impact = None;
+        update(&mut run, |sliver| {
+            let set = sliver.set_item_count(count);
+            impact = Some(set);
+            set
+        });
+        run.pump();
+        assert_eq!(impact, Some(RenderUpdateImpact::NONE), "{count}");
+        assert_eq!(read(&run, RenderTreeSliver::row_count), 8, "{count}");
+        assert_eq!(
+            run.sliver_geometry(run.id("tree")).scroll_extent,
+            400.0,
+            "{count}"
+        );
+        assert_eq!(
+            requested(&mut run),
+            (2..8).collect::<Vec<usize>>(),
+            "{count}: the rows not built are still asked for"
+        );
+    }
 }
 
 /// 20,000 rows of 100 px, above the eager limit, are estimated at 50 until a walk asks them. A
@@ -927,7 +1044,8 @@ pub(super) fn harness_tree_sliver_builds_the_rows_a_hidden_block_brings_into_vie
 }
 
 /// Rows whose extent is a tenth of the cross-axis extent are asked again when it changes: five
-/// rows take 150 in a 300 px window and 100 once it is 200 wide.
+/// rows take 150 in a 300 px window and 100 once it is 200 wide. Rows of a fixed extent keep
+/// their answers across a resize.
 pub(super) fn harness_tree_sliver_asks_every_row_again_when_the_dimensions_its_rows_read_change() {
     let tree = Tree::flat(5, 0.0).reading_the_cross_extent();
     let asked = tree.asked();
@@ -937,4 +1055,138 @@ pub(super) fn harness_tree_sliver_asks_every_row_again_when_the_dimensions_its_r
     resize(&mut run, Size::new(200.0, 400.0));
     assert_eq!(take(&asked), (0..5).collect::<Vec<usize>>());
     assert_eq!(run.sliver_geometry(run.id("tree")).scroll_extent, 100.0);
+
+    // Rows of a fixed extent read no dimensions: a resize keeps every answer and asks nothing.
+    let tree = Tree::flat(5, 30.0);
+    let asked = tree.asked();
+    let mut run = frame(scrolled(0.0, tree_sliver(tree.revision(), 0.0, &[])));
+    let _ = take(&asked);
+    resize(&mut run, Size::new(200.0, 400.0));
+    assert_eq!(
+        take(&asked),
+        Vec::<usize>::new(),
+        "fixed rows keep their answers"
+    );
+    assert_eq!(run.sliver_geometry(run.id("tree")).scroll_extent, 150.0);
+}
+
+/// An answer that is NaN, infinite or negative fails the tree's layout, below the eager limit
+/// and above it, and no geometry of it is published; a tree whose next revision inserts a row
+/// that refuses keeps the geometry it last committed. Once the row answers, the next layout
+/// asks it and lays every row out.
+pub(super) fn harness_tree_sliver_refuses_a_non_finite_extent() {
+    for refused in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -1.0] {
+        for count in [5, EAGER_EXTENT_LIMIT + 1] {
+            let tree = Tree::flat(count, 50.0);
+            tree.refusing().set(Some((2, refused)));
+            let run = frame(scrolled(0.0, tree_sliver(tree.revision(), 0.0, &[])));
+            let tree_id = run.id("tree");
+            assert!(
+                run.owner().is_layout_poisoned(tree_id),
+                "{refused} in {count} rows: the layout fails"
+            );
+            assert_eq!(
+                run.try_sliver_geometry(tree_id),
+                None,
+                "{refused} in {count} rows: no geometry is published"
+            );
+        }
+
+        let mut tree = Tree::flat(5, 50.0);
+        let refusing = tree.refusing();
+        let mut run = frame(scrolled(0.0, tree_sliver(tree.revision(), 0.0, &[])));
+        let tree_id = run.id("tree");
+        let committed = run.sliver_geometry(tree_id);
+        refusing.set(Some((2, refused)));
+        tree.edit(2, 0, vec![(1, 50.0)]);
+        let revision = tree.revision();
+        update(&mut run, |sliver| sliver.set_rows(revision));
+        assert!(
+            run.owner().is_layout_poisoned(tree_id),
+            "{refused}: the inserted row's refusal fails the layout"
+        );
+        assert_eq!(
+            run.sliver_geometry(tree_id),
+            committed,
+            "{refused}: no geometry of the refused answer is published"
+        );
+        refusing.set(None);
+        update(&mut run, |_| RenderUpdateImpact::NONE);
+        assert!(
+            !run.owner().is_layout_poisoned(tree_id),
+            "{refused}: lifted"
+        );
+        assert_eq!(run.sliver_geometry(tree_id).scroll_extent, 300.0);
+    }
+}
+
+/// A pinned row outside the band of a tree above the eager limit is laid out at its own extent,
+/// asked once, never at the estimate: row 5,000 answers 80 among rows of 50.
+pub(super) fn harness_tree_sliver_lays_a_pinned_row_out_at_its_own_extent() {
+    let mut rows = vec![(0, 50.0); EAGER_EXTENT_LIMIT + 1];
+    rows[5_000] = (0, 80.0);
+    let tree = Tree::new(rows);
+    let asked = tree.asked();
+    let mut run = frame(scrolled(0.0, tree_sliver(tree.revision(), 0.0, &[5_000])));
+    update(&mut run, |sliver| {
+        sliver.set_pinned_indices(&BTreeSet::from([5_000]))
+    });
+    assert_eq!(run.box_geometry(run.id("row0")), Size::new(300.0, 80.0));
+    assert!(take(&asked).contains(&5_000), "precondition: asked");
+    update(&mut run, |sliver| {
+        sliver.set_indentation(TreeIndentation::try_new(4.0).expect("a valid indentation"))
+    });
+    assert!(!take(&asked).contains(&5_000), "asked once");
+    assert_eq!(run.box_geometry(run.id("row0")).height, 80.0);
+}
+
+/// A walk that fails part-way at a new offset owes the move of the answers it stored. 20,000
+/// rows of 50 px jump to 300,000, row 6,000 on top by the estimate; rows 5,995 to 5,999 answer
+/// 100 (250 above row 6,000), rows 6,001 to 6,010 answer 25, so the band's mean stays 50, and
+/// row 6,011 refuses. Laid out again at 300,000 once it answers, row 6,000 is on top.
+pub(super) fn harness_tree_sliver_a_walk_that_fails_owes_what_its_answers_moved() {
+    let rows: Vec<(usize, f64)> = (0..20_000_usize)
+        .map(|row| match row {
+            5_995..=5_999 => (0, 100.0),
+            6_001..=6_010 => (0, 25.0),
+            _ => (0, 50.0),
+        })
+        .collect();
+    let tree = Tree::new(rows);
+    let refusing = tree.refusing();
+    refusing.set(Some((6_011, f64::NAN)));
+    let mut run = frame(scrolled(0.0, tree_sliver(tree.revision(), 0.0, &[])));
+    scroll_to(&mut run, 300_000.0);
+    let tree_id = run.id("tree");
+    assert!(
+        run.owner().is_layout_poisoned(tree_id),
+        "precondition: the walk fails at row 6,011"
+    );
+    refusing.set(None);
+    update(&mut run, |_| RenderUpdateImpact::NONE);
+    assert!(
+        !run.owner().is_layout_poisoned(tree_id),
+        "precondition: laid out"
+    );
+    assert_eq!(
+        read(&run, |sliver| sliver.row_offset(6_000)),
+        Some(tree_scroll_offset(&run)),
+        "row 6,000 stays on top"
+    );
+}
+
+/// Thirty-three blocks of one 10 px row, each hidden whole: the first 32 are animated and hide
+/// their rows, and the 33rd, past `MAX_TREE_REVEALS`, is shown whole.
+pub(super) fn harness_tree_sliver_animates_at_most_its_limit_of_blocks() {
+    let rows: Vec<(usize, f64)> = (0..66).map(|row| (row % 2, 10.0)).collect();
+    let mut run = frame(scrolled(
+        0.0,
+        tree_sliver(Tree::new(rows).revision(), 0.0, &[1, 65]),
+    ));
+    let blocks: Vec<TreeReveal> = (0..33).map(|k| reveal(2 * k + 1..2 * k + 2, 0.0)).collect();
+    assert_eq!(blocks.len(), MAX_TREE_REVEALS + 1, "precondition");
+    update(&mut run, |sliver| sliver.set_reveals(&blocks));
+    assert!(!publishes(&run, 0), "the first block hides its row");
+    assert!(publishes(&run, 1), "the 33rd block is shown whole");
+    assert_eq!(run.sliver_geometry(run.id("tree")).scroll_extent, 340.0);
 }

@@ -19,8 +19,9 @@
 //!   walk.
 //! - **New dimensions** while the rows read them forget every answer.
 //!
-//! Nothing else sets the count: not the element's item count, which this object ignores, and
-//! not a row the builder fails to build, which ends the band for that layout only.
+//! Nothing else sets the count: not the element's item count, which this object ignores. A
+//! pinned row outside the band is laid out at its own answer, asked once and held beside the
+//! index, whose offsets a pin moves none of (ADR-0265 §2).
 //!
 //! # Where a row lies
 //!
@@ -58,7 +59,7 @@ use flui_rendering::{
 use self::anchor::{Step, TreeAnchor, moved_since, moves};
 use self::reveal::{RevealMap, RowPlace};
 use super::item_extent::{EAGER_EXTENT_LIMIT, ExtentAnswers, ItemExtentDimensions};
-use super::pinned::{PinnedChildren, PinnedPlace};
+use super::pinned::{PinnedAnswers, PinnedChildren, PinnedPlace};
 use super::placement::Placed;
 use super::virtualized_band::{
     AuthoredExtents, BandExtents, BandRows, band_geometry, constraints_to_scroll_window,
@@ -102,49 +103,6 @@ struct RevealSample {
 /// The fraction a reveal shows is a finite value; anything else keeps the last one admitted.
 fn finite_fraction(value: &f64) -> bool {
     value.is_finite()
-}
-
-/// The ranges of rows inserted since the last eager pass and not yet asked, kept in the
-/// coordinates of the revision the index applied, so the eager pass asks the rows an edit
-/// added without visiting every row.
-#[derive(Debug, Default)]
-struct Unasked(Vec<Range<usize>>);
-
-impl Unasked {
-    /// Every row of a reset index of `len` rows.
-    fn all(len: usize) -> Self {
-        let mut ranges = Vec::with_capacity(1);
-        if len > 0 {
-            ranges.push(0..len);
-        }
-        Self(ranges)
-    }
-
-    /// The same rows after `edit`, and the rows it inserts.
-    fn edit(&mut self, edit: RosterEdit) {
-        let removed_end = edit.at + edit.removed;
-        let moved = |row: usize| {
-            if row >= removed_end {
-                row - edit.removed + edit.inserted
-            } else {
-                row.min(edit.at)
-            }
-        };
-        let mut kept: Vec<Range<usize>> = Vec::with_capacity(self.0.len() + 1);
-        for range in self.0.drain(..) {
-            // The part before the edit and the part after the rows it removed.
-            if range.start < edit.at {
-                kept.push(range.start..range.end.min(edit.at));
-            }
-            if range.end > removed_end {
-                kept.push(moved(range.start.max(removed_end))..moved(range.end));
-            }
-        }
-        if edit.inserted > 0 {
-            kept.push(edit.at..edit.at + edit.inserted);
-        }
-        self.0 = kept;
-    }
 }
 
 /// Where the rows of one layout lie when not at the index's offsets: set in by their depth and
@@ -191,8 +149,8 @@ pub struct RenderTreeSliver {
     stale: bool,
     /// The offset index: one entry per row of `applied`.
     virtualizer: Virtualizer,
-    /// The rows inserted since the last eager pass.
-    unasked: Unasked,
+    /// The answers of pinned rows outside the band the index holds none for.
+    pinned_answers: PinnedAnswers,
     /// Logical → dense-slot map rebuilt on every pass; a field to reuse the allocation.
     logical_to_slot: BTreeMap<usize, usize>,
     /// What changes above the viewport owe it.
@@ -221,7 +179,7 @@ impl RenderTreeSliver {
             dimensions: None,
             stale: false,
             virtualizer: Virtualizer::new(len, FIRST_ESTIMATE),
-            unasked: Unasked::all(len),
+            pinned_answers: PinnedAnswers::default(),
             logical_to_slot: BTreeMap::new(),
             anchor: TreeAnchor::default(),
             shown: SliverParts::new(),
@@ -237,25 +195,16 @@ impl RenderTreeSliver {
         self.rows.len()
     }
 
-    /// The revision of the rows this object lays out.
-    #[must_use]
-    pub fn revision(&self) -> RosterRevision {
-        self.applied
-    }
-
     /// Where row `index` starts in the offset index, in logical pixels from the sliver's start,
-    /// before any reveal moves it. `None` at or past the row count.
+    /// before any reveal moves it. `None` at or past the row count. The keyboard traversal of a
+    /// tree is to read it, as the focusable list reads
+    /// [`RenderSliverVariedExtentList::item_offset`](crate::RenderSliverVariedExtentList::item_offset)
+    /// (`docs/gaps.md`, "A tree sliver has no keyboard traversal").
     ///
     /// Complexity: `O(log n)`.
     #[must_use]
     pub fn row_offset(&self, index: usize) -> Option<f64> {
         (index < self.virtualizer.len()).then(|| self.virtualizer.offset_of(index))
-    }
-
-    /// The indentation per level.
-    #[must_use]
-    pub fn indentation(&self) -> TreeIndentation {
-        self.indentation
     }
 
     /// Hands over the next revision of the rows (see the module documentation). The revision
@@ -287,22 +236,32 @@ impl RenderTreeSliver {
 
     /// Splices `edits` into the index in order. False, with the index to be reset, when one
     /// falls past the rows or the result is not `len` rows long.
+    ///
+    /// An edit's `removed` is clamped to the rows from `at` on, as the index clamps it, before
+    /// the anchor moves by it: the index and the anchor apply the same edit.
     fn splice(&mut self, edits: &[RosterEdit], len: usize) -> bool {
+        // The pinned answers are held by index; an edit moves the rows under them.
+        self.pinned_answers.clear();
         for &edit in edits {
-            if self
-                .virtualizer
-                .splice(edit.at, edit.removed, edit.inserted, (0, 0.0))
-                .is_err()
+            let rows = self.virtualizer.len();
+            if edit.at > rows
+                || self
+                    .virtualizer
+                    .splice(edit.at, edit.removed, edit.inserted, (0, 0.0))
+                    .is_err()
             {
                 tracing::error!(
                     ?edit,
-                    rows = self.virtualizer.len(),
+                    rows,
                     "a roster edit falls past its rows; the tree's offset index is reset"
                 );
                 return false;
             }
-            self.anchor.edit(edit);
-            self.unasked.edit(edit);
+            self.anchor.edit(RosterEdit::new(
+                edit.at,
+                edit.removed.min(rows - edit.at),
+                edit.inserted,
+            ));
         }
         if self.virtualizer.len() != len {
             tracing::error!(
@@ -319,7 +278,7 @@ impl RenderTreeSliver {
     fn reset(&mut self, len: usize) {
         self.virtualizer.set_count(len);
         self.virtualizer.invalidate_from(0);
-        self.unasked = Unasked::all(len);
+        self.pinned_answers.clear();
         self.anchor.forget();
     }
 
@@ -447,34 +406,21 @@ impl RenderTreeSliver {
     }
 
     /// Asks every row not yet answered when the count is at most the eager limit: the rows the
-    /// edits since the last pass inserted, or every row after a reset.
+    /// edits since the last pass inserted, or every row after a reset. The offset index is the
+    /// one record of which rows hold an answer, so the pass visits every row and asks the ones
+    /// without.
     fn ask_eagerly(
         &mut self,
         answers: &RowAnswers<'_>,
         dimensions: ItemExtentDimensions,
     ) -> flui_rendering::RenderResult<()> {
         let count = self.virtualizer.len();
-        if count > EAGER_EXTENT_LIMIT {
-            // The walk asks what its band reaches; a smaller count later asks every row left.
-            self.unasked = Unasked::default();
+        if count > EAGER_EXTENT_LIMIT || self.virtualizer.measured_count() == count {
             return Ok(());
         }
-        if self.virtualizer.measured_count() == count {
-            self.unasked = Unasked::default();
-            return Ok(());
-        }
-        let authored = AuthoredExtents::new(answers, dimensions, &[]);
-        let ranges = std::mem::take(&mut self.unasked.0);
-        for range in &ranges {
-            for index in range.start..range.end.min(count) {
-                authored.answer(&mut self.virtualizer, index)?;
-            }
-        }
-        if self.virtualizer.measured_count() < count {
-            // Rows left unasked by a pass above the limit.
-            for index in 0..count {
-                authored.answer(&mut self.virtualizer, index)?;
-            }
+        let authored = AuthoredExtents::new(answers, dimensions, self.pinned_answers.held());
+        for index in 0..count {
+            authored.answer(&mut self.virtualizer, index)?;
         }
         estimate_at_the_mean_of_every_answer(&mut self.virtualizer);
         Ok(())
@@ -495,7 +441,7 @@ impl RenderTreeSliver {
         let answers = RowAnswers(&*rows);
         if std::mem::take(&mut self.stale) {
             self.virtualizer.invalidate_from(0);
-            self.unasked = Unasked::all(self.virtualizer.len());
+            self.pinned_answers.clear();
         }
         self.ask_eagerly(&answers, dimensions)?;
 
@@ -514,13 +460,14 @@ impl RenderTreeSliver {
             indentation: self.indentation,
         };
         let extents = BandExtents::Authored(
-            AuthoredExtents::new(&answers, dimensions, &[]).placed_by(&frame),
+            AuthoredExtents::new(&answers, dimensions, self.pinned_answers.held())
+                .placed_by(&frame),
         );
         let mut item_count = rows.len();
         // The walk measures its own moves in the index's coordinates; the anchor measures them
         // on the rows as laid out instead, below.
         let mut index_moves = 0.0;
-        let (_, cache_first, cache_last) = walk_virtualizer_band(
+        let walk = walk_virtualizer_band(
             &mut self.virtualizer,
             &mut self.logical_to_slot,
             &mut item_count,
@@ -533,18 +480,21 @@ impl RenderTreeSliver {
                 ctx.request_child_build(logical_i)
             },
             &mut self.placed,
-        )?;
+        );
 
+        // The answers the walk stored move the shown row whether it returned or failed part-way
+        // (a refused answer, a panic): the anchor owes that move at this offset either way.
         let map = RevealMap::new(&fractions, &self.virtualizer);
         let correction = owed + moved_since(from, &map, &self.virtualizer);
+        self.anchor
+            .walked(scroll, correction, &map, &self.virtualizer);
+        let (_, cache_first, cache_last) = walk?;
         let geometry = band_geometry(&constraints, map.total(&self.virtualizer));
         let geometry = if moves(scroll, correction) {
             geometry.with_scroll_offset_correction(correction)
         } else {
             geometry
         };
-        self.anchor
-            .walked(scroll, correction, &map, &self.virtualizer);
 
         for child in &self.placed {
             let place = map.row(&self.virtualizer, child.logical);
@@ -562,13 +512,25 @@ impl RenderTreeSliver {
             pass.show(child.slot, clip_rect(&constraints, &geometry, &place));
         }
 
+        // A pinned row outside the band is laid out at its own extent, asked once and held
+        // beside the index, never at the estimate (ADR-0265 §2).
+        let outside_band = self
+            .pinned
+            .indices()
+            .iter()
+            .copied()
+            .filter(|index| !(cache_first..cache_last).contains(index));
+        self.pinned_answers
+            .ask(&self.virtualizer, &answers, &dimensions, outside_band)?;
         let row_count = rows.len();
         let virtualizer = &self.virtualizer;
+        let pinned_answers = &self.pinned_answers;
         let indentation = self.indentation;
         self.pinned
             .lay_out(cache_first..cache_last, ctx, &mut pass, |index| {
                 (index < row_count).then(|| {
                     let place = map.row(virtualizer, index);
+                    let extent = pinned_answers.extent(virtualizer, index);
                     let inset = indentation.inset(rows.depth(index), constraints.cross_axis_extent);
                     let cross = if constraints.cross_axis_direction.is_reversed() {
                         0.0
@@ -577,8 +539,8 @@ impl RenderTreeSliver {
                     };
                     PinnedPlace {
                         constraints: constraints.as_box_constraints(
-                            place.extent,
-                            place.extent,
+                            extent,
+                            extent,
                             Some((constraints.cross_axis_extent - inset).max(0.0)),
                         ),
                         layout_offset: place.start,
@@ -586,7 +548,7 @@ impl RenderTreeSliver {
                             &constraints,
                             &geometry,
                             place.start,
-                            place.extent,
+                            extent,
                             cross,
                         ),
                     }

@@ -38,9 +38,9 @@ impl RosterId {
 
 /// One revision of a roster: its identity and the number of the edit that made it.
 ///
-/// Edit numbers are issued by the roster's own [`IdMint`](flui_foundation::IdMint), one per
-/// edit and consecutive, so the revision after `n` edits of a roster is `n` (the roster's first
-/// revision is the number its mint issued first).
+/// Edit numbers are issued by the roster's own [`IdMint`](flui_foundation::IdMint), consecutive
+/// from its first: the roster's first revision takes the number its mint issues first, 1, and each
+/// edit the next, so the revision after `n` edits of a roster is `n + 1`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct RosterRevision {
     roster: RosterId,

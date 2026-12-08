@@ -35,10 +35,9 @@
 //!   item answered sets the estimate, which then moves no offset, to the mean of every answer, for
 //!   the items a larger count adds.
 
-use super::item_extent::{EAGER_EXTENT_LIMIT, ExtentAnswers, ItemExtentDimensions, asked_extent};
-use super::virtualized_band::{
-    AuthoredExtents, estimate_at_the_mean_of_every_answer, stored_extent,
-};
+use super::item_extent::{EAGER_EXTENT_LIMIT, ExtentAnswers, ItemExtentDimensions};
+use super::pinned::PinnedAnswers;
+use super::virtualized_band::{AuthoredExtents, estimate_at_the_mean_of_every_answer};
 
 use flui_rendering::virtualization::{ScrollWindow, Virtualizer};
 
@@ -121,10 +120,8 @@ pub(super) struct AnswerSettlement {
     /// The stored answers belong to a delegate or dimensions since replaced: the next layout
     /// forgets them, at its own scroll offset.
     stale: bool,
-    /// The answers for pinned rows outside the band that the index holds none for, by index:
-    /// kept beside the index, since a pin moves no offset (ADR-0265 §2), and forgotten with
-    /// the index's answers and when the row is no longer pinned outside the band.
-    pinned: Vec<(usize, f64)>,
+    /// The answers for pinned rows outside the band that the index holds none for.
+    pinned: PinnedAnswers,
 }
 
 impl AnswerSettlement {
@@ -133,7 +130,7 @@ impl AnswerSettlement {
         Self {
             phase: Phase::Unshown,
             stale: false,
-            pinned: Vec::new(),
+            pinned: PinnedAnswers::default(),
         }
     }
 
@@ -150,37 +147,20 @@ impl AnswerSettlement {
         dimensions: &ItemExtentDimensions,
         outside_band: impl Iterator<Item = usize>,
     ) -> flui_rendering::RenderResult<()> {
-        let mut kept = 0;
-        for index in outside_band {
-            if index >= virtualizer.len() || virtualizer.is_measured(index) {
-                continue;
-            }
-            let answer = match self.pinned.iter().position(|&(held, _)| held == index) {
-                Some(at) => self.pinned.remove(at).1,
-                None => asked_extent(delegate, index, dimensions)?,
-            };
-            self.pinned.insert(kept, (index, answer));
-            kept += 1;
-        }
-        self.pinned.truncate(kept);
-        Ok(())
+        self.pinned
+            .ask(virtualizer, delegate, dimensions, outside_band)
     }
 
     /// The answers [`ask_pinned`](Self::ask_pinned) holds, by index, for a layout to store
     /// rather than ask again.
     pub(super) fn held(&self) -> &[(usize, f64)] {
-        &self.pinned
+        self.pinned.held()
     }
 
     /// The extent a pinned row outside the band is laid out at: its stored answer, the answer
     /// [`ask_pinned`](Self::ask_pinned) holds for it, or its estimate past the count.
     pub(super) fn pinned_extent(&self, virtualizer: &Virtualizer, index: usize) -> f64 {
-        if !virtualizer.is_measured(index)
-            && let Some(&(_, answer)) = self.pinned.iter().find(|&&(held, _)| held == index)
-        {
-            return answer;
-        }
-        stored_extent(virtualizer, index)
+        self.pinned.extent(virtualizer, index)
     }
 
     /// Marks the stored answers stale: the next layout forgets them and asks again.
@@ -220,7 +200,7 @@ impl AnswerSettlement {
         let count = virtualizer.len();
         if count <= EAGER_EXTENT_LIMIT && virtualizer.measured_count() < count {
             self.begin(virtualizer, offset);
-            let authored = AuthoredExtents::new(delegate, dimensions, &self.pinned);
+            let authored = AuthoredExtents::new(delegate, dimensions, self.pinned.held());
             for index in 0..count {
                 authored.answer(virtualizer, index)?;
             }

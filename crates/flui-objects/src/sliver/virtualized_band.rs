@@ -214,9 +214,8 @@ impl<'a> AuthoredExtents<'a> {
     }
 
     /// The same answers, for rows that lie where `rows` puts them. The walk
-    /// queries the window `rows` maps, lays each row out in the cross-axis
-    /// extent its inset leaves, and never shortens the count: the rows'
-    /// owner is the count's one source.
+    /// queries the window `rows` maps and lays each row out in the cross-axis
+    /// extent its inset leaves.
     pub(super) fn placed_by(mut self, rows: &'a dyn BandRows) -> Self {
         self.rows = Some(rows);
         self
@@ -427,14 +426,6 @@ impl BandExtents<'_> {
         }
     }
 
-    /// Whether a builder that answers no child ends the list there. It does
-    /// for a list, whose element reports the count next; rows whose owner is
-    /// the count's one source keep their count, and the band ends there for
-    /// the pass.
-    fn truncates_at_no_child(&self) -> bool {
-        !matches!(self, Self::Authored(AuthoredExtents { rows: Some(_), .. }))
-    }
-
     /// How many answers this layout stored from an authored source so far,
     /// held or asked; zero for a measured one.
     fn asked(&self) -> usize {
@@ -563,30 +554,6 @@ pub(super) fn band_geometry(constraints: &SliverConstraints, scroll_extent: f64)
         .with_visual_overflow(
             scroll_extent > constraints.remaining_paint_extent || constraints.scroll_offset > 0.0,
         )
-}
-
-/// What a builder that answers no child for `logical_i` does to the count: a
-/// list's ends there, and the count the element reports next is the truth.
-/// Rows whose owner is the count's one source keep it: their builder is total
-/// over the rows it was built with, so the answer is a defect, and the band
-/// ends there for this pass only.
-fn end_of_data(
-    extents: &BandExtents<'_>,
-    item_count: &mut usize,
-    virtualizer: &mut Virtualizer,
-    logical_i: usize,
-) {
-    if extents.truncates_at_no_child() {
-        *item_count = logical_i;
-        virtualizer.set_count(logical_i);
-    } else {
-        tracing::error!(
-            index = logical_i,
-            count = *item_count,
-            "BUG: a row builder answered no child below its row count; the band ends there \
-             for this layout, and the next starts again from the count"
-        );
-    }
 }
 
 /// Feeds a [`Virtualizer::set_measured`] result into the anchor-correction
@@ -828,8 +795,9 @@ where
                     // once the request is serviced and a later pass lays it out.
                 }
                 ChildLayout::NoChild => {
-                    // Strategy declined: end of data.
-                    end_of_data(extents, item_count, virtualizer, logical_i);
+                    // Strategy declined — end of data.  Clamp count to actual.
+                    *item_count = logical_i;
+                    virtualizer.set_count(logical_i);
                     break;
                 }
                 ChildLayout::Unwired => {
@@ -944,7 +912,8 @@ where
                 }
                 match on_absent(logical_i, dense_count, box_constraints, ctx) {
                     ChildLayout::NoChild => {
-                        end_of_data(extents, item_count, virtualizer, logical_i);
+                        *item_count = logical_i;
+                        virtualizer.set_count(logical_i);
                         stop = true;
                     }
                     ChildLayout::Unwired => stop = true,
