@@ -784,9 +784,11 @@ returns a `HitMetadata`, and the gesture binding already reads one kind of it on
 (`FirstClickTarget`, read by `first_click_route` in
 `crates/flui-interaction/src/binding/mod.rs`).
 
-The mechanism is the tap ADR's to decide ([design.md](design.md), "ADRs this spec needs").
-This section is its brief: the shape this spec holds fixed, and the scenarios the ADR answers
-with a type or a named test before it is accepted. The tasks build what the ADR accepts.
+The mechanism is the tap ADR's to decide ([design.md](design.md), "ADRs this spec needs"):
+[ADR-0424](../../../adr/ADR-0424-a-tap-is-classified-against-the-regions-on-the-path-of-its-down-by-the-binding.md),
+`Proposed`. This section is its brief: the shape this spec holds fixed, and the scenarios the
+ADR answers with a type or a named test before it is accepted. Where the ADR chose among the
+forms a point left open, the point says which. The tasks build what the ADR accepts.
 
 ### What the spec holds fixed
 
@@ -811,7 +813,8 @@ with a type or a named test before it is accepted. The tasks build what the ADR 
   whatever ends the contact. `Tap` follows an `Up` whose contact never exceeded the hit slop
   of its pointer kind (`GestureSettings::exceeds_hit_slop(kind, delta)`), latched by the
   first move that exceeds it, so a contact that leaves and returns is not a tap. `Tap` is
-  kinematic and independent of the arena: a region learns of a tap whoever won the contact.
+  kinematic and independent of the arena's verdict: a region learns of a tap whoever won the
+  contact. The one arena fact it reads is a hold on the down (scenario 8).
   A drag reports `Down` and `Up` and no `Tap` (#138190). Every button is reported (#136706).
   A host action without a contact (a status-bar tap, #177992) gets a `TapOrigin` variant when
   a host first produces one; none is delivered as a pointer at an invented position.
@@ -823,9 +826,11 @@ with a type or a named test before it is accepted. The tasks build what the ADR 
   region. An entry is an identity (`TapRegionId`, `TapRegionGroup`, both from the registry's
   `IdMint`) and a `Weak` to the state's cell; the callbacks, the consume flag and the group
   are read from the cell at delivery. State only the owner thread touches (`Rc`, `RefCell`);
-  callbacks run through `flui_foundation::panic::commit` with the borrow released, and a
-  callback that registers or removes a region during delivery gets a typed outcome. There is
-  no surface widget and no surface render object.
+  callbacks run through `flui_foundation::panic::commit` with the borrow released. The
+  registry is never borrowed across a callback, so a callback that registers or removes a
+  region during delivery finds it free: registration answers its guard or `IdExhausted`, and
+  the contact in delivery keeps its snapshot. There is no surface widget and no surface
+  render object.
 - **`RenderTapRegion`** *(proposed, `flui-objects`, `interaction/tap_region.rs`)*: a proxy box
   whose `metadata()` is its `TapRegionMember` and which joins the hits below it
   (`joins_hits_below`), so a region under another is still on the path. It is on the path
@@ -845,8 +850,9 @@ with a type or a named test before it is accepted. The tasks build what the ADR 
   ones are refused, so no detector under the tap acts (#135327). A drag or a scroll still
   takes the contact from the hold, and the raw `Listener`s on the route are not cancelled,
   because nothing claimed the contact (ADR-0208 §2 rule 5): a selection drag in a field
-  under an open menu still runs. This makes a second producer of a hold, which is the part
-  of ADR-0208 §2 rule 4 the tap ADR supersedes ([design.md](design.md)).
+  under an open menu still runs. This makes one more producer of a hold, beside the moving
+  scrollable and the double tap's bounced down; who admits a hold is the part of ADR-0208 §2
+  rule 4 the tap ADR supersedes ([design.md](design.md)).
   - *Alternative: resolve the registry's member as accepted,* Flutter's form. A claimed
     hand-off sends `Cancel { reason: Claimed }` to every other `Listener` on the route and
     makes every moving member lose. Rejected ("Decisions for the owner", 14).
@@ -886,9 +892,9 @@ that rules it out; R12 lists the tests.
    first panic resumes afterwards (`FirstPanic`).
 3. **The tests use the doors applications have.** ADR-0400 deletes `Harness` and `LaidOut`,
    so nothing new lands on `Harness::invoke_semantics_action` and no test moves onto it. An
-   activation is tested through the runtime's dispatch and through `Tester`'s semantic path;
-   `Tester` has no verb that performs an action on a located node today
-   ([design.md](design.md), "Unverified"). `flui-testing`'s existing door calls the one
+   activation is tested through the runtime's dispatch and through `Tester::semantics_action`
+   (`crates/flui-testing/src/scenario/tester.rs`), which reaches that dispatch through the
+   window's agent. `flui-testing`'s existing door calls the one
    function for as long as it exists. The widget tests that resolve and invoke by hand are
    test code, exempt from the lint (ADR-0303 §5), and move with ADR-0400's migration.
 4. **Liveness is one rule, per group, at the snapshot.** A popup covers its opener, whose
@@ -906,8 +912,11 @@ that rules it out; R12 lists the tests.
    a second `Down` on a live pointer supersedes the first, the pointer cap evicts the
    oldest, and the platform, a lost capture, a removed device or a closing presentation
    cancel. The ADR takes membership from the result the hit test returned, says whether a
-   click that only activates the window reports at all, and delivers the terminal event
-   from the one place a cached route is removed, with a row per cause.
+   click that only activates the window reports at all (it does not: the binding refuses it
+   before it is a contact), and ends the contact's record where a cached route is destroyed,
+   with a row per cause. A route leaves `PointerSequences` through two exits, `detach` and
+   `drain`, and four functions of the binding destroy one; the record ends by value in each.
+   A close that preserves a failure tells no region, as it tells no arena member.
 6. **A field's own overlays are inside it.** Selection handles, the selection toolbar and
    the magnifier are overlay entries (`text/editable_text/handles.rs`,
    `text/selection_menu/toolbar.rs`), outside the field's render subtree; a press on a handle
@@ -916,13 +925,16 @@ that rules it out; R12 lists the tests.
 7. **A rebuilt region uses what it was rebuilt with.** Nothing is copied at `create_state`
    ("Rules every item follows"); the ADR's test changes the callback and the consume flag
    between two contacts.
-8. **A fling stopped by a down** (#144221†). Recommended: a contact on which the scrollable
-   admitted its hold reports `Down` and `Up` and no `Tap` ([design.md](design.md),
-   "Unverified", for how the registry sees it).
+8. **A fling stopped by a down** (#144221). A contact that a member other than the registry's
+   holds on its down reports `Down` and `Up` and no `Tap`: the scrollable's hold, and the
+   double tap's hold on a bounce. The arena's public surface names no role, so the arena
+   answers the question to its own crate and the binding asks once per contact, before the
+   arena closes for it. The scrollable tells the registry nothing.
 
 - **Crates.** `flui-interaction` (event, registry, the snapshot in the binding),
   `flui-objects` (`RenderTapRegion`), `flui-view` (the capability, the door),
-  `flui-runtime` (wiring, the outcome), `flui-protocol` (the class, the act schema),
+  `flui-runtime` (wiring, the outcome), `flui-semantics` (the render object a resolved action
+  carries), `flui-protocol` (the class, the act schema),
   `flui-sdk` (the per-name re-exports of `flui_sdk::interaction`, so a package can name the
   event and the group), `flui-testing`, `flui-widgets` (`TapRegion`, the popup's group, the
   field's overlays). None is frozen.

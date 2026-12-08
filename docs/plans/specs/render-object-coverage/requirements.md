@@ -751,9 +751,14 @@ The tap ADR decides the mechanism; these are what it must deliver
 - A region hears a typed event that says the phase, the buttons, and the origin (a pointer of
   a kind, or an accessibility activation). The phases are `Down`, then exactly one of `Up` and
   `Cancel`, and `Tap` after an `Up` whose contact never travelled past the hit slop of its
-  pointer kind. Every way a contact ends delivers that one terminal event: an up, a platform
-  cancel, a second down on the same pointer, eviction at the pointer cap, a lost capture, a
-  removed device, a closing presentation.
+  pointer kind and that no other member held on its down. Every way a contact ends delivers
+  that one terminal event: an up, a platform cancel, a second down on the same pointer,
+  eviction at the pointer cap, a lost capture, a window that lost focus, a removed device, a
+  withdrawn surface, a lifecycle pause, a closing presentation. The one exception is a close
+  that preserves a failure, which runs no optional callback and tells no region.
+- A contact that another member holds on its down, a scrollable the touch stopped or a double
+  tap's bounce, reports `Down` and `Up` and no `Tap`. A down the binding refuses, a click that
+  only brings its window forward among them, reaches no region.
 - A pointer event is *inside* a region when the region, or a region of its group, is on the hit
   path of the contact's down as the hit test returned it, before the binding prunes that path
   for any reason; otherwise it is *outside*. Geometry is not consulted. The up and the tap
@@ -794,10 +799,14 @@ Acceptance: `a_tap_on_an_overlay_above_a_region_is_outside_it`,
 `a_drag_that_starts_outside_a_consuming_region_still_scrolls`,
 `a_consumed_outside_tap_cancels_no_listener`,
 `a_contact_that_ends_without_an_up_reports_cancel_once` (one table: a platform cancel, a
-second down on the pointer, eviction at the pointer cap, a lost capture, a removed device, a
-closing presentation),
+second down on the pointer, eviction at the pointer cap, a lost capture, a window that lost
+focus, a removed device, a withdrawn surface, a lifecycle pause, a closing presentation; and a
+close that preserves a failure, which tells no region),
+`a_contact_held_on_its_down_reports_down_and_up_but_no_tap` (a scrollable touched while it
+moves, a double tap's bounced down),
 `a_first_click_inside_a_region_is_inside_it` (a first-click target under a region in an
 inactive window),
+`a_click_that_only_activates_its_window_reaches_no_region`,
 `pressing_a_selection_handle_is_inside_the_fields_region`,
 `tapping_the_selection_toolbar_is_inside_the_fields_region`,
 `a_rebuilt_region_uses_its_new_callback_and_consume_flag`,
@@ -811,7 +820,9 @@ door the hosts and the agent use),
 `a_consumed_outside_activation_is_reported_as_consumed` (the dispatch's result and the
 agent's outcome),
 `a_panicking_region_callback_still_decides_the_activation`,
-`every_semantics_action_has_a_tap_class` (or the compile-time form the ADR chooses),
+`every_semantics_action_has_a_tap_class` (the two lists over `SemanticsAction::ALL`; the
+match of `SemanticsAction::acts_on_target`, which has no wildcard, is what refuses a new
+action),
 `a_scroll_action_outside_a_consuming_region_still_runs`,
 `a_field_under_its_own_popup_still_hears_a_tap_outside_both`,
 `a_region_on_a_covered_page_hears_no_outside_tap`,
@@ -827,14 +838,14 @@ Flutter's record:
 |-------|----------|--------|
 | #138190, #140271 | `onTapOutside` fires on pointer down only, so a scroll that starts outside a text field unfocuses it and closes the keyboard; the callback carries no kind | **avoid**: the event's phase. **pin**: the drag test |
 | #177992, #175606 | A tap on the status bar makes the engine inject a touch at (0, 0), which is outside every region, so drawers and menus close | **avoid**: the last bullet |
-| #136706, #139555† | A region sees only the primary button; a desktop menu does not close on a right click outside | **pin**: the secondary-button test |
-| PR #155297, #153093 | Outside taps fired for regions on other routes; the fix uses a navigator observer and misses shell routes and branch switches, leaving stale regions | **avoid**: liveness is "presented and on the current page", asked per group at the down. **pin**: the covered-page, branch, offstage and field-under-its-popup tests |
+| #136706, #139555 | A region saw only the primary button; a `MenuAnchor` opened by a right click did not close on a right click outside (#139555, closed as fixed on master) | **pin**: the secondary-button test |
+| PR #155297, #153093 | Outside taps fired for regions on other routes; the fix used a navigator observer and missed shell routes and branch switches, leaving stale regions. The widget now reads `ModalRoute.isCurrentOf` at build and drops the outside callbacks of a region whose route is not current, a region under its own popup route included | **avoid**: liveness is "presented and on the current page", asked per group at the down. **pin**: the covered-page, branch, offstage and field-under-its-popup tests |
 | #135327 | The click that closes a menu also fires the handler beneath it | **pin**: the consumed-tap test. FLUI departs where Flutter's claim also stops a scroll that starts outside: the drag test and the listener test pin the departure |
 | PR #183093, #167487 | With semantics on, a web click became a semantics action and bypassed regions; the fix hit-tests the centre of the node's rectangle, the node has no link to its region, a consuming region cannot stop the action, and a reviewer asked whether a tap can be handled twice | **avoid**: classification by ancestry at the one door, with a typed outcome when a region stops the action. **pin**: the activation tests |
 | #128317 (open) | A region around a dropdown cannot cover its menu, which is an overlay route outside the subtree | **avoid**: the popup's group. **pin**: the popup test |
 | #112924 | A region around a child that claims no hit hears no inside tap on its empty areas | **pin**: the empty-part test |
 | #127597, PR #148206 | The first field's outside callback does not fire on a tap in a second field; cause unconfirmed | **pin**: the second-field test |
-| #144221† (open) | A tap that stops a fling fires the handler under it | The tap ADR decides whether a down that stops a fling counts as a `Tap`; recommended: it does not ([design-parity.md](design-parity.md), W12) |
+| #144221 | A tap that stops a fling does not reach the child under the finger; the tap handler around the scrollable runs instead. A maintainer calls it working as intended and points the reporter at `TapRegion` | **avoid**: a contact held on its down is no tap, for a detector (the hold of ADR-0208 §2 rule 4 beats the tap around the scrollable too, `hold_on_down_beats_tap_and_long_press_not_drag`) and for a region (the tap ADR, §4). **pin**: the held-contact test |
 
 ### R13. A paragraph lays out the boxes its spans embed
 

@@ -1,4 +1,4 @@
-# ADR-0422: A tap is classified against the regions on the path of its down, by the binding
+# ADR-0424: A tap is classified against the regions on the path of its down, by the binding
 
 - **Status:** Proposed (2026-12-08)
 - **Date:** 2026-12-08

@@ -744,10 +744,14 @@ must weigh; the first is this spec's recommendation, argued in the work item.
 | Lazy children are requested by a typed key | Whether the request strategy, its retain set and its pinned set are generic over the key, and who owns the key-to-child mapping | Generic key with the element owning the one mapping; a second seam for boxes; row-major mapping onto `usize` | W16 |
 | A native view is a scene node the host places | How a native view sits in the scene, composites with the GPU surface, takes hit tests and joins the semantics tree, per host; what a host does with a view that has no placement in a frame; what a host that cannot embed a view answers; the answers to R17's table | Placement node read by the host after the scene is applied, texture path first; per-OS render objects with an asynchronous resize; texture-only | W17 |
 
-The tap ADR changes one accepted decision: ADR-0208 §2 rule 4 names the moving scrollable as
-the only producer of a hold, and a consuming tap region becomes a second one. The tap ADR
-carries `Supersedes: ADR-0208 §2 rule 4 only (who admits a hold)` and states the new
-ownership row itself; ADR-0208 keeps its text and gets its `Superseded-by:` line on
+The tap ADR is
+[ADR-0424](../../../adr/ADR-0424-a-tap-is-classified-against-the-regions-on-the-path-of-its-down-by-the-binding.md),
+`Proposed`. It changes one accepted decision: ADR-0208 §2 rule 4 names the moving scrollable
+as the only producer of a hold. The code already has a second, the double tap's hold on a
+bounced down (`crates/flui-interaction/src/gesture/recognizers/double_tap.rs`), and a
+consuming tap region becomes a third. The tap ADR
+carries `Supersedes: ADR-0208 §2 rule 4 only (who admits a hold)`, names all three and states
+the new ownership row itself; ADR-0208 keeps its text and gets its `Superseded-by:` line on
 acceptance. The task that builds the hold adds the row to `assert_ownership_table` and
 rewrites "A hold is an admission kind" of `crates/flui-interaction/docs/ARCHITECTURE.md`.
 
@@ -809,8 +813,11 @@ so a different answer can be given per item.
    bypass and a screen reader can is two behaviours for one widget. Flutter cannot do it
    (PR #183093). A keyboard activation is not classified: it has no position, and keeping
    focus inside a popup is the popup route's rule.
-8. **Does a down that stops a fling count as a tap for a region?** Recommended: no (#144221†).
-   The ADR decides it, because the scrollable, not the region, knows the down stopped a fling.
+8. **Does a down that stops a fling count as a tap for a region?** Recommended: no (#144221).
+   ADR-0424 §4 decides it: the scrollable's hold is in the arena, the binding asks the arena
+   once per contact whether a member other than the registry's holds it on its down, and a
+   held contact reports no `Tap`. Alternative: the scrollable marks the contact through the
+   registry, a rule every widget that stops motion on a down would have to remember.
 9. **Do native views enter the contract, and on which hosts first?** Recommended: write the ADR
    first; build the texture-backed path before OS composition; start with the host the owner
    needs a web view or a video on.
@@ -887,16 +894,15 @@ What is still unknown, and what would settle each. Nothing below is built on unr
   The task of each item checks the ones it relies on before it starts. The same holds for the
   prior art the paint-effect order cites (CSS and Compose clipping a blur): the ADR's task
   checks it.
-- **A stateful shell's hidden branch (W12).** A group is live when a member is presented at
-  the down. That a branch that is not shown is not presented
-  (`PipelineOwner::presented_placement` returns `None` for its nodes) was not traced through
-  `crates/flui-widgets/src/router/`. The test
-  `a_region_on_a_branch_that_is_not_shown_hears_no_outside_tap` settles it.
-- **A semantic activation through `Tester` (W12).** `Tester` has pointer and key verbs and
-  none that performs a semantics action on a located node
-  (`crates/flui-testing/src/tester.rs`). Whether the verb is the testing-platform spec's or
-  lands with the tap task is that spec owner's answer; until then the activation tests run
-  through the runtime's dispatch, the door every host uses.
+- **A branch that is not shown (W12).** A group is live when a member is presented at the
+  down. `crates/flui-widgets/src/router/` holds no shell route and no branch today, so there
+  is no router path to trace. `PipelineOwner::presented_placement` was read: it answers `None`
+  for a node the paint walk skips and for a child its parent's last paint left out
+  (`paint_walk_draws`, `last_paint_drew_slot`,
+  `crates/flui-rendering/src/pipeline/owner/placement.rs`). Still unverified: that each widget
+  that keeps a hidden branch mounted hides it by not painting it. The test
+  `a_region_on_a_branch_that_is_not_shown_hears_no_outside_tap` settles it for the widget it
+  mounts, and a shell route adds its row when the router gains one.
 - **A leader around an observed child (W19).** That the clip a leader's chain resolves
   (ADR-0276) is the clip `presented_placement` reports for the same node; the first row of
   the leader-watch task settles it. The cost of the leaders was measured by
@@ -911,20 +917,6 @@ What is still unknown, and what would settle each. Nothing below is built on unr
   order, not traced through build-during-layout. The snapshot makes the render object's side
   safe either way; `a_toggle_during_a_layout_builder_pass_keeps_rows_and_extents_in_step`
   settles the element's side.
-- **A hold and the raw listeners on its route (W12).** ADR-0208 rule 5 cancels the other
-  `Listener`s only on a claimed hand-off. That a rule-4 hold whose tap-like rivals lose at
-  admission, and which then wins by default at the up, claims nothing was read from the ADR's
-  text, not from `crates/flui-interaction/src/gesture/arena/`. The tap ADR's first step reads
-  the arena; R12's `a_consumed_outside_tap_cancels_no_listener` pins it.
-- **Which member stopped a fling (W12).** The scrollable that is touched while it moves admits
-  a hold (rule 4). Whether the registry can see, for a pointer, that a hold other than its own
-  was admitted was not located in the arena's public API. The tap ADR's first step settles it;
-  if the arena does not expose it, the scrollable marks the contact through the registry.
-- **A semantics node's render object (W12).** That the node an invocation names maps to the
-  render object that formed it when descendants merged into it. Reading
-  `crates/flui-rendering/src/pipeline/owner/semantics.rs` at the merge settles it. The
-  classification is by ancestry in both directions (W12), so a region below a merged node is
-  covered either way; what is unknown is only which render id the walk starts from.
 - **Parley's inline boxes under bidi and justification (W14).** That Parley 0.13.0 reorders
   inline boxes with the bidi run they sit in and moves them when a line is justified. The rows
   of R13 settle it; a failing row is reported upstream and listed as a gap, not worked around
