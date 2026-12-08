@@ -311,6 +311,7 @@ fn collapsing_every_node_after_expanding_every_node_settles() {
     }
     t.settle();
     assert_eq!(row_count(&mut t), 3);
+    t.expect(&find::text("B"), matcher::gone());
     assert_eq!(top(&mut t, "C"), 100.0);
     t.finish();
 }
@@ -823,6 +824,25 @@ fn a_source_whose_children_loop_back_expands_each_node_once() {
     t.pump();
     assert_eq!(row_count(&mut t), 3);
     t.expect(&find::text("B"), matcher::exists());
+    t.finish();
+}
+
+/// A row whose builder panics shortens nothing: the rows after it keep their places, and the
+/// tree lays out every row its roster holds.
+#[test]
+fn a_row_that_fails_to_build_keeps_the_rows_after_it() {
+    let source = Folders::new(&["A", "B", "C"], &[]);
+    let mut t = Tester::mount(scrolled(
+        TreeSliver::new(Rc::clone(&source), TreeRowExtent::fixed(50.0), |row| {
+            assert_ne!(row.node, "B", "B's row fails to build");
+            named(row)
+        }),
+        &ScrollController::new(),
+    ));
+    t.pump();
+    assert_eq!(row_count(&mut t), 3);
+    t.expect(&find::text("B"), matcher::gone());
+    assert_eq!(top(&mut t, "C"), 100.0);
     t.finish();
 }
 

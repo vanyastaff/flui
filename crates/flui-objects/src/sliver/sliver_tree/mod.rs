@@ -19,7 +19,8 @@
 //!   walk.
 //! - **New dimensions** while the rows read them forget every answer.
 //!
-//! Nothing else sets the count: not the element's item count, which this object ignores. A
+//! Nothing else sets the count: not the element's item count, which this object ignores, and not
+//! the walk, which requests a row that has no child and never hears that it has none. A
 //! pinned row outside the band is laid out at its own answer, asked once and held beside the
 //! index, whose offsets a pin moves none of (ADR-0265 §2).
 //!

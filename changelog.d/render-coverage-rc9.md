@@ -14,4 +14,7 @@
   `TreeRowExtent` for the rows' extents, `indentation`, `duration` (150 ms by default) and a
   `TreeSliverController` that expands, collapses and toggles nodes. A row keeps its state when
   rows are inserted or removed above it, and publishes a tree item with its level, its position
-  among its siblings and whether it is expanded.
+  among its siblings and whether it is expanded. A controller drives the first tree that holds
+  it: a second tree given it while the first lives logs the refusal and uses a controller of its
+  own. A source whose children loop back or never end is shown, each node expanded once and at
+  most 2^20 rows, with the refusal logged.

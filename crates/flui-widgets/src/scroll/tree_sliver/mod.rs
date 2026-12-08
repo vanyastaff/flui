@@ -105,7 +105,9 @@ pub enum TreeCommandError {
 
 /// Expands and collapses the nodes of the [`TreeSliver`] that holds it.
 ///
-/// A tree with no controller of its own makes one, which each row's [`TreeRow`] carries.
+/// A tree with no controller of its own makes one, which each row's [`TreeRow`] carries. A
+/// controller drives one tree, the first live one given it: a second tree given it while the
+/// first lives logs the refusal and makes a controller of its own.
 pub struct TreeSliverController<N> {
     model: Rc<RefCell<Weak<RefCell<Model<N>>>>>,
 }

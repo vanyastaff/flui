@@ -890,7 +890,7 @@ walk differs between the two sources.
   changes no extent either. A refused answer is a contract violation: the layout
   pipeline poisons the list and serves its last committed geometry, and the
   index and the answer go to a `tracing` error event
-  ([gaps](../../docs/gaps.md#a-varied-extent-lists-refusal-does-not-name-the-index-in-its-error)).
+  ([gaps](../../docs/gaps.md#a-lazy-slivers-refusal-of-an-authored-extent-does-not-name-the-index-in-its-error)).
 
 The delegate reads `ItemExtentDimensions`, the viewport's main-axis extent and
 the cross-axis extent. The scroll offset and the extent of the slivers before
@@ -984,7 +984,8 @@ else of the tree.
   not add up to the revision's length reset the index, and every row is asked
   again. Extents are asked as the varied-extent list asks them
   (`EAGER_EXTENT_LIMIT`, the same refusal of an answer that is not finite or is
-  negative).
+  negative, charged to `RenderTreeSliver`;
+  [gaps](../../docs/gaps.md#a-lazy-slivers-refusal-of-an-authored-extent-does-not-name-the-index-in-its-error)).
 - **A reveal moves rows without changing the index.** `set_reveals` takes up to
   `MAX_TREE_REVEALS` (32) blocks, each a range of rows and an animation of the
   fraction it shows; the rest are shown whole. A block's hidden extent is

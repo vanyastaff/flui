@@ -2845,24 +2845,42 @@ refused with `TreeCommandError::Detached`, and one that arrives from code the
 model runs while it holds itself (a `TreeNodeSource`, a node's `Drop`) with
 `Busy`.
 
+- **A controller drives one tree.** The first live tree given a controller
+  holds it; a second tree given the same one while the first lives logs the
+  refusal and builds its rows with a controller of its own, so the first tree's
+  rows and the application's commands keep reaching the first tree, and
+  disposing the second detaches nothing.
 - **The source is asked when a node expands.** A toggle asks the node's
   children before it changes any state, then edits the roster at once: an
   expansion inserts the node's visible descendants, a collapse keeps them until
   its block's animation settles. A second toggle while the block animates turns
   its clock back from where it is. Without a duration, or without a `Vsync`
-  above the tree, a toggle changes the rows at once.
+  above the tree, a toggle changes the rows at once. A walk of the source
+  expands each node once (a node met again below itself or twice is shown
+  without its children) and stops at 2^20 rows; both refusals are logged.
+- **Rows shown mean the node is expanded.** An expansion marks the node before
+  its rows arrive, and a collapse removes or hides the rows before it unmarks
+  the node, so a panic between the two leaves an expanded node whose rows are
+  missing, which the next toggle collapses, never a collapsed node whose rows
+  show.
+- **Code the tree does not own runs after the model commits.** Every command,
+  `build` and lifecycle hook runs through `flui_foundation::panic::commit`: the
+  nodes, rows, animations and rosters the model lets go of are retired and
+  released through the `Outbox` once the borrow ends, so a `Drop` that panics
+  finds the expansion, the roster and its edit number already in step, and the
+  first panic resumes after every release.
 - **Settling happens in `build`.** A clock that settles schedules a rebuild,
-  and `build` ends every settled block: a collapsed node's rows leave the
-  roster, and every animation of a block inside them is dropped with them. The
-  animations the model drops are released after its borrow ends, since a
-  driver's `Drop` runs code the tree does not own. At most `MAX_TREE_REVEALS`
+  and `build` ends every settled block, looking again from the oldest after
+  each, since ending one drops the animations of the blocks inside its rows: a
+  collapsed node's rows leave the roster with them. At most `MAX_TREE_REVEALS`
   blocks animate; a toggle past that finishes the oldest.
 - **The roster is copy on write.** Each revision handed to `RenderTreeSliver`
   holds the rows as they were (`scroll/tree_sliver/roster.rs`); the next edit
-  copies them once, `O(n)` per batch of edits between two builds, and is
-  numbered in a log of the latest 64. A changed source, extent rule
-  (`TreeRowExtent::same_as`) or controller starts a new roster, which the render
-  object resets on, and drops every running animation; the expansion is kept.
+  copies them once, `O(n)` per batch of edits between two builds, is numbered
+  in a log of the latest 64, and hands the rows it removes back to the model to
+  retire. A changed source, extent rule (`TreeRowExtent::same_as`) or controller
+  starts a new roster, which the render object resets on, and drops every
+  running animation; the expansion is kept.
 - **A row follows its node.** Each row is keyed by its node (`ValueKey`), and
   the sliver finds a key's row through the revision's node index, so a row's
   element and state move with it when rows are inserted or removed above it.

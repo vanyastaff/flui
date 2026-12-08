@@ -370,7 +370,7 @@ Flutter's record:
   plus the items in the window, not O(n). Restoring a scroll offset costs the same.
 - A non-finite or negative answer fails the layout with a contract violation, not a panic and
   not a published geometry; the error names no index
-  ([gaps](../../../gaps.md#a-varied-extent-lists-refusal-does-not-name-the-index-in-its-error)),
+  ([gaps](../../../gaps.md#a-lazy-slivers-refusal-of-an-authored-extent-does-not-name-the-index-in-its-error)),
   and the index and the answer go to a `tracing` error event.
 - A row of zero extent takes no room, so it is never built, and the number of answers one
   layout asks over a run of zero extents is bounded.
@@ -463,17 +463,16 @@ at row 10 of 10,000),
 `harness_tree_sliver_an_outrun_edit_log_resets_the_index`,
 `harness_tree_sliver_a_toggle_above_the_viewport_keeps_the_top_row_in_place` (every visible
 row already asked, so only the splice can correct),
-`harness_tree_sliver_answers_from_the_revision_it_was_given` (the roster is edited after the
-hand-over and before layout),
+`harness_tree_sliver_the_revision_and_reveals_it_holds_are_no_change`,
 `harness_tree_sliver_a_replaced_roster_with_the_same_edit_number_resets_the_index`,
-`harness_tree_sliver_a_row_that_fails_to_build_does_not_shorten_the_index`,
 `harness_tree_sliver_ignores_an_item_count_that_differs_from_its_revision`; in
 `flui-rendering`'s tests the splice's own (`a_splice_keeps_the_extents_on_both_sides`,
 `a_splice_moves_the_anchor_with_its_item`, `a_splice_above_the_anchor_returns_its_correction`,
 `a_splice_of_a_removed_anchor_lands_on_the_edit`,
 `a_splice_that_moves_no_content_returns_no_correction`, `splice_matches_the_item_wise_model`);
 widget tests `a_row_keeps_its_state_when_rows_are_inserted_above_it`,
-`a_changed_extent_rule_starts_a_new_roster`,
+`a_changed_extent_rule_starts_a_new_roster`, `a_replaced_controller_or_source_starts_a_new_roster`,
+`a_row_that_fails_to_build_keeps_the_rows_after_it`,
 `a_toggle_during_a_layout_builder_pass_keeps_rows_and_extents_in_step`,
 `a_tree_row_publishes_its_level_and_expanded_state`, `collapsing_a_node_removes_its_rows`,
 `a_second_toggle_during_a_reveal_turns_it_back`,
