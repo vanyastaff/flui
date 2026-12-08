@@ -32,7 +32,7 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 
 use flui_sdk::foundation::{PresentationId, UiRuntimeId};
-use parking_lot::Mutex;
+use flui_sdk::foundation::sync::CrossThreadMutex;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use web_time::{Duration, Instant};
@@ -248,7 +248,7 @@ struct EventHandle(u64);
 #[must_use = "EventGuard does nothing if not held"]
 #[derive(Debug)]
 pub struct EventGuard {
-    timeline: Arc<Mutex<TimelineInner>>,
+    timeline: Arc<CrossThreadMutex<TimelineInner>>,
     event_handle: EventHandle,
     start: Instant,
 }
@@ -362,7 +362,7 @@ impl TimelineInner {
 /// produced.
 #[derive(Clone)]
 pub struct Timeline {
-    inner: Arc<Mutex<TimelineInner>>,
+    inner: Arc<CrossThreadMutex<TimelineInner>>,
     /// The capture of framework spans this timeline is a view over, if any.
     #[cfg(feature = "profiling")]
     capture: Option<crate::Capture>,
@@ -381,7 +381,7 @@ impl Timeline {
     /// is allocated up front.
     pub fn bounded(max_events: usize) -> Self {
         Self {
-            inner: Arc::new(Mutex::new(TimelineInner::new(max_events))),
+            inner: Arc::new(CrossThreadMutex::new(TimelineInner::new(max_events))),
             #[cfg(feature = "profiling")]
             capture: None,
         }
@@ -395,7 +395,7 @@ impl Timeline {
     #[must_use]
     pub fn over(capture: &crate::Capture) -> Self {
         Self {
-            inner: Arc::new(Mutex::new(TimelineInner::starting_at(
+            inner: Arc::new(CrossThreadMutex::new(TimelineInner::starting_at(
                 10_000,
                 capture.epoch(),
                 true,

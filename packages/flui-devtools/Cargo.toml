@@ -31,9 +31,8 @@ all-features = true
 flui-sdk = { workspace = true, optional = true }
 
 # `profiling` and `timeline`: their clocks (web-time is the maintained
-# replacement for instant) and the locks around what they record.
+# replacement for instant).
 web-time = { workspace = true, optional = true }
-parking_lot = { workspace = true, optional = true }
 
 # `timeline` only: `TimelineEvent` serialises for the Chrome-trace and JSON
 # exporters, so the feature owns both edges.
@@ -60,7 +59,6 @@ default = ["profiling", "timeline", "inspector"]
 profiling = [
     "dep:flui-sdk",
     "dep:web-time",
-    "dep:parking_lot",
     "dep:tracing",
     "dep:tracing-subscriber",
     "dep:rustc-hash",
@@ -79,7 +77,6 @@ serde = []
 timeline = [
     "dep:flui-sdk",
     "dep:web-time",
-    "dep:parking_lot",
     "serde",
     "dep:serde",
     "dep:serde_json",
@@ -112,8 +109,6 @@ flui-rendering = { workspace = true }
 flui-view = { workspace = true }
 # The composition an app ships: FLUI's log subscriber plus the profiler layer.
 flui-log = { workspace = true }
-# The tests' shared observation cells (ADR-0408); the crate's own dependency is optional.
-parking_lot = { workspace = true }
 # The observer-overhead bench.
 criterion = { workspace = true }
 

@@ -9,7 +9,7 @@ use std::fmt;
 use std::sync::{Arc, Weak};
 
 use flui_sdk::foundation::UiRuntimeId;
-use parking_lot::Mutex;
+use flui_sdk::foundation::sync::CrossThreadMutex;
 use web_time::Duration;
 
 use crate::capture::{Capture, CaptureSubscription, CapturedFrame};
@@ -292,7 +292,7 @@ impl ProfilerInner {
 
 /// A profiler's statistics and the registration of the sink that records them.
 struct ProfilerShared {
-    state: Mutex<ProfilerInner>,
+    state: CrossThreadMutex<ProfilerInner>,
     /// Removes the sink from the capture when the last [`Profiler`] handle drops. The sink holds
     /// this state weakly, so the two make no cycle.
     _sink: CaptureSubscription,
@@ -366,7 +366,7 @@ impl Profiler {
                 }
             });
             ProfilerShared {
-                state: Mutex::new(ProfilerInner::new(config)),
+                state: CrossThreadMutex::new(ProfilerInner::new(config)),
                 _sink: sink,
             }
         });
