@@ -142,12 +142,12 @@ fn a_control_shows_the_cursor_it_gives_for_whether_it_can_be_operated() {
 /// to one controller.
 #[derive(Clone, StatefulView)]
 struct Switched {
-    shown: SharedSignal<(bool, ControlCursor)>,
+    shown: SharedSignal<(bool, ControlCursor, bool)>,
     states: WidgetStatesController,
 }
 
 struct SwitchedState {
-    shown: SharedSignal<(bool, ControlCursor)>,
+    shown: SharedSignal<(bool, ControlCursor, bool)>,
 }
 
 impl StatefulView for Switched {
@@ -166,37 +166,62 @@ impl ViewState<Switched> for SwitchedState {
     }
 
     fn build(&self, view: &Switched, ctx: &dyn BuildContext) -> impl IntoView {
-        let (operable, cursor) = self.shown.get(ctx);
-        over_text(control(operable, Some(cursor), false).states(view.states.clone()))
+        let (operable, cursor, writes) = self.shown.get(ctx);
+        let node = control(operable, Some(cursor), false);
+        // A control that stops writing its states keeps its cursor.
+        over_text(if writes {
+            node.states(view.states.clone())
+        } else {
+            node
+        })
     }
 }
 
-/// A rebuild under a hovering pointer changes the cursor at that build:
-/// a switch that turns, and a cursor that changes on a control whose mouse
-/// part keeps the callbacks it registered for the same controller. The
-/// control still hovers after each.
+/// A rebuild under a still pointer changes the cursor at the next frame's
+/// hit: a switch that turns, and a cursor that changes on a control whose
+/// mouse part keeps the callbacks it registered for the same controller.
+/// The control hovers again after each, including after a time in which it
+/// wrote its states to no controller and kept only its cursor.
 ///
 /// Red-check: skip the cursor where the part's callbacks already write to
 /// the controller, and the control given the adaptive cursor keeps the
-/// hand.
+/// hand; keep the target of a part with no reader of `Hovered`, and the
+/// control writing its states again sees no enter.
 #[test]
 fn a_rebuild_changes_the_cursor_over_the_control() {
-    let shown = SharedSignal::new((true, HAND));
+    let shown = SharedSignal::new((true, HAND, true));
     let states = WidgetStatesController::default();
     let mut host = host(&Switched {
         shown: shown.clone(),
         states: states.clone(),
     });
     let steps = [
-        ("enabled", (true, HAND), CursorIcon::Pointer, true),
+        ("enabled", (true, HAND, true), CursorIcon::Pointer, true),
         (
             "given another cursor",
-            (true, ControlCursor::ADAPTIVE_CLICKABLE),
+            (true, ControlCursor::ADAPTIVE_CLICKABLE, true),
             CursorIcon::Default,
             true,
         ),
-        ("disabled", (false, HAND), BEHIND, false),
-        ("enabled again", (true, HAND), CursorIcon::Pointer, true),
+        ("disabled", (false, HAND, true), BEHIND, false),
+        (
+            "enabled again",
+            (true, HAND, true),
+            CursorIcon::Pointer,
+            true,
+        ),
+        (
+            "writing no states",
+            (true, HAND, false),
+            CursorIcon::Pointer,
+            false,
+        ),
+        (
+            "writing them again",
+            (true, HAND, true),
+            CursorIcon::Pointer,
+            true,
+        ),
     ];
     for (step, (case, value, cursor, hovered)) in steps.into_iter().enumerate() {
         shown.set(value);
