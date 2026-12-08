@@ -729,7 +729,7 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 
 > **Environments:** all · **Who it hurts:** Apps with a large tree: a hover on a navigation item, which builds, lays out and paints the same at any size, costs more as the tree grows · **Parity:** [Quality bar](platform-parity.md#quality-bar)
 
-- `hover_nav` (`perf/baseline/dashboard_hover_nav_{300,1000,3000}.toml`, `tests/perf/dashboard_flat.rs`) holds every work counter equal at 300, 1 000 and 3 000 rows, but its `instructions` grow 2 848 139 → 3 485 842 → 5 655 152, and at 3 000 rows its window asks the heap 6 more times (`allocations` 413 → 419) for 4.8 MB more (`allocated_bytes` 190 614 → 5 007 510), with equal heap at 300 and 1 000.
+- `hover_nav` (`perf/baseline/dashboard_hover_nav_{300,1000,3000}.toml`, `tests/perf/dashboard_flat.rs`) holds every work counter equal at 300, 1 000 and 3 000 rows, but its `instructions` grow 2 848 139 → 3 485 842 → 5 655 152, and at 3 000 rows its window asks the heap 6 more times (`allocations` 413 → 419) for 4.8 MB more (`allocated_bytes` 190 630 → 5 007 526), with equal heap at 300 and 1 000.
 - All eight flat interactions show the heap step: at 3 000 rows each window asks 3 to 51 more times for 2.4 to 47 MB more than at 300 (their files beside `hover_nav`'s, `hover_row`, `click_compare`, `click_menu`, `key_type`, `scroll_wheel`, `scroll_screen`, `live_tick`). The instructions of `click_compare` and `key_type` grow by 1 960 and 4 500 per extra hit-test node, against 650 for `hover_row`, so they carry work no counter names. Where the bytes and instructions go is not traced yet.
 - The entry closes when `hover_nav` holds `Baselines::hold_scaling` (equal heap, instructions within 5%) in a `perf_scaling_` scenario.
 
