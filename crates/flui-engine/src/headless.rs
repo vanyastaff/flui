@@ -204,8 +204,10 @@ impl HeadlessRenderer {
     /// # Errors
     /// [`Error::InvalidTargetSize`] for a zero or over-limit size;
     /// [`Error::FrameAlreadyActive`] for a capture started while another
-    /// is running on this renderer; otherwise [`Error`] when the render
-    /// pass or the readback fails.
+    /// is running on this renderer; [`Error::DeviceLost`] when the device is
+    /// gone and wgpu refuses to map the readback; [`Error::ReadbackTimedOut`]
+    /// when the readback's copy does not finish in time; otherwise [`Error`]
+    /// when the render pass fails.
     pub fn render_scene(&self, scene: &flui_layer::Scene, size: (u32, u32)) -> Result<Vec<u8>> {
         self.render_content(scene.version(), size)
     }
