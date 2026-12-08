@@ -8,7 +8,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use flui_animation::MotionOverride;
-use flui_foundation::geometry::{Point, Size};
+use flui_foundation::geometry::{Matrix4, Point, Size};
 use flui_foundation::panic::catch;
 use flui_objects::CrossAxisAlignment;
 use flui_painting::Alignment;
@@ -454,7 +454,12 @@ fn a_panicking_observer_leaves_the_others_reporting() {
         [square(20.0), square(30.0)],
         "premise: the first was called"
     );
-    two.tester.settle();
+    assert_eq!(
+        sizes(&two.second),
+        [square(20.0)],
+        "the panic stopped the frame's deliveries"
+    );
+    two.tester.pump();
     assert_eq!(
         sizes(&two.second),
         [square(20.0), square(30.0)],
@@ -547,12 +552,13 @@ fn a_disposed_observer_runs_no_callback() {
 }
 
 /// Holds an observer under a global key, so the observer moves with it when
-/// the holder changes parents.
+/// the holder changes parents, and counts the states it creates in `created`.
 #[derive(Clone, StatefulView)]
 struct Held {
     #[view(key)]
     key: GlobalKey<HeldState>,
     observer: GeometryObserver,
+    created: Rc<Cell<u32>>,
 }
 
 struct HeldState;
@@ -561,6 +567,7 @@ impl StatefulView for Held {
     type State = HeldState;
 
     fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
+        self.created.set(self.created.get() + 1);
         HeldState
     }
 }
@@ -578,9 +585,11 @@ impl ViewState<Held> for HeldState {
 fn a_geometry_observer_reports_where_its_moved_or_shown_subtree_lands() {
     let reports = Reports::default();
     let key = GlobalKey::<HeldState>::new();
+    let created = Rc::new(Cell::new(0));
     let held = Held {
         key,
         observer: GeometryObserver::new(recording(&reports), SizedBox::new(20.0, 20.0)),
+        created: Rc::clone(&created),
     };
     let view = |right: bool, offstage: bool| {
         let held = Offstage::new().offstage(offstage).child(held.clone());
@@ -605,6 +614,11 @@ fn a_geometry_observer_reports_where_its_moved_or_shown_subtree_lands() {
         "moved to the right-hand parent"
     );
     assert_eq!(reports.borrow().len(), 2);
+    assert_eq!(
+        created.get(),
+        1,
+        "the move took the holder's state, and the observer's under it"
+    );
 
     t.replace_root(view(true, true));
     t.pump();
@@ -616,5 +630,108 @@ fn a_geometry_observer_reports_where_its_moved_or_shown_subtree_lands() {
         "painted again where it left"
     );
     assert_eq!(reports.borrow().len(), 3);
+    t.finish();
+}
+
+/// Under a scale the observer reports the child's laid-out size and the
+/// corner the scale moved. Under a perspective that puts the child's corner
+/// behind the eye it reports the laid-out size and no corner, since the
+/// corner has no place in the window.
+#[test]
+fn an_observer_under_a_transform_reports_its_laid_out_size() {
+    // `w = 1 - x / 10`: negative at the child's corner, 20 to the right.
+    let behind_the_eye = Matrix4::new(
+        1.0, 0.0, 0.0, -0.1, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+    );
+    for (name, transform, corner) in [
+        (
+            "scaled by 1.5 about the centre of the 40 by 20 it pads",
+            Transform::scale(1.5, 1.5),
+            Some(Point::new(30.0, 5.0)),
+        ),
+        (
+            "its corner behind the eye",
+            Transform::new(behind_the_eye),
+            None,
+        ),
+    ] {
+        let reports = Reports::default();
+        let t = Tester::mount(at_ten(transform.child(
+            Padding::only(20.0, 0.0, 0.0, 0.0).child(GeometryObserver::new(
+                recording(&reports),
+                SizedBox::new(20.0, 20.0),
+            )),
+        )));
+        assert_eq!(placements(&reports), [(square(20.0), corner)], "{name}");
+        t.finish();
+    }
+}
+
+/// A report a panic put off to the next frame runs in that frame, which
+/// moved the second observer's child back where its last report put it: the
+/// callback hears nothing, and the next change is reported.
+#[test]
+fn a_deferred_report_of_a_child_moved_back_runs_nothing() {
+    let mut two = two_observers();
+    resize_into_a_panic(&mut two, 30.0);
+    for each in &two.sides {
+        each.set(20.0);
+    }
+    two.tester.pump();
+    assert_eq!(
+        sizes(&two.first),
+        [square(20.0), square(30.0), square(20.0)],
+        "premise: the frame moved both back"
+    );
+    assert_eq!(
+        sizes(&two.second),
+        [square(20.0)],
+        "the deferred report found the geometry the callback heard last"
+    );
+    two.sides[1].set(40.0);
+    two.tester.pump();
+    assert_eq!(sizes(&two.second), [square(20.0), square(40.0)]);
+    two.tester
+        .finish_unchecked("a frame of the test raised a panic on purpose");
+}
+
+/// A window hidden and shown again keeps the scene it last drew, so its
+/// return reports nothing when nothing changed meanwhile, and the resize it
+/// missed while hidden when one did.
+#[test]
+fn a_hidden_window_shown_again_reports_only_what_changed() {
+    let reports = Reports::default();
+    let side = SharedSignal::new(20.0);
+    let mut t = Tester::mount(at_ten(GeometryObserver::new(
+        recording(&reports),
+        Square { side: side.clone() },
+    )));
+    assert_eq!(reports.borrow().len(), 1);
+
+    t.platform().set_window_visible(false);
+    t.pump();
+    t.platform().set_window_visible(true);
+    t.settle();
+    assert_eq!(reports.borrow().len(), 1, "shown again where it was");
+
+    t.platform().set_window_visible(false);
+    side.set(30.0);
+    t.pump();
+    assert_eq!(
+        t.frame().report().pipeline.frames_produced,
+        0,
+        "premise: a hidden window draws no frame"
+    );
+    assert_eq!(reports.borrow().len(), 1, "hidden: nothing painted");
+    t.platform().set_window_visible(true);
+    t.settle();
+    assert_eq!(
+        placements(&reports),
+        [
+            (square(20.0), Some(Point::new(10.0, 10.0))),
+            (square(30.0), Some(Point::new(10.0, 10.0))),
+        ],
+        "the resize missed while hidden"
+    );
     t.finish();
 }

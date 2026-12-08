@@ -1,7 +1,7 @@
 //! [`GeometryObserver`]: reports its child's size and its top-left corner in
 //! the window after a frame that changed either.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 
 use flui_foundation::geometry::{Point, Size};
@@ -23,8 +23,10 @@ pub struct ObservedGeometry {
     pub size: Size<f64>,
     /// The child's top-left corner in the window, in logical pixels: a
     /// scroll or a transform above the observer moves it while the size
-    /// stays. `None` when a transform above the child is singular or not
-    /// finite, so the corner has no place in the window.
+    /// stays. `None` when the transforms above the child give the corner no
+    /// place in the window, as a perspective that puts it behind the eye
+    /// does. A child that a transform scales to nothing is not painted, so it
+    /// is not reported.
     pub origin: Option<Point<f64>>,
 }
 
@@ -52,18 +54,22 @@ impl ObservedGeometry {
 /// after the geometry it read. A frame in which the child neither resized
 /// nor moved runs no callback and asks for no frame, whatever else that
 /// frame did, so a callback that writes only when the geometry it receives
-/// calls for it settles. Each report is of one change: a frame that moves
-/// the child reports once, and a later frame that moves it back reports
-/// again.
+/// calls for it settles. A frame that moves the child reports once, and a
+/// later frame that moves it back reports again. A report carries the
+/// geometry of the last frame painted when it runs, and never the geometry
+/// the callback heard last: a report put off to a later frame (by a panic,
+/// below) that finds the child back where it was last reported runs nothing.
 ///
 /// The observer does not lay out, paint or hit-test anything of its own: it
 /// places a leader around the child, a compositing layer the scene records
-/// the child's placement in. A child that is not painted (offstage, or in a
-/// presentation that draws no frame while it is hidden or minimised) is
-/// not reported; the report that stands is the last one. When it is painted
-/// again it is reported, even at the place it left. An application that
-/// needs to know whether the window shows reads its lifecycle state
-/// (`flui_scheduler::AppLifecycleState`) beside the report.
+/// the child's placement in. A child taken out of the painted scene
+/// (offstage) is not reported while it is out, and when it is painted again
+/// it is reported, even at the place it left. A presentation that draws no
+/// frame while it is hidden or minimised keeps the scene it last drew, so
+/// the report that stands is the last one, and the frame it paints when it
+/// shows again reports only a size or a place that changed meanwhile. An
+/// application that needs to know whether the window shows reads its
+/// lifecycle state (`flui_scheduler::AppLifecycleState`) beside the report.
 ///
 /// A rebuilt observer reports to the callback of its latest build, a change
 /// that frame painted included. Once the observer is disposed its callback
@@ -72,8 +78,8 @@ impl ObservedGeometry {
 /// A callback that panics is contained: its panic is resumed from the
 /// frame's post-frame lane, which stops that frame's deliveries there, and
 /// the reports queued after it run in the next frame, which the lane asks
-/// for. The observer reports its next change; the change it panicked on is
-/// not delivered again.
+/// for, with the geometry of that frame. The observer reports its next
+/// change; the change it panicked on is not delivered again.
 ///
 /// A change of the window's scale factor moves the child in device pixels,
 /// so it is reported once though the logical geometry is unchanged: the
@@ -163,14 +169,24 @@ struct Observation {
     writer: WriterSource,
     /// The callback of the observer's latest build.
     on_change: RefCell<ValueCallback<ObservedGeometry>>,
+    /// The geometry the last report carried, `None` before the first and
+    /// after a report found the leader out of the scene. The watch compares
+    /// each applied scene with the scene before it, not with what the
+    /// callback heard: a delivery a panic put off to the next frame reads the
+    /// watch then, after that frame may have moved the leader back.
+    reported: Cell<Option<LeaderGeometry>>,
 }
 
 impl Observation {
     /// Reports the watch's geometry, which changed in the frame whose
-    /// post-frame lane runs this. A leader that left the scene is not
-    /// reported.
+    /// post-frame lane runs this or in one before it. A leader that left the
+    /// scene, or that stands where the last report put it, is not reported.
     fn report(&self) {
-        let Some(geometry) = self.watch.geometry() else {
+        let current = self.watch.geometry();
+        if self.reported.replace(current) == current {
+            return;
+        }
+        let Some(geometry) = current else {
             return;
         };
         let scale = self.pipeline.with(PipelineOwner::device_pixel_ratio).get();
@@ -203,6 +219,7 @@ impl Observing {
             pipeline,
             writer: ctx.writer_source(),
             on_change: RefCell::new(Rc::clone(on_change)),
+            reported: Cell::new(None),
         });
         let target: Weak<Observation> = Rc::downgrade(&observation);
         let listening = observation.watch.listen(Rc::new(move || {
