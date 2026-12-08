@@ -129,7 +129,7 @@ T19 были нужны модальность ввода, Back/Dismiss и пр�
 | T41a–e | iOS: ввод · DnD · haptics · `UITextInput` · XCUITest и записи | P10, P14, R8 | T12, T09 и ядро функции | todo |
 | T42a–e | Android: ввод · DnD · haptics · `InputConnection` · `adb shell input`, `uinput` и записи (ADR-0215 §8) | P11, P14, R8 | T12, T09 и ядро функции | merged; часть путей не исполнена (V4), таблица порядка IME построена (V6) |
 | T43a | Linux, нативные хосты Wayland и X11: честный `composing` IME (text-input-v3, IBus/Fcitx5, XIM; строки V6) и `Unavailable`-пути (haptics, исключение системных жестов; на X11: фазы прокрутки и удержание) | P12 | T12 | merged; таблица `availability::wayland`/`x11` держится `every_backend_states_its_availability` и `every_backend_says_whether_a_touchpad_hold_and_swipe_reach_it` |
-| T43b | Linux: записи ввода инъекцией (uinput, XTest, libei) и их проигрывание | P12, R8 | T12 | todo (#3714); есть только `wayland_weston_mouse_wheel.jsonl` |
+| T43b | Linux: записи ввода инъекцией (uinput, XTest, libei) и их проигрывание | P12, R8 | T12 | в работе (#3714): Wayland пишется через сценарный композитор (`wayland_scripted_touch_and_pinch.jsonl`, `wayland_scripted_pen.jsonl`) и Weston (`wayland_weston_mouse_wheel.jsonl`); касания, перо и жесты X11 в облачном контейнере не инъецируются (нет `/dev/uinput`, у Xvfb только core и XTest) |
 | T43c | Linux: перо (tablet-v2, XInput 2), жесты тачпада (pointer-gestures, XInput 2.4), DnD в обе стороны (`wl_data_device`, XDND) | P12 | T12 | merged; перо и жесты: разбор (`a_tablet_frame_is_one_reading_per_change`, `a_pinch_is_one_pan_zoom_about_the_cursor`, `a_pen_takes_the_cursor_over_and_gives_it_back`, `a_touchpad_pinch_is_one_pan_zoom`), DnD: `wayland_drag` и `x11_backend_conformance`; заявки: в таблице доступности; аппаратные перо и тачпад не исполнены |
 | T44a–e | Web: ввод и синхронный `preventDefault` · HTML DnD · вибрация · IME (`EditContext`/`<textarea>`) · BiDi и записи | P13, P14, P15, R8, Q4 | T12 и ядро функции; спека web-canvas-input-ownership | merged; исполнено только в headless Chrome (V5), таблица порядка IME построена (V6) |
 
@@ -153,7 +153,7 @@ T19 были нужны модальность ввода, Back/Dismiss и пр�
 |---|---|---|---|---|
 | T45 | Material/Cupertino: обёртки стиля | W12 | каждый виджет | todo |
 | T46 | Вклад в AccessKit (custom actions, `ShowContextMenu`) | A7 | нет | merged: проверено по исходникам закреплённых и последних адаптеров (ни один не передаёт ни то, ни другое); текст запроса в [#3459](https://github.com/vanyastaff/flui/issues/3459#issuecomment-7533702454), Android уже в AccessKit/accesskit#846 |
-| T47 | Сборка матрицы A6 и проверка версии адаптеров | A6 | T24–T26, T29–T34; focus-keyboard T15 (нативный тур) | todo |
+| T47 | Сборка матрицы A6 и проверка версии адаптеров | A6 | T24–T26, T29–T34; focus-keyboard T15 (нативный тур) | merged: таблица строк в `crates/flui-widgets/ARCHITECTURE.md` («Gesture alternatives perform one intent on every path»), у каждого поведенческого виджета есть строка; адаптеры проверены в T46, обновление до релизов 2026-12-06 в #3725; длинное нажатие `GestureDetector` без пути на нативных хостах в `docs/gaps.md` |
 | T48 | Аудит достижимости `pub`, имён и конвенций | M3, N1–N5 | все | todo |
 
 ## Внешние связи
