@@ -369,11 +369,12 @@ pub(crate) struct AppRuntime {
     /// presentation's subscribers hold their blocks on, and the windows that
     /// refused it, kept until the session end is cancelled or happens.
     pub(super) session_end: Rc<flui_runtime::owner_turn::SessionEnd>,
-    /// The writes a phone's session end left in flight, which hold the
-    /// process in the background until they end or their window does: set by
-    /// a waiting thread when they end, and released to the platform on the
-    /// owner's next turn. A later session end replaces it, so an earlier
-    /// trip's writes never release a later trip's hold.
+    /// What a phone's session end left unstored holds the process in the
+    /// background until a thread of its own has stored it or its window
+    /// passed: set by that thread when it ends, however it ends, and
+    /// released to the platform on the owner's next turn. A later session
+    /// end replaces it, so an earlier trip's writes never release a later
+    /// trip's hold.
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) background_writes: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     /// Whether this thread hosts a loop: set when the first UI runtime is

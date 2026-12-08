@@ -16,7 +16,7 @@
 
 use std::cell::{Cell, RefCell};
 
-use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
+use std::panic::resume_unwind;
 use std::rc::Rc;
 
 use flui_foundation::geometry::{Bounds, Point, Size};
@@ -28,6 +28,7 @@ use flui_platform::text::store::{
     utf16::{Utf16Offset, Utf16Range},
 };
 
+use crate::containment::caught;
 use crate::text_input::{CompositionLedger, EditGeneration, LockArbiter, committed_text};
 
 /// A text store over a `String`, for tests and as the kit's reference.
@@ -337,11 +338,9 @@ impl InMemoryTextStore {
                         calls,
                         &mut |calls| {
                             *self.publication.borrow_mut() = Publication::Idle;
-                            #[expect(clippy::disallowed_methods, reason = "ADR-0287: the kit keeps a flush panic and restores its publication state")]
-                            let prepared =
-                                catch_unwind(AssertUnwindSafe(|| self.flush_notifications(calls)));
+                            let prepared = caught(|| self.flush_notifications(calls));
                             *self.publication.borrow_mut() = Publication::Settling;
-                            if let Err(payload) = prepared {
+                            if let Some(payload) = prepared.into_payload() {
                                 calls.keep(payload);
                             }
                         },
@@ -351,14 +350,10 @@ impl InMemoryTextStore {
                         },
                     );
                 };
-                #[expect(
-                    clippy::disallowed_methods,
-                    reason = "ADR-0287: the kit keeps an observer's panic for the owner to resume"
-                )]
-                let result = catch_unwind(AssertUnwindSafe(|| {
+                let published = caught(|| {
                     observer.publish_change(change, &mut publish, calls);
-                }));
-                if let Err(payload) = result {
+                });
+                if let Some(payload) = published.into_payload() {
                     calls.keep(payload);
                 }
                 publish(calls);

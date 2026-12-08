@@ -37,7 +37,7 @@ use std::rc::{Rc, Weak};
 use std::sync::Arc;
 use std::time::Duration;
 
-use flui_foundation::panic::{FailureClass, RecoveryScope};
+use flui_foundation::panic::{FailureClass, FirstPanic, RecoveryScope};
 use flui_foundation::{IdMint, MonotonicClock};
 use flui_platform::haptics::{
     HapticCapabilities, HapticOutcome, HapticPattern, HapticRequest, HapticTicket, HapticTiming,
@@ -172,17 +172,13 @@ struct State {
 /// Drop `outgoing` outside every borrow; a panic in its destructor must not
 /// unwind into the widget that replaced or removed it.
 fn retire_outside_delivery(outgoing: Option<Observer>) {
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "ADR-0287: a replaced observer's drop runs contained after the swap"
-    )]
-    if let Err(payload) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(outgoing)))
-    {
+    let mut released = FirstPanic::new();
+    released.retire(outgoing);
+    if let Some(payload) = released.held() {
         tracing::error!(
-            message = flui_foundation::panic::payload_text(payload.as_ref()),
+            message = flui_foundation::panic::payload_text(payload),
             "a retired haptics observer panicked while it was dropped"
         );
-        flui_foundation::panic::discard_payload(payload);
     }
 }
 

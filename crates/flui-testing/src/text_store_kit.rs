@@ -31,7 +31,7 @@
 
 mod cases;
 
-use std::panic::{AssertUnwindSafe, catch_unwind};
+use flui_foundation::panic::catch;
 use std::rc::Rc;
 
 pub use flui_interaction::testing::InMemoryTextStore;
@@ -160,25 +160,15 @@ impl Case {
     ///
     /// The [`CaseFailure`] saying what did not hold.
     pub fn run(&self, fixture: &mut dyn TextStoreFixture) -> Result<(), CaseFailure> {
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "ADR-0287: the kit reports a case's panic as its failure"
-        )]
-        let outcome = catch_unwind(AssertUnwindSafe(|| (self.check)(fixture)));
-        let message = match outcome {
+        let message = match catch(|| (self.check)(fixture)) {
             Ok(Ok(())) => return Ok(()),
             Ok(Err(message)) => message,
-            Err(payload) => {
-                let text = payload
-                    .downcast_ref::<&str>()
-                    .map(|text| (*text).to_owned())
-                    .or_else(|| payload.downcast_ref::<String>().cloned())
-                    .unwrap_or_else(|| "a non-string panic payload".to_owned());
-                // The kit borrows the fixture, but owns the caught opaque payload.
-                // An aggregate's Drop may panic twice before any catch can regain control.
-                flui_foundation::panic::discard_payload(payload);
-                format!("panicked: {text}")
-            }
+            // The kit borrows the fixture, but owns the caught payload: its
+            // destructor runs contained when `caught` drops.
+            Err(caught) => format!(
+                "panicked: {}",
+                caught.text().unwrap_or("a non-string panic payload")
+            ),
         };
         Err(CaseFailure {
             case: self.name,

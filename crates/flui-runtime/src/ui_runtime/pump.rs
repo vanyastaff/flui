@@ -5,8 +5,8 @@ use super::agent_held::Frameless;
 use super::{DrainReport, UiRuntime};
 use crate::pump::{FrameClockSource, FrameOutcome};
 use crate::sink::FrameSink;
-use flui_foundation::panic::FirstPanic;
-use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
+use flui_foundation::panic::{CaughtPanic, FirstPanic, catch};
+use std::panic::resume_unwind;
 
 enum DeadlineWork {
     Observe,
@@ -250,11 +250,7 @@ impl UiRuntime {
         self.last_frame_time.set(Some(now));
         let mut frame_time = None;
         let mut geometry_turn = None;
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "ADR-0287: the frame's turn runs contained so the geometry turn is closed"
-        )]
-        let outcome = catch_unwind(AssertUnwindSafe(|| {
+        let outcome = catch(|| {
             self.enter(|ui_runtime| {
                 // Begin, draw and end frame run as the ui_runtime's text-store
                 // transaction, with the commit anchor after it (ADR-0027 §3).
@@ -279,16 +275,16 @@ impl UiRuntime {
                 );
                 FrameOutcome::new(presented)
             })
-        }));
+        });
         let admitted = frame_time.is_some();
         drop(geometry_turn);
         drop(frame_time);
         let outcome = if paid.is_held() {
             if let Err(payload) = outcome {
-                paid.record(payload);
+                paid.absorb(FirstPanic::from(payload));
             }
             Err(paid
-                .into_payload()
+                .into_caught()
                 .expect("BUG: the owed anchor's failure stays first"))
         } else {
             outcome
@@ -298,7 +294,7 @@ impl UiRuntime {
         // The verdicts the frame made (deadlines) follow its frame row.
         self.deliver_input_records();
         if !admitted {
-            return outcome.unwrap_or_else(|failure| resume_unwind(failure));
+            return outcome.unwrap_or_else(|failure| failure.raise());
         }
         self.finish_owner_activity(outcome, DeadlineWork::Observe)
     }
@@ -323,11 +319,7 @@ impl UiRuntime {
         self.begin_recorded_input();
         self.deliver_input_records();
         let mut turn = None;
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "ADR-0287: the pump's turn runs contained so the geometry turn is closed"
-        )]
-        let outcome = catch_unwind(AssertUnwindSafe(|| {
+        let outcome = catch(|| {
             self.enter(|ui_runtime| {
                 ui_runtime
                     .owner_frame
@@ -337,11 +329,11 @@ impl UiRuntime {
                     })
                     .expect("BUG: the runtime's live frame owner must admit its background turn");
             });
-        }));
+        });
         let admitted = turn.is_some();
         drop(turn);
         if !admitted {
-            return outcome.unwrap_or_else(|failure| resume_unwind(failure));
+            return outcome.unwrap_or_else(|failure| failure.raise());
         }
         self.finish_owner_activity(outcome, DeadlineWork::Poll);
     }
@@ -386,11 +378,11 @@ impl UiRuntime {
         });
         drop(turn);
         let outcome = if let Some(redraw) = drained {
-            first.into_payload().map_or(Ok(redraw), Err)
+            first.into_caught().map_or(Ok(redraw), Err)
         } else {
             first.absorb(drain_failure);
             Err(first
-                .into_payload()
+                .into_caught()
                 .expect("BUG: a failed drain keeps a failure"))
         };
         let outcome = self.wake_for_owed_anchor(outcome);
@@ -401,7 +393,7 @@ impl UiRuntime {
     /// (a frame unwound, or an anchor failed), so the next owner turn comes
     /// and pays it. A wake that fails is contained behind the turn's own
     /// failure and leaves the debt in place.
-    fn wake_for_owed_anchor<T>(&self, outcome: std::thread::Result<T>) -> std::thread::Result<T> {
+    fn wake_for_owed_anchor<T>(&self, outcome: Result<T, CaughtPanic>) -> Result<T, CaughtPanic> {
         if !self.owes_anchor() {
             return outcome;
         }
@@ -409,13 +401,12 @@ impl UiRuntime {
         let mut woke = FirstPanic::new();
         woke.contain(|| self.request_redraw());
         match outcome {
-            Ok(value) => woke.into_payload().map_or(Ok(value), Err),
+            Ok(value) => woke.into_caught().map_or(Ok(value), Err),
             Err(failure) => {
-                let mut first = FirstPanic::new();
-                first.record(failure);
+                let mut first = FirstPanic::from(failure);
                 first.absorb(woke);
                 Err(first
-                    .into_payload()
+                    .into_caught()
                     .expect("BUG: the turn's own failure stays first"))
             }
         }
@@ -425,14 +416,14 @@ impl UiRuntime {
     /// source. Refresh after their operation, preserving its original unwind.
     fn finish_owner_activity<T>(
         &self,
-        outcome: std::thread::Result<T>,
+        outcome: Result<T, CaughtPanic>,
         deadlines: DeadlineWork,
     ) -> T {
         let mut first = FirstPanic::new();
         let value = match outcome {
             Ok(value) => Some(value),
             Err(failure) => {
-                first.record(failure);
+                first.absorb(FirstPanic::from(failure));
                 None
             }
         };

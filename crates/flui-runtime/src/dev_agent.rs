@@ -32,9 +32,9 @@
 //! every hook it keeps, then drops each, each contained, so a `Drop` that
 //! panics never escapes a loop's teardown or turns an unwind into an abort.
 
+use flui_foundation::panic::catch;
 use std::fmt;
 use std::marker::PhantomData;
-use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use flui_foundation::PresentationId;
 use flui_view::dev_agent::{AgentWindow, DevAgentHook};
@@ -204,17 +204,7 @@ fn disable(what: &'static str, hook: Box<dyn DevAgentHook>) {
 /// Run `body`: its value, or `None` when it panicked. The panic's payload is
 /// discarded under containment (ADR-0281 §2).
 fn contained<R>(body: impl FnOnce() -> R) -> Option<R> {
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "ADR-0287: an agent request's panic is discarded so the server keeps serving"
-    )]
-    match catch_unwind(AssertUnwindSafe(body)) {
-        Ok(value) => Some(value),
-        Err(payload) => {
-            flui_foundation::panic::discard_payload(payload);
-            None
-        }
-    }
+    catch(body).ok()
 }
 
 /// Run `body`, swallowing a panic as [`contained`] does.

@@ -910,11 +910,26 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 
 ### A sliver under a pinned header in a main-axis group publishes the part the header covers
 
-> **Environments:** all · **Who it hurts:** Screen-reader users of a list grouped under a pinned header: focus on the item the header covers outlines it partly under the header, and an input region it reports reaches under the header · **Parity:** [Quality bar](platform-parity.md#quality-bar)
+> **Environments:** all · **Who it hurts:** Screen-reader users of a list grouped under a pinned header: focus on the item the header covers outlines it partly under the header, and an input region it reports reaches under the header, and of a grouped list whose `SliverFloatingHeader` returns over it: the item under the header is outlined whole · **Parity:** [Quality bar](platform-parity.md#quality-bar)
 
 - A viewport reports a clip for each sliver whose leading edge is pushed in by the overlap a preceding pinned sliver leaves (`describe_approximate_paint_clip` in `crates/flui-objects/src/sliver/viewport/core.rs`), so the semantics and input-region walks keep only the part below the header. `RenderSliverMainAxisGroup` (`crates/flui-objects/src/sliver/sliver_main_axis_group.rs`) passes the overlap of its own pinned child on to the slivers after it and paints that child on top, but reports no clip for them, so they publish what the header covers. A tap there reaches the header, which the group hit-tests first.
+- A floating header (`RenderSliverFloatingHeader`, `crates/flui-objects/src/sliver/child_sized_header.rs`, and the floating persistent headers) that returns over the content after it paints past its layout extent, so the group passes the slivers after it the same overlap (`paint_offset` in `sliver_main_axis_group.rs`) and they publish what the header covers. No test reads a floating header in a group yet.
 - `a_pinned_header_is_read_where_it_is_painted` (`crates/flui-widgets/tests/child_sized_header.rs`) reads the reading order in both cases and only the bottom edge of the covered item, because the top edge differs between them.
-- The entry closes when the group reports each child's clip from the overlap it passed that child, as the viewport does, and that test reads the covered item's top edge at the header's bottom in both cases.
+- The entry closes when the group reports each child's clip from the overlap it passed that child, as the viewport does, that test reads the covered item's top edge at the header's bottom in both cases, and a row reads the item under a returning floating header in a group the same way.
+
+### A floating header hears a nested scroll only once the nested scrollable reaches its start
+
+> **Environments:** all · **Who it hurts:** Apps whose `SliverFloatingHeader` sits above a box holding a scrollable list: a drag toward the start on the list scrolls the list back to its top before the header returns, where Flutter's `NestedScrollView` with `floatHeaderSlivers` returns the header first · **Parity:** [Quality bar](platform-parity.md#quality-bar)
+
+- A scroll of a nested scrollable reaches the outer scroll view only as the remainder the nested one leaves at its edge (ADR-0209 §1, §5): the outer view takes part as a scrollable link, which is offered remainders and never a step before its child (`Participant::Scrollable` in `crates/flui-widgets/src/scroll/nested/chain.rs`). The remainder moves the outer view as a user scroll, in the user's direction, so the header returns by it and snaps when the sequence ends (`ScrollOwner::take_remainder`, `a_floating_header_returns_on_a_scroll_of_its_nested_body`).
+- The entry closes when a floating header can take a scroll toward the start before the scrollable nested after it, through a connection the outer view offers its children or a decision of ADR-0209 that lets a scrollable link take part before its child, with a row in `flui-widgets` where the header returns while the nested list is away from its start.
+
+### A floating persistent header starts its snap from the layout before the scroll's last step
+
+> **Environments:** all · **Who it hurts:** Apps with a floating `SliverPersistentHeader` that snaps: when a drag's last move and its lift reach the app in one frame, the snap starts from where the header showed before that move, so the header jumps back by that move's distance as the snap begins, and a settle that should snap it can start none · **Parity:** [Quality bar](platform-parity.md#quality-bar)
+
+- `RenderSliverFloatingExtentHeader::apply_snap_command` (`crates/flui-objects/src/sliver/sliver_persistent_header.rs`) starts its snap as the update path delivers the settle, from the effective offset of the last layout, before the layout that applies the scroll's last step. `RenderSliverFloatingHeader` leaves its settle to that layout (`FloatingHeaderState::owe_settle`), and its settle asks for that layout. The persistent family's command reaches it through `PersistentHeaderRenderObject::deliver_snap` in `crates/flui-view/src/element/sliver_persistent_header.rs`, which returns no impact to ask for it.
+- The entry closes when the persistent family's settle is decided by the layout after it, as the child-sized header's is, with a row of `family_persistent_header` that delivers a settle before the layout of the scroll's last step.
 
 ### A poisoned node answers an intrinsic query as if it measured
 
@@ -938,9 +953,9 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 > **Environments:** all · **Who it hurts:** Apps that mix a scroll fling with an animated offset, size or rect on a dense display, where the two settle at visibly different precision · **Parity:** none (animation has no row)
 
 - A scroll fling rests within half a device pixel: `Tolerance::for_device_pixel_ratio` gives `0.5 / dpr` logical pixels (`crates/flui-animation/src/simulation.rs`, used by `crates/flui-widgets/src/scroll/scroll_physics.rs`; ADR-0155, ADR-0200). At a ratio of 3 that is about 0.17 logical pixels.
-- Animated geometry rests within a fixed 0.01 logical pixels whatever the display: the converters' rest thresholds in `crates/flui-animation/src/motion_value.rs` (ADR-0186), and the controller's fling tolerance `FLING_TOLERANCE` in `crates/flui-animation/src/controller.rs`. That is about 17 times finer than the fling at a ratio of 3.
-- No record chooses one source for rest in logical pixels or says why the two differ. A candidate ADR after the render-scaling gates.
-- The entry closes when one rule decides rest in logical pixels for both, or an accepted record states why they differ, with a test of each.
+- Animated geometry rests within a fixed 0.01 logical pixels whatever the display, and an `f64` length (`AnimatedContainer`'s width and height, `AnimatedPositioned`'s edges) within 0.001: the converters' rest thresholds in `crates/flui-animation/src/motion_value.rs` (ADR-0186). That is 17 and 167 times finer than the fling at a ratio of 3. [ADR-0415](adr/ADR-0415-motion-rests-within-half-a-device-pixel.md) (Proposed) makes half a device pixel the one rule.
+- The controller's `FLING_TOLERANCE` in `crates/flui-animation/src/controller.rs` is 0.01 of the controller's value, whatever it measures: 0.01 px for a controller with pixel bounds, about 3 px for `fling_across` over a 304 px drawer. No record decides its rest.
+- The entry closes when the code follows ADR-0415 and a record decides the controller's rest, with a test of each.
 
 ### The notification transport has no production listener or sender
 
@@ -964,6 +979,13 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 
 - `ColorFilterLayer` and `ImageFilterLayer` are lowered by `flui-engine` (`layers/render.rs`) and a hand-built scene composites them, but no render object pushes either: Flutter's `ColorFiltered` and `ImageFiltered` have no FLUI counterpart. `BackdropFilter` filters what lies behind its child, not the child.
 - The entry closes when a widget for each pushes its layer over its child, with a readback row per filter.
+
+### No widget draws a 3D scene
+
+> **Environments:** all · **Who it hurts:** Apps that show a 3D model or 3D-projected cards inside the UI (a product viewer, a card carousel in perspective) · **Parity:** none yet
+
+- `flui_painting::scene3d` holds the scene values (`Scene3d`, `CardScene3d`, `SurfacePicture`), `Canvas::draw_scene3d` and `draw_card_scene3d` record them as `DrawOp::Spatial`, and `flui-engine` draws them through its `RenderGraph` (ADR-0414; `scene3d_readback`, `card_scene_readback`), but only tests and benches call the two canvas methods: no render object records a scene and no widget builds one.
+- The entry closes when a render object records a scene in its paint and a widget hands it one, with a scenario of the widget; or when the module and its `DrawOp` arm are deleted by an ADR that supersedes ADR-0414 §1 and §2.
 
 ### Most crates still hash ids with SipHash
 
@@ -1073,13 +1095,6 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 
 - `android-activity` 0.6.1 (`native_activity/mod.rs:225`) logs "Spurious ALOOPER_POLL_CALLBACK" about sixty times a second on a Galaxy S21 (Android 15, 2026-11-16), enough to wrap the logcat buffer; nothing else was seen to go wrong.
 - The entry closes when the loop no longer leaves a callback the looper reports as spurious, or the crate no longer logs it at that rate, checked in logcat on a device.
-
-### A phone's background hold waits only for writes already running
-
-> **Environments:** iOS · Android · **Who it hurts:** Applications whose earlier write failed or was refused just before the application left the screen · **Parity:** [App lifecycle](platform-parity.md#app-lifecycle) (Session end)
-
-- When a phone's session end leaves writes in flight, the process is held until they end (ADR-0350 §2). A value owed but not started then (an earlier write failed, or the IO pool refused it) is not written in the background: nothing starts a write off the owner thread, and the owner gets no turns while an Android Activity is stopped. The value is named in the log as unstored.
-- The entry closes when the hold starts and retries the owed values within its window, with a headless test of a failed write stored in the background.
 
 ### Desktop probes drive the desktop the user works on
 

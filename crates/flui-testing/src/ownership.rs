@@ -16,16 +16,11 @@
 //! and alone. Their scroll views name every device, so a mouse contact
 //! exercises the same arena as a finger whatever the scroll behavior admits.
 
-use std::{
-    any::Any,
-    cell::RefCell,
-    panic::{AssertUnwindSafe, catch_unwind},
-    rc::Rc,
-    time::Duration,
-};
+use std::{any::Any, cell::RefCell, rc::Rc, time::Duration};
 
 use flui_foundation::ValueKey;
 use flui_foundation::geometry::{Axis, EdgeInsets, Offset};
+use flui_foundation::panic::catch;
 use flui_interaction::pointer::HitTestBehavior;
 use flui_interaction::{
     gesture::{
@@ -65,16 +60,10 @@ pub fn assert_ownership_table() {
     let mut failures = Vec::new();
     for device in [PointerKind::Touch, PointerKind::Mouse] {
         for &(name, row) in ROWS {
-            #[expect(
-                clippy::disallowed_methods,
-                reason = "ADR-0287: the kit reports a row's panic as that row's failure"
-            )]
-            if let Err(payload) = catch_unwind(AssertUnwindSafe(|| row(device))) {
-                let message = payload
-                    .downcast_ref::<String>()
-                    .cloned()
-                    .or_else(|| payload.downcast_ref::<&str>().map(ToString::to_string))
-                    .unwrap_or_default();
+            // A row's panic is that row's failure; its payload is destroyed
+            // contained when `caught` drops.
+            if let Err(caught) = catch(|| row(device)) {
+                let message = caught.text().unwrap_or_default();
                 failures.push(format!("{name} ({device:?}): {message}"));
             }
         }
