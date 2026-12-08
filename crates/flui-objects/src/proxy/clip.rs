@@ -86,11 +86,7 @@ struct ClipSourceMarker;
 /// assert_ne!(source, ClipSourceToken::fresh());
 /// ```
 ///
-/// ```compile_fail
-/// use flui_objects::ClipSourceToken;
-///
-/// let ClipSourceToken(..) = ClipSourceToken::fresh();
-/// ```
+/// `tests/compile_fail/clip_source_token_has_no_public_field.rs` pins the diagnostic (the facade's `tests/thread_boundary_ui.rs`).
 ///
 /// Minting a token through its public constructor is allowed:
 ///
@@ -100,12 +96,7 @@ struct ClipSourceMarker;
 /// let _ = ClipSourceToken::fresh();
 /// ```
 ///
-/// ```compile_fail
-/// use flui_objects::ClipSourceToken;
-///
-/// let raw = ClipSourceToken::fresh().get();
-/// # let _ = raw;
-/// ```
+/// `tests/compile_fail/clip_source_token_has_no_raw_value.rs` pins the diagnostic (the facade's `tests/thread_boundary_ui.rs`).
 ///
 /// Cloning a token preserves its opaque identity:
 ///

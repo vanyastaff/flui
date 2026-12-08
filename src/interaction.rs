@@ -105,9 +105,7 @@
 //!
 //! The owning layer's internal runtime bridge is not part of this facade:
 //!
-//! ```compile_fail,E0432
-//! use flui::interaction::__runtime::CloseMode;
-//! ```
+//! `tests/ui/thread_boundary/facade_interaction_has_no_runtime_bridge.rs` pins the diagnostic (`tests/thread_boundary_ui.rs`).
 
 pub use flui_interaction::events::{
     CursorIcon, PointerButtons, PointerEvent, PointerEventExt, PointerKind,

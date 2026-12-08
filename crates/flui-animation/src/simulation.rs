@@ -377,11 +377,7 @@ impl<S: Simulation + ?Sized> Simulation for Box<S> {
 /// `ζ = c / (2 * sqrt(km))` only. An undamped spring (`ζ = 0`) is refused because
 /// it never comes to rest.
 ///
-/// ```compile_fail
-/// use flui_animation::SpringDescription;
-///
-/// let spring = SpringDescription { omega: 10.0, zeta: -1.0 };
-/// ```
+/// `tests/compile_fail/spring_description_is_not_a_literal.rs` pins the diagnostic (the facade's `tests/thread_boundary_ui.rs`).
 ///
 /// Construction through the validated public constructor compiles:
 ///
