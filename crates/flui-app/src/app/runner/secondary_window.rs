@@ -1874,3 +1874,11 @@ mod tests {
         }
     }
 }
+
+#[cfg(all(
+    test,
+    not(target_os = "android"),
+    not(target_os = "ios"),
+    not(target_arch = "wasm32")
+))]
+mod pending_tests;
