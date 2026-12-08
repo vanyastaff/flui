@@ -218,12 +218,6 @@ impl PipelineWarmup {
         self.owes_library || !self.owed.is_empty()
     }
 
-    /// Whether the worker still runs, to take an order or hand something
-    /// over.
-    pub(crate) fn is_live(&self) -> bool {
-        self.worker.is_some()
-    }
-
     /// What the worker has built and not yet handed over, without waiting;
     /// `None` when there is nothing yet, or the worker has ended.
     ///

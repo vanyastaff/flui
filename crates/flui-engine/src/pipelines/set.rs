@@ -566,9 +566,6 @@ impl PipelineSet {
             deferred.push(DeferredPipeline::PortableCoverage);
             deferred.push(DeferredPipeline::ShapeIsolation);
             deferred.push(DeferredPipeline::ImageIsolation { filtered: false });
-            if can_filter_image {
-                deferred.push(DeferredPipeline::ImageIsolation { filtered: true });
-            }
             deferred.extend(GradientKind::ALL.map(DeferredPipeline::GradientIsolation));
         }
         deferred.push(DeferredPipeline::ImageShaders);
@@ -604,8 +601,12 @@ impl PipelineSet {
         }
         deferred.push(DeferredPipeline::Scene3d);
         // Last, the costliest of the set to compile and the rarest drawn: a
-        // filtered image under another mode than `SrcOver` or `Plus` (about
-        // 100 ms each on lavapipe, more than half of the whole list).
+        // filtered image isolated, and one under another mode than `SrcOver`
+        // or `Plus` (100 to 160 ms each on lavapipe, more than half of the
+        // whole list).
+        if can_isolate && can_filter_image {
+            deferred.push(DeferredPipeline::ImageIsolation { filtered: true });
+        }
         if can_filter_image {
             deferred.extend(
                 modes()

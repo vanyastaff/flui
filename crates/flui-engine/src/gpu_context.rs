@@ -1599,7 +1599,7 @@ impl GpuContext {
                 || self
                     .warmup
                     .as_ref()
-                    .is_some_and(|warmup| !warmup.is_live() || warmup.covers(format, scope))
+                    .is_some_and(|warmup| warmup.covers(format, scope))
             {
                 return;
             }
