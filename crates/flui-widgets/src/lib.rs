@@ -57,8 +57,6 @@
 // Lint levels come from `[workspace.lints]`. Every public
 // item is documented; keep it that way.
 #![deny(missing_docs)]
-// Ids the process mints hash with `rustc_hash`; std maps need an `#[expect]` (AGENTS.md "Current forms").
-#![warn(clippy::disallowed_types)]
 #![expect(
     clippy::module_inception,
     reason = "a one-type family module named after its type (`flex/flex.rs`, `text/text.rs`) is the catalog's house style"

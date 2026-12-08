@@ -316,6 +316,9 @@ struct Objects {
     constraints: Option<(u32, ZwpPointerConstraintsV1, QueueHandle<WaylandState>)>,
     /// What a locked pointer's motion is reported by.
     relative: Option<(u32, ZwpRelativePointerManagerV1)>,
+    /// Whether the seats' data devices start drag sessions, as the loop
+    /// told at its start.
+    drag_sessions: bool,
 }
 
 impl Objects {
@@ -613,6 +616,7 @@ impl Shared {
         WaylandInputGlobals {
             tablet: objects.tablet.is_some(),
             pointer_gestures: objects.gestures.is_some(),
+            data_device: objects.drag_sessions,
             pointer_gesture_hold: objects
                 .gestures
                 .as_ref()
@@ -1220,6 +1224,15 @@ impl WaylandInput for SeatInput {
             self.texts.seat_removed(&seat.seat);
             release_seat(seat, &self.shared, arrival(None));
         }
+    }
+
+    fn drag_sessions(&self, started: bool) {
+        self.shared.objects.borrow_mut().drag_sessions = started;
+        // The snapshot a window opens with is the one held now: it states
+        // the drag at once, not at the next wire.
+        let mut failure = FirstPanic::new();
+        self.refresh_capabilities(&mut failure);
+        failure.resume();
     }
 
     fn cursor_globals(&self, globals: CursorGlobals) {

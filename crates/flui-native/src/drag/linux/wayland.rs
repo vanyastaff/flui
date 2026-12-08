@@ -973,8 +973,11 @@ impl WaylandDrag for SeatDrag {
         failure.resume();
     }
 
-    fn source(self: Rc<Self>, window: WindowId) -> Rc<dyn PlatformDragSource> {
-        Rc::new(source::WindowDragSource { drag: self, window })
+    fn source(self: Rc<Self>, window: WindowId) -> Option<Rc<dyn PlatformDragSource>> {
+        if !self.devices.starts_drags() {
+            return None;
+        }
+        Some(Rc::new(source::WindowDragSource { drag: self, window }))
     }
 
     fn release(&self) {

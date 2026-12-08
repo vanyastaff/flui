@@ -11,6 +11,10 @@
 //! (`ParentDataSeed`), so these rows mount the tree, write each child's `GridParentData` through
 //! `PipelineOwner::update_parent_data` as the `GridCell` view does, and then lay it out.
 
+#[expect(
+    clippy::disallowed_types,
+    reason = "`RenderTable::with_column_widths` takes the std map its column indices are authored in"
+)]
 use std::collections::HashMap;
 
 use flui_foundation::TextDirection;
@@ -348,6 +352,10 @@ pub(super) fn harness_grid_shares_free_space_among_fraction_tracks() {
     }
 }
 
+#[expect(
+    clippy::disallowed_types,
+    reason = "`RenderTable::with_column_widths` takes the std map its column indices are authored in"
+)]
 pub(super) fn harness_grid_sizes_a_content_track_to_its_widest_child() {
     // Column 0 takes its widest child, 70; a child whose intrinsic width is unbounded counts as
     // none and does not stretch it. Each content row takes its tallest child.

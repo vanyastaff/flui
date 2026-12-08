@@ -322,6 +322,7 @@ impl WaylandLoop {
         // selection reaches only a device that exists when the keyboard
         // enters.
         devices.seats(&input.seats());
+        input.drag_sessions(devices.starts_drags());
         clipboard.seats(&input.seats());
         let waker = Arc::new(
             LoopWaker::try_new().map_err(|error| init("the loop's wake descriptor", &error))?,

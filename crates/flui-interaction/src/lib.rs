@@ -102,8 +102,6 @@
 )]
 // Public items keep their contract documentation at the API boundary.
 #![deny(missing_docs)]
-// Id-keyed tables hash with `rustc_hash` (`clippy.toml`, `disallowed-types`).
-#![warn(clippy::disallowed_types)]
 
 // Layer 0: values and identities.
 pub mod events;

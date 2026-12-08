@@ -60,7 +60,7 @@ repaint even when the scene differ reports no damage. Submitted GPU commands
 own their previous resources, so replacing the atlas requires no GPU wait.
 Warm frames within one image keep their atlas and perform no font copy or hash
 merely to establish image identity. Ordinary registries retain the original shared
-font source, preserving the weak-cache blob identity contract in ADR-0416 §5.
+font source, preserving the weak-cache blob identity contract in ADR-0416 §4.
 Only the plugin atlas uses `FontRasterizer::with_owned_fonts`, which constructs
 `FontRegistry::with_owned_sources`; returning to ordinary scenes restores the
 shared-source policy alongside the atlas.

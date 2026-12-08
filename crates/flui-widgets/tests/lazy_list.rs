@@ -206,7 +206,7 @@ pub(crate) fn lazy_list_view_builder_stateful_items_init_and_dispose_with_the_ba
     }
     // Resident set discipline: no index is initialised twice without a
     // dispose in between.
-    let mut live = std::collections::HashSet::new();
+    let mut live = rustc_hash::FxHashSet::default();
     for (i, what) in &entries {
         match *what {
             "init" => assert!(

@@ -66,8 +66,6 @@
 // and a consuming builder that returns `Self` is `#[must_use]`.
 #![deny(missing_docs)]
 #![warn(clippy::return_self_not_must_use)]
-// A table keyed by ids the process mints hashes with FxHash, not SipHash.
-#![warn(clippy::disallowed_types)]
 
 mod compositor;
 mod damage;
