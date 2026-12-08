@@ -227,8 +227,9 @@ impl Offer {
         self
     }
 
-    /// The seat has a touchscreen too (`wl_seat` capability `touch`), whose
-    /// contacts [`Step::TouchDown`] and the steps after it play.
+    /// The seat [`Offer::seat`] offers has a touchscreen too (`wl_seat`
+    /// capability `touch`), whose contacts [`Step::TouchDown`] and the steps
+    /// after it play; without a seat it changes nothing.
     #[must_use]
     pub fn touch(mut self) -> Self {
         self.touch = true;
@@ -441,7 +442,8 @@ pub enum Step {
     },
     /// A touch point `id` goes down on the toplevel's surface at a logical
     /// point, on every touch object the client made. A frame follows each
-    /// touch step, as a compositor sends one per hardware report.
+    /// down, motion and up, as a compositor sends one per hardware report;
+    /// a cancel takes none.
     TouchDown {
         /// The touch point's id, unique among the points down.
         id: i32,

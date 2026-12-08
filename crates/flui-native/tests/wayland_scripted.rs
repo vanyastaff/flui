@@ -37,7 +37,7 @@ mod cases {
     use flui_native::{HostWindow, Platform as _, WaylandPlatform};
     use flui_platform::PortalParent;
     use flui_platform::input::keyboard::{KeyPress, KeyState};
-    use flui_platform::input::pointer::{PanZoomPhase, PointerEvent, TouchpadSwipePhase};
+    use flui_platform::input::pointer::{PointerEvent, TouchpadSwipePhase};
     use flui_platform::{Availability, PlatformInput, WindowOptions};
     use flui_testing::window_commands::AdmitAndApply as _;
     use flui_testing::window_handler::{HandlerCall, RecordingWindowHandler};
@@ -126,6 +126,7 @@ mod cases {
                 "a_gestures_global_without_holds_gives_the_window_none",
                 a_gestures_global_without_holds_gives_the_window_none,
             ),
+            #[cfg(all(debug_assertions, feature = "native-capture"))]
             (
                 "touches_and_a_pinch_through_the_wire_are_recorded",
                 touches_and_a_pinch_through_the_wire_are_recorded,
@@ -586,6 +587,7 @@ mod cases {
         }
 
         /// Every pointer event the window was delivered, in order.
+        #[cfg(all(debug_assertions, feature = "native-capture"))]
         fn pointer_events(&self) -> Vec<PointerEvent> {
             self.handler
                 .inputs()
@@ -599,6 +601,7 @@ mod cases {
 
         /// The contacts the window was delivered, as [`contact_line`] spells
         /// them.
+        #[cfg(all(debug_assertions, feature = "native-capture"))]
         fn contacts(&self) -> Vec<String> {
             self.pointer_events()
                 .iter()
@@ -616,9 +619,13 @@ mod cases {
             Offer::default().seat(7).pointer_gestures(3),
             WindowOptions::default().title("gestures"),
         );
-        session.heard_until("a swipe and a hold object", |heard| {
+        let heard = session.heard_until("a swipe and a hold object", |heard| {
             heard.swipes > 0 && heard.holds > 0
         });
+        assert_eq!(
+            heard.touches, 0,
+            "a seat offered without a touchscreen hands the host no touch object"
+        );
         session.turn_until("the window's first frame", |session| {
             session.compositor.heard().frames > 0
         });
@@ -690,7 +697,10 @@ mod cases {
     /// host's registry heard them: the recording replays to what the window
     /// was delivered, and its outline matches the checked-in
     /// `wayland_scripted_touch_and_pinch.jsonl`
-    /// (`FLUI_NATIVE_RECORDING_BLESS` writes it anew).
+    /// (a run with `FLUI_NATIVE_RECORDING_BLESS` writes the file, which the
+    /// next build compares with). A recording needs `native-capture` in a
+    /// debug build.
+    #[cfg(all(debug_assertions, feature = "native-capture"))]
     fn touches_and_a_pinch_through_the_wire_are_recorded() {
         let recorder = flui_native::journal::recorder::Recorder::start(
             flui_native::journal::codec::Backend::Wayland,
@@ -808,14 +818,23 @@ mod cases {
             lines,
             "the run matches the checked-in recording"
         );
+        let read_back = flui_native::journal::codec::NativeRecording::read(written.as_slice())
+            .expect("the written recording reads back");
+        assert_eq!(
+            outline(&read_back),
+            lines,
+            "the written recording replays alike"
+        );
     }
 
     /// A contact's event without its time, which each run stamps anew: its
     /// kind, its pointer and where it is, or a pinch's phase and transform.
+    #[cfg(all(debug_assertions, feature = "native-capture"))]
     fn contact_line(event: &PointerEvent) -> Option<String> {
+        use flui_platform::input::pointer::PanZoomPhase;
+
         Some(match event {
             PointerEvent::Enter(signal) => format!("enter {:?}", signal.pointer.kind),
-            PointerEvent::Leave(signal) => format!("leave {:?}", signal.pointer.kind),
             PointerEvent::Down(press) => {
                 let at = press.sample.position.get();
                 format!(
@@ -851,7 +870,7 @@ mod cases {
                 PanZoomPhase::Start => "panzoom start".to_owned(),
                 PanZoomPhase::Update(transform) => format!("panzoom update {transform:?}"),
                 PanZoomPhase::End => "panzoom end".to_owned(),
-                PanZoomPhase::Cancelled => "panzoom cancelled".to_owned(),
+
                 _ => format!("panzoom {:?}", gesture.phase),
             },
             _ => return None,
