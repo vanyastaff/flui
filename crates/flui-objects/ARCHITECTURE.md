@@ -1285,7 +1285,8 @@ as follows.
   moves, and a scroll of one leaves the others where they are:
   `two_kept_alive_bodies_under_one_header_scroll_apart`, two lists kept in an `IndexedStack`
   under one header. `shared_connection_hears_a_sequence_once` pins that a connection above two
-  scrollables a contact reaches hears its sequence once.
+  scrollables counts each sequence it hears once (it counts starts and ends, not which contact
+  began them).
 - **A header that returns on an inner scroll, and its snap** (#17518). The connection sees each
   step before the scrollable below it (§1), so a `CollapsingHeader` that expands
   `BeforeContent` returns before the list moves (`collapsing_header_expands_first_or_last`), and
@@ -1311,11 +1312,14 @@ as follows.
   `fling_handoff_inherits_sequence_across_three_levels`. The residual is the run's speed at the
   edge and the outer list's first moving frame goes at it
   (`a_fling_handed_across_the_boundary_keeps_its_speed`), but neither list moves in the frame
-  after the crossing, and no row hands a fling the other way, from the outer list to the inner one
-  ([gaps](../../docs/gaps.md#a-fling-handed-to-the-scrollable-around-it-stands-still-for-a-frame)).
+  after the crossing
+  ([gaps](../../docs/gaps.md#a-fling-handed-to-the-scrollable-around-it-stands-still-for-a-frame)),
+  and no fling is handed the other way, from the outer list to the inner one
+  ([gaps](../../docs/gaps.md#a-fling-is-never-handed-from-a-scrollable-to-the-one-inside-it)).
 - **A snapping header under a pull to refresh**. `post_scroll` runs leaf to root, so a
-  pull at the list's start opens the header before it reaches the indicator, and both decide at
-  `released` (§1): the indicator refreshes past its threshold, the header settles by its policy
+  pull at the list's start opens the header before it reaches the indicator. The indicator decides at
+  `released` (§1), refreshing past its threshold; the header settles by its policy once the
+  sequence ends, after any fling the release starts
   (§9). The contact that opens the header stays latched to it (§5), so the next contact pulls
   the indicator, and under the mid-drag hand-off preset (§6) the same contact goes on to pull it:
   `a_snapping_header_under_a_pull_to_refresh_settles_and_refreshes`.
@@ -1366,7 +1370,8 @@ regions are built.
 
 Flutter's `RenderProxyBox` is a base class that sizes itself to its child and forwards every
 query. FLUI has no such object to instantiate: a proxy is a type that implements `RenderBox` with `type Arity = Single` (`RenderOpacity`,
-`RenderClip`, `RenderIgnoreBaseline` and the rest of `src/proxy/`), and the queries it passes
+`RenderClip`, `RenderIgnoreBaseline` and most of `src/proxy/`, whose leaves and sliver anchor are
+not proxies), and the queries it passes
 through unchanged go through `flui_rendering::context::proxy_queries`. Nothing of Flutter's
 behaviour is left out. What every box of the catalogue holds is a contract over its row of
 `tests/harness/configuration.rs`: `every_box_predicts_its_own_layout` (its intrinsics, dry
