@@ -8,6 +8,8 @@ mod effects;
 mod image;
 #[cfg(feature = "decode")]
 mod image_decode;
+#[cfg(feature = "decode")]
+mod image_downscale;
 pub(crate) mod ktx2;
 mod path;
 mod shader;
@@ -25,7 +27,9 @@ pub use effects::{
 };
 pub use image::{ColorFilter, Image, ImageDataError, ImageRepeat, MAX_ENCODED_IMAGE_BYTES};
 #[cfg(feature = "decode")]
-pub use image_decode::{ImageDecodeError, MAX_DECODED_IMAGE_BYTES};
+pub use image_decode::{DecodedImage, ImageDecodeError, MAX_DECODED_IMAGE_BYTES};
+#[cfg(feature = "decode")]
+pub use image_downscale::decode_step;
 pub use ktx2::{
     KTX2_MAGIC, Ktx2Error, Ktx2Format, Ktx2Image, Ktx2MipLevel, MAX_KTX2_DIMENSION,
     MAX_KTX2_UNCOMPRESSED_BYTES,

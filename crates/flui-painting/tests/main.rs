@@ -1079,6 +1079,18 @@ fn image_decode_contract() {
                 "arbitrary_bytes_decode_or_fail_typed",
                 image_decode::arbitrary_bytes_decode_or_fail_typed,
             ),
+            (
+                "a_decode_at_a_size_keeps_it_and_reports_its_source",
+                image_decode::a_decode_at_a_size_keeps_it_and_reports_its_source,
+            ),
+            (
+                "a_reduction_darkens_no_translucent_edge",
+                image_decode::a_reduction_darkens_no_translucent_edge,
+            ),
+            (
+                "a_slight_reduction_filters_instead_of_picking",
+                image_decode::a_slight_reduction_filters_instead_of_picking,
+            ),
         ],
     );
 }
