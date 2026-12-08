@@ -246,6 +246,33 @@ fn a_publisher_is_a_distinguished_name_with_a_common_name() {
         ("CN=\"unclosed".to_owned(), false),
         ("CN=\"a\"\"".to_owned(), false),
         ("CN=a\u{1}b".to_owned(), false),
+        // A multi-valued name, and each other character an unquoted value
+        // does not hold.
+        ("CN=a+O=b".to_owned(), false),
+        ("CN=a+b".to_owned(), false),
+        ("CN=a=b".to_owned(), false),
+        ("CN=a<b".to_owned(), false),
+        ("CN=a>b".to_owned(), false),
+        ("CN=a#b".to_owned(), false),
+        ("CN=a\"b".to_owned(), false),
+        ("CN=\"a+b=<>#;\"".to_owned(), true),
+        // The schema's pattern is case-sensitive.
+        ("cn=x".to_owned(), false),
+        ("CN=a, o=b".to_owned(), false),
+        ("CN=a, OID.1..2=3".to_owned(), false),
+        ("CN=a, OID.1.=3".to_owned(), false),
+        ("CN=\"a\"b".to_owned(), false),
+        // At most 8192 characters in all.
+        (format!("CN=a, O={}", "b".repeat(8192 - 8)), true),
+        (format!("CN=a, O={}", "b".repeat(8192 - 7)), false),
+        // A `CN` counts characters, not bytes.
+        (format!("CN={}", "é".repeat(256)), true),
+        (format!("CN={}", "é".repeat(257)), false),
+        // A `CN` of white space alone shows no publisher.
+        ("CN= ".to_owned(), false),
+        ("CN=\"   \"".to_owned(), false),
+        ("O=Example, CN=\"  \"".to_owned(), false),
+        ("CN=\" a \"".to_owned(), true),
     ] {
         assert_eq!(
             Publisher::try_new(publisher.as_str()).is_ok(),
@@ -263,8 +290,17 @@ fn a_publisher_is_a_distinguished_name_with_a_common_name() {
         Err(Error::Publisher { reason, .. }) => reason,
         other => panic!("{publisher}: {other:?}"),
     };
+    // With two `CN`s, the first is the one the package shows.
+    assert_eq!(
+        Publisher::try_new("CN=First, CN=Second")
+            .expect("a publisher")
+            .common_name(),
+        "First"
+    );
     assert!(reason("O=Example").contains("names no `CN`"));
     assert!(reason(&long_cn(257)).contains("at most 256"));
+    assert!(reason("CN=\"  \"").contains("only white space"));
+    assert!(reason(&format!("CN=a, O={}", "b".repeat(8192 - 7))).contains("1 to 8192"));
 
     // A publisher `flui.toml` holds is checked when the file loads.
     let refused = toml::from_str::<FluiConfig>(&config("[signing.windows]\npublisher = \"O=x\"\n"));
@@ -294,6 +330,19 @@ fn an_identity_msix_refuses_is_refused() {
         (format!("{fifty}a"), false),
         ("com.example.nötes".to_owned(), false),
         ("com.example notes".to_owned(), false),
+        // The strings the schema prohibits, in any case.
+        ("con".to_owned(), false),
+        ("CON".to_owned(), false),
+        ("nul.app".to_owned(), false),
+        ("Com1.app".to_owned(), false),
+        ("lpt9.app".to_owned(), false),
+        ("conx.app".to_owned(), true),
+        ("com.example.con".to_owned(), true),
+        ("com.example.".to_owned(), false),
+        ("xn--a.b".to_owned(), false),
+        ("xn__a.b".to_owned(), false),
+        ("com.xn__notes".to_owned(), false),
+        ("com.axn__notes".to_owned(), true),
     ] {
         let named = identity_name(&id);
         assert!(
@@ -305,6 +354,26 @@ fn an_identity_msix_refuses_is_refused() {
             "{id}: {named:?}"
         );
     }
+    // `[app] id` takes a label `xn__…`, which the package name reads as an
+    // internationalized label; the declared package refuses it.
+    let xn = Project {
+        config: toml::from_str(
+            "[app]\nname = \"notes\"\nid = \"com.xn__notes\"\nversion = \"1.0.0\"\n",
+        )
+        .expect("a flui.toml"),
+        dir: PathBuf::from("."),
+    };
+    let refused = DeclaredPackage::try_new(
+        &xn,
+        Profile::Debug,
+        "x86_64-pc-windows-msvc",
+        false,
+        &|_| None,
+    );
+    assert!(
+        matches!(&refused, Err(Error::IdentityName { id, .. }) if id == "com.xn__notes"),
+        "{refused:?}"
+    );
 
     assert_eq!(package_version([1, 4, 2, 0]).as_deref(), Ok("1.4.2.0"));
     assert_eq!(
@@ -384,6 +453,34 @@ fn the_package_version_follows_the_other_packagers() {
     assert_eq!(
         file_name("version = \"1.4.2\"\nbuild = 65536\n", Profile::Release),
         Err(Error::Revision { build: 65_536 })
+    );
+}
+
+/// A URL scheme is a `uap:Protocol` name of at most 2048 characters: one of
+/// 2048 is written, one of 2049 is refused naming it.
+#[test]
+fn a_protocol_name_is_at_most_2048_characters() {
+    let opening = |chars: usize| {
+        Declarations::of_table(
+            "notes",
+            &format!("schema = 3\nurl-schemes = [\"{}\"]\n", "a".repeat(chars)),
+        )
+    };
+    let longest = Extensions::try_new(&opening(2048)).expect("the extensions");
+    let text = appx_manifest(&ManifestFacts {
+        identity: &identity(None),
+        shown_name: "Notes",
+        executable: "notes.exe",
+        extensions: &longest,
+    });
+    assert!(
+        text.contains(&format!("<uap:Protocol Name=\"{}\"/>", "a".repeat(2048))),
+        "{text}"
+    );
+    let refused = Extensions::try_new(&opening(2049));
+    assert!(
+        matches!(&refused, Err(Error::ProtocolName { scheme }) if scheme.len() == 2049),
+        "{refused:?}"
     );
 }
 

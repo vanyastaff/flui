@@ -1,6 +1,5 @@
 //! `AppxManifest.xml`: what Windows reads of a package.
 
-use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
 use super::Error;
@@ -17,15 +16,21 @@ const MIN_WINDOWS_VERSION: &str = "10.0.17763.0";
 /// The newest Windows the manifest states it was tested on: Windows 11 24H2.
 const MAX_WINDOWS_VERSION_TESTED: &str = "10.0.26100.0";
 
-/// The most characters a protocol's name holds; the fewest is 2, which
-/// [`UrlScheme`](crate::declarations::opening::UrlScheme) guarantees.
-const MAX_PROTOCOL_CHARS: usize = 2048;
-/// The most characters a `FileTypeAssociation` name holds.
-const MAX_FILE_TYPE_ASSOCIATION_CHARS: usize = 64;
+/// The most characters `uap:Protocol`'s `Name` holds; the fewest is 2, which
+/// [`UrlScheme`](crate::declarations::opening::UrlScheme) guarantees, as it
+/// guarantees the lower case the name takes
+/// (<https://learn.microsoft.com/en-us/uwp/schemas/appxpackage/uapmanifestschema/element-uap-protocol>).
+pub(super) const MAX_PROTOCOL_CHARS: usize = 2048;
 
 /// The `uap:Extension` elements of an application, one per URL scheme and
-/// per file type it opens, each name checked against what the manifest
-/// schema takes.
+/// per file type it opens.
+///
+/// A file type's extension is its `uap:FileTypeAssociation` `Name`, which
+/// takes 1 to 64 lower-case characters without a space
+/// (<https://learn.microsoft.com/en-us/uwp/schemas/appxpackage/uapmanifestschema/element-uap-filetypeassociation>):
+/// an extension of [`Declarations`] is 1 to 32 lower-case ASCII letters and
+/// digits, and no two of its file types share one, so each name is unique
+/// in the package as the manifest requires.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(crate) struct Extensions(String);
 
@@ -34,14 +39,14 @@ impl Extensions {
     ///
     /// # Errors
     ///
-    /// [`Error::ProtocolName`] for a URL scheme longer than a protocol's
-    /// name holds, [`Error::FileTypeName`] for an extension that is not
-    /// a `FileTypeAssociation` name or that two file types share.
+    /// [`Error::ProtocolName`] for a URL scheme longer than
+    /// [`MAX_PROTOCOL_CHARS`].
     pub(crate) fn try_new(declarations: &Declarations) -> Result<Self, Error> {
         let mut extensions = String::new();
         for (scheme, _) in declarations.url_schemes() {
             let scheme = scheme.as_str();
-            if scheme.chars().count() > MAX_PROTOCOL_CHARS {
+            // A scheme is ASCII, so bytes count its characters.
+            if scheme.len() > MAX_PROTOCOL_CHARS {
                 return Err(Error::ProtocolName {
                     scheme: scheme.to_owned(),
                 });
@@ -55,18 +60,7 @@ impl Extensions {
             )
             .expect("BUG: writing to a String does not fail");
         }
-        let mut names = BTreeSet::new();
         for (file_type, _) in declarations.file_types() {
-            let extension = file_type.extension();
-            check_file_type_association_name(extension)?;
-            if !names.insert(extension) {
-                return Err(Error::FileTypeName {
-                    name: extension.to_owned(),
-                    reason: "two declared file types share it, and a package names each \
-                             association once"
-                        .to_owned(),
-                });
-            }
             write!(
                 extensions,
                 "        <uap:Extension Category=\"windows.fileTypeAssociation\">\n          \
@@ -78,7 +72,7 @@ impl Extensions {
                  </uap:SupportedFileTypes>\n          \
                  </uap:FileTypeAssociation>\n        \
                  </uap:Extension>\n",
-                extension = xml_escape(extension),
+                extension = xml_escape(file_type.extension()),
                 name = xml_escape(file_type.name()),
                 mime = xml_escape(file_type.mime()),
             )
@@ -90,26 +84,6 @@ impl Extensions {
     fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
-}
-
-/// Refuse `name` unless it is a `FileTypeAssociation` name: 1 to 64
-/// characters, none upper case or a space.
-fn check_file_type_association_name(name: &str) -> Result<(), Error> {
-    let refuse = |reason: &str| Error::FileTypeName {
-        name: name.to_owned(),
-        reason: reason.to_owned(),
-    };
-    if !(1..=MAX_FILE_TYPE_ASSOCIATION_CHARS).contains(&name.chars().count()) {
-        return Err(refuse(
-            "a file type association's name is 1 to 64 characters",
-        ));
-    }
-    if name.chars().any(|c| c.is_uppercase() || c.is_whitespace()) {
-        return Err(refuse(
-            "a file type association's name is lower case, without spaces",
-        ));
-    }
-    Ok(())
 }
 
 /// What `AppxManifest.xml` states.

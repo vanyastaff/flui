@@ -1,15 +1,18 @@
 //! The publisher of an MSIX package: a distinguished name in the grammar the
-//! manifest schema gives `Identity`'s `Publisher` (`ST_Publisher`).
+//! manifest schema gives `Identity`'s `Publisher` (`ST_Publisher`), whose
+//! pattern, attribute types included, is case-sensitive
+//! (<https://learn.microsoft.com/en-us/uwp/schemas/appxpackage/appxmanifestschema/element-identity>).
 
 use serde::{Deserialize, Serialize};
 
 use super::Error;
 use crate::build::util::xml::is_xml_name_text;
 
-/// The most characters a publisher holds.
+/// The most characters a publisher holds (the page the module cites).
 const MAX_PUBLISHER_CHARS: usize = 8192;
 /// The most characters `PublisherDisplayName` holds (`ST_DisplayName`), which
-/// shows the publisher's common name.
+/// shows the publisher's common name
+/// (<https://learn.microsoft.com/en-us/uwp/schemas/appxpackage/appxmanifestschema/element-publisherdisplayname>).
 const MAX_COMMON_NAME_CHARS: usize = 256;
 
 /// The attribute types a package publisher's names take, beside `OID.`
@@ -44,7 +47,9 @@ const UNQUOTED_STOP: [char; 8] = [',', '+', '=', '"', '<', '>', '#', ';'];
 /// Corp, C=US`), its relative names in any order and joined by `, `, each an
 /// attribute type, `=` and a value that is quoted or holds none of
 /// `,+="<>#;`; inside quotes `""` stands for one `"`. One of the names is a
-/// `CN`, whose value the package shows as its publisher.
+/// `CN`, not only white space, whose value the package shows as its
+/// publisher; with several, the first. A multi-valued name (`CN=a+O=b`) is
+/// none of these.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub(crate) struct Publisher {
@@ -86,6 +91,12 @@ impl Publisher {
                     .into(),
             ));
         };
+        if common_name.trim().is_empty() {
+            return Err(refuse(
+                "its `CN` is only white space, and the package shows it as PublisherDisplayName"
+                    .into(),
+            ));
+        }
         let chars = common_name.chars().count();
         if chars > MAX_COMMON_NAME_CHARS {
             return Err(refuse(format!(

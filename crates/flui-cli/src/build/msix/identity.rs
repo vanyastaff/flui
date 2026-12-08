@@ -133,12 +133,25 @@ impl Identity {
     }
 }
 
+/// The names Windows reserves for a device, which a package name neither is
+/// nor starts with followed by `.`.
+const DEVICE_NAMES: [&str; 22] = [
+    "con", "prn", "aux", "nul", "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8",
+    "com9", "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9",
+];
+
 /// The package name of the application `id`: `id` with `_` as `-`, 3 to 50
-/// of `A-Za-z0-9.-` (the manifest schema's `ST_PackageName`).
+/// of `A-Za-z0-9.-` (the manifest schema's `ST_PackageName`), and none of
+/// the strings the schema prohibits, compared in any case: a device name
+/// (`con`, `com1`) alone or before a `.`, a name ending in `.`, or an
+/// internationalized label (`xn--`) at its start or after a `.`
+/// (<https://learn.microsoft.com/en-us/uwp/schemas/appxpackage/appxmanifestschema/element-identity>,
+/// "Remarks").
 ///
 /// # Errors
 ///
-/// [`Error::IdentityName`] for any other character or length.
+/// [`Error::IdentityName`] for any other character or length, or a
+/// prohibited string.
 pub(super) fn identity_name(id: &str) -> Result<String, Error> {
     let name = id.replace('_', "-");
     let refuse = |reason: String| Error::IdentityName {
@@ -159,6 +172,24 @@ pub(super) fn identity_name(id: &str) -> Result<String, Error> {
             "it is {} characters; a package name is {MIN_NAME_CHARS} to {MAX_NAME_CHARS}",
             name.len()
         )));
+    }
+    let lower = name.to_ascii_lowercase();
+    let first_label = lower.split('.').next().unwrap_or_default();
+    if DEVICE_NAMES.contains(&first_label) {
+        return Err(refuse(format!(
+            "`{first_label}` is a name Windows reserves for a device, which a package name \
+             neither is nor starts with"
+        )));
+    }
+    if lower.ends_with('.') {
+        return Err(refuse("a package name does not end with `.`".to_owned()));
+    }
+    if lower.starts_with("xn--") || lower.contains(".xn--") {
+        return Err(refuse(
+            "a package name holds no label starting with `xn--` (`_` becomes `-`, so `xn__` \
+             does too)"
+                .to_owned(),
+        ));
     }
     Ok(name)
 }

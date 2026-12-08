@@ -29,7 +29,7 @@
 //! [`Plan::try_new`] makes, before the application compiles, every
 //! refusal that depends on the project and the host: the identity, the
 //! signing key, the packager and `signtool`, the logos, the assets, the
-//! protocol and file type association names, and a directory at
+//! protocol names, and a directory at
 //! `<output>/msix` the build did not make. After the compile only a tool's
 //! own failure, or the file system's, remains. [`Plan::package`] stages
 //! the layout under `<output>/msix/layout/` and packs it with the Windows
@@ -54,7 +54,7 @@ pub(crate) use tools::ToolSearch;
 
 use self::identity::MAX_VERSION_PART;
 use self::logo::LogoFile;
-use self::manifest::{Extensions, ManifestFacts, appx_manifest};
+use self::manifest::{Extensions, MAX_PROTOCOL_CHARS, ManifestFacts, appx_manifest};
 use self::signing::Signer;
 use self::tools::Packager;
 use crate::build::app_version::AppVersionError;
@@ -163,9 +163,9 @@ impl Plan {
     /// # Errors
     ///
     /// [`Error::NoPackager`], [`Error::NoSigntool`] for a signed
-    /// package, a logo's refusal ([`Error::Logo`]), an asset's, a
-    /// protocol's or a file type's name ([`Error::ProtocolName`],
-    /// [`Error::FileTypeName`]), and [`Error::LayoutNotOurs`].
+    /// package, a logo's refusal ([`Error::Logo`]), an asset's, a URL
+    /// scheme too long for a protocol's name ([`Error::ProtocolName`]),
+    /// and [`Error::LayoutNotOurs`].
     pub(crate) fn try_new(
         declared: DeclaredPackage,
         declarations: &Declarations,
@@ -363,13 +363,10 @@ pub(crate) enum Error {
     Architecture { triple: String },
     /// A URL scheme is longer than a protocol's name.
     #[error(
-        "the URL scheme `{scheme}` is longer than the 2048 characters an MSIX protocol's name \
-         holds"
+        "the URL scheme `{scheme}` is longer than the {MAX_PROTOCOL_CHARS} characters an MSIX \
+         protocol's name holds"
     )]
     ProtocolName { scheme: String },
-    /// A file type's extension is no `FileTypeAssociation` name.
-    #[error("the file type `.{name}` names no MSIX file type association: {reason}")]
-    FileTypeName { name: String, reason: String },
     /// A project logo cannot be a package's logo.
     #[error("{}: not an MSIX logo, which is a PNG file of at most 1 MiB: {reason}", .path.display())]
     Logo { path: PathBuf, reason: String },
