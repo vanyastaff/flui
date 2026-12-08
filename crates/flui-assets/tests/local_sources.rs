@@ -114,6 +114,24 @@ fn a_file_the_reader_refuses_keeps_its_kind() {
     );
 }
 
+/// Each source answers only its own accessor, and names itself by its path
+/// or by the length of its bytes.
+fn a_local_source_names_itself() {
+    let file = ImageSource::file(std::path::Path::new(fixture_path()));
+    let memory = ImageSource::memory(EncodedImage::new(vec![0_u8; 5]));
+    assert_eq!(file.to_string(), fixture_path());
+    assert_eq!(memory.to_string(), "5 encoded bytes");
+    assert_eq!((file.asset_key(), file.url()), (None, None));
+    assert_eq!(memory.path(), None);
+    let key = flui_platform::assets::AssetKey::try_new("a.png").expect("a valid key");
+    let bundle = flui_platform::assets::AssetBundle::new(Arc::new(
+        flui_platform::testing::MemoryAssets::new(),
+    ));
+    let asset = ImageSource::asset(key.clone(), &bundle);
+    assert_eq!(asset.asset_key(), Some(&key));
+    assert_eq!((asset.url(), asset.path()), (None, None));
+}
+
 /// Images in memory and in local files load through the cache and are
 /// shared by every equal source.
 #[test]
@@ -128,6 +146,7 @@ fn local_sources_load_through_the_cache() {
             bytes_that_do_not_decode_fail_with_decode,
         ),
         ("a file", a_file_loads_and_is_kept_under_its_path),
+        ("a source names itself", a_local_source_names_itself),
         ("refused files", a_file_the_reader_refuses_keeps_its_kind),
     ]);
 }

@@ -188,3 +188,52 @@ fn a_directory_read_checks_before_it_reads() {
     }
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// `read_bounded`, the reader `DirectoryAssets` and the image cache share,
+/// keeps each refusal apart: a missing file or directory on the path, any
+/// other failure of the open, and a file that grows past the limit after
+/// its length was read.
+///
+/// Red-check: map every open failure to `NotFound`, or drop the limit check
+/// on each chunk (procfs reports a length of 0 and reads more).
+#[test]
+fn a_file_read_keeps_each_refusal_apart() {
+    use flui_platform::file::{FileReadError, read_bounded};
+
+    let root = std::env::temp_dir().join(format!("flui-file-read-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).expect("BUG: the temp dir is writable");
+    std::fs::write(root.join("small.bin"), [1_u8, 2, 3]).expect("BUG: writable");
+
+    assert_eq!(
+        block_on(read_bounded(root.join("small.bin"), 3)).expect("a file at the limit reads"),
+        vec![1, 2, 3]
+    );
+    let missing = block_on(read_bounded(root.join("no-dir").join("a.png"), 3));
+    assert!(
+        matches!(missing, Err(FileReadError::NotFound)),
+        "got {missing:?}"
+    );
+    // A name longer than any file system allows fails the open with an error
+    // other than a missing file.
+    let too_long = block_on(read_bounded(root.join("n".repeat(4096)), 3));
+    assert!(
+        matches!(too_long, Err(FileReadError::Io(_))),
+        "got {too_long:?}"
+    );
+    let directory = block_on(read_bounded(&root, 3));
+    assert!(
+        matches!(directory, Err(FileReadError::NotAFile)),
+        "got {directory:?}"
+    );
+
+    #[cfg(target_os = "linux")]
+    {
+        let grown = block_on(read_bounded("/proc/self/status", 16));
+        assert!(
+            matches!(grown, Err(FileReadError::TooLarge { limit: 16 })),
+            "a file whose length reads 0 is held to the limit chunk by chunk, got {grown:?}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}

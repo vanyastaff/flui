@@ -73,3 +73,50 @@ impl fmt::Debug for EncodedImage {
             .finish()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::hash::{BuildHasher, BuildHasherDefault};
+
+    use super::EncodedImage;
+
+    fn hash_of(image: &EncodedImage) -> u64 {
+        BuildHasherDefault::<std::collections::hash_map::DefaultHasher>::default().hash_one(image)
+    }
+
+    /// Equal bytes in two allocations are equal and hash alike; other bytes
+    /// of the same length are neither, and the debug form names only the
+    /// length and the hash.
+    #[test]
+    fn equal_bytes_are_one_image_and_other_bytes_are_not() {
+        let first = EncodedImage::new(vec![1_u8, 2, 3]);
+        let copy = EncodedImage::new(vec![1_u8, 2, 3]);
+        let other = EncodedImage::new(vec![1_u8, 2, 4]);
+        let shorter = EncodedImage::new(vec![1_u8, 2]);
+
+        assert_eq!(first.bytes(), &[1, 2, 3]);
+        assert_eq!(first, first.clone());
+        assert_eq!(first, copy);
+        assert_eq!(hash_of(&first), hash_of(&copy));
+        assert_ne!(first, other);
+        assert_ne!(first, shorter);
+        assert_ne!(hash_of(&first), hash_of(&other));
+
+        // A forged hash: equal hashes alone never make two images one.
+        let forged = EncodedImage {
+            bytes: other.shared(),
+            hash: first.hash,
+        };
+        assert_ne!(first, forged, "equal hashes still compare the bytes");
+        let forged_short = EncodedImage {
+            bytes: shorter.shared(),
+            hash: first.hash,
+        };
+        assert_ne!(first, forged_short, "equal hashes still compare the length");
+
+        assert_eq!(
+            format!("{first:?}"),
+            format!("EncodedImage {{ len: 3, hash: {} }}", first.hash)
+        );
+    }
+}
