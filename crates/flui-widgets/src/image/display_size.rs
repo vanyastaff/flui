@@ -88,11 +88,31 @@ impl DisplaySize {
         )
     }
 
-    /// The request a load is asked with.
-    pub(super) fn request(self) -> ImageRequest {
+    /// The request a load is asked with: the size
+    /// [`decode_size`](Self::decode_size) answers, raised on each axis to the
+    /// pixels `held` when the source has the size they were decoded from,
+    /// so an answer that keeps the request also covers the pixels shown.
+    pub(super) fn request(self, held: Option<Held>) -> ImageRequest {
         match self {
             Self::Full => ImageRequest::full(),
-            Self::Laid { .. } => ImageRequest::new(move |source| self.decode_size(source)),
+            Self::Laid { .. } => ImageRequest::new(move |source| {
+                let need = self.decode_size(source);
+                match held {
+                    Some(held) if held.source == source => {
+                        (need.0.max(held.pixels.0), need.1.max(held.pixels.1))
+                    }
+                    _ => need,
+                }
+            }),
         }
     }
+}
+
+/// Pixels shown of a source, which an upgrade's request keeps at least.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Held {
+    /// The size of the source the pixels were decoded from.
+    pub(super) source: (u32, u32),
+    /// The pixels' own size.
+    pub(super) pixels: (u32, u32),
 }

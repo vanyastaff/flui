@@ -32,27 +32,46 @@
 //! source's first answer. A load also carries a ticket, so only its own
 //! answer ends the load the state counts as in flight.
 //!
-//! A first load stays in flight whatever its layout asks meanwhile: the
-//! step it asked for is known only once its answer gives the source's size,
-//! and that answer checks again, so a box animated during the first load
-//! starts no load per frame and a shrink does not cancel a larger request.
+//! An upgrade asks for the per-axis maximum of the pixels shown and the
+//! step the layout needs, so an answer that keeps what it asked for covers
+//! the pixels shown, exceeds them on the axis the layout grew along, and
+//! shows: a `Fill` box that grows wider and shorter asks for the width it
+//! needs and the height it holds.
+//!
+//! A first load stays in flight whatever its layout asks meanwhile, a size
+//! within or past the step it asked for alike: that step is known only once
+//! its answer gives the source's size, and that answer checks again, so a
+//! box animated during the first load starts no load per frame, a shrink
+//! does not cancel a larger request, and a growth past the step loads once
+//! more after the answer.
 //!
 //! A failed load, or a provider that panics in `cached`, `decode_job`,
 //! `resolve_async` or the future it returned, leaves the displayed frame
 //! alone and records what failed: a first load, after which the generation
-//! loads nothing more, or the step an upgrade asked for, after which no
-//! step at most that size is asked again. The panic is raised again once
-//! it is recorded, as the async driver raises a task's. An answer that does
-//! not cover the step it was asked for (a source whose size changed under
-//! the cache's entry) records that step the same way. Either is cleared
+//! loads nothing more, or the size an upgrade asked for, after which no
+//! size it covers is asked again. The panic is raised again once it is
+//! recorded, as the async driver raises a task's. An upgrade answered short
+//! of its size (a source whose size changed under the cache's entry), or
+//! answered and not shown, refuses that size the same way. The refused
+//! sizes of a generation are kept apart, a few of them, and past that
+//! folded into their per-axis maximum, so failures at sizes that do not
+//! cover each other are not asked again in turn. Each record is cleared
 //! only by a new generation, a key change or a remount, so an offline
 //! resize does not fetch on every frame.
+//!
+//! A provider's `cache_key` runs in `init_state` and `did_update_view`
+//! without containment: its panic unwinds through that hook, as a panic in
+//! a view's own code does, and records nothing; a `did_update_view` whose
+//! new provider panics there keeps the old provider and its subscription.
 //!
 //! # Without a post-frame queue
 //!
 //! A context with no post-frame handle runs no check: the whole source
 //! loads when the subscription starts, as every keyed image did before it
-//! decoded at its layout's size, and the state warns once.
+//! decoded at its layout's size, and the state warns once. A post-frame
+//! queue that refuses a check (its UI runtime retired) defers the same load
+//! to the next build, since the refusal comes from a layout's wake or a
+//! load's own task, where provider code must not run.
 //!
 //! # Cancellation
 //!
@@ -84,7 +103,7 @@ use flui_view::prelude::LifecycleContextExt as _;
 use flui_view::{RebuildHandle, RebuildReason};
 
 use super::cache_key::ImageCacheKey;
-use super::display_size::DisplaySize;
+use super::display_size::{DisplaySize, Held};
 use super::provider::{ImageProvider, ImageProviderError, ImageServices};
 
 /// What a load answers, polled on the owner thread.
@@ -127,22 +146,71 @@ struct Loading {
     size: Option<(u32, u32)>,
 }
 
-/// What failed of the current generation.
-#[derive(Debug, Clone, Copy, PartialEq)]
-enum Failed {
-    /// The first load: nothing more is asked of this generation.
-    First,
-    /// An upgrade to this size: no size it covers is asked again.
-    Step((u32, u32)),
-}
-
 /// A load the check is to start.
 #[derive(Debug, Clone, Copy)]
 enum Due {
     /// The first of its generation, before the source's size is known.
     First,
-    /// An upgrade to this size.
-    Upgrade((u32, u32)),
+    /// An upgrade over the pixels shown.
+    Upgrade {
+        /// The size asked: the per-axis maximum of `held` and the size the
+        /// layout needs, so an answer that keeps it also covers the pixels
+        /// shown and is published.
+        ask: (u32, u32),
+        /// The pixels shown, which the request keeps on each axis.
+        held: Held,
+    },
+}
+
+/// Whether `held` is at least `need` on each axis.
+fn covers(held: (u32, u32), need: (u32, u32)) -> bool {
+    held.0 >= need.0 && held.1 >= need.1
+}
+
+/// The per-axis maximum of `a` and `b`.
+fn per_axis_max(a: (u32, u32), b: (u32, u32)) -> (u32, u32) {
+    (a.0.max(b.0), a.1.max(b.1))
+}
+
+/// How many refused sizes [`Refused`] keeps apart before it folds them.
+const REFUSED_KEPT: usize = 4;
+
+/// The upgrade sizes of one generation that failed, panicked, were answered
+/// short of their size or were answered and not shown: a size one of them
+/// covers is not asked again.
+///
+/// A size covered by another is not kept, so the record holds sizes none of
+/// which covers another. Past [`REFUSED_KEPT`] of them it folds them into
+/// their per-axis maximum, which refuses at least what failed and keeps the
+/// record to that many sizes. A generation whose loads keep failing at sizes
+/// that do not cover each other so asks each of them once.
+#[derive(Debug, Default)]
+struct Refused(Vec<(u32, u32)>);
+
+impl Refused {
+    /// Whether a refused size covers `need`.
+    fn covers(&self, need: (u32, u32)) -> bool {
+        self.0.iter().any(|&size| covers(size, need))
+    }
+
+    /// Records `size` as refused.
+    fn record(&mut self, size: (u32, u32)) {
+        if self.covers(size) {
+            return;
+        }
+        self.0.retain(|&kept| !covers(size, kept));
+        if self.0.len() < REFUSED_KEPT {
+            self.0.push(size);
+            return;
+        }
+        let folded = self.0.drain(..).fold(size, per_axis_max);
+        self.0.push(folded);
+    }
+
+    /// How many sizes the record keeps apart.
+    fn len(&self) -> usize {
+        self.0.len()
+    }
 }
 
 /// One owner for what the widget shows and what it may still publish.
@@ -156,7 +224,11 @@ struct Resolution {
     /// placeholder.
     shown: Option<Shown>,
     loading: Option<Loading>,
-    failed: Option<Failed>,
+    /// Whether the first load of this generation failed: nothing more is
+    /// asked of it.
+    first_failed: bool,
+    /// The upgrade sizes of this generation not asked again.
+    refused: Refused,
     /// The last ticket handed out.
     tickets: u64,
 }
@@ -198,22 +270,29 @@ impl Resolution {
     /// Whether a load is due for `wanted`, and the size it keeps when the
     /// source's size is known.
     fn due(&self, wanted: DisplaySize) -> Option<Due> {
-        let covers = |held: (u32, u32), need: (u32, u32)| held.0 >= need.0 && held.1 >= need.1;
         let Some(shown) = self.current() else {
             // Nothing of this generation yet: the first load, unless it
             // failed or one is in flight. The step that one asked for is
             // known only once its answer gives the source's size, so it is
             // kept whatever `wanted` is now; its answer checks again.
-            return (self.failed.is_none() && self.loading.is_none()).then_some(Due::First);
+            return (!self.first_failed && self.loading.is_none()).then_some(Due::First);
         };
         let need = wanted.decode_size(shown.source_size);
         let held = dimensions(shown);
-        let refused = matches!(self.failed, Some(Failed::Step(step)) if covers(step, need));
         let asked = self
             .loading
             .and_then(|loading| loading.size)
             .is_some_and(|size| covers(size, need));
-        (!covers(held, need) && !refused && !asked).then_some(Due::Upgrade(need))
+        if covers(held, need) || self.refused.covers(need) || asked {
+            return None;
+        }
+        Some(Due::Upgrade {
+            ask: per_axis_max(held, need),
+            held: Held {
+                source: shown.source_size,
+                pixels: held,
+            },
+        })
     }
 
     /// Ends the load `ticket` names, if it is still the one in flight.
@@ -225,7 +304,9 @@ impl Resolution {
 
     /// Publishes `decoded`, answered for `generation` to a load asked to keep
     /// `size`: it shows when nothing of `generation` is shown, or when it
-    /// covers the pixels shown on both axes and exceeds them on one.
+    /// covers the pixels shown on both axes and exceeds them on one. An
+    /// upgrade answered short of `size`, or not shown, refuses `size`, so a
+    /// later check does not ask it again.
     fn publish(
         &mut self,
         generation: u64,
@@ -235,15 +316,15 @@ impl Resolution {
         if generation != self.generation {
             return Published::dropped(decoded);
         }
-        if let Some(size) = size
-            && !decoded.covers(size)
-        {
-            self.failed = Some(Failed::Step(size));
-        }
         let answer = dimensions(&decoded);
         let shows = self
             .current()
             .is_none_or(|shown| decoded.covers(dimensions(shown)) && answer != dimensions(shown));
+        if let Some(size) = size
+            && !(shows && decoded.covers(size))
+        {
+            self.refused.record(size);
+        }
         if !shows {
             return Published::dropped(decoded);
         }
@@ -263,7 +344,10 @@ impl Resolution {
         if generation != self.generation {
             return false;
         }
-        self.failed = Some(size.map_or(Failed::First, Failed::Step));
+        match size {
+            Some(size) => self.refused.record(size),
+            None => self.first_failed = true,
+        }
         true
     }
 
@@ -272,7 +356,8 @@ impl Resolution {
     fn next_generation(&mut self, keep_shown: bool) -> Option<Shown> {
         self.generation += 1;
         self.loading = None;
-        self.failed = None;
+        self.first_failed = false;
+        self.refused = Refused::default();
         if keep_shown { None } else { self.shown.take() }
     }
 }
@@ -322,6 +407,9 @@ struct Core {
     /// Whether a check waits for the end of a frame, so a frame registers
     /// one however many wakes it brings.
     check_registered: Cell<bool>,
+    /// Whether the post-frame queue refused a check, so the next build
+    /// loads the whole source in its place.
+    load_at_build: Cell<bool>,
     /// Whether the state has warned that it loads without a check.
     warned_unchecked: Cell<bool>,
 }
@@ -340,13 +428,14 @@ impl std::fmt::Debug for ImageResolver {
         // Read under the borrows and written after them: the formatter's
         // writer is the caller's code, which may call back here.
         let key = self.core.source.borrow().key.clone();
-        let (generation, has_frame, loading, failed) = {
+        let (generation, has_frame, loading, first_failed, refused) = {
             let resolution = self.core.resolution.borrow();
             (
                 resolution.generation,
                 resolution.shown.is_some(),
                 resolution.loading.is_some(),
-                resolution.failed,
+                resolution.first_failed,
+                resolution.refused.len(),
             )
         };
         f.debug_struct("ImageResolver")
@@ -354,7 +443,8 @@ impl std::fmt::Debug for ImageResolver {
             .field("generation", &generation)
             .field("has_frame", &has_frame)
             .field("loading", &loading)
-            .field("failed", &failed)
+            .field("first_failed", &first_failed)
+            .field("refused", &refused)
             .finish_non_exhaustive()
     }
 }
@@ -390,6 +480,7 @@ impl ImageResolver {
             resolution: RefCell::new(Resolution::default()),
             token: RefCell::new(None),
             check_registered: Cell::new(false),
+            load_at_build: Cell::new(false),
             warned_unchecked: Cell::new(false),
         });
         let woken = Rc::downgrade(&core);
@@ -404,7 +495,9 @@ impl ImageResolver {
     /// Start the first resolve: the provider's cached entry shows at once;
     /// a load waits for the first layout.
     pub(super) fn init(&mut self) {
-        let key = self.core.source.borrow().provider.cache_key();
+        // The provider's `cache_key` is its code: no borrow is held over it.
+        let provider = Rc::clone(&self.core.source.borrow().provider);
+        let key = provider.cache_key();
         Core::start(&self.core, key);
     }
 
@@ -412,19 +505,25 @@ impl ImageResolver {
     /// instance does.
     pub(super) fn did_update(&mut self, provider: Rc<dyn ImageProvider>, gapless_playback: bool) {
         let key = provider.cache_key();
-        let unchanged = {
+        let (unchanged, replaced) = {
             let mut source = self.core.source.borrow_mut();
-            source.provider = provider;
             source.gapless_playback = gapless_playback;
-            source.key == key
+            (
+                source.key == key,
+                std::mem::replace(&mut source.provider, provider),
+            )
         };
+        // The replaced provider's `Drop` is its code: it runs after the
+        // borrow ends.
+        drop(replaced);
         if !unchanged {
             Core::start(&self.core, key);
         }
     }
 
     /// Take the placement, `full_resolution` and the device pixel ratio a
-    /// build reads; a change checks the size again after the frame.
+    /// build reads; a change checks the size again after the frame. A check
+    /// the post-frame queue refused loads the whole source here instead.
     pub(super) fn apply(
         &mut self,
         placement: ImagePlacement,
@@ -439,6 +538,9 @@ impl ImageResolver {
         let placed = core.placement.replace(placement) != placement;
         let resolved = core.full_resolution.replace(full_resolution) != full_resolution;
         let rated = core.media_ratio.replace(media_ratio) != media_ratio;
+        if core.load_at_build.take() {
+            Core::load_unchecked(core);
+        }
         if placed || resolved || rated {
             Core::register_check(core);
         }
@@ -593,6 +695,9 @@ impl Core {
     /// else the pipeline's, else one; one also for a ratio that is not
     /// finite and positive.
     fn ratio(&self) -> f64 {
+        // `apply` stores the `MediaQuery`'s ratio already read as one where it
+        // is not finite and positive; a `DevicePixelRatio` is finite and
+        // positive by construction.
         self.media_ratio
             .get()
             .or_else(|| {
@@ -600,7 +705,7 @@ impl Core {
                     .as_ref()
                     .map(|pipeline| pipeline.device_pixel_ratio().get())
             })
-            .map_or(1.0, device_ratio)
+            .unwrap_or(1.0)
     }
 
     /// Run the check after the frame under way, once however often asked
@@ -609,7 +714,11 @@ impl Core {
     ///
     /// Without a post-frame handle no check runs: `start` loaded the whole
     /// source, which covers every layout. A queue that refuses the check
-    /// (its UI runtime retired) gets the same load at once.
+    /// (its UI runtime retired) gets the same load at the next build: a
+    /// registration comes from a layout's wake or from a load's own task,
+    /// where a provider's code must not run and the live load's token must
+    /// not be replaced, and a retired runtime that builds no more shows
+    /// nothing a load could give it.
     fn register_check(this: &Rc<Self>) {
         if this.check_registered.replace(true) {
             return;
@@ -626,7 +735,7 @@ impl Core {
         });
         if registered.is_err() {
             this.check_registered.set(false);
-            Self::load_unchecked(this);
+            this.load_at_build.set(true);
         }
     }
 
@@ -635,8 +744,8 @@ impl Core {
     fn load_unchecked(this: &Rc<Self>) {
         if !this.warned_unchecked.replace(true) {
             tracing::warn!(
-                "Image: no post-frame queue on this BuildContext; the whole source loads, \
-                 whatever size the layout shows"
+                "Image: no post-frame queue runs checks for this BuildContext; the whole \
+                 source loads, whatever size the layout shows"
             );
         }
         Self::load_due(this, DisplaySize::Full);
@@ -673,15 +782,15 @@ impl Core {
             (resolution.generation, resolution.due(wanted))
         };
         if let Some(due) = due {
-            let size = match due {
-                Due::First => None,
-                Due::Upgrade(size) => Some(size),
+            let (request, size) = match due {
+                Due::First => (wanted.request(None), None),
+                Due::Upgrade { ask, held } => (wanted.request(Some(held)), Some(ask)),
             };
-            Self::load(this, &provider, generation, wanted, size);
+            Self::load(this, &provider, generation, &request, size);
         }
     }
 
-    /// Start a load of `wanted` for `generation`, keeping `size` when the
+    /// Start a load of `request` for `generation`, keeping `size` when the
     /// source's size is known, and cancel the one it replaces after it
     /// started. A provider that panics while it builds the load, or in the
     /// future it returned, records the load as failed before its panic is
@@ -690,7 +799,7 @@ impl Core {
         this: &Rc<Self>,
         provider: &Rc<dyn ImageProvider>,
         generation: u64,
-        wanted: DisplaySize,
+        request: &ImageRequest,
         size: Option<(u32, u32)>,
     ) {
         let Some(driver) = this.driver.clone() else {
@@ -701,7 +810,7 @@ impl Core {
             );
             return;
         };
-        let answer = match catch(|| answer(provider, &this.services, &wanted.request())) {
+        let answer = match catch(|| answer(provider, &this.services, request)) {
             Ok(answer) => answer,
             Err(panic) => {
                 let _current = this.resolution.borrow_mut().fail(generation, size);
@@ -834,7 +943,7 @@ mod tests {
 
     use flui_painting::paint::{DecodedImage, Image};
 
-    use super::{Failed, Resolution};
+    use super::{Refused, Resolution};
 
     fn decoded(width: u32, height: u32) -> DecodedImage {
         DecodedImage {
@@ -871,7 +980,10 @@ mod tests {
         assert!(!shows(&mut resolution, old, None, decoded(30, 20)));
         assert_eq!(shown(&resolution), Some((8, 4)));
         assert!(!resolution.fail(old, Some((60, 40))));
-        assert_eq!(resolution.failed, None, "an old failure records nothing");
+        assert!(
+            !resolution.first_failed && resolution.refused.len() == 0,
+            "an old failure records nothing"
+        );
     }
 
     #[test]
@@ -897,7 +1009,7 @@ mod tests {
             "as wide and taller"
         );
         assert_eq!(shown(&resolution), Some((100, 107)));
-        assert_eq!(resolution.failed, None);
+        assert_eq!(resolution.refused.len(), 0);
     }
 
     #[test]
@@ -943,6 +1055,46 @@ mod tests {
             Some((337, 253)),
             decoded(200, 150)
         ));
-        assert_eq!(resolution.failed, Some(Failed::Step((337, 253))));
+        assert!(resolution.refused.covers((337, 253)));
+    }
+
+    #[test]
+    fn an_upgrade_answered_and_not_shown_refuses_its_size() {
+        let mut resolution = Resolution::default();
+        let generation = resolution.generation;
+        assert!(shows(&mut resolution, generation, None, decoded(100, 107)));
+        assert!(!shows(
+            &mut resolution,
+            generation,
+            Some((200, 54)),
+            decoded(200, 54)
+        ));
+        assert!(resolution.refused.covers((200, 54)));
+    }
+
+    #[test]
+    fn refused_sizes_keep_apart_until_the_bound_and_then_fold() {
+        let mut refused = Refused::default();
+        refused.record((200, 100));
+        refused.record((100, 200));
+        refused.record((150, 50));
+        assert_eq!(refused.len(), 2, "a size another covers is not kept");
+        assert!(!refused.covers((150, 150)), "neither covers both axes");
+        refused.record((300, 300));
+        assert_eq!(
+            refused.len(),
+            1,
+            "a size that covers the others replaces them"
+        );
+
+        let mut refused = Refused::default();
+        for size in [(10, 50), (20, 40), (30, 30), (40, 20)] {
+            refused.record(size);
+        }
+        assert_eq!(refused.len(), super::REFUSED_KEPT);
+        assert!(!refused.covers((40, 50)));
+        refused.record((50, 10));
+        assert_eq!(refused.len(), 1, "past the bound the sizes fold");
+        assert!(refused.covers((50, 50)), "their per-axis maximum");
     }
 }

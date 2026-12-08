@@ -219,9 +219,14 @@ pub(crate) type Resolving =
 /// queue, where no layout can be heard after its frame, it loads the whole
 /// source when it mounts. On error the widget keeps what it shows (an empty
 /// box before the first answer), no panic, but a `tracing::warn!` so the
-/// failure is observable. A panic in a provider method or its future is
-/// recorded as that load's failure, so the load is not asked again until
-/// the key changes or the widget remounts, and is then raised again.
+/// failure is observable. A panic in [`cached`](Self::cached),
+/// [`decode_job`](Self::decode_job), [`resolve_async`](Self::resolve_async)
+/// or the future it returned is recorded as that load's failure, so the
+/// load is not asked again until the key changes or the widget remounts,
+/// and is then raised again. A panic in `cache_key` is not contained: it
+/// unwinds through the lifecycle hook that asked (`init_state` or
+/// `did_update_view`), and an update whose new provider panics there keeps
+/// the old provider.
 ///
 /// # Object safety
 ///

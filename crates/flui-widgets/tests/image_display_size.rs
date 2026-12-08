@@ -17,8 +17,9 @@ use flui_objects::RenderImage;
 use flui_painting::paint::{DecodedImage, Image as PixelImage, ImageRequest};
 use flui_painting::{Alignment, BoxFit, DrawOp, ImagePlacement};
 use flui_rendering::constraints::BoxConstraints;
+use flui_rendering::pipeline::PipelineCell;
 use flui_rendering::testing::{BoxQueryRun, Probe, RenderTester, box_node};
-use flui_scheduler::{OwnerFrame, UpdateScheduler};
+use flui_scheduler::{OwnerFrame, PostFrameHandle, UpdateScheduler};
 use flui_testing::fixture::Constrain;
 use flui_testing::scenario::{Headless, Observed, TestWindow, Tester, WindowSpec};
 use flui_view::__runtime::{BuildOwner, ElementTree};
@@ -142,7 +143,8 @@ impl ImageProvider for CountedMemory {
 
 /// A source of `source` pixels that answers each load at once with pixels of the size it asks
 /// for, or, from the indexes `fails_from`, `short_from` and `panics` name, with a failure, a size
-/// of their own or a panic; with `stalls` set it never answers.
+/// of their own or a panic; with `stalls` set it never answers, and with `cached_panics` set its
+/// `cached` panics.
 #[derive(Debug, Clone)]
 struct SizedSource {
     key: &'static str,
@@ -156,6 +158,8 @@ struct SizedSource {
     panics: Rc<Cell<Option<Panics>>>,
     /// Whether every load stays pending.
     stalls: Rc<Cell<bool>>,
+    /// Whether `cached` panics.
+    cached_panics: Rc<Cell<bool>>,
 }
 
 /// Loads from index `from` on answer `size`, whatever they asked for.
@@ -183,6 +187,7 @@ impl SizedSource {
             short_from: Rc::new(Cell::new(None)),
             panics: Rc::new(Cell::new(None)),
             stalls: Rc::new(Cell::new(false)),
+            cached_panics: Rc::new(Cell::new(false)),
         }
     }
 }
@@ -230,6 +235,11 @@ impl ImageProvider for SizedSource {
             pixels,
             source_size: self.source,
         })))
+    }
+
+    fn cached(&self, _services: &ImageServices, _request: &ImageRequest) -> Option<DecodedImage> {
+        assert!(!self.cached_panics.get(), "the provider's cache fails");
+        None
     }
 
     fn cache_key(&self) -> Option<ImageCacheKey> {
@@ -683,7 +693,7 @@ fn an_image_under_intrinsic_height_loads_once_more_when_its_source_size_lands() 
 }
 
 /// A first load stays in flight while its box changes, frame after frame, within the step it
-/// asked for: one load starts and no layout cancels it (ADR-0422 §5).
+/// asked for or past it: one load starts and no layout cancels it (ADR-0422 §5).
 ///
 /// Red-check: start a first load again in `Resolution::due` unless the one in flight asked for
 /// the same `DisplaySize` (each frame starts a load).
@@ -695,14 +705,14 @@ fn a_first_load_in_flight_is_kept_while_its_box_changes() {
     let mut t = Tester::mount_in(boxed(50.0, Image::new(source.clone())), window(2.0));
     t.pump();
     assert_eq!(asked.loads(), [(100, 75)]);
-    for side in [49.0, 48.0, 47.0, 50.0, 46.0, 45.0] {
+    for side in [49.0, 48.0, 47.0, 50.0, 46.0, 45.0, 150.0, 40.0] {
         t.replace_root(boxed(side, Image::new(source.clone())));
         t.pump();
     }
     assert_eq!(
         asked.loads(),
         [(100, 75)],
-        "every box from 45 to 50 draws within the step asked"
+        "neither a box within the step asked nor one of 150, past it, asks again"
     );
     assert_eq!(shown(&mut t).pixels, None, "premise: the load is in flight");
     t.finish();
@@ -755,8 +765,8 @@ fn a_provider_that_panics_is_not_asked_again() {
 /// the image asks for the size it draws at a ratio of one, once, and rebuilds under the same
 /// ratio ask nothing more.
 ///
-/// Red-check: take the ratio as `MediaQuery` gives it in `ImageResolver::apply` and
-/// `Core::ratio` (zero asks for one pixel, NaN for the source).
+/// Red-check: store the ratio as `MediaQuery` gives it in `ImageResolver::apply`, the one place
+/// that reads it as one (zero asks for one pixel, NaN for the whole source).
 #[test]
 fn a_device_pixel_ratio_that_is_not_finite_and_positive_reads_as_one() {
     for ratio in [0.0, f64::NAN, -2.0, f64::INFINITY] {
@@ -881,4 +891,191 @@ fn without_a_post_frame_queue_an_image_loads_its_whole_source_as_it_mounts() {
     owner.schedule_build_for(root, 0, RebuildReason::InitialMount);
     owner.build_scope(&mut tree);
     assert_eq!(asked.loads(), [SOURCE]);
+}
+
+/// `image` laid out at exactly `width` by `height` logical pixels, filling it.
+fn filled(width: f64, height: f64, image: Image) -> Constrain {
+    Constrain::tight(Size::new(width, height)).child(image.fit(BoxFit::Fill))
+}
+
+/// A `Fill` box that grows wider and shorter than the pixels shown asks once for the width it
+/// needs and the height it holds, and shows that answer: at 50 by 50 it holds 100 by 107, and at
+/// 100 by 25 it needs 200 by 54, wider and shorter than the pixels shown. Both a
+/// provider that answers exactly what it is asked and the memory image through the runtime's
+/// cache load once more and no more, frame after frame.
+///
+/// Red-check: ask for the layout's need alone in `Resolution::due` and `DisplaySize::request` (the
+/// answer of 200 by 54 does not cover the 107 rows shown and is not shown; with the dropped
+/// answer also left unrecorded in `Resolution::publish`, each frame asks again).
+#[test]
+fn a_fill_box_grown_wider_and_shorter_loads_once_and_shows_both_axes() {
+    let source = SizedSource::new("fill", SOURCE);
+    let asked = Rc::clone(&source.asked);
+    grow_fill_wider_and_shorter("answered as asked", || Image::new(source.clone()), &asked);
+
+    let memory = CountedMemory {
+        inner: MemoryImage::new(png(SOURCE.0, SOURCE.1)),
+        asked: Rc::default(),
+    };
+    let asked = Rc::clone(&memory.asked);
+    grow_fill_wider_and_shorter("through the cache", || Image::new(memory.clone()), &asked);
+}
+
+/// Mounts `image` filling 50 by 50, then 100 by 25 for several frames, and checks that `asked`
+/// saw one load for each.
+fn grow_fill_wider_and_shorter(case: &str, image: impl Fn() -> Image, asked: &Asked) {
+    let mut t = Tester::mount_in(filled(50.0, 50.0, image()), window(2.0));
+    t.settle();
+    assert_eq!(asked.loads(), [(100, 107)], "{case}: premise");
+
+    t.replace_root(filled(100.0, 25.0, image()));
+    t.settle();
+    for _ in 0..3 {
+        t.replace_root(filled(100.0, 25.0, image()));
+        t.pump();
+    }
+    t.settle();
+    assert_eq!(
+        asked.loads(),
+        [(100, 107), (200, 107)],
+        "{case}: one load, for the width needed and the height held"
+    );
+    assert_eq!(shown(&mut t).pixels, Some((200, 107)), "{case}");
+    t.finish();
+}
+
+/// Upgrades that fail at sizes neither of which covers the other are each asked once: a `Fill`
+/// image of 50 by 50 holding 100 by 107 grows to 150 by 50 (it asks 337 by 107) and to 50 by 150
+/// (100 by 300) in turn, and each failure is kept beside the other.
+///
+/// Red-check: keep only the last refused size in `Refused::record` (each turn asks again).
+#[test]
+fn failures_at_sizes_that_do_not_cover_each_other_are_each_asked_once() {
+    let source = SizedSource::new("alternating", SOURCE);
+    source.fails_from.set(1);
+    let asked = Rc::clone(&source.asked);
+    let image = || Image::new(source.clone());
+    let mut t = Tester::mount_in(filled(50.0, 50.0, image()), window(2.0));
+    t.settle();
+    for _ in 0..3 {
+        t.replace_root(filled(150.0, 50.0, image()));
+        t.settle();
+        t.replace_root(filled(50.0, 150.0, image()));
+        t.settle();
+    }
+    assert_eq!(asked.loads(), [(100, 107), (337, 107), (100, 300)]);
+    assert_eq!(
+        shown(&mut t).pixels,
+        Some((100, 107)),
+        "the pixels held stay"
+    );
+    t.finish();
+}
+
+/// A provider whose `cached` panics as its key changes has the panic raised from the update and
+/// loads nothing of that source afterwards (ADR-0422 §5). A tree whose update is not contained
+/// keeps the state the panic left: a bare `BuildOwner` with a post-frame queue that refuses
+/// every check, where the build after a placement change loads in its place.
+///
+/// Red-check: leave the caught panic unrecorded in `Core::start` (the build after the placement
+/// change loads the whole source).
+#[test]
+fn a_provider_whose_cached_panics_loads_nothing_of_that_source() {
+    let scheduler = UpdateScheduler::new();
+    let frame = OwnerFrame::try_new(&scheduler).expect("the scheduler has no live owner frame");
+    let mut owner = BuildOwner::new();
+    owner.set_async_driver(frame.async_driver());
+    owner.set_post_frame_handle(PostFrameHandle::new(&UpdateScheduler::new()));
+    let first = SizedSource::new("before", SOURCE);
+    let mut tree = ElementTree::new();
+    let root = tree.mount_root(&Image::new(first).boxed(), &mut owner.element_owner_mut());
+    owner.schedule_build_for(root, 0, RebuildReason::InitialMount);
+    owner.build_scope(&mut tree);
+
+    let source = SizedSource::new("cache fails", SOURCE);
+    source.cached_panics.set(true);
+    let asked = Rc::clone(&source.asked);
+    let raised = catch(|| {
+        tree.update(
+            root,
+            &Image::new(source.clone()),
+            &mut owner.element_owner_mut(),
+        );
+    })
+    .expect_err("the provider's panic is raised");
+    assert!(
+        raised
+            .text()
+            .is_some_and(|text| text.contains("cache fails")),
+        "raised {raised:?}"
+    );
+    for fit in [BoxFit::Cover, BoxFit::Fill, BoxFit::Contain] {
+        tree.update(
+            root,
+            &Image::new(source.clone()).fit(fit),
+            &mut owner.element_owner_mut(),
+        );
+        owner.schedule_build_for(root, 0, RebuildReason::InitialMount);
+        owner.build_scope(&mut tree);
+    }
+    assert_eq!(asked.loads(), [], "nothing of the source is loaded");
+}
+
+/// A provider that records, at each load, whether the render tree was free: a load started inside
+/// a layout finds it checked out.
+#[derive(Debug, Clone)]
+struct TreeFreeAtLoad {
+    inner: SizedSource,
+    pipeline: PipelineCell,
+    free: Rc<RefCell<Vec<bool>>>,
+}
+
+impl ImageProvider for TreeFreeAtLoad {
+    fn resolve(&self) -> Result<PixelImage, ImageProviderError> {
+        self.inner.resolve()
+    }
+
+    fn resolve_async(&self, services: &ImageServices, request: &ImageRequest) -> Answer {
+        self.free.borrow_mut().push(self.pipeline.is_free());
+        self.inner.resolve_async(services, request)
+    }
+
+    fn cache_key(&self) -> Option<ImageCacheKey> {
+        self.inner.cache_key()
+    }
+}
+
+/// Where the post-frame queue refuses the check a layout registers, the whole source loads at
+/// the next build and not inside the layout that asked: a provider's code does not run in
+/// `perform_layout`. The harness's build owner is given a queue that refuses every
+/// registration, as a retired UI runtime's does, before the image mounts.
+///
+/// Red-check: load the whole source at once in `Core::register_check` when the queue refuses
+/// (the load runs inside the layout, with the render tree checked out).
+#[test]
+fn a_refused_check_loads_the_whole_source_at_the_next_build_not_in_layout() {
+    let mut harness = crate::common::harness::mount(Constrain::tight(Size::new(50.0, 50.0)));
+    harness.with_build_owner_mut(|owner| {
+        owner.set_post_frame_handle(PostFrameHandle::new(&UpdateScheduler::new()));
+    });
+    let source = TreeFreeAtLoad {
+        inner: SizedSource::new("refused", SOURCE),
+        pipeline: harness.pipeline_owner(),
+        free: Rc::default(),
+    };
+    let asked = Rc::clone(&source.inner.asked);
+    harness.swap_root(boxed(50.0, Image::new(source.clone())));
+    assert_eq!(
+        asked.loads(),
+        [],
+        "the layout's refused check loads nothing in the layout"
+    );
+
+    harness.swap_root(boxed(50.0, Image::new(source.clone())));
+    assert_eq!(
+        asked.loads(),
+        [SOURCE],
+        "the next build loads the whole source"
+    );
+    assert_eq!(*source.free.borrow(), [true], "outside the layout");
 }
