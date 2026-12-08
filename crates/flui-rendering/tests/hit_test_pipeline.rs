@@ -57,6 +57,301 @@ pub(crate) fn padding_child_hits_leaf_first_at_laid_out_offset() {
 }
 
 // ============================================================================
+// 1b. A walk from a subtree's root, in that root's local coordinates
+// ============================================================================
+
+pub(crate) fn a_subtree_walk_hits_in_its_roots_local_coordinates() {
+    use flui_interaction::{events::PointerKind, pointer::HitTestResult};
+
+    let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
+    let padding_id = owner.insert(Box::new(RenderPadding::all(30.0)) as BoxedRenderObject);
+    let child_id = owner
+        .insert_child_render_object(padding_id, Box::new(RenderColoredBox::red(40.0, 40.0)))
+        .expect("child insert");
+    let mut owner = laid_out(owner, padding_id);
+    let from = |owner: &PipelineOwner, root, x, y| {
+        let mut result = HitTestResult::new();
+        let hit = owner.hit_test_from(root, Offset::new(x, y), PointerKind::Mouse, &mut result);
+        let path: Vec<_> = result.path().iter().map(|entry| entry.target).collect();
+        assert_eq!(
+            hit,
+            !path.is_empty(),
+            "the answer names whether the path holds a hit"
+        );
+        path
+    };
+
+    // (10,10) is inside the child at its own origin, and in the padding's
+    // border seen from the tree's root.
+    assert_eq!(from(&owner, child_id, 10.0, 10.0), vec![child_id]);
+    assert_eq!(
+        hits(&owner, 10.0, 10.0),
+        Vec::<flui_foundation::RenderId>::new()
+    );
+    // (50,50) is past the child's 40x40 in its own coordinates, though the
+    // tree's root has the child there.
+    assert_eq!(
+        from(&owner, child_id, 50.0, 50.0),
+        Vec::<flui_foundation::RenderId>::new()
+    );
+    assert_eq!(hits(&owner, 50.0, 50.0), vec![child_id, padding_id]);
+    // The walk from the tree's root is `hit_test`.
+    assert_eq!(
+        from(&owner, padding_id, 50.0, 50.0),
+        hits(&owner, 50.0, 50.0)
+    );
+
+    // A root no longer in the tree hits nothing.
+    owner.remove_render_object(child_id);
+    assert_eq!(
+        from(&owner, child_id, 10.0, 10.0),
+        Vec::<flui_foundation::RenderId>::new()
+    );
+
+    // `root`'s own hit-test transform applies: under scale(2,2) about its top
+    // left, (70,70) is the leaf's (35,35), though (70,70) is past the leaf's
+    // 40x40 untransformed. An expanded area inside the subtree resolves there:
+    // (35,45) is 5 px left of the 20x20 leaf at (40,40), within its 10 px slop.
+    let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
+    let outer = owner.insert(
+        Box::new(PlacedParent(vec![Offset::new(30.0, 30.0), Offset::ZERO])) as BoxedRenderObject,
+    );
+    let scaled = owner
+        .insert_child_render_object(
+            outer,
+            Box::new(
+                RenderTransform::scale(2.0, 2.0).with_alignment(flui_painting::Alignment::TOP_LEFT),
+            ),
+        )
+        .expect("transform insert");
+    let scaled_leaf = owner
+        .insert_child_render_object(scaled, Box::new(RenderColoredBox::red(40.0, 40.0)))
+        .expect("scaled leaf insert");
+    let inner = owner
+        .insert_child_render_object(outer, Box::new(PlacedParent(vec![Offset::new(40.0, 40.0)])))
+        .expect("inner insert");
+    let slop = owner
+        .insert_child_render_object(
+            inner,
+            Box::new(flui_objects::RenderHitSlop::new(
+                flui_foundation::geometry::EdgeInsets::all(10.0),
+                0.0,
+            )),
+        )
+        .expect("slop insert");
+    let slop_leaf = owner
+        .insert_child_render_object(slop, Box::new(RenderColoredBox::red(20.0, 20.0)))
+        .expect("slop leaf insert");
+    let owner = laid_out(owner, outer);
+    assert_eq!(
+        from(&owner, scaled, 70.0, 70.0),
+        vec![scaled_leaf, scaled],
+        "the root's transform maps the position into its child"
+    );
+    assert_eq!(
+        from(&owner, scaled, 90.0, 90.0),
+        Vec::<flui_foundation::RenderId>::new(),
+        "(90,90) is the leaf's (45,45), past its 40x40"
+    );
+    assert_eq!(
+        from(&owner, inner, 35.0, 45.0).first(),
+        Some(&slop_leaf),
+        "the slop inside the subtree takes the position"
+    );
+    assert_eq!(
+        from(&owner, inner, 25.0, 45.0),
+        Vec::<flui_foundation::RenderId>::new(),
+        "15 px left of the leaf is past its slop"
+    );
+}
+
+/// A root the window does not show hits nothing from its own walk: one its
+/// parent's last layout did not place, and a sliver, whose positions are not
+/// a box's local coordinates.
+pub(crate) fn a_subtree_walk_from_an_unreached_root_hits_nothing() {
+    use flui_interaction::{events::PointerKind, pointer::HitTestResult};
+
+    let from = |owner: &PipelineOwner, root, x, y| {
+        let mut result = HitTestResult::new();
+        let hit = owner.hit_test_from(root, Offset::new(x, y), PointerKind::Mouse, &mut result);
+        assert_eq!(hit, !result.path().is_empty());
+        result.path().len()
+    };
+
+    // Both leaves laid out and placed, then the parent's next layout places
+    // only the first.
+    let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
+    let parent = owner.insert(
+        Box::new(PlacedParent(vec![Offset::ZERO, Offset::new(50.0, 0.0)])) as BoxedRenderObject,
+    );
+    let placed = owner
+        .insert_child_render_object(parent, Box::new(RenderColoredBox::red(40.0, 40.0)))
+        .expect("first leaf insert");
+    let dropped = owner
+        .insert_child_render_object(parent, Box::new(RenderColoredBox::red(40.0, 40.0)))
+        .expect("second leaf insert");
+    let mut owner = laid_out(owner, parent);
+    assert_eq!(from(&owner, dropped, 10.0, 10.0), 1, "a placed leaf hits");
+    let _impact = owner
+        .update_render_object::<PlacedParent>(parent, |parent| {
+            parent.0.truncate(1);
+            flui_rendering::RenderUpdateImpact::LAYOUT
+        })
+        .expect("the parent is a PlacedParent");
+    owner.layout_pass().run_layout().expect("layout succeeds");
+    assert_eq!(from(&owner, placed, 10.0, 10.0), 1, "the placed leaf hits");
+    assert_eq!(
+        from(&owner, dropped, 10.0, 10.0),
+        0,
+        "a leaf the last layout did not place hits nothing"
+    );
+
+    // A sliver under a viewport.
+    let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
+    let viewport = owner.insert(Box::new(flui_objects::RenderViewport::with_offset(
+        flui_rendering::constraints::AxisDirection::TopToBottom,
+        flui_rendering::constraints::AxisDirection::LeftToRight,
+        flui_rendering::view::ScrollPosition::fixed(0.0),
+    )) as BoxedRenderObject);
+    let sliver = owner
+        .insert_sliver_child_render_object(
+            viewport,
+            Box::new(flui_objects::RenderSliverToBoxAdapter::new())
+                as crate::common::BoxedSliverObject,
+        )
+        .expect("sliver insert");
+    owner
+        .insert_child_render_object(sliver, Box::new(RenderColoredBox::red(40.0, 40.0)))
+        .expect("adapted box insert");
+    let owner = laid_out(owner, viewport);
+    assert!(from(&owner, viewport, 10.0, 10.0) > 0, "the viewport hits");
+    assert_eq!(
+        from(&owner, sliver, 10.0, 10.0),
+        0,
+        "a sliver root hits nothing"
+    );
+}
+
+/// A root under a follower the last composite hid hits nothing from its own
+/// walk, as the window's walk finds nothing under it; a follower shown (its
+/// leader stands, or it shows when unlinked) is walked.
+pub(crate) fn a_subtree_walk_from_under_a_hidden_follower_hits_nothing() {
+    use flui_interaction::{events::PointerKind, pointer::HitTestResult};
+    use flui_objects::{RenderFollowerLayer, RenderRepaintBoundary};
+    use flui_rendering::testing::{box_node, tree};
+
+    for (shown, hit) in [(true, true), (false, false)] {
+        let link = flui_layer::LayerLink::new();
+        let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
+        let (root, registry) = tree::mount(
+            &mut owner,
+            box_node(RenderRepaintBoundary::new()).child(
+                box_node(RenderFlex::row()).child(
+                    box_node(RenderFollowerLayer::new(link).with_show_when_unlinked(shown))
+                        .label("follower")
+                        .child(
+                            box_node(RenderPadding::all(5.0))
+                                .child(box_node(RenderColoredBox::red(20.0, 20.0)).label("under")),
+                        ),
+                ),
+            ),
+        );
+        owner.set_root_id(Some(root));
+        owner.set_root_constraints(Some(flui_rendering::constraints::BoxConstraints::tight(
+            flui_foundation::geometry::Size::new(200.0, 200.0),
+        )));
+        SceneHost::new()
+            .run_frame(&mut owner)
+            .expect("frame")
+            .expect("the frame produces a patch");
+        let under = registry.get("under").expect("labelled");
+        let follower = registry.get("follower").expect("labelled");
+        let from = |root, x, y| {
+            let mut result = HitTestResult::new();
+            owner.hit_test_from(root, Offset::new(x, y), PointerKind::Mouse, &mut result);
+            result.path().len()
+        };
+        assert_eq!(
+            from(under, 10.0, 10.0) > 0,
+            hit,
+            "shown {shown}: a leaf under the follower"
+        );
+        assert_eq!(
+            from(follower, 10.0, 10.0) > 0,
+            hit,
+            "shown {shown}: the follower itself"
+        );
+    }
+}
+
+/// What an ancestor does to the window's walk decides a subtree root's own
+/// walk only where the window does not show the subtree: under an `Offstage`
+/// ancestor, which places its child but paints it nowhere, the root hits
+/// nothing; under `IgnorePointer` or `AbsorbPointer`, which decline the
+/// window's walk but leave the subtree drawn, the root's walk still hits.
+pub(crate) fn a_subtree_walk_hits_nothing_only_where_the_window_does_not_show_it() {
+    use flui_interaction::{events::PointerKind, pointer::HitTestResult};
+    use flui_objects::{
+        RenderAbsorbPointer, RenderIgnorePointer, RenderOffstage, RenderRepaintBoundary,
+    };
+    use flui_rendering::testing::{TreeNode, box_node, tree};
+
+    fn walks(policy: TreeNode) -> (usize, usize) {
+        let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
+        let (root, registry) = tree::mount(
+            &mut owner,
+            box_node(RenderRepaintBoundary::new()).child(
+                box_node(RenderFlex::row()).child(
+                    policy.child(
+                        box_node(RenderPadding::all(5.0))
+                            .child(box_node(RenderColoredBox::red(20.0, 20.0)).label("under")),
+                    ),
+                ),
+            ),
+        );
+        owner.set_root_id(Some(root));
+        owner.set_root_constraints(Some(flui_rendering::constraints::BoxConstraints::tight(
+            flui_foundation::geometry::Size::new(200.0, 200.0),
+        )));
+        SceneHost::new()
+            .run_frame(&mut owner)
+            .expect("frame")
+            .expect("the frame produces a patch");
+        let under = registry.get("under").expect("labelled");
+        let mut result = HitTestResult::new();
+        owner.hit_test_from(
+            under,
+            Offset::new(10.0, 10.0),
+            PointerKind::Mouse,
+            &mut result,
+        );
+        let window = hits(&owner, 15.0, 15.0)
+            .into_iter()
+            .filter(|&id| id == under)
+            .count();
+        (window, result.path().len())
+    }
+
+    for (name, policy, window, subtree) in [
+        ("onstage", box_node(RenderOffstage::new(false)), 1, 1),
+        ("offstage", box_node(RenderOffstage::new(true)), 0, 0),
+        ("ignoring", box_node(RenderIgnorePointer::new(true)), 0, 1),
+        ("absorbing", box_node(RenderAbsorbPointer::new(true)), 0, 1),
+    ] {
+        let (window_hits, subtree_hits) = walks(policy);
+        assert_eq!(
+            window_hits, window,
+            "{name}: the window's walk reaches the leaf"
+        );
+        assert_eq!(
+            subtree_hits > 0,
+            subtree > 0,
+            "{name}: the walk from the leaf hits"
+        );
+    }
+}
+
+// ============================================================================
 // 2. Variadic children hit at RenderState offsets (no parent-side Vec)
 // ============================================================================
 

@@ -35,6 +35,8 @@
 
 import package::blend_math::{hard_light, lum, clip_color, set_lum, sat, set_sat};
 
+override clamp_plus: bool = true;
+
 struct BlendUniforms {
     // Device-space pixel rectangle for the foreground layer: [x, y, w, h].
     // offset 0, size 16.
@@ -120,7 +122,12 @@ fn porter_duff(mode: u32, s: vec4<f32>, d: vec4<f32>) -> vec4<f32> {
         case 24u: { return s*d.a + d*(1.0-s.a); }
         case 25u: { return d*s.a + s*(1.0-d.a); }
         case 26u: { return s*(1.0-d.a) + d*(1.0-s.a); }
-        case 27u: { return min(s+d, vec4<f32>(1.0)); }
+        case 27u: {
+            if clamp_plus {
+                return min(s + d, vec4<f32>(1.0));
+            }
+            return vec4<f32>(s.rgb + d.rgb, min(s.a + d.a, 1.0));
+        }
         case 28u: { return s*d; }
         default: { return d; }
     }

@@ -184,12 +184,12 @@ impl flui_interaction::pointer::PointerTargetHandler for ClaimsLeftHalf {
 /// A press probe asks each target's own handler about a Down, in the
 /// target's own space, outside the UI runtime's scope (a platform asks
 /// between owner turns): a closure registered as a handler only observes and
-/// claims nothing, an unregistered target claims nothing, and off the lane's
-/// owner thread the probe refuses instead of answering.
+/// claims nothing, an unregistered target claims nothing, and once the lane
+/// is gone the probe refuses instead of answering.
 ///
 /// Fails with the Down left in the root's space for a transformed entry, with
-/// the probe requiring the runtime's scope, and with an off-thread question
-/// answered as "nothing claims it".
+/// the probe requiring the runtime's scope, and with a question after the
+/// lane is dropped answered as "nothing claims it".
 #[test]
 fn a_press_probe_asks_each_targets_own_handler() {
     use flui_foundation::geometry::{Matrix4, Offset};
@@ -227,15 +227,177 @@ fn a_press_probe_asks_each_targets_own_handler() {
     );
     assert!(!claims(&hit_entry(gone), 10.0), "an unregistered target");
 
-    let elsewhere = std::thread::spawn(move || {
-        probe.claims_press_on(&hit_entry(left_half), Offset::new(10.0, 10.0), touch)
-    })
-    .join()
-    .expect("the probe does not panic off its thread");
+    drop(lane);
     assert_eq!(
-        elsewhere,
-        Err(InteractionDispatchError::WrongThread),
-        "off the owner thread the probe refuses"
+        probe.claims_press_on(&hit_entry(left_half), Offset::new(10.0, 10.0), touch),
+        Err(InteractionDispatchError::OwnerGone),
+        "once its lane is gone the probe refuses"
+    );
+}
+
+/// A probe answers only for targets its own lane minted: target ids are
+/// minted per lane, so lane B holds a target with lane A's first target id,
+/// and B's probe asked about A's target refuses instead of consulting it.
+///
+/// Fails when the probe compares ids without the lane's identity, which makes
+/// it answer with lane B's own claiming handler.
+#[test]
+fn a_press_probe_refuses_a_target_of_another_lane() {
+    use flui_foundation::geometry::Offset;
+    use flui_interaction::events::PointerKind;
+
+    let lane_a = InteractionLane::try_new().expect("lane a");
+    let lane_b = InteractionLane::try_new().expect("lane b");
+    let handle_a = lane_a.dispatch_handle();
+    let handle_b = lane_b.dispatch_handle();
+    let target_a = lane_a.enter(|| {
+        handle_a
+            .register_pointer_handler(ClaimsLeftHalf)
+            .expect("a")
+    });
+    let target_b = lane_b.enter(|| {
+        handle_b
+            .register_pointer_handler(ClaimsLeftHalf)
+            .expect("b")
+    });
+    let (probe_a, probe_b) = (handle_a.press_probe(), handle_b.press_probe());
+    let at = Offset::new(10.0, 10.0);
+    let touch = PointerKind::Touch;
+
+    assert_eq!(
+        probe_a.claims_press_on(&hit_entry(target_a), at, touch),
+        Ok(true),
+        "the owning lane's own handler claims the press"
+    );
+    assert_eq!(
+        probe_b.claims_press_on(&hit_entry(target_b), at, touch),
+        Ok(true),
+        "so does the other lane's"
+    );
+    assert_eq!(
+        probe_b.claims_press_on(&hit_entry(target_a), at, touch),
+        Ok(false),
+        "a target another lane registered is not consulted"
+    );
+    assert_eq!(
+        probe_a.claims_press_on(&hit_entry(target_b), at, touch),
+        Ok(false),
+        "in either direction"
+    );
+}
+
+/// Counts its own drops.
+struct DropFlag(std::rc::Rc<std::cell::Cell<bool>>);
+
+impl Drop for DropFlag {
+    fn drop(&mut self) {
+        self.0.set(true);
+    }
+}
+
+/// Withdrawing a presentation's dispatch owner through the physical lane
+/// hands back its custody, which holds the owner's captured handlers until it
+/// retires; closing through the lane retires them at once.
+///
+/// Fails when the withdrawal hands back nothing: the handlers then stay on
+/// the lane, undropped, after the owner closed.
+#[test]
+fn withdrawing_a_dispatch_owner_in_its_lane_hands_back_its_captures() {
+    use flui_interaction::__runtime::{
+        CloseMode, close_dispatch_in, presentation_dispatch, retire_dispatch, withdraw_dispatch_in,
+    };
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    let lane = InteractionLane::try_new().expect("lane");
+    let owner = presentation_dispatch(&lane.dispatch_handle());
+    let register = |flag: &Rc<Cell<bool>>| {
+        let capture = DropFlag(Rc::clone(flag));
+        lane.enter(|| {
+            owner
+                .register_pointer(move |_| {
+                    let _ = &capture;
+                })
+                .expect("target")
+        });
+    };
+
+    let withdrawn = Rc::new(Cell::new(false));
+    register(&withdrawn);
+    let custody = withdraw_dispatch_in(&lane, &owner, CloseMode::Ordinary)
+        .expect("a presentation's owner hands back its custody");
+    assert!(!withdrawn.get(), "the custody holds the capture");
+    retire_dispatch(custody, CloseMode::Ordinary);
+    assert!(withdrawn.get(), "retiring the custody drops the capture");
+
+    let closed = Rc::new(Cell::new(false));
+    let second = presentation_dispatch(&lane.dispatch_handle());
+    let capture = DropFlag(Rc::clone(&closed));
+    lane.enter(|| {
+        second
+            .register_pointer(move |_| {
+                let _ = &capture;
+            })
+            .expect("target")
+    });
+    close_dispatch_in(&lane, &second, CloseMode::Ordinary);
+    assert!(closed.get(), "closing through the lane drops the capture");
+}
+
+/// Asks its probe about its target from its `Drop`, which runs while the
+/// lane that holds it is being dropped, and records the answer.
+struct AsksOnDrop {
+    probe: flui_interaction::pointer::PressProbe,
+    target: std::rc::Rc<std::cell::Cell<Option<PointerTarget>>>,
+    answer: std::rc::Rc<std::cell::RefCell<Option<Result<bool, InteractionDispatchError>>>>,
+}
+
+impl Drop for AsksOnDrop {
+    fn drop(&mut self) {
+        let target = self.target.get().expect("the target was registered");
+        let answer = self.probe.claims_press_on(
+            &hit_entry(target),
+            flui_foundation::geometry::Offset::new(10.0, 10.0),
+            flui_interaction::events::PointerKind::Touch,
+        );
+        *self.answer.borrow_mut() = Some(answer);
+    }
+}
+
+/// A probe asked while its lane is being dropped, from the `Drop` of a value
+/// a handler on that lane captured, refuses: the lane's storage is still
+/// allocated, but its drop has begun and no target can answer any more.
+///
+/// Fails with the probe resolving the lane while its storage is alive and
+/// answering from the emptied target table that nothing claims the press.
+#[test]
+fn a_press_probe_asked_during_its_lanes_drop_refuses() {
+    use std::cell::{Cell, RefCell};
+    use std::rc::Rc;
+
+    let lane = InteractionLane::try_new().expect("lane");
+    let handle = lane.dispatch_handle();
+    let target = Rc::new(Cell::new(None));
+    let answer = Rc::new(RefCell::new(None));
+    let asks = AsksOnDrop {
+        probe: handle.press_probe(),
+        target: Rc::clone(&target),
+        answer: Rc::clone(&answer),
+    };
+    let registered = lane.enter(|| {
+        handle
+            .register_pointer(move |_| {
+                let _ = &asks;
+            })
+            .expect("target")
+    });
+    target.set(Some(registered));
+
+    drop(lane);
+    assert_eq!(
+        answer.borrow_mut().take(),
+        Some(Err(InteractionDispatchError::OwnerGone)),
+        "a probe asked during its lane's drop refuses"
     );
 }
 
@@ -2248,8 +2410,8 @@ fn velocity_for_hardware_trace(producer: HardwareVelocityProducer, flush_each: b
         ids::PointerId,
         pointer::{HitTestResult, PointerDispatch},
     };
-    use std::{cell::RefCell, rc::Rc, sync::Arc};
-    let binding = GestureBinding::with_clock(Arc::new(ManualClock::new()));
+    use std::{cell::RefCell, rc::Rc};
+    let binding = GestureBinding::with_clock(Rc::new(ManualClock::new()));
     let velocities = Rc::new(RefCell::new(Vec::new()));
     let log = Rc::clone(&velocities);
     struct DragClient(Rc<RefCell<Vec<f64>>>);
@@ -4773,7 +4935,11 @@ assert_not_impl_any!(InteractionLane: Send, Sync);
 assert_not_impl_any!(HitMetadata: Send, Sync);
 assert_not_impl_any!(HitTestEntry: Send, Sync);
 assert_not_impl_any!(flui_interaction::pointer::HitTestResult: Send, Sync);
-assert_impl_all!(InteractionDispatchHandle: Clone, Send, Sync);
+assert_impl_all!(InteractionDispatchHandle: Clone);
+// A capability that resolves its lane holds it by `Weak`: it cannot leave the
+// owner thread, so no run-time thread check stands behind it.
+assert_not_impl_any!(InteractionDispatchHandle: Send, Sync);
+assert_not_impl_any!(flui_interaction::pointer::PressProbe: Send, Sync);
 assert_impl_all!(PointerTarget: Copy, Send, Sync);
 assert_impl_all!(MouseRegionTarget: Copy, Send, Sync);
 assert_impl_all!(ResolvedRouteToken: Copy, Send, Sync);
@@ -4787,8 +4953,8 @@ fn lane_capability_matrix() {
             super::lane_retirement::activation_restores_exact_owner,
         ),
         (
-            "lane_mints_a_send_safe_least_privilege_handle",
-            lane_mints_a_send_safe_least_privilege_handle,
+            "lane_mints_a_least_privilege_handle",
+            lane_mints_a_least_privilege_handle,
         ),
         (
             "ui_runtime_recreation_rejects_every_old_capability",
@@ -4803,7 +4969,7 @@ fn lane_capability_matrix() {
     }
 }
 
-fn lane_mints_a_send_safe_least_privilege_handle() {
+fn lane_mints_a_least_privilege_handle() {
     let lane = InteractionLane::try_new().expect("lane identity should be available");
     let handle = lane.dispatch_handle();
     assert_eq!(format!("{handle:?}"), "InteractionDispatchHandle { .. }");

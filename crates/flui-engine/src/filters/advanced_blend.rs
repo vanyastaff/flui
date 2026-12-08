@@ -35,8 +35,8 @@ mod pipeline;
 ///
 /// The `foreground` texture holds the layer's content pre-rendered into an
 /// offscreen target (premultiplied RGBA).  Ownership is transferred in so the
-/// caller's `PooledTexture` RAII handle is not dropped until after the render
-/// pass that reads it completes.
+/// texture outlives the render pass that reads it; the composite hands it back
+/// with [`TexturePool::release`](crate::resources::texture_pool::TexturePool::release).
 pub(crate) struct AdvancedBlendOp {
     /// Pre-rendered foreground layer content (premultiplied RGBA).
     pub(crate) foreground: PooledTexture,
@@ -182,7 +182,8 @@ pub(crate) fn copy_backdrop_region(
 /// 2. Build the per-draw bind group (uniform + foreground + backdrop + sampler).
 /// 3. Issue one render pass over `op.device_bounds` with `LoadOp::Load` (preserving
 ///    existing surface content outside the blend region).
-/// 4. Pooled textures (foreground, backdrop copy) are returned to the pool on drop.
+/// 4. Pooled textures (foreground, backdrop copy) go back to the pool through
+///    `TexturePool::release`; one dropped instead is freed, not pooled.
 #[expect(
     clippy::too_many_arguments,
     reason = "device, encoder, pipeline and resources are independent borrows of the frame's GPU state that the caller holds as separate locals"
@@ -227,6 +228,7 @@ pub(crate) fn flush_advanced_layer(
             bounds = ?op.device_bounds,
             "Advanced blend: skipping off-screen layer"
         );
+        resources.layer_texture_pool_mut().release(op.foreground);
         return;
     };
 
@@ -326,8 +328,9 @@ pub(crate) fn flush_advanced_layer(
         // 6 vertices synthesised in the VS from @builtin(vertex_index) — no vertex buffer.
         render_pass.draw(0..6, 0..1);
     }
-    // Step 4: pooled textures (op.foreground, backdrop.texture) return to the
-    // pool on drop at end of this scope — no explicit action needed.
+    let pool = resources.layer_texture_pool_mut();
+    pool.release(op.foreground);
+    pool.release(backdrop.texture);
 }
 
 // ── Synthetic-op GPU gate ─────────────────────────────────────────────────────
@@ -698,35 +701,6 @@ mod synthetic_op_tests {
             wgpu::TextureUsages::COPY_SRC,
         );
 
-        // Acquire a pooled foreground texture.
-        let fg_pooled = pool.acquire(TARGET_W, TARGET_H, TEST_FORMAT);
-
-        // Copy staging → pooled.
-        {
-            let mut enc =
-                crate::frame::encoder::FrameEncoder::new(&device, Some("FG Upload Encoder"));
-            enc.copy_texture_to_texture(
-                wgpu::TexelCopyTextureInfo {
-                    texture: &fg_staging,
-                    mip_level: 0,
-                    origin: wgpu::Origin3d::ZERO,
-                    aspect: wgpu::TextureAspect::All,
-                },
-                wgpu::TexelCopyTextureInfo {
-                    texture: fg_pooled.texture(),
-                    mip_level: 0,
-                    origin: wgpu::Origin3d::ZERO,
-                    aspect: wgpu::TextureAspect::All,
-                },
-                wgpu::Extent3d {
-                    width: TARGET_W,
-                    height: TARGET_H,
-                    depth_or_array_layers: 1,
-                },
-            );
-            queue.submit(std::iter::once(enc.finish()));
-        }
-
         for (coverage, mask_binding) in [(None, &disabled_mask), (Some(128_u8), &half_mask)] {
             for mode in advanced_modes {
                 // Build a fresh split surface for each mode (flush_advanced_layer modifies it).
@@ -863,8 +837,7 @@ mod synthetic_op_tests {
             }
         }
 
-        // Drop fg_pooled after all modes — it was only used as the staging source.
-        drop(fg_pooled);
+        drop(fg_staging);
     }
 
     // ── Edge-case tests ───────────────────────────────────────────────────────

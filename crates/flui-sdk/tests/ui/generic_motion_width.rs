@@ -7,6 +7,6 @@ struct Generic<T: MotionValue + Lerp>(T);
 struct GenericArray<const N: usize>([f64; N]);
 
 #[derive(Clone, MotionValue)]
-struct Borrowed<'a>(f64, std::marker::PhantomData<&'a ()>);
+struct Borrowed<'a>(#[motion(fraction)] f64, std::marker::PhantomData<&'a ()>);
 
 fn main() {}

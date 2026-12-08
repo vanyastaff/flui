@@ -5,15 +5,22 @@
 //! Check ids are stable, for agents and CI reading `--json`:
 //! `project.declarations` (the graph's declarations read), `project.android-manifest`
 //! (the project's own Android manifest), `project.single-instance` (a Linux or
-//! Windows build that opens links or files keeps one instance) and
+//! Windows build that opens links or files keeps one instance),
+//! `project.windows-identity` (a project targeting Windows: what its MSIX
+//! package would be, refused as the build refuses it) and
 //! `project.manifest` (one per `--manifest` path, the path in the event's
 //! `path`).
 
 use std::path::{Path, PathBuf};
 
 use super::{Check, Fix, Status};
+use crate::BuildTarget;
 use crate::build::android_manifest;
+use crate::build::error::BuildError;
+use crate::build::msix::{self, DeclaredPackage};
+use crate::build::platform::Profile;
 use crate::commands::build::UnitSelection;
+use crate::config::Project;
 use crate::declarations::verify::{Manifest, ManifestKind, Missing};
 use crate::declarations::{Build, Declarations};
 
@@ -43,6 +50,7 @@ pub(super) fn project_checks(
     if project {
         checks.push(declarations_check(dir, domains));
         checks.push(one_instance_check(dir));
+        checks.extend(windows_identity_check(dir));
         if dir.join("platforms").join("android").is_dir() {
             checks.push(android_manifest_check(dir));
         }
@@ -170,6 +178,93 @@ fn one_instance_check(dir: &Path) -> Check {
             )),
         )
     }
+}
+
+/// What `flui build windows --release --msix` would make of the project in
+/// `dir`, for a project whose `[build] target_platforms` name Windows (in
+/// any case): the build's own identity and signing resolution
+/// ([`DeclaredPackage::try_new`]), each refusal a failure with the text the
+/// build prints. Two refusals are warnings: an unset certificate password
+/// (the build's environment may hold it) and, on a host other than Windows,
+/// a signing key (a Windows job signs the package). A missing
+/// `[signing.windows] publisher` is a warning too, since the package is
+/// then an unsigned test package.
+///
+/// The targets are read before the file is loaded whole, so a project that
+/// does not target Windows gets no check whatever else its `flui.toml`
+/// holds; a file that is not TOML, whose targets cannot be read, and a
+/// Windows project's file that does not load are failures. `None` for a
+/// project that does not target Windows.
+fn windows_identity_check(dir: &Path) -> Option<Check> {
+    const ID: &str = "project.windows-identity";
+    const TITLE: &str = "Windows package identity";
+    let failing =
+        |status: Status, detail: String| Check::failing(ID, SECTION, TITLE, status, detail, None);
+    let path = dir.join("flui.toml");
+    match crate::config::targets_windows(&path) {
+        Ok(false) => return None,
+        Ok(true) => {}
+        Err(error) => {
+            return Some(failing(
+                Status::Error,
+                format!(
+                    "flui.toml does not load, so its target platforms cannot be read: {}",
+                    crate::format_error_chain(&error)
+                ),
+            ));
+        }
+    }
+    let config = match crate::config::FluiConfig::load_from(&path) {
+        Ok(config) => config,
+        Err(error) => {
+            return Some(failing(
+                Status::Error,
+                format!(
+                    "flui.toml does not load: {}",
+                    crate::format_error_chain(&error)
+                ),
+            ));
+        }
+    };
+    let project = Project {
+        config,
+        dir: dir.to_path_buf(),
+    };
+    let declared = DeclaredPackage::try_new(
+        &project,
+        Profile::Release,
+        BuildTarget::Windows.target_triple(),
+        cfg!(windows),
+        &|name| std::env::var_os(name),
+    );
+    Some(match declared {
+        Ok(declared) if declared.identity().is_test_package() => Check::failing(
+            ID,
+            SECTION,
+            TITLE,
+            Status::Warn,
+            "flui.toml names no [signing.windows] publisher, so `flui build windows --msix` \
+             makes a test package, installed only with `Add-AppxPackage -AllowUnsigned`"
+                .to_owned(),
+            Some(Fix::manual(
+                "add `publisher = \"CN=…\"` under [signing.windows] in flui.toml: the subject of \
+                 the certificate that signs the package",
+            )),
+        ),
+        Ok(declared) => Check::ok(
+            ID,
+            SECTION,
+            TITLE,
+            format!(
+                "an MSIX package is published as {}",
+                declared.identity().publisher()
+            ),
+        ),
+        Err(refusal @ (msix::Error::PasswordUnset | msix::Error::SigningNeedsWindows)) => {
+            failing(Status::Warn, BuildError::from(refusal).to_string())
+        }
+        Err(refusal) => failing(Status::Error, BuildError::from(refusal).to_string()),
+    })
 }
 
 fn android_manifest_check(dir: &Path) -> Check {

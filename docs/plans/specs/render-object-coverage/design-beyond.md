@@ -71,7 +71,8 @@ single commit of a lazy sliver's shown answer, which W20 and W25 both join
 - **Shape** *(proposed, `crates/flui-widgets/src/observe/`)*. Both observers wrap their child
   in a leader of their own and hold a watch on it, taken in `create_state`:
   - `GeometryObserver::new(on_change, child)` reports `ObservedGeometry { size, origin }`:
-    the child's size and its top-left corner in the window, what the watch reports today. It
+    the child's size and its top-left corner in the window in logical pixels, the watch's origin
+    divided by the pipeline's device pixel ratio (the watch reads it in device pixels). It
     needs nothing below `flui-widgets`.
   - `VisibilityObserver::new(on_change, child)` reports `ObservedVisibility { fraction,
     visible_rect }` when the fraction crosses one of its thresholds: `.thresholds(..)`, a
@@ -90,9 +91,16 @@ single commit of a lazy sliver's shown answer, which W20 and W25 both join
 - **Delivery.** The watch's listener holds a `Weak` to the state's cell and reads the current
   `on_change` there, so a rebuilt observer calls what it was rebuilt with, and runs it through
   `flui_foundation::panic::commit`. The watch clears its queued mark before its listeners run,
-  so a callback that panics is contained and the next change is delivered. Dropping the watch
-  with the state ends delivery. An observer whose child does not move costs nothing per
-  frame.
+  so a callback that panics is contained and the next change is delivered; the panic stops
+  that frame's post-frame lane, and the deliveries queued after it run in the next frame,
+  which the lane asks for. A delivery reads the watch when it runs, so the observer keeps the
+  geometry it last reported and runs nothing when a delivery the panic put off finds that
+  geometry again (`crates/flui-widgets/ARCHITECTURE.md`, "An observer keeps the geometry it
+  last reported"). Dropping the watch with the state ends delivery. An observer whose
+  child does not move runs no callback in a frame; its leader is still a layer an
+  animation's composited-layer update in the same boundary copies, with a pass over every live
+  watch on each applied scene, a cost that grows with the observers ([gaps.md](../../../gaps.md),
+  "A composited-layer update copies every observer's leader in its boundary").
 - **The fraction.** The child's box is mapped through the chain's transform; the fraction is
   the area of that shape's bounding rectangle inside the clip, grown by the margin, over the
   bounding rectangle's area. Under a rotation it is therefore a bounding fraction, which the
@@ -100,8 +108,9 @@ single commit of a lazy sliver's shown answer, which W20 and W25 both join
   reports zero. Siblings painted over the child are not counted: the documentation says "not
   clipped away", never "seen".
 - **A hidden window.** A presentation that is minimised or hidden draws no frame, so no
-  scene is applied and the last report stands. The documentation says so and names what to
-  combine it with, the application's lifecycle state (`flui_scheduler::AppLifecycleState`).
+  scene is applied and the last report stands; the frame drawn when it shows again reports only
+  what changed meanwhile. The documentation says so and names what to combine it with, the
+  application's lifecycle state (`flui_scheduler::AppLifecycleState`).
 - **Feedback.** A callback that changes layout causes a frame, and the frame's scene a new
   comparison. An application whose callback converges settles; one that does not is a loop
   of its own making, one report per frame, never a spin inside a frame.
@@ -111,13 +120,27 @@ single commit of a lazy sliver's shown answer, which W20 and W25 both join
 - **Not included.** The rectangle in a named ancestor's space (an application subtracts two
   reports), throttling, dwell time ("half visible for a second") and occlusion: policy an
   application builds on the report.
-- **Pitfalls elsewhere (recollection).** Compose's `onGloballyPositioned` callbacks that set
-  state and loop; the `visibility_detector` package's 500 ms timer, which leaks into tests; a
-  fraction that ignores occlusion read as "seen".
+- **Pitfalls elsewhere.** Checked: Compose documents `onGloballyPositioned` as invoked "when
+  the global position of the content may have changed", at least once when the coordinates
+  are available (`OnGloballyPositionedModifier.kt`), so an application cannot read a call as
+  a change, and its newer `onLayoutRectChanged` modifier (`registerOnLayoutRectChanged` on a
+  node, `OnLayoutRectChangedModifier.kt`) takes a throttle and a debounce, 64 ms by default,
+  for high rates of change such as a scroll; FLUI reports a change alone. Flutter's
+  `SizeChangedLayoutNotifier` reports a size change from inside `performLayout` and skips the
+  first size, its comment says, so as not to loop as the `SizeObserver` before it did; FLUI
+  reports after paint, the first frame included, and a callback that writes causes one frame
+  per report. Flutter's
+  tracker records a `LayerLink` whose leader moves to another render object within a frame
+  (flutter/flutter#95974, #96959, seen as search results only), which the observer's
+  global-key move in `a_geometry_observer_reports_where_its_moved_or_shown_subtree_lands`
+  pins. Recollection, for the visibility observer: the `visibility_detector` package's 500 ms
+  timer, which leaks into tests; a fraction that ignores occlusion read as "seen".
 - **Alternative: read `presented_placement` after every frame and compare.** Ungated, and a
-  read per observer on every frame of every animation, with its own rules for a panic, a
-  disposed state and a rebuilt callback ([design.md](design.md), "A value a frame decided
-  reaches a widget on a change"). Rejected.
+  read per observer on each frame of an animation, about what the owner's pass costs each
+  watch on each applied scene; what differs is a registration per observer on every frame,
+  where the owner's pass queues a delivery only for a leader that changed
+  ([design.md](design.md), "A value a frame decided reaches a widget on a change").
+  Rejected.
 - **Alternative: a render proxy that records its size into a cell in layout,** like
   `LayoutConstraintsCell`. Cheap for size; it cannot see a position that changes without its
   own layout (a scroll). Rejected.

@@ -13,5 +13,5 @@ error: #[derive(MotionValue)] requires concrete field types; stable Rust cannot 
 error: #[derive(MotionValue)] requires a type without lifetime parameters: a vector's width cannot depend on one
   --> tests/ui/generic_motion_width.rs:10:17
    |
-10 | struct Borrowed<'a>(f64, std::marker::PhantomData<&'a ()>);
+10 | struct Borrowed<'a>(#[motion(fraction)] f64, std::marker::PhantomData<&'a ()>);
    |                 ^^

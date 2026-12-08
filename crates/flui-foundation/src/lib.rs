@@ -137,6 +137,7 @@
 // A library that prints owns a terminal it was never given; report through
 // `tracing` or a returned error instead.
 #![warn(clippy::print_stdout, clippy::print_stderr)]
+#![warn(clippy::disallowed_types)]
 #![warn(unreachable_pub)]
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
@@ -176,6 +177,7 @@ mod epoch;
 // builder-constructed type instead of positional constructor arguments.
 mod frame_stamp;
 mod gpu_frame_time;
+mod raster_counters;
 // A slot's typed generation, and the one generation bookkeeping (`GenSlots`)
 // under every packed generational key: fresh and recycled mints, the
 // release's peek (before user code) and commit (after the release's own
@@ -221,6 +223,9 @@ mod notifier;
 // re-exported from the root: reached as `flui_foundation::read_scope::…`.
 pub mod read_scope;
 
+// The lock for state two threads share (ADR-0323 §5).
+pub mod sync;
+
 // Typed self-description of the trees (ADR-0242); replaces `debug`'s string properties.
 pub mod inspect;
 
@@ -254,6 +259,7 @@ pub use notifier::{
     ChangeNotifier, Listenable, ListenerCallback, ListenerObserver, NotificationCallback, Notifier,
     NotifierCallback, RecoveryCallback, Subscription, ValueListenable, ValueNotifier,
 };
+pub use raster_counters::{GpuWork, RasterCounters};
 pub use rebuild_reason::{RebuildReason, RebuildReasons};
 pub use sequence::{
     AtomicIdMint, DragSessionId, FrameCallbackId, IdExhausted, IdMint, InputSequenceId, ListenerId,

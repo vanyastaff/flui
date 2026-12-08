@@ -78,8 +78,9 @@ pub enum FullReason {
 pub enum ResyncReason {
     /// The frame names a base the raster side does not hold.
     BaseMismatch,
-    /// The raster side dropped what it held (a device or surface reset, a
-    /// raster panic).
+    /// The raster side or the screen dropped what it held: a device or surface
+    /// reset, a raster panic, a window system that discarded what the window
+    /// showed (an X11 `Expose` with no compositing manager).
     RasterReset,
     /// The scene could not be paired with the one before it: its root or a
     /// boundary was rebuilt.

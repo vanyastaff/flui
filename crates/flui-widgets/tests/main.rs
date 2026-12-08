@@ -54,6 +54,8 @@ mod animated_icon;
 )]
 #[path = "animated_list.rs"]
 mod animated_list;
+#[path = "animated_rest.rs"]
+mod animated_rest;
 #[path = "animated_size.rs"]
 mod animated_size;
 #[path = "back_gesture.rs"]
@@ -80,6 +82,8 @@ mod collection_semantics;
 mod component_child_ordering;
 #[path = "composition.rs"]
 mod composition;
+#[path = "control_cursor.rs"]
+mod control_cursor;
 #[path = "controller_labels.rs"]
 mod controller_labels;
 #[path = "custom_multi_child_layout.rs"]
@@ -126,6 +130,8 @@ mod focus;
 mod form;
 #[path = "future_builder.rs"]
 mod future_builder;
+#[path = "geometry_observer.rs"]
+mod geometry_observer;
 #[path = "gesture_detector.rs"]
 mod gesture_detector;
 #[path = "gesture_detector_advanced.rs"]
@@ -176,10 +182,6 @@ mod media_query_fields;
 mod modal_barrier;
 #[path = "modal_route.rs"]
 mod modal_route;
-#[expect(
-    deprecated,
-    reason = "ADR-0400: moves to Tester with its lay_out harness"
-)]
 #[path = "motion.rs"]
 mod motion;
 #[path = "navigator.rs"]
@@ -320,10 +322,12 @@ mod toolbar_items;
 mod transition_route;
 #[expect(
     deprecated,
-    reason = "ADR-0400: moves to Tester with its lay_out harness"
+    reason = "ADR-0400: three rows drive a controller on a registry the test owns"
 )]
 #[path = "transitions.rs"]
 mod transitions;
+#[path = "tree_sliver.rs"]
+mod tree_sliver;
 #[path = "unchanged_child.rs"]
 mod unchanged_child;
 #[path = "url_owner.rs"]

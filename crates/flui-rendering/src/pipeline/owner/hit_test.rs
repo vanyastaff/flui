@@ -56,6 +56,90 @@ impl PipelineOwner {
         let Some(root_id) = self.root_id else {
             return false;
         };
+        self.hit_test_walk(root_id, position, kind, result)
+    }
+
+    /// [`hit_test`](Self::hit_test) of the subtree under `root`, at `position`
+    /// in `root`'s own local coordinates: the walk an embedded surface showing
+    /// that subtree asks for (ADR-0207 §5). `root`'s own hit-test transform
+    /// applies as at the tree's root; its offset in its parent does not.
+    ///
+    /// Expanded hit areas resolve within the subtree, and a render object's
+    /// panic is contained and resumed as [`hit_test`](Self::hit_test) states.
+    /// A `root` the window does not show hits nothing: one not in the tree
+    /// (removed, or a stale generation) or not under its root, one that its
+    /// parent's last layout, or an ancestor's, did not place, one that its
+    /// parent's last paint, or an ancestor's, left out (an `Offstage` child),
+    /// and one under a follower the last composite hid. A sliver `root` hits
+    /// nothing too: its coordinates are not a box's local space. What an
+    /// ancestor's own hit test declines (`IgnorePointer`, `AbsorbPointer`, a
+    /// clip) does not govern the subtree: the surface shows it on its own.
+    ///
+    /// # Panics
+    ///
+    /// As [`hit_test`](Self::hit_test): the first render-object panic, after
+    /// `result` holds every other hit.
+    pub fn hit_test_from(
+        &self,
+        root_id: RenderId,
+        position: Offset,
+        kind: flui_interaction::events::PointerKind,
+        result: &mut flui_interaction::pointer::HitTestResult,
+    ) -> bool {
+        if !self.is_shown_box(root_id) {
+            return false;
+        }
+        self.hit_test_walk(root_id, position, kind, result)
+    }
+
+    /// Whether `id` is a box node the window shows: its ancestors end at the
+    /// tree's root, each one's last layout placed the node below it (the gate
+    /// the child walk applies at each level) and its last paint drew it, and
+    /// none of them is a follower the last composite hid. O(depth × the
+    /// ancestors' child counts), allocating nothing.
+    fn is_shown_box(&self, id: RenderId) -> bool {
+        let Some(node) = self.render_tree.get(id) else {
+            return false;
+        };
+        if node.as_box().is_none() {
+            return false;
+        }
+        let (mut child_id, mut child) = (id, node);
+        loop {
+            if self.last_hidden_follower_ids.contains(&child_id) {
+                return false;
+            }
+            let Some(parent_id) = self.render_tree.parent(child_id) else {
+                // A detached subtree is not under the walk's root.
+                return self.root_id == Some(child_id);
+            };
+            let Some(parent) = self.render_tree.get(parent_id) else {
+                return false;
+            };
+            if !child.was_placed_by(parent_id, parent.layout_generation()) {
+                return false;
+            }
+            let drawn = parent
+                .children()
+                .iter()
+                .position(|&sibling| sibling == child_id)
+                .is_some_and(|slot| self.last_paint_drew_slot(parent_id, slot));
+            if !drawn {
+                return false;
+            }
+            (child_id, child) = (parent_id, parent);
+        }
+    }
+
+    /// The walk of [`hit_test`](Self::hit_test) from `root_id`, with the
+    /// expanded areas it found resolved.
+    fn hit_test_walk(
+        &self,
+        root_id: RenderId,
+        position: Offset,
+        kind: flui_interaction::events::PointerKind,
+        result: &mut flui_interaction::pointer::HitTestResult,
+    ) -> bool {
         let base = result.len();
         let mut walk = HitWalk::visual(kind);
         let mut hit = self.hit_test_subtree(root_id, position, result, &mut walk);

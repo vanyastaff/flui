@@ -196,6 +196,21 @@ impl DesktopBuilder {
         )
     }
 
+    /// What the crates the build of `ctx` for `triple` links declare, read
+    /// before it compiles: those of the member cargo selects for
+    /// `ctx.target`, the one the build then compiles.
+    pub(crate) async fn declarations_before_build(
+        ctx: &BuilderContext,
+        triple: &str,
+    ) -> BuildResult<Declarations> {
+        let selected = cargo::select_target(&ctx.workspace_root, &ctx.target).await?;
+        Declarations::collect(
+            Build::at(&ctx.workspace_root)
+                .selecting(Selection::of_built(Some(&selected.built_package()))),
+            &[triple],
+        )
+    }
+
     /// The Linux triple `ctx` builds for: its named target when that is a
     /// Linux one, else the host's when the build names none and runs on
     /// Linux; `None` for any other desktop.

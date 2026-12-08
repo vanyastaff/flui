@@ -49,7 +49,7 @@ impl PresentationState {
     ) -> GestureBinding {
         // The arena's deadlines read the ui_runtime's clock: a recognizer's
         // timeout and the frame that polls it share one timeline.
-        let gestures = GestureBinding::with_settings_and_clock(preset, Arc::new(clock.clone()));
+        let gestures = GestureBinding::with_settings_and_clock(preset, Rc::new(clock.clone()));
         flui_interaction::__runtime::set_pointer_capture_wake(&gestures, Rc::downgrade(window));
         let cursor_window = Rc::downgrade(window);
         gestures
@@ -109,8 +109,9 @@ impl PresentationState {
     /// — all before the caller ever attaches/mounts a root widget.
     ///
     /// Builds the presentation's pipeline here, from the UI runtime's text
-    /// context, so no presentation pipeline measures on any other; a
-    /// `device_pixel_ratio` of `None` keeps the pipeline's default of `1.0`.
+    /// context, so no presentation pipeline measures on any other. Its pipeline
+    /// and animation registry take `device_pixel_ratio`, or
+    /// `DevicePixelRatio::ONE` for `None`, once both exist (ADR-0415 §3).
     pub(crate) fn new(
         id: PresentationId,
         device_pixel_ratio: Option<flui_foundation::geometry::DevicePixelRatio>,
@@ -128,9 +129,8 @@ impl PresentationState {
         } = window.into();
         let pipeline = PipelineCell::new(PipelineOwner::new(capabilities.text));
         pipeline.withdraw_layout();
-        if let Some(device_pixel_ratio) = device_pixel_ratio {
-            pipeline.with_mut(|owner| owner.set_device_pixel_ratio(device_pixel_ratio));
-        }
+        let device_pixel_ratio =
+            device_pixel_ratio.unwrap_or(flui_foundation::geometry::DevicePixelRatio::ONE);
         let gestures = Self::build_gestures(id, &window, capabilities.clock, gesture_profiles);
         gestures
             .set_resampling_enabled(pointer_resampling == PointerResampling::FrameAligned)
@@ -327,7 +327,7 @@ impl PresentationState {
             ),
             media_query: Rc::new(crate::media_query_root::MediaQuerySource::from_window(
                 window.as_ref(),
-                pipeline.with(PipelineOwner::device_pixel_ratio).get(),
+                device_pixel_ratio.get(),
             )),
             window_visible: Cell::new(snapshot.is_seen()),
             window_focused: Cell::new(snapshot.focus.is_focused()),
@@ -353,6 +353,7 @@ impl PresentationState {
             window: Rc::downgrade(&window),
             accessibility: accessibility.as_ref().map(Arc::downgrade),
             gestures,
+            embedded_roots: RefCell::default(),
             haptics,
             wheel_preferences: flui_interaction::pointer::WheelPreferencesSource::new(
                 flui_platform::WheelPreferences::default(),
@@ -388,6 +389,7 @@ impl PresentationState {
             occluded_frame: Cell::new(OccludedFrame::NotOwed),
             owed_frame_asked: Rc::default(),
             owed_frame_served: Cell::new(false),
+            lost_content: Cell::default(),
             occluded_surface,
             performance_overlay: Cell::new(false),
             build_banner: crate::build_overlay::BuildBanner::default(),
@@ -413,6 +415,11 @@ impl PresentationState {
             #[cfg(test)]
             flush_count: Cell::new(0),
         };
+        // The pipeline and the animation registry exist: the registry reads the
+        // pipeline's ratio store, which takes the window's ratio, or ONE when it
+        // reports none.
+        state.share_device_pixel_ratio();
+        state.set_device_pixel_ratio(device_pixel_ratio);
         state.attach_surface();
         state.clock.set_hidden(!state.window_visible.get());
         // A window opened covered owes its surface from the start; a runtime that installs the
@@ -480,7 +487,7 @@ impl PresentationState {
             ),
             media_query: Rc::new(crate::media_query_root::MediaQuerySource::from_window(
                 window.as_ref(),
-                pipeline.with(PipelineOwner::device_pixel_ratio).get(),
+                pipeline.device_pixel_ratio().get(),
             )),
             window_visible: Cell::new(snapshot.is_seen()),
             window_focused: Cell::new(snapshot.focus.is_focused()),
@@ -506,6 +513,7 @@ impl PresentationState {
             window: Rc::downgrade(&window),
             accessibility: accessibility.as_ref().map(Arc::downgrade),
             gestures,
+            embedded_roots: RefCell::default(),
             haptics,
             wheel_preferences: flui_interaction::pointer::WheelPreferencesSource::new(
                 flui_platform::WheelPreferences::default(),
@@ -544,6 +552,7 @@ impl PresentationState {
             occluded_frame: Cell::new(OccludedFrame::NotOwed),
             owed_frame_asked: Rc::default(),
             owed_frame_served: Cell::new(false),
+            lost_content: Cell::default(),
             occluded_surface: flui_platform::OccludedSurface::Discarded,
             performance_overlay: Cell::new(false),
             build_banner: crate::build_overlay::BuildBanner::default(),
@@ -569,6 +578,8 @@ impl PresentationState {
             #[cfg(test)]
             flush_count: Cell::new(0),
         };
+        // The registry reads the ratio store of the given pipeline.
+        state.share_device_pixel_ratio();
         state.attach_surface();
         state.clock.set_hidden(!state.window_visible.get());
         state

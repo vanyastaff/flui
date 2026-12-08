@@ -122,7 +122,10 @@ behind a slow response. Strict admission order would be head-of-line blocking:
 one stalled request would stop every visible image behind it. A load abandoned
 while it waited for either slot skips the decode and frees its load slot.
 
-One mutex guards the cache and the pending map. Senders are completed, cancel
+One `CrossThreadMutex` (ADR-0418) guards the cache and the pending map: a request
+admits its load on the thread that calls the cache, and the load settles its entry
+on the lane that runs it. The slot queues lock the same way, since a slot is freed
+on whichever lane drops it. Senders are completed, cancel
 signals sent, loads spawned and evicted pixels freed after it is released: lanes
 that refuse a load drop it inside `spawn_io`, and that drop settles its entry
 through the same lock.

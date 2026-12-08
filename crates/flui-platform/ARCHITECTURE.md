@@ -363,6 +363,18 @@ this one path (ADR-0151 §9).
   which number the next, and `DxgiShown`, in the platform's own units), and
   the host rebases it; a presenter that reads nothing passes
   `SwapChainStatistics::None`.
+- **A frame request says when the platform discarded what the window
+  showed.** `FrameRequest::content_lost` is set by a host whose server keeps
+  no copy of a window's pixels: the X11 host sets it on the frame an `Expose`
+  asks for, which a window's map after its first frame raises too. The UI
+  runtime then publishes its retained scene in that frame with full damage
+  though nothing in the tree changed (`UiRuntime::note_frame_request`), and
+  every later publication too until a frame submitted since is shown: the
+  raster side draws the whole window from what it retained and presents it,
+  with no layer painted or recorded again. Damage counted from the last
+  frame shown would draw nothing where the tree did not change, and leave
+  the exposed part showing what lay there before. A host whose compositor
+  keeps the window's last frame never sets it.
 
 ## Mapping decisions
 
@@ -573,7 +585,7 @@ through a window's trait object, with no completion to settle. `testing::Scripte
 `Send + Sync` client whose futures run off the owner thread (ADR-0280); a URL nobody scripted
 fails with `HttpError::Connect` naming it and, once `report_to` attaches the client to a
 scenario's `FailureReport` (the headless host's own client is attached), is that scenario's
-`Unexpected` failure too. `flui_testing::storage::MemoryStorage` is a store behind the
+`Unexpected` failure too. `flui_platform::testing::MemoryStorage` is a store behind the
 `Send + Sync` storage contract: it keeps what was written and answers reads from it, so there
 is no request it could find unexpected.
 **Tests:** `deny_then_allow_then_revoke_at_three_seconds`,

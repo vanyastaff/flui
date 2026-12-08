@@ -1,8 +1,9 @@
 # ADR-0186: Spring rest distances belong to the value converter
 
-- **Status:** Accepted (2026-10-11)
+- **Status:** Superseded (2026-12-08)
 - **Date:** 2026-10-10
-- **Superseded-by:** [ADR-0198](ADR-0198-typed-animation-admission-errors.md), the threshold-error variant only; converter ownership and rest distances remain in force.
+- **Superseded-by:** [ADR-0415](ADR-0415-motion-rests-within-half-a-device-pixel.md), whole; [ADR-0198](ADR-0198-typed-animation-admission-errors.md)
+  had superseded the threshold-error variant
 - **Amended:** 2026-10-11 — threshold refusal names the existing component-indexed simulation cause.
 - **Related:** [ADR-0176](ADR-0176-presentation-animation-playback.md),
   [ADR-0189](ADR-0189-coordinated-property-motion-admission.md).

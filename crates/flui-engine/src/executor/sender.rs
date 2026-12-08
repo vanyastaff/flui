@@ -380,7 +380,7 @@ impl RasterSender {
                 if behind_a_render {
                     continue;
                 }
-                let frame = state.frame.take();
+                let frame = state.frame.take().map(|(frame, _queued_at)| frame);
                 if let Some(frame) = frame {
                     state.settle(&frame, super::FrameStatus::Failed, None);
                     drop(state);
@@ -639,6 +639,7 @@ impl RasterSender {
                 }));
             }
         };
+        let queued_at = Instant::now();
         let superseded = {
             let mut state = inbox.lock();
             match state.phase {
@@ -658,7 +659,7 @@ impl RasterSender {
             // what the target shows.
             // Its texture updates are accepted work too: the new frame
             // applies them before its own.
-            if let Some(pending) = state.frame.as_mut() {
+            if let Some((pending, _queued_at)) = state.frame.as_mut() {
                 snapshot.damage = snapshot.damage.union(pending.damage);
                 let mut textures = std::mem::take(&mut pending.textures);
                 textures.merge(std::mem::take(&mut snapshot.textures));
@@ -666,7 +667,10 @@ impl RasterSender {
             } else {
                 state.in_flight += 1;
             }
-            state.frame.replace(snapshot)
+            state
+                .frame
+                .replace((snapshot, queued_at))
+                .map(|(frame, _queued_at)| frame)
         };
         // The owner learns which frame it replaced by its stamp, so the record
         // it folds is that frame's and never one the executor took.

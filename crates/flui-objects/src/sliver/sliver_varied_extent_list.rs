@@ -37,11 +37,10 @@
 //!   for the items a larger count adds.
 //! - **A change of answers** is the [`AnswerSettlement`]'s: an invalidation (a delegate whose
 //!   `should_relayout` answers true, one of another type, or new dimensions while the delegate
-//!   reads them) marks the answers stale, and the next layout forgets them at its own scroll
-//!   offset; that and the eager pass record the point the viewport shows before the first
-//!   answer moves and return how far the answers moved it, alone, as the correction of a pass
-//!   that does nothing else. Its module documentation states the rules for a refusal, a panic,
-//!   a list not yet shown and a viewport that has not applied the correction.
+//!   reads them) marks the answers stale, and the next layout forgets them. Every layout takes
+//!   the point the viewport shows before the first answer moves and returns how far the
+//!   answers moved it, alone, as the correction of a pass that does nothing else. Its module
+//!   documentation states the rules for a refusal, a panic and a list not yet shown.
 //!
 //! A pinned row outside the band adds no stored answer: one the index holds none for is asked
 //! once and its answer kept by the settlement beside the index, since a pin moves no offset
@@ -68,7 +67,7 @@ use flui_rendering::{
 };
 
 use super::answer_settlement::{AnswerSettlement, Settled};
-use super::item_extent::{ItemExtentDelegate, ItemExtentDimensions};
+use super::item_extent::{ItemAnswers, ItemExtentDelegate, ItemExtentDimensions};
 use super::pinned::{PinnedChildren, PinnedPlace};
 use super::placement::{Placed, Placement, PlacementTrack};
 use super::virtualized_band::{
@@ -132,7 +131,7 @@ pub struct RenderSliverVariedExtentList {
     /// allocation.
     logical_to_slot: BTreeMap<usize, usize>,
     /// What a change of answers owes the viewport: stale answers, whether a layout has shown
-    /// the list, and a correction not yet seen applied.
+    /// the list, and the point a layout that has not returned took.
     settlement: AnswerSettlement,
 
     /// The children the last layout positioned in the band, shown, and the pinned residents it
@@ -301,33 +300,33 @@ impl RenderSliverVariedExtentList {
         let dimensions = ItemExtentDimensions::of(&constraints);
         self.adopt_dimensions(dimensions);
         let delegate = Rc::clone(&self.delegate);
+        let answers = ItemAnswers(&*delegate);
         self.virtualizer.set_count(self.item_count);
         let window = constraints_to_scroll_window(&constraints);
-        let owed =
-            match self
-                .settlement
-                .prepare(&mut self.virtualizer, &*delegate, dimensions, &window)?
-            {
-                Settled::Alone(correction) => {
-                    return Ok((SliverGeometry::scroll_offset_correction(correction), pass));
-                }
-                Settled::Walk { owed } => owed,
-            };
+        // The point the viewport shows is taken before any answer changes, and kept until
+        // this layout returns: one that fails leaves it for the next.
+        self.settlement.begin(&self.virtualizer, window.offset);
+        self.settlement
+            .ask(&mut self.virtualizer, &answers, dimensions)?;
+        if let Settled::Alone(correction) = self.settlement.settle(&self.virtualizer, window.offset)
+        {
+            return Ok((SliverGeometry::scroll_offset_correction(correction), pass));
+        }
 
         let mut requested = false;
         let extents = BandExtents::Authored(AuthoredExtents::new(
-            &*delegate,
+            &answers,
             dimensions,
             self.settlement.held(),
         ));
-        // How far the walk's answers move the first visible item, until the walk returns it on
-        // its geometry.
-        let mut moved = 0.0;
-        let walk = walk_virtualizer_band(
+        // The walk measures its moves against the first item it shows, and returns them on its
+        // geometry; the settlement's measure replaces that once a layout has shown the rows.
+        let mut walk_moves = 0.0;
+        let (mut geometry, cache_first, cache_last) = walk_virtualizer_band(
             &mut self.virtualizer,
             &mut self.logical_to_slot,
             &mut self.item_count,
-            &mut moved,
+            &mut walk_moves,
             &mut self.warned_unbounded,
             &constraints,
             ctx,
@@ -340,21 +339,15 @@ impl RenderSliverVariedExtentList {
                 outcome
             },
             &mut self.placed,
-        );
-        // The settlement owes what the walk moved at this offset until a layout at another one:
-        // the walk's own failure, a failure below or a viewport that stops its pass leaves it
-        // unapplied.
-        let walked = walk.as_ref().map_or(moved, |(geometry, ..)| {
-            geometry.scroll_offset_correction.unwrap_or(0.0)
-        });
-        self.settlement.owe_walk(window.offset, walked);
-        let (geometry, cache_first, cache_last) = walk?;
-        let geometry = if owed == 0.0 {
-            geometry
-        } else {
-            let walked = geometry.scroll_offset_correction.unwrap_or(0.0);
-            geometry.with_scroll_offset_correction(walked + owed)
-        };
+        )?;
+        // A list a layout has shown returns what the walk moved the point the settlement took,
+        // which is the list's end when the viewport is scrolled past it: the walk measures
+        // nothing there. A list no layout has shown has no point, and keeps the first item
+        // the walk shows in place.
+        if self.settlement.has_shown() {
+            let moved = self.settlement.moved(&self.virtualizer);
+            geometry.scroll_offset_correction = (moved != 0.0).then_some(moved);
+        }
         if self.placement.is_active() {
             let settled = !requested && geometry.scroll_offset_correction.is_none();
             self.placement
@@ -375,7 +368,7 @@ impl RenderSliverVariedExtentList {
             .copied()
             .filter(|index| !(cache_first..cache_last).contains(index));
         self.settlement
-            .ask_pinned(&self.virtualizer, &*delegate, &dimensions, outside_band)?;
+            .ask_pinned(&self.virtualizer, &answers, &dimensions, outside_band)?;
         let item_count = self.item_count;
         let virtualizer = &self.virtualizer;
         let settlement = &self.settlement;
@@ -397,7 +390,8 @@ impl RenderSliverVariedExtentList {
                 })
             })?;
         ctx.emit_retain_band(cache_first, cache_last);
-        self.settlement.walked();
+        // Nothing fails past this point: what the walk moved the point leaves on the geometry.
+        self.settlement.close();
         Ok((geometry, pass))
     }
 }
@@ -427,15 +421,19 @@ impl RenderSliver for RenderSliverVariedExtentList {
     type ParentData = SliverMultiBoxAdaptorParentData;
 
     /// What the last layout shows, the number of children it shows, whether its scroll extent
-    /// is exact (every item answered), and the correction it owes the viewport.
+    /// is exact (every item answered), and the correction a layout that did not return left
+    /// owed.
     fn inspect_layout(&self, out: &mut Fields<'_>) {
         out.field("shown", &self.shown.shown_count());
         out.field(
             "exact",
             &(self.virtualizer.measured_count() == self.virtualizer.len()),
         );
-        out.field("pending_correction", &self.settlement.owed())
-            .unit(Unit::LogicalPx);
+        out.field(
+            "pending_correction",
+            &self.settlement.moved(&self.virtualizer),
+        )
+        .unit(Unit::LogicalPx);
     }
 
     fn describe_semantics_configuration(

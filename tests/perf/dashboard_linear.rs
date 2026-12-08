@@ -437,6 +437,9 @@ fn perf_dashboard_messages_resize_with_1000_messages() {
     messages_resize("dashboard_messages_resize_1000", 1_000);
 }
 
+/// Its file holds no `instructions` line: CI's `perf-gates` job leaves this
+/// test out by name (docs/testing.md, beside `perf-gates`), and the 300 and
+/// 1 000 windows keep theirs.
 #[test]
 fn perf_dashboard_messages_resize_with_3000_messages() {
     messages_resize("dashboard_messages_resize_3000", 3_000);

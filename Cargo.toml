@@ -871,7 +871,7 @@ pollster = { workspace = true }
 tracing.workspace = true
 
 [features]
-testing = ["dep:flui-testing", "flui-rendering/testing", "flui-platform/scripted"]
+testing = ["dep:flui-testing", "flui-rendering/testing", "flui-platform/testing"]
 animation-diagnostics = ["flui-animation/diagnostics"]
 # No catalog, tool or capability is on by default: an application names what it
 # uses (ADR-0088 §6). The base widget surface (`flui::widgets`, `flui::prelude`
@@ -1015,9 +1015,9 @@ name = "wasm_consumer"
 path = "tests/wasm_consumer.rs"
 
 # The acceptance application's counted perf scenarios (ADR-0396 §5), held to
-# `perf/baseline/` when `FLUI_PERF_BASELINE` asks: the counts by CI's `test` job,
-# `instructions` by `perf-gates`. A target of its own: it installs the kit's
-# counting global allocator.
+# `perf/baseline/` when `FLUI_PERF_BASELINE` asks: the counts by `perf.yml`'s
+# `perf-counts` job, `instructions` by its `perf-gates` job, both run on request.
+# A target of its own: it installs the kit's counting global allocator.
 [[test]]
 name = "perf"
 path = "tests/perf.rs"

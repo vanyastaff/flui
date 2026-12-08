@@ -78,7 +78,7 @@ struct Appearance {
 }
 
 #[derive(Debug, Clone, flui::animation::MotionValue)]
-struct CardMotion(Appearance, f64);
+struct CardMotion(Appearance, #[motion(fraction)] f64);
 
 #[derive(Debug)]
 struct MotionPainter(flui::animation::AnimatedValueView<CardMotion>);

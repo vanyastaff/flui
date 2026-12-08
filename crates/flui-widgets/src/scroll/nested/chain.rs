@@ -5,7 +5,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 
 use flui_foundation::InputSequenceId;
-use flui_foundation::geometry::{Offset, Point, Vec2};
+use flui_foundation::geometry::{DevicePixelRatio, Offset, Point, Vec2};
 use flui_foundation::panic::FirstPanic;
 use flui_interaction::gesture::RemainderHandoff;
 use flui_interaction::gesture::{GestureArena, Velocity};
@@ -310,7 +310,7 @@ pub(crate) struct ScrollSequence {
     focal: Cell<Option<Point>>,
     /// The presentation's pixel ratio at the sequence's latest user input:
     /// a run keeps its release's.
-    device_pixel_ratio: Cell<f64>,
+    device_pixel_ratio: Cell<DevicePixelRatio>,
 }
 
 impl std::fmt::Debug for ScrollSequence {
@@ -636,7 +636,7 @@ impl ScrollSequence {
 
     /// The presentation's pixel ratio, read again at user input; a run and
     /// a programmatic step keep the one of the input before them.
-    fn device_pixel_ratio(&self, cause: ScrollCause, leaf: &Plane) -> f64 {
+    fn device_pixel_ratio(&self, cause: ScrollCause, leaf: &Plane) -> DevicePixelRatio {
         if matches!(cause, ScrollCause::UserInput | ScrollCause::Momentum)
             && let Some(ratio) = leaf.device_pixel_ratio()
         {
@@ -650,7 +650,7 @@ impl ScrollSequence {
         velocity: Vec2,
         plane: &Plane,
         focal: Point,
-        device_pixel_ratio: f64,
+        device_pixel_ratio: DevicePixelRatio,
     ) -> FlingStep {
         FlingStep {
             sequence: self.id,
@@ -942,7 +942,7 @@ impl ScrollSequence {
         self: &Rc<Self>,
         from: usize,
         velocity: Vec2,
-        dpr: f64,
+        dpr: DevicePixelRatio,
         failure: &mut FirstPanic,
     ) -> Handoff {
         let focal = self.focal();
@@ -1012,7 +1012,7 @@ impl ScrollSequence {
         available: Vec2,
         plane: &Plane,
         focal: Point,
-        device_pixel_ratio: f64,
+        device_pixel_ratio: DevicePixelRatio,
     ) -> ScrollStep {
         ScrollStep {
             sequence: self.id,

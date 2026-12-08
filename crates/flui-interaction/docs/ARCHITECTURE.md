@@ -18,7 +18,7 @@ the common ones.
 | 2 | `text_input` | `TextInputOwner` and the `TextInputHandle` a text widget attaches through, `ClipboardHandle`, and what a widget's text store is built from (`LockArbiter`, `CompositionLedger`, `EditGeneration`). |
 | 3 | `gesture` | The arena: owner-local conflict resolution between competing recognizers, per-pointer members as `Weak<dyn GestureArenaMember>` in an inline-four `SmallVec`, generational slots that keep held competitions separate across pointer-ID reuse, eager acceptors that win when the arena closes. Eleven recognizer types (tap, double tap, long press, hold, swipe, drag, scale, force press, multi-tap, multi-drag, tap-and-drag) and drag-axis builders, each implementing the open `GestureRecognizer` and `GestureArenaMember` traits; `ArenaMembership` names an exact weak allocation, `PrimaryContact` owns one admitted sequence, `RecognizerSet` shares ordered weak attachments with listeners. `GestureSettings`, the callback details, `DragAxis`, `VelocityTracker` (LSQ fit on 20-sample circular buffer, 100 ms horizon, 40 ms stationary gate) and its crate-internal `lsq_solver`, One Euro filters (applied by every position-publishing recognizer after acceptance when settings select a tuning; slop, arena and velocity read raw samples), and observability: `GestureEvent` names events, `SPAN_RECOGNIZER` and `SPAN_ARENA` name spans; rejection and terminal tracking commit local withdrawal before diagnostics, because subscribers can reenter or panic. |
 | 3 | `drag` | Drag-and-drop sessions (ADR-0211). One `DragOwner` per UI runtime holds `DragSessions` (a `Slab` of entries behind `Rc<RefCell<..>>`, borrowed only for short reads and writes, never across a receiver, observer, provider or platform call). A `DragSession` runs in its window on the contact's pointer capture and hit test (its presentation's tree, attached with each presentation's window and hit test, unless the source passes its own). Leaving the window, it asks the window what is under the pointer (`PlatformWindow::window_at`): over another presentation of the runtime it stays on the same capture and hit-tests that tree, leaving the last window's receivers before the next one's enter, and the sibling-presentation reason to escalate applies only where the backend cannot place its windows. When the pointer leaves for anything else, or at the start on an `AtStart` backend, the pure `plan_os_session` (`flui-platform`) decides whether it becomes an OS session, and the request waits in the table until the host enters it at its outermost quiescent point with `PendingOsDrag::start`. A session the OS took always ends: its backend calls the end hook, or drops it uncalled and the session ends cancelled; a hook dropped inside a start that fails is the refusal's, and a refused or panicking start sends the session back to its window (`DragOwner::os_drag_refused`), after which a hook the backend kept ends nothing. An OS offer has one record, and one hover per window it is over (keyed by presentation and offer id): the record holds what the OS sees of the offer, so only the hover that answered last can withdraw the answer, and the offer's count of requests in flight lives on the record, so a dropped offer is concluded once no request of it is in flight, whichever windows its hovers left or closed, and the record outlives its last hover while one is. The identity `(ProcessNonce, UiRuntimeId, DragSessionId)` rides in a private representation of the offer; only the source runtime's table turns it back into the Rust value. `DropTracker` keeps the per-receiver contract (one enter, moves, then exactly one leave or drop; drop only to the receiver that accepted the last move), and a dropped offer is concluded with the OS once every request made from it has resolved. A receiver is one registration, its lane ticket holding that receiver: a ticket unregistered or given another receiver mid-hover leaves the old one at the next move or tick, and it never spring-loads or takes the drop. `DragOwner::tick` runs spring-loading that came due (an undated hover asks for a turn at once) and one autoscroll frame, asking receivers innermost first until one answers `Autoscroll::Scrolling`. A presentation reaches its runtime's drags through `DragAndDrop`, the lifecycle capability the `Draggable` and `DropTarget` widgets acquire: it starts drags that leave through its window, and a mouse or pen drag shows on its cursor what a drop would do (grabbing over nothing or a target that would move it, copy and alias badges, no-drop over a target that declines) through an override of the presentation's `MouseTracker`, because hover is frozen while the drag owns the contact; the override goes when the session ends or the OS takes it. A keyboard or assistive cut or copy is a held session no pointer moves, at most one per runtime; a paste resolves the receiver its target's ticket names, enters it and drops on it as a release would, as a move for a cut and a copy for a copy. `DragOwner::cancel_on_escape` cancels a presentation's in-window and held sessions, which the runtime calls for Escape before focus sees the key. A release whose receivers panic still concludes the session, cancelled, before the panic propagates. After an autoscroll frame that scrolled, an in-window session hit-tests again where its pointer rests. While its window does not show its current tree, an OS drag's enter or move is held (`DragOwner::hold`): the offer is admitted and the hover's last position waits until the runtime releases it with the commit of the frame that shows the tree (`DragOwner::release_next_held`). A held hover neither spring-loads nor autoscrolls. A drop and a leave come back from `hold` to be delivered at once, the drop without its position, so it lands on the receiver whose answer the OS took; after each frame's build `DragOwner::withdraw_unregistered_answers` tells the OS that nothing accepts a drag whose accepting receiver the build unmounted, so that answer never outlives its receiver (ADR-0211 §16). |
-| 4 | `binding` | `GestureBinding` — the owner-local composition root (ADR-0217 §2) over `pub(crate)` services that hold no reference to it or to each other: `PointerSequences` (admitted contacts and their Down routes, captures, resamplers, refusals), `MoveCoalescer`, `ScrollSequences`, `PanZoomSequences`, `TouchpadSwipes` (the path each open touchpad swipe took at its start), `MouseTracker`, `ArenaDriver` (close on Down, sweep on Up, abandon on Cancel) and `CloseCoordinator`. Every service is keyed by `InputSurface` (the window, or a surface minted by `embed_surface`); a contact stays with the surface that admitted its Down. Contact generations prevent frame-delayed samples from crossing a reused platform pointer ID. |
+| 4 | `binding` | `GestureBinding`, the owner-local composition root (ADR-0217 §2) over `pub(crate)` services that hold no reference to it or to each other: `PointerSequences` (admitted contacts and their Down routes, captures, resamplers, refusals), `MoveCoalescer`, `ScrollSequences`, `PanZoomSequences`, `TouchpadSwipes` (the path each open touchpad swipe took at its start), `MouseTracker`, `ArenaDriver` (close on Down, sweep on Up, abandon on Cancel) and `CloseCoordinator`. Every service is keyed by `InputSurface` (the window, or a surface minted by `embed_surface`); a contact stays with the surface that admitted its Down, `ArenaDriver` maps the sequence of each embedded surface's contact to its surface while a generation it opened is live (a window contact is not mapped), and `withdraw_surface` ends everything one surface has open (its contacts, the arena generations its Downs opened, held ones included, its swipes, latches, queued hovers and hover sources) when it stops showing the subtree its input went to. Contact generations prevent frame-delayed samples from crossing a reused platform pointer ID. |
 | 5 | `haptics` | A presentation's haptics (ADR-0210): the `HapticsHandle` widgets request through, the frame queue and the outcome mailbox; see [Haptics frame queue and mailbox](#haptics-frame-queue-and-mailbox). |
 | 6 | `__runtime`, `testing` | The runtime's terminal-cleanup seam over every owner above (hidden; no semver promise), and the `testing` feature's kit: the doubles of this crate's contracts (`ScriptedClipboard`, `ScriptedPrimarySelection`, `InMemoryTextStore`, ADR-0264) and synthetic event builders. |
 
@@ -164,13 +164,14 @@ Local design choices and why. Each entry names the conflict, the choice, and the
   close window returns, while rejected ownership during that window follows its
   failure mode.
 - **Dispatch identity does not imply activation authority.** A saved dispatch
-  handle carries an exact lane ticket but runs only while that lane is entered
-  on its owner thread. `UiRuntime::enter` establishes this scope for mounted
-  consumers; standalone composition uses `InteractionLane::enter`. Nested
-  activation restores the previous ticket on return or unwind. An inactive,
-  foreign, wrong-thread or closed lane is rejected before invoking its targets,
-  rather than borrowing another runtime's active lane. `lane_capability_matrix`
-  pins those authority boundaries and stale capabilities after owner recreation.
+  handle holds its lane weakly, so it is `!Send` and stays on the owner thread,
+  and it runs only while that lane is entered. `UiRuntime::enter` establishes
+  this scope for mounted consumers; standalone composition uses
+  `InteractionLane::enter`. Nested activation restores the previous lane on
+  return or unwind. An inactive, foreign or closed lane is rejected before
+  invoking its targets, rather than borrowing another runtime's active lane.
+  `lane_capability_matrix` pins those authority boundaries and stale
+  capabilities after owner recreation.
 
 - **Diagnostics participate in the subsystem's ownership boundary.** Router
   mutations and ignored sampling windows release their borrow before
@@ -260,7 +261,9 @@ Local design choices and why. Each entry names the conflict, the choice, and the
   state for retry, and every committed callback batch runs before the first
   failure resumes. Replaced and departed captures retire outside the tracker
   borrow (ADR-0281). Annotations are kept per surface, since two
-  surfaces' trees may reuse a render id. A source that leaves (its own
+  surfaces' trees may reuse a render id. The refresh after a frame
+  (`update_all_devices`) probes every surface's sources inside the window,
+  each through the hit test of its own surface. A source that leaves (its own
   `Leave`, its device removed) exits what it hovered and is forgotten; a
   window leave keeps sources for their return. Either way the regions no
   source still hovers are released after the exits run.
@@ -763,12 +766,12 @@ pointer-down callback claims nothing.
 
 A `PressProbe` asks a hit entry's handler with a Down built and localised as
 dispatch localises one, delivering nothing and keeping no copy of any answer:
-the lane holds only the handler it already holds. It answers on the lane's
-owner thread while the lane lives, without the UI runtime's scope a
-registration needs, since the question arrives between owner turns; off that
-thread, or once the lane is gone, it refuses with `WrongThread` or `OwnerGone`,
-which its callers treat as "do not begin". The handler's answer may run user
-code (admission predicates) and runs with no lane borrow held.
+the lane holds only the handler it already holds. The probe holds its lane
+weakly, so it stays on the lane's owner thread; it answers while the lane
+lives, without the UI runtime's scope a registration needs, since the question
+arrives between owner turns, and once the lane is gone it refuses with
+`OwnerGone`, which its callers treat as "do not begin". The handler's answer
+may run user code (admission predicates) and runs with no lane borrow held.
 
 `RenderListener::claims_presses` answers a different question, a title bar's:
 whether a press must reach the application instead of moving the window, which

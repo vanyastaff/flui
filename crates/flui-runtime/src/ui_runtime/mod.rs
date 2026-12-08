@@ -116,6 +116,7 @@ mod agent_held;
 mod agent_input;
 mod agent_inspect;
 mod agent_journal;
+mod agent_log;
 mod agent_perf;
 mod agent_record;
 mod agent_scroll;
@@ -126,6 +127,7 @@ mod agent_wait;
 mod attach;
 mod commands;
 mod construct;
+mod embedded_surfaces;
 mod frame;
 mod frame_clock;
 mod input;
@@ -151,6 +153,7 @@ pub(crate) use agent_side::AgentSide;
 pub(crate) use agent_stability::AgentStability;
 pub(crate) use agent_wait::PendingWait;
 pub use commands::{CommandSendError, DrainReport, UiCommand, UiCommandSender};
+pub use embedded_surfaces::EmbedSurfaceError;
 use input::FocusCoordinator;
 pub(crate) use presentations::start_os_drags;
 pub(crate) use settlement::{IN_FLIGHT_FLOOR, PendingFrame};
@@ -363,7 +366,7 @@ pub struct UiRuntime {
     frame_failure_handler: Rc<RefCell<Option<FrameFailureHandler>>>,
     /// Addressed scheduling reports accepted while the runtime is checked out.
     /// They leave with an owned delivery batch before its owner lease returns.
-    pending_sampling_reports: RefCell<Vec<crate::frame_failure::FrameFailureReport>>,
+    pending_sampling_reports: RefCell<Vec<construct::QueuedSamplingReport>>,
     /// An owner lease defers operation diagnostics until its registry residence
     /// is restored. Direct runtime transactions deliver at their own boundary.
     pub(crate) owner_checkout_active: Cell<bool>,

@@ -1121,7 +1121,8 @@ fn a_key_records_the_window_focus_dispatched_it_to() {
     use flui_runtime::RecordedSurface;
 
     let (bytes, fired) = recorded_on(focused_beside, Privacy::KeepText, |host| {
-        let surface = host.embed_surface().expect("a surface identity");
+        let root = host.render_root().expect("a mounted tree");
+        let surface = host.embed_surface(root).expect("a surface identity");
         host.dispatch_on(
             surface,
             PlatformInput::Keyboard(KeyEventBuilder::new(Code::F4).build()),
@@ -1280,7 +1281,8 @@ fn input_to_an_embedded_surface_records_and_replays_to_the_same_decisions() {
     }
 
     let (bytes, fired) = recorded(Privacy::Redact, |host| {
-        let surface = host.embed_surface().expect("a surface identity");
+        let root = host.render_root().expect("a mounted tree");
+        let surface = host.embed_surface(root).expect("a surface identity");
         touch_on(host, surface, true);
         let _ = host.pump(Duration::from_millis(16));
         touch_on(host, surface, false);
@@ -1343,7 +1345,8 @@ fn input_to_an_embedded_surface_records_and_replays_to_the_same_decisions() {
 
     let log = Rc::new(RefCell::new(Vec::new()));
     let mut fresh = host(&log);
-    fresh.embed_surface().expect("a surface identity");
+    let root = fresh.render_root().expect("a mounted tree");
+    fresh.embed_surface(root).expect("a surface identity");
     assert_eq!(fresh.replay(&recording), recording.decisions());
     assert_eq!(*log.borrow(), ["tap"]);
 

@@ -578,3 +578,46 @@ fn a_window_vended_again_after_collection_stopped_reports_the_rebuilt_tree() {
         "the tree collection rebuilt is a new one to the subscriber, whatever its revision"
     );
 }
+
+/// A waker whose destructor panics.
+struct PanicsWhenDropped;
+
+#[expect(
+    clippy::manual_noop_waker,
+    reason = "the waker exists for its destructor, which `Waker::noop` has not"
+)]
+impl std::task::Wake for PanicsWhenDropped {
+    fn wake(self: std::sync::Arc<Self>) {}
+}
+
+impl Drop for PanicsWhenDropped {
+    fn drop(&mut self) {
+        panic!("the reader's waker panicked as it was destroyed");
+    }
+}
+
+/// A dropped stream's last copy of its queue holds the reader's waker, whose destructor is the
+/// reader's code: the window destroys it contained, with its subscribers released, so the frame
+/// that retires the stream presents and the window still takes and serves subscriptions.
+#[test]
+fn a_reader_whose_waker_panics_as_it_is_destroyed_leaves_the_window_serving() {
+    let (ui_runtime, window, mut sink) = shown();
+    let mut stream = subscribe(&ui_runtime, &window, &[EventKind::Frame]).expect("subscribed");
+    let waker = std::task::Waker::from(std::sync::Arc::new(PanicsWhenDropped));
+    stream.register(&waker);
+    drop(waker);
+    drop(stream);
+
+    let framed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        frame(&ui_runtime, &mut sink);
+    }));
+    assert!(framed.is_ok(), "the waker's panic stays out of the frame");
+
+    let mut next = subscribe(&ui_runtime, &window, &[EventKind::Frame]).expect("subscribed again");
+    tap(&ui_runtime, &window);
+    frame(&ui_runtime, &mut sink);
+    assert!(
+        kinds(&drain(&mut next)).contains(&EventKind::Frame),
+        "the window still reports its frames"
+    );
+}
