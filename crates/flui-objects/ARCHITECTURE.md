@@ -1065,7 +1065,11 @@ Which of its children a sliver shows is one record, its `SliverParts`
 (`src/shown.rs`), written once by each layout: `perform_layout` begins it, lays
 out and commits. A child the band positions is shown (painted, hit and
 published; under its mask, for the carousel), a pinned child is announced
-(published, neither painted nor hit), and every other attached child is absent.
+(published, neither painted nor hit), and every other attached child is absent,
+but for the stuck header of a list with sticky rows (`RenderSliverList`,
+`RenderSliverVariedExtentList`): `sliver/band_parts.rs` lays the band, the
+pinned children and then the header out, leaves the header out of the first two,
+and shows it last, inside the band or outside it, held or not.
 Paint, hit testing, the semantics visit and the reported clip read the record
 and compute nothing of their own. The pinned child gets a fresh
 placed-generation stamp, so the pipeline's walks reach it and semantics and

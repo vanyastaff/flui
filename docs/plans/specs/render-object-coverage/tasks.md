@@ -3581,6 +3581,7 @@ its cache, places it and shows it; a slot both announced and shown publishes onc
 test reads changes.
 
 Files outside the task's list: `crates/flui-objects/src/lib.rs` and `sliver/mod.rs` (exports),
+`crates/flui-objects/ARCHITECTURE.md` (the stuck header in the paragraph on the shown record),
 `sliver/sliver_tree/mod.rs` (a comment naming what the focusable list reads),
 `crates/flui-objects/tests/render_object_harness.rs` (the family and the coverage table),
 `crates/flui-view/src/element/mod.rs` (the export), `sparse_children/reconcile_tests.rs` (the
