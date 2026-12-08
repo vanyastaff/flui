@@ -313,3 +313,80 @@ fn duplicate_global_key_panics_in_debug() {
 // ============================================================================
 // Stress — state preserved across 100 reparents
 // ============================================================================
+
+// ============================================================================
+// Concrete-type replacement — the key moves to the new element
+// ============================================================================
+
+/// A second view type whose state is the same, so one `GlobalKey` can name
+/// either.
+#[derive(Clone, StatefulView)]
+struct OtherKeyedCounter {
+    #[view(key)]
+    key: GlobalKey<KeyedCounterState>,
+}
+
+impl StatefulView for OtherKeyedCounter {
+    type State = KeyedCounterState;
+
+    fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
+        KeyedCounterState {
+            count: 0,
+            sentinel: 0,
+        }
+    }
+}
+
+impl ViewState<OtherKeyedCounter> for KeyedCounterState {
+    fn build(&self, _view: &OtherKeyedCounter, _ctx: &dyn BuildContext) -> impl IntoView {
+        crate::global_key_duplication::Leaf.boxed()
+    }
+}
+
+/// A key kept while the view under it changes concrete type cannot retake
+/// the old element, so a fresh one mounts while the old waits in the
+/// inactive queue. The fresh mount is not a duplicate, and finalizing the
+/// old element at the frame's end leaves the key with the new one.
+#[test]
+fn a_key_kept_across_a_change_of_view_type_names_the_new_element() {
+    let (tree, owner) = fresh_tree();
+    let parent = tree
+        .borrow_mut()
+        .mount_root(&Spacer.boxed(), &mut owner.borrow_mut().element_owner_mut());
+    let _registry = flui_view::testing::activate_global_key_registry(&tree, &owner);
+
+    let key = GlobalKey::<KeyedCounterState>::new();
+    let old_id = tree.borrow_mut().insert(
+        &KeyedCounter {
+            key: key.clone(),
+            initial: 1,
+        }
+        .boxed(),
+        parent,
+        0,
+        &mut owner.borrow_mut().element_owner_mut(),
+    );
+    tree.borrow_mut()
+        .remove(old_id, &mut owner.borrow_mut().element_owner_mut());
+
+    let new_id = tree.borrow_mut().insert(
+        &OtherKeyedCounter { key: key.clone() }.boxed(),
+        parent,
+        0,
+        &mut owner.borrow_mut().element_owner_mut(),
+    );
+    assert_ne!(new_id, old_id, "a change of view type mounts a new element");
+    assert_eq!(key.current_element(), KeyLookup::Mounted(new_id));
+
+    owner.borrow_mut().finalize_tree(&mut tree.borrow_mut());
+
+    assert!(
+        tree.borrow().get(old_id).is_none(),
+        "the replaced element is disposed at the frame's end"
+    );
+    assert_eq!(
+        key.current_element(),
+        KeyLookup::Mounted(new_id),
+        "finalizing the replaced element leaves the key with its replacement"
+    );
+}

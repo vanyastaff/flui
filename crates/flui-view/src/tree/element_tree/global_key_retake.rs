@@ -31,13 +31,19 @@ pub(super) fn global_key_of(view: &dyn View) -> Option<&dyn ViewKey> {
 /// Register the `(key → id)` mapping on the owner.
 ///
 /// Reaching this with the SAME key already registered to a DIFFERENT
-/// element means one key is live on two elements at once inside one tree —
-/// a real duplicate, not the hash accident the old hash-keyed registry
+/// active element means one key is live on two elements at once inside one
+/// tree: a real duplicate, not the hash accident the old hash-keyed registry
 /// could also produce here (two distinct keys that collide now hold two
 /// independent entries and never meet). Debug builds panic;
 /// release builds trace and fall through to
 /// last-write-wins so an application does not crash on it, and the frame
 /// boundary's reservation check reports the duplicate as data.
+///
+/// A key registered to an *inactive* element is no duplicate: that element
+/// left the tree this frame and could not be retaken (its view changed
+/// concrete type), so the new element takes the key and the old one's
+/// finalization leaves it there (`remove_finalized_inner` unregisters only
+/// a key still registered to the element it disposes).
 pub(super) fn register_global_key_with_collision_check(
     owner: &mut crate::ElementOwner<'_>,
     key: &dyn ViewKey,
@@ -45,6 +51,7 @@ pub(super) fn register_global_key_with_collision_check(
 ) {
     if let Some(existing) = owner.element_for_global_key(key)
         && existing != id
+        && !owner.is_inactive(existing)
     {
         tracing::error!(
             key = ?key,
