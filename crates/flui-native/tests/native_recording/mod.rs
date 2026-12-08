@@ -647,6 +647,24 @@ fn wayland_recordings_decode_to_their_host_input() {
             "panzoom p5* trackpad d3 end t=19306991 (44, 28)",
         ],
     );
+    // The scripted compositor's pen (`zwp_tablet_tool_v2`, pressure and
+    // tilt): in, a tilted hover, a press, a harder drag, a lift whose frame
+    // drops the pressure to 0, and out.
+    assert_replays(
+        include_str!("wayland_scripted_pen.jsonl"),
+        &[
+            "device+ d1 mouse t=1007050",
+            "device+ d2 pen t=1026302",
+            "enter p2* pen d2 t=23160723 (60, 40)",
+            "move p2* pen d2 [] t=23160723 (60, 40)",
+            "move p2* pen d2 [] t=23162488 (64, 44) pressure=0.000 altitude=1.004 azimuth=5.849",
+            "down p2* pen d2 b1 [1] t=23163922 (64, 44) pressure=0.250 altitude=1.004 azimuth=5.849",
+            "move p2* pen d2 [1] t=23164940 (80, 50) pressure=0.750 altitude=1.004 azimuth=5.849",
+            "move p2* pen d2 [1] t=23165804 (80, 50) pressure=0.000 altitude=1.004 azimuth=5.849",
+            "up p2* pen d2 b1 [] t=23165804 (80, 50) pressure=0.000 altitude=1.004 azimuth=5.849",
+            "leave p2* pen d2 t=23166655 (80, 50)",
+        ],
+    );
 }
 /// XInput 2 on a real X server, driven by XTest (`x11_input` in the
 /// `x11_window` harness): the master pointer's cursor entering, a drag, the
@@ -733,7 +751,11 @@ fn web_bidi_recording_decodes_to_its_host_input() {
 }
 
 /// Every checked-in recording, by name.
-const RECORDINGS: [(&str, &str); 15] = [
+const RECORDINGS: [(&str, &str); 16] = [
+    (
+        "wayland_scripted_pen",
+        include_str!("wayland_scripted_pen.jsonl"),
+    ),
     (
         "wayland_scripted_touch_and_pinch",
         include_str!("wayland_scripted_touch_and_pinch.jsonl"),
