@@ -1,5 +1,3 @@
-use flui_foundation::sync::CrossThreadMutex;
-
 use flui_widgets::SizedBox;
 
 use super::*;
@@ -48,9 +46,9 @@ enum SeenKind {
     },
 }
 
-fn install_collecting_handler(ui_runtime: &UiRuntime) -> Arc<CrossThreadMutex<Vec<SeenFailure>>> {
-    let seen = Arc::new(CrossThreadMutex::new(Vec::new()));
-    let sink = Arc::clone(&seen);
+fn install_collecting_handler(ui_runtime: &UiRuntime) -> Rc<RefCell<Vec<SeenFailure>>> {
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&seen);
     ui_runtime.set_frame_failure_handler(Some(FrameFailureHandler::new(move |report| {
         let kind = match &report.kind {
             FrameFailureKind::SamplingPanic {
@@ -92,7 +90,7 @@ fn install_collecting_handler(ui_runtime: &UiRuntime) -> Arc<CrossThreadMutex<Ve
                 recovery: *recovery,
             },
         };
-        sink.lock().push(SeenFailure {
+        sink.borrow_mut().push(SeenFailure {
             presentation: report.address.presentation_id,
             ui_runtime: report.address.ui_runtime_id,
             disposition: report.disposition,
@@ -173,7 +171,7 @@ pub(crate) fn an_escaped_segment_panic_is_contained_to_its_own_presentation_and_
         ui_runtime.render_frame(&mut backend),
         "pump 1: a clean two-presentation frame must present"
     );
-    assert!(seen.lock().is_empty(), "no failures yet");
+    assert!(seen.borrow_mut().is_empty(), "no failures yet");
     let a_frames_after_pump_1 = ui_runtime.presentations.primary().frames_rendered();
     let b_flushes_after_pump_1 = ui_runtime
         .presentations
@@ -249,7 +247,7 @@ pub(crate) fn an_escaped_segment_panic_is_contained_to_its_own_presentation_and_
         "the retry deadline is what wakes the host"
     );
     {
-        let seen = seen.lock();
+        let seen = seen.borrow_mut();
         assert_eq!(seen.len(), 1, "exactly one failure report: {seen:?}");
         assert_eq!(seen[0].presentation, a_id, "the report must name A");
         assert_eq!(seen[0].ui_runtime, ui_runtime.id());
@@ -311,7 +309,7 @@ pub(crate) fn an_escaped_segment_panic_is_contained_to_its_own_presentation_and_
         "A's clean retry must resume rendering"
     );
     assert_eq!(
-        seen.lock().len(),
+        seen.borrow_mut().len(),
         1,
         "the one-shot probe must not produce a second failure report"
     );
@@ -354,7 +352,7 @@ pub(crate) fn consecutive_failures_count_up_and_reset_on_a_presented_frame() {
     pump(&ui_runtime, &mut backend); // fails: streak restarts at 1
 
     let consecutive: Vec<u32> = seen
-        .lock()
+        .borrow_mut()
         .iter()
         .map(|failure| failure.consecutive)
         .collect();
@@ -400,10 +398,10 @@ impl flui_rendering::traits::RenderBox for PanicOnLayoutForReportBox {
 /// means exactly one delivery, of the Pipeline kind, per failure.
 pub(crate) fn a_panicking_handler_during_a_pipeline_report_is_delivered_once_not_re_reported() {
     let ui_runtime = UiRuntime::for_test();
-    let delivered = Arc::new(CrossThreadMutex::new(Vec::new()));
-    let sink = Arc::clone(&delivered);
+    let delivered = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&delivered);
     ui_runtime.set_frame_failure_handler(Some(FrameFailureHandler::new(move |report| {
-        sink.lock().push(match &report.kind {
+        sink.borrow_mut().push(match &report.kind {
             FrameFailureKind::SamplingPanic { .. } => "sampling_panic",
             FrameFailureKind::SegmentPanic { .. } => "segment_panic",
             FrameFailureKind::Pipeline { .. } => "pipeline",
@@ -428,7 +426,7 @@ pub(crate) fn a_panicking_handler_during_a_pipeline_report_is_delivered_once_not
     .expect("a handler panic during a pipeline report must be contained");
     assert!(!presented);
     assert_eq!(
-        delivered.lock().as_slice(),
+        delivered.borrow_mut().as_slice(),
         ["pipeline"],
         "one failure, one delivery, of the pipeline kind — the handler's own \
          panic must not be re-reported as a segment panic (which would invoke \
@@ -593,7 +591,7 @@ fn a_contained_callback_panic_reports_once() {
 
     ui_runtime.report_contained_panic(address, &*payload);
 
-    let seen = seen.lock();
+    let seen = seen.borrow_mut();
     assert_eq!(
         seen.len(),
         1,

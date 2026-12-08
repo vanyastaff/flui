@@ -6,23 +6,18 @@ use flui_interaction::{
 };
 use flui_platform::{PlatformTextInput, text::store::TextStore};
 
-fn close_frame_reports(
-    ui_runtime: &UiRuntime,
-) -> Arc<flui_foundation::sync::CrossThreadMutex<Vec<String>>> {
-    let reports = Arc::new(flui_foundation::sync::CrossThreadMutex::new(Vec::new()));
-    let captured = Arc::clone(&reports);
+fn close_frame_reports(ui_runtime: &UiRuntime) -> Rc<std::cell::RefCell<Vec<String>>> {
+    let reports = Rc::new(std::cell::RefCell::new(Vec::new()));
+    let captured = Rc::clone(&reports);
     ui_runtime.set_frame_failure_detail(crate::frame_failure::FrameFailureDetail::Verbatim);
     ui_runtime.set_frame_failure_handler(Some(crate::frame_failure::FrameFailureHandler::new(
-        move |report| captured.lock().push(format!("{report:?}")),
+        move |report| captured.borrow_mut().push(format!("{report:?}")),
     )));
     reports
 }
 
-fn assert_close_frames_healthy(
-    reports: &flui_foundation::sync::CrossThreadMutex<Vec<String>>,
-    stage: &str,
-) {
-    let reports = reports.lock().clone();
+fn assert_close_frames_healthy(reports: &std::cell::RefCell<Vec<String>>, stage: &str) {
+    let reports = reports.borrow().clone();
     assert!(reports.is_empty(), "{stage} frame failures: {reports:?}");
 }
 

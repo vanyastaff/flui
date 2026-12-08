@@ -3,6 +3,8 @@
 //! until it is released or the lease is dropped, and the answer comes once a frame has passed
 //! since its last tick.
 
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -30,7 +32,7 @@ use flui_view::dev_agent::{AgentAnswer, AgentWindow, DevAgentHook, InputLease};
 use flui_widgets::{Listener, SizedBox};
 
 /// What the window's listener saw, in order.
-type Seen = Arc<CrossThreadMutex<Vec<&'static str>>>;
+type Seen = Rc<RefCell<Vec<&'static str>>>;
 
 /// Keeps every window the host hands it, as a tool serving agents does.
 struct Windows(Arc<CrossThreadMutex<Vec<AgentWindow>>>);
@@ -66,12 +68,12 @@ where
 /// A window filled by a listener that records the pointer events it is handed, with its first
 /// frame shown and its agent window handed out.
 fn shown() -> (HeadlessHost, HeadlessDevAgent, AgentWindow, Seen) {
-    let seen: Seen = Arc::default();
+    let seen: Seen = Rc::default();
     let log = |name: &'static str| {
-        let seen = Arc::clone(&seen);
+        let seen = Rc::clone(&seen);
         move |_: &mut flui_view::EventContext<'_>,
               _: flui_interaction::pointer::PointerDispatch<'_>| {
-            seen.lock().push(name);
+            seen.borrow_mut().push(name);
         }
     };
     let (host, agent, window) = opened(
@@ -169,7 +171,7 @@ fn an_injected_tap_reaches_the_app_one_tick_per_frame_and_answers_after_a_frame(
     assert_eq!(outcome.via, InputPath::Synthetic);
     assert_eq!(outcome.effect.kind, EffectKind::Ran);
     assert_eq!(
-        *seen.lock(),
+        *seen.borrow(),
         ["down", "up"],
         "a contact moved, pressed and lifted"
     );
@@ -193,7 +195,7 @@ fn a_pause_holds_the_injection_for_its_duration() {
 
     let (outcome, frames) = answered(&mut host, &mut press, 40);
     outcome.expect("the press plays");
-    assert_eq!(*seen.lock(), ["down", "up"]);
+    assert_eq!(*seen.borrow(), ["down", "up"]);
     assert_eq!(
         frames, 14,
         "a move and a press, the press held ten 16 ms frames, the lift, then a frame before the answer"
@@ -227,7 +229,7 @@ fn held_input_stays_down_until_the_lease_releases_it() {
         let _ = host.pump(Duration::from_millis(16));
     }
     assert_eq!(
-        *seen.lock(),
+        *seen.borrow(),
         ["down"],
         "the contact stays down between calls"
     );
@@ -238,7 +240,7 @@ fn held_input_stays_down_until_the_lease_releases_it() {
         .expect("the release runs");
     assert_eq!(counts(&released), (1, 0, 1), "{released:?}");
     assert_eq!(
-        *seen.lock(),
+        *seen.borrow(),
         ["down", "cancel"],
         "a held contact is cancelled, as a platform takes a contact away"
     );
@@ -263,19 +265,21 @@ fn held_input_stays_down_until_the_lease_releases_it() {
 fn a_trackpad_gesture_left_begun_stays_under_way_until_its_lease_releases() {
     use flui_widgets::{GestureDetector, TransformSlot};
 
-    let seen: Arc<CrossThreadMutex<Vec<String>>> = Arc::default();
-    let log = |seen: &Arc<CrossThreadMutex<Vec<String>>>| Arc::clone(seen);
+    let seen: Rc<RefCell<Vec<String>>> = Rc::default();
+    let log = |seen: &Rc<RefCell<Vec<String>>>| Rc::clone(seen);
     let (started, updated, ended, cancelled) = (log(&seen), log(&seen), log(&seen), log(&seen));
     let (mut host, _agent, window) = opened(
         &GestureDetector::new()
             .transform(
                 TransformSlot::new()
-                    .on_start(move |_ctx, _details| started.lock().push("start".to_owned()))
+                    .on_start(move |_ctx, _details| started.borrow_mut().push("start".to_owned()))
                     .on_update(move |_ctx, details| {
-                        updated.lock().push(format!("scale {}", details.scale));
+                        updated
+                            .borrow_mut()
+                            .push(format!("scale {}", details.scale));
                     })
-                    .on_end(move |_ctx, _details| ended.lock().push("end".to_owned()))
-                    .on_cancel(move |_ctx| cancelled.lock().push("cancel".to_owned())),
+                    .on_end(move |_ctx, _details| ended.borrow_mut().push("end".to_owned()))
+                    .on_cancel(move |_ctx| cancelled.borrow_mut().push("cancel".to_owned())),
             )
             .behavior(HitTestBehavior::Opaque)
             .child(SizedBox::new(200.0, 200.0)),
@@ -306,7 +310,7 @@ fn a_trackpad_gesture_left_begun_stays_under_way_until_its_lease_releases() {
         .0
         .expect("the lease keeps the gesture for the next injection");
     assert_eq!(
-        *seen.lock(),
+        *seen.borrow(),
         ["start", "scale 2", "scale 3"],
         "the second injection goes on from the scale the first reached"
     );
@@ -316,7 +320,7 @@ fn a_trackpad_gesture_left_begun_stays_under_way_until_its_lease_releases() {
         .0
         .expect("the release runs");
     assert_eq!(counts(&released), (0, 1, 0), "{released:?}");
-    let heard = seen.lock().clone();
+    let heard = seen.borrow_mut().clone();
     assert_eq!(
         heard.last().map(String::as_str),
         Some("cancel"),
@@ -348,13 +352,13 @@ fn dropping_the_lease_lets_go_what_it_holds_and_answers_its_queued_work() {
     let (dropped, _) = answered(&mut host, &mut queued, 4);
     let dropped = dropped.expect_err("the lease went before its work ran");
     assert_eq!(dropped.code, ErrorCode::Gone, "{dropped:?}");
-    assert_eq!(*seen.lock(), ["down", "cancel"], "the contact is let go");
+    assert_eq!(*seen.borrow(), ["down", "cancel"], "the contact is let go");
 
     // A new lease starts with nothing held, and its pointer is a new one.
     let lease = window.input_lease().expect("leased again");
     let mut tap = inject(&lease, vec![pointer(vec![to(60.0, 60.0), down(), up()])]);
     answered(&mut host, &mut tap, 10).0.expect("the tap plays");
-    assert_eq!(*seen.lock(), ["down", "cancel", "down", "up"]);
+    assert_eq!(*seen.borrow(), ["down", "cancel", "down", "up"]);
 }
 
 /// Two leases hold their own input: one's release does not let go the other's.
@@ -378,7 +382,7 @@ fn a_lease_releases_only_its_own_input() {
         let _ = host.pump(Duration::from_millis(16));
     }
     assert_eq!(
-        *seen.lock(),
+        *seen.borrow(),
         ["down"],
         "the first lease's contact stays down"
     );
@@ -485,7 +489,11 @@ fn input_the_window_cannot_play_as_asked_is_refused_whole() {
         assert_eq!(refused.code, code, "{case}: {refused:?}");
         assert_eq!(refused.effect, None, "{case} is refused whole: {refused:?}");
     }
-    assert!(seen.lock().is_empty(), "nothing played: {:?}", seen.lock());
+    assert!(
+        seen.borrow().is_empty(),
+        "nothing played: {:?}",
+        seen.borrow_mut()
+    );
 }
 
 /// A sequence that fails part of the way through stops there: the error says how many of its
@@ -639,7 +647,7 @@ fn an_input_that_is_refused_does_not_keep_the_name_of_its_source() {
     answered(&mut host, &mut tap, 10)
         .0
         .expect("`one` never became a trackpad, so a touch contact may take the name");
-    assert_eq!(*seen.lock(), ["down", "up"]);
+    assert_eq!(*seen.borrow(), ["down", "up"]);
 
     let mut press = inject(&lease, vec![touch("two", vec![down()])]);
     answered(&mut host, &mut press, 10)
@@ -694,7 +702,7 @@ fn a_trackpad_source_named_as_a_held_contact_is_refused() {
         refused.message.contains("keeps the kind of pointer"),
         "{refused:?}"
     );
-    assert_eq!(*seen.lock(), ["down"], "the contact is still the lease's");
+    assert_eq!(*seen.borrow(), ["down"], "the contact is still the lease's");
     let mut released = release(&lease);
     let released = answered(&mut host, &mut released, 4)
         .0
@@ -736,7 +744,7 @@ fn a_contact_named_again_as_another_kind_of_pointer_is_refused() {
         );
     }
     assert_eq!(
-        *seen.lock(),
+        *seen.borrow(),
         ["down"],
         "nothing reached the contact's pointer"
     );
@@ -759,8 +767,8 @@ fn a_contact_named_again_as_another_kind_of_pointer_is_refused() {
 fn an_input_that_is_refused_takes_no_pointer_id() {
     use flui_interaction::events::PointerEventExt;
 
-    let ids: Arc<CrossThreadMutex<Vec<u64>>> = Arc::default();
-    let heard = Arc::clone(&ids);
+    let ids: Rc<RefCell<Vec<u64>>> = Rc::default();
+    let heard = Rc::clone(&ids);
     let (mut host, _agent, window) = opened(
         &Listener::new()
             .behavior(HitTestBehavior::Opaque)
@@ -768,7 +776,7 @@ fn an_input_that_is_refused_takes_no_pointer_id() {
                 move |_: &mut flui_view::EventContext<'_>,
                       dispatch: flui_interaction::pointer::PointerDispatch<'_>| {
                     heard
-                        .lock()
+                        .borrow_mut()
                         .extend(dispatch.global.pointer_id().map(|id| u64::from(id.get())));
                 },
             )
@@ -798,7 +806,7 @@ fn an_input_that_is_refused_takes_no_pointer_id() {
     answered(&mut host, &mut next, 10)
         .0
         .expect("the next contact plays");
-    let ids = ids.lock().clone();
+    let ids = ids.borrow_mut().clone();
     let [one, three] = ids[..] else {
         panic!("two presses heard, not {ids:?}");
     };
@@ -815,13 +823,13 @@ fn an_input_that_is_refused_takes_no_pointer_id() {
 fn a_second_button_changes_the_buttons_of_a_pressed_pointer_and_keeps_its_place() {
     use flui_widgets::Row;
 
-    let seen: Arc<CrossThreadMutex<Vec<String>>> = Arc::default();
+    let seen: Rc<RefCell<Vec<String>>> = Rc::default();
     let listening = |name: &'static str| {
         let log = |what: &'static str| {
-            let seen = Arc::clone(&seen);
+            let seen = Rc::clone(&seen);
             move |_: &mut flui_view::EventContext<'_>,
                   _: flui_interaction::pointer::PointerDispatch<'_>| {
-                seen.lock().push(format!("{name} {what}"));
+                seen.borrow_mut().push(format!("{name} {what}"));
             }
         };
         Listener::new()
@@ -833,7 +841,7 @@ fn a_second_button_changes_the_buttons_of_a_pressed_pointer_and_keeps_its_place(
     };
     let (mut host, _agent, window) = opened(&Row::new((listening("left"), listening("right"))));
     let lease = window.input_lease().expect("leased");
-    let take = || -> Vec<String> { seen.lock().drain(..).collect() };
+    let take = || -> Vec<String> { seen.borrow_mut().drain(..).collect() };
     let mouse = |id: &str, actions: Vec<PointerAction>| InputSource::Pointer {
         id: id.to_owned(),
         device: PointerDevice::Mouse,
@@ -892,22 +900,22 @@ fn a_release_takes_back_the_gesture_under_way_and_lets_go_the_latest_contact_fir
     use flui_protocol::input::{ScrollPhase, ScrollPrecision, ScrollUnit, WheelAction};
     use flui_widgets::Row;
 
-    let seen: Arc<CrossThreadMutex<Vec<String>>> = Arc::default();
+    let seen: Rc<RefCell<Vec<String>>> = Rc::default();
     let listening = |name: &'static str| {
-        let (cancelled, scrolled) = (Arc::clone(&seen), Arc::clone(&seen));
+        let (cancelled, scrolled) = (Rc::clone(&seen), Rc::clone(&seen));
         Listener::new()
             .behavior(HitTestBehavior::Opaque)
             .on_pointer_cancel(
                 move |_: &mut flui_view::EventContext<'_>,
                       _: flui_interaction::pointer::PointerDispatch<'_>| {
-                    cancelled.lock().push(format!("{name} cancel"));
+                    cancelled.borrow_mut().push(format!("{name} cancel"));
                 },
             )
             .on_pointer_signal(
                 move |_: &mut flui_view::EventContext<'_>,
                       dispatch: flui_interaction::pointer::PointerDispatch<'_>| {
                     if let PointerEvent::Scroll(scroll) = dispatch.global {
-                        scrolled.lock().push(format!(
+                        scrolled.borrow_mut().push(format!(
                             "{name} scroll {:?} {:?} by ({}, {})",
                             scroll.phase,
                             scroll.precision,
@@ -921,7 +929,7 @@ fn a_release_takes_back_the_gesture_under_way_and_lets_go_the_latest_contact_fir
     };
     let (mut host, _agent, window) = opened(&Row::new((listening("left"), listening("right"))));
     let lease = window.input_lease().expect("leased");
-    let take = || -> Vec<String> { seen.lock().drain(..).collect() };
+    let take = || -> Vec<String> { seen.borrow_mut().drain(..).collect() };
     let finger = |id: &str, x: f64, then: Vec<PointerAction>| {
         let mut actions = vec![to(x, 100.0)];
         actions.extend(then);
@@ -1039,24 +1047,24 @@ fn scrolls_shown() -> (
     HeadlessHost,
     HeadlessDevAgent,
     AgentWindow,
-    Arc<CrossThreadMutex<Vec<String>>>,
+    Rc<RefCell<Vec<String>>>,
 ) {
-    let seen: Arc<CrossThreadMutex<Vec<String>>> = Arc::default();
-    let (cancelled, scrolled) = (Arc::clone(&seen), Arc::clone(&seen));
+    let seen: Rc<RefCell<Vec<String>>> = Rc::default();
+    let (cancelled, scrolled) = (Rc::clone(&seen), Rc::clone(&seen));
     let (host, agent, window) = opened(
         &Listener::new()
             .behavior(HitTestBehavior::Opaque)
             .on_pointer_cancel(
                 move |_: &mut flui_view::EventContext<'_>,
                       _: flui_interaction::pointer::PointerDispatch<'_>| {
-                    cancelled.lock().push("cancel".to_owned());
+                    cancelled.borrow_mut().push("cancel".to_owned());
                 },
             )
             .on_pointer_signal(
                 move |_: &mut flui_view::EventContext<'_>,
                       dispatch: flui_interaction::pointer::PointerDispatch<'_>| {
                     if let PointerEvent::Scroll(scroll) = dispatch.global {
-                        scrolled.lock().push(format!(
+                        scrolled.borrow_mut().push(format!(
                             "scroll {:?} by {}",
                             scroll.phase,
                             scroll.delta.y()
@@ -1134,7 +1142,7 @@ fn the_agents_device_carries_one_gesture_across_the_leases_of_a_window() {
     let (mut host, _agent, window, seen) = scrolls_shown();
     let first = window.input_lease().expect("leased");
     let second = window.input_lease().expect("leased");
-    let take = || -> Vec<String> { seen.lock().drain(..).collect() };
+    let take = || -> Vec<String> { seen.borrow_mut().drain(..).collect() };
     let still = || WheelAction::Pause { duration_ms: 0 };
 
     let mut opened = inject(
@@ -1309,7 +1317,7 @@ fn a_gesture_under_way_outlasts_the_windows_idle_latch() {
 
     let (mut host, _agent, window, seen) = scrolls_shown();
     let lease = window.input_lease().expect("leased");
-    let take = || -> Vec<String> { seen.lock().drain(..).collect() };
+    let take = || -> Vec<String> { seen.borrow_mut().drain(..).collect() };
     let mut opened = inject(
         &lease,
         vec![wheel("wheel", vec![scroll(0.0, Some(ScrollPhase::Began))])],
@@ -1462,7 +1470,7 @@ fn a_virtual_pointer_is_delivered_as_no_physical_device() {
     };
     let mut tap = inject(&lease, vec![virtual_pointer]);
     answered(&mut host, &mut tap, 10).0.expect("the tap plays");
-    assert_eq!(seen.lock().as_slice(), ["down", "up"]);
+    assert_eq!(seen.borrow().as_slice(), ["down", "up"]);
 
     let journal = read_journal(&mut host, &window, None, None);
     let at = Some((50.0, 50.0));
@@ -1609,7 +1617,7 @@ fn each_pointer_action_plays_as_planned_one_boundary_at_a_time() {
         let mut played = inject(&lease, vec![pointer(actions)]);
         let (outcome, frames) = answered(&mut host, &mut played, 20);
         outcome.unwrap_or_else(|error| panic!("{case}: {error:?}"));
-        assert_eq!(*seen.lock(), expected, "{case}");
+        assert_eq!(*seen.borrow(), expected, "{case}");
         assert_eq!(
             frames, expected_frames,
             "{case}: the frame it was answered at"
@@ -1657,7 +1665,7 @@ fn a_tick_that_delivers_at_its_last_boundary_keeps_it() {
         }
     };
     outcome.expect("the move plays");
-    assert_eq!(*seen.lock(), ["down", "move", "move", "up"]);
+    assert_eq!(*seen.borrow(), ["down", "move", "move", "up"]);
     assert_eq!(frames, 6, "the frame it was answered at");
 }
 

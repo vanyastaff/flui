@@ -1,5 +1,6 @@
 //! Authored text failures retain delivery without continuously requesting frames.
 
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
@@ -9,24 +10,22 @@ use flui_view::prelude::*;
 #[derive(Clone, StatefulView)]
 struct AuthoredText {
     font_size: Arc<AtomicU64>,
-    rebuild: Arc<flui_foundation::sync::CrossThreadMutex<Option<flui_view::RebuildHandle>>>,
+    rebuild: Rc<std::cell::RefCell<Option<flui_view::RebuildHandle>>>,
 }
 
-struct AuthoredTextState(
-    Arc<flui_foundation::sync::CrossThreadMutex<Option<flui_view::RebuildHandle>>>,
-);
+struct AuthoredTextState(Rc<std::cell::RefCell<Option<flui_view::RebuildHandle>>>);
 
 impl StatefulView for AuthoredText {
     type State = AuthoredTextState;
 
     fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
-        AuthoredTextState(Arc::clone(&self.rebuild))
+        AuthoredTextState(Rc::clone(&self.rebuild))
     }
 }
 
 impl ViewState<AuthoredText> for AuthoredTextState {
     fn init_state(&mut self, ctx: &dyn LifecycleContext) {
-        *self.0.lock() = Some(ctx.rebuild_handle());
+        *self.0.borrow_mut() = Some(ctx.rebuild_handle());
     }
 
     fn build(&self, view: &AuthoredText, _: &dyn BuildContext) -> impl IntoView {
@@ -70,16 +69,16 @@ fn rejected_text_recovers(recovery: Recovery) {
     }));
     let failures = Arc::new(AtomicUsize::new(0));
     let font_size = Arc::new(AtomicU64::new(f64::MAX.to_bits()));
-    let rebuild = Arc::new(flui_foundation::sync::CrossThreadMutex::new(None));
+    let rebuild = Rc::new(std::cell::RefCell::new(None));
     runtime
         .attach_root_widget(&AuthoredText {
             font_size: Arc::clone(&font_size),
-            rebuild: Arc::clone(&rebuild),
+            rebuild: Rc::clone(&rebuild),
         })
         .expect("mount authored text");
     let reports = Arc::clone(&failures);
     let corrected_size = Arc::clone(&font_size);
-    let correction_rebuild = Arc::clone(&rebuild);
+    let correction_rebuild = Rc::clone(&rebuild);
     runtime.set_frame_failure_handler(Some(flui_runtime::frame_failure::FrameFailureHandler::new(
         move |report| {
             assert!(matches!(
@@ -92,7 +91,7 @@ fn rejected_text_recovers(recovery: Recovery) {
             if matches!(recovery, Recovery::FailureHandler) {
                 corrected_size.store(16.0_f64.to_bits(), Ordering::SeqCst);
                 let handle = correction_rebuild
-                    .lock()
+                    .borrow_mut()
                     .as_ref()
                     .expect("mounted handle")
                     .clone();
@@ -149,7 +148,11 @@ fn rejected_text_recovers(recovery: Recovery) {
     assert_eq!(sink.0, 0, "invalid text never reaches the sink");
 
     font_size.store(16.0_f64.to_bits(), Ordering::SeqCst);
-    let handle = rebuild.lock().as_ref().expect("mounted handle").clone();
+    let handle = rebuild
+        .borrow_mut()
+        .as_ref()
+        .expect("mounted handle")
+        .clone();
     handle.schedule(flui_foundation::RebuildReason::StateChange);
     assert!(
         pump(&mut runtime, &mut sink).presented(),
@@ -191,11 +194,11 @@ fn a_competing_text_loan_waits_for_an_explicit_input_change() {
         },
     )));
     let font_size = Arc::new(AtomicU64::new(16.0_f64.to_bits()));
-    let rebuild = Arc::new(flui_foundation::sync::CrossThreadMutex::new(None));
+    let rebuild = Rc::new(std::cell::RefCell::new(None));
     runtime
         .attach_root_widget(&AuthoredText {
             font_size: Arc::clone(&font_size),
-            rebuild: Arc::clone(&rebuild),
+            rebuild: Rc::clone(&rebuild),
         })
         .expect("mount real text before its competing measurement");
     let text = runtime.text_context_for_test().clone();
@@ -233,7 +236,7 @@ fn a_competing_text_loan_waits_for_an_explicit_input_change() {
 
     font_size.store(18.0_f64.to_bits(), Ordering::SeqCst);
     let handle = rebuild
-        .lock()
+        .borrow_mut()
         .as_ref()
         .expect("mounted lifecycle handle")
         .clone();
@@ -250,12 +253,12 @@ fn a_competing_text_loan_waits_for_an_explicit_input_change() {
 struct TextFrameCompletion {
     sizing: std::rc::Rc<std::cell::RefCell<flui_painting::TextSizing>>,
     completed: Arc<AtomicUsize>,
-    rebuild: Arc<flui_foundation::sync::CrossThreadMutex<Option<flui_view::RebuildHandle>>>,
+    rebuild: Rc<std::cell::RefCell<Option<flui_view::RebuildHandle>>>,
 }
 
 struct TextFrameCompletionState {
     completed: Arc<AtomicUsize>,
-    rebuild: Arc<flui_foundation::sync::CrossThreadMutex<Option<flui_view::RebuildHandle>>>,
+    rebuild: Rc<std::cell::RefCell<Option<flui_view::RebuildHandle>>>,
 }
 
 impl StatefulView for TextFrameCompletion {
@@ -264,14 +267,14 @@ impl StatefulView for TextFrameCompletion {
     fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
         TextFrameCompletionState {
             completed: Arc::clone(&self.completed),
-            rebuild: Arc::clone(&self.rebuild),
+            rebuild: Rc::clone(&self.rebuild),
         }
     }
 }
 
 impl ViewState<TextFrameCompletion> for TextFrameCompletionState {
     fn init_state(&mut self, ctx: &dyn LifecycleContext) {
-        *self.rebuild.lock() = Some(ctx.rebuild_handle());
+        *self.rebuild.borrow_mut() = Some(ctx.rebuild_handle());
         let completed = Arc::clone(&self.completed);
         ctx.post_frame_handle()
             .expect("runtime installs the lifecycle post-frame capability")
@@ -321,7 +324,7 @@ fn text_frame_completion_waits_for_measurement(pending: bool) {
                 flui_painting::TextSizing::fixed()
             })),
             completed: Arc::clone(&completed),
-            rebuild: Arc::new(flui_foundation::sync::CrossThreadMutex::new(None)),
+            rebuild: Rc::new(std::cell::RefCell::new(None)),
         })
         .expect("mount text with lifecycle completion callback");
     let mut sink = Sink::default();
@@ -376,12 +379,12 @@ fn an_unregistered_capture_parks_until_its_provider_changes() {
     let sizing = std::rc::Rc::new(std::cell::RefCell::new(
         flui_painting::TextSizing::exact([]).expect("sealed unregistered capture"),
     ));
-    let rebuild = Arc::new(flui_foundation::sync::CrossThreadMutex::new(None));
+    let rebuild = Rc::new(std::cell::RefCell::new(None));
     runtime
         .attach_root_widget(&TextFrameCompletion {
             sizing: std::rc::Rc::clone(&sizing),
             completed: Arc::clone(&completed),
-            rebuild: Arc::clone(&rebuild),
+            rebuild: Rc::clone(&rebuild),
         })
         .expect("mount explicit provider and lifecycle completion callback");
     let mut sink = Sink::default();
@@ -408,7 +411,7 @@ fn an_unregistered_capture_parks_until_its_provider_changes() {
 
     *sizing.borrow_mut() = flui_painting::TextSizing::fixed();
     let handle = rebuild
-        .lock()
+        .borrow_mut()
         .as_ref()
         .expect("mounted lifecycle rebuild handle")
         .clone();
@@ -1214,8 +1217,8 @@ fn animated_preparation_retains_its_tick(failing_deadline: bool) {
         )
     );
     let deadline_calls = Rc::new(Cell::new(0));
-    let reports = Arc::new(flui_foundation::sync::CrossThreadMutex::new(Vec::new()));
-    let reported = Arc::clone(&reports);
+    let reports = Rc::new(std::cell::RefCell::new(Vec::new()));
+    let reported = Rc::clone(&reports);
     runtime.set_frame_failure_handler(Some(flui_runtime::frame_failure::FrameFailureHandler::new(
         move |report| {
             let sampling = match &report.kind {
@@ -1231,7 +1234,7 @@ fn animated_preparation_retains_its_tick(failing_deadline: bool) {
                 )),
                 _ => None,
             };
-            reported.lock().push((
+            reported.borrow_mut().push((
                 report.address,
                 report.disposition,
                 report.consecutive_failures,
@@ -1290,7 +1293,7 @@ fn animated_preparation_retains_its_tick(failing_deadline: bool) {
             "committed activation is not replayed"
         );
         assert_eq!(
-            reports.lock().as_slice(),
+            reports.borrow_mut().as_slice(),
             &[(
                 flui_foundation::PresentationAddress {
                     ui_runtime_id: runtime.id(),
@@ -1310,7 +1313,7 @@ fn animated_preparation_retains_its_tick(failing_deadline: bool) {
             "delivery cannot reject the compatible frozen text attempt"
         );
     } else {
-        assert!(reports.lock().is_empty());
+        assert!(reports.borrow_mut().is_empty());
     }
     answer_prepared_frontier(&work, &mut writer);
     assert!(runtime.settle_text_sizing(work, TextSizingSettlement::Ready));
@@ -1592,8 +1595,8 @@ fn retained_deadline_failure_case(background: bool, fail_query: bool) {
         runtime.update_host_lifecycle(flui_scheduler::AppLifecycleState::Paused);
         assert!(!runtime.scheduler().frames_enabled());
     }
-    let reports = Arc::new(flui_foundation::sync::CrossThreadMutex::new(Vec::new()));
-    let reported = Arc::clone(&reports);
+    let reports = Rc::new(std::cell::RefCell::new(Vec::new()));
+    let reported = Rc::clone(&reports);
     runtime.set_frame_failure_handler(Some(FrameFailureHandler::new(move |report| {
         let sampling = match &report.kind {
             FrameFailureKind::SamplingPanic {
@@ -1608,7 +1611,7 @@ fn retained_deadline_failure_case(background: bool, fail_query: bool) {
             )),
             _ => None,
         };
-        reported.lock().push((
+        reported.borrow_mut().push((
             report.address,
             report.disposition,
             report.consecutive_failures,
@@ -1727,7 +1730,7 @@ fn retained_deadline_failure_case(background: bool, fail_query: bool) {
             .is_ok()
     );
     assert_eq!(
-        reports.lock().as_slice(),
+        reports.borrow_mut().as_slice(),
         &[(
             flui_foundation::PresentationAddress {
                 ui_runtime_id: runtime.id(),
@@ -2518,8 +2521,8 @@ fn authority_report_case(late: bool, replace: bool, retained: bool) {
         });
         paint
     });
-    let reports = Arc::new(flui_foundation::sync::CrossThreadMutex::new(Vec::new()));
-    let observed = Arc::clone(&reports);
+    let reports = Rc::new(std::cell::RefCell::new(Vec::new()));
+    let observed = Rc::clone(&reports);
     let changes = Arc::new(AtomicUsize::new(0));
     let accepted_changes = Arc::clone(&changes);
     let primary_id = runtime.presentation_id();
@@ -2538,7 +2541,7 @@ fn authority_report_case(late: bool, replace: bool, retained: bool) {
             _ => None,
         };
         observed
-            .lock()
+            .borrow_mut()
             .push((report.address, report.disposition, sampling));
         if late && report.address.presentation_id == primary_id {
             paint
@@ -2588,7 +2591,7 @@ fn authority_report_case(late: bool, replace: bool, retained: bool) {
         "real authority operation committed once"
     );
     assert_eq!(wake_failures.load(Ordering::SeqCst), usize::from(late));
-    assert_eq!(reports.lock().len(), 1 + usize::from(late));
+    assert_eq!(reports.borrow_mut().len(), 1 + usize::from(late));
     if retained {
         assert_eq!(
             completed.get(),
@@ -2643,8 +2646,8 @@ fn authority_report_case(late: bool, replace: bool, retained: bool) {
         1,
         "one coherent replacement discharges completion once"
     );
-    assert_eq!(reports.lock().len(), 1 + usize::from(late));
-    let reports = reports.lock();
+    assert_eq!(reports.borrow_mut().len(), 1 + usize::from(late));
+    let reports = reports.borrow_mut();
     assert_eq!(reports[0].1, FailureDisposition::Contained);
     assert_eq!(
         reports[0].2,
@@ -2688,13 +2691,13 @@ fn sampling_report_replacement_case(late_preparation: bool) {
     let mut clock = flui_foundation::ManualClock::new();
     let (mut runtime, _) = prepared_runtime(&clock);
     let size = Arc::new(AtomicU64::new(20.0_f64.to_bits()));
-    let rebuild = Arc::new(flui_foundation::sync::CrossThreadMutex::new(None));
+    let rebuild = Rc::new(std::cell::RefCell::new(None));
     let post_frame = Rc::new(RefCell::new(None));
     runtime
         .attach_root_widget(&PreparedTextProbe {
             child: AuthoredText {
                 font_size: Arc::clone(&size),
-                rebuild: Arc::clone(&rebuild),
+                rebuild: Rc::clone(&rebuild),
             }
             .boxed(),
             rebuild: Rc::new(RefCell::new(None)),
@@ -2747,7 +2750,7 @@ fn sampling_report_replacement_case(late_preparation: bool) {
     answer_prepared_frontier(&ready, &mut writer);
     assert!(runtime.settle_text_sizing(ready, TextSizingSettlement::Ready));
     let handle = rebuild
-        .lock()
+        .borrow_mut()
         .as_ref()
         .expect("target lifecycle rebuild handle")
         .clone();
@@ -2776,8 +2779,8 @@ fn sampling_report_replacement_case(late_preparation: bool) {
         paint
     });
     let target_id = runtime.presentation_id();
-    let reports = Arc::new(flui_foundation::sync::CrossThreadMutex::new(Vec::new()));
-    let reported = Arc::clone(&reports);
+    let reports = Rc::new(std::cell::RefCell::new(Vec::new()));
+    let reported = Rc::clone(&reports);
     runtime.set_frame_failure_handler(Some(FrameFailureHandler::new(move |report| {
         let sampling = match &report.kind {
             FrameFailureKind::SamplingPanic {
@@ -2789,7 +2792,7 @@ fn sampling_report_replacement_case(late_preparation: bool) {
             _ => None,
         };
         reported
-            .lock()
+            .borrow_mut()
             .push((report.address, report.disposition, sampling));
         if let Some(paint) = &paint {
             if report.address.presentation_id == sibling_id {
@@ -2850,7 +2853,7 @@ fn sampling_report_replacement_case(late_preparation: bool) {
             )),
         ));
     }
-    assert_eq!(reports.lock().as_slice(), expected);
+    assert_eq!(reports.borrow_mut().as_slice(), expected);
     assert_eq!(
         completed.get(),
         0,
@@ -2890,7 +2893,7 @@ fn sampling_report_replacement_case(late_preparation: bool) {
     );
     sink.assert_text_size("measured", 34.125);
     assert_eq!(completed.get(), 1, "replacement completes once");
-    assert_eq!(reports.lock().len(), expected.len());
+    assert_eq!(reports.borrow_mut().len(), expected.len());
 }
 
 fn a_waiting_presentation_does_not_suspend_sibling_animation_completion_or_ime() {

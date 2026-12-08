@@ -1,6 +1,5 @@
 //! Scheduling observations never execute an application's deadline query.
 
-use flui_foundation::sync::CrossThreadMutex;
 use std::cell::{Cell, RefCell};
 use std::num::NonZeroU64;
 use std::rc::{Rc, Weak};
@@ -914,8 +913,8 @@ fn registered_query_revision_case(fail_first_query: bool) {
     let now = clock.now();
     let due = now + Duration::from_secs(1);
     let (runtime, _window) = manual_runtime(clock.clone());
-    let reports = Arc::new(CrossThreadMutex::new(Vec::new()));
-    let collected = Arc::clone(&reports);
+    let reports = Rc::new(RefCell::new(Vec::new()));
+    let collected = Rc::clone(&reports);
     runtime.set_frame_failure_handler(Some(FrameFailureHandler::new(move |report| {
         if let FrameFailureKind::SamplingPanic {
             first,
@@ -923,7 +922,7 @@ fn registered_query_revision_case(fail_first_query: bool) {
             ..
         } = &report.kind
         {
-            collected.lock().push(StandaloneReport {
+            collected.borrow_mut().push(StandaloneReport {
                 address: report.address,
                 first: *first,
                 admitted_attempt: *admitted_attempt,
@@ -976,7 +975,7 @@ fn registered_query_revision_case(fail_first_query: bool) {
     );
     if fail_first_query {
         {
-            let observed = reports.lock();
+            let observed = reports.borrow_mut();
             assert_eq!(observed.len(), 1, "one failed revision report");
             let report = &observed[0];
             assert_eq!(report.address, address);
@@ -1004,7 +1003,7 @@ fn registered_query_revision_case(fail_first_query: bool) {
     let observed_queries = queries.get();
     let expected_reports = usize::from(fail_first_query);
     observe_owner_deadline(&owner, &queries, Some(due));
-    assert_eq!(reports.lock().len(), expected_reports);
+    assert_eq!(reports.borrow_mut().len(), expected_reports);
 
     // An explicit source changes its query revision through its publisher.
     // Unrelated owner work cannot rediscover or fail the completed revision.
@@ -1016,7 +1015,7 @@ fn registered_query_revision_case(fail_first_query: bool) {
             observed_queries,
             "the completed explicit query revision remains cached on the next owner turn"
         );
-        assert_eq!(reports.lock().len(), expected_reports);
+        assert_eq!(reports.borrow_mut().len(), expected_reports);
         observe_owner_deadline(&owner, &queries, Some(due));
     }
 
@@ -1030,7 +1029,7 @@ fn registered_query_revision_case(fail_first_query: bool) {
         "a new revision observes even an unchanged numerical deadline"
     );
     observe_owner_deadline(&owner, &queries, Some(due));
-    assert_eq!(reports.lock().len(), expected_reports);
+    assert_eq!(reports.borrow_mut().len(), expected_reports);
 
     publisher.publish(None).expect("cancel explicit timing");
     member.fail.set(true);
@@ -1041,7 +1040,7 @@ fn registered_query_revision_case(fail_first_query: bool) {
         "cancellation needs no query"
     );
     observe_owner_deadline(&owner, &queries, None);
-    assert_eq!(reports.lock().len(), expected_reports);
+    assert_eq!(reports.borrow_mut().len(), expected_reports);
 }
 
 fn registered_query_revision_is_observed_once() {
@@ -1203,8 +1202,8 @@ fn standalone_owner_drain_delivers_its_query_report_and_progresses() {
     let now = clock.now();
     let due = now + Duration::from_secs(1);
     let (runtime, _window) = manual_runtime(clock.clone());
-    let reports = Arc::new(CrossThreadMutex::new(Vec::new()));
-    let collected = Arc::clone(&reports);
+    let reports = Rc::new(RefCell::new(Vec::new()));
+    let collected = Rc::clone(&reports);
     runtime.set_frame_failure_handler(Some(FrameFailureHandler::new(move |report| {
         if let FrameFailureKind::SamplingPanic {
             first,
@@ -1212,7 +1211,7 @@ fn standalone_owner_drain_delivers_its_query_report_and_progresses() {
             ..
         } = &report.kind
         {
-            collected.lock().push(StandaloneReport {
+            collected.borrow_mut().push(StandaloneReport {
                 address: report.address,
                 first: *first,
                 admitted_attempt: *admitted_attempt,
@@ -1239,7 +1238,7 @@ fn standalone_owner_drain_delivers_its_query_report_and_progresses() {
     }))
     .expect("standalone owner drain contains discovery failure");
     {
-        let observed = reports.lock();
+        let observed = reports.borrow_mut();
         assert_eq!(
             observed.len(),
             1,
@@ -1266,7 +1265,7 @@ fn standalone_owner_drain_delivers_its_query_report_and_progresses() {
     runtime.enter(UiRuntime::drain_owner_inbox);
     assert!(queries.get() > before + 1);
     assert_eq!(runtime.next_wake(), Some(due));
-    assert_eq!(reports.lock().len(), 1);
+    assert_eq!(reports.borrow_mut().len(), 1);
 }
 
 struct SamplingSink;

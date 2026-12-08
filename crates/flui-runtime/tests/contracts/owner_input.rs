@@ -563,10 +563,8 @@ fn a_runtime_starts_in_its_window_lifecycle() {
 }
 
 fn window_observations_update_only_the_target_runtime_lifecycle() {
-    use flui_foundation::sync::CrossThreadMutex;
     use flui_runtime::owner::WindowObservation;
     use flui_scheduler::AppLifecycleState::{Hidden, Inactive, Paused, Resumed};
-    use std::sync::Arc;
 
     let owner = OwnerHost::new();
     let mut installed = Vec::new();
@@ -579,10 +577,10 @@ fn window_observations_update_only_the_target_runtime_lifecycle() {
             true,
         );
         runtime.update_host_lifecycle(Resumed);
-        let observed = Arc::new(CrossThreadMutex::new(Vec::new()));
-        let callback_observed = Arc::clone(&observed);
+        let observed = Rc::new(RefCell::new(Vec::new()));
+        let callback_observed = Rc::clone(&observed);
         let listening = runtime.scheduler().listen_lifecycle_state(move |state| {
-            callback_observed.lock().push(state);
+            callback_observed.borrow_mut().push(state);
         });
         let address = owner
             .publication(owner.prepare_runtime(runtime))
@@ -618,11 +616,11 @@ fn window_observations_update_only_the_target_runtime_lifecycle() {
         );
     }
     assert_eq!(
-        *installed[0].1.lock(),
+        *installed[0].1.borrow(),
         [Inactive, Hidden, Paused, Hidden, Inactive, Resumed],
         "the application climbs back through each state, as it stepped down"
     );
-    assert!(installed[1].1.lock().is_empty());
+    assert!(installed[1].1.borrow().is_empty());
     assert!(
         effects.trace.borrow().is_empty(),
         "observations do not fabricate frames"
@@ -633,12 +631,12 @@ fn window_observations_update_only_the_target_runtime_lifecycle() {
 /// attached from the start.
 #[derive(Default)]
 struct RecordingBridge {
-    updates: flui_foundation::sync::CrossThreadMutex<Vec<accesskit::TreeUpdate>>,
+    updates: std::cell::RefCell<Vec<accesskit::TreeUpdate>>,
 }
 
 impl flui_semantics::platform::PlatformAccessibility for RecordingBridge {
     fn publish(&self, update: accesskit::TreeUpdate) {
-        self.updates.lock().push(update);
+        self.updates.borrow_mut().push(update);
     }
     fn is_active(&self) -> bool {
         true
@@ -734,7 +732,7 @@ fn accessibility_input_reaches_the_semantics_owner() {
     let node = |label: &str| {
         bridge
             .updates
-            .lock()
+            .borrow_mut()
             .iter()
             .flat_map(|update| update.nodes.iter())
             .find(|(_, node)| node.label() == Some(label))

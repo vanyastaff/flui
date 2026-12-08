@@ -1,6 +1,5 @@
-use flui_foundation::sync::CrossThreadMutex;
 use std::any::TypeId;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -42,11 +41,9 @@ enum ObservedKind {
     DeviceLost(DeviceRecovery),
 }
 
-fn install_collecting_handler(
-    ui_runtime: &UiRuntime,
-) -> Arc<CrossThreadMutex<Vec<ObservedFailure>>> {
-    let observed = Arc::new(CrossThreadMutex::new(Vec::new()));
-    let handler_observed = Arc::clone(&observed);
+fn install_collecting_handler(ui_runtime: &UiRuntime) -> Rc<RefCell<Vec<ObservedFailure>>> {
+    let observed = Rc::new(RefCell::new(Vec::new()));
+    let handler_observed = Rc::clone(&observed);
     ui_runtime.set_frame_failure_handler(Some(FrameFailureHandler::new(move |report| {
         let kind = match &report.kind {
             FrameFailureKind::SamplingPanic { .. } => ObservedKind::Sampling,
@@ -69,7 +66,7 @@ fn install_collecting_handler(
             FrameFailureKind::CallbackPanic { .. } => ObservedKind::Callback,
             FrameFailureKind::DeviceLost { recovery } => ObservedKind::DeviceLost(*recovery),
         };
-        handler_observed.lock().push(ObservedFailure {
+        handler_observed.borrow_mut().push(ObservedFailure {
             address: report.address,
             disposition: report.disposition,
             consecutive_failures: report.consecutive_failures,
@@ -143,7 +140,7 @@ pub(crate) fn real_build_recovery_is_reported_once_in_the_same_attempt() {
     let _first_presented = render_attempt(&ui_runtime, &mut backend);
     let _second_presented = render_attempt(&ui_runtime, &mut backend);
 
-    let observed = observed.lock();
+    let observed = observed.borrow_mut();
     assert_eq!(observed.len(), 1, "the drain must not duplicate a record");
     assert_eq!(observed[0].disposition, FailureDisposition::Contained);
     assert_eq!(observed[0].consecutive_failures, 0);
@@ -169,7 +166,7 @@ pub(crate) fn two_real_recoveries_from_one_attempt_are_delivered_in_production_q
     let mut backend = ScriptedSink::always_presents();
     let _presented = render_attempt(&ui_runtime, &mut backend);
 
-    let observed = observed.lock();
+    let observed = observed.borrow_mut();
     let messages: Vec<_> = observed
         .iter()
         .map(|failure| match &failure.kind {

@@ -2,6 +2,8 @@
 //! happened.
 
 use flui_foundation::sync::CrossThreadMutex;
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::sync::{Arc, atomic::AtomicBool};
 use std::time::Duration;
 
@@ -92,11 +94,11 @@ fn a_recovered_panic_report_names_its_ancestors_and_creation_site() {
         ),
     )
     .expect("runtime");
-    let contexts: Arc<CrossThreadMutex<Vec<TreeContext>>> = Arc::default();
-    let reported = Arc::clone(&contexts);
+    let contexts: Rc<RefCell<Vec<TreeContext>>> = Rc::default();
+    let reported = Rc::clone(&contexts);
     runtime.set_frame_failure_handler(Some(FrameFailureHandler::new(move |report| {
         if let FrameFailureKind::RecoveredPanic { context, .. } = &report.kind {
-            reported.lock().push(context.clone());
+            reported.borrow_mut().push(context.clone());
         }
     })));
 
@@ -113,7 +115,7 @@ fn a_recovered_panic_report_names_its_ancestors_and_creation_site() {
         &mut DiscardSink,
     );
 
-    let contexts = contexts.lock();
+    let contexts = contexts.borrow_mut();
     let [context] = contexts.as_slice() else {
         panic!("one recovered panic is reported: {contexts:?}");
     };

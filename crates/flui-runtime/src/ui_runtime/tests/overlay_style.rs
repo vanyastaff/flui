@@ -2,8 +2,6 @@
 //! reaches the window's system chrome once per change, only for frames the
 //! sink accepted, and again after the native presentation detaches.
 
-use flui_foundation::sync::CrossThreadMutex;
-
 use flui_platform::{PlatformSystemChrome, SystemUiOverlayStyle};
 use flui_view::Signal;
 use flui_widgets::AnnotatedRegion;
@@ -13,16 +11,16 @@ use super::*;
 /// Records each style; panics instead, once, while `fail_next` is set.
 #[derive(Default)]
 struct RecordingChrome(
-    CrossThreadMutex<Vec<SystemUiOverlayStyle>>,
-    std::sync::atomic::AtomicBool,
+    std::cell::RefCell<Vec<SystemUiOverlayStyle>>,
+    std::cell::Cell<bool>,
 );
 
 impl PlatformSystemChrome for RecordingChrome {
     fn set_overlay_style(&self, style: SystemUiOverlayStyle) {
-        if self.1.swap(false, std::sync::atomic::Ordering::SeqCst) {
+        if self.1.replace(false) {
             std::panic::panic_any("chrome failed");
         }
-        self.0.lock().push(style);
+        self.0.borrow_mut().push(style);
     }
 }
 
@@ -91,7 +89,7 @@ fn styled_runtime() -> Fixture {
 }
 
 fn delivered(chrome: &RecordingChrome) -> Vec<SystemUiOverlayStyle> {
-    chrome.0.lock().clone()
+    chrome.0.borrow().clone()
 }
 
 /// Each change is delivered once; repainting the same style is not.
@@ -181,7 +179,7 @@ pub(crate) fn a_panicking_chrome_is_retried_on_the_next_frame() {
         writer,
         window: _window,
     } = styled_runtime();
-    chrome.1.store(true, std::sync::atomic::Ordering::SeqCst);
+    chrome.1.set(true);
     let mut sink = ScriptedSink::always_presents();
     let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         ui_runtime.render_frame(&mut sink);

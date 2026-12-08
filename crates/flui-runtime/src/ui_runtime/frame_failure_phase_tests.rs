@@ -1,8 +1,6 @@
-use flui_foundation::sync::CrossThreadMutex;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
-use std::sync::Arc;
 
 use flui_widgets::SizedBox;
 
@@ -48,13 +46,13 @@ pub(crate) fn every_segment_phase_survives_unwind_and_retries_to_scene() {
 
     for phase in phases {
         let ui_runtime = mount();
-        let reported_phases = Arc::new(CrossThreadMutex::new(Vec::new()));
-        let reported_phases_for_handler = Arc::clone(&reported_phases);
+        let reported_phases = Rc::new(RefCell::new(Vec::new()));
+        let reported_phases_for_handler = Rc::clone(&reported_phases);
         ui_runtime.set_frame_failure_handler(Some(FrameFailureHandler::new(move |report| {
             let FrameFailureKind::SegmentPanic { phase, .. } = &report.kind else {
                 panic!("phase probe must produce a SegmentPanic report");
             };
-            reported_phases_for_handler.lock().push(*phase);
+            reported_phases_for_handler.borrow_mut().push(*phase);
         })));
         let probe_armed = Rc::new(Cell::new(true));
         let armed = Rc::clone(&probe_armed);
@@ -87,7 +85,7 @@ pub(crate) fn every_segment_phase_survives_unwind_and_retries_to_scene() {
             "the unwound phase must remain stored"
         );
         assert_eq!(
-            *reported_phases.lock(),
+            *reported_phases.borrow_mut(),
             vec![phase],
             "the typed report must carry the exact unwound phase"
         );
@@ -143,13 +141,13 @@ impl tracing::Subscriber for PanicsAsPaintOpens {
 /// reaches Scene and presents.
 pub(crate) fn a_pipeline_frame_that_unwinds_keeps_its_tree_for_the_retry() {
     let ui_runtime = mount();
-    let reported_phases = Arc::new(CrossThreadMutex::new(Vec::new()));
-    let reported_phases_for_handler = Arc::clone(&reported_phases);
+    let reported_phases = Rc::new(RefCell::new(Vec::new()));
+    let reported_phases_for_handler = Rc::clone(&reported_phases);
     ui_runtime.set_frame_failure_handler(Some(FrameFailureHandler::new(move |report| {
         let FrameFailureKind::SegmentPanic { phase, .. } = &report.kind else {
             panic!("the subscriber's panic must produce a SegmentPanic report");
         };
-        reported_phases_for_handler.lock().push(*phase);
+        reported_phases_for_handler.borrow_mut().push(*phase);
     })));
     let mut backend = ScriptedSink::always_presents();
 
@@ -169,7 +167,7 @@ pub(crate) fn a_pipeline_frame_that_unwinds_keeps_its_tree_for_the_retry() {
     let first_presented = first_presented.expect("the pipeline panic must be contained");
     assert!(!first_presented, "the unwound frame must not present");
     assert_eq!(
-        *reported_phases.lock(),
+        *reported_phases.borrow_mut(),
         vec![SegmentPhase::Pipeline],
         "the subscriber's panic is a Pipeline segment panic"
     );

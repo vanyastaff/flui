@@ -2288,7 +2288,7 @@ fn gesture_values_follow_the_presentation_display() {
 /// point of `display`.
 struct MovingWindow {
     display: flui_platform::DisplayId,
-    position: flui_foundation::sync::CrossThreadMutex<(
+    position: std::cell::Cell<(
         flui_foundation::geometry::Point<f64>,
         flui_platform::WindowRevision,
     )>,
@@ -2297,11 +2297,11 @@ struct MovingWindow {
 }
 
 /// [`MovingWindow`] shared with the test that moves it.
-struct SharedControl(std::sync::Arc<MovingWindow>);
+struct SharedControl(std::rc::Rc<MovingWindow>);
 
 impl flui_platform::WindowControl for SharedControl {
     fn state(&self) -> flui_platform::WindowState {
-        let (position, revision) = *self.0.position.lock();
+        let (position, revision) = self.0.position.get();
         let size = Size::new(40.0, 40.0);
         let mut state = flui_platform::WindowState::new(
             flui_platform::WindowGeometry::try_new(
@@ -2334,7 +2334,6 @@ impl flui_platform::WindowControl for SharedControl {
 /// state subscribers and the recording, with the regions kept for the next.
 fn a_failed_move_keeps_its_regions_subscribers_and_row() {
     use flui_foundation::geometry::Point;
-    use flui_foundation::sync::CrossThreadMutex;
     use flui_platform::WindowRevision;
     use flui_runtime::{HostInput, InputRecord};
     use std::sync::{Arc, atomic::AtomicBool};
@@ -2375,16 +2374,16 @@ fn a_failed_move_keeps_its_regions_subscribers_and_row() {
         ),
     )
     .expect("runtime");
-    let control = Arc::new(MovingWindow {
+    let control = Rc::new(MovingWindow {
         display: flui_platform::DisplayRegistry::new()
             .mint(&flui_platform::DisplayKey::Injected(1))
             .expect("a fresh registry has ids"),
-        position: CrossThreadMutex::new((Point::new(0.0, 0.0), WindowRevision::ZERO)),
+        position: std::cell::Cell::new((Point::new(0.0, 0.0), WindowRevision::ZERO)),
         capabilities: flui_platform::WindowCapabilities::NONE
             .publish()
             .expect("the process has publications left"),
     });
-    let source = flui_view::__runtime::WindowSource::new(SharedControl(Arc::clone(&control)));
+    let source = flui_view::__runtime::WindowSource::new(SharedControl(Rc::clone(&control)));
     let delivered = Rc::new(Cell::new(0));
     let (_, _subscription) = {
         let delivered = Rc::clone(&delivered);
@@ -2467,10 +2466,10 @@ fn a_failed_move_keeps_its_regions_subscribers_and_row() {
             }
         })
         .expect("registration");
-    {
-        let mut position = control.position.lock();
-        *position = (Point::new(100.0, 0.0), position.1.next().expect("revision"));
-    }
+    let (_, revision) = control.position.get();
+    control
+        .position
+        .set((Point::new(100.0, 0.0), revision.next().expect("revision")));
     fail_next_regions();
     let moved = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         runtime.apply_window_observation(address, WindowObservation::State, &|_| {});

@@ -2,6 +2,8 @@
 //! and a given-up device rebuild holds the presentation's frames until the
 //! application asks for a new one (ADR-0267).
 
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -40,8 +42,7 @@ impl FrameSink for Device {
 struct Lost {
     runtime: UiRuntime,
     wakes: Arc<AtomicUsize>,
-    reports:
-        Arc<flui_foundation::sync::CrossThreadMutex<Vec<(DeviceRecovery, FailureDisposition)>>>,
+    reports: Rc<RefCell<Vec<(DeviceRecovery, FailureDisposition)>>>,
     device: Device,
     clock: ManualClock,
 }
@@ -61,13 +62,13 @@ impl Lost {
         runtime
             .attach_root_widget(&flui_widgets::Text::new("lost"))
             .expect("mount text");
-        let reports = Arc::new(flui_foundation::sync::CrossThreadMutex::new(Vec::new()));
-        let seen = Arc::clone(&reports);
+        let reports = Rc::new(RefCell::new(Vec::new()));
+        let seen = Rc::clone(&reports);
         runtime.set_frame_failure_handler(Some(FrameFailureHandler::new(move |report| {
             let FrameFailureKind::DeviceLost { recovery, .. } = report.kind else {
                 panic!("only device loss fails here: {:?}", report.kind);
             };
-            seen.lock().push((recovery, report.disposition));
+            seen.borrow_mut().push((recovery, report.disposition));
         })));
         let mut lost = Self {
             runtime,
@@ -102,7 +103,7 @@ impl Lost {
     }
 
     fn reports(&self) -> Vec<(DeviceRecovery, FailureDisposition)> {
-        self.reports.lock().clone()
+        self.reports.borrow().clone()
     }
 
     /// Whether the runtime asks its host for another frame, by wake or by
