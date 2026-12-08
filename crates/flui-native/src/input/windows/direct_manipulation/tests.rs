@@ -80,7 +80,12 @@ fn push(hwnd: HWND, readings: &[ViewportReading]) {
     let input = input(hwnd);
     let host = input.touchpad.host.borrow();
     let host = host.as_ref().expect("the window's viewport initialised");
-    host.viewport.queue.borrow_mut().extend_from_slice(readings);
+    for reading in readings {
+        host.viewport
+            .reported
+            .send(*reading)
+            .expect("the viewport holds the receiving end");
+    }
 }
 
 fn pump(hwnd: HWND) {
@@ -444,11 +449,12 @@ fn unreadable_cursor(hwnd: HWND, forget: bool) {
     }
 }
 
+/// How many readings were left queued; it takes them.
 fn queued(hwnd: HWND) -> usize {
     let input = input(hwnd);
     let host = input.touchpad.host.borrow();
     let host = host.as_ref().expect("the window's viewport initialised");
-    host.viewport.queue.borrow().len()
+    host.viewport.readings.try_iter().count()
 }
 
 /// While the cursor cannot be read a manipulation is placed where it was
@@ -480,7 +486,7 @@ fn an_unreadable_cursor_never_places_a_manipulation_at_the_origin() {
     f.window.close_now();
 }
 
-/// The viewport's event handler holds the window's `Rc` queue, so it does
+/// The viewport's event handler reports to one window's thread, so it does
 /// not claim to be agile: another apartment reaches it through a proxy.
 #[test]
 fn the_viewport_handler_is_bound_to_its_apartment() {
@@ -489,6 +495,6 @@ fn the_viewport_handler_is_bound_to_its_apartment() {
     use windows_core::Interface as _;
 
     let handler: IDirectManipulationViewportEventHandler =
-        super::handler::Handler::new(std::rc::Rc::default()).into();
+        super::handler::Handler::new(std::sync::mpsc::channel().0).into();
     assert!(handler.cast::<IAgileObject>().is_err());
 }
