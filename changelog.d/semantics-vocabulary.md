@@ -1,7 +1,7 @@
 ### Added
 
 - **`ActionCall`** (`flui-semantics`, ADR-0203): a semantics action fused with exactly its
-  payload, which every `SemanticsActionHandler` now receives. `Reveal` and `TextSelection`
+  payload, which every `SemanticsActionCallback` now receives. `Reveal` and `TextSelection`
   carry the reveal geometry and a selection.
 - **`ActionDecodeError`** (`flui-semantics`): why a platform request did not decode — an id
   FLUI never publishes, an unrouted action, or a missing or mismatched payload.
@@ -34,7 +34,7 @@
   `ShowOnScreen` is `ScrollIntoView`, `SetSelection` is `SetTextSelection`, `SetText` is
   `SetValue`, `ScrollToOffset` is `SetScrollOffset`, `DidLoseAccessibilityFocus` is `Blur`.
   Bits are dense from zero.
-- **`SemanticsActionHandler`** is `Fn(ActionCall)`, and `SemanticsActionRequest` holds a
+- **`SemanticsActionCallback`** is `Fn(ActionCall)`, and `SemanticsActionRequest` holds a
   `call` instead of `action` and `arguments`.
 - **`semantics_action_request_for`** returns `Result<_, ActionDecodeError>`: a request whose
   payload does not fit its action is refused before any handler runs.

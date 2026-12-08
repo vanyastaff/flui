@@ -41,7 +41,7 @@ pub use mouse_tracker::{
     CursorChange, CursorChangeCallback, MouseTracker, MouseTrackerAnnotation, PointerMotionKind,
 };
 pub use pointer_capture::{PointerCapture, PointerCaptureError};
-pub use pointer_router::{GlobalPointerHandler, PointerRouteHandler, PointerRouter};
+pub use pointer_router::{GlobalPointerCallback, PointerRouteCallback, PointerRouter};
 pub use resampler::{DEFAULT_RESAMPLE_LOOKBACK, PointerEventResampler};
 pub use sampling_clock::{DEFAULT_SAMPLE_PERIOD, SamplingClock};
 pub use wheel_preferences::{WheelPreferencesProvider, WheelPreferencesSource};

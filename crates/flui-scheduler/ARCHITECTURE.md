@@ -350,11 +350,11 @@ is a sanctioned divergence point): the pipeline carrier goes through
 pipeline's visual-update wake (`flui-rendering/src/pipeline/notifier.rs`,
 an owned snapshot run with no notifier guard held), which invokes the
 closure a presentation registers via `owner.set_on_need_visual_update`
-(`flui-runtime/src/presentation.rs`). That closure captures a
+(`flui-runtime/src/presentation/assembly.rs`). That closure captures a
 `WeakUpdateScheduler` (as `RenderingBinding` holds its scheduler) and calls
-`scheduler.ensure_visual_update()`; only when that returns `true` (phase
-gate passed and frames enabled) does it poke `window.request_redraw()`. It
-neither calls the UI runtime's shared `visual_wake()` nor pokes the window
+`UpdateScheduler::ensure_visual_update`; only when that returns `true` (phase
+gate passed and frames enabled) does it poke `window.request_redraw()`.
+It never pokes the window
 unconditionally.
 
 The UI runtime's `wake` is registered as the scheduler's
@@ -382,7 +382,7 @@ holds the pipeline cell checked out, and reaches
 scheduler's fixed owner thread (mid-frame arm) and, via
 `request_frame_impl`, clones-and-drops `on_frame_scheduled` outside its
 lock. Deadlock would require a reverse path — a scheduler lock held across
-a call back into the pipeline — and none exists: `drive_frame_impl` runs the
+a call back into the pipeline, and none exists: `drive_frame` runs the
 pipeline with no scheduler lock held. A mid-frame pipeline mark
 therefore finds the owner thread, records a late visual update, returns
 `false`, and pokes nothing.

@@ -3,7 +3,7 @@
 - **`ListenerId`, `FrameCallbackId` and `TaskId` are opaque minted identities** (`flui-foundation`):
   each is a private `NonZeroU64` whose only constructor is the `IdMint` family, so no caller can
   build one from a number and reissue an id a live registration holds. They are no longer
-  `Id<Marker>` aliases: `zip`, `new`, `try_zip`, `from_raw` and the `Identifier` impl are gone, and
+  `Id<Marker>` aliases: `new`, `try_new`, `from_raw` and the `Identifier` impl are gone, and
   `get()` returns the raw `u64` for diagnostics. They are 64-bit on every target, so a listener
   list on wasm32 no longer runs out at `u32::MAX` registrations. A listener ledger outside the
   framework mints from an `IdMint<ListenerId>` of its own.

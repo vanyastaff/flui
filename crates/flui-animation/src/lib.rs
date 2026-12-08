@@ -170,8 +170,8 @@ pub use driven::DrivenController;
 pub use error::{AnimationError, AnimationInput, RangeDefect};
 pub use keyframes::{Keyframes, KeyframesBuilder, KeyframesError};
 pub use motion::{
-    AnimationTime, FrameTick, InvalidPlaybackRate, MotionClock, MotionOverride, MotionPolicy,
-    PlaybackRate,
+    AnimationTime, FrameTick, MotionClock, MotionOverride, MotionPolicy, PlaybackRate,
+    PlaybackRateError,
 };
 pub use motion_value::{AnimationVector, MotionValue, REST_DEVICE_PIXELS, RestDistance};
 pub use proxy::ProxyAnimation;
@@ -179,7 +179,7 @@ pub use refusal::{CONTAINED_PANIC_TARGET, NEVER_SETTLES_TARGET, REFUSAL_TARGET};
 pub use repeat::{Iterations, RepeatMode, RepeatSpec};
 pub use retarget::MotionSpec;
 pub use reverse::ReverseAnimation;
-pub use run_future::{AnimationRunFuture, RunCanceled};
+pub use run_future::{AnimationRunFuture, RunCancelled};
 pub use simulation::{
     BouncingScrollSimulation, BoundedFrictionSimulation, FrictionSimulation, Simulation,
     SimulationBounds, SimulationError, SimulationParameter, SpeedLimit, SpringDescription,

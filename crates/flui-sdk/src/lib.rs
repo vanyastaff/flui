@@ -289,9 +289,9 @@ pub mod interaction {
     pub use flui_interaction::gesture::TransformLock;
     pub use flui_interaction::gesture::cancel_all;
     #[cfg(feature = "unstable-input")]
-    pub use flui_interaction::haptics::HapticObserver;
-    #[cfg(feature = "unstable-input")]
     pub use flui_interaction::haptics::HapticsHandle;
+    #[cfg(feature = "unstable-input")]
+    pub use flui_interaction::haptics::HapticsObserver;
     pub use flui_interaction::ids::PointerId;
     pub use flui_interaction::pointer::PointerDispatch;
     pub use flui_interaction::text_input::ClipboardBackend;

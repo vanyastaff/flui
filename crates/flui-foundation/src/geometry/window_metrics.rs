@@ -5,7 +5,7 @@ use crate::geometry::{DevicePixelRatio, DeviceSize, Size, device_size};
 /// Why a platform report makes no [`WindowMetrics`].
 #[derive(Debug, Clone, Copy, PartialEq, thiserror::Error)]
 #[non_exhaustive]
-pub enum InvalidMetrics {
+pub enum WindowMetricsError {
     /// A side is below one device pixel: a minimised or collapsed window.
     #[error("window extent {width}x{height} has a side below one device pixel")]
     EmptyExtent {
@@ -55,10 +55,13 @@ impl WindowMetrics {
     ///
     /// # Errors
     ///
-    /// [`InvalidMetrics::EmptyExtent`] when a side is below one pixel.
-    pub fn try_new(physical: DeviceSize, scale: DevicePixelRatio) -> Result<Self, InvalidMetrics> {
+    /// [`WindowMetricsError::EmptyExtent`] when a side is below one pixel.
+    pub fn try_new(
+        physical: DeviceSize,
+        scale: DevicePixelRatio,
+    ) -> Result<Self, WindowMetricsError> {
         if physical.width < 1 || physical.height < 1 {
-            return Err(InvalidMetrics::EmptyExtent {
+            return Err(WindowMetricsError::EmptyExtent {
                 width: physical.width,
                 height: physical.height,
             });
@@ -71,15 +74,15 @@ impl WindowMetrics {
     ///
     /// # Errors
     ///
-    /// [`InvalidMetrics::NonFiniteSize`] for a size that is not finite,
-    /// [`InvalidMetrics::Overflow`] when a side does not fit in device pixels, and
-    /// [`InvalidMetrics::EmptyExtent`] when a side rounds to less than a pixel.
+    /// [`WindowMetricsError::NonFiniteSize`] for a size that is not finite,
+    /// [`WindowMetricsError::Overflow`] when a side does not fit in device pixels, and
+    /// [`WindowMetricsError::EmptyExtent`] when a side rounds to less than a pixel.
     pub fn from_logical(
         logical: Size<f64>,
         scale: DevicePixelRatio,
-    ) -> Result<Self, InvalidMetrics> {
+    ) -> Result<Self, WindowMetricsError> {
         if !(logical.width.is_finite() && logical.height.is_finite()) {
-            return Err(InvalidMetrics::NonFiniteSize {
+            return Err(WindowMetricsError::NonFiniteSize {
                 width: logical.width,
                 height: logical.height,
             });
@@ -88,7 +91,7 @@ impl WindowMetrics {
         if scale.to_device(logical.width).abs() >= limit
             || scale.to_device(logical.height).abs() >= limit
         {
-            return Err(InvalidMetrics::Overflow {
+            return Err(WindowMetricsError::Overflow {
                 width: logical.width,
                 height: logical.height,
                 scale: scale.get(),

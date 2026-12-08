@@ -185,9 +185,9 @@ fn transitions_follow_real_run_outcomes() {
         let replacement = controller
             .animate_to(0.75, Some(Duration::from_millis(100)))
             .expect("replacement");
-        assert!(original.is_canceled());
+        assert!(original.is_cancelled());
         controller.stop().expect("cancel replacement");
-        assert!(replacement.is_canceled());
+        assert!(replacement.is_cancelled());
         let completed = controller.forward().expect("new run");
         controller.tick_at(Duration::from_millis(100));
         assert!(completed.is_complete());
@@ -453,7 +453,7 @@ fn subscriber_commands_preserve_committed_receipts() {
             let controller = AnimationController::builder(Duration::from_millis(100)).build();
             OBSERVED.with(|observed| *observed.borrow_mut() = Some(controller.clone()));
             let canceled = controller.forward().expect("accepted then canceled run");
-            assert!(canceled.is_canceled());
+            assert!(canceled.is_cancelled());
             assert!(!controller.is_animating());
             let next = controller.forward().expect("healthy subsequent run");
             controller.tick_at(Duration::from_millis(100));
@@ -520,12 +520,12 @@ fn playback_and_motion_policy_changes_are_observable() {
         clock.set_system_motion(flui_platform::MotionPreference::Reduce);
         driver.tick_all(&clock.frame(Duration::from_millis(40)));
         assert!(!registry.has_running());
-        assert!(!run.is_complete() && !run.is_canceled());
+        assert!(!run.is_complete() && !run.is_cancelled());
         clock.set_system_motion(flui_platform::MotionPreference::NoPreference);
         driver.tick_all(&clock.frame(Duration::from_millis(60)));
         assert!(registry.has_running());
         controller.stop().expect("cancel repeat");
-        assert!(run.is_canceled());
+        assert!(run.is_cancelled());
     });
     let records = records.lock();
     let kinds: Vec<_> = records
@@ -1045,7 +1045,7 @@ fn subscriber_disposal_silences_value_delivery() {
                     armed.store(true, Ordering::Relaxed);
                     driver.tick_all(&clock.frame(Duration::from_millis(50)));
                     assert!(!armed.load(Ordering::Relaxed), "{hook:?} disposal ran");
-                    assert!(original.is_canceled());
+                    assert!(original.is_cancelled());
                     assert_eq!(
                         notifications.get(),
                         before_disposal,
@@ -1199,7 +1199,7 @@ fn subscriber_cancellation_silences_the_displaced_source(use_simulation: bool) {
             );
             assert!(!armed.load(Ordering::Relaxed));
             assert_eq!(calls.load(Ordering::Relaxed), 0);
-            assert!(original.is_canceled());
+            assert!(original.is_cancelled());
             assert_eq!(controller.value(), 0.0);
             assert!((peer.controller().value() - 0.5).abs() < 1e-9);
             let next = controller

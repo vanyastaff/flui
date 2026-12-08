@@ -1176,7 +1176,7 @@ mod tests {
                     .expect("registry admitted");
             }
             assert!(called.get());
-            assert!(!run.is_canceled());
+            assert!(!run.is_cancelled());
             next_driver.set_frame_requester(None);
             next_driver.tick_all(&clock.frame(Duration::from_secs(2)));
             next_driver.tick_all(&clock.frame(Duration::from_secs(3)));

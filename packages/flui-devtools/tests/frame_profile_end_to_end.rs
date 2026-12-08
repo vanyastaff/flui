@@ -498,7 +498,7 @@ fn retained_sampling_spans_end_at_exit_and_do_not_charge_a_later_frame() {
         });
         assert!(retained.borrow().is_some());
         controller.stop().expect("stop before the next frame");
-        assert!(run.is_canceled());
+        assert!(run.is_cancelled());
         laid.post_frame_handle()
             .schedule(move |_| {
                 let span = retained

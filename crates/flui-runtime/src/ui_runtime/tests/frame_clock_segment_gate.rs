@@ -433,7 +433,7 @@ pub(crate) fn gated_presentations_hold_samples_then_catch_up_when_visible() {
             assert!(run.is_pending());
             assert_eq!(completions.get(), 0);
             drop(owner);
-            assert!(run.is_canceled());
+            assert!(run.is_cancelled());
             assert_eq!(outcomes.borrow().len(), 1, "one owner cancellation");
             assert!(outcomes.borrow()[0].is_err());
         } else {

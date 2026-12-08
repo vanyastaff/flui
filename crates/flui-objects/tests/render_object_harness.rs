@@ -6604,9 +6604,10 @@ impl CustomPainter for CapturingRegionPainter {
                 };
                 let key = if self.duplicate { 1 } else { index as u64 + 1 };
                 let mut region = semantic_region(key, "Draft region", index as f64);
-                let handler: flui_semantics::SemanticsActionHandler = std::rc::Rc::new(move |_| {
-                    std::hint::black_box(&capture);
-                });
+                let handler: flui_semantics::SemanticsActionCallback =
+                    std::rc::Rc::new(move |_| {
+                        std::hint::black_box(&capture);
+                    });
                 if self.custom {
                     region.config.add_custom_action("Inspect region", handler);
                 } else {
@@ -9405,7 +9406,7 @@ fn harness_input_regions_give_back_presses_no_press_taker_receives() {
 fn harness_input_regions_cut_routed_links_out_of_a_move_area() {
     use flui_objects::{SemanticsActionRoute, TextLinkKey, TextLinkRoute};
     use flui_rendering::input_regions::{InputRegion, InputRegionKind};
-    use flui_semantics::SemanticsActionHandler;
+    use flui_semantics::SemanticsActionCallback;
     let lane = flui_interaction::pointer::InteractionLane::try_new().expect("interaction lane");
     let route = lane.enter(|| {
         let handle = lane.dispatch_handle();
@@ -9415,7 +9416,7 @@ fn harness_input_regions_cut_routed_links_out_of_a_move_area() {
         let actions = handle
             .register_local_payload(std::rc::Rc::new(()))
             .expect("register no-op action table");
-        let handler: SemanticsActionHandler = std::rc::Rc::new(|_call| {});
+        let handler: SemanticsActionCallback = std::rc::Rc::new(|_call| {});
         TextLinkRoute::new(
             TextLinkKey(1),
             pointer,

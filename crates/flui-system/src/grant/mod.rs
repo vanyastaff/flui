@@ -29,7 +29,7 @@ use flui_platform::capability::{
 use flui_platform::{SystemFailure, Unsupported, UnsupportedReason};
 
 pub use resolving::{ResolveHold, Resolving};
-pub use token::{Grant, GrantKind, MalformedGrant};
+pub use token::{Grant, GrantKind, ParseGrantError};
 
 use crate::dialog::{PickedFile, PickedForm};
 use crate::sandbox::Sandbox;

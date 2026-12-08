@@ -6,7 +6,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
 
-use flui_interaction::haptics::{HapticObserver, HapticsHandle};
+use flui_interaction::haptics::{HapticsHandle, HapticsObserver};
 use flui_interaction::pointer::HitTestBehavior;
 use flui_platform::haptics::{
     HapticOutcome, HapticPattern, HapticRequest, HapticTicket, HapticTiming,
@@ -194,7 +194,7 @@ fn haptics_preference_and_subtree_switch_suppress_both_tiers() {
 type Delivered = Rc<RefCell<Vec<(HapticTicket, HapticOutcome)>>>;
 
 /// An observer recording what it receives, and its registration.
-fn observed(handle: &HapticsHandle) -> (Delivered, HapticObserver) {
+fn observed(handle: &HapticsHandle) -> (Delivered, HapticsObserver) {
     let delivered = Delivered::default();
     let sink = Rc::clone(&delivered);
     let registration =

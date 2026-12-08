@@ -46,8 +46,8 @@
 //! let render = RenderId::new(2);
 //!
 //! // Safe creation that returns Option
-//! let maybe_id = ViewId::new_checked(0); // None
-//! let valid_id = ViewId::new_checked(1); // Some(ViewId(1))
+//! let maybe_id = ViewId::try_new(0); // None
+//! let valid_id = ViewId::try_new(1); // Some(ViewId(1))
 //! ```
 
 use core::{
@@ -95,7 +95,7 @@ pub(crate) type Index = usize;
 /// `RawId` stays part of the public surface (downgrading it to
 /// `pub(crate)` was considered but rejected): `Id::from_raw(raw: RawId)` is a
 /// safe public constructor with a public doc-test, and downstream tests round-
-/// trip through `Id::into_raw() -> RawId` + `RawId::unzip`. The internal
+/// trip through `Id::into_raw() -> RawId` + `RawId::get`. The internal
 /// `Index` alias has no downstream consumers and remains the only part
 /// considered for narrowing.
 #[repr(transparent)]
@@ -103,7 +103,7 @@ pub(crate) type Index = usize;
 pub struct RawId(NonZeroUsize);
 
 impl RawId {
-    /// Zip an index into a `RawId`.
+    /// Creates a `RawId` from an index.
     ///
     /// # Panics
     ///
@@ -111,21 +111,21 @@ impl RawId {
     #[inline]
     #[track_caller]
     #[must_use]
-    pub fn zip(index: Index) -> Self {
+    pub fn new(index: Index) -> Self {
         Self(NonZeroUsize::new(index).expect("ID index must be non-zero"))
     }
 
-    /// Unzip a `RawId` back to its index.
+    /// Returns the index of this `RawId`.
     #[inline]
     #[must_use]
-    pub const fn unzip(self) -> Index {
+    pub const fn get(self) -> Index {
         self.0.get()
     }
 
     /// Creates a `RawId`, returning `None` if index is 0.
     #[inline]
     #[must_use]
-    pub const fn try_zip(index: Index) -> Option<Self> {
+    pub const fn try_new(index: Index) -> Option<Self> {
         match NonZeroUsize::new(index) {
             Some(nz) => Some(Self(nz)),
             None => None,
@@ -135,13 +135,13 @@ impl RawId {
 
 impl Debug for RawId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "RawId({})", self.unzip())
+        write!(f, "RawId({})", self.get())
     }
 }
 
 impl Display for RawId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}", self.unzip())
+        write!(f, "{}", self.get())
     }
 }
 
@@ -155,7 +155,7 @@ impl From<NonZeroUsize> for RawId {
 impl From<RawId> for Index {
     #[inline]
     fn from(id: RawId) -> Self {
-        id.unzip()
+        id.get()
     }
 }
 
@@ -213,8 +213,8 @@ pub trait Marker: 'static + Debug {}
 /// ```rust
 /// use flui_foundation::{ElementId, ViewId};
 ///
-/// let view = ViewId::zip(1);
-/// // ElementId is a distinct generational type — no zip/unzip.
+/// let view = ViewId::new(1);
+/// // ElementId is a distinct generational type, with no `get`.
 /// let element = ElementId::new(1); // 1-based: index() == 0
 ///
 /// // Different types; the compiler prevents mixing them.
@@ -244,7 +244,7 @@ impl<T: Marker> Id<T> {
     /// use flui_foundation::{ViewId, RawId};
     ///
     /// // This must compile without an `unsafe` block.
-    /// let raw = RawId::zip(1);
+    /// let raw = RawId::new(1);
     /// let _id: ViewId = ViewId::from_raw(raw);
     /// ```
     #[inline]
@@ -260,7 +260,7 @@ impl<T: Marker> Id<T> {
         self.0
     }
 
-    /// Zip an index into an Id.
+    /// Creates an ID from an index.
     ///
     /// # Panics
     ///
@@ -268,51 +268,25 @@ impl<T: Marker> Id<T> {
     #[inline]
     #[track_caller]
     #[must_use]
-    pub fn zip(index: Index) -> Self {
-        Self(RawId::zip(index), PhantomData)
+    pub fn new(index: Index) -> Self {
+        Self(RawId::new(index), PhantomData)
     }
 
-    /// Unzip an Id back to its index.
+    /// Returns the index.
     #[inline]
     #[must_use]
-    pub const fn unzip(self) -> Index {
-        self.0.unzip()
+    pub const fn get(self) -> Index {
+        self.0.get()
     }
 
     /// Creates an ID, returning `None` if index is 0.
     #[inline]
     #[must_use]
-    pub const fn try_zip(index: Index) -> Option<Self> {
-        match RawId::try_zip(index) {
+    pub const fn try_new(index: Index) -> Option<Self> {
+        match RawId::try_new(index) {
             Some(raw) => Some(Self(raw, PhantomData)),
             None => None,
         }
-    }
-
-    // =========================================================================
-    // Convenience aliases (for easier migration from old API)
-    // =========================================================================
-
-    /// Alias for `zip` - creates an ID from an index.
-    #[inline]
-    #[track_caller]
-    #[must_use]
-    pub fn new(index: Index) -> Self {
-        Self::zip(index)
-    }
-
-    /// Alias for `unzip` - returns the index.
-    #[inline]
-    #[must_use]
-    pub const fn get(self) -> Index {
-        self.unzip()
-    }
-
-    /// Alias for `try_zip` - creates an ID if index is non-zero.
-    #[inline]
-    #[must_use]
-    pub const fn new_checked(index: Index) -> Option<Self> {
-        Self::try_zip(index)
     }
 }
 
@@ -331,7 +305,7 @@ impl<T: Marker> Debug for Id<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let type_name = core::any::type_name::<T>();
         let marker_name = type_name.rsplit("::").next().unwrap_or(type_name);
-        write!(f, "Id<{}>({})", marker_name, self.unzip())
+        write!(f, "Id<{}>({})", marker_name, self.get())
     }
 }
 
@@ -339,7 +313,7 @@ impl<T: Marker> Display for Id<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let type_name = core::any::type_name::<T>();
         let marker_name = type_name.rsplit("::").next().unwrap_or(type_name);
-        write!(f, "{}({})", marker_name, self.unzip())
+        write!(f, "{}({})", marker_name, self.get())
     }
 }
 
@@ -385,7 +359,7 @@ impl<T: Marker> From<NonZeroUsize> for Id<T> {
 impl<T: Marker> From<Id<T>> for Index {
     #[inline]
     fn from(id: Id<T>) -> Self {
-        id.unzip()
+        id.get()
     }
 }
 
@@ -403,7 +377,7 @@ impl<T: Marker> core::ops::Sub<Index> for Id<T> {
 
     #[inline]
     fn sub(self, rhs: Index) -> Index {
-        self.unzip() - rhs
+        self.get() - rhs
     }
 }
 
@@ -412,20 +386,20 @@ impl<T: Marker> core::ops::Add<Index> for Id<T> {
 
     #[inline]
     fn add(self, rhs: Index) -> Self {
-        Self::zip(self.unzip() + rhs)
+        Self::new(self.get() + rhs)
     }
 }
 
 // `From<Index> for Id<T>` is always available (it used to be gated
-// behind `#[cfg(test)]`). The conversion is safe — `Id::zip` wraps a
+// behind `#[cfg(test)]`). The conversion is safe and `Id::new` wraps a
 // 1-based usize and the niche-optimised `NonZeroUsize` guarantees zero
 // is rejected at the `From<RawId> for Index` step upstream. Production
 // callers gain `Id::from(some_index)` for ergonomics; the
-// explicit-conversion path via `Id::zip(idx)` remains for callers that
+// explicit-conversion path via `Id::new(idx)` remains for callers that
 // prefer the named constructor.
 impl<T: Marker> From<Index> for Id<T> {
     fn from(index: Index) -> Self {
-        Self::zip(index)
+        Self::new(index)
     }
 }
 
@@ -443,7 +417,7 @@ impl<T: Marker> From<Index> for Id<T> {
 /// detection impossible at call sites outside `ElementTree`.
 ///
 /// `Identifier` is a supertrait of `TreeId` that additionally provides
-/// `get/zip/try_zip` for the non-generational `Id<T: Marker>` family
+/// `get/new/try_new` for the non-generational `Id<T: Marker>` family
 /// (`ViewId`, `RenderId`, `LayerId`, `SemanticsId`, …).
 ///
 /// `ElementId` implements `TreeId` but **not** `Identifier`, so it can be
@@ -507,34 +481,34 @@ impl<T: Identifier> TreeId for T {
 ///     id.get()
 /// }
 ///
-/// assert_eq!(process_id(ViewId::zip(99)), 99);
+/// assert_eq!(process_id(ViewId::new(99)), 99);
 /// ```
 pub trait Identifier: TreeId {
     /// Returns the underlying index value.
     fn get(self) -> Index;
 
     /// Creates an ID from an index, panics if zero.
-    fn zip(index: Index) -> Self;
+    fn new(index: Index) -> Self;
 
     /// Creates an ID from an index, returns None if zero.
-    fn try_zip(index: Index) -> Option<Self>;
+    fn try_new(index: Index) -> Option<Self>;
 }
 
 // Blanket implementation for all Id<T> types
 impl<T: Marker> Identifier for Id<T> {
     #[inline]
     fn get(self) -> Index {
-        self.unzip()
+        self.get()
     }
 
     #[inline]
-    fn zip(index: Index) -> Self {
-        Id::zip(index)
+    fn new(index: Index) -> Self {
+        Id::new(index)
     }
 
     #[inline]
-    fn try_zip(index: Index) -> Option<Self> {
-        Id::try_zip(index)
+    fn try_new(index: Index) -> Option<Self> {
+        Id::try_new(index)
     }
 }
 
@@ -1121,7 +1095,7 @@ const _: () = {
 /// all internal operations; external consumers use the `ElementTree` accessors.
 ///
 /// The absence of a bare-index accessor is enforced at compile time: the
-/// generational id has no `get()` (nor `Identifier::zip`/`unzip`):
+/// generational id has no `get()` (nor `Identifier`):
 ///
 /// ```compile_fail
 /// use flui_foundation::{ElementId, Identifier};
@@ -1267,14 +1241,14 @@ mod serde_impl {
 
     impl Serialize for RawId {
         fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-            self.unzip().serialize(serializer)
+            self.get().serialize(serializer)
         }
     }
 
     impl<'de> Deserialize<'de> for RawId {
         fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
             let index = Index::deserialize(deserializer)?;
-            RawId::try_zip(index)
+            RawId::try_new(index)
                 .ok_or_else(|| serde::de::Error::custom("ID index must be non-zero"))
         }
     }

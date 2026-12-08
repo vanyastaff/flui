@@ -9,8 +9,8 @@
 
 pub use flui_semantics::platform::AssistiveFocusSupport;
 pub use flui_semantics::{
-    ActionCall, AssistiveFocusHandler, CustomActionId, DeclaredCustomAction, Reveal, ScrollUnit,
-    SemanticsAction, SemanticsActionHandler, SemanticsConfiguration, TextSelection,
+    ActionCall, AssistiveFocusCallback, CustomActionId, DeclaredCustomAction, Reveal, ScrollUnit,
+    SemanticsAction, SemanticsActionCallback, SemanticsConfiguration, TextSelection,
 };
 pub use flui_semantics::{AnnounceError, Announcer, AssistiveFocus, AssistiveFocusChange};
 pub use flui_semantics::{

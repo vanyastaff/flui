@@ -35,20 +35,20 @@ use flui_platform::{Unsupported, UnsupportedReason};
 use flui_sdk::view::{CloseReason, LifecycleContext};
 use flui_system::SystemPlugin;
 use flui_system::autostart::{
-    AutostartCapability, AutostartError, AutostartRequest, MalformedAutostart,
+    AutostartCapability, AutostartError, AutostartRequest, AutostartRequestError,
 };
 use flui_system::dialog::{
-    DialogError, FileDialogCapability, MalformedRequest, MessageBoxCapability, MessageBoxRequest,
+    DialogError, DialogRequestError, FileDialogCapability, MessageBoxCapability, MessageBoxRequest,
     OpenRequest, SaveRequest,
 };
 use flui_system::grant::{Grant, GrantCapability, GrantError, GrantKind, GrantResult};
 use flui_system::jump_list::{
-    JumpList, JumpListCapability, JumpListError, JumpListTask, MalformedTask,
+    JumpList, JumpListCapability, JumpListError, JumpListTask, JumpListTaskError,
 };
 use flui_system::os::OsCapability;
-use flui_system::share::{MalformedShare, ShareCapability, ShareError, ShareRequest};
+use flui_system::share::{ShareCapability, ShareError, ShareRequest, ShareRequestError};
 use flui_system::shortcuts::{
-    GlobalShortcutCapability, MalformedShortcut, ShortcutError, ShortcutEvent,
+    GlobalShortcutCapability, ShortcutDefinitionError, ShortcutError, ShortcutEvent,
 };
 use flui_system::taskbar::{EntryState, Progress, TaskbarCapability};
 use flui_system::testing::ScriptedSystem;
@@ -251,7 +251,7 @@ fn a_malformed_request_is_refused_without_asking_the_system(subject: Subject) {
         assert_eq!(
             *dialog.borrow(),
             Some(Ok(Err(DialogError::InvalidRequest(
-                MalformedRequest::SuggestedName
+                DialogRequestError::SuggestedName
             ))))
         );
     }
@@ -259,21 +259,23 @@ fn a_malformed_request_is_refused_without_asking_the_system(subject: Subject) {
         assert_eq!(
             *message.borrow(),
             Some(Ok(Err(DialogError::InvalidRequest(
-                MalformedRequest::EmptyMessage
+                DialogRequestError::EmptyMessage
             ))))
         );
     }
     if let Some(share) = share {
         assert_eq!(
             *share.borrow(),
-            Some(Ok(Err(ShareError::InvalidRequest(MalformedShare::Empty))))
+            Some(Ok(Err(ShareError::InvalidRequest(
+                ShareRequestError::Empty
+            ))))
         );
     }
     if let Some(jump_list) = jump_list {
         assert_eq!(
             *jump_list.borrow(),
             Some(Ok(Err(JumpListError::InvalidTasks(
-                MalformedTask::TooManyTasks
+                JumpListTaskError::TooManyTasks
             ))))
         );
     }
@@ -281,7 +283,7 @@ fn a_malformed_request_is_refused_without_asking_the_system(subject: Subject) {
         assert_eq!(
             *autostart.borrow(),
             Some(Ok(Err(AutostartError::InvalidRequest(
-                MalformedAutostart::Reason
+                AutostartRequestError::Reason
             ))))
         );
     }
@@ -289,7 +291,7 @@ fn a_malformed_request_is_refused_without_asking_the_system(subject: Subject) {
         assert_eq!(
             *bound.borrow(),
             Some(Ok(ShortcutEvent::Ended(ShortcutError::InvalidRequest(
-                MalformedShortcut::Count
+                ShortcutDefinitionError::Count
             ))))
         );
     }

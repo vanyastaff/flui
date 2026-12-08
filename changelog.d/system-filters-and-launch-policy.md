@@ -22,7 +22,7 @@
   wildcards (`image/*`). An extension holding a wildcard, a separator or a non-ASCII character is
   refused, as are two filters with one name and requests over the new bounds on names, patterns and
   filters (`FileFilter::MAX_NAME_LEN`, `MAX_PATTERNS`, `MAX_PER_REQUEST`).
-- `DialogError::InvalidRequest` carries a `MalformedRequest` saying what is wrong.
+- `DialogError::InvalidRequest` carries a `DialogRequestError` saying what is wrong.
 - A save dialog answers a `SaveLocation`: the file and the index of the filter left selected, where
   the system reports it. The Linux portal is told the first filter starts selected.
 - On Linux, the application chooser of a launch is attached to the widget's X11 window.

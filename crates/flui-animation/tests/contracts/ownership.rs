@@ -1011,7 +1011,7 @@ fn an_unbound_infinite_repeat_parks_then_resumes_on_a_registry() {
     assert_eq!(owner.controller().value(), 0.3);
     assert!(run.is_pending());
     drop(owner);
-    assert!(run.is_canceled());
+    assert!(run.is_cancelled());
 }
 
 fn unbound_finite_repeat_lands_on_its_last_leg() {
@@ -1176,7 +1176,7 @@ fn reentrant_owner_retirement_joins_registry_custody() {
                 Some("earlier driven listener failure")
             );
         }
-        assert!(storage.borrow().is_none() && run.is_canceled());
+        assert!(storage.borrow().is_none() && run.is_cancelled());
         observed.push((earlier_failure, drops.get()));
     }
     assert_eq!(

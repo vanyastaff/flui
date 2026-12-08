@@ -1,5 +1,5 @@
 //! Where the assistive technology's own cursor is (VoiceOver, TalkBack), as
-//! the subtrees it is in: each node's [`AssistiveFocusHandler`]s are told
+//! the subtrees it is in: each node's [`AssistiveFocusCallback`]s are told
 //! `true` when the cursor enters the node's subtree and `false` when it
 //! leaves.
 //!
@@ -11,7 +11,7 @@
 use flui_foundation::panic::FirstPanic;
 use std::rc::Rc;
 
-use crate::{AccessibilityNodeId, AssistiveFocusHandler, SemanticsOwner};
+use crate::{AccessibilityNodeId, AssistiveFocusCallback, SemanticsOwner};
 
 /// The handlers told the cursor is in their subtree, kept by the pipeline
 /// across the semantics owners it makes, so that every `true` a handler was
@@ -19,7 +19,7 @@ use crate::{AccessibilityNodeId, AssistiveFocusHandler, SemanticsOwner};
 #[derive(Default)]
 pub struct AssistiveFocus {
     node: Option<AccessibilityNodeId>,
-    within: Vec<AssistiveFocusHandler>,
+    within: Vec<AssistiveFocusCallback>,
 }
 
 impl std::fmt::Debug for AssistiveFocus {
@@ -72,7 +72,7 @@ impl AssistiveFocus {
 /// run once no borrow of the pipeline or the tree is held.
 #[must_use = "a change tells its handlers only when invoked"]
 pub struct AssistiveFocusChange {
-    calls: Vec<(AssistiveFocusHandler, bool)>,
+    calls: Vec<(AssistiveFocusCallback, bool)>,
 }
 
 impl std::fmt::Debug for AssistiveFocusChange {

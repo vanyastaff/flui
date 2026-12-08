@@ -11,13 +11,13 @@
 //!   for the 5-tree architecture
 //! - **Tree structure**: the compile-time arity markers ([`Leaf`], [`Single`],
 //!   [`Variable`], …) and [`IndexedSlot`] for child reconciliation
-//! - **Keys**: `Key`, `ValueKey`, `UniqueKey` for widget identity
-//!   (ObjectKey/GlobalKey in flui-view)
-//! - **Change Notification**: Observable patterns for reactive UI updates
+//! - **Keys**: the `ViewKey` trait with `ValueKey`, `UniqueKey` and `SaltedKey` for view identity
+//!   (`ObjectKey` and `GlobalKey` are in flui-view)
 //! - **Listener IDs**: Stable identifiers for change-notification listeners
 //! - **Inspect**: typed, borrowed self-description of nodes (`inspect`)
 //! - **Error Handling**: Standardized error types and utilities
-//! - **Notification System**: Base abstractions for event bubbling
+//! - **Listening**: `Notifier`, `ChangeNotifier`, `ValueNotifier` and the `Listenable` traits,
+//!   with a `Subscription` for each listener
 //!
 //! ## Design Principles
 //!
@@ -113,9 +113,8 @@
 //!
 //! Values and notification channels have distinct thread boundaries:
 //! - `ElementId`: `Send + Sync` (copy type)
-//! - `Key`: `Send + Sync` (copy type)
+//! - `AtomicIdMint`: `Send + Sync`, mints one id domain from several threads
 //! - `ChangeNotifier`: owner-local callbacks and shared `Rc` listener storage
-//! - `AtomicElementFlags`: Lock-free atomic operations
 //!
 //! ## Performance
 //!
@@ -123,7 +122,7 @@
 //! - `ElementId` uses a packed `NonZeroU64` (index + generation) for niche optimization
 //! - Keys use atomic counters for O(1) generation
 //! - Change notifiers use efficient listener storage
-//! - Atomic flags provide lock-free state management
+//! - `AtomicIdMint` mints ids without a lock
 
 #![cfg_attr(
     test,

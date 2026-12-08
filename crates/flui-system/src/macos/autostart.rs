@@ -104,7 +104,7 @@ pub(super) fn answer(item: &dyn LoginItem, request: &AutostartRequest) -> Autost
 pub(super) enum LoginItems {}
 
 impl crate::apple::version::Gate for LoginItems {
-    type System = crate::apple::version::OnMacOS;
+    type System = crate::apple::version::OnMacOs;
     const SINCE: (u32, u32, u32) = (13, 0, 0);
 }
 
@@ -125,7 +125,7 @@ mod appkit {
 
     use super::{ItemStatus, LoginItem, LoginItems, answer, unsupported};
     use crate::apple::error_code;
-    use crate::apple::version::{MacOSVersion, Since};
+    use crate::apple::version::{MacOsVersion, Since};
     use crate::autostart::{AutostartBackend, AutostartRequest, AutostartResult};
     use crate::off_owner::OffOwner;
 
@@ -162,12 +162,12 @@ mod appkit {
 
     /// [`AutostartBackend`] over the application's login item.
     pub(crate) struct MacAutostart {
-        version: MacOSVersion,
+        version: MacOsVersion,
         queue: Rc<OffOwner>,
     }
 
     impl MacAutostart {
-        pub(crate) fn new(version: MacOSVersion, queue: Rc<OffOwner>) -> Self {
+        pub(crate) fn new(version: MacOsVersion, queue: Rc<OffOwner>) -> Self {
             Self { version, queue }
         }
     }
@@ -242,10 +242,10 @@ mod tests {
     #[test]
     fn the_login_item_is_there_from_macos_13_on() {
         use super::LoginItems;
-        use crate::apple::version::MacOSVersion;
+        use crate::apple::version::MacOsVersion;
 
-        assert!(MacOSVersion::new(12, 7, 6).since::<LoginItems>().is_none());
-        assert!(MacOSVersion::new(13, 0, 0).since::<LoginItems>().is_some());
+        assert!(MacOsVersion::new(12, 7, 6).since::<LoginItems>().is_none());
+        assert!(MacOsVersion::new(13, 0, 0).since::<LoginItems>().is_some());
     }
 
     #[test]

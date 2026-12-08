@@ -535,7 +535,7 @@ impl State {
 /// ([`HapticsHost::frame_presented`]). A frame presented after a later request
 /// was queued plays only the requests queued before it was submitted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct HapticCut(Option<HapticTicket>);
+pub struct HapticsCut(Option<HapticTicket>);
 
 /// A presentation's haptics: its frame queue, outcome mailbox and observers.
 ///
@@ -687,8 +687,8 @@ impl HapticsHost {
     /// ([`frame_presented`](Self::frame_presented)); a request queued after
     /// the cut waits for the next frame or its deadline.
     #[must_use]
-    pub fn frame_cut(&self) -> HapticCut {
-        HapticCut(self.state.queue.borrow().back().map(|queued| queued.ticket))
+    pub fn frame_cut(&self) -> HapticsCut {
+        HapticsCut(self.state.queue.borrow().back().map(|queued| queued.ticket))
     }
 
     /// The frame cut at `cut` was presented: every request of the cut whose
@@ -697,7 +697,7 @@ impl HapticsHost {
     /// haptics are off or the window is hidden. Requests queued after the cut
     /// stay queued. Runs no observer: their outcomes wait in the mailbox for
     /// the next [`service`](Self::service).
-    pub fn frame_presented(&self, cut: HapticCut) {
+    pub fn frame_presented(&self, cut: HapticsCut) {
         let state = &*self.state;
         if state.suppressed() {
             state.suppress_queued();
@@ -880,7 +880,7 @@ impl HapticsHandle {
     pub fn observe(
         &self,
         observer: impl FnMut(HapticTicket, HapticOutcome) + 'static,
-    ) -> HapticObserver {
+    ) -> HapticsObserver {
         let observer: Observer = Box::new(observer);
         let registered = match self.state.upgrade() {
             Some(state) if !state.closed.get() => state.register(observer),
@@ -889,7 +889,7 @@ impl HapticsHandle {
                 None
             }
         };
-        HapticObserver {
+        HapticsObserver {
             state: self.state.clone(),
             id: registered,
         }
@@ -900,22 +900,22 @@ impl HapticsHandle {
 /// removes the observer, whose outstanding outcomes then no longer wait for
 /// it.
 #[must_use = "the observer is removed when its registration is dropped"]
-pub struct HapticObserver {
+pub struct HapticsObserver {
     state: Weak<State>,
     /// `None` when the registration was refused: the presentation was gone
     /// or closed, or its observer identities were exhausted.
     id: Option<NonZeroU64>,
 }
 
-impl fmt::Debug for HapticObserver {
+impl fmt::Debug for HapticsObserver {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("HapticObserver")
+        f.debug_struct("HapticsObserver")
             .field("registered", &self.id.is_some())
             .finish_non_exhaustive()
     }
 }
 
-impl HapticObserver {
+impl HapticsObserver {
     /// Replace this registration's observer. Called from the observer's own
     /// call, the replacement takes over the rest of the batch.
     pub fn replace(&self, observer: impl FnMut(HapticTicket, HapticOutcome) + 'static) {
@@ -927,7 +927,7 @@ impl HapticObserver {
     }
 }
 
-impl Drop for HapticObserver {
+impl Drop for HapticsObserver {
     fn drop(&mut self) {
         if let (Some(id), Some(state)) = (self.id, self.state.upgrade()) {
             state.remove(id);

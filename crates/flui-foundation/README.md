@@ -55,14 +55,14 @@ use flui_foundation::{ElementId, Identifier, LayerId, RenderId, TreeId, ViewId};
 
 // The plain `Id<T: Marker>` family wraps a `NonZeroUsize` and implements
 // `Identifier`. Its ids address slab storage (ViewId, LayerId,
-// SemanticsId) and are the slot plus one. `zip` takes the public (non-zero)
+// SemanticsId) and are the slot plus one. `new` takes the public (non-zero)
 // value; the slab offset is the caller's. Ids with no slot behind them
 // (ListenerId, FrameCallbackId) are not in this family: they are
 // opaque, and only an `IdMint` issues one.
 let slab_index = 2;
-let layer_id = LayerId::zip(slab_index + 1);  // slot 2 → ID 3
-assert_eq!(layer_id.unzip() - 1, slab_index); // ID 3 → slot 2
-let first_view = ViewId::zip(1);              // slot 0 → ID 1
+let layer_id = LayerId::new(slab_index + 1);  // slot 2 → ID 3
+assert_eq!(layer_id.get() - 1, slab_index); // ID 3 → slot 2
+let first_view = ViewId::new(1);              // slot 0 → ID 1
 
 // Generational keys (`ElementId`, and `GenId<T>` aliases `RenderId`,
 // `UiRuntimeId`, `DataTransferId`) pack a 32-bit slab index and a 31-bit `Generation` (the top bit is reserved)
@@ -205,8 +205,8 @@ pub type LayerId = Id<markers::Layer>;
 // Identifier trait for generic operations
 pub trait Identifier {
     fn get(self) -> Index;
-    fn zip(index: Index) -> Self;
-    fn try_zip(index: Index) -> Option<Self>;
+    fn new(index: Index) -> Self;
+    fn try_new(index: Index) -> Option<Self>;
 }
 ```
 
@@ -218,15 +218,15 @@ the Slab uses 0-based indices while IDs use 1-based `NonZeroUsize` values:
 ```rust
 // Inserting into Slab:
 let slab_index = slab.insert(node);       // 0, 1, 2, ...
-let id = LayerId::zip(slab_index + 1);     // 1, 2, 3, ...
+let id = LayerId::new(slab_index + 1);     // 1, 2, 3, ...
 
 // Accessing from Slab:
-let index = id.unzip() - 1;                // ID → slab index
+let index = id.get() - 1;                // ID → slab index
 let node = slab.get(index);
 ```
 
 The generational keys (`ElementId`, `RenderId`, `UiRuntimeId`, …) do **not**
-follow this 1-based `zip`/`unzip` convention. Mint one with
+follow this 1-based `new`/`get` convention. Mint one with
 `new_gen(slab_index, generation)` and read the slab slot with `.index()`; the
 generation guards against stale ids addressing a reused slot.
 

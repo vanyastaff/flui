@@ -33,7 +33,7 @@ pub(super) fn no_path_verbs() -> LaunchError {
 }
 
 #[cfg(target_os = "ios")]
-pub(crate) use uikit::IOSLauncher;
+pub(crate) use uikit::IosLauncher;
 
 #[cfg(target_os = "ios")]
 #[expect(unsafe_code, reason = "UIApplication's openURL:")]
@@ -53,11 +53,11 @@ mod uikit {
     use flui_foundation::panic::{AfterPanic, os_entry};
 
     /// [`LauncherBackend`] over `UIApplication`.
-    pub(crate) struct IOSLauncher {
+    pub(crate) struct IosLauncher {
         mtm: MainThreadMarker,
     }
 
-    impl IOSLauncher {
+    impl IosLauncher {
         pub(crate) fn new(mtm: MainThreadMarker) -> Self {
             Self { mtm }
         }
@@ -69,7 +69,7 @@ mod uikit {
         let _ = answer.resolve(Err(no_path_verbs()));
     }
 
-    impl LauncherBackend for IOSLauncher {
+    impl LauncherBackend for IosLauncher {
         fn open_uri(&self, uri: ExternalUri, answer: Resolver<LaunchResult>) {
             let Some(url) = NSURL::URLWithString(&NSString::from_str(uri.as_str())) else {
                 // The owner retiring first leaves nothing waiting.

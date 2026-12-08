@@ -88,16 +88,16 @@ impl ShareRequest {
 
     /// The first thing wrong with the request, which no share sheet is
     /// shown for.
-    fn check(&self) -> Result<(), MalformedShare> {
+    fn check(&self) -> Result<(), ShareRequestError> {
         if self.text.is_none() && self.uri.is_none() && self.files.is_empty() {
-            return Err(MalformedShare::Empty);
+            return Err(ShareRequestError::Empty);
         }
         let is_text = |text: &String| text.len() <= Self::MAX_TEXT_LEN && !text.contains('\0');
         if !self.title.as_ref().is_none_or(is_text) || !self.text.as_ref().is_none_or(is_text) {
-            return Err(MalformedShare::Text);
+            return Err(ShareRequestError::Text);
         }
         if self.files.len() > Self::MAX_FILES {
-            return Err(MalformedShare::TooManyFiles);
+            return Err(ShareRequestError::TooManyFiles);
         }
         for path in &self.files {
             check_file(path)?;
@@ -107,11 +107,11 @@ impl ShareRequest {
 }
 
 /// A file to share is absolute and local.
-fn check_file(path: &Path) -> Result<(), MalformedShare> {
+fn check_file(path: &Path) -> Result<(), ShareRequestError> {
     if !path.is_absolute() {
-        Err(MalformedShare::RelativePath)
+        Err(ShareRequestError::RelativePath)
     } else if !is_local_path(path) {
-        Err(MalformedShare::NotLocal)
+        Err(ShareRequestError::NotLocal)
     } else {
         Ok(())
     }
@@ -121,7 +121,7 @@ fn check_file(path: &Path) -> Result<(), MalformedShare> {
 /// system is asked.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
-pub enum MalformedShare {
+pub enum ShareRequestError {
     /// The request carries neither text, a link nor a file.
     #[error("the share carries nothing")]
     Empty,
@@ -145,10 +145,10 @@ pub enum MalformedShare {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum ShareError {
-    /// The request is malformed, as the [`MalformedShare`] says. Nothing was
+    /// The request is malformed, as the [`ShareRequestError`] says. Nothing was
     /// shown.
     #[error("the share request is malformed: {0}")]
-    InvalidRequest(#[from] MalformedShare),
+    InvalidRequest(#[from] ShareRequestError),
     /// The window the share sheet would attach to has closed. Nothing was
     /// shown.
     #[error("the window closed")]

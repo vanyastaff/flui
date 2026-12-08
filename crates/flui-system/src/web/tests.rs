@@ -2381,19 +2381,19 @@ async fn the_web_providers_keep_the_system_services_contract() {
     assert_eq!(
         *misnamed.borrow(),
         Some(Ok(Err(DialogError::InvalidRequest(
-            crate::dialog::MalformedRequest::SuggestedName
+            crate::dialog::DialogRequestError::SuggestedName
         ))))
     );
     assert_eq!(
         *empty_box.borrow(),
         Some(Ok(Err(DialogError::InvalidRequest(
-            crate::dialog::MalformedRequest::EmptyMessage
+            crate::dialog::DialogRequestError::EmptyMessage
         ))))
     );
     assert_eq!(
         *empty_share.borrow(),
         Some(Ok(Err(ShareError::InvalidRequest(
-            crate::share::MalformedShare::Empty
+            crate::share::ShareRequestError::Empty
         ))))
     );
     assert!(

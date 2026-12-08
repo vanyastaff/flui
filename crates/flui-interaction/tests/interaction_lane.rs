@@ -18,7 +18,7 @@ fn router_registration_reentry_keeps_fresh_work_for_the_next_event() {
     use flui_interaction::events::{PointerKind, make_move_event_for_id};
     use flui_interaction::{
         ids::PointerId,
-        pointer::{PointerRouteHandler, PointerRouter},
+        pointer::{PointerRouteCallback, PointerRouter},
     };
     use std::{
         cell::{Cell, RefCell},
@@ -31,12 +31,13 @@ fn router_registration_reentry_keeps_fresh_work_for_the_next_event() {
             let pointer = PointerId::try_from(1_u64).expect("pointer");
             let log = Rc::new(RefCell::new(Vec::new()));
             let later_log = Rc::clone(&log);
-            let later: PointerRouteHandler = Rc::new(move |_| later_log.borrow_mut().push("later"));
+            let later: PointerRouteCallback =
+                Rc::new(move |_| later_log.borrow_mut().push("later"));
             let weak_router = Rc::downgrade(&router);
             let later_registration = Rc::clone(&later);
             let first_log = Rc::clone(&log);
             let changed = Cell::new(false);
-            let first: PointerRouteHandler = Rc::new(move |_| {
+            let first: PointerRouteCallback = Rc::new(move |_| {
                 first_log.borrow_mut().push("first");
                 if !changed.replace(true) {
                     let router = weak_router.upgrade().expect("router");
@@ -53,7 +54,7 @@ fn router_registration_reentry_keeps_fresh_work_for_the_next_event() {
                 }
             });
             let healthy_log = Rc::clone(&log);
-            let healthy: PointerRouteHandler =
+            let healthy: PointerRouteCallback =
                 Rc::new(move |_| healthy_log.borrow_mut().push("healthy"));
             for handler in [first, Rc::clone(&later), later, healthy] {
                 if global {
@@ -130,7 +131,7 @@ impl tracing::Subscriber for RouterDiagnosticRead {
 fn router_mutation_diagnostics_observe_committed_unborrowed_state() {
     use flui_interaction::{
         ids::PointerId,
-        pointer::{PointerRouteHandler, PointerRouter},
+        pointer::{PointerRouteCallback, PointerRouter},
     };
     use std::{
         panic::{AssertUnwindSafe, catch_unwind},
@@ -139,7 +140,7 @@ fn router_mutation_diagnostics_observe_committed_unborrowed_state() {
     for global in [false, true] {
         let router = Rc::new(PointerRouter::new());
         let pointer = PointerId::try_from(1_u64).expect("pointer");
-        let handler: PointerRouteHandler = Rc::new(|_| {});
+        let handler: PointerRouteCallback = Rc::new(|_| {});
         ROUTER_DIAGNOSTIC.with(|slot| *slot.borrow_mut() = Some(Rc::clone(&router)));
         let result = tracing::subscriber::with_default(RouterDiagnosticRead, || {
             catch_unwind(AssertUnwindSafe(|| {
@@ -5281,7 +5282,7 @@ fn assert_router_retirement_recovery(cleanup: RouterCleanup, competing: bool) {
             deliveries: Rc::clone(&deliveries),
             message,
         };
-        let handler: flui_interaction::pointer::PointerRouteHandler = Rc::new(move |_| {
+        let handler: flui_interaction::pointer::PointerRouteCallback = Rc::new(move |_| {
             let _keep_capture_alive = &capture;
             panic!("retired callback must not receive the next contact");
         });
@@ -5298,7 +5299,7 @@ fn assert_router_retirement_recovery(cleanup: RouterCleanup, competing: bool) {
 
     // A handler the test still owns sits in the retired tail: dropping the
     // router's clone runs no user code, so retirement must release it.
-    let shared: flui_interaction::pointer::PointerRouteHandler = Rc::new(|_| {});
+    let shared: flui_interaction::pointer::PointerRouteCallback = Rc::new(|_| {});
     if matches!(cleanup, RouterCleanup::Pointer) {
         binding.pointer_router().add_route(
             PointerId::new(core::num::NonZeroU64::MIN),
@@ -5392,7 +5393,7 @@ fn assert_router_owner_retirement(competing: bool) {
             missing_owner: Rc::clone(&missing_owner),
             message,
         };
-        let handler: flui_interaction::pointer::PointerRouteHandler = Rc::new(move |_| {
+        let handler: flui_interaction::pointer::PointerRouteCallback = Rc::new(move |_| {
             let _keep_capture_alive = &capture;
         });
         if index == 0 {

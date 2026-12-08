@@ -51,7 +51,7 @@ mod appkit {
     use crate::apple::main_thread;
     use crate::apple::os::AppleOs;
     use crate::apple::user_dirs::AppleUserDirs;
-    use crate::apple::version::{OnMacOS, RunningVersion};
+    use crate::apple::version::{OnMacOs, RunningVersion};
     use crate::autostart::Autostart;
     use crate::dialog::{FileDialogCapability, FileDialogs, MessageBoxCapability, MessageBoxes};
     use crate::grant::Grants;
@@ -93,7 +93,7 @@ mod appkit {
                 FileDialogs::try_new(
                     super::dialogs::MacDialogs::new(
                         mtm,
-                        ctx.runtime_local::<RunningVersion<OnMacOS>>().0,
+                        ctx.runtime_local::<RunningVersion<OnMacOs>>().0,
                         OffOwner::of(ctx),
                     ),
                     ctx,
@@ -113,7 +113,7 @@ mod appkit {
             autostart: Provision::provided(|ctx: &ProviderContext<'_>| {
                 Ok::<_, Unsupported>(Autostart::new(
                     super::autostart::MacAutostart::new(
-                        ctx.runtime_local::<RunningVersion<OnMacOS>>().0,
+                        ctx.runtime_local::<RunningVersion<OnMacOs>>().0,
                         OffOwner::of(ctx),
                     ),
                     ctx,
@@ -143,7 +143,7 @@ mod appkit {
                 Ok::<_, Unsupported>(UserDirs::new(AppleUserDirs::new(OffOwner::of(ctx)), ctx))
             }),
             os: Provision::provided(|ctx: &ProviderContext<'_>| {
-                let version = ctx.runtime_local::<RunningVersion<OnMacOS>>().0;
+                let version = ctx.runtime_local::<RunningVersion<OnMacOs>>().0;
                 Ok::<_, Unsupported>(Os::new(AppleOs::new("macOS", version.components()), ctx))
             }),
             grants: Provision::provided(|ctx: &ProviderContext<'_>| {

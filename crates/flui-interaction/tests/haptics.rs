@@ -16,11 +16,11 @@ use flui_interaction::haptics::{
 };
 use flui_interaction::{
     binding::GestureBinding,
-    haptics::{HapticObserver, HapticsHandle},
+    haptics::{HapticsHandle, HapticsObserver},
 };
 
 /// A registration an observer can reach from its own call.
-type Registration = Rc<std::cell::OnceCell<HapticObserver>>;
+type Registration = Rc<std::cell::OnceCell<HapticsObserver>>;
 use flui_platform::haptics::{
     HapticOutcome, HapticPattern, HapticRequest, HapticTicket, HapticTiming,
 };
@@ -44,7 +44,7 @@ struct Fixture {
     handle: HapticsHandle,
     frames: Rc<Cell<u32>>,
     period: Rc<Cell<Option<Duration>>>,
-    registrations: RefCell<Vec<HapticObserver>>,
+    registrations: RefCell<Vec<HapticsObserver>>,
     _binding: GestureBinding,
 }
 

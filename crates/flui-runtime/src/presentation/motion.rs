@@ -107,8 +107,7 @@ impl PresentationState {
     pub(crate) fn apply_motion(
         &self,
         request: flui_protocol::motion::MotionRequest,
-    ) -> Result<(flui_protocol::motion::MotionState, bool), flui_animation::InvalidPlaybackRate>
-    {
+    ) -> Result<(flui_protocol::motion::MotionState, bool), flui_animation::PlaybackRateError> {
         let rate = request
             .rate
             .map(flui_animation::PlaybackRate::try_new)

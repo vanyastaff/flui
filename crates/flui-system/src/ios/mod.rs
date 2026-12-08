@@ -59,7 +59,7 @@ mod uikit {
     use crate::apple::main_thread;
     use crate::apple::os::AppleOs;
     use crate::apple::user_dirs::AppleUserDirs;
-    use crate::apple::version::{OnIOS, RunningVersion};
+    use crate::apple::version::{OnIos, RunningVersion};
     use crate::dialog::{FileDialogCapability, FileDialogs, MessageBoxCapability, MessageBoxes};
     use crate::grant::Grants;
     use crate::off_owner::OffOwner;
@@ -74,14 +74,14 @@ mod uikit {
         Providers {
             launcher: Provision::provided(|ctx: &ProviderContext<'_>| {
                 let mtm = main_thread::<LauncherCapability>()?;
-                Ok::<_, Unsupported>(Launcher::new(super::launcher::IOSLauncher::new(mtm), ctx))
+                Ok::<_, Unsupported>(Launcher::new(super::launcher::IosLauncher::new(mtm), ctx))
             }),
             file_dialogs: Provision::provided(|ctx: &ProviderContext<'_>| {
                 let mtm = main_thread::<FileDialogCapability>()?;
                 FileDialogs::try_new(
-                    super::dialogs::IOSDialogs::new(
+                    super::dialogs::IosDialogs::new(
                         mtm,
-                        ctx.runtime_local::<RunningVersion<OnIOS>>().0,
+                        ctx.runtime_local::<RunningVersion<OnIos>>().0,
                         OffOwner::of(ctx),
                         ctx.completions().clone(),
                     ),
@@ -90,12 +90,12 @@ mod uikit {
             }),
             message_boxes: Provision::provided(|ctx: &ProviderContext<'_>| {
                 let mtm = main_thread::<MessageBoxCapability>()?;
-                MessageBoxes::try_new(super::message_box::IOSMessageBoxes::new(mtm), ctx)
+                MessageBoxes::try_new(super::message_box::IosMessageBoxes::new(mtm), ctx)
             }),
             share: Provision::provided(|ctx: &ProviderContext<'_>| {
                 let mtm = main_thread::<ShareCapability>()?;
                 Share::try_new(
-                    super::share::IOSShare::new(mtm, OffOwner::of(ctx), ctx.completions().clone()),
+                    super::share::IosShare::new(mtm, OffOwner::of(ctx), ctx.completions().clone()),
                     ctx,
                 )
             }),
@@ -114,7 +114,7 @@ mod uikit {
             os: Provision::provided(|ctx: &ProviderContext<'_>| {
                 // The name the device says: iOS on an iPhone, iPadOS on an iPad.
                 let name = UIDevice::currentDevice(main_thread::<OsCapability>()?).systemName();
-                let version = ctx.runtime_local::<RunningVersion<OnIOS>>().0;
+                let version = ctx.runtime_local::<RunningVersion<OnIos>>().0;
                 Ok::<_, Unsupported>(Os::new(
                     AppleOs::new(name.to_string(), version.components()),
                     ctx,

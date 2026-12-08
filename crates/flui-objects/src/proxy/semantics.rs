@@ -32,7 +32,7 @@ impl Drop for ScrollSubscription {
 
 use flui_interaction::pointer::LocalPayloadTarget;
 use flui_rendering::{parent_data::BoxParentData, traits::RenderBox};
-use flui_semantics::{AssistiveFocusHandler, SemanticsActionHandler, SemanticsConfiguration};
+use flui_semantics::{AssistiveFocusCallback, SemanticsActionCallback, SemanticsConfiguration};
 
 /// A custom action a widget offers only while its gate holds.
 ///
@@ -43,7 +43,7 @@ use flui_semantics::{AssistiveFocusHandler, SemanticsActionHandler, SemanticsCon
 #[derive(Clone)]
 pub struct GatedCustomAction {
     label: String,
-    handler: SemanticsActionHandler,
+    handler: SemanticsActionCallback,
     enabled: Option<Rc<dyn Fn() -> bool>>,
 }
 
@@ -53,7 +53,7 @@ impl GatedCustomAction {
     #[must_use]
     pub fn new(
         label: impl Into<String>,
-        handler: SemanticsActionHandler,
+        handler: SemanticsActionCallback,
         enabled: Option<Rc<dyn Fn() -> bool>>,
     ) -> Self {
         Self {
@@ -87,14 +87,14 @@ impl std::fmt::Debug for GatedCustomAction {
 #[derive(Clone)]
 pub struct SemanticsActionRoute {
     target: LocalPayloadTarget,
-    handler: SemanticsActionHandler,
-    assistive_focus: Option<AssistiveFocusHandler>,
+    handler: SemanticsActionCallback,
+    assistive_focus: Option<AssistiveFocusCallback>,
 }
 
 impl SemanticsActionRoute {
     /// Pair a lane ticket with the handler that resolves it.
     #[must_use]
-    pub fn new(target: LocalPayloadTarget, handler: SemanticsActionHandler) -> Self {
+    pub fn new(target: LocalPayloadTarget, handler: SemanticsActionCallback) -> Self {
         Self {
             target,
             handler,
@@ -105,7 +105,7 @@ impl SemanticsActionRoute {
     /// This route with the handler that tells the ticket's table where the
     /// assistive technology's cursor is.
     #[must_use]
-    pub fn with_assistive_focus(mut self, handler: AssistiveFocusHandler) -> Self {
+    pub fn with_assistive_focus(mut self, handler: AssistiveFocusCallback) -> Self {
         self.assistive_focus = Some(handler);
         self
     }
@@ -118,14 +118,14 @@ impl SemanticsActionRoute {
 
     /// The handler every routed action is advertised with.
     #[must_use]
-    pub fn handler(&self) -> &SemanticsActionHandler {
+    pub fn handler(&self) -> &SemanticsActionCallback {
         &self.handler
     }
 
     /// The handler a node that asks to hear the assistive technology's
     /// cursor is advertised with, if the route has one.
     #[must_use]
-    pub fn assistive_focus_handler(&self) -> Option<&AssistiveFocusHandler> {
+    pub fn assistive_focus_handler(&self) -> Option<&AssistiveFocusCallback> {
         self.assistive_focus.as_ref()
     }
 }

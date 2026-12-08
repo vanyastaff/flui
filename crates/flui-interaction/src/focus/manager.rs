@@ -19,7 +19,7 @@ use flui_platform::input::keyboard::{Code, Key, KeyEvent, KeyState, NamedKey};
 
 use crate::containment::{FirstPanic, catch, caught};
 use crate::focus::focus_scope::{
-    FocusCause, FocusNode, FocusScopeNode, KeyEventHandler, KeyEventResult, OrphanMarker,
+    FocusCause, FocusNode, FocusScopeNode, KeyEventCallback, KeyEventResult, OrphanMarker,
     TraversalDirection,
 };
 use crate::focus::key_ledger::{
@@ -113,7 +113,7 @@ pub struct FocusManager {
     listeners: Notifier<FocusChange>,
     /// Each handler under the registration number it was added with, so a
     /// dispatch snapshot names registrations rather than allocations.
-    global_key_handlers: RefCell<Vec<(u64, KeyEventHandler)>>,
+    global_key_handlers: RefCell<Vec<(u64, KeyEventCallback)>>,
     next_global_key_handler: Cell<u64>,
     /// Nodes that asked to start a key's walk while nothing is focused,
     /// oldest first ([`Self::claim_unfocused_keys`]).
@@ -922,7 +922,7 @@ impl FocusManager {
     /// A closed owner rejects incoming callback ownership. Healthy rejection
     /// runs its destructor outside internal borrows; rejection during an active
     /// unwind retains it to preserve the original failure.
-    pub fn add_global_key_handler(&self, handler: KeyEventHandler) {
+    pub fn add_global_key_handler(&self, handler: KeyEventCallback) {
         if self.install_global_key_handler(handler)
             == Err(GlobalKeyRegistrationError::IdentityExhausted)
         {
@@ -938,7 +938,7 @@ impl FocusManager {
     /// than an accepted token. Exhausted identities are permanently refused.
     pub fn register_global_key_handler(
         self: &Rc<Self>,
-        handler: KeyEventHandler,
+        handler: KeyEventCallback,
     ) -> Result<GlobalKeyRegistration, GlobalKeyRegistrationError> {
         let registration = self.install_global_key_handler(handler)?;
         Ok(GlobalKeyRegistration {
@@ -949,7 +949,7 @@ impl FocusManager {
 
     fn install_global_key_handler(
         &self,
-        handler: KeyEventHandler,
+        handler: KeyEventCallback,
     ) -> Result<u64, GlobalKeyRegistrationError> {
         let registration = self.next_global_key_handler.get();
         let error = if self.closed.get() {
@@ -1954,12 +1954,12 @@ mod tests {
         let manager = FocusManager::new();
         let calls = Rc::new(RefCell::new(Vec::new()));
         let recorded = Rc::clone(&calls);
-        let later: KeyEventHandler = Rc::new(move |_| {
+        let later: KeyEventCallback = Rc::new(move |_| {
             recorded.borrow_mut().push("later healthy handler");
             KeyEventResult::Handled
         });
         let recorded = Rc::clone(&calls);
-        let kept_removed: KeyEventHandler = Rc::new(move |_| {
+        let kept_removed: KeyEventCallback = Rc::new(move |_| {
             recorded.borrow_mut().push("removed handler");
             KeyEventResult::Ignored
         });

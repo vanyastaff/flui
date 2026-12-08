@@ -15,7 +15,7 @@ use slab::Slab;
 
 /// A continuation registered via [`AnimationRunFuture::when_complete_or_cancel`]
 /// while the future was still pending.
-type Continuation = Box<dyn FnOnce(Result<(), RunCanceled>)>;
+type Continuation = Box<dyn FnOnce(Result<(), RunCancelled>)>;
 
 /// The durable resolution, `None` while pending, plus whatever fan-out was
 /// registered before it was known. A single `RefCell` borrow lets
@@ -55,16 +55,16 @@ impl AnimationRunFutureInner {
 enum Resolved {
     /// The run ended successfully.
     Complete,
-    /// The run was canceled.
-    Canceled,
+    /// The run was cancelled.
+    Cancelled,
 }
 
 impl Resolved {
     /// This outcome as the value [`AnimationRunFuture`]'s `Future` impl resolves to.
-    const fn as_output(&self) -> Result<(), RunCanceled> {
+    const fn as_output(&self) -> Result<(), RunCancelled> {
         match self {
             Resolved::Complete => Ok(()),
-            Resolved::Canceled => Err(RunCanceled),
+            Resolved::Cancelled => Err(RunCancelled),
         }
     }
 }
@@ -140,7 +140,7 @@ fn report_delivery_failure(payload: &(dyn Any + Send)) {
 /// Every continuation runs before waiters wake. Foreign code and owning waker
 /// retirement run outside all state borrows; a failure cannot starve the remaining tail.
 fn deliver_now(
-    outcome: Result<(), RunCanceled>,
+    outcome: Result<(), RunCancelled>,
     continuations: Vec<Continuation>,
     waiters: Slab<std::task::Waker>,
 ) {
@@ -157,7 +157,7 @@ fn deliver_now(
 /// A future representing an animation run.
 ///
 /// Returned by controller run methods. Resolves `Ok(())` when the run ends normally and
-/// `Err(RunCanceled)` when it is superseded or torn down.
+/// `Err(RunCancelled)` when it is superseded or torn down.
 ///
 /// # Example
 ///
@@ -208,8 +208,8 @@ impl AnimationRunFuture {
     }
 
     /// Whether the run resolved by cancellation.
-    pub fn is_canceled(&self) -> bool {
-        self.inner.resolution() == Some(Resolved::Canceled)
+    pub fn is_cancelled(&self) -> bool {
+        self.inner.resolution() == Some(Resolved::Cancelled)
     }
 
     /// Check if the run is still pending.
@@ -232,7 +232,7 @@ impl AnimationRunFuture {
     /// `oneshot::Sender`, a value handed to the next step).
     pub fn when_complete_or_cancel<F>(&self, f: F)
     where
-        F: FnOnce(Result<(), RunCanceled>) + 'static,
+        F: FnOnce(Result<(), RunCancelled>) + 'static,
     {
         let mut state = self.inner.state.borrow_mut();
         let Some(resolved) = state.resolution else {
@@ -261,7 +261,7 @@ impl Clone for AnimationRunFuture {
 /// Wakers run after publication and outside the state borrow, so inline polling
 /// or dropping a clone is supported. Panicking wakers cannot starve later waiters.
 impl Future for AnimationRunFuture {
-    type Output = Result<(), RunCanceled>;
+    type Output = Result<(), RunCancelled>;
 
     fn poll(self: Pin<&mut Self>, ctx: &mut Context<'_>) -> Poll<Self::Output> {
         let this = self.get_mut();
@@ -292,7 +292,7 @@ impl std::fmt::Debug for AnimationRunFuture {
         let state_str = match self.inner.resolution() {
             None => "pending",
             Some(Resolved::Complete) => "complete",
-            Some(Resolved::Canceled) => "canceled",
+            Some(Resolved::Cancelled) => "cancelled",
         };
         write!(f, "AnimationRunFuture({state_str})")
     }
@@ -305,7 +305,7 @@ impl std::fmt::Debug for AnimationRunFuture {
 /// step, then hand back a [`RunDelivery`] that runs the user-code side
 /// (continuations, then wakers) once the caller is ready for it, typically
 /// after releasing its own state borrow. Dropped without either call, the
-/// completer publishes `Err(RunCanceled)` and delivers it itself — a run
+/// completer publishes `Err(RunCancelled)` and delivers it itself, a run
 /// nobody explicitly ended still settles rather than hanging its awaiters
 /// forever.
 #[must_use = "a pending RunCompleter cancels its future if dropped unresolved"]
@@ -344,18 +344,18 @@ impl RunCompleter {
         RunDelivery::new(Ok(()), continuations, waiters)
     }
 
-    /// Publish `Err(RunCanceled)` and hand back the delivery half.
+    /// Publish `Err(RunCancelled)` and hand back the delivery half.
     #[must_use = "a RunDelivery delivers on drop; call deliver() where continuations may run"]
     pub(crate) fn cancel(self) -> RunDelivery {
-        let (continuations, waiters) = self.publish(Resolved::Canceled).unwrap_or_default();
-        RunDelivery::new(Err(RunCanceled), continuations, waiters)
+        let (continuations, waiters) = self.publish(Resolved::Cancelled).unwrap_or_default();
+        RunDelivery::new(Err(RunCancelled), continuations, waiters)
     }
 }
 
 impl Drop for RunCompleter {
     fn drop(&mut self) {
-        if let Some((continuations, waiters)) = self.publish(Resolved::Canceled) {
-            deliver_now(Err(RunCanceled), continuations, waiters);
+        if let Some((continuations, waiters)) = self.publish(Resolved::Cancelled) {
+            deliver_now(Err(RunCancelled), continuations, waiters);
         }
     }
 }
@@ -378,7 +378,7 @@ impl std::fmt::Debug for RunCompleter {
 /// (continuations, wakers) until after that borrow is released.
 #[must_use = "a RunDelivery delivers on drop; call deliver() where continuations may run"]
 pub(crate) struct RunDelivery {
-    outcome: Result<(), RunCanceled>,
+    outcome: Result<(), RunCancelled>,
     continuations: Vec<Continuation>,
     waiters: Slab<std::task::Waker>,
     delivered: bool,
@@ -395,7 +395,7 @@ impl RunDelivery {
     }
 
     fn new(
-        outcome: Result<(), RunCanceled>,
+        outcome: Result<(), RunCancelled>,
         continuations: Vec<Continuation>,
         waiters: Slab<std::task::Waker>,
     ) -> Self {
@@ -451,7 +451,7 @@ impl std::fmt::Debug for RunDelivery {
 /// # Example
 ///
 /// ```rust
-/// use flui_animation::{AnimationController, RunCanceled};
+/// use flui_animation::{AnimationController, RunCancelled};
 /// use std::future::Future;
 /// use std::pin::Pin;
 /// use std::task::{Context, Poll, Waker};
@@ -464,21 +464,21 @@ impl std::fmt::Debug for RunDelivery {
 /// let waker = Waker::noop();
 /// let mut ctx = Context::from_waker(waker);
 /// match Pin::new(&mut future).poll(&mut ctx) {
-///     Poll::Ready(Err(RunCanceled { .. })) => {}
-///     other => panic!("expected Err(RunCanceled), got {other:?}"),
+///     Poll::Ready(Err(RunCancelled { .. })) => {}
+///     other => panic!("expected Err(RunCancelled), got {other:?}"),
 /// }
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
-pub struct RunCanceled;
+pub struct RunCancelled;
 
-impl std::fmt::Display for RunCanceled {
+impl std::fmt::Display for RunCancelled {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "The animation run was canceled")
+        write!(f, "The animation run was cancelled")
     }
 }
 
-impl std::error::Error for RunCanceled {}
+impl std::error::Error for RunCancelled {}
 
 #[cfg(test)]
 #[path = "run_future_recovery.rs"]

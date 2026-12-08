@@ -46,7 +46,7 @@ fn replacement_publishes_all_components_before_cancellation() {
     let next = value
         .retarget(Offset::new(-3.0, 7.0), curve(curves::EASE_IN))
         .unwrap();
-    assert!(old.is_canceled() && next.is_pending());
+    assert!(old.is_cancelled() && next.is_pending());
     assert_eq!(
         observed.get(),
         Some((seam.0, seam.1, AnimationStatus::Forward))
@@ -77,10 +77,10 @@ fn repeated_configuration_keeps_the_remaining_deadline() {
     let seam = (value.value(), value.velocity());
     let second = value.set_motion(curve(curves::EASE_IN)).unwrap();
     assert_eq!((value.value(), value.velocity()), seam);
-    assert!(first.is_canceled() && repeated.is_canceled());
+    assert!(first.is_cancelled() && repeated.is_cancelled());
     driver.tick_all(&clock.frame(Duration::from_millis(500)));
     let third = value.set_motion(curve(curves::EASE_OUT)).unwrap();
-    assert!(second.is_canceled());
+    assert!(second.is_cancelled());
     driver.tick_all(&clock.frame(Duration::from_secs(1)));
     assert!(third.is_complete());
     assert_eq!(value.value(), 1.0);
@@ -255,7 +255,7 @@ fn observers_do_not_prolong_the_run_or_its_seat() {
     let frozen = view.value();
     assert!(view.velocity()[0] > 0.0);
     drop(value);
-    assert!(registry.is_empty() && run.is_canceled());
+    assert!(registry.is_empty() && run.is_cancelled());
     driver.tick_all(&clock.frame(Duration::from_secs(10)));
     assert_eq!(view.value(), frozen);
     assert_eq!(view.velocity(), [0.0]);
@@ -348,7 +348,7 @@ fn admitting_motion_preserves_the_exact_displayed_origin() {
         let seam = view.value();
         assert_ne!(seam, initial, "a later frame must actually advance");
         let next = owner.animate_to(Color::BLACK).unwrap();
-        assert!(run.is_canceled() && next.is_pending());
+        assert!(run.is_cancelled() && next.is_pending());
         assert_eq!(
             view.value(),
             seam,
@@ -457,7 +457,7 @@ fn immediate_motion_does_not_reconstruct_the_displaced_sample() {
         }));
         REFUSE_RECONSTRUCTION.with(|refuse| refuse.set(false));
         result.unwrap();
-        assert!(old.is_canceled() && owner.is_settled());
+        assert!(old.is_cancelled() && owner.is_settled());
         assert_eq!(owner.value().0, 2.0);
     }
 }
@@ -565,7 +565,7 @@ fn displaced_exact_endpoints_share_failure_custody() {
             }
             _ => panic!("endpoint retirement did not preserve first failure"),
         }
-        assert!(old.is_canceled());
+        assert!(old.is_cancelled());
         assert_eq!(origin_drops.get(), 1);
         assert_eq!(target_drops.get(), 1);
         driver.tick_all(&clock.frame(Duration::from_secs(2)));
@@ -657,7 +657,7 @@ fn converters_can_reenter_the_registry_and_replace_a_visible_target() {
     };
     let next = value.animate_to(target).unwrap();
     assert_eq!(calls.get(), 2, "preparation must retry the changed seam");
-    assert!(old.is_canceled() && next.is_pending());
+    assert!(old.is_cancelled() && next.is_pending());
     assert!((value.value().position - 0.216).abs() < 1e-12);
     assert!((value.velocity()[0] - 1.26).abs() < 1e-12);
     drop(value);
@@ -806,7 +806,7 @@ fn releasing_the_owner_stops_the_remaining_component_callouts() {
     driver.tick_all(&clock.frame(Duration::from_millis(350)));
     assert!(closed.load(Ordering::Relaxed));
     assert!(owner.borrow().is_none() && registry.is_empty());
-    assert!(run.is_canceled());
+    assert!(run.is_cancelled());
     assert_eq!(view.value(), frozen);
     assert_eq!(view.velocity(), [0.0, 0.0]);
 }
@@ -865,7 +865,7 @@ fn a_failed_component_keeps_the_whole_published_sample() {
     let next = value
         .retarget(Offset::new(-3.0, 7.0), curve(curves::LINEAR))
         .unwrap();
-    assert!(old.is_canceled() && next.is_pending());
+    assert!(old.is_cancelled() && next.is_pending());
     assert_eq!((value.value(), value.velocity()), published);
     driver.tick_all(&clock.frame(Duration::from_millis(400)));
     assert_ne!(value.value(), published.0);
@@ -1151,7 +1151,7 @@ fn owner_retirement_joins_every_delivery_channel() {
             }
             assert!(OWNER.with(|owner| owner.borrow().is_none()));
             assert!(registry.is_empty());
-            assert_eq!(run.is_canceled(), channel == "value");
+            assert_eq!(run.is_cancelled(), channel == "value");
             assert_eq!(tail.get(), 1, "the accepted future tail finishes");
             for (mut future, wake) in waiters {
                 assert!(
@@ -1329,7 +1329,7 @@ fn retired_owner_cleanup_passes_a_stale_settlement_fence() {
     publication.publish().unwrap();
     drop((first, second));
     assert!(storage.borrow().is_none() && registry.is_empty() && first_run.is_complete());
-    assert!(next_run.borrow().as_ref().unwrap().is_canceled());
+    assert!(next_run.borrow().as_ref().unwrap().is_cancelled());
     assert_eq!(
         drops.get(),
         1,
@@ -1428,7 +1428,7 @@ fn grouped_registry_migration_commits_before_delivery() {
                 assert!(left_run.is_complete() && right_run.is_complete());
             } else {
                 assert_eq!((left.value(), right.value()), seam);
-                assert!(!left_run.is_canceled() && !right_run.is_canceled());
+                assert!(!left_run.is_cancelled() && !right_run.is_cancelled());
                 next_driver.tick_all(&clock.frame(Duration::from_secs(2)));
                 next_driver.tick_all(&clock.frame(Duration::from_secs(3)));
             }
@@ -1466,7 +1466,7 @@ fn grouped_motion_publishes_all_owners_before_delivery() {
         let left_old = left_old.clone();
         let right_old = right_old.clone();
         move || {
-            assert!(left_old.is_canceled() && right_old.is_canceled());
+            assert!(left_old.is_cancelled() && right_old.is_cancelled());
             assert_eq!(
                 (
                     left_view.value(),
@@ -1671,7 +1671,7 @@ fn grouped_removal_commits_every_seat_before_cancellation() {
                     "every removed seat must be absent before cancellation delivery"
                 );
                 assert!(!left_view.is_animating() && !right_view.is_animating());
-                assert!(left_old.is_canceled() && right_old.is_canceled());
+                assert!(left_old.is_cancelled() && right_old.is_cancelled());
                 observed.set(observed.get() + 1);
             }
         };

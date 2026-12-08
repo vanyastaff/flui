@@ -22,7 +22,7 @@ use flui_interaction::{
         TapGestureRecognizer,
     },
     ids::PointerId,
-    pointer::{HitTestResult, PointerRouteHandler},
+    pointer::{HitTestResult, PointerRouteCallback},
 };
 use flui_platform::EventTime;
 
@@ -164,7 +164,7 @@ fn replay(recording: &[(Duration, Recorded)], unmount_drag_at: Option<Duration>)
     let mounted: Rc<RefCell<Vec<Rc<dyn GestureRecognizer>>>> =
         Rc::new(RefCell::new(vec![tap, long_press, drag.clone()]));
     let routed = Rc::clone(&mounted);
-    let route: PointerRouteHandler = Rc::new(move |event| {
+    let route: PointerRouteCallback = Rc::new(move |event| {
         let dispatch = PointerDispatch::at_root(event);
         let recognizers = routed.borrow().clone();
         for recognizer in &recognizers {
@@ -244,7 +244,7 @@ fn deadlines_fire_on_event_time_without_wall_clock_reads() {
         .settings(GestureSettings::default().with_long_press_timeout(ms(500)))
         .on_long_press_start(move |_| *seen.borrow_mut() = Some(reader.now()))
         .build();
-    let route: PointerRouteHandler = Rc::new(move |event| {
+    let route: PointerRouteCallback = Rc::new(move |event| {
         if matches!(event, PointerEvent::Down(_)) {
             long_press.add_pointer(PointerDispatch::at_root(event));
         }

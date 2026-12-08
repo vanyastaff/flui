@@ -102,7 +102,7 @@ impl FromStr for Link {
                 generation32()?,
             )),
             's' if generation.is_none() => Self::Semantics(
-                SemanticsId::new_checked(usize::try_from(slot).map_err(|_| error())?)
+                SemanticsId::try_new(usize::try_from(slot).map_err(|_| error())?)
                     .ok_or_else(error)?,
             ),
             _ => return Err(error()),

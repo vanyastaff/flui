@@ -125,7 +125,7 @@ impl<'f> AssemblyRegions<'f> {
 /// remain ordinary temporary values; only the opaque captures need this custody.
 #[derive(Default)]
 pub(super) struct AssemblyCallbacks {
-    handlers: Vec<flui_semantics::SemanticsActionHandler>,
+    handlers: Vec<flui_semantics::SemanticsActionCallback>,
     pub(super) rejected: bool,
 }
 

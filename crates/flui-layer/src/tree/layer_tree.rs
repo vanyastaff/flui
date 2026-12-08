@@ -140,7 +140,7 @@ fn id_at(slot: usize) -> LayerId {
 }
 
 /// The id every tree's root has: the first slot minted.
-const ROOT: LayerId = match LayerId::new_checked(1) {
+const ROOT: LayerId = match LayerId::try_new(1) {
     Some(id) => id,
     None => unreachable!(),
 };

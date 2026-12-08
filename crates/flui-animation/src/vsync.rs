@@ -1322,7 +1322,7 @@ mod tests {
                 old.tick_all(&clock.frame(Duration::from_millis(1200)));
                 assert_eq!(observer.value(), 0.2);
                 drop(owner);
-                assert!(run.is_canceled());
+                assert!(run.is_cancelled());
             } else {
                 assert_eq!(observer.value(), 1.0);
                 assert!(run.is_complete(), "a finite run lands without a clock");

@@ -140,7 +140,7 @@ fn exhausted_sample_identities_cancel_without_reissuing_a_stale_sample() {
         "no sample identity can wrap to an older one"
     );
     assert!(
-        run.is_canceled(),
+        run.is_cancelled(),
         "accepted work receives a terminal outcome"
     );
     assert!(!c.is_animating());

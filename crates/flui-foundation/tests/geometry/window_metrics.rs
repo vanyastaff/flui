@@ -2,7 +2,7 @@
 //! can have, and the device size a platform reports comes back unchanged.
 
 use flui_foundation::geometry::{
-    DevicePixelRatio, DeviceSize, InvalidMetrics, Size, WindowMetrics, device_extent,
+    DevicePixelRatio, DeviceSize, Size, WindowMetrics, WindowMetricsError, device_extent,
 };
 
 /// A ratio a screen can have.
@@ -35,8 +35,8 @@ fn from_logical_rounds_each_extent_to_the_nearest_pixel() {
 
 type Row = (
     &'static str,
-    Result<WindowMetrics, InvalidMetrics>,
-    fn(&InvalidMetrics) -> bool,
+    Result<WindowMetrics, WindowMetricsError>,
+    fn(&WindowMetricsError) -> bool,
 );
 
 fn a_report_that_is_not_a_drawable_area_names_its_cause() {
@@ -48,7 +48,7 @@ fn a_report_that_is_not_a_drawable_area_names_its_cause() {
             |e| {
                 matches!(
                     e,
-                    InvalidMetrics::EmptyExtent {
+                    WindowMetricsError::EmptyExtent {
                         width: 0,
                         height: 10
                     }
@@ -58,37 +58,37 @@ fn a_report_that_is_not_a_drawable_area_names_its_cause() {
         (
             "zero height",
             WindowMetrics::try_new(size(10, 0), ratio(1.0)),
-            |e| matches!(e, InvalidMetrics::EmptyExtent { .. }),
+            |e| matches!(e, WindowMetricsError::EmptyExtent { .. }),
         ),
         (
             "negative width",
             WindowMetrics::try_new(size(-1, 10), ratio(1.0)),
-            |e| matches!(e, InvalidMetrics::EmptyExtent { width: -1, .. }),
+            |e| matches!(e, WindowMetricsError::EmptyExtent { width: -1, .. }),
         ),
         (
             "nan logical",
             WindowMetrics::from_logical(Size::new(f64::NAN, 10.0), ratio(1.0)),
-            |e| matches!(e, InvalidMetrics::NonFiniteSize { .. }),
+            |e| matches!(e, WindowMetricsError::NonFiniteSize { .. }),
         ),
         (
             "infinite logical",
             WindowMetrics::from_logical(Size::new(10.0, f64::INFINITY), ratio(1.0)),
-            |e| matches!(e, InvalidMetrics::NonFiniteSize { .. }),
+            |e| matches!(e, WindowMetricsError::NonFiniteSize { .. }),
         ),
         (
             "logical below a pixel",
             WindowMetrics::from_logical(Size::new(0.4, 10.0), ratio(1.0)),
-            |e| matches!(e, InvalidMetrics::EmptyExtent { width: 0, .. }),
+            |e| matches!(e, WindowMetricsError::EmptyExtent { width: 0, .. }),
         ),
         (
             "logical beyond device pixels",
             WindowMetrics::from_logical(Size::new(3.0e9, 10.0), ratio(1.0)),
-            |e| matches!(e, InvalidMetrics::Overflow { .. }),
+            |e| matches!(e, WindowMetricsError::Overflow { .. }),
         ),
         (
             "scale beyond device pixels",
             WindowMetrics::from_logical(Size::new(1.0e9, 10.0), ratio(32.0)),
-            |e| matches!(e, InvalidMetrics::Overflow { .. }),
+            |e| matches!(e, WindowMetricsError::Overflow { .. }),
         ),
     ];
     for (what, metrics, cause) in rows {

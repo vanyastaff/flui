@@ -79,12 +79,12 @@ every pick was read, so an answer refused midway persists nothing, and given bac
 can hold the URI), `UnixPath` and `WindowsPath` (where the process opens what the user can, and
 a Flatpak's document portal path). `Grant::to_bytes` writes a versioned header and the payload;
 `Grant::try_from_bytes` reads it back, judging the payload's length before it copies a byte, or
-answers a typed `MalformedGrant`. A pick its system could not grant lasting access to is handed
+answers a typed `ParseGrantError`. A pick its system could not grant lasting access to is handed
 over without one. A save carries none: its location is reopened by an open dialog.
 `Grant::kind` always names a system. The scripted double's grants exist only in a build with the
 double (`test` or the `testing` feature): each stands in for the host's kind of grant and is
 written with a tag outside every `GrantKind` followed by that kind, which a build without the
-double refuses as `MalformedGrant::Kind`. No system's backend takes one (`Grant::made_by` is
+double refuses as `ParseGrantError::Kind`. No system's backend takes one (`Grant::made_by` is
 false for it), so every one answers it `Foreign`; a backend says which grants it resolves
 through `GrantBackend::takes`. The public surface is the same with and without the feature, so
 enabling it in a test build changes no caller's types.

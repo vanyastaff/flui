@@ -48,7 +48,7 @@ impl GrantKind {
 /// The byte the scripted double's grants are written with, outside every
 /// [`GrantKind`]'s, the kind it stands in for following it. Only a build
 /// with the double reads it: elsewhere it is a kind this library does not
-/// know ([`MalformedGrant::Kind`]).
+/// know ([`ParseGrantError::Kind`]).
 #[cfg(any(test, feature = "testing"))]
 const SCRIPTED_TAG: u8 = 0xF0;
 
@@ -64,7 +64,7 @@ const HEADER_LEN: usize = MAGIC.len() + 2;
 /// Why bytes are not a [`Grant`] this library reads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
-pub enum MalformedGrant {
+pub enum ParseGrantError {
     /// The bytes do not begin as a grant's do: they were never one, or were
     /// cut short.
     #[error("the bytes are not a grant")]
@@ -214,40 +214,40 @@ impl Grant {
     ///
     /// # Errors
     ///
-    /// [`MalformedGrant`]: the bytes are not a grant's, are of a wire form
+    /// [`ParseGrantError`]: the bytes are not a grant's, are of a wire form
     /// or a kind this library does not read, or hold an empty or oversized
     /// payload.
-    pub fn try_from_bytes(bytes: &[u8]) -> Result<Self, MalformedGrant> {
+    pub fn try_from_bytes(bytes: &[u8]) -> Result<Self, ParseGrantError> {
         let (header, payload) = bytes
             .split_at_checked(HEADER_LEN)
-            .ok_or(MalformedGrant::NotAGrant)?;
+            .ok_or(ParseGrantError::NotAGrant)?;
         let (magic, [version, kind]) = header.split_at(MAGIC.len()) else {
-            return Err(MalformedGrant::NotAGrant);
+            return Err(ParseGrantError::NotAGrant);
         };
         if magic != MAGIC {
-            return Err(MalformedGrant::NotAGrant);
+            return Err(ParseGrantError::NotAGrant);
         }
         if *version != VERSION {
-            return Err(MalformedGrant::Version(*version));
+            return Err(ParseGrantError::Version(*version));
         }
         #[cfg(any(test, feature = "testing"))]
         if *kind == SCRIPTED_TAG {
-            let (stands_for, payload) = payload.split_first().ok_or(MalformedGrant::NotAGrant)?;
+            let (stands_for, payload) = payload.split_first().ok_or(ParseGrantError::NotAGrant)?;
             let stands_for =
-                GrantKind::of_tag(*stands_for).ok_or(MalformedGrant::Kind(*stands_for))?;
+                GrantKind::of_tag(*stands_for).ok_or(ParseGrantError::Kind(*stands_for))?;
             check_length(payload)?;
-            return Self::scripted(stands_for, payload).ok_or(MalformedGrant::Payload);
+            return Self::scripted(stands_for, payload).ok_or(ParseGrantError::Payload);
         }
-        let kind = GrantKind::of_tag(*kind).ok_or(MalformedGrant::Kind(*kind))?;
+        let kind = GrantKind::of_tag(*kind).ok_or(ParseGrantError::Kind(*kind))?;
         check_length(payload)?;
-        Self::try_new(kind, payload).ok_or(MalformedGrant::Payload)
+        Self::try_new(kind, payload).ok_or(ParseGrantError::Payload)
     }
 }
 
 /// A payload judged by its length before a byte of it is copied.
-fn check_length(payload: &[u8]) -> Result<(), MalformedGrant> {
+fn check_length(payload: &[u8]) -> Result<(), ParseGrantError> {
     if payload.is_empty() || payload.len() > Grant::MAX_PAYLOAD {
-        Err(MalformedGrant::Payload)
+        Err(ParseGrantError::Payload)
     } else {
         Ok(())
     }
@@ -318,7 +318,7 @@ impl fmt::Debug for Grant {
 
 #[cfg(test)]
 mod tests {
-    use super::{Grant, GrantKind, MalformedGrant, SCRIPTED_TAG};
+    use super::{Grant, GrantKind, ParseGrantError, SCRIPTED_TAG};
 
     #[test]
     fn a_grant_reads_back_from_its_bytes_and_nothing_else_reads_as_one() {
@@ -327,28 +327,28 @@ mod tests {
         assert_eq!(Grant::try_from_bytes(&bytes), Ok(grant.clone()));
         assert_eq!(
             Grant::try_from_bytes(&bytes[..bytes.len() - 4]),
-            Err(MalformedGrant::Payload),
+            Err(ParseGrantError::Payload),
             "a grant of no payload"
         );
         assert_eq!(
             Grant::try_from_bytes(&bytes[..5]),
-            Err(MalformedGrant::NotAGrant)
+            Err(ParseGrantError::NotAGrant)
         );
         assert_eq!(
             Grant::try_from_bytes(b"{\"path\":\"/a\"}"),
-            Err(MalformedGrant::NotAGrant)
+            Err(ParseGrantError::NotAGrant)
         );
         let mut later = bytes.clone();
         later[8] = 2;
         assert_eq!(
             Grant::try_from_bytes(&later),
-            Err(MalformedGrant::Version(2))
+            Err(ParseGrantError::Version(2))
         );
         let mut unknown = bytes;
         unknown[9] = 200;
         assert_eq!(
             Grant::try_from_bytes(&unknown),
-            Err(MalformedGrant::Kind(200))
+            Err(ParseGrantError::Kind(200))
         );
         assert_eq!(Grant::try_new(GrantKind::ContentUri, Vec::new()), None);
         assert_eq!(

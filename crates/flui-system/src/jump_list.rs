@@ -75,17 +75,17 @@ impl JumpListTask {
         self
     }
 
-    fn check(&self) -> Result<(), MalformedTask> {
+    fn check(&self) -> Result<(), JumpListTaskError> {
         let is_line = |text: &str| {
             !text.trim().is_empty()
                 && text.len() <= Self::MAX_TEXT_LEN
                 && !text.chars().any(char::is_control)
         };
         if !is_line(&self.title) || !self.description.as_deref().is_none_or(is_line) {
-            return Err(MalformedTask::Text);
+            return Err(JumpListTaskError::Text);
         }
         if self.arguments.len() > Self::MAX_ARGUMENTS {
-            return Err(MalformedTask::TooManyArguments);
+            return Err(JumpListTaskError::TooManyArguments);
         }
         // An argument may be empty or hold spaces and quotes, which the
         // backend quotes; a NUL would end it early.
@@ -94,7 +94,7 @@ impl JumpListTask {
             .iter()
             .any(|argument| argument.len() > Self::MAX_TEXT_LEN || argument.contains('\0'))
         {
-            return Err(MalformedTask::Argument);
+            return Err(JumpListTaskError::Argument);
         }
         Ok(())
     }
@@ -104,7 +104,7 @@ impl JumpListTask {
 /// system is asked.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
-pub enum MalformedTask {
+pub enum JumpListTaskError {
     /// A title is blank, or a title or description is longer than
     /// [`JumpListTask::MAX_TEXT_LEN`] or holds a control character.
     #[error("a task's title or description cannot be shown as written")]
@@ -125,9 +125,9 @@ pub enum MalformedTask {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum JumpListError {
-    /// The tasks are malformed, as the [`MalformedTask`] says.
+    /// The tasks are malformed, as the [`JumpListTaskError`] says.
     #[error("the jump list is malformed: {0}")]
-    InvalidTasks(#[from] MalformedTask),
+    InvalidTasks(#[from] JumpListTaskError),
     /// This system has no jump list; the [`Unsupported`] says why.
     #[error("the jump list cannot do this: {0}")]
     Unsupported(#[from] Unsupported),
@@ -180,7 +180,7 @@ impl JumpList {
     pub fn set_tasks(&self, tasks: Vec<JumpListTask>) -> Completion<JumpListResult> {
         let (completion, answer) = self.completions.pending();
         let checked = if tasks.len() > Self::MAX_TASKS {
-            Err(MalformedTask::TooManyTasks)
+            Err(JumpListTaskError::TooManyTasks)
         } else {
             tasks.iter().try_for_each(JumpListTask::check)
         };

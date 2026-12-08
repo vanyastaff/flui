@@ -23,7 +23,7 @@ use flui_foundation::Subscription;
 use flui_foundation::panic::FirstPanic;
 use flui_interaction::focus::{
     FocusAttachment, FocusCause, FocusManager, FocusNode, FocusNodeRegistration,
-    FocusTraversalOverrides, KeyEventHandler, KeyEventResult, NodeContext, RectProvider,
+    FocusTraversalOverrides, KeyEventCallback, KeyEventResult, NodeContext, RectProvider,
 };
 use flui_platform::input::keyboard::KeyEvent;
 use flui_view::prelude::*;
@@ -104,7 +104,7 @@ pub(crate) fn hosted_record(context: &NodeContext) -> Option<FocusRecord> {
 /// Wrap a key handler into the node's shape, opening its write from the
 /// host's writer source. A handler that outlives its host (an external node
 /// another host adopted) ignores the event.
-fn key_handler(handler: &FocusKeyHandler, shared: &Rc<Shared>) -> KeyEventHandler {
+fn key_handler(handler: &FocusKeyHandler, shared: &Rc<Shared>) -> KeyEventCallback {
     let handler = Rc::clone(handler);
     let shared = Rc::downgrade(shared);
     Rc::new(move |event| {

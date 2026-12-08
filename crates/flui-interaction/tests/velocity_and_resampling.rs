@@ -21,7 +21,7 @@ use flui_interaction::{
         VelocityEstimate,
     },
     ids::PointerId,
-    pointer::{HitTestResult, PointerRouteHandler},
+    pointer::{HitTestResult, PointerRouteCallback},
 };
 use proptest::prelude::*;
 use web_time::Instant;
@@ -857,7 +857,7 @@ fn manual_clock_does_not_starve_moves() {
     });
     let moves = Rc::new(RefCell::new(0_u32));
     let seen = Rc::clone(&moves);
-    let handler: PointerRouteHandler = Rc::new(move |event| {
+    let handler: PointerRouteCallback = Rc::new(move |event| {
         if matches!(event, PointerEvent::Move(_)) {
             *seen.borrow_mut() += 1;
         }

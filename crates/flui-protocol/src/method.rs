@@ -346,7 +346,7 @@ pub struct MethodRow {
 impl MethodRow {
     /// `M`'s row.
     #[must_use]
-    pub const fn of<M: Method>() -> Self {
+    pub const fn for_method<M: Method>() -> Self {
         Self {
             name: M::NAME,
             served_by: M::SERVED_BY,
@@ -647,7 +647,7 @@ macro_rules! declare_methods {
         ///
         /// Generated from the same list as the method types, so a method cannot be declared
         /// without a row.
-        pub const METHODS: &[MethodRow] = &[$(MethodRow::of::<$ty>()),+];
+        pub const METHODS: &[MethodRow] = &[$(MethodRow::for_method::<$ty>()),+];
     };
 }
 

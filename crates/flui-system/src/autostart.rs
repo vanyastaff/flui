@@ -42,10 +42,10 @@ pub enum AutostartState {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum AutostartError {
-    /// The request is malformed, as the [`MalformedAutostart`] says; the
+    /// The request is malformed, as the [`AutostartRequestError`] says; the
     /// system was not asked.
     #[error("the autostart request is malformed: {0}")]
-    InvalidRequest(#[from] MalformedAutostart),
+    InvalidRequest(#[from] AutostartRequestError),
     /// The user, or the system's policy, refused to let the application run
     /// in the background.
     #[error("the user or the system refused")]
@@ -66,7 +66,7 @@ pub type AutostartResult = Result<AutostartState, AutostartError>;
 /// before the system is asked.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
-pub enum MalformedAutostart {
+pub enum AutostartRequestError {
     /// The reason is blank, longer than [`AutostartRequest::MAX_REASON_LEN`],
     /// or holds a control character.
     #[error("the reason is not one line of text")]
@@ -118,7 +118,7 @@ impl AutostartRequest {
         self.enabled
     }
 
-    fn check(&self) -> Result<(), MalformedAutostart> {
+    fn check(&self) -> Result<(), AutostartRequestError> {
         let one_line = |reason: &String| {
             reason.len() <= Self::MAX_REASON_LEN
                 && !reason.trim().is_empty()
@@ -127,7 +127,7 @@ impl AutostartRequest {
         if self.reason.as_ref().is_none_or(one_line) {
             Ok(())
         } else {
-            Err(MalformedAutostart::Reason)
+            Err(AutostartRequestError::Reason)
         }
     }
 }

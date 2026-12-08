@@ -11,15 +11,17 @@ use flui_platform::capability::scripted::{Answer, Expect, Scenario};
 use flui_platform::launch::{ExternalUri, Scheme};
 use flui_sdk::view::{CloseReason, LifecycleContext};
 use flui_system::dialog::{
-    DialogError, FileDialogCapability, MAX_TEXT_LEN, MalformedRequest, MessageAnswer,
+    DialogError, DialogRequestError, FileDialogCapability, MAX_TEXT_LEN, MessageAnswer,
     MessageBoxCapability, MessageBoxRequest, MessageBoxResult, MessageButtons, MessageLevel,
     OpenRequest,
 };
 use flui_system::jump_list::{
-    JumpList, JumpListCapability, JumpListError, JumpListResult, JumpListTask, MalformedTask,
+    JumpList, JumpListCapability, JumpListError, JumpListResult, JumpListTask, JumpListTaskError,
 };
 use flui_system::os::{Architecture, OsCapability, OsInfo, OsVersion};
-use flui_system::share::{MalformedShare, ShareCapability, ShareError, ShareRequest, ShareResult};
+use flui_system::share::{
+    ShareCapability, ShareError, ShareRequest, ShareRequestError, ShareResult,
+};
 use flui_system::testing::{InWindow, ScriptedSystem};
 use flui_testing::host::{HeadlessHost, HeadlessWindow};
 
@@ -103,66 +105,69 @@ fn a_message_box_shares_its_windows_one_dialog_rule_and_answers_only_its_buttons
         Some(Ok(Err(DialogError::Failed(SystemFailure::MalformedAnswer))))
     );
 
-    let refused: Vec<(MessageBoxRequest, MalformedRequest)> = vec![
-        (MessageBoxRequest::new("  "), MalformedRequest::EmptyMessage),
-        (MessageBoxRequest::new("a\0b"), MalformedRequest::Text),
+    let refused: Vec<(MessageBoxRequest, DialogRequestError)> = vec![
+        (
+            MessageBoxRequest::new("  "),
+            DialogRequestError::EmptyMessage,
+        ),
+        (MessageBoxRequest::new("a\0b"), DialogRequestError::Text),
         (
             MessageBoxRequest::new("m".repeat(MAX_TEXT_LEN + 1)),
-            MalformedRequest::Text,
+            DialogRequestError::Text,
         ),
         (
             MessageBoxRequest::new("ok").title("two\nlines"),
-            MalformedRequest::Text,
+            DialogRequestError::Text,
         ),
         (
             MessageBoxRequest::new("ok").detail("  "),
-            MalformedRequest::Text,
+            DialogRequestError::Text,
         ),
         (
             MessageBoxRequest::new("ok").detail("a\0b"),
-            MalformedRequest::Text,
+            DialogRequestError::Text,
         ),
         (
             MessageBoxRequest::new("ok").detail("d".repeat(MAX_TEXT_LEN + 1)),
-            MalformedRequest::Text,
+            DialogRequestError::Text,
         ),
         // A default the box does not offer would leave Return to no button.
         (
             MessageBoxRequest::new("ok").default_button(MessageAnswer::Cancel),
-            MalformedRequest::DefaultButton,
+            DialogRequestError::DefaultButton,
         ),
         (
             MessageBoxRequest::new("Delete?")
                 .buttons(MessageButtons::YesNo)
                 .default_button(MessageAnswer::Ok),
-            MalformedRequest::DefaultButton,
+            DialogRequestError::DefaultButton,
         ),
         // A label names a button of the box, in one line the user can read
         // and tell from the others.
         (
             MessageBoxRequest::new("ok").button_label(MessageAnswer::Yes, "Sure"),
-            MalformedRequest::ButtonLabel,
+            DialogRequestError::ButtonLabel,
         ),
         (
             MessageBoxRequest::new("ok").button_label(MessageAnswer::Ok, " "),
-            MalformedRequest::ButtonLabel,
+            DialogRequestError::ButtonLabel,
         ),
         (
             MessageBoxRequest::new("ok").button_label(MessageAnswer::Ok, "Two\nlines"),
-            MalformedRequest::ButtonLabel,
+            DialogRequestError::ButtonLabel,
         ),
         (
             MessageBoxRequest::new("Delete?")
                 .buttons(MessageButtons::YesNo)
                 .button_label(MessageAnswer::Yes, "Go on")
                 .button_label(MessageAnswer::No, " Go on "),
-            MalformedRequest::ButtonLabel,
+            DialogRequestError::ButtonLabel,
         ),
     ];
     let slots = refused
         .into_iter()
         .map(|(request, reason)| (land_dialog(boxes.show(request)), reason))
-        .collect::<Vec<(Slot<MessageBoxResult>, MalformedRequest)>>();
+        .collect::<Vec<(Slot<MessageBoxResult>, DialogRequestError)>>();
     // A message keeps its line breaks.
     plugin
         .message_boxes()
@@ -325,38 +330,38 @@ fn a_share_reaches_its_windows_sheet_and_a_malformed_one_is_refused_without_aski
     turn(&mut host);
     assert_eq!(*shared.borrow(), Some(Ok(Ok(()))));
 
-    let mut refused: Vec<(ShareRequest, MalformedShare)> = vec![
-        (ShareRequest::new(), MalformedShare::Empty),
+    let mut refused: Vec<(ShareRequest, ShareRequestError)> = vec![
+        (ShareRequest::new(), ShareRequestError::Empty),
         (
             ShareRequest::new().title("only a title"),
-            MalformedShare::Empty,
+            ShareRequestError::Empty,
         ),
-        (ShareRequest::new().text("a\0b"), MalformedShare::Text),
+        (ShareRequest::new().text("a\0b"), ShareRequestError::Text),
         (
             ShareRequest::new().text("t".repeat(ShareRequest::MAX_TEXT_LEN + 1)),
-            MalformedShare::Text,
+            ShareRequestError::Text,
         ),
         (
             ShareRequest::new().file("relative.pdf"),
-            MalformedShare::RelativePath,
+            ShareRequestError::RelativePath,
         ),
         (
             (0..=ShareRequest::MAX_FILES).fold(ShareRequest::new(), |request, index| {
                 request.file(std::env::temp_dir().join(format!("f{index}")))
             }),
-            MalformedShare::TooManyFiles,
+            ShareRequestError::TooManyFiles,
         ),
     ];
     if cfg!(windows) {
         refused.push((
             ShareRequest::new().file(r"\\server\share\doc.pdf"),
-            MalformedShare::NotLocal,
+            ShareRequestError::NotLocal,
         ));
     }
     let slots = refused
         .into_iter()
         .map(|(request, reason)| (land_completion(share.share(request)), reason))
-        .collect::<Vec<(Slot<ShareResult>, MalformedShare)>>();
+        .collect::<Vec<(Slot<ShareResult>, ShareRequestError)>>();
     turn(&mut host);
     for (slot, reason) in slots {
         assert_eq!(
@@ -386,12 +391,12 @@ fn a_jump_list_is_refused_without_asking_when_its_tasks_are_malformed() {
         .script()
         .expect(Expect::exactly(tasks.clone()), Answer::value(Ok(())));
     let set = land_completion(jump_list.set_tasks(tasks));
-    let refused: Vec<(Vec<JumpListTask>, MalformedTask)> = vec![
-        (vec![JumpListTask::new(" ")], MalformedTask::Text),
-        (vec![JumpListTask::new("a\tb")], MalformedTask::Text),
+    let refused: Vec<(Vec<JumpListTask>, JumpListTaskError)> = vec![
+        (vec![JumpListTask::new(" ")], JumpListTaskError::Text),
+        (vec![JumpListTask::new("a\tb")], JumpListTaskError::Text),
         (
             vec![JumpListTask::new("x").argument("nul\0")],
-            MalformedTask::Argument,
+            JumpListTaskError::Argument,
         ),
         (
             vec![
@@ -399,19 +404,19 @@ fn a_jump_list_is_refused_without_asking_when_its_tasks_are_malformed() {
                     task.argument(index.to_string())
                 }),
             ],
-            MalformedTask::TooManyArguments,
+            JumpListTaskError::TooManyArguments,
         ),
         (
             (0..=JumpList::MAX_TASKS)
                 .map(|index| JumpListTask::new(format!("T{index}")))
                 .collect::<Vec<JumpListTask>>(),
-            MalformedTask::TooManyTasks,
+            JumpListTaskError::TooManyTasks,
         ),
     ];
     let slots = refused
         .into_iter()
         .map(|(tasks, reason)| (land_completion(jump_list.set_tasks(tasks)), reason))
-        .collect::<Vec<(Slot<JumpListResult>, MalformedTask)>>();
+        .collect::<Vec<(Slot<JumpListResult>, JumpListTaskError)>>();
     turn(&mut host);
     assert_eq!(*set.borrow(), Some(Ok(Ok(()))));
     for (slot, reason) in slots {

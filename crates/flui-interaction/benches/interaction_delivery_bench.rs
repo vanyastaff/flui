@@ -17,7 +17,7 @@ use flui_interaction::events::{PointerButtons, PointerEvent, PointerKind, make_m
 use flui_interaction::focus::{FocusManager, FocusNode, FocusRequestOutcome};
 use flui_interaction::ids::DeviceId;
 use flui_interaction::pointer::{
-    MouseTracker, PointerMotionKind, PointerRouteHandler, PointerRouter,
+    MouseTracker, PointerMotionKind, PointerRouteCallback, PointerRouter,
 };
 use flui_interaction::{
     events::{Cursor, CursorIcon},
@@ -53,10 +53,10 @@ fn bench_registered_pointer_delivery(c: &mut Criterion) {
     for count in [1_usize, 4] {
         let router = PointerRouter::new();
         let delivered = Rc::new(Cell::new(0_usize));
-        let mut owners: Vec<PointerRouteHandler> = Vec::new();
+        let mut owners: Vec<PointerRouteCallback> = Vec::new();
         for _ in 0..count {
             let seen = delivered.clone();
-            let callback: PointerRouteHandler = Rc::new(move |event| {
+            let callback: PointerRouteCallback = Rc::new(move |event| {
                 black_box(event);
                 seen.set(seen.get() + 1);
             });

@@ -186,7 +186,7 @@ fn terminal_dispatches_the_pending_move_before_up_on_the_detached_route() {
     let binding = GestureBinding::new();
     let events = Rc::new(RefCell::new(Vec::new()));
     let routed_events = Rc::clone(&events);
-    let handler: crate::pointer::PointerRouteHandler = Rc::new(move |event| {
+    let handler: crate::pointer::PointerRouteCallback = Rc::new(move |event| {
         routed_events.borrow_mut().push(match event {
             PointerEvent::Down(_) => "down",
             PointerEvent::Move(_) => "move",
@@ -284,7 +284,7 @@ fn same_pointer_reentry_is_blocked_during_pending_move_and_terminal_callbacks() 
     let binding_from_route = Rc::clone(&binding);
     let reentrant_calls = Rc::clone(&reentrant_hit_tests);
     let observations = Rc::clone(&detached_observations);
-    let handler: crate::pointer::PointerRouteHandler = Rc::new(move |event| {
+    let handler: crate::pointer::PointerRouteCallback = Rc::new(move |event| {
         if matches!(event, PointerEvent::Move(_) | PointerEvent::Up(_)) {
             if binding_from_route.active_pointer_count() == 0
                 && binding_from_route.pending_move_count() == 0
@@ -339,7 +339,7 @@ fn resampling_never_crosses_a_reused_pointer_sequence() {
     let callback_binding = Rc::clone(&binding);
     let callback_moves = Rc::clone(&moves);
     let callback_replaced_sequence = Rc::clone(&replaced_sequence);
-    let handler: crate::pointer::PointerRouteHandler = Rc::new(move |event| {
+    let handler: crate::pointer::PointerRouteCallback = Rc::new(move |event| {
         let PointerEvent::Move(pointer_move) = event else {
             return;
         };

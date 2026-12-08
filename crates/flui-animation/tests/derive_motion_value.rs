@@ -133,7 +133,7 @@ fn nested_values_retarget_on_one_registered_motion() {
             2.0,
         ))
         .expect("nested interruption");
-    assert!(first.is_canceled() && second.is_pending());
+    assert!(first.is_cancelled() && second.is_pending());
     assert_eq!(owner.value().0.position, seam.0.0.position);
     assert_eq!(owner.value().0.color, seam.0.0.color);
     assert_eq!(owner.velocity(), seam.1);

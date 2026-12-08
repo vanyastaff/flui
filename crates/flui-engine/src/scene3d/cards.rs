@@ -145,7 +145,7 @@ impl GpuReplay {
                 reason = "card extents narrowed to f32 for GPU"
             )]
             let card_u = ProjectiveCardUniforms {
-                mvp: mvp.to_cols_array_f32(),
+                mvp: mvp.to_col_major_array_f32(),
                 card_params: [
                     (card.width * 0.5) as f32,
                     (card.height * 0.5) as f32,

@@ -23,7 +23,7 @@ use flui_foundation::panic::FirstPanic;
 use flui_foundation::{CreationSite, TextDirection};
 use flui_interaction::events::PointerId;
 use flui_interaction::focus::{
-    FocusAttachment, FocusManager, FocusNode, FocusNodeRegistration, KeyEventHandler, RectProvider,
+    FocusAttachment, FocusManager, FocusNode, FocusNodeRegistration, KeyEventCallback, RectProvider,
 };
 use flui_interaction::pointer::PressProbe;
 use flui_interaction::text_input::{ClientToken, ClipboardHandle, TextInputHandle};
@@ -897,7 +897,7 @@ impl EditableTextState {
 
     /// The key handler for `node`: [`build_key_handler`], reporting each
     /// edit it makes through `on_changed`.
-    fn key_handler(&self, node: &Rc<FocusNode>) -> KeyEventHandler {
+    fn key_handler(&self, node: &Rc<FocusNode>) -> KeyEventCallback {
         let handler = build_key_handler(
             Rc::clone(&self.controller),
             Rc::clone(node),

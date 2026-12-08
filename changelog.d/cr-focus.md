@@ -1,6 +1,6 @@
 ### Added
 
-- **`flui-interaction`**: `FocusNode::register_on_key_cancel` and `KeyCancelHandler`. A node on
+- **`flui-interaction`**: `FocusNode::register_on_key_cancel` and `KeyCancelCallback`. A node on
   the path that took a key's press is told, with that key-down, when the key ends without its
   release reaching that path: focus moved to another traversal unit, or the window lost
   activation. `Scrollable` and `InteractiveViewer` end their keyboard sequence there

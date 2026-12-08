@@ -41,5 +41,5 @@
     `TableBorder`: `flui::painting::styling`; `Brightness`: `flui::platform`;
   - `HapticsMode`: `flui::view`; `SliverPersistentHeaderDelegate`: `flui::view::element`;
     `RoutePath`, `RouteParseError`, `NavigationIntent`, `NavigationOp` and
-    `NavigationRefused`: `flui::view::navigation`; `AnimationRunFuture` and `RunCanceled`:
+    `NavigationRefused`: `flui::view::navigation`; `AnimationRunFuture` and `RunCancelled`:
     `flui::animation`.

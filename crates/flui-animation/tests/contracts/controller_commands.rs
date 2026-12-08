@@ -484,7 +484,7 @@ fn stop_cancels_the_active_run() {
     let (_owner, c) = controller(100);
     let future = c.forward().unwrap();
     c.stop().unwrap();
-    assert!(future.is_canceled());
+    assert!(future.is_cancelled());
 }
 
 fn completion_callback_can_read_and_write_its_controller() {

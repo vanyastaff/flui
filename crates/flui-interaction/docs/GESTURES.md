@@ -202,14 +202,15 @@ when any one of these holds (`should_accept`):
 - the ratio `span / initial_span` crosses `scale_slop()` (5% by default);
 - the focal point moved more than `pan_slop_for(kind)` (two-finger pan).
 
-Calculations (`calculate_spans`, `calculate_rotation`):
+Calculations (`Measure::of_positions` measures the contacts; `span_floor` and `span_ratio` guard the
+baseline span, `pair_angle` gives the rotation, `track_focal` feeds the velocity tracker):
 
 - focal point: mean of the active pointer positions;
 - span: mean distance from each pointer to the focal point (half the pointer
   distance for two pointers); horizontal and vertical spans use `|dx|` and `|dy|`;
 - `scale = span / initial_span`, likewise per axis;
-- rotation: the line angle between the two pointers (the mean angle about the
-  focal point for more), minus the baseline angle.
+- rotation: the line angle between the two earliest pointers, minus the
+  baseline angle.
 
 Dropping below two pointers ends a started gesture. `ScaleEndDetails` carries
 `focal_point`, `scale`, `rotation` and `velocity` (scale units per second).

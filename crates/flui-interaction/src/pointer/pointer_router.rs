@@ -12,7 +12,7 @@
 //! # Example
 //!
 //! ```rust
-//! use flui_interaction::{pointer::{PointerRouter, PointerRouteHandler}, ids::PointerId};
+//! use flui_interaction::{pointer::{PointerRouter, PointerRouteCallback}, ids::PointerId};
 //! use flui_platform::{EventTime, input::pointer::{CancelReason, PointerCancel,
 //!     PointerEvent, PointerSource, PointerKind}};
 //! use std::{cell::Cell, rc::Rc};
@@ -26,7 +26,7 @@
 //! let observed = delivered.clone();
 //!
 //! // Register a handler for a specific pointer
-//! let handler: PointerRouteHandler = Rc::new(move |event| {
+//! let handler: PointerRouteCallback = Rc::new(move |event| {
 //!     assert!(matches!(event, PointerEvent::Cancel(_)));
 //!     observed.set(observed.get() + 1);
 //! });
@@ -56,19 +56,19 @@ use crate::{events::PointerEvent, ids::PointerId};
 ///
 /// Unlike hit test handlers, these don't return propagation control -
 /// all registered handlers always receive the event.
-pub type PointerRouteHandler = Rc<dyn Fn(&PointerEvent)>;
+pub type PointerRouteCallback = Rc<dyn Fn(&PointerEvent)>;
 
 /// Global handler that receives all pointer events.
-pub type GlobalPointerHandler = Rc<dyn Fn(&PointerEvent)>;
+pub type GlobalPointerCallback = Rc<dyn Fn(&PointerEvent)>;
 
 #[derive(Clone)]
 struct RouteRegistration {
     identity: Rc<()>,
-    handler: PointerRouteHandler,
+    handler: PointerRouteCallback,
 }
 
 impl RouteRegistration {
-    fn new(handler: PointerRouteHandler) -> Self {
+    fn new(handler: PointerRouteCallback) -> Self {
         Self {
             identity: Rc::new(()),
             handler,
@@ -159,7 +159,7 @@ impl PointerRouter {
     ///
     /// Keep another [`Rc`] if the handler must later be removed by identity with
     /// [`Self::remove_route`].
-    pub fn add_route(&self, pointer: PointerId, handler: PointerRouteHandler) {
+    pub fn add_route(&self, pointer: PointerId, handler: PointerRouteCallback) {
         if self.closed.get() {
             let mut failure = crate::close::ClosePanic::for_rejection(self.close_mode.mode());
             failure.retire(handler);
@@ -179,7 +179,7 @@ impl PointerRouter {
     ///
     /// Uses `Rc` pointer equality to find and remove the handler.
     /// Returns `true` if the handler was found and removed.
-    pub fn remove_route(&self, pointer: PointerId, handler: &PointerRouteHandler) -> bool {
+    pub fn remove_route(&self, pointer: PointerId, handler: &PointerRouteCallback) -> bool {
         let removed = {
             let mut routes = self.routes.borrow_mut();
             if let Some(handlers) = routes.get_mut(&pointer) {
@@ -227,7 +227,7 @@ impl PointerRouter {
     ///
     /// Global handlers are called after per-pointer handlers.
     /// Useful for logging, debugging, or modal event capture.
-    pub fn add_global_handler(&self, handler: GlobalPointerHandler) {
+    pub fn add_global_handler(&self, handler: GlobalPointerCallback) {
         if self.closed.get() {
             let mut failure = crate::close::ClosePanic::for_rejection(self.close_mode.mode());
             failure.retire(handler);
@@ -269,7 +269,7 @@ impl PointerRouter {
     /// Remove a global handler.
     ///
     /// Returns `true` if the handler was found and removed.
-    pub fn remove_global_handler(&self, handler: &GlobalPointerHandler) -> bool {
+    pub fn remove_global_handler(&self, handler: &GlobalPointerCallback) -> bool {
         let removed = {
             let mut handlers = self.global_handlers.borrow_mut();
             let initial_len = handlers.len();
@@ -480,7 +480,7 @@ mod tests {
         let count_clone = call_count.clone();
 
         let router_clone = router.clone();
-        let handler: PointerRouteHandler = Rc::new(move |_: &PointerEvent| {
+        let handler: PointerRouteCallback = Rc::new(move |_: &PointerEvent| {
             count_clone.set(count_clone.get() + 1);
             // Remove self during dispatch - this should work without deadlock
             // Note: We can't easily remove self here because we don't have the handler Rc

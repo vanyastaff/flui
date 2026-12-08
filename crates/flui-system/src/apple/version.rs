@@ -10,7 +10,7 @@
 //! directly there, and a floor rise turns the gates it makes dead into
 //! errors. A version that could not be read unlocks nothing.
 //!
-//! Each system has its own version type (`MacOSVersion`, `IOSVersion`),
+//! Each system has its own version type (`MacOsVersion`, `IosVersion`),
 //! so a gate written for one is never asked of the other. The macOS floor
 //! differs by architecture (`MACOS_FLOOR`), so a gate between its two
 //! floors exists on x86_64 only.
@@ -26,19 +26,19 @@ pub(crate) trait AppleSystem {
 
 /// macOS.
 #[cfg(any(target_os = "macos", test))]
-pub(crate) enum OnMacOS {}
+pub(crate) enum OnMacOs {}
 
 #[cfg(any(target_os = "macos", test))]
-impl AppleSystem for OnMacOS {
+impl AppleSystem for OnMacOs {
     const FLOOR: (u32, u32, u32) = super::floor::MACOS_FLOOR;
 }
 
 /// iOS and iPadOS, which share their versions.
 #[cfg(any(target_os = "ios", test))]
-pub(crate) enum OnIOS {}
+pub(crate) enum OnIos {}
 
 #[cfg(any(target_os = "ios", test))]
-impl AppleSystem for OnIOS {
+impl AppleSystem for OnIos {
     const FLOOR: (u32, u32, u32) = super::floor::IOS_FLOOR;
 }
 
@@ -55,11 +55,11 @@ pub(crate) struct Version<S> {
 
 /// A macOS version.
 #[cfg(any(target_os = "macos", test))]
-pub(crate) type MacOSVersion = Version<OnMacOS>;
+pub(crate) type MacOsVersion = Version<OnMacOs>;
 
 /// An iOS or iPadOS version.
 #[cfg(any(target_os = "ios", test))]
-pub(crate) type IOSVersion = Version<OnIOS>;
+pub(crate) type IosVersion = Version<OnIos>;
 
 impl<S> Clone for Version<S> {
     fn clone(&self) -> Self {
@@ -190,13 +190,13 @@ impl<F> fmt::Debug for Since<F> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Gate, IOSVersion, MacOSVersion, OnIOS, OnMacOS};
+    use super::{Gate, IosVersion, MacOsVersion, OnIos, OnMacOs};
 
     /// A macOS feature far above any floor.
     enum DistantMac {}
 
     impl Gate for DistantMac {
-        type System = OnMacOS;
+        type System = OnMacOs;
         const SINCE: (u32, u32, u32) = (13, 0, 0);
     }
 
@@ -204,19 +204,19 @@ mod tests {
     enum DistantPhone {}
 
     impl Gate for DistantPhone {
-        type System = OnIOS;
+        type System = OnIos;
         const SINCE: (u32, u32, u32) = (16, 4, 0);
     }
 
     #[test]
     fn a_gate_opens_from_its_version_on_and_never_for_an_unknown_one() {
         let mac = [
-            (MacOSVersion::new(12, 7, 6), false),
-            (MacOSVersion::new(13, 0, 0), true),
-            (MacOSVersion::new(26, 1, 0), true),
-            (MacOSVersion::UNKNOWN, false),
+            (MacOsVersion::new(12, 7, 6), false),
+            (MacOsVersion::new(13, 0, 0), true),
+            (MacOsVersion::new(26, 1, 0), true),
+            (MacOsVersion::UNKNOWN, false),
             // A component Foundation reported negative reads as zero.
-            (MacOSVersion::from_components(-1, 0, 0), false),
+            (MacOsVersion::from_components(-1, 0, 0), false),
         ];
         for (version, opens) in mac {
             assert_eq!(
@@ -226,11 +226,11 @@ mod tests {
             );
         }
         let phone = [
-            (IOSVersion::new(16, 3, 1), false),
-            (IOSVersion::new(16, 4, 0), true),
-            (IOSVersion::new(26, 0, 1), true),
-            (IOSVersion::UNKNOWN, false),
-            (IOSVersion::from_components(17, -2, 0), true),
+            (IosVersion::new(16, 3, 1), false),
+            (IosVersion::new(16, 4, 0), true),
+            (IosVersion::new(26, 0, 1), true),
+            (IosVersion::UNKNOWN, false),
+            (IosVersion::from_components(17, -2, 0), true),
         ];
         for (version, opens) in phone {
             assert_eq!(

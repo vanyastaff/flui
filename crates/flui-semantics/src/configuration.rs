@@ -13,7 +13,7 @@ use smallvec::SmallVec;
 use smol_str::SmolStr;
 
 use crate::{
-    action::{AssistiveFocusHandler, CustomActionId, SemanticsAction, SemanticsActionHandler},
+    action::{AssistiveFocusCallback, CustomActionId, SemanticsAction, SemanticsActionCallback},
     action_subject::{ActionPlan, ActionSubject, FoldPlace, SubjectSet},
     attributes::{RareAttributes, SemanticsAttributes},
     collection::{CellPosition, SetSize, SortDirection, TableShape},
@@ -41,7 +41,7 @@ pub struct DeclaredCustomAction<'a> {
     /// The label assistive technology offers.
     pub label: &'a str,
     /// The handler that runs it.
-    pub handler: &'a SemanticsActionHandler,
+    pub handler: &'a SemanticsActionCallback,
     /// The id the action's own configuration gave it, which its handler
     /// receives even after a merge publishes it under another.
     pub own_id: CustomActionId,
@@ -135,12 +135,12 @@ pub struct SemanticsConfiguration {
 
     /// Actions that can be performed on this node. Custom actions keep their
     /// handlers out of line instead, one per action.
-    actions: FxHashMap<SemanticsAction, SemanticsActionHandler>,
+    actions: FxHashMap<SemanticsAction, SemanticsActionCallback>,
 
     /// Told when the assistive technology's cursor enters or leaves the
     /// subtree of the node this configuration forms or merges into. Merging
     /// keeps every contributor's.
-    assistive_focus_handlers: SmallVec<[AssistiveFocusHandler; 1]>,
+    assistive_focus_handlers: SmallVec<[AssistiveFocusCallback; 1]>,
 
     /// What this node publishes (ADR-0206).
     attributes: SemanticsAttributes,
@@ -156,7 +156,7 @@ struct RareParts {
     /// Each custom action's handler and the id its own configuration gave it,
     /// in the order of `attributes.rare().custom_actions`, which holds their labels.
     /// A merge renumbers the published id; the handler still receives this one.
-    custom_handlers: SmallVec<[(CustomActionId, SemanticsActionHandler); 2]>,
+    custom_handlers: SmallVec<[(CustomActionId, SemanticsActionCallback); 2]>,
 
     /// The subjects whose owner, in the fold this configuration is the
     /// result of, acted on them but offers none of their handlers (a blocked
@@ -210,7 +210,7 @@ impl SemanticsConfiguration {
     }
 
     /// The custom actions' handlers, in the order of their labels.
-    fn custom_handlers(&self) -> &[(CustomActionId, SemanticsActionHandler)] {
+    fn custom_handlers(&self) -> &[(CustomActionId, SemanticsActionCallback)] {
         self.rare
             .as_deref()
             .map_or(&[], |rare| rare.custom_handlers.as_slice())
@@ -362,6 +362,7 @@ impl SemanticsConfiguration {
 
     /// Returns whether pointer-related user actions are blocked.
     #[inline]
+    #[doc(alias = "isBlockingUserActions")]
     pub fn blocks_user_actions(&self) -> bool {
         self.blocks_user_actions
     }
@@ -952,7 +953,7 @@ impl SemanticsConfiguration {
     /// A custom action is added with its label through
     /// [`Self::add_custom_action`]; a bare `CustomAction` handler names
     /// nothing to run and is not registered.
-    pub fn add_action(&mut self, action: SemanticsAction, handler: SemanticsActionHandler) {
+    pub fn add_action(&mut self, action: SemanticsAction, handler: SemanticsActionCallback) {
         if action == SemanticsAction::CustomAction {
             tracing::warn!("a custom action needs a label: use add_custom_action");
             return;
@@ -988,7 +989,7 @@ impl SemanticsConfiguration {
     /// This intentionally exposes registration state for tree assembly. Code
     /// dispatching an action received from a platform must also verify that the
     /// action's bit is present in [`Self::effective_actions_as_bits`].
-    pub fn action_handler(&self, action: SemanticsAction) -> Option<&SemanticsActionHandler> {
+    pub fn action_handler(&self, action: SemanticsAction) -> Option<&SemanticsActionCallback> {
         self.actions.get(&action)
     }
 
@@ -1033,7 +1034,7 @@ impl SemanticsConfiguration {
     ///
     /// This does not authorize dispatch. Platform action routing must still use
     /// the effective action mask and the current delivered offer.
-    pub fn registered_action_handlers(&self) -> impl Iterator<Item = &SemanticsActionHandler> {
+    pub fn registered_action_handlers(&self) -> impl Iterator<Item = &SemanticsActionCallback> {
         self.actions
             .values()
             .chain(self.custom_handlers().iter().map(|(_, handler)| handler))
@@ -1043,7 +1044,7 @@ impl SemanticsConfiguration {
     /// the subtree of the node this configuration forms or merges into.
     /// Annotates the configuration, as an action does, so a handler alone
     /// merges into the node above it.
-    pub fn add_assistive_focus_handler(&mut self, handler: AssistiveFocusHandler) {
+    pub fn add_assistive_focus_handler(&mut self, handler: AssistiveFocusCallback) {
         self.assistive_focus_handlers.push(handler);
         self.mark_annotated();
     }
@@ -1051,7 +1052,7 @@ impl SemanticsConfiguration {
     /// The handlers told when the assistive technology's cursor enters or
     /// leaves this node's subtree, in the order they were added and merged.
     #[must_use]
-    pub fn assistive_focus_handlers(&self) -> &[AssistiveFocusHandler] {
+    pub fn assistive_focus_handlers(&self) -> &[AssistiveFocusCallback] {
         &self.assistive_focus_handlers
     }
 
@@ -1105,7 +1106,7 @@ impl SemanticsConfiguration {
     pub fn add_custom_action(
         &mut self,
         label: impl AsRef<str>,
-        handler: SemanticsActionHandler,
+        handler: SemanticsActionCallback,
     ) -> CustomActionId {
         let id = CustomActionId::at(self.custom_handlers().len());
         self.attributes
@@ -1126,7 +1127,7 @@ impl SemanticsConfiguration {
         &mut self,
         own_id: CustomActionId,
         label: impl AsRef<str>,
-        handler: SemanticsActionHandler,
+        handler: SemanticsActionCallback,
     ) {
         self.attributes
             .rare_mut()
