@@ -3,7 +3,7 @@
 //! A `LayerTree` is built pre-order for hand-authored scenes (`SceneBuilder`,
 //! `HeadlessRenderer`, hot-reload scene plugins, and `testing` oracles;
 //! production frames write patches into [`SceneOwner`](crate::SceneOwner)
-//! directly) and converted into a [`Scene`] via [`Scene::new`]. It is born
+//! directly) and converted into a [`Scene`] via [`Scene::new`](crate::Scene::new). It is born
 //! with its root and nothing is ever removed or
 //! re-parented: the only way to add a node is [`LayerTree::push_child`], which
 //! mints the child's id in the same call that links it. A fresh id has no descendants, so a cycle or a

@@ -25,7 +25,7 @@ use parley::style::{
     FontFamily, FontFamilyName, FontFeatures, FontStyle as ParleyFontStyle, FontVariations,
     FontWeight, GenericFamily, LineHeight, OverflowWrap, StyleProperty,
 };
-use parley::{Alignment, AlignmentOptions, FontData, Layout};
+use parley::{Alignment, AlignmentOptions, BaseDirection, FontData, Layout};
 
 use crate::text_layout::font_resolve::{Family, resolve_family_name};
 use crate::text_layout::{TextContext, TextLayoutError, TextLayoutResult, paint_color};
@@ -52,8 +52,8 @@ pub struct ParagraphSpec<'a> {
     /// The line height in logical pixels; `None` is `1.2 ×` each run's own
     /// font size, so a larger span grows its line box.
     pub line_height: Option<f32>,
-    /// Resolves Start/End alignment. It does not override Parley's inferred
-    /// bidi base direction (mapping decision 12).
+    /// The paragraph's bidi base direction, and the side Start/End alignment
+    /// resolves to (mapping decision 12).
     pub direction: TextDirection,
     /// The lines the paragraph keeps; `None` or `Some(0)` keeps every line.
     /// Lines past it are dropped, and the metrics report `truncated`.
@@ -839,7 +839,7 @@ fn align_allocated_lines(layout: &mut Layout<SpanBrush>, spec: &ParagraphSpec<'_
     // A left-aligned line of an LTR paragraph sits at its indent whatever width it is
     // aligned in (Parley's `alignment::align`), and the breaking that shaped it aligned it
     // to `Start`, which is `Left` there: breaking again would move nothing. The base
-    // direction is the layout's own, from its first strong character.
+    // direction is the spec's, which `shape_spans` sets.
     if alignment == Alignment::Left && !layout.is_rtl() {
         return;
     }
@@ -1457,6 +1457,13 @@ impl TextContext {
         let mut builder = self
             .layout_ctx
             .ranged_builder(&mut self.font_ctx, &breaks, 1.0, false);
+        // The explicit direction is the paragraph's bidi base direction, as
+        // SkParagraph's `TextDirection` is: Latin-first text under `Rtl` is
+        // ordered as a right-to-left paragraph (mapping decision 12).
+        builder.set_base_direction(match paragraph.direction {
+            TextDirection::Ltr => BaseDirection::Ltr,
+            TextDirection::Rtl => BaseDirection::Rtl,
+        });
         // Flutter sizes a line by its runs alone; Parley starts every line with
         // the root span's box (CSS's strut, CSS 2 §10.8), so a root font no span
         // uses would make every line taller. The root therefore takes the first
@@ -1907,14 +1914,13 @@ mod tests {
             .offset
     }
 
-    /// `Rtl` pushes a line to the right edge and nothing more: Parley 0.11
-    /// resolves the base direction from the first strong character, so a
-    /// Latin-first paragraph stays LTR under `Rtl` and a Hebrew-first one is
-    /// RTL under `Ltr`. SkParagraph would order the first as an RTL
-    /// paragraph; this pins the divergence until the base direction can be
-    /// set (`ARCHITECTURE.md`, mapping decision 12; ADR-0416).
+    /// The explicit direction is the paragraph's bidi base direction, as
+    /// SkParagraph's is: a Latin-first paragraph under `Rtl` is a
+    /// right-to-left paragraph whose lines start at the right edge, and a
+    /// Hebrew-first one under `Ltr` stays left-to-right (`ARCHITECTURE.md`,
+    /// mapping decision 12).
     #[test]
-    fn rtl_aligns_lines_right_without_setting_the_base_direction() {
+    fn the_direction_sets_the_base_direction_and_the_line_start() {
         let ltr = shaped("abc 123 !", TextDirection::Ltr);
         let rtl = shaped("abc 123 !", TextDirection::Rtl);
 
@@ -1929,15 +1935,19 @@ mod tests {
             first_line_offset(&rtl)
         );
         assert!(
-            !rtl.shaping.layout.is_rtl(),
-            "Latin-first text keeps an LTR base direction under Rtl"
+            !ltr.shaping.layout.is_rtl(),
+            "Latin-first text under Ltr is a left-to-right paragraph"
         );
         assert!(
-            shaped("\u{05E9}\u{05DC}\u{05D5}\u{05DD} abc", TextDirection::Ltr)
+            rtl.shaping.layout.is_rtl(),
+            "Latin-first text under Rtl is a right-to-left paragraph"
+        );
+        assert!(
+            !shaped("\u{05E9}\u{05DC}\u{05D5}\u{05DD} abc", TextDirection::Ltr)
                 .shaping
                 .layout
                 .is_rtl(),
-            "Hebrew-first text takes an RTL base direction under Ltr"
+            "Hebrew-first text under Ltr is a left-to-right paragraph"
         );
     }
 

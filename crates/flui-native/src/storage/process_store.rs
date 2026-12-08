@@ -10,7 +10,7 @@
 //! next call after a refusal finds again. Once a store is found, a call
 //! takes no lock.
 
-use parking_lot::{Condvar, Mutex, MutexGuard};
+use flui_foundation::sync::{CrossThreadCondvar, CrossThreadMutex, CrossThreadMutexGuard};
 use std::sync::{Arc, OnceLock};
 
 use flui_platform::{AppDataDir, StorageError};
@@ -30,9 +30,9 @@ pub(super) struct ProcessStore {
     /// What a find answered, kept for good: read with no lock.
     found: OnceLock<Found>,
     /// Whether a find runs, and which.
-    state: Mutex<FindState>,
+    state: CrossThreadMutex<FindState>,
     /// Signalled when a find ends, for the calls that wait for it.
-    ended: Condvar,
+    ended: CrossThreadCondvar,
 }
 
 /// What a find that answered keeps.
@@ -120,14 +120,14 @@ impl ProcessStore {
             app,
             find,
             found: OnceLock::new(),
-            state: Mutex::new(FindState::Idle),
-            ended: Condvar::new(),
+            state: CrossThreadMutex::new(FindState::Idle),
+            ended: CrossThreadCondvar::new(),
         }
     }
 
     /// The state, whatever a panic elsewhere left: every write to it keeps
     /// it whole.
-    fn lock(&self) -> MutexGuard<'_, FindState> {
+    fn lock(&self) -> CrossThreadMutexGuard<'_, FindState> {
         self.state.lock()
     }
 
@@ -148,8 +148,9 @@ impl ProcessStore {
             }
             if let FindState::Running(running) = &*state {
                 let find = Arc::clone(running);
-                self.ended
-                    .wait_while(&mut state, |_| find.ended.get().is_none());
+                while find.ended.get().is_none() {
+                    self.ended.wait(&mut state);
+                }
                 // The outcome of the find this call waited for, whatever a
                 // later find has answered since.
                 match find.ended.get() {
@@ -285,7 +286,7 @@ mod tests {
         let counting = Arc::clone(&finds);
         let (starting, started) = std::sync::mpsc::channel();
         let (release, released) = std::sync::mpsc::channel::<()>();
-        let released = parking_lot::Mutex::new(released);
+        let released = flui_foundation::sync::CrossThreadMutex::new(released);
         let store = Arc::new(ProcessStore::new(
             AppDataDir::try_new("app").expect("a name"),
             Box::new(move |_| {

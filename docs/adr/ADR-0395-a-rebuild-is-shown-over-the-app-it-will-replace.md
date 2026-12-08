@@ -13,7 +13,10 @@
   read-only): an observer may also call a method whose effect is `annotates`. The rest of
   ADR-0288 §8 (one driver's seat, the hello's role, what an observer never claims) is unchanged.
 - **Superseded-by:** [ADR-0403](ADR-0403-a-protocol-method-is-named-for-its-subject-or-its-instrument.md)
-  for §2's name `build.report` only: the method is `overlay.show_build_status`.
+  for §2's name `build.report` only: the method is `overlay.show_build_status`; and
+  [ADR-0421](ADR-0421-a-windows-runtime-owns-every-hold-a-development-client-leaves.md)
+  for §2's sentence on the latest report and §4 only: one
+  lease holds a window's build status, and a call is resent only when its method `repeats`.
 - **Related:** [ADR-0239](ADR-0239-every-debug-app-hosts-the-driver-agent.md) (every debug build
   serves the agent); [ADR-0393](ADR-0393-a-development-reload-applies-one-of-three-tiers-chosen-from-the-shape-of-the-edit.md)
   and [ADR-0394](ADR-0394-application-code-reloads-as-an-image-the-element-tree-adopts.md) (the

@@ -62,7 +62,6 @@
 )]
 // Lint levels come from `[workspace.lints]` (Cargo.toml `[lints] workspace = true`).
 #![deny(missing_docs)]
-#![warn(clippy::disallowed_types)]
 // A result nothing reads is a defect: a query and a builder that returns `Self` are `#[must_use]`.
 #![warn(clippy::must_use_candidate, clippy::return_self_not_must_use)]
 

@@ -74,8 +74,6 @@
 // Every `expect` on a shipped path names its invariant.
 #![warn(clippy::expect_used)]
 #![warn(clippy::panic)]
-// No FLUI lock on the text path and no SipHash table (clippy.toml `disallowed-types`).
-#![warn(clippy::disallowed_types)]
 // A result nothing reads is a defect: a query and a builder that returns `Self` are `#[must_use]`.
 #![warn(clippy::must_use_candidate, clippy::return_self_not_must_use)]
 

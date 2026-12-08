@@ -8,12 +8,12 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::thread::{self, ThreadId};
 
+use flui_foundation::sync::CrossThreadMutex;
 use flui_native::testing::{HeadlessHostWindow, HeadlessOwnerTurns, HeadlessPlatform};
 use flui_native::{HostWindow, OwnerPlatform, Platform as _};
 use flui_platform::{EventTime, FramePresented, WindowOptions};
 use flui_testing::window_conformance::fixture_frame as frame;
 use flui_testing::window_handler::{HandlerCall, RecordingWindowHandler};
-use parking_lot::Mutex;
 
 struct Session {
     owner: OwnerPlatform,
@@ -37,9 +37,9 @@ fn session() -> Session {
 
 impl Session {
     /// A window, and the threads its handler's `frame_requested` ran on.
-    fn open(&self) -> (Rc<dyn HostWindow>, Arc<Mutex<Vec<ThreadId>>>) {
+    fn open(&self) -> (Rc<dyn HostWindow>, Arc<CrossThreadMutex<Vec<ThreadId>>>) {
         let handler = RecordingWindowHandler::new();
-        let log = Arc::new(Mutex::new(Vec::new()));
+        let log = Arc::new(CrossThreadMutex::new(Vec::new()));
         let sink = Arc::clone(&log);
         handler.react_to_frame(move |_| sink.lock().push(thread::current().id()));
         let window = self
@@ -213,13 +213,10 @@ fn an_owner_turn_callback_keeps_owner_local_state_until_the_quit() {
     let dropped = Rc::new(Cell::new(false));
     let counted = Rc::clone(&runs);
     let captured = Captured(Rc::clone(&dropped));
-    session
-        .owner
-        .on_wake(Box::new(move || {
-            let _held = &captured;
-            counted.set(counted.get() + 1);
-        }))
-        .expect("register the owner's turn callback");
+    session.owner.on_wake(Box::new(move || {
+        let _held = &captured;
+        counted.set(counted.get() + 1);
+    }));
 
     let proxy = session.owner.proxy();
     thread::spawn(move || proxy.wake().expect("a worker wakes the owner"))
@@ -234,6 +231,54 @@ fn an_owner_turn_callback_keeps_owner_local_state_until_the_quit() {
     assert!(
         dropped.get(),
         "the quit drops the callback and its captures on the owner"
+    );
+}
+
+/// A callback offered once the owner stopped accepting work is dropped on
+/// the spot, captures included, under containment, and no later turn runs
+/// it: no turn comes.
+fn an_owner_turn_callback_offered_after_the_quit_is_dropped_unrun() {
+    let session = session();
+    session.owner.quit();
+    session.turns.drive();
+
+    let ledger = flui_testing::drop_ledger::DropLedger::new();
+    let sentinel = ledger.plant();
+    let runs = Rc::new(Cell::new(0_usize));
+    let counted = Rc::clone(&runs);
+    session.owner.on_wake(Box::new(move || {
+        let _held = &sentinel;
+        counted.set(counted.get() + 1);
+    }));
+    assert_eq!(ledger.live(), 0, "the refused callback is dropped at once");
+
+    assert!(
+        session.owner.proxy().wake().is_err(),
+        "the stopped owner takes no wake"
+    );
+    session.turns.drive();
+    assert_eq!(runs.get(), 0, "no turn runs the refused callback");
+
+    // A refused callback whose capture panics in its drop is contained:
+    // `on_wake` returns, and the next refusal drops its callback the same way.
+    struct PanicsOnDrop;
+    impl Drop for PanicsOnDrop {
+        fn drop(&mut self) {
+            panic!("a refused callback's capture panicked in its drop");
+        }
+    }
+    let panics = PanicsOnDrop;
+    session.owner.on_wake(Box::new(move || {
+        let _held = &panics;
+    }));
+    let after = ledger.plant();
+    session.owner.on_wake(Box::new(move || {
+        let _held = &after;
+    }));
+    assert_eq!(
+        ledger.live(),
+        0,
+        "a refusal after a contained panic still drops"
     );
 }
 #[test]
@@ -264,6 +309,10 @@ fn headless_redraw_contracts() {
             (
                 "an_owner_turn_callback_keeps_owner_local_state_until_the_quit",
                 an_owner_turn_callback_keeps_owner_local_state_until_the_quit,
+            ),
+            (
+                "an_owner_turn_callback_offered_after_the_quit_is_dropped_unrun",
+                an_owner_turn_callback_offered_after_the_quit_is_dropped_unrun,
             ),
         ],
     );

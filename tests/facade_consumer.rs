@@ -116,15 +116,28 @@ fn run_consumer(
     run_project(&project, command)
 }
 
+/// The target directory every consumer build shares. A consumer build also
+/// names `build/` inside it as Cargo's build directory, so a user-wide
+/// `build.build-dir` with `{workspace-path-hash}` does not give each temporary
+/// project cold intermediates of its own.
+fn consumer_cache(root: &Path) -> PathBuf {
+    workspace_target_dir(root).join("facade-consumer-check")
+}
+
 fn run_project(project: &tempfile::TempDir, command: &str) -> Output {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     // Never reuse the outer Cargo target: its build lock remains held during
-    // integration tests. Both cases share this separate cache, serialized by Cargo.
+    // integration tests. Both cases share this separate cache, serialized by Cargo,
+    // and keep their intermediates in it: a user-wide `build.build-dir` with
+    // `{workspace-path-hash}` would put each temporary project's under its own
+    // hash, compiled cold every run and never removed.
+    let cache = consumer_cache(root);
     Command::new(env!("CARGO"))
         .args([command, "--offline", "--all-targets", "--manifest-path"])
         .arg(project.path().join("Cargo.toml"))
         .arg("--target-dir")
-        .arg(workspace_target_dir(root).join("facade-consumer-check"))
+        .arg(&cache)
+        .env("CARGO_BUILD_BUILD_DIR", cache.join("build"))
         .current_dir(project.path())
         .output()
         .expect("run consumer Cargo check")
@@ -438,7 +451,8 @@ fn main() {
             .args(["run", "--offline", "--release", "--quiet", "--manifest-path"])
             .arg(project.path().join("Cargo.toml"))
             .arg("--target-dir")
-            .arg(workspace_target_dir(root).join("facade-consumer-check"))
+            .arg(consumer_cache(root))
+            .env("CARGO_BUILD_BUILD_DIR", consumer_cache(root).join("build"))
             // The ceiling follows `debug_assertions`, which the release
             // profile turns off; the optimizer does not matter here.
             .env("CARGO_PROFILE_RELEASE_OPT_LEVEL", "0")

@@ -75,7 +75,7 @@ pub enum SessionEndSupport {
     /// background, and the application stays up for the user's return. An
     /// [`SessionEndAnswer::Block`] to that phase keeps the process running,
     /// for at most `window`, until the application releases it
-    /// (`Platform::release_session_end`): iOS holds a background task, which
+    /// (`OwnerPlatform::release_session_end`): iOS holds a background task, which
     /// the system may still end sooner; Android keeps a stopped process
     /// running until it reclaims it, and holds nothing.
     Background {

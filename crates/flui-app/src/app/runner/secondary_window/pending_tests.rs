@@ -21,7 +21,7 @@ fn deferred_owner() -> HeadlessDeferredWindowOpens {
     let deferred = platform.enable_deferred_window_open();
     Box::new(platform)
         .run_raising(crate::app::runner::app_handler(|owner| {
-            super::super::host::install_owner_platform(owner).expect("owner");
+            super::super::host::install_owner_platform(owner);
             Ok(())
         }))
         .expect("headless run");
@@ -183,7 +183,7 @@ fn a_drain_after_quit_cancels_pending_windows() {
 }
 
 /// A waker that runs its code once, at the moment its request is answered.
-struct RunOnWake(parking_lot::Mutex<Option<Box<dyn FnOnce() + Send>>>);
+struct RunOnWake(flui_foundation::sync::CrossThreadMutex<Option<Box<dyn FnOnce() + Send>>>);
 
 impl std::task::Wake for RunOnWake {
     fn wake(self: Arc<Self>) {
@@ -229,16 +229,16 @@ fn a_drain_reached_from_a_reply_waker_returns_without_polling() {
     let ran_in_nested_drain = Arc::new(AtomicBool::new(false));
     let seen = Arc::clone(&ran_in_nested_drain);
     let nested_ran_seen = Arc::clone(&nested_ran);
-    let waker = std::task::Waker::from(Arc::new(RunOnWake(parking_lot::Mutex::new(Some(
-        Box::new(move || {
+    let waker = std::task::Waker::from(Arc::new(RunOnWake(
+        flui_foundation::sync::CrossThreadMutex::new(Some(Box::new(move || {
             let completion = NESTED
                 .with(std::cell::RefCell::take)
                 .expect("BUG: the test stashed the nested completion");
             secondary_windows().push_completion(completion);
             drain_pending_secondary_window_completions(RecoveryState::Healthy);
             seen.store(nested_ran_seen.load(Ordering::SeqCst), Ordering::SeqCst);
-        }),
-    )))));
+        }))),
+    )));
     let (outer_reply, mut outer_request) = crate::app::WindowRequest::new();
     assert!(
         Pin::new(&mut outer_request)
@@ -335,7 +335,7 @@ fn an_open_whose_first_wake_fails_is_refused_and_leaves_the_queue_empty() {
     let turns = platform.owner_turns();
     Box::new(platform)
         .run_raising(crate::app::runner::app_handler(|owner| {
-            super::super::host::install_owner_platform(owner).expect("owner");
+            super::super::host::install_owner_platform(owner);
             Ok(())
         }))
         .expect("headless run");

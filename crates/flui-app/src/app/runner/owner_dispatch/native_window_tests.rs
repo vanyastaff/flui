@@ -33,7 +33,7 @@ fn with_window_reaches_the_host_window_of_its_presentation_and_no_other() {
     let _clear = OwnerHostClearGuard::arm();
     Box::new(HeadlessPlatform::new())
         .run_raising(crate::app::runner::app_handler(|owner| {
-            install_owner_platform(owner)?;
+            install_owner_platform(owner);
             Ok(())
         }))
         .expect("headless run");
@@ -126,7 +126,7 @@ fn each_presentations_native_window_reaches_its_own_window() {
     let _clear = OwnerHostClearGuard::arm();
     Box::new(HeadlessPlatform::new())
         .run_raising(crate::app::runner::app_handler(|owner| {
-            install_owner_platform(owner)?;
+            install_owner_platform(owner);
             Ok(())
         }))
         .expect("headless run");

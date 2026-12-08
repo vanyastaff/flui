@@ -6,9 +6,9 @@
 //! the semantics visit and the reported clip all read it.
 //!
 //! The overflow boxes (`RenderStack`, `RenderIndexedStack`, `RenderWrap`,
-//! `RenderFittedBox`, `RenderAnimatedSize`, `RenderConstraintsTransformBox`,
-//! `RenderAnimatedInset`) are each built by an [`OverflowBox`] over the same
-//! content: a 200×200
+//! `RenderGrid`, `RenderFittedBox`, `RenderAnimatedSize`,
+//! `RenderConstraintsTransformBox`, `RenderAnimatedInset`) are each built by an
+//! [`OverflowBox`] over the same content: a 200×200
 //! unclipped stack holding `target`, which lies partly outside the 100×100
 //! box, and `wholly`, which lies wholly outside it. Each child is a labelled
 //! semantics container over a system-gesture-exclusion input region over a
@@ -45,12 +45,12 @@ use flui_objects::{
     AnimatedSizeState, CarouselConfig, CarouselGeometry, CarouselItemFrames, CarouselLayout,
     HeaderFrameRecord, HeaderPrototypes, RenderAlign, RenderAnimatedInset, RenderAnimatedSize,
     RenderClipRect, RenderColoredBox, RenderConstrainedBox, RenderConstraintsTransformBox,
-    RenderFirstThatFits, RenderFittedBox, RenderIgnorePointer, RenderIndexedStack,
+    RenderFirstThatFits, RenderFittedBox, RenderGrid, RenderIgnorePointer, RenderIndexedStack,
     RenderInputRegion, RenderPinnedHeaderSliver, RenderSemanticsAnnotations, RenderSizedBox,
     RenderSliverCarousel, RenderSliverClip, RenderSliverClipRRect, RenderSliverFixedExtentList,
     RenderSliverGrid, RenderSliverList, RenderSliverResizingHeader, RenderSliverToBoxAdapter,
     RenderSliverVariedExtentList, RenderStack, RenderTreeSliver, RenderViewport, RenderWrap,
-    SizeMotion, SizeMotionHandle, TreeIndentation,
+    SizeMotion, SizeMotionHandle, TrackSize, TreeIndentation,
 };
 use flui_painting::paint::Clip;
 use flui_painting::styling::{BorderRadius, BorderRadiusExt, Color};
@@ -356,6 +356,19 @@ fn animated_inset_filled(clip: Clip, child: TreeNode) -> TreeNode {
     animated_inset_at(RelativeRect::from_ltrb(0.0, 0.0, 0.0, 0.0), clip, child)
 }
 
+/// A grid of one flex column and one content row over `child`: the column is the box's width,
+/// and the row is as tall as the child at that width, which the box cannot shrink.
+fn grid(clip: Clip, child: TreeNode) -> TreeNode {
+    tight_box(
+        box_node(
+            RenderGrid::new()
+                .with_columns(vec![TrackSize::Flex(1.0)])
+                .with_clip_behavior(clip),
+        )
+        .child(child),
+    )
+}
+
 const STACK: OverflowBox = overflow_box!("stack", RenderStack, stack, remove_the_child);
 const INDEXED_STACK: OverflowBox = overflow_box!(
     "indexed_stack",
@@ -364,6 +377,7 @@ const INDEXED_STACK: OverflowBox = overflow_box!(
     hide_the_index
 );
 const WRAP: OverflowBox = overflow_box!("wrap", RenderWrap, wrap, remove_the_child);
+const GRID: OverflowBox = overflow_box!("grid", RenderGrid, grid, remove_the_child);
 /// Not among [`OVERFLOW_BOXES`]: it runs the shared row, and the other rows
 /// of the overflow boxes are the plain wrap's.
 const WRAP_THAT_STOPS: OverflowBox = overflow_box!(
@@ -396,10 +410,11 @@ const ANIMATED_INSET: OverflowBox = overflow_box!(
 );
 
 /// The overflow boxes.
-const OVERFLOW_BOXES: [OverflowBox; 7] = [
+const OVERFLOW_BOXES: [OverflowBox; 8] = [
     STACK,
     INDEXED_STACK,
     WRAP,
+    GRID,
     FITTED_BOX,
     ANIMATED_SIZE,
     CONSTRAINTS_TRANSFORM_BOX,
@@ -704,6 +719,12 @@ pub(super) fn harness_indexed_stack_hits_and_publishes_a_child_only_where_it_pai
 pub(super) fn harness_wrap_hits_and_publishes_a_child_only_where_it_paints() {
     hits_and_publishes_a_child_only_where_it_paints::<RenderWrap>(WRAP, || {
         wrap(Clip::HardEdge, content(leaf_of(TARGET)))
+    });
+}
+
+pub(super) fn harness_grid_hits_and_publishes_a_child_only_where_it_paints() {
+    hits_and_publishes_a_child_only_where_it_paints::<RenderGrid>(GRID, || {
+        grid(Clip::HardEdge, content(leaf_of(TARGET)))
     });
 }
 

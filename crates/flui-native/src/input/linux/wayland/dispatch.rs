@@ -16,22 +16,25 @@
 //! of the input borrowed, so a handler that opens or closes a window, sets a
 //! cursor or quits finds the input as it was.
 //!
-//! What the input holds is reached on the owner thread only; the objects'
-//! user data hold its wire queue weakly, so a proxy outliving the input
-//! records nothing.
+//! What the input holds is owner-local (`Rc` and `RefCell`), the wire queue
+//! included. The objects' user data hold plain keys alone (a seat key, a
+//! device label, a window id): `wayland-client` asks user data to be `Send`
+//! and `Sync`, and a dispatch reaches the input through the state of the
+//! queue it runs on, which holds the one input that made every object on it.
+//! A tablet tool, made by the protocol, has no user data: its device label
+//! and kind are kept with its seat.
 
 use std::cell::RefCell;
 use std::num::{NonZeroU32, NonZeroU64};
 use std::os::fd::OwnedFd;
 use std::os::unix::fs::FileExt;
-use std::rc::Rc;
-use std::sync::{Arc, OnceLock, Weak};
+use std::rc::{Rc, Weak};
+use std::sync::Arc;
 use std::time::Duration;
 
 use cursor_icon::CursorIcon;
 use flui_foundation::IdMint;
 use flui_foundation::panic::FirstPanic;
-use flui_foundation::sync::CrossThreadMutex as Mutex;
 use flui_platform::input::capabilities::InputCapabilities;
 use flui_platform::input::keyboard::{KeyEvent, KeyPress, KeyState};
 use flui_platform::input::pointer::{PenTool, PointerEvent, PointerKind};
@@ -296,7 +299,7 @@ struct SeatObjects {
     touch: Option<(WlTouch, NativeDevice)>,
     tablet: Option<ZwpTabletSeatV2>,
     /// The tablet tools the tablet seat announced and has not removed.
-    tools: Vec<ZwpTabletToolV2>,
+    tools: Vec<HeldTool>,
 }
 
 /// The protocol objects the input made.
@@ -313,6 +316,9 @@ struct Objects {
     constraints: Option<(u32, ZwpPointerConstraintsV1, QueueHandle<WaylandState>)>,
     /// What a locked pointer's motion is reported by.
     relative: Option<(u32, ZwpRelativePointerManagerV1)>,
+    /// Whether the seats' data devices start drag sessions, as the loop
+    /// told at its start.
+    drag_sessions: bool,
 }
 
 impl Objects {
@@ -365,20 +371,22 @@ struct Delivering {
     capabilities: InputCapabilities,
 }
 
-/// The wire queue shared with the protocol objects' user data and the seats'
-/// text inputs.
+/// The seats' wire queue, owner-local: a dispatch, the text inputs' too,
+/// records into it through the input the queue's state holds, and a text
+/// input retired on the owner's turn through the weak handle the text
+/// inputs keep. Each method borrows the queue for its own body alone.
 #[derive(Default)]
 pub(super) struct Recorder {
-    wires: Mutex<Vec<Wire>>,
+    wires: RefCell<Vec<Wire>>,
 }
 
 impl Recorder {
     fn record(&self, wire: Wire) {
-        queue(&mut self.wires.lock(), wire);
+        queue(&mut self.wires.borrow_mut(), wire);
     }
 
     fn take(&self) -> Vec<Wire> {
-        std::mem::take(&mut *self.wires.lock())
+        std::mem::take(&mut *self.wires.borrow_mut())
     }
 }
 
@@ -388,9 +396,9 @@ impl TextRecorder for Recorder {
     }
 }
 
-/// What the input holds, reached on the owner thread.
+/// What the input holds, owner-local.
 pub(super) struct Shared {
-    recorder: Arc<Recorder>,
+    recorder: Rc<Recorder>,
     objects: RefCell<Objects>,
     windows: RefCell<Vec<Attached>>,
     delivering: RefCell<Delivering>,
@@ -411,13 +419,13 @@ pub(super) struct Shared {
     last_input: LastInput,
 }
 
-pub(super) fn shared_of<'a>(
-    state: &'a WaylandState,
-    recorder: &Weak<Recorder>,
-) -> Option<&'a Shared> {
-    let recorder = recorder.upgrade()?;
+/// What the seats' input holds, reached from a dispatch through the state of
+/// the queue it runs on: that state holds the one input of its loop, which
+/// made every object on the queue. `None` only if the state held an input of
+/// another type; `SeatInput` is the one the host builds.
+pub(super) fn shared_of(state: &WaylandState) -> Option<&Shared> {
     let input = (&*state.input as &dyn std::any::Any).downcast_ref::<SeatInput>()?;
-    Arc::ptr_eq(&recorder, &input.shared.recorder).then_some(&input.shared)
+    Some(&input.shared)
 }
 
 impl Shared {
@@ -608,6 +616,7 @@ impl Shared {
         WaylandInputGlobals {
             tablet: objects.tablet.is_some(),
             pointer_gestures: objects.gestures.is_some(),
+            data_device: objects.drag_sessions,
             pointer_gesture_hold: objects
                 .gestures
                 .as_ref()
@@ -646,7 +655,7 @@ impl SeatInput {
             None,
         );
         let shared = Shared {
-            recorder: Arc::default(),
+            recorder: Rc::default(),
             objects: RefCell::default(),
             windows: RefCell::default(),
             delivering: RefCell::new(Delivering::new(clock)),
@@ -683,17 +692,14 @@ impl SeatInput {
             name,
             version.min(SEAT_VERSION),
             queue,
-            SeatData {
-                recorder: Arc::downgrade(&self.shared.recorder),
-                seat: key,
-            },
+            SeatData { seat: key },
         );
         self.texts.seat_added(&seat, queue, &self.recorder());
         let mut objects = self.shared.objects.borrow_mut();
         let tablet = objects
             .tablet
             .as_ref()
-            .map(|(_, manager)| tablet_seat(manager, &seat, key, queue, &self.shared));
+            .map(|(_, manager)| tablet_seat(manager, &seat, key, queue));
         objects.seats.push(SeatObjects {
             name,
             key,
@@ -709,7 +715,7 @@ impl SeatInput {
 
     /// The queue the seats' text inputs record into: the seats' own.
     fn recorder(&self) -> Weak<dyn TextRecorder> {
-        let recorder: Weak<Recorder> = Arc::downgrade(&self.shared.recorder);
+        let recorder: Weak<Recorder> = Rc::downgrade(&self.shared.recorder);
         recorder
     }
 
@@ -1060,6 +1066,12 @@ impl Delivering {
     }
 }
 
+impl TextRecorder for SeatInput {
+    fn record_text(&self, wire: TextWire) {
+        self.shared.recorder.record_text(wire);
+    }
+}
+
 impl WaylandInput for SeatInput {
     fn global(
         &self,
@@ -1102,13 +1114,7 @@ impl WaylandInput for SeatInput {
             let mut objects = self.shared.objects.borrow_mut();
             for seat in &mut objects.seats {
                 if seat.tablet.is_none() {
-                    seat.tablet = Some(tablet_seat(
-                        &manager,
-                        &seat.seat,
-                        seat.key,
-                        queue,
-                        &self.shared,
-                    ));
+                    seat.tablet = Some(tablet_seat(&manager, &seat.seat, seat.key, queue));
                 }
             }
             objects.tablet = Some((name, manager));
@@ -1218,6 +1224,15 @@ impl WaylandInput for SeatInput {
             self.texts.seat_removed(&seat.seat);
             release_seat(seat, &self.shared, arrival(None));
         }
+    }
+
+    fn drag_sessions(&self, started: bool) {
+        self.shared.objects.borrow_mut().drag_sessions = started;
+        // The snapshot a window opens with is the one held now: it states
+        // the drag at once, not at the next wire.
+        let mut failure = FirstPanic::new();
+        self.refresh_capabilities(&mut failure);
+        failure.resume();
     }
 
     fn cursor_globals(&self, globals: CursorGlobals) {
@@ -1569,16 +1584,8 @@ fn tablet_seat(
     seat: &WlSeat,
     key: SeatKey,
     queue: &QueueHandle<WaylandState>,
-    shared: &Shared,
 ) -> ZwpTabletSeatV2 {
-    manager.get_tablet_seat(
-        seat,
-        queue,
-        SeatData {
-            recorder: Arc::downgrade(&shared.recorder),
-            seat: key,
-        },
-    )
+    manager.get_tablet_seat(seat, queue, SeatData { seat: key })
 }
 
 /// A pointer's touchpad gesture objects, under one device label: its pinch,
@@ -1609,7 +1616,6 @@ fn gesture_objects(
 ) -> Option<GestureObjects> {
     let device = shared.label()?;
     let data = || GestureData {
-        recorder: Arc::downgrade(&shared.recorder),
         device,
         pointer: pointer.device,
     };
@@ -1657,8 +1663,8 @@ fn release_seat(seat: SeatObjects, shared: &Shared, time: WireTime) {
     {
         touch.release();
     }
-    for tool in seat.tools {
-        tool.destroy();
+    for held in seat.tools {
+        held.tool.destroy();
     }
     if let Some(tablet) = seat.tablet {
         tablet.destroy();
@@ -1714,26 +1720,22 @@ fn release_keyboard(keyboard: &WlKeyboard, seat: SeatKey, shared: &Shared) {
 
 /// A seat's (and its tablet seat's) user data.
 pub(crate) struct SeatData {
-    recorder: Weak<Recorder>,
     seat: SeatKey,
 }
 
 /// A pointer's user data.
 pub(crate) struct PointerData {
-    recorder: Weak<Recorder>,
     device: NativeDevice,
     seat: SeatKey,
 }
 
 /// A keyboard's user data.
 pub(crate) struct KeyboardData {
-    recorder: Weak<Recorder>,
     seat: SeatKey,
 }
 
 /// A touchscreen's user data.
 pub(crate) struct TouchData {
-    recorder: Weak<Recorder>,
     device: NativeDevice,
     seat: SeatKey,
 }
@@ -1741,37 +1743,40 @@ pub(crate) struct TouchData {
 /// A touchpad gesture object's user data: the device its gestures are, and
 /// the pointer they belong to.
 pub(crate) struct GestureData {
-    recorder: Weak<Recorder>,
     device: NativeDevice,
     pointer: NativeDevice,
 }
 
-/// A tablet tool's user data, set when its seat announces it: the tool is
-/// made by the protocol, before the input sees it.
-pub(crate) struct ToolData {
-    held: OnceLock<(Weak<Recorder>, NativeDevice, SeatKey)>,
-    /// The kind its `type` event named, read on the owner thread alone.
-    kind: Mutex<Option<PointerKind>>,
+/// A tablet tool its seat keeps: its device label and the kind its `type`
+/// event named.
+struct HeldTool {
+    tool: ZwpTabletToolV2,
+    device: NativeDevice,
+    kind: Option<PointerKind>,
 }
 
-impl ToolData {
-    /// A tool's data, made by the dispatch on the owner thread.
-    fn new() -> Self {
-        Self {
-            held: OnceLock::new(),
-            kind: Mutex::new(None),
+impl Shared {
+    /// The device label and seat of `tool`, with the kind its `type` event
+    /// named; `None` for a tool no seat keeps, whose events are dropped.
+    fn tool(&self, tool: &ZwpTabletToolV2) -> Option<(NativeDevice, SeatKey, PointerKind)> {
+        self.objects.borrow().seats.iter().find_map(|seat| {
+            let held = seat.tools.iter().find(|held| held.tool == *tool)?;
+            let kind = held.kind.unwrap_or(PointerKind::Pen { tool: PenTool::Tip });
+            Some((held.device, seat.key, kind))
+        })
+    }
+
+    /// `tool`'s `type` event named `kind`.
+    fn set_tool_kind(&self, tool: &ZwpTabletToolV2, kind: PointerKind) {
+        let mut objects = self.objects.borrow_mut();
+        if let Some(held) = objects
+            .seats
+            .iter_mut()
+            .flat_map(|seat| seat.tools.iter_mut())
+            .find(|held| held.tool == *tool)
+        {
+            held.kind = Some(kind);
         }
-    }
-
-    fn shared<'a>(&self, state: &'a WaylandState) -> Option<(&'a Shared, NativeDevice, SeatKey)> {
-        let (recorder, device, seat) = self.held.get()?;
-        Some((shared_of(state, recorder)?, *device, *seat))
-    }
-
-    fn kind(&self) -> PointerKind {
-        self.kind
-            .lock()
-            .unwrap_or(PointerKind::Pen { tool: PenTool::Tip })
     }
 }
 
@@ -1787,7 +1792,7 @@ impl Dispatch<WlSeat, SeatData> for WaylandState {
         let wl_seat::Event::Capabilities { capabilities } = event else {
             return;
         };
-        let Some(shared) = shared_of(state, &data.recorder) else {
+        let Some(shared) = shared_of(state) else {
             return;
         };
         let capabilities = match capabilities {
@@ -1812,14 +1817,7 @@ impl Dispatch<WlSeat, SeatData> for WaylandState {
                     if held.pointer.is_none()
                         && let Some(device) = shared.label()
                     {
-                        let pointer = seat.get_pointer(
-                            queue,
-                            PointerData {
-                                recorder: Arc::downgrade(&shared.recorder),
-                                device,
-                                seat: key,
-                            },
-                        );
+                        let pointer = seat.get_pointer(queue, PointerData { device, seat: key });
                         let mut pointer_objects = PointerObjects {
                             shape: shapes
                                 .as_ref()
@@ -1851,13 +1849,7 @@ impl Dispatch<WlSeat, SeatData> for WaylandState {
                 }
                 if capabilities.contains(Capability::Keyboard) {
                     if held.keyboard.is_none() {
-                        held.keyboard = Some(seat.get_keyboard(
-                            queue,
-                            KeyboardData {
-                                recorder: Arc::downgrade(&shared.recorder),
-                                seat: key,
-                            },
-                        ));
+                        held.keyboard = Some(seat.get_keyboard(queue, KeyboardData { seat: key }));
                     }
                 } else {
                     gone_keyboard = held.keyboard.take();
@@ -1867,14 +1859,7 @@ impl Dispatch<WlSeat, SeatData> for WaylandState {
                         && let Some(device) = shared.label()
                     {
                         held.touch = Some((
-                            seat.get_touch(
-                                queue,
-                                TouchData {
-                                    recorder: Arc::downgrade(&shared.recorder),
-                                    device,
-                                    seat: key,
-                                },
-                            ),
+                            seat.get_touch(queue, TouchData { device, seat: key }),
                             device,
                         ));
                         shared.record_seat(
@@ -1916,7 +1901,7 @@ impl Dispatch<WlPointer, PointerData> for WaylandState {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        let Some(shared) = shared_of(state, &data.recorder) else {
+        let Some(shared) = shared_of(state) else {
             return;
         };
         // Over a window's own frame the pointer is the frame's.
@@ -2158,7 +2143,7 @@ impl Dispatch<WlKeyboard, KeyboardData> for WaylandState {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        let Some(shared) = shared_of(wayland, &data.recorder) else {
+        let Some(shared) = shared_of(wayland) else {
             return;
         };
         let seat = data.seat;
@@ -2258,7 +2243,7 @@ impl Dispatch<WlTouch, TouchData> for WaylandState {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        let Some(shared) = shared_of(state, &data.recorder) else {
+        let Some(shared) = shared_of(state) else {
             return;
         };
         let (time, wire) = match event {
@@ -2314,7 +2299,7 @@ impl Dispatch<ZwpPointerGesturePinchV1, GestureData> for WaylandState {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        let Some(shared) = shared_of(state, &data.recorder) else {
+        let Some(shared) = shared_of(state) else {
             return;
         };
         let (time, wire) = match event {
@@ -2369,7 +2354,7 @@ impl Dispatch<ZwpPointerGestureSwipeV1, GestureData> for WaylandState {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        let Some(shared) = shared_of(state, &data.recorder) else {
+        let Some(shared) = shared_of(state) else {
             return;
         };
         let (time, wire) = match event {
@@ -2417,7 +2402,7 @@ impl Dispatch<ZwpPointerGestureHoldV1, GestureData> for WaylandState {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        let Some(shared) = shared_of(state, &data.recorder) else {
+        let Some(shared) = shared_of(state) else {
             return;
         };
         let (time, wire) = match event {
@@ -2473,8 +2458,7 @@ impl Dispatch<ZwpTabletSeatV2, SeatData> for WaylandState {
             _ => {}
         }
         if let zwp_tablet_seat_v2::Event::ToolAdded { id } = event
-            && let Some(shared) = shared_of(state, &data.recorder)
-            && let Some(tool) = id.data::<ToolData>()
+            && let Some(shared) = shared_of(state)
         {
             // A tool past the last device label has none to carry.
             let Some(device) = shared.label() else {
@@ -2490,7 +2474,13 @@ impl Dispatch<ZwpTabletSeatV2, SeatData> for WaylandState {
                     .iter_mut()
                     .find(|seat| seat.key == data.seat)
                     .and_then(|seat| {
-                        (seat.tools.len() < MAX_TOOLS).then(|| seat.tools.push(id.clone()))
+                        (seat.tools.len() < MAX_TOOLS).then(|| {
+                            seat.tools.push(HeldTool {
+                                tool: id.clone(),
+                                device,
+                                kind: None,
+                            });
+                        })
                     })
             };
             if kept.is_none() {
@@ -2498,17 +2488,13 @@ impl Dispatch<ZwpTabletSeatV2, SeatData> for WaylandState {
                 // dropped until it goes.
                 tracing::debug!("a Wayland tablet tool past {MAX_TOOLS} on its seat was refused");
                 id.destroy();
-                return;
             }
-            let _ = tool
-                .held
-                .set((Arc::downgrade(&shared.recorder), device, data.seat));
         }
     }
 
     event_created_child!(WaylandState, ZwpTabletSeatV2, [
         zwp_tablet_seat_v2::EVT_TABLET_ADDED_OPCODE => (ZwpTabletV2, ()),
-        zwp_tablet_seat_v2::EVT_TOOL_ADDED_OPCODE => (ZwpTabletToolV2, ToolData::new()),
+        zwp_tablet_seat_v2::EVT_TOOL_ADDED_OPCODE => (ZwpTabletToolV2, ()),
         zwp_tablet_seat_v2::EVT_PAD_ADDED_OPCODE => (ZwpTabletPadV2, ()),
     ]);
 }
@@ -2524,40 +2510,35 @@ fn tool_kind(kind: ToolType) -> PointerKind {
     }
 }
 
-impl Dispatch<ZwpTabletToolV2, ToolData> for WaylandState {
+impl Dispatch<ZwpTabletToolV2, ()> for WaylandState {
     fn event(
         wayland: &mut Self,
         tool: &ZwpTabletToolV2,
         event: zwp_tablet_tool_v2::Event,
-        data: &ToolData,
+        (): &(),
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        let Some((shared, device, seat)) = data.shared(wayland) else {
+        let Some(shared) = shared_of(wayland) else {
             return;
         };
-        let kind = || data.kind();
+        let Some((device, seat, kind)) = shared.tool(tool) else {
+            return;
+        };
         let wire = match event {
             zwp_tablet_tool_v2::Event::Type { tool_type } => {
                 if let WEnum::Value(tool_type) = tool_type {
-                    *data.kind.lock() = Some(tool_kind(tool_type));
+                    shared.set_tool_kind(tool, tool_kind(tool_type));
                 }
                 return;
             }
             zwp_tablet_tool_v2::Event::Done => {
-                shared.record_seat(
-                    arrival(None),
-                    SeatEvent::DeviceAdded {
-                        device,
-                        kind: kind(),
-                        seat,
-                    },
-                );
+                shared.record_seat(arrival(None), SeatEvent::DeviceAdded { device, kind, seat });
                 return;
             }
             zwp_tablet_tool_v2::Event::Removed => {
                 for held in &mut shared.objects.borrow_mut().seats {
-                    held.tools.retain(|held| held != tool);
+                    held.tools.retain(|held| held.tool != *tool);
                 }
                 shared.record_seat(arrival(None), SeatEvent::DeviceRemoved { device });
                 tool.destroy();
@@ -2589,7 +2570,7 @@ impl Dispatch<ZwpTabletToolV2, ToolData> for WaylandState {
                     arrival(Some(time)),
                     SeatEvent::Tool {
                         device,
-                        kind: kind(),
+                        kind,
                         event: ToolWire::Frame,
                     },
                 );
@@ -2602,7 +2583,7 @@ impl Dispatch<ZwpTabletToolV2, ToolData> for WaylandState {
             arrival(None),
             SeatEvent::Tool {
                 device,
-                kind: kind(),
+                kind,
                 event: wire,
             },
         );

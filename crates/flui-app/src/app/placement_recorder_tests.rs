@@ -598,7 +598,7 @@ fn reenter(at: &str) {
 }
 
 /// Where a [`ReenteringStore`] panics, once.
-type PanicOnce = Arc<parking_lot::Mutex<Option<&'static str>>>;
+type PanicOnce = Arc<flui_foundation::sync::CrossThreadMutex<Option<&'static str>>>;
 
 fn panics_here(once: &PanicOnce, at: &str) -> bool {
     let mut armed = once.lock();
@@ -682,7 +682,7 @@ fn storage_code_runs_with_nothing_borrowed() {
         let recorder = Rc::new(PlacementRecorder::new(
             StorageHandle::new(Arc::new(ReenteringStore {
                 inner: inner.clone(),
-                panic_at: Arc::new(parking_lot::Mutex::new(panic_at)),
+                panic_at: Arc::new(flui_foundation::sync::CrossThreadMutex::new(panic_at)),
             })),
             NAME,
             StoredPlacement::Nothing,
