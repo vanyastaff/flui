@@ -450,7 +450,10 @@ ending in a Team ID in parentheses must name `team`.
 
 The bundle is staged and signed in a scratch directory beside its output and
 moved there only once its signature is verified, so a failed signature leaves
-the earlier bundle in place. The bytes checked are written into it
+the earlier bundle in place. A build stopped while it replaces the bundle
+leaves the earlier one in its scratch directory (`.flui-stage-…`); the next
+build of that output puts it back when no bundle is there, says so, and
+removes the scratch directories of builds that have ended. The bytes checked are written into it
 (`embedded.mobileprovision` on iOS, `Contents/embedded.provisionprofile` on
 macOS); the code it nests where Apple places code (`Frameworks`, `PlugIns`,
 and on macOS `XPCServices`, `Helpers` and `Library/LoginItems`) is signed

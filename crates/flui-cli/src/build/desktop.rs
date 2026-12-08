@@ -2,15 +2,13 @@
 // imports would be unused and trip `-D warnings`.
 #[cfg(any(target_os = "macos", test))]
 use std::path::{Path, PathBuf};
-#[cfg(any(target_os = "macos", test))]
-use std::sync::{Arc, atomic::AtomicU8};
 
 #[cfg(any(target_os = "macos", test))]
 use crate::build::apple_signing::Plan;
 use crate::build::error::{BuildError, BuildResult};
 use crate::build::platform::{BuildArtifacts, BuilderContext, FinalArtifacts};
 #[cfg(any(target_os = "macos", test))]
-use crate::build::staging::{RUNNING, StagedTool, Staging, commit, no_symlink_destination, size};
+use crate::build::staging::{Publication, StagedTool, tree_bytes};
 use crate::build::util::cargo;
 use crate::declarations::{Build, Declarations, Selection};
 
@@ -274,7 +272,7 @@ impl DesktopBuilder {
             .apple_signing
             .as_ref()
             .map(|plan| (plan, bundle.identifier.as_str(), &declarations));
-        let (app_dir, size_bytes) = publish_macos_bundle(&parts, signing, &mut Staging::command)?;
+        let (app_dir, size_bytes) = publish_macos_bundle(&parts, signing, &mut Publication::run)?;
         crate::ui::debug(format!(
             "macOS .app bundle published at {}",
             app_dir.display()
@@ -322,10 +320,14 @@ fn publish_macos_bundle(
     tool: &mut StagedTool<'_>,
 ) -> BuildResult<(PathBuf, u64)> {
     let file_name = format!("{}.app", parts.name);
-    no_symlink_destination(&parts.output_dir.join(&file_name))?;
     std::fs::create_dir_all(parts.output_dir)?;
     let parent = parts.output_dir.canonicalize()?;
-    let mut staging = Staging::new(&parent, Arc::new(AtomicU8::new(RUNNING)))?;
+    // No cancellation token: this runs on the build command's own thread,
+    // not under a future a waiter can drop, and Ctrl-C sends SIGINT to the
+    // terminal's foreground process group, which ends `flui` and the tool it
+    // runs together. What a build ended that way leaves, the next build of
+    // this bundle puts back or removes (`Publication::begin`).
+    let mut staging = Publication::begin(&parent, &file_name, None)?;
     let staged = staging.path().join(&file_name);
     let contents = staged.join("Contents");
     let macos_dir = contents.join("MacOS");
@@ -354,9 +356,9 @@ fn publish_macos_bundle(
             &mut |program, args| tool(&mut staging, program, args),
         )?;
     }
-    let size_bytes = size(&staged)?;
+    let size_bytes = tree_bytes(&staged)?;
     let published = parent.join(&file_name);
-    commit(&mut staging, &staged, &published)?;
+    staging.publish(&staged)?;
     Ok((published, size_bytes))
 }
 

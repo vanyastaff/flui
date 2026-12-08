@@ -2,7 +2,7 @@
 use crate::build::app_version::PackageNumbers;
 use crate::build::apple_signing::{BundlePlatform, Plan};
 use crate::build::error::{BuildError, BuildResult};
-use crate::build::staging::{CancelOnDrop, RUNNING, Staging, commit, no_symlink_destination, size};
+use crate::build::staging::{CancelToken, Publication, tree_bytes};
 use crate::build::{BuildArtifacts, BuilderContext, FinalArtifacts, Platform};
 use crate::declarations::{Build, Declarations, Selection};
 use std::{
@@ -11,7 +11,6 @@ use std::{
     fs::{self, File},
     io::{BufReader, Read},
     path::{Component, Path, PathBuf},
-    sync::{Arc, atomic::AtomicU8},
 };
 
 fn invalid(reason: impl Into<String>) -> BuildError {
@@ -73,26 +72,24 @@ pub(crate) async fn package(
     };
     let groups = plan(targets, &artifacts.rust_libs)?;
     let output = ctx.output_dir.clone();
-    let cancelled = Arc::new(AtomicU8::new(RUNNING));
-    let _guard = CancelOnDrop(Arc::clone(&cancelled));
+    let cancel = CancelToken::default();
+    let _guard = cancel.cancel_on_drop();
     // A dropped async waiter does not abort a running blocking operation. The
     // worker retains its child and scratch until termination is observed.
-    tokio::task::spawn_blocking(move || build(groups, &output, cancelled))
+    tokio::task::spawn_blocking(move || build(groups, &output, cancel))
         .await
         .map_err(|error| invalid(format!("packaging worker failed: {error}")))?
 }
 
-fn build(groups: Vec<Group>, output: &Path, cancel: Arc<AtomicU8>) -> BuildResult<FinalArtifacts> {
+fn build(groups: Vec<Group>, output: &Path, cancel: CancelToken) -> BuildResult<FinalArtifacts> {
     let destination = output.join("flui.xcframework");
-    no_symlink_destination(&destination)?;
     fs::create_dir_all(output)?;
     let parent = output.canonicalize()?;
-    let final_path = parent.join("flui.xcframework");
-    let mut work = Staging::new(&parent, cancel)?;
+    let mut work = Publication::begin(&parent, "flui.xcframework", Some(cancel))?;
     let mut libraries = BTreeMap::new();
     for group in &groups {
         for (arch, input) in &group.inputs {
-            let bytes = work.command(
+            let bytes = work.run(
                 "xcrun",
                 &["lipo".into(), "-archs".into(), input.as_os_str().into()],
             )?;
@@ -113,7 +110,7 @@ fn build(groups: Vec<Group>, output: &Path, cancel: Arc<AtomicU8>) -> BuildResul
             let mut args: Vec<OsString> = vec!["lipo".into(), "-create".into()];
             args.extend(group.inputs.iter().map(|(_, path)| path.as_os_str().into()));
             args.extend(["-output".into(), library.as_os_str().into()]);
-            work.command("xcrun", &args)?;
+            work.run("xcrun", &args)?;
         }
         libraries.insert(group.variant, library);
     }
@@ -123,8 +120,8 @@ fn build(groups: Vec<Group>, output: &Path, cancel: Arc<AtomicU8>) -> BuildResul
         args.extend(["-library".into(), path.as_os_str().into()]);
     }
     args.extend(["-output".into(), staged.as_os_str().into()]);
-    work.command("xcodebuild", &args)?;
-    let plist = work.command(
+    work.run("xcodebuild", &args)?;
+    let plist = work.run(
         "plutil",
         &[
             "-convert".into(),
@@ -137,8 +134,8 @@ fn build(groups: Vec<Group>, output: &Path, cancel: Arc<AtomicU8>) -> BuildResul
     let metadata = serde_json::from_slice(&plist)
         .map_err(|error| invalid(format!("invalid XCFramework plist: {error}")))?;
     validate(&staged, &metadata, &groups, &libraries)?;
-    let size_bytes = size(&staged)?;
-    commit(&mut work, &staged, &final_path)?;
+    let size_bytes = tree_bytes(&staged)?;
+    work.publish(&staged)?;
     Ok(FinalArtifacts {
         app_binary: destination,
         size_bytes,
@@ -291,8 +288,8 @@ pub(crate) async fn package_application(
     let assets = crate::build::assets::of_project(&ctx.workspace_root)?;
     let built = artifacts.package.clone();
     let signing = ctx.apple_signing.clone();
-    let cancel = Arc::new(AtomicU8::new(RUNNING));
-    let _guard = CancelOnDrop(Arc::clone(&cancel));
+    let cancel = CancelToken::default();
+    let _guard = cancel.cancel_on_drop();
     tokio::task::spawn_blocking(move || {
         let (arch, platform) = match triple.as_str() {
             "aarch64-apple-ios" => ("arm64", "IOS"),
@@ -309,11 +306,10 @@ pub(crate) async fn package_application(
         crate::build::apple_opening::warn_about_types_only_a_linked_crate_declares(&declarations);
         let filename = format!("{}.app", bundle.name);
         let destination = output.join(&filename);
-        no_symlink_destination(&destination)?;
         fs::create_dir_all(&output)?;
         let parent = output.canonicalize()?;
-        let mut work = Staging::new(&parent, cancel)?;
-        let architectures = work.command(
+        let mut work = Publication::begin(&parent, &filename, Some(cancel))?;
+        let architectures = work.run(
             "xcrun",
             &[
                 "lipo".into(),
@@ -330,7 +326,7 @@ pub(crate) async fn package_application(
                 "application Mach-O architecture does not match target",
             ));
         }
-        let header = work.command(
+        let header = work.run(
             "xcrun",
             &[
                 "vtool".into(),
@@ -348,12 +344,12 @@ pub(crate) async fn package_application(
             &info,
             serde_json::to_vec(&plist).map_err(|error| invalid(error.to_string()))?,
         )?;
-        work.command(
+        work.run(
             "plutil",
             &["-convert".into(), "xml1".into(), info.into_os_string()],
         )?;
         let declared = if app_privacy.is_file() {
-            let json = work.command(
+            let json = work.run(
                 "plutil",
                 &[
                     "-convert".into(),
@@ -376,7 +372,7 @@ pub(crate) async fn package_application(
             serde_json::to_vec(&privacy_manifest(declared, &declarations)?)
                 .map_err(|error| invalid(error.to_string()))?,
         )?;
-        work.command(
+        work.run(
             "plutil",
             &["-convert".into(), "xml1".into(), privacy.into_os_string()],
         )?;
@@ -396,10 +392,10 @@ pub(crate) async fn package_application(
             &bundle.identifier,
             &declarations,
             &scratch,
-            &mut |program, args| work.command(program, args),
+            &mut |program, args| work.run(program, args),
         )?;
-        let size_bytes = size(&staged)?;
-        commit(&mut work, &staged, &parent.join(filename))?;
+        let size_bytes = tree_bytes(&staged)?;
+        work.publish(&staged)?;
         Ok(FinalArtifacts {
             app_binary: destination,
             size_bytes,

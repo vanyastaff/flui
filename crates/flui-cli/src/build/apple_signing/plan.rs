@@ -4,7 +4,7 @@
 use std::ffi::OsString;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
+use std::time::SystemTime;
 
 use super::codesign::{
     CodeItem, decode_profile_args, embedded_profile, nested_code, nested_code_places, shell_line,
@@ -16,6 +16,7 @@ use super::{Error, Identity, Settings, Signature, TeamId};
 use crate::build::apple_opening::ApplePlatform;
 use crate::build::error::{BuildError, BuildResult};
 use crate::build::platform::{AppBundle, BuilderContext};
+use crate::build::staging::ToolRunner;
 use crate::build::util::cargo;
 use crate::declarations::{Build, Declarations, Selection};
 
@@ -23,12 +24,9 @@ use crate::declarations::{Build, Declarations, Selection};
 /// tens of kilobytes; a larger file is refused before it is decoded.
 pub(super) const MAX_PROFILE_BYTES: u64 = 1024 * 1024;
 
-/// How long `security` and `codesign` may run.
-const TOOL_TIMEOUT: Duration = Duration::from_secs(300);
-
 /// Runs a tool with its arguments: its standard output, or the tool's own
 /// output as the error when it fails.
-pub(crate) type Runner<'a> = dyn FnMut(&str, &[OsString]) -> BuildResult<Vec<u8>> + 'a;
+type Runner<'a> = dyn FnMut(&str, &[OsString]) -> BuildResult<Vec<u8>> + 'a;
 
 /// The bundle a plan signs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -836,33 +834,12 @@ pub(super) fn read_profile(path: &Path) -> std::io::Result<Option<Vec<u8>>> {
 /// given to it in a file of their own so the bytes it decodes are the ones
 /// read; or the tool's own output when it fails.
 fn decode_profile(bytes: &[u8]) -> Result<Vec<u8>, String> {
-    let copy = tempfile::NamedTempFile::new().map_err(|error| error.to_string())?;
-    std::fs::write(copy.path(), bytes).map_err(|error| error.to_string())?;
-    run_tool("security", &decode_profile_args(copy.path())).map_err(|error| error.to_string())
-}
-
-/// Run `program` with `args` under a deadline: its standard output, or
-/// [`BuildError::CommandFailed`] with what it wrote, verbatim.
-///
-/// # Errors
-///
-/// The tool cannot start, exceeds its deadline or fails.
-pub(crate) fn run_tool(program: &str, args: &[OsString]) -> BuildResult<Vec<u8>> {
-    let output = crate::proc::output_with_timeout(
-        std::process::Command::new(program).args(args),
-        TOOL_TIMEOUT,
-    )
-    .map_err(|error| BuildError::Other(format!("failed to run {program}: {error}")))?;
-    if output.status.success() {
-        return Ok(output.stdout);
-    }
-    let mut written = String::from_utf8_lossy(&output.stderr).into_owned();
-    written.push_str(&String::from_utf8_lossy(&output.stdout));
-    Err(BuildError::CommandFailed {
-        command: shell_line(program, args),
-        exit_code: output.status.code().unwrap_or(-1),
-        stderr: written,
-    })
+    let scratch = tempfile::tempdir().map_err(|error| error.to_string())?;
+    let copy = scratch.path().join("profile");
+    std::fs::write(&copy, bytes).map_err(|error| error.to_string())?;
+    ToolRunner::new(scratch.path(), None)
+        .run("security", &decode_profile_args(&copy))
+        .map_err(|error| error.to_string())
 }
 
 #[cfg(test)]

@@ -166,9 +166,23 @@ the bundle, and each command runs through the packager's runner with absolute pa
 (`signing_embeds_the_bytes_checked_and_signs_inside_out`,
 `a_mac_bundle_embeds_its_profile_and_signs_its_nested_code`,
 `a_plan_whose_profile_was_not_decoded_signs_nothing`, `an_ad_hoc_plan_signs_by_absolute_paths`).
-Both packagers stage in `build/staging.rs`'s scratch directory beside the output and publish by
-rename after the verification, so a failed or interrupted signature leaves the earlier bundle
-(`a_mac_bundle_is_published_only_once_signed`). `--dry-run` prints `Plan::describe` and returns
+Both packagers build through `build/staging.rs`'s `Publication`: a scratch directory beside the
+output, with a lock file beside it that the build holds while it lives, every tool run by one
+`ToolRunner` under one deadline, and a rename over the output after the verification, so a failed
+or cancelled signature leaves the earlier bundle (`a_mac_bundle_is_published_only_once_signed`,
+`publication_rolls_back_and_retains_backup_when_rollback_fails`,
+`cancelled_before_publication_preserves_destination`, `the_tool_runner_answers_fails_and_stops`).
+The iOS packagers' worker is cancelled through a `CancelToken` when its future is dropped; the
+macOS bundle is built on the command's own thread, which nothing drops, so it takes no token, and
+Ctrl-C ends `flui` and the running tool together. A build killed between the two renames leaves no
+output and the earlier one in its scratch: the next build of that output finds the scratch by its
+unheld lock, puts the earlier output back when nothing is at the output path, says so, and removes
+ended scratch directories, reporting one it cannot remove
+(`the_next_build_puts_back_what_a_killed_one_left`, `a_scratch_that_cannot_be_removed_is_reported`).
+An output that is a link or a file is refused (`a_link_or_a_file_at_the_output_is_refused`), and
+the size of the staged output counts links inside it (a framework's `Versions/Current`) without
+following them and refuses one that leaves it
+(`the_size_walk_counts_files_and_refuses_a_link_out_of_the_output`). `--dry-run` prints `Plan::describe` and returns
 before the compile, refused for any other target
 (`a_dry_run_lists_the_commands_for_the_bundle_as_staged`,
 `a_dry_run_prints_the_signing_plan_and_builds_nothing`,
