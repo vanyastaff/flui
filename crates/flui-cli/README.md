@@ -463,10 +463,20 @@ removes the scratch directories of builds that have ended. The bytes checked are
 (`embedded.mobileprovision` on iOS, `Contents/embedded.provisionprofile` on
 macOS); the code it nests where Apple places code (`Frameworks`, `PlugIns`,
 and on macOS `XPCServices`, `Helpers` and `Library/LoginItems`) is signed
-before the bundle, never with `--deep`; the entitlements go to the bundle
-alone, and `codesign --verify --deep --strict` checks the result. On macOS a
-certificate adds a secure timestamp to every code item and the hardened
-runtime to the bundle and each nested executable.
+before the bundle, never with `--deep`. On macOS the code inside each of those
+is signed before it, deepest first and at most four levels down (deeper code
+is refused): a
+framework's `Versions/*/Frameworks`, `PlugIns` and `Helpers`, a nested
+bundle's own places; no symbolic link is followed, so a framework's
+`Versions/Current` is signed once. An iOS app extension nests no framework,
+and the assets at an iOS bundle's root (`flui_assets/`) are never taken for
+code. The entitlements go to the bundle alone, and `codesign --verify --deep
+--strict` checks the result. On macOS a certificate adds a secure timestamp to
+every code item and the hardened runtime to each main executable (the bundle
+and each nested app, extension, XPC service, helper or login item) but not to
+a framework or a dynamic library, as Apple's "Creating distribution-signed
+code for the Mac" signs them; notarisation refuses a main executable without
+it.
 
 - A Simulator build is signed ad hoc, with no device entitlements, whatever
   the table says.

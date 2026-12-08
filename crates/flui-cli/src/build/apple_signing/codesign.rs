@@ -11,9 +11,17 @@
 //! entitlements to every nested one. The same article names `--deep` as
 //! "helpful in some specific circumstances (for example, in verifying a code
 //! signature)", so the verification takes it. Mac code signed with a
-//! certificate takes a secure timestamp, and each main executable the
-//! hardened runtime (`--options runtime`), which notarisation requires;
-//! Apple's own sequence there signs a framework without it.
+//! certificate takes a secure timestamp on every item and the hardened
+//! runtime on each main executable alone: "If you're signing a main
+//! executable for Developer ID distribution, add the `-o runtime` option to
+//! enable the Hardened Runtime", and Apple's sequence there signs the
+//! framework with `codesign -s "Developer ID Application" -f --timestamp`,
+//! the app extension and the app with `-o runtime` as well. Notarisation
+//! refuses a main executable without it ("The executable does not have the
+//! hardened runtime enabled", "Resolving common notarization issues",
+//! <https://developer.apple.com/documentation/security/resolving-common-notarization-issues>);
+//! the flag "opts signed processes into a hardened runtime environment"
+//! (codesign(1)), so it is the main executable's that counts.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -111,6 +119,27 @@ pub(crate) fn embedded_profile(bundle: &Path, platform: ApplePlatform) -> PathBu
     }
 }
 
+/// A directory, relative to the bundle or framework version that holds
+/// it, the extensions of the code it holds, and what that code is.
+type Place = (&'static str, &'static [&'static str], CodeItem<'static>);
+
+/// The extensions of a bundle with a main executable of its own that a Mac
+/// bundle nests.
+const NESTED_BUNDLES: &[&str] = &["app", "appex", "xpc"];
+
+/// How many levels of nested code are searched: the bundle's own code is
+/// the first, the code inside one of those items the second. Code deeper
+/// than this is refused, not left unsigned.
+pub(super) const MAX_NESTING: usize = 4;
+
+/// The code places of a macOS framework version (`Versions/A`), from the
+/// same article's "macOS framework" rows.
+const FRAMEWORK_PLACES: &[Place] = &[
+    ("Frameworks", &["framework", "dylib"], CodeItem::Library),
+    ("PlugIns", NESTED_BUNDLES, CodeItem::NestedExecutable),
+    ("Helpers", NESTED_BUNDLES, CodeItem::NestedExecutable),
+];
+
 /// The places a bundle of `platform` holds nested code, from Apple's
 /// "Placing content in a bundle"
 /// (<https://developer.apple.com/documentation/bundleresources/placing-content-in-a-bundle>):
@@ -118,10 +147,7 @@ pub(crate) fn embedded_profile(bundle: &Path, platform: ApplePlatform) -> PathBu
 /// holds, and what that code is. Library code comes first, since what a
 /// nested executable links is signed before it.
 #[must_use]
-pub(crate) fn nested_code_places(
-    platform: ApplePlatform,
-) -> &'static [(&'static str, &'static [&'static str], CodeItem<'static>)] {
-    const NESTED_BUNDLES: &[&str] = &["app", "appex", "xpc"];
+pub(crate) fn nested_code_places(platform: ApplePlatform) -> &'static [Place] {
     match platform {
         ApplePlatform::Ios => &[
             ("Frameworks", &["framework", "dylib"], CodeItem::Library),
@@ -157,45 +183,120 @@ pub(crate) fn nested_code_places(
     }
 }
 
-/// The code `bundle` of `platform` nests directly in the places of
-/// [`nested_code_places`], each signed before the bundle: place by place,
-/// in name order within a place. A place the bundle lacks holds none. Code
-/// nested inside a nested item is not searched.
+/// The code `bundle` of `platform` nests, each item signed before what
+/// holds it: place by place, in name order within a place, and on a Mac the
+/// code inside each item before the item, deepest first. A Mac framework's
+/// code is in its versions' `Frameworks`, `PlugIns` and `Helpers`, a nested
+/// Mac bundle's in the places of [`nested_code_places`]; an iOS item nests
+/// none, since "a nested bundle, like an app extension, can't include a
+/// framework" (the same article). No symbolic link is followed, so a
+/// framework's `Versions/Current` is not searched twice and a link out of
+/// the bundle is never signed; the bundle's resources, `flui_assets/`
+/// among them, are no code place. A place the bundle lacks holds none.
 ///
 /// # Errors
 ///
-/// When a place exists and cannot be read.
+/// A place exists and cannot be read, or code is nested deeper than
+/// [`MAX_NESTING`] levels.
 pub(crate) fn nested_code(
     bundle: &Path,
     platform: ApplePlatform,
 ) -> std::io::Result<Vec<NestedCode>> {
     let mut nested = Vec::new();
-    for (place, extensions, kind) in nested_code_places(platform) {
-        let entries = match std::fs::read_dir(bundle.join(place)) {
-            Ok(entries) => entries,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(error) => return Err(error),
-        };
+    collect_code(
+        bundle,
+        nested_code_places(platform),
+        platform,
+        1,
+        &mut nested,
+    )?;
+    Ok(nested)
+}
+
+/// Push the code at `places` under `container`, at nesting `depth`, onto
+/// `nested`, each item after the code inside it.
+fn collect_code(
+    container: &Path,
+    places: &[Place],
+    platform: ApplePlatform,
+    depth: usize,
+    nested: &mut Vec<NestedCode>,
+) -> std::io::Result<()> {
+    for (place, extensions, kind) in places {
+        let dir = container.join(place);
         let mut found = Vec::new();
-        for entry in entries {
-            let path = entry?.path();
-            let code = path.extension().is_some_and(|extension| {
+        for entry in real_entries(&dir)? {
+            let code = entry.extension().is_some_and(|extension| {
                 extensions
                     .iter()
                     .any(|wanted| extension == std::ffi::OsStr::new(wanted))
             });
             if code {
-                found.push(path);
+                found.push(entry);
             }
         }
+        if depth > MAX_NESTING
+            && let Some(deepest) = found.first()
+        {
+            return Err(std::io::Error::other(format!(
+                "{} is nested code more than {MAX_NESTING} levels deep, which the build does not \
+                 search",
+                deepest.display()
+            )));
+        }
         found.sort();
-        nested.extend(
-            found
-                .into_iter()
-                .map(|path| NestedCode { path, kind: *kind }),
-        );
+        for path in found {
+            if platform == ApplePlatform::Macos {
+                collect_inside(&path, platform, depth + 1, nested)?;
+            }
+            nested.push(NestedCode { path, kind: *kind });
+        }
     }
-    Ok(nested)
+    Ok(())
+}
+
+/// Push the code inside the Mac code item at `item` onto `nested`: a
+/// framework's in each of its versions, a bundle's in its own places; a
+/// dynamic library holds none.
+fn collect_inside(
+    item: &Path,
+    platform: ApplePlatform,
+    depth: usize,
+    nested: &mut Vec<NestedCode>,
+) -> std::io::Result<()> {
+    match item.extension().and_then(std::ffi::OsStr::to_str) {
+        Some("dylib") => Ok(()),
+        Some("framework") => {
+            let mut versions = real_entries(&item.join("Versions"))?;
+            versions.sort();
+            for version in versions {
+                if std::fs::symlink_metadata(&version)?.is_dir() {
+                    collect_code(&version, FRAMEWORK_PLACES, platform, depth, nested)?;
+                }
+            }
+            Ok(())
+        }
+        _ => collect_code(item, nested_code_places(platform), platform, depth, nested),
+    }
+}
+
+/// The entries of the directory `dir` that are not symbolic links; none
+/// when nothing is there, or what is there is a link or a file.
+fn real_entries(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
+    match std::fs::symlink_metadata(dir) {
+        Ok(metadata) if metadata.is_dir() => {}
+        Ok(_) => return Ok(Vec::new()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error),
+    }
+    let mut entries = Vec::new();
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        if !entry.file_type()?.is_symlink() {
+            entries.push(entry.path());
+        }
+    }
+    Ok(entries)
 }
 
 /// `program` and `args` as one line a shell reads back the same: each
@@ -435,6 +536,120 @@ mod tests {
                     CodeItem::NestedExecutable
                 ),
             ]
+        );
+    }
+
+    /// On a Mac the code inside each nested item is found before the item,
+    /// deepest first: a framework's in its version's `Frameworks`,
+    /// `PlugIns` and `Helpers`, a nested bundle's in its own `Contents`
+    /// places. A link is never followed, so `Versions/Current` is not
+    /// searched twice and a framework linked from outside is not signed;
+    /// code past the nesting bound is refused. An iOS item nests none, and
+    /// the assets an iOS bundle carries at its root are never code.
+    #[cfg(unix)]
+    #[test]
+    fn nested_code_is_found_inside_out_without_following_links() {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().expect("temp dir");
+        let mac = dir.path().join("Mac.app");
+        let contents = mac.join("Contents");
+        let core = contents.join("Frameworks/Core.framework");
+        let inner = core.join("Versions/A/Frameworks/Inner.framework");
+        for path in [
+            inner.join("Versions/A/Frameworks"),
+            core.join("Versions/A/Helpers/Tool.app/Contents/MacOS"),
+            contents.join("PlugIns/Share.appex/Contents/Frameworks"),
+            dir.path().join("Outside.framework/Versions/A/Frameworks"),
+        ] {
+            std::fs::create_dir_all(path).expect("a place");
+        }
+        std::fs::write(inner.join("Versions/A/Frameworks/libdeep.dylib"), b"").expect("a dylib");
+        std::fs::write(
+            contents.join("PlugIns/Share.appex/Contents/Frameworks/libshare.dylib"),
+            b"",
+        )
+        .expect("a dylib");
+        std::fs::write(
+            dir.path()
+                .join("Outside.framework/Versions/A/Frameworks/libout.dylib"),
+            b"",
+        )
+        .expect("a dylib");
+        symlink("A", core.join("Versions/Current")).expect("Current");
+        symlink("A", inner.join("Versions/Current")).expect("Current");
+        symlink("Versions/Current/Frameworks", core.join("Frameworks")).expect("a root link");
+        symlink(
+            dir.path().join("Outside.framework"),
+            contents.join("Frameworks/Outside.framework"),
+        )
+        .expect("a link out");
+        let found: Vec<(PathBuf, CodeItem<'static>)> = nested_code(&mac, ApplePlatform::Macos)
+            .expect("readable")
+            .into_iter()
+            .map(|NestedCode { path, kind }| (path, kind))
+            .collect();
+        assert_eq!(
+            found,
+            vec![
+                (
+                    inner.join("Versions/A/Frameworks/libdeep.dylib"),
+                    CodeItem::Library
+                ),
+                (inner.clone(), CodeItem::Library),
+                (
+                    core.join("Versions/A/Helpers/Tool.app"),
+                    CodeItem::NestedExecutable
+                ),
+                (core.clone(), CodeItem::Library),
+                (
+                    contents.join("PlugIns/Share.appex/Contents/Frameworks/libshare.dylib"),
+                    CodeItem::Library
+                ),
+                (
+                    contents.join("PlugIns/Share.appex"),
+                    CodeItem::NestedExecutable
+                ),
+            ]
+        );
+
+        // Five frameworks, each in the one before: the fifth is refused.
+        let deep = dir.path().join("Deep.app");
+        let mut path = deep.join("Contents/Frameworks/F1.framework");
+        for level in 2..=5 {
+            path = path.join(format!("Versions/A/Frameworks/F{level}.framework"));
+        }
+        std::fs::create_dir_all(&path).expect("a deep chain");
+        let refused = nested_code(&deep, ApplePlatform::Macos).expect_err("too deep");
+        assert!(
+            refused
+                .to_string()
+                .contains("F5.framework is nested code more than 4 levels deep"),
+            "{refused}"
+        );
+        std::fs::remove_dir_all(&path).expect("the fifth level removed");
+        assert_eq!(
+            nested_code(&deep, ApplePlatform::Macos)
+                .expect("four levels")
+                .len(),
+            4
+        );
+
+        let ios = dir.path().join("Notes.app");
+        let assets = ios.join(crate::build::assets::PACKAGE_DIR);
+        for path in [
+            ios.join("PlugIns/Share.appex/Frameworks/Inside.framework"),
+            assets.join("Frameworks/Asset.framework"),
+            assets.join("PlugIns/Asset.appex"),
+        ] {
+            std::fs::create_dir_all(path).expect("a directory");
+        }
+        assert_eq!(
+            nested_code(&ios, ApplePlatform::Ios)
+                .expect("readable")
+                .into_iter()
+                .map(|NestedCode { path, .. }| path)
+                .collect::<Vec<_>>(),
+            vec![ios.join("PlugIns/Share.appex")]
         );
     }
 }

@@ -167,12 +167,18 @@ the bundles' `Info.plist` (XML, LF, no byte-order mark, keys in byte order): the
 profile's prefix, the team, the profile's own `get-task-allow` and `applinks:<domain>` per
 declared domain (`the_ios_entitlements_match_their_golden`,
 `the_macos_entitlements_take_the_macos_keys`). `codesign.rs` builds each argument list and finds
-the nested code where Apple's "Placing content in a bundle" puts it, library code first:
-`--entitlements` only on the bundle, on a Mac with a certificate `--timestamp` on every item and
-`--options runtime` on each main executable, never signing with `--deep`, then
-`--verify --deep --strict --verbose=2` (`a_device_bundle_is_signed_with_its_entitlements`,
+the nested code where Apple's "Placing content in a bundle" puts it, library code first, and on a
+Mac the code inside each item before the item (a framework's `Versions/*/Frameworks`, `PlugIns`
+and `Helpers`, a nested bundle's own places), at most `MAX_NESTING` levels, deeper code refused,
+no symbolic link followed; an iOS item nests none ("a nested bundle, like an app extension, can't
+include a framework"), and `flui_assets/` at an iOS bundle's root is no code place.
+`--entitlements` goes only on the bundle; on a Mac with a certificate `--timestamp` goes on every
+item and `--options runtime` on each main executable, not on library code, as the framework is
+signed in Apple's "Creating distribution-signed code for the Mac"; nothing is signed with
+`--deep`, then `--verify --deep --strict --verbose=2` (`a_device_bundle_is_signed_with_its_entitlements`,
 `a_simulator_bundle_is_signed_ad_hoc`, `a_mac_bundle_takes_the_runtime_and_a_timestamp`,
-`the_signature_is_verified_strictly`, `the_nested_code_is_found_where_a_bundle_places_it`).
+`the_signature_is_verified_strictly`, `the_nested_code_is_found_where_a_bundle_places_it`,
+`nested_code_is_found_inside_out_without_following_links`).
 
 `Plan::sign` runs once the bundle is staged and before it is published: the profile is checked
 again, its bytes written in before any signature seals the bundle, the nested code signed, then

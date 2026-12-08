@@ -815,6 +815,14 @@ fn a_dry_run_lists_the_commands_for_the_bundle_as_staged() {
         "{:?}",
         mac.nested_code
     );
+    assert_eq!(
+        mac.notes,
+        vec![
+            "Each item found is searched first the same way, its code signed before it, at most \
+             4 levels down: a framework's Versions/*/Frameworks, PlugIns and Helpers, a nested \
+             bundle's own Contents places; no symbolic link is followed"
+        ]
+    );
 
     let off_macos = Host::linux()
         .resolve(BundlePlatform::Ios, &full, &domains(), Mode::DryRun)

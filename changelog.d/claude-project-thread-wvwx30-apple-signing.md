@@ -12,8 +12,9 @@
   `DeveloperCertificates`), App ID, expiry and every claimed entitlement before anything compiles,
   and embedded in the bundle. The bundle is staged and signed in a scratch directory and published
   only once `codesign --verify --deep --strict` passes; nested code in Apple's code locations is
-  signed before the bundle, never with `--deep`, and on a Mac a certificate adds a secure
-  timestamp to every item and the hardened runtime to each main executable. A Simulator bundle is
+  signed before the bundle, never with `--deep`, on a Mac the code inside a framework or nested
+  bundle before it, deepest first, and a Mac certificate adds a secure timestamp to every item
+  and the hardened runtime to each main executable, not to library code. A Simulator bundle is
   signed ad hoc; a device or Mac bundle without an identity is left unsigned, and the build says
   so, as does `flui build macos` off a Mac and with `--universal`, which stage no bundle.
 - **`flui-cli`**: `flui build ios|macos --dry-run` prints the signing plan: the profile's

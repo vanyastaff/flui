@@ -7,8 +7,8 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use super::codesign::{
-    CodeItem, decode_profile_args, embedded_profile, nested_code, nested_code_places, shell_line,
-    sign_args, verify_args,
+    CodeItem, MAX_NESTING, decode_profile_args, embedded_profile, nested_code, nested_code_places,
+    shell_line, sign_args, verify_args,
 };
 use super::entitlements::Entitlements;
 use super::identity::{NameMatch, certificate_named, keychain_identities};
@@ -735,6 +735,13 @@ impl Plan {
         }
         notes.extend(remark);
         let platform = self.platform.apple();
+        if platform == ApplePlatform::Macos && self.identity().is_some() {
+            notes.push(format!(
+                "Each item found is searched first the same way, its code signed before it, at \
+                 most {MAX_NESTING} levels down: a framework's Versions/*/Frameworks, PlugIns and \
+                 Helpers, a nested bundle's own Contents places; no symbolic link is followed"
+            ));
+        }
         let nested_code = self.identity().map_or_else(Vec::new, |identity| {
             nested_code_places(platform)
                 .iter()
