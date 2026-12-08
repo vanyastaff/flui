@@ -1993,7 +1993,6 @@ dependencies = [
  "flui-protocol",
  "flui-sdk",
  "flui-testing",
- "parking_lot",
  "tracing",
 ]
 

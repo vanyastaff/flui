@@ -168,7 +168,6 @@ deny = [
         "flui-foundation",
         # Not moved yet.
         "flui-cli",
-        "flui-cupertino",
         "flui-engine",
         "flui-layer",
         "flui-native",
