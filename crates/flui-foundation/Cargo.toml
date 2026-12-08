@@ -37,6 +37,9 @@ web-time = { workspace = true }
 # covers the common case of one or two listeners per notifier;
 # overflow spills to heap.
 smallvec = { workspace = true }
+# `FxHashMap` for tables keyed by ids and addresses the process mints
+# (`inspect::snapshot`), held by `clippy::disallowed_types` at the root.
+rustc-hash = { workspace = true }
 # Event *emission* only. Foundation defines the shared field vocabulary in
 # `diagnostics` and instruments its own code; it never constructs or installs a
 # subscriber. The subscriber backends (`tracing-subscriber`, `tracing-forest`,

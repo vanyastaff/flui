@@ -5983,9 +5983,9 @@ that platform generates. A binding type holds the members of one class that need
 named `…Api<N>` above the floor (`VibratorApi26`, `VibratorApi33`): `jni` looks up every method of
 a binding when the binding is first used, so one binding holding a newer member would fail as a
 whole on an older device, where each type fails alone, with an error, as the hand-written
-call of its member did. `haptics::android`, `clipboard::android` and `preferences::android` call
-the SDK through them; the other Android files still write descriptors by hand
-([gaps](../../docs/gaps.md#jni-calls-are-hand-written-signature-strings)).
+call of its member did. `haptics::android`, `clipboard::android`, `preferences::android` and
+`display::android` call the SDK through them; the other Android files still write descriptors by
+hand ([gaps](../../docs/gaps.md#jni-calls-are-hand-written-signature-strings)).
 
 ### Android's Java side is `FluiActivity`, its queue and `FluiView`, in the APK
 

@@ -62,7 +62,7 @@ pub(crate) mod sample {
         const SINCE: u64 = 26;
     }
 
-    /// `Display.getHighestHdrSdrRatio` (API 35): how far above SDR white the
+    /// `Display.getHighestHdrSdrRatio` (API 36): how far above SDR white the
     /// display can go, which `getHdrSdrRatio` reports only while HDR content
     /// is on screen.
     #[derive(Debug, Clone, Copy)]
@@ -70,7 +70,7 @@ pub(crate) mod sample {
 
     impl Gate for HighestHdrSdrRatio {
         type Version = AndroidApi;
-        const SINCE: u64 = 35;
+        const SINCE: u64 = 36;
     }
 
     /// What one `Display` reports of its colour.
@@ -80,7 +80,7 @@ pub(crate) mod sample {
         pub(crate) wide_gamut: bool,
         /// `Display.isHdr`.
         pub(crate) hdr: bool,
-        /// `Display.getHighestHdrSdrRatio`; `None` below API 35.
+        /// `Display.getHighestHdrSdrRatio`; `None` below API 36.
         pub(crate) highest_hdr_sdr_ratio: Option<f32>,
     }
 
@@ -89,7 +89,7 @@ pub(crate) mod sample {
     /// A display without a report answers why. A wide-gamut display shows
     /// Display P3, Android's wide colour space. An HDR display is high range;
     /// its headroom is the highest HDR/SDR ratio when that is a finite multiple
-    /// over white, and absent otherwise (below API 35, or a ratio that is not
+    /// over white, and absent otherwise (below API 36, or a ratio that is not
     /// one).
     pub(crate) fn display_color(
         report: Result<ColorReport, CapabilityAbsence>,
@@ -411,7 +411,8 @@ pub(crate) mod sample {
                 (25, false, false),
                 (26, true, false),
                 (34, true, false),
-                (35, true, true),
+                (35, true, false),
+                (36, true, true),
             ] {
                 let api = AndroidApi::from_level(level);
                 assert_eq!(
@@ -576,15 +577,19 @@ pub(crate) mod source {
     use android_activity::AndroidApp;
     use android_activity::ndk::native_window::NativeWindow;
     use flui_platform::{CapabilityAbsence, DisplayId, DisplayKey, DisplaySnapshot, FrameRateHint};
-    use jni::{
-        Env, JValue, jni_sig, jni_str,
-        objects::{JObject, JObjectArray, JString},
-    };
+    use jni::{Env, objects::JObject};
     use parking_lot::Mutex;
 
     use super::sample::{
         ColorReport, DisplayColorReport, FrameRateRequests, HighestHdrSdrRatio, RawDisplay, list,
         max_refresh_hz, requested_frame_rate,
+    };
+    use crate::android_sdk::android::app::Activity;
+    use crate::android_sdk::android::content::{Context, ContextApi30};
+    use crate::android_sdk::android::hardware::display::DisplayManager;
+    use crate::android_sdk::android::util::DisplayMetrics;
+    use crate::android_sdk::android::view::{
+        Display, DisplayApi26, DisplayApi36, WindowManager, WindowManagerApi31,
     };
     use crate::display::scale::ScaleStreaks;
     use crate::display::source::DisplaySource;
@@ -954,30 +959,13 @@ pub(crate) mod source {
         crate::owner::android::activity::with_activity(app, |env, activity| {
             env.with_local_frame(64, |env| -> jni::errors::Result<Sample> {
                 let activity_display_id = activity_display_id(env, activity, api)?;
-                let service = env
-                    .get_static_field(
-                        jni_str!("android/content/Context"),
-                        jni_str!("DISPLAY_SERVICE"),
-                        jni_sig!("Ljava/lang/String;"),
-                    )?
-                    .l()?;
+                let service = Context::DISPLAY_SERVICE(env)?;
                 let manager = env
-                    .call_method(
-                        activity,
-                        jni_str!("getSystemService"),
-                        jni_sig!("(Ljava/lang/String;)Ljava/lang/Object;"),
-                        &[JValue::Object(&service)],
-                    )?
-                    .l()?;
+                    .as_cast::<Context<'_>>(activity)?
+                    .get_system_service(env, &service)?;
                 let listed = env
-                    .call_method(
-                        &manager,
-                        jni_str!("getDisplays"),
-                        jni_sig!("()[Landroid/view/Display;"),
-                        &[],
-                    )?
-                    .l()?;
-                let listed = JObjectArray::<JObject<'_>>::cast_local(env, listed)?;
+                    .as_cast::<DisplayManager<'_>>(&manager)?
+                    .get_displays(env)?;
                 let count = listed.len(env)?;
                 let mut displays = Vec::with_capacity(count);
                 for index in 0..count {
@@ -991,20 +979,10 @@ pub(crate) mod source {
                 }
                 let cross_window_blur = if api.since::<BackgroundBlur>().is_some() {
                     let windows = env
-                        .call_method(
-                            activity,
-                            jni_str!("getWindowManager"),
-                            jni_sig!("()Landroid/view/WindowManager;"),
-                            &[],
-                        )?
-                        .l()?;
-                    env.call_method(
-                        &windows,
-                        jni_str!("isCrossWindowBlurEnabled"),
-                        jni_sig!("()Z"),
-                        &[],
-                    )?
-                    .z()?
+                        .as_cast::<Activity<'_>>(activity)?
+                        .get_window_manager(env)?;
+                    env.as_cast::<WindowManagerApi31<'_>>(&windows)?
+                        .is_cross_window_blur_enabled(env)?
                 } else {
                     false
                 };
@@ -1024,18 +1002,13 @@ pub(crate) mod source {
         api: AndroidApi,
     ) -> jni::errors::Result<i32> {
         if api.since::<ContextDisplay>().is_some() {
-            match env.call_method(
-                activity,
-                jni_str!("getDisplay"),
-                jni_sig!("()Landroid/view/Display;"),
-                &[],
-            ) {
+            let display = env
+                .as_cast::<ContextApi30<'_>>(activity)
+                .and_then(|context| context.get_display(env));
+            match display {
                 Ok(display) => {
-                    let display = display.l()?;
                     if !display.is_null() {
-                        return env
-                            .call_method(&display, jni_str!("getDisplayId"), jni_sig!("()I"), &[])?
-                            .i();
+                        return env.as_cast::<Display<'_>>(&display)?.get_display_id(env);
                     }
                 }
                 // A context that is not tied to a display refuses; use the window manager.
@@ -1043,105 +1016,52 @@ pub(crate) mod source {
             }
         }
         let windows = env
-            .call_method(
-                activity,
-                jni_str!("getWindowManager"),
-                jni_sig!("()Landroid/view/WindowManager;"),
-                &[],
-            )?
-            .l()?;
+            .as_cast::<Activity<'_>>(activity)?
+            .get_window_manager(env)?;
         let display = env
-            .call_method(
-                &windows,
-                jni_str!("getDefaultDisplay"),
-                jni_sig!("()Landroid/view/Display;"),
-                &[],
-            )?
-            .l()?;
-        env.call_method(&display, jni_str!("getDisplayId"), jni_sig!("()I"), &[])?
-            .i()
+            .as_cast::<WindowManager<'_>>(&windows)?
+            .get_default_display(env)?;
+        env.as_cast::<Display<'_>>(&display)?.get_display_id(env)
     }
 
     fn read_display(
         env: &mut Env<'_>,
-        display: &JObject<'_>,
+        object: &JObject<'_>,
         api: AndroidApi,
     ) -> jni::errors::Result<RawDisplay> {
-        let display_id = env
-            .call_method(display, jni_str!("getDisplayId"), jni_sig!("()I"), &[])?
-            .i()?;
-        let name = env
-            .call_method(
-                display,
-                jni_str!("getName"),
-                jni_sig!("()Ljava/lang/String;"),
-                &[],
-            )?
-            .l()?;
+        let display = env.as_cast::<Display<'_>>(object)?;
+        let display_id = display.get_display_id(env)?;
+        let name = display.get_name(env)?;
         let name = if name.is_null() {
             String::new()
         } else {
-            env.cast_local::<JString<'_>>(name)?.try_to_string(env)?
+            name.try_to_string(env)?
         };
 
-        let metrics = env.new_object(
-            jni_str!("android/util/DisplayMetrics"),
-            jni_sig!("()V"),
-            &[],
-        )?;
-        env.call_method(
-            display,
-            jni_str!("getRealMetrics"),
-            jni_sig!("(Landroid/util/DisplayMetrics;)V"),
-            &[JValue::Object(&metrics)],
-        )?;
-        let width = env
-            .get_field(&metrics, jni_str!("widthPixels"), jni_sig!("I"))?
-            .i()?;
-        let height = env
-            .get_field(&metrics, jni_str!("heightPixels"), jni_sig!("I"))?
-            .i()?;
-        let density_dpi = env
-            .get_field(&metrics, jni_str!("densityDpi"), jni_sig!("I"))?
-            .i()?;
+        let metrics = DisplayMetrics::new(env)?;
+        display.get_real_metrics(env, &metrics)?;
+        let width = metrics.width_pixels(env)?;
+        let height = metrics.height_pixels(env)?;
+        let density_dpi = metrics.density_dpi(env)?;
 
         // The rate of the mode the display runs now; `getRefreshRate` answers the
         // same on every system that has modes and stands in when the mode is absent.
-        let mode = env
-            .call_method(
-                display,
-                jni_str!("getMode"),
-                jni_sig!("()Landroid/view/Display$Mode;"),
-                &[],
-            )?
-            .l()?;
+        let mode = display.get_mode(env)?;
         let mut refresh_hz = if mode.is_null() {
             0.0
         } else {
-            env.call_method(&mode, jni_str!("getRefreshRate"), jni_sig!("()F"), &[])?
-                .f()?
+            mode.get_refresh_rate(env)?
         };
         if refresh_hz <= 0.0 {
-            refresh_hz = env
-                .call_method(display, jni_str!("getRefreshRate"), jni_sig!("()F"), &[])?
-                .f()?;
+            refresh_hz = display.get_refresh_rate(env)?;
         }
 
-        let modes = env
-            .call_method(
-                display,
-                jni_str!("getSupportedModes"),
-                jni_sig!("()[Landroid/view/Display$Mode;"),
-                &[],
-            )?
-            .l()?;
-        let modes = JObjectArray::<JObject<'_>>::cast_local(env, modes)?;
+        let modes = display.get_supported_modes(env)?;
         let mut rates = Vec::new();
         for index in 0..modes.len(env)? {
             let rate = env.with_local_frame(8, |env| -> jni::errors::Result<f32> {
                 let mode = modes.get_element(env, index)?;
-                env.call_method(&mode, jni_str!("getRefreshRate"), jni_sig!("()F"), &[])?
-                    .f()
+                mode.get_refresh_rate(env)
             })?;
             rates.push(rate);
         }
@@ -1154,11 +1074,10 @@ pub(crate) mod source {
             density_dpi,
             refresh_hz,
             max_refresh_hz: max_refresh_hz(rates),
-            color: read_color(env, display, api),
+            color: read_color(env, object, api),
         })
     }
 
-    /// What `display` reports of its colour, on the APIs that have each report.
     /// What `display` reports of its colour, on the APIs that have each report.
     ///
     /// A report that fails (an exception from the display, a JNI error) is
@@ -1185,21 +1104,13 @@ pub(crate) mod source {
         display: &JObject<'_>,
         api: AndroidApi,
     ) -> jni::errors::Result<ColorReport> {
-        let wide_gamut = env
-            .call_method(display, jni_str!("isWideColorGamut"), jni_sig!("()Z"), &[])?
-            .z()?;
-        let hdr = env
-            .call_method(display, jni_str!("isHdr"), jni_sig!("()Z"), &[])?
-            .z()?;
+        let colour = env.as_cast::<DisplayApi26<'_>>(display)?;
+        let wide_gamut = colour.is_wide_color_gamut(env)?;
+        let hdr = colour.is_hdr(env)?;
         let highest_hdr_sdr_ratio = if api.since::<HighestHdrSdrRatio>().is_some() {
             Some(
-                env.call_method(
-                    display,
-                    jni_str!("getHighestHdrSdrRatio"),
-                    jni_sig!("()F"),
-                    &[],
-                )?
-                .f()?,
+                env.as_cast::<DisplayApi36<'_>>(display)?
+                    .get_highest_hdr_sdr_ratio(env)?,
             )
         } else {
             None
