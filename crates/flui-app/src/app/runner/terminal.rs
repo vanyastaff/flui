@@ -52,7 +52,7 @@ pub(super) fn is_terminal() -> bool {
 
 /// Take the loop's terminal failure, to resume once the exit order ran.
 #[cfg_attr(
-    target_arch = "wasm32",
+    all(target_arch = "wasm32", not(test)),
     expect(
         dead_code,
         reason = "the web loop never returns, so no exit order runs after it"
@@ -66,13 +66,30 @@ pub(super) fn take_terminal() -> Option<Box<dyn Any + Send>> {
     })
 }
 
-/// Resume the panic a headless run held as its terminal failure. A test that
-/// calls `Platform::run` itself skips the runner's exit, which resumes it, so
-/// without this an assertion inside the application handler fails no test.
-#[cfg(all(test, not(target_arch = "wasm32")))]
-pub(super) fn resume_held_terminal() {
-    if let Some(payload) = take_terminal() {
-        std::panic::resume_unwind(payload);
+/// `Platform::run` for a test, which raises the panic the run held as its
+/// terminal failure once it returns. The runner's own exit resumes that
+/// panic; a test that calls `run` itself skips that exit, so without this an
+/// assertion inside the application handler fails no test.
+#[cfg(test)]
+pub(crate) trait RunRaising {
+    /// Runs `handler`, then resumes the panic the run held, if any.
+    fn run_raising(
+        self,
+        handler: std::rc::Rc<dyn flui_native::AppHandler>,
+    ) -> Result<(), flui_native::PlatformError>;
+}
+
+#[cfg(test)]
+impl<P: flui_native::Platform + ?Sized> RunRaising for Box<P> {
+    fn run_raising(
+        self,
+        handler: std::rc::Rc<dyn flui_native::AppHandler>,
+    ) -> Result<(), flui_native::PlatformError> {
+        let ended = self.run(handler);
+        if let Some(payload) = take_terminal() {
+            std::panic::resume_unwind(payload);
+        }
+        ended
     }
 }
 

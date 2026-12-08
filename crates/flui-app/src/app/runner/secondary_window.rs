@@ -1278,8 +1278,9 @@ fn warn_window_storage_dir(config: &AppConfig) {
 mod tests {
     use super::super::owner_dispatch::{RuntimeTask, dispatch_platform_ui_runtime};
     use super::*;
+    use crate::app::runner::RunRaising as _;
     use crate::app::runner::window_routes::OwnerOpenRouted as _;
-    use flui_native::Platform;
+
     use flui_native::testing::HeadlessPlatform;
     use flui_runtime::{owner::WindowObservation, ui_runtime::UiRuntime};
     use flui_testing::window_commands::AdmitAndApply as _;
@@ -1324,7 +1325,7 @@ mod tests {
     fn installation_case(case: InstallCase) {
         let _clear = super::super::host::OwnerHostClearGuard::arm();
         Box::new(HeadlessPlatform::new())
-            .run(crate::app::runner::app_handler(move |owner| {
+            .run_raising(crate::app::runner::app_handler(move |owner| {
                 let window = owner.open_routed(flui_platform::WindowOptions::default())
                     .expect("native window");
                 let flui_native::WindowOpen::Ready(window) = window else {
@@ -1505,7 +1506,6 @@ mod tests {
                 Ok(())
             }))
             .expect("headless run");
-        crate::app::runner::terminal::resume_held_terminal();
     }
 
     #[test]
@@ -1567,7 +1567,7 @@ mod tests {
         };
         let _clear = super::super::host::OwnerHostClearGuard::arm();
         Box::new(HeadlessPlatform::new())
-            .run(crate::app::runner::app_handler(|owner| {
+            .run_raising(crate::app::runner::app_handler(|owner| {
                 super::super::host::install_owner_platform(owner).expect("owner");
                 let closed = Arc::new(AtomicUsize::new(0));
                 let mut requests = Vec::new();
@@ -1642,7 +1642,6 @@ mod tests {
                 Ok(())
             }))
             .expect("headless run");
-        crate::app::runner::terminal::resume_held_terminal();
     }
 
     fn receipt_wake_failure_retries_the_accepted_installation_tail() {
@@ -1660,7 +1659,7 @@ mod tests {
         let calls = Rc::new(Cell::new(0));
         let called = Rc::clone(&calls);
         Box::new(platform)
-            .run(crate::app::runner::app_handler(move |owner| {
+            .run_raising(crate::app::runner::app_handler(move |owner| {
                 super::super::host::install_owner_platform(owner).expect("owner");
                 for first in [true, false] {
                     let window = with_owner_platform(|owner| {
@@ -1725,7 +1724,6 @@ mod tests {
                 Ok(())
             }))
             .expect("headless run");
-        crate::app::runner::terminal::resume_held_terminal();
         turns.drive();
         assert!(matches!(requests.borrow_mut()[0].try_result(), Some(Ok(_))));
         assert_eq!(calls.get(), 0, "failure defers new construction");
@@ -1757,7 +1755,7 @@ mod tests {
         ] {
             let _clear = super::super::host::OwnerHostClearGuard::arm();
             Box::new(HeadlessPlatform::new())
-                .run(crate::app::runner::app_handler(move |owner| {
+                .run_raising(crate::app::runner::app_handler(move |owner| {
                     super::super::host::install_owner_platform(owner).expect("owner");
                     let window = with_owner_platform(|owner| {
                         owner.open_routed(flui_platform::WindowOptions::default())
@@ -1840,7 +1838,6 @@ mod tests {
                     Ok(())
                 }))
                 .expect("headless run");
-            crate::app::runner::terminal::resume_held_terminal();
         }
     }
 
@@ -1848,7 +1845,7 @@ mod tests {
         for policy in [WindowPolicy::Isolated, WindowPolicy::Shared] {
             let _clear = super::super::host::OwnerHostClearGuard::arm();
             Box::new(HeadlessPlatform::new())
-                .run(crate::app::runner::app_handler(move |owner| {
+                .run_raising(crate::app::runner::app_handler(move |owner| {
                     super::super::host::install_owner_platform(owner).expect("owner");
                     let outer = super::super::owner_dispatch::install_platform_ui_runtime(
                         UiRuntime::for_test(),
@@ -1875,7 +1872,6 @@ mod tests {
                     Ok(())
                 }))
                 .expect("headless run");
-            crate::app::runner::terminal::resume_held_terminal();
         }
     }
 }

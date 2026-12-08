@@ -2,12 +2,12 @@
 //! later waits in the loop's queue, and quit cancels what is still in it.
 //!
 //! The headless host holds a panic inside the application handler as the
-//! run's terminal failure, and `resume_held_terminal` raises it once
+//! run's terminal failure, and `RunRaising::run_raising` raises it once
 //! `Platform::run` returns.
 
 use super::super::owner_dispatch::{RuntimeTask, dispatch_platform_ui_runtime};
 use super::*;
-use flui_native::Platform;
+use crate::app::runner::RunRaising as _;
 use flui_native::testing::{HeadlessDeferredWindowOpens, HeadlessPlatform};
 use flui_platform::{ApplyError, CommandRefusal, WindowCommand};
 use flui_runtime::{owner::RecoveryState, ui_runtime::UiRuntime};
@@ -20,12 +20,11 @@ fn deferred_owner() -> HeadlessDeferredWindowOpens {
     let platform = HeadlessPlatform::new();
     let deferred = platform.enable_deferred_window_open();
     Box::new(platform)
-        .run(crate::app::runner::app_handler(|owner| {
+        .run_raising(crate::app::runner::app_handler(|owner| {
             super::super::host::install_owner_platform(owner).expect("owner");
             Ok(())
         }))
         .expect("headless run");
-    crate::app::runner::terminal::resume_held_terminal();
     deferred
 }
 
@@ -335,12 +334,11 @@ fn an_open_whose_first_wake_fails_is_refused_and_leaves_the_queue_empty() {
     let _deferred = platform.enable_deferred_window_open();
     let turns = platform.owner_turns();
     Box::new(platform)
-        .run(crate::app::runner::app_handler(|owner| {
+        .run_raising(crate::app::runner::app_handler(|owner| {
             super::super::host::install_owner_platform(owner).expect("owner");
             Ok(())
         }))
         .expect("headless run");
-    crate::app::runner::terminal::resume_held_terminal();
     turns.fail_next_wake();
 
     let refused = open_secondary_window_impl(AppConfig::new(), WindowPolicy::Isolated);

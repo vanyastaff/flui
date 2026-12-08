@@ -3,6 +3,7 @@
 //! real owner turns. Declared in `owner_dispatch.rs` through `#[path]` because
 //! the host it exercises is private to the runner.
 
+use crate::app::runner::RunRaising as _;
 use crate::app::runner::window_routes::OwnerOpenRouted as _;
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -52,12 +53,11 @@ fn boot() -> Rig {
         .map(|display| display.id)
         .collect();
     Box::new(platform)
-        .run(crate::app::runner::app_handler(|owner| {
+        .run_raising(crate::app::runner::app_handler(|owner| {
             install_owner_platform(owner)?;
             Ok(())
         }))
         .expect("headless run");
-    crate::app::runner::terminal::resume_held_terminal();
     Rig {
         controls,
         turns,

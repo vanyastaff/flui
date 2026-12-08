@@ -1,6 +1,7 @@
 //! Private driver fault matrix. Scene assertions use the product pump/sink;
 //! the seam injects native prelude and capture destruction failures without GPU.
 
+use crate::app::runner::RunRaising as _;
 use crate::app::runner::window_routes::OwnerOpenRouted as _;
 use flui_testing::window_commands::AdmitAndApply as _;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -407,17 +408,14 @@ struct ReentrantCapture(Arc<AtomicUsize>);
 fn after_bootstrap(
     scenario: impl FnOnce(Rc<flui_native::OwnerPlatform>) -> Result<(), flui_native::BootstrapError>,
 ) {
-    use flui_native::Platform;
-
     let kept = Rc::new(std::cell::RefCell::new(None));
     let keep = Rc::clone(&kept);
     Box::new(flui_native::testing::HeadlessPlatform::new())
-        .run(crate::app::runner::app_handler(move |owner| {
+        .run_raising(crate::app::runner::app_handler(move |owner| {
             keep.replace(Some(owner));
             Ok(())
         }))
         .expect("headless run");
-    crate::app::runner::terminal::resume_held_terminal();
     let owner = Rc::new(kept.take().expect("the bootstrap kept the owner"));
     scenario(owner).expect("the scenario");
 }

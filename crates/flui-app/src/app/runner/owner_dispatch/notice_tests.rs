@@ -3,6 +3,7 @@
 //! the platform's own `simulate_*` entry points. Declared in `owner_dispatch.rs`
 //! through `#[path]` because the host it exercises is private to the runner.
 
+use crate::app::runner::RunRaising as _;
 use crate::app::runner::window_routes::OwnerOpenRouted as _;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -10,7 +11,6 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use flui_foundation::memory::{MemoryPressureLevel, ReclaimMemory};
-use flui_native::Platform as _;
 use flui_native::testing::{HeadlessHostEvents, HeadlessPlatform};
 use flui_platform::PlatformWindow;
 use flui_platform::{
@@ -36,12 +36,11 @@ fn boot() -> Rig {
     let platform = HeadlessPlatform::new();
     let events = platform.host_events();
     Box::new(platform)
-        .run(crate::app::runner::app_handler(|owner| {
+        .run_raising(crate::app::runner::app_handler(|owner| {
             install_owner_platform(owner)?;
             Ok(())
         }))
         .expect("headless run");
-    crate::app::runner::terminal::resume_held_terminal();
     Rig {
         events,
         _clear: clear,

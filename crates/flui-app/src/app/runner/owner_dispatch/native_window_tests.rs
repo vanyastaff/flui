@@ -4,6 +4,7 @@
 //! `owner_dispatch.rs` through `#[path]` because the host it exercises is
 //! private to the runner.
 
+use crate::app::runner::RunRaising as _;
 use std::rc::Rc;
 
 use flui_foundation::PresentationAddress;
@@ -31,12 +32,11 @@ fn is(window: &dyn HostWindow, host: &Rc<dyn HostWindow>) -> bool {
 fn with_window_reaches_the_host_window_of_its_presentation_and_no_other() {
     let _clear = OwnerHostClearGuard::arm();
     Box::new(HeadlessPlatform::new())
-        .run(crate::app::runner::app_handler(|owner| {
+        .run_raising(crate::app::runner::app_handler(|owner| {
             install_owner_platform(owner)?;
             Ok(())
         }))
         .expect("headless run");
-    crate::app::runner::terminal::resume_held_terminal();
     let host =
         with_owner_platform(|owner| owner.open_routed(flui_platform::WindowOptions::default()))
             .expect("an installed owner")
@@ -125,12 +125,11 @@ fn acquire_native_window(dispatcher: PresentationDispatcher) -> crate::native::N
 fn each_presentations_native_window_reaches_its_own_window() {
     let _clear = OwnerHostClearGuard::arm();
     Box::new(HeadlessPlatform::new())
-        .run(crate::app::runner::app_handler(|owner| {
+        .run_raising(crate::app::runner::app_handler(|owner| {
             install_owner_platform(owner)?;
             Ok(())
         }))
         .expect("headless run");
-    crate::app::runner::terminal::resume_held_terminal();
     let open = || {
         let host =
             with_owner_platform(|owner| owner.open_routed(flui_platform::WindowOptions::default()))

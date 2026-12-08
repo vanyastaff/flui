@@ -1501,6 +1501,7 @@ impl MainController {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::runner::RunRaising as _;
 
     use std::sync::atomic::AtomicUsize;
 
@@ -1554,7 +1555,7 @@ mod tests {
         let saved = Rc::new(RefCell::new(None));
         let output = Rc::clone(&saved);
         Box::new(platform)
-            .run(crate::app::runner::app_handler(move |owner| {
+            .run_raising(crate::app::runner::app_handler(move |owner| {
                 let handle = install_test_controller(
                     owner,
                     Box::new(move |_, _, _, _| {
@@ -1609,7 +1610,7 @@ mod tests {
             let _owner = OwnerHostClearGuard::arm();
             let _cleanup = LoopTeardown::default();
             Box::new(HeadlessPlatform::new())
-                .run(crate::app::runner::app_handler(move |owner| {
+                .run_raising(crate::app::runner::app_handler(move |owner| {
                     let handle = install_test_controller(
                         owner,
                         Box::new(move |_, window, host, _| {
@@ -1712,7 +1713,7 @@ mod tests {
             let leased = Rc::new(Cell::new(None));
             let leased_in_run = Rc::clone(&leased);
             Box::new(HeadlessPlatform::new())
-                .run(crate::app::runner::app_handler(move |owner| {
+                .run_raising(crate::app::runner::app_handler(move |owner| {
                     let _handle = install_test_controller(
                         owner,
                         Box::new(move |_, window, host, _| {
@@ -1948,7 +1949,7 @@ mod tests {
         let _owner = OwnerHostClearGuard::arm();
         let _cleanup = LoopTeardown::default();
         Box::new(HeadlessPlatform::new())
-            .run(crate::app::runner::app_handler(move |owner| {
+            .run_raising(crate::app::runner::app_handler(move |owner| {
                 let calls = Rc::new(Cell::new(0));
                 let called = Rc::clone(&calls);
                 let handle = install_test_controller(
