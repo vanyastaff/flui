@@ -201,7 +201,7 @@ impl Shared {
     /// Wait until the generation differs from `since` or `LONG_POLL` passes.
     fn wait_past(&self, since: Option<u64>) -> u64 {
         let mut guard = self.lock.lock();
-        let deadline = std::time::Instant::now() + LONG_POLL;
+        let deadline = Instant::now() + LONG_POLL;
         loop {
             let now = self.generation.load(Ordering::SeqCst);
             if since != Some(now) || self.stop.load(Ordering::SeqCst) {
