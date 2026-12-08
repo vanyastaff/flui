@@ -93,6 +93,7 @@ fn every_backend_states_its_availability() {
         (
             "wayland with tablet and gestures",
             table::wayland(table::WaylandInputGlobals {
+                data_device: true,
                 tablet: true,
                 pointer_gestures: true,
                 pointer_gesture_hold: true,
@@ -100,9 +101,9 @@ fn every_backend_states_its_availability() {
             [Native, Native, Native, Unavailable, Native],
         ),
         (
-            "wayland with neither",
+            "wayland with no global but the seat",
             table::wayland(table::WaylandInputGlobals::default()),
-            [Unavailable, Native, Unavailable, Unavailable, Native],
+            [Unavailable, Native, Unavailable, Unavailable, Unavailable],
         ),
     ];
     for (backend, capabilities, expected) in rows {
@@ -136,6 +137,7 @@ fn every_backend_says_whether_a_touchpad_hold_and_swipe_reach_it() {
     use Availability::{Native, Unavailable};
     let wayland = |pointer_gestures, pointer_gesture_hold| {
         table::wayland(WaylandInputGlobals {
+            data_device: false,
             tablet: false,
             pointer_gestures,
             pointer_gesture_hold,

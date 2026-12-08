@@ -127,6 +127,9 @@ pub const fn web(gesture_events: bool) -> InputCapabilities {
 /// The protocols beside `wl_seat` a Wayland compositor offers for input.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub struct WaylandInputGlobals {
+    /// `wl_data_device_manager` at version 3, whose sources hear the drop and
+    /// the finish: a window starts drag sessions.
+    pub data_device: bool,
     /// `zwp_tablet_manager_v2`: pens and other tablet tools.
     pub tablet: bool,
     /// `zwp_pointer_gestures_v1`: a touchpad's pinch and swipe.
@@ -143,8 +146,8 @@ pub struct WaylandInputGlobals {
 /// `pointer-gestures`, its hold through that protocol's version 3, where the
 /// compositor has them (a compositor keeps the swipes it binds to its own
 /// gestures). No system gesture can
-/// be excluded. Every window starts OS drag sessions through `wl_data_device`
-/// (`start_drag`). A window
+/// be excluded. A window starts OS drag sessions through `wl_data_device`
+/// (`start_drag`) where the compositor offers its manager at version 3. A window
 /// whose application draws the title bar keeps the margins of its own frame,
 /// and the compositor moves and resizes it from its regions
 /// (`xdg_toplevel.move` and `resize`, ADR-0286 §11); no compositor draws
@@ -153,9 +156,11 @@ pub struct WaylandInputGlobals {
 pub const fn wayland(globals: WaylandInputGlobals) -> InputCapabilities {
     let mut builder = InputCapabilities::builder()
         .precise_scroll(Native)
-        .outgoing_drag(Native)
         .window_move(Native)
         .window_resize(Native);
+    if globals.data_device {
+        builder = builder.outgoing_drag(Native);
+    }
     if globals.tablet {
         builder = builder.pen(Native);
     }
