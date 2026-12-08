@@ -47,7 +47,6 @@ use flui_platform::{
 /// A drag the OS cannot take: the window has no drag source.
 const NO_OS_DRAG: DragError =
     DragError::Unsupported(Unsupported::new(UnsupportedReason::NotOnThisPlatform));
-use parking_lot::Mutex;
 
 const COPY: TransferActions = TransferActions::COPY;
 const MOVE: TransferActions = TransferActions::MOVE;
@@ -80,13 +79,13 @@ fn logged(log: &Log) -> Vec<String> {
 /// What the OS side saw of the transport.
 #[derive(Default)]
 struct RecordingSource {
-    feedback: Mutex<Vec<(DataTransferId, DropFeedback)>>,
-    concluded: Mutex<Vec<DataTransferId>>,
+    feedback: RefCell<Vec<(DataTransferId, DropFeedback)>>,
+    concluded: RefCell<Vec<DataTransferId>>,
     /// Concluding a drop panics, as a failing backend would.
     fail_conclude: std::sync::atomic::AtomicBool,
     /// The next drop feedback panics after it is recorded, as a failing backend would.
     fail_feedback: std::sync::atomic::AtomicBool,
-    requests: Mutex<Vec<(DataTransferId, RepresentationIndex, TransferCompleter)>>,
+    requests: RefCell<Vec<(DataTransferId, RepresentationIndex, TransferCompleter)>>,
 }
 
 impl DragTransport for RecordingSource {
@@ -97,12 +96,14 @@ impl DragTransport for RecordingSource {
         _limits: TransferLimits,
     ) -> TransferRequest {
         let (request, completer) = TransferRequest::pending();
-        self.requests.lock().push((id, representation, completer));
+        self.requests
+            .borrow_mut()
+            .push((id, representation, completer));
         request
     }
 
     fn update_drop_feedback(&self, id: DataTransferId, feedback: DropFeedback) {
-        self.feedback.lock().push((id, feedback));
+        self.feedback.borrow_mut().push((id, feedback));
         assert!(
             !self
                 .fail_feedback
@@ -112,7 +113,7 @@ impl DragTransport for RecordingSource {
     }
 
     fn conclude_drop(&self, id: DataTransferId) {
-        self.concluded.lock().push(id);
+        self.concluded.borrow_mut().push(id);
         assert!(
             !self.fail_conclude.load(std::sync::atomic::Ordering::SeqCst),
             "conclude failure"
@@ -1086,7 +1087,7 @@ fn drag_between_presentations_of_one_runtime_redeems_the_value() {
              touch-sized targets"
         );
         assert_eq!(
-            *f.source.feedback.lock(),
+            *f.source.feedback.borrow_mut(),
             [(id, DropFeedback { accept: Some(MOVE) })],
             "the answer reaches the OS as drop feedback"
         );
@@ -1105,7 +1106,7 @@ fn drag_between_presentations_of_one_runtime_redeems_the_value() {
         );
         assert!(logged(&f.log).contains(&"S:dropped MOVE".to_owned()));
         assert_eq!(
-            *f.source.concluded.lock(),
+            *f.source.concluded.borrow_mut(),
             [id],
             "the OS is told the target is done"
         );
@@ -1168,7 +1169,7 @@ fn a_drop_is_concluded_once_its_requests_resolve() {
             "another application's drag names no pointer"
         );
         assert!(
-            f.source.concluded.lock().is_empty(),
+            f.source.concluded.borrow_mut().is_empty(),
             "the fetch made on entry is outstanding"
         );
         assert_eq!(
@@ -1177,7 +1178,7 @@ fn a_drop_is_concluded_once_its_requests_resolve() {
             "nothing to do until it resolves"
         );
         f.owner.tick(EventTime::from_nanos(1));
-        assert!(f.source.concluded.lock().is_empty());
+        assert!(f.source.concluded.borrow_mut().is_empty());
 
         drop(
             target
@@ -1193,7 +1194,7 @@ fn a_drop_is_concluded_once_its_requests_resolve() {
         );
         f.owner.tick(EventTime::from_nanos(2));
         assert_eq!(
-            *f.source.concluded.lock(),
+            *f.source.concluded.borrow_mut(),
             [id],
             "the OS hears the target is done"
         );
@@ -1349,12 +1350,12 @@ fn closing_the_window_that_took_a_drop_waits_for_its_fetch() {
             },
         );
         assert!(
-            f.source.concluded.lock().is_empty(),
+            f.source.concluded.borrow_mut().is_empty(),
             "a fetch is outstanding"
         );
         f.owner.detach_presentation(f.presentation);
         assert!(
-            f.source.concluded.lock().is_empty(),
+            f.source.concluded.borrow_mut().is_empty(),
             "the fetch its window made is still outstanding"
         );
         drop(
@@ -1366,12 +1367,12 @@ fn closing_the_window_that_took_a_drop_waits_for_its_fetch() {
         );
         f.owner.tick(EventTime::from_nanos(1));
         assert_eq!(
-            *f.source.concluded.lock(),
+            *f.source.concluded.borrow_mut(),
             [id],
             "concluded once it resolves"
         );
         f.owner.tick(EventTime::from_nanos(2));
-        assert_eq!(*f.source.concluded.lock(), [id], "concluded once");
+        assert_eq!(*f.source.concluded.borrow_mut(), [id], "concluded once");
     });
 }
 
@@ -1453,7 +1454,7 @@ fn value_is_redeemed_only_in_source_runtime() {
         let (asked, index, completer) = b
             .source
             .requests
-            .lock()
+            .borrow_mut()
             .pop()
             .expect("the text was requested");
         assert_eq!((asked, index), (id, RepresentationIndex(0)));
@@ -1538,9 +1539,13 @@ fn a_panicking_hover_before_an_os_drop_still_concludes_it() {
             "the receiver entered by the drop's move hears its end: {:?}",
             logged(&f.log)
         );
-        assert_eq!(*f.source.concluded.lock(), [id], "the offer is concluded");
         assert_eq!(
-            f.source.feedback.lock().last(),
+            *f.source.concluded.borrow_mut(),
+            [id],
+            "the offer is concluded"
+        );
+        assert_eq!(
+            f.source.feedback.borrow_mut().last(),
             Some(&(id, DropFeedback { accept: None })),
             "the OS hears that nothing accepts the failed hover"
         );
@@ -1857,7 +1862,7 @@ fn a_receiver_removed_mid_hover_leaves_once_and_takes_no_drop() {
             .expect("registered");
         f.owner.tick(time_at(200));
         assert_eq!(
-            f.source.feedback.lock().last(),
+            f.source.feedback.borrow_mut().last(),
             Some(&(id, DropFeedback { accept: None })),
             "the OS hears that nothing accepts"
         );
@@ -1871,7 +1876,7 @@ fn a_receiver_removed_mid_hover_leaves_once_and_takes_no_drop() {
         );
         assert_eq!(count(&f.log, "H:dropped COPY"), 0, "{:?}", logged(&f.log));
         assert_eq!(count(&f.log, "H:left"), 1);
-        assert_eq!(*f.source.concluded.lock(), [id]);
+        assert_eq!(*f.source.concluded.borrow_mut(), [id]);
 
         // Gone between the last move and the drop, with no turn between them.
         let late = f.unregistered("K", Some(COPY), None);
@@ -1915,7 +1920,7 @@ fn a_receiver_removed_mid_hover_leaves_once_and_takes_no_drop() {
             },
         );
         assert_eq!(
-            f.source.feedback.lock().last(),
+            f.source.feedback.borrow_mut().last(),
             Some(&(id, DropFeedback { accept: Some(COPY) }))
         );
         f.dispatch
@@ -1923,7 +1928,7 @@ fn a_receiver_removed_mid_hover_leaves_once_and_takes_no_drop() {
             .expect("registered");
         f.owner.withdraw_unregistered_answers();
         assert_eq!(
-            f.source.feedback.lock().last(),
+            f.source.feedback.borrow_mut().last(),
             Some(&(id, DropFeedback { accept: None })),
             "the OS hears that nothing accepts as soon as the build ends"
         );
@@ -1968,7 +1973,7 @@ fn a_withdrawal_that_fails_still_withdraws_the_other_answers() {
             flui_foundation::panic::payload_text(failure.as_ref()),
             Some("feedback failure")
         );
-        let feedback = f.source.feedback.lock().clone();
+        let feedback = f.source.feedback.borrow_mut().clone();
         for id in &ids {
             assert_eq!(
                 feedback.iter().rev().find(|(answered, _)| answered == id),
@@ -1980,7 +1985,7 @@ fn a_withdrawal_that_fails_still_withdraws_the_other_answers() {
         let withdrawals = |id: DataTransferId| {
             f.source
                 .feedback
-                .lock()
+                .borrow_mut()
                 .iter()
                 .filter(|(answered, feedback)| *answered == id && feedback.accept.is_none())
                 .count()
@@ -2017,7 +2022,7 @@ fn a_withdrawal_that_fails_in_a_tick_is_told_again() {
         let withdrawals = || {
             f.source
                 .feedback
-                .lock()
+                .borrow_mut()
                 .iter()
                 .filter(|(answered, feedback)| *answered == id && feedback.accept.is_none())
                 .count()
@@ -2074,7 +2079,7 @@ fn a_move_the_os_never_heard_keeps_the_withdrawal_owed() {
         let withdrawals = || {
             f.source
                 .feedback
-                .lock()
+                .borrow_mut()
                 .iter()
                 .filter(|(answered, feedback)| *answered == id && feedback.accept.is_none())
                 .count()
@@ -2232,7 +2237,7 @@ fn a_repeated_offer_keeps_one_hover_and_concurrent_offers_stay_apart() {
             );
         }
         assert_eq!(
-            f.source.feedback.lock().last(),
+            f.source.feedback.borrow_mut().last(),
             Some(&(id, DropFeedback { accept: None })),
             "a copy-only receiver accepts nothing once the OS allows only a move"
         );
@@ -2712,7 +2717,11 @@ fn a_drop_whose_receiver_and_conclusion_fail_reports_the_receiver() {
             flui_foundation::panic::payload_text(failure.as_ref()),
             Some("drop failure")
         );
-        assert_eq!(*f.source.concluded.lock(), [id], "the OS was still told");
+        assert_eq!(
+            *f.source.concluded.borrow_mut(),
+            [id],
+            "the OS was still told"
+        );
     });
 }
 
@@ -2766,7 +2775,7 @@ fn a_drop_waits_for_a_fetch_made_over_another_window() {
         let (id, fetch) = dropped_while_fetching_elsewhere(f);
         drop(fetch);
         f.owner.tick(time_at(0));
-        assert_eq!(*f.source.concluded.lock(), [id]);
+        assert_eq!(*f.source.concluded.borrow_mut(), [id]);
         assert_eq!(
             count(&f.log, "B:left"),
             1,
@@ -2782,12 +2791,12 @@ fn closing_the_dropped_window_waits_for_a_fetch_made_over_another() {
         let (id, fetch) = dropped_while_fetching_elsewhere(f);
         f.owner.detach_presentation(f.presentation);
         assert!(
-            f.source.concluded.lock().is_empty(),
+            f.source.concluded.borrow_mut().is_empty(),
             "the fetch over the other window is outstanding"
         );
         drop(fetch);
         f.owner.tick(time_at(0));
-        assert_eq!(*f.source.concluded.lock(), [id]);
+        assert_eq!(*f.source.concluded.borrow_mut(), [id]);
     });
 }
 
@@ -2823,7 +2832,7 @@ fn another_windows_hover_keeps_the_answer_standing() {
         f.owner.tick(time_at(0));
         assert_eq!(count(&f.log, "B:left"), 1, "{:?}", logged(&f.log));
         assert_eq!(
-            f.source.feedback.lock().last(),
+            f.source.feedback.borrow_mut().last(),
             Some(&(id, DropFeedback { accept: Some(COPY) })),
             "the window under the pointer still accepts"
         );
@@ -2846,12 +2855,12 @@ fn a_fetch_from_a_hover_that_left_holds_the_drop_open() {
             },
         );
         assert!(
-            f.source.concluded.lock().is_empty(),
+            f.source.concluded.borrow_mut().is_empty(),
             "the fetch made over the window the pointer left is outstanding"
         );
         drop(fetch);
         f.owner.tick(time_at(0));
-        assert_eq!(*f.source.concluded.lock(), [id]);
+        assert_eq!(*f.source.concluded.borrow_mut(), [id]);
     });
 }
 
@@ -2879,12 +2888,12 @@ fn an_offer_outlives_its_last_hover_while_a_fetch_is_in_flight() {
             },
         );
         assert!(
-            f.source.concluded.lock().is_empty(),
+            f.source.concluded.borrow_mut().is_empty(),
             "the fetch made before the offer left is outstanding"
         );
         drop(fetch);
         f.owner.tick(time_at(0));
-        assert_eq!(*f.source.concluded.lock(), [id]);
+        assert_eq!(*f.source.concluded.borrow_mut(), [id]);
     });
 }
 
@@ -2947,7 +2956,7 @@ fn the_last_fetch_resolved_off_thread_wakes_the_owner() {
         let (_, index, completer) = f
             .source
             .requests
-            .lock()
+            .borrow_mut()
             .pop()
             .expect("the receiver's request reached the source");
         assert_eq!(index, RepresentationIndex(0));
@@ -2977,7 +2986,7 @@ fn the_last_fetch_resolved_off_thread_wakes_the_owner() {
         );
         assert_eq!(f.owner.next_deadline(), Some(EventTime::from_nanos(0)));
         f.owner.tick(time_at(0));
-        assert_eq!(*f.source.concluded.lock(), [id]);
+        assert_eq!(*f.source.concluded.borrow_mut(), [id]);
     });
 }
 
@@ -2992,7 +3001,7 @@ fn the_last_fetch_dropped_off_thread_wakes_the_owner() {
 
         assert_eq!(f.wakes.load(Ordering::SeqCst), 1);
         f.owner.tick(time_at(0));
-        assert_eq!(*f.source.concluded.lock(), [id]);
+        assert_eq!(*f.source.concluded.borrow_mut(), [id]);
     });
 }
 
@@ -3044,7 +3053,7 @@ fn dropped_while_fetching_elsewhere(f: &Fixture) -> (DataTransferId, DragFetch) 
         },
     );
     assert!(
-        f.source.concluded.lock().is_empty(),
+        f.source.concluded.borrow_mut().is_empty(),
         "the fetch over the other window is outstanding"
     );
     (id, fetch)
@@ -3227,7 +3236,7 @@ fn fetched_from_the_os(max_bytes: u64) -> Result<TransferPayload, TransferError>
         let (_, _, completer) = f
             .source
             .requests
-            .lock()
+            .borrow_mut()
             .pop()
             .expect("the request reached the OS side");
         completer.complete(Ok(TransferPayload::Text("hello".into())));
