@@ -1,9 +1,8 @@
 //! The last user input the seats reported, which an activation token names.
 
-use std::sync::Arc;
-use std::thread::ThreadId;
+use std::cell::RefCell;
+use std::rc::Rc;
 
-use flui_foundation::sync::CrossThreadMutex as Mutex;
 use wayland_client::protocol::wl_seat::WlSeat;
 use wayland_client::protocol::wl_surface::WlSurface;
 
@@ -12,7 +11,7 @@ use crate::owner::linux::wayland::user_input::{Inputs, UserInput};
 /// A user input on this connection, as an activation token names it.
 pub(crate) type SeatInput = UserInput<WlSeat, WlSurface>;
 
-/// The last user input the seats reported, on the owner thread: the seats'
+/// The last user input the seats reported, owner-local: the seats'
 /// input records it as its events come, and a window names it on the
 /// activation token it asks for. Nothing recorded, a token names no input
 /// and asks the compositor for the user's attention instead of the focus.
@@ -20,21 +19,15 @@ pub(crate) type SeatInput = UserInput<WlSeat, WlSurface>;
 /// Beside it, the press that began each seat's pointer grab while a button
 /// is held: a drag starts only under the serial of the grab its origin
 /// surface holds. See [`Inputs`].
-#[derive(Clone)]
-pub(crate) struct LastInput(Arc<(ThreadId, Mutex<Inputs<WlSeat, WlSurface>>)>);
-
-impl Default for LastInput {
-    fn default() -> Self {
-        Self(Arc::new((
-            std::thread::current().id(),
-            Mutex::new(Inputs::default()),
-        )))
-    }
-}
+///
+/// Each method borrows the cell for its own body and calls nothing it does
+/// not own while it is borrowed.
+#[derive(Clone, Default)]
+pub(crate) struct LastInput(Rc<RefCell<Inputs<WlSeat, WlSurface>>>);
 
 impl LastInput {
-    fn with<R>(&self, f: impl FnOnce(&mut Inputs<WlSeat, WlSurface>) -> R) -> Option<R> {
-        (std::thread::current().id() == self.0.0).then(|| f(&mut self.0.1.lock()))
+    fn with<R>(&self, f: impl FnOnce(&mut Inputs<WlSeat, WlSurface>) -> R) -> R {
+        f(&mut self.0.borrow_mut())
     }
 
     /// The seats report `input`, which is now the last: a key, a button
@@ -43,16 +36,15 @@ impl LastInput {
         self.with(|inputs| inputs.record(input));
     }
 
-    /// The last input; `None` before any, or off the owner thread.
+    /// The last input; `None` before any.
     pub(crate) fn latest(&self) -> Option<SeatInput> {
-        self.with(|inputs| inputs.latest().cloned()).flatten()
+        self.with(|inputs| inputs.latest().cloned())
     }
 
     /// The last input a selection is set under. See
     /// [`Inputs::latest_in_focus`].
     pub(crate) fn latest_in_focus(&self) -> Option<SeatInput> {
         self.with(|inputs| inputs.latest_in_focus().cloned())
-            .flatten()
     }
 
     /// `surface`'s window closed. See [`Inputs::surface_gone`].
@@ -84,11 +76,9 @@ impl LastInput {
     }
 
     /// Whether the watched grab of `seat`'s press `serial` ended: its
-    /// last button went up over its surface, or its seat went; `false`
-    /// off the owner thread.
+    /// last button went up over its surface, or its seat went.
     pub(crate) fn watched_ended(&self, seat: &WlSeat, serial: u32) -> bool {
         self.with(|inputs| inputs.watched_ended(seat, serial))
-            .unwrap_or(false)
     }
 
     /// `seat`'s pointer left its surface, or went, which ends any grab
@@ -109,9 +99,8 @@ impl LastInput {
     }
 
     /// The press that began a grab `surface` holds now; `None` when no
-    /// button is held there, or off the owner thread.
+    /// button is held there.
     pub(crate) fn grab_on(&self, surface: &WlSurface) -> Option<SeatInput> {
         self.with(|inputs| inputs.grab_on(surface).cloned())
-            .flatten()
     }
 }

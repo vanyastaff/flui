@@ -110,6 +110,8 @@ pub(crate) struct SeatClipboard {
     shared: Arc<Shared>,
     /// The primary selection, beside the clipboard on devices of its own.
     primary: RefCell<primary::Primary>,
+    /// The last user input, whose seat and serial a write is set under.
+    last_input: LastInput,
 }
 
 /// What the clipboard holds, reached on the owner thread.
@@ -117,8 +119,6 @@ struct Shared {
     state: Mutex<State>,
     /// The seats' data devices, the loop's.
     devices: DataDevices,
-    /// The last user input, whose seat and serial a write is set under.
-    last_input: LastInput,
     /// The `send`s being answered now.
     writers: pipe::Writers,
 }
@@ -283,7 +283,6 @@ impl SeatClipboard {
         let shared = Arc::new(Shared {
             state: Mutex::default(),
             devices: devices.clone(),
-            last_input,
             writers: pipe::Writers::new(MAX_WRITERS),
         });
         let listener: Weak<Shared> = Arc::downgrade(&shared);
@@ -291,6 +290,7 @@ impl SeatClipboard {
         Self {
             shared,
             primary: RefCell::default(),
+            last_input,
         }
     }
 }
@@ -338,7 +338,7 @@ impl WaylandClipboard for SeatClipboard {
 
     #[cfg(any(test, feature = "testing"))]
     fn selection_offers_hint(&self) -> Option<bool> {
-        let seat = self.shared.last_input.latest()?.seat;
+        let seat = self.last_input.latest()?.seat;
         let offer = self.shared.devices.selection_of(&seat)?;
         offer
             .data::<OfferData>()?
@@ -386,7 +386,7 @@ enum Read {
 
 impl NativeClipboard for SeatClipboard {
     fn read_text(&self, answer: Resolver<ClipboardRead>) {
-        let last_seat = self.shared.last_input.latest().map(|input| input.seat);
+        let last_seat = self.last_input.latest().map(|input| input.seat);
         // The seat read: the last input's, or else the first holding a
         // selection.
         let selection = self.shared.devices.selection(last_seat.as_ref());
@@ -487,7 +487,7 @@ impl NativeClipboard for SeatClipboard {
         let concealed = write.is_concealed();
         let entry = write.entry();
         let text: Arc<str> = write.into_text().into();
-        let last = self.shared.last_input.latest_in_focus();
+        let last = self.last_input.latest_in_focus();
         let (previous, written): (Vec<Owned>, Result<(), ClipboardError>) = {
             let mut state = self.shared.state.lock();
             if state.released {

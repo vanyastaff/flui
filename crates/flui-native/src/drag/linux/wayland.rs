@@ -333,8 +333,6 @@ struct Shared {
     wires: Mutex<VecDeque<(WlSeat, DragWire)>>,
     /// The seats' data devices, which start a session's drag.
     devices: DataDevices,
-    /// The seats' pointer grabs, which a session starts under.
-    last_input: LastInput,
     /// What a session's data source recorded, delivered on the loop's turn.
     source_wires: Mutex<
         VecDeque<(
@@ -352,6 +350,8 @@ pub(crate) struct SeatDrag {
     shared: Arc<Shared>,
     deliveries: RefCell<FxHashMap<WindowId, Rc<WindowDelivery>>>,
     session: RefCell<Option<source::Session>>,
+    /// The seats' pointer grabs, which a session starts under.
+    last_input: LastInput,
 }
 
 impl std::fmt::Debug for SeatDrag {
@@ -449,7 +449,6 @@ impl SeatDrag {
             state: Mutex::new(State::default()),
             wires: Mutex::default(),
             devices: devices.clone(),
-            last_input,
             source_wires: Mutex::default(),
             writers: pipe::Writers::new(source::MAX_WRITERS),
         });
@@ -459,6 +458,7 @@ impl SeatDrag {
             shared,
             deliveries: RefCell::default(),
             session: RefCell::new(None),
+            last_input,
         })
     }
 

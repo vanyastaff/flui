@@ -101,11 +101,7 @@ impl SeatDrag {
                 .map(|(_, surface)| surface.clone())
         }
         .ok_or_else(refused)?;
-        let grab = self
-            .shared
-            .last_input
-            .grab_on(&surface)
-            .ok_or_else(refused)?;
+        let grab = self.last_input.grab_on(&surface).ok_or_else(refused)?;
         let data = SourceData {
             shared: std::sync::Arc::downgrade(&self.shared),
         };
@@ -153,7 +149,7 @@ impl SeatDrag {
             action: TransferActions::empty(),
             grab: (grab.seat.clone(), grab.serial),
         };
-        self.shared.last_input.watch(grab.seat.clone(), grab.serial);
+        self.last_input.watch(grab.seat.clone(), grab.serial);
         *self.session.borrow_mut() = Some(session);
         Ok(())
     }
@@ -174,7 +170,7 @@ impl SeatDrag {
             let session = self.session.borrow();
             session.as_ref().is_some_and(|session| {
                 let (seat, serial) = &session.grab;
-                self.shared.last_input.watched_ended(seat, *serial)
+                self.last_input.watched_ended(seat, *serial)
             })
         };
         if ignored {

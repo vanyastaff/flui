@@ -1137,8 +1137,7 @@ mod tests {
         ));
     }
 
-    /// The last input recorded is the one an activation token names,
-    /// on the owner thread only: another thread reads none.
+    /// The last input recorded is the one an activation token names.
     #[test]
     fn the_last_input_is_the_one_recorded_last() {
         let (ours, _theirs) = std::os::unix::net::UnixStream::pair().expect("a socket pair");
@@ -1157,10 +1156,6 @@ mod tests {
         last.record(input(7));
         last.record(input(42));
         assert_eq!(last.latest().map(|input| input.serial), Some(42));
-        let off_owner = std::thread::spawn(move || last.latest().map(|input| input.serial))
-            .join()
-            .expect("the other thread");
-        assert_eq!(off_owner, None, "off the owner thread");
     }
 
     /// A grab is the first press a seat's pointer holds, kept until its
