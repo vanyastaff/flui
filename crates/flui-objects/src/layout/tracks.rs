@@ -1,13 +1,15 @@
-//! Track sizing: how the extents of a row of tracks (a table's columns) are decided from
-//! [`TrackSize`]s, the room the parent offers and the intrinsic sizes of each track's content.
+//! Track sizing: how the extents of a row of tracks (a table's columns, a grid's columns or
+//! rows) are decided from [`TrackSize`]s, the room the parent offers, the gap between tracks and
+//! the intrinsic sizes of each track's content.
 //!
-//! [`resolve`] runs in three passes. The first asks each track for its ideal extent (the
-//! content's maximum intrinsic extent for a content track), its floor (the minimum intrinsic
-//! extent) and its flex factor. The second grows the flexible tracks to fill the target extent
-//! (the maximum when it is finite, else the minimum), or, when no track flexes, grows every
-//! track by the same amount up to the minimum. The third shrinks the tracks that exceed the
-//! maximum in two rounds: the flexible tracks in proportion to their flex down to their floors,
-//! then every track still above its floor by an equal amount.
+//! [`resolve`] takes the gaps out of the room first, then runs in three passes. The first asks
+//! each track for its ideal extent (the content's maximum intrinsic extent for a content track),
+//! its floor (the minimum intrinsic extent) and its flex factor. The second grows the flexible
+//! tracks to fill the target extent (the maximum when it is finite, else the minimum), or, when
+//! no track flexes, grows every track by the same amount up to the minimum. The third shrinks
+//! the tracks that exceed the maximum in two rounds: the flexible tracks in proportion to their
+//! flex down to their floors, then every track still above its floor by an equal amount. A
+//! table has no gap and passes zero.
 //!
 //! - **`Fraction` clamps to `0.0..=1.0`**, as its doc says: a fraction above one would make a
 //!   track wider than its container. Against an unbounded maximum a fraction resolves to zero.
@@ -91,7 +93,7 @@ impl TrackSize {
     /// Only `Intrinsic` asks for the content, through `query(track,
     /// query_kind)`; the other leaves are a pure function of `available`.
     /// Recursion depth equals the nesting depth of the combinators.
-    fn extent(
+    pub(crate) fn extent(
         &self,
         track: usize,
         available: f64,
@@ -122,6 +124,27 @@ impl TrackSize {
                 (ea.min(eb), combine_flex(fa, fb, f64::min))
             }
         })
+    }
+
+    /// Whether this track's extent reads its content: it is `Intrinsic`, or a combinator with
+    /// an `Intrinsic` operand.
+    pub(crate) fn reads_content(&self) -> bool {
+        match self {
+            TrackSize::Intrinsic { .. } => true,
+            TrackSize::Max(a, b) | TrackSize::Min(a, b) => a.reads_content() || b.reads_content(),
+            TrackSize::Fixed(_) | TrackSize::Flex(_) | TrackSize::Fraction(_) => false,
+        }
+    }
+
+    /// Whether this track has a flex factor, which [`resolve`] grows into free room: `Flex`, an
+    /// `Intrinsic` with a flex, or a combinator with such an operand.
+    pub(crate) fn flexes(&self) -> bool {
+        match self {
+            TrackSize::Flex(_) => true,
+            TrackSize::Intrinsic { flex } => flex.is_some(),
+            TrackSize::Max(a, b) | TrackSize::Min(a, b) => a.flexes() || b.flexes(),
+            TrackSize::Fixed(_) | TrackSize::Fraction(_) => false,
+        }
     }
 }
 
@@ -158,7 +181,13 @@ fn combine_flex(a: Option<f64>, b: Option<f64>, fold: impl Fn(f64, f64) -> f64) 
 const EPSILON: f64 = 1e-6;
 
 /// The extents of `tracks`, in order, for a parent that allows between `min_extent` and
-/// `max_extent` (either may be unbounded: `0.0` and `f64::INFINITY`).
+/// `max_extent` (either may be unbounded: `0.0` and `f64::INFINITY`), with `gap` logical pixels
+/// between each two neighbouring tracks.
+///
+/// The gaps take their room first: the tracks share what is left of `min_extent` and
+/// `max_extent` once the gaps are taken out, and the extents returned plus the gaps fill the
+/// same bounds the tracks alone would without gaps. A `Fraction` is a share of the whole
+/// `max_extent`, gaps included. `gap` is finite and at least zero.
 ///
 /// `query(track, kind)` answers the largest intrinsic extent, of the `kind` asked, of the
 /// content of the track at that index; only content tracks call it, each asking for its
@@ -166,10 +195,12 @@ const EPSILON: f64 = 1e-6;
 /// passes are the module's.
 pub(crate) fn resolve<'t>(
     tracks: impl IntoIterator<Item = &'t TrackSize>,
+    gap: f64,
     min_extent: f64,
     max_extent: f64,
     mut query: impl FnMut(usize, IntrinsicQuery) -> flui_rendering::RenderResult<f64>,
 ) -> flui_rendering::RenderResult<Vec<f64>> {
+    debug_assert!(gap.is_finite() && gap >= 0.0, "a gap of {gap}");
     let tracks = tracks.into_iter();
     let capacity = tracks.size_hint().0;
     let mut extents = Vec::with_capacity(capacity);
@@ -185,24 +216,40 @@ pub(crate) fn resolve<'t>(
         flexes.push(flex);
     }
 
-    grow_and_shrink(&mut extents, &floors, &mut flexes, min_extent, max_extent);
+    let gaps = gaps_between(extents.len(), gap);
+    grow_and_shrink(
+        &mut extents,
+        &floors,
+        &mut flexes,
+        (min_extent - gaps).max(0.0),
+        (max_extent - gaps).max(0.0),
+    );
     Ok(extents)
 }
 
-/// The sum of the extents of `tracks` for `query_kind` when the parent offers unbounded room:
-/// a fraction is zero there, a flexible track contributes nothing and a content track its
-/// content's intrinsic extent. `query` is [`resolve`]'s.
+/// The sum of the extents of `tracks` for `query_kind` when the parent offers unbounded room,
+/// with `gap` between each two neighbouring tracks: a fraction is zero there, a flexible track
+/// contributes nothing and a content track its content's intrinsic extent. `query` is
+/// [`resolve`]'s.
 pub(crate) fn intrinsic_extent<'t>(
     tracks: impl IntoIterator<Item = &'t TrackSize>,
+    gap: f64,
     query_kind: IntrinsicQuery,
     mut query: impl FnMut(usize, IntrinsicQuery) -> flui_rendering::RenderResult<f64>,
 ) -> flui_rendering::RenderResult<f64> {
     let mut total = 0.0_f64;
+    let mut count = 0_usize;
     for (track, size) in tracks.into_iter().enumerate() {
         let (extent, _) = size.extent(track, f64::INFINITY, query_kind, &mut query)?;
         total += extent;
+        count += 1;
     }
-    Ok(total)
+    Ok(total + gaps_between(count, gap))
+}
+
+/// The room `gap` takes between `count` tracks: one gap fewer than the tracks.
+pub(crate) fn gaps_between(count: usize, gap: f64) -> f64 {
+    gap * count.saturating_sub(1) as f64
 }
 
 /// Passes 2 and 3 of [`resolve`], over the ideal `extents`, their `floors` and `flexes`.
@@ -333,7 +380,7 @@ mod tests {
             ),
         ];
         for (tracks, min_extent, max_extent, expected) in cases {
-            let widths = resolve(tracks, min_extent, max_extent, deny_query())
+            let widths = resolve(tracks, 0.0, min_extent, max_extent, deny_query())
                 .expect("fraction tracks ask for no content");
             assert_eq!(widths, expected, "{tracks:?}");
         }
