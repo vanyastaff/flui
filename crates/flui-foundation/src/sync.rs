@@ -55,6 +55,13 @@ impl<T: ?Sized + Send> CrossThreadMutex<T> {
     pub fn try_lock(&self) -> Option<CrossThreadMutexGuard<'_, T>> {
         self.0.try_lock().map(CrossThreadMutexGuard)
     }
+
+    /// The value, through the exclusive borrow that proves no other holder
+    /// exists, so no lock is taken.
+    #[inline]
+    pub fn get_mut(&mut self) -> &mut T {
+        self.0.get_mut()
+    }
 }
 
 impl<T: Default + Send> Default for CrossThreadMutex<T> {
@@ -152,7 +159,8 @@ impl<T: ?Sized + fmt::Debug> fmt::Debug for MappedCrossThreadMutexGuard<'_, T> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[must_use = "a wait can end without a notification: check the state the condvar guards"]
 pub enum WaitEnd {
-    /// A notification, or a spurious wake-up, ended it before its time.
+    /// A notification, or a spurious wake-up, ended it before its time; for
+    /// [`CrossThreadCondvar::wait_while_until`], the condition no longer holds.
     Woken,
     /// Its deadline or timeout passed.
     TimedOut,
@@ -193,6 +201,28 @@ impl CrossThreadCondvar {
         deadline: Instant,
     ) -> WaitEnd {
         WaitEnd::of(self.0.wait_until(&mut guard.0, deadline))
+    }
+
+    /// Releases `guard`'s lock and blocks while `blocked` holds of the value,
+    /// checking it again under the lock after each wake-up, until `deadline`.
+    /// `TimedOut` only when `blocked` still holds once the deadline passed: a
+    /// value that changed just as the time ran out ends the wait `Woken`, so
+    /// after a timeout `blocked` runs once more.
+    #[inline]
+    pub fn wait_while_until<T: ?Sized>(
+        &self,
+        guard: &mut CrossThreadMutexGuard<'_, T>,
+        mut blocked: impl FnMut(&mut T) -> bool,
+        deadline: Instant,
+    ) -> WaitEnd {
+        let end = self
+            .0
+            .wait_while_until(&mut guard.0, &mut blocked, deadline);
+        if end.timed_out() && blocked(&mut guard.0) {
+            WaitEnd::TimedOut
+        } else {
+            WaitEnd::Woken
+        }
     }
 
     /// Wakes every waiting thread; how many were waiting.

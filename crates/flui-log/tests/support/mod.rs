@@ -7,7 +7,7 @@
 
 #![expect(dead_code, reason = "each test binary uses a different subset")]
 
-use parking_lot::Mutex;
+use flui_foundation::sync::CrossThreadMutex;
 use std::sync::Arc;
 
 use tracing::{Event, Subscriber};
@@ -49,7 +49,7 @@ impl CapturedEvent {
 /// what actually reached the backend.
 #[derive(Debug, Clone, Default)]
 pub struct CaptureLayer {
-    events: Arc<Mutex<Vec<CapturedEvent>>>,
+    events: Arc<CrossThreadMutex<Vec<CapturedEvent>>>,
 }
 
 impl CaptureLayer {
@@ -103,7 +103,7 @@ impl tracing::field::Visit for FieldCollector<'_> {
 /// it is that FLUI must preserve a subscriber it knows nothing about.
 #[derive(Debug, Clone, Default)]
 pub struct HostSubscriber {
-    events: Arc<Mutex<Vec<String>>>,
+    events: Arc<CrossThreadMutex<Vec<String>>>,
 }
 
 impl HostSubscriber {

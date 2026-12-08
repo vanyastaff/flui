@@ -106,6 +106,9 @@
     clippy::cast_sign_loss,
     clippy::clone_on_ref_ptr
 )]
+// The crate builds no std hash table; an id or fingerprint it comes to hash
+// goes through `rustc_hash`, and a table keyed by outside values says so.
+#![warn(clippy::disallowed_types)]
 
 // Core animation modules
 // Derive expansions use the same absolute owner path in library and integration targets.

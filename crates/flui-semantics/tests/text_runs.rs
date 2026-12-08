@@ -2,7 +2,6 @@
 //! them (ADR-0204, semantics-model R12 and R14).
 
 use std::rc::Rc;
-use std::sync::Arc;
 
 use accesskit::{Action, ActionData, ActionRequest, NodeId, TextPosition, TextSelection, TreeId};
 use flui_foundation::TextDirection;
@@ -12,7 +11,7 @@ use flui_semantics::{
     SemanticsIdentitySource, SemanticsRegionId, SemanticsRole, TextContent, TextRun, TextRunError,
     TextRunParts, TextRunPosition, TextRunSelection, TreeUpdate,
 };
-use parking_lot::Mutex;
+use std::cell::RefCell;
 
 use crate::fixture::{Fixture, render_id};
 
@@ -59,12 +58,12 @@ fn identities(source: &mut SemanticsIdentitySource, count: usize) -> Vec<Semanti
 fn fields(
     first: impl FnOnce(&mut flui_semantics::SemanticsConfiguration),
     second: impl FnOnce(&mut flui_semantics::SemanticsConfiguration),
-) -> (Fixture, Arc<Mutex<Vec<TreeUpdate>>>) {
-    let received: Arc<Mutex<Vec<TreeUpdate>>> = Arc::default();
-    let sink = Arc::clone(&received);
+) -> (Fixture, Rc<RefCell<Vec<TreeUpdate>>>) {
+    let received: Rc<RefCell<Vec<TreeUpdate>>> = Rc::default();
+    let sink = Rc::clone(&received);
     let mut fixture = Fixture::new();
     fixture.owner = flui_semantics::SemanticsOwner::new(Rc::new(move |update: &TreeUpdate| {
-        sink.lock().push(update.clone());
+        sink.borrow_mut().push(update.clone());
     }));
     fixture
         .add(None, 1, (0.0, 0.0, 400.0, 200.0), |c| c.set_label("Window"))
@@ -126,7 +125,7 @@ fn a_field_reads_by_character_word_and_line() {
         },
         |_| {},
     );
-    let tree = accesskit_consumer::Tree::new(received.lock()[0].clone(), true);
+    let tree = accesskit_consumer::Tree::new(received.borrow()[0].clone(), true);
     let field = tree
         .state()
         .node_by_tree_local_id(field_id(2), TreeId::ROOT)
@@ -172,7 +171,7 @@ fn a_direction_change_inside_a_line_reads_as_one_line() {
         },
         |_| {},
     );
-    let tree = accesskit_consumer::Tree::new(received.lock()[0].clone(), true);
+    let tree = accesskit_consumer::Tree::new(received.borrow()[0].clone(), true);
     let field = tree
         .state()
         .node_by_tree_local_id(field_id(2), TreeId::ROOT)
@@ -307,7 +306,7 @@ fn runs_without_identities_are_withheld_and_reported() {
         },
         |_| {},
     );
-    let update = received.lock()[0].clone();
+    let update = received.borrow()[0].clone();
     let (_, field) = update
         .nodes
         .iter()

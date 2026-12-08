@@ -27,6 +27,7 @@ use crate::android_sdk::android::os::{
     VibrationEffectBasicEnvelopeBuilderApi36, VibratorApi26, VibratorApi30, VibratorApi31,
     VibratorApi33, VibratorApi36,
 };
+use crate::android_sdk::android::view::{View, Window};
 
 use android_activity::AndroidApp;
 use jni::objects::JObject;
@@ -337,8 +338,9 @@ fn perform_on_view(app: &AndroidApp, constant: i32, answers: &Arc<AndroidViewAns
         move || {
             let result = crate::owner::android::activity::with_activity(&app, |env, activity| {
                 let window = env.as_cast::<Activity<'_>>(activity)?.get_window(env)?;
-                let decor = window.get_decor_view(env)?;
-                decor.perform_haptic_feedback(env, constant)
+                let decor = env.as_cast::<Window<'_>>(&window)?.get_decor_view(env)?;
+                env.as_cast::<View<'_>>(&decor)?
+                    .perform_haptic_feedback(env, constant)
             });
             let answer = match result {
                 Ok(true) => AndroidFeedbackAnswer::Played,

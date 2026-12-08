@@ -338,7 +338,7 @@ fn worker_wake_keeps_failed_receipt_across_next_healthy_turn() {
     let hook_capture = HookCapture(Arc::clone(&hook_drops));
     let (entered, started) = std::sync::mpsc::channel();
     let (release, continue_hook) = std::sync::mpsc::channel();
-    let continue_hook = parking_lot::Mutex::new(continue_hook);
+    let continue_hook = flui_foundation::sync::CrossThreadMutex::new(continue_hook);
     scheduler.set_on_frame_scheduled(Some(Arc::new(move || {
         let _ = &hook_capture;
         entered.send(()).expect("owner awaits worker");
@@ -416,7 +416,7 @@ fn late_worker_failure_does_not_contaminate_completed_owner_custody() {
     let owner = OwnerFrame::try_new(&scheduler).expect("fresh owner");
     let (entered, started) = std::sync::mpsc::channel();
     let (release, continue_hook) = std::sync::mpsc::channel();
-    let continue_hook = parking_lot::Mutex::new(continue_hook);
+    let continue_hook = flui_foundation::sync::CrossThreadMutex::new(continue_hook);
     scheduler.set_on_frame_scheduled(Some(Arc::new(move || {
         entered.send(()).expect("owner awaits worker");
         continue_hook.lock().recv().expect("owner releases worker");

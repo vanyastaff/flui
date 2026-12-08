@@ -7,6 +7,11 @@
 //! that has what an event needs, and a server that offers none is a capability the lane lacks,
 //! named before any event. The connection's state lives on the lane's thread alone.
 
+#![expect(
+    clippy::disallowed_types,
+    reason = "the keys are capability and interface names the EIS server sends, not ids the process mints"
+)]
+
 use std::collections::HashMap;
 use std::os::fd::AsFd as _;
 use std::os::unix::net::UnixStream;

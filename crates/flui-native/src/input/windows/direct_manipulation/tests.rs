@@ -1,7 +1,7 @@
 //! The window half of the precision touchpad, on a real window and a real
 //! DirectManipulation viewport. No precision touchpad drives it: each case
-//! appends the readings a manipulation reports to the viewport's queue (the
-//! same queue its event handler fills during `Update`), then drives the
+//! sends the readings a manipulation reports into the viewport's channel (the
+//! one its event handler sends into during `Update`), then drives the
 //! window's own messages and pump.
 
 use flui_testing::window_commands::AdmitAndApply as _;
@@ -80,7 +80,12 @@ fn push(hwnd: HWND, readings: &[ViewportReading]) {
     let input = input(hwnd);
     let host = input.touchpad.host.borrow();
     let host = host.as_ref().expect("the window's viewport initialised");
-    host.viewport.queue.borrow_mut().extend_from_slice(readings);
+    for reading in readings {
+        host.viewport
+            .reported
+            .send(*reading)
+            .expect("the viewport holds the receiving end");
+    }
 }
 
 fn pump(hwnd: HWND) {
@@ -444,17 +449,18 @@ fn unreadable_cursor(hwnd: HWND, forget: bool) {
     }
 }
 
+/// How many readings were left queued; it takes them.
 fn queued(hwnd: HWND) -> usize {
     let input = input(hwnd);
     let host = input.touchpad.host.borrow();
     let host = host.as_ref().expect("the window's viewport initialised");
-    host.viewport.queue.borrow().len()
+    host.viewport.readings.try_iter().count()
 }
 
 /// While the cursor cannot be read a manipulation is placed where it was
 /// last read; one the cursor was never read for is dropped, with no timer
-/// left pumping it and nothing kept queued. Red-check: re-queue the
-/// readings and keep pumping when no frame can be made.
+/// left pumping it and nothing kept queued. Red-check: keep pumping when
+/// no frame can be made.
 #[test]
 fn an_unreadable_cursor_never_places_a_manipulation_at_the_origin() {
     let f = fixture(None);
@@ -480,8 +486,9 @@ fn an_unreadable_cursor_never_places_a_manipulation_at_the_origin() {
     f.window.close_now();
 }
 
-/// The viewport's event handler holds the window's `Rc` queue, so it does
-/// not claim to be agile: another apartment reaches it through a proxy.
+/// Only the viewport calls its event handler, in the order of its `Update`,
+/// so the handler does not claim to be agile: another apartment reaches it
+/// through a proxy.
 #[test]
 fn the_viewport_handler_is_bound_to_its_apartment() {
     use windows::Win32::Graphics::DirectManipulation::IDirectManipulationViewportEventHandler;
@@ -489,6 +496,51 @@ fn the_viewport_handler_is_bound_to_its_apartment() {
     use windows_core::Interface as _;
 
     let handler: IDirectManipulationViewportEventHandler =
-        super::handler::Handler::new(std::rc::Rc::default()).into();
+        super::handler::Handler::new(std::sync::mpsc::channel().0).into();
     assert!(handler.cast::<IAgileObject>().is_err());
+}
+
+/// A callback of the viewport's handler queues its reading for the viewport,
+/// on the window's thread and on any other, and a callback after the
+/// viewport is gone is answered and reports to nobody.
+///
+/// Red-check: drop the `send` in the handler's `com_method`.
+#[test]
+fn a_handler_callback_queues_its_reading() {
+    use windows::Win32::Graphics::DirectManipulation::{
+        DIRECTMANIPULATION_READY, DIRECTMANIPULATION_RUNNING, IDirectManipulationViewport,
+        IDirectManipulationViewportEventHandler,
+    };
+
+    use crate::owner::windows::com_state::testing::on_another_thread;
+
+    fn report(
+        handler: &IDirectManipulationViewportEventHandler,
+    ) -> Result<(), windows_core::HRESULT> {
+        // SAFETY: the handler reads only the status it is passed.
+        unsafe {
+            handler.OnViewportStatusChanged(
+                None::<&IDirectManipulationViewport>,
+                DIRECTMANIPULATION_RUNNING,
+                DIRECTMANIPULATION_READY,
+            )
+        }
+        .map_err(|refused| refused.code())
+    }
+
+    let (reported, readings) = std::sync::mpsc::channel();
+    let handler: IDirectManipulationViewportEventHandler =
+        super::handler::Handler::new(reported).into();
+    assert_eq!(report(&handler), Ok(()));
+    assert_eq!(on_another_thread(&handler, report), Ok(()));
+    assert_eq!(
+        readings.try_iter().collect::<Vec<ViewportReading>>(),
+        [status(Running), status(Running)]
+    );
+    drop(readings);
+    assert_eq!(
+        report(&handler),
+        Ok(()),
+        "a late callback is still answered"
+    );
 }

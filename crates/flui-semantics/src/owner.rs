@@ -2501,18 +2501,18 @@ mod tests {
     /// does not fall back to its click handler.
     #[test]
     fn a_state_the_role_does_not_support_routes_no_action() {
-        let clicks = Arc::new(parking_lot::Mutex::new(0_u32));
-        let counter = Arc::clone(&clicks);
+        let clicks = Rc::new(std::cell::RefCell::new(0_u32));
+        let counter = Rc::clone(&clicks);
         let mut owner = SemanticsOwner::new(Rc::new(|_: &crate::TreeUpdate| {}));
         let render = RenderId::new(3);
         let node = |role| {
             let mut node = SemanticsNode::new().with_source_render_id(render);
             node.config_mut().set_role(role);
             node.config_mut().set_expanded(false);
-            let counter = Arc::clone(&counter);
+            let counter = Rc::clone(&counter);
             node.config_mut().add_action(
                 SemanticsAction::Click,
-                Rc::new(move |_| *counter.lock() += 1),
+                Rc::new(move |_| *counter.borrow_mut() += 1),
             );
             node
         };
@@ -2534,7 +2534,7 @@ mod tests {
             owner.resolve_action(expand).is_err(),
             "a paragraph offers no expand"
         );
-        assert_eq!(*clicks.lock(), 1);
+        assert_eq!(*clicks.borrow(), 1);
     }
 
     /// Queued diagnostics are taken once, oldest first; a finding still
@@ -2584,10 +2584,10 @@ mod tests {
     /// one last published there, is refused rather than run.
     #[test]
     fn custom_actions_run_their_own_handler_until_stale() {
-        let ran = Arc::new(parking_lot::Mutex::new(Vec::new()));
+        let ran = Rc::new(std::cell::RefCell::new(Vec::new()));
         let handler = |name: &'static str| -> crate::SemanticsActionHandler {
-            let ran = Arc::clone(&ran);
-            Rc::new(move |_| ran.lock().push(name))
+            let ran = Rc::clone(&ran);
+            Rc::new(move |_| ran.borrow_mut().push(name))
         };
         let mut owner = SemanticsOwner::new(Rc::new(|_: &crate::TreeUpdate| {}));
         let render = RenderId::new(3);
@@ -2613,7 +2613,7 @@ mod tests {
                 .invoke();
         }
         assert_eq!(
-            *ran.lock(),
+            *ran.borrow(),
             ["pin", "archive"],
             "each id runs its own handler"
         );
@@ -2646,7 +2646,7 @@ mod tests {
             .resolve_action(request(archive))
             .expect("after publication the id names what the platform shows")
             .invoke();
-        assert_eq!(ran.lock().last(), Some(&"pin"));
+        assert_eq!(ran.borrow().last(), Some(&"pin"));
 
         // Two actions with one label are told apart by identity, not text:
         // swapping them before the platform hears of it leaves the label at

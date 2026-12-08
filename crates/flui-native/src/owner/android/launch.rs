@@ -8,9 +8,11 @@
 
 use android_activity::AndroidApp;
 use flui_platform::LaunchKey;
-use jni::objects::{JObject, JString};
+use jni::JavaVM;
+use jni::objects::JObject;
 use jni::refs::Global;
-use jni::{JValue, JavaVM, jni_sig, jni_str};
+
+use crate::android_sdk::android::app::Activity;
 
 /// The launching intent's string extra named `key`.
 #[expect(
@@ -26,31 +28,17 @@ pub(crate) fn string_extra(app: &AndroidApp, key: LaunchKey) -> Option<String> {
             // SAFETY: borrow AndroidApp's global Activity; the temporary wrapper never deletes it.
             let activity = unsafe { env.as_cast_raw::<Global<JObject<'_>>>(&raw)? };
             let intent = env
-                .call_method(
-                    activity.as_ref(),
-                    jni_str!("getIntent"),
-                    jni_sig!("()Landroid/content/Intent;"),
-                    &[],
-                )?
-                .l()?;
+                .as_cast::<Activity<'_>>(activity.as_ref())?
+                .get_intent(env)?;
             if intent.is_null() {
                 return Ok(None);
             }
             let name = env.new_string(key.as_str())?;
-            let value = env
-                .call_method(
-                    &intent,
-                    jni_str!("getStringExtra"),
-                    jni_sig!("(Ljava/lang/String;)Ljava/lang/String;"),
-                    &[JValue::Object(&name)],
-                )?
-                .l()?;
+            let value = intent.get_string_extra(env, &name)?;
             if value.is_null() {
                 return Ok(None);
             }
-            env.cast_local::<JString<'_>>(value)?
-                .try_to_string(env)
-                .map(Some)
+            value.try_to_string(env).map(Some)
         })();
         if result.is_err() {
             env.exception_clear();

@@ -137,6 +137,7 @@
 // A library that prints owns a terminal it was never given; report through
 // `tracing` or a returned error instead.
 #![warn(clippy::print_stdout, clippy::print_stderr)]
+#![warn(clippy::disallowed_types)]
 #![warn(unreachable_pub)]
 #![cfg_attr(docsrs, feature(doc_cfg))]
 

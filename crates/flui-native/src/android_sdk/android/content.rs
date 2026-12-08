@@ -61,11 +61,38 @@ bind_java_type! {
     pub Context => "android.content.Context",
     type_map = {
         crate::android_sdk::android::content::res::Resources => "android.content.res.Resources",
+        crate::android_sdk::android::content::res::ResourcesTheme => "android.content.res.Resources$Theme",
+    },
+    fields {
+        #[allow(non_snake_case)]
+        static DISPLAY_SERVICE {
+            sig = JString,
+            get = DISPLAY_SERVICE,
+        },
     },
     methods {
         fn check_self_permission(arg0: JString) -> jint,
+        fn get_class_loader() -> JClassLoader,
         fn get_content_resolver() -> "android.content.ContentResolver",
         fn get_resources() -> crate::android_sdk::android::content::res::Resources,
         fn get_system_service(arg0: JString) -> JObject,
+        fn get_theme() -> crate::android_sdk::android::content::res::ResourcesTheme,
+    },
+}
+
+bind_java_type! {
+    pub ContextApi30 => "android.content.Context",
+    methods {
+        fn get_display() -> "android.view.Display",
+    },
+}
+
+bind_java_type! {
+    pub Intent => "android.content.Intent",
+    constructors {
+        fn new(),
+    },
+    methods {
+        fn get_string_extra(arg0: JString) -> JString,
     },
 }

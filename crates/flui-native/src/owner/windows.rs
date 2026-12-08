@@ -25,6 +25,7 @@
 
 pub(crate) mod broadcast;
 pub(crate) mod com_apartment;
+pub(crate) mod com_state;
 pub(crate) mod control;
 #[cfg(test)]
 mod modal_frame_tests;
