@@ -420,3 +420,141 @@ fn a_root_that_clips_its_content_keeps_both_announcers() {
     }
     drop(received);
 }
+
+/// The messages of one urgency the journal read in order.
+fn journaled(owner: &SemanticsOwner) -> Vec<String> {
+    use flui_protocol::{events::AnnouncementsParams, tree::WindowId};
+
+    let window = WindowId::from_u64(1).expect("non-zero");
+    owner
+        .announcement_journal(&AnnouncementsParams::new(window))
+        .entries
+        .into_iter()
+        .map(|entry| entry.message)
+        .collect()
+}
+
+/// At most `MAX_PENDING` messages of one urgency wait for a frame: one more
+/// drops the oldest, the other urgency keeps its own, and what was dropped is
+/// neither spoken nor journaled.
+#[test]
+fn a_full_queue_drops_the_oldest_message() {
+    let announcements = announcements();
+    let (mut owner, received, _) = owner_with(&announcements);
+    let announcer = quiet_announcer(&announcements);
+    let sent = Announcer::MAX_PENDING + 2;
+    for index in 0..sent {
+        announcer
+            .announce(format!("Item {index}"), Urgency::Polite)
+            .expect("accepted");
+    }
+    announcer
+        .announce("Connection lost", Urgency::Assertive)
+        .expect("accepted");
+    owner.flush();
+    let kept: Vec<String> = (2..sent).map(|index| format!("Item {index}")).collect();
+    assert_eq!(kept.len(), Announcer::MAX_PENDING);
+    assert_eq!(
+        delivered_value(&received, &announcements, Urgency::Polite).as_deref(),
+        Some(kept.join("\n").as_str())
+    );
+    assert_eq!(
+        delivered_value(&received, &announcements, Urgency::Assertive).as_deref(),
+        Some("Connection lost")
+    );
+    let mut expected = kept;
+    expected.push("Connection lost".to_owned());
+    assert_eq!(journaled(&owner), expected);
+}
+
+/// A message longer than `MAX_MESSAGE_BYTES`, counted in UTF-8 bytes, is
+/// refused before it is queued; one of exactly that length is spoken.
+#[test]
+fn a_message_longer_than_the_bound_is_refused() {
+    let announcements = announcements();
+    let (mut owner, received, _) = owner_with(&announcements);
+    let requests = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&requests);
+    let announcer = announcements.announcer(Arc::new(move || {
+        counted.fetch_add(1, Ordering::SeqCst);
+    }));
+    let max = Announcer::MAX_MESSAGE_BYTES;
+    // One byte short of the bound, then a two-byte character: 1 char over
+    // the bound in bytes, under it in chars.
+    let long = format!("{}é", "a".repeat(max - 1));
+    assert_eq!(long.len(), max + 1);
+    assert_eq!(
+        announcer.announce(&long, Urgency::Polite),
+        Err(AnnounceError::MessageTooLong {
+            bytes: max + 1,
+            max,
+        })
+    );
+    assert_eq!(requests.load(Ordering::SeqCst), 0, "no frame for a refusal");
+    assert!(!owner.needs_flush(), "a refused message is not queued");
+
+    let exact = "a".repeat(max);
+    announcer
+        .announce(&exact, Urgency::Assertive)
+        .expect("a message of the bound's length is accepted");
+    owner.flush();
+    assert_eq!(
+        delivered_value(&received, &announcements, Urgency::Assertive).as_deref(),
+        Some(exact.as_str())
+    );
+}
+
+/// The adapter is the application's code and may announce while the update
+/// it was handed is out. Messages it accepts stay queued for the next update
+/// even when they push the delivered ones out of the full queue, and the
+/// delivered ones are journaled once, as spoken.
+#[test]
+fn messages_accepted_during_a_delivery_outlive_its_commit() {
+    let announcements = announcements();
+    let announcer = quiet_announcer(&announcements);
+    let during = Rc::new(RefCell::new(None::<Announcer>));
+    let received: Rc<RefCell<Vec<TreeUpdate>>> = Rc::default();
+    let sink = Rc::clone(&received);
+    let hook = Rc::clone(&during);
+    let mut owner = SemanticsOwner::new(Rc::new(move |update: &TreeUpdate| {
+        sink.borrow_mut().push(update.clone());
+        if let Some(announcer) = hook.borrow_mut().take() {
+            for index in 0..Announcer::MAX_PENDING {
+                announcer
+                    .announce(format!("Later {index}"), Urgency::Polite)
+                    .expect("accepted during the delivery");
+            }
+        }
+    }));
+    let root = owner.insert(root());
+    owner.set_root(Some(root));
+    owner.set_announcements(announcements.clone());
+    owner.flush();
+
+    for index in 0..3 {
+        announcer
+            .announce(format!("First {index}"), Urgency::Polite)
+            .expect("accepted");
+    }
+    *during.borrow_mut() = Some(quiet_announcer(&announcements));
+    owner.flush();
+    assert_eq!(
+        delivered_value(&received, &announcements, Urgency::Polite).as_deref(),
+        Some("First 0\nFirst 1\nFirst 2")
+    );
+    assert_eq!(journaled(&owner), ["First 0", "First 1", "First 2"]);
+    assert!(
+        owner.needs_flush(),
+        "the messages accepted during the delivery wait"
+    );
+
+    owner.flush();
+    let later: Vec<String> = (0..Announcer::MAX_PENDING)
+        .map(|index| format!("Later {index}"))
+        .collect();
+    assert_eq!(
+        delivered_value(&received, &announcements, Urgency::Polite).as_deref(),
+        Some(later.join("\n").as_str())
+    );
+    assert_eq!(journaled(&owner).len(), 3 + Announcer::MAX_PENDING);
+}

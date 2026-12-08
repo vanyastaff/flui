@@ -502,7 +502,11 @@ The owner publishes two `Label` nodes, polite and assertive, live and atomic, as
 of the root, in both the full and the incremental path. A flush takes the pending messages of
 each urgency as one value, one message per line, and appends a zero-width space when the value
 would repeat what the node shows. Messages leave the queue only after the update carrying them
-is delivered, and only those it carried. While the owner is disabled or disposed nothing
+is delivered, and only those it carried, matched by the number each was accepted under. The queue
+holds at most `Announcer::MAX_PENDING` messages per urgency and drops the oldest past it,
+since a later announcement interrupts an earlier one on iOS and under UIA's most-recent modes; a
+message longer than `Announcer::MAX_MESSAGE_BYTES` is refused with
+`AnnounceError::MessageTooLong` before it is copied. While the owner is disabled or disposed nothing
 listens: `Announcer::announce` accepts and drops, and pending messages are cleared, so an
 adapter that connects later is not read a backlog. An announcement with nothing dirty still
 produces a frame: the presentation's frame gate reads `PipelineOwner::has_pending_announcements`,
@@ -522,7 +526,8 @@ delivery would be lost to an adapter that panicked.
 **Test.** `announcements_reach_the_live_region_value`, `a_repeated_announcement_changes_the_value`,
 `a_failed_delivery_keeps_the_announcement`, `an_announcer_queues_then_requests_a_frame`,
 `an_agent_neither_reads_nor_locates_the_announcer_nodes`,
-`the_agent_journal_holds_each_delivered_announcement`,
+`the_agent_journal_holds_each_delivered_announcement`, `a_full_queue_drops_the_oldest_message`,
+`a_message_longer_than_the_bound_is_refused`, `messages_accepted_during_a_delivery_outlive_its_commit`,
 `the_agent_journal_counts_what_it_no_longer_holds` in
 `tests/announce.rs`; `an_idle_presentation_speaks_an_announcement` in
 `crates/flui-runtime/tests/contracts/announce.rs`.

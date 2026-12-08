@@ -32,13 +32,28 @@ const REPEAT_MARK: char = '\u{200B}';
 /// What one urgency's node shows and what waits to replace it.
 #[derive(Debug, Default)]
 struct Channel {
-    /// Accepted, undelivered messages, oldest first.
-    pending: Vec<String>,
+    /// Accepted, undelivered messages, oldest first, each with the number it
+    /// was accepted under: at most [`Announcer::MAX_PENDING`], the oldest
+    /// dropped to make room.
+    pending: VecDeque<(u64, Arc<str>)>,
+    /// The number the next accepted message takes.
+    next_seq: u64,
     /// The value the node was last delivered with.
     shown: String,
 }
 
 impl Channel {
+    /// Accepts `message`, dropping the oldest pending one when the channel
+    /// is full: a screen reader speaks the latest, and a later announcement
+    /// interrupts an earlier one on iOS and under UIA's most-recent modes.
+    fn push(&mut self, message: &str) {
+        if self.pending.len() == Announcer::MAX_PENDING {
+            self.pending.pop_front();
+        }
+        self.pending.push_back((self.next_seq, Arc::from(message)));
+        self.next_seq = self.next_seq.saturating_add(1);
+    }
+
     /// The value the node shows once the pending messages, and `extra` after
     /// them, are delivered: one line per message, marked when it repeats what
     /// the node shows.
@@ -49,7 +64,7 @@ impl Channel {
         let joined = self
             .pending
             .iter()
-            .map(String::as_str)
+            .map(|(_, message)| &**message)
             .chain(extra)
             .collect::<Vec<&str>>()
             .join("\n");
@@ -140,11 +155,35 @@ pub(crate) struct PreparedAnnouncements {
     pub(crate) polite: String,
     /// The assertive node's value.
     pub(crate) assertive: String,
-    consumed: [usize; 2],
+    /// Per urgency, polite first: the messages the value carries, which are
+    /// journaled once it is delivered, and the number below which every
+    /// accepted message is in it. A message the full queue dropped while the
+    /// update was out was still spoken, so it is journaled from here.
+    consumed: [Consumed; 2],
     /// A polite message this publication alone carries, after the queued
     /// ones: it is journaled once delivered and never queued, so an attempt
     /// that fails leaves nothing to speak on the next one.
     transient: Option<String>,
+}
+
+/// One urgency's share of a [`PreparedAnnouncements`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Consumed {
+    messages: Vec<Arc<str>>,
+    below: u64,
+}
+
+impl Consumed {
+    fn of(channel: &Channel) -> Self {
+        Self {
+            messages: channel
+                .pending
+                .iter()
+                .map(|(_, message)| Arc::clone(message))
+                .collect(),
+            below: channel.next_seq,
+        }
+    }
 }
 
 /// A presentation's announcement queue and the identities of its two
@@ -229,14 +268,15 @@ impl Announcements {
                 .assertive
                 .next_value(None)
                 .unwrap_or_else(|| queue.assertive.shown.clone()),
-            consumed: [queue.polite.pending.len(), queue.assertive.pending.len()],
+            consumed: [Consumed::of(&queue.polite), Consumed::of(&queue.assertive)],
             transient: transient.map(str::to_owned),
         }
     }
 
     /// Records `delivered` as what the nodes show and removes the messages
     /// it consumed, journaling them as delivered with `revision`. A message
-    /// queued after [`Self::prepare`] stays.
+    /// accepted after [`Self::prepare`] stays, whatever the queue dropped
+    /// meanwhile.
     pub(crate) fn commit(&self, delivered: &PreparedAnnouncements, revision: TreeRevision) {
         let mut queue = self.lock();
         let Queue {
@@ -245,21 +285,29 @@ impl Announcements {
             journal,
             ..
         } = &mut *queue;
-        for (urgency, channel, (value, consumed)) in [
+        for (urgency, channel, value, consumed) in [
             (
                 Urgency::Polite,
                 polite,
-                (&delivered.polite, delivered.consumed[0]),
+                &delivered.polite,
+                &delivered.consumed[0],
             ),
             (
                 Urgency::Assertive,
                 assertive,
-                (&delivered.assertive, delivered.consumed[1]),
+                &delivered.assertive,
+                &delivered.consumed[1],
             ),
         ] {
-            let consumed = consumed.min(channel.pending.len());
-            for message in channel.pending.drain(..consumed) {
-                journal.record(urgency, message, revision);
+            while channel
+                .pending
+                .front()
+                .is_some_and(|(seq, _)| *seq < consumed.below)
+            {
+                channel.pending.pop_front();
+            }
+            for message in &consumed.messages {
+                journal.record(urgency, message.to_string(), revision);
             }
             channel.shown.clone_from(value);
         }
@@ -292,7 +340,7 @@ fn enqueue(queue: &CrossThreadMutex<Queue>, message: &str, urgency: Urgency) -> 
     if !queue.listening || message.is_empty() {
         return queue.listening;
     }
-    queue.channel(urgency).pending.push(message.to_owned());
+    queue.channel(urgency).push(message);
     true
 }
 
@@ -324,30 +372,58 @@ pub enum AnnounceError {
     /// The presentation the announcer belongs to has closed.
     #[error("the presentation that would announce has closed")]
     PresentationClosed,
+    /// The message is longer than [`Announcer::MAX_MESSAGE_BYTES`].
+    #[error("an announcement of {bytes} bytes is longer than the {max} an announcer accepts")]
+    MessageTooLong {
+        /// The message's length in bytes.
+        bytes: usize,
+        /// [`Announcer::MAX_MESSAGE_BYTES`].
+        max: usize,
+    },
 }
 
 impl Announcer {
+    /// The longest message, in UTF-8 bytes, that [`Self::announce`] accepts:
+    /// several hundred words, past what a screen reader user hears out, so a
+    /// longer one is a mistake the author is told of rather than a backlog.
+    pub const MAX_MESSAGE_BYTES: usize = 4096;
+
+    /// How many messages of one urgency wait for a frame. Past it the oldest
+    /// is dropped: a later announcement interrupts an earlier one on iOS and
+    /// under UIA's most-recent modes, so the latest is the one to keep.
+    pub const MAX_PENDING: usize = 16;
+
     /// Queues `message` for the next frame and requests that frame.
     ///
     /// Messages of one frame are spoken together, one per line; a message
     /// equal to the last one is still spoken. While no assistive technology
     /// listens the message is accepted and dropped. An empty message is
-    /// accepted and not spoken.
+    /// accepted and not spoken. At most [`Self::MAX_PENDING`] messages of one
+    /// urgency wait: one more drops the oldest that waits.
     ///
     /// # Errors
-    /// [`AnnounceError::PresentationClosed`] once the presentation is gone.
+    /// [`AnnounceError::PresentationClosed`] once the presentation is gone;
+    /// [`AnnounceError::MessageTooLong`] for a message longer than
+    /// [`Self::MAX_MESSAGE_BYTES`], which is not queued.
     pub fn announce(
         &self,
         message: impl AsRef<str>,
         urgency: Urgency,
     ) -> Result<(), AnnounceError> {
+        let message = message.as_ref();
         let queue = self
             .queue
             .upgrade()
             .ok_or(AnnounceError::PresentationClosed)?;
+        if message.len() > Self::MAX_MESSAGE_BYTES {
+            return Err(AnnounceError::MessageTooLong {
+                bytes: message.len(),
+                max: Self::MAX_MESSAGE_BYTES,
+            });
+        }
         // Queued first, so a frame that runs before the request returns
         // still finds the message.
-        if enqueue(&queue, message.as_ref(), urgency) {
+        if enqueue(&queue, message, urgency) {
             drop(queue);
             (self.request_frame)();
         }
