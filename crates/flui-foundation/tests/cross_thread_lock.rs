@@ -5,7 +5,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use flui_foundation::panic::catch;
-use flui_foundation::sync::{CrossThreadCondvar, CrossThreadMutex, CrossThreadMutexGuard, WaitEnd};
+use flui_foundation::sync::{
+    CrossThreadCondvar, CrossThreadMutex, CrossThreadMutexGuard, CrossThreadReentrantMutex, WaitEnd,
+};
 
 /// A panic contained while the guard is held releases the lock without
 /// poisoning it: the next caller reads the value as the panic left it.
@@ -173,4 +175,38 @@ fn wait_while_until_ends_on_the_condition_not_on_the_wake() {
         "a condition that clears as the deadline passes is not a timeout"
     );
     assert_eq!(checks, 2, "a timeout checks the condition once more");
+}
+
+/// The holder locks the reentrant mutex again on its own thread without
+/// blocking, and another thread waits until every guard of the holder has
+/// dropped.
+#[test]
+fn a_reentrant_lock_admits_its_holder_and_blocks_another_thread() {
+    let lock = Arc::new(CrossThreadReentrantMutex::new(std::cell::Cell::new(0_u32)));
+    let outer = lock.lock();
+    let inner = lock.lock();
+    inner.set(1);
+    assert_eq!(outer.get(), 1, "both guards reach the one value");
+
+    let (entered, entered_rx) = std::sync::mpsc::channel();
+    let other = {
+        let lock = Arc::clone(&lock);
+        thread::spawn(move || {
+            let held = lock.lock();
+            entered.send(held.get()).expect("the test thread listens");
+        })
+    };
+    drop(inner);
+    assert!(
+        entered_rx.recv_timeout(Duration::from_millis(100)).is_err(),
+        "the other thread waits while the holder keeps one guard"
+    );
+    outer.set(2);
+    drop(outer);
+    assert_eq!(
+        entered_rx.recv_timeout(Duration::from_secs(10)),
+        Ok(2),
+        "the other thread enters once the last guard dropped"
+    );
+    other.join().expect("the other thread ends");
 }

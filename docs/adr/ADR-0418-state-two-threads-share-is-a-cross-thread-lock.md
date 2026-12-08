@@ -68,7 +68,9 @@ holds it for each crate as soon as that crate moves.
    `parking_lot::Mutex` and `parking_lot::Condvar`, with `#[inline]` methods: `new`, `lock`,
    `try_lock`, `get_mut` and `Default`; `CrossThreadMutexGuard::map` narrows a guard to a field
    (`MappedCrossThreadMutexGuard`); `wait` takes the guard and blocks until notified; `wait_until` and `wait_while_until` take it and return
-   `WaitEnd::{Woken, TimedOut}`, and `notify_all` says how many it woke. `T: Send`
+   `WaitEnd::{Woken, TimedOut}`, and `notify_all` says how many it woke. A holder whose own
+   thread may lock again (code it calls under the guard calls back in) uses
+   `CrossThreadReentrantMutex`, over `parking_lot::ReentrantMutex`, whose guard gives `&T` only. `T: Send`
    is the least a crossing needs, so `CrossThreadMutex<Rc<_>>` does not compile. `const`
    assertions in `sync.rs` state the sizes equal to `parking_lot`'s. A method no site calls yet
    (`into_inner`, `wait_for`, `notify_one`) comes with its first
@@ -79,8 +81,8 @@ holds it for each crate as soon as that crate moves.
    `Cell`, `RefCell` (ADR-0323 §1).
 3. `deny.toml` bans `parking_lot` with `flui-foundation`, `wgpu-core`, `wgpu-hal` and the FLUI
    crates not yet moved as its `wrappers`. A crate that moves leaves the list in that change, so
-   a raw lock cannot come back to it through a new dependency on `parking_lot`. A read-write or
-   re-entrant shape gets its `CrossThread*` form with the first crate
+   a raw lock cannot come back to it through a new dependency on `parking_lot`. A read-write
+   shape gets its `CrossThread*` form with the first crate
    that needs it, in the change that moves that crate.
 4. When `flui-foundation` is the only FLUI crate left in the `wrappers`, the root `clippy.toml`'s
    `disallowed-types` lists std's `Mutex`, `RwLock` and `Condvar`, which `deny.toml` cannot ban.

@@ -27,13 +27,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
+use flui_foundation::sync::{CrossThreadMutex, CrossThreadReentrantMutex};
 use flui_platform::EventTime;
 use flui_platform::input::pointer::PointerKind;
 use flui_platform::{
     DisplaySnapshot, ImeEvent, SessionEndPhase, SystemNotice, SystemPreferences, WindowState,
 };
 use flui_protocol::native_recording::{CloseAnswer, CloseCause, CutReason, Stream};
-use parking_lot::{Mutex, ReentrantMutex};
 
 use crate::error::PlatformError;
 use crate::input::assembly::{
@@ -189,8 +189,8 @@ type Sink = Box<dyn FnMut(CaptureSource, Captured<'_>) + Send>;
 /// on its own thread finds the sink out and is skipped instead of
 /// deadlocking.
 struct Session {
-    sink: ReentrantMutex<RefCell<Option<Sink>>>,
-    next_source: Mutex<Option<u32>>,
+    sink: CrossThreadReentrantMutex<RefCell<Option<Sink>>>,
+    next_source: CrossThreadMutex<Option<u32>>,
     /// Whether the sink wants rows now, as its owner last said: a source
     /// whose rows cost work to build (a text store lock) reads it and builds
     /// nothing while it is `false`. A value, never a question to the sink.
@@ -245,8 +245,8 @@ pub fn capture_wanting(
     wanted: Arc<AtomicBool>,
 ) -> CaptureGuard {
     let session = Arc::new(Session {
-        sink: ReentrantMutex::new(RefCell::new(Some(Box::new(sink)))),
-        next_source: Mutex::new(Some(0)),
+        sink: CrossThreadReentrantMutex::new(RefCell::new(Some(Box::new(sink)))),
+        next_source: CrossThreadMutex::new(Some(0)),
         wanted,
     });
     INSTALLED.with(|installed| *installed.borrow_mut() = Arc::downgrade(&session));
