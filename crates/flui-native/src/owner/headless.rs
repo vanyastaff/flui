@@ -854,8 +854,8 @@ struct HeadlessDeferredOwnerHooks {
 }
 
 impl OwnerHooks for HeadlessDeferredOwnerHooks {
-    fn on_wake(&self, callback: Box<dyn FnMut()>) -> Result<(), crate::WakeRegistrationError> {
-        self.signal.register_in(&self.turn, callback)
+    fn on_wake(&self, callback: Box<dyn FnMut()>) {
+        self.signal.register_in(&self.turn, callback);
     }
 
     fn open_owner_window(

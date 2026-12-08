@@ -50,7 +50,6 @@ mod cases {
     use std::rc::Rc;
 
     use flui_foundation::{DataTransferId, DragSessionId, UiRuntimeId};
-    use flui_native::Platform as _;
     use flui_platform::transfer::data::{
         DropFeedback, RepresentationDescriptor, RepresentationIndex, TransferActions,
         TransferError, TransferFormat, TransferLimits, TransferPayload, TransferRequest,
@@ -365,7 +364,7 @@ mod cases {
             "the text is offered"
         );
         assert!(position.is_some(), "the drag enters at a place");
-        let transfer = target.platform.data_transfer();
+        let transfer = flui_native::testing::data_transfer(&target.platform);
         transfer.update_drop_feedback(
             id,
             DropFeedback {
@@ -475,7 +474,7 @@ mod cases {
             }),
         );
         let id = drag_over(&target, &pointer, &source);
-        let transfer = target.platform.data_transfer();
+        let transfer = flui_native::testing::data_transfer(&target.platform);
         transfer.update_drop_feedback(
             id,
             DropFeedback {

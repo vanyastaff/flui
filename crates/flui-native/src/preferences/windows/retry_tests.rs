@@ -43,7 +43,7 @@ fn native_setting_message_replaces_the_cached_observation() {
                     let value = source.sample().expect("native refresh").text_scale();
                     *output.lock() = value;
                     quit.request_quit().expect("observed notification");
-                }))?;
+                }));
                 watchdog_tx
                     .send(std::thread::spawn(move || {
                         if finished
@@ -108,7 +108,7 @@ fn failed_native_posts_still_deliver_owner_turns_and_quit() {
                     } else {
                         next.request_quit().expect("quit through fallback");
                     }
-                }))?;
+                }));
                 // SAFETY: value-only identity of this native message-loop thread.
                 let thread = unsafe { windows::Win32::System::Threading::GetCurrentThreadId() };
                 worker_tx
@@ -215,7 +215,7 @@ fn recovery(panics: bool, repeat_failure: bool) {
                     source.sample().expect("native read recovers");
                     observed.store(true, Ordering::Release);
                     let _ = healthy.send(());
-                }))?;
+                }));
                 // Registration saw a clean source. Only a failed later native read can
                 // make this owner wake; no input, user window, or redraw source exists.
                 // Inject a pending read without the notification wake being tested

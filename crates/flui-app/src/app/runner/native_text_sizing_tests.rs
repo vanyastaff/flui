@@ -23,7 +23,7 @@ fn installed_capture(
     Box::new(platform)
         .run_raising(crate::app::runner::app_handler(move |owner| {
             let owner = Rc::new(owner);
-            owner.on_wake(Box::new(refresh_installed_after_wake))?;
+            owner.on_wake(Box::new(refresh_installed_after_wake));
             let window = owner
                 .open_routed(flui_platform::WindowOptions::default())?
                 .try_ready()?;

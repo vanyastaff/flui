@@ -19,7 +19,7 @@ use super::modal_loop::{
 };
 use super::{ClassWindows, FrameCount, WindowIdentity};
 use crate::{
-    PlatformError, WakeRegistrationError,
+    PlatformError,
     owner::DirectOwnerHooks,
     owner::OpenWindowError,
     owner::OwnerHooks,
@@ -395,7 +395,7 @@ pub(crate) trait OwnerPreferences: SystemPreferenceSource + std::any::Any {
 /// subscriber for the session, power, lock and memory messages.
 pub(crate) trait OwnerLifecycle: super::broadcast::Subscriber {
     /// Let go of the shutdown block a session-end query left, so the system
-    /// carries on (`Platform::release_session_end`).
+    /// carries on (`OwnerPlatform::release_session_end`).
     fn release_session_end(&self);
 }
 
@@ -730,16 +730,17 @@ impl WindowsOwnerHooks {
 }
 
 impl OwnerHooks for WindowsOwnerHooks {
-    fn on_wake(&self, callback: Box<dyn FnMut()>) -> Result<(), WakeRegistrationError> {
+    fn on_wake(&self, callback: Box<dyn FnMut()>) {
         // `OwnerPlatform`, the only caller, is `!Send`, so this runs on the
         // owner thread; a refusal here means the owner window is gone.
         match self.gate.shares("on_wake") {
             Ok(shares) => {
-                self.signal.register_in(&shares.turn, callback)?;
+                self.signal.register_in(&shares.turn, callback);
+                // A wake the signal refuses once it stopped accepting owner
+                // work asks for no turn.
                 if shares.preferences.pending() {
                     let _ = self.signal.wake();
                 }
-                Ok(())
             }
             Err(reason) => {
                 // A subscriber and the callback's captures are user code (ADR-0287).
@@ -747,7 +748,6 @@ impl OwnerHooks for WindowsOwnerHooks {
                     tracing::debug!(?reason, "owner-turn registration refused");
                 });
                 contain_owner_callback(|| drop(callback));
-                Err(WakeRegistrationError::OwnerGone)
             }
         }
     }

@@ -4126,8 +4126,12 @@ thread never drops it there. Each host clears the slot on the owner as it
 quits. Win32 keeps it in its owner control context, which `WM_NCDESTROY`
 frees on the thread the loop never leaves; AppKit
 keeps it main-thread-bound in its loop control, made on main the first time
-the owner needs it. Test, headless only:
-`an_owner_turn_callback_keeps_owner_local_state_until_the_quit`.
+the owner needs it. `on_wake` returns nothing: every host has owner turns,
+and a callback offered once the signal has fenced admission (a quit) or the
+loop has dropped its slot is dropped on the owner, contained, and never runs,
+since no turn would come. Tests, headless only:
+`an_owner_turn_callback_keeps_owner_local_state_until_the_quit` and
+`an_owner_turn_callback_offered_after_the_quit_is_dropped_unrun`.
 **Unasserted:** no test pins the Win32 and AppKit paths.
 
 A posted turn is acknowledged when it begins (`OwnerSignal::begin_turn`), not
@@ -6208,7 +6212,7 @@ keyboard composed, committed, passed Escape on while composing and sent its acti
 
 ### The platform names the data roots; the Web keeps values in IndexedDB
 
-`Platform::data_store` answers where an application keeps its data, so the host
+`OwnerPlatform::data_store` answers where an application keeps its data, so the host
 asks the running backend instead of guessing from the target. The default is
 `storage::data_dirs` (the `dirs` crate), in the process's container when it
 runs in one (`storage::container`, over `flui_platform::sandbox`'s detection
@@ -6616,7 +6620,7 @@ message-only window could not be: `WM_QUERYENDSESSION` and `WM_ENDSESSION`, `WM_
 (`lifecycle::windows::host_events`; rules in `lifecycle::windows::messages` and
 `lifecycle::windows::memory_watch`). A session-end query the host answers with a block is refused and
 registered as a shutdown reason on the first visible window of the thread (the receiver otherwise);
-`Platform::release_session_end` withdraws it. The host's answer carries no reason text, so the system is given
+`OwnerPlatform::release_session_end` withdraws it. The host's answer carries no reason text, so the system is given
 a fixed neutral one. A critical session end is never blocked, and a panicking hook answers
 `Proceed`. The low-memory event is a level, not an edge: the watch reports once, stays deaf for
 `HOLD_INTERVAL`, and only then waits again. `WTSRegisterSessionNotification` asks for this session only.

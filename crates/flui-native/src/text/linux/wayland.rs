@@ -17,8 +17,7 @@
 
 use std::any::Any;
 use std::cell::{Cell, RefCell};
-use std::rc::Rc;
-use std::sync::Weak;
+use std::rc::{Rc, Weak};
 
 use flui_foundation::geometry::Bounds;
 use flui_platform::WindowId;
@@ -49,12 +48,6 @@ mod tests;
 /// speaks; version 2's actions and input-panel requests are not asked for.
 const TEXT_INPUT_VERSION: u32 = 1;
 
-/// What a `zwp_text_input_v3` carries: the queue it records into, held
-/// weakly, so an object outliving the input records nothing.
-pub(crate) struct TextInputData {
-    recorder: Weak<dyn TextRecorder>,
-}
-
 impl Dispatch<ZwpTextInputManagerV3, ()> for WaylandState {
     fn event(
         _: &mut Self,
@@ -68,12 +61,14 @@ impl Dispatch<ZwpTextInputManagerV3, ()> for WaylandState {
     }
 }
 
-impl Dispatch<ZwpTextInputV3, TextInputData> for WaylandState {
+/// A text input records into the seats' queue through the input the
+/// queue's state holds, which made every text input on it.
+impl Dispatch<ZwpTextInputV3, ()> for WaylandState {
     fn event(
-        _: &mut Self,
+        state: &mut Self,
         input: &ZwpTextInputV3,
         event: zwp_text_input_v3::Event,
-        data: &TextInputData,
+        (): &(),
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
@@ -101,12 +96,10 @@ impl Dispatch<ZwpTextInputV3, TextInputData> for WaylandState {
             // Version 2's events, never asked for.
             _ => return,
         };
-        if let Some(recorder) = data.recorder.upgrade() {
-            recorder.record_text(TextWire {
-                input: input.id(),
-                event,
-            });
-        }
+        state.input.record_text(TextWire {
+            input: input.id(),
+            event,
+        });
     }
 }
 
@@ -563,13 +556,7 @@ fn make_input(
     queue: &QueueHandle<WaylandState>,
     recorder: &Weak<dyn TextRecorder>,
 ) -> HeldInput {
-    let object = manager.get_text_input(
-        seat,
-        queue,
-        TextInputData {
-            recorder: recorder.clone(),
-        },
-    );
+    let object = manager.get_text_input(seat, queue, ());
     HeldInput {
         seat: seat.clone(),
         wire: Rc::new(SeatWire {

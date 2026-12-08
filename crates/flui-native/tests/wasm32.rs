@@ -209,13 +209,11 @@ async fn browser_motion_observations_wake_replace_and_retire_their_owner() {
     Box::new(platform)
         .run(crate::app::on_ready(move |capability| {
             let proxy = capability.proxy();
-            capability
-                .on_wake(Box::new(move || {
-                    if observed.fetch_add(1, Ordering::SeqCst) == 0 {
-                        proxy.wake().expect("reentrant next turn");
-                    }
-                }))
-                .expect("browser owner hook");
+            capability.on_wake(Box::new(move || {
+                if observed.fetch_add(1, Ordering::SeqCst) == 0 {
+                    proxy.wake().expect("reentrant next turn");
+                }
+            }));
             installed.replace(Some(capability));
             Ok(())
         }))
@@ -251,8 +249,7 @@ async fn browser_motion_observations_wake_replace_and_retire_their_owner() {
         .expect("owner")
         .on_wake(Box::new(move || {
             observed.fetch_add(1, Ordering::SeqCst);
-        }))
-        .expect("replace hook");
+        }));
     set_reduced(false);
     next_task().await.expect("replacement task");
     assert_eq!(replacement.load(Ordering::SeqCst), 1);
@@ -374,11 +371,9 @@ async fn browser_contrast_and_languages_reach_their_owner() {
     let observed = Arc::clone(&wakes);
     Box::new(WebPlatform::try_new().expect("browser source"))
         .run(crate::app::on_ready(move |capability| {
-            capability
-                .on_wake(Box::new(move || {
-                    observed.fetch_add(1, Ordering::SeqCst);
-                }))
-                .expect("browser owner hook");
+            capability.on_wake(Box::new(move || {
+                observed.fetch_add(1, Ordering::SeqCst);
+            }));
             installed.replace(Some(capability));
             Ok(())
         }))
@@ -452,11 +447,9 @@ fn counter_owner() -> (flui_native::OwnerPlatform, Arc<AtomicUsize>) {
     let observed = Arc::clone(&wakes);
     Box::new(WebPlatform::try_new().expect("successor source"))
         .run(crate::app::on_ready(move |owner| {
-            owner
-                .on_wake(Box::new(move || {
-                    observed.fetch_add(1, Ordering::SeqCst);
-                }))
-                .expect("successor hook");
+            owner.on_wake(Box::new(move || {
+                observed.fetch_add(1, Ordering::SeqCst);
+            }));
             installed.replace(Some(owner));
             Ok(())
         }))

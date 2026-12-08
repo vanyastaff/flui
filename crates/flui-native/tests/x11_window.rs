@@ -1736,15 +1736,13 @@ mod cases {
             // gives the turn fails the assertion below instead of hanging.
             quit_after(owner.proxy(), Duration::from_secs(3));
             let quit = owner.proxy();
-            owner
-                .on_wake(Box::new(move || {
-                    let now = web_time::Instant::now();
-                    seen.borrow_mut().push(now);
-                    if quit_at.get().is_some_and(|due| now >= *due) {
-                        let _ = quit.request_quit();
-                    }
-                }))
-                .expect("the owner takes a wake callback");
+            owner.on_wake(Box::new(move || {
+                let now = web_time::Instant::now();
+                seen.borrow_mut().push(now);
+                if quit_at.get().is_some_and(|due| now >= *due) {
+                    let _ = quit.request_quit();
+                }
+            }));
             Ok(())
         });
         platform
