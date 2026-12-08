@@ -170,7 +170,7 @@ fn a_tree_asks_for_a_nodes_children_only_when_it_expands() {
 }
 
 /// With no duration a toggle changes the rows in the next frame: A's children appear below it
-/// and B moves down by their extent, then leave and B moves back.
+/// and B moves down by their extent, A's set in by one level, then leave and B moves back.
 #[test]
 fn a_toggle_without_a_duration_changes_rows_at_once() {
     let source = Folders::new(&["A", "B"], &[("A", &["A1", "A2"])]);
@@ -185,6 +185,12 @@ fn a_toggle_without_a_duration_changes_rows_at_once() {
     assert_eq!(top(&mut t, "A1"), 50.0);
     assert_eq!(top(&mut t, "B"), 150.0);
     assert_eq!(row_count(&mut t), 4);
+    assert_eq!(
+        t.rect(&find::text("A1")).x,
+        10.0,
+        "a child row is set in by one level"
+    );
+    assert_eq!(t.rect(&find::text("B")).x, 0.0);
     controller.toggle(&"A".to_owned()).expect("attached");
     t.pump();
     t.expect(&find::text("A1"), matcher::gone());
@@ -433,10 +439,11 @@ impl ViewState<StatefulB> for StatefulBState {
 }
 
 /// Another extent rule is another roster: the revision's roster changes and the rows take the
-/// new extent. An equal fixed extent keeps the roster.
+/// new extent. An equal fixed extent, or the same function, keeps the roster, and a toggle asks
+/// a function only for the rows it adds.
 #[test]
 fn a_changed_extent_rule_starts_a_new_roster() {
-    let source = Folders::new(&["A", "B", "C"], &[]);
+    let source = Folders::new(&["A", "B", "C"], &[("A", &["A1", "A2"])]);
     let controller = TreeSliverController::new();
     let with = |extent: f64| {
         scrolled(
@@ -463,6 +470,48 @@ fn a_changed_extent_rule_starts_a_new_roster() {
         "another rule, another roster"
     );
     assert_eq!(top(&mut t, "C"), 120.0);
+
+    // A rule that is a function: the same rule kept across rebuilds keeps the roster, and a
+    // toggle asks it only for the rows it adds; another function is another roster.
+    let asked = Rc::new(RefCell::new(Vec::<String>::new()));
+    let counting = {
+        let asked = Rc::clone(&asked);
+        TreeRowExtent::by(move |node: &String, _| {
+            asked.borrow_mut().push(node.clone());
+            50.0
+        })
+    };
+    let by = |rule: &TreeRowExtent<String>| {
+        scrolled(
+            TreeSliver::new(Rc::clone(&source), rule.clone(), named)
+                .controller(controller.clone())
+                .duration(Duration::ZERO),
+            &ScrollController::new(),
+        )
+    };
+    t.replace_root(by(&counting));
+    t.pump();
+    let roster = revision(&mut t).roster();
+    asked.borrow_mut().clear();
+    controller.toggle(&"A".to_owned()).expect("attached");
+    t.pump();
+    let mut rows = std::mem::take(&mut *asked.borrow_mut());
+    rows.sort_unstable();
+    assert_eq!(rows, ["A1", "A2"], "a toggle asks only the rows it adds");
+    t.replace_root(by(&counting));
+    t.pump();
+    assert_eq!(
+        revision(&mut t).roster(),
+        roster,
+        "the same function keeps the roster"
+    );
+    t.replace_root(by(&TreeRowExtent::by(|_: &String, _| 50.0)));
+    t.pump();
+    assert_ne!(
+        revision(&mut t).roster(),
+        roster,
+        "another function, another roster"
+    );
     t.finish();
 }
 

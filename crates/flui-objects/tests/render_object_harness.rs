@@ -16783,6 +16783,18 @@ fn family_tree_sliver() {
                 "tree_sliver_ignores_an_item_count_that_differs_from_its_revision",
                 tree_sliver::harness_tree_sliver_ignores_an_item_count_that_differs_from_its_revision,
             ),
+            (
+                "tree_sliver_keeps_the_top_row_in_place_when_rows_above_are_first_asked",
+                tree_sliver::harness_tree_sliver_keeps_the_top_row_in_place_when_rows_above_are_first_asked,
+            ),
+            (
+                "tree_sliver_builds_the_rows_a_hidden_block_brings_into_view",
+                tree_sliver::harness_tree_sliver_builds_the_rows_a_hidden_block_brings_into_view,
+            ),
+            (
+                "tree_sliver_asks_every_row_again_when_the_dimensions_its_rows_read_change",
+                tree_sliver::harness_tree_sliver_asks_every_row_again_when_the_dimensions_its_rows_read_change,
+            ),
         ],
     );
 }
