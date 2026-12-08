@@ -43,10 +43,21 @@ joined beside it get the decode; when every one panicked the decode stops there,
 payload is raised into the decode's containment and the later ones are discarded, and each waiter
 still answers its own panic. A request joined after the size was chosen never ran, so it is
 admitted again after a success or those panics, which were not its own; any other failure is the
-source's, and it answers that failure like every waiter. `get` asks the request contained too, and answers `None`
-for one that panics. `a panicking request`, `every request panicking`, `a late request after the
-panics` and `a get whose request panics` (in `image_requests_share_one_entry_per_source`) pin
-this.
+source's, and it answers that failure like every waiter. `get` asks the request contained too,
+and answers `None` for one that panics. The cases `a panicking request`,
+`every request panicking`, `a late request after the panics`,
+`a decode error and the requests joined to it` and `a request panicking against the entry` (in
+`image_requests_share_one_entry_per_source`) pin this, and
+`a_late_waiter_answers_the_sources_failure_and_not_the_requests_panics` (beside `complete` in
+`image_cache::loads`) pins a late request after a failure past the size, which no bytes reach.
+
+A waiter's channels, its request and a pending load's cancel signal and parked run are dropped
+outside the lock, each under containment of its own: a waker or a request's `Drop` that panics
+leaves the rest dropped, and the first panic reaches the caller once all are, in the settled load,
+the subscriber that leaves, and the lead its lanes refuse. A departed request whose last clone the
+decode drops fails no waiter: its panic is discarded. The cases `a request whose drop panics`,
+`a subscriber whose waker panics as it leaves` and `a departed request dropped in the decode`
+pin this.
 
 Each poll of the read or the request runs inside `FirstPanic::contain`, and so does the decode,
 so a panicking client or decoder fails only its load: it unwinds through neither the lane nor
@@ -109,12 +120,14 @@ none, since its key holds its bytes already, and the key's bytes are charged onc
   URL that answers another image) keeps the entry and answers it, as an entry keyed by its path
   or URL already does until it is evicted.
 
-`image_requests_share_one_entry_per_source` pins the kept size and the source size, the joined
-decode, the hit, the upgrade from kept bytes and after pressure, pressure during an upgrade, the
-one upgrade in flight with a request joined during it before and after its size was chosen, a
-request that left before the size was chosen, a failed upgrade, an upgrade of another source
-size, the budget counting the kept bytes, pressure taking every entry's bytes off the total, a
-source in memory charged once, and a `get` miss leaving the eviction order.
+`image_requests_share_one_entry_per_source` pins this in its cases
+`a request keeps the size it answers`, `joined requests decode once at their largest`,
+`a covered request`, `an upgrade decodes from the kept bytes`, `an upgrade after pressure`,
+`pressure during an upgrade`, `one upgrade in flight`, `a request late for every upgrade`,
+`a request that left`, `a failed upgrade`, `an upgrade of another source size`,
+`an upgrade on one axis`, `the budget counts the kept bytes`, `kept bytes and another entry`,
+`a decode of the whole source`, `a decode over the budget`, `pressure drops every entry's bytes`,
+`a source in memory` and `a hit and the eviction order`.
 
 ## Decoded images are kept, shared and cancelled by their cache
 
