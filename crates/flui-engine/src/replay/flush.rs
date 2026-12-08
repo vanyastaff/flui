@@ -295,8 +295,7 @@ impl GpuReplay {
                 (full_w, full_h),
                 self.attachment_origin,
             ) {
-                // Fully clipped (a zero-area clamp, or the SSAA/opacity-layer
-                // remap's off-target sentinel) — nothing to draw for this batch.
+                // The batch's scissor has no texel in this attachment.
                 continue;
             }
 

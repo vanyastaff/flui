@@ -9,11 +9,12 @@
 //!
 //! No function but [`RootRect::in_attachment`] takes a [`RootRect`] to a
 //! [`TexelRect`]: it moves the rect by the origin and clamps it to the
-//! attachment. A [`TexelRect`] is built in this module alone and holds at
-//! least one texel, and a pass takes its scissor as one, so a recorded rect
+//! attachment. Only this module writes a [`TexelRect`]'s fields, so one
+//! always holds a texel, and a pass takes its scissor as one: a recorded rect
 //! handed to a pass does not compile and an empty scissor does not exist.
 //! Code that computes a crop in texels of its own builds the rect with
-//! [`TexelRect::try_new`].
+//! [`TexelRect::try_new`], and answers itself for the crop lying inside its
+//! attachment.
 //!
 //! Root is the target a segment replays into. The supersampled path replays a
 //! copy of a segment whose geometry and scissors it rewrote into its own
@@ -171,8 +172,9 @@ impl AttachmentOrigin {
     }
 }
 
-/// A rect of one attachment's texels that holds at least one: what a wgpu
-/// scissor takes.
+/// A rect of one attachment's texels: what a wgpu scissor takes. It holds at
+/// least one texel and its far edges fit `u32`; that it lies inside the
+/// attachment is its builder's to hold, as [`RootRect::in_attachment`] does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct TexelRect {
     x: u32,
@@ -182,9 +184,14 @@ pub(crate) struct TexelRect {
 }
 
 impl TexelRect {
-    /// `None` for a rect of no texels.
+    /// `None` for a rect of no texels, and for one whose far edge passes
+    /// `u32`, which no attachment holds.
     pub(crate) const fn try_new(x: u32, y: u32, width: u32, height: u32) -> Option<Self> {
-        if width == 0 || height == 0 {
+        if width == 0
+            || height == 0
+            || x.checked_add(width).is_none()
+            || y.checked_add(height).is_none()
+        {
             None
         } else {
             Some(Self {
@@ -234,8 +241,7 @@ impl TexelRect {
         self.height
     }
 
-    /// One past its last column. An attachment's side fits `u32`, and a rect
-    /// lies inside its attachment.
+    /// One past its last column, which `try_new` holds within `u32`.
     pub(crate) const fn right(self) -> u32 {
         self.x + self.width
     }
@@ -332,6 +338,16 @@ mod tests {
             None,
             "an attachment of no texels holds none"
         );
+    }
+
+    #[test]
+    fn a_texel_rect_holds_a_texel_and_ends_within_u32() {
+        assert_eq!(TexelRect::try_new(3, 4, 0, 5), None);
+        assert_eq!(TexelRect::try_new(3, 4, 5, 0), None);
+        assert_eq!(TexelRect::try_new(u32::MAX, 0, 1, 1), None);
+        assert_eq!(TexelRect::try_new(0, u32::MAX - 1, 1, 2), None);
+        let last = TexelRect::try_new(u32::MAX - 1, u32::MAX - 2, 1, 2).expect("texels");
+        assert_eq!((last.right(), last.bottom()), (u32::MAX, u32::MAX));
     }
 
     #[test]
