@@ -612,6 +612,13 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 - Only the commit anchor's re-arm of completion demand (`PresentationState::rearm_completion`) keeps a page with such demand going: it asks for a frame at every owner turn of the backoff, each refused by the backoff gate, so every host spins through the wait instead of sleeping until it. Gating that re-arm on the backoff needs the web wake first, or the page would stall until input.
 - The check is a browser run in which a sink answers `Failed` once and the page presents its tree within the backoff with no input.
 
+### Decoded images upload without mipmaps
+
+> **Environments:** all · **Who it hurts:** Apps that draw an image far smaller than its decode · **Parity:** [Quality bar](platform-parity.md#quality-bar)
+
+- A decoded image uploads as one texture level (`mipmapped: false`, `crates/flui-painting/src/paint/image.rs`), so an image drawn at less than half its decoded size is filtered by the engine's sampler alone and aliases. Every image decodes at its source size today; under ADR-0422 (Proposed) an entry keeps the largest decode any `Image` asked for, so a thumbnail drawn after a larger view of the same source still samples the larger texture.
+- The check is a readback of a one-pixel stripe image drawn at a quarter of its size, whose samples hold the stripes' mean.
+
 ### Images decode on the UI thread without background lanes
 
 > **Environments:** hosts without `BackgroundCapability` · **Who it hurts:** Embedders whose host registers no background lanes · **Parity:** [Quality bar](platform-parity.md#quality-bar)
