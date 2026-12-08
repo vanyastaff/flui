@@ -421,3 +421,120 @@ pub(super) fn harness_image_writes_its_folded_constraints_to_its_display_demand(
     assert_eq!(wakes.get(), 2, "a removed record is not written");
     assert_eq!(demand.constraints(), Some(parent.tighten(Some(80.0), None)));
 }
+
+/// The source size and the display demand each mark layout when they change, and nothing when
+/// set to what is held: a new image holds no demand, a clone of the record held is the same
+/// record, and another record is a change the next layout writes.
+pub(super) fn harness_image_source_size_and_display_demand_mark_layout_only_on_a_change() {
+    let mut image = RenderImage::new(
+        Size::new(400.0, 300.0),
+        ImagePlacement::fitted(BoxFit::Contain, Alignment::CENTER),
+    );
+    let (layout, none) = (RenderUpdateImpact::LAYOUT, RenderUpdateImpact::NONE);
+    let (held, other) = (DisplayDemand::new(), DisplayDemand::new());
+    let steps: [(&str, RenderUpdateImpact, RenderUpdateImpact); 9] = [
+        (
+            "no record, as a new image holds",
+            image.set_display_demand(None),
+            none,
+        ),
+        (
+            "the source size held",
+            image.set_source_size(Size::new(400.0, 300.0)),
+            none,
+        ),
+        (
+            "another source size",
+            image.set_source_size(Size::new(200.0, 300.0)),
+            layout,
+        ),
+        (
+            "a record",
+            image.set_display_demand(Some(held.clone())),
+            layout,
+        ),
+        (
+            "a clone of the record held",
+            image.set_display_demand(Some(held.clone())),
+            none,
+        ),
+        (
+            "another record",
+            image.set_display_demand(Some(other.clone())),
+            layout,
+        ),
+        (
+            "a clone of that record",
+            image.set_display_demand(Some(other.clone())),
+            none,
+        ),
+        ("no record", image.set_display_demand(None), layout),
+        ("no record again", image.set_display_demand(None), none),
+    ];
+    for (step, marked, expected) in steps {
+        assert_eq!(marked, expected, "{step}");
+    }
+
+    let _ = image.set_display_demand(Some(held.clone()));
+    let _ = image.set_display_demand(Some(other.clone()));
+    let parent = BoxConstraints::loose(Size::new(200.0, 100.0));
+    let _run = RenderTester::mount(box_node(image))
+        .with_constraints(parent)
+        .run_layout();
+    assert_eq!(
+        (held.constraints(), other.constraints()),
+        (None, Some(parent)),
+        "the layout writes the record installed last"
+    );
+}
+
+/// A nine-slice's `center` is scaled to the pixels drawn only for a reduced decode of a source
+/// with finite, positive extents: a decode of the whole source draws its slices at the `center`
+/// given, to the last bit, and so does a source with an infinite extent, whose share of it is no
+/// scale. A source one pixel wide is a usable source, and its reduced height scales.
+pub(super) fn harness_image_scales_a_slice_centre_only_for_a_reduced_finite_source() {
+    let cases: [(&str, Size, (u32, u32), Rect, Rect); 4] = [
+        (
+            "a decode of the whole source",
+            Size::new(49.0, 49.0),
+            (49, 49),
+            Rect::from_ltrb(1.0, 1.0, 48.0, 48.0),
+            Rect::from_ltrb(0.0, 0.0, 1.0, 1.0),
+        ),
+        (
+            "an infinite width",
+            Size::new(f64::INFINITY, 300.0),
+            (100, 75),
+            Rect::from_ltrb(10.0, 10.0, 90.0, 65.0),
+            Rect::from_ltrb(0.0, 0.0, 10.0, 10.0),
+        ),
+        (
+            "an infinite height",
+            Size::new(400.0, f64::INFINITY),
+            (100, 75),
+            Rect::from_ltrb(10.0, 10.0, 90.0, 65.0),
+            Rect::from_ltrb(0.0, 0.0, 10.0, 10.0),
+        ),
+        (
+            "a source one pixel wide",
+            Size::new(1.0, 300.0),
+            (1, 75),
+            Rect::from_ltrb(0.0, 75.0, 1.0, 225.0),
+            Rect::from_ltrb(0.0, 0.0, 1.0, 18.75),
+        ),
+    ];
+    for (case, source, (width, height), center, first) in cases {
+        let mut image = RenderImage::new(source, ImagePlacement::sliced(center));
+        let _ = image.set_image(Some(pixels(width, height)));
+        let regions = image_regions(
+            &RenderTester::mount(box_node(image))
+                .with_size(Size::new(500.0, 400.0))
+                .run_frame(),
+        );
+        assert_eq!(
+            regions.first().map(|(src, _)| *src),
+            Some(first),
+            "{case}: the first slice drawn samples {first:?}: {regions:#?}"
+        );
+    }
+}
