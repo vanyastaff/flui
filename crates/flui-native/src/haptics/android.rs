@@ -19,8 +19,6 @@
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use android_activity::AndroidApp;
-use jni::objects::JObject;
 use crate::android_sdk::android::app::Activity;
 use crate::android_sdk::android::content::Context;
 use crate::android_sdk::android::media::AudioAttributesBuilder;
@@ -30,6 +28,8 @@ use crate::android_sdk::android::os::{
     VibratorApi30, VibratorApi31, VibratorApi33, VibratorApi36,
 };
 use crate::android_sdk::android::view::{View, Window};
+use android_activity::AndroidApp;
+use jni::objects::JObject;
 
 use crate::haptics::degradation::{
     AndroidFeedbackAnswer, AndroidFeedbackCall, AndroidHapticsApi, AndroidPatternPlan,
@@ -127,7 +127,7 @@ impl AndroidHaptics {
             crate::owner::android::activity::with_activity(&self.app, |env, activity| {
                 let permission = env.new_string("android.permission.VIBRATE")?;
                 let granted = env
-                    .as_cast::<Context>(activity)?
+                    .as_cast::<Context<'_>>(activity)?
                     .check_self_permission(env, &permission)?
                     == PERMISSION_GRANTED;
                 if !granted {
@@ -139,11 +139,11 @@ impl AndroidHaptics {
                 }
                 let vibrator = system_vibrator(env, activity)?;
                 let amplitude_control = env
-                    .as_cast::<VibratorApi26>(&vibrator)?
+                    .as_cast::<VibratorApi26<'_>>(&vibrator)?
                     .has_amplitude_control(env)?;
                 let mut primitives = Vec::new();
                 if api.includes(AndroidHapticsApi::Composition) {
-                    let composing = env.as_cast::<VibratorApi30>(&vibrator)?;
+                    let composing = env.as_cast::<VibratorApi30<'_>>(&vibrator)?;
                     for primitive in PRIMITIVES {
                         if !api.includes(primitive.since) {
                             continue;
@@ -157,7 +157,7 @@ impl AndroidHaptics {
                 }
                 let envelopes = api.includes(AndroidHapticsApi::Envelopes)
                     && env
-                        .as_cast::<VibratorApi36>(&vibrator)?
+                        .as_cast::<VibratorApi36<'_>>(&vibrator)?
                         .are_envelope_effects_supported(env)?;
                 Ok(AndroidVibrator::new(
                     api,
@@ -195,15 +195,21 @@ impl AndroidHaptics {
             match android_vibration_usage(self.api) {
                 AndroidVibrationUsage::Attributes { usage } => {
                     let attributes = VibrationAttributesApi33::create_for_usage(env, usage)?;
-                    env.as_cast::<VibratorApi33>(&vibrator)?
-                        .vibrate(env, &effect, &attributes)?;
+                    env.as_cast::<VibratorApi33<'_>>(&vibrator)?.vibrate(
+                        env,
+                        &effect,
+                        &attributes,
+                    )?;
                 }
                 AndroidVibrationUsage::Audio { usage } => {
                     let builder = AudioAttributesBuilder::new(env)?;
                     builder.set_usage(env, usage)?;
                     let attributes = builder.build(env)?;
-                    env.as_cast::<VibratorApi26>(&vibrator)?
-                        .vibrate(env, &effect, &attributes)?;
+                    env.as_cast::<VibratorApi26<'_>>(&vibrator)?.vibrate(
+                        env,
+                        &effect,
+                        &attributes,
+                    )?;
                 }
             }
             Ok(true)
@@ -224,7 +230,7 @@ fn system_vibrator<'local>(
     activity: &JObject<'_>,
 ) -> jni::errors::Result<JObject<'local>> {
     let name = env.new_string("vibrator")?;
-    env.as_cast::<Context>(activity)?
+    env.as_cast::<Context<'_>>(activity)?
         .get_system_service(env, &name)
 }
 
@@ -262,12 +268,12 @@ fn composition<'local>(
         let id_array = env.new_int_array(ids.len())?;
         id_array.set_region(env, 0, &ids)?;
         let reported = env
-            .as_cast::<VibratorApi31>(vibrator)?
+            .as_cast::<VibratorApi31<'_>>(vibrator)?
             .get_primitive_durations(env, &id_array)?;
         reported.get_region(env, 0, &mut durations)?;
     }
     let composition = VibrationEffectApi30::start_composition(env)?;
-    let composition = env.cast_local::<VibrationEffectCompositionApi30>(composition)?;
+    let composition = env.cast_local::<VibrationEffectCompositionApi30<'_>>(composition)?;
     // When the primitive before ends, after the pattern starts.
     let mut previous_end = Duration::ZERO;
     for (step, duration) in primitives.iter().zip(durations) {
@@ -331,9 +337,9 @@ fn perform_on_view(app: &AndroidApp, constant: i32, answers: &Arc<AndroidViewAns
         "performHapticFeedback",
         move || {
             let result = crate::owner::android::activity::with_activity(&app, |env, activity| {
-                let window = env.as_cast::<Activity>(activity)?.get_window(env)?;
-                let decor = env.as_cast::<Window>(&window)?.get_decor_view(env)?;
-                env.as_cast::<View>(&decor)?
+                let window = env.as_cast::<Activity<'_>>(activity)?.get_window(env)?;
+                let decor = env.as_cast::<Window<'_>>(&window)?.get_decor_view(env)?;
+                env.as_cast::<View<'_>>(&decor)?
                     .perform_haptic_feedback(env, constant)
             });
             let answer = match result {

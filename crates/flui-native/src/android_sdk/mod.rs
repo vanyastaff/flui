@@ -9,9 +9,10 @@
 
 #![allow(
     missing_docs,
+    elided_lifetimes_in_paths,
     clippy::allow_attributes,
     clippy::allow_attributes_without_reason,
-    reason = "jbindgen's output: undocumented, with bare `allow(non_snake_case)` on overloads"
+    reason = "jbindgen's output and the `bind_java_type!` expansion: undocumented items, bare `allow(non_snake_case)` on overloads, impls without the anonymous lifetime"
 )]
 
 pub(crate) mod android;
