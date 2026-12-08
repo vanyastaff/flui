@@ -369,7 +369,9 @@ impl WebTextarea {
     /// input method composes or not.
     pub fn input(&self, value: &str, selection: std::ops::Range<usize>, composing: bool) {
         let now: Vec<u16> = value.encode_utf16().collect();
-        let change = crate::text::web::ime::field_change(&mut self.mirror.borrow_mut(), &now);
+        let caret = (selection.start == selection.end).then_some(selection.start);
+        let change =
+            crate::text::web::ime::field_change(&mut self.mirror.borrow_mut(), &now, caret);
         let selection = self
             .mirror
             .borrow()

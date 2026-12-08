@@ -492,7 +492,12 @@ pub(crate) mod ime {
         pub fn report(&mut self, state: &EditorReport) -> Option<ImeEdit> {
             let base = self.publication?;
             let units: Vec<u16> = state.text.encode_utf16().collect();
-            let replaced = diff(&self.units, &units).map(|change| {
+            // A protected field mirrors one bullet per unit, so only the caret
+            // tells which bullet a deletion took.
+            let caret = (state.selection_start == state.selection_end)
+                .then(|| usize::try_from(state.selection_start).ok())
+                .flatten();
+            let replaced = diff(&self.units, &units, caret).map(|change| {
                 let range = Utf16Range::try_new(
                     Utf16Offset::new(change.start),
                     Utf16Offset::new(change.old_end),

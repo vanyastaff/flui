@@ -16,9 +16,9 @@
 //! One run at a time per thread: the runner keeps its loop in thread-local
 //! state, as it does on a desktop.
 
+use flui_foundation::panic::catch;
 use std::any::Any;
 use std::cell::RefCell;
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 
 use flui_native::testing::{
@@ -135,24 +135,20 @@ impl HeadlessRun {
         let exit_reevaluation = platform.exit_reevaluation();
         let teardown = Rc::new(RefCell::new(Vec::new()));
         let renderers = StandInRenderers::default();
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "ADR-0287: the kit reports a start's panic as a failed start"
-        )]
-        let started = catch_unwind(AssertUnwindSafe(|| {
+        let started = catch(|| {
             start_loop(
                 application,
                 || Ok(Box::new(platform) as Box<dyn flui_native::Platform>),
                 Rc::clone(&teardown),
                 RasterFactory::StandIn(renderers.clone()),
             )
-        }));
+        });
         let state = match started {
             Ok(Ok(started)) => Started::Running(started),
             Ok(Err(error)) => Started::Failed(error),
             Err(payload) => {
-                let message = panic_message(payload.as_ref());
-                flui_foundation::panic::discard_payload(payload);
+                let message = panic_message(payload.payload());
+                drop(payload);
                 Started::Panicked(message)
             }
         };
@@ -293,22 +289,16 @@ impl HeadlessRunHandle {
     ///
     /// What [`Application::run`] returns for the same run.
     pub fn join(self) -> Result<ExitReport, LaunchError> {
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "ADR-0287: the kit reports a run's panic as its exit"
-        )]
         let exit = match self.state {
-            Started::Running(started) => {
-                match catch_unwind(AssertUnwindSafe(|| started.finish())) {
-                    Ok(Ok(())) => RunExit::Returned,
-                    Ok(Err(error)) => return Err(error),
-                    Err(payload) => {
-                        let message = panic_message(payload.as_ref());
-                        flui_foundation::panic::discard_payload(payload);
-                        RunExit::Panicked { message }
-                    }
+            Started::Running(started) => match catch(|| started.finish()) {
+                Ok(Ok(())) => RunExit::Returned,
+                Ok(Err(error)) => return Err(error),
+                Err(payload) => {
+                    let message = panic_message(payload.payload());
+                    drop(payload);
+                    RunExit::Panicked { message }
                 }
-            }
+            },
             Started::Failed(error) => return Err(error),
             Started::Panicked(message) => RunExit::Panicked { message },
         };

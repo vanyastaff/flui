@@ -129,11 +129,12 @@ pub trait SessionEndHost {
     fn close_for_session_end(&mut self, may_start: &dyn Fn() -> bool);
 
     /// Write what the documents published, by `deadline`, running no
-    /// application code; the writes still in flight then, if any.
+    /// application code; what is still unstored then (writes in flight,
+    /// bytes a failed or refused write kept owed), if anything.
     fn flush(
         &mut self,
         deadline: web_time::Instant,
-    ) -> Option<flui_view::__runtime::WritesInFlight>;
+    ) -> Option<flui_view::__runtime::UnstoredWrites>;
 
     /// Write what the host keeps for itself (a runner's window placements)
     /// by `deadline`, after the application's own work and the documents.
@@ -149,18 +150,18 @@ pub trait SessionEndHost {
     /// destructors; then the host stops.
     fn end_application(&mut self, tear_down: bool);
 
-    /// Keep a phone's process running for `writes` until `until`, and release
-    /// the platform once they end. [`Block`](SessionEndAnswer::Block) while
-    /// the hold is taken, [`Proceed`](SessionEndAnswer::Proceed) when it
-    /// cannot be.
+    /// Keep a phone's process running while `writes` are stored, until
+    /// `until`, and release the platform once they are.
+    /// [`Block`](SessionEndAnswer::Block) while the hold is taken,
+    /// [`Proceed`](SessionEndAnswer::Proceed) when it cannot be.
     fn hold_background(
         &mut self,
-        writes: flui_view::__runtime::WritesInFlight,
+        writes: flui_view::__runtime::UnstoredWrites,
         until: web_time::Instant,
     ) -> SessionEndAnswer;
 
     /// Drop the hold an earlier trip's session end took: this one answers for
-    /// what is in flight now.
+    /// what is unstored now.
     fn drop_background_hold(&mut self);
 
     /// A panic `step` raised was contained: report it, or keep it to raise
@@ -242,7 +243,7 @@ impl SessionEnd {
     /// host keeps; and the application ends, its runtimes torn down only
     /// while their destructors can start within the budget and none is on
     /// the stack. On a phone ([`Background`](SessionEndSupport::Background))
-    /// the windows stay open and the writes still in flight hold the process
+    /// the windows stay open and what is still unstored holds the process
     /// ([`SessionEndHost::hold_background`]). In a browser's page
     /// ([`WindowSystem::Browser`], as the host names it), which grants no
     /// synchronous budget, the notice is all.

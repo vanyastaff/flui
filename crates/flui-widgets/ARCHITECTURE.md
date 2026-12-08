@@ -2288,6 +2288,53 @@ of its own refuses the settle and is settled by that contact's release. Rows: th
 `nested_scroll::caught::*` rows and the caught-pager cases of
 `participant_panic_consumes_all_and_next_sequence_recovers`.
 
+A scrollable's owners report the activity of its position through one `ScrollActivity`
+(`scroll/scroll_activity.rs`), held by the scrollable's state so that an owner replacing another
+keeps it; an owner writes `is_scrolling` and the user direction only there, a programmatic
+animation's raise included (`ScrollOwner::serve_controller_command`). Four writes end the
+activity where no owner acts: the state's own when the fling controller settles, when it retires
+an owner for a swapped controller and at dispose (`scrollable.rs`), and an `AnchoredDrag` that
+rests its child on an anchor after the drag moving it is gone (`anchored_drag.rs`). The activity records the direction the user's input last moved the view in (a drag, a wheel packet, a key, an assistive action or a
+reveal, a remainder, a release's own velocity), and every run that carries a scroll on reports
+that one: a spring started at zero velocity after a lift at rest, after a press that caught a run
+or after a key, and a run rebuilt for new extents, whose velocity is its spring's
+(`ReleaseStart::Rebuild`). A scrollable that takes a user remainder marks its position as
+scrolling, in the user's direction, as its own drag does; one that takes a remainder of motion
+the framework drives (`ScrollCause::SideEffect`, an inner settle's spring handed on within the
+sequence) raises the activity and reports the direction it recorded, so a spring that runs
+against the user's last drag turns no header the other way, so the activity listeners of its
+position (a floating header's return and snap, a scroll listener's `Started`) hear a nested scroll
+that reaches it. The settle the sequence owes it leaves an idle fling controller alone, so the
+activity runs on into the settle's run, and ends it when no run follows
+(`ScrollOwner::settle_within`); a run's end ends it otherwise. A key's, a wheel pulse's or a
+move's step that starts no run ends the activity after the frame that lays it out, and only if
+the owner serving the position then rests: no contact holds the view, no run moves it and the
+fling controller is not moving (`OwnerEnv::serving_rests`, read by
+`ScrollActivity::end_after_frame`). That owner is the successor of one a rebuild in that frame
+replaced, to which the contact and the run moved, so a key or a notch taken during a drag, or
+before a run that begins by that frame, leaves the scroll up; the owner schedules
+that end before the panic it holds resumes, through the scrollable's post-frame capability, of
+which `OwnerEnv` holds the one copy. A drag step's direction listeners panic into the
+chain's dispatch's own `FirstPanic`, which the leaf's part of the step is handed, so a participant
+that panics later in the step does not displace the first panic:
+`a_drag_step_resumes_the_first_of_a_listener_and_a_participant_panic`. Each activity write runs its listeners contained in the entry point's
+`FirstPanic`, and so does every stop of the fling controller, whose settled status ends the
+activity: a listener that panics leaves the step taken, its direction recorded and the scroll's
+end to run. The start of a release's run contains its user code too (the snap policy, the
+physics' boundary velocity and ballistic simulation, the simulation's first sample, and the
+`Drop` of a simulation that code taking the release over left unused): one that panics starts no
+run, and the release ends the activity before it resumes the panic. Rows:
+`a_floating_header_returns_on_a_scroll_of_its_nested_body`,
+`an_activity_listener_that_panics_leaves_the_step_taken`,
+`a_release_policy_that_panics_ends_the_scroll_it_was_to_settle`,
+`a_nested_remainder_scrolls_the_outer_view_until_its_motion_ends`,
+`a_spring_after_a_lift_at_rest_keeps_the_users_direction`,
+`a_press_that_catches_a_spring_and_lifts_springs_in_the_users_direction`,
+`a_release_taken_over_by_reentrant_code_still_ends_its_sequence`,
+`a_step_that_starts_no_run_ends_its_scroll_after_its_frame_unless_a_run_follows`,
+`a_key_pressed_during_a_drag_leaves_the_drag_scrolling` and
+`a_nested_settle_handed_to_the_outer_view_reports_the_users_direction`.
+
 A connection that two snapshots of one contact share (a press holding a moving list and
 the list moving it) hears the sequence start once and end once: the chain node counts the
 snapshots holding each live sequence. A fling whose steps participants took part of still
@@ -2563,15 +2610,24 @@ banner's scroll actions, the focus reveal and the body's scroll keys, which thes
 
 ### Floating header snap ownership
 
-Floating headers share scroll-edge state between their activity listener and
-build through an owner-local cell. The listener commits the latest command
-before requesting a rebuild; neither a borrow nor a lock spans that request.
-Command epochs refuse permanently at exhaustion and retain the last admitted
-command, verified by `exhausted_snap_epochs_never_reissue_a_command` with a
-private counter seed.
+`SliverPersistentHeader`'s floating host and `SliverFloatingHeader` follow the
+enclosing scrollable through one `SnapTrigger` (`scroll/snap_trigger.rs`), which
+shares scroll-edge state between its activity listener and build through an
+owner-local cell. The listener commits the latest command before requesting a
+rebuild; neither a borrow nor a lock spans that request. Command epochs refuse
+permanently at exhaustion and retain the last admitted command, verified by
+`exhausted_snap_epochs_never_reissue_a_command` with a private counter seed. A trigger that
+follows another position (a header moved into another scroll view) restarts its edges and
+direction from that position and keeps only its epoch, so a scroll of the old view never snaps
+a header in the new one: `a_header_moved_to_another_scroll_view_mid_drag_follows_only_its_scrolls`.
+A position already scrolling when it is followed stamps a stop, as that scroll's rising edge
+would have, so a snap the old view started yields to it:
+`a_header_moved_into_a_scrolling_view_stops_the_snap_of_its_old_view`.
 
-The host owns its snap controller and rebinds it through lifecycle dependency
-changes. `an_active_floating_snap_migrates_and_unmounts` exercises floating and
+Each state builds its snap controller on the subtree's frame registry in
+`create_state` and rebinds it in `did_change_dependencies` (a no-op on the
+same registry); the render object holds it for the state's whole life. `a_floating_header_snaps_open_when_a_scroll_ends_past_half`
+runs its snap on the window's frames. `an_active_floating_snap_migrates_and_unmounts` exercises floating and
 pinned-floating headers through real pointer release, checks continuous reveal
 across a registry replacement, advances the unfinished snap from the new registry,
 and removes the subtree while it is active. Removal withdraws frame registration

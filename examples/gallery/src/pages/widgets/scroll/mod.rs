@@ -5,6 +5,7 @@ use crate::page::{Family, Page};
 mod decorated_sliver;
 mod scroll_listener;
 mod sliver_clip;
+mod sliver_floating_header;
 mod sliver_varied_extent_list;
 mod tree_sliver;
 
@@ -19,5 +20,6 @@ const PAGES: &[&Page] = &[
     &sliver_varied_extent_list::PAGE,
     &tree_sliver::PAGE,
     &sliver_clip::PAGE,
+    &sliver_floating_header::PAGE,
     &decorated_sliver::PAGE,
 ];

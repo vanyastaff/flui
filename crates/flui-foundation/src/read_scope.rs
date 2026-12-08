@@ -38,6 +38,7 @@ use std::fmt;
 use std::marker::PhantomData;
 
 use crate::ElementId;
+use crate::panic::{CaughtPanic, FirstPanic, catch};
 
 // ============================================================================
 // Slot and errors
@@ -324,176 +325,115 @@ fn read_typed<T: 'static, R>(
     slot: SignalSlot,
     mut f: impl FnMut(&T) -> R,
 ) -> Result<R, SignalError> {
-    let (out, graph_outcome) = invoke_reader(graph, slot, &mut f);
-    // Keep the reader outside its caught invocation. Consuming an owned
-    // `FnOnce` there would destroy its captures while a reader panic is still
-    // unwinding, before `catch_unwind` can return. It is destroyed here on
-    // every path; after a reader or graph panic its destructor's own panic is
-    // a competing failure and the first one propagates (ADR-0281).
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "ADR-0287: the reader's captures drop contained so a reader panic stays first"
-    )]
-    let disposed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(f)));
-    let outcome = finish_read(out, graph_outcome, disposed, slot)?;
+    let (read, graph_result, mut failure) = invoke_reader(graph, slot, &mut f);
+    // The reader stays outside its contained invocation: consuming an owned
+    // `FnOnce` there would destroy its captures while a reader panic still
+    // unwinds. It is destroyed here on every path, its destructor's panic held
+    // only when no reader or graph panic is (ADR-0281).
+    failure.retire(f);
+    let outcome = match (read, graph_result, failure.into_caught()) {
+        (Some(Ok(Some(value))), Some(Ok(())), None) => Ok(value),
+        (Some(Ok(Some(value))), Some(Ok(())), Some(disposal)) => {
+            crate::panic::drop_contained(value);
+            Err(disposal)
+        }
+        // The reader panicked: its panic is the one held.
+        (Some(Ok(None)), _, Some(reader)) => Err(reader),
+        (read, graph_result, held) => {
+            let read_error = match read {
+                Some(Ok(Some(value))) => {
+                    crate::panic::drop_contained(value);
+                    None
+                }
+                Some(Err(read_error)) => Some(read_error),
+                Some(Ok(None)) | None => None,
+            };
+            if let Some(caught) = held {
+                caught.raise();
+            }
+            return Err(match graph_result {
+                Some(Err(graph_error)) => graph_error,
+                _ => read_error.unwrap_or(SignalError::Released {
+                    index: slot.index,
+                    generation: slot.generation,
+                }),
+            });
+        }
+    };
     finish_subscription(outcome, sink, slot)
 }
 
-type ReaderInvocation<R> = Option<Result<std::thread::Result<R>, SignalError>>;
-type GraphReadOutcome = std::thread::Result<Result<(), SignalError>>;
+/// What the reader made of the lent value: `None` when the graph never called
+/// it, `Some(Ok(None))` when it panicked, its value, or the type mismatch.
+type ReaderInvocation<R> = Option<Result<Option<R>, SignalError>>;
 
+/// Call the reader through `graph`: what it made of the value, the graph
+/// read's own result (`None` when the read panicked), and the panic held,
+/// the reader's ahead of the graph read's.
 fn invoke_reader<T: 'static, R>(
     graph: &dyn ReadGraph,
     slot: SignalSlot,
     f: &mut impl FnMut(&T) -> R,
-) -> (ReaderInvocation<R>, GraphReadOutcome) {
+) -> (
+    ReaderInvocation<R>,
+    Option<Result<(), SignalError>>,
+    FirstPanic,
+) {
     let mut called = false;
-    let mut out: Option<Result<std::thread::Result<R>, SignalError>> = None;
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "ADR-0287: the graph read and the reader run contained; the reader's panic stays first"
-    )]
-    let graph_outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let mut out: ReaderInvocation<R> = None;
+    let mut reader_failure = FirstPanic::new();
+    let mut graph_failure = FirstPanic::new();
+    let graph_result = graph_failure.contain(|| {
         graph.read_erased(slot, &mut |value: &dyn Any| {
             if std::mem::replace(&mut called, true) {
                 return;
             }
             out = Some(match value.downcast_ref::<T>() {
-                Some(typed) => Ok(std::panic::catch_unwind(std::panic::AssertUnwindSafe(
-                    || f(typed),
-                ))),
+                Some(typed) => Ok(reader_failure.contain(|| f(typed))),
                 None => Err(SignalError::TypeMismatch {
                     index: slot.index,
                     expected: type_name::<T>(),
                 }),
             });
-            if matches!(&out, Some(Ok(Err(_)))) {
+            if reader_failure.is_held() {
                 // The owning graph must observe reader failure before loan
                 // finalization: otherwise a released opaque value can abort
                 // while retiring over this hidden first failure. Keep the
-                // authoritative payload in `out` and propagate an inert,
-                // destructor-free unwind marker through the erased callback.
+                // authoritative payload in `reader_failure` and propagate an
+                // inert, destructor-free unwind marker through the erased
+                // callback.
                 std::panic::resume_unwind(Box::new(()));
             }
         })
-    }));
-    (out, graph_outcome)
+    });
+    reader_failure.absorb(graph_failure);
+    (out, graph_result, reader_failure)
 }
 
-fn finish_read<R>(
-    out: ReaderInvocation<R>,
-    graph_outcome: GraphReadOutcome,
-    disposed: std::thread::Result<()>,
-    slot: SignalSlot,
-) -> Result<std::thread::Result<R>, SignalError> {
-    let outcome = match out {
-        Some(Ok(Err(payload))) => {
-            if let Err(secondary) = graph_outcome {
-                crate::panic::discard_payload(secondary);
-            }
-            if let Err(secondary) = disposed {
-                crate::panic::discard_payload(secondary);
-            }
-            Err(payload)
-        }
-        Some(Ok(Ok(result))) => match graph_outcome {
-            Ok(Ok(())) => match disposed {
-                Ok(()) => Ok(result),
-                Err(payload) => {
-                    crate::panic::drop_contained(result);
-                    Err(payload)
-                }
-            },
-            Ok(Err(error)) => {
-                crate::panic::drop_contained(result);
-                if let Err(payload) = disposed {
-                    std::panic::resume_unwind(payload);
-                }
-                return Err(error);
-            }
-            Err(payload) => {
-                crate::panic::drop_contained(result);
-                if let Err(secondary) = disposed {
-                    crate::panic::discard_payload(secondary);
-                }
-                std::panic::resume_unwind(payload)
-            }
-        },
-        Some(Err(read_error)) => match graph_outcome {
-            Ok(Ok(())) => {
-                if let Err(payload) = disposed {
-                    std::panic::resume_unwind(payload);
-                }
-                return Err(read_error);
-            }
-            Ok(Err(graph_error)) => {
-                if let Err(payload) = disposed {
-                    std::panic::resume_unwind(payload);
-                }
-                return Err(graph_error);
-            }
-            Err(payload) => {
-                if let Err(secondary) = disposed {
-                    crate::panic::discard_payload(secondary);
-                }
-                std::panic::resume_unwind(payload)
-            }
-        },
-        None => match graph_outcome {
-            Ok(Ok(())) => {
-                if let Err(payload) = disposed {
-                    std::panic::resume_unwind(payload);
-                }
-                return Err(SignalError::Released {
-                    index: slot.index,
-                    generation: slot.generation,
-                });
-            }
-            Ok(Err(error)) => {
-                if let Err(payload) = disposed {
-                    std::panic::resume_unwind(payload);
-                }
-                return Err(error);
-            }
-            Err(payload) => {
-                if let Err(secondary) = disposed {
-                    crate::panic::discard_payload(secondary);
-                }
-                std::panic::resume_unwind(payload)
-            }
-        },
-    };
-    Ok(outcome)
-}
-
+/// Subscribe `sink` to `slot` after a read, then hand back the read's value
+/// or raise the first panic: the read's, or else the subscription's, after
+/// the value is destroyed contained.
 fn finish_subscription<R>(
-    outcome: std::thread::Result<R>,
+    outcome: Result<R, CaughtPanic>,
     sink: Option<&dyn ReaderSink>,
     slot: SignalSlot,
 ) -> Result<R, SignalError> {
-    let subscription = sink.map(|sink| {
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "ADR-0287: a sink's subscribe panic is held while the read result is settled"
-        )]
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| sink.subscribe(slot)))
-    });
     match outcome {
-        Ok(result) => match subscription {
-            None | Some(Ok(())) => Ok(result),
-            Some(Err(payload)) => {
-                // `R` is arbitrary user-owned state. Dispose it before
-                // resuming the subscription panic, but do not let its
-                // destructor replace that earlier failure.
-                crate::panic::drop_contained(result);
-                std::panic::resume_unwind(payload)
+        Ok(value) => match sink.map(|sink| catch(|| sink.subscribe(slot))) {
+            None | Some(Ok(())) => Ok(value),
+            Some(Err(subscription)) => {
+                // `R` is arbitrary user-owned state: destroyed before the
+                // subscription's panic resumes, without replacing it.
+                crate::panic::drop_contained(value);
+                subscription.raise()
             }
         },
-        Err(payload) => {
-            if let Some(Err(secondary)) = subscription {
-                crate::panic::discard_payload(secondary);
+        Err(read) => {
+            // A subscription panic behind the read's is discarded.
+            if let Some(sink) = sink {
+                drop(catch(|| sink.subscribe(slot)));
             }
-            std::panic::resume_unwind(payload)
+            read.raise()
         }
     }
 }
@@ -649,7 +589,8 @@ impl<T: 'static> SignalSender<T> {
 
 #[cfg(test)]
 mod tests {
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
+    use std::rc::Rc;
 
     use super::*;
 
@@ -828,6 +769,97 @@ mod tests {
         );
     }
 
+    /// Counts its drops, to see a value the read destroys instead of
+    /// returning it.
+    #[derive(Debug)]
+    struct Tracked(Rc<Cell<u32>>);
+
+    impl Drop for Tracked {
+        fn drop(&mut self) {
+            self.0.set(self.0.get() + 1);
+        }
+    }
+
+    /// Lends its slot's value, then refuses the read.
+    struct ReadThenRefuse(OneSlot);
+
+    impl ReadGraph for ReadThenRefuse {
+        fn graph_id(&self) -> u32 {
+            self.0.graph_id()
+        }
+
+        fn read_erased(
+            &self,
+            slot: SignalSlot,
+            read: &mut dyn FnMut(&dyn Any),
+        ) -> Result<(), SignalError> {
+            self.0.read_erased(slot, read)?;
+            Err(SignalError::Released {
+                index: slot.index(),
+                generation: slot.generation(),
+            })
+        }
+    }
+
+    fn a_disposal_panic_after_a_value_subscribes_and_destroys_the_value() {
+        let graph = OneSlot::new(1, 7u32);
+        let sink = Recorder::default();
+        let ctx = Cx {
+            graph: &graph,
+            sink: Some(&sink),
+        };
+        let signal = Signal::<u32>::from_slot(graph.slot());
+        let dropped = Rc::new(Cell::new(0));
+        let tracked = Rc::clone(&dropped);
+        let captured = DropBomb("reader capture destructor probe");
+
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            signal.with(&ctx, move |_| {
+                let _capture_stays_owned_by_the_reader = &captured;
+                Tracked(Rc::clone(&tracked))
+            })
+        }));
+
+        let payload = outcome.expect_err("the disposal panic resumes");
+        assert_eq!(
+            payload.downcast_ref::<String>().map(String::as_str),
+            Some("reader capture destructor probe")
+        );
+        assert_eq!(
+            dropped.get(),
+            1,
+            "the value read is destroyed, not returned"
+        );
+        assert_eq!(
+            *sink.0.borrow(),
+            [graph.slot()],
+            "the read still subscribes before the disposal panic resumes"
+        );
+    }
+
+    fn a_refused_or_mistyped_read_destroys_its_value_and_subscribes_nobody() {
+        let graph = ReadThenRefuse(OneSlot::new(1, 7u32));
+        let sink = Recorder::default();
+        let ctx = Cx {
+            graph: &graph,
+            sink: Some(&sink),
+        };
+        let dropped = Rc::new(Cell::new(0));
+        let refused = Signal::<u32>::from_slot(graph.0.slot())
+            .try_with(&ctx, |_| Tracked(Rc::clone(&dropped)));
+        assert!(matches!(refused, Err(SignalError::Released { .. })));
+        assert_eq!(dropped.get(), 1, "the value read is destroyed");
+
+        let plain = OneSlot::new(1, 7u32);
+        let ctx = Cx {
+            graph: &plain,
+            sink: Some(&sink),
+        };
+        let mistyped = Signal::<i64>::from_slot(plain.slot()).try_get(&ctx);
+        assert!(matches!(mistyped, Err(SignalError::TypeMismatch { .. })));
+        assert!(sink.0.borrow().is_empty(), "no refused read subscribes");
+    }
+
     fn a_foreign_or_stale_read_subscribes_nobody() {
         let graph = OneSlot::new(1, 7u32);
         let sink = Recorder::default();
@@ -848,6 +880,103 @@ mod tests {
         assert!(sink.0.borrow().is_empty());
     }
 
+    /// Records whether the lent read returned to it, to see that a reader
+    /// panic reaches the graph before the loan is finalized.
+    struct LoanWitness {
+        slot: OneSlot,
+        finalized: Cell<bool>,
+    }
+
+    impl ReadGraph for LoanWitness {
+        fn graph_id(&self) -> u32 {
+            self.slot.graph_id()
+        }
+
+        fn read_erased(
+            &self,
+            slot: SignalSlot,
+            read: &mut dyn FnMut(&dyn Any),
+        ) -> Result<(), SignalError> {
+            self.slot.read_erased(slot, read)?;
+            self.finalized.set(true);
+            Ok(())
+        }
+    }
+
+    fn a_reader_panic_unwinds_through_the_graph_before_its_loan_is_finalized() {
+        let graph = LoanWitness {
+            slot: OneSlot::new(1, 7u32),
+            finalized: Cell::new(false),
+        };
+        let signal = Signal::<u32>::from_slot(graph.slot.slot());
+
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = signal.peek(&graph, |_| -> u32 { panic!("reader probe") });
+        }));
+
+        let payload = outcome.expect_err("the reader panic resumes");
+        assert_eq!(payload.downcast_ref::<&str>(), Some(&"reader probe"));
+        assert!(
+            !graph.finalized.get(),
+            "the graph saw the reader fail instead of a finished read"
+        );
+        assert_eq!(signal.peek(&graph, |value| *value), Ok(7));
+        assert!(graph.finalized.get(), "a finished read reaches the graph");
+    }
+
+    fn a_value_destroyed_after_a_failed_read_keeps_the_reads_outcome() {
+        let graph = OneSlot::new(1, 7u32);
+        let recorder = Recorder::default();
+        let ctx = Cx {
+            graph: &graph,
+            sink: Some(&recorder),
+        };
+        let signal = Signal::<u32>::from_slot(graph.slot());
+        let captured = DropBomb("reader capture destructor probe");
+        let disposal = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            drop(signal.with(&ctx, move |_| {
+                let _capture_stays_owned_by_the_reader = &captured;
+                DropBomb("value destructor probe")
+            }));
+        }));
+        let payload = disposal.expect_err("the disposal panic resumes");
+        assert_eq!(
+            payload.downcast_ref::<String>().map(String::as_str),
+            Some("reader capture destructor probe"),
+            "the value's destructor panic stays secondary to the disposal panic"
+        );
+
+        let refusing = ReadThenRefuse(OneSlot::new(1, 7u32));
+        let ctx = Cx {
+            graph: &refusing,
+            sink: Some(&recorder),
+        };
+        let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            Signal::<u32>::from_slot(refusing.0.slot())
+                .try_with(&ctx, |_| DropBomb("value destructor probe"))
+                .map(drop)
+        }));
+        assert!(
+            matches!(refused, Ok(Err(SignalError::Released { .. }))),
+            "the refusal is returned over the value's destructor panic"
+        );
+
+        let sink = PanickingSink;
+        let ctx = Cx {
+            graph: &graph,
+            sink: Some(&sink),
+        };
+        let subscription = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            drop(signal.with(&ctx, |_| DropBomb("value destructor probe")));
+        }));
+        let payload = subscription.expect_err("the subscription panic resumes");
+        assert_eq!(
+            payload.downcast_ref::<&str>(),
+            Some(&"subscription probe"),
+            "the value's destructor panic stays secondary to the subscription panic"
+        );
+    }
+
     #[test]
     fn read_scope_failure_priority() {
         crate::test_cases::run_cases(&[
@@ -864,8 +993,24 @@ mod tests {
                 graph_panic_keeps_priority_over_the_unread_closures_destructor_panic,
             ),
             (
+                "a disposal panic after a value",
+                a_disposal_panic_after_a_value_subscribes_and_destroys_the_value,
+            ),
+            (
+                "a refused or mistyped read",
+                a_refused_or_mistyped_read_destroys_its_value_and_subscribes_nobody,
+            ),
+            (
                 "a foreign or stale read subscribes nobody",
                 a_foreign_or_stale_read_subscribes_nobody,
+            ),
+            (
+                "a reader panic unwinds through the graph",
+                a_reader_panic_unwinds_through_the_graph_before_its_loan_is_finalized,
+            ),
+            (
+                "a value destroyed after a failed read",
+                a_value_destroyed_after_a_failed_read_keeps_the_reads_outcome,
             ),
         ]);
     }

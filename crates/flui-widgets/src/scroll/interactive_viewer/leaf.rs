@@ -199,8 +199,13 @@ impl ViewerLeaf {
         };
         sequence.aim(Point::new(focal.dx, focal.dy));
         let mut failure = FirstPanic::new();
-        let consumed =
-            sequence.dispatch(0, ScrollCause::UserInput, available, consume, &mut failure);
+        let consumed = sequence.dispatch(
+            0,
+            ScrollCause::UserInput,
+            available,
+            |offer, _| consume(offer),
+            &mut failure,
+        );
         failure.resume();
         consumed
     }
@@ -286,7 +291,8 @@ impl ViewerLeaf {
         if let ContactlessInput::Wheel(pointer) = input {
             sequence.aim(Point::new(pointer.dx, pointer.dy));
         }
-        let consumed = sequence.dispatch(0, cause, available, consume, &mut failure);
+        let consumed =
+            sequence.dispatch(0, cause, available, |offer, _| consume(offer), &mut failure);
         failure.resume();
         consumed
     }
@@ -335,8 +341,13 @@ impl ViewerLeaf {
         let mut failure = FirstPanic::new();
         self.end_contactless(ScrollEndReason::Released, &mut failure);
         let sequence = self.begin(id, device, false, &mut failure);
-        let consumed =
-            sequence.dispatch(0, ScrollCause::UserInput, available, consume, &mut failure);
+        let consumed = sequence.dispatch(
+            0,
+            ScrollCause::UserInput,
+            available,
+            |offer, _| consume(offer),
+            &mut failure,
+        );
         sequence.finish_input();
         sequence.end(ScrollEndReason::Released, &mut failure);
         failure.resume();

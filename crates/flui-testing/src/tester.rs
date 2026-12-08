@@ -1244,7 +1244,7 @@ impl Tester {
     /// what any document still owes then is lost); on a phone the notice and
     /// the write leave the window open. Returns the application's answer:
     /// [`Block`](flui_platform::SessionEndAnswer::Block) on a phone while
-    /// writes are in flight.
+    /// a value is unstored.
     ///
     /// In a window that plays a browser's page
     /// ([`TestWindow::in_browser`]), on any build target, the session's end

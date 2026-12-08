@@ -84,7 +84,7 @@
 | RC8 | The walk takes its extent source; `RenderSliverVariedExtentList` with authored extents, `SliverVariedExtentList`, the `ListView` constructor | R5 | `flui-objects`, `flui-view`, `flui-widgets` | RC0, RC42, RC43 | | done |
 | RC9 | `RenderTreeSliver` with the reveal map and roster snapshots, `TreeSliver` and its roster | R6 | `flui-objects`, `flui-view`, `flui-widgets` | RC8, RC43, RC42 | | in review |
 | RC10 | `RenderPinnedHeaderSliver`, `RenderSliverResizingHeader`, `HeaderFrame`, their widgets; group rows | R7 | `flui-objects`, `flui-widgets` | RC43 | | done |
-| RC11 | `RenderSliverFloatingHeader`, `SliverFloatingHeader`; the floating state leaves `sliver_persistent_header.rs` | R7 | `flui-objects`, `flui-widgets` | RC10 | | not started |
+| RC11 | `RenderSliverFloatingHeader`, `SliverFloatingHeader`; the floating state leaves `sliver_persistent_header.rs` | R7 | `flui-objects`, `flui-widgets` | RC10 | | done |
 | RC12 | `RenderSliverLayoutBuilder` and its element, `RenderSliverFractionalPadding`, `PageView::pad_ends` | R8 | `flui-objects`, `flui-view`, `flui-widgets` | RC2 | | done |
 | RC13 | "Mapping decisions" entries for what stays covered by a different design; the nested-scroll behaviours against ADR-0209 | R18 | docs, `flui-widgets` (tests) | — | | not started |
 | RC14 | ADR: a tap is classified against the regions on the path of its down, by the binding; it supersedes ADR-0208 §2 rule 4 in part | R12 | `docs/adr`, `docs/gaps.md` | — | | not started |
@@ -2599,6 +2599,255 @@ the key (`a_wrap_whose_children_change_in_number_starts_its_room_again`, which t
 build, since it does not change a node's children). Equivalent: the leading-run rule handed every
 child to the end, since with the spacing and the room not negative it breaks at or before the
 first child past the runs; a gap that keeps 0 as itself, which returns the same 0.
+
+### RC11
+
+Built: the floating state left `sliver_persistent_header.rs` for
+`crates/flui-objects/src/sliver/floating_header_state.rs`: the private `FloatingHeaderState`
+holds the effective scroll offset, the real offset of the last layout, the direction of the last
+settle, the snap animation and the controller's layout subscription, and `SnapCommand`,
+`SnapAction` and `FloatingHeaderSnapConfiguration` moved with it, at the same `flui_objects`
+paths. `RenderSliverFloatingExtentHeader` keeps its public names and holds the state; its snap
+start reads the state's offset and calls `snap_to`. `RenderSliverFloatingHeader` joins
+`child_sized_header.rs` beside the pinned and resizing headers: it lays its child out under an
+unbounded main axis, takes the child's extent as its scroll extent and maximum paint extent and
+as the extent it hides at, keeps the last measured extent over a stand-in, writes a
+`HeaderLayout` of zero and that extent to its `HeaderFrameRecord`, and reports no obstruction.
+It paints from a positive overlap, so it returns below a preceding pinned sliver with its
+child's trailing part showing, and at most the room after that overlap; a negative overlap (a
+bouncing scroll view pulled past its start) is no paint origin, so at its place it moves with
+the content. `FloatingHeaderSnapMode::Overlay` (the default) keeps the layout extent at what is
+left of the header past the real offset, so it returns over the content; `Scroll` makes it the
+paint extent, so it pushes the content. A settle snaps a partly shown header open when more than
+half of it shows and to its hidden place otherwise, over its snap configuration (ease, 300 ms by
+default), decided by the layout after the settle, which reads where the header shows once the
+scroll's last steps are in; a hide snap whose child's extent changes ends where the header now
+hides; a header shown whole, hidden or at its own place starts nothing, a stop halts a snap,
+and a command runs once per epoch. The controller is given at creation and held for the
+header's life; the header subscribes to it while attached. Its public setters are the snap mode,
+the snap configuration and the snap command; the effective scroll offset is a layout fact
+(`effective_scroll_offset` in the `Layout` record), not a getter.
+
+In `flui-widgets`, `SliverFloatingHeader` (`.snap_mode(..)`, `.snap_configuration(..)`, whose
+`FloatingHeaderSnapConfiguration` it re-exports) is a stateful view whose state
+builds its snap controller on the subtree's frame registry in `create_state` and rebinds it in
+`did_change_dependencies`, creates its `HeaderFrameState` there and follows the enclosing
+scrollable through `SnapTrigger` (`scroll/snap_trigger.rs`), the trigger the floating
+`SliverPersistentHeader` host shares; that host also builds its controller in `create_state`
+now. The trigger depends on `ScrollPositionScope`, moves its activity listener when the position
+changes, and stamps an epoch on each scroll edge before it schedules the rebuild that carries the
+command to `update_render_object`. A scrollable's owners write its position's activity through
+one `ScrollActivity` (`scroll/scroll_activity.rs`), which the scrollable's state holds: it
+records the direction the user's input last moved the view in, and a run that carries a scroll
+on reports that one (a spring at zero velocity after a lift at rest, a press that caught a run or
+a key, and a run rebuilt for new extents, `ReleaseStart::Rebuild`). A scrollable that takes the
+remainder of a nested scrollable's user scroll marks its position as scrolling, in the user's
+direction (`take_remainder` in `scroll_owner.rs`), and one that takes a remainder of motion the
+framework drives (`ScrollCause::SideEffect`) raises its activity and reports the direction it
+recorded; a programmatic animation raises the activity through the owner
+(`serve_controller_command`), not the controller; the settle the sequence owes it leaves an idle
+fling controller alone, so the activity runs on into the settle's run, and ends it when no run
+follows (`end_activity_at_rest`, which a drag's and a hold's end call too, before they resume a
+panic). A key's, a wheel pulse's or a move's step that starts no run ends its activity after the
+frame in the owner (`end_pulse_at_rest`, `ScrollActivity::end_after_frame`), only if the owner
+serving the position then rests (`OwnerEnv::serving_rests` resolves the owner from the
+scrollable's owner slot, the successor of one a rebuild replaced; `ScrollOwner::rests`: no
+contact, no run, a fling controller that is not moving), and
+the owner reads the scrollable's post-frame
+capability from `OwnerEnv`, its one copy; it schedules the end before it resumes a panic. Every
+activity write and every stop of the fling controller runs contained, and the start of a
+release's run contains the snap policy, the physics, the simulation's first sample and the
+`Drop` of a simulation a takeover left unused, so a panic in one comes to rest (or, for a listener, leaves the run going) and is resumed
+after the activity ends. So a floating header above a nested list returns and snaps on a scroll
+the list hands on at its start. The gallery page is
+`examples/gallery/src/pages/widgets/scroll/sliver_floating_header.rs`
+(`shows!(SliverFloatingHeader)`, a story per snap mode); `FloatingHeaderSnapConfiguration`,
+`FloatingHeaderSnapMode` and `SliverFloatingHeaderState` are under `[widgets] support` in
+`examples/gallery/coverage.toml`.
+
+Decisions the spec left open: a settle snaps by the fraction shown (more than half opens,
+exactly half hides), not by the direction of the scroll that ended, as the persistent floating
+headers do; a header at its own place does not snap; the widget exposes the snap mode and the
+snap configuration, not the controller; the floating header reports no obstruction; a
+header in overscroll moves with the content; the nested-body return is served by the remainder,
+so the header returns only once the nested list reaches its start (gap below).
+
+Tests: `harness_floating_header_returns_by_the_distance_scrolled_back` (four axis directions,
+both snap modes, a scroll back at its place that is not a reveal, a hidden child ending at the
+paint origin, the record and `measured`, no child, the cache area),
+`harness_floating_header_returns_under_a_preceding_pinned_sliver` (four axis directions, a child
+shorter and longer than the room, both directions of scroll, at rest with no overlap),
+`harness_floating_header_snaps_open_when_released_past_half` (past half, less than half,
+exactly half, a stop, a refused epoch shown whole and partly shown, the snap after a stop starting
+where it stopped, two real scrolls after a snap, the five cases that start nothing, the direction a
+settle keeps, the controller asking an attached header for layout and a removed one for none, a
+child that grows while the header snaps hidden, a settle delivered before the layout of the
+scroll's last steps from hidden and from partly shown, a stop delivered before that layout),
+the floating cases of the stand-in and measured-report rows (the latter with a wake that panics,
+after which the next layout moves the header by its own scroll alone), its row in
+`configuration.rs` and the catalog line; the rows
+of `family_persistent_header` keep their cases. Widget tests in
+`crates/flui-widgets/tests/sliver_floating_header.rs`:
+`a_floating_header_shows_and_hides_on_scroll_direction` (both snap modes),
+`a_floating_header_snaps_open_when_a_scroll_ends_past_half` (the default ease over 300 ms on the
+window's frames, a drag that stops the snap, exactly half, the content kept in place under the
+snap, a snap configuration on the first build and on a rebuild),
+`a_floating_header_moves_with_the_content_pulled_past_the_start`,
+`a_floating_header_follows_a_replaced_controller_and_frame_registry`,
+`a_floating_header_returns_on_a_scroll_of_its_nested_body` (the list away from its start, at its
+start, and both at their start, where the outer view hears no scroll),
+`a_release_policy_that_panics_ends_the_scroll_it_was_to_settle` (a snap policy, a physics'
+ballistic simulation, its boundary velocity and a simulation's first sample on the view's own
+drag, a snap policy on the settle a nested remainder owes),
+`an_activity_listener_that_panics_leaves_the_step_taken` (both edges of a nested remainder, a
+key's step, a key that stops a fling, a reveal, each ending its scroll),
+`a_nested_remainder_scrolls_the_outer_view_until_its_motion_ends` (a lift at speed that hands the
+outer view a run, a snap policy that takes it over with a jump, a trackpad's momentum),
+`a_spring_after_a_lift_at_rest_keeps_the_users_direction` (the view's own drag, the run rebuilt
+for new extents, a nested remainder),
+`a_press_that_catches_a_spring_and_lifts_springs_in_the_users_direction` (the catch and lift, a
+listener that panics on the spring's rising edge, an owner replaced under the spring),
+`a_step_that_starts_no_run_ends_its_scroll_after_its_frame_unless_a_run_follows` (a key and a
+wheel pulse, each alone, with a run started from a post-frame callback ahead of its end and with
+that run and a rebuild that replaces the owner in the step's frame, each logging one rise and one
+end of the scroll),
+`a_header_moved_into_a_scrolling_view_stops_the_snap_of_its_old_view`,
+`a_key_pressed_during_a_drag_leaves_the_drag_scrolling`,
+`a_header_moved_to_another_scroll_view_mid_drag_follows_only_its_scrolls` (a snapping
+persistent header moved mid-drag into a view at rest, which snaps nothing until a scroll of its
+own ends),
+`a_nested_settle_handed_to_the_outer_view_reports_the_users_direction` (an inner snap settle
+whose spring runs against the drag, handed to the outer view within the sequence) and
+`a_floating_header_follows_only_the_scroll_view_it_is_in` (a keyed header moved to a viewport no
+scrollable drives and back); the retirement cases of `a_release_taken_over_by_reentrant_code_still_ends_its_sequence`
+in `nested_scroll.rs` (a physics, a rising-edge listener and a direction listener that take the
+release over, with a simulation whose `Drop` panics) and its row
+`a_drag_step_resumes_the_first_of_a_listener_and_a_participant_panic`, and the harness row
+`harness_floating_persistent_header_settled_at_its_edge_starts_no_snap` in
+`family_persistent_header` (shown whole, hidden at the maximum extent, partly shown, for both
+floating persistent headers); the unit test
+`exhausted_snap_epochs_never_reissue_a_command` moved to `snap_trigger.rs`.
+
+Checks, plain cargo with `--locked` and `CARGO_PROFILE_DEV_DEBUG=0`, one at a time, after
+`origin/main` at `9ee2042b` was merged: `cargo fmt --all`; `cargo clippy --locked --all-targets
+-- -D warnings` for `-p flui-objects`, `-p flui-widgets` and `-p flui-gallery`, and `cargo
+clippy --locked -p flui --no-default-features --test facade_it -- -D warnings`, all clean;
+`cargo test --locked --no-fail-fast -p flui-objects`: lib 16, `render_object_harness` 63 (1
+ignored, as on `main`), doc 20 and 2 compile-fail, all passed; `cargo test --locked
+--no-fail-fast -p flui-widgets`: lib 35, `image` 3, `image_async` 3, `image_network` 4,
+`nested_scroll_ui` 1, `perf` 30, `routable_ui` 1, `widgets_it` 309, doc 74 (27 ignored) and 3
+compile-fail (1 ignored), all passed; `cargo test --locked --no-fail-fast -p flui-gallery`:
+`gallery_it` 22 passed; `cargo test --locked -p flui --no-default-features --test facade_it`: 13
+passed (4 ignored, needing a GPU adapter); `bash tools/prose-check.sh origin/main` prints nothing.
+
+Mutation, by hand (cargo-gamma is not installed here), each mutant built and run alone. In
+`flui-objects`, 48 mutants of the changed lines of `child_sized_header.rs` (the floating header's
+geometry, settle, layout, inspection and attach), `floating_header_state.rs` and the persistent
+headers' snap start, against `render_object_harness`: 29 caught at first. The tests added for the
+survivors catch the layout extent left unclamped, the settle's hiding place without the last
+offset, `>=` as `>` at it, a settle that starts a snap to where the header is, the settle's
+direction not kept, the child placed at the whole effective offset, the inspected `scroll` mode,
+an applied epoch admitted again, the epoch not recorded, the snap's value read on every layout,
+and the clamp of the effective offset to the real one. `a_floating_header_moves_with_the_content_pulled_past_the_start`
+catches the overlap taken whole as the paint origin; the widget snap tests catch the default snap
+configuration left out and the persistent snap start removed. Equivalent: `detach` leaving the
+subscription or the invalidation handle in place, since the handle's attachment epoch refuses a
+mark after detach, `attach` replaces the listener and the drop closes it; the snap's marker not
+seeded with `begin`, since `forward_from(0.0)` jumps the controller to zero, where the tween reads
+`begin`. `harness_floating_persistent_header_settled_at_its_edge_starts_no_snap` catches `<=` as
+`<` and `>=` as `>` at the edges of the persistent snap start, each of which starts a snap from
+an edge to that edge.
+
+In `flui-widgets`, 27 mutants of the state, the render view, the trigger, the remainder's
+activity and the persistent host, against `widgets_it` filtered to `sliver_floating_header`,
+`contracts::lazy_slivers` and `contracts::callback_failure_containment`, and the lib's
+`sliver_persistent_header` tests. Caught: the controller built with no registry (both headers),
+the rebind left out (both; the floating one by
+`a_floating_header_follows_a_replaced_controller_and_frame_registry`), the trigger not
+following in `did_change_dependencies` (same test) or, in the persistent host, in `create_state`, the snap mode or the
+command not passed on update, the persistent host's controller not disposed, the remainder not
+marking scrolling, its direction reversed or left out, a zero remainder marking scrolling (the
+last case of `a_floating_header_returns_on_a_scroll_of_its_nested_body`), and a settle at rest
+not ending the activity. Equivalent: `SliverFloatingHeaderState::dispose` leaving out its controller or its
+trigger, since both dispose themselves on the drop that follows; the trigger
+subscribing again to the same position, which keeps its slot and so its epochs; a rebuild
+scheduled for a notification that stamps nothing, which carries the same epoch, refused by the
+render object. `a_floating_header_follows_only_the_scroll_view_it_is_in` catches the old listener
+kept, and the old position kept, when the header leaves every scrollable.
+
+The fixes of the first review read, 16 mutants by hand, against `widgets_it` filtered to
+`sliver_floating_header` and, for the floating header's layout, `render_object_harness`. Caught:
+a snap policy's panic and a ballistic simulation's panic escaping the release's run start, the
+activity cleared after the drag's end resumes its panic, the two activity writes in one
+containment for a remainder, a key's activity writes uncontained, the direction written at
+zero velocity, the activity cleared while a run goes on, the settle stopping an idle fling
+controller, the remainder marking no activity, the default snap linear, 200 ms or 1 s, the snap
+configuration not passed on a build, and the floating header recording its scroll offset after
+the record's wake. Equivalent: the settle ending the activity at rest only and not after a
+takeover, since a jump that takes the release over ends the activity itself and a takeover that
+starts a run keeps it under either rule (`end_activity_at_rest` asks whether a run goes on).
+The render view setting the configuration in `create_render_object` survived as well: every
+build, the first included, pushes the configuration through `update_render_object`, so that
+copy was removed.
+
+The fixes of the second review read, 16 mutants by hand, against `widgets_it` filtered to
+`sliver_floating_header` and `contracts::nested_scroll_channel`, and for the persistent snap start
+`render_object_harness` filtered to `persistent_header`. Caught: the recorded direction reported
+only for a release with velocity (the press that catches a spring), a rebuilt run's velocity
+taken as the user's, a key's and a move's step leaving the activity raised, the controller's
+first sample uncontained, `stop_fling` uncontained, which every stop of the fling controller
+calls (the key that stops a fling), the raise of
+a release's run uncontained, the boundary velocity uncontained, a move's step uncontained, each
+of the three retirements of an unused simulation as a plain drop, the persistent snap start's two
+edges, and the trigger keeping its listener or its position when the header leaves every
+scrollable. A scroll view that gets another owner under a spring keeps the recorded direction:
+an owner that starts with a direction of its own (tried by recording one in `ScrollOwner::new`)
+fails `a_press_that_catches_a_spring_and_lifts_springs_in_the_users_direction`.
+
+One deferred end and one post-frame capability, by hand against `widgets_it`: the run check
+taken out of `ScrollActivity::end_after_frame` fails
+`a_step_that_starts_no_run_ends_its_scroll_after_its_frame_unless_a_run_follows`, and so does the
+key's end of the earlier form, which had no run check; the capability left unset in
+`did_change_dependencies` fails `an_activity_listener_that_panics_leaves_the_step_taken`,
+`a_nested_remainder_scrolls_the_outer_view_until_its_motion_ends` and
+`a_scroll_view_whose_controller_is_replaced_mid_scroll_is_heard_to_end`, since every reader of it
+reads `OwnerEnv`.
+
+The fixes of the pull request's review comments, by hand against `widgets_it`: the trigger's
+restart left out of `SnapTrigger::follow` fails
+`a_header_moved_to_another_scroll_view_mid_drag_follows_only_its_scrolls`; the contact check
+taken out of `ScrollOwner::rests` fails `a_key_pressed_during_a_drag_leaves_the_drag_scrolling`;
+a `SideEffect` remainder taken as a step fails
+`a_nested_settle_handed_to_the_outer_view_reports_the_users_direction`, whose outer view then
+reports `Reverse` past the place the drag left it. The programmatic raise moved from
+`ScrollController::service_command` to the owner: taking it out fails
+`contracts::scroll_physics_and_activity`, `contracts::scrollbar`,
+`a_floating_header_follows_only_the_scroll_view_it_is_in` and seven `scroll_listener` tests.
+
+The fixes of CodeRabbit's read, by hand. The deferred end asking the owner that took the step
+(the earlier `Weak` to it, `is_none_or`) fails the owner-replaced case of
+`a_step_that_starts_no_run_ends_its_scroll_after_its_frame_unless_a_run_follows`, whose log then
+shows the scroll ended under the successor's run. The stop left out of `SnapTriggerSlot::restart`
+fails `a_header_moved_into_a_scrolling_view_stops_the_snap_of_its_old_view`, where the old snap
+opens the header in the new view. In `family_child_sized_header`, the hide snap not retargeted
+fails the grown-child case (the header stops with 30 of 80 shown), the settle decided in
+`apply_snap_command` from the last layout fails the settle delivered before the layout of the
+last steps, and a stop that keeps the owed settle fails the stop before that layout. The drag
+folding its direction listeners' panics after the dispatch (a second `FirstPanic`) fails
+`a_drag_step_resumes_the_first_of_a_listener_and_a_participant_panic`, which then resumes the
+`post_scroll` panic. The tests made stricter: the configured snap read at 50 ms (37 shown) fails
+with the widget passing the default ease (42 shown); the spring of
+`a_press_that_catches_a_spring_and_lifts_springs_in_the_users_direction`, now toward 270, leaves
+29.5 of the header shown when the trigger stamps no settle; the handoff test fails when the
+outer view's remainder raises its activity and reports no direction. The Scroll-mode row read
+mid-snap in `a_floating_header_shows_and_hides_on_scroll_direction` pins a layout no mutant of
+the changed lines breaks.
+
+Gaps: the RC10 entry "A sliver under a pinned header in a main-axis group publishes the part
+the header covers" gained the floating header, which paints past its layout extent the same way
+(read from the code; no test reads a floating header in a group yet). New entry "A floating
+header hears a nested scroll only once the nested scrollable reaches its start". New entry "A
+floating persistent header starts its snap from the layout before the scroll's last step".
 
 ### RC8
 

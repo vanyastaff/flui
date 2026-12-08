@@ -655,6 +655,12 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
     ("RenderPinnedHeaderSliver", || {
         header(RenderPinnedHeaderSliver::new(HeaderFrameRecord::new()))
     }),
+    ("RenderSliverFloatingHeader", || {
+        header(RenderSliverFloatingHeader::new(
+            HeaderFrameRecord::new(),
+            None,
+        ))
+    }),
     ("RenderSliverResizingHeader", || {
         in_viewport(
             sliver_node(RenderSliverResizingHeader::new(
@@ -760,6 +766,9 @@ const LAYOUT_FACTS: &[(&str, &str, &str)] = &[
     ("RenderSliverResizingHeader", "shown", "1"),
     ("RenderSliverResizingHeader", "measured", "true"),
     ("RenderSliverResizingHeader", "min_extent", "40"),
+    ("RenderSliverFloatingHeader", "measured", "true"),
+    ("RenderSliverFloatingHeader", "max_extent", "1000"),
+    ("RenderSliverFloatingHeader", "effective_scroll_offset", "0"),
     ("RenderSliverMainAxisGroup", "laid_out_children", "2"),
     ("RenderViewport", "scroll_offset", "0"),
     ("RenderShrinkWrappingViewport", "scroll_offset", "0"),
