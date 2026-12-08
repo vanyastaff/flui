@@ -50,22 +50,26 @@ use crate::{
     widgets::{LaidOut, lay_out, tight},
 };
 
-/// Run every row of the ownership table for a touch and a mouse contact.
+/// Run every row of the ownership table for a touch and a mouse contact, and
+/// return how many contacts ran: twice the table's row count.
 ///
 /// # Panics
 ///
 /// With the name and device of every row whose contact went to an owner the
 /// table does not give it to.
-pub fn assert_ownership_table() {
-    run_rows(ROWS);
+#[must_use = "a caller checks that the table ran rows"]
+pub fn assert_ownership_table() -> usize {
+    run_rows(ROWS)
 }
 
 /// Run each of `rows` for a touch and a mouse contact, then fail naming every
-/// row that panicked.
-fn run_rows(rows: &[(&str, Row)]) {
+/// row that panicked; returns the contacts run.
+fn run_rows(rows: &[(&str, Row)]) -> usize {
     let mut failures = Vec::new();
+    let mut ran = 0;
     for device in [PointerKind::Touch, PointerKind::Mouse] {
         for &(name, row) in rows {
+            ran += 1;
             // A row's panic is that row's failure; its payload is destroyed
             // contained when `caught` drops.
             if let Err(caught) = catch(|| row(device)) {
@@ -79,6 +83,7 @@ fn run_rows(rows: &[(&str, Row)]) {
         "ownership table rows failed:\n{}",
         failures.join("\n")
     );
+    ran
 }
 
 type Row = fn(PointerKind);
@@ -1127,7 +1132,11 @@ mod tests {
 
     #[test]
     fn rows_that_pass_pass_the_table() {
-        run_rows(&[("passing row", passes as Row)]);
+        assert_eq!(
+            run_rows(&[("passing row", passes as Row)]),
+            2,
+            "one row, two devices"
+        );
     }
 
     #[test]
