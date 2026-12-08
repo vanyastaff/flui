@@ -52,6 +52,10 @@ pub const DEFAULT_TREE_TOGGLE_DURATION: Duration = Duration::from_millis(150);
 ///
 /// A node is a value the application chooses (an id, a path), compared and hashed to find its
 /// row and its expansion, and turned into each row's key. A node appears once in the tree.
+///
+/// A source that breaks this, or whose children never end, is shown, not followed: a node listed
+/// again below itself or twice in one walk is shown without its children, and a tree shows at
+/// most 1,048,576 (2^20) rows. Both refusals are logged.
 pub trait TreeNodeSource: 'static {
     /// One node of the tree.
     type Node: Clone + Eq + Hash + fmt::Debug + 'static;

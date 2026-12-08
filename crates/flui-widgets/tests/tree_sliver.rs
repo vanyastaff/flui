@@ -826,6 +826,45 @@ fn a_source_whose_children_loop_back_expands_each_node_once() {
     t.finish();
 }
 
+/// A source whose children never end: node `n` holds `n + 1`, and every node starts expanded.
+/// The tree mounts with its limit of rows, 2^20 (`TreeNodeSource`'s documentation), and stops
+/// there.
+#[test]
+fn a_source_whose_children_never_end_shows_at_most_its_limit_of_rows() {
+    /// Node `n` holds `n + 1`, without end.
+    struct Endless;
+
+    impl TreeNodeSource for Endless {
+        type Node = u32;
+
+        fn roots(&self) -> Vec<u32> {
+            vec![0]
+        }
+
+        fn children(&self, node: &u32) -> Vec<u32> {
+            vec![node + 1]
+        }
+
+        fn has_children(&self, _node: &u32) -> bool {
+            true
+        }
+
+        fn is_initially_expanded(&self, _node: &u32) -> bool {
+            true
+        }
+    }
+
+    let mut t = Tester::mount(scrolled(
+        TreeSliver::new(Rc::new(Endless), TreeRowExtent::fixed(50.0), |row| {
+            Text::new(row.node.to_string()).boxed()
+        }),
+        &ScrollController::new(),
+    ));
+    t.pump();
+    assert_eq!(row_count(&mut t), 1 << 20);
+    t.finish();
+}
+
 /// A controller no tree holds answers `Detached`, before the tree mounts and after it is gone; a
 /// command from the source while the tree asks it for children answers `Busy`.
 #[test]
