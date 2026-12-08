@@ -13765,57 +13765,75 @@ fn is_mounted(root: &str, name: &str) -> bool {
         .any(|(pair, compiled)| compiled && pair[0] == path_line && pair[1] == mod_line)
 }
 
-/// How many rows of the root and of the mounted family files name `type_name`.
-/// A row starts at a column-0 `fn harness_` under any visibility that the
-/// compiler builds (`compiled_at_top_level`: no attribute over it, no block
-/// comment opened above it). A row whose opening line's code (`code_of`) ends
-/// with `}` (a one-line row such as `fn harness_x() {} // to come`) is that
-/// line alone; any other row is its opening line and the lines after it up
-/// to, not including, its closing line, the first that starts at column 0
+/// The code of each row the guard counts, one string per row with its lines
+/// joined by `\n`. The rows are those of the root and of the mounted family
+/// files. A row starts at a column-0 `fn harness_` under any visibility that
+/// the compiler builds (`compiled_at_top_level`: no attribute over it, no
+/// block comment opened above it). A row whose opening line's code (`code_of`)
+/// ends with `}` (a one-line row such as `fn harness_x() {} // to come`) is
+/// that line alone; any other row is its opening line and the lines after it
+/// up to, not including, its closing line, the first that starts at column 0
 /// with `}`. When a signature does not leave room for its `{`, rustfmt puts
 /// the brace on the next line: at column 0 when the signature fits its line,
 /// after one space when the signature itself is longer; either line belongs
 /// to the row. Lines are read without a `\r` before their `\n`, so a source
 /// saved with CRLF ends its rows where an LF source does.
 ///
-/// The name is searched in the code of each line (`code_of`, cut again at a
-/// block comment left open), so a comment that names a type does not cover
-/// it, and a row's lines below an unclosed opener are not read. A string
-/// that names it does: by convention a row that names a type in a string,
-/// such as an assertion message, exercises it.
-fn rows_naming(root: &str, families: &[(&str, &str)], type_name: &str) -> usize {
+/// Only code is kept (`code_of`, cut again at a block comment left open), so
+/// a comment that names a type does not cover it, and a row's lines below an
+/// unclosed opener are not read. A string that names a type does: by
+/// convention a row that names a type in a string, such as an assertion
+/// message, exercises it.
+fn counted_row_codes(root: &str, families: &[(&str, &str)]) -> Vec<String> {
     let mounted = families
         .iter()
         .filter(|(name, _)| is_mounted(root, name))
         .map(|&(_, source)| source);
-    std::iter::once(root)
-        .chain(mounted)
-        .map(|source| {
-            let lines: Vec<&str> = source.lines().collect();
-            let compiled = compiled_at_top_level(&lines);
-            let read_to = first_block_comment(&lines).map_or(lines.len(), |opener| opener + 1);
-            (0..lines.len())
-                .filter(|&start| compiled[start] && opens_row(lines[start]))
-                .filter(|&start| {
-                    let end = if code_of(lines[start]).ends_with('}') {
-                        start + 1
-                    } else {
-                        lines[start + 1..]
-                            .iter()
-                            .position(|line| line.starts_with('}'))
-                            .map_or(lines.len(), |length| start + 1 + length)
-                    };
-                    lines[start..end.min(read_to)].iter().any(|line| {
-                        let code = code_of(line);
-                        let code = code
-                            .split_once(BLOCK_COMMENT_OPENER)
-                            .map_or(code.as_str(), |(before, _)| before);
-                        names_whole_identifier(code, type_name)
-                    })
+    let mut rows = Vec::new();
+    for source in std::iter::once(root).chain(mounted) {
+        let lines: Vec<&str> = source.lines().collect();
+        let compiled = compiled_at_top_level(&lines);
+        let read_to = first_block_comment(&lines).map_or(lines.len(), |opener| opener + 1);
+        for start in (0..lines.len()).filter(|&start| compiled[start] && opens_row(lines[start])) {
+            let end = if code_of(lines[start]).ends_with('}') {
+                start + 1
+            } else {
+                lines[start + 1..]
+                    .iter()
+                    .position(|line| line.starts_with('}'))
+                    .map_or(lines.len(), |length| start + 1 + length)
+            };
+            let code: Vec<String> = lines[start..end.min(read_to)]
+                .iter()
+                .map(|line| {
+                    let code = code_of(line);
+                    code.split_once(BLOCK_COMMENT_OPENER)
+                        .map_or(code.as_str(), |(before, _)| before)
+                        .to_owned()
                 })
-                .count()
-        })
-        .sum()
+                .collect();
+            rows.push(code.join("\n"));
+        }
+    }
+    rows
+}
+
+/// How many rows of the root and of the mounted family files name `type_name`
+/// as a whole identifier (`counted_row_codes` says which rows count).
+fn rows_naming(root: &str, families: &[(&str, &str)], type_name: &str) -> usize {
+    counted_row_codes(root, families)
+        .iter()
+        .filter(|row| names_whole_identifier(row, type_name))
+        .count()
+}
+
+/// Every whole identifier that at least one counted row names: what
+/// `rows_naming` finds for a name, read once for all of them.
+fn identifiers_named_by_rows(rows: &[String]) -> std::collections::BTreeSet<&str> {
+    rows.iter()
+        .flat_map(|row| row.split(|c: char| !is_identifier_char(c)))
+        .filter(|word| !word.is_empty())
+        .collect()
 }
 
 /// The stems of the `.rs` files in `directory`, sorted (`rs_stems`). A
@@ -13890,9 +13908,11 @@ fn catalog_covers_every_render_object_name() {
             first_block_comment(&lines).map(|at| format!("{name}.rs:{}", at + 1))
         })
         .collect();
+    let rows = counted_row_codes(root, FAMILY_FILES);
+    let named = identifiers_named_by_rows(&rows);
     for &type_name in RENDER_OBJECT_TYPES {
         assert!(
-            rows_naming(root, FAMILY_FILES, type_name) > 0,
+            named.contains(type_name),
             "{type_name} must appear as a whole identifier in at least one `fn harness_*` row; \
              a row under an attribute or below the first block comment of its file does not \
              count (block comments open at {block_comments:?})",
