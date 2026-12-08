@@ -1,8 +1,39 @@
 # ADR-0092: Text shapes per UI runtime over Parley and crosses the display list as neutral shaped runs
 
 - **Status:** Superseded (2026-12-08)
-- **Superseded-by:** [ADR-0416](ADR-0416-text-shapes-per-ui-runtime-over-parley-and-crosses-the-display-list-as-neutral-runs.md) whole.
 - **Date:** 2026-09-25
+- **Superseded-by:** [ADR-0416](ADR-0416-text-shapes-per-ui-runtime-over-parley-and-crosses-the-display-list-as-neutral-runs.md)
+  whole: it states the whole current rule, the clauses the ten records below replaced included.
+- **Superseded-by:** [ADR-0114](ADR-0114-paragraph-allocation-line-alignment.md) for §10 step 4b
+  only (its direction-only line alignment: lines align inside the allocated box).
+- **Superseded-by:** [ADR-0122](ADR-0122-validated-glyph-image.md) for §5 only (the representation
+  and admission of the `GlyphImage` the rasterizer returns).
+- **Superseded-by:** [ADR-0183](ADR-0183-explicit-numeric-text-sizing.md) for §10 only (the raw
+  query and text-acquisition contract: raw query hooks receive the whole query context, and a text
+  loan is fallible).
+- **Superseded-by:** [ADR-0270](ADR-0270-the-emoji-generic-starts-with-the-platforms-colour-face.md)
+  for §7 only (its clause "The common list is the emoji generic": the emoji generic starts with
+  the platform's colour emoji faces).
+- **Superseded-by:** [ADR-0271](ADR-0271-the-host-feed-asks-the-platform-which-faces-fall-back.md)
+  for §7 only (its clause that FLUI's tables are the whole fallback order: the host's answer comes
+  first, and the tables follow it).
+- **Superseded-by:** [ADR-0309](ADR-0309-every-text-paint-attribute-crosses-the-display-list.md)
+  for §4 only (its clause "with span colour and decoration as today": a run carries its colour
+  alone, and a span's shadows and background cross as ops of their own).
+- **Superseded-by:** [ADR-0371](ADR-0371-before-the-first-release-no-xtask-gate-holds-a-rule-about-the-sources.md)
+  for §10 and Verification only (the `xtask globals` and `xtask reach` gates: the rule stands and
+  its reader confirms it).
+- **Superseded-by:** [ADR-0397](ADR-0397-an-icon-face-is-in-a-binary-only-where-a-package-or-the-application-asks-for-it.md)
+  for §10 step 4a and §7 only (step 4a's clause that `bundled-fonts` installs Material Icons and
+  CupertinoIcons: `bundled-fonts` embeds Roboto, and each icon face has a feature of its own;
+  §7's clause that a host face of a family the collection does not hold is fed: no host face of
+  either icon family is fed, embedded or not).
+- **Superseded-by:** [ADR-0408](ADR-0408-a-lock-is-parking-lots-which-does-not-poison.md) for §10
+  step 6a only (its "`parking_lot` leaves flui-painting": the host face cache, off the text path,
+  locks with `parking_lot`).
+- **Superseded-by:** [ADR-0413](ADR-0413-glyph-rasterization-over-skrifa-and-zeno.md) for §5 only
+  (its `swash` rasterizer choice: `FontRasterizer` draws outlines, `COLRv0`/`COLRv1`, bitmap
+  strikes and 3-channel MSDF over `skrifa` and `zeno`).
 - **Supersedes:** [ADR-0077](https://github.com/vanyastaff/flui/blob/6af2cf426809dbf8a33bbb415e904f0bfdc847c4/docs/adr/ADR-0077-migrate-to-parley.md) (absorbed: its direction, its
   preconditions and its "If later Rejected" branch are carried here)
 - **Supersedes:** [ADR-0016](https://github.com/vanyastaff/flui/blob/6af2cf426809dbf8a33bbb415e904f0bfdc847c4/docs/adr/ADR-0016-unified-font-system-registration.md),

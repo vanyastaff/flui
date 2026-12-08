@@ -1,21 +1,22 @@
 # ADR-0416: Text shapes per UI runtime over Parley and crosses the display list as neutral runs
 
-- **Status:** Accepted (2026-12-08)
+- **Status:** Implemented (2026-12-08)
 - **Date:** 2026-12-08
 - **Supersedes:** [ADR-0092](ADR-0092-per-realm-text-over-parley.md) whole: this record states the
-  whole current rule for shaping, font collections, shaped runs, glyph keys and host fonts. It
-  restates, without superseding them, the clauses that ten records changed in ADR-0092:
+  whole current rule for shaping, font collections, shaped runs, glyph keys and host fonts, and
+  with it the ADR-0092 clauses that ten records replaced, each in the section named here:
   [ADR-0114](ADR-0114-paragraph-allocation-line-alignment.md) (lines align inside the allocated
-  box), [ADR-0122](ADR-0122-validated-glyph-image.md) (`GlyphImage` admission),
-  [ADR-0183](ADR-0183-explicit-numeric-text-sizing.md) (raw queries and fallible text loans),
+  box, §1), [ADR-0122](ADR-0122-validated-glyph-image.md) (`GlyphImage` admission, §5),
+  [ADR-0183](ADR-0183-explicit-numeric-text-sizing.md) (raw queries and fallible text loans, §3),
   [ADR-0270](ADR-0270-the-emoji-generic-starts-with-the-platforms-colour-face.md) (the emoji
-  generic), [ADR-0271](ADR-0271-the-host-feed-asks-the-platform-which-faces-fall-back.md) (the
-  host's fallback answer), [ADR-0309](ADR-0309-every-text-paint-attribute-crosses-the-display-list.md)
-  (a run carries its colour alone), [ADR-0371](ADR-0371-before-the-first-release-no-xtask-gate-holds-a-rule-about-the-sources.md)
-  (the `xtask globals` and `reach` gates), [ADR-0397](ADR-0397-an-icon-face-is-in-a-binary-only-where-a-package-or-the-application-asks-for-it.md)
-  (icon faces), [ADR-0408](ADR-0408-a-lock-is-parking-lots-which-does-not-poison.md) (the host
-  face cache's lock) and [ADR-0413](ADR-0413-glyph-rasterization-over-skrifa-and-zeno.md)
-  (`FontRasterizer` over `skrifa` and `zeno`). Each keeps its own decision.
+  generic, §7), [ADR-0271](ADR-0271-the-host-feed-asks-the-platform-which-faces-fall-back.md) (the
+  host's fallback answer, §7), [ADR-0309](ADR-0309-every-text-paint-attribute-crosses-the-display-list.md)
+  (a run carries its colour alone, §4), [ADR-0371](ADR-0371-before-the-first-release-no-xtask-gate-holds-a-rule-about-the-sources.md)
+  (no `xtask globals` or `reach` gate, §2), [ADR-0397](ADR-0397-an-icon-face-is-in-a-binary-only-where-a-package-or-the-application-asks-for-it.md)
+  (icon faces, §7), [ADR-0408](ADR-0408-a-lock-is-parking-lots-which-does-not-poison.md) (the host
+  face cache's lock, §3) and [ADR-0413](ADR-0413-glyph-rasterization-over-skrifa-and-zeno.md)
+  (`FontRasterizer` over `skrifa` and `zeno`, §5). Each of the ten stays in force for its other
+  decisions, and its `Supersedes` line still names the ADR-0092 clause it replaced.
 - **Related:** [ADR-0065](ADR-0065-painting-owns-shaping-text-crosses-the-display-list-shaped.md)
   (painting owns shaping; painted as measured), [ADR-0066](ADR-0066-display-list-command-representation.md)
   (the closed `DrawOp` vocabulary), [ADR-0067](ADR-0067-engine-owned-glyph-atlas.md) (the engine's
@@ -27,8 +28,10 @@
   (the GPU context whose painter owns the atlas), [ADR-0310](ADR-0310-a-text-decoration-is-drawn-where-its-font-puts-it.md)
   (decorations), [ADR-0393](ADR-0393-a-development-reload-applies-one-of-three-tiers-chosen-from-the-shape-of-the-edit.md)
   §4 (a restart renews the collection)
-- **Sources:** `linebender/parley` 0.13.0 and 0.14.0 (crates.io, the 0.14.0 `CHANGELOG.md`);
-  `fontique` 0.13.0 `src/collection/mod.rs:585-599` (`sync_shared`) and `src/source_cache.rs:95-104`;
+- **Sources:** `linebender/parley@v0.13.0` (the version `Cargo.lock` holds) and
+  `linebender/parley@v0.14.0 CHANGELOG.md`; fontique at `linebender/parley@v0.13.0
+  fontique/src/collection/mod.rs:585-599` (`sync_shared`) and `linebender/parley@v0.13.0
+  fontique/src/source_cache.rs:95-104` (`SourceCache::get`);
   `pop-os/cosmic-text` 0.19.0; `harfbuzz/harfrust` 0.16; `googlefonts/fontations` (`skrifa` 0.49)
 
 ## Context and problem statement
@@ -43,8 +46,10 @@ ADR-0092 moved FLUI from one process-wide cosmic-text `FontSystem` behind a lock
 one shared font collection, a text context per UI runtime and shaper-neutral runs on the display
 list. It carried a ten-step migration, eight acceptance gates and the measurements that closed
 them; every step has landed and cosmic-text is gone. Ten later records then each replaced one
-clause of it, so a reader had to apply ten patches to learn the rule. This record states the rule
-as the code on `main` follows it.
+clause of it, so a reader had to apply ten patches to learn the rule. This record supersedes
+ADR-0092 whole and states the rule as the code on `main` follows it, the clauses those ten wrote
+against ADR-0092 included, so the chain ends here. The ten stay in force for their other
+decisions.
 
 Two things stay with other records: the bidi base direction, which is Parley's own from the
 paragraph's first strong character (flui-painting `ARCHITECTURE.md`, mapping decision 12), and
@@ -68,7 +73,7 @@ Where ADR-0092's text and the code disagree and no record's `Supersedes` line na
 | The collection is fed once per app | Once per app; a development restart builds a fresh collection from the faces the feed delivered, without a second scan (ADR-0393 §4) | `HostFaceCache::collection`, `context.rs:513-631` |
 | Without `bundled-fonts`, an unbound generic takes the host scan's pick | That, and with no host face either, the first registered family that sets Latin text binds every generic | `FontCollection::new` docs, `context.rs:77-88` |
 | A `GlyphKey` holds face, glyph, size, variation, x bin, hinting and synthesis | Those and an MSDF flag (ADR-0413 §3) | `crates/flui-painting/src/glyphs/key.rs:149-165` |
-| Each `RenderParagraph` shapes its own `Layout` | Still one layout per paragraph; equal specs share one shaping through the context's cache (at most 128 paragraphs and about 512 KiB) | `crates/flui-painting/src/parley_text/shape_cache.rs`, flui-painting `ARCHITECTURE.md` ("Text") |
+| Each `RenderParagraph` shapes its own `Layout` | Still one layout per paragraph; the context's cache keeps a paragraph the second time an equal spec is laid out, and later layouts of that spec share it (at most 128 paragraphs and 512 KiB by its estimate) | `crates/flui-painting/src/parley_text/shape_cache.rs`, flui-painting `ARCHITECTURE.md` ("Text") |
 
 How does FLUI shape, measure, paint and rasterize text, with fonts that an application, a package
 or the host adds at any time, on several UI runtimes, without process-global state and without a
@@ -122,8 +127,12 @@ measurement.
 - A caret is per scalar (a proportional slice inside a cluster of several), a hit snaps to the
   nearest grapheme boundary, a selection box covers one bidi direction on one line, and a caret
   never passes the kept text (flui-painting `ARCHITECTURE.md`, mapping decisions 15 and 19).
-- Equal specs share one shaping through the context's cache, keyed by every field of the spec,
-  dropped on a collection generation change and on `reclaim`.
+- The context's shape cache is keyed by every field of the spec, the width, alignment and line
+  limit among them. A spec laid out once is remembered by its hash and allocates nothing; the
+  second time it is laid out the paragraph is kept, and later layouts of an equal spec share the
+  kept layout and its painting without shaping. It holds at most 128 paragraphs and 512 KiB by
+  its estimate, none above 32 KiB, and drops them all on a collection generation change and on
+  `reclaim`.
 
 ### §2. One add-only font collection per app, handed down; its generation is the change event
 
@@ -134,8 +143,11 @@ rises once per registration that added a face, and once when a host feed changed
 
 The app's collection lives in `flui-app`'s `SharedEngineServices`, one per owner thread (one per
 app, ADR-0266), and reaches each UI runtime only as the `fonts` argument of `UiRuntime::try_new`.
-No `static` or `thread_local!` holds a collection, a context or a scan; a reader holds that rule
-(AGENTS.md, "Rules a reader holds"; ADR-0371 removed the `xtask globals` gate that held it).
+The services are held in the host's one granted ADR-0097 cell, the `APP_RUNTIME` `thread_local!`
+(`AppRuntime::services`), which also holds the UI runtime and so its text context (§3); text adds
+no `static` or `thread_local!` of its own, and none other holds a collection, a context or a
+scan. A reader holds that rule (AGENTS.md, "Rules a reader holds"; ADR-0371 removed the
+`xtask globals` gate that held it).
 
 `flui::app::register_font` (`flui_app::register_font`) is the app's door. The collection judges the
 bytes on a scratch collection first, so bytes with no face it can measure are refused
@@ -187,8 +199,9 @@ cache's lock on a local miss. A frame with no registration behind it takes no lo
 ### §4. Shaped runs cross the display list in FLUI's own type
 
 `DrawOp::Paragraph { paragraph: Arc<ShapedParagraph>, offset, color }` carries the paragraph that
-measured. A `ShapedParagraph` holds its text, size, baselines, ink bounds, a table of `FontBlob`s
-(the font bytes and the id keys name them by) and runs. A run names its face by an index into that
+measured. A `ShapedParagraph` holds its text, size, baselines, ink bounds, a table of faces
+(`faces: Box<[FontFace]>`, each a `FontBlob`, the font bytes with the id keys name them by, and a
+face index) and runs. A run names its face by an index into that
 table, its size, its normalized variation coordinates (raw), its synthesis, its colour and its
 glyphs (id and logical position). Nothing in it names Parley, fontique, `skrifa` or cosmic-text.
 
@@ -266,9 +279,15 @@ built, since it reaches `windows`, which tier S forbids).
 for its fallback answer through `flui-native` (`HostFontFeed::with_system_fallback`), scans, then
 registers one file per registration, each source first read on a scratch collection under a caught
 panic, so a file that panics or holds no family is skipped and fontique's lock is never poisoned.
-When it ends, the generation rises once if it added a source, bound a generic or reordered a list,
-and also if it unwound. The thread then wakes the owner, keeps the collection's one
-`FallbackOrder` and serves locale changes (ADR-0271 §4). Without `bundled-fonts` the faces are fed
+The registration reads a path source again, so the trial covers a file that panics on every
+read, not one replaced between the trial and the registration. The families the feed leaves out
+are those the collection holds when the feed starts, so an app family registered while the feed
+runs may also receive the host's faces of the same name, depending on which comes first; that is
+accepted. When it ends, the generation rises once if it added a source, bound a generic or
+reordered a list, and also if it unwound. The thread then wakes the owner, keeps the collection's
+one `FallbackOrder` and serves locale changes (ADR-0271 §4). The thread is detached: one still
+feeding when the loop exits only adds faces to a collection no UI runtime reads any more, and its
+wake reaches no loop. Without `bundled-fonts` the faces are fed
 before `with_host_feed` returns, so the first frame has a face. If no thread starts, and always on
 wasm32, the feed runs on the owner thread. Headless hosts, the testing kit and the web get no
 platform answer, so their order is FLUI's tables alone.
@@ -311,7 +330,9 @@ separating from recording.
   `a_font_change_notice_requests_a_redraw_for_every_presentation`); flui-rendering's
   `font_change_contract`; flui-app's `owner_dispatch_matrix`
   (`a_registration_notifies_every_ui_runtime_window`,
-  `a_duplicate_registration_is_refused_and_notifies_nothing`) and `font_collection_contract`
+  `a_duplicate_registration_is_refused_and_notifies_nothing`, and for "a call on a thread that
+  never runs the app changes nothing" `a_registration_on_a_thread_that_runs_no_app_leaves_the_app_alone`)
+  and `font_collection_contract`
   (`the_runtime_launches_one_host_feed_for_every_ui_runtime`, `two_runtimes_hold_different_collections`);
   the restart rows ADR-0393 lists for §4.
 - §3: the compiler: `PipelineOwner::new`'s `compile_fail` doctests, and the trybuild fixtures
@@ -343,14 +364,17 @@ separating from recording.
   `a_source_that_panics_is_skipped_and_the_collection_stays_usable` and
   `a_host_never_supplies_an_icon_family_flui_embeds` (`src/text_layout/context.rs`);
   `fallback_chain`'s `platform_tables_match_the_recorded_lists`, `a_platform_chain_picks_han_by_locale`,
-  `the_host_answer_precedes_the_tables`, `the_emoji_generic_starts_with_the_colour_faces` and
-  `the_sans_serif_family_ends_every_script_fallback`; `host_feed_contract`
+  `the_host_answer_precedes_the_tables`, `the_emoji_generic_starts_with_the_colour_faces`,
+  `a_colour_face_in_a_text_list_moves_to_the_emoji_generic` (a face with colour glyph tables
+  enters only the emoji generic) and `the_sans_serif_family_ends_every_script_fallback`;
+  `host_feed_contract`
   (`tests/font_registration.rs`); `measured_width_equals_painted_width_on_host_faces` and
   `every_family_the_host_scan_finds_resolves_in_the_collection` (`tests/host_faces_oracle.rs`);
   flui-runtime's `the_first_frame_renders_bundled_text_before_the_host_feed_lands` and
   `text_in_a_host_only_family_re_lays_out_when_the_feed_lands`; flui-app's
   `the_host_feed_runs_off_the_owner_thread_and_wakes_once` and
-  `a_landed_host_feed_wakes_every_ui_runtime_window`. The startup and memory figures come from
+  `a_landed_host_feed_wakes_every_ui_runtime_window`. No test holds the feed run on the owner
+  thread when no thread starts, nor on wasm32. The startup and memory figures come from
   `cargo bench -p flui-painting --bench text_startup`.
 - §8: the workspace manifest's members, which hold no `flui-text`; a new crate is read against
   `docs/crates.md` before a merge.
@@ -380,8 +404,10 @@ separating from recording.
 
 - Good, because it is one crate with its own font system and editor.
 - Bad, because each UI runtime would scan and hold its own database, its rasterization path is
-  `swash` (ADR-0413 removed it for duplicate `skrifa` copies), and the gap ADR-0092 measured
-  stands: on 1,000 lines, shaping and rasterizing on Parley ran 1.14 to 2.04 times faster.
+  `swash` (ADR-0413 removed it for duplicate `skrifa` copies), and it was the slower one in
+  ADR-0092's spike of 2026-09-26: on 1,000 lines, shaping on Parley 0.11.1 and
+  rasterizing with swash ran 1.14 to 2.04 times faster than cosmic-text. No run since measures
+  Parley with `FontRasterizer` against cosmic-text.
 
 ### 4. HarfRust and `skrifa` directly
 

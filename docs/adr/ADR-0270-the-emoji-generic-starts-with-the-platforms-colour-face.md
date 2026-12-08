@@ -5,7 +5,7 @@
 - **Supersedes:** [ADR-0092](ADR-0092-per-realm-text-over-parley.md) §7, its clause "The common
   list is the emoji generic" only: the emoji generic is now the platform's colour emoji faces, then
   the common list.
-- **Related:** [ADR-0092](ADR-0092-per-realm-text-over-parley.md) §7 (one fallback order over
+- **Related:** [ADR-0416](ADR-0416-text-shapes-per-ui-runtime-over-parley-and-crosses-the-display-list-as-neutral-runs.md) §7 (one fallback order over
   FLUI's per-platform lists)
 
 ## Context and problem statement

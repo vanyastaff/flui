@@ -198,7 +198,7 @@ contained.
 ## Interim implementation
 
 `EditableText` implements `TextStore` over `TextEditingController` and `RenderEditable`
-(`crates/flui-widgets/src/text/text_store.rs`) until ADR-0092's `TextFieldState` replaces both
+(`crates/flui-widgets/src/text/text_store.rs`) until a `TextFieldState` over the Parley layout (§1) replaces both
 behind the same trait. The controller's `Arc<Mutex<…>>` survives behind the trait for now: the
 store reads a snapshot of it when a lock opens and writes a read-write session back once,
 checking the controller's generation in the same critical section (ADR-0142 item 3); its

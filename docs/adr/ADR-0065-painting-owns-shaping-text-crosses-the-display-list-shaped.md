@@ -12,7 +12,7 @@ ellipsis. One shaper, one font door, and a shaped paragraph on the wire make
   font doors became a per-UI runtime context over one collection; part 2: the `Paragraph` payload is
   a `ShapedParagraph`)
 - **Date:** 2026-09-18
-- **Revised:** 2026-10-11 — original font-system doors are explicitly historical; live font registration and paragraph authority remain ADR-0092.
+- **Revised:** 2026-10-11: original font-system doors are explicitly historical; live font registration and paragraph authority were ADR-0092's and are now [ADR-0416](ADR-0416-text-shapes-per-ui-runtime-over-parley-and-crosses-the-display-list-as-neutral-runs.md) §2 and §4.
 - **Revised:** 2026-11-03 — a span recolour rebuilds the paragraph from the measuring layout
   without shaping (Part 2).
 - **Superseded-by:** [ADR-0309](ADR-0309-every-text-paint-attribute-crosses-the-display-list.md)
