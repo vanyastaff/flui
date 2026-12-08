@@ -14,8 +14,8 @@
   confirms it.
   [ADR-0408](ADR-0408-a-lock-is-parking-lots-which-does-not-poison.md) for §7's `parking_lot`
   line only (`DisplayRegistry` on `std::sync::Mutex` and `parking_lot` in the contract's
-  `reach-forbid`): the contract locks with `parking_lot` and names none of its types in a public
-  signature.
+  `reach-forbid`): the contract locks with `flui_foundation::sync::CrossThreadMutex` (ADR-0418)
+  and names none of its types in a public signature.
 - **Amended:** 2026-10-22 — section 8: the Activity enters the core host through one function,
   `android_platform(app)`; the confirmation checks the core host's paths on every target it builds
   a host for.

@@ -45,7 +45,7 @@ use crate::{
     WriteMode,
 };
 use flui_foundation::IdMint;
-use parking_lot::Mutex;
+use flui_foundation::sync::CrossThreadMutex;
 use rustc_hash::FxHashMap;
 
 /// A [`Storage`] that keeps its values in memory.
@@ -55,8 +55,8 @@ use rustc_hash::FxHashMap;
 /// storage restarts the application without a disk.
 #[derive(Clone, Default)]
 pub struct MemoryStorage {
-    // `Arc<Mutex>`: `Storage` is `Send + Sync + 'static`; every handle below shares it.
-    state: Arc<Mutex<State>>,
+    // `Arc<CrossThreadMutex>`: `Storage` is `Send + Sync + 'static`; every handle below shares it.
+    state: Arc<CrossThreadMutex<State>>,
     /// The run this handle publishes for; `None` for the test's own handles.
     run: Option<RunId>,
 }
@@ -515,7 +515,7 @@ impl Storage for MemoryStorage {
 /// While alive, [`MemoryStorage`] starts no write; see
 /// [`MemoryStorage::hold_writes`].
 pub struct WriteHold {
-    state: Arc<Mutex<State>>,
+    state: Arc<CrossThreadMutex<State>>,
 }
 
 impl fmt::Debug for WriteHold {
@@ -542,7 +542,7 @@ impl Drop for WriteHold {
 /// While alive, [`MemoryStorage`] commits no write; see
 /// [`MemoryStorage::hold_commits`].
 pub struct CommitBarrier {
-    state: Arc<Mutex<State>>,
+    state: Arc<CrossThreadMutex<State>>,
     released: bool,
 }
 
@@ -591,7 +591,7 @@ impl Drop for CommitBarrier {
 
 /// A read or a copy: answered when issued, counted until dropped.
 struct Answered<T: Unpin> {
-    state: Arc<Mutex<State>>,
+    state: Arc<CrossThreadMutex<State>>,
     answer: Option<Result<T, StorageError>>,
 }
 
@@ -611,7 +611,7 @@ impl<T: Unpin> Drop for Answered<T> {
 
 /// A write: answered when it commits, fails or is replaced.
 struct WriteRequest {
-    state: Arc<Mutex<State>>,
+    state: Arc<CrossThreadMutex<State>>,
     id: u64,
 }
 
@@ -619,15 +619,22 @@ impl Future for WriteRequest {
     type Output = Result<StoredVersion, StorageError>;
 
     fn poll(self: Pin<&mut Self>, ctx: &mut Context<'_>) -> Poll<Self::Output> {
+        // A waker's `clone` and `drop` are the executor's code: neither runs
+        // while the state is locked.
+        let waker = ctx.waker().clone();
         let mut state = self.state.lock();
         let slot = state
             .writes
             .get_mut(&self.id)
             .expect("BUG: a live write future keeps its slot");
         if let Some(answer) = slot.answer.take() {
+            drop(state);
+            drop(waker);
             return Poll::Ready(answer);
         }
-        slot.waker = Some(ctx.waker().clone());
+        let replaced = slot.waker.replace(waker);
+        drop(state);
+        drop(replaced);
         Poll::Pending
     }
 }
@@ -635,8 +642,11 @@ impl Future for WriteRequest {
 impl Drop for WriteRequest {
     fn drop(&mut self) {
         let mut state = self.state.lock();
-        state.writes.remove(&self.id);
+        let removed = state.writes.remove(&self.id);
         state.live -= 1;
+        drop(state);
+        // The slot's waker is dropped after the lock is released.
+        drop(removed);
     }
 }
 
@@ -685,7 +695,7 @@ impl State {
 
 /// A copy aside: made when it is first polled with no [`CopyHold`] alive.
 struct CopyRequest {
-    state: Arc<Mutex<State>>,
+    state: Arc<CrossThreadMutex<State>>,
     name: StorageName,
     answered: bool,
 }
@@ -722,7 +732,7 @@ impl Drop for CopyRequest {
 /// A read asked while a [`ReadHold`] was alive: answered from the values
 /// stored when it is first polled with no hold alive.
 struct HeldRead {
-    state: Arc<Mutex<State>>,
+    state: Arc<CrossThreadMutex<State>>,
     /// What names this read in [`State::held_reads`]: a later pending poll
     /// replaces its waker there instead of adding one.
     id: u64,
@@ -775,7 +785,7 @@ impl Drop for HeldRead {
 /// While alive, [`MemoryStorage`] answers no read; see
 /// [`MemoryStorage::hold_reads`].
 pub struct ReadHold {
-    state: Arc<Mutex<State>>,
+    state: Arc<CrossThreadMutex<State>>,
 }
 
 impl fmt::Debug for ReadHold {
@@ -804,7 +814,7 @@ impl Drop for ReadHold {
 /// While alive, [`MemoryStorage`] answers no copy aside; see
 /// [`MemoryStorage::hold_copies`].
 pub struct CopyHold {
-    state: Arc<Mutex<State>>,
+    state: Arc<CrossThreadMutex<State>>,
 }
 
 impl fmt::Debug for CopyHold {

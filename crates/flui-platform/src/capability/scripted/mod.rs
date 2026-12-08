@@ -62,7 +62,6 @@ pub use events::{EventSubscription, Events, StreamEnd, StreamItem};
 pub use script::{Answer, Expect, MAX_RECORDED_REQUESTS, RequestTicket, Script, ScriptHold};
 pub use track::{ServiceState, Track};
 
-use parking_lot::{Mutex, MutexGuard};
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
@@ -73,6 +72,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use flui_foundation::panic::FirstPanic;
+use flui_foundation::sync::{CrossThreadMutex, CrossThreadMutexGuard};
 use flui_foundation::{IdMint, ManualClock};
 
 /// How many reports from other threads a scenario keeps; one past it is
@@ -526,7 +526,7 @@ pub struct AlreadyDriven;
 /// scenario has ended, a report is refused and nothing accumulates.
 #[derive(Clone, Default)]
 pub struct FailureReport {
-    shared: Arc<Mutex<Reports>>,
+    shared: Arc<CrossThreadMutex<Reports>>,
 }
 
 #[derive(Default)]
@@ -552,7 +552,7 @@ impl FailureReport {
         true
     }
 
-    fn lock(&self) -> MutexGuard<'_, Reports> {
+    fn lock(&self) -> CrossThreadMutexGuard<'_, Reports> {
         self.shared.lock()
     }
 

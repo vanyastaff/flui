@@ -46,8 +46,7 @@
 //! [`DisplayDescription::color_space`] and [`DisplayDescription::headroom`] answer it as
 //! [`Unsupported`]. A headroom is finite and at least `1.0` by construction.
 
-use parking_lot::Mutex;
-use std::collections::HashMap;
+use flui_foundation::sync::CrossThreadMutex;
 use std::num::NonZeroU64;
 use std::sync::Arc;
 use std::time::Duration;
@@ -137,7 +136,8 @@ pub struct DisplayIdsExhausted;
 
 /// Issues [`DisplayId`]s for one platform instance, keyed by native identity.
 ///
-/// Send and Sync: a native source may mint from a worker thread. The lock
+/// Send and Sync: a native source may mint from a worker thread, so the
+/// registry is state two threads share (ADR-0418). The lock
 /// covers a map lookup and a counter step only; it guards infrastructure, not
 /// frame state.
 #[derive(Debug)]
@@ -146,12 +146,16 @@ pub struct DisplayRegistry {
     /// from `flui-foundation`'s process-wide unique-key counter, which is
     /// already a reviewed global (ADR-0097), so no state is added here.
     tag: UniqueKey,
-    inner: Mutex<RegistryState>,
+    inner: CrossThreadMutex<RegistryState>,
 }
 
 #[derive(Debug)]
 struct RegistryState {
-    known: HashMap<DisplayKey, DisplayId>,
+    #[expect(
+        clippy::disallowed_types,
+        reason = "keyed by the identities the operating system gives its outputs (connector and interface names, UUIDs, LUIDs)"
+    )]
+    known: std::collections::HashMap<DisplayKey, DisplayId>,
     ids: IdMint<NonZeroU64>,
 }
 
@@ -165,8 +169,12 @@ impl DisplayRegistry {
     fn starting_after(last: u64) -> Self {
         Self {
             tag: UniqueKey::new(),
-            inner: Mutex::new(RegistryState {
-                known: HashMap::new(),
+            inner: CrossThreadMutex::new(RegistryState {
+                #[expect(
+                    clippy::disallowed_types,
+                    reason = "keyed by the identities the operating system gives its outputs"
+                )]
+                known: std::collections::HashMap::new(),
                 ids: IdMint::starting_after(last),
             }),
         }

@@ -1,14 +1,13 @@
 //! `Completion<T>`: the owner-thread result type for what the OS finishes later
 //! (ADR-0152 §2, item 5); a request its caller can call off wraps it (ADR-0344).
 
-use parking_lot::Mutex;
 use std::{
     cell::RefCell,
     fmt,
     future::Future,
     pin::Pin,
     rc::Rc,
-    sync::Arc,
+    sync::mpsc::{Receiver, SyncSender, sync_channel},
     task::{Context, Poll, Waker},
 };
 
@@ -29,16 +28,18 @@ pub enum Abandoned {
 }
 
 type Outcome<T> = Result<T, Abandoned>;
-type Shared<T> = Arc<Mutex<Option<Outcome<T>>>>;
 // `FnMut`, called at most once: its captures outlive the call, so they are
 // dropped after it under containment, a panic included (ADR-0281).
 type Waiting<T> = Box<dyn FnMut(Outcome<T>)>;
 
 /// The owner side of one completion.
 struct Local<T> {
-    /// Where the resolving side leaves the outcome; read only by the settle
-    /// job, on the owner thread.
-    shared: Shared<T>,
+    /// Where the resolver hands the outcome over, from whichever thread it is
+    /// on; read only by the settle job, on the owner thread. A channel, not a
+    /// `CrossThreadMutex`, which needs `T: Send` (ADR-0418 §1): an owner-local
+    /// answer is not `Send`, and the channel's sender is `Send` exactly when
+    /// `T` is.
+    arrived: Receiver<Outcome<T>>,
     /// Changed through [`commit`] wherever the change runs or destroys user
     /// code (the waiting closure, a waker): that code runs after the borrow
     /// ends (ADR-0287).
@@ -70,7 +71,11 @@ pub(super) trait Settle {
 impl<T: 'static> Settle for Local<T> {
     fn settle(&self) {
         commit(&self.state, |state, out| {
-            let Some(outcome) = state.settled.take().or_else(|| self.shared.lock().take()) else {
+            let Some(outcome) = state
+                .settled
+                .take()
+                .or_else(|| self.arrived.try_recv().ok())
+            else {
                 return;
             };
             if let Some(mut on_complete) = state.on_complete.take() {
@@ -187,9 +192,9 @@ impl CompletionSource {
     /// completion is born
     /// [`OwnerRetired`](Abandoned::OwnerRetired).
     pub fn pending<T: 'static>(&self) -> (Completion<T>, Resolver<T>) {
-        let shared: Shared<T> = Arc::new(Mutex::new(None));
+        let (answer, arrived) = sync_channel(1);
         let local = Rc::new(Local {
-            shared: Arc::clone(&shared),
+            arrived,
             state: RefCell::new(LocalState {
                 settled: None,
                 taken: false,
@@ -206,7 +211,7 @@ impl CompletionSource {
             }),
         };
         let resolver = Resolver {
-            shared,
+            answer,
             id,
             poster: self.poster.clone(),
             done: false,
@@ -418,7 +423,7 @@ fn settle_job(id: SlotId) -> OwnerJob {
 /// waits on a provider that has gone.
 #[must_use = "a dropped resolver ends its completion as ProviderDropped"]
 pub struct Resolver<T> {
-    shared: Shared<T>,
+    answer: SyncSender<Outcome<T>>,
     id: Option<SlotId>,
     poster: OwnerPoster,
     done: bool,
@@ -427,10 +432,10 @@ pub struct Resolver<T> {
 impl<T> Resolver<T> {
     fn deliver(&mut self, outcome: Outcome<T>) -> Result<(), OwnerRetired> {
         self.done = true;
-        let previous = self.shared.lock().replace(outcome);
-        // `done` makes this `None`; even an unexpected earlier value is user
-        // data and therefore destroyed after the lock is released.
-        drop(previous);
+        // `done` makes this the one send, so the slot has room. A completion
+        // already dropped hands the outcome back, and it is destroyed here,
+        // under no lock or borrow.
+        drop(self.answer.try_send(outcome));
         match self.id {
             Some(id) => self.poster.post_job(settle_job(id)),
             None => Err(OwnerRetired),
