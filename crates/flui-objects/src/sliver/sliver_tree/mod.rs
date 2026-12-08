@@ -312,10 +312,13 @@ impl RenderTreeSliver {
     /// moves the row the viewport shows to where `rows` says it went.
     fn replace(&mut self, rows: &dyn TreeRowDelegate) {
         // The delegate is asked before anything changes: its answer is the application's code.
+        let laid = &*self.laid;
+        // A point on the rows' end, where an edit took every row from the point on, names no
+        // row of the roster replaced, so the delegate is not asked for one.
         let followed = self
             .settlement
             .shown_row()
-            .map(|row| rows.row_of(&*self.laid, row));
+            .map(|row| (row < laid.len()).then(|| rows.row_of(laid, row)).flatten());
         self.virtualizer.set_count(rows.len());
         self.virtualizer.invalidate_from(0);
         self.settlement.forget_pinned();

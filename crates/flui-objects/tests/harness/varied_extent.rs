@@ -1844,6 +1844,44 @@ pub(super) fn harness_varied_extent_list_keeps_the_point_it_shows_across_an_inte
         "the sliver after the list stays put"
     );
 
+    // Past the end the point is the list's end, for the walk's answers too: 20,000 rows of
+    // 50 px, the last answering 51, are laid out at their start and then 10 px past the end
+    // the estimate gives. The walk asks the last row, in the cache above the viewport, the end
+    // moves by 1, and the list returns that 1 on the walk's geometry.
+    let mut run = frame(
+        box_node(RenderViewport::with_offset(
+            AxisDirection::TopToBottom,
+            AxisDirection::LeftToRight,
+            ScrollPosition::fixed(0.0),
+        ))
+        .label("viewport")
+        .child(list(
+            Extents::by(|index, _| if index == 19_999 { 51.0 } else { 50.0 }),
+            20_000,
+            &[],
+        ))
+        .child(
+            sliver_node(RenderSliverToBoxAdapter::new())
+                .child(box_node(RenderColoredBox::red(300.0, 10_000.0)).label("after")),
+        ),
+    );
+    scroll_to(&mut run, 1_000_010.0);
+    assert_eq!(
+        item_offset(&run, 19_999) + 51.0,
+        1_000_001.0,
+        "past the end, the walk's answers: precondition, the last row was asked"
+    );
+    assert_eq!(
+        list_scroll_offset(&run),
+        1_000_011.0,
+        "past the end, the walk's answers: the offset moves with the end"
+    );
+    assert_eq!(
+        in_window(&run, "after").dy,
+        -10.0,
+        "past the end, the walk's answers: the sliver after the list stays put"
+    );
+
     let failure = Rc::new(Cell::new(Failure::None));
     let mut run = frame(
         box_node(RenderViewport::with_offset(

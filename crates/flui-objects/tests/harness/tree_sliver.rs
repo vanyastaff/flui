@@ -858,14 +858,24 @@ pub(super) fn harness_tree_sliver_a_toggle_above_the_viewport_keeps_the_top_row_
     });
     assert_eq!(tree_scroll_offset(&run), 1_250.0, "half the block's 100");
 
-    // A removal that takes the top row lands the point on the row now at the edit: rows 18 to
-    // 21 removed under a top at row 20, row 22, now 18, starts at 900 and is put at the top.
-    let mut tree = Tree::flat(100, 50.0);
-    let mut run = frame(scrolled(1_000.0, tree_sliver(tree.revision(), 0.0, &[])));
-    tree.edit(18, 4, Vec::new());
-    let revision = tree.revision();
-    update(&mut run, |sliver| sliver.set_rows(revision));
-    assert_eq!(tree_scroll_offset(&run), 900.0, "the row after the removal");
+    // A removal that takes the top row lands the viewport's leading edge on the row now at the
+    // edit, however far into the removed row it stood: rows 18 to 21 removed under a top at
+    // row 20, row 22, now 18, starts at 900 and is put at the top.
+    for scrolled_to in [1_000.0, 1_025.0] {
+        let mut tree = Tree::flat(100, 50.0);
+        let mut run = frame(scrolled(
+            scrolled_to,
+            tree_sliver(tree.revision(), 0.0, &[]),
+        ));
+        tree.edit(18, 4, Vec::new());
+        let revision = tree.revision();
+        update(&mut run, |sliver| sliver.set_rows(revision));
+        assert_eq!(
+            tree_scroll_offset(&run),
+            900.0,
+            "the row after the removal, from {scrolled_to}"
+        );
+    }
 
     // An offset names a row of the rows as they were last laid out. A jump to 2,000 in the frame
     // of the edit names row 40, which the four rows inserted above it moved by 200; a jump to
@@ -1456,6 +1466,39 @@ pub(super) fn harness_tree_sliver_a_replaced_roster_owes_nothing_of_the_rows_it_
     );
     assert_eq!(tree_scroll_offset(&run), 1_000.0);
     assert_eq!(run.sliver_geometry(tree_id).scroll_offset_correction, None);
+
+    // A point on the rows' end names no row for the new roster to follow. Twenty rows at 600,
+    // row 12 on top: rows 10 to 19 removed and a row inserted at the start that refuses fail
+    // the layout with the point on the end of the 11 rows left. The roster that replaces
+    // them is asked where no row went, and lays out at 600.
+    let mut first = Tree::flat(20, 50.0);
+    let refusing = first.refusing();
+    let mut run = frame(scrolled(600.0, tree_sliver(first.revision(), 0.0, &[])));
+    let tree_id = run.id("tree");
+    first.edit(10, 10, Vec::new());
+    first.edit(0, 0, vec![(0, 50.0)]);
+    refusing.set(Some((0, f64::NAN)));
+    let revision = first.revision();
+    update(&mut run, |sliver| sliver.set_rows(revision));
+    assert!(
+        run.owner().is_layout_poisoned(tree_id),
+        "the rows' end: precondition, the layout of the edits fails"
+    );
+    let followed = Asked::default();
+    let asked_for = Rc::clone(&followed);
+    let second = Tree::flat(40, 50.0)
+        .following(move |row| {
+            asked_for.borrow_mut().push(row);
+            Some(row)
+        })
+        .revision();
+    update(&mut run, |sliver| sliver.set_rows(second));
+    assert!(
+        !run.owner().is_layout_poisoned(tree_id),
+        "the rows' end: precondition, the new roster lays out"
+    );
+    assert_eq!(take(&followed), Vec::<usize>::new(), "the rows' end");
+    assert_eq!(tree_scroll_offset(&run), 600.0, "the rows' end");
 }
 
 /// A layout that fails keeps the row it took, and the next layout measures from it while its
@@ -1493,27 +1536,105 @@ pub(super) fn harness_tree_sliver_a_failed_layout_keeps_its_row_while_the_offset
             "{case}: nothing is left owed"
         );
     }
+
+    // The offsets that name a row are those that show it first, which a reveal moves away from
+    // where the row starts. Row 2, a block revealed by half, starts at 75 under row 1 and shows
+    // from 100 to 125; row 1 shows from 50 to 100. A layout at 110 that fails keeps row 2: once
+    // the block is revealed whole, which moves row 2 down by 25, a layout at 110 or at 120 is
+    // as far into row 2 as it stood, and one at 90, where row 1 showed first, shows what 90
+    // holds.
+    for (case, retried_at, lands) in [
+        ("the offset the point was taken at", 110.0, 135.0),
+        ("inside the part the row showed", 120.0, 145.0),
+        ("under the row before it", 90.0, 90.0),
+    ] {
+        let (mut tree, mut run) = half_revealed_row(110.0);
+        fail_an_edit_below(&mut tree, &mut run);
+        let tree_id = run.id("tree");
+        run.update::<RenderTreeSliver>(tree_id, |sliver| {
+            let _impact = sliver.set_reveals(&[reveal(2..3, 1.0)]);
+        });
+        scroll_to(&mut run, retried_at);
+        assert!(
+            !run.owner().is_layout_poisoned(tree_id),
+            "{case}: precondition, laid out"
+        );
+        assert_eq!(tree_scroll_offset(&run), lands, "{case}");
+    }
+
+    // A layout at 60 that fails keeps row 1, which showed first up to 100, past where row 2
+    // starts. A row inserted at the start moves row 1 down by 50, and a layout at 80 is as far
+    // into it as it stood.
+    let (mut tree, mut run) = half_revealed_row(60.0);
+    fail_an_edit_below(&mut tree, &mut run);
+    tree.edit(0, 0, vec![(0, 50.0)]);
+    let revision = tree.revision();
+    let tree_id = run.id("tree");
+    run.update::<RenderTreeSliver>(tree_id, |sliver| {
+        let _impact = sliver.set_rows(revision) | sliver.set_reveals(&[reveal(3..4, 0.5)]);
+    });
+    scroll_to(&mut run, 80.0);
+    assert!(
+        !run.owner().is_layout_poisoned(tree_id),
+        "past the next row's start: precondition, laid out"
+    );
+    assert_eq!(
+        tree_scroll_offset(&run),
+        130.0,
+        "past the next row's start: row 1 is kept"
+    );
+}
+
+/// Forty 50 px rows whose row 2 is a block revealed by half, laid out at `scrolled_to`.
+fn half_revealed_row(scrolled_to: f64) -> (Tree, FrameRun) {
+    let tree = Tree::flat(40, 50.0);
+    let mut run = frame(scrolled(0.0, tree_sliver(tree.revision(), 0.0, &[])));
+    update(&mut run, |sliver| sliver.set_reveals(&[reveal(2..3, 0.5)]));
+    scroll_to(&mut run, scrolled_to);
+    assert_eq!(tree_scroll_offset(&run), scrolled_to, "precondition");
+    (tree, run)
+}
+
+/// Inserts a row at row 20 of `tree` that refuses its extent once, so the layout of the edit
+/// fails with the point it took kept, and lets the row answer from then on.
+fn fail_an_edit_below(tree: &mut Tree, run: &mut FrameRun) {
+    let refusing = tree.refusing();
+    tree.edit(20, 0, vec![(0, 50.0)]);
+    refusing.set(Some((20, f64::NAN)));
+    let revision = tree.revision();
+    update(run, |sliver| sliver.set_rows(revision));
+    assert!(
+        run.owner().is_layout_poisoned(run.id("tree")),
+        "precondition: the layout of the edit fails"
+    );
+    refusing.set(None);
 }
 
 /// A removal that takes the tail of the rows with the row on top lands the viewport on the
-/// rows' new end. Twenty 50 px rows scrolled to 900, row 18 on top and a sliver after the tree
-/// 100 below it: rows 10 to 19 removed leave 500 of rows, the tree lays out at 500, and the
-/// sliver after it starts at the viewport's top.
+/// rows' new end, however far into that row it stood. Twenty 50 px rows scrolled to 900 or to
+/// 925, row 18 on top and a sliver after the tree below it: rows 10 to 19 removed leave 500 of
+/// rows, the tree lays out at 500, and the sliver after it starts at the viewport's top.
 pub(super) fn harness_tree_sliver_a_removal_of_the_tail_with_the_top_row_lands_on_the_new_end() {
-    let mut tree = Tree::flat(20, 50.0);
-    let after = sliver_node(RenderSliverToBoxAdapter::new())
-        .child(box_node(RenderColoredBox::red(300.0, 1_000.0)).label("after"));
-    let mut run = frame(viewport(
-        AxisDirection::LeftToRight,
-        900.0,
-        vec![tree_sliver(tree.revision(), 0.0, &[]), after],
-    ));
-    assert_eq!(in_window(&run, "after").dy, 100.0, "precondition");
-    tree.edit(10, 10, Vec::new());
-    let revision = tree.revision();
-    update(&mut run, |sliver| sliver.set_rows(revision));
-    assert_eq!(tree_scroll_offset(&run), 500.0);
-    assert_eq!(in_window(&run, "after").dy, 0.0);
+    for scrolled_to in [900.0, 925.0] {
+        let mut tree = Tree::flat(20, 50.0);
+        let after = sliver_node(RenderSliverToBoxAdapter::new())
+            .child(box_node(RenderColoredBox::red(300.0, 1_000.0)).label("after"));
+        let mut run = frame(viewport(
+            AxisDirection::LeftToRight,
+            scrolled_to,
+            vec![tree_sliver(tree.revision(), 0.0, &[]), after],
+        ));
+        assert_eq!(
+            in_window(&run, "after").dy,
+            1_000.0 - scrolled_to,
+            "from {scrolled_to}: precondition"
+        );
+        tree.edit(10, 10, Vec::new());
+        let revision = tree.revision();
+        update(&mut run, |sliver| sliver.set_rows(revision));
+        assert_eq!(tree_scroll_offset(&run), 500.0, "from {scrolled_to}");
+        assert_eq!(in_window(&run, "after").dy, 0.0, "from {scrolled_to}");
+    }
 }
 
 /// The answer held for a pinned row outside the band is held by index and for the dimensions it

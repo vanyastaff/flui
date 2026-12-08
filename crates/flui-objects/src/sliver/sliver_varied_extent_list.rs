@@ -319,14 +319,14 @@ impl RenderSliverVariedExtentList {
             dimensions,
             self.settlement.held(),
         ));
-        // How far the walk's answers move the first visible item, which the walk returns on
-        // its geometry.
-        let mut moved = 0.0;
-        let (geometry, cache_first, cache_last) = walk_virtualizer_band(
+        // The walk measures its moves against the first item it shows, and returns them on its
+        // geometry; the settlement's measure replaces that once a layout has shown the rows.
+        let mut walk_moves = 0.0;
+        let (mut geometry, cache_first, cache_last) = walk_virtualizer_band(
             &mut self.virtualizer,
             &mut self.logical_to_slot,
             &mut self.item_count,
-            &mut moved,
+            &mut walk_moves,
             &mut self.warned_unbounded,
             &constraints,
             ctx,
@@ -340,6 +340,14 @@ impl RenderSliverVariedExtentList {
             },
             &mut self.placed,
         )?;
+        // A list a layout has shown returns what the walk moved the point the settlement took,
+        // which is the list's end when the viewport is scrolled past it: the walk measures
+        // nothing there. A list no layout has shown has no point, and keeps the first item
+        // the walk shows in place.
+        if self.settlement.has_shown() {
+            let moved = self.settlement.moved(&self.virtualizer);
+            geometry.scroll_offset_correction = (moved != 0.0).then_some(moved);
+        }
         if self.placement.is_active() {
             let settled = !requested && geometry.scroll_offset_correction.is_none();
             self.placement
@@ -382,7 +390,7 @@ impl RenderSliverVariedExtentList {
                 })
             })?;
         ctx.emit_retain_band(cache_first, cache_last);
-        // Nothing fails past this point: the walk's correction leaves on the geometry.
+        // Nothing fails past this point: what the walk moved the point leaves on the geometry.
         self.settlement.close();
         Ok((geometry, pass))
     }

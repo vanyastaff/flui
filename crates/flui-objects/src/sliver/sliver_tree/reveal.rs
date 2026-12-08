@@ -349,4 +349,12 @@ impl LaidRows for RevealedRows<'_> {
         let index_offset = self.map.index_offset_at(self.virtualizer, position);
         self.virtualizer.query(&point(index_offset)).first
     }
+
+    fn shown_first(&self, row: usize) -> (f64, f64) {
+        let visible_end = |row: usize| self.map.row(self.virtualizer, row).visible().1;
+        (
+            row.checked_sub(1).map_or(0.0, visible_end),
+            visible_end(row),
+        )
+    }
 }
