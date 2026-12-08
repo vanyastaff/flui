@@ -7,10 +7,11 @@ use std::num::NonZeroUsize;
 use std::sync::{Arc, OnceLock};
 
 use flui_assets::{
-    ImageCache, ImageCacheConfig, ImageLoadError, ImageLoadErrorKind, ImageSource, LoadServices,
+    ImageCache, ImageCacheConfig, ImageLoadError, ImageLoadErrorKind, ImageRequest, ImageSource,
+    LoadServices,
 };
 use flui_foundation::memory::{MemoryPressureLevel, ReclaimMemory};
-use flui_painting::paint::Image;
+use flui_painting::paint::DecodedImage;
 use flui_platform::assets::{AssetBundle, AssetKey, DirectoryAssets};
 use flui_platform::executor::{Lane, SpawnError};
 use flui_platform::testing::MemoryAssets;
@@ -50,17 +51,26 @@ fn registry() -> ImageCache {
 
 /// Loads asset `name` of `bundle` on a native host's default lanes and waits
 /// for it.
-fn load(registry: &ImageCache, bundle: &AssetBundle, name: &str) -> Result<Image, ImageLoadError> {
+fn load(
+    registry: &ImageCache,
+    bundle: &AssetBundle,
+    name: &str,
+) -> Result<DecodedImage, ImageLoadError> {
     block_on(registry.load(
         &ImageSource::asset(key(name), bundle),
+        &ImageRequest::full(),
         &ThreadLanes::new().services(),
     ))
 }
 
-fn assert_fixture(image: &Image) {
+fn assert_fixture(image: &DecodedImage) {
     assert_eq!(
-        (image.width(), image.height()),
-        (4, 2),
+        (
+            image.pixels.width(),
+            image.pixels.height(),
+            image.source_size
+        ),
+        (4, 2, (4, 2)),
         "the decoded image keeps the fixture's 4x2 dimensions"
     );
 }
@@ -69,7 +79,7 @@ fn assert_fixture(image: &Image) {
 fn loads_on_the_given_lanes() {
     let lanes = QueuedLanes::new();
     let registry = registry();
-    let pending = registry.load(&fixture_source(), &lanes.services());
+    let pending = registry.load(&fixture_source(), &ImageRequest::full(), &lanes.services());
     assert_eq!(lanes.pending_io(), 1, "the read waits on the IO lane");
     lanes.run_until_idle();
     assert_eq!(lanes.computes(), 1, "the decode ran on the compute lane");
@@ -78,8 +88,12 @@ fn loads_on_the_given_lanes() {
 
 /// With no lanes the load runs inside the request, where it is polled.
 fn without_lanes_the_load_runs_where_it_is_polled() {
-    let image = block_on(registry().load(&fixture_source(), &LoadServices::new()))
-        .expect("the fixture decodes");
+    let image = block_on(registry().load(
+        &fixture_source(),
+        &ImageRequest::full(),
+        &LoadServices::new(),
+    ))
+    .expect("the fixture decodes");
     assert_fixture(&image);
 }
 
@@ -91,7 +105,7 @@ fn without_lanes_the_load_runs_where_it_is_polled() {
 fn saturated_lanes_leave_the_load_to_the_request() {
     let lanes = QueuedLanes::new();
     lanes.refuse(SpawnError::Saturated);
-    let mut load = registry().load(&fixture_source(), &lanes.services());
+    let mut load = registry().load(&fixture_source(), &ImageRequest::full(), &lanes.services());
     poll_until(&mut load, || lanes.waiting_for_room() > 0);
     assert_eq!(
         (lanes.pending_io(), lanes.computes()),
@@ -117,7 +131,7 @@ fn saturated_lanes_leave_the_load_to_the_request() {
 fn a_full_compute_lane_is_waited_for_off_the_io_lane() {
     let lanes = QueuedLanes::new();
     lanes.refuse_lane(Lane::Compute, SpawnError::Saturated);
-    let mut load = registry().load(&fixture_source(), &lanes.services());
+    let mut load = registry().load(&fixture_source(), &ImageRequest::full(), &lanes.services());
     lanes.run_io_until_idle();
     assert_eq!(lanes.waiting_for_room(), 1, "waits for the compute lane");
     assert_eq!(
@@ -145,7 +159,7 @@ fn a_full_compute_lane_is_waited_for_off_the_io_lane() {
 fn a_lane_shutting_down_ends_the_wait_for_room() {
     let lanes = QueuedLanes::new();
     lanes.refuse_lane(Lane::Compute, SpawnError::Saturated);
-    let load = registry().load(&fixture_source(), &lanes.services());
+    let load = registry().load(&fixture_source(), &ImageRequest::full(), &lanes.services());
     lanes.run_io_until_idle();
     assert_eq!(lanes.waiting_for_room(), 1);
 
@@ -197,8 +211,8 @@ fn a_request_that_leaves_does_not_cancel_the_load_for_the_rest() {
     for drop_lead in [false, true] {
         let lanes = QueuedLanes::new();
         let registry = registry();
-        let lead = registry.load(&fixture_source(), &lanes.services());
-        let joined = registry.load(&fixture_source(), &lanes.services());
+        let lead = registry.load(&fixture_source(), &ImageRequest::full(), &lanes.services());
+        let joined = registry.load(&fixture_source(), &ImageRequest::full(), &lanes.services());
         assert_eq!(lanes.pending_io(), 1, "one load for both requests");
         let kept = if drop_lead {
             drop(lead);
@@ -218,8 +232,16 @@ fn a_request_that_leaves_does_not_cancel_the_load_for_the_rest() {
 /// Red-check: answer a closed load as a failure instead of handing it over.
 fn a_load_whose_request_left_is_taken_over() {
     let registry = registry();
-    let lead = registry.load(&fixture_source(), &LoadServices::new());
-    let joined = registry.load(&fixture_source(), &LoadServices::new());
+    let lead = registry.load(
+        &fixture_source(),
+        &ImageRequest::full(),
+        &LoadServices::new(),
+    );
+    let joined = registry.load(
+        &fixture_source(),
+        &ImageRequest::full(),
+        &LoadServices::new(),
+    );
     drop(lead);
     assert_fixture(&block_on(joined).expect("the waiting request took the load over"));
 }
@@ -233,14 +255,19 @@ fn a_load_on_lanes_that_shut_down_is_taken_over_on_other_lanes() {
     let retiring = QueuedLanes::new();
     let other = ThreadLanes::new();
     let registry = registry();
-    let first = registry.load(&fixture_source(), &retiring.services());
-    let second = registry.load(&fixture_source(), &other.services());
+    let first = registry.load(
+        &fixture_source(),
+        &ImageRequest::full(),
+        &retiring.services(),
+    );
+    let second = registry.load(&fixture_source(), &ImageRequest::full(), &other.services());
     retiring.shut_down();
     assert_fixture(&block_on(second).expect("the other runtime's request took the load over"));
     assert_fixture(&block_on(first).expect("the first request then finds the image kept"));
 
     let refused = block_on(registry.load(
         &ImageSource::asset(key("never-loaded.png"), fixtures()),
+        &ImageRequest::full(),
         &retiring.services(),
     ));
     assert!(
@@ -263,12 +290,12 @@ fn a_load_on_lanes_that_shut_down_is_taken_over_on_other_lanes() {
 fn a_cancelled_load_never_reaches_the_decoder() {
     let lanes = QueuedLanes::new();
     let registry = ImageCache::new(ImageCacheConfig::default().decode_threads(NonZeroUsize::MIN));
-    drop(registry.load(&fixture_source(), &lanes.services()));
+    drop(registry.load(&fixture_source(), &ImageRequest::full(), &lanes.services()));
     lanes.run_until_idle();
     assert_eq!(lanes.computes(), 0, "the cancelled load never decoded");
     assert_eq!(lanes.pending_io(), 0, "and its read is gone");
 
-    let next = registry.load(&fixture_source(), &lanes.services());
+    let next = registry.load(&fixture_source(), &ImageRequest::full(), &lanes.services());
     lanes.run_until_idle();
     assert_fixture(&block_on(next).expect("the decode slot is free"));
 }
@@ -282,8 +309,12 @@ fn a_decode_its_lanes_drop_is_taken_over_on_other_lanes() {
     let retiring = QueuedLanes::new();
     let other = ThreadLanes::new();
     let registry = registry();
-    let first = registry.load(&fixture_source(), &retiring.services());
-    let second = registry.load(&fixture_source(), &other.services());
+    let first = registry.load(
+        &fixture_source(),
+        &ImageRequest::full(),
+        &retiring.services(),
+    );
+    let second = registry.load(&fixture_source(), &ImageRequest::full(), &other.services());
     retiring.run_io_until_idle();
     assert_eq!(
         retiring.computes(),
@@ -306,13 +337,17 @@ fn a_decode_refused_by_retiring_lanes_is_taken_over_on_other_lanes() {
     let retiring = QueuedLanes::new();
     let other = ThreadLanes::new();
     let registry = registry();
-    let first = registry.load(&fixture_source(), &retiring.services());
-    let second = registry.load(&fixture_source(), &other.services());
+    let first = registry.load(
+        &fixture_source(),
+        &ImageRequest::full(),
+        &retiring.services(),
+    );
+    let second = registry.load(&fixture_source(), &ImageRequest::full(), &other.services());
     retiring.refuse(SpawnError::ShuttingDown);
     retiring.run_until_idle();
     let source = fixture_source();
     assert!(
-        registry.get(&source).is_none(),
+        registry.get(&source, &ImageRequest::full()).is_none(),
         "the retiring IO lane decoded nothing"
     );
     assert_fixture(&block_on(second).expect("the other lanes' request took the load over"));
@@ -332,21 +367,30 @@ fn loads_held_unpolled_leave_the_load_to_the_awaited_one() {
         .map(|index| {
             registry.load(
                 &ImageSource::asset(key(&format!("held-{index}.png")), fixtures()),
+                &ImageRequest::full(),
                 &LoadServices::new(),
             )
         })
         .collect();
     assert_fixture(
-        &block_on(registry.load(&fixture_source(), &LoadServices::new()))
-            .expect("the awaited load runs"),
+        &block_on(registry.load(
+            &fixture_source(),
+            &ImageRequest::full(),
+            &LoadServices::new(),
+        ))
+        .expect("the awaited load runs"),
     );
     drop(held);
 
     let shared = ImageCache::default();
-    let held = shared.load(&fixture_source(), &LoadServices::new());
+    let held = shared.load(
+        &fixture_source(),
+        &ImageRequest::full(),
+        &LoadServices::new(),
+    );
     let lanes = ThreadLanes::new();
     assert_fixture(
-        &block_on(shared.load(&fixture_source(), &lanes.services()))
+        &block_on(shared.load(&fixture_source(), &ImageRequest::full(), &lanes.services()))
             .expect("the request for the held source loads it"),
     );
     drop(held);
@@ -362,6 +406,7 @@ fn a_path_that_is_not_a_regular_file_is_refused() {
             key("fixtures"),
             &directory_bundle(concat!(env!("CARGO_MANIFEST_DIR"), "/tests")),
         ),
+        &ImageRequest::full(),
         &LoadServices::new(),
     ));
     assert!(
@@ -392,22 +437,27 @@ fn two_bundles_never_share_an_image_under_one_key() {
     assert_fixture(&load(&cache, &first, "a.png").expect("the first bundle's image decodes"));
     let source = ImageSource::asset(key("a.png"), &second);
     assert!(
-        cache.get(&source).is_none(),
+        cache.get(&source, &ImageRequest::full()).is_none(),
         "the first bundle's image is not the second's"
     );
     let image = load(&cache, &second, "a.png").expect("the second bundle's image decodes");
     assert_eq!(
-        (image.width(), image.height()),
+        (image.pixels.width(), image.pixels.height()),
         (2, 3),
         "the second bundle answers its own bytes"
     );
     assert_eq!(
-        cache.get(&source).map(|kept| (kept.width(), kept.height())),
+        cache
+            .get(&source, &ImageRequest::full())
+            .map(|kept| (kept.pixels.width(), kept.pixels.height())),
         Some((2, 3))
     );
     assert_fixture(
         &cache
-            .get(&ImageSource::asset(key("a.png"), &first))
+            .get(
+                &ImageSource::asset(key("a.png"), &first),
+                &ImageRequest::full(),
+            )
             .expect("the first bundle's image is still kept"),
     );
 
@@ -481,7 +531,10 @@ fn budgeted(bytes: usize) -> flui_assets::ImageCache {
 
 fn is_kept(registry: &flui_assets::ImageCache, bundle: &AssetBundle, name: &str) -> bool {
     registry
-        .get(&ImageSource::asset(key(name), bundle))
+        .get(
+            &ImageSource::asset(key(name), bundle),
+            &ImageRequest::full(),
+        )
         .is_some()
 }
 
@@ -504,7 +557,7 @@ fn an_image_over_the_budget_is_returned_but_not_kept() {
     let registry = budgeted(FIXTURE_BYTES - 1);
     let path = files.copy("large.png");
     let image = load(&registry, &files.bundle, path.as_str()).expect("fixture decodes");
-    assert_eq!((image.width(), image.height()), (4, 2));
+    assert_eq!((image.pixels.width(), image.pixels.height()), (4, 2));
     assert!(!is_kept(&registry, &files.bundle, &path));
 }
 
@@ -529,7 +582,7 @@ fn trims_by_pressure_level(level: MemoryPressureLevel, older_kept: bool, newer_k
         "{level:?}"
     );
     let reloaded = load(&registry, &files.bundle, older.as_str()).expect("reloads");
-    assert_eq!((reloaded.width(), reloaded.height()), (4, 2));
+    assert_eq!((reloaded.pixels.width(), reloaded.pixels.height()), (4, 2));
 }
 
 fn moderate_pressure_trims_to_half_the_budget() {
@@ -658,7 +711,7 @@ fn a_bundle_that_panics() {
     let bundle =
         AssetBundle::new(Arc::clone(&source) as Arc<dyn flui_platform::assets::AssetSource>);
     let key = AssetKey::try_new("logo.png").expect("a valid key");
-    let panicked = |answered: &Result<Image, ImageLoadError>| {
+    let panicked = |answered: &Result<DecodedImage, ImageLoadError>| {
         matches!(
             answered,
             Err(error) if matches!(
@@ -671,7 +724,11 @@ fn a_bundle_that_panics() {
 
     let cache = registry();
     let lanes = QueuedLanes::new();
-    let pending = cache.load(&ImageSource::asset(key.clone(), &bundle), &lanes.services());
+    let pending = cache.load(
+        &ImageSource::asset(key.clone(), &bundle),
+        &ImageRequest::full(),
+        &lanes.services(),
+    );
     assert_eq!(
         source.loads.load(std::sync::atomic::Ordering::SeqCst),
         0,
@@ -681,7 +738,11 @@ fn a_bundle_that_panics() {
     let answered = block_on(pending);
     assert!(panicked(&answered), "on lanes: {answered:?}");
 
-    let answered = block_on(cache.load(&ImageSource::asset(key, &bundle), &LoadServices::new()));
+    let answered = block_on(cache.load(
+        &ImageSource::asset(key, &bundle),
+        &ImageRequest::full(),
+        &LoadServices::new(),
+    ));
     assert!(panicked(&answered), "without lanes: {answered:?}");
     assert_eq!(source.loads.load(std::sync::atomic::Ordering::SeqCst), 2);
 }

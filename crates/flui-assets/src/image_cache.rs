@@ -5,14 +5,16 @@ use std::num::NonZeroUsize;
 use std::sync::Arc;
 
 use flui_foundation::memory::{MemoryPressureLevel, ReclaimMemory};
-use flui_painting::paint::Image;
+use flui_painting::paint::DecodedImage;
 
 mod encoded;
 mod loads;
 mod ordered_slots;
+mod request;
 
 pub use encoded::EncodedImage;
 pub use loads::{ImageLoad, ImageSource, LoadServices};
+pub use request::ImageRequest;
 
 /// How an [`ImageCache`] keeps and decodes images.
 ///
@@ -108,17 +110,33 @@ impl ImageCache {
         }
     }
 
-    /// Loads and decodes `source` on `services`.
+    /// Loads and decodes `source` on `services`, keeping at least the size
+    /// `request` asks for.
     ///
-    /// A completed image for `source` is returned at once and made most
-    /// recently used; a request for a source already loading joins that load;
-    /// otherwise the file is read, or the URL fetched with the source's
-    /// client, on the IO lane of the services' lanes and decoded on their
-    /// compute lane, at most [`ImageCacheConfig::decode_threads`] decodes at a
-    /// time. A request is sent from the IO lane and driven by its client, so
-    /// the lane needs no async runtime of its own. The decoded image is kept
-    /// within [`ImageCacheConfig::budget`]; failures are not kept, so a later
-    /// request retries.
+    /// The cache keeps one entry per source: its largest decode, with the
+    /// source's size, and while that decode is below the source, the encoded
+    /// bytes it was decoded from (ADR-0422 §4). An entry that covers the
+    /// request is returned at once and made most recently used. A request
+    /// for a source already loading joins that load: the decode runs once,
+    /// after the source's size is read, at the per-axis largest size of the
+    /// requests joined by then, and a request that joins after the decode
+    /// chose its size is asked again once the load settles. Otherwise the
+    /// file is read, or the URL fetched with the source's client, on the IO
+    /// lane of the services' lanes and decoded on their compute lane, at most
+    /// [`ImageCacheConfig::decode_threads`] decodes at a time. A request is
+    /// sent from the IO lane and driven by its client, so the lane needs no
+    /// async runtime of its own.
+    ///
+    /// A request larger than its source's entry upgrades it: the decode runs
+    /// from the kept bytes with no fetch, or fetches again once memory
+    /// pressure dropped them, and keeps at least the entry's size, so every
+    /// request the entry covered stays covered. A source has at most one load
+    /// in flight, so at most one upgrade. An upgrade whose source answers
+    /// another size than the entry's (a file rewritten, a URL that answers
+    /// another image) keeps the entry and answers it.
+    ///
+    /// The entry is kept within [`ImageCacheConfig::budget`]; failures are
+    /// not kept, so a later request retries.
     ///
     /// With no lanes, or lanes too full or unable to take the load, it runs
     /// inside the returned [`ImageLoad`], on the thread that polls it.
@@ -139,24 +157,32 @@ impl ImageCache {
     /// whose [`kind`](crate::ImageLoadError::kind) says why: the file is
     /// missing, not a regular file, too large or unreadable; the request
     /// failed or answered a status other than 2xx; the bytes did not decode;
-    /// the lanes are shutting down; the load panicked; or the lanes kept
-    /// dropping it unfinished.
-    pub fn load(&self, source: &ImageSource, services: &LoadServices) -> ImageLoad {
-        self.images.load(source.clone(), services.clone())
+    /// the lanes are shutting down; the load, or `request` asked for its
+    /// size, panicked; or the lanes kept dropping it unfinished.
+    pub fn load(
+        &self,
+        source: &ImageSource,
+        request: &ImageRequest,
+        services: &LoadServices,
+    ) -> ImageLoad {
+        self.images
+            .load(source.clone(), request.clone(), services.clone())
     }
 
-    /// The completed image this cache keeps for `source`, made most recently
-    /// used: the synchronous probe a frame makes before starting a load.
+    /// The entry this cache keeps for `source`, made most recently used, when
+    /// it covers `request`: the synchronous probe a frame makes before
+    /// starting a load. `request` runs on this thread.
     #[must_use]
-    pub fn get(&self, source: &ImageSource) -> Option<Image> {
-        self.images.cached(source)
+    pub fn get(&self, source: &ImageSource, request: &ImageRequest) -> Option<DecodedImage> {
+        self.images.cached(source, request)
     }
 }
 
-/// Under memory pressure the cache gives back completed images by recency:
-/// moderate pressure trims them to half of [`ImageCacheConfig::budget`],
-/// critical pressure drops them all. Images already given out keep their
-/// pixels, and loads in flight finish into the cache.
+/// Under memory pressure the cache gives back first the encoded bytes its
+/// entries keep, then entries by recency: moderate pressure trims them to
+/// half of [`ImageCacheConfig::budget`], critical pressure drops them all.
+/// Images already given out keep their pixels, and loads in flight finish
+/// into the cache.
 impl ReclaimMemory for ImageCache {
     fn reclaim(&self, level: MemoryPressureLevel) {
         self.images.reclaim(level);

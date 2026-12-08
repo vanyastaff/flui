@@ -5,7 +5,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
-use flui_assets::ImageSource;
+use flui_assets::{ImageRequest, ImageSource};
 use flui_painting::paint::Image as PixelImage;
 
 use super::cache_key::ImageCacheKey;
@@ -87,7 +87,11 @@ impl ImageProvider for NetworkImage {
         let http = services.http()?;
         services
             .image_cache()?
-            .get(&ImageSource::network(Arc::clone(&self.url), http))
+            .get(
+                &ImageSource::network(Arc::clone(&self.url), http),
+                &ImageRequest::full(),
+            )
+            .map(|decoded| decoded.pixels)
     }
 
     fn cache_key(&self) -> Option<ImageCacheKey> {

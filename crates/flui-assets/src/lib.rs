@@ -17,7 +17,7 @@
 //! ```
 //! use std::sync::Arc;
 //!
-//! use flui_assets::{ImageCache, ImageCacheConfig, ImageSource, LoadServices};
+//! use flui_assets::{ImageCache, ImageCacheConfig, ImageRequest, ImageSource, LoadServices};
 //! use flui_platform::assets::{AssetBundle, AssetKey, DirectoryAssets};
 //!
 //! let cache = ImageCache::new(ImageCacheConfig::default().budget(64 * 1024 * 1024));
@@ -25,9 +25,9 @@
 //! let key = AssetKey::try_new("assets/logo.png").expect("a key inside the bundle");
 //! // Nothing is kept before a load completes.
 //! let logo = ImageSource::asset(key, &bundle);
-//! assert!(cache.get(&logo).is_none());
+//! assert!(cache.get(&logo, &ImageRequest::full()).is_none());
 //! // With no lanes, the load runs where the returned future is polled.
-//! let load = cache.load(&logo, &LoadServices::new());
+//! let load = cache.load(&logo, &ImageRequest::full(), &LoadServices::new());
 //! drop(load); // the last waiter left: the load is cancelled
 //! ```
 
@@ -48,5 +48,5 @@ mod image_cache;
 pub use crate::capability::ImageCacheCapability;
 pub use crate::error::{ImageLoadError, ImageLoadErrorKind};
 pub use crate::image_cache::{
-    EncodedImage, ImageCache, ImageCacheConfig, ImageLoad, ImageSource, LoadServices,
+    EncodedImage, ImageCache, ImageCacheConfig, ImageLoad, ImageRequest, ImageSource, LoadServices,
 };

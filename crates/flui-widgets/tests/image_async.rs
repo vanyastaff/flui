@@ -384,7 +384,10 @@ fn asset_images_share_their_runtimes_cache_until_memory_pressure() {
         &bundle,
     );
     let deadline = Instant::now() + DECODE_BUDGET;
-    while cache.get(&source).is_none() {
+    while cache
+        .get(&source, &flui_assets::ImageRequest::full())
+        .is_none()
+    {
         assert!(
             Instant::now() < deadline,
             "the asset image did not decode within the {DECODE_BUDGET:?} budget"
@@ -403,7 +406,10 @@ fn asset_images_share_their_runtimes_cache_until_memory_pressure() {
         flui_testing::host::HeadlessHost::new(flui_testing::host::HeadlessWindow::new(100, 100));
     let other_cache = image_cache::runtime_image_cache(&mut other);
     assert!(
-        !Arc::ptr_eq(&cache, &other_cache) && other_cache.get(&source).is_none(),
+        !Arc::ptr_eq(&cache, &other_cache)
+            && other_cache
+                .get(&source, &flui_assets::ImageRequest::full())
+                .is_none(),
         "another UI runtime keeps its own"
     );
 
@@ -411,7 +417,9 @@ fn asset_images_share_their_runtimes_cache_until_memory_pressure() {
         flui_platform::MemoryPressureLevel::Critical,
     ));
     assert!(
-        cache.get(&source).is_none(),
+        cache
+            .get(&source, &flui_assets::ImageRequest::full())
+            .is_none(),
         "critical pressure drops the runtime's decoded images"
     );
 }
@@ -423,7 +431,10 @@ fn pump_until_kept(
     source: &flui_assets::ImageSource,
 ) {
     let deadline = Instant::now() + DECODE_BUDGET;
-    while cache.get(source).is_none() {
+    while cache
+        .get(source, &flui_assets::ImageRequest::full())
+        .is_none()
+    {
         assert!(
             Instant::now() < deadline,
             "`{source}` did not decode within the {DECODE_BUDGET:?} budget"
