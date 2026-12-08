@@ -2,7 +2,6 @@
 //! localization and locale resolution, the routed and builder configurations,
 //! and observer bookkeeping across remounts.
 
-use parking_lot::Mutex;
 use std::cell::RefCell;
 use std::fmt;
 use std::rc::Rc;
@@ -25,7 +24,7 @@ type ReadFn<T> = Arc<dyn Fn(&dyn BuildContext) -> T + Send + Sync>;
 #[derive(Clone, StatelessView)]
 struct Capture<T: Clone + Send + Sync + 'static> {
     read: ReadFn<T>,
-    captured: Arc<Mutex<Option<T>>>,
+    captured: Rc<RefCell<Option<T>>>,
 }
 
 impl<T: Clone + Send + Sync + 'static> fmt::Debug for Capture<T> {
@@ -36,26 +35,26 @@ impl<T: Clone + Send + Sync + 'static> fmt::Debug for Capture<T> {
 
 impl<T: Clone + Send + Sync + 'static> StatelessView for Capture<T> {
     fn build(&self, ctx: &dyn BuildContext) -> impl IntoView {
-        *self.captured.lock() = Some((self.read)(ctx));
+        *self.captured.borrow_mut() = Some((self.read)(ctx));
         SizedBox::shrink()
     }
 }
 
 fn capture<T: Clone + Send + Sync + 'static>(
     read: impl Fn(&dyn BuildContext) -> T + Send + Sync + 'static,
-) -> (Capture<T>, Arc<Mutex<Option<T>>>) {
-    let captured = Arc::new(Mutex::new(None));
+) -> (Capture<T>, Rc<RefCell<Option<T>>>) {
+    let captured = Rc::new(RefCell::new(None));
     (
         Capture {
             read: Arc::new(read),
-            captured: Arc::clone(&captured),
+            captured: Rc::clone(&captured),
         },
         captured,
     )
 }
 
-fn captured_value<T: Clone>(cell: &Arc<Mutex<Option<T>>>) -> Option<T> {
-    cell.lock().clone()
+fn captured_value<T: Clone>(cell: &Rc<RefCell<Option<T>>>) -> Option<T> {
+    cell.borrow().clone()
 }
 
 pub(crate) fn locale_override_removal_uses_the_nearest_current_preferences() {
@@ -167,11 +166,11 @@ pub(crate) fn builder_only_app_receives_no_routing_and_supplies_the_subtree() {
     // onUnknownRoute are all absent; builder receives a null child. Of
     // those four, only `home` is a knob this shell has: there are no named
     // routes (ADR-0330).
-    let received_none = Arc::new(Mutex::new(None::<bool>));
-    let received = Arc::clone(&received_none);
+    let received_none = Rc::new(RefCell::new(None::<bool>));
+    let received = Rc::clone(&received_none);
     let (probe, captured) = capture(|_ctx| true);
     mount(WidgetsApp::with_builder(move |_ctx, child| {
-        *received.lock() = Some(child.is_none());
+        *received.borrow_mut() = Some(child.is_none());
         probe.clone().boxed()
     }));
     assert_eq!(

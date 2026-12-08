@@ -1,7 +1,7 @@
 //! Every animation controller a framework widget creates carries a debug
 //! label, so a diagnostic names the widget that owns the controller.
 
-use parking_lot::Mutex;
+use flui_foundation::sync::CrossThreadMutex;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -25,7 +25,7 @@ use tracing_subscriber::prelude::*;
 use crate::common::{lay_out_animated, loose};
 
 /// The `label` of every `animation_controller` span opened while recording.
-struct Labels(Arc<Mutex<Vec<String>>>);
+struct Labels(Arc<CrossThreadMutex<Vec<String>>>);
 
 #[derive(Default)]
 struct Label(Option<String>);
@@ -62,7 +62,7 @@ impl<S: Subscriber> Layer<S> for Labels {
 /// first frame. An unlabeled controller records an empty label.
 fn labels(view: impl FnOnce(Vsync) -> BoxedView, size: f64) -> Vec<String> {
     flui_testing::log_capture::disarm_interest_cache();
-    let captured = Arc::new(Mutex::new(Vec::new()));
+    let captured = Arc::new(CrossThreadMutex::new(Vec::new()));
     let subscriber = tracing_subscriber::registry().with(Labels(Arc::clone(&captured)));
     tracing::subscriber::with_default(subscriber, || {
         let vsync = Vsync::new();

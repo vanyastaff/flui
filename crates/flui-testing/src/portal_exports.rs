@@ -4,7 +4,8 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
 
-use parking_lot::Mutex;
+use std::cell::RefCell;
+use std::rc::Rc;
 
 /// A headless window's simulated `xdg-foreign` exports: the handle each portal
 /// request is answered with, and how many exports requests still hold.
@@ -13,8 +14,9 @@ use parking_lot::Mutex;
 pub struct HeadlessPortalExports {
     handle: Arc<str>,
     /// Each export a request may still hold; one released is `true`.
-    // `Arc` and atomics: `PortalParent::wayland` takes an `Any + Send` export.
-    exports: Arc<Mutex<Vec<Weak<AtomicBool>>>>,
+    // Owner-thread list; the flag each export carries is an `Arc<AtomicBool>` because
+    // `PortalParent::wayland` takes an `Any + Send` export.
+    exports: Rc<RefCell<Vec<Weak<AtomicBool>>>>,
 }
 
 impl HeadlessPortalExports {
@@ -22,7 +24,7 @@ impl HeadlessPortalExports {
     pub(crate) fn new(handle: Arc<str>) -> Self {
         Self {
             handle,
-            exports: Arc::default(),
+            exports: Rc::default(),
         }
     }
 
@@ -31,7 +33,7 @@ impl HeadlessPortalExports {
     #[must_use]
     pub fn live(&self) -> usize {
         self.exports
-            .lock()
+            .borrow()
             .iter()
             .filter_map(Weak::upgrade)
             .filter(|released| !released.load(Ordering::SeqCst))
@@ -51,7 +53,7 @@ impl HeadlessPortalExports {
         }
 
         let released = Arc::new(AtomicBool::new(false));
-        let mut exports = self.exports.lock();
+        let mut exports = self.exports.borrow_mut();
         exports.retain(|export| export.strong_count() > 0);
         exports.push(Arc::downgrade(&released));
         drop(exports);
@@ -61,7 +63,7 @@ impl HeadlessPortalExports {
     /// The window closed: every export is released, as a compositor revokes
     /// a destroyed toplevel's, whoever still holds its parent.
     pub(crate) fn release_all(&self) {
-        for export in self.exports.lock().iter().filter_map(Weak::upgrade) {
+        for export in self.exports.borrow().iter().filter_map(Weak::upgrade) {
             export.store(true, Ordering::SeqCst);
         }
     }

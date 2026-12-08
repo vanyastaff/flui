@@ -19,7 +19,7 @@ use std::{rc::Rc, sync::Arc};
 
 use flui_testing::scenario::Tester;
 use flui_widgets::ConnectionState;
-use parking_lot::Mutex;
+use std::cell::RefCell;
 
 // Exercise the public prelude import path: if `FutureBuilder` were not exported
 // from `flui_widgets::prelude`, this file would not compile.
@@ -44,19 +44,19 @@ struct Seen {
 
 /// A future the test completes by hand.
 struct Controlled {
-    result: Arc<Mutex<Option<Result<Payload, Boom>>>>,
-    waker: Arc<Mutex<Option<Waker>>>,
+    result: Rc<RefCell<Option<Result<Payload, Boom>>>>,
+    waker: Rc<RefCell<Option<Waker>>>,
 }
 
 impl std::future::Future for Controlled {
     type Output = Result<Payload, Boom>;
 
     fn poll(self: std::pin::Pin<&mut Self>, ctx: &mut Context<'_>) -> Poll<Self::Output> {
-        let result = self.result.lock().take();
+        let result = self.result.borrow_mut().take();
         if let Some(result) = result {
             return Poll::Ready(result);
         }
-        let _prev = self.waker.lock().replace(ctx.waker().clone());
+        let _prev = self.waker.borrow_mut().replace(ctx.waker().clone());
         Poll::Pending
     }
 }
@@ -64,37 +64,38 @@ impl std::future::Future for Controlled {
 /// Test-side handle: build the factory, then complete the future.
 #[derive(Clone)]
 struct Completer {
-    result: Arc<Mutex<Option<Result<Payload, Boom>>>>,
-    waker: Arc<Mutex<Option<Waker>>>,
+    result: Rc<RefCell<Option<Result<Payload, Boom>>>>,
+    waker: Rc<RefCell<Option<Waker>>>,
     subscriptions: Arc<AtomicUsize>,
 }
 
 impl Completer {
     fn new() -> Self {
         Self {
-            result: Arc::new(Mutex::new(None)),
-            waker: Arc::new(Mutex::new(None)),
+            result: Rc::new(RefCell::new(None)),
+            waker: Rc::new(RefCell::new(None)),
             subscriptions: Arc::new(AtomicUsize::new(0)),
         }
     }
 
     fn factory(&self) -> FutureFactory<Payload, Boom> {
-        let result = Arc::clone(&self.result);
-        let waker = Arc::clone(&self.waker);
+        let result = Rc::clone(&self.result);
+        let waker = Rc::clone(&self.waker);
         let subscriptions = Arc::clone(&self.subscriptions);
         Rc::new(move || {
             subscriptions.fetch_add(1, Ordering::Relaxed);
             Box::pin(Controlled {
-                result: Arc::clone(&result),
-                waker: Arc::clone(&waker),
+                result: Rc::clone(&result),
+                waker: Rc::clone(&waker),
             })
         })
     }
 
     /// Complete from outside a frame, as a real async completion would.
     fn complete(&self, result: Result<Payload, Boom>) {
-        *self.result.lock() = Some(result);
-        if let Some(waker) = self.waker.lock().as_ref() {
+        *self.result.borrow_mut() = Some(result);
+        let waker = self.waker.borrow().clone();
+        if let Some(waker) = waker {
             waker.wake_by_ref();
         }
     }
@@ -102,9 +103,9 @@ impl Completer {
 
 /// Records every snapshot the builder was handed. Reads by reference, so `T`/`E`
 /// never need `Clone`.
-fn recording_builder(log: Arc<Mutex<Vec<Seen>>>) -> SnapshotBuilder<Payload, Boom> {
+fn recording_builder(log: Rc<RefCell<Vec<Seen>>>) -> SnapshotBuilder<Payload, Boom> {
     Rc::new(move |_ctx, snapshot| {
-        log.lock().push(Seen {
+        log.borrow_mut().push(Seen {
             state: snapshot.connection_state(),
             data: snapshot.data().map(|payload| payload.0),
             error: snapshot.error().map(|boom| boom.0),
@@ -113,8 +114,8 @@ fn recording_builder(log: Arc<Mutex<Vec<Seen>>>) -> SnapshotBuilder<Payload, Boo
     })
 }
 
-fn last(log: &Arc<Mutex<Vec<Seen>>>) -> Seen {
-    *log.lock().last().expect("at least one build")
+fn last(log: &Rc<RefCell<Vec<Seen>>>) -> Seen {
+    *log.borrow().last().expect("at least one build")
 }
 
 fn done(data: Option<i32>, error: Option<&'static str>) -> Seen {
@@ -127,14 +128,14 @@ fn done(data: Option<i32>, error: Option<&'static str>) -> Seen {
 
 /// `'tracks life-cycle of Future to error'`: the error clears the data.
 pub(crate) fn future_builder_pending_then_error() {
-    let log = Arc::new(Mutex::new(Vec::new()));
+    let log = Rc::new(RefCell::new(Vec::new()));
     let completer = Completer::new();
 
     let mut t = Tester::mount(
         FutureBuilder::keyed(
             Some(1_u32),
             completer.factory(),
-            recording_builder(Arc::clone(&log)),
+            recording_builder(Rc::clone(&log)),
         )
         .initial_data(Rc::new(|| Payload(1))),
     );

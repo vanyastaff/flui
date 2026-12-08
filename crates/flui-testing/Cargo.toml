@@ -88,8 +88,6 @@ flui-objects = { workspace = true }
 # `Tester::recompute` asks for (`UiCommandSender::request_reassemble`, ADR-0406 §3); `flui-app`
 # turns it on in every build, so no application gains code by it.
 flui-runtime = { workspace = true, features = ["testing", "hot-reload"] }
-# The widget harness's recording IME double.
-parking_lot = { workspace = true }
 # The instant a session end's deadlines are named in (`SessionEndHost`), the
 # std one on native targets and `performance.now()`'s on wasm32.
 web-time = { workspace = true }
