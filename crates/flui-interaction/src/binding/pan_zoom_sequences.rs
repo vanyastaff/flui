@@ -241,6 +241,19 @@ impl PanZoomSequences {
         withdrawn.into_iter().map(|(_, session)| session).collect()
     }
 
+    /// End every session on `surface`: the surface stopped showing what its
+    /// sessions were routed to.
+    pub(super) fn withdraw_surface(&self, surface: InputSurface) -> Vec<Rc<PanZoomSequence>> {
+        let mut withdrawn: Vec<_> = self
+            .sessions
+            .borrow_mut()
+            .extract_if(|(on, _), _| *on == surface)
+            .collect();
+        // Retire in source order, independent of hash layout.
+        withdrawn.sort_unstable_by_key(|(key, _)| *key);
+        withdrawn.into_iter().map(|(_, session)| session).collect()
+    }
+
     /// Yield every session in surface and source order; the map is empty
     /// before any retirement runs.
     pub(super) fn drain(&self) -> Vec<Rc<PanZoomSequence>> {

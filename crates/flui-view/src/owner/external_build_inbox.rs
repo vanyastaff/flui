@@ -10,9 +10,9 @@ use std::{
 };
 
 use flui_foundation::panic::FirstPanic;
+use flui_foundation::sync::{CrossThreadMutex, CrossThreadMutexGuard, MappedCrossThreadMutexGuard};
 use flui_foundation::{ElementId, RebuildReasons};
 use flui_foundation::{IdExhausted, IdMint};
-use parking_lot::Mutex;
 
 #[derive(Default)]
 struct WakeState {
@@ -172,9 +172,9 @@ impl Default for PendingState {
 #[derive(Default)]
 pub(crate) struct ExternalBuildInbox {
     closed: AtomicBool,
-    pending: Mutex<PendingState>,
-    current_wake: Mutex<WakeLedger>,
-    wake_state: Mutex<WakeState>,
+    pending: CrossThreadMutex<PendingState>,
+    current_wake: CrossThreadMutex<WakeLedger>,
+    wake_state: CrossThreadMutex<WakeState>,
 }
 
 impl ExternalBuildInbox {
@@ -191,8 +191,8 @@ impl ExternalBuildInbox {
     }
 
     /// Existing-work transport, without admitting a new build premise.
-    pub(crate) fn lock(&self) -> parking_lot::MappedMutexGuard<'_, PendingBuilds> {
-        parking_lot::MutexGuard::map(self.pending.lock(), |state| &mut state.builds)
+    pub(crate) fn lock(&self) -> MappedCrossThreadMutexGuard<'_, PendingBuilds> {
+        CrossThreadMutexGuard::map(self.pending.lock(), |state| &mut state.builds)
     }
 
     pub(crate) fn try_len(&self) -> Option<usize> {

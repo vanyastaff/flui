@@ -182,5 +182,26 @@ pub(crate) fn too_large(len: usize, limit: u64) -> Option<TransferError> {
         .err()
 }
 
+/// What a fuzz target and the property tests hold of bytes a drag source
+/// sends: each kind makes a payload of exactly the length
+/// [`Kind::decoded_len`] measured, the figure a fetch refuses an oversized one
+/// by before making it. The kinds are text in every form, HTML in UTF-8 or
+/// behind either byte-order mark, a URI list and a media type's own bytes.
+#[cfg(any(test, feature = "testing"))]
+pub(crate) fn source_bytes_make_their_measured_length(bytes: &[u8]) {
+    let kinds = TextForm::OFFERED.into_iter().map(Kind::Text).chain([
+        Kind::Html,
+        Kind::Bytes(TransferFormat::UriList),
+        Kind::Bytes(TransferFormat::Custom {
+            mime: Mime::new("application/x-test"),
+        }),
+    ]);
+    for kind in kinds {
+        let measured = kind.decoded_len(bytes);
+        let made = bytes_of(kind.payload(bytes.to_vec())).len();
+        assert_eq!(measured, made, "{kind:?} {bytes:?}");
+    }
+}
+
 #[cfg(test)]
 mod tests;

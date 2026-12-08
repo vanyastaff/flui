@@ -612,7 +612,7 @@ pub(crate) fn hover_freezes_while_a_scroll_is_latched() {
         lane.enter(|| {
             binding
                 .mouse_tracker()
-                .update_all_devices(|position, _| route(position));
+                .update_all_devices(|_, position, _| route(position));
         });
         assert_eq!(frozen, frozen_heard, "{dragging:?}: frozen under the latch");
         assert_eq!(

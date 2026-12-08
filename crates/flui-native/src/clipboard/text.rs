@@ -175,6 +175,22 @@ impl TextForm {
     }
 }
 
+/// What a fuzz target and the property tests hold of bytes a selection's
+/// owner sends: in every form they decode to exactly the length
+/// [`TextForm::decoded_len`] measured, the figure a reader refuses an
+/// oversized text by before decoding it. Ill-formed UTF-8 and ISO 8859-1 grow
+/// as they decode, and the measure has to grow with them.
+#[cfg(any(test, feature = "testing"))]
+pub(crate) fn owner_bytes_decode_to_their_measured_length(bytes: &[u8]) {
+    for form in TextForm::OFFERED {
+        assert_eq!(
+            form.decoded_len(bytes),
+            form.decode(bytes.to_vec()).len(),
+            "{form:?} {bytes:?}"
+        );
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -296,22 +312,12 @@ mod tests {
     #[cfg(not(target_arch = "wasm32"))]
     proptest::proptest! {
         /// What an owner sends decodes in every form to exactly the length
-        /// `decoded_len` measured, the figure a reader refuses an oversized
-        /// text by before decoding it: ill-formed UTF-8 and ISO 8859-1 grow
-        /// as they decode, and the measure has to grow with them.
+        /// `decoded_len` measured ([`owner_bytes_decode_to_their_measured_length`]).
         #[test]
         fn the_measured_length_is_the_decoded_length(
             bytes in proptest::collection::vec(proptest::prelude::any::<u8>(), 0..256),
         ) {
-            for form in TextForm::OFFERED {
-                proptest::prop_assert_eq!(
-                    form.decoded_len(&bytes),
-                    form.decode(bytes.clone()).len(),
-                    "{:?} {:?}",
-                    form,
-                    bytes
-                );
-            }
+            owner_bytes_decode_to_their_measured_length(&bytes);
         }
     }
 }

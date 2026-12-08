@@ -624,7 +624,9 @@ trait depends on `flui-platform` instead.
   (`drag::windows::crossing`, what crosses OLE; `drag::android::clip`, what a
   clip offers, holds and answers; `drag::web::mapping`, how `DataTransfer`
   types and effects map); the file is compiled under `cfg(any(<os>, test))`
-  and its OS side under `cfg(<os>)`, so every host tests that module. A child
+  and its OS side under `cfg(<os>)`, so every host tests that module (the Windows
+  file also under the `testing` feature, whose `testing::foreign_bytes` hands
+  each parser of foreign bytes to its fuzz target). A child
   file is a module's tests, the mechanism of one OS object
   (`drag::windows::com`, OLE's COM objects), or a split past 3 000 lines. A
   position a platform does not have is `Absent`: drag on macOS and
