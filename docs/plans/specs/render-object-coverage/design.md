@@ -666,7 +666,7 @@ Each stays; R18 records it in "Mapping decisions" with what the FLUI form does n
 | `RenderNestedScrollViewViewport`, `RenderSliverOverlapAbsorber`, `RenderSliverOverlapInjector` | `CollapsingHeader` and the nested scroll connection (ADR-0209): the header sits above its body, never over it, and each inner scrollable reaches the header through its own ancestors | Inner content scrolling under a translucent pinned header. The behaviours the connection must define are R18's table |
 | `RenderPerformanceOverlay` | A runtime-composed scene node (`UiRuntime::set_performance_overlay`, `AppConfig.show_performance_overlay`) | The overlay as a widget placed by layout; Flutter's bar-chart rendering |
 | `RenderBlockSemantics` | The sibling barrier of ADR-0226 on `RenderSemanticsAnnotations`, and W6's widget | Nothing |
-| `RenderTapRegionSurface` | The presentation's gesture binding owns the tap-region registry (W12); no widget wraps the application | A second, nested surface with its own set of regions. No use was found for one |
+| `RenderTapRegionSurface` | The presentation's gesture binding owns the tap-region registry (W12); no widget wraps the application | A nested surface with its own set of regions is a `TapRegionScope`, a mark on the hit path that a modal route carries (W12) |
 | `RenderProxyBox` | A proxy implements `RenderBox` with one child; there is no base object to instantiate | Nothing |
 
 For the nested-scroll row, the first step of the record's task reads ADR-0209 against R18's six
@@ -724,7 +724,8 @@ Each is written and accepted before the tasks it blocks. Titles are statements, 
 records are; numbers are the next free ones when written. The "Options" are the ones the ADR
 must weigh; the first is this spec's recommendation, argued in the work item.
 
-- **When one is written.** The tap ADR decides nothing in a frozen crate and is written now.
+- **When one is written.** The tap ADR changes no behaviour of a frozen crate (it makes two
+  read-only predicates of `flui-rendering` public) and is written now.
   The other five are new ADRs for the frozen pipeline, which "Working here" admits only when
   the step that needs one cannot be built without it: each is written when its first code
   task may start (the freeze has lifted, or the owner's exception of decision 1 names it),
@@ -737,7 +738,7 @@ must weigh; the first is this spec's recommendation, argued in the work item.
 
 | Title | Question | Options | Blocks |
 |-------|----------|---------|--------|
-| A tap is classified against the regions on the path of its down, by the binding | Who decides inside or outside, in which phases and for which origins; which regions a contact reports to, and from which hit path; how every way a contact ends reaches them; how a region consumes an outside tap and what that does to a drag (ADR-0208 §2 rule 4, which it supersedes in part); how an accessibility activation is classified for every action, stopped at one door, and reported when it is stopped; how a group is live; how a field's own overlays join its group; whether a down that stops a fling is a tap. The eight scenarios of W12 | The binding owns a registry and snapshots the live groups from the full hit path at the down, a consuming region joins as a hold, and one function classifies an activation by render ancestry at one door with a typed outcome; a surface render object with the path in its handler (a frozen-crate change); a global listener testing rectangles | W12 |
+| A tap is classified against the regions on the path of its down, by the binding | Who decides inside or outside, in which phases and for which origins; which regions a contact reports to, and from which hit path; how every way a contact ends reaches them; how a region consumes an outside tap and what that does to a drag (ADR-0208 §2 rule 4, the section its acceptance supersedes); which of a barrier and a region dismisses a popup route; how an accessibility activation is classified, stopped at one door, and reported when it is stopped; how a region is live; how a field's own overlays join its group; whether a down that stops a fling is a tap. The eight scenarios of W12 | The binding owns a registry and records the live regions from the full hit path at the down, a consuming region joins as a hold, a popup route is a modal barrier or a region, and one door classifies an activation by render ancestry with a typed outcome; a surface render object with the path in its handler (a frozen-crate change); a global listener testing rectangles | W12 |
 | A subtree's filter and its group blend are paint effects | Where a colour filter, an image filter, a group blend mode and a mask sit in paint, in what order with opacity, clip and transform, and what layer carries an isolated group | The shapes `crates/flui-rendering/ARCHITECTURE.md` records under "Deferred producers": a blend mode on `PaintOpacity`, so alpha and blend are one composite, and a filter field between the clip and the transform; paint scopes like the shader mask; widgets composed from `ShaderMask` and `BackdropFilter` | W13, second half of W7, W26 |
 | A paragraph lays out the boxes its spans embed | The span tree's shape; who measures an inline box and when; what ties a child to its placeholder; what intrinsics and dry layout answer; whether an inline child scales with text; what the editing value holds for a placeholder, which type keeps the text and the placeholders in step through a controller edit and an input-session write, and what an obscured field shows | `TextSpan` children are `InlineSpan`s, a measured placeholder is tied to its child by its ordinal in a paragraph and is a Parley inline box, no implicit scaling; in a field the editing value is one type that holds the text and one id per U+FFFC and is edited only by a range replace, so the controller and the session keep both together; a widgets-layer span tree lowered to the painting one; ordinals alone in a field, with the placeholders stripped from what an input session writes | W14 |
 | A sliver states a per-child paint transform, and the list wheel is a sliver | Whether a sliver may transform a child and how hit testing, semantics and regions learn of it; where the wheel's lazy children come from; how a looping wheel is formed; what a wheel notch is on each host, and that `SnapPolicy` gains `step` beside ADR-0209 §9's `target` | The three-part seam above, the wheel as a sliver, looping as two slivers around the viewport's centre, a notch as the policy's step on the scrollable's one wheel target; a box viewport on the typed-key seam with a signed key (its marginal cost is decision 2); an eager wheel | W15, W25 |
@@ -808,14 +809,14 @@ so a different answer can be given per item.
    Alternative: Flutter's `TapRegionSurface`, which lets a test or an embedded subtree scope its
    own regions and costs a path the pointer handler does not have.
 7. **Does a consuming tap region stop an accessibility activation?** Recommended: yes, at the
-   one door that delivers one, with an outcome that says it was stopped (W12). Which actions
-   count is the ADR's table over every `SemanticsAction`. A dismissal that a pointer cannot
-   bypass and a screen reader can is two behaviours for one widget. Flutter cannot do it
+   one door that delivers one, with an outcome that says it was stopped (W12). A click and a
+   context-menu request count, as in Flutter, and no other action. A dismissal that a pointer
+   cannot bypass and a screen reader can is two behaviours for one widget. Flutter cannot do it
    (PR #183093). A keyboard activation is not classified: it has no position, and keeping
    focus inside a popup is the popup route's rule.
 8. **Does a down that stops a fling count as a tap for a region?** Recommended: no (#144221).
    ADR-0424 §4 decides it: the scrollable's hold is in the arena, the binding asks the arena
-   once per contact whether a member other than the registry's holds it on its down, and a
+   once per contact whether a member other than the binding's own hold holds it on its down, and a
    held contact reports no `Tap`. Alternative: the scrollable marks the contact through the
    registry, a rule every widget that stops motion on a down would have to remember.
 9. **Do native views enter the contract, and on which hosts first?** Recommended: write the ADR
@@ -880,6 +881,14 @@ so a different answer can be given per item.
     packet today. Alternative: treat a `Lines` packet as a notch on the web, which a
     line-mode trackpad breaks. The wheel's ADR records the table of
     "One settle rule for a scrollable, and a notch that moves one item".
+20. **Which of a barrier and a region dismisses a popup route?** Recommended: one per route,
+    by its kind (ADR-0424 §5). A dialog or a sheet stays modal behind its absorbing barrier,
+    and a press on it reaches no region beneath it. A menu is dismissed by a tap outside it,
+    through its region, and has no barrier, so what is under an open menu scrolls, hovers and
+    takes a secondary click, as under Flutter's `MenuAnchor` and an HTML popover.
+    `ContextMenuArea` moves to that form. Alternative: the barrier for every popup route,
+    Flutter's `showMenu`, which freezes what is under a menu and always consumes the closing
+    click.
 
 ## Unverified
 
@@ -894,15 +903,21 @@ What is still unknown, and what would settle each. Nothing below is built on unr
   The task of each item checks the ones it relies on before it starts. The same holds for the
   prior art the paint-effect order cites (CSS and Compose clipping a blur): the ADR's task
   checks it.
-- **A branch that is not shown (W12).** A group is live when a member is presented at the
+- **A branch that is not shown (W12).** A region is live when the window shows it at the
   down. `crates/flui-widgets/src/router/` holds no shell route and no branch today, so there
-  is no router path to trace. `PipelineOwner::presented_placement` was read: it answers `None`
-  for a node the paint walk skips and for a child its parent's last paint left out
-  (`paint_walk_draws`, `last_paint_drew_slot`,
-  `crates/flui-rendering/src/pipeline/owner/placement.rs`). Still unverified: that each widget
-  that keeps a hidden branch mounted hides it by not painting it. The test
-  `a_region_on_a_branch_that_is_not_shown_hears_no_outside_tap` settles it for the widget it
-  mounts, and a shell route adds its row when the router gains one.
+  is no router path to trace. The hit test's gate was read (`is_shown_box`,
+  `crates/flui-rendering/src/pipeline/owner/hit_test.rs`): it answers no for a child its
+  parent's last layout did not place or its last paint left out (`last_paint_drew_slot`).
+  Still unverified: that each widget that keeps a hidden branch mounted hides it by not
+  painting it. The test `a_region_on_a_branch_that_is_not_shown_hears_no_outside_tap` settles
+  it for the widget it mounts, and a shell route adds its row when the router gains one.
+- **Paint order between two branches (W12).** A scope hides the regions the last paint drew
+  under it, read as `PipelineOwner::painted_before` from the child orders the last paint
+  recorded (`last_child_paint_orders`). That a parent which recorded no order painted its
+  children in child order is what `last_paint_drew_slot`'s rustdoc says; that every
+  multi-child object whose paint order differs from its child order records one was not
+  traced. `a_menu_over_a_dialog_closes_on_a_tap_in_the_dialog` and
+  `a_tap_in_a_dialog_reaches_no_region_beneath_it` settle it for the navigator's overlay.
 - **A leader around an observed child (W19).** That the clip a leader's chain resolves
   (ADR-0276) is the clip `presented_placement` reports for the same node; the first row of
   the leader-watch task settles it. The cost of the leaders was measured by

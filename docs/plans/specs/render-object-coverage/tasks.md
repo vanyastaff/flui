@@ -87,8 +87,8 @@
 | RC11 | `RenderSliverFloatingHeader`, `SliverFloatingHeader`; the floating state leaves `sliver_persistent_header.rs` | R7 | `flui-objects`, `flui-widgets` | RC10 | | done |
 | RC12 | `RenderSliverLayoutBuilder` and its element, `RenderSliverFractionalPadding`, `PageView::pad_ends` | R8 | `flui-objects`, `flui-view`, `flui-widgets` | RC2 | | done |
 | RC13 | "Mapping decisions" entries for what stays covered by a different design; the nested-scroll behaviours against ADR-0209 | R18 | docs, `flui-widgets` (tests) | none | | done |
-| RC14 | ADR-0424: a tap is classified against the regions on the path of its down, by the binding; it supersedes ADR-0208 §2 rule 4 in part | R12 | `docs/adr`, `docs/gaps.md` | none | | in review |
-| RC15 | Tap regions, the pointer route: event, registry, snapshot, every end of a contact, hold, capability, group liveness, `RenderTapRegion`, `TapRegion`, the popup's group, the field's overlays, the `flui-sdk` re-exports | R12 | `flui-interaction`, `flui-objects`, `flui-view`, `flui-runtime`, `flui-widgets`, `flui-sdk`, `flui-testing` | RC14, RC0 | | not started |
+| RC14 | ADR-0424: a tap is classified against the regions on the path of its down, by the binding; its acceptance supersedes ADR-0208 §2 rule 4 in part | R12 | `docs/adr`, `docs/gaps.md` | none | | in review |
+| RC15 | Tap regions, the pointer route: event, registry, the record of a contact, every end of a contact, hold, capability, liveness from the frame on screen, `RenderTapRegion`, `RenderTapRegionScope`, `TapRegion`, the popup route's two forms, the field's overlays, the `flui-sdk` re-exports | R12 | `flui-interaction`, `flui-rendering`, `flui-objects`, `flui-view`, `flui-runtime`, `flui-widgets`, `flui-sdk`, `flui-testing` | RC14, RC0 | | not started |
 | RC16 | ADR: a subtree's filter and its group blend are paint effects | R11, R26 | `docs/adr`, `docs/gaps.md` | — | with RC17 | not started |
 | RC17 | The filter effect and the records of the effect order, `RenderColorFiltered`, `RenderImageFiltered` and their widgets | R11 | `flui-rendering`, `flui-engine` (tests), `flui-objects`, `flui-widgets` | RC16, RC0 | yes | not started |
 | RC18 | `RenderImage` inversion and filter quality | R10 | `flui-painting`, `flui-engine`, `flui-objects`, `flui-widgets` | RC7, RC16 | yes | not started |
@@ -597,9 +597,10 @@ The cheapest tasks are RC2, RC6, RC7 and RC33, then RC4 and RC34; RC5 and RC37 a
   [design.md](design.md). It records what W12 holds fixed and answers W12's eight scenarios,
   each with the type or the named test that rules the failure out: a class for every action;
   the typed outcome of a stopped activation and the order under a panic; the doors tests
-  use; liveness per group at the snapshot; the snapshot from the unpruned hit path and the
+  use; liveness from the frame on screen; the record from the unpruned hit path and the
   terminal event for every end of a contact; a field's overlays in its group; configuration
-  read at delivery; a down that stops a fling. It names ADR-0208 §2 rule 4 (who admits a
+  read at delivery; a down that stops a fling. It also decides which of a barrier and a region
+  dismisses a popup route. It names ADR-0208 §2 rule 4 (who admits a
   hold) as the section its acceptance supersedes, and states the ownership row "consuming
   region, outside contact" itself. ADR-0208 is not edited in this task. Its first step settles the W12 points of
   [design.md](design.md), "Unverified", by reading
@@ -616,80 +617,123 @@ The cheapest tasks are RC2, RC6, RC7 and RC33, then RC4 and RC34; RC5 and RC37 a
 
 ### RC15. Tap regions, the pointer route
 
-- **What:** W12 as RC14 decides it, without the accessibility route: `TapRegionEvent`,
-  `TapPhase`, `TapOrigin`, `TapRegionRegistry` and its ids, an entry being an identity and a
-  `Weak` to its state's cell; the snapshot taken from the hit-test result of the down and
-  kept on `CachedPointerRoute`, with the slop latch and the group liveness asked then; the
-  record ended by value in each of the four functions that destroy a cached route, one row
-  per cause of ADR-0424 §3; the arena's answer, to its own crate, to whether a member other
-  than the registry's holds a contact on its down, and the hold latch the binding sets from
-  it before the arena closes; the hold a
-  consuming region admits and its row in the ownership table; the registry on `BuildOwner`
-  and the infallible `tap_regions()` capability; `RenderTapRegion`; `TapRegion` and
-  `TapRegionGroup::maybe_of`; `PopupRoute::tap_region_group`; the field's handles and
-  toolbar joining the field's group; the names re-exported from `flui_sdk::interaction`. The
-  paragraph "A hold is an admission kind" of `crates/flui-interaction/docs/ARCHITECTURE.md`
-  is rewritten for its three producers (the moving scrollable, the double tap's bounced down,
-  the registry), and the task removes its bullets from `docs/gaps.md`.
-- **Owns:** a new module `crates/flui-interaction/src/pointer/tap_region.rs`, the collection
-  and the route removal in `crates/flui-interaction/src/binding/mod.rs`, the hold question in
+- **What:** W12 as RC14 decides it, without the accessibility route (ADR-0424 §1 to §5).
+  - The event and the registry: `TapRegionEvent`, `TapPhase`, `TapOrigin`,
+    `TapRegionRegistry`, its ids and `mint_group`, an entry being an identity, a group and a
+    `Weak` to its state's cell. The `GestureBinding` creates the registry, and the
+    presentation's assembly passes it to the `BuildOwner` through the constructor that takes
+    the focus manager, in both constructors of `PresentationState`; the infallible
+    `tap_regions()` capability.
+  - The answer of a down's hit test: `DownHit`, the return type of the closure of
+    `dispatch_pointer_on`, with `Unanswered` and, for an embedded surface, the marked render
+    ancestors of its root; every caller of `dispatch_pointer_on` follows.
+  - The record: `TapContact`, built from that answer and shared by `Rc` from
+    `CachedPointerRoute`, listing the live members with their answers, with the slop latch.
+    Liveness asked per member then, through `PipelineOwner::shows` (the private
+    `is_shown_box`, made public) and `PipelineOwner::painted_before` (new), the two changes to
+    `flui-rendering` the ADR carries.
+  - The ends: `PointerSequences`'s three removers answer a `#[must_use]` `Removed`, reached
+    through `Removed::end`; one row per row of ADR-0424 §3's table, the route replaced at
+    admission and the end during a down's delivery among them. The rustdoc of
+    `cancel_all_pointer_sequences`, `cancel_active_pointers` and `handle_lifecycle_pause` is
+    rewritten: the pause path is silent for a route's targets, and arena members and regions
+    hear the cancel.
+  - The hold: the arena's answer, to its own crate, to whether a member other than a given
+    one holds a contact on its down, and the hold latch the binding sets from it before the
+    arena closes; the hold the binding admits for a consuming region and its row in the
+    ownership table. The paragraph "A hold is an admission kind" of
+    `crates/flui-interaction/docs/ARCHITECTURE.md` is rewritten for its three producers (the
+    moving scrollable, the double tap's bounced down, the binding for a consuming region).
+  - The objects and views: `RenderTapRegion`, `RenderTapRegionScope`; `TapRegion`,
+    `TapRegionScope`, `TapRegionGroup::maybe_of`.
+  - The popup route's two forms: a modal route wraps its barrier and page in a
+    `TapRegionScope`; `PopupRoute::dismiss_outside(group)` answers the route with no barrier,
+    whose page is a `TapRegion` that pops it on an outside `Tap`. `ContextMenuArea`
+    (`popup_menu.rs`) moves to the second form with the group its state reads or mints, and
+    its opener is a region of that group; its tests of the barrier move to the region, each
+    change of expectation justified in the pull request. The barrier's dismiss node stays
+    for assistive technology and takes no pointer.
+  - The field's group, minted by its state, and its handles and toolbar reading it from
+    that state; the names re-exported from `flui_sdk::interaction`.
+  - The task removes its bullets from `docs/gaps.md`, "No tap regions" among them.
+- **Owns:** a new module `crates/flui-interaction/src/pointer/tap_region.rs`, the collection,
+  the hold and the removers' callers in `crates/flui-interaction/src/binding/mod.rs`, the
+  removers in `binding/pointer_sequences.rs`, the hold question in
   `crates/flui-interaction/src/gesture/arena/`, that paragraph of
-  `crates/flui-interaction/docs/ARCHITECTURE.md`; the registry's field in
-  `crates/flui-view/src/owner/build_owner.rs`, the capability in
+  `crates/flui-interaction/docs/ARCHITECTURE.md`; the two predicates in
+  `crates/flui-rendering/src/pipeline/owner/hit_test.rs` and `placement.rs`; the registry's
+  field in `crates/flui-view/src/owner/build_owner.rs` and `binding.rs`, the capability in
   `crates/flui-view/src/context/build_context.rs` and its implementations; the wiring in
-  `crates/flui-runtime/src/presentation/assembly.rs`;
+  `crates/flui-runtime/src/presentation/assembly.rs` and the hit closures of
+  `crates/flui-runtime/src/ui_runtime/input.rs`, `frame.rs` and `agent.rs`;
   `crates/flui-objects/src/interaction/tap_region.rs` (new),
   `crates/flui-objects/tests/harness/tap_region.rs` (new);
-  `crates/flui-widgets/src/interaction/tap_region.rs` (new) and its test module; the builder on
-  `PopupRoute` in `crates/flui-widgets/src/navigator/page_route.rs` and its use in
-  `popup_menu.rs`; the group of the overlay entries in
+  `crates/flui-widgets/src/interaction/tap_region.rs` (new) and its test module; the two
+  forms in `crates/flui-widgets/src/navigator/modal_route.rs` and `page_route.rs`, and
+  `popup_menu.rs` with `tests/context_menu_area.rs`; the group of the overlay entries in
   `crates/flui-widgets/src/text/editable_text/handles.rs`,
   `text/selection_area/handles.rs` and `text/selection_menu/toolbar.rs`; the re-export lines
   of `crates/flui-sdk/src/lib.rs` and its surface test; the new row in
-  `crates/flui-testing/src/ownership.rs`.
-- **Tests:** R12's tests, as named there, except those RC32 names; a harness row
-  `harness_tap_region_marks_its_hit_entry_and_joins_the_hits_below`; the ownership table's
-  new row.
-- **Checks:** clippy and nextest for `flui-interaction`, `flui-objects`, `flui-view`,
-  `flui-runtime`, `flui-widgets`, `flui-sdk`, `flui-testing`.
+  `crates/flui-testing/src/ownership.rs`; a perf scenario in `flui-widgets`.
+- **Tests:** R12's tests, as named there, except those RC32 names; the harness rows
+  `harness_tap_region_marks_its_hit_entry_and_joins_the_hits_below` and
+  `harness_tap_region_scope_marks_its_hit_entry`; the ownership table's new row; the perf
+  scenario of a contact with no region mounted.
+- **Checks:** clippy and nextest for `flui-interaction`, `flui-rendering`, `flui-objects`,
+  `flui-view`, `flui-runtime`, `flui-widgets`, `flui-sdk`, `flui-testing`, and for
+  `flui-material`, whose dialogs are modal routes.
 - **Owed on devices:** an outside tap from touch, mouse and stylus on each host, and a first
   click on an inactive window on macOS, as rows of `platform-parity.toml`.
 - **Depends:** RC14, RC0 **Size:** L
 
 ### RC32. Tap regions, accessibility activations
 
-- **What:** W12's activation route as RC14 decides it (ADR-0424 §6). The class of every
-  `SemanticsAction`, `SemanticsAction::acts_on_target`, beside the enum in `flui-protocol`;
-  the render object a resolved `SemanticsActionInvocation` carries (the one that formed a
-  boundary node, the host of a region node);
-  `deliver_semantics_action`, with the two-way ancestry walk and one `TapRegionEvent` with
-  `TapOrigin::Semantics`; `ActivationOutcome` through
-  `PresentationState::dispatch_semantics_action` and `EffectKind::Consumed` in the agent's act
-  outcome, with the act schema's expectation changed and justified in the pull request;
-  `SemanticsActionInvocation::invoke` joins `disallowed-methods` with its one `#[expect]`.
-  `flui_testing::a11y::invoke_semantics_action` calls the door and gains nothing. No test
-  moves onto `Harness`: the widget tests that resolve and invoke by hand are test code,
-  exempt from the lint, and move with ADR-0400's migration. The activation tests run through
-  the runtime's dispatch and through `Tester::semantics_action`, which exists and reaches that
-  dispatch through the window's agent.
+- **What:** W12's activation route as RC14 decides it (ADR-0424 §6 and §7). The class of
+  every `SemanticsAction`, `SemanticsAction::is_activation`, beside the enum in
+  `flui-protocol`: `Click` and `ShowContextMenu`. The render object a resolved
+  `SemanticsActionInvocation` carries (the one that formed a boundary node, the host of a
+  region node, none for an unbound node). The door in two steps,
+  `classify_semantics_action` and `ClassifiedActivation` with `finish` and `abandon`: the
+  two-way ancestry walk with the scopes on it, and `Down`, `Up` and `Tap` with
+  `TapOrigin::Semantics`. `ActivationOutcome` through
+  `PresentationState::dispatch_semantics_action`, which checks for a closing presentation
+  again between the two steps. A host counts both outcomes as handled. The agent answers a
+  consumed activation with the error code `consumed`, a new value of the open union
+  `ErrorCode`, with `retry: soon` and an `incidental` effect: an additive change that bumps
+  the protocol's minor version and adds its golden schema, where the protocol lists its
+  codes. `EffectKind` is not touched. The agent's panic answer names a region's callback
+  apart from the handler. `SemanticsActionInvocation::invoke` joins `disallowed-methods`
+  with its one `#[expect]`, in `finish`.
+  `flui_testing::a11y::invoke_semantics_action` takes the registry of its caller's
+  presentation and calls the door, and answers `InvokeActionError::Consumed`; its three
+  callers in `flui-testing` pass the registry. The activation tests run through
+  `Tester::try_semantics_action`, which reaches the dispatch through the window's agent.
 - **Owns:** a new module in `crates/flui-view/src/` for the door; the invocation's render
   object in `crates/flui-semantics/src/owner.rs`;
-  `crates/flui-runtime/src/presentation/accessibility.rs` and the semantic arm of
-  `crates/flui-runtime/src/ui_runtime/agent.rs`; the class and the outcome's variant in
-  `crates/flui-protocol/src/` with its schema expectation; the one call in
-  `crates/flui-testing/src/a11y.rs`; the sentence of `crates/flui-widgets/ARCHITECTURE.md`
-  that names `PipelineOwner::resolve_semantics_action` as the route; the entry in
-  `clippy.toml`; new cases in the tap-region test module of `flui-widgets` and in
-  `flui-runtime`'s tests; its bullets in `docs/gaps.md`.
+  `crates/flui-runtime/src/presentation/accessibility.rs`, the accessibility arm of
+  `crates/flui-runtime/src/ui_runtime/input.rs` and the semantic arm of
+  `crates/flui-runtime/src/ui_runtime/agent.rs`; the class in
+  `crates/flui-protocol/src/semantics.rs`, the code in `crates/flui-protocol/src/error.rs`,
+  the version and the new golden schema; `crates/flui-testing/src/a11y.rs` and its callers
+  in `widgets.rs`, `widgets/harness.rs` and `gesture_alternatives.rs`; the sentence of
+  `crates/flui-widgets/ARCHITECTURE.md` that names
+  `PipelineOwner::resolve_semantics_action` as the route; the entry in `clippy.toml`; new
+  cases in the tap-region test module of `flui-widgets` and in `flui-runtime`'s tests; its
+  bullets in `docs/gaps.md`.
 - **Tests:** `a_screen_reader_activation_is_classified_by_ancestry`,
   `an_activation_of_a_merged_node_above_a_region_is_inside_it`,
   `a_screen_reader_activation_is_classified_once`,
+  `a_region_that_acts_on_down_closes_on_an_activation`,
   `a_consumed_outside_activation_does_not_run_its_action`,
   `a_consumed_outside_activation_is_reported_as_consumed`,
   `a_panicking_region_callback_still_decides_the_activation`,
+  `a_panicking_region_callback_is_not_reported_as_the_handlers`,
+  `a_presentation_closed_by_a_region_callback_runs_no_handler`,
+  `the_harness_door_consumes_as_the_runtime_door_does`,
   `every_semantics_action_has_a_tap_class` (the two lists over `SemanticsAction::ALL`),
-  `a_scroll_action_outside_a_consuming_region_still_runs`. `rg '\.invoke\(\)'` over
-  production code finds the door and no other caller of an invocation.
+  `an_action_that_is_no_activation_reaches_no_region_and_runs`, and the activation row of
+  `a_press_on_an_embedded_view_is_inside_the_region_around_it`. `rg '\.invoke\(\)'` over
+  production code finds `finish` and no other caller of an invocation.
 - **Checks:** clippy and nextest for `flui-protocol`, `flui-semantics`, `flui-view`,
   `flui-runtime`,
   `flui-testing`, `flui-widgets`; workspace clippy once, for the new disallowed method.
@@ -4225,103 +4269,114 @@ mutations above were made by hand.
 
 Built:
 [ADR-0424](../../../adr/ADR-0424-a-tap-is-classified-against-the-regions-on-the-path-of-its-down-by-the-binding.md),
-`Proposed`. Of its seven options it takes the first: one registry in the binding's
-presentation, a record of each contact's answer written once from the unpruned path of its
-down, a consuming region as a hold in the arena, and one door for an assistive activation.
-0422 and 0423 are free on `main` and held by two branches not merged yet
-(`project-thread-65urub-display-size`, `project-thread-65urub-paint-states`), so the record
-is 0424. ADR-0208 and `docs/gaps.md` are untouched; both change at acceptance.
+`Proposed`. Of its twelve options it takes the first: one registry the gesture binding owns,
+a record of each contact written once from the answer of its down's hit test, a consuming
+region as a hold in the arena, liveness read from the frame on screen, a popup route that is
+either modal behind its barrier or dismissed by a region, and one door in two steps for an
+assistive activation. 0422 and 0423 are free on `main` and held by two branches not merged
+yet (`project-thread-65urub-display-size`, `project-thread-65urub-paint-states`), so the
+record is 0424. ADR-0208 and `docs/gaps.md` are untouched; both change at acceptance, and the
+ADR names ADR-0208 §2 rule 4 under `Related:` until then.
 
-Settled from the code at 6a8a479d, before the options were written:
+Settled from the code at 6a8a479d:
 
 - **A hold and the raw listeners.** A hold cancels no `Listener`. `Resolution` has three
   values and only `Claimed` reaches `feeder.hand_off()`
   (`crates/flui-interaction/src/gesture/arena/entry.rs:38`, `:591`). A hold whose discrete
   rivals lost at admission and that is left alone wins with `Resolution::Default`, when the
-  deferred resolutions drain after the close of the down (`arena/mod.rs:2871`), not at the up
-  as design.md had it. `HoldGestureRecognizer::accept_gesture` is empty
-  (`recognizers/hold.rs:261`), and a member joined through `ArenaMembership::join` has no
-  feeder (`recognizers/contact.rs:86`). The bullet left "Unverified";
-  `a_consumed_outside_tap_cancels_no_listener` still pins it.
+  deferred resolutions drain after the close of the down (`arena/mod.rs:2871`), not at the
+  up. `HoldGestureRecognizer::accept_gesture` is empty (`recognizers/hold.rs:261`), and a
+  member joined through `ArenaMembership::join` has no feeder (`recognizers/contact.rs:86`).
+  The bullet left "Unverified"; `a_consumed_outside_tap_cancels_no_listener` still pins it.
 - **Which member stopped a fling.** The arena's public surface names no role:
   `is_held_on_down` is private to `entry.rs` (`:477`), `GestureArena::is_held`
   (`arena/mod.rs:2762`) is the sweep hold of a contest, and `GestureObservation::Joined`
   (`gesture/observer.rs:280`) carries no role. `main` also has a second producer of a hold
   that ADR-0208 §2 rule 4 does not name, the double tap's bounced down
   (`recognizers/double_tap.rs:110`). The ADR decides: the arena answers, to its own crate,
-  whether a member other than the registry's holds the contact on its down; the binding asks
+  whether a member other than a given one holds the contact on its down; the binding asks
   once, before the close of the down, and latches the answer on the contact's record. The
-  fallback design.md named, the scrollable marking the contact through the registry, is the
-  alternative of owner decision 8. The bullet left "Unverified".
+  scrollable marking the contact through the registry is the alternative of owner decision
+  8. The bullet left "Unverified".
 - **A semantics node's render object.** A node records the render object that formed it, and
   configurations merged into it keep no identity
   (`crates/flui-rendering/src/pipeline/owner/semantics.rs:942`,
   `SemanticsNode::source_render_id`, `crates/flui-semantics/src/node.rs:209`). A region node
-  records its host, readable only inside `flui-semantics` (`hosted_region`, `:219`), so the
-  resolved invocation carries the render object and `flui-semantics` joins RC32's crates. The
-  bullet left "Unverified".
-- **A semantic activation through `Tester`.** `flui_testing::scenario::Tester::semantics_action`
-  exists (`crates/flui-testing/src/scenario/tester.rs:737`) and reaches
-  `PresentationState::dispatch_semantics_action` through the window's agent. The bullet left
-  "Unverified".
+  records its host, readable only inside `flui-semantics` (`hosted_region`, `:219`), and an
+  unbound node has neither, so the resolved invocation carries an optional render object and
+  `flui-semantics` is one of RC32's crates. The bullet left "Unverified".
+- **A semantic activation through `Tester`.** `Tester::try_semantics_action` exists
+  (`crates/flui-testing/src/scenario/tester.rs:751`), reaches
+  `PresentationState::dispatch_semantics_action` through the window's agent and answers the
+  agent's error as `TestError::Agent`. The bullet left "Unverified".
 - **A branch that is not shown.** `crates/flui-widgets/src/router/` holds no shell route and
-  no branch. `PipelineOwner::presented_placement` answers `None` for a node the paint walk
-  skips and for a child its parent's last paint left out
-  (`crates/flui-rendering/src/pipeline/owner/placement.rs:50`, `:110`). The bullet is
-  rewritten and stays: that every widget keeping a hidden branch mounted hides it by not
-  painting it is unverified until
-  `a_region_on_a_branch_that_is_not_shown_hears_no_outside_tap` runs.
-- **The binding's teardown.** No one place removes a cached route. A route leaves
-  `PointerSequences` through `detach` or `drain`
-  (`crates/flui-interaction/src/binding/pointer_sequences.rs:431`, `:441`), and four
-  functions destroy it: `finish_terminal_sequence`, `abandon_detached_sequence`,
-  `retire_closed` and `clear_all_pointer_state_capturing_panic`. The two that drain deliver no
-  event to a route today. A first click is cut to its first-click box before the route is
-  resolved, and one with no such box is refused before it takes a sequence
-  (`binding/mod.rs:1696` to `:1712`).
+  no branch. The hit test's gate `is_shown_box`
+  (`crates/flui-rendering/src/pipeline/owner/hit_test.rs:100`) answers no for a child its
+  parent's last layout did not place or its last paint left out. The bullet is rewritten and
+  stays, and one is added for the paint order between two branches, which the scope rule
+  reads and which was not traced through every multi-child object.
+- **The binding's teardown.** `PointerSequences` removes a route in three functions: `detach`
+  (`binding/pointer_sequences.rs:431`, one caller), `drain` (`:441`, two callers) and `admit`
+  (`:425`), which drops whatever route its pointer had. A detached route with a contact
+  reaches `finish_terminal_sequence` from the terminal arm, `supersede` and
+  `drain_capture_losses`; `abandon_detached_sequence` runs only where no route was cached.
+  `CachedPointerRoute` derives `Clone` and shares its capture by `Rc`. The two callers of
+  `drain` deliver no event to a route; on a lifecycle pause the arena still tells its
+  members.
+- **The hit test of a down.** Its closure returns a bare `HitTestResult`
+  (`binding/mod.rs:881`), empty when the tree could not answer
+  (`crates/flui-runtime/src/ui_runtime/input.rs:902`), and an embedded surface is walked
+  from its root (`crates/flui-runtime/src/presentation/embedded_surfaces.rs:103`).
+- **The popup route.** Every modal route builds one entry, its barrier and its page
+  (`crates/flui-widgets/src/navigator/modal_route.rs:1007`); the barrier absorbs, and a
+  dismissible one pops on a tap (`:398`). `ContextMenuArea` is such a route
+  (`crates/flui-widgets/src/popup_menu.rs:140`).
+- **The agent protocol.** `EffectKind` is a closed union and `ErrorCode` an open one
+  (`OPEN_UNIONS`, `crates/flui-protocol/tests/wire_schema.rs:295`).
 
-Where the ADR differs from W12 as it stood, each restated in design-parity.md W12 and R12:
+What the ADR decides beyond the eight scenarios, each restated in W12 and R12:
 
-- The terminal event has four call sites, not one place. `TapContact::end(self, ..)` takes the
-  record by value, so the compiler holds "once"; `a_contact_that_ends_without_an_up_reports_cancel_once`
-  holds "every end", one row per cause of the ADR's §3.
-- A close that preserves a failure tells no region, as it tells no arena member.
-- A contact another member holds on its down reports `Down` and `Up` and no `Tap`, the double
-  tap's bounced down included: new test `a_contact_held_on_its_down_reports_down_and_up_but_no_tap`.
-- A first click that only brings its window forward reaches no region: new test
-  `a_click_that_only_activates_its_window_reaches_no_region`.
-- The producers of a hold are three (the moving scrollable, the double tap's bounce, a
-  consuming region), not two.
-- A region hears each event before the route's targets and the arena act on it; for an
-  activation the consume flags are read first, every region is told, then the handler runs
-  unless consumed, and the first panic resumes after.
-- Re-entrant registration has no busy outcome: the registry is never borrowed across a
-  callback, and the one typed refusal of a registration is `IdExhausted`.
-- A stopped activation is `Ok(ActivationOutcome::Consumed)`, and the agent's act schema gains
-  `EffectKind::Consumed`: an expectation of `flui-protocol` that RC32 moves with its code.
+- A popup route has two forms and one pointer dismissal: modal behind its barrier, inside a
+  scope, or dismissed by a region with no barrier. `ContextMenuArea` moves to the second in
+  RC15. That what is under an open menu still scrolls and hovers is a driver, with Flutter's
+  `RawMenuAnchor` and the HTML Standard's light dismiss as prior art.
+- Liveness asks no navigator. It is the hit test's gate for "shown" and the paint order
+  against the scopes on the path, both records of the last frame. The option of walking the
+  currency of every enclosing page is weighed and rejected: history is written at a push, a
+  frame before the route is built.
+- An activation is `Click` or `ShowContextMenu`. A region hears it as `Down`, `Up` and `Tap`.
+  The door is `classify_semantics_action` and `ClassifiedActivation::finish`, so the caller
+  reads the outcome and whose callback panicked before the panic resumes, and checks for a
+  closing presentation between the two.
+- A stopped activation reaches the agent as the error code `consumed`, an additive change.
+  `EffectKind` keeps its four values.
+- A contact's record lists members, not groups; a group is fixed at registration and belongs
+  to the state that minted it.
+- A route is taken out of `PointerSequences` only through `Removed::end`; an end during the
+  delivery of the down goes to the members that have heard it.
+- A down whose hit test was not answered builds no record, and a press on an embedded
+  surface is inside the regions around the view that embeds it.
+- `flui-rendering`, a frozen crate, gains two public predicates over the last frame's
+  records and no behaviour.
 
 The trackers, read on 2026-12-08 from the public pages (`gh api` is refused for
-`flutter/flutter` in a cloud session; the source is a sparse clone in `.flutter/` at
-`f452c9e27c91f76dd73ca2dceeee52d647147d54`). Two rows of R12 were corrected against their
+`flutter/flutter` in a cloud session; the source is a clone in `.flutter/` at
+`f452c9e27c91f76dd73ca2dceeee52d647147d54`, `tap_region.dart`, `raw_menu_anchor.dart`,
+`menu_anchor.dart` and `popup_menu.dart`). Two rows of R12 were corrected against their
 threads: #144221 records that the tap handler around the scrollable runs in place of the
 child's, and #139555 is confirmed as the secondary-button report. #177992's thread does not
 name its mechanism; #175606 does (a fake touch at the origin for scroll-to-top), and the ADR
 cites both. Compose's popup source was read at branch `androidx-main` with no commit pin, and
-its two reports are forum threads. SwiftUI has no such primitive; its two reports are Apple
-forum threads on `Menu` and `confirmationDialog`. The option beyond the familiar ones is the
-HTML Standard's popover light dismiss (option 4).
+its report is a forum thread. SwiftUI has no such primitive; its two reports are Apple forum
+threads on `Menu` and `confirmationDialog`. The option beyond the familiar ones is the HTML
+Standard's popover light dismiss (option 4).
 
-The ADR names ADR-0208 §2 rule 4 under `Related:` and carries no `Supersedes:` line while it
-is `Proposed`: `docs/adr/README.md`, AGENTS.md ("ADR Policy") and "Execution rules" above give
-the `Supersedes:` and `Superseded-by:` pair to the change that accepts it.
-
-Files outside the task's list: design.md (the ADR's link, the three producers, owner
-decision 8, five "Unverified" bullets), design-parity.md W12, requirements.md R12 (two
-bullets, two tests, three tracker rows) and, in this file, the rows of RC14 and RC32 and the
-blocks of RC15 and RC32.
+Files outside the task's list: design.md (the ADR's link and row, the three producers, owner
+decisions 7, 8 and 20, the "Unverified" bullets), design-parity.md W12, requirements.md R12
+and, in this file, the rows of RC14, RC15 and RC32 and the blocks of RC15 and RC32.
 
 Checks: `tools/prose-check.sh` against the merge base prints nothing. The ADR-number step of
 `ci.yml` finds no number twice. `typos` 1.50.3 over `docs/adr` is clean; `typos.toml` leaves
-the specs out. Every relative link of the ADR and of the lines added to the
-spec resolves to a file (checked with `test -e`; lychee is not installed in this session).
-Owed: the design read of the pull request (`review-before-merge`, `mode: "design"`).
+the specs out. Every relative link of the ADR and of the lines added to the spec resolves to
+a file (checked with `test -e`; lychee is not installed in this session). The design read of
+the pull request (`review-before-merge`, `mode: "design"`) is recorded in the pull request.
