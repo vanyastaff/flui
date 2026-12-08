@@ -2601,7 +2601,6 @@ dependencies = [
  "criterion",
  "flui-foundation",
  "flui-protocol",
- "parking_lot",
  "rustc-hash 2.1.3",
  "serde_json",
  "slab",
