@@ -594,7 +594,8 @@ fn build_ios(options: &BuildOptions, output: Option<&PathBuf>) -> CliResult<Vec<
 /// How the bundle `ctx` builds for `triple` on `platform` is signed, as the
 /// project's `[signing.apple]` in `config` asks: every refusal the project or
 /// the host decides of it, made before anything compiles. Says so when the
-/// bundle is not signed with a certificate.
+/// bundle is not signed with a certificate, unless this host stages no bundle
+/// (a macOS build off a Mac copies the bare executable).
 fn apple_plan(
     ctx: &BuilderContext,
     platform: BundlePlatform,
@@ -611,7 +612,9 @@ fn apple_plan(
     let planned = block_on(apple_signing::plan_bundle(
         ctx, platform, triple, settings, mode,
     ))?;
+    let stages_bundle = platform != BundlePlatform::Macos || cfg!(target_os = "macos");
     if !options.dry_run
+        && stages_bundle
         && let Some(remark) = planned.plan.remark(&planned.declarations)
     {
         ui::remark(remark)?;
@@ -723,13 +726,30 @@ fn build_desktop(options: &BuildOptions, output: Option<&PathBuf>) -> CliResult<
     // Placed after the bundle-metadata resolution above (not before
     // it): an invalid `flui.toml` is a more specific diagnosis than a
     // missing `Cargo.toml`, and must still win when both are absent/invalid.
-    ensure_flui_project(&workspace_root)?;
+    let config = ensure_flui_project(&workspace_root)?;
 
     if let Some(out) = output {
         builder = builder.output_dir(out.clone());
     }
 
-    let ctx = builder.build();
+    let mut ctx = builder.build();
+
+    // On a Mac this build stages the macOS `.app`, signed as `flui build
+    // macos` signs it, with every refusal made before the compile.
+    let signing = if cfg!(target_os = "macos") {
+        let planned = apple_plan(
+            &ctx,
+            BundlePlatform::Macos,
+            BuildTarget::Desktop.target_triple(),
+            config.as_ref(),
+            options,
+        )?;
+        let signing = planned.plan.signing();
+        ctx.apple_signing = Some(planned.plan);
+        Some(signing)
+    } else {
+        None
+    };
 
     std::fs::create_dir_all(&ctx.output_dir)?;
 
@@ -760,11 +780,11 @@ fn build_desktop(options: &BuildOptions, output: Option<&PathBuf>) -> CliResult<
     } else {
         "binary"
     };
-    Ok(vec![Artifact::new(
-        kind,
-        final_artifacts.app_binary,
-        final_artifacts.size_bytes,
-    )])
+    let artifact = Artifact::new(kind, final_artifacts.app_binary, final_artifacts.size_bytes);
+    Ok(vec![match signing {
+        Some(signing) => artifact.signed(ArtifactSigning::Apple(signing)),
+        None => artifact,
+    }])
 }
 
 fn build_specific_platform(

@@ -626,6 +626,11 @@ fn a_dry_run_prints_the_signing_plan_and_builds_nothing() {
         }
         assert!(stdout.contains(&expected), "{expected}\n{stdout}");
     }
+    assert_eq!(
+        stdout.contains("This host has no `codesign`"),
+        !cfg!(target_os = "macos"),
+        "{stdout}"
+    );
     assert!(!root.join("target").exists(), "a dry run compiles nothing");
     assert!(
         !root.join(".cargo").exists(),

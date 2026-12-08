@@ -580,17 +580,29 @@ pub(crate) struct Planned {
     pub(crate) plan: Plan,
     pub(crate) bundle: AppBundle,
     pub(crate) declarations: Declarations,
+    /// Whether this host has `codesign` and `security`, which run the plan.
+    pub(crate) host_signs: bool,
 }
 
 impl Planned {
-    /// What `--dry-run` shows: the bundle at its place in `ctx`'s output.
+    /// What `--dry-run` shows: the bundle at its place in `ctx`'s output,
+    /// and, on a host without `codesign`, that its commands run only on a
+    /// Mac.
     #[must_use]
     pub(crate) fn describe(&self, output_dir: &Path) -> Description {
-        self.plan.describe(
+        let mut description = self.plan.describe(
             &output_dir.join(format!("{}.app", self.bundle.name)),
             &self.bundle.identifier,
             &self.declarations,
-        )
+        );
+        if !self.host_signs && !description.after_staging.is_empty() {
+            description.notes.push(
+                "This host has no `codesign`: the commands run on a Mac, and a build here is \
+                 refused before it compiles"
+                    .to_owned(),
+            );
+        }
+        description
     }
 }
 
@@ -622,6 +634,7 @@ pub(crate) async fn plan_bundle(
             crate::app_id::AppId::unconfigured(&package.name).apple_bundle_id(),
         )
     });
+    let host_signs = cfg!(target_os = "macos");
     let plan = Plan::resolve(&Request {
         platform,
         settings,
@@ -629,7 +642,7 @@ pub(crate) async fn plan_bundle(
         bundle_identifier: &bundle.identifier,
         declarations: &declarations,
         mode,
-        host_signs: cfg!(target_os = "macos"),
+        host_signs,
         decode: &decode_profile,
         profile_bytes: &|path: &Path| {
             std::fs::metadata(path)
@@ -643,6 +656,7 @@ pub(crate) async fn plan_bundle(
         plan,
         bundle,
         declarations,
+        host_signs,
     })
 }
 
