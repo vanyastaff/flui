@@ -4,7 +4,8 @@
 //! `configure_bounds`, a scale change while the host runs, a fractional scale
 //! no screen has, a toplevel it never configures, a frame callback it never
 //! answers, an output that goes with no `leave`, a burst of configures, a
-//! touchpad's swipe and hold on a gestures global of the version a test picks, a
+//! touchpad's pinch, swipe and hold on a gestures global of the version a test
+//! picks, touches on a seat that offers them, a
 //! connection it closes in the middle of a request.
 //!
 //! It runs on a thread of its own. A test connects the host to
@@ -78,6 +79,7 @@ use wayland_server::protocol::wl_seat::{self, WlSeat};
 use wayland_server::protocol::wl_shm::{self, WlShm};
 use wayland_server::protocol::wl_shm_pool::{self, WlShmPool};
 use wayland_server::protocol::wl_surface::{self, WlSurface};
+use wayland_server::protocol::wl_touch::{self, WlTouch};
 use wayland_server::{
     Client, DataInit, Dispatch, Display, DisplayHandle, GlobalDispatch, ListeningSocket, New,
     Resource,
@@ -170,6 +172,7 @@ pub struct Offer {
     compositor: u32,
     shell: u32,
     seat: Option<u32>,
+    touch: bool,
     gestures: Option<u32>,
     viewporter: bool,
     fractional_scale: bool,
@@ -186,6 +189,7 @@ impl Default for Offer {
             compositor: 6,
             shell: 6,
             seat: None,
+            touch: false,
             gestures: None,
             viewporter: true,
             fractional_scale: false,
@@ -223,9 +227,18 @@ impl Offer {
         self
     }
 
+    /// The seat [`Offer::seat`] offers has a touchscreen too (`wl_seat`
+    /// capability `touch`), whose contacts [`Step::TouchDown`] and the steps
+    /// after it play; without a seat it changes nothing.
+    #[must_use]
+    pub fn touch(mut self) -> Self {
+        self.touch = true;
+        self
+    }
+
     /// Offer `zwp_pointer_gestures_v1` at `version` (1 to 3): every version
     /// has the pinch and the swipe, version 3 the hold
-    /// ([`Step::SwipeBegin`], [`Step::HoldBegin`]).
+    /// ([`Step::PinchBegin`], [`Step::SwipeBegin`], [`Step::HoldBegin`]).
     #[must_use]
     pub fn pointer_gestures(mut self, version: u32) -> Self {
         self.gestures = Some(version.clamp(1, 3));
@@ -403,6 +416,59 @@ pub enum Step {
         /// Another gesture took them, rather than a lift.
         cancelled: bool,
     },
+    /// A pinch of `fingers` begins over the toplevel's surface, on every
+    /// pinch object the client made.
+    PinchBegin {
+        /// How many fingers pinch.
+        fingers: u32,
+    },
+    /// The pinching fingers move: their centre by `dx`, `dy` in surface
+    /// coordinates, their spread to `scale` of the spread at the begin, and
+    /// they turn by `rotation` degrees clockwise since the last update.
+    PinchUpdate {
+        /// The centre's step, horizontally.
+        dx: f64,
+        /// The centre's step, vertically.
+        dy: f64,
+        /// The spread relative to the begin's.
+        scale: f64,
+        /// Degrees turned clockwise since the last update.
+        rotation: f64,
+    },
+    /// The pinch ends, or the compositor takes it back.
+    PinchEnd {
+        /// Taken back rather than ended.
+        cancelled: bool,
+    },
+    /// A touch point `id` goes down on the toplevel's surface at a logical
+    /// point, on every touch object the client made. A frame follows each
+    /// down, motion and up, as a compositor sends one per hardware report;
+    /// a cancel takes none.
+    TouchDown {
+        /// The touch point's id, unique among the points down.
+        id: i32,
+        /// Logical x on the surface.
+        x: f64,
+        /// Logical y on the surface.
+        y: f64,
+    },
+    /// The touch point `id` moves to a logical point.
+    TouchMotion {
+        /// The touch point's id.
+        id: i32,
+        /// Logical x on the surface.
+        x: f64,
+        /// Logical y on the surface.
+        y: f64,
+    },
+    /// The touch point `id` lifts.
+    TouchUp {
+        /// The touch point's id.
+        id: i32,
+    },
+    /// The compositor takes every touch point down back
+    /// (`wl_touch.cancel`): a gesture of its own claimed them.
+    TouchCancel,
 }
 
 /// A protocol error the compositor posted to the client.
@@ -457,6 +523,10 @@ pub struct Heard {
     pub cursor: Vec<CursorImage>,
     /// The gestures global's version the client bound, if it bound it.
     pub gestures: Option<u32>,
+    /// How many pinch objects the client made.
+    pub pinches: u32,
+    /// How many touch objects the client made.
+    pub touches: u32,
     /// How many swipe objects the client made.
     pub swipes: u32,
     /// How many hold objects the client made.
@@ -742,6 +812,8 @@ struct Compositor {
     outputs: Vec<OutputSlot>,
     pointers: Vec<WlPointer>,
     keyboards: Vec<WlKeyboard>,
+    pinches: Vec<ZwpPointerGesturePinchV1>,
+    touches: Vec<WlTouch>,
     swipes: Vec<ZwpPointerGestureSwipeV1>,
     holds: Vec<ZwpPointerGestureHoldV1>,
     withheld: Vec<WlCallback>,
@@ -792,6 +864,8 @@ impl Compositor {
             outputs,
             pointers: Vec::new(),
             keyboards: Vec::new(),
+            pinches: Vec::new(),
+            touches: Vec::new(),
             swipes: Vec::new(),
             holds: Vec::new(),
             withheld: Vec::new(),
@@ -973,6 +1047,65 @@ impl Compositor {
                 let time = self.time();
                 for hold in &self.holds {
                     hold.end(serial, time, i32::from(cancelled));
+                }
+            }
+            Step::PinchBegin { fingers } => {
+                let serial = self.next_serial();
+                let time = self.time();
+                let Some(toplevel) = &self.toplevel else {
+                    return;
+                };
+                for pinch in &self.pinches {
+                    pinch.begin(serial, time, &toplevel.surface, fingers);
+                }
+            }
+            Step::PinchUpdate {
+                dx,
+                dy,
+                scale,
+                rotation,
+            } => {
+                let time = self.time();
+                for pinch in &self.pinches {
+                    pinch.update(time, dx, dy, scale, rotation);
+                }
+            }
+            Step::PinchEnd { cancelled } => {
+                let serial = self.next_serial();
+                let time = self.time();
+                for pinch in &self.pinches {
+                    pinch.end(serial, time, i32::from(cancelled));
+                }
+            }
+            Step::TouchDown { id, x, y } => {
+                let serial = self.next_serial();
+                let time = self.time();
+                let Some(toplevel) = &self.toplevel else {
+                    return;
+                };
+                for touch in &self.touches {
+                    touch.down(serial, time, &toplevel.surface, id, x, y);
+                    touch.frame();
+                }
+            }
+            Step::TouchMotion { id, x, y } => {
+                let time = self.time();
+                for touch in &self.touches {
+                    touch.motion(time, id, x, y);
+                    touch.frame();
+                }
+            }
+            Step::TouchUp { id } => {
+                let serial = self.next_serial();
+                let time = self.time();
+                for touch in &self.touches {
+                    touch.up(serial, time, id);
+                    touch.frame();
+                }
+            }
+            Step::TouchCancel => {
+                for touch in &self.touches {
+                    touch.cancel();
                 }
             }
         }
@@ -1668,7 +1801,7 @@ impl Dispatch<WlOutput, usize> for Compositor {
 
 impl GlobalDispatch<WlSeat, ()> for Compositor {
     fn bind(
-        _: &mut Self,
+        state: &mut Self,
         _: &DisplayHandle,
         _: &Client,
         resource: New<WlSeat>,
@@ -1676,7 +1809,11 @@ impl GlobalDispatch<WlSeat, ()> for Compositor {
         data_init: &mut DataInit<'_, Self>,
     ) {
         let seat = data_init.init(resource, ());
-        seat.capabilities(wl_seat::Capability::Pointer | wl_seat::Capability::Keyboard);
+        let mut capabilities = wl_seat::Capability::Pointer | wl_seat::Capability::Keyboard;
+        if state.offer.touch {
+            capabilities |= wl_seat::Capability::Touch;
+        }
+        seat.capabilities(capabilities);
         if seat.version() >= 2 {
             seat.name("seat0".into());
         }
@@ -1708,6 +1845,12 @@ impl Dispatch<WlSeat, ()> for Compositor {
                     keyboard.repeat_info(25, 600);
                 }
                 state.keyboards.push(keyboard);
+            }
+            wl_seat::Request::GetTouch { id } => {
+                state.touches.push(data_init.init(id, ()));
+                state
+                    .shared
+                    .note(|heard| heard.touches = heard.touches.saturating_add(1));
             }
             _ => {}
         }
@@ -1812,7 +1955,10 @@ impl Dispatch<ZwpPointerGesturesV1, ()> for Compositor {
                     .note(|heard| heard.swipes = heard.swipes.saturating_add(1));
             }
             zwp_pointer_gestures_v1::Request::GetPinchGesture { id, .. } => {
-                let _pinch = data_init.init(id, ());
+                state.pinches.push(data_init.init(id, ()));
+                state
+                    .shared
+                    .note(|heard| heard.pinches = heard.pinches.saturating_add(1));
             }
             zwp_pointer_gestures_v1::Request::GetHoldGesture { id, .. } => {
                 state.holds.push(data_init.init(id, ()));
@@ -1852,6 +1998,27 @@ impl Dispatch<ZwpPointerGesturePinchV1, ()> for Compositor {
         _: &DisplayHandle,
         _: &mut DataInit<'_, Self>,
     ) {
+    }
+
+    fn destroyed(state: &mut Self, _: ClientId, pinch: &ZwpPointerGesturePinchV1, (): &()) {
+        state.pinches.retain(|held| held.id() != pinch.id());
+    }
+}
+
+impl Dispatch<WlTouch, ()> for Compositor {
+    fn request(
+        _: &mut Self,
+        _: &Client,
+        _: &WlTouch,
+        _: wl_touch::Request,
+        (): &(),
+        _: &DisplayHandle,
+        _: &mut DataInit<'_, Self>,
+    ) {
+    }
+
+    fn destroyed(state: &mut Self, _: ClientId, touch: &WlTouch, (): &()) {
+        state.touches.retain(|held| held.id() != touch.id());
     }
 }
 
