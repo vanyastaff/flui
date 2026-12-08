@@ -3169,7 +3169,8 @@ Checks: `cargo fmt --all`; `cargo clippy --locked -p flui-widgets -p flui-galler
 warnings`: clean. `cargo test --locked --no-fail-fast -p flui-widgets`: 35 unit, 2 `image`, 1
 `nested_scroll_ui`, 31 perf, 1 routable, 320 `widgets_it` and 75 and 3 doc tests passed.
 `cargo test --locked -p flui-gallery`: 22 passed, `every_catalog_export_is_shown_or_classified`
-and `every_page_opens_at_its_route_and_settles` among them. FACADE_RESULT
+and `every_page_opens_at_its_route_and_settles` among them. `cargo test --locked -p flui
+--no-default-features --test facade_it`: 13 passed, 4 ignored.
 `tools/prose-check.sh` against the merge base prints nothing. Heli, nextest and cargo-gamma are
 not installed in this session, so the mutations were made by hand.
 
