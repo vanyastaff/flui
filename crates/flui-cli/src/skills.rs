@@ -131,14 +131,20 @@ impl Report {
 }
 
 /// The skills under each of a project's `roots`. A root that does not exist holds no skill and
-/// has no finding; one reached twice (a link from `.claude/skills` to `.agents/skills`) is read
+/// has no finding, one that cannot be read is one; one reached twice (a link from `.claude/skills`
+/// to `.agents/skills`) is read
 /// once.
 pub(crate) fn lint_project(roots: &[PathBuf]) -> Report {
     let mut report = Report::default();
     let mut seen: Vec<PathBuf> = Vec::new();
     for root in roots {
-        let Ok(canonical) = fs::canonicalize(root) else {
-            continue;
+        let canonical = match fs::canonicalize(root) {
+            Ok(canonical) => canonical,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => {
+                report.push(root.clone(), format!("cannot be read: {error}"));
+                continue;
+            }
         };
         if seen.contains(&canonical) {
             continue;
@@ -195,12 +201,16 @@ fn walk(dir: &Path, report: &mut Report) {
         Ok(entries) => entries,
         Err(error) => return report.push(dir.to_path_buf(), format!("cannot be read: {error}")),
     };
-    let mut children: Vec<(PathBuf, fs::FileType)> = entries
-        .filter_map(|entry| {
-            let entry = entry.ok()?;
-            Some((entry.path(), entry.file_type().ok()?))
-        })
-        .collect();
+    let mut children: Vec<(PathBuf, fs::FileType)> = Vec::new();
+    for entry in entries {
+        match entry.and_then(|entry| Ok((entry.path(), entry.file_type()?))) {
+            Ok(child) => children.push(child),
+            Err(error) => report.push(
+                dir.to_path_buf(),
+                format!("holds an entry that cannot be read: {error}"),
+            ),
+        }
+    }
     children.sort_by(|a, b| a.0.cmp(&b.0));
     let holds_skills = dir.file_name().is_some_and(|name| name == "skills")
         && children
@@ -1119,6 +1129,16 @@ mod tests {
             Report::default()
         );
         assert_eq!(lint_project(&[one]).skills, 1, "a SKILL.md root is read");
+        // A root under a file cannot be read: a finding, not a skipped root.
+        let under_a_file = lint_project(&[root.path().join("README.md").join("skills")]);
+        assert_eq!(
+            under_a_file
+                .findings
+                .iter()
+                .map(|finding| finding.message.starts_with("cannot be read"))
+                .collect::<Vec<bool>>(),
+            [true]
+        );
     }
 
     /// An entry named `SKILL.md` that is not a file holds no skill.

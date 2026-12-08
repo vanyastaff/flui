@@ -69,9 +69,9 @@ fn a_path_that_holds_no_skill_fails() {
         .stdout(predicate::str::contains(r#""ok":false"#));
 }
 
-/// A one-crate project that clippy accepts, with `skills/<dir>/SKILL.md` holding `text` when
+/// A one-crate project whose library is `library`, with `skills/<dir>/SKILL.md` holding `text` when
 /// given: `flui analyze` without `--skills` lints the skills, then runs clippy here.
-fn project(skill: Option<(&str, &str)>) -> TempDir {
+fn project_with(library: &str, skill: Option<(&str, &str)>) -> TempDir {
     let root = TempDir::new().expect("temp dir");
     std::fs::write(
         root.path().join("Cargo.toml"),
@@ -79,13 +79,49 @@ fn project(skill: Option<(&str, &str)>) -> TempDir {
     )
     .expect("a manifest");
     std::fs::create_dir_all(root.path().join("src")).expect("a source directory");
-    std::fs::write(root.path().join("src/lib.rs"), "").expect("a library");
+    std::fs::write(root.path().join("src/lib.rs"), library).expect("a library");
     if let Some((dir, text)) = skill {
         let skill_dir = root.path().join("skills").join(dir);
         std::fs::create_dir_all(&skill_dir).expect("a skill directory");
         std::fs::write(skill_dir.join("SKILL.md"), text).expect("a SKILL.md");
     }
     root
+}
+
+/// A one-crate project that clippy accepts, with the skill `skill` when given.
+fn project(skill: Option<(&str, &str)>) -> TempDir {
+    project_with("", skill)
+}
+
+/// A library clippy refuses under `-D warnings`.
+const REFUSED_LIBRARY: &str = "pub fn unused() {\n    let value = 1;\n}\n";
+
+/// Clippy runs after a skill finding, and fails the run on its own when the skills are clean.
+#[test]
+fn clippy_runs_beside_the_skill_lint_and_fails_the_run_alone() {
+    let both = project_with(
+        REFUSED_LIBRARY,
+        Some(("Bad", "---\nname: Bad\ndescription: d\n---\n")),
+    );
+    flui()
+        .current_dir(both.path())
+        .arg("analyze")
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("unused variable"))
+        .stderr(predicate::str::contains("holds a character other than"));
+    let clippy_alone = project_with(
+        REFUSED_LIBRARY,
+        Some(("drive-app", "---\nname: drive-app\ndescription: d\n---\n")),
+    );
+    flui()
+        .current_dir(clippy_alone.path())
+        .arg("analyze")
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("unused variable"))
+        .stderr(predicate::str::contains("Analysis found issues"))
+        .stderr(predicate::str::contains("in the agent skills").not());
 }
 
 /// The events a `--json` run wrote to stdout, as `event` names with their `ok`.
