@@ -43,9 +43,38 @@ bind_java_type! {
 }
 
 bind_java_type! {
+    pub DisplayCutoutApi28 => "android.view.DisplayCutout",
+    methods {
+        fn get_safe_inset_bottom() -> jint,
+        fn get_safe_inset_left() -> jint,
+        fn get_safe_inset_right() -> jint,
+        fn get_safe_inset_top() -> jint,
+    },
+}
+
+bind_java_type! {
     pub View => "android.view.View",
     methods {
+        fn get_height() -> jint,
+        fn get_root_window_insets() -> "android.view.WindowInsets",
+        fn get_system_ui_visibility() -> jint,
+        fn get_width() -> jint,
         fn perform_haptic_feedback(arg0: jint) -> jboolean,
+        fn set_system_ui_visibility(arg0: jint),
+    },
+}
+
+bind_java_type! {
+    pub ViewApi29 => "android.view.View",
+    methods {
+        fn set_system_gesture_exclusion_rects(arg0: JList),
+    },
+}
+
+bind_java_type! {
+    pub ViewApi30 => "android.view.View",
+    methods {
+        fn request_unbuffered_dispatch(arg0: jint),
     },
 }
 
@@ -67,11 +96,82 @@ bind_java_type! {
 
 bind_java_type! {
     pub Window => "android.view.Window",
+    methods {
+        fn get_decor_view() -> "android.view.View",
+    },
+}
+
+bind_java_type! {
+    pub WindowApi26 => "android.view.Window",
+    methods {
+        fn set_color_mode(arg0: jint),
+    },
+}
+
+bind_java_type! {
+    pub WindowApi30 => "android.view.Window",
     type_map = {
-        crate::android_sdk::android::view::View => "android.view.View",
+        crate::android_sdk::android::view::WindowInsetsControllerApi30 => "android.view.WindowInsetsController",
     },
     methods {
-        fn get_decor_view() -> crate::android_sdk::android::view::View,
+        fn get_insets_controller() -> crate::android_sdk::android::view::WindowInsetsControllerApi30,
+    },
+}
+
+bind_java_type! {
+    pub WindowInsets => "android.view.WindowInsets",
+    methods {
+        fn get_stable_inset_bottom() -> jint,
+        fn get_stable_inset_left() -> jint,
+        fn get_stable_inset_right() -> jint,
+        fn get_stable_inset_top() -> jint,
+        fn get_system_window_inset_bottom() -> jint,
+    },
+}
+
+bind_java_type! {
+    pub WindowInsetsApi28 => "android.view.WindowInsets",
+    type_map = {
+        crate::android_sdk::android::view::DisplayCutoutApi28 => "android.view.DisplayCutout",
+    },
+    methods {
+        fn get_display_cutout() -> crate::android_sdk::android::view::DisplayCutoutApi28,
+    },
+}
+
+bind_java_type! {
+    pub WindowInsetsApi29 => "android.view.WindowInsets",
+    type_map = {
+        crate::android_sdk::android::graphics::InsetsApi29 => "android.graphics.Insets",
+    },
+    methods {
+        fn get_system_gesture_insets() -> crate::android_sdk::android::graphics::InsetsApi29,
+    },
+}
+
+bind_java_type! {
+    pub WindowInsetsApi30 => "android.view.WindowInsets",
+    type_map = {
+        crate::android_sdk::android::graphics::InsetsApi29 => "android.graphics.Insets",
+    },
+    methods {
+        fn get_insets(arg0: jint) -> crate::android_sdk::android::graphics::InsetsApi29,
+    },
+}
+
+bind_java_type! {
+    pub WindowInsetsTypeApi30 => "android.view.WindowInsets$Type",
+    methods {
+        static fn display_cutout() -> jint,
+        static fn ime() -> jint,
+        static fn system_bars() -> jint,
+    },
+}
+
+bind_java_type! {
+    pub WindowInsetsControllerApi30 => "android.view.WindowInsetsController",
+    methods {
+        fn set_system_bars_appearance(arg0: jint, arg1: jint),
     },
 }
 
