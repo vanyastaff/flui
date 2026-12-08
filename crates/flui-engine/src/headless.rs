@@ -534,14 +534,11 @@ pub(crate) fn readback_texels(
     );
     let copied = domain.submit(domain.prepare(vec![encoder.finish()], Vec::new())?)?;
 
-    staging.slice(..).map_async(wgpu::MapMode::Read, |_| {});
-    // Wait for THIS copy, not the whole queue: the renderer is `&self`, so
-    // another thread's slow capture must not run this one out of time.
-    readback_wait_outcome(&device.poll(readback_wait(copied)), READBACK_TIMEOUT)?;
+    map_for_read(device, staging.slice(..), copied)?;
 
     let mapped = staging.slice(..).get_mapped_range().expect(
-        "BUG: readback staging buffer must be mapped — the poll above waited for the \
-             map_async issued on this same slice",
+        "BUG: readback staging buffer must be mapped — map_for_read answered Ok for \
+             this same slice",
     );
     // `usize` for indexing; the `u64` row math above is already known to
     // fit this address space or `create_buffer` would have failed first.
@@ -1214,6 +1211,40 @@ fn readback_wait_outcome(
     }
 }
 
+/// Maps `slice` of a readback staging buffer for reading once `submission`,
+/// the copy into it, has finished, waiting at most [`READBACK_TIMEOUT`].
+///
+/// Waits for that copy, not the whole queue: the renderer is `&self`, so
+/// another thread's slow capture must not run this one out of time. The
+/// staging buffer is the caller's own, made `MAP_READ` for this readback and
+/// neither mapped nor destroyed before, so wgpu refuses the map only when the
+/// device is gone (lost, or destroyed): that refusal is
+/// [`Error::DeviceLost`]. A wait that runs out is
+/// [`Error::ReadbackTimedOut`].
+pub(crate) fn map_for_read(
+    device: &wgpu::Device,
+    slice: wgpu::BufferSlice<'_>,
+    submission: wgpu::SubmissionIndex,
+) -> Result<()> {
+    let (answer, answered) =
+        std::sync::mpsc::sync_channel::<std::result::Result<(), wgpu::BufferAsyncError>>(1);
+    slice.map_async(wgpu::MapMode::Read, move |outcome| {
+        // A send fails only when the wait below gave up and dropped the
+        // receiver; that readback already answered `ReadbackTimedOut`.
+        answer.send(outcome).ok();
+    });
+    readback_wait_outcome(&device.poll(readback_wait(submission)), READBACK_TIMEOUT)?;
+    match answered.try_recv() {
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(wgpu::BufferAsyncError)) => Err(Error::DeviceLost),
+        Err(not_answered) => unreachable!(
+            "BUG: wgpu runs a map's callback by the time a wait for the submission \
+             that last used the buffer returns, yet the readback's map is \
+             unanswered ({not_answered})"
+        ),
+    }
+}
+
 #[cfg(test)]
 mod target_size_tests {
     use super::HeadlessRenderer;
@@ -1283,6 +1314,45 @@ mod warmup_readback_tests {
         let context = renderer.context();
         assert!(!context.is_warming_up(), "the capture took the warm-up");
         assert_eq!(context.builds().pipeline_sets, 1);
+    }
+}
+
+/// Serialized with the other GPU readbacks: its module name matches the
+/// `gpu-readback` test group in `.config/nextest.toml`.
+#[cfg(all(test, feature = "testing"))]
+mod map_failure_readback_tests {
+    use super::map_for_read;
+    use crate::error::Error;
+
+    /// A readback whose device is gone answers `DeviceLost`, where it once
+    /// discarded the refused map and panicked at `get_mapped_range` with a
+    /// `BUG:` message.
+    ///
+    /// `Device::destroy` makes the device invalid at once, the state a lost
+    /// device is in, so wgpu refuses the map on every backend without waiting
+    /// for a driver to drop the device.
+    #[test]
+    fn a_readback_on_a_destroyed_device_answers_device_lost() {
+        let Some((device, queue)) =
+            crate::tests::support::try_test_device_and_queue("map_failure_readback_tests")
+        else {
+            return;
+        };
+        let staging = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("map_failure_readback_tests staging"),
+            size: u64::from(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let submitted = queue.submit(std::iter::empty());
+        device.destroy();
+
+        let mapped = map_for_read(&device, staging.slice(..), submitted);
+
+        assert!(
+            matches!(mapped, Err(Error::DeviceLost)),
+            "a map refused because the device is gone is DeviceLost, got {mapped:?}"
+        );
     }
 }
 

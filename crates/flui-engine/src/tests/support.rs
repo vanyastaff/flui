@@ -269,20 +269,16 @@ pub(crate) fn readback_texels(
             depth_or_array_layers: 1,
         },
     );
-    queue.submit(std::iter::once(encoder.finish()));
+    let copied = queue.submit(std::iter::once(encoder.finish()));
 
-    staging.slice(..).map_async(wgpu::MapMode::Read, |_| {});
-    device
-        .poll(wgpu::PollType::Wait {
-            submission_index: None,
-            timeout: None,
-        })
-        .expect("GPU readback poll must complete within wait timeout");
+    crate::headless::map_for_read(device, staging.slice(..), copied).unwrap_or_else(|error| {
+        panic!("the test readback could not map its staging buffer: {error}")
+    });
 
     let raw_bytes = staging
         .slice(..)
         .get_mapped_range()
-        .expect("staging buffer must be mapped: the poll above waited for the map to complete");
+        .expect("staging buffer must be mapped: map_for_read answered Ok for this slice");
     let mut bytes = Vec::with_capacity((unpadded_row_bytes * height) as usize);
     for row_index in 0..height {
         let row_start = (row_index * padded_row_bytes) as usize;
