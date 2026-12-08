@@ -202,7 +202,7 @@ impl SparseChildren {
     }
 
     /// Evict every child whose logical index falls outside the half-open band
-    /// `[first, last)` — the children that have scrolled out of the cache band —
+    /// `[first, last)`, the children that have scrolled out of the cache band,
     /// unless `kept` keeps it. `O(K)` in the currently-built child count `K`
     /// (bounded by the band and the kept set).
     ///

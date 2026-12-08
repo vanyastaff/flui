@@ -870,7 +870,7 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 
 > **Environments:** all · **Who it hurts:** Keyboard users of a `TreeSliver`: its rows are separate Tab stops, no arrow key moves between them or expands and collapses a node, and an unbuilt row cannot be focused, where the focusable list (ADR-0265) makes a list one Tab stop whose arrow keys move between rows · **Parity:** [Quality bar](platform-parity.md#quality-bar)
 
-- `FocusableSliver::new` takes a sliver through the sealed `IntoFocusableSliver` (`crates/flui-widgets/src/scroll/focusable_sliver.rs`), which `TreeSliver` does not implement; `RenderTreeSliver` already takes the pinned indices a focused row needs (`harness_tree_sliver_publishes_its_pinned_child_without_painting_it`), and its `row_offset` answers where an unbuilt row starts, which the traversal reads to scroll to it as the focusable list reads `RenderSliverVariedExtentList::item_offset` (`crates/flui-widgets/src/scroll/list_focus.rs`).
+- `FocusableSliver::new` takes a sliver through the sealed `IntoFocusableSliver` (`crates/flui-widgets/src/scroll/focusable_sliver.rs`), which `TreeSliver` does not implement; `RenderTreeSliver` already takes the pinned indices a focused row needs (`harness_tree_sliver_publishes_its_pinned_child_without_painting_it`), and its `row_offset` answers where an unbuilt row starts, which the traversal reads to scroll to it as the focusable list reads `RenderSliverVariedExtentList::reveal_offset` (`crates/flui-widgets/src/scroll/list_focus.rs`).
 - The entry closes when a `TreeSliver` is one Tab stop whose up and down arrows move between rows and whose left and right arrows collapse and expand the focused node, with a widget test that reaches an unbuilt row.
 
 ### A tree sliver builds the rows a reveal hides
@@ -887,6 +887,14 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 - `SemanticsCollectionKind` (`crates/flui-semantics/src/collection.rs`) has `List` and `Grid` and no tree kind, and a tree item's set is its siblings rather than the list's rows, so `TreeSliver` (`crates/flui-widgets/src/scroll/tree_sliver/mod.rs`) declares the list with `SetSize::Unknown`, makes no row a member of it, and publishes no set size on a row.
 - The development agent's outline carries a node's level only on a heading (`crates/flui-semantics/src/agent.rs`), so `a_tree_row_publishes_its_level_and_expanded_state` reads a row's level from its semantics configuration, not through `Tester`.
 - The entry closes when the semantics model has a tree collection whose members are the rows, a row publishes the size of its set, and the outline carries a tree item's level, with the widget test reading all three through `Tester`.
+
+### A reveal inside a list lands a row behind its stuck header
+
+> **Environments:** all · **Who it hurts:** Users of a list with sticky rows: a screen reader's scroll into view, the focus of a built row and a keyboard reach of an unbuilt row of a `ListView::builder` list bring a row into the viewport but not out from under the stuck header; only a focusable `ListView::varied_extent` list reaches an unbuilt row below the header · **Parity:** [Quality bar](platform-parity.md#quality-bar)
+
+- `RenderSliverList` and `RenderSliverVariedExtentList` report the stuck header's extent as their `max_scroll_obstruction_extent` (`harness_sticky_row_reports_its_extent_as_obstruction`), but no reveal reads a sliver's own obstruction: the scrollable's `on_scroll_into_view` and the focus reveal scope `ScrollReveal` (`crates/flui-widgets/src/scroll/scrollable.rs`) move the target rectangle into the whole viewport, and `RenderViewport::max_scroll_obstruction_extent_before` counts the slivers before the target's, not the target's own.
+- The focusable list reaches an unbuilt row of a varied-extent list at `RenderSliverVariedExtentList::reveal_offset` (`revealing_a_row_stops_below_the_sticky_header`), and one of a measured list at its extent estimate times the index (`row_offset`, `crates/flui-widgets/src/scroll/list_focus.rs`), which counts no header.
+- The entry closes when a reveal of a row inside a sliver stops below the obstruction that sliver reports in front of the row, through the semantics action, the focus scope and the focusable measured list, each with a widget test.
 
 ### A viewport keeps no row in place when a sliver above a list changes its extent
 

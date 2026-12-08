@@ -1220,8 +1220,17 @@ is the sticky rule's),
 `a_sticky_header_is_read_before_its_sections_rows`,
 `a_list_of_ten_thousand_sections_builds_only_its_window`.
 
-Pitfalls elsewhere (recollection): scrolling to an index lands the item behind the sticky
-header; sticky headers flicker with item placement animations; only one level pins.
+Pitfalls elsewhere, checked in flutter/flutter's tracker for sticky rows (search results, titles
+read, threads not opened): pinned headers in a `SliverMainAxisGroup` overlapped with no push-off
+in 3.38 (flutter/flutter#178973), pinned by
+`harness_sticky_row_is_pushed_off_by_the_next_header`; a pinned header pushed off by the end of
+its group stays in the semantics tree (flutter/flutter#195985), pinned by
+`a_sticky_header_that_is_no_longer_current_is_released`; a `showOnScreen` from inside a pinned
+header resets the scroll position (flutter/flutter#177453), not pinned. Recollected and not
+checked: scrolling to an index lands the item behind the sticky header (a focusable
+varied-extent list's reach is pinned by `revealing_a_row_stops_below_the_sticky_header`, the
+other reveals are an entry of `docs/gaps.md`); sticky headers flicker with item placement
+animations; only one level pins.
 
 ### R21. A box lays its children out on a grid of tracks
 
