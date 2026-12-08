@@ -331,6 +331,10 @@ enum Commands {
         /// Build a named workspace package's binary.
         #[arg(long)]
         package: Option<String>,
+
+        /// Windows: package the application as MSIX, its identity from flui.toml
+        #[arg(long)]
+        msix: bool,
     },
 
     /// Run tests
@@ -931,8 +935,19 @@ fn main() {
             package,
             library,
             simulator,
+            msix,
         } => commands::build::execute(
-            platform, release, output, universal, example, package, library, simulator,
+            platform,
+            commands::build::BuildOptions {
+                release,
+                universal,
+                library,
+                simulator,
+                example,
+                package,
+                msix,
+            },
+            output,
         ),
 
         Commands::Test {
@@ -1069,7 +1084,7 @@ fn main() {
 }
 
 /// Keep command context and its actionable underlying cause visible together.
-fn format_error_chain(error: &dyn std::error::Error) -> String {
+pub(crate) fn format_error_chain(error: &dyn std::error::Error) -> String {
     let mut message = error.to_string();
     let mut source = error.source();
     while let Some(cause) = source {
