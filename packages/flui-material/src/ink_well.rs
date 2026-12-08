@@ -19,7 +19,7 @@ use flui_sdk::view::environment::MediaQuery;
 use flui_sdk::view::environment::VsyncScope;
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::__private::node::{
-    ActionBinding, ActionBindings, ControlTap, Description, InteractiveNode,
+    ActionBinding, ActionBindings, ControlCursor, ControlTap, Description, InteractiveNode,
 };
 use flui_sdk::widgets::{
     Action, ActionOutcome, ActivateIntent, ButtonActivateIntent, CustomPaint, PressHold,
@@ -105,6 +105,14 @@ const PRESS_DEACTIVATION_DELAY: Duration = Duration::from_millis(100);
 /// switched off, so an Enter reaching it stops there rather than activating
 /// an enclosing control. An enabled well with no handler is not disabled.
 /// A well is still hit where it is, as its opaque mouse region made it.
+///
+/// # Cursor
+///
+/// The well shows Flutter's default, `WidgetStateMouseCursor.adaptiveClickable`
+/// (`flutter/flutter@3.50.1 packages/flutter/lib/src/material/ink_well.dart:1380-1383`):
+/// the pointing hand on the web while it can be pressed, and the arrow on
+/// every other platform and over a well that cannot be pressed, whatever
+/// cursor the content beneath asks for. It takes no `mouse_cursor` of its own.
 ///
 /// # Press-state timing
 ///
@@ -672,6 +680,7 @@ impl ViewState<InkWell> for InkWellState {
         // hit over its whole box, enabled or not.
         let mut node = InteractiveNode::new(content)
             .behavior(HitTestBehavior::Opaque)
+            .cursor(ControlCursor::ADAPTIVE_CLICKABLE)
             .enabled(view.is_enabled())
             .states(self.states.clone())
             .bindings(&self.bindings);
@@ -876,25 +885,28 @@ mod tests {
         }
     }
 
-    /// An enabled well without a handler is not operated: it mounts no
-    /// mouse part and no pointer hovers it, as Flutter's `InkWell` without
-    /// callbacks. The mouse part is the well's `RenderInteractive::mouse`.
+    /// An enabled well without a handler is not operated: its mouse part,
+    /// there for the arrow it shows, registers no target and no pointer
+    /// hovers it, as Flutter's `InkWell` without callbacks. The mouse part is
+    /// the well's `RenderInteractive::mouse`.
     ///
-    /// Red-check: give the node's mouse part to every enabled control (its
-    /// press not asked for), and the well without a handler mounts one.
+    /// Red-check: give the node's hover callbacks to every enabled control
+    /// (its press not asked for), and the well without a handler tracks the
+    /// pointer.
     #[test]
     fn an_enabled_well_without_a_handler_tracks_no_pointer() {
         for handler in [true, false] {
             let well = SwitchedWell::new(true, handler);
             let mut t = mount(well.clone());
-            let has_mouse_part = t
+            let tracks = t
                 .frame()
-                .read::<RenderInteractive, bool>(&find::root(), |object| object.mouse().is_some())
+                .read::<RenderInteractive, bool>(&find::root(), |object| {
+                    object
+                        .mouse()
+                        .is_some_and(|mouse| mouse.mouse_region_target().is_some())
+                })
                 .expect("the well's node is one interactive object");
-            assert_eq!(
-                has_mouse_part, handler,
-                "handler: {handler}: the mouse part"
-            );
+            assert_eq!(tracks, handler, "handler: {handler}: the mouse target");
             hover(&mut t);
             t.pump();
             assert_eq!(

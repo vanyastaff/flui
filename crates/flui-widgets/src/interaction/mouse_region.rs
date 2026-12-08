@@ -143,6 +143,14 @@ impl MouseRegion {
         self
     }
 
+    /// The cursor as the window is asked for it, `Defer` included: what a
+    /// control that resolves its cursor itself hands on.
+    #[must_use]
+    pub(crate) fn cursor_request(mut self, cursor: CursorRequest) -> Self {
+        self.cursor = cursor;
+        self
+    }
+
     /// Sets whether the region should block mouse regions visually behind it.
     #[must_use]
     pub fn opaque(mut self, opaque: bool) -> Self {

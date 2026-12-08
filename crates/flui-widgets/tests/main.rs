@@ -80,6 +80,8 @@ mod collection_semantics;
 mod component_child_ordering;
 #[path = "composition.rs"]
 mod composition;
+#[path = "control_cursor.rs"]
+mod control_cursor;
 #[path = "controller_labels.rs"]
 mod controller_labels;
 #[path = "custom_multi_child_layout.rs"]

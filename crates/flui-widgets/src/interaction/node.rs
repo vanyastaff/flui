@@ -27,8 +27,9 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use flui_foundation::panic::FirstPanic;
+use flui_interaction::events::{Cursor, CursorIcon};
 use flui_interaction::focus::FocusNode;
-use flui_interaction::pointer::HitTestBehavior;
+use flui_interaction::pointer::{CursorRequest, HitTestBehavior};
 use flui_interaction::{
     gesture::{TapDetails, TapDownDetails, TapUpDetails},
     pointer::PointerDispatch,
@@ -81,6 +82,8 @@ pub struct InteractiveNode {
     semantics: Option<Description>,
     /// Where the node writes the interaction states it owns (ADR-0322 §3).
     states: Option<WidgetStatesController>,
+    /// `None` leaves the cursor to what lies beneath, enabled or not.
+    cursor: Option<ControlCursor>,
     child: BoxedView,
 }
 
@@ -244,6 +247,7 @@ impl std::fmt::Debug for InteractiveNode {
             )
             .field("semantics", &self.semantics.is_some())
             .field("states", &self.states.is_some())
+            .field("cursor", &self.cursor)
             .finish_non_exhaustive()
     }
 }
@@ -446,6 +450,76 @@ impl NodePress for ControlTap {
     }
 }
 
+/// The cursor a control shows: one over the control while it can be
+/// operated, one while it cannot, each a system icon or `None` to leave the
+/// cursor to what lies beneath. It is fixed when the node builds, so it
+/// follows the switch and not the hover or press, which change with no build.
+///
+/// Flutter resolves a `WidgetStateMouseCursor` against the states; its
+/// catalogs' defaults read only `disabled`, which is what this keeps, in two
+/// bytes of the view.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ControlCursor {
+    operable: Option<CursorIcon>,
+    inoperable: Option<CursorIcon>,
+}
+
+/// Whether the build targets a browser, where controls show the pointing
+/// hand: Flutter's `kIsWeb`.
+const ON_THE_WEB: bool = cfg!(target_arch = "wasm32");
+
+impl ControlCursor {
+    /// `operable` over a control that can be operated and `inoperable` over
+    /// one that cannot; `None` leaves the cursor to what lies beneath.
+    #[must_use]
+    pub const fn new(operable: Option<CursorIcon>, inoperable: Option<CursorIcon>) -> Self {
+        Self {
+            operable,
+            inoperable,
+        }
+    }
+
+    /// Flutter's `WidgetStateMouseCursor.adaptiveClickable`, which an
+    /// `InkWell` shows (`flutter/flutter@3.50.1
+    /// packages/flutter/lib/src/widgets/widget_state.dart:417-437`): the
+    /// pointing hand over an operable control on the web, the arrow on
+    /// every other platform and over a control that cannot be operated, as
+    /// desktop platforms show no hand over a button.
+    pub const ADAPTIVE_CLICKABLE: Self = Self::adaptive_clickable(ON_THE_WEB);
+
+    /// `CupertinoButton`'s cursor (`flutter/flutter@3.50.1
+    /// packages/flutter/lib/src/cupertino/button.dart:330-335`): the pointing
+    /// hand over an operable control on the web, and otherwise the cursor of
+    /// what lies beneath.
+    pub const CLICKABLE_ON_THE_WEB: Self = Self::clickable_on_the_web(ON_THE_WEB);
+
+    const fn adaptive_clickable(web: bool) -> Self {
+        let operable = if web {
+            CursorIcon::Pointer
+        } else {
+            CursorIcon::Default
+        };
+        Self::new(Some(operable), Some(CursorIcon::Default))
+    }
+
+    const fn clickable_on_the_web(web: bool) -> Self {
+        Self::new(if web { Some(CursorIcon::Pointer) } else { None }, None)
+    }
+
+    /// What the window is asked to show over a control that can be
+    /// operated or not.
+    fn request(self, operable: bool) -> CursorRequest {
+        let icon = if operable {
+            self.operable
+        } else {
+            self.inoperable
+        };
+        icon.map_or(CursorRequest::Defer, |icon| {
+            CursorRequest::Show(Cursor::Icon(icon))
+        })
+    }
+}
+
 impl InteractiveNode {
     /// A node around `child` with no behaviour: hit where its child is, and
     /// transparent to everything else.
@@ -459,6 +533,7 @@ impl InteractiveNode {
             actions: None,
             semantics: None,
             states: None,
+            cursor: None,
             child: child.into_view().boxed(),
         }
     }
@@ -652,6 +727,23 @@ impl InteractiveNode {
     pub fn states(mut self, controller: WidgetStatesController) -> Self {
         self.states = Some(controller);
         self
+    }
+
+    /// Show `cursor` over the control, the one it gives for whether the
+    /// control can be operated, as a `MouseRegion` with that cursor around
+    /// it does. A switch that turns, or a press that comes or goes, changes
+    /// the cursor at that build.
+    #[must_use]
+    pub fn cursor(mut self, cursor: ControlCursor) -> Self {
+        self.cursor = Some(cursor);
+        self
+    }
+
+    /// What the mouse part asks the window to show.
+    fn cursor_request(&self) -> CursorRequest {
+        self.cursor.map_or(CursorRequest::Defer, |cursor| {
+            cursor.request(self.operable())
+        })
     }
 }
 
@@ -1047,36 +1139,58 @@ impl RenderViewState<InteractiveNode> for InteractiveNodeState {
         }
         // The mouse part exists for a reader of `Hovered`, while the control
         // can be operated: a disabled control, or one with no press, tracks
-        // no pointer (ADR-0322 §2).
+        // no pointer (ADR-0322 §2). It exists too for a cursor the control
+        // asks for, operable or not.
         let hover = view.states.as_ref().filter(|_| view.operable());
+        let cursor = view.cursor_request();
+        let wants_part = hover.is_some() || cursor != CursorRequest::Defer;
         let bound = self.mouse_writes_to.take();
-        match (hover, render_object.mouse_mut()) {
+        let region = || {
+            hover
+                .map_or_else(MouseRegion::new, MouseRegion::hovering)
+                .cursor_request(cursor.clone())
+        };
+        match (wants_part, render_object.mouse_mut()) {
             // The part's callbacks already write to this controller, through
             // the owner's writer, which an element keeps while it is mounted:
             // registering them again would only allocate. A part whose
             // callbacks the lane did not take is not recorded, so the next
-            // update tries again. A mouse part's update invalidates nothing.
-            (Some(states), Some(_))
-                if bound.as_ref().is_some_and(|bound| bound.is_same(states)) =>
+            // update tries again. A mouse part's update invalidates nothing,
+            // and its cursor is read at the next hit.
+            (true, Some(part))
+                if hover.is_some_and(|states| {
+                    bound.as_ref().is_some_and(|bound| bound.is_same(states))
+                }) =>
             {
+                let _changed: bool = part.set_cursor(cursor);
                 self.mouse_writes_to.set(bound);
             }
-            (Some(states), Some(part)) => {
-                let installed = MouseRegion::hovering(states).update_part(ctx, part);
-                self.mouse_writes_to.set(installed.then(|| states.clone()));
+            (true, Some(part)) => {
+                // A part with no reader of `Hovered` (a control that cannot
+                // be operated but asks for a cursor) keeps no target: the
+                // tracker then counts no pointer inside it, and a reader that
+                // returns under a pointer that stayed is entered at the next
+                // hit, as a part created then would be.
+                if hover.is_none() {
+                    super::mouse_region::release_part(ctx, part);
+                }
+                let installed = region().update_part(ctx, part);
+                self.mouse_writes_to
+                    .set(hover.filter(|_| installed).cloned());
             }
-            (Some(states), None) => {
-                let (part, installed) = MouseRegion::hovering(states).create_part(ctx);
+            (true, None) => {
+                let (part, installed) = region().create_part(ctx);
                 let replaced = render_object.set_mouse(Some(part));
                 debug_assert!(replaced.is_none(), "BUG: the mouse part was absent");
-                self.mouse_writes_to.set(installed.then(|| states.clone()));
+                self.mouse_writes_to
+                    .set(hover.filter(|_| installed).cloned());
             }
-            (None, Some(_)) => {
+            (false, Some(_)) => {
                 if let Some(mut previous) = render_object.set_mouse(None) {
                     super::mouse_region::release_part(ctx, &mut previous);
                 }
             }
-            (None, None) => {}
+            (false, None) => {}
         }
         let ring = view.focus_ring
             && self
@@ -1202,5 +1316,53 @@ mod switch_tests {
         assert!(!action.is_enabled(&ActivateIntent));
         let focus = pressless.focus_config().expect("a focusable node");
         assert_eq!(focus.can_request_focus, Some(false));
+    }
+}
+
+/// The web half of the catalogs' cursors, which a test on a native host
+/// cannot mount.
+#[cfg(test)]
+mod cursor_tests {
+    use flui_interaction::events::{Cursor, CursorIcon};
+    use flui_interaction::pointer::CursorRequest;
+
+    use super::ControlCursor;
+
+    fn shown(icon: CursorIcon) -> CursorRequest {
+        CursorRequest::Show(Cursor::Icon(icon))
+    }
+
+    #[test]
+    fn the_catalog_cursors_show_the_hand_only_on_the_web_and_only_when_operable() {
+        let rows = [
+            (
+                "adaptive, web",
+                ControlCursor::adaptive_clickable(true),
+                shown(CursorIcon::Pointer),
+                shown(CursorIcon::Default),
+            ),
+            (
+                "adaptive, native",
+                ControlCursor::adaptive_clickable(false),
+                shown(CursorIcon::Default),
+                shown(CursorIcon::Default),
+            ),
+            (
+                "clickable on the web, web",
+                ControlCursor::clickable_on_the_web(true),
+                shown(CursorIcon::Pointer),
+                CursorRequest::Defer,
+            ),
+            (
+                "clickable on the web, native",
+                ControlCursor::clickable_on_the_web(false),
+                CursorRequest::Defer,
+                CursorRequest::Defer,
+            ),
+        ];
+        for (case, cursor, operable, inoperable) in rows {
+            assert_eq!(cursor.request(true), operable, "{case}: operable");
+            assert_eq!(cursor.request(false), inoperable, "{case}: inoperable");
+        }
     }
 }
