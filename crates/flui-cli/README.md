@@ -365,10 +365,11 @@ both on the acceptance application (ADR-0396 §4).
 
 ```bash
 flui build desktop --release                # this machine's binary
-flui build macos --release                  # staged .app bundle
+flui build macos --release                  # staged .app bundle, signed with [signing.apple]
 flui build macos --universal                # arm64 + x86_64 binary fused with lipo (not bundled)
 flui build ios --simulator <UDID>           # native app for one simulator
 flui build ios --lib --universal            # XCFramework instead of an app
+flui build ios --dry-run                    # how the bundle is signed; compiles nothing
 flui build android --release                # APK signed with [signing.android], no Gradle needed
 flui build web --release
 flui build desktop --example counter   # inside the FLUI checkout
