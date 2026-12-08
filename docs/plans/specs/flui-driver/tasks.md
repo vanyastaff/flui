@@ -42,8 +42,8 @@
 
 - **Names:** the methods, tiers and tools here are spelled as
   [ADR-0403](../../../adr/ADR-0403-a-protocol-method-is-named-for-its-subject-or-its-instrument.md)
-  decides them. The code keeps the names it had until the changes `docs/gaps.md` lists for that
-  record land, so a test or a type cited as evidence below is spelled as the code spells it.
+  decides them. The code spells the methods, the events and the tiers so since protocol 0.42; the
+  seven hand-written `flui mcp` tool names and the reads of its §6 are not built (`docs/gaps.md`).
 
 ## Execution rules
 
@@ -142,9 +142,9 @@ graph LR
   - `METHODS` has 40 methods, 13 of them `Core`. The rest of the design's table joins with the
     task that brings its types: the OS lanes (`os.*`, `os.perform_actions`, `os.screenshot`), baselines,
     recording and traces, layout, the other audits, reports, devices and exploration.
-  - Every tier but `core` is a `--caps` group. `session` was added for session control beyond
+  - Every tier but `core` is a `--caps` group. `control` holds session control beyond
     the core (attach, capabilities, window placement, frame and settle waits, the animation
-    clock). ADR-0403 §3 renames that tier `control`; R28a and the front-end list name it so.
+    clock; ADR-0403 §3); R28a and the front-end list name it so.
   - The table reaches consumers through `for_each_method!` with concrete types, so no serde or
     schemars bound sits in a signature (ADR-0089 §2).
   - The ADR-0095 endpoint in `flui-devtools` still answers `windows`, `read`, `act` and `motion`
@@ -1700,7 +1700,7 @@ graph LR
      them: the runtime, which owns the bound, or the service, which knows the role? (first
      read 5; second read 26)
   10. **The schema.** Whatever the record adds to a closed union of the wire (a handle kind, a
-      kind of held state) is a break (ADR-0342): it is weighed there, with ADR-0403's 0.35 if
+      kind of held state) is a break (ADR-0342): it is weighed there, with ADR-0403's 0.42 if
       it can be, or as a second break if not. (second read 17)
 - **Tracked from ADR-0403's last read.** Each is owed by the change that builds the part it
   names, and is not decided in ADR-0403:

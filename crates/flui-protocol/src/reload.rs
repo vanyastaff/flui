@@ -1,12 +1,12 @@
 //! What the tool that started the app does when a client asks it to reload (`app.reload`,
-//! ADR-0401), and what the app did with each build it loaded (the `reload` event, ADR-0393 §5).
+//! ADR-0401), and what the app did with each build it loaded (the `app.reloaded` event, ADR-0393 §5).
 //!
 //! `flui run` rebuilds the application and applies the build at a tier ADR-0393 names. A
 //! client reaches it at the run endpoint its session file names, not at the app's endpoint: the
 //! app cannot rebuild itself, and the call outlives the process a restart replaces. The answer
 //! is the [`ReloadReport`] the run writes for every reload, whatever started it (a save, a key,
 //! a call). The app tells the tool what its process did with a build as the development agent's
-//! `reload` event ([`ReloadEvent`](crate::events::ReloadEvent)): a [`CodeVersion`] and its
+//! `app.reloaded` event ([`ReloadEvent`](crate::events::ReloadEvent)): a [`CodeVersion`] and its
 //! [`ProcessOutcome`].
 
 use std::num::NonZeroU64;

@@ -336,7 +336,7 @@ impl PresentationState {
     }
     /// Answers every job an agent parked on this presentation when it closes before a frame
     /// could finish them: a reading an action owes is failed (the action ran), a wait is `gone`,
-    /// and every event stream ends after a last `window` event. The first panic of a delivery is
+    /// and every event stream ends after a last `window.closed` event. The first panic of a delivery is
     /// returned for the close to hold.
     #[must_use = "a delivery's panic is held by the close"]
     pub(crate) fn abandon_agent_jobs(&self) -> FirstPanic {

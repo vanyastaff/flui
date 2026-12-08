@@ -1323,7 +1323,7 @@ agent's alike, the agent's marked `injected`, on the presentation the input is r
 on the active one). `journal_and_route` notes the entries just before `route_platform_input`,
 after the input survived the lifecycle and press-commit drops, so held pointer input is journaled
 once, when it is taken, and a handler that panics does not keep its input out. Each entry takes
-the next sequence number, from 1, and is emitted as an `input` event at once. The journal keeps
+the next sequence number, from 1, and is emitted as an `input.entry_added` event at once. The journal keeps
 the last 4096 entries; `input.journal` reads the ones after `since` and counts in `dropped` those
 it no longer holds. Input that is not a step a driver plays (enter, leave, a revision, a device
 change, drag-and-drop, capabilities, an input method turning on or off) is routed without an
@@ -1370,7 +1370,7 @@ lines in both forms, so a recording that joins later begins each stream with the
 the live recordings want, so a form nobody wants is not made. Native lines share the
 recording's queue but take at most 768 of its places: past that a line is counted against its
 stream, and that stream's next line, or the recording's end, is preceded by a `gap` line, so a
-flooding backend never costs the input a row. The rows reach the connection as `record_native`
+flooding backend never costs the input a row. The rows reach the connection as `recording.native_line`
 events, counted apart as `native_lost_rows`.
 
 **Waits.** `wait.until`, `wait.settled` (`Condition::Settled`) and `wait.frames`
@@ -1441,23 +1441,24 @@ registry that knows it runs does not expose where its controller was made.
 **Events.** `AgentWindow::subscribe` (`UiCommand::AgentSubscribe`) registers a subscriber on the
 presentation (`agent_events`, an `EventHub`) and answers with an `EventStream`; dropping the
 stream ends the subscription (the hub sees that it holds the queue's last `Arc`). After each
-frame `drive_frame` ran, the presentation emits what the frame left: a `frame` event per frame
-presented or dropped since the last report, and a `semantics` event when the tree's revision
-changed. Closing emits a last `window { opened: false }` and ends every stream. Each emission
-also notes the event's kind on the waits parked on the window, which is what a `Condition::Event`
+frame `drive_frame` ran, the presentation emits what the frame left: a `window.frame` event per frame
+presented or dropped since the last report, and a `window.snapshot_changed` event when the tree's revision
+changed. Closing emits a last `window.closed` and ends every stream. Each emission
+also notes the event's name on the waits parked on the window, which is what a `Condition::Event`
 reads, so a wait and a subscription see one stream. A window with nothing to draw presents no
 frame and emits nothing. Each subscriber's queue holds 256 events: one that falls behind has the
-overflow counted, and the next event that fits is preceded by `gap { missed }`; a stream that
+overflow counted, and the next event that fits is preceded by `events.gap { missed }`; a stream that
 ends owing a gap queues it past the bound, so a stream never ends shorter than it says. A
 presentation admits 64 live subscriptions and refuses the next with `TooManySubscriptions`
 (`busy`, retry `soon`); a subscription with no filter is `invalid_argument`. Only events after
-the registration are delivered, never a replay. `input` comes from the input journal (above);
-`announcement` is accepted as a filter and not emitted yet (it comes from the announcement fan-out);
-`frame.time_us` is not filled yet. Pinned by `src/ui_runtime/tests/agent_events.rs`. `reload` is
+the registration are delivered, never a replay. `input.entry_added` comes from the input journal (above);
+`window.opened` and `window.announcement_added` are accepted as filters and not emitted yet (the
+second comes from the announcement fan-out);
+`time_us` of a `window.frame` is not filled yet. Pinned by `src/ui_runtime/tests/agent_events.rs`. `app.reloaded` is
 no window's: a window's subscriber never selects it, and the agent service streams it from one
 bounded log of the application's events, which `Service::code_reloaded` feeds and each
-subscription that selects `reload` naming no window reads from where it subscribed, with a
-`gap { missed }` for what the log let go before it read it (`src/agent/process_events.rs`;
+subscription that selects `app.reloaded` naming no window reads from where it subscribed, with an
+`events.gap { missed }` for what the log let go before it read it (`src/agent/process_events.rs`;
 `tests/contracts/agent_service.rs`).
 
 **Inspect.** `inspect.widget_tree` and `inspect.render_tree` answer at the owner with the typed

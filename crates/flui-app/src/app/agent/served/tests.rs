@@ -983,12 +983,15 @@ fn events_stream_after_a_subscription_until_it_ends() {
         let button = client.button(&window);
         let subscribed = client.call(
             "events.subscribe",
-            json!({ "events": [{ "kind": "semantics" }] }),
+            json!({ "events": [{ "event": "window.snapshot_changed" }] }),
         );
         let subscription = subscribed["result"]["subscription"].clone();
         assert!(subscription.is_u64(), "{subscribed}");
         client.tap(&button);
-        client.next_event(|event| event["event"] == "semantics", "a semantics event");
+        client.next_event(
+            |event| event["event"] == "window.snapshot_changed",
+            "a window.snapshot_changed event",
+        );
 
         // A window opened after the subscription is streamed too.
         owner.ask(Command::OpenWindow);
@@ -1004,7 +1007,10 @@ fn events_stream_after_a_subscription_until_it_ends() {
         client.events.clear();
         client.tap(&button);
         client.next_event(
-            |event| event["event"] == "semantics" && event["params"]["window"] == second.as_str(),
+            |event| {
+                event["event"] == "window.snapshot_changed"
+                    && event["params"]["window"] == second.as_str()
+            },
             "a semantics event of the window opened later",
         );
 
@@ -1022,8 +1028,8 @@ fn events_stream_after_a_subscription_until_it_ends() {
 }
 
 /// What the loop did with a version of the code reaches, over the endpoint, a client subscribed
-/// to `reload` as the `reload` event, naming no window; a subscription to a window's events, or
-/// to `reload` naming a window, receives none.
+/// to `app.reloaded`, naming no window; a subscription to a window's events, or
+/// to `app.reloaded` naming a window, receives none.
 fn a_reload_reaches_its_subscriber_and_no_other() {
     use flui_foundation::UiRuntimeId;
     use flui_foundation::generation::Generation;
@@ -1045,21 +1051,21 @@ fn a_reload_reaches_its_subscriber_and_no_other() {
             let mut other = Client::hello(&at);
             let answer = observer.call(
                 "events.subscribe",
-                json!({ "events": [{ "kind": "reload" }] }),
+                json!({ "events": [{ "event": "app.reloaded" }] }),
             );
             assert!(answer["result"]["subscription"].is_u64(), "{answer}");
             let answer = other.call(
                 "events.subscribe",
-                json!({ "events": [{ "kind": "window" }, { "kind": "reload", "window": "w1" }] }),
+                json!({ "events": [{ "event": "window.closed" }, { "event": "app.reloaded", "window": "w1" }] }),
             );
             assert!(answer["result"]["subscription"].is_u64(), "{answer}");
             subscribed.send(()).expect("the owner waits");
             told.recv().expect("the owner reports");
-            observer.next_event(|event| event["event"] == "reload", "a reload event");
+            observer.next_event(|event| event["event"] == "app.reloaded", "an app.reloaded event");
             assert_eq!(
                 observer.events,
                 [json!({
-                    "event": "reload",
+                    "event": "app.reloaded",
                     "params": {
                         "version": { "layout": 1, "revision": 2 },
                         "outcome": { "kind": "reassembled" }
@@ -1108,7 +1114,7 @@ fn a_window_too_busy_for_a_subscription_is_asked_again() {
     owner.drive(move |owner| {
         let mut client = Client::hello(&at);
         client.only_window();
-        let semantics = json!({ "events": [{ "kind": "semantics" }] });
+        let semantics = json!({ "events": [{ "event": "window.snapshot_changed" }] });
         let first = client.call("events.subscribe", semantics.clone());
         let first = first["result"]["subscription"].clone();
         for _ in 1..64 {
@@ -1127,7 +1133,7 @@ fn a_window_too_busy_for_a_subscription_is_asked_again() {
         }
         let frames = client.call(
             "events.subscribe",
-            json!({ "events": [{ "kind": "frame" }] }),
+            json!({ "events": [{ "event": "window.frame" }] }),
         );
         assert!(frames["result"]["subscription"].is_u64(), "{frames}");
 
@@ -1148,7 +1154,9 @@ fn a_window_too_busy_for_a_subscription_is_asked_again() {
         client.events.clear();
         client.tap(&button);
         client.next_event(
-            |event| event["event"] == "frame" && event["params"]["window"] == second.as_str(),
+            |event| {
+                event["event"] == "window.frame" && event["params"]["window"] == second.as_str()
+            },
             "a frame event of the window that was busy",
         );
     });

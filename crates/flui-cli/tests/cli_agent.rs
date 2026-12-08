@@ -58,7 +58,7 @@ fn main() {
                 "window.list" => {
                     // An event and a late answer to some earlier request come first: the
                     // client takes the line that answers its own id.
-                    writeln!(writer, r#"{{"event":"gap","params":{{"missed":1}}}}"#).unwrap();
+                    writeln!(writer, r#"{{"event": "events.gap","params":{{"missed":1}}}}"#).unwrap();
                     writeln!(writer, r#"{{"id":999,"result":{{"windows":[]}}}}"#).unwrap();
                     format!(r#"{{"id":{id},"result":{{"windows":["w1"]}}}}"#)
                 }

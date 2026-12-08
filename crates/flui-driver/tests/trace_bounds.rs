@@ -444,7 +444,7 @@ mod scripted {
 
     fn native_line(line: Value) -> Value {
         json!({
-            "event": "record_native",
+            "event": "recording.native_line",
             "params": { "recording": 1, "window": "w1", "stream": 0, "line": line },
         })
     }
@@ -490,7 +490,7 @@ mod scripted {
         // dropped, and which they were is not known.
         let overflow = move || -> Vec<Value> {
             (0..1024 + lost)
-                .map(|_| json!({ "event": "gap", "params": { "missed": 0 } }))
+                .map(|_| json!({ "event": "events.gap", "params": { "missed": 0 } }))
                 .collect()
         };
         let agent = ScriptedAgent::start_with(
@@ -504,7 +504,7 @@ mod scripted {
                     let lines = match listed {
                         3 | 5 => overflow(),
                         4 => vec![json!({
-                            "event": "record",
+                            "event": "recording.row",
                             "params": { "recording": 1, "window": "w1", "row": { "end": { "lost_rows": 0 } } },
                         })],
                         _ => Vec::new(),

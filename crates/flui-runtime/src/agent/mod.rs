@@ -24,7 +24,7 @@
 //! ← {"hello":{"protocol":"0.24","app":{…},"capabilities":{…}}}
 //! → {"id":7,"method":"element.locate","params":{…}}
 //! ← {"id":7,"result":{…}}  |  {"id":7,"error":{"code":…,"message":…,"retry":…}}
-//! ← {"event":"frame","params":{…}}   (after events.subscribe)
+//! ← {"event":"window.frame","params":{…}}   (after events.subscribe)
 //! ```
 //!
 //! A wrong token, a first line that is not a hello, or no hello within the handshake timeout
@@ -40,9 +40,9 @@
 //!
 //! Events of the conversation's subscriptions are written between answers, a bounded number at a
 //! time; a stream that is not read keeps its own events, and counts the ones it has no room for.
-//! A `reload` event is the application's, not a window's ([`Service::code_reloaded`]): the service
+//! An `app.reloaded` event is the application's, not a window's ([`Service::code_reloaded`]): the service
 //! keeps the latest in one bounded log, and a subscription that selects `reload` with no window
-//! reads each one pushed after it was made, with a `gap` for those the log let go before it read
+//! reads each one pushed after it was made, with an `events.gap` for those the log let go before it read
 //! them.
 //!
 //! What the service traces carries the method, window and element ids, error codes and timings,

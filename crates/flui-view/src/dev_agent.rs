@@ -234,7 +234,7 @@ fn owner_gone() -> ErrorObject {
 ///
 /// A subscription holds a bounded queue: when events outrun the reader, the ones that do not fit
 /// are counted and the next event that fits is preceded by a [`GapEvent`](flui_protocol::events::GapEvent)
-/// naming how many were missed. The stream ends with a `window` event saying the window closed.
+/// naming how many were missed. The stream ends with a `window.closed` event saying the window closed.
 ///
 /// Never wait on it on the owner thread, or inside a [`DevAgentHook`] method: the owner fills it
 /// at frame boundaries.
@@ -484,9 +484,10 @@ impl AgentWindow {
     /// another window selects nothing here. The answer is the stream once the owner has
     /// registered it; events emitted after that reach it.
     ///
-    /// The window emits `frame`, `input`, `semantics` and `window` events. `announcement` is
-    /// accepted as a filter but not emitted yet, so a stream that selects only it stays silent
-    /// until the window closes, and a wait on it runs to its timeout.
+    /// The window emits `window.frame`, `input.entry_added`, `window.snapshot_changed`,
+    /// `window.log_entry_added` and `window.closed` events. `window.announcement_added` and
+    /// `window.opened` are accepted as filters but not emitted yet, so a stream that selects only
+    /// one of them stays silent until the window closes, and a wait on one runs to its timeout.
     ///
     /// # Errors
     ///

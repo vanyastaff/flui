@@ -580,12 +580,12 @@ impl Tester {
     /// When the window cannot answer.
     #[track_caller]
     #[must_use]
-    pub fn semantics(&mut self) -> Tree {
-        self.try_semantics()
+    pub fn snapshot(&mut self) -> Tree {
+        self.try_snapshot()
             .unwrap_or_else(|error| panic!("{error}"))
     }
 
-    fn try_semantics(&mut self) -> Result<Tree, TestError> {
+    fn try_snapshot(&mut self) -> Result<Tree, TestError> {
         self.run_due_now();
         let call = self
             .window
@@ -600,7 +600,7 @@ impl Tester {
     /// When the window cannot answer.
     #[track_caller]
     #[must_use]
-    pub fn inspect_widgets(&mut self) -> InspectReading {
+    pub fn inspect_widget_tree(&mut self) -> InspectReading {
         self.run_due_now();
         let call = self
             .window
@@ -617,7 +617,7 @@ impl Tester {
     /// When the window cannot answer.
     #[track_caller]
     #[must_use]
-    pub fn inspect_render(&mut self) -> InspectReading {
+    pub fn inspect_render_tree(&mut self) -> InspectReading {
         self.run_due_now();
         let call = self
             .window
@@ -944,7 +944,7 @@ impl Tester {
     /// # Errors
     ///
     /// As [`Self::try_tap`].
-    pub fn try_enter_text(&mut self, locator: &Locator, text: &str) -> Result<(), TestError> {
+    pub fn try_type_text(&mut self, locator: &Locator, text: &str) -> Result<(), TestError> {
         self.try_tap(locator)?;
         self.inject(vec![InputSource::Text {
             text: text.to_owned(),
@@ -957,8 +957,8 @@ impl Tester {
     ///
     /// As [`Self::try_tap`] fails.
     #[track_caller]
-    pub fn enter_text(&mut self, locator: &Locator, text: &str) {
-        self.try_enter_text(locator, text)
+    pub fn type_text(&mut self, locator: &Locator, text: &str) {
+        self.try_type_text(locator, text)
             .unwrap_or_else(|error| panic!("{error}"));
     }
 
@@ -1480,7 +1480,7 @@ impl Tester {
         if locator.identifier.is_none() && scopes.is_empty() {
             return None;
         }
-        let tree = self.try_semantics().ok()?;
+        let tree = self.try_snapshot().ok()?;
         scopes.retain(|identifier| !carries_identifier(&tree.roots, identifier));
         let mut wanted = scopes;
         wanted.extend(locator.identifier.as_deref());
@@ -1588,7 +1588,7 @@ impl Tester {
 
     /// The window's outline, cut to its first lines, for a failure.
     fn shown(&mut self) -> String {
-        match self.try_semantics() {
+        match self.try_snapshot() {
             Ok(tree) => {
                 let full = outline(&tree.roots);
                 let mut lines: Vec<&str> = full.lines().take(SHOWN_LINES).collect();
@@ -1849,7 +1849,7 @@ fn render_of(node: &flui_protocol::inspect::InspectNode) -> flui_foundation::Ren
     match node.id.parse::<flui_foundation::inspect::Link>() {
         Ok(flui_foundation::inspect::Link::Render(id)) => id,
         _ => panic!(
-            "BUG: inspect.render names its nodes by render handle, not {:?}",
+            "BUG: inspect.render_tree names its nodes by render handle, not {:?}",
             node.id
         ),
     }

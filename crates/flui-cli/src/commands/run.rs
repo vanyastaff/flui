@@ -2283,7 +2283,7 @@ impl ReloadStrategy for AndroidSession {
 
 /// Whether `flui run` hears what the running app did with each image build (ADR-0393 §5).
 enum Outcomes {
-    /// The running app's `reload` events, from its start.
+    /// The running app's `app.reloaded` events, from its start.
     Watching(OutcomeWatch),
     /// No app runs yet, the run has no session, or the app's agent did not answer: its builds
     /// are taken as handed.

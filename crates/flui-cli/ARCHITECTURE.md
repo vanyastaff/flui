@@ -679,7 +679,7 @@ the contract crate `flui-protocol`: the launch variables and the shortest token
 - **Record.** `flui record` (`agent::record`) connects in the `observer` role
   (ADR-0288 §8), so it records beside the driver `flui mcp` is, and asks
   `recording.start` for the input layer (§11). The answer's header and every row
-  of the `record` events then go to the file as the input recording's JSON
+  of the `recording.row` events then go to the file as the input recording's JSON
   Lines, each line flushed as it is written, so a recording cut off keeps
   what arrived. The connection hands events to whoever waits on it
   (`Connection::next_event`, `request_seeing`); a request alone passes them
@@ -688,7 +688,7 @@ the contract crate `flui-protocol`: the launch variables and the shortest token
   the rows admitted before the stop and the `end` row arriving ahead of the
   answer. A recording whose `end` row never came fails the command. With
   `--native <dir>` it asks for the native layer too, and each stream's
-  `record_native` lines go to `flui_driver::trace::native::NativeFiles` (the writer a
+  `recording.native_line` lines go to `flui_driver::trace::native::NativeFiles` (the writer a
   driver's trace shares): the rows to a part file
   as they arrive, flushed line by line, and at the end `<n>.jsonl`, its header
   naming every device the rows read (a stream's header names none, its

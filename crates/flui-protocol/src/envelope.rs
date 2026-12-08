@@ -8,7 +8,7 @@
 //! ← {"id":7,"result":{…}}                                                   ServerLine::Answered
 //! ← {"id":7,"error":{"code":…,"message":…,"retry":…}}                       ServerLine::Failed
 //! ← {"error":{…}}                    a refusal that answers no request:     ServerLine::Failed
-//! ← {"event":"frame","params":{…}}                                          ServerLine::Event
+//! ← {"event": "window.frame","params":{…}}                                          ServerLine::Event
 //! ```
 //!
 //! The types are generic over the parameters and the result, so each side picks its own
@@ -138,7 +138,7 @@ pub enum ServerLine<R> {
         /// The protocol the app speaks on this connection, the app and what it can do.
         hello: Box<HelloReply>,
     },
-    /// An event a subscription selected: `{"event": "frame", "params": {…}}`.
+    /// An event a subscription selected: `{"event": "window.frame", "params": {…}}`.
     Event(Event),
     /// A request that failed, or a refusal that answers none: `{"id": …, "error": {…}}`.
     Failed {

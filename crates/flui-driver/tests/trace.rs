@@ -1165,20 +1165,20 @@ fn is_free_string(property: &serde_json::Value) -> bool {
     })
 }
 
-/// A `record_native` event line of stream 0 of recording 1.
+/// A `recording.native_line` event line of stream 0 of recording 1.
 #[cfg(any(unix, windows))]
 fn native_line(line: serde_json::Value) -> serde_json::Value {
     serde_json::json!({
-        "event": "record_native",
+        "event": "recording.native_line",
         "params": { "recording": 1, "window": "w1", "stream": 0, "line": line },
     })
 }
 
-/// A `record` event line of recording 1.
+/// A `recording.row` event line of recording 1.
 #[cfg(any(unix, windows))]
 fn input_row(row: serde_json::Value) -> serde_json::Value {
     serde_json::json!({
-        "event": "record",
+        "event": "recording.row",
         "params": { "recording": 1, "window": "w1", "row": row },
     })
 }
@@ -1223,7 +1223,7 @@ fn a_trace_holds_the_apps_native_recording_and_reads_it_back_without_the_core() 
                         native_line(json!({ "row": { "row": "click_settings" } })),
                         native_line(json!({ "gap": { "rows": 2 } })),
                         input_row(json!({ "deadline": { "window": 1, "t": 5, "member": 1 } })),
-                        json!({ "event": "gap", "params": { "missed": 3 } }),
+                        json!({ "event": "events.gap", "params": { "missed": 3 } }),
                     ],
                     then: AfterLines::Serve,
                 }
@@ -1317,7 +1317,7 @@ fn a_trace_holds_the_apps_native_recording_and_reads_it_back_without_the_core() 
         .expect("the event is in the trace too");
     assert_eq!(
         (event.name.as_str(), &event.params),
-        ("gap", &json!({ "missed": 3 }))
+        ("events.gap", &json!({ "missed": 3 }))
     );
     drop(driver);
     agent

@@ -103,7 +103,7 @@ pub struct Session {
     waiting: VecDeque<Admitted>,
     running: Option<Running>,
     subscriptions: Subscriptions,
-    /// Its recordings: their rows go out as `record` events, to this conversation only.
+    /// Its recordings: their rows go out as `recording.row` events, to this conversation only.
     recordings: Recordings,
     /// Its input leases: what it injected stays held until it releases it or goes.
     leases: Leases,

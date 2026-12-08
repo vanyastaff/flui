@@ -11,7 +11,7 @@
 //! came to, since the app holds a recording that ended by itself until it is named.
 //!
 //! A recording that holds the native layer is also sent each backend stream's lines as
-//! `record_native` events; the driver's [`NativeFiles`] writes them, one native recording per
+//! `recording.native_line` events; the driver's [`NativeFiles`] writes them, one native recording per
 //! stream.
 
 use std::io::{self, Write};

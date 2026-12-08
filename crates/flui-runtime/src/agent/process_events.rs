@@ -1,9 +1,9 @@
-//! The events of the application rather than of a window (the `reload` event, ADR-0393 §5): one
+//! The events of the application rather than of a window (the `app.reloaded` event, ADR-0393 §5): one
 //! bounded log the service keeps, read by every subscription that selects them through a cursor
 //! of its own.
 //!
 //! The log holds the last [`HELD`] events. A subscription reads from the event after the last one
-//! it took; one that fell behind past the log's start reads a `gap` counting the events it missed,
+//! it took; one that fell behind past the log's start reads an `events.gap` counting the events it missed,
 //! then the oldest one held, as a window's stream does. Locked only to push, or to clone one event
 //! out: nothing that is not this module's runs under the lock.
 
@@ -60,7 +60,7 @@ impl ProcessEvents {
         cursor.0 < self.inner.lock().end
     }
 
-    /// The next event at `cursor`, which moves past it: a `gap` first when the events it had not
+    /// The next event at `cursor`, which moves past it: an `events.gap` first when the events it had not
     /// read went out of the log; `None` when it read every event pushed.
     pub(super) fn next(&self, cursor: &mut Cursor) -> Option<Event> {
         let log = self.inner.lock();

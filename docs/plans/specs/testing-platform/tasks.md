@@ -7,8 +7,7 @@
 - **Имена:** методы и глаголы `Tester` здесь записаны так, как их решает
   [ADR-0403](../../../adr/ADR-0403-a-protocol-method-is-named-for-its-subject-or-its-instrument.md)
   (`element.scroll_until_visible`, `audit.accessibility`, `Tester::snapshot`, `type_text`); `settle`
-  и `wait_settled` остаются за ADR-0400. Код носит прежние имена, пока не сделаны изменения,
-  перечисленные для ADR-0403 в `docs/gaps.md`.
+  и `wait_settled` остаются за ADR-0400. Код носит эти имена с протокола 0.42.
 
 ## Правила исполнения
 
@@ -367,7 +366,7 @@
   (рисование, долгое нажатие с удержанием, перетаскивание), кроме теста
   `presentation_lifecycle_subscription_runs_through_the_facade` (закрытие окна).
   `tests/fixtures/acceptance_app/testing.rs` не перешёл: ему нужны перезапуск, управление окном,
-  `inspect_widgets` и ввод через метод ввода. `settle` и `freeze_at` у `Unobserved` ждут по
+  `inspect_widget_tree` и ввод через метод ввода. `settle` и `freeze_at` у `Unobserved` ждут по
   собственному списку причин хоста, как и его конец.
   Пилот на `flui-cupertino`: все 60 тестов крейта, которые монтировали харнесс виджетов,
   перешли. Последний, `each_item_is_one_node_its_click_reaches_on_tap`, ждал не чтения, а

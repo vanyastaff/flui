@@ -342,7 +342,7 @@ fn a_stopped_service_ends_its_page_conversations_without_the_driver_going() {
 
 /// A page journals its backend as a native host does (ADR-0390): its hello lists the `native`
 /// layer, and a recording of the input and native layers carries each stream's lines to the
-/// script as `record_native` events, the stream's header naming the `web` backend and its setup
+/// script as `recording.native_line` events, the stream's header naming the `web` backend and its setup
 /// first, then each row as it is journaled.
 #[cfg(native_journal)]
 #[test]
@@ -380,12 +380,14 @@ fn a_page_conversation_carries_the_native_layer_of_a_recording() {
     assert_eq!(started["result"]["recording"], 1, "{started}");
     let native_row = |kind: &'static str| {
         move |line: &Value| {
-            line["event"] == "record_native" && line["params"]["line"]["row"]["row"] == kind
+            line["event"] == "recording.native_line" && line["params"]["line"]["row"]["row"] == kind
         }
     };
     let header = connection.line_where(
         &mut host,
-        |line| line["event"] == "record_native" && line["params"]["line"]["header"].is_object(),
+        |line| {
+            line["event"] == "recording.native_line" && line["params"]["line"]["header"].is_object()
+        },
         "the stream's header",
     );
     assert_eq!(

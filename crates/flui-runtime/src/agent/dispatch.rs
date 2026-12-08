@@ -765,7 +765,7 @@ impl Starting {
 }
 
 /// One conversation's recordings, numbered from 1 in the order they started. Their rows go out
-/// as `record` events, to this conversation only; one that ended is held with what it came to
+/// as `recording.row` events, to this conversation only; one that ended is held with what it came to
 /// until `recording.stop` names it or the conversation ends.
 #[derive(Default)]
 pub(super) struct Recordings {
@@ -809,7 +809,7 @@ impl Recorded {
 
 /// What one drain of a conversation's recordings found.
 pub(super) struct DrainedRows {
-    /// The rows taken, as `record` events, oldest first per recording.
+    /// The rows taken, as `recording.row` events, oldest first per recording.
     pub(super) events: Vec<Event>,
     /// The drain stopped at its room with rows still queued.
     pub(super) held: bool,
@@ -862,7 +862,7 @@ impl Recordings {
     }
 
     /// Up to `room` rows the recordings hold now, taken in turn from each and oldest first per
-    /// recording, as `record` events. `waker` is registered with every recording still running.
+    /// recording, as `recording.row` events. `waker` is registered with every recording still running.
     pub(super) fn drain(&mut self, room: usize, waker: &Waker) -> DrainedRows {
         let mut drained = DrainedRows {
             events: Vec::new(),

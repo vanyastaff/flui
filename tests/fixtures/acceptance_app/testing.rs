@@ -224,7 +224,7 @@ impl AppRun {
     /// Whether a laid-out paragraph holds exactly `text`, for text that is
     /// drawn but is no element of its own, such as a field's error.
     pub fn lays_out(&mut self, text: &str) -> bool {
-        let reading = self.tester.inspect_render();
+        let reading = self.tester.inspect_render_tree();
         let mut found = false;
         walk(&reading.roots, &mut |node| {
             found |= node.kind == "RenderParagraph"
@@ -235,7 +235,7 @@ impl AppRun {
 
     /// How many widgets of the view type named `kind` are mounted.
     pub fn count_views(&mut self, kind: &str) -> usize {
-        let reading = self.tester.inspect_widgets();
+        let reading = self.tester.inspect_widget_tree();
         let mut count = 0;
         walk(&reading.roots, &mut |node| {
             if node.kind == kind {
@@ -424,7 +424,7 @@ impl AppRun {
     /// When the tree's focused node is not where the primary focus is: after
     /// every step the two name the same element.
     pub fn focused(&mut self) -> Option<String> {
-        let tree = self.tester.semantics();
+        let tree = self.tester.snapshot();
         let mut focused = None;
         walk_semantics(&tree.roots, &mut |node| {
             if node.focused && node.role != Role::Window {
@@ -476,7 +476,7 @@ impl AppRun {
     /// The notes list's scroll offset, as its viewport last laid it out: the
     /// list is the only scrolling view, and it must be showing.
     pub fn list_offset(&mut self) -> f64 {
-        let reading = self.tester.inspect_render();
+        let reading = self.tester.inspect_render_tree();
         let mut offsets = Vec::new();
         walk(&reading.roots, &mut |node| {
             if node.kind == "RenderViewport" {
@@ -509,7 +509,7 @@ impl AppRun {
 
     /// The Title field's render-object field `name`.
     fn editable(&mut self, name: &str) -> Option<InspectValue> {
-        let reading = self.tester.inspect_render();
+        let reading = self.tester.inspect_render_tree();
         let mut editables = Vec::new();
         walk(&reading.roots, &mut |node| {
             if node.kind == "RenderEditable" {

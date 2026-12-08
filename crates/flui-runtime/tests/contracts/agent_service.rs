@@ -453,7 +453,7 @@ fn a_subscription_streams_the_windows_events_as_it_publishes_them() {
     let subscribe = json!({
         "id": 1,
         "method": "events.subscribe",
-        "params": { "events": [{ "kind": "frame" }, { "kind": "semantics" }] },
+        "params": { "events": [{ "event": "window.frame" }, { "event": "window.snapshot_changed" }] },
     });
     session.receive(&line(&subscribe), now);
     session.poll(now, &waker);
@@ -478,7 +478,7 @@ fn a_subscription_streams_the_windows_events_as_it_publishes_them() {
     );
     session.poll(now, &waker);
     let events = transmitted(&mut session);
-    for kind in ["frame", "semantics"] {
+    for kind in ["window.frame", "window.snapshot_changed"] {
         assert!(
             events.iter().any(|event| event["event"] == kind),
             "a {kind} event follows the press's frame: {events:?}"
@@ -631,17 +631,19 @@ fn record(
     let started = exchange(session, host, now, waker);
     assert!(
         started.first().is_some_and(|line| line["id"] == 1)
-            && started[1..].iter().all(|line| line["event"] == "record"),
-        "the answer to record.start comes first, then its rows: {started:?}"
+            && started[1..]
+                .iter()
+                .all(|line| line["event"] == "recording.row"),
+        "the answer to recording.start comes first, then its rows: {started:?}"
     );
     started
 }
 
-/// The rows of the `record` events among `lines`, in order.
+/// The rows of the `recording.row` events among `lines`, in order.
 fn rows_of(lines: &[Value]) -> Vec<&Value> {
     lines
         .iter()
-        .filter(|line| line["event"] == "record")
+        .filter(|line| line["event"] == "recording.row")
         .map(|line| &line["params"]["row"])
         .collect()
 }
@@ -663,7 +665,7 @@ fn keys(rows: &[&Value]) -> usize {
         .count()
 }
 
-/// A recording's rows go to the connection that started it, as `record` events after the
+/// A recording's rows go to the connection that started it, as `recording.row` events after the
 /// answer that carries its header, until `recording.stop`: its `end` row goes out, then the answer
 /// says what it came to, and the runtime records nothing more for it.
 #[test]
@@ -710,7 +712,7 @@ fn a_recording_streams_the_runtimes_rows_to_its_connection_until_it_stops() {
     assert!(
         recorded
             .iter()
-            .all(|line| line["event"] == "record" && line["params"]["recording"] == 1),
+            .all(|line| line["event"] == "recording.row" && line["params"]["recording"] == 1),
         "{recorded:?}"
     );
     assert_eq!(
@@ -1006,11 +1008,11 @@ fn record_native(
     exchange(session, host, now, waker)
 }
 
-/// The `(stream, line)` of each `record_native` event among `lines`, in order.
+/// The `(stream, line)` of each `recording.native_line` event among `lines`, in order.
 fn native_of(lines: &[Value]) -> Vec<(u64, &Value)> {
     lines
         .iter()
-        .filter(|line| line["event"] == "record_native")
+        .filter(|line| line["event"] == "recording.native_line")
         .map(|line| {
             (
                 line["params"]["stream"].as_u64().expect("a stream number"),
@@ -1020,7 +1022,7 @@ fn native_of(lines: &[Value]) -> Vec<(u64, &Value)> {
         .collect()
 }
 
-/// A recording of the `native` layer is sent each stream's lines as `record_native` events in
+/// A recording of the `native` layer is sent each stream's lines as `recording.native_line` events in
 /// the form its privacy asks for. One that starts after a stream opened begins it with the
 /// stream's header and setup lines kept for it; a row the backend could not journal is a `gap`
 /// line of its stream before the next one, counted by `recording.stop`; nobody's form is made once
@@ -1509,7 +1511,7 @@ fn a_subscription_that_names_no_event_is_refused() {
     );
 }
 
-/// A `reload` event is the application's: it wakes every conversation, reaches each subscription
+/// An `app.reloaded` event is the application's: it wakes every conversation, reaches each subscription
 /// that selects `reload` naming no window, and only with the events pushed after the
 /// subscription was made. A subscription to another kind, or to `reload` naming a window, gets
 /// none.
@@ -1521,12 +1523,17 @@ fn a_reload_reaches_each_subscription_that_selects_it_after_it_subscribed() {
     let now = Instant::now();
     service.code_reloaded(reassembled(1));
     let (mut observer, _) = greeted_as(&service, now, &waker, Some("observer"));
-    subscribed(&mut observer, json!([{ "kind": "reload" }]), now, &waker);
+    subscribed(
+        &mut observer,
+        json!([{ "event": "app.reloaded" }]),
+        now,
+        &waker,
+    );
     let elsewhere_waker = CountingWaker::new().shared().waker();
     let mut elsewhere = greeted(&service, now, &elsewhere_waker);
     subscribed(
         &mut elsewhere,
-        json!([{ "kind": "frame" }, { "kind": "reload", "window": "w1" }]),
+        json!([{ "event": "window.frame" }, { "event": "app.reloaded", "window": "w1" }]),
         now,
         &elsewhere_waker,
     );
@@ -1544,7 +1551,7 @@ fn a_reload_reaches_each_subscription_that_selects_it_after_it_subscribed() {
     assert_eq!(
         transmitted(&mut observer),
         [json!({
-            "event": "reload",
+            "event": "app.reloaded",
             "params": {
                 "version": { "layout": 1, "revision": 2 },
                 "outcome": { "kind": "reassembled" }
@@ -1561,15 +1568,20 @@ fn a_reload_reaches_each_subscription_that_selects_it_after_it_subscribed() {
     );
 }
 
-/// A subscriber that does not read while more `reload` events are pushed than the service holds
-/// reads a `gap` counting the ones it lost, then the latest, in order, and none twice.
+/// A subscriber that does not read while more `app.reloaded` events are pushed than the service holds
+/// reads an `events.gap` counting the ones it lost, then the latest, in order, and none twice.
 #[test]
 fn a_reload_subscriber_that_falls_behind_reads_a_gap_then_the_latest() {
     let service = service(Limits::default(), None);
     let waker = CountingWaker::new().shared().waker();
     let now = Instant::now();
     let (mut observer, _) = greeted_as(&service, now, &waker, Some("observer"));
-    subscribed(&mut observer, json!([{ "kind": "reload" }]), now, &waker);
+    subscribed(
+        &mut observer,
+        json!([{ "event": "app.reloaded" }]),
+        now,
+        &waker,
+    );
     const PUSHED: u64 = 1000;
     for revision in 1..=PUSHED {
         service.code_reloaded(reassembled(revision));
@@ -1584,13 +1596,13 @@ fn a_reload_subscriber_that_falls_behind_reads_a_gap_then_the_latest() {
         lines.extend(sent);
     }
     let (gap, events) = lines.split_first().expect("the subscriber reads something");
-    assert_eq!(gap["event"], "gap", "{gap}");
+    assert_eq!(gap["event"], "events.gap", "{gap}");
     let missed = gap["params"]["missed"].as_u64().expect("a count");
     assert!(missed > 0, "the service holds a bounded number: {gap}");
     let revisions: Vec<u64> = events
         .iter()
         .map(|event| {
-            assert_eq!(event["event"], "reload", "{event}");
+            assert_eq!(event["event"], "app.reloaded", "{event}");
             event["params"]["version"]["revision"]
                 .as_u64()
                 .expect("a revision")

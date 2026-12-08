@@ -1477,7 +1477,7 @@ fn a_virtual_pointer_is_delivered_as_no_physical_device() {
     );
 }
 
-/// Each entry goes out to a subscriber as an `input` event as the journal takes it.
+/// Each entry goes out to a subscriber as an `input.entry_added` event as the journal takes it.
 #[test]
 fn each_journal_entry_goes_out_as_an_input_event() {
     let (mut host, _agent, window, _seen) = shown();

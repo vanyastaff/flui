@@ -174,7 +174,7 @@ fn a_connection_the_app_closed_between_calls_answers_gone_at_once() {
 /// A frame event numbered `frame`, a short line.
 fn frame_event(frame: u64) -> serde_json::Value {
     json!({
-        "event": "frame",
+        "event": "window.frame",
         "params": { "window": "w1", "frame": frame, "presented": true },
     })
 }
@@ -183,7 +183,7 @@ fn frame_event(frame: u64) -> serde_json::Value {
 /// buffers.
 fn padded_frame(frame: u64) -> serde_json::Value {
     json!({
-        "event": "frame",
+        "event": "window.frame",
         "params": { "window": "w1", "frame": frame, "presented": true, "padding": "x".repeat(16 << 10) },
     })
 }
@@ -329,7 +329,7 @@ fn lines_waiting_for_the_caller_still_reach_it_when_a_write_to_the_app_fails() {
 
 #[test]
 fn an_unfinished_last_line_is_named_when_the_app_closes() {
-    let unfinished = br#"{"event":"frame""#;
+    let unfinished = br#"{"event": "window.frame""#;
     let agent = ScriptedAgent::start(
         &[method::WindowList::NAME],
         Box::new(move |_, _| Reply::ResultThenBytes {

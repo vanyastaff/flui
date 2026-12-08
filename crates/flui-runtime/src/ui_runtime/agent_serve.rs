@@ -455,7 +455,7 @@ impl Serve for method::InputInject {
             .is_some_and(|via| via.require && via.prefer != InputPath::Synthetic)
         {
             return Answer::Now(Err(AgentError::InvalidArgument {
-                reason: "input.inject is synthetic input; another path is input.perform's",
+                reason: "input.inject is synthetic input; another path is input.perform_actions's",
             }));
         }
         let script = match agent_input::lower(&params.actions) {

@@ -39,14 +39,14 @@ const STOP_POLL: Duration = Duration::from_millis(500);
 enum Message {
     /// The subscription stands: every outcome reported from now on follows.
     Subscribed,
-    /// One `reload` event.
+    /// One `app.reloaded` event.
     Outcome(ReloadEvent),
     /// The watch ended: the app could not be reached or refused the subscription, or the
     /// conversation broke.
     Ended(String),
 }
 
-/// One app's `reload` events, from a thread that subscribed to them; see the module docs.
+/// One app's `app.reloaded` events, from a thread that subscribed to them; see the module docs.
 pub(crate) struct OutcomeWatch {
     messages: mpsc::Receiver<Message>,
     subscribed: bool,
@@ -139,7 +139,7 @@ enum Received {
     Outcome(ReloadEvent),
 }
 
-/// The watch's thread: connect, subscribe, then hand over each `reload` event until the watch is
+/// The watch's thread: connect, subscribe, then hand over each `app.reloaded` event until the watch is
 /// dropped or the conversation breaks.
 fn watch(credentials: &Credentials, sender: &mpsc::Sender<Message>, stop: &AtomicBool) {
     let ended = |why: String| {
@@ -168,7 +168,7 @@ fn watch(credentials: &Credentials, sender: &mpsc::Sender<Message>, stop: &Atomi
 }
 
 /// A connection to the app as an observer, so the driver's seat stays free, subscribed to its
-/// `reload` events.
+/// `app.reloaded` events.
 fn subscribe(credentials: &Credentials) -> Result<Connection, String> {
     let mut connection = Connection::connect(credentials, ClientRole::Observer, CONNECT_WAIT)?;
     let params = serde_json::json!({ "events": [EventFilter::new(EventName::AppReloaded)] });

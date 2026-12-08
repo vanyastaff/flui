@@ -5,9 +5,9 @@
 //! runtime hosts: its gesture decisions and preference revisions are the runtime's, and a replay
 //! needs them in order with the input. Its layers are the input recording (ADR-0215 §1) and,
 //! where the backend journals it, the native one (§4). [`Recording::header`] is the input
-//! recording's first line and each `record` event's row one line after it, so a driver writes a
+//! recording's first line and each `recording.row` event's row one line after it, so a driver writes a
 //! file a replay reads with no other call. Each native stream is a native recording of its own,
-//! sent as `record_native` events: its header first, then its rows. A recording ends with its
+//! sent as `recording.native_line` events: its header first, then its rows. A recording ends with its
 //! input `end` row: at `recording.stop`, when the window it was started on closes, or when its
 //! runtime goes. The connection that started it going ends it too, with no row sent.
 
@@ -78,7 +78,7 @@ impl RecordParams {
     }
 }
 
-/// A recording a connection started: its number, which `recording.stop` and its `record` events
+/// A recording a connection started: its number, which `recording.stop` and its `recording.row` events
 /// name, and its first line.
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -211,7 +211,7 @@ impl RecordEvent {
     }
 }
 
-/// `record_native`: one line of a native stream of a recording that holds the native layer,
+/// `recording.native_line`: one line of a native stream of a recording that holds the native layer,
 /// sent unasked to the connection that started it.
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]

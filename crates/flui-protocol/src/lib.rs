@@ -53,11 +53,11 @@
 //!   backend's pointer registry before translation (ADR-0215 §4), which the core writes and
 //!   a reader such as the driver reads without it;
 //! - [`record`]: `recording.start` and `recording.stop`, a driver's recording of a window's UI runtime
-//!   in the input recording's format, sent to it row by row as `record` events;
+//!   in the input recording's format, sent to it row by row as `recording.row` events;
 //! - [`reload`]: `app.reload`, which the tool that started the app serves at its own endpoint:
 //!   a rebuild applied at a [`ReloadTier`](reload::ReloadTier) and its [`ReloadReport`](reload::ReloadReport),
 //!   and the [`ProcessOutcome`](reload::ProcessOutcome) of each build the app loaded, which its
-//!   agent streams as the `reload` event;
+//!   agent streams as the `app.reloaded` event;
 //! - [`report`]: a run's one [`Report`](report::Report), its checks and their one verdict;
 //! - [`version`]: the [`PROTOCOL_VERSION`](version::PROTOCOL_VERSION) the schema is published under,
 //!   versioned apart from this crate, and the rule for changing it.

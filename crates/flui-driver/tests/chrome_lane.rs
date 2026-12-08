@@ -727,7 +727,7 @@ fn an_answer_is_matched_by_its_id_and_a_message_past_the_bound_ends_the_session(
 #[test]
 fn a_page_that_sends_more_lines_than_the_driver_reads_breaks_its_connection() {
     let flood: Vec<Value> = (0..=PAGE_ROOM)
-        .map(|frame| json!({ "event": "frame", "params": { "window": WINDOW, "frame": frame, "presented": true } }))
+        .map(|frame| json!({ "event": "window.frame", "params": { "window": WINDOW, "frame": frame, "presented": true } }))
         .collect();
     let mut first = true;
     let browser = ScriptedBrowser::start(
@@ -1271,7 +1271,7 @@ fn a_trace_of_a_page_session_holds_the_pages_native_layer() {
     let parsed = |text: &str| serde_json::from_str::<Value>(text).expect("a JSON line");
     let native = |stream: u64, line: &str| {
         json!({
-            "event": "record_native",
+            "event": "recording.native_line",
             "params": { "recording": 1, "window": WINDOW, "stream": stream, "line": parsed(line) },
         })
     };
@@ -1331,7 +1331,7 @@ fn a_trace_of_a_page_session_holds_the_pages_native_layer() {
             // every agent does (ADR-0288 §11).
             "recording.stop" => Reply::LinesThenResult {
                 lines: vec![json!({
-                    "event": "record",
+                    "event": "recording.row",
                     "params": { "recording": 1, "window": WINDOW, "row": { "end": { "lost_rows": 0 } } },
                 })],
                 result: json!({ "rows": 1, "lost_rows": 0, "native_lost_rows": 0, "complete": asked_native }),

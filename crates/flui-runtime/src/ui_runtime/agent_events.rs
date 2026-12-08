@@ -4,11 +4,11 @@
 //! window presented or skipped, an input it was delivered, a tree it published at a new
 //! revision, its close. Each subscriber has a bounded queue, so a reader that falls behind costs
 //! the window nothing but its own events: the ones that do not fit are counted, and the next
-//! event that fits is preceded by a `gap` saying how many were missed. The same events feed the
+//! event that fits is preceded by an `events.gap` saying how many were missed. The same events feed the
 //! waits parked on the window, so a wait on an event and a subscription to it see the same
 //! stream.
 //!
-//! An `input` event goes out as the window's input journal takes the entry (`agent_journal`).
+//! An `input.entry_added` event goes out as the window's input journal takes the entry (`agent_journal`).
 //! Announcement events are accepted as filters and not emitted yet: the announcement fan-out is
 //! what they come from.
 
@@ -40,7 +40,7 @@ const QUEUE_EVENTS: usize = 256;
 #[derive(Default)]
 struct QueueState {
     events: VecDeque<Event>,
-    /// Events that did not fit since the last `gap` was queued.
+    /// Events that did not fit since the last `events.gap` was queued.
     missed: u64,
     /// The window closed: nothing is queued after what is there.
     ended: bool,
@@ -215,7 +215,7 @@ impl EventSource for EventStream {
 struct Subscriber {
     filters: Vec<EventFilter>,
     queue: Arc<Queue>,
-    /// Keeps the window collecting semantics while a subscription to `semantics` events lives,
+    /// Keeps the window collecting semantics while a subscription to `window.snapshot_changed` events lives,
     /// whoever else holds an agent.
     _semantics: Option<SemanticsHandle>,
 }
@@ -234,9 +234,9 @@ impl Subscriber {
 #[derive(Default)]
 pub(crate) struct EventHub {
     subscribers: Vec<Subscriber>,
-    /// The last tree revision a `semantics` event named.
+    /// The last tree revision a `window.snapshot_changed` event named.
     revision: Option<flui_protocol::tree::TreeRevision>,
-    /// Frames presented and frames skipped that `frame` events already named.
+    /// Frames presented and frames skipped that `window.frame` events already named.
     frames: (u64, u64),
 }
 

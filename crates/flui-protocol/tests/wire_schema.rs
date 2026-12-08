@@ -311,7 +311,7 @@ const OPEN_UNIONS: &[(&str, &str, &str)] = &[
 const PUBLISHED_UNSEEN: &[(ProtocolVersion, &str)] = &[
     (
         ProtocolVersion::new(0, 7),
-        "the `announcement` event and its `EventName`",
+        "the `window.announcement_added` event and its `EventName`",
     ),
     (
         ProtocolVersion::new(0, 8),
