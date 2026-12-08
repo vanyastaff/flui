@@ -256,6 +256,10 @@ fn hit_test_matrix() {
             crate::hit_test_pipeline::a_subtree_walk_from_an_unreached_root_hits_nothing,
         ),
         (
+            "hit_test_pipeline::a_subtree_walk_from_under_a_hidden_follower_hits_nothing",
+            crate::hit_test_pipeline::a_subtree_walk_from_under_a_hidden_follower_hits_nothing,
+        ),
+        (
             "hit_test_pipeline::transform_child_hits_through_inverse_matrix",
             crate::hit_test_pipeline::transform_child_hits_through_inverse_matrix,
         ),

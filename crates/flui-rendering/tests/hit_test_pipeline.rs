@@ -232,6 +232,58 @@ pub(crate) fn a_subtree_walk_from_an_unreached_root_hits_nothing() {
     );
 }
 
+/// A root under a follower the last composite hid hits nothing from its own
+/// walk, as the window's walk finds nothing under it; a follower shown (its
+/// leader stands, or it shows when unlinked) is walked.
+pub(crate) fn a_subtree_walk_from_under_a_hidden_follower_hits_nothing() {
+    use flui_interaction::{events::PointerKind, pointer::HitTestResult};
+    use flui_objects::{RenderFollowerLayer, RenderRepaintBoundary};
+    use flui_rendering::testing::{box_node, tree};
+
+    for (shown, hit) in [(true, true), (false, false)] {
+        let link = flui_layer::LayerLink::new();
+        let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
+        let (root, registry) = tree::mount(
+            &mut owner,
+            box_node(RenderRepaintBoundary::new()).child(
+                box_node(RenderFlex::row()).child(
+                    box_node(RenderFollowerLayer::new(link).with_show_when_unlinked(shown))
+                        .label("follower")
+                        .child(
+                            box_node(RenderPadding::all(5.0))
+                                .child(box_node(RenderColoredBox::red(20.0, 20.0)).label("under")),
+                        ),
+                ),
+            ),
+        );
+        owner.set_root_id(Some(root));
+        owner.set_root_constraints(Some(flui_rendering::constraints::BoxConstraints::tight(
+            flui_foundation::geometry::Size::new(200.0, 200.0),
+        )));
+        SceneHost::new()
+            .run_frame(&mut owner)
+            .expect("frame")
+            .expect("the frame produces a patch");
+        let under = registry.get("under").expect("labelled");
+        let follower = registry.get("follower").expect("labelled");
+        let from = |root, x, y| {
+            let mut result = HitTestResult::new();
+            owner.hit_test_from(root, Offset::new(x, y), PointerKind::Mouse, &mut result);
+            result.path().len()
+        };
+        assert_eq!(
+            from(under, 10.0, 10.0) > 0,
+            hit,
+            "shown {shown}: a leaf under the follower"
+        );
+        assert_eq!(
+            from(follower, 10.0, 10.0) > 0,
+            hit,
+            "shown {shown}: the follower itself"
+        );
+    }
+}
+
 // ============================================================================
 // 2. Variadic children hit at RenderState offsets (no parent-side Vec)
 // ============================================================================
