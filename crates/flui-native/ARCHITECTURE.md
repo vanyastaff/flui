@@ -69,7 +69,7 @@ trait depends on `flui-platform` instead.
   the `WindowId` of every window it opens from a `flui_platform::WindowIdMint`
   in its own state (the Win32 `WindowSet`, the AppKit `MacOSWindows`, the X11
   `X11Windows`, the Wayland loop's table, the UIKit scene state,
-  the Android loop's `ActivityWindowIds`, the Web loop's state), never from an
+  the Android loop's `ActivityWindowIds`, `WebLoop::window_ids`), never from an
   HWND, an `NSWindow` address or an X id, which the OS reuses. The headless
   host's mint is one for the process (`HEADLESS_WINDOW_IDS`), since a test
   builds several headless platforms whose windows meet in one application
