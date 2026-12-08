@@ -165,12 +165,14 @@ pub(crate) fn metrics(content: Size<f64>, scale: BufferScale) -> Option<WindowMe
 /// The buffer side of a surface side of `logical` pixels at `per_120` over
 /// 120, as `wp_fractional_scale_v1` sizes it: the surface side the viewport
 /// is given ([`protocol_extent`]) times the numerator over 120, rounded half
-/// away from zero, in integers. `None` where that surface side is no pixel
+/// away from zero, in integers. `None` where the side is no size
 /// or the buffer side passes `i32`.
 fn fraction_extent(logical: f64, per_120: u32) -> Option<i32> {
-    let surface = u64::try_from(protocol_extent(logical))
-        .ok()
-        .filter(|&side| side >= 1)?;
+    if !(logical.is_finite() && logical > 0.0) {
+        return None;
+    }
+    // At least one pixel, as the destination is (`set_destination`).
+    let surface = u64::try_from(protocol_extent(logical).max(1)).ok()?;
     // A side below 2^31 times a numerator below 2^32 is below 2^63.
     i32::try_from((surface * u64::from(per_120) + 60) / 120).ok()
 }
@@ -493,6 +495,15 @@ mod tests {
                 179,
                 (1.0, 1.0),
                 Some((1, 1, 179.0 / 120.0)),
+            ),
+            (
+                // A side under half a pixel is a surface pixel, as its
+                // destination is: 3 buffer pixels at 360 / 120.
+                "a side under half a pixel is one surface pixel",
+                true,
+                360,
+                (0.4, 1.0),
+                Some((3, 3, 3.0)),
             ),
             (
                 "the widest content at the largest scale",
