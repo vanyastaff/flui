@@ -1291,7 +1291,8 @@ impl ListConfig {
     /// The same config, sticking the header of the section at the leading edge.
     #[must_use]
     pub fn sticky_rows(mut self, rows: impl Into<Rc<StickyRows>>) -> Self {
-        self.sticky_rows = Some(rows.into());
+        let rows: Rc<StickyRows> = rows.into();
+        self.sticky_rows = Some(rows);
         self
     }
 }

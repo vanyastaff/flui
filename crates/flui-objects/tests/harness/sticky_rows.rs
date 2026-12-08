@@ -218,7 +218,8 @@ fn painted(run: &FrameRun) -> Vec<Color> {
 /// Within its section the header of the first visible row is at the leading edge: at the top
 /// of the list, scrolled a little, scrolled past its own row, and scrolled so far that the band
 /// has left it, where it is laid out by the sticky rule, painted last and named as the index the
-/// list keeps outside its band. Inside the band it is kept by the band, so none is named.
+/// list keeps outside its band. Inside the band it is kept by the band, so none is named. At
+/// every offset it is drawn once: the band step does not show the header the sticky step shows.
 pub(super) fn harness_sticky_row_stays_at_the_leading_edge_within_its_section() {
     let axis = AxisDirection::TopToBottom;
     for list_kind in LISTS {
@@ -243,6 +244,14 @@ pub(super) fn harness_sticky_row_stays_at_the_leading_edge_within_its_section() 
                 painted(&run).last(),
                 Some(&Color::BLUE),
                 "{list_kind:?} at {pixels}: the header is painted last, over the rows"
+            );
+            assert_eq!(
+                painted(&run)
+                    .iter()
+                    .filter(|&&color| color == Color::BLUE)
+                    .count(),
+                1,
+                "{list_kind:?} at {pixels}: the header is drawn once, by the sticky step alone"
             );
         }
         assert_eq!(
@@ -496,6 +505,40 @@ pub(super) fn harness_sticky_row_sticks_below_a_pinned_sliver_before_the_list() 
             !painted(&run).contains(&Color::BLUE),
             "{list_kind:?}: header 0 is not stuck"
         );
+    }
+}
+
+/// A list the viewport has not reached at scroll 0, behind a sliver longer than the viewport,
+/// sticks no header: within the cache it obstructs nothing and paints no header, and past the
+/// cache it names no index to keep outside its band, so an unreached list builds no row.
+pub(super) fn harness_sticky_row_sticks_nothing_in_a_list_the_viewport_has_not_reached() {
+    let axis = AxisDirection::TopToBottom;
+    for list_kind in LISTS {
+        for (before, at) in [(MAIN + 100.0, "within the cache"), (10.0 * MAIN, "past it")] {
+            let run = mounted(
+                axis,
+                0.0,
+                [
+                    filler(axis, before),
+                    list(list_kind, axis, ROW, true, &[0, 1, 2]),
+                ],
+            );
+            assert_eq!(
+                run.sliver_geometry(run.id("list"))
+                    .max_scroll_obstruction_extent,
+                0.0,
+                "{list_kind:?} {at}: the list obstructs nothing"
+            );
+            assert!(
+                !painted(&run).contains(&Color::BLUE),
+                "{list_kind:?} {at}: no header is painted"
+            );
+            assert_eq!(
+                kept(&run, list_kind),
+                None,
+                "{list_kind:?} {at}: no index is kept outside the band"
+            );
+        }
     }
 }
 

@@ -498,11 +498,14 @@ impl BandExtents<'_> {
             Self::Authored(_) => takes_room(virtualizer, logical_i),
         }
     }
-    /// Settles the extent of the in-band item `logical_i`, laying out its
-    /// resident in `slot` when it has one. Returns whether it had one.
+    /// Settles the extent of the item `logical_i`, laying out its resident in
+    /// `slot` when it has one, and returns whether it had one. The walk calls
+    /// it from its two loops for an item in the band, and the sticky step of
+    /// `BandParts` for a stuck header the band left, so that header is stored
+    /// by the rule that stores a row of the band.
     #[expect(
         clippy::too_many_arguments,
-        reason = "each argument is a distinct borrow of the walk's state; the walk calls this from two loops"
+        reason = "each argument is a distinct borrow of the walk's state; the walk calls this from two loops and the sticky step for a header the band left"
     )]
     pub(super) fn settle(
         &self,

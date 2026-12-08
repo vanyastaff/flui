@@ -103,12 +103,15 @@ that pass when it replaces the resident's. The kept index comes from the last
 layout, which may have run before or after the data moved: the resident at it when
 the set forms stays kept wherever a key moves it, and the resident the reconcile
 places at it is kept too. A build outside the band is admitted only for the kept
-index. Pinned by
+index. Pinned in this crate by `the_kept_index_is_rebuilt_not_carried_over`,
+`the_kept_index_is_mounted_outside_the_band` and
+`the_band_eviction_spares_a_child_held_after_the_kept_set_formed`
+(`sparse_reconcile_containment_matrix`), and in `flui-widgets` by
 `a_stuck_header_outside_the_band_rebuilds_when_its_data_changes`,
 `a_stuck_header_whose_view_type_changes_is_replaced_in_one_pass`,
 `a_stuck_header_keeps_its_state_when_a_row_is_inserted_above_it`,
 `a_sticky_header_that_is_no_longer_current_is_released` and
-`a_hold_taken_in_an_update_keeps_a_row_the_band_leaves` in `flui-widgets`.
+`a_hold_taken_in_an_update_keeps_a_row_the_band_leaves`.
 
 ### Missing inherited providers remain ancestry dependencies
 

@@ -16966,6 +16966,10 @@ fn family_sticky_rows() {
                 sticky_rows::harness_sticky_row_sticks_below_a_pinned_sliver_before_the_list,
             ),
             (
+                "sticky_row_sticks_nothing_in_a_list_the_viewport_has_not_reached",
+                sticky_rows::harness_sticky_row_sticks_nothing_in_a_list_the_viewport_has_not_reached,
+            ),
+            (
                 "sticky_row_ignores_a_header_past_the_item_count",
                 sticky_rows::harness_sticky_row_ignores_a_header_past_the_item_count,
             ),

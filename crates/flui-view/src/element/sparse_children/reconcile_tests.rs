@@ -1,6 +1,8 @@
 //! The two-phase reconcile's bookkeeping, at the element tier: the
 //! scenarios the in-place remap could not survive (a shift of two keyed
-//! residents, a swap), plus the panic boundary.
+//! residents, a swap), the children kept outside the band (the render
+//! object's kept index, a hold taken after the kept set formed), plus the
+//! panic boundary.
 
 use std::rc::Rc;
 
@@ -361,6 +363,117 @@ fn a_panicking_builder_counts_as_present_for_that_index_only() {
     assert!(!item_exists(&*builder, 3), "past the end is absent");
 }
 
+/// Reconciles `fx`'s residents against `builder` with `[4, 8)` as the band
+/// and `kept_index` as the index the render object keeps outside it.
+fn reconcile_keeping(
+    fx: &mut Fixture,
+    kept_index: Option<usize>,
+    builder: &dyn Fn(usize) -> Option<BoxedView>,
+) {
+    let mut element_owner = fx.owner.element_owner_mut();
+    let kept = fx
+        .sparse
+        .kept_outside_band(kept_index, &fx.tree, &element_owner);
+    let _outcome = fx.sparse.reconcile(
+        ReconcileSource {
+            builder,
+            find_index_by_key: None,
+            item_count: 100,
+            retain_band: (4, 8),
+            kept: &kept,
+        },
+        fx.host,
+        &mut fx.tree,
+        &mut element_owner,
+        &fx.pipeline,
+    );
+}
+
+/// The keyless resident at the render object's kept index is reconciled
+/// like an in-band one, so its data reaches it; its keyless neighbour
+/// outside the band is carried over, unbuilt.
+fn the_kept_index_is_rebuilt_not_carried_over() {
+    let mut fx = fixture();
+    let plain = [0, 1].map(|index| ensure_at(&mut fx, index, &PlainBox.boxed()));
+    let built = Rc::new(std::cell::RefCell::new(Vec::<usize>::new()));
+    let builder = {
+        let built = Rc::clone(&built);
+        move |index: usize| -> Option<BoxedView> {
+            built.borrow_mut().push(index);
+            Some(BoxedView::new(PlainBox))
+        }
+    };
+    reconcile_keeping(&mut fx, Some(0), &builder);
+    assert_eq!(
+        *built.borrow(),
+        [0],
+        "the kept index is built, the carried-over neighbour is not"
+    );
+    assert_eq!(fx.sparse.get(0), Some(plain[0]), "updated in place");
+}
+
+/// A view of another type at the kept index replaces its resident in the
+/// pass that built it, though the index lies outside the band: the eviction
+/// spares the kept index, so the view is mounted as an in-band one is.
+fn the_kept_index_is_mounted_outside_the_band() {
+    let mut fx = fixture();
+    let old = ensure_at(&mut fx, 0, &PlainBox.boxed());
+    let builder = |index: usize| -> Option<BoxedView> {
+        Some(BoxedView::new(KeyedBox::new(
+            u32::try_from(index).expect("BUG: a test index fits in u32"),
+        )))
+    };
+    reconcile_keeping(&mut fx, Some(0), &builder);
+    let new = fx
+        .sparse
+        .get(0)
+        .expect("the kept index holds the view built for it");
+    assert_ne!(new, old, "the resident of the old type is replaced");
+    assert_eq!(view_type_of(&fx, new), std::any::TypeId::of::<KeyedBox>());
+}
+
+/// A fixture whose host is a lazy list, so a keep-alive hold on one of
+/// its children resolves to that child.
+fn sparse_host_fixture() -> Fixture {
+    let pipeline = PipelineCell::new(PipelineOwner::new(
+        flui_rendering::TextContextHandle::standalone(),
+    ));
+    let mut owner = BuildOwner::new();
+    let mut tree = ElementTree::new();
+    let list = crate::element::SliverList::new(0usize, 10.0, Rc::new(|_| None));
+    let host = tree.mount_root_with_pipeline_owner(
+        &list.boxed(),
+        Some(pipeline.clone()),
+        &mut owner.element_owner_mut(),
+    );
+    Fixture {
+        tree,
+        owner,
+        pipeline,
+        host,
+        sparse: SparseChildren::new(),
+    }
+}
+
+/// A hold taken after the kept set formed, as a `did_update_view` in the
+/// reconcile takes one, keeps its child through the band eviction: the
+/// eviction resolves the holds itself. The unheld child beside it goes.
+fn the_band_eviction_spares_a_child_held_after_the_kept_set_formed() {
+    let mut fx = sparse_host_fixture();
+    let held = ensure_at(&mut fx, 0, &PlainBox.boxed());
+    ensure_at(&mut fx, 1, &PlainBox.boxed());
+    let handle = fx.owner.keep_alive.handle(held);
+    let mut element_owner = fx.owner.element_owner_mut();
+    let kept = fx.sparse.kept_outside_band(None, &fx.tree, &element_owner);
+    let _lease = handle.hold();
+    let evicted = fx
+        .sparse
+        .retain_band(4, 8, &kept, &mut fx.tree, &mut element_owner);
+    assert!(evicted, "the unheld child outside the band is evicted");
+    assert_eq!(fx.sparse.get(0), Some(held), "the held child is kept");
+    assert_eq!(fx.sparse.get(1), None);
+}
+
 #[test]
 fn sparse_reconcile_containment_matrix() {
     crate::table_test::run_table(
@@ -377,6 +490,18 @@ fn sparse_reconcile_containment_matrix() {
             (
                 "a_panicking_builder_counts_as_present_for_that_index_only",
                 a_panicking_builder_counts_as_present_for_that_index_only as fn(),
+            ),
+            (
+                "the_kept_index_is_rebuilt_not_carried_over",
+                the_kept_index_is_rebuilt_not_carried_over as fn(),
+            ),
+            (
+                "the_kept_index_is_mounted_outside_the_band",
+                the_kept_index_is_mounted_outside_the_band as fn(),
+            ),
+            (
+                "the_band_eviction_spares_a_child_held_after_the_kept_set_formed",
+                the_band_eviction_spares_a_child_held_after_the_kept_set_formed as fn(),
             ),
         ],
     );

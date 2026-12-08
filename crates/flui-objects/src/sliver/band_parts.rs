@@ -46,7 +46,7 @@ pub(super) struct BandParts<'a> {
     /// neither slid nor shown by the band step.
     pub(super) placed: &'a [Placed],
     /// The list's sticky rows and the header this pass sticks
-    /// ([`StickyRows::stuck`]), resolved before the walk's children were placed.
+    /// ([`StickyRows::stuck`]), resolved after the walk, before the list's placement runs.
     pub(super) sticky: Option<(&'a StickyRows, usize)>,
 }
 

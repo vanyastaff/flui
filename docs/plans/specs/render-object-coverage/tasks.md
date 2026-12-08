@@ -1087,11 +1087,13 @@ The cheapest tasks are RC2, RC6, RC7 and RC33, then RC4 and RC34; RC5 and RC37 a
 - **What:** W20. `StickyRows`, `sliver/sticky_rows.rs`, the mode on `RenderSliverList` and
   `RenderSliverVariedExtentList`, `.sticky_rows(..)` on their widgets and on `ListView`.
   `LazyMultiBoxRender::kept_outside_band`. The lazy element's manager forms one kept set
-  per service pass, from the held children and that index, resolved to resident elements
-  before the reconcile, and its reconcile, its eviction and its build admission read it. The
-  function that builds a lazy sliver's pass in one order and commits once
-  (`sliver/band_parts.rs`) is built here with its band, pinned and sticky steps; the pinned
-  step leaves out the index the sticky rule takes.
+  per service pass before the reconcile, from the held children and that index, resolved to
+  resident elements; its reconcile and its build admission read it, and its eviction reads its
+  kept index and resolves the holds again after the reconcile. The function that builds a lazy
+  sliver's pass in one order and commits once (`sliver/band_parts.rs`) is built here with its
+  band, pinned and sticky steps: the pinned step leaves out the index the sticky rule takes, a
+  stuck header inside the band is laid out by the walk and only moved and shown by the sticky
+  step, and one outside the band is laid out by the sticky step.
 - **Owns:** `crates/flui-objects/src/sliver/sticky_rows.rs`, `band_parts.rs` (new),
   `sliver_list.rs`, `sliver_varied_extent_list.rs` (after RC8), `virtualized_band.rs`;
   `crates/flui-objects/tests/harness/sticky_rows.rs` (new);
@@ -3528,10 +3530,11 @@ Decisions the spec left open, taken here:
   whose view type changed), as it mounts one in the band; any other unclaimed view outside the
   band is dropped.
 - The stuck header is not one of ADR-0265's pinned children: a header that is both held and
-  stuck is shown by the sticky step alone and announced by no other. The pinned step leaving it
-  out is an economy, stated in `band_parts.rs`'s module documentation: the sticky step's layout
-  under the same constraints is answered from the pipeline's cache and its place and its showing
-  come last, so the pinned step's layout of it changes nothing a reader sees (the survivor below).
+  stuck is shown by the sticky step alone and announced by no other, as ADR-0265 §2 states. The
+  pinned step leaving it out is an economy, stated in `band_parts.rs`'s module documentation:
+  the sticky step's layout under the same constraints is answered from the pipeline's cache and
+  its place and its showing come last, so the pinned step's layout of it changes nothing a reader
+  sees (the survivor below).
 - Only a focusable `ListView::varied_extent` list reaches a row below its stuck header. The
   semantics scroll into view, the focus reveal scope and the measured list's reach count no
   sliver's own obstruction; `docs/gaps.md` records it ("A reveal inside a list lands a row behind
@@ -3543,7 +3546,8 @@ Decisions the spec left open, taken here:
 
 Tests: harness rows (`crates/flui-objects/tests/harness/sticky_rows.rs`, `family_sticky_rows`,
 each over the measured and the authored list):
-`harness_sticky_row_stays_at_the_leading_edge_within_its_section`,
+`harness_sticky_row_stays_at_the_leading_edge_within_its_section` (header 0 drawn once at each
+offset, inside the band and past it),
 `harness_sticky_row_is_pushed_off_by_the_next_header`,
 `harness_sticky_row_is_hit_before_the_row_it_covers`,
 `harness_sticky_row_reports_its_extent_as_obstruction` (the viewport's sum; none with the leading
@@ -3553,8 +3557,10 @@ without sticky rows, the authored list at a count above its eager limit),
 `harness_sticky_row_works_in_all_four_axis_directions`,
 `harness_sticky_row_sticks_below_a_pinned_sliver_before_the_list` (an overlap of 30 px: header 0
 sticks at its end, and header 100 sticks where the list's own offset would still stick header 0),
-`harness_sticky_row_ignores_a_header_past_the_item_count` (headers at 0, 100 and five times the
-count: header 100 sticks to the list's end, no panic),
+`harness_sticky_row_sticks_nothing_in_a_list_the_viewport_has_not_reached` (behind a filler 100
+px and 900 px longer than the viewport at scroll 0: no obstruction, no header drawn, no kept
+index), `harness_sticky_row_ignores_a_header_past_the_item_count` (headers at 0, 100 and five
+times the count: header 100 sticks to the list's end, no panic),
 `harness_the_list_without_sticky_rows_paints_and_hits_as_before`,
 `harness_a_stuck_header_that_is_also_pinned_is_shown_at_the_sticky_offset` (a counting child laid
 out once, at the sticky rule's offset, hit). Widget tests (`crates/flui-widgets/tests/sticky_rows.rs`
@@ -3576,21 +3582,30 @@ varied-extent list), `a_sticky_header_is_read_before_its_sections_rows`,
 is the kept index: the builder asked only near the window and for the header, and the elements
 those of the list without sticky rows mounted at that offset plus one row's). Unit tests in
 `sticky_rows.rs`: `try_new_refuses_an_index_that_is_not_above_the_one_before`,
-`a_row_belongs_to_the_last_header_at_or_before_it`. The gallery page of
-`SliverVariedExtentList` gains a story of sticky sections.
+`a_row_belongs_to_the_last_header_at_or_before_it`. Element tests in `flui-view`
+(`sparse_children/reconcile_tests.rs`, `sparse_reconcile_containment_matrix`), each passing a
+kept set that names something: `the_kept_index_is_rebuilt_not_carried_over` (the builder asked
+for the kept keyless resident and not its carried-over neighbour),
+`the_kept_index_is_mounted_outside_the_band` (a view of another type replaces the resident at
+the kept index outside the band), `the_band_eviction_spares_a_child_held_after_the_kept_set_formed`
+(a host that is a lazy list, a hold taken between the kept set and `retain_band`). The gallery
+page of `SliverVariedExtentList` gains a story of sticky sections.
 
 Checks:
 `cargo fmt --all`; `cargo clippy -p flui-objects -p flui-view -p flui-widgets -p
 flui-gallery --all-targets -- -D warnings`: clean. `cargo test -p flui-objects`: 18 unit, 66
-`render_object_harness` (1 ignored), 2 more and 20 doc tests passed. `cargo test -p flui-view`:
-40 unit, 1 `error_view_recovery`, 8 perf, 114 `main`, 16 more and 25 doc tests (53 ignored)
-passed. `cargo test -p flui-widgets`: 36 unit, 2 `image`, 1 `nested_scroll_ui`, 31 perf, 1
-routable, 374 `widgets_it`, 76 and 3 doc tests passed, the lazy-list and pinned-child modules
-unchanged. `cargo test -p flui-gallery`: 22 `gallery_it` passed,
-`every_catalog_export_is_shown_or_classified` and `every_page_opens_at_its_route_and_settles`
-among them. `tools/prose-check.sh` against the merge base prints nothing. Heli, nextest and
-cargo-gamma were not used in this session; `tools/preflight.sh --no-mutants` ran without the
-mutation run, so the mutations below were made by hand.
+`render_object_harness` (1 ignored; `family_sticky_rows` runs ten rows), 2 more and 20 doc
+tests passed. `cargo test -p flui-view`: 40 unit (`sparse_reconcile_containment_matrix` runs
+six rows), 1 `error_view_recovery`, 8 perf, 114 `main`, 16 more and 25 doc tests (53 ignored)
+passed. `cargo test -p flui-widgets`: 37 unit, 2 `image`, 1 `nested_scroll_ui`, 31 perf, 1
+routable, 388 `widgets_it`, 76 and 3 doc tests passed, after the merge of `main`. `cargo test -p
+flui-gallery`: 22 `gallery_it` passed, `every_catalog_export_is_shown_or_classified` and
+`every_page_opens_at_its_route_and_settles` among them. `tools/prose-check.sh` against the merge
+base prints nothing. Heli, nextest and cargo-gamma were not used in this session;
+`tools/preflight.sh --no-mutants`, over the branch and `--since fad2c7ce` (the merge of `main`
+over 57c057ea, which `--since 57c057ea` refuses), lists no removed name still named and no
+edited expectation; it ran without the mutation run, so the
+mutations below were made by hand.
 
 Mutations, made by hand. On the widget module: the kept index never passed to the manager,
 caught by five tests (far above, released, rebuild, keyed, read before); the measured list's
@@ -3609,7 +3624,17 @@ harness: the sticky step's settlement removed, caught by
 correction taken and dropped, and the authored list's `sticky_moves` not added, each caught by
 the obstruction row's offset assertion; the overlap left out of the leading edge, caught by the
 overlap row; the guard on a next header past the count removed, caught by the past-the-count row
-(the offset index asserts); the end test `>=` made `>`, caught by the obstruction row. The
+(the offset index asserts); the end test `>=` made `>`, caught by the obstruction row; the
+`remaining_paint_extent <= 0.0` clause of `StickyRows::stuck` removed, caught by
+`harness_sticky_row_sticks_nothing_in_a_list_the_viewport_has_not_reached` (the unreached list
+obstructs 20 px); the `placed.retain` that takes the stuck header out of the band step removed,
+in `sliver_list.rs` and in `sliver_varied_extent_list.rs` each, caught by the leading-edge row
+(header 0 drawn twice at scroll 0). On the element tests: the reconcile's carry-over not reading
+the kept set, caught by `the_kept_index_is_rebuilt_not_carried_over` and
+`the_kept_index_is_mounted_outside_the_band`; the reconcile mounting only in-band views, caught by
+`the_kept_index_is_mounted_outside_the_band`; `retain_band` reading the holds of the kept set
+instead of resolving them, caught by
+`the_band_eviction_spares_a_child_held_after_the_kept_set_formed`. The
 filter on the stuck header's index in `StickyRows::stuck` is equivalent: `header_of(first)` is at
 most `first`, below the count once the leading edge is inside the list. Survives: the pinned
 step's exclusion of the stuck index removed (`band_parts.rs`, the module documentation and the
@@ -3623,12 +3648,14 @@ Files outside the task's list: `crates/flui-objects/src/lib.rs` and `sliver/mod.
 `sliver/sliver_tree/mod.rs` (a comment naming what the focusable list reads),
 `crates/flui-objects/tests/render_object_harness.rs` (the family and the coverage table),
 `crates/flui-view/src/element/mod.rs` (the export), `sparse_children/reconcile_tests.rs` (the
-kept set its calls take), `crates/flui-widgets/src/scroll/list_focus.rs`, `scroll/mod.rs` and
-`lib.rs`, `crates/flui-widgets/tests/main.rs` and `sticky_rows.rs`, the gallery page and
+kept set its calls take, and the three element tests),
+`crates/flui-widgets/src/scroll/list_focus.rs`, `scroll/mod.rs` and `lib.rs`,
+`crates/flui-widgets/tests/main.rs` and `sticky_rows.rs`, the gallery page and
 `examples/gallery/coverage.toml` (`StickyRows`, `StickyRowsError` under `support`),
 `changelog.d/render-coverage-sticky-rows.md`, `docs/gaps.md` (the reveal entry, and the tree
-sliver entry's name of what the focusable list reads), and R20's obstruction bullet, acceptance
-list and pitfalls.
+sliver entry's name of what the focusable list reads), ADR-0265 (§2 and its confirmation name
+the stuck header as the sticky rule's, and a decision driver points there), and R20's bullets,
+acceptance list and pitfalls.
 
 ### RC13
 

@@ -1193,25 +1193,30 @@ observer: [design-beyond.md](design-beyond.md), W19.
   built while its section is in view, however far its own row has scrolled out of the band the
   list retains. It is not one of ADR-0265's pinned children, which are published and neither
   painted nor hit: the list keeps one index outside its band for it.
-- The lazy element has one set of children kept outside the band, the held ones and the
-  stuck header, and every check that spares or admits a child outside the band reads it. A
-  stuck header whose row content changes is rebuilt, and one whose index moves because a
-  keyed row was inserted above it keeps its element and its state.
-- One rule lays a stuck header out in a pass. A header that is both stuck and held (it has
-  focus) is laid out, placed and measured by the sticky rule alone.
+- The lazy element forms one set of children kept outside the band before its reconcile, the
+  held ones and the stuck header's index, which the reconcile and the build admission read. The
+  band eviction reads the stuck header's index from it and resolves the holds again, after the
+  reconcile, so a hold an update takes or releases counts. A stuck header whose row content
+  changes is rebuilt, and one whose index moves because a keyed row was inserted above it keeps
+  its element and its state.
+- One rule lays a stuck header out in a pass: inside the band the walk lays it out and measures
+  it, and the sticky step only places and shows it; outside the band the sticky step lays it out,
+  measures it, places and shows it, also when it is held (it has focus).
 - The list reports the stuck header's extent as its scroll obstruction. A focusable
   varied-extent list reveals a row below the header through
   `RenderSliverVariedExtentList::reveal_offset`; the other reveals do not yet
   ([gaps.md](../../../gaps.md#a-reveal-inside-a-list-lands-a-row-behind-its-stuck-header)).
 - Finding the header for an offset costs O(log n) in the number of headers.
 
-Acceptance: `harness_sticky_row_stays_at_the_leading_edge_within_its_section`,
+Acceptance: `harness_sticky_row_stays_at_the_leading_edge_within_its_section` (the header
+drawn once),
 `harness_sticky_row_is_pushed_off_by_the_next_header`,
 `harness_sticky_row_is_hit_before_the_row_it_covers`,
 `harness_sticky_row_reports_its_extent_as_obstruction` (the scroll-offset correction of a header
 first laid out past the band, and the leading edge at the list's end),
 `harness_sticky_row_works_in_all_four_axis_directions`,
 `harness_sticky_row_sticks_below_a_pinned_sliver_before_the_list`,
+`harness_sticky_row_sticks_nothing_in_a_list_the_viewport_has_not_reached`,
 `harness_sticky_row_ignores_a_header_past_the_item_count`,
 `harness_the_list_without_sticky_rows_paints_and_hits_as_before`,
 `harness_a_stuck_header_that_is_also_pinned_is_shown_at_the_sticky_offset` (a counting child;
@@ -1226,7 +1231,9 @@ scrolled to its end, on both lists), `changing_the_sticky_rows_sticks_the_new_he
 `a_hold_taken_in_an_update_keeps_a_row_the_band_leaves`,
 `revealing_a_row_stops_below_the_sticky_header`,
 `a_sticky_header_is_read_before_its_sections_rows`,
-`a_list_of_ten_thousand_sections_builds_only_its_window`.
+`a_list_of_ten_thousand_sections_builds_only_its_window`; element tests
+`the_kept_index_is_rebuilt_not_carried_over`, `the_kept_index_is_mounted_outside_the_band`,
+`the_band_eviction_spares_a_child_held_after_the_kept_set_formed`.
 
 Pitfalls elsewhere, checked in flutter/flutter's tracker for sticky rows (search results, titles
 read, threads not opened): pinned headers in a `SliverMainAxisGroup` overlapped with no push-off

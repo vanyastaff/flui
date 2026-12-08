@@ -207,7 +207,8 @@ impl ListView {
     /// [`ListView::new`] list's fixed-extent rows do not stick.
     #[must_use]
     pub fn sticky_rows(mut self, rows: impl Into<Rc<flui_objects::StickyRows>>) -> Self {
-        self.sticky_rows = Some(rows.into());
+        let rows: Rc<flui_objects::StickyRows> = rows.into();
+        self.sticky_rows = Some(rows);
         self
     }
 

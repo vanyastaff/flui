@@ -114,7 +114,8 @@ impl SliverVariedExtentList {
     /// left it, and its extent is the list's scroll obstruction. One level pins.
     #[must_use]
     pub fn sticky_rows(mut self, rows: impl Into<Rc<StickyRows>>) -> Self {
-        self.config.sticky_rows = Some(rows.into());
+        let rows: Rc<StickyRows> = rows.into();
+        self.config.sticky_rows = Some(rows);
         self
     }
 }
