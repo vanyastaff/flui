@@ -52,6 +52,11 @@ fn decode_error_then_recovery() {
     let lanes = ThreadLanes::new();
     let services = lanes.services();
     let source = ImageSource::network(URL, &http.handle());
+    assert_eq!(
+        (source.url(), source.asset_key(), source.path()),
+        (Some(URL), None, None),
+        "a network source answers only its URL"
+    );
     let registry = ImageCache::default();
     let malformed = block_on(registry.load(&source, &services));
     assert!(

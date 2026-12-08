@@ -187,14 +187,16 @@ pub use icon::{
     IconCommandBuf, IconData, IconDataError, IconPath, IconPathBuf, IconTheme, IconThemeData,
     IndefiniteEffect, PathEffect, RotateEffect, Speed, SymbolEffect,
 };
-#[cfg(feature = "asset-images")]
+#[cfg(feature = "images")]
 pub use image::AssetImage;
-#[cfg(feature = "asset-images")]
+#[cfg(feature = "images")]
 pub use image::NetworkImage;
 pub use image::{
-    DecodeJob, DirectImageProvider, FileImage, Image, ImageCacheKey, ImageProvider,
-    ImageProviderError, ImageServices, ImageState, MemoryImage, Texture,
+    DecodeJob, DirectImageProvider, Image, ImageCacheKey, ImageProvider, ImageProviderError,
+    ImageServices, ImageState, Texture,
 };
+#[cfg(feature = "images")]
+pub use image::{FileImage, MemoryImage};
 pub use interaction::{
     AbsorbPointer, Action, ActionOutcome, Actions, ActivateIntent, ActivateLinkIntent,
     ActivationPressIntent, Alternative, AlternativeKind, AnimatedCrossFade, AnimatedCrossFadeState,
@@ -304,6 +306,7 @@ pub use scroll::{
 };
 pub use scroll::{
     EAGER_EXTENT_LIMIT, ItemExtentDelegate, ItemExtentDimensions, SliverVariedExtentList,
+    StickyRows, StickyRowsError,
 };
 pub use scroll::{
     FloatingHeaderSnapConfiguration, FloatingHeaderSnapMode, HeaderFrame, HeaderFrameState,
@@ -429,8 +432,8 @@ pub mod prelude {
     };
     pub use flui_objects::{
         ClipOverlapBehavior, CrossAxisAlignment, FitAxes, HitShape, MainAxisAlignment,
-        MainAxisSize, OverflowBarAlignment, OverflowBoxFit, StackFit, TableColumnWidth,
-        VerticalDirection, WrapAlignment, WrapCrossAlignment,
+        MainAxisSize, OverflowBarAlignment, OverflowBoxFit, StackFit, TrackSize, VerticalDirection,
+        WrapAlignment, WrapCrossAlignment,
     };
     pub use flui_painting::paint::{Clip, ImageRepeat};
     pub use flui_painting::styling::{Color, TableBorder};

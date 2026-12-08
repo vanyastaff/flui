@@ -289,7 +289,7 @@ impl UiRuntime {
     #[cfg(any(test, feature = "testing"))]
     #[must_use]
     pub fn for_test_with_text_input(
-        platform_text_input: Option<Arc<dyn PlatformTextInput>>,
+        platform_text_input: Option<Rc<dyn PlatformTextInput>>,
     ) -> Self {
         Self::for_test_with_window(crate::presentation::test_platform_window(
             platform_text_input,

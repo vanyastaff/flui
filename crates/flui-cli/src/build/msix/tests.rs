@@ -1,18 +1,20 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
+#[cfg(unix)]
+use super::Signing;
 use super::identity::{Architecture, identity_name, package_version};
 use super::logo::{PNG_SIGNATURE, project_logo_dir, read_logos};
 use super::manifest::{Extensions, ManifestFacts, appx_manifest};
 use super::publisher::Publisher;
 use super::signing::{CERTIFICATE_PASSWORD_ENV, Signer, SigningKey, Thumbprint};
 use super::tools::{Packager, ToolSearch};
-use super::{
-    DeclaredPackage, Error, Identity, LAYOUT_MARKER, Logo, LogoSource, Plan, Signing, stage,
-};
+use super::{DeclaredPackage, Error, Identity, LAYOUT_MARKER, Logo, LogoSource, Plan, stage};
 use crate::build::app_version::AppVersionError;
 use crate::build::assets::PackagedAsset;
-use crate::build::error::{BuildError, BuildResult};
+use crate::build::error::BuildError;
+#[cfg(unix)]
+use crate::build::error::BuildResult;
 use crate::build::platform::Profile;
 use crate::config::{FluiConfig, Project};
 use crate::declarations::Declarations;
@@ -921,6 +923,7 @@ fn stand_in(dir: &Path, name: &str, body: &str) -> PathBuf {
 /// `run` again while its tool was found busy: a process forked by another
 /// test while a stand-in was being written holds it open for writing until
 /// it execs, so its first run may fail with `ETXTBSY`.
+#[cfg(unix)]
 fn retrying_busy<T>(mut run: impl FnMut() -> BuildResult<T>) -> BuildResult<T> {
     for _ in 0..5 {
         match run() {

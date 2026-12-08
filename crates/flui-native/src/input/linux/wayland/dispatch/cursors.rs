@@ -104,12 +104,12 @@ fn show_pointer_cursor(
     if pointer.locked || *cursor == Cursor::Hidden {
         pointer.pointer.set_cursor(serial, None, 0, 0);
         #[cfg(any(test, feature = "testing"))]
-        shared.shown.with(|shown| {
-            *shown = Some(ShownCursor {
+        {
+            *shared.shown.borrow_mut() = Some(ShownCursor {
                 name: "hidden".to_owned(),
                 scale: 0,
             });
-        });
+        }
         return;
     }
     let icon = match cursor {
@@ -120,12 +120,12 @@ fn show_pointer_cursor(
                     draw_image_cursor(shared, source, pointer, serial, image, scale)
             {
                 #[cfg(any(test, feature = "testing"))]
-                shared.shown.with(|shown| {
-                    *shown = Some(ShownCursor {
+                {
+                    *shared.shown.borrow_mut() = Some(ShownCursor {
                         name: "image".to_owned(),
                         scale: i32::try_from(drawn.get()).unwrap_or(i32::MAX),
                     });
-                });
+                }
                 #[cfg(not(any(test, feature = "testing")))]
                 let _ = drawn;
             }
@@ -139,23 +139,23 @@ fn show_pointer_cursor(
             if let Ok(shape_value) = wp_cursor_shape_device_v1::Shape::try_from(value) {
                 shape.set_shape(serial, shape_value);
                 #[cfg(any(test, feature = "testing"))]
-                shared.shown.with(|shown| {
-                    *shown = Some(ShownCursor {
+                {
+                    *shared.shown.borrow_mut() = Some(ShownCursor {
                         name: value.to_string(),
                         scale: 0,
                     });
-                });
+                }
             }
         }
         (_, _, Some(source)) => {
             if let Some(drawn) = draw_theme_cursor(shared, source, pointer, serial, icon, scale) {
                 #[cfg(any(test, feature = "testing"))]
-                shared.shown.with(|shown| {
-                    *shown = Some(ShownCursor {
+                {
+                    *shared.shown.borrow_mut() = Some(ShownCursor {
                         name: drawn.0.to_owned(),
                         scale: i32::try_from(drawn.1.get()).unwrap_or(i32::MAX),
                     });
-                });
+                }
                 #[cfg(not(any(test, feature = "testing")))]
                 let _ = drawn;
             }
@@ -239,38 +239,34 @@ fn draw_theme_cursor(
     scale: f64,
 ) -> Option<(&'static str, NonZeroU32)> {
     let scale = cursor::theme_scale(scale);
-    let drawn = shared
-        .themes
-        .with(|themes| {
-            let index = if let Some(index) = themes.iter().position(|(held, _)| *held == scale) {
-                index
-            } else {
-                let (name, size) = theme_setting();
-                let theme = CursorTheme::load_from_name(
-                    &source.connection,
-                    source.shm.clone(),
-                    &name,
-                    size.saturating_mul(scale.get()),
-                )
-                .ok()?;
-                themes.push((scale, theme));
-                themes.len() - 1
-            };
-            let theme = &mut themes[index].1;
-            cursor::theme_names(cursor).into_iter().find_map(|name| {
-                let image = &theme.get_cursor(name)?[0];
-                let (width, height) = image.dimensions();
-                let fit =
-                    cursor::CursorBuffer::fit(width, height, scale, source.viewporter.is_some());
-                let shown =
-                    theme_surface(source, pointer).show(source, image, (width, height), fit);
-                let (x, y) = image.hotspot();
-                let (x, y) = fit.surface_point(x, y);
-                pointer.pointer.set_cursor(serial, Some(&shown), x, y);
-                Some((name, fit.scale()))
-            })
+    let drawn = (|| {
+        let mut themes = shared.themes.borrow_mut();
+        let index = if let Some(index) = themes.iter().position(|(held, _)| *held == scale) {
+            index
+        } else {
+            let (name, size) = theme_setting();
+            let theme = CursorTheme::load_from_name(
+                &source.connection,
+                source.shm.clone(),
+                &name,
+                size.saturating_mul(scale.get()),
+            )
+            .ok()?;
+            themes.push((scale, theme));
+            themes.len() - 1
+        };
+        let theme = &mut themes[index].1;
+        cursor::theme_names(cursor).into_iter().find_map(|name| {
+            let image = &theme.get_cursor(name)?[0];
+            let (width, height) = image.dimensions();
+            let fit = cursor::CursorBuffer::fit(width, height, scale, source.viewporter.is_some());
+            let shown = theme_surface(source, pointer).show(source, image, (width, height), fit);
+            let (x, y) = image.hotspot();
+            let (x, y) = fit.surface_point(x, y);
+            pointer.pointer.set_cursor(serial, Some(&shown), x, y);
+            Some((name, fit.scale()))
         })
-        .flatten();
+    })();
     if drawn.is_none() {
         tracing::debug!(?cursor, "the cursor theme has no image of the cursor");
     }
@@ -291,12 +287,11 @@ fn draw_image_cursor(
     image: &CursorImage,
     scale: f64,
 ) -> Option<NonZeroU32> {
-    let buffer = shared
-        .image
-        .with(|held| {
-            if let Some(held) = held.as_ref().filter(|held| held.image == *image) {
-                return Some(held.buffer.clone());
-            }
+    let buffer = {
+        let mut held = shared.image.borrow_mut();
+        if let Some(held) = held.as_ref().filter(|held| held.image == *image) {
+            held.buffer.clone()
+        } else {
             let buffer = image_buffer(source, image)?;
             // Another surface may still show the buffer replaced: its storage
             // is never written again, so it keeps showing what it showed.
@@ -306,9 +301,9 @@ fn draw_image_cursor(
             }) {
                 replaced.buffer.destroy();
             }
-            Some(buffer)
-        })
-        .flatten()?;
+            buffer
+        }
+    };
     let (width, height) = (u32::from(image.width()), u32::from(image.height()));
     let fit = cursor::CursorBuffer::fit(
         width,

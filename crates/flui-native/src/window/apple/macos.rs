@@ -98,7 +98,6 @@ use crate::owner::apple::timed_frame::{ArmedTick, TimedFrame, TimedTick};
 
 use crate::{
     owner::OpenWindowError,
-    owner::slot::{OwnerCell, OwnerWeak},
     owner::window_delivery::{Retirement, WindowDelivery},
     window::state::{
         MODE_ANSWER_LIMIT, ReportedFacts, Sample, SampledGeometry, WindowStateCell, mode_of,
@@ -155,7 +154,7 @@ pub struct MacOSWindow {
     windows_map: WindowRegistry,
 
     /// Per-window callbacks (input, resize, close, ...)
-    delivery: Arc<WindowDelivery>,
+    delivery: Rc<WindowDelivery>,
 
     /// Set once `windowWillClose:` has fired for this window, and by the
     /// window's [`Drop`] before it releases the NSWindow. Shared with the
@@ -166,10 +165,10 @@ pub struct MacOSWindow {
     /// the window is meaningless to hand a GPU handle for, and only this flag
     /// (not a nil check) can tell the two apart.
     ///
-    /// Atomic because its holders cross threads: the surface target and the
-    /// text input are `Send + Sync` by their contracts (`SurfaceTarget`,
-    /// `TextInput`) and may be dropped or asked anywhere, though each reads
-    /// the flag only on the main thread.
+    /// Atomic because its holders cross threads or outlive the window: the
+    /// surface target (`SurfaceTarget`, `Send + Sync`) may be dropped or asked
+    /// anywhere, and [`ContentViewRef`] and [`MacOSTextInput`] read it on the
+    /// main thread after `windowWillClose:`.
     closed: Arc<AtomicBool>,
     loop_control: OnceCell<std::sync::Weak<crate::owner::apple::macos::LoopControl>>,
 
@@ -217,6 +216,23 @@ pub struct MacOSWindow {
 // Owner-local (ADR-0254 §5): the window's state is a `RefCell` because no
 // other thread can hold the window.
 static_assertions::assert_not_impl_any!(MacOSWindow: Send, Sync);
+
+/// A weak reference to a [`MacOSWindow`] that crosses threads and upgrades on
+/// the AppKit main thread alone (`NativeOwner`).
+pub(super) struct MainWeakWindow(crate::owner::apple::NativeOwner<std::rc::Weak<MacOSWindow>>);
+
+impl MainWeakWindow {
+    pub(super) fn new(window: &Rc<MacOSWindow>, main: MainThreadMarker) -> Self {
+        Self(crate::owner::apple::NativeOwner::new(
+            Rc::downgrade(window),
+            main,
+        ))
+    }
+
+    pub(super) fn upgrade(&self) -> Option<Rc<MacOSWindow>> {
+        MainThreadMarker::new().and_then(|main| self.0.get(main).upgrade())
+    }
+}
 
 /// Follows the snapshot's wait for a mode change to its end as a read of the
 /// window ends (`MacOSWindow::read_when_the_mode_wait_ends`), whether the
@@ -531,7 +547,7 @@ impl MacOSWindow {
         windows: &MacOSWindows,
         view_hooks: ViewHooks,
     ) -> Result<UnshownWindow, OpenWindowError> {
-        let delivery = Arc::new(delivery.into_inner());
+        let delivery = Rc::new(delivery.into_inner());
         let flui_platform::OpeningGeometry {
             content,
             constraints,
@@ -725,7 +741,7 @@ impl MacOSWindow {
 
         // Create content view for input events. `frame` is
         // objc2-foundation's `NSRect`, the type `create_content_view` takes.
-        let content_view = content_view::create(frame, Arc::downgrade(&delivery), view_hooks, main);
+        let content_view = content_view::create(frame, Rc::downgrade(&delivery), view_hooks, main);
 
         // What the features beside the window make their part of it from.
         let closed = Arc::new(AtomicBool::new(false));
@@ -773,7 +789,7 @@ impl MacOSWindow {
                 frame: options.frame,
                 system_controls: None,
             }),
-            windows_map: Arc::clone(&windows_map),
+            windows_map: Rc::clone(&windows_map),
             delivery,
             closed,
             loop_control: OnceCell::new(),
@@ -794,7 +810,7 @@ impl MacOSWindow {
         });
 
         let redraw = Arc::new(MacOSRedraw {
-            window: Arc::new(OwnerWeak::new(&window)),
+            window: Arc::new(MainWeakWindow::new(&window, main)),
             owner,
             owner_is_main,
             wake_pump: OnceLock::new(),
@@ -878,21 +894,24 @@ impl UnshownWindow {
         } = self;
         owner.notices.mark_stale_on_wake(window.state_cell());
         // What another thread raises for the window waits for an owner turn.
+        let turn = owner.loop_control.turn(owner.main);
         window
             .delivery
-            .resume_through_signal(&owner.loop_control.owner_signal);
+            .resume_through_signal(&owner.loop_control.owner_signal, &turn);
         window.install_loop_control(Arc::downgrade(&owner.loop_control));
-        window.install_wake_pump(Arc::downgrade(&owner.wake_pump));
+        window.install_wake_pump(owner.wake_pump.downgrade_ticks());
         window.bind_displays(Arc::clone(&owner.displays));
 
         // The map is the owner thread's, where the window is made.
         let tracked: Rc<dyn HostWindow> = Rc::clone(&window) as _;
-        let inserted = window.windows_map.insert(window.native_key(), tracked);
+        let inserted = window
+            .windows_map
+            .borrow_mut()
+            .insert(window.native_key(), tracked);
         assert!(
-            matches!(inserted, Ok(None)),
+            inserted.is_none(),
             "BUG: a new window's key is held by no open window (a window leaves the map before \
-             AppKit can reuse its address), and the window map, made on this thread, has an \
-             owner slot (none are left once owner slots are exhausted)"
+             AppKit can reuse its address)"
         );
 
         // The rectangle the window returns to is what it has now, placed as
@@ -1003,7 +1022,7 @@ impl MacOSWindow {
     /// or a lane turn later from inside a display pass
     /// ([`dispatch_redraw_request`]). `handle` is this window's weak handle,
     /// which the deferred turn finds it through.
-    fn redraw_on_owner(&self, handle: &Arc<OwnerWeak<Self>>) {
+    fn redraw_on_owner(&self, handle: &Arc<MainWeakWindow>) {
         dispatch_redraw_request(
             // The deferral runs a lane turn later, after this call has
             // returned, so it carries the window's weak handle rather than a
@@ -1039,11 +1058,7 @@ impl MacOSWindow {
 ///
 /// `hop` counts the turns this request has already taken; see the re-check
 /// below for why it exists and [`MAX_DEFER_HOPS`] for why it is bounded.
-fn defer_redraw(
-    owner: &'static dispatch2::DispatchQueue,
-    window: Arc<OwnerWeak<MacOSWindow>>,
-    hop: u8,
-) {
+fn defer_redraw(owner: &'static dispatch2::DispatchQueue, window: Arc<MainWeakWindow>, hop: u8) {
     exec_async_on_owner(owner, move || {
         // This turn is supposed to run after the pass has unwound, and that is
         // what a lane turn normally is: the run loop services the lane at its
@@ -1103,7 +1118,7 @@ fn defer_redraw(
 /// draw.
 fn schedule_timed_frame(
     owner: &'static dispatch2::DispatchQueue,
-    window: Arc<OwnerWeak<MacOSWindow>>,
+    window: Arc<MainWeakWindow>,
     tick: ArmedTick,
     delay: std::time::Duration,
 ) {
@@ -1140,7 +1155,7 @@ fn schedule_timed_frame(
 /// thread's alone.
 struct MacOSRedraw {
     /// The window, on its owner thread while it lives.
-    window: Arc<OwnerWeak<MacOSWindow>>,
+    window: Arc<MainWeakWindow>,
     /// The window's owner lane.
     owner: &'static dispatch2::DispatchQueue,
     /// Whether `owner` is the main queue.
@@ -1303,8 +1318,8 @@ impl crate::host_window::CoreHostWindow for MacOSWindow {
 impl crate::host_window::HostWindow for MacOSWindow {
     /// The window's NSAccessibility bridge — the capability the composition
     /// root's accessibility wire discovers.
-    fn accessibility(&self) -> Option<Arc<dyn flui_semantics::platform::PlatformAccessibility>> {
-        Some(Arc::clone(&self.facets.accessibility) as _)
+    fn accessibility(&self) -> Option<Rc<dyn flui_semantics::platform::PlatformAccessibility>> {
+        Some(Rc::clone(&self.facets.accessibility) as _)
     }
 
     fn capture_text_sizing(
@@ -1342,7 +1357,7 @@ pub struct MacOSWindows {
     /// Issues the id of every window the platform opens, on the main thread
     /// that built the platform, never one twice: AppKit reuses the address
     /// of a released `NSWindow`, so an address is never an id.
-    ids: OwnerCell<WindowIdMint>,
+    ids: RefCell<WindowIdMint>,
     /// Why the machine's display tells no window when its frames reached the
     /// screen, read once with the platform; `None` where it tells.
     presentation: Option<flui_platform::CapabilityAbsence>,
@@ -1354,7 +1369,7 @@ impl MacOSWindows {
     pub(crate) fn new(positions: WindowPositions<ContentViewRef>) -> Self {
         Self {
             positions,
-            ids: OwnerCell::new(),
+            ids: RefCell::new(WindowIdMint::new()),
             presentation: appkit_presentation(hypervisor_guest()),
         }
     }
@@ -1407,7 +1422,7 @@ impl host::Window<MacOSLoop> for MacOSWindow {
 
     fn open(
         owner: &MacOSLoop,
-        windows: &Arc<MacOSWindows>,
+        windows: &Rc<MacOSWindows>,
         options: WindowOptions,
         handler: Rc<dyn WindowHandler>,
     ) -> Result<Rc<dyn HostWindow>, OpenWindowError> {
@@ -1421,15 +1436,10 @@ impl host::Window<MacOSLoop> for MacOSWindow {
         // turned into a point of the desktop.
         let opening = options.geometry()?;
         let (at, returns_to) = desktop_placement(owner.displays.as_ref(), &options);
-        let Some(id) = windows.ids.with(|ids| ids.next()) else {
-            return Err(OpenWindowError::Backend {
-                message: "a macOS window opens on the main thread that built its platform"
-                    .to_owned(),
-            });
-        };
+        let id = windows.ids.borrow_mut().next()?;
         let window = MacOSWindow::try_new(
             owner.main,
-            id?,
+            id,
             Opening {
                 options,
                 geometry: opening,
@@ -1442,7 +1452,7 @@ impl host::Window<MacOSLoop> for MacOSWindow {
             owner
                 .wake_pump
                 .window_delivery(handler, crate::input::availability::macos()),
-            Arc::clone(&owner.windows),
+            Rc::clone(&owner.windows),
             windows,
             owner.view_hooks,
         )?;
@@ -1580,23 +1590,23 @@ impl PlatformWindow for MacOSWindow {
         flui_platform::WindowAt::Unknown
     }
 
-    fn haptics(&self) -> Option<Arc<dyn flui_platform::haptics::PlatformHaptics>> {
-        Some(Arc::clone(&self.facets.haptics))
+    fn haptics(&self) -> Option<Rc<dyn flui_platform::haptics::PlatformHaptics>> {
+        Some(Rc::clone(&self.facets.haptics))
     }
 
-    fn system_chrome(&self) -> Option<Arc<dyn flui_platform::PlatformSystemChrome>> {
-        Some(Arc::clone(&self.facets.chrome))
+    fn system_chrome(&self) -> Option<Rc<dyn flui_platform::PlatformSystemChrome>> {
+        Some(Rc::clone(&self.facets.chrome))
     }
 
     /// AppKit starts no OS drag session from this window yet; its input
     /// capabilities say so.
-    fn drag_source(&self) -> Option<Arc<dyn flui_platform::transfer::drag::PlatformDragSource>> {
+    fn drag_source(&self) -> Option<Rc<dyn flui_platform::transfer::drag::PlatformDragSource>> {
         None
     }
 
     /// None: the window's text position is a store host (`text_store_host`),
     /// which AppKit's input method pulls from; no capability is pushed to.
-    fn text_input(&self) -> Option<Arc<dyn flui_platform::PlatformTextInput>> {
+    fn text_input(&self) -> Option<Rc<dyn flui_platform::PlatformTextInput>> {
         self.facets
             .text
             .window_text_input()
@@ -2102,8 +2112,8 @@ impl Drop for MacOSWindow {
         // content view is still alive). A bridge failure must not skip the
         // native window's balancing release, and a view a bridge failed to
         // come off is kept rather than released (`take_apart`).
-        let a11y = Arc::clone(&self.facets.accessibility);
-        let text = Arc::clone(&self.facets.text);
+        let a11y = Rc::clone(&self.facets.accessibility);
+        let text = Rc::clone(&self.facets.text);
         // AppKit holds the delegate weakly: it is detached before the window
         // lets go of it, and released by the pool, since the drop may run
         // inside one of its methods (a handler that let the last wrapper go).

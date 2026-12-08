@@ -66,7 +66,7 @@ impl TextLinkRoute {
     /// The target a contact that lands on the link routes to.
     #[must_use]
     pub fn pointer_target(&self) -> PointerTarget {
-        self.pointer
+        self.pointer.clone()
     }
 
     /// The route assistive technology activates the link through.

@@ -1,7 +1,7 @@
 //! The haptics rows (ADR-0210): what a backend's actuator may report.
 
 use std::num::NonZeroU64;
-use std::sync::Arc;
+use std::rc::Rc;
 use std::time::Duration;
 
 use flui_platform::haptics::{
@@ -30,7 +30,7 @@ fn stale_device() -> DeviceId {
     DeviceId::new(NonZeroU64::new(0x00f1_0e57).expect("BUG: literal is nonzero"))
 }
 
-fn actuator<B: BackendUnderTest>(backend: &mut B) -> Result<Arc<dyn PlatformHaptics>, Outcome> {
+fn actuator<B: BackendUnderTest>(backend: &mut B) -> Result<Rc<dyn PlatformHaptics>, Outcome> {
     backend.haptics().ok_or(Ok(NO_ACTUATOR))
 }
 

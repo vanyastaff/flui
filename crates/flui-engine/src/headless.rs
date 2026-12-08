@@ -102,7 +102,7 @@ impl HeadlessRenderer {
     fn over(mut context: GpuContext) -> Self {
         // Every capture draws in one format, so its pipelines can be built
         // while the caller prepares the first tree.
-        context.warm_pipelines(CAPTURE_FORMAT);
+        context.warm_pipelines(CAPTURE_FORMAT, crate::pipelines::WarmupScope::FirstFrame);
         Self {
             capture: RefCell::new(Capture {
                 context,
@@ -1293,7 +1293,7 @@ mod warmup_readback_tests {
     use flui_layer::LayerTree;
 
     /// A headless renderer starts its capture format's pipelines on a worker
-    /// when it is made, and its first capture takes them (ADR-0305 §1).
+    /// when it is made, and its first capture takes them (ADR-0420 §2).
     ///
     /// Red-check: drop the `warm_pipelines` call from `HeadlessRenderer::over`
     /// and no warm-up is under way before the first capture.

@@ -11,7 +11,7 @@ use flui_objects::RenderTable;
 
 use crate::{Directionality, SizedBox};
 use flui_foundation::CreationSite;
-use flui_objects::TableColumnWidth;
+use flui_objects::TrackSize;
 use flui_painting::styling::{BoxDecoration, TableBorder};
 use flui_painting::typography::TextBaseline;
 use flui_rendering::parent_data::TableCellParentData;
@@ -234,8 +234,8 @@ pub struct Table {
     /// Built once with the table rather than per visit, so a rebuild costs
     /// no more cloning than the rows themselves already do.
     cells: Vec<BoxedView>,
-    column_widths: HashMap<usize, TableColumnWidth>,
-    default_column_width: TableColumnWidth,
+    column_widths: HashMap<usize, TrackSize>,
+    default_column_width: TrackSize,
     default_vertical_alignment: TableCellVerticalAlignment,
     text_baseline: Option<TextBaseline>,
     border: Option<TableBorder>,
@@ -256,7 +256,7 @@ impl Table {
             cells: identified_cells(&rows),
             rows,
             column_widths: HashMap::new(),
-            default_column_width: TableColumnWidth::Flex(1.0),
+            default_column_width: TrackSize::Flex(1.0),
             default_vertical_alignment: TableCellVerticalAlignment::Top,
             text_baseline: None,
             border: None,
@@ -267,19 +267,14 @@ impl Table {
     /// Builder: set per-column width overrides from `(column, width)` pairs; a
     /// column named twice keeps its last width.
     #[must_use]
-    pub fn column_widths(
-        mut self,
-        widths: impl IntoIterator<Item = (usize, TableColumnWidth)>,
-    ) -> Self {
-        self.column_widths = widths
-            .into_iter()
-            .collect::<HashMap<usize, TableColumnWidth>>();
+    pub fn column_widths(mut self, widths: impl IntoIterator<Item = (usize, TrackSize)>) -> Self {
+        self.column_widths = widths.into_iter().collect::<HashMap<usize, TrackSize>>();
         self
     }
 
     /// Builder: set the width used by columns with no explicit override.
     #[must_use]
-    pub fn default_column_width(mut self, width: TableColumnWidth) -> Self {
+    pub fn default_column_width(mut self, width: TrackSize) -> Self {
         self.default_column_width = width;
         self
     }

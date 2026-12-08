@@ -84,6 +84,7 @@ pub(crate) use hooks::{ActivityInput, ActivityPreferences, AndroidHost, HostDisp
 /// What the host's table fills for the loop.
 #[cfg(target_os = "android")]
 mod hooks {
+    use std::rc::Rc;
     use std::sync::{Arc, Weak};
 
     use android_activity::AndroidApp;
@@ -124,7 +125,7 @@ mod hooks {
 
         /// The clipboard of `app`'s Activity, made once per loop: the loop
         /// holds it and answers the table's clipboard position from it.
-        fn clipboard(app: &AndroidApp, api: AndroidApi) -> Arc<dyn crate::host::SharedClipboard>;
+        fn clipboard(app: &AndroidApp, api: AndroidApi) -> Rc<dyn crate::NativeClipboard>;
 
         /// The drag-and-drop transport of `view`, `FluiView`'s Rust side,
         /// made as the view starts: the view hands it the drag events its
@@ -143,7 +144,7 @@ mod hooks {
 
         /// The channel the system's memory calls take to the
         /// application.
-        fn notices(app: &Arc<AppDelivery>) -> Arc<dyn NoticeChannel>;
+        fn notices(app: &Rc<AppDelivery>) -> Rc<dyn NoticeChannel>;
 
         /// What each of the Activity's lifecycle callbacks means.
         fn activity() -> Box<dyn ActivityCallbacks>;

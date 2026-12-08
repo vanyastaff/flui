@@ -10,6 +10,7 @@
 //!
 //! [`WindowHandler`]: crate::WindowHandler
 
+use std::rc::Rc;
 use std::sync::Arc;
 
 use flui_foundation::geometry::Point;
@@ -134,6 +135,7 @@ impl PreferenceQueryError {
 /// # A window built from this crate alone
 ///
 /// ```
+/// use std::rc::Rc;
 /// use std::sync::Arc;
 ///
 /// use flui_foundation::geometry::Point;
@@ -208,16 +210,16 @@ impl PreferenceQueryError {
 ///     fn set_cursor(&self, _cursor: &Cursor) -> Result<(), CursorError> {
 ///         Err(Unsupported::new(UnsupportedReason::NotOnThisPlatform).into())
 ///     }
-///     fn text_input(&self) -> Option<Arc<dyn PlatformTextInput>> {
+///     fn text_input(&self) -> Option<Rc<dyn PlatformTextInput>> {
 ///         None
 ///     }
-///     fn haptics(&self) -> Option<Arc<dyn PlatformHaptics>> {
+///     fn haptics(&self) -> Option<Rc<dyn PlatformHaptics>> {
 ///         None
 ///     }
-///     fn system_chrome(&self) -> Option<Arc<dyn PlatformSystemChrome>> {
+///     fn system_chrome(&self) -> Option<Rc<dyn PlatformSystemChrome>> {
 ///         None
 ///     }
-///     fn drag_source(&self) -> Option<Arc<dyn flui_platform::transfer::drag::PlatformDragSource>> {
+///     fn drag_source(&self) -> Option<Rc<dyn flui_platform::transfer::drag::PlatformDragSource>> {
 ///         None
 ///     }
 ///     // It shares no desktop with other windows.
@@ -288,6 +290,7 @@ impl PreferenceQueryError {
 /// tries to supply one here does not compile:
 ///
 /// ```compile_fail,E0407
+/// use std::rc::Rc;
 /// use std::sync::Arc;
 ///
 /// use flui_foundation::geometry::Point;
@@ -332,16 +335,16 @@ impl PreferenceQueryError {
 ///     fn set_cursor(&self, _cursor: &Cursor) -> Result<(), CursorError> {
 ///         Err(Unsupported::new(UnsupportedReason::NotOnThisPlatform).into())
 ///     }
-///     fn text_input(&self) -> Option<Arc<dyn PlatformTextInput>> {
+///     fn text_input(&self) -> Option<Rc<dyn PlatformTextInput>> {
 ///         None
 ///     }
-///     fn haptics(&self) -> Option<Arc<dyn PlatformHaptics>> {
+///     fn haptics(&self) -> Option<Rc<dyn PlatformHaptics>> {
 ///         None
 ///     }
-///     fn system_chrome(&self) -> Option<Arc<dyn PlatformSystemChrome>> {
+///     fn system_chrome(&self) -> Option<Rc<dyn PlatformSystemChrome>> {
 ///         None
 ///     }
-///     fn drag_source(&self) -> Option<Arc<dyn flui_platform::transfer::drag::PlatformDragSource>> {
+///     fn drag_source(&self) -> Option<Rc<dyn flui_platform::transfer::drag::PlatformDragSource>> {
 ///         None
 ///     }
 ///     fn set_frame_rate_hint(&self, _hint: FrameRateHint) -> Result<(), Unsupported> {
@@ -491,7 +494,7 @@ pub trait PlatformWindow {
     /// TSF), which is how text input is taken there and not an absence, or
     /// that has no input method. Every implementation says which; there is
     /// no default (ADR-0151 §5).
-    fn text_input(&self) -> Option<Arc<dyn PlatformTextInput>>;
+    fn text_input(&self) -> Option<Rc<dyn PlatformTextInput>>;
 
     /// This window's haptic feedback capability (see [`PlatformHaptics`]'s
     /// module doc for why it is per window).
@@ -504,7 +507,7 @@ pub trait PlatformWindow {
     /// required core is reached through one (ADR-0151 §5), and `None` says
     /// the window has no haptics facet at all, as a window built outside the
     /// hosts may not. Every implementation says which; there is no default.
-    fn haptics(&self) -> Option<Arc<dyn PlatformHaptics>>;
+    fn haptics(&self) -> Option<Rc<dyn PlatformHaptics>>;
 
     /// This window's system-chrome capability (the system bars' overlay
     /// style). A window of a platform that draws no system bars over its
@@ -512,14 +515,14 @@ pub trait PlatformWindow {
     /// host hands one out; `None` says the window has no such facet at all
     /// (ADR-0151 §5), as a window built outside the hosts may not. Every
     /// implementation says which; there is no default.
-    fn system_chrome(&self) -> Option<Arc<dyn crate::PlatformSystemChrome>>;
+    fn system_chrome(&self) -> Option<Rc<dyn crate::PlatformSystemChrome>>;
 
     /// Get this window's OS drag source, if the backend can start OS drag
     /// sessions (ADR-0211). `None` for backends without one; their
     /// [`InputCapabilities::outgoing_drag`](crate::input::capabilities::InputCapabilities::outgoing_drag)
     /// says `Unavailable`, and a drag that needs the OS stays in-window.
     /// Every implementation says which; there is no default.
-    fn drag_source(&self) -> Option<Arc<dyn crate::transfer::drag::PlatformDragSource>>;
+    fn drag_source(&self) -> Option<Rc<dyn crate::transfer::drag::PlatformDragSource>>;
 
     /// Which window's content is topmost under `position`, given in this
     /// window's logical pixels and possibly outside it, honouring the stacking
@@ -592,6 +595,7 @@ pub trait PlatformWindow {
     /// its window unseen:
     ///
     /// ```compile_fail,E0046
+    /// use std::rc::Rc;
     /// use std::sync::Arc;
     ///
     /// use flui_platform::input::regions::InputRegion;
@@ -615,10 +619,10 @@ pub trait PlatformWindow {
     ///         command.against(&self.state().capabilities)?;
     ///         Ok(())
     ///     }
-    ///     fn text_input(&self) -> Option<Arc<dyn PlatformTextInput>> { None }
-    ///     fn haptics(&self) -> Option<Arc<dyn PlatformHaptics>> { None }
-    ///     fn system_chrome(&self) -> Option<Arc<dyn PlatformSystemChrome>> { None }
-    ///     fn drag_source(&self) -> Option<Arc<dyn drag::PlatformDragSource>> { None }
+    ///     fn text_input(&self) -> Option<Rc<dyn PlatformTextInput>> { None }
+    ///     fn haptics(&self) -> Option<Rc<dyn PlatformHaptics>> { None }
+    ///     fn system_chrome(&self) -> Option<Rc<dyn PlatformSystemChrome>> { None }
+    ///     fn drag_source(&self) -> Option<Rc<dyn drag::PlatformDragSource>> { None }
     ///     fn window_at(&self, _: flui_foundation::geometry::Point<f64>) -> WindowAt {
     ///         WindowAt::Unknown
     ///     }
@@ -677,23 +681,21 @@ pub trait PlatformWindow {
     fn set_frame_rate_hint(&self, hint: crate::FrameRateHint) -> Result<(), Unsupported>;
 
     /// Name this window to a desktop portal for one request: answer `answer`
-    /// with the [`PortalParent`](crate::capability::PortalParent) the request
+    /// with the [`PortalParent`](crate::PortalParent) the request
     /// passes as `parent_window` and holds until it ends (ADR-0365).
     ///
     /// An X11 window answers `x11:<XID>` at once. A Wayland window exports
     /// itself for the request (`xdg-foreign`) and answers `wayland:<handle>`
-    /// once the compositor named the export, which the answer's drop
+    /// once the compositor named the export, which the parent's drop
     /// releases, and the window's close releases with it whoever holds the
-    /// answer; a compositor with no exporter answers no window. Called on
-    /// the owner thread, through
-    /// [`WindowRef::portal_parent`](crate::capability::WindowRef::portal_parent),
-    /// only while the window is open.
+    /// parent; a compositor with no exporter answers no window. Called on
+    /// the owner thread, through the capability seam's
+    /// `WindowRef::portal_parent`, only while the window is open.
     ///
-    /// The default answers [`PortalParent::none`](crate::capability::PortalParent::none):
+    /// The default answers [`PortalParent::none`](crate::PortalParent::none):
     /// only a Linux desktop has portals, so a window of any other system has
     /// no name a portal takes.
-    fn portal_parent(&self, answer: crate::capability::Resolver<crate::capability::PortalParent>) {
-        // The owner retiring first leaves nothing waiting for the answer.
-        let _ = answer.resolve(crate::capability::PortalParent::none());
+    fn portal_parent(&self, answer: crate::PortalParentAnswer) {
+        answer.answer(crate::PortalParent::none());
     }
 }

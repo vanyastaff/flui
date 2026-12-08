@@ -5,7 +5,6 @@
 use std::cell::RefCell;
 use std::num::NonZeroU64;
 use std::rc::Rc;
-use std::sync::Arc;
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
@@ -34,7 +33,7 @@ const LINK: TransferActions = TransferActions::LINK;
 /// and what that window saw.
 struct Desktop {
     dnd: HeadlessDragAndDrop,
-    transfer: Arc<dyn DragTransport>,
+    transfer: Rc<dyn DragTransport>,
     window: Rc<dyn HostWindow>,
     seen: Rc<RefCell<Vec<DragDropEvent>>>,
     _owner: flui_native::OwnerPlatform,
@@ -60,7 +59,7 @@ fn desktop(accept: Option<TransferActions>) -> Desktop {
         .try_ready()
         .expect("ready");
     let seen = Rc::new(RefCell::new(Vec::new()));
-    let (target, answering) = (Rc::clone(&seen), Arc::clone(&transfer));
+    let (target, answering) = (Rc::clone(&seen), Rc::clone(&transfer));
     handler.react_to_input(move |input| {
         if let PlatformInput::DragDrop(event) = input {
             let hovered = match &event {

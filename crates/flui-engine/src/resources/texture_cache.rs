@@ -146,9 +146,12 @@ pub(crate) struct TextureCache {
 }
 
 impl TextureCache {
-    pub(crate) fn new(device: Arc<Device>, queue: Arc<Queue>) -> Self {
-        // Precompile the GPU mipmap downsampler at cache creation (outside any frame).
-        let mip_generator = Some(GpuMipmapGenerator::new(&device, IMAGE_TEXTURE_FORMAT));
+    pub(crate) fn new(
+        device: Arc<Device>,
+        queue: Arc<Queue>,
+        mip_generator: GpuMipmapGenerator,
+    ) -> Self {
+        let mip_generator = Some(mip_generator);
         Self {
             textures: FxHashMap::default(),
             cache_hits: 0,

@@ -9,15 +9,15 @@
 
 use std::collections::VecDeque;
 
+use flui_foundation::sync::CrossThreadMutex;
 use flui_protocol::events::{Event, GapEvent};
-use parking_lot::Mutex;
 
 /// The most events the log holds; the oldest goes when another is pushed past it.
 pub(super) const HELD: usize = 256;
 
 #[derive(Default)]
 pub(super) struct ProcessEvents {
-    inner: Mutex<Log>,
+    inner: CrossThreadMutex<Log>,
 }
 
 /// Events are numbered from 0 in the order they were pushed; `events` holds `first..end`.

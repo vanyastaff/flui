@@ -222,9 +222,11 @@ mod sealed {
 /// - **One handler per run**: what the platform tells and asks the
 ///   application goes to the [`AppHandler`] passed to [`run`](Self::run), and
 ///   what a window delivers to the handler it was opened with
-/// - **Interior mutability**: Implementations use Mutex/RwLock for thread-safe
-///   &self methods
-/// - **Type erasure**: Returns `Box<dyn Trait>` for flexibility
+/// - **Owner-local interior mutability**: Owner-thread state lives in `Rc`,
+///   `Cell` and `RefCell` (ADR-0327 §1); cross-thread work enters through
+///   [`PlatformProxy`](crate::PlatformProxy)
+/// - **Type erasure**: Returns `Rc<dyn Trait>` on the owner thread and
+///   `Arc<dyn Trait>` only for capabilities that cross threads
 ///
 /// # Sealed (ADR-0151 §5)
 ///
@@ -386,15 +388,15 @@ pub trait Platform: sealed::Sealed + 'static {
     fn primary_selection(&self) -> Option<std::rc::Rc<dyn crate::NativePrimarySelection>>;
 
     /// The drag-and-drop transport (ADR-0312 §4). Contract: returns clones
-    /// of ONE transport per platform instance — the transport owns
-    /// connection-like state (the offer table), which lives behind an `Arc`
+    /// of ONE transport per platform instance; the transport owns
+    /// connection-like state (the offer table), which lives behind an `Rc`
     /// the platform clones out, never reconstructed per call (two
     /// independently minted tables would split the id space and let
     /// cross-table ids pass each other's generation checks, ADR-0312 §2).
     /// Backends without a drag transport return
     /// [`flui_platform::transfer::data::NullDragTransport`] (inert,
-    /// honest — not fake success).
-    fn data_transfer(&self) -> Arc<dyn DragTransport>;
+    /// honest, not fake success).
+    fn data_transfer(&self) -> Rc<dyn DragTransport>;
 
     // ==================== App Activation ====================
 
@@ -509,7 +511,7 @@ pub trait Platform: sealed::Sealed + 'static {
 /// (`WindowsPlatform`, `HeadlessPlatform`, …) are this type over each table.
 pub struct HostPlatform<H: Host> {
     owner: Rc<H::Loop>,
-    window_shared: Arc<WindowShared<H>>,
+    window_shared: Rc<WindowShared<H>>,
     host: PhantomData<fn() -> H>,
     /// What the platform answers the application's reads of the system with,
     /// journalled while a native capture is installed (ADR-0215 §4).
@@ -531,9 +533,9 @@ impl<H: Host> HostPlatform<H> {
     /// holds what its own table names.
     pub(crate) fn from_parts(
         window_shared: impl FnOnce(WindowPositions<WindowRefOf<H>>) -> WindowShared<H>,
-        owner: impl FnOnce(&Arc<WindowShared<H>>) -> H::Loop,
+        owner: impl FnOnce(&Rc<WindowShared<H>>) -> H::Loop,
     ) -> Self {
-        let window_shared = Arc::new(window_shared(WindowPositions::of::<H>()));
+        let window_shared = Rc::new(window_shared(WindowPositions::of::<H>()));
         Self {
             owner: Rc::new(owner(&window_shared)),
             window_shared,
@@ -559,9 +561,9 @@ impl<H: Host> HostPlatform<H> {
     ))]
     pub(crate) fn try_from_parts<E>(
         window_shared: impl FnOnce(WindowPositions<WindowRefOf<H>>) -> WindowShared<H>,
-        owner: impl FnOnce(&Arc<WindowShared<H>>) -> Result<H::Loop, E>,
+        owner: impl FnOnce(&Rc<WindowShared<H>>) -> Result<H::Loop, E>,
     ) -> Result<Self, E> {
-        let window_shared = Arc::new(window_shared(WindowPositions::of::<H>()));
+        let window_shared = Rc::new(window_shared(WindowPositions::of::<H>()));
         Ok(Self {
             owner: Rc::new(owner(&window_shared)?),
             window_shared,
@@ -590,7 +592,7 @@ impl<H: Host> HostPlatform<H> {
     /// What the host's windows share, for what its window position offers
     /// beyond [`Platform`] (headless test controls).
     #[cfg(feature = "scripted")]
-    pub(crate) fn window_shared(&self) -> &Arc<WindowShared<H>> {
+    pub(crate) fn window_shared(&self) -> &Rc<WindowShared<H>> {
         &self.window_shared
     }
 
@@ -678,7 +680,7 @@ impl<H: Host> Platform for HostPlatform<H> {
         H::PrimarySelection::primary_selection(&self.owner)
     }
 
-    fn data_transfer(&self) -> Arc<dyn DragTransport> {
+    fn data_transfer(&self) -> Rc<dyn DragTransport> {
         H::Drag::data_transfer(&self.owner)
     }
 

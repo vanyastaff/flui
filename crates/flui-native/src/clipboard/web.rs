@@ -13,16 +13,11 @@
 //! page with no Clipboard API keeps every write for itself, answering
 //! [`ClipboardError::ApplicationOnly`].
 
-// The page has one thread, so the clipboard claims `Send`/`Sync` by hand: the
-// workspace lint `unsafe_code = "warn"` is opted out here, at the module
-// boundary, rather than for the whole crate (see `lib.rs`).
-#![expect(
-    unsafe_code,
-    reason = "the page has one thread, so the clipboard claims `Send`/`Sync` by hand"
-)]
+#![forbid(unsafe_code)]
 
+use std::cell::Cell;
+use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use flui_platform::{
     ClipboardError, ClipboardRead, ClipboardWrite, ClipboardWritten, Concealment, ExpiryClearing,
@@ -36,10 +31,14 @@ use crate::host::{ExpiredClear, ExpiredEntry, NativeClipboard, admit_text, host_
 pub struct WebClipboard {
     /// What this page holds: the answer to a read the browser refuses, and
     /// the clipboard where the Navigator Clipboard API is missing.
-    page: Arc<PageClipboard>,
+    page: Rc<PageClipboard>,
     /// Whether a concealed write has warned that it was an ordinary one.
-    degraded: AtomicBool,
+    degraded: Cell<bool>,
 }
+
+// Owner-local (ADR-0327 §1): the page has one thread, and the loop that holds
+// the clipboard and the tasks that wait for its promises stay on it.
+static_assertions::assert_not_impl_any!(WebClipboard: Send, Sync);
 
 impl std::fmt::Debug for WebClipboard {
     // Hand-written: the cached text may be private to the user.
@@ -48,17 +47,11 @@ impl std::fmt::Debug for WebClipboard {
     }
 }
 
-// SAFETY: the page has one thread (the module refuses `+atomics`), so the value
-// is never reached from another.
-unsafe impl Send for WebClipboard {}
-// SAFETY: one thread, as for `Send` above: no second thread can share it.
-unsafe impl Sync for WebClipboard {}
-
 impl WebClipboard {
     pub fn new() -> Self {
         Self {
-            page: Arc::default(),
-            degraded: AtomicBool::new(false),
+            page: Rc::default(),
+            degraded: Cell::new(false),
         }
     }
 }
@@ -84,7 +77,7 @@ fn system_clipboard(method: &str) -> Option<web_sys::Clipboard> {
 
 impl NativeClipboard for WebClipboard {
     fn read_text(&self, answer: Resolver<ClipboardRead>) {
-        let page = Arc::clone(&self.page);
+        let page = Rc::clone(&self.page);
         let Some(clipboard) = system_clipboard("readText") else {
             let text = page.refused_read(ClipboardError::Unavailable);
             // A retired owner has nobody left to answer.
@@ -138,7 +131,7 @@ impl NativeClipboard for WebClipboard {
             );
             return;
         };
-        let page = Arc::clone(&self.page);
+        let page = Rc::clone(&self.page);
         wasm_bindgen_futures::spawn_local(async move {
             let written = match JsFuture::from(promise).await {
                 Ok(_) => Ok(()),
@@ -178,8 +171,8 @@ impl NativeClipboard for WebClipboard {
 
 /// Warn, once per clipboard and in a debug build, that a concealed write was
 /// written as an ordinary one (ADR-0152 §6).
-fn degraded_once(degraded: &AtomicBool) {
-    if cfg!(debug_assertions) && !degraded.swap(true, Ordering::Relaxed) {
+fn degraded_once(degraded: &Cell<bool>) {
+    if cfg!(debug_assertions) && !degraded.replace(true) {
         tracing::warn!(
             "a concealed clipboard write is an ordinary one on the web: \
              the Clipboard API cannot keep it out of the clipboard's history"

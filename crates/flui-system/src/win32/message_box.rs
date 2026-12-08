@@ -233,7 +233,7 @@ fn end_box_window(window: HWND) -> BOOL {
 
 #[cfg(test)]
 mod tests {
-    use parking_lot::Mutex;
+    use flui_foundation::sync::CrossThreadMutex;
     use std::cell::RefCell;
     use std::rc::Rc;
     use std::sync::Arc;
@@ -362,14 +362,14 @@ mod tests {
     /// recording what it was shown with.
     struct AnsweringBox {
         button: MESSAGEBOX_RESULT,
-        shown: Mutex<Vec<Shown>>,
+        shown: CrossThreadMutex<Vec<Shown>>,
     }
 
     impl AnsweringBox {
         fn answering(button: MESSAGEBOX_RESULT) -> Arc<Self> {
             Arc::new(Self {
                 button,
-                shown: Mutex::new(Vec::new()),
+                shown: CrossThreadMutex::new(Vec::new()),
             })
         }
 

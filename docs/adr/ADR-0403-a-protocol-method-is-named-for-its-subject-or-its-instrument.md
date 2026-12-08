@@ -25,6 +25,9 @@
   exposed as `motion`, only (§3).
   [ADR-0241](ADR-0241-driver-trace-format.md)'s name `record.start` in its Consequences, only
   (§3).
+- **Superseded-by:** [ADR-0421](ADR-0421-a-windows-runtime-owns-every-hold-a-development-client-leaves.md)
+  for §3's core set and `app.launch`'s tier, §5's filter that selects nothing and §7's last
+  sentence only (ADR-0421 §12).
 - **Related:** [ADR-0080](ADR-0080-agent-protocol-desktop-contract.md) (the error object);
   [ADR-0215](ADR-0215-input-recording-and-backend-conformance.md) (the input recording, and
   which text a recording keeps); [ADR-0239](ADR-0239-every-debug-app-hosts-the-driver-agent.md)

@@ -26,15 +26,16 @@ mod cases {
     use std::time::{Duration, Instant};
 
     use flui_foundation::geometry::Size;
+    use flui_native::testing::portal::PortalParentRequest;
     use flui_native::testing::wayland::{
-        MAX_BUFFER_SCALE, PortalParentRequest, compositor_report, cursor_report, present, run_for,
+        MAX_BUFFER_SCALE, compositor_report, cursor_report, present, run_for,
     };
     use flui_native::testing::wayland_compositor::{
         Configure, HangUp, Heard, KEY_A, Offer, OutputOffer, ScriptedCompositor, Step,
         ToplevelState,
     };
     use flui_native::{HostWindow, Platform as _, WaylandPlatform};
-    use flui_platform::capability::PortalParent;
+    use flui_platform::PortalParent;
     use flui_platform::input::keyboard::{KeyPress, KeyState};
     use flui_platform::input::pointer::{PointerEvent, TouchpadSwipePhase};
     use flui_platform::{Availability, PlatformInput, WindowOptions};

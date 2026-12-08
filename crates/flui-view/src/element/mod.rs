@@ -87,7 +87,7 @@ pub use sliver_persistent_header::{
     SliverPersistentHeaderDelegate,
 };
 pub use sliver_tree::{SliverTree, SliverTreeConfig};
-pub use sliver_varied_extent_list::SliverVariedExtentList;
+pub use sliver_varied_extent_list::{SliverVariedExtentList, VariedExtentConfig};
 pub use stateful_render::StatefulRenderBehavior;
 pub use stream_builder::{BoxedResultStream, StreamBuilder, StreamBuilderState, StreamFactory};
 pub use unified::Element;

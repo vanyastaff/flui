@@ -15,7 +15,7 @@ use std::{any::Any, fmt, num::NonZeroU32};
 /// A window answers it through
 /// [`PlatformWindow::portal_parent`](crate::PlatformWindow::portal_parent),
 /// and a provider asks it through
-/// [`WindowRef::portal_parent`](super::WindowRef::portal_parent). `Send`: a
+/// the capability seam's `WindowRef::portal_parent`. `Send`: a
 /// request that ends on the portal's own thread drops it there.
 pub struct PortalParent {
     identifier: String,
@@ -81,6 +81,38 @@ impl fmt::Debug for PortalParent {
             .field("identifier", &self.identifier)
             .field("holds_export", &self.export.is_some())
             .finish()
+    }
+}
+
+/// One portal request's ask for the window's [`PortalParent`], which
+/// [`PlatformWindow::portal_parent`](crate::PlatformWindow::portal_parent)
+/// answers once: at once, or when the window system named the window.
+///
+/// Only the capability seam makes one, from the request's pending answer
+/// (`From<capability::Resolver<PortalParent>>`), so the window area names
+/// nothing of the seam and answering runs no code but the resolver's post to
+/// its owner. Dropped without an answer, the request hears that its provider
+/// gave none. `Send`: a Wayland window answers from the compositor's event,
+/// wherever its queue is read.
+#[must_use = "a request dropped unanswered hears that its provider gave none"]
+pub struct PortalParentAnswer(Box<dyn FnOnce(PortalParent) + Send>);
+
+impl PortalParentAnswer {
+    /// An answer that hands the parent to `deliver`; the seam's
+    /// `From<Resolver<PortalParent>>` is its one caller.
+    pub(crate) fn new(deliver: impl FnOnce(PortalParent) + Send + 'static) -> Self {
+        Self(Box::new(deliver))
+    }
+
+    /// Answer the request with `parent`, which it holds until it ends.
+    pub fn answer(self, parent: PortalParent) {
+        (self.0)(parent);
+    }
+}
+
+impl fmt::Debug for PortalParentAnswer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PortalParentAnswer").finish_non_exhaustive()
     }
 }
 

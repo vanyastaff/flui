@@ -311,9 +311,7 @@ impl GpuReplay {
             if active_key != Some(batch.pipeline_key) {
                 // `pipelines` and `device` are disjoint from the encoder/render_pass
                 // borrows — no borrow conflict.
-                let pipeline = pipelines
-                    .shape_cache_mut()
-                    .get_or_create(device, batch.pipeline_key);
+                let pipeline = pipelines.shape_pipeline(device, batch.pipeline_key);
                 render_pass.set_pipeline(pipeline);
                 active_key = Some(batch.pipeline_key);
             }

@@ -78,20 +78,7 @@ impl ImageProvider for NetworkImage {
             let url = self.url.to_string();
             return Box::pin(async move { Err(ImageProviderError::HttpUnavailable { url }) });
         };
-        let Some(cache) = services.image_cache() else {
-            let image = self.url.to_string();
-            return Box::pin(
-                async move { Err(ImageProviderError::ImageCacheUnavailable { image }) },
-            );
-        };
-        let load = cache.load(
-            &ImageSource::network(Arc::clone(&self.url), http),
-            &services.load_services(),
-        );
-        Box::pin(async move {
-            load.await
-                .map_err(|error| ImageProviderError::from_load_error(&error))
-        })
+        services.load(&ImageSource::network(Arc::clone(&self.url), http))
     }
 
     /// The cache's decoded image for this URL as `services`' client

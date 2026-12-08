@@ -268,24 +268,28 @@ pub(crate) mod ime {
         }
     }
 
-    /// The owner's half: the publications it made and the view's reports it
-    /// replayed. One per [`Mirror`], so per view, whichever window's field
-    /// the view edits: a publication of one window's field never compares
-    /// equal to another's, so an edit made for a field of a window that has
-    /// gone is dropped by the next window's focus. Owner thread only; every
-    /// method takes `&self` and holds no borrow while the store runs, since
-    /// the store is application code.
     #[derive(Debug, Default)]
-    pub struct Ledger {
+    struct LedgerState {
         publications: IdMint<NonZeroU64>,
         /// The last publication that replaced the view's text.
-        text_base: std::cell::Cell<Option<Publication>>,
+        text_base: Option<Publication>,
         /// The last report replayed or dropped.
-        seen: std::cell::Cell<Option<ReportId>>,
+        seen: Option<ReportId>,
         /// The composition the store holds as far as the owner has seen it:
         /// as it last published it, or as the last edit it replayed left it.
-        composition: std::cell::Cell<Option<Utf16Range>>,
+        composition: Option<Utf16Range>,
     }
+
+    /// The owner's half: the publications it made and the view's reports it
+    /// replayed. One per [`Mirror`], so per view (`Arc<JavaView>`), whichever
+    /// window's field the view edits: a publication of one window's field never
+    /// compares equal to another's, so an edit made for a field of a window
+    /// that has gone is dropped by the next window's focus. Reached on the
+    /// owner thread only, behind an uncontended `CrossThreadMutex` because
+    /// `JavaView` is `Send + Sync`; every method releases the lock before the
+    /// store runs, since the store is application code.
+    #[derive(Debug, Default)]
+    pub struct Ledger(flui_foundation::sync::CrossThreadMutex<LedgerState>);
 
     impl Ledger {
         /// The store as `session` reads it, published for `change`. A
@@ -304,24 +308,29 @@ pub(crate) mod ime {
             let text = document_text(session);
             let selection = session.selection();
             let composition = session.composition().map(|composition| composition.range);
-            let change = if change == Change::Selection && composition != self.composition.get() {
-                Change::Text
-            } else {
-                change
+            let (change, publication, seen) = {
+                let mut state = self.0.lock();
+                let change = if change == Change::Selection && composition != state.composition {
+                    Change::Text
+                } else {
+                    change
+                };
+                let publication = Publication(
+                    state
+                        .publications
+                        .next()
+                        .expect("BUG: a view publishes fewer than 2^64 snapshots"),
+                );
+                if change.replaces_text() {
+                    state.text_base = Some(publication);
+                }
+                state.composition = composition;
+                (change, publication, state.seen)
             };
-            let publication = Publication(
-                self.publications
-                    .next()
-                    .expect("BUG: a view publishes fewer than 2^64 snapshots"),
-            );
-            if change.replaces_text() {
-                self.text_base.set(Some(publication));
-            }
-            self.composition.set(composition);
             Snapshot {
                 publication,
                 change,
-                seen: self.seen.get(),
+                seen,
                 text,
                 selection,
                 composition,
@@ -333,13 +342,16 @@ pub(crate) mod ime {
         /// text came after the one it was made on. Edits arrive in the order
         /// the view reported them.
         pub fn replay(&self, edit: &ImeEdit, session: &mut dyn TextStoreEdit) -> Replayed {
-            self.seen.set(self.seen.get().max(Some(edit.report)));
-            if Some(edit.base) < self.text_base.get() {
-                return Replayed::Stale;
+            {
+                let mut state = self.0.lock();
+                state.seen = state.seen.max(Some(edit.report));
+                if Some(edit.base) < state.text_base {
+                    return Replayed::Stale;
+                }
             }
             match edit.replay(session) {
                 Ok(()) => {
-                    self.composition.set(edit.composition);
+                    self.0.lock().composition = edit.composition;
                     Replayed::Applied
                 }
                 Err(_) => Replayed::Refused,
@@ -883,7 +895,6 @@ mod input {
     use crate::owner::android::EditorState;
     use crate::owner::panic_boundary::contain_owner_callback;
     use crate::owner::signal::OwnerSignal;
-    use crate::owner::slot::OwnerSlot;
     use crate::text::host_queue::{HostQueue, MirrorHostOp};
     use crate::text::{TextInput, WindowTextInput};
     use crate::version::gate::Since;
@@ -919,72 +930,29 @@ mod input {
     /// `InputConnection.CURSOR_UPDATE_MONITOR`: send it whenever it changes.
     const CURSOR_UPDATE_MONITOR: i32 = 2;
 
-    /// The field of one window: what the input method edits while the window
-    /// is open, kept on the owner thread.
-    struct Field {
-        window: ActivityWindowId,
-        input: OwnerSlot<Rc<AndroidTextInput>>,
-    }
-
-    /// The fields of the windows the loop opened, by window identity.
-    #[derive(Default)]
-    struct Fields(parking_lot::Mutex<Vec<Field>>);
-
-    impl Fields {
-        /// The field of `window`, held for no lock: running it runs the
-        /// field's store, which is user code. `None` off the owner thread and
-        /// for a window this does not hold.
-        fn of(&self, window: ActivityWindowId) -> Option<Rc<AndroidTextInput>> {
-            let fields = self.0.lock();
-            let field = fields.iter().find(|field| field.window == window)?;
-            let input = field.input.take()?;
-            let shared = Rc::clone(&input);
-            let _ = field.input.restore(input);
-            Some(shared)
-        }
+    /// The owner-local text input of `window`, if it holds an [`ActivityText`].
+    fn input_of(window: &dyn ActivityWindow) -> Option<Rc<AndroidTextInput>> {
+        window
+            .window_text()
+            .downcast_ref::<ActivityText>()
+            .map(|text| Rc::clone(&text.input))
     }
 
     /// The text position of the Android table: what answers the input
     /// method's calls through `FluiView` — the text the view holds of the
     /// focused field, as the view last took the owner's snapshot or the input
     /// method last edited it, against which each report becomes one edit of
-    /// the field, touched only on the Java main thread —
-    /// and the field of each window, keyed by the window's identity, which
-    /// the work it hands the owner reaches. Public where it is defined, as the
-    /// host's table names it, and nameable only inside the crate.
+    /// the field, touched only on the Java main thread. Public where it is
+    /// defined, as the host's table names it, and nameable only inside the
+    /// crate.
+    #[derive(Default)]
     pub struct ViewInputMethod {
         /// The view's mirror, which each report is diffed against and each
         /// window's field installs its snapshots in, on the Java main thread.
         mirror: Arc<parking_lot::Mutex<Mirror>>,
         /// The owner's half of the mirror, which every window's field
-        /// publishes through and replays against ([`Ledger`]); made with the
-        /// first window, on the owner thread that made this.
-        ledger: OwnerSlot<Rc<Ledger>>,
-        fields: Arc<Fields>,
-    }
-
-    /// Made by the loop, on the owner thread, with the view.
-    impl Default for ViewInputMethod {
-        fn default() -> Self {
-            Self {
-                mirror: Arc::default(),
-                ledger: OwnerSlot::new(),
-                fields: Arc::default(),
-            }
-        }
-    }
-
-    impl ViewInputMethod {
-        /// The view's ledger, made on the first call; `None` off the owner
-        /// thread.
-        fn ledger(&self) -> Option<Rc<Ledger>> {
-            if let Some(ledger) = self.ledger.cloned() {
-                return Some(ledger);
-            }
-            let ledger = Rc::new(Ledger::default());
-            self.ledger.replace(Rc::clone(&ledger)).ok()?;
-            Some(ledger)
-        }
+        /// publishes through and replays against ([`Ledger`]).
+        ledger: Arc<Ledger>,
     }
 
     impl std::fmt::Debug for ViewInputMethod {
@@ -1014,11 +982,10 @@ mod input {
                 let edit = mirror.report(&report)?;
                 (edit, mirror.status_owed())
             };
-            let fields = Arc::clone(&self.fields);
             Some(InputMethodReply {
                 composing: Some(edit.composes()),
                 work: Box::new(move |window: &dyn ActivityWindow| {
-                    if let Some(input) = fields.of(window.activity_id()) {
+                    if let Some(input) = input_of(window) {
                         input.apply(edit);
                         // A status change waited for the composition this
                         // edit ended: the view takes it now.
@@ -1031,11 +998,10 @@ mod input {
         }
 
         fn editor_action(&self, _action: i32, uptime_ms: i64) -> InputMethodReply {
-            let fields = Arc::clone(&self.fields);
             InputMethodReply {
                 composing: None,
                 work: Box::new(move |window: &dyn ActivityWindow| {
-                    if let Some(input) = fields.of(window.activity_id()) {
+                    if let Some(input) = input_of(window) {
                         input.editor_action();
                     }
                     // The action arrives as Enter, which a field answers as it
@@ -1048,11 +1014,10 @@ mod input {
         }
 
         fn cursor_updates(&self, mode: i32) -> InputMethodReply {
-            let fields = Arc::clone(&self.fields);
             InputMethodReply {
                 composing: None,
                 work: Box::new(move |window: &dyn ActivityWindow| {
-                    if let Some(input) = fields.of(window.activity_id()) {
+                    if let Some(input) = input_of(window) {
                         input.cursor_updates(mode);
                     }
                 }),
@@ -1060,68 +1025,16 @@ mod input {
         }
 
         fn pen_down(&self, window: &dyn ActivityWindow, at: Point<f64>) {
-            if let Some(input) = self.fields.of(window.activity_id()) {
+            if let Some(input) = input_of(window) {
                 input.offer_pen(at);
             }
         }
-
-        fn window_opened(&self, window: ActivityWindowId, view: &Arc<JavaView>, api: AndroidApi) {
-            let input = OwnerSlot::new();
-            let made = self.ledger().is_some_and(|ledger| {
-                input
-                    .replace(AndroidTextInput::new(
-                        Arc::clone(view),
-                        api,
-                        Arc::clone(&self.mirror),
-                        ledger,
-                        Arc::downgrade(&self.fields),
-                    ))
-                    .is_ok()
-            });
-            if !made {
-                tracing::warn!(
-                    target: "flui_native::android",
-                    "a window's field was made off its owner thread"
-                );
-                return;
-            }
-            let mut fields = self.fields.0.lock();
-            debug_assert!(
-                fields.iter().all(|field| field.window != window),
-                "BUG: a window identity is opened once"
-            );
-            fields.push(Field { window, input });
-        }
-
-        fn window_closed(&self, window: ActivityWindowId) {
-            let field = {
-                let mut fields = self.fields.0.lock();
-                fields
-                    .iter()
-                    .position(|field| field.window == window)
-                    .map(|index| fields.swap_remove(index))
-            };
-            // Detached and dropped with no lock held: the field's store is
-            // user code.
-            if let Some(field) = field
-                && let Some(input) = field.input.take()
-            {
-                input.retire();
-            }
-        }
-
-        fn store_host(&self, window: ActivityWindowId) -> Option<Rc<dyn TextStoreHost>> {
-            self.fields
-                .of(window)
-                .map(|input| input as Rc<dyn TextStoreHost>)
-        }
     }
 
-    /// What one window holds of the text feature: its identity, by which the
-    /// input method keeps its field, and the capture of its system text size.
+    /// What one window holds of the text feature: its field, which the input
+    /// method edits through `FluiView`, and the capture of its system text size.
     struct ActivityText {
-        window: ActivityWindowId,
-        view: Arc<JavaView>,
+        input: Rc<AndroidTextInput>,
         sizing: Arc<Acquisition>,
         app: android_activity::AndroidApp,
         signal: std::sync::Weak<OwnerSignal>,
@@ -1131,14 +1044,22 @@ mod input {
     /// Each window of the Activity gets its field, which the input method
     /// edits through `FluiView`, and the capture of its text size.
     impl crate::host::Text<ActivityRef> for ViewInputMethod {
-        fn for_window(window: &ActivityRef) -> Arc<dyn TextInput> {
-            window
-                .view
-                .input_method()
-                .window_opened(window.id, &window.view, window.api);
-            Arc::new(ActivityText {
-                window: window.id,
-                view: Arc::clone(&window.view),
+        fn for_window(window: &ActivityRef) -> Rc<dyn TextInput> {
+            let (mirror, ledger) = (window.view.input_method() as &dyn std::any::Any)
+                .downcast_ref::<ViewInputMethod>()
+                .map_or_else(
+                    || (Arc::default(), Arc::default()),
+                    |ime| (Arc::clone(&ime.mirror), Arc::clone(&ime.ledger)),
+                );
+            let input = AndroidTextInput::new(
+                window.id,
+                Arc::clone(&window.view),
+                window.api,
+                mirror,
+                ledger,
+            );
+            Rc::new(ActivityText {
+                input,
                 sizing: Acquisition::new(),
                 app: window.app.clone(),
                 signal: window.signal.clone(),
@@ -1151,10 +1072,9 @@ mod input {
         /// The window's field, which serves the focused field to the input
         /// method; on the owner thread only.
         fn window_text_input(&self) -> Option<WindowTextInput> {
-            self.view
-                .input_method()
-                .store_host(self.window)
-                .map(WindowTextInput::Store)
+            Some(WindowTextInput::Store(
+                Rc::clone(&self.input) as Rc<dyn TextStoreHost>
+            ))
         }
 
         fn capture_sizing(
@@ -1176,7 +1096,7 @@ mod input {
 
         /// The window is going away: its field is detached for good.
         fn detach(&self) {
-            self.view.input_method().window_closed(self.window);
+            self.input.retire();
         }
     }
 
@@ -1205,14 +1125,14 @@ mod input {
     /// The view's two halves of the focused field, shared by every window's
     /// field over the view: the mirror the Java main thread diffs reports
     /// against, and the owner's ledger of publications and replayed reports;
-    /// and the fields of the view's windows, which a failed publication asks
-    /// to publish again.
+    /// and the window identity, which a failed publication asks to publish
+    /// again.
     #[derive(Clone)]
     struct Publisher {
+        window: ActivityWindowId,
         view: Arc<JavaView>,
         mirror: Arc<parking_lot::Mutex<Mirror>>,
-        ledger: Rc<Ledger>,
-        fields: std::sync::Weak<Fields>,
+        ledger: Arc<Ledger>,
     }
 
     impl Publisher {
@@ -1243,7 +1163,7 @@ mod input {
             let snapshot = self.ledger.publish(session, change, editor);
             let mirror = Arc::clone(&self.mirror);
             let bridge = Arc::clone(&self.view);
-            let fields = self.fields.clone();
+            let window_id = self.window;
             self.view.post_or(
                 move |env, view| take_snapshot(env, view, &bridge, &mirror, &snapshot, status),
                 move |view: &JavaView| {
@@ -1252,9 +1172,8 @@ mod input {
                     }
                     view.push_event(ViewEvent::RunOnWindow(Box::new(
                         move |window: &dyn ActivityWindow| {
-                            if let Some(input) = fields
-                                .upgrade()
-                                .and_then(|fields| fields.of(window.activity_id()))
+                            if window.activity_id() == window_id
+                                && let Some(input) = input_of(window)
                             {
                                 input.publish_now(Change::Resync);
                             }
@@ -1349,22 +1268,21 @@ mod input {
     }
 
     impl AndroidTextInput {
-        /// The field of a window over `view`, whose mirror and ledger every
-        /// window over the view shares; `fields` holds the field, which so
-        /// keeps them weakly.
+        /// The field of `window` over `view`, whose mirror and ledger every
+        /// window over the view shares.
         fn new(
+            window: ActivityWindowId,
             view: Arc<JavaView>,
             api: AndroidApi,
             mirror: Arc<parking_lot::Mutex<Mirror>>,
-            ledger: Rc<Ledger>,
-            fields: std::sync::Weak<Fields>,
+            ledger: Arc<Ledger>,
         ) -> Rc<Self> {
             Rc::new_cyclic(|this| Self {
                 publisher: Publisher {
+                    window,
                     view: Arc::clone(&view),
                     mirror,
                     ledger,
-                    fields,
                 },
                 view,
                 handwriting: api.since::<StylusHandwriting>(),

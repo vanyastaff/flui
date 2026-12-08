@@ -17,13 +17,13 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use flui_foundation::PresentationId;
+use flui_foundation::sync::{CrossThreadCondvar, CrossThreadMutex, WaitEnd};
 use flui_protocol::{
     events::Event, events::EventFilter, events::EventName, events::FrameEvent, events::GapEvent,
     events::SemanticsEvent, events::WindowEvent, tree::WindowId,
 };
 use flui_view::__runtime::{EventSource, Reply, WakeSlot};
 use flui_view::dev_agent::AgentEvents;
-use parking_lot::{Condvar, Mutex};
 
 use super::agent::{AgentError, ReplySender, send_reply};
 use super::{DrainReport, UiRuntime};
@@ -50,8 +50,8 @@ struct QueueState {
 /// the only one left once the stream is dropped, which is how a dropped subscription is seen.
 #[derive(Default)]
 struct Queue {
-    state: Mutex<QueueState>,
-    arrived: Condvar,
+    state: CrossThreadMutex<QueueState>,
+    arrived: CrossThreadCondvar,
     /// The reader's waker, woken by the hub's caller once the hub is let go.
     wake: WakeSlot,
 }
@@ -77,13 +77,13 @@ impl Queue {
                 // The gap took the last place: this event is missed too, and the next gap says so.
                 state.missed = 1;
                 drop(state);
-                self.arrived.notify_one();
+                self.arrived.notify_all();
                 return true;
             }
         }
         state.events.push_back(event);
         drop(state);
-        self.arrived.notify_one();
+        self.arrived.notify_all();
         true
     }
 
@@ -166,16 +166,13 @@ impl EventStream {
             }
             match deadline {
                 Some(deadline) => {
-                    if self
-                        .queue
-                        .arrived
-                        .wait_until(&mut state, deadline)
-                        .timed_out()
-                    {
+                    if self.queue.arrived.wait_until(&mut state, deadline) == WaitEnd::TimedOut {
                         return state.events.pop_front();
                     }
                 }
-                None => self.queue.arrived.wait(&mut state),
+                None => {
+                    self.queue.arrived.wait(&mut state);
+                }
             }
         }
     }

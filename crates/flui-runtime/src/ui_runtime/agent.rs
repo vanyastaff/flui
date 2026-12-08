@@ -23,6 +23,7 @@ use crate::input_lowering::LoweringError;
 use crate::renderer_binding::ViewHitTest;
 use flui_foundation::PresentationId;
 use flui_foundation::panic::FirstPanic;
+use flui_foundation::sync::CrossThreadMutex;
 use flui_protocol::input::STEP;
 use flui_protocol::method::{self, Method as _};
 use flui_protocol::{
@@ -39,7 +40,6 @@ use flui_semantics::{
 };
 use flui_view::__runtime::{AgentPort, LeaseId, Reply, WindowCall};
 use flui_view::dev_agent::{AgentAnswer, AgentEvents, AgentRecording, AgentWindow};
-use parking_lot::{Mutex, RwLock};
 use web_time::Instant;
 
 use super::UiRuntime;
@@ -652,19 +652,19 @@ pub(crate) struct DevAgentSlot {
 /// presentation's [`DevAgentSlot`] goes.
 ///
 /// Admission and close are serialized: a call enqueues while holding the
-/// flag's read lock, and the close takes its write lock, so once the close
+/// flag's lock, and the close takes the same lock, so once the close
 /// returns no call is still enqueueing and none that starts later is
 /// admitted. The lock is held across a non-blocking enqueue only.
 pub(crate) struct DevAgentPort {
     sender: UiCommandSender,
     window: WindowId,
-    open: RwLock<bool>,
+    open: CrossThreadMutex<bool>,
     /// The last input lease minted; ids are never reused within the port.
     leases: AtomicU64,
     /// Leases let go since the owner last took them: each is released once,
     /// so the list holds at most one entry per lease minted, and the owner
     /// empties it at each drain.
-    released: Mutex<Vec<LeaseId>>,
+    released: CrossThreadMutex<Vec<LeaseId>>,
 }
 
 // A refusal is the protocol's error object itself, which the window answers with.
@@ -680,7 +680,7 @@ impl DevAgentPort {
     /// Enqueue `command` if the window is open, holding admission open for it.
     fn admit(&self, command: UiCommand) -> Result<(), ErrorObject> {
         let admission = {
-            let open = self.open.read();
+            let open = self.open.lock();
             if !*open {
                 return Err(AgentError::PresentationGone.into_error(self.window));
             }
@@ -696,13 +696,13 @@ impl DevAgentPort {
     /// Close admission, waiting for any call already admitted to finish
     /// enqueueing.
     fn close(&self) {
-        *self.open.write() = false;
+        *self.open.lock() = false;
     }
 }
 
 impl AgentPort for DevAgentPort {
     fn is_open(&self) -> bool {
-        *self.open.read()
+        *self.open.lock()
     }
 
     fn call(&self, call: WindowCall) -> Result<(), ErrorObject> {
@@ -1188,9 +1188,9 @@ impl UiRuntime {
                     port: Arc::new(DevAgentPort {
                         sender,
                         window,
-                        open: RwLock::new(true),
+                        open: CrossThreadMutex::new(true),
                         leases: AtomicU64::new(0),
-                        released: Mutex::default(),
+                        released: CrossThreadMutex::default(),
                     }),
                     collecting: Weak::new(),
                     issued: Rc::default(),

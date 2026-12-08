@@ -1,26 +1,28 @@
 //! Image widget and image-provider abstraction.
 //!
 //! The [`Image`] widget is the entry point for rendering bitmap images.
-//! An [`ImageProvider`] describes how to obtain the pixel data — supply an
-//! already-decoded handle via [`Image::from_image`], encode-from-bytes via
-//! [`Image::memory`], read from disk via [`Image::file`], or resolve
-//! asynchronously via `Image::asset`/`Image::network`.
+//! An [`ImageProvider`] describes how to obtain the pixel data: supply an
+//! already-decoded handle via [`Image::from_image`], or, with the `images`
+//! feature, decode bytes via `Image::memory`, read a file via `Image::file`,
+//! or load an asset or a URL via `Image::asset`/`Image::network`.
 //!
-//! The `asset-images` feature exposes `AssetImage`, an async provider backed
-//! by `flui-assets`, and `NetworkImage`, an async HTTP/HTTPS provider over
-//! the host's HTTP capability. The feature is off by default so stable builds do
-//! not pull in `flui-assets` unless asked for. (Not
-//! doc-linked above: these items only exist when their feature is enabled,
-//! and this module's own doc is built unconditionally.)
+//! The `images` feature exposes `MemoryImage`, `FileImage`, `AssetImage` and
+//! `NetworkImage`, which load through the image cache each UI runtime keeps
+//! (`flui-assets`, ADR-0387). The feature is off by default so a build without
+//! images does not pull in `flui-assets` or a decoder. (Not doc-linked above:
+//! these items only exist when their feature is enabled, and this module's
+//! own doc is built unconditionally.)
 
 mod cache_key;
 mod image;
 mod provider;
 mod texture;
 
-#[cfg(feature = "asset-images")]
+#[cfg(feature = "images")]
 mod asset_image;
-#[cfg(feature = "asset-images")]
+#[cfg(feature = "images")]
+mod local_image;
+#[cfg(feature = "images")]
 mod network_image;
 mod resolve;
 
@@ -28,12 +30,13 @@ pub use cache_key::ImageCacheKey;
 pub use image::Image;
 pub use image::ImageState;
 pub use provider::{
-    DecodeJob, DirectImageProvider, FileImage, ImageProvider, ImageProviderError, ImageServices,
-    MemoryImage,
+    DecodeJob, DirectImageProvider, ImageProvider, ImageProviderError, ImageServices,
 };
 pub use texture::Texture;
 
-#[cfg(feature = "asset-images")]
+#[cfg(feature = "images")]
 pub use asset_image::AssetImage;
-#[cfg(feature = "asset-images")]
+#[cfg(feature = "images")]
+pub use local_image::{FileImage, MemoryImage};
+#[cfg(feature = "images")]
 pub use network_image::NetworkImage;

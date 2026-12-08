@@ -108,3 +108,6 @@ mod memory_storage;
 
 #[path = "target_platform.rs"]
 mod target_platform;
+
+#[path = "area_imports.rs"]
+mod area_imports;

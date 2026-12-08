@@ -59,7 +59,7 @@ mod text;
 // --- flat re-exports (layout) ---
 pub use layout::{
     AlignMotion, AnimatedSizeState, CrossAxisAlignment, FitAxes, FlexDirection, MainAxisAlignment,
-    MainAxisSize, OverflowBarAlignment, OverflowBoxFit, PositionedSpec, StackFit, TableColumnWidth,
+    MainAxisSize, OverflowBarAlignment, OverflowBoxFit, PositionedSpec, StackFit, TrackSize,
     TranslationFraction, VerticalDirection, WrapAlignment, WrapCrossAlignment,
 };
 pub use layout::{
@@ -128,7 +128,8 @@ pub use sliver::{
 pub use sliver::{
     EAGER_EXTENT_LIMIT, ItemExtentDelegate, ItemExtentDimensions, MAX_TREE_REVEALS,
     RenderSliverVariedExtentList, RenderTreeSliver, RosterEdit, RosterId, RosterRevision,
-    TreeIndentation, TreeIndentationError, TreeReveal, TreeRowDelegate,
+    StickyRows, StickyRowsError, TreeIndentation, TreeIndentationError, TreeReveal,
+    TreeRowDelegate,
 };
 pub use sliver::{
     FloatingHeaderMode, FloatingMode, FloatingPinnedMode, RenderSliverFloatingExtentHeader,

@@ -112,6 +112,15 @@ impl PainterReports {
         bytes
     }
 
+    /// Adds `builds` pipelines a frame built outside the painter (the
+    /// presentation blit's) to the totals the next report counts.
+    pub(crate) fn count_pipeline_builds(&mut self, builds: u32) {
+        self.totals.pipeline_builds = self
+            .totals
+            .pipeline_builds
+            .saturating_add(u64::from(builds));
+    }
+
     /// The report of a frame that committed: `recorded` (what its walk,
     /// recording and encoding did) with the painter's work since the
     /// previous committed report on this context, from any slot, and the

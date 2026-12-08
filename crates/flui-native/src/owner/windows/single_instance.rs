@@ -18,6 +18,7 @@
 //! a window forward.
 
 use std::os::windows::io::{AsRawHandle as _, FromRawHandle as _, OwnedHandle};
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -122,8 +123,8 @@ impl Drop for FirstInstance {
 impl FirstInstance {
     /// The owner window's part of the first instance: it delivers what
     /// later launches open to the application and brings a window forward.
-    pub(crate) fn into_hook(self) -> Arc<dyn OwnerMessages> {
-        Arc::new(LaunchHook { instance: self })
+    pub(crate) fn into_hook(self) -> Rc<dyn OwnerMessages> {
+        Rc::new(LaunchHook { instance: self })
     }
 }
 

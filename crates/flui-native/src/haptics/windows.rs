@@ -25,7 +25,9 @@
     reason = "calls the operating system directly, which has no safe wrapper"
 )]
 
-use std::sync::{Arc, OnceLock};
+use std::cell::OnceCell;
+use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use windows::Devices::Haptics::{
@@ -397,7 +399,7 @@ pub struct WindowsHaptics {
     /// handle still names it.
     window: WindowRef,
     /// The worker's mailbox, started on the first playback.
-    worker: OnceLock<Option<Arc<Mailbox<Playback<SimpleHapticsController>>>>>,
+    worker: OnceCell<Option<Arc<Mailbox<Playback<SimpleHapticsController>>>>>,
 }
 
 impl Drop for WindowsHaptics {
@@ -419,16 +421,16 @@ impl std::fmt::Debug for WindowsHaptics {
 
 /// Each Win32 window's actuator is the pen in range of it.
 impl crate::host::Haptics<WindowRef> for WindowsHaptics {
-    fn for_window(window: &WindowRef) -> Arc<dyn PlatformHaptics> {
+    fn for_window(window: &WindowRef) -> Rc<dyn PlatformHaptics> {
         WindowsHaptics::new(*window)
     }
 }
 
 impl WindowsHaptics {
-    pub(crate) fn new(window: WindowRef) -> Arc<Self> {
-        Arc::new(Self {
+    pub(crate) fn new(window: WindowRef) -> Rc<Self> {
+        Rc::new(Self {
             window,
-            worker: OnceLock::new(),
+            worker: OnceCell::new(),
         })
     }
 

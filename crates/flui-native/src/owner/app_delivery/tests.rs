@@ -1,7 +1,5 @@
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 use flui_platform::{Launch, OpenTarget, Opened, SessionEndAnswer, SessionEndPhase, SystemNotice};
 
@@ -41,7 +39,7 @@ fn link(url: &str, launch: Launch) -> Opened {
 fn a_report_raised_inside_a_method_is_heard_after_it() {
     let app = AppLog::new();
     let run = bound(app.clone());
-    let delivery = Arc::clone(&run.delivery);
+    let delivery = Rc::clone(&run.delivery);
     let log = Rc::new(std::cell::RefCell::new(Vec::new()));
     let seen = Rc::clone(&log);
     app.react(move |call, _| {
@@ -81,7 +79,7 @@ fn a_report_raised_inside_a_method_is_heard_after_it() {
 fn a_report_raised_inside_a_question_is_heard_after_the_answer() {
     let app = AppLog::new();
     let run = bound(app.clone());
-    let delivery = Arc::clone(&run.delivery);
+    let delivery = Rc::clone(&run.delivery);
     let log = Rc::new(std::cell::RefCell::new(Vec::new()));
     let seen = Rc::clone(&log);
     app.react(move |call, _| {
@@ -111,7 +109,7 @@ fn a_report_raised_inside_a_question_is_heard_after_the_answer() {
 /// `ready` runs, waits for `ready` and is heard once it returns.
 fn a_report_before_ready_waits_for_it() {
     let app = AppLog::new();
-    let delivery = Arc::new(AppDelivery::new());
+    let delivery = Rc::new(AppDelivery::new());
     // A link that launched the application, reported before the run binds
     // its handler, as AppKit delivers `application:openURLs:` before
     // `applicationDidFinishLaunching:`.
@@ -121,7 +119,7 @@ fn a_report_before_ready_waits_for_it() {
         delivery.host_notice(SystemNotice::Sleep),
         Called::Vacant
     ));
-    let inside = Arc::clone(&delivery);
+    let inside = Rc::clone(&delivery);
     app.react(move |call, _| {
         if call == AppCall::Ready {
             assert!(matches!(
@@ -141,7 +139,7 @@ fn a_report_before_ready_waits_for_it() {
 /// handler hears nothing before its bootstrap.
 fn a_report_between_bind_and_ready_waits_for_ready() {
     let app = AppLog::new();
-    let run = bind(Arc::new(AppDelivery::new()), app.clone());
+    let run = bind(Rc::new(AppDelivery::new()), app.clone());
     assert!(matches!(
         run.delivery.host_notice(SystemNotice::Sleep),
         Called::Vacant
@@ -152,7 +150,7 @@ fn a_report_between_bind_and_ready_waits_for_ready() {
     assert_eq!(app.calls(), [AppCall::Ready, SLEEP]);
 
     // A run that ends before it calls `ready` lets its handler go at once.
-    let run = bind(Arc::new(AppDelivery::new()), AppLog::new());
+    let run = bind(Rc::new(AppDelivery::new()), AppLog::new());
     run.delivery.release();
     assert!(matches!(
         run.delivery.wake_deadline().answer,
@@ -174,7 +172,7 @@ fn a_question_keeps_its_answer_when_a_report_after_it_panics() {
     let app = AppLog::new();
     let run = bound(app.clone());
     app.answer_session_end(SessionEndAnswer::Block);
-    let delivery = Arc::clone(&run.delivery);
+    let delivery = Rc::clone(&run.delivery);
     app.react(move |call, _| match call {
         AppCall::SessionEnd(_) => {
             let _ = delivery.host_notice(SystemNotice::Sleep);
@@ -219,7 +217,7 @@ fn a_report_after_the_wake_deadline_is_no_terminal_failure() {
     let run = bound(app.clone());
     let deadline = web_time::Instant::now();
     app.answer_deadline(Some(deadline));
-    let delivery = Arc::clone(&run.delivery);
+    let delivery = Rc::clone(&run.delivery);
     app.react(move |call, _| match call {
         AppCall::WakeDeadline => {
             let _ = delivery.reopen();
@@ -281,7 +279,7 @@ fn a_panicking_exit_policy_is_terminal() {
 /// unanswered, and answers one with room before the handler hears it.
 fn opened_reports_waiting_for_ready_are_bounded() {
     let app = AppLog::new();
-    let delivery = Arc::new(AppDelivery::new());
+    let delivery = Rc::new(AppDelivery::new());
     let links = (0..=MAX_PENDING_OPENED)
         .map(|n| link(&format!("myapp:///note/{n}"), Launch::Cold))
         .collect::<Vec<_>>();
@@ -349,7 +347,7 @@ fn opened_reports_waiting_for_ready_are_bounded() {
 /// application still are, after `ready`.
 fn ready_takes_what_launched_the_application() {
     let app = AppLog::new();
-    let delivery = Arc::new(AppDelivery::new());
+    let delivery = Rc::new(AppDelivery::new());
     let window = OpenTarget::Window(
         flui_platform::WindowIdMint::new()
             .next()
@@ -394,7 +392,7 @@ fn ready_takes_what_launched_the_application() {
 /// of what the host accepted.
 fn a_launch_too_large_to_join_keeps_the_rest_queued() {
     let app = AppLog::new();
-    let delivery = Arc::new(AppDelivery::new());
+    let delivery = Rc::new(AppDelivery::new());
     let batch = |from: usize| {
         kept(
             (from..from + 40).map(|n| format!("myapp:///note/{n}")),
@@ -453,7 +451,7 @@ fn a_failed_bootstrap_keeps_the_reports() {
         }
     }
     let app = AppLog::new();
-    let delivery = Arc::new(AppDelivery::new());
+    let delivery = Rc::new(AppDelivery::new());
     let _ = delivery.host_notice(SystemNotice::Sleep);
     let run = bind(delivery, Rc::new(Failing(app.clone())));
     assert!(run.delivery.ready(run.owner()).is_err());
@@ -471,7 +469,7 @@ fn a_failed_bootstrap_keeps_the_reports() {
 fn a_panicking_method_loses_no_report_and_keeps_the_first_panic() {
     let app = AppLog::new();
     let run = bound(app.clone());
-    let delivery = Arc::clone(&run.delivery);
+    let delivery = Rc::clone(&run.delivery);
     app.react(move |call, _| match call {
         SLEEP => {
             let _ = delivery.host_notice(SystemNotice::Wake);
@@ -496,47 +494,6 @@ fn a_panicking_method_loses_no_report_and_keeps_the_first_panic() {
     assert!(matches!(run.delivery.reopen(), Called::Returned(())));
 }
 
-/// A report from another thread is queued for the owner and asks for an
-/// owner turn, which delivers it on the owner thread.
-fn a_report_from_another_thread_waits_for_an_owner_turn() {
-    let app = AppLog::new();
-    let run = bound(app.clone());
-    let turns = Arc::new(AtomicUsize::new(0));
-    let asked = Arc::clone(&turns);
-    run.delivery.resume_through(Arc::new(move || {
-        asked.fetch_add(1, Ordering::SeqCst);
-    }));
-    let delivery = Arc::clone(&run.delivery);
-    std::thread::spawn(move || {
-        assert!(matches!(
-            delivery.host_notice(SystemNotice::Sleep),
-            Called::Vacant
-        ));
-        // A second instance's arguments arrive on a reader thread.
-        assert!(matches!(
-            delivery.opened(link("myapp:///a", Launch::Running)),
-            Called::Vacant
-        ));
-        assert_eq!(
-            delivery.exit_policy().or_resume(ExitAnswer::HostDecides),
-            ExitAnswer::HostDecides
-        );
-    })
-    .join()
-    .expect("the other thread reports");
-    assert_eq!(
-        turns.load(Ordering::SeqCst),
-        2,
-        "each report asked for an owner turn"
-    );
-    assert_eq!(app.calls(), [AppCall::Ready]);
-    assert!(matches!(
-        run.delivery.deliver_queued(),
-        Called::Returned(())
-    ));
-    assert_eq!(app.calls(), [AppCall::Ready, SLEEP, LINK]);
-}
-
 /// The quit is one per run, however many times the platform reports it.
 fn the_quit_is_heard_once() {
     let app = AppLog::new();
@@ -555,7 +512,7 @@ fn a_question_is_asked_at_once_even_from_inside_a_method() {
     app.answer_deadline(Some(deadline));
     app.answer_exit(false);
     app.answer_session_end(SessionEndAnswer::Block);
-    let delivery = Arc::clone(&run.delivery);
+    let delivery = Rc::clone(&run.delivery);
     let answers = Rc::new(std::cell::RefCell::new(None));
     let seen = Rc::clone(&answers);
     app.react(move |call, _| {
@@ -589,7 +546,7 @@ fn a_question_is_asked_at_once_even_from_inside_a_method() {
 /// With no handler bound, after its release, or once the platform is gone,
 /// a question is the host's to answer.
 fn a_question_with_no_handler_is_vacant() {
-    let delivery = Arc::new(AppDelivery::new());
+    let delivery = Rc::new(AppDelivery::new());
     assert_eq!(
         delivery.exit_policy().or_resume(ExitAnswer::HostDecides),
         ExitAnswer::HostDecides
@@ -608,6 +565,7 @@ fn a_question_with_no_handler_is_vacant() {
         delivery,
         platform,
         hooks,
+        ..
     } = gone;
     drop((platform, hooks));
     assert!(matches!(
@@ -619,7 +577,7 @@ fn a_question_with_no_handler_is_vacant() {
 /// The released handler is dropped outside every lock: its destructor may
 /// reach the delivery again.
 fn a_released_handler_drops_outside_the_delivery_lock() {
-    struct ReportsOnDrop(Rc<AppLog>, Arc<AppDelivery>);
+    struct ReportsOnDrop(Rc<AppLog>, Rc<AppDelivery>);
     impl Drop for ReportsOnDrop {
         fn drop(&mut self) {
             let _ = self.1.host_notice(SystemNotice::Sleep);
@@ -651,8 +609,8 @@ fn a_released_handler_drops_outside_the_delivery_lock() {
             None
         }
     }
-    let delivery = Arc::new(AppDelivery::new());
-    let handler = Rc::new(ReportsOnDrop(AppLog::new(), Arc::clone(&delivery)));
+    let delivery = Rc::new(AppDelivery::new());
+    let handler = Rc::new(ReportsOnDrop(AppLog::new(), Rc::clone(&delivery)));
     let run = bind(delivery, handler);
     run.delivery.ready(run.owner()).expect("bootstrap");
     run.delivery.release();
@@ -671,7 +629,7 @@ fn a_quit_raised_as_the_loop_ends_inside_a_method_is_heard_once() {
 
     let app = AppLog::new();
     let run = bound(app.clone());
-    let delivery = Arc::clone(&run.delivery);
+    let delivery = Rc::clone(&run.delivery);
     app.react(move |call, _| {
         if call == SLEEP {
             end_loop(&delivery);
@@ -687,8 +645,8 @@ fn a_quit_raised_as_the_loop_ends_inside_a_method_is_heard_once() {
     );
 
     let app = AppLog::new();
-    let delivery = Arc::new(AppDelivery::new());
-    let inside = Arc::clone(&delivery);
+    let delivery = Rc::new(AppDelivery::new());
+    let inside = Rc::clone(&delivery);
     app.react(move |call, _| {
         if call == AppCall::Ready {
             end_loop(&inside);
@@ -787,10 +745,6 @@ fn app_delivery_contracts() {
             (
                 "a panicking method loses no report and keeps the first panic",
                 a_panicking_method_loses_no_report_and_keeps_the_first_panic,
-            ),
-            (
-                "a report from another thread waits for an owner turn",
-                a_report_from_another_thread_waits_for_an_owner_turn,
             ),
             ("the quit is heard once", the_quit_is_heard_once),
             (

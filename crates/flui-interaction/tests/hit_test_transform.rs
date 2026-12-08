@@ -277,7 +277,7 @@ fn sample_delivery(
             .expect("resolve route")
             .token();
         let failure = handle
-            .invoke_pointer_route(route, &event)
+            .invoke_pointer_route(route.clone(), &event)
             .expect("invoke route");
         failure.resume();
         assert_eq!(deliveries.get(), usize::from(expected.is_some()));

@@ -109,10 +109,10 @@
 | RC33 | `AnchoredPlacement`; the popup menu and the selection toolbar move onto it | R23 | `flui-widgets` | — | | not started |
 | RC34 | `RenderFirstThatFits`, `FirstThatFits` | R24 | `flui-objects`, `flui-widgets` | RC43 | | done |
 | RC35 | The leading-run rule; `RenderWrap` with `max_runs`, an indicator and a keyed reserve; a stateful `Wrap` that relabels it on the split's wake | R22 | `flui-objects`, `flui-widgets` | RC43 | | done |
-| RC36 | The `tracks` module; `TableColumnWidth` becomes `TrackSize` in every crate and package; `RenderTable` moves onto it | R21 | `flui-objects`, `flui-widgets`, `flui-sdk`, `flui-material` | — | | not started |
+| RC36 | The `tracks` module; `TableColumnWidth` becomes `TrackSize` in every crate and package; `RenderTable` moves onto it | R21 | `flui-objects`, `flui-widgets`, `flui-sdk`, `flui-material` | none | | done |
 | RC37 | `GeometryObserver`, a leader watch around its child | R19 | `flui-widgets` | none | | done |
 | RC44 | `LeaderGeometry` reports the leader chain's transform and clip; `VisibilityObserver` with thresholds and a margin | R19 | `flui-rendering`, `flui-layer`, `flui-widgets` | RC37 | yes | not started |
-| RC38 | Sticky rows in `RenderSliverList` and `RenderSliverVariedExtentList`; the lazy element's one set kept outside the band | R20 | `flui-objects`, `flui-view`, `flui-widgets` | RC8, RC43 | | not started |
+| RC38 | Sticky rows in `RenderSliverList` and `RenderSliverVariedExtentList`; the lazy element's one set kept outside the band | R20 | `flui-objects`, `flui-view`, `flui-widgets` | RC8, RC43 | | done |
 | RC39 | `ItemEffect` on the four lazy slivers | R25 | `flui-objects`, `flui-view`, `flui-widgets` | RC31, RC38 | | not started |
 | RC40 | The group layer, the blend mode on `PaintOpacity`, `RenderBlendGroup`, `RenderMask`, `BlendGroup`, `Mask` | R26 | `flui-layer`, `flui-engine`, `flui-rendering`, `flui-objects`, `flui-widgets` | RC16, RC17 | yes | not started |
 | RC41 | `RenderGrid`, `GridParentData`, `Grid`, `GridCell` | R21 | `flui-objects`, `flui-widgets` | RC36, RC1, RC0 | | not started |
@@ -1025,7 +1025,8 @@ The cheapest tasks are RC2, RC6, RC7 and RC33, then RC4 and RC34; RC5 and RC37 a
   the data table's tests green under the new name; the mutation run over `resolve` is caught
   by them, or the task adds the row that catches it. `rg 'TableColumnWidth'` across `crates/`,
   `packages/`, `docs/`, `changelog.d/` and each `ARCHITECTURE.md` finds it only in this spec,
-  in the task's own fragment and in released entries of `CHANGELOG.md`.
+  in the task's own fragment, in the "formerly" note of `changelog.d/widgets-one-path.md` and
+  in released entries of `CHANGELOG.md`.
 - **Checks:** clippy and nextest for `flui-objects`, `flui-widgets`, `flui-sdk`,
   `packages/flui-material`, and the facade's own tests.
 - **Depends:** — **Size:** M
@@ -1087,11 +1088,13 @@ The cheapest tasks are RC2, RC6, RC7 and RC33, then RC4 and RC34; RC5 and RC37 a
 - **What:** W20. `StickyRows`, `sliver/sticky_rows.rs`, the mode on `RenderSliverList` and
   `RenderSliverVariedExtentList`, `.sticky_rows(..)` on their widgets and on `ListView`.
   `LazyMultiBoxRender::kept_outside_band`. The lazy element's manager forms one kept set
-  per service pass, from the held children and that index, resolved to resident elements
-  before the reconcile, and its reconcile, its eviction and its build admission read it. The
-  function that builds a lazy sliver's pass in one order and commits once
-  (`sliver/band_parts.rs`) is built here with its band, pinned and sticky steps; the pinned
-  step leaves out the index the sticky rule takes.
+  per service pass before the reconcile, from the held children and that index, resolved to
+  resident elements; its reconcile and its build admission read it, and its eviction reads its
+  kept index and resolves the holds again after the reconcile. The function that builds a lazy
+  sliver's pass in one order and commits once (`sliver/band_parts.rs`) is built here with its
+  band, pinned and sticky steps: the pinned step leaves out the index the sticky rule takes, a
+  stuck header inside the band is laid out by the walk and only moved and shown by the sticky
+  step, and one outside the band is laid out by the sticky step.
 - **Owns:** `crates/flui-objects/src/sliver/sticky_rows.rs`, `band_parts.rs` (new),
   `sliver_list.rs`, `sliver_varied_extent_list.rs` (after RC8), `virtualized_band.rs`;
   `crates/flui-objects/tests/harness/sticky_rows.rs` (new);
@@ -3485,6 +3488,176 @@ gallery page, its place in `examples/gallery/src/pages/widgets/layout/mod.rs` an
 the stale record of `crates/flui-rendering/ARCHITECTURE.md`, and the notification transport
 entry's "Who it hurts"), and R19, W19 and the "Unverified" leader bullet of this spec.
 
+### RC38
+
+Built: `StickyRows` and `StickyRowsError` (`crates/flui-objects/src/sliver/sticky_rows.rs`):
+the header indices, strictly rising (`try_new`), `header_of` and `header_after` by binary
+search, so finding the header for an offset is a virtualizer query and an `O(log n)` search in
+the headers. `band_parts.rs` lays a lazy sliver's pass out in one order and commits once: the
+band's placed children (the list hands them over without the stuck header), then the pinned
+residents outside the band (`PinnedChildren::lay_out`, whose place callback answers `None` for
+the index the sticky rule takes), then the stuck header, settled outside the band through
+`BandExtents::settle` (`virtualized_band.rs`, now `pub(super)`), placed by `child_paint_offset`
+at the leading edge or pushed off by the next header, and shown last, so it paints over the rows
+and is hit first. `RenderSliverList` and `RenderSliverVariedExtentList` take the mode
+(`set_sticky_rows`), report the header's extent as `max_scroll_obstruction_extent`, add what a
+header first measured or asked by the sticky step moves to their scroll-offset correction, and
+name the header in `kept_outside_band` while its row is outside the band; the varied-extent list
+also answers `reveal_offset`, a row's offset less its stuck header's extent, which the focusable
+list's `row_offset` reads (`crates/flui-widgets/src/scroll/list_focus.rs`). `flui-view`:
+`LazyMultiBoxRender::kept_outside_band`, `ListConfig::sticky_rows` (`ListConfig` is `Clone`, no
+longer `Copy`), `VariedExtentConfig` as the varied-extent list's configuration, and
+`.sticky_rows(..)` on `element::SliverList` (through `ListConfig::sticky_rows`) and
+`element::SliverVariedExtentList`. The manager forms one `KeptOutsideBand` per service pass
+(`sparse_children.rs`) from the held children and the kept index, before the reconcile; the
+reconcile's carry-over and its mount, and the build admission, read it, and `retain_band` reads
+its kept index and resolves the holds again after the reconcile. `flui-widgets`:
+`.sticky_rows(..)` on `SliverList`, `SliverVariedExtentList` and `ListView` (the lazy forms),
+`StickyRows` and `StickyRowsError` exported. The paragraph "A lazy element keeps one set of
+children outside its band" of `crates/flui-view/ARCHITECTURE.md` states the set.
+
+Decisions the spec left open, taken here:
+
+- The kept set is resolved before the reconcile, as the task states, and also keeps whichever
+  resident stands at the kept index: the kept index comes from the last layout, and a layout
+  that ran after a keyed row was inserted above the header names the header's new index while
+  its element still stands at the old one, so a set of elements alone evicted the header and
+  mounted it again (`a_stuck_header_keeps_its_state_when_a_row_is_inserted_above_it` failed so
+  before the change).
+- The holds are resolved twice in a pass: before the reconcile for its carry-over, and again by
+  the band eviction, since the reconcile's updates run `did_update_view`, which may take or drop
+  a hold. ADR-0056 and the keep-alive documents ("resolved when eviction asks") stay as written.
+- The reconcile mounts a view built for the kept index that claims no resident (a stuck header
+  whose view type changed), as it mounts one in the band; any other unclaimed view outside the
+  band is dropped.
+- The stuck header is not one of ADR-0265's pinned children: a header that is both held and
+  stuck is shown by the sticky step alone and announced by no other, as ADR-0265 §2 states. The
+  pinned step leaving it out is an economy, stated in `band_parts.rs`'s module documentation:
+  the sticky step's layout under the same constraints is answered from the pipeline's cache and
+  its place and its showing come last, so the pinned step's layout of it changes nothing a reader
+  sees (the survivor below).
+- Only a focusable `ListView::varied_extent` list reaches a row below its stuck header. The
+  semantics scroll into view, the focus reveal scope and the measured list's reach count no
+  sliver's own obstruction; `docs/gaps.md` records it ("A reveal inside a list lands a row behind
+  its stuck header"), and R20 links it.
+- A `ListView::new` list (fixed extent, static children) takes the mode and does not honour it,
+  as its documentation says; the fixed-extent list is outside R20.
+- `GrowthDirection::Reverse` is not run: no harness kit here builds a reversed sliver cheaply.
+- Pitfalls: three flutter/flutter issues found by search, titles only, are in R20.
+
+Tests: harness rows (`crates/flui-objects/tests/harness/sticky_rows.rs`, `family_sticky_rows`,
+each over the measured and the authored list):
+`harness_sticky_row_stays_at_the_leading_edge_within_its_section` (header 0 drawn once at each
+offset, inside the band and past it),
+`harness_sticky_row_is_pushed_off_by_the_next_header`,
+`harness_sticky_row_is_hit_before_the_row_it_covers`,
+`harness_sticky_row_reports_its_extent_as_obstruction` (the viewport's sum; none with the leading
+edge at the list's end or past it; `reveal_offset`; a fresh mount past the band whose header,
+10 px longer than it was taken for, leaves the viewport's offset 10 px past the same list's
+without sticky rows, the authored list at a count above its eager limit),
+`harness_sticky_row_works_in_all_four_axis_directions`,
+`harness_sticky_row_sticks_below_a_pinned_sliver_before_the_list` (an overlap of 30 px: header 0
+sticks at its end, and header 100 sticks where the list's own offset would still stick header 0),
+`harness_sticky_row_sticks_nothing_in_a_list_the_viewport_has_not_reached` (behind a filler 100
+px and 900 px longer than the viewport at scroll 0: no obstruction, no header drawn, no kept
+index), `harness_sticky_row_ignores_a_header_past_the_item_count` (headers at 0, 100 and five
+times the count: header 100 sticks to the list's end, no panic),
+`harness_the_list_without_sticky_rows_paints_and_hits_as_before`,
+`harness_a_stuck_header_that_is_also_pinned_is_shown_at_the_sticky_offset` (a counting child laid
+out once, at the sticky rule's offset, hit). Widget tests (`crates/flui-widgets/tests/sticky_rows.rs`
+in `widgets_it`): `a_sticky_header_far_above_the_band_stays_built_and_painted` (on both lists, a
+section of a thousand rows scrolled to its end: built, drawn, pressed, the row under it takes no
+hit), `changing_the_sticky_rows_sticks_the_new_header` (on both lists: new rows stick header 400
+and release header 0, no rows stick none),
+`a_sticky_header_that_is_no_longer_current_is_released` (disposed once),
+`a_focused_sticky_header_is_painted_and_hit`,
+`a_stuck_header_outside_the_band_rebuilds_when_its_data_changes` (keyless rows, renamed),
+`a_stuck_header_whose_view_type_changes_is_replaced_in_one_pass` (shown in the rebuild's frame,
+the builder asked once for it), `a_stuck_header_keeps_its_state_when_a_row_is_inserted_above_it`
+(keyed rows, `find_index_by_key`, mounted once),
+`a_hold_taken_in_an_update_keeps_a_row_the_band_leaves` (a keyed row that holds in
+`did_update_view` in the frame of a jump that leaves it, not disposed),
+`revealing_a_row_stops_below_the_sticky_header` (Page Down to an unbuilt row of a focusable
+varied-extent list), `a_sticky_header_is_read_before_its_sections_rows`,
+`a_list_of_ten_thousand_sections_builds_only_its_window` (sections of forty rows, so the header
+is the kept index: the builder asked only near the window and for the header, and the elements
+those of the list without sticky rows mounted at that offset plus one row's). Unit tests in
+`sticky_rows.rs`: `try_new_refuses_an_index_that_is_not_above_the_one_before`,
+`a_row_belongs_to_the_last_header_at_or_before_it`. Element tests in `flui-view`
+(`sparse_children/reconcile_tests.rs`, `sparse_reconcile_containment_matrix`), each passing a
+kept set that names something: `the_kept_index_is_rebuilt_not_carried_over` (the builder asked
+for the kept keyless resident and not its carried-over neighbour),
+`the_kept_index_is_mounted_outside_the_band` (a view of another type replaces the resident at
+the kept index outside the band), `the_band_eviction_spares_a_child_held_after_the_kept_set_formed`
+(a host that is a lazy list, a hold taken between the kept set and `retain_band`). The gallery
+page of `SliverVariedExtentList` gains a story of sticky sections.
+
+Checks:
+`cargo fmt --all`; `cargo clippy -p flui-objects -p flui-view -p flui-widgets -p
+flui-gallery --all-targets -- -D warnings`: clean. `cargo test -p flui-objects`: 18 unit, 66
+`render_object_harness` (1 ignored; `family_sticky_rows` runs ten rows), 2 more and 20 doc
+tests passed. `cargo test -p flui-view`: 40 unit (`sparse_reconcile_containment_matrix` runs
+six rows), 1 `error_view_recovery`, 8 perf, 114 `main`, 16 more and 25 doc tests (53 ignored)
+passed. `cargo test -p flui-widgets`: 37 unit, 2 `image`, 1 `nested_scroll_ui`, 31 perf, 1
+routable, 388 `widgets_it`, 76 and 3 doc tests passed, after the merge of `main`. `cargo test -p
+flui-gallery`: 22 `gallery_it` passed, `every_catalog_export_is_shown_or_classified` and
+`every_page_opens_at_its_route_and_settles` among them. `tools/prose-check.sh` against the merge
+base prints nothing. Heli, nextest and cargo-gamma were not used in this session;
+`tools/preflight.sh --no-mutants`, over the branch and `--since fad2c7ce` (the merge of `main`
+over 57c057ea, which `--since 57c057ea` refuses), lists no removed name still named and no
+edited expectation; it ran without the mutation run, so the
+mutations below were made by hand.
+
+Mutations, made by hand. On the widget module: the kept index never passed to the manager,
+caught by five tests (far above, released, rebuild, keyed, read before); the measured list's
+`kept_outside_band` answering `None`, caught by eight; the varied-extent list's answering
+`None`, caught by the far-above and the changed-rows tests; either list's update not setting the
+sticky rows, caught by the changed-rows test (and the keyed test for the measured list); the
+focusable list reading `item_offset` instead of `reveal_offset`, caught by the reveal test; the
+kept set without the resident at the kept index, caught by the keyed test; a kept keyless
+resident carried over, caught by the rebuild test; the band eviction reading the holds resolved
+before the reconcile, caught by the hold test; the reconcile mounting only in-band views, caught
+by the type-change test; the render object never dropping its kept index, caught by the released
+and the keyed tests; the stuck header announced instead of shown, caught by the far-above and the
+focused tests; every resident kept, caught by the released and the ten-thousand tests. On the
+harness: the sticky step's settlement removed, caught by
+`harness_a_stuck_header_that_is_also_pinned_is_shown_at_the_sticky_offset`; the measured list's
+correction taken and dropped, and the authored list's `sticky_moves` not added, each caught by
+the obstruction row's offset assertion; the overlap left out of the leading edge, caught by the
+overlap row; the guard on a next header past the count removed, caught by the past-the-count row
+(the offset index asserts); the end test `>=` made `>`, caught by the obstruction row; the
+`remaining_paint_extent <= 0.0` clause of `StickyRows::stuck` removed, caught by
+`harness_sticky_row_sticks_nothing_in_a_list_the_viewport_has_not_reached` (the unreached list
+obstructs 20 px); the `placed.retain` that takes the stuck header out of the band step removed,
+in `sliver_list.rs` and in `sliver_varied_extent_list.rs` each, caught by the leading-edge row
+(header 0 drawn twice at scroll 0). On the element tests: the reconcile's carry-over not reading
+the kept set, caught by `the_kept_index_is_rebuilt_not_carried_over` and
+`the_kept_index_is_mounted_outside_the_band`; the reconcile mounting only in-band views, caught by
+`the_kept_index_is_mounted_outside_the_band`; `retain_band` reading the holds of the kept set
+instead of resolving them, caught by
+`the_band_eviction_spares_a_child_held_after_the_kept_set_formed`. The
+filter on the stuck header's index in `StickyRows::stuck` is equivalent: `header_of(first)` is at
+most `first`, below the count once the leading edge is inside the list. Survives: the pinned
+step's exclusion of the stuck index removed (`band_parts.rs`, the module documentation and the
+pinned step's comment). The pinned step then lays the header out and announces it, and the
+sticky step lays it out again under the same constraints, which the pipeline answers from its
+cache, places it and shows it; a slot both announced and shown publishes once, so nothing a test
+reads changes.
+
+Files outside the task's list: `crates/flui-objects/src/lib.rs` and `sliver/mod.rs` (exports),
+`crates/flui-objects/ARCHITECTURE.md` (the stuck header in the paragraph on the shown record),
+`sliver/sliver_tree/mod.rs` (a comment naming what the focusable list reads),
+`crates/flui-objects/tests/render_object_harness.rs` (the family and the coverage table),
+`crates/flui-view/src/element/mod.rs` (the export), `sparse_children/reconcile_tests.rs` (the
+kept set its calls take, and the three element tests),
+`crates/flui-widgets/src/scroll/list_focus.rs`, `scroll/mod.rs` and `lib.rs`,
+`crates/flui-widgets/tests/main.rs` and `sticky_rows.rs`, the gallery page and
+`examples/gallery/coverage.toml` (`StickyRows`, `StickyRowsError` under `support`),
+`changelog.d/render-coverage-sticky-rows.md`, `docs/gaps.md` (the reveal entry, and the tree
+sliver entry's name of what the focusable list reads), ADR-0265 (§2 and its confirmation name
+the stuck header as the sticky rule's, and a decision driver points there), and R20's bullets,
+acceptance list and pitfalls.
+
 ### RC13
 
 Built: six entries in "Mapping decisions" of `crates/flui-objects/ARCHITECTURE.md`, one for each
@@ -3553,3 +3726,109 @@ expectation; the mutation run was not made, since cargo-gamma is not installed.
 Files outside the task's list: `crates/flui-widgets/tests/contracts.rs` (the four rows of
 `nested_scroll_channel`) and `crates/flui-widgets/tests/collapsing_header.rs`, where the two
 header rows sit beside the screen they build on.
+
+### RC36
+
+Built: `crates/flui-objects/src/layout/tracks.rs` with `TrackSize` (the six variants, the
+`serde` derive and the `max`/`min` builders of the deleted `TableColumnWidth`), `resolve` (the
+three passes `RenderTable` ran itself, the third in two rounds) and `intrinsic_extent` (the sum the table's intrinsic
+widths take). Both answer a content track through one closure, `query(track, kind)`, which
+`RenderTable` answers with the widest cell of the column. `table_column.rs` is deleted, and
+every user moves to the new name: `RenderTable`, `Table`, the re-exports of `flui_objects`,
+`flui_widgets`'s prelude and `flui_sdk::rendering::objects`, `DataColumn::column_width` in
+flui-material, the gallery's table page, and the two unreleased fragments:
+`changelog.d/claude-project-thread-wzs1nq.md` names `TrackSize`, and
+`changelog.d/widgets-one-path.md`, which ships in the same release as the rename, names
+`TrackSize` (formerly `TableColumnWidth`). `rg TableColumnWidth` over `crates/`, `packages/`,
+`docs/`, `changelog.d/`, `src/` and `examples/` finds it only in this spec, in
+`changelog.d/render-coverage-tracks.md` and in that "formerly" note.
+
+One defect fixed beside the move: `RenderTable::compute_dry_layout` answered `Size::ZERO` for any
+row holding a baseline-aligned cell. It now lines the cells' dry baselines up as
+`perform_layout` lines their baselines up, so its answer is the layout's size.
+
+Decisions the spec left open, taken here:
+
+- `resolve` takes the parent's minimum and maximum, not one available extent, since the table
+  grows to its minimum when no column flexes and toward it when the maximum is unbounded.
+- `resolve` takes no gap: the table has none, so a gap would be a parameter no caller sets
+  above zero and no test pins. RC41 adds it with the grid's rows; W21 says so.
+- `resolve` takes the tracks as an iterator of references, so the table no longer clones each
+  column's `TrackSize` (a boxed combinator allocated on every clone) per pass.
+
+`crates/flui-sdk/tests/surface.rs` changes two lines: the `use … as _` that pins the re-export
+and the expected `pub use flui_objects::TableColumnWidth;` line. The old expectation names the
+type this task deletes, so it is the record the rename makes untrue, not a check moved to pass.
+
+Tests: the cases joined to `harness_table_resolves_each_column_width_kind` ("the combinators
+fold their operands' flex", "one operand's flex passes through a combinator", "a flexing column
+wider than its share keeps its width", "an unbounded width") and to
+`harness_table_shrinks_columns_to_their_minimums_and_stacks_rows`, now a table of seven cases
+that each also check the intrinsic widths, the dry layout (equal to the layout's size), the
+minimum intrinsic height at the maximum width and the dry baseline ("flexing columns shrink
+first, in proportion", "the widest cell of a later row", "cells whose height follows their
+width", "baseline cells whose height follows their width", "combinators over a content
+column", "a fraction keeps its share in a shrink"). The two area cases lay out `AreaLeaf`
+cells, which keep their area, so each prediction depends on the column widths, and whose
+intrinsic widths read the height they are asked at. The baseline row of
+`harness_table_lines_baseline_cells_up_and_grows_the_row_below` also checks its dry layout. `fractions_are_clamped_to_zero_and_one` (1.5 and -0.5) replaces the unit test that
+moved with the code into `tracks.rs`.
+
+Mutations, made by hand over `resolve`, `TrackSize::extent`, `combine_flex`,
+`intrinsic_extent` and the table's `widest_cell`, 40 in the first round, each run against `cargo test -p
+flui-objects --lib --test render_object_harness`. Caught before the new cases: a fixed width of
+zero, a flex column without its flex, a fraction without its factor, an intrinsic column without
+its flex or asking only the maximum, `max` and `min` folding the other way, the floor taken
+from the maximum, the unflexed sum counting the flexed columns, no grow pass, a target always the
+minimum, the remaining width not reduced by the unflexed, the flex share ignoring the flex, no
+grow toward the minimum or without the division, no shrink pass, the equal shrink skipped, taking
+the whole deficit, never stopping at a floor or never counting a column out, a sum of cells in
+place of the widest, and the clamp's upper bound (by the unit test). Survived
+and now caught by the new cases: a fraction of an unbounded width taken as infinite, a target
+always the maximum ("an unbounded width"); the flex folds of `max` and `min` reversed or taking
+the first operand, and either operand's lone flex dropped (the two combinator cases); a flexing
+column always set to its share, and the table width not raised by the grow ("a flexing column
+wider than its share keeps its width"); the proportional shrink skipped, taking the whole
+deficit, never stopping a flexing column at its floor, or not carrying the remaining flex ("the
+flexing columns shrink first, in proportion"); the intrinsic width as the widest column and not
+the sum (the intrinsic widths of "shrink past the maximum"); a cell index without its row stride
+("the widest cell of a later row"). Equivalent: the table width not set to the minimum after the
+grow without flex, since it only feeds the shrink's `total > max_extent`, false for both the
+minimum and anything below it; and the flexing column not counted out of the equal shrink when it
+reaches its floor, since that count is only the first round's divisor, each later round recounts
+the columns with room, and an equal shrink clamped at the floors ends at the same widths whatever
+the size of its first step. After the first review, a second round of eight, each caught by the cases of
+`harness_table_shrinks_columns_to_their_minimums_and_stacks_rows`: the `Min` and `Max` arms of
+the cell-width closure swapped in `perform_layout`, `compute_dry_layout` (dry layout 80 by 60
+for 100 by 40), `compute_min_intrinsic_width`, `compute_max_intrinsic_width`,
+`compute_min_intrinsic_height` (45 for 40) and `compute_dry_baseline` (60 for 40); `widest_cell`
+asking at a height of 0 in place of an unbounded one. The clamp's lower bound (`min(1.0)` for
+`clamp(0.0, 1.0)`) is caught by `fractions_are_clamped_to_zero_and_one`.
+After the second review, a third round of eleven, each caught: the content operand of a `max` or
+a `min` asked for the maximum or the minimum in place of the kind asked, four mutations, and a
+fraction's floor taken against the minimum width ("combinators over a content column" and "a
+fraction keeps its share in a shrink"); in `compute_dry_layout`, the fix taken out (the row
+answered 0 by 0 again), the cell's dry baseline not asked, the descent below the baseline
+dropped, the baseline row never marked, the row not grown to the ascent plus the descent (the dry layout of
+`harness_table_lines_baseline_cells_up_and_grows_the_row_below`), and a baseline cell with no
+baseline not counted ("baseline cells whose height follows their width").
+
+Checks: `cargo fmt --all`; `cargo clippy -p flui-objects -p flui-widgets -p flui-sdk -p
+flui-material -p flui -p flui-gallery --all-targets -- -D warnings`: clean. `cargo test
+--no-fail-fast` per package: flui-objects 18 unit, 66 harness (1 ignored), 20 and 2 doc;
+flui-sdk 4 unit, 1 `compiler_guards`, 10 `surface`, 2 doc; flui-material 8 unit, 23 `main`, 12
+perf, 47 doc; flui-widgets 38 unit, 2 `image_target`, 1 `nested_scroll_ui`, 31 perf, 1
+`routable_ui`, 388 `main`, 76 and 3 doc; flui-gallery 22 `main`; flui 2 unit, 13 `main` (4
+ignored, GPU), 1 `wasm_consumer`, 15 and 7 doc passed. flui's `thread_boundary_ui` fails 4 of 34
+trybuild cases (one of flui-animation, three thread-boundary cases) on a `help:` snippet of
+`$RUST/core` that rustc prints only with the `rust-src` component, which this session's
+toolchain lacks; none names a table. `tools/prose-check.sh` against the merge base prints
+nothing. Heli, nextest and cargo-gamma are not installed in this session. After each review
+round, clippy over the crates it touched (flui-objects, and flui-material after the first) is
+clean and their tests pass at the counts above, and flui-gallery's 22 after the dry-layout fix.
+
+Files outside the task's list: `crates/flui-objects/src/layout/mod.rs` and `src/lib.rs` (the
+module and its re-export), `crates/flui-objects/tests/harness/layout_geometry.rs` (three
+table tests and the `AreaLeaf` cell), `crates/flui-widgets/src/lib.rs` (the prelude), the gallery's
+`examples/gallery/src/pages/widgets/layout/table.rs`, and W21 of design-beyond.md and "Track
+sizing" of design.md, which named the deleted file.

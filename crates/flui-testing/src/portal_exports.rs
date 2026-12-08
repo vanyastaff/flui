@@ -40,7 +40,7 @@ impl HeadlessPortalExports {
 
     /// A new export, counted until the parent holding it drops or the window
     /// closes.
-    pub(crate) fn export(&self) -> flui_platform::capability::PortalParent {
+    pub(crate) fn export(&self) -> flui_platform::PortalParent {
         /// One export; its drop is the release.
         struct Export(Arc<AtomicBool>);
 
@@ -55,7 +55,7 @@ impl HeadlessPortalExports {
         exports.retain(|export| export.strong_count() > 0);
         exports.push(Arc::downgrade(&released));
         drop(exports);
-        flui_platform::capability::PortalParent::wayland(&self.handle, Export(released))
+        flui_platform::PortalParent::wayland(&self.handle, Export(released))
     }
 
     /// The window closed: every export is released, as a compositor revokes

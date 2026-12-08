@@ -8,9 +8,9 @@
 
 use std::cell::{Cell, RefCell};
 use std::num::NonZeroUsize;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
+use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
-use std::sync::{Arc, Weak};
 
 use flui_animation::__runtime::{VsyncDriver, VsyncRetirement};
 use flui_animation::{FrameTick, MotionClock};
@@ -208,7 +208,7 @@ pub enum PointerResamplingError {
 /// a `PresentationWindow` is not `Send`.
 pub struct PresentationWindow {
     window: Rc<dyn PlatformWindow>,
-    accessibility: Option<Arc<dyn PlatformAccessibility>>,
+    accessibility: Option<Rc<dyn PlatformAccessibility>>,
     text_store_host: Option<Rc<dyn TextStoreHost>>,
     pointer_resampling: PointerResampling,
     gesture_profiles: flui_interaction::gesture::GestureProfiles,
@@ -234,7 +234,7 @@ impl PresentationWindow {
     /// Pairs `window` with the bridge its backend exposes, if any.
     pub fn new(
         window: Rc<dyn PlatformWindow>,
-        accessibility: Option<Arc<dyn PlatformAccessibility>>,
+        accessibility: Option<Rc<dyn PlatformAccessibility>>,
     ) -> Self {
         Self {
             window,
@@ -354,7 +354,7 @@ impl From<&Rc<dyn PlatformWindow>> for PresentationWindow {
 /// `PresentationState::new_for_test` path), just with a test window.
 #[cfg(any(test, feature = "testing"))]
 pub(crate) fn test_platform_window(
-    platform_text_input: Option<Arc<dyn PlatformTextInput>>,
+    platform_text_input: Option<Rc<dyn PlatformTextInput>>,
 ) -> Rc<dyn PlatformWindow> {
     use flui_platform::testing::MockWindow;
     let window = MockWindow::new().focused(true);

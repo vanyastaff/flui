@@ -1,7 +1,7 @@
 //! A window's log as an agent reads it (`window.log`, the `window.log_entry_added` event): the
 //! failures the window contained.
 //!
-//! Once an agent has been handed the window ([`UiRuntime::dev_agent_window`]), every
+//! Once an agent has been handed the window ([`UiRuntime::dev_agent_window`](super::UiRuntime::dev_agent_window)), every
 //! [`FrameFailureReport`] the runtime makes for it is journaled before the application's handler
 //! sees it: a report the runtime delivers at once where it is delivered, and a sampling report
 //! where the pass queues it. Each entry takes the next sequence number, from 1, as it is queued

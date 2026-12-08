@@ -284,7 +284,7 @@ struct HostSlot {
     /// ([`RasterHost::before_frame`]).
     painters: PainterEpoch,
     /// Raster counters from the last inline frame settled on this slot, until
-    /// [`SlotFrame::take_raster_counters`] takes them.
+    /// `SlotFrame`'s `take_raster_counters` takes them.
     last_counters: Option<flui_foundation::RasterCounters>,
 }
 

@@ -318,7 +318,7 @@ pub(super) enum QuitNotification {
 /// UI runtime the host builds so their drags name one platform instance.
 #[derive(Clone)]
 pub(crate) struct PlatformDataTransfer {
-    pub(crate) source: Arc<dyn flui_platform::transfer::data::DragTransport>,
+    pub(crate) source: Rc<dyn flui_platform::transfer::data::DragTransport>,
     pub(crate) nonce: flui_platform::transfer::drag::ProcessNonce,
 }
 
@@ -1350,7 +1350,14 @@ impl AppRuntime {
         )
     )]
     pub(super) fn wake_frame(&self) {
-        self.wake_handle().wake_frame();
+        self.needs_redraw
+            .store(true, std::sync::atomic::Ordering::Release);
+        let window = self.redraw_window.borrow().clone();
+        if let Some(window) = window {
+            window.request_redraw();
+        } else {
+            self.wake_handle().wake_frame();
+        }
     }
 
     #[cfg(all(test, not(target_os = "android"), not(target_arch = "wasm32")))]
@@ -1518,7 +1525,7 @@ impl AppRuntime {
     /// retirement outside the caller's borrow.
     pub(super) fn set_platform_data_transfer(
         &self,
-        source: Arc<dyn flui_platform::transfer::data::DragTransport>,
+        source: Rc<dyn flui_platform::transfer::data::DragTransport>,
     ) -> Option<PlatformDataTransfer> {
         self.platform_data_transfer
             .borrow_mut()

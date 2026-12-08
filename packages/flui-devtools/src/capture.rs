@@ -44,8 +44,8 @@ use std::sync::{Arc, Weak};
 use std::thread::ThreadId;
 
 use flui_sdk::foundation::panic::{FirstPanic, payload_text};
+use flui_sdk::foundation::sync::CrossThreadMutex;
 use flui_sdk::foundation::{AtomicIdMint, PresentationId, UiRuntimeId};
-use parking_lot::Mutex;
 use rustc_hash::FxHashMap;
 use tracing::field::{Field, Visit};
 use tracing::span::{Attributes, Id, Record};
@@ -337,8 +337,8 @@ struct Shared {
     epoch: Instant,
     max_frames: usize,
     max_spans: usize,
-    rings: Mutex<FxHashMap<Option<UiRuntimeId>, Ring>>,
-    sinks: Mutex<Vec<(SinkId, FrameSink)>>,
+    rings: CrossThreadMutex<FxHashMap<Option<UiRuntimeId>, Ring>>,
+    sinks: CrossThreadMutex<Vec<(SinkId, FrameSink)>>,
     sink_ids: AtomicIdMint<NonZeroU64>,
 }
 
@@ -414,8 +414,8 @@ impl Capture {
                 epoch: Instant::now(),
                 max_frames: limits.frames,
                 max_spans: limits.spans,
-                rings: Mutex::new(FxHashMap::default()),
-                sinks: Mutex::new(Vec::new()),
+                rings: CrossThreadMutex::new(FxHashMap::default()),
+                sinks: CrossThreadMutex::new(Vec::new()),
                 sink_ids: AtomicIdMint::new(),
             }),
         }
@@ -1270,7 +1270,7 @@ mod tests {
             frames: 10,
             spans: 2,
         });
-        let delivered = Arc::new(Mutex::new(Vec::new()));
+        let delivered = Arc::new(CrossThreadMutex::new(Vec::new()));
         let _sink = {
             let delivered = Arc::clone(&delivered);
             capture.on_frame(move |_, frame| delivered.lock().push(frame.spans().len()))
@@ -1394,7 +1394,7 @@ mod tests {
     #[test]
     fn a_frame_sink_sees_each_frame_after_it_is_stored() {
         let capture = Capture::new();
-        let seen = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::new(CrossThreadMutex::new(Vec::new()));
         let sink_seen = Arc::clone(&seen);
         let _sink = capture.on_frame(move |from, frame| {
             sink_seen
@@ -1676,7 +1676,7 @@ mod tests {
 
         /// Records the capture filter's verdict on each callsite this thread asks about: a callsite
         /// registered on another thread reaches every dispatcher there.
-        struct Verdicts(ThreadId, Arc<Mutex<Vec<Verdict>>>);
+        struct Verdicts(ThreadId, Arc<CrossThreadMutex<Vec<Verdict>>>);
         impl<S: Subscriber> Layer<S> for Verdicts {
             fn enabled(&self, metadata: &Metadata<'_>, _: Context<'_, S>) -> bool {
                 let target = match metadata.target() {
@@ -1693,7 +1693,7 @@ mod tests {
             }
         }
 
-        let verdicts = Arc::new(Mutex::new(Vec::new()));
+        let verdicts = Arc::new(CrossThreadMutex::new(Vec::new()));
         let subscriber = tracing_subscriber::registry()
             .with(Verdicts(std::thread::current().id(), Arc::clone(&verdicts)));
         flui_testing::log_capture::disarm_interest_cache();

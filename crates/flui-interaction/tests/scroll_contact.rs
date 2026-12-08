@@ -87,7 +87,7 @@ fn rig(declared: bool) -> Rig {
             .expect("pointer handler");
         if declared {
             handle
-                .declare_scroll_contact_feed(feed)
+                .declare_scroll_contact_feed(feed.clone())
                 .expect("declaration");
         }
         let log = Rc::clone(&scrolled);
@@ -281,7 +281,7 @@ mod identity {
                 })
                 .expect("feed");
             handle
-                .declare_scroll_contact_feed(feed)
+                .declare_scroll_contact_feed(feed.clone())
                 .expect("declaration");
             let binding = Rc::downgrade(&binding);
             let route = Rc::clone(&shared);
@@ -421,7 +421,7 @@ fn contest(scroll_innermost: bool, can_scroll: bool) -> Contest {
             })
             .expect("pointer handler");
         handle
-            .declare_scroll_contact_feed(feed)
+            .declare_scroll_contact_feed(feed.clone())
             .expect("declaration");
         let log = Rc::clone(&scrolled);
         let scroll: ScrollTarget = handle
@@ -431,7 +431,7 @@ fn contest(scroll_innermost: bool, can_scroll: bool) -> Contest {
             })
             .expect("scroll target");
         handle
-            .declare_scroll_target_axis(scroll, Axis::Vertical, move || can_scroll)
+            .declare_scroll_target_axis(scroll.clone(), Axis::Vertical, move || can_scroll)
             .expect("axis");
         let feed_entry = HitTestEntry::new(RenderId::new(1)).pointer_target(feed);
         let scroll_entry = HitTestEntry::new(RenderId::new(2)).scroll_target(scroll);

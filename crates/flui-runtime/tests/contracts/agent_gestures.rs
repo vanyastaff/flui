@@ -9,6 +9,7 @@ use std::task::Waker;
 use std::time::Duration;
 
 use flui_foundation::geometry::{Axis, EdgeInsets};
+use flui_foundation::sync::CrossThreadMutex;
 use flui_foundation::testing::CountingWaker;
 use flui_interaction::pointer::HitTestBehavior;
 use flui_protocol::input::gestures;
@@ -33,7 +34,6 @@ use flui_widgets::{
     AnimatedPadding, Column, ListView, Listener, Padding, Positioned, RawButton, ScrollView,
     Semantics, SingleChildScrollView, SizedBox, Stack, Text,
 };
-use parking_lot::Mutex;
 use serde_json::json;
 use web_time::Instant;
 
@@ -156,7 +156,7 @@ impl ViewState<Board> for BoardState {
 }
 
 /// Keeps every window the host hands it, as a tool serving agents does.
-struct Windows(Arc<Mutex<Vec<AgentWindow>>>);
+struct Windows(Arc<CrossThreadMutex<Vec<AgentWindow>>>);
 
 impl DevAgentHook for Windows {
     fn attach(&mut self) -> bool {
@@ -176,7 +176,7 @@ fn shown() -> (
     InputLease,
     Presses,
 ) {
-    let windows = Arc::new(Mutex::new(Vec::new()));
+    let windows = Arc::new(CrossThreadMutex::new(Vec::new()));
     let mut agent = HeadlessDevAgent::attach(Windows(Arc::clone(&windows)));
     let mut host = HeadlessHost::new(HeadlessWindow::new(200, 400)).with_dev_agent(&mut agent);
     let presses = Presses::default();
@@ -1792,7 +1792,7 @@ fn serving(
     view: &(impl View + Clone + 'static),
     height: u32,
 ) -> (HeadlessHost, HeadlessDevAgent, AgentWindow) {
-    let windows = Arc::new(Mutex::new(Vec::new()));
+    let windows = Arc::new(CrossThreadMutex::new(Vec::new()));
     let mut agent = HeadlessDevAgent::attach(Windows(Arc::clone(&windows)));
     let mut host = HeadlessHost::new(HeadlessWindow::new(200, height)).with_dev_agent(&mut agent);
     host.attach(view).expect("mount");
@@ -2808,7 +2808,7 @@ fn target_size_with_no_minimum_is_not_checked() {
     let mut values = GestureSettings::preset(TargetPlatform::Linux, PointerKind::Mouse).values();
     values.min_target = 0.0;
     let mouse = GestureSettings::try_from_values(values).expect("a minimum of 0 is admitted");
-    let windows = Arc::new(Mutex::new(Vec::new()));
+    let windows = Arc::new(CrossThreadMutex::new(Vec::new()));
     let mut agent = HeadlessDevAgent::attach(Windows(Arc::clone(&windows)));
     let mut host = HeadlessHost::new(
         HeadlessWindow::new(200, 400)

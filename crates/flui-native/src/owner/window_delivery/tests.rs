@@ -8,8 +8,8 @@
 
 use std::cell::{Cell, RefCell};
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::rc::Rc;
-use std::sync::{Arc, Weak};
+use std::rc::{Rc, Weak};
+use std::sync::Arc;
 
 use flui_platform::input::capabilities::InputCapabilities;
 use flui_platform::input::keyboard::{Code, Key, KeyEvent, KeyPress, KeyState, NamedKey};
@@ -44,9 +44,9 @@ fn input() -> HandlerCall {
 }
 
 /// A window's delivery to a recording handler.
-fn window() -> (Arc<WindowDelivery>, Rc<RecordingWindowHandler>) {
+fn window() -> (Rc<WindowDelivery>, Rc<RecordingWindowHandler>) {
     let handler = RecordingWindowHandler::new();
-    let delivery = Arc::new(WindowDelivery::new(
+    let delivery = Rc::new(WindowDelivery::new(
         handler.clone(),
         InputCapabilities::UNAVAILABLE,
     ));
@@ -201,7 +201,7 @@ fn a_delivery_raised_inside_a_method_waits_for_it() {
         delivery.deliver_capability_snapshot();
         handler.take_calls();
         let answers = Rc::new(Cell::new(None));
-        raise(&handler, Arc::downgrade(&delivery), Rc::clone(&answers));
+        raise(&handler, Rc::downgrade(&delivery), Rc::clone(&answers));
         deliver(&delivery);
         let calls = handler.take_calls();
         let tail = &calls[1..];
@@ -229,7 +229,7 @@ fn a_panicking_method_keeps_the_queue_and_its_payload() {
     let (delivery, handler) = window();
     delivery.deliver_capability_snapshot();
     handler.take_calls();
-    let weak = Arc::downgrade(&delivery);
+    let weak = Rc::downgrade(&delivery);
     handler.react_to_input(move |_| {
         let delivery = weak.upgrade().expect("live delivery");
         delivery.dispatch_state_changed();
@@ -288,7 +288,7 @@ fn a_close_request_is_the_handlers_to_decide() {
         let closed = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let answered = Rc::new(Cell::new(None));
         let (weak, closing, heard) = (
-            Arc::downgrade(&delivery),
+            Rc::downgrade(&delivery),
             Arc::clone(&closed),
             Rc::clone(&answered),
         );
@@ -337,7 +337,7 @@ fn a_close_request_is_the_handlers_to_decide() {
     // after the answer, not inside it.
     let (delivery, handler) = window();
     delivery.deliver_capability_snapshot();
-    let weak = Arc::downgrade(&delivery);
+    let weak = Rc::downgrade(&delivery);
     handler.react_to_close_request(move || {
         weak.upgrade().expect("live delivery").dispatch_input(ime());
         CloseDecision::KeepOpen
@@ -364,7 +364,7 @@ fn closed_is_the_last_call_and_the_window_lets_go() {
     assert_eq!(Rc::strong_count(&handler), 1, "the window kept its handler");
 
     let (delivery, handler) = window();
-    let weak = Arc::downgrade(&delivery);
+    let weak = Rc::downgrade(&delivery);
     let released = Rc::new(RefCell::new(None));
     let notice = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let retired = Arc::clone(&notice);
@@ -459,42 +459,6 @@ fn a_failed_frame_counts_and_does_not_unwind() {
     );
 }
 
-/// A delivery raised on another thread (a command applied from a worker
-/// publishes there) is kept in order and reaches the handler in the owner
-/// turn it asks for, never on the raising thread and never lost.
-fn a_delivery_raised_off_the_owner_thread_waits_for_an_owner_turn() {
-    let (delivery, handler) = window();
-    delivery.deliver_capability_snapshot();
-    let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let asking = Arc::clone(&asked);
-    delivery.resume_through(Arc::new(move || {
-        asking.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-    }));
-    let raised = Arc::clone(&delivery);
-    std::thread::spawn(move || {
-        raised.dispatch_state_changed();
-        assert_eq!(
-            raised.dispatch_input(ime()),
-            DispatchEventResult::DEFERRED,
-            "input raised off the owner is answered with its deferred form"
-        );
-    })
-    .join()
-    .expect("the raising thread");
-    assert_eq!(handler.calls(), [snapshot()], "nothing ran off the owner");
-    assert_eq!(
-        asked.load(std::sync::atomic::Ordering::SeqCst),
-        2,
-        "each one asked for an owner turn"
-    );
-    delivery.deliver_queued();
-    assert_eq!(
-        handler.calls(),
-        [snapshot(), HandlerCall::StateChanged, input()],
-        "the owner turn delivered both, in order"
-    );
-}
-
 /// A revision a read of the window published is announced, and never from
 /// the read: the caller may hold a borrow the handler takes again. It waits
 /// in the FIFO for the owner turn the delivery asks for; where the loop gives
@@ -530,7 +494,7 @@ fn a_revision_a_read_published_is_announced_at_the_owners_turn() {
 
     // A handler that reads its window from inside a method: the revision
     // that read published is announced after the method returns.
-    let reading = Arc::downgrade(&delivery);
+    let reading = Rc::downgrade(&delivery);
     let reads = Cell::new(0);
     handler.react_to_state_change(move || {
         if reads.replace(reads.get() + 1) == 0
@@ -547,33 +511,46 @@ fn a_revision_a_read_published_is_announced_at_the_owners_turn() {
     );
 }
 /// An input the owner raises is answered with the handler's answer to that
-/// input. One that another thread queued first is delivered ahead of it by
-/// the same drain, and its answer is not the owner's caller's.
+/// input, even when an unannounced read queued a delivery ahead of it and the
+/// handler itself queues nested deliveries behind it in the same drain.
 fn an_input_is_answered_with_its_own_result() {
     let (delivery, handler) = window();
     delivery.deliver_capability_snapshot();
     let taken = DispatchEventResult::resolved(false, true);
     let passed = DispatchEventResult::resolved(true, false);
+    let nested = Rc::downgrade(&delivery);
     handler.react_to_input(move |event| match event {
-        PlatformInput::Keyboard(_) => taken,
+        PlatformInput::Keyboard(_) => {
+            if let Some(delivery) = nested.upgrade() {
+                assert_eq!(
+                    delivery.dispatch_input(ime()),
+                    DispatchEventResult::DEFERRED,
+                    "a nested input queued behind a running handler is deferred"
+                );
+                delivery.state_changed_after_read();
+            }
+            taken
+        }
         _ => passed,
     });
-    // No owner turn is asked for: the owner's next delivery drains it.
-    let raised = Arc::clone(&delivery);
-    std::thread::spawn(move || {
-        let _ = raised.dispatch_input(ime());
-    })
-    .join()
-    .expect("the raising thread");
+    // No owner turn is asked for: the owner's next delivery drains it ahead
+    // of its own event.
+    delivery.state_changed_after_read();
     assert_eq!(
         delivery.dispatch_input(key()),
         taken,
-        "the key's caller heard the answer to the input queued ahead of it"
+        "the key's caller heard its own answer after draining both ahead and behind"
     );
     assert_eq!(
         handler.calls(),
-        [snapshot(), input(), HandlerCall::Input(key())],
-        "both were delivered, in order"
+        [
+            snapshot(),
+            HandlerCall::StateChanged,
+            HandlerCall::Input(key()),
+            HandlerCall::Input(ime()),
+            HandlerCall::StateChanged,
+        ],
+        "ahead, own and behind deliveries ran in FIFO order"
     );
 }
 
@@ -737,10 +714,6 @@ fn window_handler_obligation_table() {
         (
             "the run hook follows each run whatever it delivered",
             the_run_hook_follows_each_run_whatever_it_delivered,
-        ),
-        (
-            "a delivery raised off the owner thread waits for an owner turn",
-            a_delivery_raised_off_the_owner_thread_waits_for_an_owner_turn,
         ),
         (
             "a revision a read published is announced at the owner's turn",

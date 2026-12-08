@@ -448,7 +448,6 @@ pub(crate) mod events {
     use std::{
         cell::{Cell, RefCell},
         rc::Rc,
-        sync::Arc,
     };
 
     use rustc_hash::FxHashMap;
@@ -503,7 +502,7 @@ pub(crate) mod events {
         fn register(
             &self,
             canvas: &web_sys::HtmlCanvasElement,
-            delivery: &Arc<WindowDelivery>,
+            delivery: &Rc<WindowDelivery>,
             latency: flui_platform::InputLatency,
             pixel_ratio: Rc<dyn Fn() -> DevicePixelRatio>,
             registration: &mut dyn CanvasRegistration,
@@ -514,7 +513,7 @@ pub(crate) mod events {
                     .with_reserved_contact(MOUSE_CONTACT),
             ));
             let pinch = Rc::new(Pinch {
-                delivery: Arc::clone(delivery),
+                delivery: Rc::clone(delivery),
                 accepting: accepting.clone(),
                 contacts: Rc::clone(&contacts),
                 wheel: RefCell::default(),
@@ -522,7 +521,7 @@ pub(crate) mod events {
                 focal: Cell::new(None),
             });
             let keys = Rc::new(KeyRoute {
-                delivery: Arc::clone(delivery),
+                delivery: Rc::clone(delivery),
                 pinch: Rc::clone(&pinch),
                 accepting,
                 composing: Cell::new(false),
@@ -580,7 +579,7 @@ pub(crate) mod events {
     /// How a DOM key event reaches the window: from the canvas, or from the
     /// text input's own editor.
     struct KeyRoute {
-        delivery: Arc<WindowDelivery>,
+        delivery: Rc<WindowDelivery>,
         pinch: Rc<Pinch>,
         accepting: Accepting,
         /// Whether the window's text input composes now.
@@ -670,11 +669,11 @@ pub(crate) mod events {
     /// The mouse coming over the canvas and leaving it, as the window's hover.
     fn register_hover_events(
         canvas: &web_sys::HtmlCanvasElement,
-        delivery: &Arc<WindowDelivery>,
+        delivery: &Rc<WindowDelivery>,
         registration: &mut dyn CanvasRegistration,
     ) -> Result<(), crate::OpenWindowError> {
         for (kind, hovered) in [("pointerenter", true), ("pointerleave", false)] {
-            let delivery = Arc::clone(delivery);
+            let delivery = Rc::clone(delivery);
             registration.listen(
                 canvas.as_ref(),
                 kind,
@@ -1085,7 +1084,7 @@ pub(crate) mod events {
     /// No borrow of its cells is held across a dispatch: an application callback
     /// can dispatch another DOM event at the canvas synchronously.
     struct Pinch {
-        delivery: Arc<WindowDelivery>,
+        delivery: Rc<WindowDelivery>,
         accepting: Accepting,
         contacts: Rc<RefCell<ContactRegistry>>,
         wheel: RefCell<CtrlWheel>,
@@ -1188,7 +1187,7 @@ pub(crate) mod events {
 
     fn register_wheel_events(
         canvas: &web_sys::HtmlCanvasElement,
-        delivery: &Arc<WindowDelivery>,
+        delivery: &Rc<WindowDelivery>,
         pinch: &Rc<Pinch>,
         pixel_ratio: Rc<dyn Fn() -> DevicePixelRatio>,
         registration: &mut dyn CanvasRegistration,
@@ -1205,7 +1204,7 @@ pub(crate) mod events {
                 }
             }))
         };
-        let delivery = Arc::clone(delivery);
+        let delivery = Rc::clone(delivery);
         let pinch = Rc::clone(pinch);
         let target = canvas.clone();
         let inversion_key = wheel_inversion_key();

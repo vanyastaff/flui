@@ -307,7 +307,7 @@ struct Rig {
     conn: RustConnection,
     ime: X11Ime,
     window: WindowRef,
-    text: Arc<WindowText>,
+    text: Rc<WindowText>,
     store: Rc<InMemoryTextStore>,
     heard: Heard,
     delivered: Delivered,
@@ -359,11 +359,11 @@ impl Rig {
             xid,
             id: WindowId::try_from_raw(1).expect("a nonzero window id"),
         };
-        let text = Arc::new(WindowText::new());
+        let text = Rc::new(WindowText::new());
         ime.window_opened(
             window,
             WindowScale::new(flui_foundation::geometry::DevicePixelRatio::ONE),
-            Some(Arc::clone(&text) as _),
+            Some(Rc::clone(&text) as _),
             std::rc::Weak::<KeysAsTyped>::new(),
         );
         let store = InMemoryTextStore::new("");

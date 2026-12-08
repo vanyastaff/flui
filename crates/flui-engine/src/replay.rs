@@ -924,10 +924,7 @@ impl GpuReplay {
             };
 
         let draw_result = (|| -> crate::error::Result<()> {
-            let gpu_dev = pipelines.pipeline_device(device);
-            let cache = gpu_dev.owned_cache();
-            let gpu_dev = crate::pipelines::PipelineDevice::new(device, cache.as_ref());
-            let Some(frag_pipes) = pipelines.ensure_fragment_programs(device) else {
+            let Some((gpu_dev, frag_pipes)) = pipelines.fragment_programs_on(device) else {
                 return Err(crate::error::Error::InvalidFragmentShader {
                     label: "fragment_program".to_owned(),
                     reason: "fragment program pipelines unavailable for target format".to_owned(),

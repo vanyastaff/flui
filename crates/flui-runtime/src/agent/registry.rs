@@ -8,10 +8,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use flui_foundation::sync::CrossThreadMutex;
 use flui_protocol::tree::WindowId;
 use flui_view::__runtime::WakeSlot;
 use flui_view::dev_agent::AgentWindow;
-use parking_lot::Mutex;
 
 /// What the registry knows of a window id.
 pub(super) enum Lookup {
@@ -25,7 +25,7 @@ pub(super) enum Lookup {
 
 #[derive(Default)]
 pub(super) struct Registry {
-    inner: Mutex<Inner>,
+    inner: CrossThreadMutex<Inner>,
 }
 
 #[derive(Default)]

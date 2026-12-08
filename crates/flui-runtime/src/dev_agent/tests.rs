@@ -8,8 +8,8 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use flui_foundation::sync::CrossThreadMutex;
 use flui_protocol::{method, tree::ReadParams};
-use parking_lot::Mutex;
 
 use super::*;
 use crate::testing::ScriptedSink;
@@ -49,7 +49,7 @@ struct Record {
     reloads: AtomicUsize,
     drops: AtomicUsize,
     /// A window handed over, kept by a hook that does not panic.
-    windows: Mutex<Vec<AgentWindow>>,
+    windows: CrossThreadMutex<Vec<AgentWindow>>,
 }
 
 impl Record {

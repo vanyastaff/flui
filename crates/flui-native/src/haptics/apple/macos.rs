@@ -25,8 +25,8 @@ pub struct MacHaptics;
 impl crate::host::Haptics<crate::owner::apple::macos::ContentViewRef> for MacHaptics {
     fn for_window(
         _: &crate::owner::apple::macos::ContentViewRef,
-    ) -> std::sync::Arc<dyn PlatformHaptics> {
-        std::sync::Arc::new(Self)
+    ) -> std::rc::Rc<dyn PlatformHaptics> {
+        std::rc::Rc::new(Self)
     }
 }
 

@@ -12,7 +12,7 @@ use flui_platform::transfer::data::{DropFeedback, TransferActions};
 use super::view::DragView;
 use crate::pointer::{
     HitTestEntry, InteractionDispatchError, InteractionDispatchHandle, LocalPayloadTarget,
-    active_dispatch_handle, localize_point,
+    localize_point,
 };
 
 /// Where a drag is, as one receiver sees it.
@@ -138,8 +138,12 @@ pub(crate) struct ResolvedReceiver {
 impl ResolvedReceiver {
     /// Whether `other` is this same registration: the same ticket, holding
     /// the same receiver. A ticket whose payload was replaced names another.
-    pub(super) fn is_same(&self, key: LocalPayloadTarget, receiver: &Rc<dyn DropReceiver>) -> bool {
-        self.key == key && Rc::ptr_eq(&self.receiver, receiver)
+    pub(super) fn is_same(
+        &self,
+        key: &LocalPayloadTarget,
+        receiver: &Rc<dyn DropReceiver>,
+    ) -> bool {
+        self.key == *key && Rc::ptr_eq(&self.receiver, receiver)
     }
 }
 
@@ -148,10 +152,10 @@ impl ResolvedReceiver {
 /// cannot be asked from here (no active scope) cannot tell, and keeps it.
 pub(super) fn still_registered(
     lane: &InteractionDispatchHandle,
-    key: LocalPayloadTarget,
+    key: &LocalPayloadTarget,
     receiver: &Rc<dyn DropReceiver>,
 ) -> bool {
-    match lane.resolve_local_payload(key) {
+    match lane.resolve_local_payload(key.clone()) {
         Ok(payload) => payload
             .downcast::<DropReceiverSlot>()
             .is_ok_and(|slot| Rc::ptr_eq(&slot.0, receiver)),
@@ -183,7 +187,7 @@ pub(crate) fn receivers_on_path(
     let mut found: Vec<ResolvedReceiver> = Vec::new();
     let mut lane: Option<InteractionDispatchHandle> = None;
     for entry in path {
-        let Some(key) = entry.metadata_as::<LocalPayloadTarget>().copied() else {
+        let Some(key) = entry.metadata_as::<LocalPayloadTarget>().cloned() else {
             continue;
         };
         if found.iter().any(|receiver| receiver.key == key) {
@@ -191,9 +195,9 @@ pub(crate) fn receivers_on_path(
         }
         let lane = match &lane {
             Some(lane) => lane,
-            None => lane.insert(active_dispatch_handle()?),
+            None => lane.insert(key.lane_handle()?),
         };
-        let payload = match lane.resolve_local_payload(key) {
+        let payload = match lane.resolve_local_payload(key.clone()) {
             Ok(payload) => payload,
             Err(InteractionDispatchError::TargetGone) => continue,
             Err(error) => return Err(error),

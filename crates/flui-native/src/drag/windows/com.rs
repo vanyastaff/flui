@@ -149,9 +149,9 @@ pub(super) type ProviderLease = RefCell<Option<OsDragProvider>>;
 /// What a window's drop target holds, on the window's thread.
 pub(super) struct TargetState {
     window: WindowRef,
-    transfer: Arc<OleTransfer>,
+    transfer: Rc<OleTransfer>,
     /// The window's callbacks, which its drag events are dispatched to.
-    delivery: Arc<WindowDelivery>,
+    delivery: Rc<WindowDelivery>,
     /// The window's scale, which its procedure changes: OLE reports
     /// positions in device pixels.
     scale: WindowScale,
@@ -434,12 +434,12 @@ impl IDropSource_Impl for DropSource_Impl {
 
 impl WindowDropTarget {
     /// The drop target of `window`, which its class just created.
-    pub(super) fn new(window: &CreatedWindow, transfer: Arc<OleTransfer>) -> Self {
+    pub(super) fn new(window: &CreatedWindow, transfer: Rc<OleTransfer>) -> Self {
         Self {
             state: ComState::new(Rc::new(TargetState {
                 window: window.window(),
                 transfer,
-                delivery: Arc::clone(&window.delivery),
+                delivery: Rc::clone(&window.delivery),
                 scale: window.scale.clone(),
                 revoked: Cell::new(false),
                 over: Cell::new(None),
@@ -552,9 +552,7 @@ impl IDropTarget_Impl for WindowDropTarget_Impl {
                 return Ok(());
             };
             let offered = describe(&object);
-            let Some(offer) = state.transfer.open_offer(object, offered) else {
-                return Ok(());
-            };
+            let offer = state.transfer.open_offer(object, offered);
             let id = offer.id();
             state.over.set(Some((id, allowed)));
             state.dispatch(

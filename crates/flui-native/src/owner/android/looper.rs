@@ -152,6 +152,8 @@ pub struct ActivityRef {
     pub(crate) owner: std::thread::ThreadId,
     /// Wakes the owner.
     pub(crate) signal: std::sync::Weak<OwnerSignal>,
+    /// The owner's turn slot, where window wakes register.
+    pub(crate) turn: Rc<crate::owner::signal::OwnerTurnSlot>,
 }
 
 impl std::fmt::Debug for ActivityRef {
@@ -166,9 +168,13 @@ impl std::fmt::Debug for ActivityRef {
 /// the loop holds without naming it (ADR-0151 §10). The looper hands it what
 /// the Activity reports — a native window that comes or goes, a resize, a
 /// configuration change, the Java view's events — and asks it for a frame.
-pub(crate) trait ActivityWindow: crate::host_window::HostWindow + Send + Sync {
+pub(crate) trait ActivityWindow: crate::host_window::HostWindow {
     /// The window's identity, which what features keep of it is keyed by.
     fn activity_id(&self) -> ActivityWindowId;
+
+    /// The window's text facet, type-erased so `owner` names no feature module
+    /// (ADR-0151 §10).
+    fn window_text(&self) -> &dyn std::any::Any;
 
     /// Publishes the window's state if the Activity's changed it.
     fn publish_state(&self);
@@ -234,22 +240,22 @@ pub struct AndroidLoop {
     pub(crate) app: AndroidApp,
     /// What the loop delivers to the application's handler, which `run`
     /// binds at the first window.
-    app_delivery: Arc<AppDelivery>,
+    app_delivery: Rc<AppDelivery>,
     running: Cell<bool>,
     pub(crate) activity: Arc<ActivityFlags>,
     /// What each of the Activity's lifecycle callbacks means, as the table
     /// made it ([`AndroidHost::activity`]).
     activity_callbacks: Box<dyn ActivityCallbacks>,
     /// Where the system's memory calls hand system notices.
-    notices: Arc<dyn NoticeChannel>,
-    pub(crate) window: RefCell<Option<Arc<dyn ActivityWindow>>>,
-    pub(crate) clipboard: Arc<dyn crate::host::SharedClipboard>,
+    notices: Rc<dyn NoticeChannel>,
+    pub(crate) window: RefCell<Option<Rc<dyn ActivityWindow>>>,
+    pub(crate) clipboard: Rc<dyn crate::NativeClipboard>,
     /// The input of the Activity's queue, as the table made it
     /// ([`AndroidHost::input`]).
     pub(crate) input: Box<dyn ActivityInput>,
     pub(crate) owner_signal: Arc<OwnerSignal>,
     /// The application's wake callback between owner turns.
-    turn: Rc<crate::owner::signal::OwnerTurnSlot>,
+    pub(crate) turn: Rc<crate::owner::signal::OwnerTurnSlot>,
     /// When the loop reads preferences, scroll factors and insets on its own;
     /// every other read follows a notice (ADR-0378).
     loop_reads: Cell<LoopReads>,
@@ -350,7 +356,7 @@ impl AndroidLoop {
         let owner = Arc::downgrade(&owner_signal);
         let clipboard = H::clipboard(&app, api);
         let activity_callbacks = H::activity();
-        let app_delivery = Arc::new(AppDelivery::new());
+        let app_delivery = Rc::new(AppDelivery::new());
         let (documents_app, documents_signal) = (app.clone(), Arc::downgrade(&owner_signal));
         let documents = super::documents::Documents::new(Box::new(move |opener| {
             java_host::spawn_documents(
@@ -809,7 +815,8 @@ impl host::Loop for AndroidLoop {
         let hooks: Rc<dyn OwnerHooks> = Rc::new(DirectOwnerHooks::with_signal(
             Rc::clone(&platform),
             Arc::clone(&self.owner_signal),
-            Rc::clone(&self.turn),
+            &self.turn,
+            Arc::new(|| {}),
         ));
         // Set when `on_ready` returns `Err`: a fallible bootstrap
         // failure (window creation, GPU init, root-widget attach) has no
@@ -1161,7 +1168,6 @@ impl host::Loop for AndroidLoop {
                 // The delivery holds the platform and the hooks weakly: they
                 // live in this frame until the loop ends.
                 self.app_delivery.bind(handler, &platform, &hooks);
-                self.app_delivery.resume_through_signal(&self.owner_signal);
                 let ready = self
                     .app_delivery
                     .ready(OwnerPlatform::new(Rc::clone(&platform), Rc::clone(&hooks)));
@@ -1352,17 +1358,43 @@ impl host::Preferences<AndroidLoop> for AndroidLoop {
 /// The clipboard position: the clipboard the host's
 /// [`AndroidHost::clipboard`] made, which the loop holds.
 impl host::Clipboard<AndroidLoop> for AndroidLoop {
-    fn clipboard(owner: &AndroidLoop) -> std::rc::Rc<dyn crate::NativeClipboard> {
-        std::rc::Rc::new(Arc::clone(&owner.clipboard))
+    fn clipboard(owner: &AndroidLoop) -> Rc<dyn crate::NativeClipboard> {
+        Rc::clone(&owner.clipboard)
+    }
+}
+
+struct SharedDragTransport(Arc<dyn java_view::ViewTransfer>);
+
+impl flui_platform::transfer::data::DragTransport for SharedDragTransport {
+    fn request(
+        &self,
+        id: flui_foundation::DataTransferId,
+        representation: flui_platform::transfer::data::RepresentationIndex,
+        limits: flui_platform::transfer::data::TransferLimits,
+    ) -> flui_platform::transfer::data::TransferRequest {
+        self.0.request(id, representation, limits)
+    }
+
+    fn update_drop_feedback(
+        &self,
+        id: flui_foundation::DataTransferId,
+        feedback: flui_platform::transfer::data::DropFeedback,
+    ) {
+        self.0.update_drop_feedback(id, feedback);
+    }
+
+    fn conclude_drop(&self, id: flui_foundation::DataTransferId) {
+        self.0.conclude_drop(id);
     }
 }
 
 /// The drag position: `FluiView`'s drag and drop (ADR-0211, ADR-0348), the
 /// transport the host's [`AndroidHost::transfer`] made for the view.
 impl host::Drag<AndroidLoop> for AndroidLoop {
-    fn data_transfer(owner: &AndroidLoop) -> Arc<dyn flui_platform::transfer::data::DragTransport> {
-        Arc::clone(owner.java_view.transfer())
-            as Arc<dyn flui_platform::transfer::data::DragTransport>
+    fn data_transfer(
+        owner: &AndroidLoop,
+    ) -> std::rc::Rc<dyn flui_platform::transfer::data::DragTransport> {
+        std::rc::Rc::new(SharedDragTransport(Arc::clone(owner.java_view.transfer())))
     }
 }
 

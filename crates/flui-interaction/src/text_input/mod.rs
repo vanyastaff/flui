@@ -62,8 +62,8 @@ use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::num::NonZeroU64;
 use std::rc::{Rc, Weak};
-use std::sync::Arc;
 
+use flui_foundation::AtomicIdMint;
 use flui_foundation::geometry::Bounds;
 use flui_platform::ImeEvent;
 use flui_platform::PlatformTextInput;
@@ -95,8 +95,13 @@ pub use primary_selection::{
 ///
 /// Only the currently active token can detach a connection. This prevents a
 /// delayed blur/dispose from field A from closing field B after B replaced A.
+/// Tokens are minted once per process, so a token never names a connection
+/// of another owner (another window's text input).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ClientToken(NonZeroU64);
+
+/// The mint of every owner's client tokens.
+static NEXT_CLIENT_TOKEN: AtomicIdMint<NonZeroU64> = AtomicIdMint::new();
 
 /// What a text field attaches: its store, and what to do when the platform
 /// (re)starts an input session.
@@ -177,7 +182,7 @@ pub enum TextInputBackend {
     /// A push-model platform: the owner enables its IME and reports the
     /// cursor area; the platform pushes [`ImeEvent`]s, which the owner
     /// projects onto the active store.
-    Push(Arc<dyn PlatformTextInput>),
+    Push(Rc<dyn PlatformTextInput>),
     /// A pull-model platform: the owner tells the host which store the
     /// focused field is, and the platform reads and edits it (ADR-0135).
     Pull(Rc<dyn TextStoreHost>),
@@ -470,7 +475,6 @@ pub struct TextInputOwner {
     /// How many owner calls on the pull host are running; non-zero queues
     /// the next.
     host_depth: Cell<u32>,
-    next_token: Cell<NonZeroU64>,
     /// Shut while the presentation is inside a frame transaction, where text
     /// stores may not commit (ADR-0027 §3); installed into every attached
     /// store.
@@ -490,7 +494,6 @@ impl TextInputOwner {
             close_mode: CloseTombstone::default(),
             backend: RefCell::new(backend),
             host_depth: Cell::new(0),
-            next_token: Cell::new(NonZeroU64::MIN),
             gate: CommitGate::new(),
             state: RefCell::new(OwnerState {
                 lifecycle: OwnerLifecycle::Open,
@@ -515,9 +518,9 @@ impl TextInputOwner {
     }
 
     /// The push capability, cloned so no borrow spans a call into it.
-    fn push_platform(&self) -> Option<Arc<dyn PlatformTextInput>> {
+    fn push_platform(&self) -> Option<Rc<dyn PlatformTextInput>> {
         match &*self.backend.borrow() {
-            TextInputBackend::Push(platform) => Some(Arc::clone(platform)),
+            TextInputBackend::Push(platform) => Some(Rc::clone(platform)),
             _ => None,
         }
     }
@@ -568,14 +571,11 @@ impl TextInputOwner {
         self.ensure_supported()?;
         let admitted_before = self.state.borrow().last_admitted;
 
-        let current = self.next_token.get();
-        let next = current
-            .get()
-            .checked_add(1)
-            .and_then(NonZeroU64::new)
-            .expect("BUG: text-input client token space exhausted");
-        self.next_token.set(next);
-        let token = ClientToken(current);
+        let token = ClientToken(
+            NEXT_CLIENT_TOKEN
+                .next()
+                .expect("BUG: a process attaches fewer than 2^64 - 1 text-input clients"),
+        );
 
         // Before the client is reachable through `dispatch`, so no lock is
         // ever requested on a store that does not yet follow the frame. The
@@ -835,7 +835,7 @@ impl TextInputOwner {
         &self,
         token: ClientToken,
         store: &Rc<dyn TextStore>,
-        platform: &Arc<dyn PlatformTextInput>,
+        platform: &Rc<dyn PlatformTextInput>,
         calls: &mut OwnerCalls,
     ) {
         let Some(status) = calls.run_parking(&self.gate, || store.status()) else {
@@ -1414,7 +1414,6 @@ impl std::fmt::Debug for TextInputOwner {
         let state = self.state.borrow();
         f.debug_struct("TextInputOwner")
             .field("lifecycle", &state.lifecycle)
-            .field("next_token", &self.next_token.get())
             .field("transaction_open", &!self.gate.is_open())
             .field(
                 "active_token",
@@ -1603,7 +1602,6 @@ impl std::fmt::Debug for TextInputHandle {
 mod tests {
 
     use crate::testing::InMemoryTextStore;
-    use parking_lot::Mutex;
 
     use super::*;
 
@@ -1619,34 +1617,34 @@ mod tests {
 
     #[derive(Default)]
     struct RecordingTextInput {
-        calls: Mutex<Vec<PlatformCall>>,
+        calls: RefCell<Vec<PlatformCall>>,
     }
 
     impl RecordingTextInput {
         fn calls(&self) -> Vec<PlatformCall> {
-            self.calls.lock().clone()
+            self.calls.borrow().clone()
         }
     }
 
     impl PlatformTextInput for RecordingTextInput {
         fn set_ime_allowed(&self, allowed: bool) {
-            self.calls.lock().push(PlatformCall::Allowed(allowed));
+            self.calls.borrow_mut().push(PlatformCall::Allowed(allowed));
         }
 
         fn set_ime_cursor_area(&self, area: Bounds<f64>) {
-            self.calls.lock().push(PlatformCall::CursorArea(area));
+            self.calls.borrow_mut().push(PlatformCall::CursorArea(area));
         }
 
         fn set_field_status(&self, _status: flui_platform::text::store::TextStoreStatus) {}
 
         fn discard_composition(&self) {
-            self.calls.lock().push(PlatformCall::Discard);
+            self.calls.borrow_mut().push(PlatformCall::Discard);
         }
     }
 
-    fn owner_with_recorder() -> (Rc<TextInputOwner>, Arc<RecordingTextInput>) {
-        let recorder = Arc::new(RecordingTextInput::default());
-        let capability: Arc<dyn PlatformTextInput> = recorder.clone(); // test exercises the real erased OS-capability boundary.
+    fn owner_with_recorder() -> (Rc<TextInputOwner>, Rc<RecordingTextInput>) {
+        let recorder = Rc::new(RecordingTextInput::default());
+        let capability: Rc<dyn PlatformTextInput> = recorder.clone(); // test exercises the real erased OS-capability boundary.
         (
             TextInputOwner::new(TextInputBackend::Push(capability)),
             recorder,

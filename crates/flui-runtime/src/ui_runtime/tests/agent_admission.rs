@@ -3,14 +3,14 @@
 use super::*;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use flui_foundation::sync::CrossThreadMutex;
 use flui_protocol::method;
 use flui_protocol::{
     act::ActParams, clock::ClockParams, error::HandleKind, events::EventName, tree::ReadParams,
 };
-use parking_lot::Mutex;
 
 fn run_child(action: bool) {
-    let target = Arc::new(Mutex::new(Weak::<DevAgentPort>::new()));
+    let target = Arc::new(CrossThreadMutex::new(Weak::<DevAgentPort>::new()));
     let target_in_wake = Arc::clone(&target);
     let closed = Arc::new(AtomicUsize::new(0));
     let closed_in_wake = Arc::clone(&closed);
