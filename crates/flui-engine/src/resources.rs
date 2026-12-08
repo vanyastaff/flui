@@ -19,7 +19,7 @@
 //! `color_matrix`, `gamma`, and `mode` — each reaching it through
 //! [`GpuResources::layer_texture_pool_mut`].
 //!
-//! **RAII:** `PooledTexture` returns to its pool on `Drop`, `BufferPool`
+//! **Lifecycle:** `PooledTexture` returns explicitly through `TexturePool::release`, `BufferPool`
 //! resets its per-bucket allocation cursors on `BufferPool::reset()`, and callers run
 //! `TextureCache::end_frame_maintenance` through
 //! [`GpuResources::texture_cache_mut`].
@@ -81,8 +81,8 @@ pub(crate) struct GpuResources {
     /// Pool of offscreen textures used for opacity-layer compositing.
     ///
     /// Owned here so `LayerCompositor` can borrow it via
-    /// `layer_texture_pool_mut`. Each acquire returns a `PooledTexture` RAII
-    /// handle that returns the texture to this pool on `Drop`.
+    /// `layer_texture_pool_mut`. Each acquire returns a `PooledTexture` handle
+    /// that callers return via `TexturePool::release`.
     layer_texture_pool: TexturePool,
 
     /// Registry for externally-managed textures (video, camera, platform).
@@ -112,6 +112,11 @@ pub(crate) struct GpuResources {
 
     /// Per-pass GPU timestamp profiler for `RenderGraph` passes.
     pass_profiler: crate::device::pass_profiler::GpuPassProfiler,
+
+    /// Cumulative per-frame clip mask membership work (reset each frame).
+    frame_clip_work: usize,
+    /// Cumulative per-frame offscreen filter sampling work (reset each frame).
+    frame_effect_work: usize,
 }
 
 impl GpuResources {
@@ -149,6 +154,8 @@ impl GpuResources {
             lut_frame: 0,
             scene3d,
             pass_profiler,
+            frame_clip_work: 0,
+            frame_effect_work: 0,
         }
     }
 
@@ -165,6 +172,45 @@ impl GpuResources {
         self.retain_external_binding_charge(&permit)
     }
 
+    /// Reset cumulative replay-side clip and filter work counters at the start
+    /// of an outer frame.
+    pub(crate) fn reset_frame_work(&mut self) {
+        self.frame_clip_work = 0;
+        self.frame_effect_work = 0;
+    }
+
+    /// Admit cumulative clip membership work for the active frame.
+    pub(crate) fn admit_clip_work(&mut self, work: usize) -> crate::error::Result<()> {
+        const LIMIT: usize = 1_000_000_000;
+        match self.frame_clip_work.checked_add(work) {
+            Some(next) if next <= LIMIT => {
+                self.frame_clip_work = next;
+                Ok(())
+            }
+            _ => Err(crate::error::Error::PreparedResourceLimit {
+                resource: "cumulative clip membership work",
+                requested: self.frame_clip_work.saturating_add(work),
+                limit: LIMIT,
+            }),
+        }
+    }
+
+    /// Admit cumulative texture sampling work before encoding filter passes.
+    pub(crate) fn admit_effect_work(&mut self, work: usize) -> crate::error::Result<()> {
+        const LIMIT: usize = 1_000_000_000;
+        match self.frame_effect_work.checked_add(work) {
+            Some(next) if next <= LIMIT => {
+                self.frame_effect_work = next;
+                Ok(())
+            }
+            _ => Err(crate::error::Error::PreparedResourceLimit {
+                resource: "cumulative effect sampling work",
+                requested: self.frame_effect_work.saturating_add(work),
+                limit: LIMIT,
+            }),
+        }
+    }
+
     /// Admit a foreground filter before any offscreen allocation or GPU pass.
     /// Charges conservative H/V destination storage and per-pass preparation;
     /// reusable idle pool residency remains a separate accounting scope.
@@ -174,7 +220,6 @@ impl GpuResources {
         format: wgpu::TextureFormat,
         passes: &[crate::record::command_ir::ImageFilterPass],
         pass_frames: &[crate::record::command_ir::FilterFrame],
-        budget: &crate::record::budget::RecordingBudget,
     ) -> crate::error::Result<()> {
         use crate::record::command_ir::ImageFilterPass;
         let limit = self.domain.device().limits().max_texture_dimension_2d;
@@ -228,7 +273,7 @@ impl GpuResources {
             work = work.checked_add(pass_work).ok_or_else(overflow)?;
             subpasses = subpasses.checked_add(count).ok_or_else(overflow)?;
         }
-        budget.admit_effect_work(work)?;
+        self.admit_effect_work(work)?;
         let texel_bytes = format.block_copy_size(None).ok_or_else(overflow)? as usize;
         let uniform_bytes = subpasses.checked_mul(80).ok_or_else(overflow)?;
         let destinations = if subpasses == 0 { 0 } else { 2 };
@@ -513,8 +558,28 @@ impl GpuResources {
         } else {
             self.lut_cache.clear();
         }
-        self.filter_transients.release();
+        self.filter_transients.release(&mut self.layer_texture_pool);
         self.scene3d.reclaim(level);
+    }
+
+    /// Holds a texture of the layer pool as a filter transient, as a filter
+    /// pass that unwound before its release leaves it.
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) fn hold_filter_transient(&mut self) {
+        let texture = self
+            .layer_texture_pool
+            .acquire(32, 32, wgpu::TextureFormat::Rgba8Unorm);
+        self.filter_transients.hold(texture);
+    }
+
+    /// Idle bytes of the pooled offscreen textures and capacity bytes of the
+    /// vertex/index buffer pool, apart: `(textures, buffers)`.
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) fn transient_scratch_bytes(&self) -> (usize, usize) {
+        (
+            self.layer_texture_pool.idle_bytes(),
+            self.buffer_pool.total_capacity_bytes(),
+        )
     }
 
     pub(crate) fn scene3d(&self) -> &crate::scene3d::Scene3dResources {
@@ -523,6 +588,11 @@ impl GpuResources {
 
     pub(crate) fn scene3d_mut(&mut self) -> &mut crate::scene3d::Scene3dResources {
         &mut self.scene3d
+    }
+
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) fn pass_profiler(&self) -> &crate::device::pass_profiler::GpuPassProfiler {
+        &self.pass_profiler
     }
 
     pub(crate) fn pass_profiler_mut(

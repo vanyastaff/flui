@@ -290,8 +290,8 @@ impl GpuReplay {
     ///    Run `SsaaDownsamplePipeline` to box-average the 2× → 1×.
     /// 5. Composite the 1× tile using the routing above.
     ///
-    /// Both pooled textures are RAII (return to pool on drop).  The 2× tile is
-    /// dropped before the composite step; the 1× tile drops after the composite.
+    /// Both pooled textures go back through `TexturePool::release`.  The 2× tile is
+    /// released before the composite step; the 1× tile after the composite.
     pub(crate) fn render_ssaa_path(
         &mut self,
         op: &SsaaPathOp,
@@ -443,7 +443,7 @@ impl GpuReplay {
                 .checked_mul(tile_h as usize)
                 .and_then(|pixels| pixels.checked_mul(4 * downsample_count))
                 .ok_or(crate::error::Error::PreparedResourceOverflow)?;
-            op.budget.admit_effect_work(work)?;
+            resources.admit_effect_work(work)?;
             resources.reserve_prepared(crate::device::domain::PreparedCost {
                 gpu_bytes: 80 * downsample_count,
                 cpu_bytes: 80 * downsample_count,
@@ -528,7 +528,16 @@ impl GpuReplay {
         let scale_x = vp_w as f32 / tile_w as f32;
         let scale_y = vp_h as f32 / tile_h as f32;
 
-        let mut remapped_segment = op.try_to_segment()?;
+        let mut remapped_segment = match op.try_to_segment() {
+            Ok(seg) => seg,
+            Err(err) => {
+                if let Some(backdrop) = coverage_backdrop {
+                    backdrop.release(resources.layer_texture_pool_mut());
+                }
+                resources.layer_texture_pool_mut().release(super_tex);
+                return Err(err);
+            }
+        };
         remapped_segment.rebase_attachment(
             f64::from(tile_origin_x),
             f64::from(tile_origin_y),
@@ -623,7 +632,13 @@ impl GpuReplay {
             wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
         );
         self.attachment_origin = parent_origin;
-        tile_result?;
+        if let Err(err) = tile_result {
+            if let Some(backdrop) = coverage_backdrop {
+                backdrop.release(resources.layer_texture_pool_mut());
+            }
+            resources.layer_texture_pool_mut().release(super_tex);
+            return Err(err);
+        }
 
         let composite_bounds = Rect::from_xywh(
             f64::from(tile_x as f32),
@@ -653,7 +668,10 @@ impl GpuReplay {
                 flui_painting::styling::Color::WHITE,
             );
             let _ = self.texture_batch.add(instance);
-            self.prepare_viewport_binding(device, pipelines, resources)?;
+            if let Err(err) = self.prepare_viewport_binding(device, pipelines, resources) {
+                resources.layer_texture_pool_mut().release(super_tex);
+                return Err(err);
+            }
             self.flush_texture_batch_premultiplied_with_mode(
                 op.blend,
                 device,
@@ -667,6 +685,7 @@ impl GpuReplay {
                 wgpu::FilterMode::Linear,
                 None, // no scissor — tile exactly covers composite_bounds
             );
+            resources.layer_texture_pool_mut().release(super_tex);
             return Ok(());
         }
 
@@ -686,13 +705,22 @@ impl GpuReplay {
             encoder,
         );
 
-        // 2× tile is no longer needed — drop it back to the pool now, before
+        // The 2× tile is no longer needed: release it to the pool now, before
         // the composite pass, to minimise peak texture memory.
         // Geometry coverage is independent of paint alpha, including alpha zero.
         // The membership plane travels with the backdrop it composites over.
+        resources.layer_texture_pool_mut().release(super_tex);
         let isolated = match coverage_backdrop {
             Some(backdrop) => {
-                let mut membership = remapped_segment.try_clone_for_remap()?;
+                let mut membership = match remapped_segment.try_clone_for_remap() {
+                    Ok(seg) => seg,
+                    Err(err) => {
+                        let pool = resources.layer_texture_pool_mut();
+                        backdrop.release(pool);
+                        pool.release(one_x_tile);
+                        return Err(err);
+                    }
+                };
                 for vertex in &mut membership.vertices {
                     vertex.color = [1.0; 4];
                 }
@@ -716,24 +744,28 @@ impl GpuReplay {
                     wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
                 );
                 self.attachment_origin = parent_origin;
-                membership_result?;
-                Some((
-                    backdrop,
-                    self.downsample_ssaa_tile(
-                        &supersampled,
-                        supersample_w,
-                        supersample_h,
-                        surface_format,
-                        device,
-                        pipelines,
-                        resources,
-                        encoder,
-                    ),
-                ))
+                if let Err(err) = membership_result {
+                    let pool = resources.layer_texture_pool_mut();
+                    backdrop.release(pool);
+                    pool.release(supersampled);
+                    pool.release(one_x_tile);
+                    return Err(err);
+                }
+                let downsampled = self.downsample_ssaa_tile(
+                    &supersampled,
+                    supersample_w,
+                    supersample_h,
+                    surface_format,
+                    device,
+                    pipelines,
+                    resources,
+                    encoder,
+                );
+                resources.layer_texture_pool_mut().release(supersampled);
+                Some((backdrop, downsampled))
             }
             None => None,
         };
-        drop(super_tex);
 
         // ── Step 5: composite the 1× tile onto the target ────────────────────
         //
@@ -742,7 +774,7 @@ impl GpuReplay {
         //   - advanced            → flush_advanced_layer (dst-read W3C composite)
 
         if let Some((backdrop, coverage)) = isolated {
-            backdrop.composite(
+            let res = backdrop.composite(
                 pipelines.portable_coverage(device),
                 device,
                 resources,
@@ -755,12 +787,25 @@ impl GpuReplay {
                 &coverage,
                 op.blend,
                 None,
-            )?;
+            );
+            let pool = resources.layer_texture_pool_mut();
+            pool.release(coverage);
+            pool.release(one_x_tile);
+            res?;
         } else {
             debug_assert!(op.blend.is_advanced());
             // Advanced (dst-read) composite: route through flush_advanced_layer,
             // same as AdvancedShape. The 1× SSAA tile is the AA'd foreground.
             if let Some(surf_tex) = surface_texture {
+                if let Err(err) = self
+                    .prepare_viewport_binding(device, pipelines, resources)
+                    .and_then(|()| {
+                        self.admit_filter_composite(viewport_size, surface_format, resources)
+                    })
+                {
+                    resources.layer_texture_pool_mut().release(one_x_tile);
+                    return Err(err);
+                }
                 let blend_op = AdvancedBlendOp {
                     foreground: one_x_tile,
                     foreground_sampling: wgpu::FilterMode::Nearest,
@@ -773,8 +818,6 @@ impl GpuReplay {
                     src_uv_max: [1.0, 1.0],
                     clip: None,
                 };
-                self.prepare_viewport_binding(device, pipelines, resources)?;
-                self.admit_filter_composite(viewport_size, surface_format, resources)?;
                 flush_advanced_layer(
                     blend_op,
                     surf_tex,
@@ -791,11 +834,8 @@ impl GpuReplay {
                 tracing::trace!(
                     mode = ?op.blend,
                     bounds = ?composite_bounds,
-                    "GpuReplay: SSAA path tile → advanced composite"
+                    "GpuReplay: SSAA path tile -> advanced composite"
                 );
-                // one_x_tile was moved into AdvancedBlendOp.foreground;
-                // it returns to pool when AdvancedBlendOp is dropped inside
-                // flush_advanced_layer.
             } else {
                 // View-only target has no sampleable backdrop; fall back to SrcOver.
                 // Same fallback as AdvancedShape in replay.
@@ -804,7 +844,10 @@ impl GpuReplay {
                     "SSAA path advanced blend reached a view_only target; \
                      falling back to SrcOver (caller must pass sampleable target)"
                 );
-                self.prepare_viewport_binding(device, pipelines, resources)?;
+                if let Err(err) = self.prepare_viewport_binding(device, pipelines, resources) {
+                    resources.layer_texture_pool_mut().release(one_x_tile);
+                    return Err(err);
+                }
                 let instance = crate::record::instancing::TextureInstance::new(
                     composite_bounds,
                     flui_painting::styling::Color::WHITE,
@@ -821,7 +864,7 @@ impl GpuReplay {
                     one_x_tile.view(),
                     None,
                 );
-                // one_x_tile drops here → returns to pool.
+                resources.layer_texture_pool_mut().release(one_x_tile);
             }
         }
         Ok(())
@@ -842,7 +885,8 @@ impl GpuReplay {
     /// `crop_uv` = (1.0, 1.0) and the output is bit-identical to the
     /// pre-bucketing path.
     ///
-    /// Returns the 1× [`PooledTexture`]; the caller composites then drops it.
+    /// Returns the 1× [`PooledTexture`]; the caller composites it, then
+    /// releases it to the pool.
     fn downsample_ssaa_tile(
         &self,
         source_tex: &PooledTexture,

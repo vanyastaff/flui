@@ -71,6 +71,13 @@ impl FrameSink for SlotFrame {
             .host
             .try_read(|host| host.drain_gpu_times(address, into));
     }
+
+    fn take_raster_counters(&mut self) -> Option<flui_foundation::RasterCounters> {
+        let address = self.address;
+        self.host
+            .try_with(|host| host.take_last_counters(address))
+            .flatten()
+    }
 }
 
 /// What a window's frames a raster thread finished became, as

@@ -70,6 +70,7 @@ pub(crate) struct WindowSlot {
     latency: FrameLatency,
     frame: FrameProtocol,
     recovery: SurfaceRecovery,
+    shown: bool,
     /// What every acquire answers instead of the surface, in a test of a
     /// surface no GPU presents to.
     #[cfg(all(test, feature = "testing"))]
@@ -110,6 +111,7 @@ impl WindowSlot {
             latency,
             frame: FrameProtocol::new(),
             recovery: SurfaceRecovery::default(),
+            shown: true,
             #[cfg(all(test, feature = "testing"))]
             acquire_answers: None,
             #[cfg(all(test, feature = "testing"))]
@@ -171,6 +173,7 @@ impl WindowSlot {
             latency: FrameLatency::default(),
             frame: FrameProtocol::new(),
             recovery: SurfaceRecovery::default(),
+            shown: true,
             #[cfg(all(test, feature = "testing"))]
             acquire_answers: Some(answers),
             #[cfg(all(test, feature = "testing"))]
@@ -234,13 +237,23 @@ impl WindowSlot {
         self.frame.surface_changed();
     }
 
-    /// Drop retained intermediate targets while the window cannot be seen.
-    pub(crate) fn release_retained_targets(&mut self) {
-        self.frame.release_target();
+    /// Update window visibility and drop retained intermediate targets while
+    /// the window cannot be seen.
+    pub(crate) fn set_shown(&mut self, shown: bool) {
+        self.shown = shown;
+        if !shown {
+            self.frame.release_target();
+        }
     }
 
-    /// Counters recorded by the last frame run on this slot.
-    pub(crate) fn counters(&self) -> crate::frame::protocol::RasterCounters {
+    /// Whether the window is currently shown.
+    pub(crate) fn is_shown(&self) -> bool {
+        self.shown
+    }
+
+    /// What the passes of the slot's last frame that committed did, summed;
+    /// `None` when none of its passes committed.
+    pub(crate) fn counters(&self) -> Option<crate::frame::protocol::RasterCounters> {
         self.frame.counters()
     }
 
@@ -366,6 +379,7 @@ impl WindowSlot {
         frame: FrameStamp,
         timer: Option<&mut crate::device::timer::FrameGpuTimer>,
     ) -> Result<PresentOutcome> {
+        self.frame.begin_frame();
         self.frame.apply_damage(damage);
         self.frame
             .select_font_source(painter, FontSource::Ordinary, false);
@@ -389,6 +403,7 @@ impl WindowSlot {
     ) -> Result<PresentOutcome> {
         self.frame
             .select_font_source(painter, FontSource::Plugin, font_reset.should_reset());
+        self.frame.begin_frame();
         self.frame.begin_unmanaged();
         let presented = self.present(gpu, painter, offscreen, scene, None, None);
         self.frame.end_unmanaged();
@@ -396,8 +411,9 @@ impl WindowSlot {
     }
 
     /// Present `scene`, the frame `frame` names (`None` for a scene lent
-    /// outside the frames), handing the frame to the surface target with the
-    /// present so the window's presentation report names it.
+    /// outside the frames, which no report carries), handing the frame to the
+    /// surface target with the present so the window's presentation report
+    /// names it.
     fn present(
         &mut self,
         gpu: &SlotDevice<'_>,
@@ -476,7 +492,8 @@ impl WindowSlot {
         self.frame.presented();
         match reconfigure_after_suboptimal_present(&mut Acquire { slot: self, gpu }) {
             // The configure owes a repaint nothing else asks for: present the
-            // same scene again, at most once (the episode is answered).
+            // same scene again, at most once (the episode is answered). The
+            // second pass is the same frame's: its counters add to this one's.
             Ok(true) => return self.present(gpu, painter, offscreen, scene, frame, None),
             Ok(false) => {}
             Err(error) => {

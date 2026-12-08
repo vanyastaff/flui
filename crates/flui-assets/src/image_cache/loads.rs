@@ -54,7 +54,6 @@
 //! signals are sent, loads are spawned and evicted pixels are freed after it
 //! is released.
 
-use std::collections::HashMap;
 use std::future::Future;
 use std::num::NonZeroUsize;
 use std::pin::Pin;
@@ -340,7 +339,11 @@ struct State {
     entries: lru::LruCache<SourceKey, Image>,
     /// Sum of the pixel bytes in `entries`.
     bytes: usize,
-    pending: HashMap<SourceKey, Pending>,
+    #[expect(
+        clippy::disallowed_types,
+        reason = "keyed by asset paths and network URLs an application or its content supplies, so the table keeps SipHash's random seed against chosen collisions"
+    )]
+    pending: std::collections::HashMap<SourceKey, Pending>,
     /// The admission order the next started load takes.
     next_order: AdmissionOrder,
 }
@@ -417,12 +420,16 @@ enum Admission {
 }
 
 impl DecodedImages {
+    #[expect(
+        clippy::disallowed_types,
+        reason = "keyed by asset paths and network URLs an application or its content supplies, so the table keeps SipHash's random seed against chosen collisions"
+    )]
     pub(crate) fn new(budget: usize, decode_threads: NonZeroUsize) -> Self {
         Self {
             state: Mutex::new(State {
                 entries: lru::LruCache::unbounded(),
                 bytes: 0,
-                pending: HashMap::new(),
+                pending: std::collections::HashMap::new(),
                 next_order: 0,
             }),
             budget,

@@ -177,6 +177,7 @@ mod epoch;
 // builder-constructed type instead of positional constructor arguments.
 mod frame_stamp;
 mod gpu_frame_time;
+mod raster_counters;
 // A slot's typed generation, and the one generation bookkeeping (`GenSlots`)
 // under every packed generational key: fresh and recycled mints, the
 // release's peek (before user code) and commit (after the release's own
@@ -258,6 +259,7 @@ pub use notifier::{
     ChangeNotifier, Listenable, ListenerCallback, ListenerObserver, NotificationCallback, Notifier,
     NotifierCallback, RecoveryCallback, Subscription, ValueListenable, ValueNotifier,
 };
+pub use raster_counters::{GpuWork, RasterCounters};
 pub use rebuild_reason::{RebuildReason, RebuildReasons};
 pub use sequence::{
     AtomicIdMint, DragSessionId, FrameCallbackId, IdExhausted, IdMint, InputSequenceId, ListenerId,
