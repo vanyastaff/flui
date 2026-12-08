@@ -38,13 +38,15 @@ How does a provider name the window to a portal, and the application?
 
 ## Decision drivers
 
-- One window abstraction for providers, no OS extension trait: the portal parent is the seam's
+- One window abstraction for providers, no OS extension trait: the portal parent is the contract's
   notion, filled by each host (the owner's decision of 2026-10-28).
 - The export lives exactly as long as the request that needs it, and is released when the request
   ends, however it ends (answered, dismissed, the window closed, the UI runtime retired).
 - The X11 answer is immediate; the Wayland answer comes with the compositor's event: one shape
   takes both without blocking the owner thread.
 - One identity, parsed once (ADR-0351): providers take the composition root's `AppId`.
+- The contract's areas import in one direction (ADR-0081 §5): the capability seam builds on the
+  window contract, so the window contract names nothing of the seam.
 
 ## Considered options
 
@@ -57,19 +59,20 @@ How does a provider name the window to a portal, and the application?
 ## Decision
 
 Chosen option: 1, because it is the only one whose export ends with its request, and it keeps
-the notion in the seam.
+the notion in the contract, reached through the seam.
 
 1. **`flui_platform::PortalParent`**, a type of the window area, is the `parent_window` a request
    passes and what keeps it valid: `none()` (the empty string), `x11(NonZeroU32)` (`x11:<hex>`),
    and `wayland(handle, export)` (`wayland:<handle>`), whose `export` (`Any + Send`) is dropped
    with the value. It is `Send`: a request ending on the portal's thread drops it there.
 2. **`PlatformWindow::portal_parent(&self, PortalParentAnswer)`** names the window for one
-   request. `flui_platform::PortalParentAnswer` is the window area's one-shot answer, a `Send`
-   owner of the deliverer the seam gives it, answered once with `answer(PortalParent)` and
-   counted as no answer when dropped, so the window contract names nothing of the capability
-   area (ADR-0081 §5). An X11 window answers `x11:<XID>` at once. A Wayland window calls
+   request. `flui_platform::PortalParentAnswer` is the window area's one-shot answer, `Send`,
+   which only the seam makes from the provider's `Resolver`; it is answered once with
+   `answer(PortalParent)` and counted as no answer when dropped, so the window contract names
+   nothing of the capability area (ADR-0081 §5). An X11 window answers `x11:<XID>` at once. A
+   Wayland window calls
    `zxdg_exporter_v2.export_toplevel` for the request and answers when the compositor's `handle`
-   event comes, the answer holding the `zxdg_exported_v2`, whose drop destroys it and flushes the
+   event comes, the parent holding the `zxdg_exported_v2`, whose drop destroys it and flushes the
    connection. **The window's close releases every export a request still holds**, so no export
    outlives its toplevel; the request goes on without a parent, which the portals allow. A
    compositor with no exporter, and a closed window, answer `none()`. The default
@@ -126,8 +129,12 @@ stand-in portal).
 - Good, because the export's life is the request's, and one shape answers X11 at once and Wayland
   after its event.
 - Bad, because `PlatformWindow` grows a method, its answer boxes the deliverer once per request,
-  and `WindowRef` holds a weak reference to the
-  window.
+  and `WindowRef` holds a weak reference to the window.
+- Neutral, because the window's answer is a `PortalParentAnswer` only the seam makes from its
+  `Resolver`, rather than the `Resolver` itself: moving `Resolver` and `Completion` below both
+  areas would give the window contract the seam's primitive at the cost of renaming its path
+  across the workspace, and a public constructor taking any closure would let a host run
+  arbitrary code inside its event dispatch.
 
 ### 2. One export for the window's life
 
@@ -138,7 +145,7 @@ stand-in portal).
 ### 3. A Linux extension trait
 
 - Good, because no other host sees it.
-- Bad, because the portal parent is the seam's notion, and every provider would downcast to an OS
+- Bad, because the portal parent is the contract's notion, and every provider would downcast to an OS
   type the seam keeps out of capability crates.
 
 ## More information

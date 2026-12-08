@@ -47,15 +47,54 @@ impl<'ast> Visit<'ast> for Paths {
             .push(path.segments.iter().map(|s| s.ident.to_string()).collect());
         syn::visit::visit_path(self, path);
     }
+
+    fn visit_macro(&mut self, mac: &'ast syn::Macro) {
+        if macro_names_capability(&mac.tokens.to_string()) {
+            let name: Vec<String> = mac
+                .path
+                .segments
+                .iter()
+                .map(|s| s.ident.to_string())
+                .collect();
+            self.0.push(vec![
+                "capability".to_owned(),
+                format!("{}!", name.join("::")),
+            ]);
+        }
+        syn::visit::visit_macro(self, mac);
+    }
 }
 
-/// Whether `path` reaches into the capability area from inside the crate.
+/// Whether `path` reaches into the capability area: `capability` as the
+/// first module after the crate's root or the parent modules that lead to
+/// it, or, unrooted, as the first of several segments (a glob of the crate
+/// root brings the module in by its bare name).
 fn names_capability(path: &[String]) -> bool {
-    let rooted = matches!(
-        path.first().map(String::as_str),
-        Some("crate" | "super" | "flui_platform")
-    );
-    rooted && path.iter().any(|segment| segment == "capability")
+    let roots = path
+        .iter()
+        .take_while(|segment| {
+            matches!(
+                segment.as_str(),
+                "crate" | "super" | "self" | "flui_platform"
+            )
+        })
+        .count();
+    match path.get(roots) {
+        Some(module) if module == "capability" => roots > 0 || path.len() > 1,
+        _ => false,
+    }
+}
+
+/// Whether the tokens of a macro call name the capability area.
+fn macro_names_capability(tokens: &str) -> bool {
+    [
+        "crate :: capability",
+        "super :: capability",
+        "self :: capability",
+        "flui_platform :: capability",
+    ]
+    .iter()
+    .any(|rooted| tokens.contains(rooted))
 }
 
 fn rust_files(dir: &Path, files: &mut Vec<PathBuf>) {
@@ -101,10 +140,17 @@ fn the_window_area_names_nothing_of_the_capability_area() {
 }
 
 #[test]
-fn a_rooted_path_into_the_capability_area_is_found() {
+fn every_form_of_a_path_into_the_capability_area_is_found_and_no_other() {
     let parsed: syn::File = syn::parse_quote! {
-        use crate::{capability::{Resolver, WindowRef}, WindowId};
-        fn f(_: super::super::capability::Completion<u32>) {}
+        use crate::{capability::{Resolver, WindowRef as Seam}, WindowId};
+        use self::super::capability::*;
+        fn f(_: super::super::capability::Completion<u32>) {
+            let _ = flui_platform::capability::PortalParent::none();
+            let _ = capability::Abandoned;
+            let _ = matches!(x, crate::capability::Abandoned);
+            let capability = crate::WindowCapabilities::capability(&caps);
+            let _ = capability;
+        }
     };
     let mut paths = Paths::default();
     paths.visit_file(&parsed);
@@ -119,7 +165,11 @@ fn a_rooted_path_into_the_capability_area_is_found() {
         [
             "crate::capability::Resolver",
             "crate::capability::WindowRef",
+            "self::super::capability",
             "super::super::capability::Completion",
+            "flui_platform::capability::PortalParent::none",
+            "capability::Abandoned",
+            "capability::matches!",
         ]
     );
 }

@@ -104,9 +104,7 @@ impl PortalParentRequest {
             Ok(())
         });
         let (completion, answer) = CompletionSource::new(poster, pending.clone()).pending();
-        window.portal_parent(PortalParentAnswer::new(move |parent| {
-            let _ = answer.resolve(parent);
-        }));
+        window.portal_parent(PortalParentAnswer::from(answer));
         Self {
             completion,
             pending,
