@@ -1,0 +1,133 @@
+//! `ImageSource::memory` and `ImageSource::file`: images an application
+//! holds as bytes or names by a local path, kept and shared by the cache
+//! like an asset.
+
+use std::sync::Arc;
+
+use flui_assets::{EncodedImage, ImageCache, ImageLoadErrorKind, ImageSource, LoadServices};
+use flui_painting::paint::Image;
+
+use crate::lanes::{ThreadLanes, block_on};
+
+fn fixture_path() -> &'static str {
+    concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/tiny.png")
+}
+
+fn fixture_bytes() -> Vec<u8> {
+    std::fs::read(fixture_path()).expect("the fixture is read")
+}
+
+fn assert_fixture(image: &Image) {
+    assert_eq!((image.width(), image.height()), (4, 2), "the fixture's 4x2");
+}
+
+/// Equal bytes in two allocations are one image: the second source finds
+/// the first one's decode kept, and bytes that differ do not.
+///
+/// Red-check: compare `EncodedImage` by allocation only (the copy misses).
+fn equal_bytes_in_two_allocations_share_one_decode() {
+    let cache = ImageCache::default();
+    let first = ImageSource::memory(EncodedImage::new(fixture_bytes()));
+    let copy = ImageSource::memory(EncodedImage::new(fixture_bytes()));
+    assert!(cache.get(&copy).is_none(), "nothing is kept before a load");
+
+    let loaded = block_on(cache.load(&first, &ThreadLanes::new().services()));
+    assert_fixture(&loaded.expect("the bytes decode"));
+    assert_fixture(&cache.get(&copy).expect("the copy finds the kept image"));
+
+    let mut other = fixture_bytes();
+    let last = other.len() - 1;
+    other[last] ^= 0xff;
+    assert!(
+        cache
+            .get(&ImageSource::memory(EncodedImage::new(other)))
+            .is_none(),
+        "other bytes are another image"
+    );
+}
+
+/// Bytes that do not decode fail with `Decode`, and nothing is kept.
+fn bytes_that_do_not_decode_fail_with_decode() {
+    let cache = ImageCache::default();
+    let source = ImageSource::memory(EncodedImage::new(&b"not an image"[..]));
+    let failed = block_on(cache.load(&source, &LoadServices::new()));
+    assert!(
+        matches!(&failed, Err(error) if matches!(error.kind(), ImageLoadErrorKind::Decode(_))),
+        "got {failed:?}"
+    );
+    assert!(cache.get(&source).is_none(), "a failure is never kept");
+}
+
+/// A file is read and decoded, and kept under its path.
+fn a_file_loads_and_is_kept_under_its_path() {
+    let cache = ImageCache::default();
+    let source = ImageSource::file(std::path::Path::new(fixture_path()));
+    assert_eq!(source.path(), Some(std::path::Path::new(fixture_path())));
+    let loaded = block_on(cache.load(&source, &ThreadLanes::new().services()));
+    assert_fixture(&loaded.expect("the file decodes"));
+    let again = ImageSource::file(Arc::<std::path::Path>::from(std::path::Path::new(
+        fixture_path(),
+    )));
+    assert_fixture(&cache.get(&again).expect("an equal path finds the image"));
+}
+
+/// Each refusal of the file reader keeps its kind: a missing file, a path
+/// that is not a regular file, a file over the encoded-image cap.
+fn a_file_the_reader_refuses_keeps_its_kind() {
+    let directory = std::env::temp_dir().join(format!(
+        "flui-assets-local-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("test clock is after the epoch")
+            .as_nanos()
+    ));
+    std::fs::create_dir(&directory).expect("test directory is created");
+    let huge = directory.join("huge.png");
+    std::fs::File::create(&huge)
+        .and_then(|file| file.set_len(256 * 1024 * 1024 + 1))
+        .expect("oversized test file is created");
+
+    let cache = ImageCache::default();
+    let kind = |path: &std::path::Path| {
+        block_on(cache.load(&ImageSource::file(path), &LoadServices::new()))
+            .expect_err("the reader refuses")
+            .kind()
+            .clone()
+    };
+    let missing = kind(&directory.join("missing.png"));
+    let not_a_file = kind(&directory);
+    let too_large = kind(&huge);
+    let _ = std::fs::remove_dir_all(&directory);
+
+    assert!(
+        matches!(missing, ImageLoadErrorKind::NotFound),
+        "got {missing:?}"
+    );
+    assert!(
+        matches!(not_a_file, ImageLoadErrorKind::NotAFile),
+        "got {not_a_file:?}"
+    );
+    assert!(
+        matches!(too_large, ImageLoadErrorKind::TooLarge { limit } if limit == 256 * 1024 * 1024),
+        "got {too_large:?}"
+    );
+}
+
+/// Images in memory and in local files load through the cache and are
+/// shared by every equal source.
+#[test]
+fn local_sources_load_through_the_cache() {
+    crate::cases::run_cases(&[
+        (
+            "equal bytes share one decode",
+            equal_bytes_in_two_allocations_share_one_decode,
+        ),
+        (
+            "bytes that do not decode",
+            bytes_that_do_not_decode_fail_with_decode,
+        ),
+        ("a file", a_file_loads_and_is_kept_under_its_path),
+        ("refused files", a_file_the_reader_refuses_keeps_its_kind),
+    ]);
+}

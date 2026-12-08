@@ -7,9 +7,11 @@ use std::sync::Arc;
 use flui_foundation::memory::{MemoryPressureLevel, ReclaimMemory};
 use flui_painting::paint::Image;
 
+mod encoded;
 mod loads;
 mod ordered_slots;
 
+pub use encoded::EncodedImage;
 pub use loads::{ImageLoad, ImageSource, LoadServices};
 
 /// How an [`ImageCache`] keeps and decodes images.

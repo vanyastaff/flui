@@ -13,18 +13,20 @@ is the crate root:
 | `ImageCache` | The decoded images one owner keeps, and the loads that fill them: `load` and the synchronous probe `get`; `ReclaimMemory` gives them back under pressure. |
 | `ImageCacheConfig` | The byte budget and the number of decodes at once. |
 | `ImageCacheCapability` | The cache of the acquiring widget's UI runtime; `per_runtime` is the provider every host registers. |
-| `ImageSource` | What a load reads: an asset key with the bundle that reads it (ADR-0384 §6), or a URL with the HTTP client that fetches it (ADR-0386). |
+| `ImageSource` | What a load reads: an asset key with the bundle that reads it (ADR-0384 §6), a URL with the HTTP client that fetches it (ADR-0386), encoded bytes the application holds, or a local file by its path. |
+| `EncodedImage` | Encoded bytes in memory, hashed once and compared by allocation, then by hash, length and content. |
 | `LoadServices` | The caller's lanes a load runs on. |
 | `ImageLoad` | The future one request awaits; dropping the last one cancels the load. |
 | `ImageLoadError`, `ImageLoadErrorKind` | The source a load failed for, and why. |
 
-The crate has four private modules: `capability`, `error`, `image_cache` (the public types) and
+The crate has five private modules: `capability`, `error`, `image_cache` (the public types),
+`image_cache::encoded` (`EncodedImage`) and
 `image_cache::loads` (the LRU, the pending map, the load and decode slots and the load's run),
 with `image_cache::ordered_slots` beneath it.
 
 ## Failures
 
-A failed load answers `ImageLoadError`: its source and a kind. An asset answers `NotFound`,
+A failed load answers `ImageLoadError`: its source and a kind. An asset or a file answers `NotFound`,
 `NotAFile` (never opened), `TooLarge` (refused before it is read whole) or `Io`; a request
 `Http` or `HttpStatus`; bytes that do not decode `Decode`; lanes shutting down `LanesRefused`;
 a panic in the read, the request or the decode `Panicked`; and a load the lanes kept dropping
@@ -50,6 +52,17 @@ Each request limits its body to 256 MiB.
 invalid image bytes, no lanes, an error status, a failed request, a panicking client and a load
 handed over to the next request.
 
+## Images in memory and in local files
+
+`ImageSource::memory(EncodedImage)` loads bytes the application already holds: the load reads
+nothing, shares the bytes with the decoder without a copy and only decodes. Equal bytes in two
+allocations are one image, so two widgets showing one picture decode it once
+(`equal_bytes_in_two_allocations_share_one_decode`). `ImageSource::file(path)` reads a local file
+through `flui_platform::file::read_bounded`, the reader `DirectoryAssets` uses too: a regular
+file only, opened without blocking, refused past `MAX_ENCODED_IMAGE_BYTES` before it is read
+whole, one chunk per poll (`a_file_the_reader_refuses_keeps_its_kind`). A file is kept under its
+path as given, so one that changes on disk keeps the image decoded first until it is evicted.
+
 ## Decoded images are kept, shared and cancelled by their cache
 
 Each cache keeps the decoded images of its loads in its own LRU, bounded by pixel bytes
@@ -60,7 +73,7 @@ There is no process-wide image cache, so equal sources in two caches are two
 images (ADR-0250). Each UI runtime keeps one, made by `ImageCacheCapability::per_runtime` at
 its first acquisition and kept in `ProviderContext::runtime_cache`, so the runtime trims it
 under memory pressure before any subscriber hears the notice and ends it when it retires
-(ADR-0387). Images and loads are kept under the asset key with the `AssetAuthority` of the
+(ADR-0387). Images and loads are kept under the encoded bytes, the path, the asset key with the `AssetAuthority` of the
 source's bundle, or the URL with the
 `HttpAuthority` of the source's client, so two clients answered different images at one URL
 never share a decoded image or a load (ADR-0280 §6), nor two bundles holding different images
@@ -78,8 +91,8 @@ A request for a source already loading joins that load. The load is the
 cache's: every `ImageLoad` waiting on it is a subscriber, and only when the
 last one is dropped is the pending entry removed, its ticket cancelled and its
 cancel signal sent, which the load sees before its next step. An HTTP request is
-dropped at once. A bundle reads a file in chunks with a yield between them
-(`flui_platform::assets::DirectoryAssets`), so
+dropped at once. A bundle or a file source reads a file in chunks with a yield between them
+(`flui_platform::file::read_bounded`), so
 the read stops at the next chunk. A load cancelled before its bytes are ready
 never asks for a decode slot, and a decode that has not started never runs. The
 ticket's allocation is the load's identity: a load finishing after its entry was
