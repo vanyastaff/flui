@@ -504,7 +504,7 @@ impl ImageProviderError {
 /// bytes that did not decode are [`DecodeFailed`](ImageProviderError::DecodeFailed),
 /// and every other failure (a read error, a failed request, refused lanes, a
 /// panic) is [`AssetLoadFailed`](ImageProviderError::AssetLoadFailed) with the
-/// error's message. Shared by `AssetImage` and `NetworkImage`.
+/// error's message. Every keyed provider maps its cache load through it.
 #[cfg(feature = "images")]
 impl ImageProviderError {
     pub(crate) fn from_load_error(error: &flui_assets::ImageLoadError) -> Self {

@@ -67,7 +67,7 @@ fastrand = { workspace = true }
 # Structured diagnostics for image-provider failures — `tracing::warn!` on
 # provider errors so silent empty-box failures are visible in traces.
 tracing = { workspace = true }
-# Byte-loading and decode for `AssetImage` and `NetworkImage`'s async
+# Byte-loading and decode for the keyed providers' async
 # resolution (`ImageProvider::resolve_async`), on the caller's lanes and HTTP client.
 # Optional: only the `images` feature pulls it in.
 flui-assets = { workspace = true, optional = true }
