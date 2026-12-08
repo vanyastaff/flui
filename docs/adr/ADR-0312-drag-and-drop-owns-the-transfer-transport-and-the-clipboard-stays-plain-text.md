@@ -154,9 +154,9 @@ impl TransferRequest {
 }
 
 // flui_native
-pub trait Platform {
-    /// Required; clones of the platform's one transport.
-    fn data_transfer(&self) -> Arc<dyn DragTransport>;
+impl OwnerPlatform {
+    /// Clones of the platform's one transport, which every host table names (`Host::Drag`).
+    pub fn data_transfer(&self) -> Rc<dyn DragTransport>;
     /* … */
 }
 ```
@@ -271,7 +271,7 @@ Until then no type of §7 exists; `docs/gaps.md` lists the section.
 
 - The compiler: `DragTransport` has no clipboard method. The `compile_fail,E0599` doctest on
   `DragTransport` calls `clipboard_offer` on a `&dyn DragTransport` and must not compile;
-  `data_transfer()` and `clipboard()` are required methods of `Platform`, so a host cannot omit
+  every host table names its `Host::Drag` and `Host::Clipboard`, so a host cannot omit
   either. `a_clipboard_handle_stays_on_its_thread` (`flui-interaction`, E0277) keeps the handle
   owner-local.
 - `cargo xtask send-positions` lists `DragTransport`'s `Send` and `Sync` supertraits and fails

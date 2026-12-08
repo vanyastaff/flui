@@ -235,7 +235,8 @@ fn an_owner_turn_callback_keeps_owner_local_state_until_the_quit() {
 }
 
 /// A callback offered once the owner stopped accepting work is dropped on
-/// the spot, captures included, and no later turn runs it: no turn comes.
+/// the spot, captures included, under containment, and no later turn runs
+/// it: no turn comes.
 fn an_owner_turn_callback_offered_after_the_quit_is_dropped_unrun() {
     let session = session();
     session.owner.quit();
@@ -257,6 +258,28 @@ fn an_owner_turn_callback_offered_after_the_quit_is_dropped_unrun() {
     );
     session.turns.drive();
     assert_eq!(runs.get(), 0, "no turn runs the refused callback");
+
+    // A refused callback whose capture panics in its drop is contained:
+    // `on_wake` returns, and the next refusal drops its callback the same way.
+    struct PanicsOnDrop;
+    impl Drop for PanicsOnDrop {
+        fn drop(&mut self) {
+            panic!("a refused callback's capture panicked in its drop");
+        }
+    }
+    let panics = PanicsOnDrop;
+    session.owner.on_wake(Box::new(move || {
+        let _held = &panics;
+    }));
+    let after = ledger.plant();
+    session.owner.on_wake(Box::new(move || {
+        let _held = &after;
+    }));
+    assert_eq!(
+        ledger.live(),
+        0,
+        "a refusal after a contained panic still drops"
+    );
 }
 #[test]
 fn headless_redraw_contracts() {

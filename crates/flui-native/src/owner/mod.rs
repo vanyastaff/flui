@@ -258,8 +258,7 @@ impl OwnerPlatform {
     /// Every host has owner turns. Once the loop stops accepting owner work
     /// (after a quit, or once its owner is gone) no turn comes, so the
     /// callback is dropped here, with its drop contained, and never runs:
-    /// the same answer the loop gives a callback installed before the quit
-    /// (ADR-0327 §1).
+    /// the same answer the loop gives a callback installed before the quit.
     pub fn on_wake(&self, callback: Box<dyn FnMut()>) {
         self.hooks.on_wake(callback);
     }
@@ -422,7 +421,9 @@ impl OwnerPlatform {
     /// platform shares. A host without drag and drop answers
     /// [`NullDragTransport`](flui_platform::transfer::data::NullDragTransport).
     ///
-    /// Reached only here: the host's own method takes a token no other
+    /// Outside this crate, reached only here (and, for a platform a test
+    /// never runs, through `testing::data_transfer`): the host's own method
+    /// takes a token no other
     /// crate can build, so a `dyn Platform` does not answer it.
     ///
     /// ```compile_fail,E0277

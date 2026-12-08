@@ -22,9 +22,9 @@
 //!
 //! The window's text-store host (ADR-0135) is owner-thread state, so it is
 //! not read here directly: [`HostWindow::text_store_host`] takes an
-//! `OwnerThreadToken` that only
-//! [`OwnerPlatform::text_store_host`](crate::OwnerPlatform::text_store_host)
-//! mints, on the thread that owns the window.
+//! `OwnerThreadToken` that only this crate mints, on the thread that owns
+//! the window (through [`OwnerPlatform`](crate::OwnerPlatform) and the
+//! text sizing capture).
 
 use std::any::Any;
 use std::rc::Rc;
@@ -154,8 +154,8 @@ pub trait HostWindow: Any + sealed::Sealed + PlatformWindow {
     /// windows are bound to their creating thread checks that the caller is
     /// on it, and answers `None` otherwise.
     ///
-    /// Callable only inside this crate, because only
-    /// [`OwnerPlatform::text_store_host`](crate::OwnerPlatform::text_store_host)
+    /// Callable only inside this crate, because only this crate, on the
+    /// owner thread (through [`OwnerPlatform`](crate::OwnerPlatform)),
     /// can build the token. Outside it, the token's type is not exported
     /// beside this trait. `trybuild_ui::ui_tests` pins both the private-import
     /// and missing-`Default` diagnostics and a valid owner-capability caller:
