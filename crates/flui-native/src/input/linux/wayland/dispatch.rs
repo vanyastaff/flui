@@ -1228,6 +1228,11 @@ impl WaylandInput for SeatInput {
 
     fn drag_sessions(&self, started: bool) {
         self.shared.objects.borrow_mut().drag_sessions = started;
+        // The snapshot a window opens with is the one held now: it states
+        // the drag at once, not at the next wire.
+        let mut failure = FirstPanic::new();
+        self.refresh_capabilities(&mut failure);
+        failure.resume();
     }
 
     fn cursor_globals(&self, globals: CursorGlobals) {
