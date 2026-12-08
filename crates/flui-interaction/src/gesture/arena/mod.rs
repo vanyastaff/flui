@@ -73,7 +73,7 @@ use smallvec::SmallVec;
 use tracing::instrument;
 
 use crate::close::{CloseMode, ClosePanic, CloseTombstone};
-use crate::ids::{InputSurface, PointerId};
+use crate::ids::PointerId;
 use flui_foundation::{
     IdMint, InputSequenceId, MonotonicClock, SystemClock,
     panic::{FailureClass, RecoveryScope},
@@ -413,9 +413,9 @@ pub(crate) struct ArenaGeneration(u64);
 
 struct ArenaSlot {
     pointer: PointerId,
-    /// The input sequence of the Down that opened this contest and the
-    /// surface that admitted that Down, when a binding dispatched it.
-    origin: Option<(InputSequenceId, InputSurface)>,
+    /// The input sequence of the Down that opened this contest, when a
+    /// binding dispatched it.
+    sequence: Option<InputSequenceId>,
     generation: ArenaGeneration,
     data: RefCell<ArenaEntryData>,
 }
@@ -423,24 +423,19 @@ struct ArenaSlot {
 impl ArenaSlot {
     fn new(
         pointer: PointerId,
-        origin: Option<(InputSequenceId, InputSurface)>,
+        sequence: Option<InputSequenceId>,
         generation: ArenaGeneration,
     ) -> Self {
         Self {
             pointer,
-            origin,
+            sequence,
             generation,
             data: RefCell::new(ArenaEntryData::new()),
         }
     }
 
     fn contest(&self) -> GestureContest {
-        let sequence = self.origin.map(|(sequence, _)| sequence);
-        GestureContest::new(self.pointer, sequence, self.generation)
-    }
-
-    fn opened_on(&self, surface: InputSurface) -> bool {
-        self.origin.is_some_and(|(_, opened)| opened == surface)
+        GestureContest::new(self.pointer, self.sequence, self.generation)
     }
 }
 
@@ -975,8 +970,6 @@ pub(crate) enum DispatchedInput {
     Contact {
         pointer: PointerId,
         sequence: InputSequenceId,
-        /// The surface that admitted the contact's Down.
-        surface: InputSurface,
     },
     /// A wheel or trackpad packet of a latch, and when the latch ends.
     Latch {
@@ -1239,15 +1232,18 @@ impl GestureArena {
                 .checked_add(1)
                 .expect("BUG: gesture arena generation exhausted"),
         );
-        let origin = match self.shared.contacts.dispatched.get() {
+        let sequence = match self.shared.contacts.dispatched.get() {
             Some(DispatchedInput::Contact {
                 pointer: dispatched,
                 sequence,
-                surface,
-            }) if dispatched == pointer => Some((sequence, surface)),
+            }) if dispatched == pointer => Some(sequence),
             _ => None,
         };
-        Rc::new(ArenaSlot::new(pointer, origin, ArenaGeneration(generation)))
+        Rc::new(ArenaSlot::new(
+            pointer,
+            sequence,
+            ArenaGeneration(generation),
+        ))
     }
 
     /// The input a binding is dispatching. Returns the value it replaces,
@@ -2348,27 +2344,31 @@ impl GestureArena {
         }
     }
 
-    /// Remove every generation a Down admitted on `surface` opened, open or
-    /// held after its contact ended, from the maps visible to new input. A
-    /// generation of another surface or of the window stays, the pointer's
-    /// included. The successors a hold carries end with their contact, so
-    /// the batch carries none.
-    pub(crate) fn detach_surface(&self, surface: InputSurface) -> DetachedArenaBatch {
+    /// Remove every generation whose opening sequence `opened_by` names, open
+    /// or held after its contact ended, from the maps visible to new input. A
+    /// generation no binding dispatched has no opening sequence and stays. The
+    /// successors a hold carries end with their contact, so the batch carries
+    /// none.
+    pub(crate) fn detach_opened_by(
+        &self,
+        opened_by: impl Fn(InputSequenceId) -> bool,
+    ) -> DetachedArenaBatch {
         let mut slots: SmallVec<[Rc<ArenaSlot>; 2]> = SmallVec::new();
-        self.shared.entries.borrow_mut().retain(|_, slot| {
-            let opened = slot.opened_on(surface);
+        let mut take = |slot: &Rc<ArenaSlot>| {
+            let opened = slot.sequence.is_some_and(&opened_by);
             if opened {
                 slots.push(Rc::clone(slot));
             }
             !opened
-        });
-        self.shared.retained.borrow_mut().retain(|_, slot| {
-            let opened = slot.opened_on(surface);
-            if opened {
-                slots.push(Rc::clone(slot));
-            }
-            !opened
-        });
+        };
+        self.shared
+            .entries
+            .borrow_mut()
+            .retain(|_, slot| take(slot));
+        self.shared
+            .retained
+            .borrow_mut()
+            .retain(|_, slot| take(slot));
         DetachedArenaBatch {
             slots,
             carried: CarriedVerdicts::new(),
@@ -2376,6 +2376,13 @@ impl GestureArena {
             recovery: Rc::clone(&self.shared.recovery),
             observers: Rc::clone(&self.shared.observers),
         }
+    }
+
+    /// Whether a generation `sequence` opened is still open or held.
+    pub(crate) fn holds_opened_by(&self, sequence: InputSequenceId) -> bool {
+        let opened = |slot: &Rc<ArenaSlot>| slot.sequence == Some(sequence);
+        self.shared.entries.borrow().values().any(opened)
+            || self.shared.retained.borrow().values().any(opened)
     }
 
     /// Run pointer-up sweep semantics over an already detached batch.

@@ -30,7 +30,8 @@ impl GestureBinding {
     /// The first panic of a handler it runs, once every contact, swipe and
     /// source of the surface has ended.
     pub fn withdraw_surface(&self, surface: EmbeddedSurfaceId) {
-        let surface = InputSurface::Embedded(surface);
+        let id = surface;
+        let surface = InputSurface::Embedded(id);
         self.dispatch(|| {
             let now = crate::events::interaction_now(self.clock.as_ref());
             // Signal admissions are withdrawn before the first callback runs.
@@ -79,7 +80,7 @@ impl GestureBinding {
             // waiting for its second tap) or open ends with them: its member
             // must not decide later, nor compare a later contact with one
             // reported in the coordinates of the subtree the surface left.
-            let held = self.arena.arena().detach_surface(surface);
+            let held = self.arena.detach_surface(id);
             let abandoned =
                 caught(|| GestureArena::abandon_detached(held, ContestCancel::Abandoned));
             keep_first(&mut first_panic, abandoned, "withdrawn-surface arena");

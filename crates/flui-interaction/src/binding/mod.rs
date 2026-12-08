@@ -488,11 +488,8 @@ impl GestureBinding {
         sequence: InputSequenceId,
         surface: InputSurface,
     ) {
-        self.publish_dispatched(DispatchedInput::Contact {
-            pointer,
-            sequence,
-            surface,
-        });
+        self.arena.note_contact(sequence, surface);
+        self.publish_dispatched(DispatchedInput::Contact { pointer, sequence });
     }
 
     /// Mint the identity of a surface embedded in this binding's window: the
