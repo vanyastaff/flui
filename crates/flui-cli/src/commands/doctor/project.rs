@@ -19,6 +19,7 @@ use crate::build::android_manifest;
 use crate::build::error::BuildError;
 use crate::build::msix::{self, DeclaredPackage};
 use crate::build::platform::Profile;
+use crate::commands::build::UnitSelection;
 use crate::config::Project;
 use crate::declarations::verify::{Manifest, ManifestKind, Missing};
 use crate::declarations::{Build, Declarations};
@@ -37,8 +38,13 @@ const DOMAINS_NOT_FETCHED: &str = "`flui doctor --domains` fetches each associat
 /// The project checks for `dir`: the declarations, whether its desktop builds
 /// keep one instance and the project's own Android manifest when `dir` is a
 /// FLUI project, then each of `manifests`, then, when `domains` asks for it,
-/// each associated domain's files.
-pub(super) fn project_checks(dir: &Path, manifests: &[PathBuf], domains: bool) -> Vec<Check> {
+/// each associated domain's files, of the member `unit` selects.
+pub(super) fn project_checks(
+    dir: &Path,
+    manifests: &[PathBuf],
+    domains: bool,
+    unit: &UnitSelection,
+) -> Vec<Check> {
     let mut checks = Vec::new();
     let project = dir.join("flui.toml").is_file();
     if project {
@@ -57,6 +63,8 @@ pub(super) fn project_checks(dir: &Path, manifests: &[PathBuf], domains: bool) -
             checks.extend(super::domains::domain_checks(
                 dir,
                 &super::domains::Https::new(),
+                unit,
+                &crate::build::apple_signing::profile_app_id_prefix,
             ));
         } else {
             checks.push(Check::failing(

@@ -1468,7 +1468,7 @@ steps around the Command IR, and keeps recordings and an image between frames (A
 | `recompute` parts at `Pixels` alone | what the engine kept: a recording replayed after its content changed, or damage that left a changed pixel |
 | Two captures: `Scene` equal, `Raster` different | the recording: a layer's or a command's dispatch, batching, the lowering of a clip or an effect |
 | Two captures: `Raster` equal, `Pixels` different, and `recompute` holds in both | the replay or a shader; across two adapters, the adapter. The main lane runs the readbacks on GL as well as Vulkan |
-| A scenario's raster counts moved and its other counts did not | the engine's work for a frame |
+| A frame's raster counts (`FrameReport::raster`) moved and its other counts did not | the engine's work for a frame; its pipelines built and recordings evicted are the context's work since the previous report |
 
 The `Raster` and `Pixels` seams wait for the renderer under test
 ([gaps](gaps.md#accepted-adr-sections-not-built-yet)).
@@ -1659,7 +1659,7 @@ measurements): of those, `wasm-check` and `cross-typecheck` are the ones
 that fail alone, so a change to the web or a native backend is the one to
 check by hand before its pull request. Native application
 Windows/macOS and GPU runtime checks are local commands; no labels enable
-them in CI. `tools/test-desktop` is Windows-only and its tests run in the Windows leg of
+them in CI. `tools/test-desktop` and flui-system's Win32 providers are Windows-only, and their tests run in the Windows leg of
 `nightly-platforms.yml`. Native cache-key,
 host-lock and platform driver regressions are not covered per pull request, and this
 does not replace application or device runtime validation.

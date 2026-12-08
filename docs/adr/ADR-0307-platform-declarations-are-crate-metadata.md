@@ -287,14 +287,19 @@ each entry (`flui build -v` names them).
 - **The files on an associated domain.** `apple-app-site-association` and `assetlinks.json` live
   with the domain's owner, so the CLI does not write them. `flui doctor --domains` fetches them,
   which is the only network the command touches and why it runs only when asked: for each domain
-  the graph of the Apple targets declares, `https://<domain>/.well-known/apple-app-site-association`
-  must answer 200 without a redirect and name `<team>.<bundle identifier>` in an `applinks.details`
-  entry with its `components` or `paths` (`project.apple-app-site-association`); for each domain of
-  the Android targets, `https://<domain>/.well-known/assetlinks.json` must answer 200 as
-  `application/json` without a redirect with a `delegate_permission/common.handle_all_urls`
-  statement for the package and its SHA-256 certificate fingerprints (`project.assetlinks`). A
-  file over 128 KiB, Apple's bound, is refused. The team and the fingerprints are not compared with
-  the signing identity, which the CLI does not hold; a passing check carries a note saying so.
+  the graph of the Apple targets of the member `flui build` selects declares,
+  `https://<domain>/.well-known/apple-app-site-association` must answer 200 without a redirect and
+  name `<team>.<bundle identifier>` in an `applinks.details` entry with its `components` or
+  `paths` (`project.apple-app-site-association`); for each domain of its Android targets,
+  `https://<domain>/.well-known/assetlinks.json` must answer 200 as `application/json` without a
+  redirect with a `delegate_permission/common.handle_all_urls` statement for the package and its
+  SHA-256 certificate fingerprints (`project.assetlinks`). A file over 128 KiB, Apple's bound, is
+  refused. When `flui.toml` names `[signing.apple] team`, the Apple file must name the bundle under
+  that team; without it the team is not compared, and the fingerprints never are, since the CLI
+  does not read the release key's certificate. Every passing check carries a note naming what was
+  not compared: the team when none is named; with one, the App ID prefix, which the check takes to
+  be the team while the provisioning profile states it, so a signed build whose profile names
+  another prefix says which one the Apple file must use; and for Android, the fingerprints.
   The fetch is `ureq` over rustls with the platform's verifier, the client a Linux host's HTTP
   capability runs (ADR-0280), `https` only and no redirect, behind a trait the tests answer, so
   they run without a network.

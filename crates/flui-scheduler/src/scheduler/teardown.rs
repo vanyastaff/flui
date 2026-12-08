@@ -108,7 +108,7 @@ impl Drop for SchedulerInner {
                 continue;
             };
             let waker = {
-                let mut state = state.lock();
+                let mut state = state.borrow_mut();
                 state.completed = Some(Err(SchedulerClosed));
                 state.waker.take()
             };

@@ -86,7 +86,7 @@
 | RC10 | `RenderPinnedHeaderSliver`, `RenderSliverResizingHeader`, `HeaderFrame`, their widgets; group rows | R7 | `flui-objects`, `flui-widgets` | RC43 | | done |
 | RC11 | `RenderSliverFloatingHeader`, `SliverFloatingHeader`; the floating state leaves `sliver_persistent_header.rs` | R7 | `flui-objects`, `flui-widgets` | RC10 | | done |
 | RC12 | `RenderSliverLayoutBuilder` and its element, `RenderSliverFractionalPadding`, `PageView::pad_ends` | R8 | `flui-objects`, `flui-view`, `flui-widgets` | RC2 | | done |
-| RC13 | "Mapping decisions" entries for what stays covered by a different design; the nested-scroll behaviours against ADR-0209 | R18 | docs, `flui-widgets` (tests) | — | | not started |
+| RC13 | "Mapping decisions" entries for what stays covered by a different design; the nested-scroll behaviours against ADR-0209 | R18 | docs, `flui-widgets` (tests) | none | | done |
 | RC14 | ADR: a tap is classified against the regions on the path of its down, by the binding; it supersedes ADR-0208 §2 rule 4 in part | R12 | `docs/adr`, `docs/gaps.md` | — | | not started |
 | RC15 | Tap regions, the pointer route: event, registry, snapshot, every end of a contact, hold, capability, group liveness, `RenderTapRegion`, `TapRegion`, the popup's group, the field's overlays, the `flui-sdk` re-exports | R12 | `flui-interaction`, `flui-objects`, `flui-view`, `flui-runtime`, `flui-widgets`, `flui-sdk`, `flui-testing` | RC14, RC0 | | not started |
 | RC16 | ADR: a subtree's filter and its group blend are paint effects | R11, R26 | `docs/adr`, `docs/gaps.md` | — | with RC17 | not started |
@@ -3629,3 +3629,72 @@ kept set its calls take), `crates/flui-widgets/src/scroll/list_focus.rs`, `scrol
 `changelog.d/render-coverage-sticky-rows.md`, `docs/gaps.md` (the reveal entry, and the tree
 sliver entry's name of what the focusable list reads), and R20's obstruction bullet, acceptance
 list and pitfalls.
+
+### RC13
+
+Built: six entries in "Mapping decisions" of `crates/flui-objects/ARCHITECTURE.md`, one for each
+row of design.md's "Covered by a different design": "Assistive activation is a semantics action
+of the detector, not a handler object", "Nested scrolling is a connection chain, not an overlap
+pair", "The performance overlay is a node the runtime composes", "A sibling barrier is a
+semantics annotation", "Tap regions have no surface object" and "A proxy box is a one-child
+`RenderBox`, not a base object". Every test they cite is found by `rg -n 'fn <name>'` at the
+head.
+
+R18's six behaviours against ADR-0209, read from the tests:
+
+- Several inner scrollables under one header: §7, the new
+  `two_kept_alive_bodies_under_one_header_scroll_apart` (two lists in an `IndexedStack` under one
+  `CollapsingHeader`), with `shared_connection_hears_a_sequence_once`.
+- A header that returns on an inner scroll, and its snap: §1 and §9,
+  `collapsing_header_expands_first_or_last`, `collapsing_header_snaps_to_an_extent` and
+  `a_floating_header_returns_on_a_scroll_of_its_nested_body`; the floating header's shortfall is
+  the existing gap "A floating header hears a nested scroll only once the nested scrollable
+  reaches its start".
+- Overscroll at the boundary: §5 and §6, the new
+  `a_bouncing_list_at_its_edge_overscrolls_itself_and_not_the_list_around_it`, with
+  `contained_scrollable_keeps_its_remainder` and
+  `nested_fling_bouncing_parent_at_extent_absorbs_before_grandparent`. A drag remainder never
+  takes a bouncing ancestor past its extent and the ADR does not say whether it should: the new
+  gap "A drag at a nested scrollable's edge never stretches the scrollable around it".
+- A fling handed across the boundary: §4, the new
+  `a_fling_handed_across_the_boundary_keeps_its_speed` (the residual within 10% of the inner
+  list's last whole frame, the outer list's first moving frame within 10% of the residual), with
+  `collapsing_header_inherits_the_fling_across_its_collapse` and
+  `fling_handoff_inherits_sequence_across_three_levels`. Neither list moves in the frame after
+  the crossing: the new gap "A fling handed to the scrollable around it stands still for a
+  frame".
+- A snapping header under a pull to refresh: design.md found no section; §1 names both release
+  decisions ("refresh past threshold, snap") at `released`, and §5, §6 and §9 give the order. The
+  new `a_snapping_header_under_a_pull_to_refresh_settles_and_refreshes` holds it under both
+  remainder presets: the contact that opens the header stays latched to it and the next one pulls
+  the indicator, or under `AtEdgeWithinSequence` the same contact pulls it. No gap.
+- No hand-wired overlap pair: §1 and §7, `collapsing_header_collapses_before_or_after_the_content`
+  and `collapsing_header_reveals_focused_row_from_tab_and_assistive_request`.
+
+A third gap entry, "No tap regions", backs the tap-region entry, which can cite no test until
+RC15 builds tap regions; RC15 removes it. The `†` rows #59440, #31898 and #22393 were not
+corrected: GitHub access to flutter/flutter is not enabled in this session, so the threads were
+not read.
+
+Each new test was seen failing with the line it pins broken by hand, then restored:
+`owner.to_physical(residual.velocity)` halved in `ScrollOwner`'s hand-off fails the fling row
+(residual 379 against 786 px/s); `RenderIndexedStack::hit_test` sending every hit to child 0
+fails the two-bodies row (the pull on the second tab moves the hidden first list, the header
+stays at 56); the leaf's drag clamped to its extents in `ScrollOwner::drag` fails the bouncing
+row (furthest 0); `RefreshIndicator::released` ending the pull without a refresh fails the
+refresh row ("the release refreshes once"), and `HeaderModel::rest` returning at once fails it
+("settles collapsed, at 96").
+
+Checks: `cargo fmt --all --check` and `cargo clippy --locked --all-targets -p flui-widgets --
+-D warnings`: clean. `cargo test --locked -p flui-widgets --test widgets_it
+contracts::nested_scroll_channel`: 1 passed (122 rows). `cargo test --locked --no-fail-fast -p
+flui-widgets`: 35 unit, 2 `image`, 1 `nested_scroll_ui`, 31 perf, 1 routable, 324 `widgets_it`,
+75 and 3 doc tests passed.
+`tools/prose-check.sh` against the merge base prints nothing. Typos, taplo and lychee are not
+installed in this session; the links the change adds were resolved by hand against the files and
+headings they name. `tools/preflight.sh --no-mutants`: no removed or renamed name still named, no edited
+expectation; the mutation run was not made, since cargo-gamma is not installed.
+
+Files outside the task's list: `crates/flui-widgets/tests/contracts.rs` (the four rows of
+`nested_scroll_channel`) and `crates/flui-widgets/tests/collapsing_header.rs`, where the two
+header rows sit beside the screen they build on.

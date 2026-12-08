@@ -62,6 +62,13 @@ impl<K: Hash + Eq, V> TalliedMap<K, V> {
         self.map.entry(key).or_default()
     }
 
+    /// The value at `key`, the one `make` returns put there first when there
+    /// is none.
+    pub(crate) fn get_or_insert_with(&mut self, key: K, make: impl FnOnce() -> V) -> &mut V {
+        self.visit(1);
+        self.map.entry(key).or_insert_with(make)
+    }
+
     pub(crate) fn insert(&mut self, key: K, value: V) -> Option<V> {
         self.visit(1);
         self.map.insert(key, value)
@@ -72,12 +79,27 @@ impl<K: Hash + Eq, V> TalliedMap<K, V> {
         self.map.remove(key)
     }
 
+    /// Every key: a walk that reaches every entry, counted as such.
+    pub(crate) fn keys(&mut self) -> impl Iterator<Item = &K> {
+        let entries = self.map.len();
+        self.visit(entries);
+        self.map.keys()
+    }
+
     /// Every value: a walk that reaches every entry, counted as such.
     #[cfg(test)]
     pub(crate) fn values(&mut self) -> impl Iterator<Item = &V> {
         let entries = self.map.len();
         self.visit(entries);
         self.map.values()
+    }
+
+    /// Every entry: a walk that reaches every entry, counted as such.
+    #[cfg(test)]
+    pub(crate) fn iter(&mut self) -> impl Iterator<Item = (&K, &V)> {
+        let entries = self.map.len();
+        self.visit(entries);
+        self.map.iter()
     }
 
     /// Lets every entry go, and the table's room with them.

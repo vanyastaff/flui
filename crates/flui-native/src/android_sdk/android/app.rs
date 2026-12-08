@@ -7,10 +7,12 @@ use jni::bind_java_type;
 bind_java_type! {
     pub Activity => "android.app.Activity",
     type_map = {
-        crate::android_sdk::android::view::Window => "android.view.Window",
+        crate::android_sdk::android::content::Intent => "android.content.Intent",
     },
     methods {
-        fn get_window() -> crate::android_sdk::android::view::Window,
+        fn get_intent() -> crate::android_sdk::android::content::Intent,
+        fn get_window() -> "android.view.Window",
+        fn get_window_manager() -> "android.view.WindowManager",
     },
 }
 

@@ -49,12 +49,12 @@
 //!
 //! # Locking
 //!
-//! One mutex guards the cache and the pending map. Nothing that can run code
-//! outside this module happens under it: senders are completed, cancel
-//! signals are sent, loads are spawned and evicted pixels are freed after it
-//! is released.
+//! One [`CrossThreadMutex`] guards the cache and the pending map: a request
+//! admits its load on the thread that calls the cache, and the load settles
+//! its entry on the lane that runs it. Nothing that can run code outside this
+//! module happens under it: senders are completed, cancel signals are sent,
+//! loads are spawned and evicted pixels are freed after it is released.
 
-use std::collections::HashMap;
 use std::future::Future;
 use std::num::NonZeroUsize;
 use std::pin::Pin;
@@ -64,11 +64,11 @@ use std::task::{Context, Poll};
 
 use flui_foundation::memory::MemoryPressureLevel;
 use flui_foundation::panic::{FirstPanic, drop_contained};
+use flui_foundation::sync::CrossThreadMutex;
 use flui_painting::paint::MAX_ENCODED_IMAGE_BYTES;
 use flui_platform::assets::{AssetAuthority, AssetBundle, AssetKey};
 use flui_platform::executor::{Executor, Lane, SpawnError};
 use flui_platform::http::{Http, HttpAuthority, HttpRequest};
-use parking_lot::Mutex;
 use tokio::sync::oneshot;
 
 use super::ordered_slots::{AdmissionOrder, OrderedSlots, Reservation, Slot, Start};
@@ -332,7 +332,7 @@ enum LoadSlot {
     Reserved(Reservation),
     /// Granted already, and taken when the run starts: a run dropped
     /// unstarted leaves it for its starter to give back.
-    Held(Arc<Mutex<Option<Slot>>>),
+    Held(Arc<CrossThreadMutex<Option<Slot>>>),
 }
 
 struct State {
@@ -340,7 +340,11 @@ struct State {
     entries: lru::LruCache<SourceKey, Image>,
     /// Sum of the pixel bytes in `entries`.
     bytes: usize,
-    pending: HashMap<SourceKey, Pending>,
+    #[expect(
+        clippy::disallowed_types,
+        reason = "keyed by asset paths and network URLs an application or its content supplies, so the table keeps SipHash's random seed against chosen collisions"
+    )]
+    pending: std::collections::HashMap<SourceKey, Pending>,
     /// The admission order the next started load takes.
     next_order: AdmissionOrder,
 }
@@ -361,7 +365,7 @@ impl State {
 /// A cache's decoded images: the completed ones it keeps and the loads in
 /// flight.
 pub(crate) struct DecodedImages {
-    state: Mutex<State>,
+    state: CrossThreadMutex<State>,
     /// The most pixel bytes `entries` holds; an image larger than this is
     /// handed to its waiters and not kept.
     budget: usize,
@@ -417,12 +421,16 @@ enum Admission {
 }
 
 impl DecodedImages {
+    #[expect(
+        clippy::disallowed_types,
+        reason = "keyed by asset paths and network URLs an application or its content supplies, so the table keeps SipHash's random seed against chosen collisions"
+    )]
     pub(crate) fn new(budget: usize, decode_threads: NonZeroUsize) -> Self {
         Self {
-            state: Mutex::new(State {
+            state: CrossThreadMutex::new(State {
                 entries: lru::LruCache::unbounded(),
                 bytes: 0,
-                pending: HashMap::new(),
+                pending: std::collections::HashMap::new(),
                 next_order: 0,
             }),
             budget,
@@ -549,11 +557,11 @@ impl DecodedImages {
             let ticket = Arc::clone(&completion.ticket);
             // Taken by the run when it first runs; until then a run dropped
             // unstarted gives the slot back here.
-            let held = Arc::new(Mutex::new(Some(slot)));
+            let held = Arc::new(CrossThreadMutex::new(Some(slot)));
             let run = Self::run(completion, LoadSlot::Held(Arc::clone(&held)), services);
             // Shared with the spawned task, so a refused spawn hands the run
             // back instead of dropping it.
-            let shared = Arc::new(Mutex::new(Some(run)));
+            let shared = Arc::new(CrossThreadMutex::new(Some(run)));
             let (cancel, cancelled) = oneshot::channel();
             let task: Run = {
                 let shared = Arc::clone(&shared);
@@ -843,7 +851,7 @@ impl DecodedImages {
             return decode();
         };
         // Shared with the job, so a refused job hands the decode back.
-        let shared = Arc::new(Mutex::new(Some(decode)));
+        let shared = Arc::new(CrossThreadMutex::new(Some(decode)));
         loop {
             let (tx, rx) = oneshot::channel();
             let job = {

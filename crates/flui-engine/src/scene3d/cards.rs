@@ -17,7 +17,8 @@ use crate::{
 };
 
 use super::{
-    DEPTH_FORMAT, IsolatedSurface, WBOIT_ACCUM_FORMAT, WBOIT_REVEAL_FORMAT, load_material_image,
+    DEPTH_FORMAT, IsolatedSurface, SpatialViewport, WBOIT_ACCUM_FORMAT, WBOIT_REVEAL_FORMAT,
+    load_material_image,
     resources::{AttachmentKey, Scene3dResources},
     uniforms::ProjectiveCardUniforms,
 };
@@ -27,12 +28,13 @@ impl GpuReplay {
         &mut self,
         group: &CardScene3d,
         card_surfaces: &mut [Option<IsolatedSurface>],
-        card_surface_indices: &[Option<usize>],
-        vp_px: (u32, u32),
-        logical_size: (f64, f64),
+        card_surface_indices: &[Option<u16>],
+        viewport: SpatialViewport,
+        mut segment_pool: Option<&mut crate::record::batches::SegmentPool>,
         ctx: &mut crate::replay::ReplayContext<'_>,
     ) -> Result<PooledTexture> {
-        let (vp_w, vp_h) = vp_px;
+        let (vp_w, vp_h) = viewport.px;
+        let logical_size = viewport.logical;
         let aspect = if logical_size.1 > 1e-4 {
             logical_size.0 / logical_size.1
         } else {
@@ -42,12 +44,21 @@ impl GpuReplay {
         let vp_mat = cam.view_projection_matrix(aspect);
 
         // Step 1: Rasterize deduplicated 2D `Picture` / `custom_shader` cards into transient textures.
-        let mut rendered_cards: Vec<Option<PooledTexture>> =
-            Vec::with_capacity(card_surfaces.len());
+        let mut rendered_cards = std::mem::take(&mut ctx.resources.scene3d_mut().rendered_cards);
+        rendered_cards.clear();
         for slot in card_surfaces.iter_mut() {
             if let Some(sub) = slot.take() {
-                let tex = self.rasterize_isolated_surface(sub, ctx)?;
-                rendered_cards.push(Some(tex));
+                match self.rasterize_isolated_surface(sub, segment_pool.as_deref_mut(), ctx) {
+                    Ok(tex) => rendered_cards.push(Some(tex)),
+                    Err(err) => {
+                        let pool = ctx.resources.layer_texture_pool_mut();
+                        for held in rendered_cards.drain(..).flatten() {
+                            pool.release(held);
+                        }
+                        ctx.resources.scene3d_mut().rendered_cards = rendered_cards;
+                        return Err(err);
+                    }
+                }
             } else {
                 rendered_cards.push(None);
             }
@@ -69,6 +80,11 @@ impl GpuReplay {
         let encoder: &mut crate::frame::encoder::FrameEncoder = encoder;
 
         let Some(pipes_3d) = pipelines.ensure_scene3d(device) else {
+            let pool = resources.layer_texture_pool_mut();
+            for held in rendered_cards.drain(..).flatten() {
+                pool.release(held);
+            }
+            resources.scene3d_mut().rendered_cards = rendered_cards;
             let fallback_out =
                 resources
                     .layer_texture_pool_mut()
@@ -110,7 +126,7 @@ impl GpuReplay {
             let rendered_slot = card_surface_indices
                 .get(idx)
                 .and_then(|&s| s)
-                .and_then(|s_idx| rendered_cards.get(s_idx))
+                .and_then(|s_idx| rendered_cards.get(usize::from(s_idx)))
                 .and_then(Option::as_ref);
             let (tex_view, is_premul) = if let Some(pooled) = rendered_slot {
                 (pooled.view().clone(), 1.0_f32)
@@ -441,9 +457,16 @@ impl GpuReplay {
         opaque_cards.clear();
         wboit_cards.clear();
         {
+            let pool = resources.layer_texture_pool_mut();
+            for held in rendered_cards.drain(..).flatten() {
+                pool.release(held);
+            }
+        }
+        {
             let s3d = resources.scene3d_mut();
             s3d.opaque_cards = opaque_cards;
             s3d.wboit_cards = wboit_cards;
+            s3d.rendered_cards = rendered_cards;
         }
         Ok(resolved)
     }

@@ -1314,9 +1314,10 @@ that a non-finite axis value leaves the valid settings in place.
 
 ## Open items
 
-- **`Save`/`Restore` carry a transform nobody reads.** Every command is
-  stamped, the markers included; a marker-only shape would save 64 bytes
-  per scope at the cost of a second command type on the wire.
+- **`Save`/`Restore` carry a `TransformId` nobody reads.** Every `RecordedOp`
+  stores a 1-word `TransformId`, the scope markers included; a marker-only
+  variant would save one `usize` per scope at the cost of splitting the uniform
+  `RecordedOp` array.
 
 ### Font fixtures and distribution provenance
 

@@ -6,7 +6,33 @@ use jni::bind_java_type;
 
 bind_java_type! {
     pub DisplayMetrics => "android.util.DisplayMetrics",
+    type_map = {
+        crate::android_sdk::android::util::DisplayMetrics => "android.util.DisplayMetrics",
+    },
+    constructors {
+        fn new(),
+    },
     fields {
         density: jfloat,
+        density_dpi: jint,
+        height_pixels: jint,
+        width_pixels: jint,
+    },
+    methods {
+        fn set_to(arg0: crate::android_sdk::android::util::DisplayMetrics),
+    },
+}
+
+bind_java_type! {
+    pub TypedValue => "android.util.TypedValue",
+    type_map = {
+        crate::android_sdk::android::util::DisplayMetrics => "android.util.DisplayMetrics",
+    },
+    constructors {
+        fn new(),
+    },
+    methods {
+        static fn apply_dimension(arg0: jint, arg1: jfloat, arg2: crate::android_sdk::android::util::DisplayMetrics) -> jfloat,
+        fn get_dimension(arg0: crate::android_sdk::android::util::DisplayMetrics) -> jfloat,
     },
 }

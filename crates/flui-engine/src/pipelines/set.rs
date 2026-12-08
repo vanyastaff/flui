@@ -295,14 +295,15 @@ impl PipelineSet {
         PipelineDevice::new(device, self.driver_cache.as_ref())
     }
 
-    pub(crate) fn take_pipeline_builds(&self) -> u32 {
-        self.mid_frame_builds.replace(0)
-            + self.shape_cache.take_mid_frame_builds()
-            + self.gradients.take_mid_frame_builds()
-            + self.fragment_programs.as_ref().map_or(
+    fn take_pipeline_builds(&self) -> u32 {
+        self.mid_frame_builds
+            .replace(0)
+            .saturating_add(self.shape_cache.take_mid_frame_builds())
+            .saturating_add(self.gradients.take_mid_frame_builds())
+            .saturating_add(self.fragment_programs.as_ref().map_or(
                 0,
                 crate::pipelines::fragment_program::FragmentProgramPipelines::take_mid_frame_builds,
-            )
+            ))
     }
 
     pub(crate) fn clip_mask(&self) -> Option<&crate::replay::clip_mask::ClipMaskPipeline> {
@@ -1032,6 +1033,15 @@ impl PipelineLibrary {
     /// first use.
     pub(crate) fn current_mut(&mut self) -> &mut PipelineSet {
         &mut self.sets[self.current].1
+    }
+
+    /// The pipelines every set compiled on the frame path since this was
+    /// last asked, which starts the count again: a set of a format the
+    /// painter drew with earlier keeps its count until then.
+    pub(crate) fn take_pipeline_builds(&self) -> u32 {
+        self.sets.iter().fold(0, |builds, (_, set)| {
+            builds.saturating_add(set.take_pipeline_builds())
+        })
     }
 
     /// How many sets this library has built: one per distinct format selected.

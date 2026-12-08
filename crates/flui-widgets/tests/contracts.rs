@@ -212,13 +212,31 @@ fn reorderable_list() {
                 "reorderable::the_move_commands_move_a_row_and_announce_it",
                 crate::reorderable::the_move_commands_move_a_row_and_announce_it,
             ),
-            (
-                "reorderable::a_dragged_row_scrolled_out_of_the_band_still_drops",
-                crate::reorderable::a_dragged_row_scrolled_out_of_the_band_still_drops,
-            ),
+        ],
+    );
+}
+
+/// The dragged row scrolled out of the band takes 6 s at opt-level 0 alone, so it is its own test.
+#[test]
+fn reorderable_list_scrolled_out_of_the_band() {
+    run_cases(
+        "reorderable_list_scrolled_out_of_the_band",
+        &[(
+            "reorderable::a_dragged_row_scrolled_out_of_the_band_still_drops",
+            crate::reorderable::a_dragged_row_scrolled_out_of_the_band_still_drops as fn(),
+        )],
+    );
+}
+
+/// Rows of `reorderable_list` run apart: the whole table took 11 s at opt-level 0, one row after another.
+#[test]
+fn reorderable_list_focus_and_commands() {
+    run_cases(
+        "reorderable_list_focus_and_commands",
+        &[
             (
                 "reorderable::a_long_press_on_selectable_text_selects_and_the_handle_still_drags",
-                crate::reorderable::a_long_press_on_selectable_text_selects_and_the_handle_still_drags,
+                crate::reorderable::a_long_press_on_selectable_text_selects_and_the_handle_still_drags as fn(),
             ),
             (
                 "reorderable::moving_a_row_to_the_end_of_a_long_list_keeps_its_focus",
@@ -1130,9 +1148,20 @@ fn scroll_physics_and_activity() {
                 "scroll::the_default_scroll_behavior_leaves_a_mouse_drag_to_selection",
                 crate::scroll::the_default_scroll_behavior_leaves_a_mouse_drag_to_selection,
             ),
+        ],
+    );
+}
+
+/// Rows of `scroll_physics_and_activity` run apart: the whole table took 11 s at opt-level 0, one row after another.
+#[test]
+fn scroll_physics_and_activity_default_behavior() {
+    run_cases(
+        "scroll_physics_and_activity_default_behavior",
+        &[
             (
                 "scroll::the_default_scroll_behavior_follows_the_platform_convention",
-                crate::scroll::the_default_scroll_behavior_follows_the_platform_convention,
+                crate::scroll::the_default_scroll_behavior_follows_the_platform_convention
+                    as fn(),
             ),
             (
                 "scroll::a_scroll_view_asks_its_behavior_again_only_when_it_changes",
@@ -1166,7 +1195,10 @@ fn scroll_physics_and_activity() {
                 "scroll::scroll_fling_rest_scales_with_device_pixel_ratio",
                 crate::scroll::scroll_fling_rest_scales_with_device_pixel_ratio,
             ),
-            ("scroll::inverted_extents_do_not_fling", crate::scroll::inverted_extents_do_not_fling),
+            (
+                "scroll::inverted_extents_do_not_fling",
+                crate::scroll::inverted_extents_do_not_fling,
+            ),
             (
                 "scroll::bouncing_fling_into_the_edge_overscrolls_and_returns",
                 crate::scroll::bouncing_fling_into_the_edge_overscrolls_and_returns,
@@ -1814,7 +1846,17 @@ fn nested_scroll_channel() {
             ("nested_scroll::caught::a_remainder_catches_a_springing_ancestor_and_moves_it_once", crate::nested_scroll::caught::a_remainder_catches_a_springing_ancestor_and_moves_it_once),
             ("nested_scroll::caught::an_outward_remainder_leaves_the_spring_running", crate::nested_scroll::caught::an_outward_remainder_leaves_the_spring_running),
             ("nested_scroll::caught::a_new_contact_holds_a_springing_ancestor_until_the_inner_drag_takes_it", crate::nested_scroll::caught::a_new_contact_holds_a_springing_ancestor_until_the_inner_drag_takes_it),
-            ("nested_scroll::caught::a_caught_ancestor_settles_at_release_with_the_latched_velocity", crate::nested_scroll::caught::a_caught_ancestor_settles_at_release_with_the_latched_velocity),
+        ],
+    );
+}
+
+/// Rows of `nested_scroll_channel` run apart: the whole table took 46 s at opt-level 0, one row after another.
+#[test]
+fn nested_scroll_channel_caught_ancestor() {
+    run_cases(
+        "nested_scroll_channel_caught_ancestor",
+        &[
+            ("nested_scroll::caught::a_caught_ancestor_settles_at_release_with_the_latched_velocity", crate::nested_scroll::caught::a_caught_ancestor_settles_at_release_with_the_latched_velocity as fn()),
             ("nested_scroll::caught::a_caught_ancestor_settles_when_the_sequence_ends_without_release", crate::nested_scroll::caught::a_caught_ancestor_settles_when_the_sequence_ends_without_release),
             ("nested_scroll::caught::a_caught_ancestor_touched_directly_follows_its_own_contact", crate::nested_scroll::caught::a_caught_ancestor_touched_directly_follows_its_own_contact),
             ("nested_scroll::caught::a_caught_ancestor_retired_mid_drag_is_settled_by_its_successor", crate::nested_scroll::caught::a_caught_ancestor_retired_mid_drag_is_settled_by_its_successor),
@@ -1826,7 +1868,17 @@ fn nested_scroll_channel() {
             ("nested_scroll::a_drag_step_resumes_the_first_of_a_listener_and_a_participant_panic", crate::nested_scroll::a_drag_step_resumes_the_first_of_a_listener_and_a_participant_panic),
             ("nested_scroll::contained_scrollable_keeps_its_remainder", crate::nested_scroll::contained_scrollable_keeps_its_remainder),
             ("nested_scroll::snap_policy_targets", crate::nested_scroll::snap_policy_targets),
-            ("interactive_viewer::photo_in_pager_hands_pan_remainder_to_pager", crate::interactive_viewer::photo_in_pager_hands_pan_remainder_to_pager),
+        ],
+    );
+}
+
+/// Rows of `nested_scroll_channel` run apart: the whole table took 46 s at opt-level 0, one row after another.
+#[test]
+fn nested_scroll_channel_photo_in_pager() {
+    run_cases(
+        "nested_scroll_channel_photo_in_pager",
+        &[
+            ("interactive_viewer::photo_in_pager_hands_pan_remainder_to_pager", crate::interactive_viewer::photo_in_pager_hands_pan_remainder_to_pager as fn()),
             ("interactive_viewer::a_turned_photo_at_its_edge_frees_the_axis_it_cannot_pan", crate::interactive_viewer::a_turned_photo_at_its_edge_frees_the_axis_it_cannot_pan),
             ("interactive_viewer::photo_in_rtl_pager_turns_toward_the_reading_end", crate::interactive_viewer::photo_in_rtl_pager_turns_toward_the_reading_end),
             ("interactive_viewer::viewer_inertia_is_a_side_effect_of_the_releasing_sequence", crate::interactive_viewer::viewer_inertia_is_a_side_effect_of_the_releasing_sequence),
@@ -1839,7 +1891,17 @@ fn nested_scroll_channel() {
             ("refresh_indicator::a_refresh_style_rebuilds_its_indicator_as_the_pull_grows", crate::refresh_indicator::a_refresh_style_rebuilds_its_indicator_as_the_pull_grows),
             ("refresh_indicator::pull_to_refresh_ignores_wheel_and_fling_and_resets_on_loss", crate::refresh_indicator::pull_to_refresh_ignores_wheel_and_fling_and_resets_on_loss),
             ("refresh_indicator::a_trackpad_pan_and_its_momentum_never_pull", crate::refresh_indicator::a_trackpad_pan_and_its_momentum_never_pull),
-            ("refresh_indicator::refresh_during_refresh_is_refused", crate::refresh_indicator::refresh_during_refresh_is_refused),
+        ],
+    );
+}
+
+/// Rows of `nested_scroll_channel` run apart: the whole table took 46 s at opt-level 0, one row after another.
+#[test]
+fn nested_scroll_channel_refresh_indicator() {
+    run_cases(
+        "nested_scroll_channel_refresh_indicator",
+        &[
+            ("refresh_indicator::refresh_during_refresh_is_refused", crate::refresh_indicator::refresh_during_refresh_is_refused as fn()),
             ("refresh_indicator::refresh_completion_arrives_on_the_next_frame", crate::refresh_indicator::refresh_completion_arrives_on_the_next_frame),
             ("refresh_indicator::unmount_mid_refresh_cancels_it", crate::refresh_indicator::unmount_mid_refresh_cancels_it),
             ("refresh_indicator::horizontal_pull_refreshes_from_the_left_edge", crate::refresh_indicator::horizontal_pull_refreshes_from_the_left_edge),
@@ -1857,7 +1919,17 @@ fn nested_scroll_channel() {
             ("anchored_drag::anchored_drag_is_no_drop_autoscroll_target", crate::anchored_drag::anchored_drag_is_no_drop_autoscroll_target),
             ("anchored_drag::anchored_drag_is_a_tab_stop_and_a_named_slider", crate::anchored_drag::anchored_drag_is_a_tab_stop_and_a_named_slider),
             ("anchored_drag::anchored_drag_offset_listenable_follows_every_move", crate::anchored_drag::anchored_drag_offset_listenable_follows_every_move),
-            ("anchored_drag::anchored_drag_stays_bounded_under_every_platform_convention", crate::anchored_drag::anchored_drag_stays_bounded_under_every_platform_convention),
+        ],
+    );
+}
+
+/// Rows of `nested_scroll_channel` run apart: the whole table took 46 s at opt-level 0, one row after another.
+#[test]
+fn nested_scroll_channel_anchored_drag() {
+    run_cases(
+        "nested_scroll_channel_anchored_drag",
+        &[
+            ("anchored_drag::anchored_drag_stays_bounded_under_every_platform_convention", crate::anchored_drag::anchored_drag_stays_bounded_under_every_platform_convention as fn()),
             ("swipe_actions::swipe_actions_reveal_settle_and_perform_a_tapped_action", crate::swipe_actions::swipe_actions_reveal_settle_and_perform_a_tapped_action),
             ("swipe_actions::swipe_actions_full_swipe_performs_the_first_action_on_release", crate::swipe_actions::swipe_actions_full_swipe_performs_the_first_action_on_release),
             ("swipe_actions::swipe_actions_mirror_right_to_left", crate::swipe_actions::swipe_actions_mirror_right_to_left),
@@ -1876,11 +1948,23 @@ fn nested_scroll_channel() {
             ("collapsing_header::collapsing_header_reveals_focused_row_from_tab_and_assistive_request", crate::collapsing_header::collapsing_header_reveals_focused_row_from_tab_and_assistive_request),
             ("collapsing_header::collapsing_header_is_a_banner_assistive_scrolls_expand_and_collapse", crate::collapsing_header::collapsing_header_is_a_banner_assistive_scrolls_expand_and_collapse),
             ("collapsing_header::collapsing_header_with_equal_extents_takes_no_scroll", crate::collapsing_header::collapsing_header_with_equal_extents_takes_no_scroll),
+            ("collapsing_header::two_kept_alive_bodies_under_one_header_scroll_apart", crate::collapsing_header::two_kept_alive_bodies_under_one_header_scroll_apart),
+            ("collapsing_header::a_snapping_header_under_a_pull_to_refresh_settles_and_refreshes", crate::collapsing_header::a_snapping_header_under_a_pull_to_refresh_settles_and_refreshes),
             ("nested_scroll::scroll_channel_data_is_send", crate::nested_scroll::scroll_channel_data_is_send),
             ("nested_scroll::reveal_and_assistive_scroll_go_through_the_chain", crate::nested_scroll::reveal_and_assistive_scroll_go_through_the_chain),
             ("nested_scroll::a_nested_reveal_moves_each_ancestor_in_a_sequence_of_its_own", crate::nested_scroll::a_nested_reveal_moves_each_ancestor_in_a_sequence_of_its_own),
             ("nested_scroll::connection_defaults_take_nothing", crate::nested_scroll::connection_defaults_take_nothing),
-            ("nested_scroll::fling_residual_survives_a_participant_taking_part_of_it", crate::nested_scroll::fling_residual_survives_a_participant_taking_part_of_it),
+        ],
+    );
+}
+
+/// Rows of `nested_scroll_channel` run apart: the whole table took 46 s at opt-level 0, one row after another.
+#[test]
+fn nested_scroll_channel_fling_residual() {
+    run_cases(
+        "nested_scroll_channel_fling_residual",
+        &[
+            ("nested_scroll::fling_residual_survives_a_participant_taking_part_of_it", crate::nested_scroll::fling_residual_survives_a_participant_taking_part_of_it as fn()),
             ("nested_scroll::a_run_short_of_the_edge_of_a_long_list_hands_nothing_on", crate::nested_scroll::a_run_short_of_the_edge_of_a_long_list_hands_nothing_on),
             ("nested_scroll::shared_connection_hears_a_sequence_once", crate::nested_scroll::shared_connection_hears_a_sequence_once),
             ("nested_scroll::keyboard_scrolls_through_the_channel_as_its_own_sequence", crate::nested_scroll::keyboard_scrolls_through_the_channel_as_its_own_sequence),
@@ -1888,6 +1972,8 @@ fn nested_scroll_channel() {
             ("nested_scroll::drag_autoscroll_dispatches_side_effect_deltas", crate::nested_scroll::drag_autoscroll_dispatches_side_effect_deltas),
             ("nested_scroll::drag_autoscroll_from_past_an_edge_moves_by_its_step", crate::nested_scroll::drag_autoscroll_from_past_an_edge_moves_by_its_step),
             ("nested_scroll::a_remainder_moves_an_overscrolled_ancestor_only_toward_its_range", crate::nested_scroll::a_remainder_moves_an_overscrolled_ancestor_only_toward_its_range),
+            ("nested_scroll::a_bouncing_list_at_its_edge_overscrolls_itself_and_not_the_list_around_it", crate::nested_scroll::a_bouncing_list_at_its_edge_overscrolls_itself_and_not_the_list_around_it),
+            ("nested_scroll::a_fling_handed_across_the_boundary_keeps_its_speed", crate::nested_scroll::a_fling_handed_across_the_boundary_keeps_its_speed),
             ("nested_scroll::keyboard_bubbles_to_the_enclosing_scrollable_and_follows_the_axis", crate::nested_scroll::keyboard_bubbles_to_the_enclosing_scrollable_and_follows_the_axis),
             ("nested_scroll::dragging_a_scrollable_gives_it_the_scroll_keys", crate::nested_scroll::dragging_a_scrollable_gives_it_the_scroll_keys),
             ("scroll::nested_fling_hands_remaining_velocity_to_matching_parent_axes", crate::scroll::nested_fling_hands_remaining_velocity_to_matching_parent_axes),
@@ -1897,7 +1983,17 @@ fn nested_scroll_channel() {
             ("scroll::replacing_parent_invalidates_old_fling_handoff_and_next_gesture_recovers", crate::scroll::replacing_parent_invalidates_old_fling_handoff_and_next_gesture_recovers),
             ("scroll::nested_fling_failure_keeps_first_panic_and_a_new_gesture_makes_progress", crate::scroll::nested_fling_failure_keeps_first_panic_and_a_new_gesture_makes_progress),
             ("scroll::nested_fling_equal_edge_jump_cancels_old_handoff_and_next_gesture_recovers", crate::scroll::nested_fling_equal_edge_jump_cancels_old_handoff_and_next_gesture_recovers),
-            ("scroll::nested_fling_custom_physics_failure_and_retirement_preserve_first_and_recover", crate::scroll::nested_fling_custom_physics_failure_and_retirement_preserve_first_and_recover),
+        ],
+    );
+}
+
+/// Rows of `nested_scroll_channel` run apart: the whole table took 46 s at opt-level 0, one row after another.
+#[test]
+fn nested_scroll_channel_nested_fling() {
+    run_cases(
+        "nested_scroll_channel_nested_fling",
+        &[
+            ("scroll::nested_fling_custom_physics_failure_and_retirement_preserve_first_and_recover", crate::scroll::nested_fling_custom_physics_failure_and_retirement_preserve_first_and_recover as fn()),
             ("scroll::nested_fling_skips_saturated_parent_and_reentrant_jump_retires_transfer", crate::scroll::nested_fling_skips_saturated_parent_and_reentrant_jump_retires_transfer),
             ("scroll::nested_fling_bouncing_parent_at_extent_absorbs_before_grandparent", crate::scroll::nested_fling_bouncing_parent_at_extent_absorbs_before_grandparent),
             ("scroll::show_on_screen_reveals_offscreen_targets_on_both_axes_and_reverse", crate::scroll::show_on_screen_reveals_offscreen_targets_on_both_axes_and_reverse),
@@ -1944,9 +2040,19 @@ fn gesture_alternatives() {
                 "gesture_alternatives::interactive_viewer_with_pan_controls",
                 crate::gesture_alternatives::interactive_viewer_with_pan_controls,
             ),
+        ],
+    );
+}
+
+/// Rows of `gesture_alternatives` run apart: the whole matrix took 39 s at opt-level 0, one row after another.
+#[test]
+fn gesture_alternatives_page_view() {
+    run_cases(
+        "gesture_alternatives_page_view",
+        &[
             (
                 "gesture_alternatives::page_view_with_page_controls",
-                crate::gesture_alternatives::page_view_with_page_controls,
+                crate::gesture_alternatives::page_view_with_page_controls as fn(),
             ),
             (
                 "gesture_alternatives::anchored_drag_with_anchor_controls",
@@ -2024,15 +2130,31 @@ fn gesture_alternatives() {
                 "context_menu_area::context_menu_area_right_to_left",
                 crate::context_menu_area::context_menu_area_right_to_left,
             ),
-            (
-                "reorderable::reorderable_list",
-                crate::reorderable::reorderable_list,
-            ),
-            (
-                "reorderable_grid::reorderable_grid",
-                crate::reorderable_grid::reorderable_grid,
-            ),
         ],
+    );
+}
+
+/// The `ReorderableList` matrix row alone takes 9 s at opt-level 0, so it is its own test.
+#[test]
+fn gesture_alternatives_reorderable_list() {
+    run_cases(
+        "gesture_alternatives_reorderable_list",
+        &[(
+            "reorderable::reorderable_list",
+            crate::reorderable::reorderable_list as fn(),
+        )],
+    );
+}
+
+/// The `ReorderableGrid` matrix row alone takes 12 s at opt-level 0, so it is its own test.
+#[test]
+fn gesture_alternatives_reorderable_grid() {
+    run_cases(
+        "gesture_alternatives_reorderable_grid",
+        &[(
+            "reorderable_grid::reorderable_grid",
+            crate::reorderable_grid::reorderable_grid as fn(),
+        )],
     );
 }
 

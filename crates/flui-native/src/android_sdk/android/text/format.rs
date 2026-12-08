@@ -6,14 +6,11 @@ use jni::bind_java_type;
 
 bind_java_type! {
     pub DateFormat => "android.text.format.DateFormat",
-    type_map = {
-        crate::android_sdk::android::content::Context => "android.content.Context",
-    },
     methods {
         #[allow(non_snake_case)]
         static fn is24hour_format {
             name = "is24HourFormat",
-            sig = (arg0: crate::android_sdk::android::content::Context) -> jboolean,
+            sig = (arg0: "android.content.Context") -> jboolean,
         },
     },
 }

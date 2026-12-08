@@ -141,7 +141,9 @@ fn create_clip_and_isolation_bind_group_layout(device: &wgpu::Device) -> wgpu::B
     })
 }
 
-/// Pre-compiled instanced gradient pipelines across all 3 kinds and 14 Porter-Duff modes.
+/// Instanced gradient pipelines across the 3 gradient kinds: `SrcOver` variants
+/// are compiled up front, while other Porter-Duff and isolation variants build
+/// on demand into `cache` and `isolation_cache`.
 pub(crate) struct GradientPipelines {
     layout: wgpu::PipelineLayout,
     surface_format: wgpu::TextureFormat,

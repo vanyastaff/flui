@@ -224,17 +224,20 @@ fn append_image(
     mode: BlendMode,
     filter: Option<crate::filters::image_source::ImageSourceFilter>,
 ) -> bool {
-    segment.cached_images.push(CachedImageDraw {
-        key,
-        instance,
-        scissor: state.current_scissor(),
-        mode: if mode.is_advanced() {
-            BlendMode::SrcOver
-        } else {
-            mode
+    segment.cached_images.push(
+        &mut segment.budget,
+        CachedImageDraw {
+            key,
+            instance,
+            scissor: state.current_scissor(),
+            mode: if mode.is_advanced() {
+                BlendMode::SrcOver
+            } else {
+                mode
+            },
+            filter,
         },
-        filter,
-    });
+    );
     segment.record_run(
         DrawRun::CachedImage(
             segment.cached_images.len().saturating_sub(1)..segment.cached_images.len(),
@@ -243,16 +246,15 @@ fn append_image(
     );
     segment.recording_result().is_ok()
 }
+/// Places `content`, a sibling [`DrawSegment::try_record_sibling`] kept, after
+/// everything `parent` recorded so far.
 fn publish(
     parent: &mut DrawSegment,
     order: &mut Vec<DrawItem>,
     content: DrawSegment,
-    bounds: Option<Rect<f64>>,
+    device_bounds: Rect<f64>,
     mode: BlendMode,
 ) {
-    let Some(device_bounds) = bounds else {
-        return;
-    };
     DrawBatcher::finish_current_segment(parent, order);
     if mode.is_advanced() {
         order.push(DrawItem::AdvancedShape(AdvancedShapeOp {
@@ -461,116 +463,113 @@ impl DrawBatcher {
             }
             return;
         }
-        let mut content = segment.empty_sibling();
-        let content_clip_id = content.clip_table.intern(state.active_clip()).unwrap_or(0);
-        let mut bounds = None;
-        if repeat == ImageRepeat::NoRepeat {
-            let Some(quad) = ImageQuad::try_new(matrix, dst) else {
-                return;
-            };
-            let Some(uv) = source_uv(src, image, atlas) else {
-                return;
-            };
-            if !append_image(
-                &mut content,
-                key,
-                quad.instance(uv, atlas, tint, content_clip_id, hardware_sampled),
-                state,
-                mode,
-                filter,
-            ) {
-                return;
-            }
-            union(&mut bounds, quad.bounds);
-        } else {
-            let fitted = tile.unwrap_or_else(|| {
-                Rect::from_xywh(dst.left(), dst.top(), src.width(), src.height())
-            });
-            if !valid_rect(fitted) {
-                return;
-            }
-            let Some(columns) = TileAxis::try_new(
-                dst.left(),
-                dst.right(),
-                fitted.left(),
-                fitted.width(),
-                repeat != ImageRepeat::RepeatY,
-            ) else {
-                return;
-            };
-            let Some(rows) = TileAxis::try_new(
-                dst.top(),
-                dst.bottom(),
-                fitted.top(),
-                fitted.height(),
-                repeat != ImageRepeat::RepeatX,
-            ) else {
-                return;
-            };
-            for row in rows {
-                let Ok((top, bottom)) = row else {
-                    return;
-                };
-                for column in columns.clone() {
-                    let Ok((left, right)) = column else {
-                        return;
+        let recorded = segment.try_record_sibling(|content| {
+            let content_clip_id = content.clip_table.intern(state.active_clip()).unwrap_or(0);
+            let mut bounds = None;
+            if repeat == ImageRepeat::NoRepeat {
+                let quad = ImageQuad::try_new(matrix, dst)?;
+                let uv = source_uv(src, image, atlas)?;
+                if !append_image(
+                    content,
+                    key,
+                    quad.instance(uv, atlas, tint, content_clip_id, hardware_sampled),
+                    state,
+                    mode,
+                    filter,
+                ) {
+                    return None;
+                }
+                union(&mut bounds, quad.bounds);
+            } else {
+                let fitted = tile.unwrap_or_else(|| {
+                    Rect::from_xywh(dst.left(), dst.top(), src.width(), src.height())
+                });
+                if !valid_rect(fitted) {
+                    return None;
+                }
+                let columns = TileAxis::try_new(
+                    dst.left(),
+                    dst.right(),
+                    fitted.left(),
+                    fitted.width(),
+                    repeat != ImageRepeat::RepeatY,
+                )?;
+                let rows = TileAxis::try_new(
+                    dst.top(),
+                    dst.bottom(),
+                    fitted.top(),
+                    fitted.height(),
+                    repeat != ImageRepeat::RepeatX,
+                )?;
+                for row in rows {
+                    let Ok((top, bottom)) = row else {
+                        return None;
                     };
-                    let unclipped = Rect::from_ltrb(left, top, right, bottom);
-                    let clipped = Rect::from_ltrb(
-                        left.max(dst.left()),
-                        top.max(dst.top()),
-                        right.min(dst.right()),
-                        bottom.min(dst.bottom()),
-                    );
-                    if !valid_rect(clipped) {
-                        continue;
-                    }
-                    let is_boundary_sliver = clipped.left() > left
-                        || clipped.top() > top
-                        || clipped.right() < right
-                        || clipped.bottom() < bottom;
-                    let Some(quad) = ImageQuad::try_new(matrix, clipped) else {
-                        if is_boundary_sliver && ImageQuad::try_new(matrix, unclipped).is_some() {
+                    for column in columns.clone() {
+                        let Ok((left, right)) = column else {
+                            return None;
+                        };
+                        let unclipped = Rect::from_ltrb(left, top, right, bottom);
+                        let clipped = Rect::from_ltrb(
+                            left.max(dst.left()),
+                            top.max(dst.top()),
+                            right.min(dst.right()),
+                            bottom.min(dst.bottom()),
+                        );
+                        if !valid_rect(clipped) {
                             continue;
                         }
-                        return;
-                    };
-                    // First and last tiles retain their natural source phase.
-                    let map_x = |value: f64| {
-                        (src.left() + (value - left) / fitted.width() * src.width())
-                            .clamp(src.left(), src.right())
-                    };
-                    let map_y = |value: f64| {
-                        (src.top() + (value - top) / fitted.height() * src.height())
-                            .clamp(src.top(), src.bottom())
-                    };
-                    let tile_src = Rect::from_ltrb(
-                        map_x(clipped.left()),
-                        map_y(clipped.top()),
-                        map_x(clipped.right()),
-                        map_y(clipped.bottom()),
-                    );
-                    let Some(uv) = source_uv(tile_src, image, atlas) else {
-                        if is_boundary_sliver && source_uv(src, image, atlas).is_some() {
-                            continue;
+                        let is_boundary_sliver = clipped.left() > left
+                            || clipped.top() > top
+                            || clipped.right() < right
+                            || clipped.bottom() < bottom;
+                        let Some(quad) = ImageQuad::try_new(matrix, clipped) else {
+                            if is_boundary_sliver && ImageQuad::try_new(matrix, unclipped).is_some()
+                            {
+                                continue;
+                            }
+                            return None;
+                        };
+                        // First and last tiles retain their natural source phase.
+                        let map_x = |value: f64| {
+                            (src.left() + (value - left) / fitted.width() * src.width())
+                                .clamp(src.left(), src.right())
+                        };
+                        let map_y = |value: f64| {
+                            (src.top() + (value - top) / fitted.height() * src.height())
+                                .clamp(src.top(), src.bottom())
+                        };
+                        let tile_src = Rect::from_ltrb(
+                            map_x(clipped.left()),
+                            map_y(clipped.top()),
+                            map_x(clipped.right()),
+                            map_y(clipped.bottom()),
+                        );
+                        let Some(uv) = source_uv(tile_src, image, atlas) else {
+                            if is_boundary_sliver && source_uv(src, image, atlas).is_some() {
+                                continue;
+                            }
+                            return None;
+                        };
+                        if !append_image(
+                            content,
+                            key.clone(),
+                            quad.instance(uv, atlas, tint, content_clip_id, hardware_sampled),
+                            state,
+                            mode,
+                            filter,
+                        ) {
+                            return None;
                         }
-                        return;
-                    };
-                    if !append_image(
-                        &mut content,
-                        key.clone(),
-                        quad.instance(uv, atlas, tint, content_clip_id, hardware_sampled),
-                        state,
-                        mode,
-                        filter,
-                    ) {
-                        return;
+                        union(&mut bounds, quad.bounds);
                     }
-                    union(&mut bounds, quad.bounds);
                 }
             }
+            bounds
+        });
+        if let Some((content, bounds)) = recorded {
+            publish(segment, order, content, bounds, mode);
         }
-        publish(segment, order, content, bounds, mode);
     }
     #[cfg(all(test, feature = "testing"))]
     pub(crate) fn draw_image(
@@ -755,23 +754,27 @@ impl DrawBatcher {
             return;
         }
 
-        let mut content = segment.empty_sibling();
-        let content_clip_id = content.clip_table.intern(state.active_clip()).unwrap_or(0);
-        let mut bounds = None;
-        for (quad, uv) in validated[..count].iter().flatten() {
-            if !append_image(
-                &mut content,
-                key.clone(),
-                quad.instance(*uv, atlas, tint, content_clip_id, hardware_sampled),
-                state,
-                mode,
-                None,
-            ) {
-                return;
+        let recorded = segment.try_record_sibling(|content| {
+            let content_clip_id = content.clip_table.intern(state.active_clip()).unwrap_or(0);
+            let mut bounds = None;
+            for (quad, uv) in validated[..count].iter().flatten() {
+                if !append_image(
+                    content,
+                    key.clone(),
+                    quad.instance(*uv, atlas, tint, content_clip_id, hardware_sampled),
+                    state,
+                    mode,
+                    None,
+                ) {
+                    return None;
+                }
+                union(&mut bounds, quad.bounds);
             }
-            union(&mut bounds, quad.bounds);
+            bounds
+        });
+        if let Some((content, bounds)) = recorded {
+            publish(segment, order, content, bounds, mode);
         }
-        publish(segment, order, content, bounds, mode);
     }
     #[expect(
         clippy::too_many_arguments,
@@ -853,37 +856,38 @@ impl DrawBatcher {
             }
             return;
         }
-        let mut content = segment.empty_sibling();
-        let content_clip_id = content.clip_table.intern(state.active_clip()).unwrap_or(0);
-        let mut bounds = None;
-        for (index, (src, transform)) in sprites.iter().zip(transforms).enumerate() {
-            let matrix = state.current_transform_matrix() * *transform;
-            let Some(quad) =
-                ImageQuad::try_new(matrix, Rect::from_xywh(0.0, 0.0, src.width(), src.height()))
-            else {
-                return;
-            };
-            let Some(uv) = source_uv(*src, image, atlas) else {
-                return;
-            };
-            let tint = colors
-                .and_then(|c| c.get(index))
-                .copied()
-                .unwrap_or(Color::WHITE);
-            let tint = paint.map_or(tint, |p| tint.multiply(p.color));
-            if !append_image(
-                &mut content,
-                key.clone(),
-                quad.instance(uv, atlas, tint, content_clip_id, hardware_sampled),
-                state,
-                mode,
-                None,
-            ) {
-                return;
+        let recorded = segment.try_record_sibling(|content| {
+            let content_clip_id = content.clip_table.intern(state.active_clip()).unwrap_or(0);
+            let mut bounds = None;
+            for (index, (src, transform)) in sprites.iter().zip(transforms).enumerate() {
+                let matrix = state.current_transform_matrix() * *transform;
+                let quad = ImageQuad::try_new(
+                    matrix,
+                    Rect::from_xywh(0.0, 0.0, src.width(), src.height()),
+                )?;
+                let uv = source_uv(*src, image, atlas)?;
+                let tint = colors
+                    .and_then(|c| c.get(index))
+                    .copied()
+                    .unwrap_or(Color::WHITE);
+                let tint = paint.map_or(tint, |p| tint.multiply(p.color));
+                if !append_image(
+                    content,
+                    key.clone(),
+                    quad.instance(uv, atlas, tint, content_clip_id, hardware_sampled),
+                    state,
+                    mode,
+                    None,
+                ) {
+                    return None;
+                }
+                union(&mut bounds, quad.bounds);
             }
-            union(&mut bounds, quad.bounds);
+            bounds
+        });
+        if let Some((content, bounds)) = recorded {
+            publish(segment, order, content, bounds, mode);
         }
-        publish(segment, order, content, bounds, mode);
     }
     /// Record an already resolved allocation and effective sampling policy.
     pub(crate) fn draw_texture(
@@ -933,9 +937,10 @@ impl DrawBatcher {
             ) => instance.with_linear_straight_source(),
             _ => instance,
         };
-        segment
-            .external_images
-            .push((lease, instance, state.current_scissor(), sampling));
+        segment.external_images.push(
+            &mut segment.budget,
+            (lease, instance, state.current_scissor(), sampling),
+        );
         segment.record_run(
             DrawRun::ExternalImage(
                 segment.external_images.len().saturating_sub(1)..segment.external_images.len(),

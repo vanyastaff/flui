@@ -1,0 +1,177 @@
+//! [`GpuWork`] and [`RasterCounters`]: what one frame's walk, recording,
+//! encoding and executor turn cost on the raster side.
+//!
+//! Like [`GpuFrameTime`](crate::GpuFrameTime), these values cross from the
+//! engine back to the UI runtime, scheduler, testing harness and devtools, none
+//! of which carry a GPU dependency. Every field is a plain integer, so
+//! copying, storing and summing counters allocates nothing.
+
+/// What one frame's encoding asked of the GPU.
+///
+/// Fixed fields keep per-frame counting allocation-free; each count saturates
+/// when summed across passes or frames.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct GpuWork {
+    /// Render passes begun: a clear, a content pass, an effect's pass, or a
+    /// blit drawn as a pass.
+    pub render_passes: u64,
+    /// `set_pipeline` calls, repeated binds of the same pipeline included.
+    pub pipeline_binds: u64,
+    /// `set_bind_group` calls.
+    pub bind_group_binds: u64,
+    /// `draw` and `draw_indexed` calls.
+    pub draws: u64,
+    /// Texture-to-texture copies: a retained frame's blit to the surface, a
+    /// backdrop snapshot, or a destination read.
+    pub texture_copies: u64,
+    /// Clip coverage masks resolved; each is also counted in
+    /// [`Self::render_passes`].
+    pub clip_masks: u64,
+}
+
+impl GpuWork {
+    /// Sets [`Self::render_passes`].
+    #[must_use]
+    pub const fn render_passes(mut self, count: u64) -> Self {
+        self.render_passes = count;
+        self
+    }
+
+    /// Sets [`Self::pipeline_binds`].
+    #[must_use]
+    pub const fn pipeline_binds(mut self, count: u64) -> Self {
+        self.pipeline_binds = count;
+        self
+    }
+
+    /// Sets [`Self::bind_group_binds`].
+    #[must_use]
+    pub const fn bind_group_binds(mut self, count: u64) -> Self {
+        self.bind_group_binds = count;
+        self
+    }
+
+    /// Sets [`Self::draws`].
+    #[must_use]
+    pub const fn draws(mut self, count: u64) -> Self {
+        self.draws = count;
+        self
+    }
+
+    /// Sets [`Self::texture_copies`].
+    #[must_use]
+    pub const fn texture_copies(mut self, count: u64) -> Self {
+        self.texture_copies = count;
+        self
+    }
+
+    /// Sets [`Self::clip_masks`].
+    #[must_use]
+    pub const fn clip_masks(mut self, count: u64) -> Self {
+        self.clip_masks = count;
+        self
+    }
+}
+
+impl core::ops::AddAssign for GpuWork {
+    fn add_assign(&mut self, rhs: Self) {
+        self.render_passes = self.render_passes.saturating_add(rhs.render_passes);
+        self.pipeline_binds = self.pipeline_binds.saturating_add(rhs.pipeline_binds);
+        self.bind_group_binds = self.bind_group_binds.saturating_add(rhs.bind_group_binds);
+        self.draws = self.draws.saturating_add(rhs.draws);
+        self.texture_copies = self.texture_copies.saturating_add(rhs.texture_copies);
+        self.clip_masks = self.clip_masks.saturating_add(rhs.clip_masks);
+    }
+}
+
+/// The raster side's work and queue timing for one frame (ADR-0304 §9).
+///
+/// Carried by settled frames into [`FrameSnapshot`](https://docs.rs/flui-scheduler),
+/// `flui.frame` telemetry events, `flui-testing`'s `FrameReport`, and
+/// `flui-devtools`' `ProducedFrame`. Fixed fields keep counting allocation-free;
+/// work counts and durations saturate when summed, while occupancy and byte
+/// levels keep their peak. A partial frame of several passes sums them: a node
+/// or chunk two damage rects reach counts once per pass.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct RasterCounters {
+    /// The scene nodes the walk entered: a version's boundaries it reached and
+    /// did not cull (its effect entries are not nodes; a slot under an effect
+    /// the walk skipped is never reached), or every layer of a tree it reached,
+    /// a layer that then draws nothing included.
+    pub nodes_entered: u64,
+    /// The reaches the walk's cull tested (`flui_layer::SubtreeCull`): one per
+    /// attached slot asked about, and one per block of chunks and per chunk a
+    /// run of chunks was tested by, the chunk a run stopped at counted once;
+    /// `0` for a full frame and for a tree, which are walked whole.
+    pub cull_tests: u64,
+    /// The chunks of a version whose commands the frame recorded into the
+    /// painter's IR; `0` for a tree, whose pictures are layers, not chunks.
+    pub chunks_recorded: u64,
+    /// The passes a partial frame redrew its region in, one per rect of the
+    /// region; `0` for a full frame.
+    pub region_passes: u64,
+    /// The chunks whose kept recording the frame replayed instead of recording
+    /// them (ADR-0304 §9); a chunk counts here or in [`Self::chunks_recorded`],
+    /// never both.
+    pub recording_cache_hits: u64,
+    /// The recordings that left the painter's cache (evicted over its budget,
+    /// replaced, dropped with their node or chunk slot, or dropped with a
+    /// resource epoch): context-wide work since the previous report the
+    /// executor delivered on a settlement of this GPU context, from any
+    /// window. A frame that fails, is skipped or is not shown, and a scene
+    /// drawn outside a frame, add to the next report; a settlement its window
+    /// never reads (the window closed first) loses the work it carried.
+    pub recording_cache_evictions: u64,
+    /// The bytes the cache held once the frame's recording settled: a level,
+    /// not a count, so adding two counts keeps the larger.
+    pub recording_cache_bytes: u64,
+    /// Render pipelines compiled synchronously on the frame path (`0` when
+    /// every pipeline was warmed ahead): context-wide work since the previous
+    /// report the executor delivered on a settlement of this GPU context,
+    /// from any window. A frame that fails, is skipped or is not shown, and a
+    /// scene drawn outside a frame, add to the next report; a settlement its
+    /// window never reads (the window closed first) loses the work it carried.
+    pub pipeline_builds: u32,
+    /// Peak page occupancy of the glyph atlas at frame end, in permille
+    /// (`0..=1000`).
+    pub glyph_atlas_occupancy_permille: u16,
+    /// Occupancy of the shared image texture atlas at frame end, in permille
+    /// (`0..=1000`).
+    pub texture_atlas_occupancy_permille: u16,
+    /// Microseconds the frame waited in the slot's inbox before the raster
+    /// executor popped it; `0` outside the executor.
+    pub inbox_wait_us: u64,
+    /// Microseconds the raster executor spent on the CPU inside the backend's
+    /// render call; `0` outside the executor.
+    pub raster_cpu_us: u64,
+    /// What the frame's encoding asked of the GPU.
+    pub gpu: GpuWork,
+}
+
+impl core::ops::AddAssign for RasterCounters {
+    fn add_assign(&mut self, rhs: Self) {
+        self.nodes_entered = self.nodes_entered.saturating_add(rhs.nodes_entered);
+        self.cull_tests = self.cull_tests.saturating_add(rhs.cull_tests);
+        self.chunks_recorded = self.chunks_recorded.saturating_add(rhs.chunks_recorded);
+        self.region_passes = self.region_passes.saturating_add(rhs.region_passes);
+        self.recording_cache_hits = self
+            .recording_cache_hits
+            .saturating_add(rhs.recording_cache_hits);
+        self.recording_cache_evictions = self
+            .recording_cache_evictions
+            .saturating_add(rhs.recording_cache_evictions);
+        self.recording_cache_bytes = self.recording_cache_bytes.max(rhs.recording_cache_bytes);
+        self.pipeline_builds = self.pipeline_builds.saturating_add(rhs.pipeline_builds);
+        self.glyph_atlas_occupancy_permille = self
+            .glyph_atlas_occupancy_permille
+            .max(rhs.glyph_atlas_occupancy_permille);
+        self.texture_atlas_occupancy_permille = self
+            .texture_atlas_occupancy_permille
+            .max(rhs.texture_atlas_occupancy_permille);
+        self.inbox_wait_us = self.inbox_wait_us.saturating_add(rhs.inbox_wait_us);
+        self.raster_cpu_us = self.raster_cpu_us.saturating_add(rhs.raster_cpu_us);
+        self.gpu += rhs.gpu;
+    }
+}

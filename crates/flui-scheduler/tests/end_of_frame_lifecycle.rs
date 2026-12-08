@@ -4,6 +4,7 @@
 //! the public API.
 #![forbid(unsafe_code)]
 
+use std::cell::RefCell;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{
@@ -32,7 +33,6 @@ use flui_scheduler::UpdateScheduler;
 //     unconditionally and with no gate, so a task awaiting under the
 //     in-crate driver is green against this bug and proves nothing.
 // ─────────────────────────────────────────────────────────────────────────
-use parking_lot::Mutex;
 
 use flui_scheduler::__runtime::DriveFrame as _;
 use flui_scheduler::{FrameCompletionFuture, FrameOutcome};
@@ -47,22 +47,26 @@ fn counting_wake_hook(scheduler: &UpdateScheduler) -> Arc<AtomicUsize> {
     edges
 }
 
+thread_local! {
+    /// The waiters `registering_waker` registers, kept on the owner thread: a
+    /// `FrameCompletionFuture` is `!Send`, and the `Waker` that registers
+    /// them is `Send + Sync`, so it cannot hold them itself.
+    #[cfg_attr(target_os = "android", allow(clippy::missing_const_for_thread_local, reason = "Const initializer; Android std macro false positive: https://github.com/rust-lang/rust-clippy/issues/13422"))]
+    static REGISTERED: RefCell<Vec<FrameCompletionFuture>> = const { RefCell::new(Vec::new()) };
+}
+
 /// A waker that registers a FRESH `end_of_frame()` from inside `wake()` and
-/// keeps it alive in the returned list, so the registration is observable after
+/// keeps it alive in `REGISTERED`, so the registration is observable after
 /// the waking call returns.
-fn registering_waker(
-    scheduler: &UpdateScheduler,
-) -> (Waker, Arc<Mutex<Vec<FrameCompletionFuture>>>) {
+fn registering_waker(scheduler: &UpdateScheduler) -> Waker {
     let probe = crate::owner_callbacks::owner_probe(scheduler);
-    let registered = Arc::new(Mutex::new(Vec::new()));
-    let sink = Arc::clone(&registered);
-    let waker = flui_foundation::testing::CountingWaker::calling(move || {
+    REGISTERED.with(|registered| registered.borrow_mut().clear());
+    flui_foundation::testing::CountingWaker::calling(move || {
         let fresh = probe.upgrade().expect("live owner").end_of_frame();
-        sink.lock().push(fresh);
+        REGISTERED.with(|registered| registered.borrow_mut().push(fresh));
     })
     .shared()
-    .waker();
-    (waker, registered)
+    .waker()
 }
 
 /// An idle registration IS the demand, and the frame it buys is the one it
@@ -109,21 +113,18 @@ fn an_idle_registration_demands_one_frame_and_resolves_with_its_timing() {
 /// A registration made from inside an aborted frame's completion waker
 /// demands EXACTLY one frame.
 ///
-/// # This oracle fails by HANGING, not by asserting
+// # A held registry borrow fails this oracle at its count
 ///
-/// The waker calls `end_of_frame()`, which takes a real
-/// `completion_waiters` lock. Under the one regression that would hold that
-/// registry guard across the wake loop, this blocks forever and nextest
-/// reports it on the terminate-after timeout rather than in milliseconds.
-/// That is tolerable because the demand genuinely is this test's assertion,
-/// and because `completion_waker_runs_with_no_scheduler_lock_held` (in
-/// `scheduler/lock_discipline_tests.rs`) catches that same regression in
-/// its own process, fast, with a `try_lock` probe. Read a hang here as a
-/// pointer to that sibling, never as the intended signal.
+/// The waker calls `end_of_frame()`, which borrows `completion_waiters` mutably.
+/// Under the one regression that would hold that registry borrow across the wake
+/// loop, `borrow_mut` panics, `WakeBatch` re-raises it, and the test fails at the
+/// `REGISTERED.len() == 1` assertion. `completion_waker_runs_with_no_scheduler_lock_held`
+/// (in `scheduler/lock_discipline_tests.rs`) catches the same regression in its own
+/// process with a `try_borrow_mut` probe, and names the borrow directly.
 fn a_registration_from_inside_an_aborted_frames_waker_demands_exactly_one_frame() {
     let scheduler = UpdateScheduler::new();
     let edges = counting_wake_hook(&scheduler);
-    let (waker, registered) = registering_waker(&scheduler);
+    let waker = registering_waker(&scheduler);
 
     let mut first = scheduler.end_of_frame();
     assert!(
@@ -146,7 +147,7 @@ fn a_registration_from_inside_an_aborted_frames_waker_demands_exactly_one_frame(
     assert!(attempt.is_err(), "the frame must have aborted");
 
     assert_eq!(
-        registered.lock().len(),
+        REGISTERED.with(|registered| registered.borrow().len()),
         1,
         "an aborted frame still notifies its waiters -- it finished, badly"
     );
