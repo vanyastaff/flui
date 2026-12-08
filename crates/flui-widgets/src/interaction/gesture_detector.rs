@@ -483,6 +483,7 @@ impl PressCallbacks {
             tap: self.tap.is_some()
                 || self.tap_down.is_some()
                 || self.tap_up.is_some()
+                || self.tap_cancel.is_some()
                 || self.secondary_tap.is_some(),
             long_press: self.long_press.is_some(),
             double_tap: self.double_tap.is_some() || self.double_tap_down.is_some(),
