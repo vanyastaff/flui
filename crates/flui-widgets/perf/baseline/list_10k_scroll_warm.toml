@@ -5,5 +5,5 @@
 [list_10k_scroll_warm]
 allocated_bytes = 171481
 allocations = 727
-instructions = 3270664
+instructions = 3288002
 reallocations = 64

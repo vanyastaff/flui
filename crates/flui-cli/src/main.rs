@@ -255,8 +255,8 @@ enum Commands {
     ///
     /// Start the app with `flui run --agent`; the MCP client launches
     /// `flui mcp` in the same project. Tools: flui_windows, flui_read,
-    /// flui_locate, flui_act, flui_wait, flui_motion. stdout carries the
-    /// protocol only.
+    /// flui_locate, flui_act, flui_wait, flui_motion, window_log,
+    /// flui_reload. stdout carries the protocol only.
     Mcp {
         /// Session file written by `flui run --agent` (default: the nearest
         /// `target/flui-agent.json`, or FLUI_AGENT_ENDPOINT and FLUI_AGENT_TOKEN)
@@ -331,6 +331,10 @@ enum Commands {
         /// Build a named workspace package's binary.
         #[arg(long)]
         package: Option<String>,
+
+        /// Windows: package the application as MSIX, its identity from flui.toml
+        #[arg(long)]
+        msix: bool,
     },
 
     /// Run tests
@@ -931,8 +935,19 @@ fn main() {
             package,
             library,
             simulator,
+            msix,
         } => commands::build::execute(
-            platform, release, output, universal, example, package, library, simulator,
+            platform,
+            commands::build::BuildOptions {
+                release,
+                universal,
+                library,
+                simulator,
+                example,
+                package,
+                msix,
+            },
+            output,
         ),
 
         Commands::Test {
@@ -1069,7 +1084,7 @@ fn main() {
 }
 
 /// Keep command context and its actionable underlying cause visible together.
-fn format_error_chain(error: &dyn std::error::Error) -> String {
+pub(crate) fn format_error_chain(error: &dyn std::error::Error) -> String {
     let mut message = error.to_string();
     let mut source = error.source();
     while let Some(cause) = source {

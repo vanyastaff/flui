@@ -489,3 +489,150 @@ fn a_desktop_release_build_compiles_the_facade_with_its_ceiling() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("Finished `release` profile"), "{stderr}");
 }
+
+/// `--msix` is refused, naming the flag, for a platform other than Windows,
+/// and a Windows package outside a FLUI project is refused before anything
+/// compiles: its identity comes from flui.toml.
+#[test]
+fn msix_is_refused_where_no_package_can_be_made() {
+    flui()
+        .args(["build", "linux", "--msix"])
+        .assert()
+        .failure()
+        .code(2)
+        .stderr(predicates::str::contains("--msix is a Windows-only option"));
+
+    let tmp = TempDir::new().expect("empty temp dir");
+    std::fs::write(
+        tmp.path().join("Cargo.toml"),
+        "[package]\nname = \"notes\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    )
+    .expect("a manifest");
+    flui()
+        .current_dir(tmp.path())
+        .args(["build", "windows", "--msix"])
+        .assert()
+        .failure()
+        .stderr(predicates::str::contains(
+            "--msix packages the application flui.toml describes",
+        ));
+}
+
+/// The package's project is the `flui.toml` of the directory the build runs
+/// in, whose cargo configuration and assets the build reads: a member crate
+/// under a directory that holds `flui.toml` is refused, before anything
+/// compiles, rather than packaged with the identity above it.
+#[test]
+fn msix_reads_the_project_of_the_build_directory() {
+    let workspace = TempDir::new().expect("empty temp dir");
+    std::fs::write(
+        workspace.path().join("flui.toml"),
+        "[app]\nname = \"notes\"\nversion = \"0.1.0\"\nid = \"com.example.notes\"\n",
+    )
+    .expect("a flui.toml");
+    let member = workspace.path().join("member");
+    std::fs::create_dir_all(&member).expect("the member");
+    std::fs::write(
+        member.join("Cargo.toml"),
+        "[package]\nname = \"member\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    )
+    .expect("a manifest");
+    flui()
+        .current_dir(&member)
+        .args(["build", "windows", "--msix"])
+        .assert()
+        .failure()
+        .stderr(predicates::str::contains(format!(
+            "{} holds no flui.toml",
+            member.display()
+        )));
+}
+
+/// A refusal of the package's identity reaches the user, in the text the
+/// build prints for every MSIX refusal, before the application compiles:
+/// no `build_rust` phase starts and no `target` directory is made.
+#[test]
+fn an_msix_identity_refusal_comes_before_the_compile() {
+    let project = TempDir::new().expect("empty temp dir");
+    let long_id = "com.example.an_application_name_longer_than_a_package_takes";
+    std::fs::write(
+        project.path().join("flui.toml"),
+        format!("[app]\nname = \"notes\"\nversion = \"0.1.0\"\nid = \"{long_id}\"\n"),
+    )
+    .expect("a flui.toml");
+    std::fs::write(
+        project.path().join("Cargo.toml"),
+        "[package]\nname = \"notes\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[workspace]\n",
+    )
+    .expect("a manifest");
+    std::fs::create_dir_all(project.path().join("src")).expect("the sources");
+    std::fs::write(project.path().join("src").join("main.rs"), "fn main() {}\n").expect("a main");
+    let output = flui()
+        .current_dir(project.path())
+        .args(["--json", "build", "windows", "--msix"])
+        .output()
+        .expect("flui build windows --msix");
+    assert!(!output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        format!("{stdout}{stderr}").contains(&format!(
+            "MSIX: flui.toml: [app] id `{long_id}` names no MSIX package"
+        )),
+        "{stdout}\n{stderr}"
+    );
+    assert!(!stdout.contains("build_rust"), "{stdout}");
+    assert!(!project.path().join("target").exists());
+}
+
+/// A project that names no `[signing.windows] publisher` is told, before
+/// the application compiles, that its package is a test package and how it
+/// installs.
+#[cfg(unix)]
+#[test]
+fn an_msix_test_package_is_announced_before_the_compile() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let project = TempDir::new().expect("empty temp dir");
+    std::fs::write(
+        project.path().join("flui.toml"),
+        "[app]\nname = \"notes\"\nversion = \"0.1.0\"\nid = \"com.example.notes\"\n",
+    )
+    .expect("a flui.toml");
+    std::fs::write(
+        project.path().join("Cargo.toml"),
+        "[package]\nname = \"notes\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[workspace]\n",
+    )
+    .expect("a manifest");
+    std::fs::create_dir_all(project.path().join("src")).expect("the sources");
+    std::fs::write(project.path().join("src").join("main.rs"), "fn main() {}\n").expect("a main");
+    // A packager on PATH, so the plan is made; the compile that follows
+    // is not this test's concern.
+    let bin = TempDir::new().expect("empty temp dir");
+    let makemsix = bin.path().join("makemsix");
+    std::fs::write(&makemsix, "#!/bin/sh\nexit 0\n").expect("a packager");
+    std::fs::set_permissions(&makemsix, std::fs::Permissions::from_mode(0o755))
+        .expect("an executable packager");
+    let path = std::env::join_paths(std::iter::once(bin.path().to_path_buf()).chain(
+        std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()),
+    ))
+    .expect("a PATH");
+    let output = flui()
+        .current_dir(project.path())
+        .env("PATH", path)
+        .args(["build", "windows", "--msix"])
+        .output()
+        .expect("flui build windows --msix");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let announced = stderr
+        .find("the MSIX package is a test package")
+        .unwrap_or_else(|| panic!("no test-package notice: {stderr}"));
+    assert!(
+        stderr.contains("Add-AppxPackage -AllowUnsigned"),
+        "{stderr}"
+    );
+    // The notice precedes the first word of the compile.
+    if let Some(compiling) = stderr.find("Building for target") {
+        assert!(announced < compiling, "{stderr}");
+    }
+}
