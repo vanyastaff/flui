@@ -85,7 +85,7 @@ doc comment names the invariant (§5's `DevicePixelRatio` and `DeviceCoord` are 
   coordinates are relative to the current layer, so they are small. The GPU stays `f32`. This
   mirrors Flutter's `double` framework over a `float` engine. Record-time narrowing has no size
   case left: ADR-0333 holds a large payload by id, and `DrawOp` is at most 64 bytes
-  before moving it.
+  (`crates/flui-painting/src/display_list/mod.rs`).
 - **One widening point.** Parley's `f32` metrics widen at the text boundary; widening is exact.
 - **Tolerances follow Flutter's scale.** Scroll-axis comparisons use Flutter's
   `precisionErrorTolerance` (1e-10). Every single-precision epsilon and `1e-3` layout tolerance is
