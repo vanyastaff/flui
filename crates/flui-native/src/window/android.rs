@@ -103,7 +103,7 @@ pub struct AndroidWindow {
     snapshot: Arc<WindowStateCell>,
     /// Whether the system last said the window has the mouse
     /// (`onPointerCaptureChange`), which the snapshot publishes as the lock.
-    pointer_capture: Arc<CaptureMirror>,
+    pointer_capture: Rc<CaptureMirror>,
 }
 
 impl std::fmt::Debug for AndroidWindow {
@@ -177,7 +177,7 @@ impl AndroidWindow {
             scale_streak: Rc::default(),
             snapshot,
             api,
-            pointer_capture: Arc::default(),
+            pointer_capture: Rc::default(),
         }
     }
 
@@ -1007,19 +1007,20 @@ impl PlatformWindow for AndroidWindow {
             return Err(Unsupported::new(UnsupportedReason::NotOnThisDevice));
         }
         let scale = self.scale();
-        let rects: Vec<[i32; 4]> = {
-            let mut projection = self.input_regions.borrow_mut();
-            let Some(sent) = projection.update(regions, scale, None) else {
-                return Ok(());
-            };
-            sent.iter()
-                .filter(|region| region.kind() == InputRegionKind::SystemGestureExclusion)
-                .map(|region| {
-                    let rect = region.rect();
-                    [rect.left(), rect.top(), rect.right(), rect.bottom()]
-                })
-                .collect()
-        };
+        if !ProjectedInputRegions::update_in(&self.input_regions, |p| p, regions, scale, None) {
+            return Ok(());
+        }
+        let rects: Vec<[i32; 4]> = self
+            .input_regions
+            .borrow()
+            .sent()
+            .iter()
+            .filter(|region| region.kind() == InputRegionKind::SystemGestureExclusion)
+            .map(|region| {
+                let rect = region.rect();
+                [rect.left(), rect.top(), rect.right(), rect.bottom()]
+            })
+            .collect();
         let app = self.app.clone();
         // Posted in call order to the main looper, so the last projection is the one the
         // view keeps.
