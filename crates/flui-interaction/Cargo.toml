@@ -48,7 +48,6 @@ thiserror = { workspace = true }
 slab = { workspace = true }
 
 [dev-dependencies]
-# Test doubles only: production owner-thread state holds no lock (ADR-0323 §5).
 # `flui_platform::testing::FakeHaptics`, the actuator the haptics tests record.
 flui-platform = { workspace = true, features = ["testing"] }
 # `testing::heap::CountingAllocator`, the global allocator of the pointer-route hot-path test.
