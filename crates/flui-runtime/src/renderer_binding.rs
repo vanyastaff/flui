@@ -307,9 +307,11 @@ impl RenderingBinding {
     /// [`hit_test`](Self::hit_test) of the subtree under `root`, at
     /// `position` in `root`'s own local coordinates
     /// ([`PipelineOwner::hit_test_from`]): the tree an embedded surface shows
-    /// (ADR-0207 §5). A `root` the walk from the tree's root would not reach
-    /// (removed, a sliver, not placed by its parent's last layout) answers
-    /// with an empty path.
+    /// (ADR-0207 §5). A `root` the window does not show (removed, a sliver,
+    /// not placed by an ancestor's last layout, left out by an ancestor's last
+    /// paint as an `Offstage` child is, under a hidden follower) answers with
+    /// an empty path. An ancestor that declines the window's hit test
+    /// (`IgnorePointer`, `AbsorbPointer`, a clip) does not govern the subtree.
     pub fn hit_test_from(
         &self,
         result: &mut HitTestResult,

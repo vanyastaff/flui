@@ -66,11 +66,14 @@ impl PipelineOwner {
     ///
     /// Expanded hit areas resolve within the subtree, and a render object's
     /// panic is contained and resumed as [`hit_test`](Self::hit_test) states.
-    /// A `root` the walk from the tree's root would not reach hits nothing: one
-    /// not in the tree (removed, or a stale generation) or not under its root,
-    /// one that its parent's last layout, or an ancestor's, did not place, and
-    /// one under a follower the last composite hid. A sliver `root` hits
-    /// nothing too: its coordinates are not a box's local space.
+    /// A `root` the window does not show hits nothing: one not in the tree
+    /// (removed, or a stale generation) or not under its root, one that its
+    /// parent's last layout, or an ancestor's, did not place, one that its
+    /// parent's last paint, or an ancestor's, left out (an `Offstage` child),
+    /// and one under a follower the last composite hid. A sliver `root` hits
+    /// nothing too: its coordinates are not a box's local space. What an
+    /// ancestor's own hit test declines (`IgnorePointer`, `AbsorbPointer`, a
+    /// clip) does not govern the subtree: the surface shows it on its own.
     ///
     /// # Panics
     ///
@@ -83,17 +86,18 @@ impl PipelineOwner {
         kind: flui_interaction::events::PointerKind,
         result: &mut flui_interaction::pointer::HitTestResult,
     ) -> bool {
-        if !self.is_placed_box(root_id) {
+        if !self.is_shown_box(root_id) {
             return false;
         }
         self.hit_test_walk(root_id, position, kind, result)
     }
 
-    /// Whether `id` is a box node the walk from the tree's root reaches: its
-    /// ancestors end at that root, each one's last layout placed the node below
-    /// it (the gate the child walk applies at each level), and none of them is a
-    /// follower the last composite hid. O(depth).
-    fn is_placed_box(&self, id: RenderId) -> bool {
+    /// Whether `id` is a box node the window shows: its ancestors end at the
+    /// tree's root, each one's last layout placed the node below it (the gate
+    /// the child walk applies at each level) and its last paint drew it, and
+    /// none of them is a follower the last composite hid. O(depth × the
+    /// ancestors' child counts), allocating nothing.
+    fn is_shown_box(&self, id: RenderId) -> bool {
         let Some(node) = self.render_tree.get(id) else {
             return false;
         };
@@ -113,6 +117,14 @@ impl PipelineOwner {
                 return false;
             };
             if !child.was_placed_by(parent_id, parent.layout_generation()) {
+                return false;
+            }
+            let drawn = parent
+                .children()
+                .iter()
+                .position(|&sibling| sibling == child_id)
+                .is_some_and(|slot| self.last_paint_drew_slot(parent_id, slot));
+            if !drawn {
                 return false;
             }
             (child_id, child) = (parent_id, parent);

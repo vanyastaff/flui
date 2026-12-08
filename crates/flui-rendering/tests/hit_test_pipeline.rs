@@ -165,9 +165,9 @@ pub(crate) fn a_subtree_walk_hits_in_its_roots_local_coordinates() {
     );
 }
 
-/// A root the walk from the tree's root would not reach hits nothing from
-/// its own walk either: one its parent's last layout did not place, and a
-/// sliver, whose positions are not a box's local coordinates.
+/// A root the window does not show hits nothing from its own walk: one its
+/// parent's last layout did not place, and a sliver, whose positions are not
+/// a box's local coordinates.
 pub(crate) fn a_subtree_walk_from_an_unreached_root_hits_nothing() {
     use flui_interaction::{events::PointerKind, pointer::HitTestResult};
 
@@ -280,6 +280,73 @@ pub(crate) fn a_subtree_walk_from_under_a_hidden_follower_hits_nothing() {
             from(follower, 10.0, 10.0) > 0,
             hit,
             "shown {shown}: the follower itself"
+        );
+    }
+}
+
+/// What an ancestor does to the window's walk decides a subtree root's own
+/// walk only where the window does not show the subtree: under an `Offstage`
+/// ancestor, which places its child but paints it nowhere, the root hits
+/// nothing; under `IgnorePointer` or `AbsorbPointer`, which decline the
+/// window's walk but leave the subtree drawn, the root's walk still hits.
+pub(crate) fn a_subtree_walk_hits_nothing_only_where_the_window_does_not_show_it() {
+    use flui_interaction::{events::PointerKind, pointer::HitTestResult};
+    use flui_objects::{
+        RenderAbsorbPointer, RenderIgnorePointer, RenderOffstage, RenderRepaintBoundary,
+    };
+    use flui_rendering::testing::{TreeNode, box_node, tree};
+
+    fn walks(policy: TreeNode) -> (usize, usize) {
+        let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
+        let (root, registry) = tree::mount(
+            &mut owner,
+            box_node(RenderRepaintBoundary::new()).child(
+                box_node(RenderFlex::row()).child(
+                    policy.child(
+                        box_node(RenderPadding::all(5.0))
+                            .child(box_node(RenderColoredBox::red(20.0, 20.0)).label("under")),
+                    ),
+                ),
+            ),
+        );
+        owner.set_root_id(Some(root));
+        owner.set_root_constraints(Some(flui_rendering::constraints::BoxConstraints::tight(
+            flui_foundation::geometry::Size::new(200.0, 200.0),
+        )));
+        SceneHost::new()
+            .run_frame(&mut owner)
+            .expect("frame")
+            .expect("the frame produces a patch");
+        let under = registry.get("under").expect("labelled");
+        let mut result = HitTestResult::new();
+        owner.hit_test_from(
+            under,
+            Offset::new(10.0, 10.0),
+            PointerKind::Mouse,
+            &mut result,
+        );
+        let window = hits(&owner, 15.0, 15.0)
+            .into_iter()
+            .filter(|&id| id == under)
+            .count();
+        (window, result.path().len())
+    }
+
+    for (name, policy, window, subtree) in [
+        ("onstage", box_node(RenderOffstage::new(false)), 1, 1),
+        ("offstage", box_node(RenderOffstage::new(true)), 0, 0),
+        ("ignoring", box_node(RenderIgnorePointer::new(true)), 0, 1),
+        ("absorbing", box_node(RenderAbsorbPointer::new(true)), 0, 1),
+    ] {
+        let (window_hits, subtree_hits) = walks(policy);
+        assert_eq!(
+            window_hits, window,
+            "{name}: the window's walk reaches the leaf"
+        );
+        assert_eq!(
+            subtree_hits > 0,
+            subtree > 0,
+            "{name}: the walk from the leaf hits"
         );
     }
 }
