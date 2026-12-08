@@ -267,32 +267,57 @@ id `flui.toml` declares, else the executable's name in ASCII (`app_id::executabl
 the application only from the cargo configuration every command writes from `flui.toml`, so one
 application is compiled with one identity whatever command, target or example builds it.
 
-`flui build windows --msix` (`build/msix.rs`) makes the package Windows installs. Its identity is
-`flui.toml`'s: `Name` is `[app] id` with `_` as `-` (3 to 50 of `A-Za-z0-9.-`), `Version` is
-`[app] version` as `major.minor.patch.0` (each part at most 65535, revision 0 as the Store
-requires), `ProcessorArchitecture` the target's (`x64`, `arm64`, `x86`), and `Publisher` is
-`[signing.windows] publisher`, a distinguished name led by `CN=` in the manifest schema's grammar
-and checked when the file loads. Without one the package is a test package published as
-`CN=<name>` with the organization ID Windows requires of an unsigned package, and the build says
-so (`an_identity_msix_refuses_is_refused`). Every refusal, the signing certificate's included, is
-made before the application compiles (`MsixPlan::try_new`). `AppxManifest.xml` names one
-full-trust application with `runFullTrust`, targets Windows 10 1809 (build 17763, the first to
-install MSIX itself; FLUI's own floor stays lower for the unpackaged application), and declares
-each URL scheme as a `uap:Protocol` and each file type as a `uap:FileTypeAssociation` with
+`flui build windows --msix` (`build/msix/`) makes the package Windows installs, one module per
+concept: the publisher, the identity, the manifest, the logos, the signing key and the tools. Its
+project is the `flui.toml` of the directory the build runs in, the one whose cargo configuration
+the build syncs and whose assets it packages (`project_at`,
+`msix_reads_the_project_of_the_build_directory`). Its identity is `flui.toml`'s: `Name` is
+`[app] id` with `_` as `-` (3 to 50 of `A-Za-z0-9.-`), `Version` is `[app] version`'s
+`major.minor.patch` and `[app] build` as the Revision, or `.0` without one, each part at most
+65535, through `AppVersion::package_numbers` as every other packager's numbers, so a release build
+of a pre-release without `[app] build` is refused (`the_package_version_follows_the_other_packagers`;
+the Store takes only Revision 0). `ProcessorArchitecture` is the target's; `flui build windows`
+builds `x86_64-pc-windows-msvc` alone, so the CLI makes x64 packages until that command takes
+another target. `Publisher` is `[signing.windows] publisher`, a distinguished name in the manifest
+schema's grammar, its relative names in any order with a `CN` of at most 256 characters among them
+(`PublisherDisplayName` shows it), checked when the file loads
+(`a_publisher_is_a_distinguished_name_with_a_common_name`,
+`a_declared_publisher_reads_back_from_the_manifest`). Without one the package is a test package
+published as `CN=<name>` with the organization ID Windows requires of an unsigned package, and the
+build says so (`an_identity_msix_refuses_is_refused`). `MsixPlan::try_new` makes, before the
+application compiles, every refusal the project or the host decides: the identity, the signing
+key, the packager and `signtool`, the logos, the assets, the protocol and file type association
+names, and a directory at `<output>/msix` the build did not make; after the compile only a tool's
+own failure, or the file system's, remains (`the_plan_refuses_what_the_project_decides`,
+`without_a_packager_the_plan_is_refused`). `AppxManifest.xml` names one full-trust application
+with `runFullTrust`, targets Windows 10 1809 (build 17763, the first to install MSIX itself;
+FLUI's own floor stays lower for the unpackaged application), and declares each URL scheme as a
+`uap:Protocol` and each file type as a `uap:FileTypeAssociation` with
 `desktop2:AllowSilentDefaultTakeOver`, so the extension's default stays the user's as it does for
 the unpackaged registration (`the_manifest_matches_its_golden`,
-`the_manifest_has_the_structure_the_packager_checks`). The layout under `<output>/msix/` holds
-the executable, the assets, the manifest and three logos, the project's
-`platforms/windows/Assets/*.png` where present and FLUI's defaults otherwise
-(`the_layout_holds_the_package`). A Windows host packs it with the SDK's `makeappx`, found on
-`PATH` or in the highest SDK under `%ProgramFiles(x86)%\Windows Kits\10\bin`; any other host with
-`makemsix` on `PATH` (`makemsix_on_path_packs_the_layout`); with neither, the build fails naming
-both and leaves the layout (`without_a_packager_the_layout_stays`). Only a Windows host signs,
-with `signtool` and the `.pfx` `[signing.windows] certificate` names, its password read from
-`FLUI_WINDOWS_CERTIFICATE_PASSWORD` and never printed; a certificate named on another host is
-refused, since an unrelated NSS tool there is also called `signtool`
-(`the_certificate_is_decided_before_the_build`). `flui doctor` warns a project whose
-`target_platforms` name Windows and that names no publisher (`project.windows-identity`,
+`the_manifest_has_the_structure_the_packager_checks`). `<output>/msix/` is the build's own,
+marked by `.flui-msix-layout`: a build replaces a marked directory and refuses any other, which it
+keeps; `layout/` under it holds the executable, the assets, the manifest and three logos, the
+project's `platforms/windows/Assets/*.png` (each a PNG of at most 1 MiB, its `IHDR` chunk after
+the signature) where present and FLUI's defaults otherwise
+(`the_layout_holds_the_package_and_replaces_only_its_own`, `a_project_logo_is_a_png_file`). A
+Windows host packs it with the SDK's `makeappx`, found on `PATH` or in the highest SDK version
+under `%ProgramFiles(x86)%\Windows Kits\10\bin` for the host's architecture (an arm64 host falls
+back to the x64 tools, which run emulated; `makeappx_is_found_in_the_highest_windows_sdk`); any
+other host with `makemsix` on `PATH` (`makemsix_on_path_packs_the_layout`). The package is packed
+and signed under a temporary name in `<output>/msix/` and then moved over
+`<output>/<name>_<version>_<arch>.msix`, so a tool that fails leaves the earlier package there
+(`a_failed_tool_keeps_the_earlier_package`). Only a Windows host signs, with `signtool` and
+either the `.pfx` `[signing.windows] certificate` names, its password read from
+`FLUI_WINDOWS_CERTIFICATE_PASSWORD` through the plan's environment and passed as `/p`, never
+shown in a message, or a certificate in the user's store by `thumbprint` (`/sha1`), with
+`timestamp_url` as `/tr` (`signtool_is_given_the_key_and_the_time_stamp`); a key named on another
+host is refused, since an unrelated NSS tool there is also called `signtool`
+(`the_signing_key_is_decided_before_the_build`). `flui doctor`'s `project.windows-identity`, for
+a project whose `target_platforms` name Windows in any case, runs the same resolution for a
+release build and reports each refusal with the build's message, an unset password and a missing
+publisher as warnings, and a `flui.toml` that does not load
+(`doctor_reports_each_msix_refusal_of_a_windows_project`,
 `doctor_warns_when_a_windows_project_names_no_publisher`).
 
 `flui doctor` reads the same declarations for a manifest the CLI does not write
@@ -625,7 +650,7 @@ result of a missing or hung tool: discovery never fails the command. The
 builders' own probes run through the same deadline (`PROBE_TIMEOUT`):
 `rustc --print target-libdir` and `rustc -vV` in `build/util/environment.rs`,
 `cargo ndk --version` in `build/android.rs`. The MSIX packager and `signtool` run through
-`output_with_timeout` too, under ten and five minutes (`build/msix.rs`).
+`output_with_timeout` too, under ten and five minutes (`build/msix/tools.rs`).
 
 ### The dev loop multiplexes four sources
 

@@ -409,26 +409,43 @@ signed with the debug key, and the build says so: a store refuses it. The result
 `platforms/android/gradlew`, Gradle builds the APK instead, so an app that
 grows Java or Kotlin code keeps working with the same command.
 
-`flui build windows --msix` stages the package's layout under `<output>/msix/` (the executable,
-the assets, `AppxManifest.xml` and the logos) and packs it into
-`<output>/<name>_<version>_<arch>.msix` with the Windows SDK's `makeappx` on Windows, or with
-`makemsix` from Microsoft's [msix-packaging](https://github.com/microsoft/msix-packaging) tools on
-another host. The package is named by `[app] id` (`_` becomes `-`), versioned
-`major.minor.patch.0` from `[app] version`, and declares the URL schemes and file types the
-linked crates declare; it installs on Windows 10 1809 or later. Its logos are
-`platforms/windows/Assets/StoreLogo.png`, `Square150x150Logo.png` and `Square44x44Logo.png` when
-the project has them, FLUI's otherwise. Who publishes it, and the certificate that signs it:
+`flui build windows --msix` packs the application into `<output>/<name>_<version>_<arch>.msix`
+with the Windows SDK's `makeappx` on Windows, or with `makemsix` from Microsoft's
+[msix-packaging](https://github.com/microsoft/msix-packaging) tools on another host. It reads the
+`flui.toml` of the directory it runs in and refuses, before anything compiles, whatever the project
+or the host decides: the identity, the signing key, a missing packager or `signtool`, a logo, an
+asset, a protocol or file type name. The package's files are staged under
+`<output>/msix/layout/`; `<output>/msix/` is the build's own, marked by a `.flui-msix-layout`
+file, and a directory there without it is refused and left as it is. The package is packed and
+signed under a temporary name and then moved over the final one, so a tool that fails keeps the
+earlier package. It is named by `[app] id` (`_` becomes `-`), versioned `major.minor.patch` from
+`[app] version` with `[app] build` as the fourth part (Revision) when it is at most 65535, or `.0`
+without one; as for the other packages, a release build of a pre-release needs `[app] build`. The
+Store takes only Revision 0, so a Store submission is of a release version without
+`[app] build`. The package declares the URL schemes and file types the linked crates declare,
+installs on Windows 10 1809 or later, and holds an x64 executable, the one `flui build windows`
+builds. Its logos are `platforms/windows/Assets/StoreLogo.png`, `Square150x150Logo.png` and
+`Square44x44Logo.png` when the project has them (each a PNG of at most 1 MiB), FLUI's otherwise.
+Who publishes it, and the key that signs it:
 
 ```toml
 [signing.windows]
 publisher = "CN=Example Corp, O=Example Corp, C=US"   # the certificate's subject
 certificate = "keys/example.pfx"                      # optional; relative to flui.toml
+# thumbprint = "0123…"                                # or a certificate in your store
+timestamp_url = "http://timestamp.digicert.com"       # optional; keeps the signature valid
 ```
 
-with the certificate's password in `FLUI_WINDOWS_CERTIFICATE_PASSWORD`. Only a Windows host signs
-(`signtool`); elsewhere a certificate is refused, and a package with a publisher but no certificate
-is left for you to sign. Without a publisher the package is a test package, which
-`Add-AppxPackage -AllowUnsigned <file>` installs, and `flui doctor` warns about it.
+`publisher` is the certificate's subject, its names in any order with a `CN`, which the package
+shows as its publisher. A `.pfx` `certificate` takes its password from
+`FLUI_WINDOWS_CERTIFICATE_PASSWORD`; `signtool` accepts a `.pfx` password only on its command line
+(`/p`), so other processes of the host can read it while `signtool` runs. `thumbprint`, the 40 hex
+digits of a certificate in the user's certificate store, signs with no password (`/sha1`); name
+`certificate` or `thumbprint`, not both. Without `timestamp_url` (passed as `/tr <url> /td
+SHA256`) the signature lapses when the certificate expires, and Windows then refuses to install
+the package. Only a Windows host signs (`signtool`); elsewhere a key is refused, and a package with
+a publisher but no key is left for you to sign. Without a publisher the package is a test package,
+which `Add-AppxPackage -AllowUnsigned <file>` installs, and `flui doctor` warns about it.
 
 ## Checking the environment
 
@@ -450,9 +467,12 @@ what the crates the app links declare for its manifests
 (`[package.metadata.flui.declares]`, ADR-0307) and fails on a malformed table,
 as `flui build` would. `project.android-manifest` fails when
 `<project>/platforms/android/app/src/main/AndroidManifest.xml` was not written by
-`flui build`, listing what it lacks. `project.windows-identity` warns a project whose
-`target_platforms` name `windows` and that names no `[signing.windows] publisher`: its MSIX
-package would be a test package. `--manifest PATH`, repeatable, checks a
+`flui build`, listing what it lacks. `project.windows-identity`, for a project whose
+`target_platforms` name `windows` (in any case), runs the identity and signing checks of a release
+`flui build windows --msix` and fails with the build's own message for each it refuses; it warns
+when no `[signing.windows] publisher` is named, since the MSIX package would be a test package,
+and when the certificate's password is not set. A `flui.toml` that does not load fails it.
+`--manifest PATH`, repeatable, checks a
 manifest FLUI does not write, such as an embedding project's
 `AndroidManifest.xml` or `PrivacyInfo.xcprivacy` (XML form), against the
 crates of the project in the current directory: one `project.manifest` check
@@ -566,10 +586,13 @@ description = "A FLUI application."
 theme_color = "#1a73e8"
 
 # Optional: who publishes the MSIX package (`flui build windows --msix`) and
-# the certificate that signs it; its password in FLUI_WINDOWS_CERTIFICATE_PASSWORD.
+# the key that signs it: a `.pfx` file, its password in
+# FLUI_WINDOWS_CERTIFICATE_PASSWORD, or `thumbprint`, a certificate in the
+# user's store; `timestamp_url` keeps the signature valid past its expiry.
 [signing.windows]
 publisher = "CN=Example Corp, O=Example Corp, C=US"
 certificate = "keys/example.pfx"
+timestamp_url = "http://timestamp.digicert.com"
 ```
 
 `[app].id` is the application's one identifier; `flui create` makes it from
