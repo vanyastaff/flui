@@ -1925,7 +1925,8 @@ impl StatelessView for SpinnerScreen {
 
 /// What [`SPINNER_FRAMES`] frames of the spinner over `rows` rows did, summed,
 /// and the cost of their window. The frames before the window let the mount's
-/// work and the first ticks' buffers settle.
+/// work and the first ticks' buffers settle. With `heard`, every observer has
+/// reported once before the window and none reports inside it.
 fn spinner_cost(
     rows: usize,
     heard: Option<std::rc::Rc<std::cell::Cell<usize>>>,
@@ -1935,13 +1936,15 @@ fn spinner_cost(
         SpinnerScreen {
             loading: loading.clone(),
             rows,
-            heard,
+            heard: heard.clone(),
         },
         TestWindow::default(),
     );
     for _ in 0..3 {
         t.pump();
     }
+    let reports = || heard.as_ref().map(|heard| heard.get());
+    let before = reports();
     let mut total = FrameReport::default();
     let measured = t.measure(|t| {
         for _ in 0..SPINNER_FRAMES {
@@ -1949,6 +1952,13 @@ fn spinner_cost(
             total += t.frame().report();
         }
     });
+    if let Some(before) = before {
+        assert_eq!(
+            (before, reports()),
+            (rows, Some(rows)),
+            "each of {rows} observers reported once before the window, and none in it"
+        );
+    }
     // The load ends, so the end's settle finds nothing repeating.
     loading.set(false);
     t.finish();
@@ -2014,17 +2024,17 @@ const OBSERVED_ROWS: [usize; 2] = [100, 300];
 
 /// A spinner turning over rows that each sit under a `GeometryObserver`
 /// builds, lays out, paints and patches what it does over plain rows: no row
-/// moves, so no observer reports, and the leader each one places around its
-/// row is a layer of the retained scene that the spinner's tick leaves alone.
-/// The observers reported once each, after the first frame, and never in the
-/// measured frames.
+/// moves, so no observer reports. The observers reported once each, after the
+/// first frame, and never in the measured frames.
 ///
-/// The pipeline still compares every live leader watch against each applied
-/// scene, so a steady frame's heap use grows with the observers: each count
-/// is held in its file, and the entry "A leader watch costs every applied
-/// scene a pass over every live watch" of `docs/gaps.md` records it. Once
-/// that comparison is free, both windows are held by `hold_scaling` with an
-/// empty heap.
+/// Each observer's leader is a layer of the content the spinner's tick
+/// patches, so the patch copies and indexes every leader and the damage pass
+/// and the overlay-style walk visit each: a steady frame's heap use grows with
+/// the observers, and past 256 layer elements the patched content is no
+/// longer recycled. Each count is held in its file, and the entry "A
+/// composited-layer update copies every observer's leader in its boundary" of
+/// `docs/gaps.md` records it. Once that patch costs nothing per leader, both
+/// windows are held by `hold_scaling` with an empty heap.
 #[test]
 fn perf_observers_under_a_spinner_report_nothing_while_nothing_moves() {
     let [small_rows, large_rows] = OBSERVED_ROWS;
