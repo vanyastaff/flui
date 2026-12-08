@@ -97,14 +97,14 @@ impl WindowsHost for Windows {
         Ok(Rc::new(PreferenceSource::try_new(owner.signal)?))
     }
 
-    fn notices(app: &Arc<AppDelivery>) -> Arc<dyn NoticeChannel> {
-        Arc::new(SystemNotices::new(Arc::clone(app)))
+    fn notices(app: &Rc<AppDelivery>) -> Rc<dyn NoticeChannel> {
+        Rc::new(SystemNotices::new(Rc::clone(app)))
     }
 
     fn lifecycle(owner: &OwnerSeeds<'_>) -> Rc<dyn OwnerLifecycle> {
         Rc::new(HostEvents::new(
-            Arc::clone(owner.app),
-            Arc::clone(owner.notices),
+            Rc::clone(owner.app),
+            Rc::clone(owner.notices),
             owner.queue(),
         ))
     }
@@ -126,7 +126,7 @@ impl WindowsHost for Windows {
     }
 
     /// OLE drag and drop, whose sessions run from the owner window.
-    fn drag() -> Arc<dyn HostDrag> {
+    fn drag() -> Rc<dyn HostDrag> {
         OleTransfer::new()
     }
 }
@@ -169,7 +169,7 @@ impl HostPlatform<Windows> {
     ) -> Result<Self, PlatformError> {
         Self::try_from_parts(
             |positions| WindowSet::new(positions, build),
-            |windows| WindowsLoop::try_new::<Windows>(Arc::clone(windows) as _, instance),
+            |windows| WindowsLoop::try_new::<Windows>(Rc::clone(windows) as _, instance),
         )
     }
 }

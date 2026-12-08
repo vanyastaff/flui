@@ -67,6 +67,7 @@ criterion = { workspace = true }
 # A read tree round-trips through JSON in the agent tests.
 flui-protocol = { workspace = true, features = ["serde"] }
 serde_json = { workspace = true }
+static_assertions = { workspace = true }
 
 # Cost of a semantics-enabled frame as a function of tree size — the number the
 # pipeline's scalability work has to beat.

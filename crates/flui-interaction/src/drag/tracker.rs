@@ -82,12 +82,12 @@ struct Entered {
 }
 
 impl Entered {
-    fn is(&self, key: LocalPayloadTarget, receiver: &Rc<dyn DropReceiver>) -> bool {
-        self.key == key && Rc::ptr_eq(&self.receiver, receiver)
+    fn is(&self, key: &LocalPayloadTarget, receiver: &Rc<dyn DropReceiver>) -> bool {
+        self.key == *key && Rc::ptr_eq(&self.receiver, receiver)
     }
 
     fn is_registered(&self) -> bool {
-        still_registered(&self.lane, self.key, &self.receiver)
+        still_registered(&self.lane, &self.key, &self.receiver)
     }
 }
 
@@ -198,22 +198,26 @@ impl DropTracker {
                 };
                 if let Some(index) = previous
                     .iter()
-                    .position(|entered| hit.is_same(entered.key, &entered.receiver))
+                    .position(|entered| hit.is_same(&entered.key, &entered.receiver))
                 {
                     let mut entered = previous.swap_remove(index);
                     entered.point = point;
-                    steps.push(Step::Move(Rc::clone(&hit.receiver), hit.key, point));
+                    steps.push(Step::Move(Rc::clone(&hit.receiver), hit.key.clone(), point));
                     current.push(entered);
                 } else {
                     current.push(Entered {
-                        key: hit.key,
+                        key: hit.key.clone(),
                         receiver: Rc::clone(&hit.receiver),
                         lane: hit.lane.clone(),
                         announced: false,
                         point,
                         spring: None,
                     });
-                    steps.push(Step::Enter(Rc::clone(&hit.receiver), hit.key, point));
+                    steps.push(Step::Enter(
+                        Rc::clone(&hit.receiver),
+                        hit.key.clone(),
+                        point,
+                    ));
                 }
             }
             leaving.extend(
@@ -255,7 +259,7 @@ impl DropTracker {
                     let spring = failure.invoke(|| receiver.spring_loading()).flatten();
                     let removed = {
                         let mut state = self.0.borrow_mut();
-                        match state.entered.iter_mut().find(|e| e.is(key, &receiver)) {
+                        match state.entered.iter_mut().find(|e| e.is(&key, &receiver)) {
                             Some(entered) => {
                                 entered.announced = true;
                                 entered.spring = spring.map(|SpringLoading { delay }| Spring {
@@ -327,7 +331,9 @@ impl DropTracker {
                 (Some(action), Some(accepting)) if !action.is_empty() => entered
                     .iter()
                     .position(|e| {
-                        e.is(accepting.key, &accepting.receiver) && e.announced && e.is_registered()
+                        e.is(&accepting.key, &accepting.receiver)
+                            && e.announced
+                            && e.is_registered()
                     })
                     .map(|index| (entered.remove(index), action)),
                 _ => None,
@@ -373,7 +379,7 @@ impl DropTracker {
         }
         let gone = state.accepting.as_ref().is_some_and(|accepting| {
             !state.entered.iter().any(|entered| {
-                entered.is(accepting.key, &accepting.receiver) && entered.is_registered()
+                entered.is(&accepting.key, &accepting.receiver) && entered.is_registered()
             })
         });
         if gone {
@@ -415,7 +421,7 @@ impl DropTracker {
             state.entered = kept;
             let lost = state.accepting.as_ref().is_some_and(|accepting| {
                 gone.iter()
-                    .any(|entered| entered.is(accepting.key, &accepting.receiver))
+                    .any(|entered| entered.is(&accepting.key, &accepting.receiver))
             });
             if lost {
                 state.accepting = None;

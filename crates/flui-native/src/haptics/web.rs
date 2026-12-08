@@ -24,8 +24,8 @@ pub struct WebHaptics;
 
 /// Every canvas window plays on the page's one actuator.
 impl crate::host::Haptics<crate::owner::web::CanvasRef> for WebHaptics {
-    fn for_window(_: &crate::owner::web::CanvasRef) -> std::sync::Arc<dyn PlatformHaptics> {
-        std::sync::Arc::new(Self)
+    fn for_window(_: &crate::owner::web::CanvasRef) -> std::rc::Rc<dyn PlatformHaptics> {
+        std::rc::Rc::new(Self)
     }
 }
 

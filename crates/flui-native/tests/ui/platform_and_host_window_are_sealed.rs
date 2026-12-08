@@ -61,7 +61,7 @@ impl Platform for OutsidePlatform {
         None
     }
 
-    fn data_transfer(&self) -> Arc<dyn DragTransport> {
+    fn data_transfer(&self) -> Rc<dyn DragTransport> {
         unreachable!("the impl never compiles")
     }
 
@@ -139,19 +139,19 @@ impl PlatformWindow for OutsideWindow {
 
     fn reveal_after_first_frame(&self) {}
 
-    fn text_input(&self) -> Option<Arc<dyn flui_platform::PlatformTextInput>> {
+    fn text_input(&self) -> Option<Rc<dyn flui_platform::PlatformTextInput>> {
         None
     }
 
-    fn haptics(&self) -> Option<Arc<dyn flui_platform::haptics::PlatformHaptics>> {
+    fn haptics(&self) -> Option<Rc<dyn flui_platform::haptics::PlatformHaptics>> {
         None
     }
 
-    fn system_chrome(&self) -> Option<Arc<dyn flui_platform::PlatformSystemChrome>> {
+    fn system_chrome(&self) -> Option<Rc<dyn flui_platform::PlatformSystemChrome>> {
         None
     }
 
-    fn drag_source(&self) -> Option<Arc<dyn flui_platform::transfer::drag::PlatformDragSource>> {
+    fn drag_source(&self) -> Option<Rc<dyn flui_platform::transfer::drag::PlatformDragSource>> {
         None
     }
 
@@ -165,7 +165,7 @@ impl PlatformWindow for OutsideWindow {
 }
 
 impl HostWindow for OutsideWindow {
-    fn accessibility(&self) -> Option<Arc<dyn PlatformAccessibility>> {
+    fn accessibility(&self) -> Option<Rc<dyn PlatformAccessibility>> {
         None
     }
 

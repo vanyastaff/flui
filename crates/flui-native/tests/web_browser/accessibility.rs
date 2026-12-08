@@ -320,7 +320,7 @@ fn counter_in_dom(count: u32) -> serde_json::Value {
 fn open() -> (
     WebPlatform,
     Rc<dyn HostWindow>,
-    Arc<dyn PlatformAccessibility>,
+    Rc<dyn PlatformAccessibility>,
 ) {
     super::fresh_canvas();
     open_on_page(RecordingWindowHandler::new())
@@ -331,7 +331,7 @@ fn open_on_page(
 ) -> (
     WebPlatform,
     Rc<dyn HostWindow>,
-    Arc<dyn PlatformAccessibility>,
+    Rc<dyn PlatformAccessibility>,
 ) {
     let platform = WebPlatform::try_new().expect("a browser platform");
     let window = platform
@@ -708,9 +708,7 @@ fn under_root(children: Vec<(NodeId, Node)>) -> TreeUpdate {
 }
 
 /// The action listener's record.
-fn record_actions(
-    accessibility: &Arc<dyn PlatformAccessibility>,
-) -> Arc<Mutex<Vec<ActionRequest>>> {
+fn record_actions(accessibility: &Rc<dyn PlatformAccessibility>) -> Arc<Mutex<Vec<ActionRequest>>> {
     let actions: Arc<Mutex<Vec<ActionRequest>>> = Arc::default();
     let heard = Arc::clone(&actions);
     accessibility.set_action_listener(Arc::new(move |request| {
@@ -987,7 +985,7 @@ fn form(value: &str, focus: NodeId) -> TreeUpdate {
 /// the field's store, served.
 fn served_form(
     store: &Rc<flui_testing::text_store_kit::InMemoryTextStore>,
-) -> (super::HostedCanvas, Arc<dyn PlatformAccessibility>) {
+) -> (super::HostedCanvas, Rc<dyn PlatformAccessibility>) {
     let canvas = super::HostedCanvas::open();
     let accessibility = canvas
         .window

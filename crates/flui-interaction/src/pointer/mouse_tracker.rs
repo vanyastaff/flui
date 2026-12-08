@@ -39,7 +39,7 @@ use smallvec::SmallVec;
 pub use super::interaction_lane::{
     MouseEnterCallback, MouseExitCallback, MouseHoverCallback, MouseRegionTarget,
 };
-use super::{HitTestResult, OwnerLatch, active_dispatch_handle};
+use super::{HitTestResult, OwnerLatch};
 use crate::containment::{FirstPanic, caught};
 use crate::{
     events::{Cursor, CursorIcon, PointerEvent, PointerKind, PointerSource},
@@ -106,12 +106,12 @@ pub enum PointerMotionKind {
     Contact,
 }
 
-/// Data-plane annotation for a mouse-sensitive render region.
+/// Owner-local annotation for a mouse-sensitive render region.
 ///
-/// The annotation is safe to store in hit-test results because it carries only
-/// opaque identity. The executable callbacks are retained by the interaction
-/// lane and are resolved only while the owner lane is active.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+/// Carries the region's render identity and weak lane target; the executable
+/// callbacks stay in the interaction lane and are resolved while the owner lane
+/// is active.
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub struct MouseTrackerAnnotation {
     /// Unique render-region ID for diffing previous and current hover state.
     pub region_id: RegionId,
@@ -665,12 +665,13 @@ impl MouseTracker {
         if self.inner.borrow().closed {
             return;
         }
+        let region_id = annotation.region_id;
         if let Some(resolved) = resolve_annotation(annotation) {
             let outgoing = self
                 .inner
                 .borrow_mut()
                 .annotations
-                .insert((InputSurface::Window, annotation.region_id), resolved);
+                .insert((InputSurface::Window, region_id), resolved);
             let mut failure = crate::close::ClosePanic::new();
             failure.retire(outgoing);
             failure.finish();
@@ -1239,15 +1240,8 @@ pub(crate) struct HoverResolution {
 
 fn resolve_hit_test_annotations(result: &HitTestResult) -> ResolvedHitAnnotations {
     let mut resolved = ResolvedHitAnnotations::new();
-    if !result.iter().any(|entry| entry.mouse_annotation.is_some()) {
-        return resolved;
-    }
-    let Some(handle) = active_dispatch_handle().ok() else {
-        return resolved;
-    };
-
     for entry in result.iter() {
-        let Some(annotation) = entry.mouse_annotation else {
+        let Some(annotation) = entry.mouse_annotation.as_ref() else {
             continue;
         };
         if resolved
@@ -1256,7 +1250,7 @@ fn resolve_hit_test_annotations(result: &HitTestResult) -> ResolvedHitAnnotation
         {
             continue;
         }
-        if let Some(fresh) = resolve_annotation_with_handle(&handle, annotation) {
+        if let Some(fresh) = resolve_annotation(annotation.clone()) {
             resolved.push((annotation.region_id, fresh));
         }
     }
@@ -1266,7 +1260,7 @@ fn resolve_hit_test_annotations(result: &HitTestResult) -> ResolvedHitAnnotation
 fn resolve_annotation(
     annotation: MouseTrackerAnnotation,
 ) -> Option<ResolvedMouseTrackerAnnotation> {
-    let handle = active_dispatch_handle().ok()?;
+    let handle = annotation.target.lane_handle().ok()?;
     resolve_annotation_with_handle(&handle, annotation)
 }
 
@@ -1274,7 +1268,7 @@ fn resolve_annotation_with_handle(
     handle: &super::InteractionDispatchHandle,
     annotation: MouseTrackerAnnotation,
 ) -> Option<ResolvedMouseTrackerAnnotation> {
-    match handle.resolve_mouse_region(annotation.target) {
+    match handle.resolve_mouse_region(annotation.target.clone()) {
         Ok((cell, latch)) => Some(ResolvedMouseTrackerAnnotation {
             target: annotation.target,
             cell: Some(cell),

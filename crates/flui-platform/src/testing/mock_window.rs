@@ -10,7 +10,6 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use flui_foundation::geometry::{DevicePixelRatio, Point, Size, WindowMetrics};
 
-use crate::capability::{PortalParent, Resolver};
 use crate::haptics::PlatformHaptics;
 use crate::input::regions::InputRegion;
 use crate::transfer::drag::PlatformDragSource;
@@ -20,6 +19,7 @@ use crate::{
     RedrawRequester, SurfaceTarget, Unsupported, WindowAt, WindowCapabilities, WindowCommand,
     WindowExtent, WindowFocus, WindowGeometry, WindowId, WindowIdMint, WindowState,
 };
+use crate::{PortalParent, PortalParentAnswer};
 
 /// What a gesture-geometry query answers.
 type GeometryAnswer = Result<Option<GestureGeometry>, PreferenceQueryError>;
@@ -72,9 +72,10 @@ mod base {
     use super::{
         AdmittedCommand, ApplyError, Cursor, CursorError, FrameRateHint, GeometryAnswer,
         InputRegion, PlatformDragSource, PlatformHaptics, PlatformSystemChrome, PlatformTextInput,
-        Point, PortalParent, RedrawRequester, Resolver, SurfaceTarget, Unsupported, WindowAt,
+        Point, PortalParentAnswer, RedrawRequester, SurfaceTarget, Unsupported, WindowAt,
         WindowCommand, WindowId, WindowState,
     };
+    use std::rc::Rc;
     use std::sync::Arc;
 
     /// The answers of what a [`MockWindow`](super::MockWindow) stands on.
@@ -94,10 +95,10 @@ mod base {
         fn request_frame_at(&self, at: Option<crate::EventTime>);
         fn redraw_requester(&self) -> Option<Arc<dyn RedrawRequester>>;
         fn surface_target(&self) -> Arc<dyn SurfaceTarget>;
-        fn text_input(&self) -> Option<Arc<dyn PlatformTextInput>>;
-        fn haptics(&self) -> Option<Arc<dyn PlatformHaptics>>;
-        fn system_chrome(&self) -> Option<Arc<dyn PlatformSystemChrome>>;
-        fn drag_source(&self) -> Option<Arc<dyn PlatformDragSource>>;
+        fn text_input(&self) -> Option<Rc<dyn PlatformTextInput>>;
+        fn haptics(&self) -> Option<Rc<dyn PlatformHaptics>>;
+        fn system_chrome(&self) -> Option<Rc<dyn PlatformSystemChrome>>;
+        fn drag_source(&self) -> Option<Rc<dyn PlatformDragSource>>;
         fn window_at(&self, position: Point<f64>) -> WindowAt;
         /// Take `regions`; `taking` is whether the double was built
         /// [`taking_input_regions`](super::MockWindow::taking_input_regions).
@@ -109,7 +110,7 @@ mod base {
         fn reveal_after_first_frame(&self);
         fn set_cursor(&self, cursor: &Cursor) -> Result<(), CursorError>;
         fn set_frame_rate_hint(&self, hint: FrameRateHint) -> Result<(), Unsupported>;
-        fn portal_parent(&self, answer: Resolver<PortalParent>);
+        fn portal_parent(&self, answer: PortalParentAnswer);
     }
 }
 
@@ -189,19 +190,19 @@ impl Base for Standalone {
         Arc::new(super::NoNativeSurface)
     }
 
-    fn text_input(&self) -> Option<Arc<dyn PlatformTextInput>> {
+    fn text_input(&self) -> Option<Rc<dyn PlatformTextInput>> {
         None
     }
 
-    fn haptics(&self) -> Option<Arc<dyn PlatformHaptics>> {
+    fn haptics(&self) -> Option<Rc<dyn PlatformHaptics>> {
         None
     }
 
-    fn system_chrome(&self) -> Option<Arc<dyn PlatformSystemChrome>> {
+    fn system_chrome(&self) -> Option<Rc<dyn PlatformSystemChrome>> {
         None
     }
 
-    fn drag_source(&self) -> Option<Arc<dyn PlatformDragSource>> {
+    fn drag_source(&self) -> Option<Rc<dyn PlatformDragSource>> {
         None
     }
 
@@ -240,9 +241,8 @@ impl Base for Standalone {
         }
     }
 
-    fn portal_parent(&self, answer: Resolver<PortalParent>) {
-        // The owner retiring first leaves nothing waiting for it.
-        let _ = answer.resolve(PortalParent::none());
+    fn portal_parent(&self, answer: PortalParentAnswer) {
+        answer.answer(PortalParent::none());
     }
 }
 
@@ -287,19 +287,19 @@ impl Base for Over {
         self.0.surface_target()
     }
 
-    fn text_input(&self) -> Option<Arc<dyn PlatformTextInput>> {
+    fn text_input(&self) -> Option<Rc<dyn PlatformTextInput>> {
         self.0.text_input()
     }
 
-    fn haptics(&self) -> Option<Arc<dyn PlatformHaptics>> {
+    fn haptics(&self) -> Option<Rc<dyn PlatformHaptics>> {
         self.0.haptics()
     }
 
-    fn system_chrome(&self) -> Option<Arc<dyn PlatformSystemChrome>> {
+    fn system_chrome(&self) -> Option<Rc<dyn PlatformSystemChrome>> {
         self.0.system_chrome()
     }
 
-    fn drag_source(&self) -> Option<Arc<dyn PlatformDragSource>> {
+    fn drag_source(&self) -> Option<Rc<dyn PlatformDragSource>> {
         self.0.drag_source()
     }
 
@@ -325,7 +325,7 @@ impl Base for Over {
         self.0.set_frame_rate_hint(hint)
     }
 
-    fn portal_parent(&self, answer: Resolver<PortalParent>) {
+    fn portal_parent(&self, answer: PortalParentAnswer) {
         self.0.portal_parent(answer);
     }
 }
@@ -358,10 +358,10 @@ pub struct MockWindow<B = Standalone> {
     base: B,
     display: Cell<DisplayReport>,
     gesture_geometry: RefCell<Option<GeometryAnswer>>,
-    text_input: Option<Arc<dyn PlatformTextInput>>,
-    haptics: Option<Arc<dyn PlatformHaptics>>,
-    system_chrome: Option<Arc<dyn PlatformSystemChrome>>,
-    drag_source: Option<Arc<dyn PlatformDragSource>>,
+    text_input: Option<Rc<dyn PlatformTextInput>>,
+    haptics: Option<Rc<dyn PlatformHaptics>>,
+    system_chrome: Option<Rc<dyn PlatformSystemChrome>>,
+    drag_source: Option<Rc<dyn PlatformDragSource>>,
     surface_target: Option<Arc<dyn SurfaceTarget>>,
     portal_parent: Option<Box<dyn Fn() -> PortalParent>>,
     refusal: Option<Refusal>,
@@ -509,28 +509,28 @@ impl<B: Base> MockWindow<B> {
 
     /// Offer `text_input` from [`PlatformWindow::text_input`].
     #[must_use]
-    pub fn with_text_input(mut self, text_input: Arc<dyn PlatformTextInput>) -> Self {
+    pub fn with_text_input(mut self, text_input: Rc<dyn PlatformTextInput>) -> Self {
         self.text_input = Some(text_input);
         self
     }
 
     /// Offer `haptics` from [`PlatformWindow::haptics`].
     #[must_use]
-    pub fn with_haptics(mut self, haptics: Arc<dyn PlatformHaptics>) -> Self {
+    pub fn with_haptics(mut self, haptics: Rc<dyn PlatformHaptics>) -> Self {
         self.haptics = Some(haptics);
         self
     }
 
     /// Offer `system_chrome` from [`PlatformWindow::system_chrome`].
     #[must_use]
-    pub fn with_system_chrome(mut self, system_chrome: Arc<dyn PlatformSystemChrome>) -> Self {
+    pub fn with_system_chrome(mut self, system_chrome: Rc<dyn PlatformSystemChrome>) -> Self {
         self.system_chrome = Some(system_chrome);
         self
     }
 
     /// Offer `drag_source` from [`PlatformWindow::drag_source`].
     #[must_use]
-    pub fn with_drag_source(mut self, drag_source: Arc<dyn PlatformDragSource>) -> Self {
+    pub fn with_drag_source(mut self, drag_source: Rc<dyn PlatformDragSource>) -> Self {
         self.drag_source = Some(drag_source);
         self
     }
@@ -720,21 +720,21 @@ impl<B: Base> PlatformWindow for MockWindow<B> {
         })
     }
 
-    fn text_input(&self) -> Option<Arc<dyn PlatformTextInput>> {
+    fn text_input(&self) -> Option<Rc<dyn PlatformTextInput>> {
         self.text_input.clone().or_else(|| self.base.text_input())
     }
 
-    fn haptics(&self) -> Option<Arc<dyn PlatformHaptics>> {
+    fn haptics(&self) -> Option<Rc<dyn PlatformHaptics>> {
         self.haptics.clone().or_else(|| self.base.haptics())
     }
 
-    fn system_chrome(&self) -> Option<Arc<dyn PlatformSystemChrome>> {
+    fn system_chrome(&self) -> Option<Rc<dyn PlatformSystemChrome>> {
         self.system_chrome
             .clone()
             .or_else(|| self.base.system_chrome())
     }
 
-    fn drag_source(&self) -> Option<Arc<dyn PlatformDragSource>> {
+    fn drag_source(&self) -> Option<Rc<dyn PlatformDragSource>> {
         self.drag_source.clone().or_else(|| self.base.drag_source())
     }
 
@@ -770,11 +770,10 @@ impl<B: Base> PlatformWindow for MockWindow<B> {
         self.base.set_frame_rate_hint(hint)
     }
 
-    fn portal_parent(&self, answer: Resolver<PortalParent>) {
+    fn portal_parent(&self, answer: PortalParentAnswer) {
         match &self.portal_parent {
             Some(parent) => {
-                // The owner retiring first leaves nothing waiting for it.
-                let _ = answer.resolve(parent());
+                answer.answer(parent());
             }
             None => self.base.portal_parent(answer),
         }
@@ -785,7 +784,6 @@ impl<B: Base> PlatformWindow for MockWindow<B> {
 mod tests {
     use std::cell::Cell;
     use std::rc::Rc;
-    use std::sync::Arc;
 
     use super::{MockWindow, WindowCall};
     use crate::{
@@ -960,7 +958,7 @@ mod tests {
     #[test]
     fn a_wrapped_window_answers_what_its_builders_leave_unset() {
         let inner: Rc<dyn PlatformWindow> = Rc::new(window_with(Some(Gate::FrameRateHint)));
-        let haptics = Arc::new(crate::testing::FakeHaptics::new());
+        let haptics = Rc::new(crate::testing::FakeHaptics::new());
         let wrapper = MockWindow::over(Rc::clone(&inner)).with_haptics(haptics);
 
         assert!(wrapper.haptics().is_some());

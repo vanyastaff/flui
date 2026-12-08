@@ -113,7 +113,7 @@ impl SemanticsActionRoute {
     /// The owner-lane ticket of the action table.
     #[must_use]
     pub fn target(&self) -> LocalPayloadTarget {
-        self.target
+        self.target.clone()
     }
 
     /// The handler every routed action is advertised with.

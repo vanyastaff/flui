@@ -17,21 +17,20 @@ use flui_view::environment::VsyncScope;
 use flui_view::prelude::{BuildContext, LifecycleContext, StatefulView, StatelessView};
 use flui_view::{BoxedView, IntoView, ViewExt, ViewState};
 use flui_widgets::{SizedBox, Visibility};
-use parking_lot::Mutex;
 
 const FRAME: Duration = Duration::from_millis(20);
 
 #[derive(Clone, StatefulView)]
 struct AnimationProbe {
     observer: Rc<RefCell<Option<AnimationController>>>,
-    found_ambient: Arc<Mutex<Option<bool>>>,
+    found_ambient: Rc<RefCell<Option<bool>>>,
     init_count: Arc<AtomicUsize>,
     dispose_count: Arc<AtomicUsize>,
 }
 
 struct AnimationProbeState {
     observer: Rc<RefCell<Option<AnimationController>>>,
-    found_ambient: Arc<Mutex<Option<bool>>>,
+    found_ambient: Rc<RefCell<Option<bool>>>,
     init_count: Arc<AtomicUsize>,
     dispose_count: Arc<AtomicUsize>,
     owner: Option<DrivenController>,
@@ -43,7 +42,7 @@ impl StatefulView for AnimationProbe {
     fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
         AnimationProbeState {
             observer: self.observer.clone(),
-            found_ambient: Arc::clone(&self.found_ambient),
+            found_ambient: Rc::clone(&self.found_ambient),
             init_count: Arc::clone(&self.init_count),
             dispose_count: Arc::clone(&self.dispose_count),
             owner: None,
@@ -62,7 +61,7 @@ impl ViewState<AnimationProbe> for AnimationProbeState {
     fn init_state(&mut self, ctx: &dyn LifecycleContext) {
         self.init_count.fetch_add(1, Ordering::Relaxed);
         let ambient = VsyncScope::maybe_of(ctx);
-        *self.found_ambient.lock() = Some(ambient.is_some());
+        *self.found_ambient.borrow_mut() = Some(ambient.is_some());
         let owner = AnimationController::builder(Duration::from_secs(1)).build_on(ambient.as_ref());
         *self.observer.borrow_mut() = Some(owner.controller().clone());
         self.owner = Some(owner);
@@ -80,19 +79,19 @@ impl ViewState<AnimationProbe> for AnimationProbeState {
 
 type AnimationProbeFixture = (
     AnimationProbe,
-    Arc<Mutex<Option<bool>>>,
+    Rc<RefCell<Option<bool>>>,
     Arc<AtomicUsize>,
     Arc<AtomicUsize>,
 );
 
 fn animation_probe(observer: &Rc<RefCell<Option<AnimationController>>>) -> AnimationProbeFixture {
-    let found_ambient = Arc::new(Mutex::new(None));
+    let found_ambient = Rc::new(RefCell::new(None));
     let init_count = Arc::new(AtomicUsize::new(0));
     let dispose_count = Arc::new(AtomicUsize::new(0));
     (
         AnimationProbe {
             observer: observer.clone(),
-            found_ambient: Arc::clone(&found_ambient),
+            found_ambient: Rc::clone(&found_ambient),
             init_count: Arc::clone(&init_count),
             dispose_count: Arc::clone(&dispose_count),
         },
@@ -138,7 +137,7 @@ pub(crate) fn maintained_child_mutes_and_resumes_without_remounting_as_visibilit
     let root = || Constrain::loose(Size::new(100.0, 100.0)).child(host.clone());
     let mut t = Tester::mount(root());
 
-    assert_eq!(*found_ambient.lock(), Some(true));
+    assert_eq!(*found_ambient.borrow(), Some(true));
     assert_eq!(init_count.load(Ordering::Relaxed), 1);
     assert_eq!(dispose_count.load(Ordering::Relaxed), 0);
 

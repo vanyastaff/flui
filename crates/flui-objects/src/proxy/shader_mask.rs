@@ -106,8 +106,8 @@ impl RenderShaderMask {
 
     /// Owner-lane shader target used for bounds-dependent masks.
     #[inline]
-    pub const fn shader_target(&self) -> Option<ShaderMaskTarget> {
-        self.shader_target
+    pub fn shader_target(&self) -> Option<ShaderMaskTarget> {
+        self.shader_target.clone()
     }
 
     /// Replaces the owner-lane shader target and reports paint if changed.
@@ -139,7 +139,7 @@ impl RenderShaderMask {
     }
 
     fn resolve_shader(&self, bounds: Rect<f64>) -> Shader {
-        if let Some(target) = self.shader_target {
+        if let Some(target) = self.shader_target.clone() {
             match resolve_shader_mask_target(target, bounds) {
                 Ok(shader) => return shader,
                 Err(error) => {
@@ -158,7 +158,7 @@ impl Clone for RenderShaderMask {
     fn clone(&self) -> Self {
         Self {
             shader: self.shader.clone(),
-            shader_target: self.shader_target,
+            shader_target: self.shader_target.clone(),
             blend_mode: self.blend_mode,
             has_child: self.has_child,
         }

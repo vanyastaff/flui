@@ -7,7 +7,7 @@
 
 use std::{
     cell::RefCell,
-    rc::Rc,
+    rc::{Rc, Weak as RcWeak},
     sync::{Arc, Weak},
     thread,
 };
@@ -96,8 +96,8 @@ pub struct HeadlessWindows {
     tracked: RefCell<Tracked>,
     /// The windows deferred opens built, kept on the owner thread until they
     /// close, as a native host keeps the windows it opened: what the opener
-    /// gets is their identity, and a weak reference on the owner.
-    deferred: crate::owner::slot::OwnerMap<WindowId, Rc<dyn HostWindow>>,
+    /// gets is their identity.
+    deferred: RefCell<rustc_hash::FxHashMap<WindowId, Rc<dyn HostWindow>>>,
     /// What every window hands out of the window-level positions.
     positions: WindowPositions<()>,
 }
@@ -134,7 +134,7 @@ impl HeadlessWindows {
     /// No window yet; each one opened hands out `positions`.
     pub(crate) fn new(positions: WindowPositions<()>) -> Self {
         Self {
-            deferred: crate::owner::slot::OwnerMap::new(),
+            deferred: RefCell::new(rustc_hash::FxHashMap::default()),
             tracked: RefCell::new(Tracked {
                 windows: Vec::new(),
                 placement: false,
@@ -147,12 +147,13 @@ impl HeadlessWindows {
 
     /// Stops tracking window `id`.
     fn forget(&self, id: WindowId) {
+        crate::owner::headless::unregister_window_delivery(id);
         self.tracked
             .borrow_mut()
             .windows
             .retain(|window| window.id != id);
-        // Let go of a deferred open's window outside the lock.
-        drop(self.deferred.remove(&id));
+        let deferred = self.deferred.borrow_mut().remove(&id);
+        crate::owner::call_point::retire(deferred);
     }
 }
 
@@ -169,15 +170,17 @@ impl TrackedWindows for HeadlessWindows {
     /// ([`HeadlessDeferredWindowOpens::resolve_next`](crate::testing::HeadlessDeferredWindowOpens::resolve_next)),
     /// so the two stay byte-for-byte consistent.
     fn open(
-        self: Arc<Self>,
+        self: Rc<Self>,
         state: &mut HeadlessState,
         platform: std::rc::Weak<std::cell::RefCell<HeadlessState>>,
         options: WindowOptions,
-        handler: Rc<dyn WindowHandler>,
+        handler: &mut Option<Rc<dyn WindowHandler>>,
     ) -> Result<Rc<dyn HostWindow>, OpenWindowError> {
-        // Refused before an id is taken, for what a command is refused for.
+        // Refused before an id or `handler` is taken, so a rejected open drops
+        // the caller's handler outside `HeadlessState`'s borrow.
         let opening = options.geometry()?;
         let window_id = HEADLESS_WINDOW_IDS.lock().next()?;
+        let handler = handler.take().expect("handler present once admitted");
         let (capabilities, limits) = {
             let tracked = self.tracked.borrow_mut();
             (tracked.capabilities, tracked.policy)
@@ -205,7 +208,7 @@ impl TrackedWindows for HeadlessWindows {
             window_id,
             options,
             platform,
-            Arc::downgrade(&self),
+            Rc::downgrade(&self),
             HeadlessWindowSetup {
                 positions: self.positions,
                 text_store_host: state.text_store_host.clone(),
@@ -219,12 +222,14 @@ impl TrackedWindows for HeadlessWindows {
         );
 
         window.drag = state.window_drag_source(Arc::clone(&window.held));
-        if let Some(signal) = state.owner_signal.upgrade() {
-            window.delivery.resume_through_signal(&signal);
-            let delivery = Arc::downgrade(&window.delivery);
+        if let (Some(signal), Some(turn)) =
+            (state.owner_signal.upgrade(), state.owner_turn.upgrade())
+        {
+            window.delivery.resume_through_signal(&signal, &turn);
+            let delivery = Rc::downgrade(&window.delivery);
             window.redraw.owner = Some(OwnerRedraw {
                 signal: Arc::downgrade(&signal),
-                wake: crate::owner::signal::OwnerSignal::window_wake(&signal, move || {
+                wake: crate::owner::signal::OwnerSignal::owner_wake(&signal, &turn, move || {
                     if let Some(delivery) = delivery.upgrade() {
                         delivery.dispatch_request_frame();
                     }
@@ -240,31 +245,27 @@ impl TrackedWindows for HeadlessWindows {
 
     /// The deferred open's window stays with the host until it closes.
     fn keep_deferred(&self, window: &Rc<dyn HostWindow>) {
-        if self
-            .deferred
-            .insert(window.id(), Rc::clone(window))
-            .is_err()
-        {
-            tracing::error!("a deferred window was resolved off the owner thread");
-        }
+        self.deferred
+            .borrow_mut()
+            .insert(window.id(), Rc::clone(window));
     }
 
-    fn deliveries_of_all(&self) -> Vec<Arc<WindowDelivery>> {
+    fn deliveries_of_all(&self) -> Vec<Rc<WindowDelivery>> {
         self.tracked
             .borrow_mut()
             .windows
             .iter()
-            .map(|window| Arc::clone(&window.delivery))
+            .map(|window| Rc::clone(&window.delivery))
             .collect()
     }
 
-    fn delivery_of(&self, id: WindowId) -> Option<Arc<WindowDelivery>> {
+    fn delivery_of(&self, id: WindowId) -> Option<Rc<WindowDelivery>> {
         self.tracked
             .borrow_mut()
             .windows
             .iter()
             .find(|window| window.id == id)
-            .map(|window| Arc::clone(&window.delivery))
+            .map(|window| Rc::clone(&window.delivery))
     }
 }
 
@@ -312,7 +313,7 @@ impl<H: Host<Loop = HeadlessLoop, Window = HeadlessHostWindow>> HostPlatform<H> 
     #[must_use]
     pub fn open_windows(&self) -> HeadlessOpenWindows {
         HeadlessOpenWindows {
-            windows: Arc::downgrade(self.window_shared()),
+            windows: Rc::downgrade(self.window_shared()),
         }
     }
 }
@@ -323,7 +324,7 @@ impl<H: Host<Loop = HeadlessLoop, Window = HeadlessHostWindow>> HostPlatform<H> 
 #[derive(Clone, Debug)]
 #[cfg(feature = "scripted")]
 pub struct HeadlessOpenWindows {
-    windows: Weak<HeadlessWindows>,
+    windows: RcWeak<HeadlessWindows>,
 }
 
 #[cfg(feature = "scripted")]
@@ -356,16 +357,25 @@ impl host::Window<HeadlessLoop> for HeadlessHostWindow {
 
     fn open(
         owner: &HeadlessLoop,
-        windows: &Arc<HeadlessWindows>,
+        windows: &Rc<HeadlessWindows>,
         options: WindowOptions,
         handler: Rc<dyn WindowHandler>,
     ) -> Result<Rc<dyn HostWindow>, OpenWindowError> {
         tracing::debug!("a window is opening");
 
+        let mut handler_slot = Some(handler);
         let platform_state = std::rc::Rc::downgrade(&owner.state);
-        owner.with_state(|state| {
-            TrackedWindows::open(Arc::clone(windows), state, platform_state, options, handler)
-        })
+        let outcome = owner.with_state(|state| {
+            TrackedWindows::open(
+                Rc::clone(windows),
+                state,
+                platform_state,
+                options,
+                &mut handler_slot,
+            )
+        });
+        crate::owner::call_point::retire(handler_slot);
+        outcome
     }
 
     fn capabilities(_: &HeadlessLoop, windows: &HeadlessWindows) -> WindowCapabilities {
@@ -470,7 +480,7 @@ pub struct HeadlessHostWindow {
     /// What the window's state publisher reads; the delivery holds it weakly.
     source: Rc<SnapshotSource>,
     limits: HeadlessWindowPolicy,
-    delivery: Arc<WindowDelivery>,
+    delivery: Rc<WindowDelivery>,
     /// What the window holds of the table's window-level positions.
     facets: WindowFacets,
     /// Builds this window's text-store host, when the platform was made
@@ -486,9 +496,9 @@ pub struct HeadlessHostWindow {
     platform_state: std::rc::Weak<std::cell::RefCell<HeadlessState>>,
     /// The windows the platform tracks, which this one leaves when it closes
     /// and whose layout [`PlatformWindow::window_at`] reads. `Weak`, as above.
-    windows: Weak<HeadlessWindows>,
+    windows: RcWeak<HeadlessWindows>,
     /// The OS drag session this window can start, when the platform was given one.
-    drag: Option<Arc<dyn flui_platform::transfer::drag::PlatformDragSource>>,
+    drag: Option<Rc<dyn flui_platform::transfer::drag::PlatformDragSource>>,
     /// The presses the input injected into the window holds, which its drag
     /// source checks a request's press against.
     held: Arc<HeldPresses>,
@@ -545,21 +555,22 @@ impl HeadlessPresents {
     }
 }
 
-/// How a [`HeadlessHostWindow`] asks its owner for a frame from another thread: the
-/// frame callback is owner code, so it runs in an owner turn, coalesced with
-/// any request already queued, as a native backend posts its redraw.
+/// How a [`HeadlessHostWindow`] asks its owner for a frame from another thread:
+/// the frame callback is owner code, so it runs in an owner turn, coalesced
+/// with any request already queued, as a native backend posts its redraw.
 #[derive(Clone)]
 struct OwnerRedraw {
     signal: Weak<crate::owner::signal::OwnerSignal>,
     wake: crate::owner::signal::WindowWake,
 }
 
-/// How a [`HeadlessHostWindow`] is asked for a frame, from any thread: on the owner
-/// its handler's `frame_requested` runs now; from another thread the request
-/// waits for the owner's next turn.
+/// How a [`HeadlessHostWindow`] is asked for a frame, from any thread: on the
+/// owner its handler's `frame_requested` runs now; from another thread the
+/// request waits for the owner's next turn.
 #[derive(Clone)]
 struct HeadlessRedraw {
-    delivery: Weak<WindowDelivery>,
+    window_id: WindowId,
+    owner_thread: thread::ThreadId,
     /// Set once the window closed: a request after it wakes no owner turn.
     retirement: crate::owner::window_delivery::Retirement,
     /// `None` for a window opened with no owner signal.
@@ -571,14 +582,15 @@ impl flui_platform::RedrawRequester for HeadlessRedraw {
         if self.retirement.is_retired() {
             return;
         }
-        if let Some(redraw) = &self.owner
-            && let Some(signal) = redraw.signal.upgrade()
-            && signal.owner() != thread::current().id()
-        {
-            (redraw.wake)();
+        if self.owner_thread != thread::current().id() {
+            if let Some(redraw) = &self.owner
+                && redraw.signal.strong_count() > 0
+            {
+                (redraw.wake)();
+            }
             return;
         }
-        if let Some(delivery) = self.delivery.upgrade() {
+        if let Some(delivery) = crate::owner::headless::delivery_on_owner(self.window_id) {
             delivery.dispatch_request_frame();
         }
     }
@@ -983,7 +995,7 @@ fn sample_of<'a>(
 struct SnapshotSource {
     cell: Arc<WindowStateCell>,
     model: Rc<RefCell<HeadlessHostWindowState>>,
-    delivery: Weak<WindowDelivery>,
+    delivery: RcWeak<WindowDelivery>,
 }
 
 impl SnapshotSource {
@@ -1002,7 +1014,7 @@ impl HeadlessHostWindow {
         id: WindowId,
         options: WindowOptions,
         platform_state: std::rc::Weak<std::cell::RefCell<HeadlessState>>,
-        windows: Weak<HeadlessWindows>,
+        windows: RcWeak<HeadlessWindows>,
         host: HeadlessWindowSetup,
         delivery: WindowDelivery,
     ) -> Self {
@@ -1063,14 +1075,14 @@ impl HeadlessHostWindow {
         }
         let window_state = Arc::new(WindowStateCell::open(sample_window_state(&model, false)));
         let state = Rc::new(RefCell::new(model));
-        let delivery = Arc::new(delivery);
+        let delivery = Rc::new(delivery);
+        crate::owner::headless::register_window_delivery(id, &delivery);
         let source = Rc::new(SnapshotSource {
             cell: Arc::clone(&window_state),
             model: Rc::clone(&state),
-            delivery: Arc::downgrade(&delivery),
+            delivery: Rc::downgrade(&delivery),
         });
         delivery.publish_through_owner(&source, SnapshotSource::read);
-        let redraw_delivery = Arc::downgrade(&delivery);
         let redraw_retirement = delivery.retirement();
         let reports = delivery.presentation_reports();
         let window = Self {
@@ -1088,7 +1100,8 @@ impl HeadlessHostWindow {
             drag: None,
             held: Arc::default(),
             redraw: HeadlessRedraw {
-                delivery: redraw_delivery,
+                window_id: id,
+                owner_thread: thread::current().id(),
                 retirement: redraw_retirement,
                 owner: None,
             },
@@ -1547,16 +1560,9 @@ impl HeadlessHostWindow {
     /// answered `false` at once and asked behind it; the window then closes
     /// if the handler grants it.
     pub fn simulate_close(&self) -> bool {
-        // The window is the owner thread's; the queued close carries it in an
-        // owner slot, as a native host's carries its window.
-        let later = crate::owner::slot::OwnerSlot::new();
-        if later.replace(self.clone()).is_err() {
-            tracing::error!("a queued close could not keep its window: owner slots are exhausted");
-        }
+        let later = self.clone();
         let should = self.delivery.dispatch_close_request(move || {
-            if let Some(window) = later.take() {
-                window.complete_close();
-            }
+            later.complete_close();
         }) == flui_platform::CloseDecision::Close;
         if should {
             self.complete_close();
@@ -1751,18 +1757,18 @@ impl PlatformWindow for HeadlessHostWindow {
         Ok(())
     }
 
-    fn text_input(&self) -> Option<Arc<dyn PlatformTextInput>> {
+    fn text_input(&self) -> Option<Rc<dyn PlatformTextInput>> {
         self.facets
             .text
             .window_text_input()
             .and_then(WindowTextInput::ime)
     }
 
-    fn haptics(&self) -> Option<Arc<dyn PlatformHaptics>> {
-        Some(Arc::clone(&self.facets.haptics))
+    fn haptics(&self) -> Option<Rc<dyn PlatformHaptics>> {
+        Some(Rc::clone(&self.facets.haptics))
     }
 
-    fn drag_source(&self) -> Option<Arc<dyn flui_platform::transfer::drag::PlatformDragSource>> {
+    fn drag_source(&self) -> Option<Rc<dyn flui_platform::transfer::drag::PlatformDragSource>> {
         self.drag.clone()
     }
 
@@ -1812,8 +1818,8 @@ impl PlatformWindow for HeadlessHostWindow {
             .unwrap_or(WindowAt::Outside)
     }
 
-    fn system_chrome(&self) -> Option<Arc<dyn flui_platform::PlatformSystemChrome>> {
-        Some(Arc::clone(&self.facets.chrome))
+    fn system_chrome(&self) -> Option<Rc<dyn flui_platform::PlatformSystemChrome>> {
+        Some(Rc::clone(&self.facets.chrome))
     }
 
     // ==================== Control Methods ====================
@@ -1842,8 +1848,8 @@ impl HostWindow for HeadlessHostWindow {
         flui_platform::OccludedSurface::Discarded
     }
 
-    fn accessibility(&self) -> Option<Arc<dyn flui_semantics::platform::PlatformAccessibility>> {
-        Some(Arc::clone(&self.facets.accessibility) as _)
+    fn accessibility(&self) -> Option<Rc<dyn flui_semantics::platform::PlatformAccessibility>> {
+        Some(Rc::clone(&self.facets.accessibility) as _)
     }
 
     fn capture_text_sizing(
@@ -1875,34 +1881,34 @@ impl HostWindow for HeadlessHostWindow {
 /// [`PlatformWindow::system_chrome`], in delivery order.
 #[derive(Default)]
 pub struct HeadlessSystemChrome {
-    styles: Mutex<Vec<flui_platform::SystemUiOverlayStyle>>,
+    styles: RefCell<Vec<flui_platform::SystemUiOverlayStyle>>,
 }
 
 impl HeadlessSystemChrome {
     /// Every delivered overlay style, in delivery order.
     #[must_use]
     pub fn styles(&self) -> Vec<flui_platform::SystemUiOverlayStyle> {
-        self.styles.lock().clone()
+        self.styles.borrow().clone()
     }
 }
 
 impl std::fmt::Debug for HeadlessSystemChrome {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("HeadlessSystemChrome")
-            .field("styles", &*self.styles.lock())
+            .field("styles", &*self.styles.borrow())
             .finish()
     }
 }
 
 impl flui_platform::PlatformSystemChrome for HeadlessSystemChrome {
     fn set_overlay_style(&self, style: flui_platform::SystemUiOverlayStyle) {
-        self.styles.lock().push(style);
+        self.styles.borrow_mut().push(style);
     }
 }
 
 /// Each headless window records its own overlay styles.
 impl host::Chrome<()> for HeadlessSystemChrome {
-    fn for_window((): &()) -> Arc<dyn flui_platform::PlatformSystemChrome> {
-        Arc::new(Self::default())
+    fn for_window((): &()) -> Rc<dyn flui_platform::PlatformSystemChrome> {
+        Rc::new(Self::default())
     }
 }

@@ -5,7 +5,6 @@
 use flui_runtime::owner_turn::CloseRequestRouter;
 
 use std::rc::Rc;
-use std::sync::Arc;
 
 use std::time::Duration;
 
@@ -177,11 +176,11 @@ impl HeadlessHost {
         let platform = window.platform;
         let close_handler = window.close_request_handler.take();
         let window = Rc::new(window);
-        let accessibility = Arc::new(HeadlessAccessibility::default());
+        let accessibility = Rc::new(HeadlessAccessibility::default());
         let presentation = self.ui_runtime().assemble_presentation(
             PresentationWindow::new(
                 Rc::clone(&window) as Rc<dyn PlatformWindow>,
-                Some(Arc::clone(&accessibility) as Arc<dyn PlatformAccessibility>),
+                Some(Rc::clone(&accessibility) as Rc<dyn PlatformAccessibility>),
             )
             .with_text_store_host(
                 text_store_host
@@ -518,7 +517,7 @@ impl HeadlessHost {
     pub fn published_a11y_tree(&self, window: HeadlessWindowId) -> Option<A11yTree> {
         self.accessibility_of(window)
             .published
-            .lock()
+            .borrow()
             .clone()
             .map(A11yTree::new)
     }

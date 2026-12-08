@@ -75,8 +75,8 @@ impl<C: ClassHooks> WindowsHost for QuietHost<C> {
         Ok(Rc::new(NoPreferences))
     }
 
-    fn notices(_: &Arc<AppDelivery>) -> Arc<dyn NoticeChannel> {
-        Arc::new(NoNotices)
+    fn notices(_: &Rc<AppDelivery>) -> Rc<dyn NoticeChannel> {
+        Rc::new(NoNotices)
     }
 
     fn lifecycle(_: &OwnerSeeds<'_>) -> Rc<dyn OwnerLifecycle> {
@@ -91,8 +91,8 @@ impl<C: ClassHooks> WindowsHost for QuietHost<C> {
         Arc::new(NoDisplays)
     }
 
-    fn drag() -> Arc<dyn HostDrag> {
-        Arc::new(NoDrag)
+    fn drag() -> Rc<dyn HostDrag> {
+        Rc::new(NoDrag)
     }
 }
 
@@ -273,12 +273,12 @@ impl PlatformDragSource for NoDrag {
 }
 
 impl HostDrag for NoDrag {
-    fn drag_source(self: Arc<Self>, _window: WindowRef) -> Arc<dyn PlatformDragSource> {
+    fn drag_source(self: Rc<Self>, _window: WindowRef) -> Rc<dyn PlatformDragSource> {
         self
     }
 
     fn register_target(
-        self: Arc<Self>,
+        self: Rc<Self>,
         _window: &CreatedWindow,
     ) -> Option<Box<dyn super::DropTarget>> {
         None
@@ -312,18 +312,18 @@ pub(crate) fn created_window() -> CreatedWindow {
         identity: super::WindowIdentity::mint_from(super::WindowIdentity::source()),
         client_size: (0, 0),
         scale: super::WindowScale::unscaled(),
-        delivery: Arc::new(crate::owner::window_delivery::WindowDelivery::new(
+        delivery: Rc::new(crate::owner::window_delivery::WindowDelivery::new(
             flui_testing::window_handler::RecordingWindowHandler::new(),
             flui_platform::input::capabilities::InputCapabilities::UNAVAILABLE,
         )),
         app_hooks: Rc::new(std::cell::RefCell::new(super::AppHooks::new(
-            Arc::new(AppDelivery::new()),
+            Rc::new(AppDelivery::new()),
             std::sync::Weak::new(),
         ))),
         preferences: Rc::new(NoPreferences),
         hooks: Rc::new([]),
         apartment: super::com_apartment::ComApartment::enter()
             .expect("the test thread enters its COM apartment"),
-        drag: Arc::new(NoDrag),
+        drag: Rc::new(NoDrag),
     }
 }

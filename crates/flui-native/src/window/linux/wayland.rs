@@ -104,7 +104,6 @@ mod toplevel {
     use std::sync::{Arc, Weak};
 
     use flui_foundation::geometry::{DevicePixelRatio, Size};
-    use flui_platform::capability::{PortalParent, Resolver};
     use flui_platform::input::capabilities::InputCapabilities;
     use flui_platform::{
         AdmittedCommand, ApplyError, CloseDecision, Cursor, CursorError, CursorGrab,
@@ -113,6 +112,7 @@ mod toplevel {
         WindowHandler, WindowId, WindowInteraction, WindowLevel, WindowMode, WindowOptions,
         WindowState,
     };
+    use flui_platform::{PortalParent, PortalParentAnswer};
     use flui_semantics::platform::PlatformAccessibility;
     use parking_lot::Mutex;
     use raw_window_handle::{
@@ -510,7 +510,7 @@ mod toplevel {
     pub struct WaylandWindow {
         id: WindowId,
         record: Arc<ToplevelRecord>,
-        delivery: Arc<WindowDelivery>,
+        delivery: Rc<WindowDelivery>,
         state: Arc<WindowStateCell>,
         facets: WindowFacets,
         surface: Arc<SurfaceHandle>,
@@ -553,9 +553,9 @@ mod toplevel {
         last_input: LastInput,
         live: LiveOutputs,
         /// The seats' input, which the window joined as it opened.
-        input: Arc<dyn WaylandInput>,
+        input: Rc<dyn WaylandInput>,
         /// Drag and drop, which the window joined as it opened.
-        drag: Arc<dyn WaylandDrag>,
+        drag: Rc<dyn WaylandDrag>,
         applied: RefCell<Applied>,
         closed: Cell<bool>,
         /// Whether the accessibility bridge was last told the window is the
@@ -614,7 +614,7 @@ mod toplevel {
             let scale = buffer_scale(
                 self.viewported,
                 ScaleTold {
-                    fractional: applied.told.fractional_scale.ratio(),
+                    fractional: applied.told.fractional_scale.fractional(),
                     preferred: applied.told.preferred_scale.ratio(),
                     outputs,
                 },
@@ -732,6 +732,7 @@ mod toplevel {
                 portal,
                 table,
                 signal,
+                turn,
                 waker,
                 notices,
                 frames,
@@ -853,7 +854,7 @@ mod toplevel {
             let window = Rc::new(Self {
                 id,
                 facets: windows.positions.for_window(&SurfaceRef(())),
-                delivery: Arc::new(WindowDelivery::counting_frames(
+                delivery: Rc::new(WindowDelivery::counting_frames(
                     handler,
                     InputCapabilities::UNAVAILABLE,
                     frames,
@@ -904,17 +905,17 @@ mod toplevel {
             window.drag.attach(DragWindow {
                 id,
                 surface: window.surface.0.clone(),
-                delivery: Arc::clone(&window.delivery),
+                delivery: Rc::clone(&window.delivery),
             });
             window.input.attach(SeatWindow {
                 id,
                 surface: window.surface.0.clone(),
-                delivery: Arc::clone(&window.delivery),
+                delivery: Rc::clone(&window.delivery),
                 scale: Arc::new(move || {
                     state.upgrade().map_or(1.0, |state| state.published_scale())
                 }),
                 frame: Rc::clone(&window.frame_record) as _,
-                text: Arc::clone(&window.facets.text).seat_text(),
+                text: Rc::clone(&window.facets.text).seat_text(),
             });
             // From here a failure retires the window like any other close.
             if let Err(error) = owner.roundtrip() {
@@ -929,7 +930,7 @@ mod toplevel {
             window
                 .delivery
                 .publish_through_owner(&window, WaylandWindow::read_state);
-            window.delivery.resume_through_signal(&signal);
+            window.delivery.resume_through_signal(&signal, &turn);
             match owner.register(id, Rc::clone(&window) as Rc<dyn LoopWindow>) {
                 // The launcher's token activates the first window held once
                 // it is shown; a window that failed to open leaves it.
@@ -1999,27 +2000,25 @@ mod toplevel {
             Ok(())
         }
 
-        fn text_input(&self) -> Option<Arc<dyn PlatformTextInput>> {
+        fn text_input(&self) -> Option<Rc<dyn PlatformTextInput>> {
             self.facets
                 .text
                 .window_text_input()
                 .and_then(WindowTextInput::ime)
         }
 
-        fn haptics(&self) -> Option<Arc<dyn flui_platform::haptics::PlatformHaptics>> {
-            Some(Arc::clone(&self.facets.haptics))
+        fn haptics(&self) -> Option<Rc<dyn flui_platform::haptics::PlatformHaptics>> {
+            Some(Rc::clone(&self.facets.haptics))
         }
 
-        fn system_chrome(&self) -> Option<Arc<dyn flui_platform::PlatformSystemChrome>> {
-            Some(Arc::clone(&self.facets.chrome))
+        fn system_chrome(&self) -> Option<Rc<dyn flui_platform::PlatformSystemChrome>> {
+            Some(Rc::clone(&self.facets.chrome))
         }
 
         /// Sessions start from the window under the pointer grab it holds
         /// (`wl_data_source`).
-        fn drag_source(
-            &self,
-        ) -> Option<Arc<dyn flui_platform::transfer::drag::PlatformDragSource>> {
-            Some(Arc::clone(&self.drag).source(self.id))
+        fn drag_source(&self) -> Option<Rc<dyn flui_platform::transfer::drag::PlatformDragSource>> {
+            Some(Rc::clone(&self.drag).source(self.id))
         }
 
         /// A new export of the window for this one request (`xdg-foreign`):
@@ -2027,7 +2026,7 @@ mod toplevel {
         /// `wayland:<handle>`, and holds the export, which its drop releases,
         /// so the handle names the window only while the request lasts. A
         /// compositor with no exporter, or a closed window, answers no window.
-        fn portal_parent(&self, answer: Resolver<PortalParent>) {
+        fn portal_parent(&self, answer: PortalParentAnswer) {
             match &self.exporter {
                 Some(exporter) if !self.closed.get() => {
                     let pending = Arc::new(PendingExport {
@@ -2041,8 +2040,7 @@ mod toplevel {
                     let _ = exporter.export_toplevel(&self.surface.0, &self.queue, pending);
                 }
                 _ => {
-                    // The owner retiring first leaves nothing waiting.
-                    let _ = answer.resolve(PortalParent::none());
+                    answer.answer(PortalParent::none());
                 }
             }
         }
@@ -2051,7 +2049,7 @@ mod toplevel {
     /// One export a portal request waits for: who hears the handle, the
     /// connection its release is sent on, and the window's exports it joins.
     pub(crate) struct PendingExport {
-        answer: Mutex<Option<Resolver<PortalParent>>>,
+        answer: Mutex<Option<PortalParentAnswer>>,
         connection: Connection,
         exports: Arc<Mutex<Exports>>,
     }
@@ -2120,8 +2118,8 @@ mod toplevel {
             flui_platform::OccludedSurface::Discarded
         }
 
-        fn accessibility(&self) -> Option<Arc<dyn PlatformAccessibility>> {
-            Some(Arc::clone(&self.facets.accessibility) as _)
+        fn accessibility(&self) -> Option<Rc<dyn PlatformAccessibility>> {
+            Some(Rc::clone(&self.facets.accessibility) as _)
         }
 
         fn capture_text_sizing(
@@ -2262,7 +2260,7 @@ mod toplevel {
 
         fn open(
             owner: &WaylandLoop,
-            shared: &Arc<WaylandWindows>,
+            shared: &Rc<WaylandWindows>,
             options: WindowOptions,
             handler: Rc<dyn WindowHandler>,
         ) -> Result<Rc<dyn HostWindow>, OpenWindowError> {
@@ -2612,7 +2610,7 @@ mod toplevel {
                 exported: Mutex::new(Some(exported.clone())),
                 connection: pending.connection.clone(),
             });
-            // Taken out before it is answered: resolving runs no code of the
+            // Taken out before it is answered: answering runs no code of the
             // request's, but the lock is still released first.
             let answer = pending.answer.lock().take();
             let window_open = {
@@ -2626,13 +2624,13 @@ mod toplevel {
             match answer {
                 Some(answer) if window_open => {
                     let held = HeldExport(cell);
-                    let _ = answer.resolve(PortalParent::wayland(&handle, held));
+                    answer.answer(PortalParent::wayland(&handle, held));
                 }
                 // The window closed before the compositor named the export:
                 // it names nothing.
                 Some(answer) => {
                     cell.release();
-                    let _ = answer.resolve(PortalParent::none());
+                    answer.answer(PortalParent::none());
                 }
                 // The protocol sends one handle; a second has no request.
                 None => cell.release(),

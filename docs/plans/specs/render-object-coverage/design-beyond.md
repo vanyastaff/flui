@@ -222,24 +222,19 @@ single commit of a lazy sliver's shown answer, which W20 and W25 both join
 
 ## W21. Tracks and a grid
 
-- **What exists.** `RenderTable` (`layout/table.rs`) sizes columns with `compute_column_widths`
-  and `grow_and_shrink_column_widths` from `TableColumnWidth`: fixed, flex, intrinsic with an
-  optional flex, fraction of the available width, and the maximum and minimum of two. It has no
-  spans and no placement.
-- **The track module** *(proposed, `layout/tracks.rs`)*:
-  - `TrackSize` is `TableColumnWidth` under the name its field uses, with the same six
-    variants and the same `serde` derive. `TableColumnWidth` is deleted; the migration is the
-    rename, and every user moves in the same change: `RenderTable`, `Table` and their tests;
-    the re-exports in `crates/flui-objects/src/lib.rs`, `crates/flui-widgets/src/lib.rs` and
-    `crates/flui-sdk/src/lib.rs` (`flui_sdk::rendering::objects`), with the two lines of
-    `crates/flui-sdk/tests/surface.rs` that pin the old name; and
-    `packages/flui-material/src/data_table.rs` with its tests, whose public
-    `column_width(TableColumnWidth)` becomes `column_width(TrackSize)`. The facade's surface
-    changes by one name, which the changelog fragment states with its replacement.
-  - `resolve(tracks, available, gap, query) -> RenderResult<Vec<f64>>` is the table's width
-    algorithm moved (`extent_for_spec`, `compute_column_widths`,
-    `grow_and_shrink_column_widths`): it is already generic over one closure that answers a
-    child's intrinsic size. `RenderTable`'s rows are the proof that nothing changed.
+- **What exists.** `RenderTable` (`layout/table.rs`) sizes columns with `tracks::resolve` from
+  `TrackSize`: fixed, flex, intrinsic with an optional flex, fraction of the available width,
+  and the maximum and minimum of two. It has no spans and no placement.
+- **The track module** (`layout/tracks.rs`, built):
+  - `TrackSize` has the six variants and the `serde` derive, under the name CSS Grid gives a
+    track's size. It is the one track type: `RenderTable`, `Table` and flui-material's
+    `DataColumn::column_width` take it.
+  - `resolve(tracks, min_extent, max_extent, query) -> RenderResult<Vec<f64>>` is the table's
+    width algorithm moved, and `intrinsic_extent(tracks, kind, query)` the sum its intrinsic
+    widths take. `query(track, kind)` answers the largest intrinsic extent of a track's
+    content, which the table computes over the column's cells. The gap between tracks joins
+    `resolve` with the grid, whose rows pin it; the table has none. `RenderTable`'s rows are
+    the proof that nothing changed.
   - `minmax(min, 1fr)` of CSS is `TrackSize::max(min, TrackSize::Flex(1.0))` as the table
     already evaluates the combinator: the width is the larger of the two and the flex is
     carried over.

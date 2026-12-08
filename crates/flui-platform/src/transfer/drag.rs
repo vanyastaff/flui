@@ -505,7 +505,7 @@ impl fmt::Debug for OsDragParts {
 /// a window whose backend has none answers `None`, and
 /// [`InputCapabilities::outgoing_drag`](crate::input::capabilities::InputCapabilities::outgoing_drag)
 /// says `Unavailable` for it.
-pub trait PlatformDragSource: Send + Sync {
+pub trait PlatformDragSource {
     /// When this backend can start a session.
     fn start_timing(&self) -> OsDragStart;
 

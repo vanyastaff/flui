@@ -9,7 +9,7 @@
 //! the seat's device starts the drag; the compositor then moves it, shows no
 //! icon and ends it on Escape.
 //!
-//! The source's events reach [`Sources`] through its dispatch, which records
+//! The source's events reach its `Dispatch<WlDataSource, SourceData>`, which records
 //! them, and [`SeatDrag::deliver`](super::WaylandDrag::deliver) handles them on the loop's turn,
 //! with no cell borrowed:
 //!
@@ -29,8 +29,8 @@
 //! source nothing, while a drag it takes leaves the window before the
 //! release.
 
-use std::collections::VecDeque;
 use std::os::fd::OwnedFd;
+use std::rc::Rc;
 use std::sync::Weak;
 
 use flui_platform::transfer::data::{RepresentationIndex, TransferActions};
@@ -56,7 +56,7 @@ use crate::transfer::linux::wayland::pipe;
 pub(super) const MAX_WRITERS: usize = 4;
 
 /// The session a window started, on the owner thread.
-struct Session {
+pub(super) struct Session {
     source: WlDataSource,
     window: WindowId,
     /// Each type name offered and the representation it serves.
@@ -71,19 +71,12 @@ struct Session {
 }
 
 /// What a source's dispatch recorded, handled on the loop's turn.
-enum SourceWire {
+pub(super) enum SourceWire {
     Send { mime: String, fd: OwnedFd },
     Action(DndAction),
     Dropped,
     Finished,
     Cancelled,
-}
-
-/// The sessions' state, on the owner thread.
-#[derive(Default)]
-pub(super) struct Sources {
-    session: Option<Session>,
-    wires: VecDeque<(WlDataSource, SourceWire)>,
 }
 
 /// A source's user data.
@@ -96,12 +89,7 @@ impl SeatDrag {
     /// closed, holds no pointer grab, or a session runs already.
     fn start_session(&self, window: WindowId, request: OsDragRequest) -> Result<(), DragError> {
         let refused = || DragError::from(Unsupported::new(UnsupportedReason::Unavailable));
-        let busy = self
-            .shared
-            .sources
-            .with(|sources| sources.session.is_some())
-            .ok_or_else(refused)?;
-        if busy {
+        if self.session.borrow().is_some() {
             return Err(refused());
         }
         let surface = {
@@ -109,8 +97,8 @@ impl SeatDrag {
             state
                 .windows
                 .iter()
-                .find(|held| held.id == window)
-                .map(|held| held.surface.clone())
+                .find(|(held, _)| *held == window)
+                .map(|(_, surface)| surface.clone())
         }
         .ok_or_else(refused)?;
         let grab = self
@@ -166,34 +154,29 @@ impl SeatDrag {
             grab: (grab.seat.clone(), grab.serial),
         };
         self.shared.last_input.watch(grab.seat.clone(), grab.serial);
-        self.shared
-            .sources
-            .with(|sources| sources.session = Some(session));
+        *self.session.borrow_mut() = Some(session);
         Ok(())
     }
 
     /// Handle what the sources' dispatch recorded.
     pub(super) fn deliver_sources(&self) {
-        while let Some((source, wire)) = self
-            .shared
-            .sources
-            .with(|sources| sources.wires.pop_front())
-            .flatten()
-        {
+        loop {
+            let next = self.shared.source_wires.lock().pop_front();
+            let Some((source, wire)) = next else {
+                break;
+            };
             self.source_wire(&source, wire);
         }
         // A release reached the window under the grab the session started
         // under, so the compositor took no drag from it, or the grab's seat
         // went: the compositor says nothing of a drag in either case.
-        let ignored = self
-            .shared
-            .sources
-            .with(|sources| {
-                let (seat, serial) = &sources.session.as_ref()?.grab;
-                Some(self.shared.last_input.watched_ended(seat, *serial))
+        let ignored = {
+            let session = self.session.borrow();
+            session.as_ref().is_some_and(|session| {
+                let (seat, serial) = &session.grab;
+                self.shared.last_input.watched_ended(seat, *serial)
             })
-            .flatten()
-            .unwrap_or(false);
+        };
         if ignored {
             self.end_session(OsDragEnd::Cancelled);
         }
@@ -201,15 +184,10 @@ impl SeatDrag {
 
     fn source_wire(&self, source: &WlDataSource, wire: SourceWire) {
         let current = self
-            .shared
-            .sources
-            .with(|sources| {
-                sources
-                    .session
-                    .as_ref()
-                    .is_some_and(|session| session.source == *source)
-            })
-            .unwrap_or(false);
+            .session
+            .borrow()
+            .as_ref()
+            .is_some_and(|session| session.source == *source);
         if !current {
             // A source a session no longer holds was destroyed with it; a
             // pipe it was asked to fill closes unwritten.
@@ -218,20 +196,17 @@ impl SeatDrag {
         match wire {
             SourceWire::Send { mime, fd } => self.serve(&mime, fd),
             SourceWire::Action(action) => {
-                self.shared.sources.with(|sources| {
-                    if let Some(session) = sources.session.as_mut() {
-                        session.action = transfer_actions(action);
-                    }
-                });
+                if let Some(session) = self.session.borrow_mut().as_mut() {
+                    session.action = transfer_actions(action);
+                }
             }
             SourceWire::Dropped => {}
             SourceWire::Finished => {
                 let action = self
-                    .shared
-                    .sources
-                    .with(|sources| sources.session.as_ref().map(|session| session.action))
-                    .flatten()
-                    .unwrap_or_else(TransferActions::empty);
+                    .session
+                    .borrow()
+                    .as_ref()
+                    .map_or_else(TransferActions::empty, |session| session.action);
                 let outcome = if action.is_empty() {
                     OsDragEnd::Cancelled
                 } else {
@@ -253,15 +228,12 @@ impl SeatDrag {
             tracing::debug!("a drag's write past {MAX_WRITERS} at once was refused");
             return;
         };
-        let taken = self
-            .shared
-            .sources
-            .with(|sources| {
-                let session = sources.session.as_mut()?;
-                let (_, index) = session.types.iter().find(|(name, _)| name == mime)?;
-                Some((*index, session.provider.take()?))
-            })
-            .flatten();
+        let taken = (|| {
+            let mut session = self.session.borrow_mut();
+            let session = session.as_mut()?;
+            let (_, index) = session.types.iter().find(|(name, _)| name == mime)?;
+            Some((*index, session.provider.take()?))
+        })();
         // A type the source did not offer is answered with nothing: dropping
         // the descriptor ends the reader's read.
         let Some((index, mut provider)) = taken else {
@@ -270,17 +242,13 @@ impl SeatDrag {
         let mut served = None;
         contain_owner_callback(|| served = Some(provider(index)));
         // The provider goes back to its session if that one still runs.
-        let provider = self
-            .shared
-            .sources
-            .with(|sources| match sources.session.as_mut() {
-                Some(session) if session.provider.is_none() => {
-                    session.provider = Some(provider);
-                    None
-                }
-                _ => Some(provider),
-            })
-            .flatten();
+        let provider = match self.session.borrow_mut().as_mut() {
+            Some(session) if session.provider.is_none() => {
+                session.provider = Some(provider);
+                None
+            }
+            _ => Some(provider),
+        };
         if let Some(provider) = provider {
             contain_owner_callback(|| drop(provider));
         }
@@ -306,12 +274,7 @@ impl SeatDrag {
     /// End the session with `outcome`: its source is destroyed, and its
     /// hook told, with no cell borrowed.
     pub(super) fn end_session(&self, outcome: OsDragEnd) {
-        let Some(mut session) = self
-            .shared
-            .sources
-            .with(|sources| sources.session.take())
-            .flatten()
-        else {
+        let Some(mut session) = self.session.borrow_mut().take() else {
             return;
         };
         session.source.destroy();
@@ -328,22 +291,24 @@ impl SeatDrag {
     /// The loop ends: a session still running ends cancelled, and what its
     /// source heard goes unread.
     pub(super) fn release_session(&self) {
-        self.shared.sources.with(|sources| sources.wires.clear());
+        self.shared.source_wires.lock().clear();
         self.end_session(OsDragEnd::Cancelled);
     }
 
     /// `window` closes: a session it started ends on the loop's turn.
     pub(super) fn window_closed(&self, window: WindowId) {
-        self.shared.sources.with(|sources| {
-            let source = sources
-                .session
-                .as_ref()
-                .filter(|session| session.window == window)
-                .map(|session| session.source.clone());
-            if let Some(source) = source {
-                sources.wires.push_back((source, SourceWire::Cancelled));
-            }
-        });
+        let source = self
+            .session
+            .borrow()
+            .as_ref()
+            .filter(|session| session.window == window)
+            .map(|session| session.source.clone());
+        if let Some(source) = source {
+            self.shared
+                .source_wires
+                .lock()
+                .push_back((source, SourceWire::Cancelled));
+        }
     }
 }
 
@@ -362,7 +327,7 @@ fn offered(allowed: TransferActions) -> DndAction {
 
 /// A window's drag source: its sessions run on the host's drag.
 pub(super) struct WindowDragSource {
-    pub(super) drag: std::sync::Arc<SeatDrag>,
+    pub(super) drag: Rc<SeatDrag>,
     pub(super) window: WindowId,
 }
 
@@ -409,9 +374,22 @@ impl Dispatch<WlDataSource, SourceData> for WaylandState {
             }
             return;
         };
-        shared
-            .sources
-            .with(|sources| sources.wires.push_back((source.clone(), wire)));
+        let overflowed = {
+            let mut wires = shared.source_wires.lock();
+            if matches!(wire, SourceWire::Send { .. })
+                && wires
+                    .iter()
+                    .filter(|(_, queued)| matches!(queued, SourceWire::Send { .. }))
+                    .count()
+                    >= MAX_WRITERS
+            {
+                Some(wire)
+            } else {
+                wires.push_back((source.clone(), wire));
+                None
+            }
+        };
+        drop(overflowed);
     }
 }
 

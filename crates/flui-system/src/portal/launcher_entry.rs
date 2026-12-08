@@ -11,8 +11,8 @@
 //! newest state each time it is free, so the dock ends on the last state set
 //! however a burst of changes and a slow connection interleave.
 
-use parking_lot::Mutex;
-use std::collections::HashMap;
+use super::Vardict;
+use flui_foundation::sync::CrossThreadMutex;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -30,7 +30,7 @@ const INTERFACE: &str = "com.canonical.Unity.LauncherEntry";
 /// that sends: the newest state not sent yet, and the wake for that task.
 #[derive(Default)]
 pub(crate) struct EntryFeed {
-    latest: Mutex<Option<EntryState>>,
+    latest: CrossThreadMutex<Option<EntryState>>,
     wake: zruntime::Event,
     /// Whether the sending task was started.
     sending: AtomicBool,
@@ -143,7 +143,7 @@ async fn send(bus: &Bus, feed: &EntryFeed, uri: &str, path: &str) {
 
 /// The signal's properties for `state`: every one, each time, so a dock that
 /// starts listening late learns the whole state from the next change.
-fn properties(state: EntryState) -> HashMap<&'static str, Variant<'static>> {
+fn properties(state: EntryState) -> Vardict<&'static str, Variant<'static>> {
     let progress = match state.progress {
         Progress::Done(fraction) => Some(fraction.get()),
         // The signal has no indeterminate progress.
@@ -152,7 +152,7 @@ fn properties(state: EntryState) -> HashMap<&'static str, Variant<'static>> {
     let count = state
         .count
         .map(|count| i64::try_from(count).unwrap_or(i64::MAX));
-    HashMap::from([
+    Vardict::from([
         ("progress", Variant::from(progress.unwrap_or(0.0))),
         ("progress-visible", Variant::from(progress.is_some())),
         ("count", Variant::from(count.unwrap_or(0))),

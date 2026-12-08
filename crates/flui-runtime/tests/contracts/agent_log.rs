@@ -7,6 +7,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use flui_foundation::sync::CrossThreadMutex;
 use flui_protocol::events::{Event, EventFilter, EventKind};
 use flui_protocol::log::{LogEntryKind, LogJournal, LogParams};
 use flui_protocol::method::{self, SemanticsAct};
@@ -18,7 +19,6 @@ use flui_view::Signal;
 use flui_view::dev_agent::{AgentAnswer, AgentWindow, DevAgentHook};
 use flui_view::prelude::*;
 use flui_widgets::{Column, RawButton, Text};
-use parking_lot::Mutex;
 
 /// A button "Break" after which the view's build panics.
 #[derive(Clone, StatefulView)]
@@ -68,7 +68,7 @@ impl StatelessView for Breaking {
 }
 
 /// Keeps every window the host hands it, as a tool serving agents does.
-struct Windows(Arc<Mutex<Vec<AgentWindow>>>);
+struct Windows(Arc<CrossThreadMutex<Vec<AgentWindow>>>);
 
 impl DevAgentHook for Windows {
     fn attach(&mut self) -> bool {
@@ -81,9 +81,9 @@ impl DevAgentHook for Windows {
 }
 
 /// The answer the next frame's drain gives.
-#[expect(
+#[allow(
     clippy::result_large_err,
-    reason = "the error object is the answer under test"
+    reason = "the error object is the answer under test; the lint fires only where pointers are 64 bits wide"
 )]
 fn answer<T>(host: &mut HeadlessHost, mut answer: AgentAnswer<T>) -> Result<T, ErrorObject> {
     for _ in 0..10 {
@@ -125,7 +125,7 @@ fn log(
 
 /// The view shown in a host whose development agent holds its window.
 fn shown() -> (HeadlessHost, HeadlessDevAgent, AgentWindow) {
-    let windows = Arc::new(Mutex::new(Vec::new()));
+    let windows = Arc::new(CrossThreadMutex::new(Vec::new()));
     let mut agent = HeadlessDevAgent::attach(Windows(Arc::clone(&windows)));
     let mut host = HeadlessHost::new(HeadlessWindow::new(200, 200)).with_dev_agent(&mut agent);
     host.attach(&Faulty).expect("mount");

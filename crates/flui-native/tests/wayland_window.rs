@@ -16,9 +16,10 @@ use std::time::{Duration, Instant};
 
 use flui_foundation::geometry::{Size, WindowMetrics};
 use flui_native::testing::app::{self, AppCall};
+use flui_native::testing::portal::PortalParentRequest;
 use flui_native::testing::wayland::{
-    ClientFrameReport, MAX_BUFFER_SCALE, PortalParentRequest, bridge_focus, client_frame_report,
-    compositor_report, fullscreen_on, offers_activation, outputs, present, run_for, suspend,
+    ClientFrameReport, MAX_BUFFER_SCALE, bridge_focus, client_frame_report, compositor_report,
+    fullscreen_on, offers_activation, outputs, present, run_for, suspend,
 };
 use flui_native::{ExitAnswer, HostWindow, Platform as _, WaylandPlatform};
 use flui_platform::WindowFrame;
@@ -1616,7 +1617,7 @@ mod optional {
 
     /// The portal parent `fixture`'s window answers one request, once the
     /// compositor named the export.
-    fn portal_parent(fixture: &WaylandFixture) -> flui_platform::capability::PortalParent {
+    fn portal_parent(fixture: &WaylandFixture) -> flui_platform::PortalParent {
         let mut request = PortalParentRequest::ask(fixture.window.as_ref());
         let deadline = Instant::now() + Duration::from_secs(3);
         loop {

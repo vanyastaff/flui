@@ -67,7 +67,7 @@ enum LaterFailure {
 
 struct PanicsAtSubmit {
     failure: LaterFailure,
-    submit: parking_lot::Mutex<Option<u64>>,
+    submit: flui_foundation::sync::CrossThreadMutex<Option<u64>>,
     next: std::sync::atomic::AtomicU64,
 }
 
@@ -122,7 +122,7 @@ impl StatelessView for UnmountsReceiver {
 /// fails, and whose submit then fails too; returns the failure that left the frame.
 fn frame_failing_twice(later: LaterFailure) -> String {
     let unmount: UnmountCell = Rc::default();
-    let source = Arc::new(FeedbackFailsWhenArmed(AtomicBool::new(false)));
+    let source = Rc::new(FeedbackFailsWhenArmed(AtomicBool::new(false)));
     let ui_runtime = UiRuntime::try_new(
         test_window(),
         1.0,
@@ -132,7 +132,7 @@ fn frame_failing_twice(later: LaterFailure) -> String {
             &flui_painting::FontCollection::new(),
             flui_scheduler::ClockSource::Platform,
         )
-        .with_data_transfer(source.clone()),
+        .with_data_transfer(Rc::clone(&source) as Rc<dyn DragTransport>),
     )
     .expect("runtime");
     ui_runtime
@@ -156,11 +156,12 @@ fn frame_failing_twice(later: LaterFailure) -> String {
             DataTransferId::new_gen(0, Generation::FIRST),
             representations,
         );
+        let hit_target = target.clone();
         let mut hit = move |_position, _kind| {
             let mut result = HitTestResult::new();
             result.add(
                 HitTestEntry::new(flui_foundation::RenderId::new(1))
-                    .metadata(HitMetadata::new(target)),
+                    .metadata(HitMetadata::new(hit_target.clone())),
             );
             Some(result.path().to_vec())
         };
@@ -184,7 +185,7 @@ fn frame_failing_twice(later: LaterFailure) -> String {
     source.0.store(true, Ordering::SeqCst);
     let subscriber = PanicsAtSubmit {
         failure: later,
-        submit: parking_lot::Mutex::new(None),
+        submit: flui_foundation::sync::CrossThreadMutex::new(None),
         next: std::sync::atomic::AtomicU64::new(0),
     };
     let outcome = with_subscriber(subscriber, || {

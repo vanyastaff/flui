@@ -553,7 +553,7 @@ impl TransferCompleter {
 ///     let _ = transport.clipboard_offer();
 /// }
 /// ```
-pub trait DragTransport: Send + Sync {
+pub trait DragTransport {
     /// Stage 3: request one representation of a live offer. Returns
     /// immediately; delivery completes through the returned future. A
     /// backend whose data is already in memory returns

@@ -1,13 +1,14 @@
 # flui-assets
 
 The decoded-image cache of [FLUI](https://github.com/vanyastaff/flui). `flui-widgets` resolves
-`Image::asset` and `Image::network` through the one each UI runtime keeps
-(`ImageCacheCapability`); an application reaches it through those widgets.
+`Image::asset`, `Image::network`, `Image::memory` and `Image::file` through the one each UI
+runtime keeps (`ImageCacheCapability`); an application reaches it through those widgets.
 
 An `ImageCache` keeps completed images within a byte budget, shares one load among every
 request for the same source, reads an application's asset through the host's asset bundle on the
 IO lane of the caller's lanes and decodes it on their compute lane, and fetches network images
-with the host's HTTP client. It starts no runtime or thread of its own.
+with the host's HTTP client, reads a file with a size limit and keys bytes held in memory by their
+content. It starts no runtime or thread of its own.
 
 ```rust
 use std::sync::Arc;

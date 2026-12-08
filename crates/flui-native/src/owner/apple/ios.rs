@@ -106,7 +106,7 @@ pub(crate) trait IosHost: 'static {
     ) -> Box<dyn UIKitPreferences>;
 
     /// The channel the memory warning takes to the application.
-    fn notices(app: &Arc<AppDelivery>) -> Arc<dyn NoticeChannel>;
+    fn notices(app: &Rc<AppDelivery>) -> Rc<dyn NoticeChannel>;
 
     /// The touches of a window's view made now: the input's part of the
     /// view, which keeps the contacts it admitted.
@@ -338,15 +338,20 @@ pub(crate) trait SceneWindow: HostWindow {
 
 /// Makes the windows the scenes connect: the window feature's, handed to the
 /// loop by the host.
-pub(crate) trait SceneWindows: Send + Sync {
-    /// A new window `id`, which wakes the owner through `signal`, names its
-    /// screen through `displays`, hands its view's touches to `touches` and
-    /// delivers to `handler`.
+pub(crate) trait SceneWindows {
+    /// A new window `id`, which wakes the owner through `signal` over `turn`,
+    /// names its screen through `displays`, hands its view's touches to
+    /// `touches` and delivers to `handler`.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "each argument is a part the scene window shares with the loop, passed by its one caller"
+    )]
     fn create(
         &self,
         marker: MainThreadMarker,
         id: WindowId,
         signal: std::sync::Weak<OwnerSignal>,
+        turn: &Rc<OwnerTurnSlot>,
         displays: Arc<dyn HostDisplays>,
         touches: Box<dyn ViewTouches>,
         handler: SceneDelivery,
@@ -381,12 +386,12 @@ pub struct ViewRef {
     /// The owner the window wakes.
     pub(crate) signal: std::sync::Weak<OwnerSignal>,
     /// The window's system chrome.
-    pub(crate) chrome: Arc<dyn flui_platform::PlatformSystemChrome>,
+    pub(crate) chrome: Rc<dyn flui_platform::PlatformSystemChrome>,
     /// What the window's view forwards UIKit's accessibility container
     /// methods to, which the accessibility position fills.
     pub(crate) accessibility: crate::owner::accessibility_slot::AccessibilitySlot,
     /// The window's delivery, which the keyboard's edits are told to.
-    pub(crate) delivery: std::sync::Weak<crate::owner::window_delivery::WindowDelivery>,
+    pub(crate) delivery: std::rc::Weak<crate::owner::window_delivery::WindowDelivery>,
 }
 
 impl std::fmt::Debug for ViewRef {
@@ -462,9 +467,9 @@ struct SceneState {
 pub struct IOSLoop {
     /// What the loop delivers to the application's handler, which the
     /// bootstrap binds.
-    app: Arc<AppDelivery>,
+    app: Rc<AppDelivery>,
     /// Makes the window a scene session connects.
-    windows: Arc<dyn SceneWindows>,
+    windows: Rc<dyn SceneWindows>,
     running: Cell<bool>,
     scenes: NativeOwner<RefCell<SceneState>>,
     /// The system preference source the table made.
@@ -497,7 +502,7 @@ pub struct IOSLoop {
     /// notifications; main-thread owned like `preferences`.
     _screen_observer: NativeOwner<Watch>,
     /// Where the memory warning goes on its way to the host.
-    notices: Arc<dyn NoticeChannel>,
+    notices: Rc<dyn NoticeChannel>,
     /// Makes the touches of each window's view, as the table names them.
     view_touches: fn() -> Box<dyn ViewTouches>,
     /// The loop is the main thread's: it lives in the delegate's
@@ -523,7 +528,7 @@ impl IOSLoop {
     ///
     /// [`PlatformError::Init`] off the main thread.
     pub(crate) fn try_new<H: IosHost>(
-        windows: Arc<dyn SceneWindows>,
+        windows: Rc<dyn SceneWindows>,
     ) -> Result<Self, PlatformError> {
         if MainThreadMarker::new().is_none() {
             return Err(PlatformError::Init {
@@ -563,9 +568,9 @@ impl IOSLoop {
         }));
         let displays = H::displays(marker);
         let screen_observer = Arc::clone(&displays).observe(&signal);
-        let app = Arc::new(AppDelivery::new());
+        let app = Rc::new(AppDelivery::new());
         Ok(Self {
-            app: Arc::clone(&app),
+            app: Rc::clone(&app),
             windows,
             running: Cell::new(true),
             scenes: NativeOwner::new(
@@ -1110,7 +1115,8 @@ fn run_pending_bootstrap() -> bool {
     let hooks: Rc<dyn OwnerHooks> = Rc::new(DirectOwnerHooks::with_signal(
         Rc::clone(&owner_platform),
         Arc::clone(&platform.signal),
-        Rc::clone(&platform.turn),
+        &platform.turn,
+        Arc::new(|| {}),
     ));
     if !platform.signal.accepting() {
         crate::owner::panic_boundary::contain_owner_callback(|| drop(handler));
@@ -1120,7 +1126,6 @@ fn run_pending_bootstrap() -> bool {
     // The delivery holds the platform and the hooks weakly: the delegate's
     // state keeps them for the session, which `UIApplicationMain` never ends.
     platform.app.bind(handler, &owner_platform, &hooks);
-    platform.app.resume_through_signal(&platform.signal);
     DELEGATE_STATE.with(|state| state.borrow_mut().hooks = Some(Rc::clone(&hooks)));
     // The bootstrap's panic is caught here: UIKit's callback cannot unwind.
     let outcome = flui_foundation::panic::catch(|| {
@@ -1327,6 +1332,7 @@ impl IOSLoop {
                 marker,
                 id,
                 Arc::downgrade(&self.signal),
+                &self.turn,
                 Arc::clone(&self.displays),
                 (self.view_touches)(),
                 SceneDelivery {

@@ -329,14 +329,14 @@ fn zero_history_capacity_keeps_counters_without_frames() {
 }
 
 fn retained_rendering_spans_cannot_charge_a_later_frame() {
-    use parking_lot::Mutex;
+    use flui_sdk::foundation::sync::CrossThreadMutex;
     use std::sync::atomic::{AtomicBool, Ordering};
     use tracing::Subscriber;
     use tracing_subscriber::{Layer, layer::Context, registry::LookupSpan};
 
     struct Retain {
         armed: Arc<AtomicBool>,
-        spans: Arc<Mutex<Vec<tracing::Span>>>,
+        spans: Arc<CrossThreadMutex<Vec<tracing::Span>>>,
     }
     impl<S: Subscriber + for<'a> LookupSpan<'a>> Layer<S> for Retain {
         fn on_enter(&self, id: &tracing::span::Id, ctx: Context<'_, S>) {
@@ -352,7 +352,7 @@ fn retained_rendering_spans_cannot_charge_a_later_frame() {
     flui_testing::log_capture::disarm_interest_cache();
     let (capture, profiler) = profiled();
     let armed = Arc::new(AtomicBool::new(false));
-    let retained = Arc::new(Mutex::new(Vec::new()));
+    let retained = Arc::new(CrossThreadMutex::new(Vec::new()));
     let subscriber = tracing_subscriber::registry()
         .with(capture.layer())
         .with(Retain {
@@ -524,7 +524,7 @@ fn retained_sampling_spans_end_at_exit_and_do_not_charge_a_later_frame() {
 fn a_closed_sampling_span_cannot_charge_listener_work_in_the_same_frame() {
     use flui_sdk::animation::{Animation, AnimationController, Curve};
     use flui_sdk::foundation::Listenable;
-    use parking_lot::Mutex;
+    use flui_sdk::foundation::sync::CrossThreadMutex;
     use std::{
         cell::{Cell, RefCell},
         rc::Rc,
@@ -538,8 +538,8 @@ fn a_closed_sampling_span_cannot_charge_listener_work_in_the_same_frame() {
     struct Boundary {
         before: bool,
         armed: Arc<AtomicBool>,
-        started: Arc<Mutex<Option<(tracing::span::Id, Instant)>>>,
-        elapsed: Arc<Mutex<Duration>>,
+        started: Arc<CrossThreadMutex<Option<(tracing::span::Id, Instant)>>>,
+        elapsed: Arc<CrossThreadMutex<Duration>>,
     }
     impl<S: Subscriber + for<'a> LookupSpan<'a>> Layer<S> for Boundary {
         fn on_enter(&self, id: &tracing::span::Id, ctx: Context<'_, S>) {
@@ -585,8 +585,8 @@ fn a_closed_sampling_span_cannot_charge_listener_work_in_the_same_frame() {
     let boundary = Boundary {
         before: true,
         armed: Arc::new(AtomicBool::new(false)),
-        started: Arc::new(Mutex::new(None)),
-        elapsed: Arc::new(Mutex::new(Duration::ZERO)),
+        started: Arc::new(CrossThreadMutex::new(None)),
+        elapsed: Arc::new(CrossThreadMutex::new(Duration::ZERO)),
     };
     // Layer callbacks run from inner to outer. These independent clocks
     // enclose the producer's first enter/exit, including profiler callbacks.

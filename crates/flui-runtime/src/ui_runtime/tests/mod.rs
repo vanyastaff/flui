@@ -665,6 +665,20 @@ fn input_recording_matrix() {
                 input_recording::an_assistive_focus_move_is_recorded_for_a_hosted_presentation_only
                     as fn(),
             ),
+            (
+                "input_recording::a_parked_recording_read_gets_the_row_the_owner_records_next",
+                input_recording::a_parked_recording_read_gets_the_row_the_owner_records_next
+                    as fn(),
+            ),
+            (
+                "input_recording::a_parked_recording_read_sees_the_recording_end",
+                input_recording::a_parked_recording_read_sees_the_recording_end as fn(),
+            ),
+            (
+                "input_recording::a_recording_read_with_no_row_queued_returns_none_at_its_deadline",
+                input_recording::a_recording_read_with_no_row_queued_returns_none_at_its_deadline
+                    as fn(),
+            ),
         ],
     );
 }

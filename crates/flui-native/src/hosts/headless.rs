@@ -1,5 +1,6 @@
 //! The headless host: every position simulated in memory for tests.
 
+use std::rc::Rc;
 use std::sync::Arc;
 
 use crate::host::MemoryClipboard;
@@ -52,8 +53,8 @@ impl HeadlessHost for Headless {
         laid_out(vec![DisplaySpec::default()])
     }
 
-    fn notices(app: &Arc<AppDelivery>) -> Arc<dyn NoticeChannel> {
-        Arc::new(SystemNotices::new(Arc::clone(app)))
+    fn notices(app: &Rc<AppDelivery>) -> Rc<dyn NoticeChannel> {
+        Rc::new(SystemNotices::new(Rc::clone(app)))
     }
 
     fn devices() -> Box<dyn SimulatedDevices> {
@@ -67,7 +68,7 @@ impl HeadlessHost for Headless {
     fn drag_source(
         state: &HeadlessState,
         held: Arc<HeldPresses>,
-    ) -> Option<Arc<dyn flui_platform::transfer::drag::PlatformDragSource>> {
+    ) -> Option<Rc<dyn flui_platform::transfer::drag::PlatformDragSource>> {
         HeadlessDragSource::of(state, held)
     }
 }
@@ -81,7 +82,7 @@ impl HostPlatform<Headless> {
     #[must_use]
     pub fn new() -> Self {
         Self::from_parts(HeadlessWindows::new, |windows| {
-            HeadlessLoop::new::<Headless>(Arc::clone(windows) as _)
+            HeadlessLoop::new::<Headless>(Rc::clone(windows) as _)
         })
     }
 }

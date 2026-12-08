@@ -2,6 +2,7 @@
 //! reason wherever its vocabulary can say so, and hands a window a bridge
 //! that is never active and keeps nothing it is given.
 
+use std::rc::Rc;
 use std::sync::Arc;
 
 use flui_native::host::{Absent, Accessibility, Displays, Window, position};
@@ -12,7 +13,7 @@ use flui_platform::{UnsupportedReason, WindowOptions};
 fn an_absent_window_position_opens_no_window_on_this_platform() {
     let opened = <Absent<position::Window> as Window<()>>::open(
         &(),
-        &Arc::new(()),
+        &Rc::new(()),
         WindowOptions::default(),
         flui_testing::window_handler::RecordingWindowHandler::new(),
     );

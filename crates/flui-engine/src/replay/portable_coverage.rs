@@ -16,6 +16,7 @@ fn limit(resource: &'static str, requested: usize, limit: usize) -> Error {
     }
 }
 
+#[derive(Clone)]
 pub(crate) struct PortableCoveragePipeline {
     layout: wgpu::BindGroupLayout,
     pipeline: wgpu::RenderPipeline,
@@ -282,7 +283,7 @@ impl PortableCoveragePipeline {
                 crate::shaders::PORTABLE_COVERAGE,
             )),
         });
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let pipeline = gpu.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("Portable Coverage Composite"),
             layout: Some(&pipeline_layout),
             vertex: wgpu::VertexState {
@@ -308,7 +309,7 @@ impl PortableCoveragePipeline {
             depth_stencil: None,
             multisample: wgpu::MultisampleState::default(),
             multiview_mask: None,
-            cache: gpu.cache(),
+            cache: None,
         });
         Self {
             layout,

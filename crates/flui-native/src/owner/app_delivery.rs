@@ -1,17 +1,17 @@
 //! What the platform delivers to the application's handler (ADR-0254 §4).
 //!
-//! A loop keeps one [`AppDelivery`]. [`Platform::run`] binds the
-//! application's [`AppHandler`] to it on the owner thread, in an owner-thread
-//! slot, so the handler is reached, called and dropped only there; the loop's
-//! sources report to it from then on, and before then too.
+//! A loop keeps one owner-local [`AppDelivery`] (`!Send + !Sync`).
+//! [`Platform::run`] binds the application's [`AppHandler`] to it on the owner
+//! thread, so the handler is reached, called and dropped only there; the loop's
+//! sources report to it on the owner thread from then on, and before then too.
 //!
 //! What the platform *reports* (a quit, a reopen, what it opened, a host
 //! notice) goes through
-//! one causal FIFO. A report accepted while the handler cannot hear it yet —
-//! before [`AppHandler::ready`] has returned, while another method runs, or on
-//! another thread — waits in order and is delivered on the owner thread as
-//! soon as it can be: after the running method, or in an owner turn the
-//! delivery asks for. Nothing accepted is dropped for want of a handler. What
+//! one causal FIFO. A report accepted while the handler cannot hear it yet,
+//! before [`AppHandler::ready`] has returned or while another method runs,
+//! waits in order and is delivered on the owner thread right after `ready` or
+//! the running method returns. Nothing accepted is dropped for want of a
+//! handler. What
 //! the platform *asks* (a session end's answer, the exit policy, the wake
 //! deadline) cannot wait: it is asked at once, re-entrantly if a method is
 //! running, and the host answers it itself when no handler is bound; a report
@@ -31,19 +31,18 @@
 //!
 //! [`Platform::run`]: crate::Platform::run
 
+use std::cell::RefCell;
 use std::collections::VecDeque;
+use std::marker::PhantomData;
 use std::rc::{Rc, Weak as RcWeak};
-use std::sync::Arc;
 
 use flui_foundation::panic::FirstPanic;
 use flui_platform::{
     Launch, MAX_OPENED_ITEMS, Opened, SessionEndAnswer, SessionEndPhase, SystemNotice,
 };
-use parking_lot::Mutex;
+use static_assertions::assert_not_impl_any;
 
 use super::call_point::{Called, Failure, HandlerSlot, call, retire};
-use super::signal::{OwnerSignal, WindowWake};
-use super::slot::OwnerSlot;
 use super::{OwnerHooks, OwnerPlatform};
 use crate::error::BootstrapError;
 use crate::platform::{AppHandler, ExitAnswer, Platform, QuitAnswer};
@@ -124,8 +123,6 @@ impl<R> Asked<R> {
 enum Next {
     /// Deliver the queue now: this call set `delivering`.
     Drain,
-    /// Ask the owner for a turn: the report came from another thread.
-    OwnerTurn,
     /// Nothing: the run's `ready` or the delivery under way reaches it.
     Wait,
 }
@@ -160,13 +157,6 @@ impl Report {
     }
 }
 
-/// The handler of one run, and what mints the owner capability its methods
-/// borrow: the owner thread's, kept in its slot, so no other thread reaches
-/// the platform or the hooks.
-struct Binding {
-    owned: Arc<OwnerSlot<Owned>>,
-}
-
 /// What a run binds on the owner thread.
 #[derive(Clone)]
 struct Owned {
@@ -175,19 +165,9 @@ struct Owned {
     hooks: RcWeak<dyn OwnerHooks>,
 }
 
-impl Binding {
-    /// What the owner thread bound, read outside the delivery's lock: the
-    /// read first drops what slots dropped on other threads left with the
-    /// owner, whose destructors may report again.
-    fn owned(state: &Mutex<State>) -> Option<Owned> {
-        let owned = Arc::clone(&state.lock().binding.as_ref()?.owned);
-        owned.cloned()
-    }
-}
-
 #[derive(Default)]
 struct State {
-    binding: Option<Binding>,
+    binding: Option<Owned>,
     /// Accepted, in order, and not yet heard.
     pending: VecDeque<Report>,
     /// A method runs on the owner thread (`ready`, or a report being
@@ -213,31 +193,27 @@ impl State {
         self.delivering = false;
         std::mem::take(&mut self.release_after_delivery)
     }
-}
 
-impl State {
-    fn on_owner(&self) -> bool {
-        self.binding
-            .as_ref()
-            .is_some_and(|binding| binding.owned.is_owner_thread())
+    fn has_binding(&self) -> bool {
+        self.binding.is_some()
     }
 }
 
-/// What a loop delivers to the application's handler. See the module docs.
+/// What a loop delivers to the application's handler. Owner-local (`!Send + !Sync`).
 pub(crate) struct AppDelivery {
-    state: Mutex<State>,
-    /// Asks the owner for a turn that delivers what another thread reported
-    /// ([`Self::resume_through`]).
-    owner_turn: Mutex<Option<WindowWake>>,
+    state: RefCell<State>,
     /// The run's terminal failure (ADR-0258 §2): the exit policy's panic,
     /// parked so the host can carry out its default answer first. The loop
     /// resumes it once its run ended ([`Self::resume_after_run`]); a later
     /// one is contained.
-    terminal: Mutex<Option<Failure>>,
+    terminal: RefCell<Option<Failure>>,
     /// The native capture this delivery reports to, in builds that have one.
     #[cfg(all(debug_assertions, feature = "native-capture"))]
     journal: crate::journal::capture::Journal,
+    _owner_affine: PhantomData<*const ()>,
 }
+
+assert_not_impl_any!(AppDelivery: Send, Sync);
 
 /// Only the hosts whose run returns to a Rust frame ask the exit policy, so
 /// only they park: UIKit, the web page and the Android Activity never ask it,
@@ -245,6 +221,13 @@ pub(crate) struct AppDelivery {
 /// A run abandoned before its end (a bootstrap that failed) logs it here.
 impl Drop for AppDelivery {
     fn drop(&mut self) {
+        let state = self.state.get_mut();
+        let binding = state.binding.take();
+        let pending = std::mem::take(&mut state.pending);
+        retire(binding);
+        for report in pending {
+            retire(Some(report));
+        }
         if let Some(failure) = self.terminal.get_mut().take() {
             failure.contain("the application handler, at the run's end");
         }
@@ -262,7 +245,12 @@ impl HandlerSlot for Resident<'_> {
     type Handler = Rc<dyn AppHandler>;
 
     fn take(&self) -> Option<Self::Handler> {
-        Binding::owned(&self.0.state).map(|owned| owned.handler)
+        self.0
+            .state
+            .borrow()
+            .binding
+            .as_ref()
+            .map(|owned| Rc::clone(&owned.handler))
     }
 
     fn restore(&self, handler: Self::Handler) -> Option<Self::Handler> {
@@ -297,7 +285,7 @@ impl Drop for Walk<'_> {
         // A method unwound or the bootstrap failed: what is still queued is
         // not delivered from here, so a release that waited for this
         // delivery lets it go.
-        let release = self.0.state.lock().end_delivery();
+        let release = self.0.state.borrow_mut().end_delivery();
         if release {
             self.0.release();
         }
@@ -312,48 +300,38 @@ impl AppDelivery {
             journal: crate::journal::capture::Journal::open_stream(
                 flui_protocol::native_recording::Stream::App,
             ),
-            state: Mutex::default(),
-            owner_turn: Mutex::default(),
-            terminal: Mutex::default(),
+            state: RefCell::default(),
+            terminal: RefCell::default(),
+            _owner_affine: PhantomData,
         }
     }
 
-    /// Bind the run's `handler` on the calling thread, which becomes the one
-    /// it is called on, over the run's `platform` and owner `hooks`. Reports
-    /// accepted before, and from here until [`Self::ready`] is called, stay
-    /// queued for it; they are delivered once `ready` returns.
+    /// Bind the run's `handler` on the calling owner thread, over the run's
+    /// `platform` and owner `hooks`. Reports accepted before, and from here
+    /// until [`Self::ready`] is called, stay queued for it; they are delivered
+    /// once `ready` returns.
     pub(crate) fn bind(
         &self,
         handler: Rc<dyn AppHandler>,
         platform: &Rc<dyn Platform>,
         hooks: &Rc<dyn OwnerHooks>,
     ) {
-        let slot = OwnerSlot::new();
-        let refused = slot
-            .replace(Owned {
+        let previous = {
+            let mut state = self.state.borrow_mut();
+            state.delivering = true;
+            state.awaiting_ready = true;
+            state.policy_failed = false;
+            state.binding.replace(Owned {
                 handler,
                 platform: Rc::downgrade(platform),
                 hooks: Rc::downgrade(hooks),
             })
-            .err();
-        if refused.is_some() {
-            tracing::error!("the application handler could not be kept: owner slots are exhausted");
-        }
-        let previous = {
-            let mut state = self.state.lock();
-            state.delivering = true;
-            state.awaiting_ready = true;
-            state.policy_failed = false;
-            state.binding.replace(Binding {
-                owned: Arc::new(slot),
-            })
         };
         retire(previous);
-        retire(refused);
     }
 
     /// Release the run's handler: its loop ended. It is dropped here, outside
-    /// every lock; a report still queued has no handler left to hear it.
+    /// every borrow; a report still queued has no handler left to hear it.
     ///
     /// A loop that ends from inside a method (the handler quit the page, or
     /// a quit raised while it answers) has queued reports the running
@@ -361,8 +339,8 @@ impl AppDelivery {
     /// that delivery and happens when it ends.
     pub(crate) fn release(&self) {
         let (binding, unheard) = {
-            let mut state = self.state.lock();
-            if state.delivering && !state.awaiting_ready && state.on_owner() {
+            let mut state = self.state.borrow_mut();
+            if state.delivering && !state.awaiting_ready && state.has_binding() {
                 state.release_after_delivery = true;
                 return;
             }
@@ -378,13 +356,7 @@ impl AppDelivery {
                 "the run ended with reports its handler never heard"
             );
         }
-        if let Some(binding) = binding {
-            // The handler leaves its slot here and is dropped contained, never
-            // left in the owner thread's table, which would drop it, and its
-            // captures, when the thread exits.
-            retire(binding.owned.take());
-            drop(binding);
-        }
+        retire(binding);
     }
 
     /// Call [`AppHandler::ready`] with `owner`, then deliver what was
@@ -396,7 +368,7 @@ impl AppDelivery {
     /// What `ready` returned. The reports wait for a later delivery then.
     pub(crate) fn ready(&self, owner: OwnerPlatform) -> Result<(), BootstrapError> {
         let launch = {
-            let mut state = self.state.lock();
+            let mut state = self.state.borrow_mut();
             state.delivering = true;
             state.awaiting_ready = false;
             take_launch(&mut state.pending)
@@ -409,7 +381,10 @@ impl AppDelivery {
         let walk = Walk(self);
         let called = call(&Resident(self), |handler| handler.ready(owner));
         if let Some(left) = launch.take() {
-            self.state.lock().pending.push_front(Report::Opened(left));
+            self.state
+                .borrow_mut()
+                .pending
+                .push_front(Report::Opened(left));
         }
         match called {
             Called::Returned(result) => result?,
@@ -498,13 +473,13 @@ impl AppDelivery {
     /// Wayland, headless). A report delivered after the answer that panics
     /// takes a report's own path ([`Asked`]).
     pub(crate) fn exit_policy(&self) -> Asked<ExitAnswer> {
-        if self.state.lock().policy_failed {
+        if self.state.borrow().policy_failed {
             return Asked::answered(ExitAnswer::HostDecides);
         }
         let Asked { answer, after } = self.question(<dyn AppHandler>::exit_policy);
         let answer = match answer {
             Called::Panicked(failure) => {
-                self.state.lock().policy_failed = true;
+                self.state.borrow_mut().policy_failed = true;
                 self.park(failure);
                 Called::Returned(ExitAnswer::HostDecides)
             }
@@ -519,7 +494,7 @@ impl AppDelivery {
     /// kept); with neither, nothing happens.
     pub(crate) fn resume_after_run(&self, failure: FirstPanic) {
         let mut ordered = FirstPanic::new();
-        let parked = self.terminal.lock().take();
+        let parked = self.terminal.borrow_mut().take();
         if let Some(first) = parked {
             ordered.record(first.into_payload());
         }
@@ -537,7 +512,7 @@ impl AppDelivery {
     /// contained and logged, the first kept.
     fn park(&self, failure: Failure) {
         let refused = {
-            let mut terminal = self.terminal.lock();
+            let mut terminal = self.terminal.borrow_mut();
             if terminal.is_some() {
                 Some(failure)
             } else {
@@ -580,40 +555,23 @@ impl AppDelivery {
         self.question(<dyn AppHandler>::turn_deadline)
     }
 
-    /// Whether the run's handler is bound, on this thread.
+    /// Whether the run's handler is bound.
     #[cfg_attr(
         not(windows),
         expect(dead_code, reason = "only the Win32 loop arms a deadline it validates")
     )]
     pub(crate) fn is_bound_here(&self) -> bool {
-        self.state.lock().on_owner()
-    }
-
-    /// Ask for the owner turns that deliver what other threads report; `wake`
-    /// runs [`Self::deliver_queued`] on the owner thread.
-    pub(crate) fn resume_through(&self, wake: WindowWake) {
-        *self.owner_turn.lock() = Some(wake);
-    }
-
-    /// [`Self::resume_through`] an owner turn of `signal`, the loop's own
-    /// wake. The turn holds this delivery weakly, so a queued turn keeps
-    /// nothing alive.
-    pub(crate) fn resume_through_signal(self: &Arc<Self>, signal: &Arc<OwnerSignal>) {
-        let delivery = Arc::downgrade(self);
-        self.resume_through(OwnerSignal::window_wake(signal, move || {
-            if let Some(delivery) = delivery.upgrade() {
-                delivery.deliver_queued().or_resume(());
-            }
-        }));
+        self.state.borrow().has_binding()
     }
 
     /// Deliver, on the owner thread, what was reported while nothing could
     /// hear it; nothing when a delivery already runs there, which reaches it
     /// in order.
+    #[cfg(test)]
     pub(crate) fn deliver_queued(&self) -> Called<()> {
         {
-            let mut state = self.state.lock();
-            if !state.on_owner() || state.delivering || state.pending.is_empty() {
+            let mut state = self.state.borrow_mut();
+            if !state.has_binding() || state.delivering || state.pending.is_empty() {
                 return Called::Vacant;
             }
             state.delivering = true;
@@ -675,9 +633,9 @@ impl AppDelivery {
 
     /// Queue `report` and say what follows: `Err(None)` for a quit accepted
     /// before, `Err(Some(report))` for an opened report past
-    /// [`MAX_PENDING_OPENED`], handed back with the lock released.
+    /// [`MAX_PENDING_OPENED`], handed back with the borrow released.
     fn admit(&self, report: Report) -> Result<Next, Option<Report>> {
-        let mut state = self.state.lock();
+        let mut state = self.state.borrow_mut();
         if matches!(report, Report::Quit) {
             if state.quit_accepted {
                 return Err(None);
@@ -696,49 +654,23 @@ impl AppDelivery {
             return Err(Some(report));
         }
         state.pending.push_back(report);
-        if !state.on_owner() {
-            // Before the run binds a handler, the queue waits for its
-            // `ready`; on another thread, for an owner turn.
-            return Ok(if state.binding.is_some() {
-                Next::OwnerTurn
-            } else {
-                Next::Wait
-            });
-        }
-        if state.delivering {
+        if !state.has_binding() || state.delivering {
             return Ok(Next::Wait);
         }
         state.delivering = true;
         Ok(Next::Drain)
     }
 
-    /// Do what [`Self::admit`] said follows, with the lock released.
+    /// Do what [`Self::admit`] said follows, with the borrow released.
     fn proceed(&self, next: Next) -> Called<()> {
         match next {
             Next::Drain => self.drain(),
-            Next::OwnerTurn => {
-                self.ask_owner_turn();
-                Called::Vacant
-            }
             Next::Wait => Called::Vacant,
         }
     }
 
-    /// Ask the owner for a turn that delivers what another thread reported.
-    fn ask_owner_turn(&self) {
-        let wake = self.owner_turn.lock().clone();
-        if let Some(wake) = wake {
-            wake();
-        } else {
-            // Still queued: the owner's next report or turn delivers it.
-            tracing::warn!(
-                "an application report raised off the owner thread waits for the owner's next one"
-            );
-        }
-    }
-
     /// Deliver the queue in order, with `delivering` set by the caller, until
-    /// it is empty; the walk ends under the lock that finds it so.
+    /// it is empty; the walk ends under the borrow that finds it so.
     fn drain(&self) -> Called<()> {
         let walk = Walk(self);
         let mut first: Option<Failure> = None;
@@ -746,7 +678,7 @@ impl AppDelivery {
         let mut release = false;
         loop {
             let next = {
-                let mut state = self.state.lock();
+                let mut state = self.state.borrow_mut();
                 let next = state.pending.pop_front();
                 if next.is_none() {
                     release = state.end_delivery();
@@ -787,16 +719,16 @@ impl AppDelivery {
     /// panic is the outcome and the report's is contained, the first kept.
     fn question<R>(&self, body: impl FnOnce(&dyn AppHandler, &OwnerPlatform) -> R) -> Asked<R> {
         let begun = {
-            let mut state = self.state.lock();
-            let begun = state.on_owner() && !state.delivering;
+            let mut state = self.state.borrow_mut();
+            let begun = state.has_binding() && !state.delivering;
             if begun {
                 state.delivering = true;
             }
             begun
         };
         if !begun {
-            // Off the owner, or nested in a method that delivers what this
-            // one raises after it.
+            // Nested in a method that delivers what this one raises after it,
+            // or before a handler is bound.
             return Asked {
                 answer: self.ask(body),
                 after: None,
@@ -825,29 +757,26 @@ impl AppDelivery {
     }
 
     /// Call `body` on a clone of the bound handler with the run's owner
-    /// capability; vacant off the owner thread, before the run binds a
-    /// handler, after it released it, and once the platform is gone.
+    /// capability; vacant before the run binds a handler, after it released
+    /// it, and once the platform is gone.
     fn ask<R>(&self, body: impl FnOnce(&dyn AppHandler, &OwnerPlatform) -> R) -> Called<R> {
         let Some(owner) = self.owner() else {
             return Called::Vacant;
         };
         let called = call(&Resident(self), |handler| body(&**handler, &owner));
         // The capability may hold the last of the platform: its teardown runs
-        // with no lock held, contained.
+        // with no borrow held, contained.
         retire(owner);
         called
     }
 
     /// The run's owner capability, minted for one call on the owner thread.
     fn owner(&self) -> Option<OwnerPlatform> {
-        if !self.state.lock().on_owner() {
-            return None;
-        }
         let Owned {
             handler,
             platform,
             hooks,
-        } = Binding::owned(&self.state)?;
+        } = self.state.borrow().binding.clone()?;
         retire(handler);
         let platform = platform.upgrade()?;
         let Some(hooks) = hooks.upgrade() else {

@@ -43,10 +43,10 @@ use objc2_ui_kit::{
 pub struct IosTextSizing;
 
 impl crate::host::Text<ViewRef> for IosTextSizing {
-    fn for_window(window: &ViewRef) -> Arc<dyn crate::text::TextInput> {
+    fn for_window(window: &ViewRef) -> Rc<dyn crate::text::TextInput> {
         let responder = responder::TextInputView::new(window.marker, window.delivery.clone());
         window.view.addSubview(&responder);
-        Arc::new(WindowText {
+        Rc::new(WindowText {
             view: NativeOwner::new(window.view.clone(), window.marker),
             responder: NativeOwner::new(responder, window.marker),
             captured: NativeOwner::new(RefCell::new(None), window.marker),

@@ -1,7 +1,7 @@
 //! The message box: an `AlertDialog` built, shown and dismissed in jobs on
 //! Java's main thread, whose three listeners are one proxy.
 
-use parking_lot::Mutex;
+use flui_foundation::sync::{CrossThreadMutex, CrossThreadMutexGuard};
 use std::sync::Arc;
 
 use flui_platform::capability::{Activity, Completion, CompletionSource, MainThreadRefused};
@@ -21,7 +21,7 @@ use crate::dialog::{MessageBoxRequest, MessageLevel};
 /// A message box between the owner thread, which may let it go, and Java's
 /// main thread, which shows and dismisses it.
 #[derive(Default)]
-pub(crate) struct BoxOnScreen(Mutex<BoxState>);
+pub(crate) struct BoxOnScreen(CrossThreadMutex<BoxState>);
 
 #[derive(Default)]
 struct BoxState {
@@ -32,7 +32,7 @@ struct BoxState {
 }
 
 impl BoxOnScreen {
-    fn state(&self) -> parking_lot::MutexGuard<'_, BoxState> {
+    fn state(&self) -> CrossThreadMutexGuard<'_, BoxState> {
         self.0.lock()
     }
 }

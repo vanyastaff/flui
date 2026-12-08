@@ -6,6 +6,8 @@
 //! `OwnerFrame::drive_frame` around `draw_frame`, so each fails against a pump
 //! that skips or reorders the phase it names.
 
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::time::Duration;
 
 use flui_animation::{Animation as _, AnimationController};
@@ -59,9 +61,9 @@ pub(crate) fn pump_post_frame_callback_observes_this_frames_committed_layout() {
         "nothing is laid out before the first frame"
     );
 
-    let observed = Arc::new(RwLock::new(None));
+    let observed = Rc::new(RefCell::new(None));
     let calls = Arc::new(AtomicUsize::new(0));
-    let observed_cb = Arc::clone(&observed);
+    let observed_cb = Rc::clone(&observed);
     let calls_cb = Arc::clone(&calls);
     let pipeline_cb = pipeline;
     // `PipelineCell` is `!Send`, so the callback goes on the owner-local
@@ -72,7 +74,7 @@ pub(crate) fn pump_post_frame_callback_observes_this_frames_committed_layout() {
         .expect("owner-local post-frame handle installed by UiRuntime::construct")
         .schedule(move |_timing| {
             calls_cb.fetch_add(1, Ordering::SeqCst);
-            *observed_cb.write() = pipeline_cb.with(|owner| owner.box_size(root));
+            *observed_cb.borrow_mut() = pipeline_cb.with(|owner| owner.box_size(root));
         })
         .expect("the ui_runtime's local post-frame lane outlives this call");
 
@@ -89,7 +91,7 @@ pub(crate) fn pump_post_frame_callback_observes_this_frames_committed_layout() {
         "the pump's end frame drains the ui_runtime's local post-frame lane exactly once"
     );
     assert_eq!(
-        *observed.read(),
+        *observed.borrow(),
         Some(flui_foundation::geometry::Size::new(40.0, 24.0)),
         "the post-frame callback must observe THIS pump's committed layout"
     );

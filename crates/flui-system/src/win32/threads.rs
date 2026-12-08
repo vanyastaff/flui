@@ -3,7 +3,8 @@
 //! ask for (`ShellExecuteExW`, `IFileOperation` and `ICustomDestinationList`
 //! a single-threaded one, the WinRT storage calls a multithreaded one).
 
-use parking_lot::Mutex;
+use flui_foundation::panic::FirstPanic;
+use flui_foundation::sync::CrossThreadMutex;
 use std::cell::RefCell;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -93,7 +94,7 @@ impl ShellPool {
         work: impl FnOnce() + Send + 'static,
     ) -> Result<Arc<Place>, Refused> {
         let taken = self.places.place().ok_or(Refused)?;
-        let place = Arc::new(Place(Mutex::new(Some(taken))));
+        let place = Arc::new(Place(CrossThreadMutex::new(Some(taken))));
         let held = PlaceHold(Arc::clone(&place));
         std::thread::Builder::new()
             .name(name.to_owned())
@@ -111,12 +112,14 @@ impl ShellPool {
 /// One running thread's off-owner place: given back once, by the thread as
 /// it ends or by the owner when it abandons the thread.
 #[derive(Debug)]
-pub(crate) struct Place(Mutex<Option<off_owner::Place>>);
+pub(crate) struct Place(CrossThreadMutex<Option<off_owner::Place>>);
 
 impl Place {
     fn release(&self) {
-        // The slot holds a place or none; nothing runs under its lock.
-        drop(self.0.lock().take());
+        // Taken under the lock, dropped after it: giving the place back is
+        // the off-owner count's code, which runs unlocked.
+        let place = self.0.lock().take();
+        drop(place);
     }
 
     fn is_released(&self) -> bool {
@@ -206,7 +209,18 @@ impl ShellThreads {
         let spawned = self
             .pool
             .spawn(name, ApartmentKind::SingleThreaded, move || {
-                worker.resolve(work);
+                // The work runs before the resolver is taken, so an owner that
+                // abandons the thread meanwhile still answers the refusal; work
+                // that unwinds drops the resolver as it goes, ending the
+                // completion `ProviderDropped`.
+                if worker.is_answered() {
+                    // The owner refused the request before its thread began:
+                    // its work does not run after the caller heard it would not.
+                    return;
+                }
+                let unwinding = worker.dropped_on_unwind();
+                let value = work();
+                unwinding.answer(value);
             });
         match spawned {
             Ok(place) => self.running.borrow_mut().push(Running {
@@ -231,16 +245,28 @@ impl ShellThreads {
             *running = kept;
             late
         };
+        // Every abandoned request gives its place back and refuses its
+        // caller before any code it does not own may panic: the refusal and
+        // the warning's subscriber run contained, and the first panic is
+        // raised once all are answered.
+        let mut first = FirstPanic::new();
+        let count = abandoned.len();
         for mut request in abandoned {
             request.place.release();
-            tracing::warn!(
-                after = ?self.abandon_after,
-                "a shell request did not end in time: its thread is abandoned and its place reclaimed"
-            );
             if let Some(abandon) = request.abandon.take() {
-                abandon();
+                first.contain(abandon);
             }
         }
+        if count > 0 {
+            first.contain(|| {
+                tracing::warn!(
+                    count,
+                    after = ?self.abandon_after,
+                    "shell requests did not end in time: their threads are abandoned and their places reclaimed"
+                );
+            });
+        }
+        first.resume();
     }
 
     /// How many places are taken now.
@@ -254,12 +280,12 @@ impl ShellThreads {
 /// that does the work, or the owner when that thread never started or was
 /// abandoned. Taking it is the request's ticket: the later taker answers
 /// nothing.
-pub(crate) struct OnceAnswer<T>(Arc<Mutex<Option<Resolver<T>>>>);
+pub(crate) struct OnceAnswer<T: Send>(Arc<CrossThreadMutex<Option<Resolver<T>>>>);
 
-impl<T: 'static> OnceAnswer<T> {
+impl<T: Send + 'static> OnceAnswer<T> {
     /// `answer`'s two takers.
     pub(crate) fn pair(answer: Resolver<T>) -> (Self, Self) {
-        let shared = Arc::new(Mutex::new(Some(answer)));
+        let shared = Arc::new(CrossThreadMutex::new(Some(answer)));
         (Self(Arc::clone(&shared)), Self(shared))
     }
 
@@ -273,11 +299,57 @@ impl<T: 'static> OnceAnswer<T> {
             let _ = answer.resolve(value());
         }
     }
+
+    /// Answer with `value`, which the work already made, unless the other
+    /// taker answered: a thread the owner abandoned while it worked finds
+    /// the resolver gone, and its late value is dropped.
+    pub(crate) fn answer(self, value: T) {
+        let taken = self.0.lock().take();
+        if let Some(answer) = taken {
+            let _ = answer.resolve(value);
+        }
+    }
+
+    /// This taker, dropping the resolver if the thread unwinds before it
+    /// answers.
+    pub(crate) fn dropped_on_unwind(self) -> AnswerOrDrop<T> {
+        AnswerOrDrop(Some(self))
+    }
+
+    /// Whether the other taker answered already.
+    pub(crate) fn is_answered(&self) -> bool {
+        self.0.lock().is_none()
+    }
+}
+
+/// A worker's taker that drops the resolver when its thread unwinds before
+/// answering, so the caller hears `ProviderDropped` at once rather than when
+/// the owner next reclaims the thread's place.
+pub(crate) struct AnswerOrDrop<T: Send + 'static>(Option<OnceAnswer<T>>);
+
+impl<T: Send + 'static> AnswerOrDrop<T> {
+    /// Answer with `value`, unless the other taker answered.
+    pub(crate) fn answer(mut self, value: T) {
+        if let Some(taker) = self.0.take() {
+            taker.answer(value);
+        }
+    }
+}
+
+impl<T: Send + 'static> Drop for AnswerOrDrop<T> {
+    fn drop(&mut self) {
+        if let Some(taker) = self.0.take() {
+            // Taken under the lock, dropped after it: the resolver's drop
+            // posts the end to the owner.
+            let taken = taker.0.lock().take();
+            drop(taken);
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use parking_lot::Mutex;
+    use flui_foundation::sync::CrossThreadMutex;
     use std::cell::RefCell;
     use std::rc::Rc;
     use std::sync::{Arc, mpsc};
@@ -303,7 +375,7 @@ mod tests {
         let threads = ShellThreads::default();
         let pool = threads.pool();
         let (release, released) = mpsc::channel::<()>();
-        let released = Arc::new(Mutex::new(released));
+        let released = Arc::new(CrossThreadMutex::new(released));
         let (ended, ends) = mpsc::channel::<()>();
         for _ in 0..MAX_IN_FLIGHT {
             let released = Arc::clone(&released);
@@ -348,25 +420,53 @@ mod tests {
             .expect("a panicking request gave its place back");
     }
 
+    /// Work that panics ends its caller's completion `ProviderDropped` as its
+    /// thread unwinds, with no later request needed to reclaim it.
+    #[test]
+    fn work_that_panics_ends_its_request_without_waiting_for_the_next() {
+        let owner = TestOwner::new();
+        let threads = ShellThreads::default();
+        let (completion, answer) = owner.ctx(None).completions().pending();
+        threads.answer(
+            "flui-shell-test",
+            answer,
+            || "refused",
+            || -> &'static str { panic!("the work fails") },
+        );
+        let landed: Landed = Rc::new(RefCell::new(None));
+        let into = Rc::clone(&landed);
+        completion.on_complete(move |outcome| *into.borrow_mut() = Some(outcome));
+        owner.turn_until(|| landed.borrow().is_some());
+        assert_eq!(*landed.borrow(), Some(Err(Abandoned::ProviderDropped)));
+    }
     #[test]
     fn a_request_past_its_deadline_is_abandoned_its_caller_refused_and_its_place_reclaimed() {
         let owner = TestOwner::new();
         let threads = ShellThreads::abandoning_after(Duration::ZERO);
         let (release, released) = mpsc::channel::<()>();
-        let released = Arc::new(Mutex::new(released));
+        // Each request is past its first line of work before the next one
+        // reclaims it, so the refusal must reach a caller whose thread is
+        // already working.
+        let (started, has_started) = mpsc::channel::<()>();
+        let released = Arc::new(CrossThreadMutex::new(released));
         let answers: Vec<Landed> = (0..MAX_IN_FLIGHT)
             .map(|_| {
                 let (completion, answer) = owner.ctx(None).completions().pending();
                 let released = Arc::clone(&released);
+                let started = started.clone();
                 threads.answer(
                     "flui-shell-test",
                     answer,
                     || "abandoned",
                     move || {
+                        let _ = started.send(());
                         let _ = released.lock().recv();
                         "answered late"
                     },
                 );
+                has_started
+                    .recv()
+                    .expect("the request's thread starts its work");
                 let slot = Rc::new(RefCell::new(None));
                 let into = Rc::clone(&slot);
                 completion.on_complete(move |outcome| *into.borrow_mut() = Some(outcome));
@@ -374,8 +474,8 @@ mod tests {
             })
             .collect();
 
-        // Every place is taken by a hung request; the next one reclaims the
-        // first late one's place and runs.
+        // Each request reclaimed the one before it, so the last hung request
+        // holds a place; the next one reclaims it and runs.
         let (completion, answer) = owner.ctx(None).completions().pending();
         threads.answer("flui-shell-test", answer, || "refused", || "ran");
         let next = Rc::new(RefCell::new(None));

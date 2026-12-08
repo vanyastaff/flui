@@ -5,7 +5,6 @@
 use std::cell::Cell;
 use std::collections::HashSet;
 use std::rc::Rc;
-use std::sync::Arc;
 
 use flui_foundation::geometry::Offset;
 use flui_foundation::{IdExhausted, InputSequenceId};
@@ -254,9 +253,9 @@ fn a_wheel_under_a_held_button_belongs_to_its_latch() {
 #[test]
 fn haptics_requested_in_a_contactless_dispatch_carry_its_sequence() {
     let binding = GestureBinding::new();
-    let fake = Arc::new(FakeHaptics::new());
-    let actuator: Arc<dyn PlatformHaptics> = fake.clone();
-    let host = HapticsHost::builder(&binding, move || Some(Arc::clone(&actuator))).build();
+    let fake = Rc::new(FakeHaptics::new());
+    let actuator: Rc<dyn PlatformHaptics> = fake.clone();
+    let host = HapticsHost::builder(&binding, move || Some(Rc::clone(&actuator))).build();
     let haptics = host.handle();
     let action = binding
         .begin_contactless(ContactlessSource::Assistive)

@@ -41,6 +41,7 @@ mod cases {
 
     use flui_foundation::geometry::{Size, WindowMetrics};
     use flui_native::testing::app::{AppCall, AppLog, with_log};
+    use flui_native::testing::portal::PortalParentRequest;
     use flui_native::testing::x11::run_for;
     use flui_native::{
         AppHandler, CurrentHost, HostStart, HostWindow, NativeExecutor, Platform as _,
@@ -79,6 +80,10 @@ mod cases {
             a_decorated_window_is_placed_and_measured_by_its_frame,
         ),
         ("the_x11_window_conforms", the_x11_window_conforms),
+        (
+            "a_window_names_itself_to_a_portal_by_its_xid",
+            a_window_names_itself_to_a_portal_by_its_xid,
+        ),
         (
             "a_window_opened_in_a_mode_is_mapped_in_it",
             a_window_opened_in_a_mode_is_mapped_in_it,
@@ -957,6 +962,19 @@ mod cases {
                 .as_raw(),
             display
         );
+    }
+
+    /// A portal names an X11 window `x11:<XID>`, answered at once and holding
+    /// nothing.
+    fn a_window_names_itself_to_a_portal_by_its_xid() {
+        let platform = X11Platform::try_new().expect("the X11 platform");
+        let window = platform
+            .open_window(WindowOptions::default(), RecordingWindowHandler::new())
+            .expect("an X11 window opens");
+        let xid = xid_of(window.as_ref());
+        let mut request = PortalParentRequest::ask(window.as_ref());
+        let parent = request.answer().expect("an X11 window answers at once");
+        assert_eq!(parent.as_str(), format!("x11:{xid:x}"));
     }
 
     /// A window opened maximized is mapped once `_NET_WM_STATE` holds the

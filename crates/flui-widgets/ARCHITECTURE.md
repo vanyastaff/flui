@@ -129,13 +129,13 @@ their query signature and open the viewer's lifecycle-acquired `WriterSource`
 only for the interaction notifications. `PopScope` preserves synchronous
 navigation outcome delivery and the existing observer ordering.
 
-A widget whose render data must stay `Send + Sync` registers its owner-local state (a
+A widget that separates its render node from mutable callback captures registers its owner-local state (a
 `DropTarget`'s receiver, a `Semantics` node's action table, each with its
 `WriterSource`) in the interaction lane and stores only the lane's
 `LocalPayloadTarget` ticket; the drag session and the semantics action handler resolve it
-inside the UI runtime (ADR-0086 §3). The receiver is described under "`DropTarget`
+inside the UI runtime (ADR-0086 §3, ADR-0323 §1). The receiver is described under "`DropTarget`
 registers one `DropReceiver` for its whole life", the action table under "`Semantics`
-action handlers are owner-local `EventContext` callbacks behind one `Send + Sync` ticket
+action handlers are owner-local `EventContext` callbacks behind one lane ticket
 handler per node".
 
 Animation listeners accept owner-local captures. Each `AnimatedSize` completed
@@ -529,30 +529,37 @@ cases also exercise nested isolation across pause, relocation and resumption.
 
 ## Images
 
-### Asset and network images load through their UI runtime's cache
+### Every keyed image loads through its UI runtime's cache
 
 Each UI runtime keeps one `flui_assets::ImageCache`, which `Image` acquires in
 `init_state` as `ImageCacheCapability` beside its lanes and HTTP client and
 hands its provider in `ImageServices` (ADR-0387). The cache keeps the decoded
 images within a byte budget and the loads in flight (ADR-0250; `flui-assets`'
 `ARCHITECTURE.md`): it coalesces loads and cancels one when its last waiter is
-dropped, so every `AssetImage` and `NetworkImage` of one source in one runtime
-shares a decode, another runtime keeps its own, and the runtime trims its cache
-under memory pressure. Eviction cannot invalidate a pixel handle held by an
-already displayed image. `Image` probes `ImageProvider::cached` before it starts a
-load, so an image the provider already holds renders in the same frame. On a host
-without the capability a load answers `ImageProviderError::ImageCacheUnavailable` and
-reads nothing. An `AssetImage` reads through the asset bundle `Image` acquires as
-`AssetBundleCapability` (ADR-0384 §6). Their `ImageCacheKey` holds the asset key or the URL
-alone: the cache, the bundle and the client an `Image` acquired do not change while it is
-mounted, so the key need not name them. Two HTTP clients can be answered different images at one
-URL, so the cache keeps a network image under its client's `HttpAuthority` as
-well (ADR-0280 §6), and `NetworkImage::cached` probes with the client its
-`Image` acquired. A custom provider keys by a typed value
-(`ImageCacheKey::custom`), never equal to a built-in key or to a value of
-another type.
+dropped, so every `AssetImage`, `NetworkImage`, `MemoryImage` and `FileImage` of
+one source in one runtime shares a decode, another runtime keeps its own, and the
+runtime trims its cache under memory pressure. Eviction cannot invalidate a pixel
+handle held by an already displayed image. `Image` probes `ImageProvider::cached`
+before it starts a load, so an image the provider already holds renders in the
+same frame. On a host without the capability an asset or network load answers
+`ImageProviderError::ImageCacheUnavailable` and reads nothing, while a memory or
+file image decodes through a cache of its own with a budget of zero, so it still
+shows. An `AssetImage` reads through the asset bundle `Image` acquires as
+`AssetBundleCapability` (ADR-0384 §6). Their `ImageCacheKey` holds the asset key,
+the URL, the encoded bytes or the path alone: the cache, the bundle and the client
+an `Image` acquired do not change while it is mounted, so the key need not name
+them. A `MemoryImage` keys by its bytes' content (a hash, then the bytes on a tie),
+so two copies of one buffer share a decode; a `FileImage` keys by its path, so an
+image rewritten on disk shows as first decoded until the cache drops it. Two HTTP
+clients can be answered different images at one URL, so the cache keeps a network
+image under its client's `HttpAuthority` as well (ADR-0280 §6), and
+`NetworkImage::cached` probes with the client its `Image` acquired. A custom
+provider keys by a typed value (`ImageCacheKey::custom`), never equal to a
+built-in key or to a value of another type.
 
 **Tests:** `asset_images_share_their_runtimes_cache_until_memory_pressure`,
+`memory_and_file_images_share_their_runtimes_cache`,
+`memory_and_file_images_decode_without_a_cache`,
 `network_images_scope_cached_and_pending_responses_to_their_cache`,
 `an_image_missing_a_service_answers_which_one`,
 `one_cache_keeps_two_clients_images_of_one_url_apart` (`flui-assets`), and
@@ -791,6 +798,26 @@ of `animation_and_visibility` pin each rule (`a_paused_ticker_catches_up_in_fixe
 `non_finite_particles_never_reach_the_atlas`, `a_controller_drives_one_emitter`,
 `presets_never_flash`, …).
 
+### The catalog's motion components under reduced motion
+
+Under `MotionOverride::Reduce` an ordinary finite run finishes on the next tick (ADR-0195,
+ADR-0218); decorative motion is never kept alive through `Preserve`, and physical scrolling and
+momentum stay on `Preserve` as ADR-0195 requires. One row per component, each held by the test it
+names:
+
+| Component | Under reduced motion | Test |
+|---|---|---|
+| `AnimatedIcon` | the frame at the target progress, no morph | `animated_icon::reduced_motion_shows_the_target_frame` |
+| `SymbolEffect` | discrete and repeating effects keep the icon still; `replace`, `appear`, `disappear`, `draw_on` and `draw_off` show their end on the next frame | `symbol_effect::reduced_motion_keeps_the_icon_still_or_at_its_end` |
+| `ReorderableList`, `ReorderableGrid` | no lift scale; the shift, the landing and the return happen at once; the session's autoscroll still runs | `reorderable::reduced_motion_moves_the_rows_at_once` |
+| `Carousel` | autoplay off; `animate_to_item` jumps; the snap after a user's fling is physical scrolling and unchanged | `carousel::reduced_motion_stops_autoplay_and_moves_at_once` |
+| `PageIndicator` | the dots follow the page without a transition | `page_indicator::reduced_motion_turns_the_page_at_once` |
+| `ParticleEmitter` | emits nothing; live particles are gone on the next frame | `particles::reduced_motion_emits_nothing` |
+| Wavy progress indicators (`flui-material`) | amplitude 0, the flat Expressive style | `progress_variants::waves_rise_lie_flat_and_travel` |
+| Indeterminate progress indicators (`flui-material`) | a still, visible frame (ADR-0192) | `progress_indicator::reduced_motion_keeps_visible_loading_without_continuation` |
+| `LoadingIndicator` (`flui-material`) | one still shape | `progress_variants::loading_indicator_stands_still` |
+| Determinate progress (`flui-material`) | the value jumps, no tween | `progress_indicator::reduced_motion_determinate_switches_keep_their_meaning` |
+
 ### Selected pointer coordinates retain the admitted motion sample
 
 A selected hit path carries its global-to-local mapping through delivery.
@@ -803,7 +830,7 @@ Removing the transition's hit transform makes this acceptance row fail.
 
 ## Semantics
 
-### `Semantics` action handlers are owner-local `EventContext` callbacks behind one `Send + Sync` ticket handler per node
+### `Semantics` action handlers are owner-local `EventContext` callbacks behind one lane ticket handler per node
 
 **Rule:** the lane mechanism is ADR-0086 §3; how this
 widget uses it is local to this crate, so it is recorded here rather than in an
@@ -1145,9 +1172,9 @@ receiver per build would be a new receiver to every drag over it: one leave,
 one enter, a lost spring-loading clock and a dropped acceptance on each
 rebuild, and a rebuild is exactly what its builder's `DropHover` causes.
 
-**Consequences:** the payload a hit test carries is only the ticket, so the
-render data stays `Send + Sync` while the callbacks stay owner-local and take
-`&mut EventContext` (ADR-0086 §3). `accept` is a query asked at every enter and
+**Consequences:** the payload a hit test carries is only the owner-local ticket, while the
+callbacks stay registered once in the lane and take
+`&mut EventContext` (ADR-0086 §3, ADR-0323 §1). `accept` is a query asked at every enter and
 move and takes no `EventContext`; `on_drop` and the spring-loading callback run
 inside the drag's dispatch, so a drop lands before the source's
 `on_drag_end`. Unmounting the target unregisters the ticket, which the drag

@@ -565,8 +565,6 @@ fn a_runtime_starts_in_its_window_lifecycle() {
 fn window_observations_update_only_the_target_runtime_lifecycle() {
     use flui_runtime::owner::WindowObservation;
     use flui_scheduler::AppLifecycleState::{Hidden, Inactive, Paused, Resumed};
-    use parking_lot::Mutex;
-    use std::sync::Arc;
 
     let owner = OwnerHost::new();
     let mut installed = Vec::new();
@@ -579,10 +577,10 @@ fn window_observations_update_only_the_target_runtime_lifecycle() {
             true,
         );
         runtime.update_host_lifecycle(Resumed);
-        let observed = Arc::new(Mutex::new(Vec::new()));
-        let callback_observed = Arc::clone(&observed);
+        let observed = Rc::new(RefCell::new(Vec::new()));
+        let callback_observed = Rc::clone(&observed);
         let listening = runtime.scheduler().listen_lifecycle_state(move |state| {
-            callback_observed.lock().push(state);
+            callback_observed.borrow_mut().push(state);
         });
         let address = owner
             .publication(owner.prepare_runtime(runtime))
@@ -618,11 +616,11 @@ fn window_observations_update_only_the_target_runtime_lifecycle() {
         );
     }
     assert_eq!(
-        *installed[0].1.lock(),
+        *installed[0].1.borrow(),
         [Inactive, Hidden, Paused, Hidden, Inactive, Resumed],
         "the application climbs back through each state, as it stepped down"
     );
-    assert!(installed[1].1.lock().is_empty());
+    assert!(installed[1].1.borrow().is_empty());
     assert!(
         effects.trace.borrow().is_empty(),
         "observations do not fabricate frames"
@@ -633,12 +631,12 @@ fn window_observations_update_only_the_target_runtime_lifecycle() {
 /// attached from the start.
 #[derive(Default)]
 struct RecordingBridge {
-    updates: parking_lot::Mutex<Vec<accesskit::TreeUpdate>>,
+    updates: std::cell::RefCell<Vec<accesskit::TreeUpdate>>,
 }
 
 impl flui_semantics::platform::PlatformAccessibility for RecordingBridge {
     fn publish(&self, update: accesskit::TreeUpdate) {
-        self.updates.lock().push(update);
+        self.updates.borrow_mut().push(update);
     }
     fn is_active(&self) -> bool {
         true
@@ -668,7 +666,7 @@ fn accessibility_input_reaches_the_semantics_owner() {
     use flui_widgets::{Row, Semantics, SizedBox};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    let bridge = std::sync::Arc::new(RecordingBridge::default());
+    let bridge = Rc::new(RecordingBridge::default());
     let window = flui_native::headless_platform()
         .open_window(
             flui_platform::WindowOptions::default(),
@@ -677,10 +675,7 @@ fn accessibility_input_reaches_the_semantics_owner() {
         .expect("headless window");
     let wakes = std::sync::Arc::new(AtomicUsize::new(0));
     let runtime = UiRuntime::try_new(
-        PresentationWindow::new(
-            window,
-            Some(std::sync::Arc::clone(&bridge) as std::sync::Arc<_>),
-        ),
+        PresentationWindow::new(window, Some(Rc::clone(&bridge) as Rc<_>)),
         1.0,
         flui_runtime::ui_runtime::RuntimeHostServices::new(
             {
@@ -737,7 +732,7 @@ fn accessibility_input_reaches_the_semantics_owner() {
     let node = |label: &str| {
         bridge
             .updates
-            .lock()
+            .borrow_mut()
             .iter()
             .flat_map(|update| update.nodes.iter())
             .find(|(_, node)| node.label() == Some(label))
@@ -971,8 +966,8 @@ fn a_platform_entry_while_the_runtime_is_checked_out_runs_no_owner_code() {
     };
 
     let owner = OwnerHost::new();
-    let text_input: std::sync::Arc<dyn flui_platform::PlatformTextInput> =
-        std::sync::Arc::new(flui_native::testing::FakeTextInput::new());
+    let text_input: std::rc::Rc<dyn flui_platform::PlatformTextInput> =
+        std::rc::Rc::new(flui_native::testing::FakeTextInput::new());
     let mut runtime = UiRuntime::for_test_with_text_input(Some(text_input));
     let store = InMemoryTextStore::new("ab");
     let erased: Rc<dyn TextStore> = store.clone(); // the presentation holds the field's store through the erased contract.

@@ -33,12 +33,11 @@
 //!
 //! [`WindowState`]: flui_platform::WindowState
 
-// The content view is reached through its raw AppKit pointer, and the
-// capability that reaches it is shared across threads: the module is one of
-// the crate's `unsafe` islands, opted out at its boundary.
+// The content view is reached through its raw AppKit pointer: the module is
+// one of the crate's `unsafe` islands, opted out at its boundary.
 #![expect(
     unsafe_code,
-    reason = "the content view is reached through its raw AppKit pointer, and the capability that reaches it is shared across threads"
+    reason = "the content view is reached through its raw AppKit pointer"
 )]
 
 use std::rc::Rc;
@@ -281,26 +280,13 @@ pub struct MacOSTextInput {
     window: ContentViewRef,
 }
 
-// SAFETY: the position holds the window's content-view address, the window's
-// `closed` flag and its owner lane (a `&'static` queue and a `bool`). The view
-// is read only on the owner thread, checked before it is touched, and only
-// after `closed` reads unset there. The window sets `closed` on that same
-// thread, in `windowWillClose:` and in its `Drop` before it releases the
-// NSWindow whose hierarchy holds the view, so no release of the view can fall
-// between the check and the read, and a position that outlives its window
-// reaches nothing.
-unsafe impl Send for MacOSTextInput {}
-// SAFETY: see `Send` above; a shared reference reads the flag and copies the
-// address and the lane, and the view is read only on the owner thread.
-unsafe impl Sync for MacOSTextInput {}
-
 /// A window's text position is made for it as it opens; the content view's
 /// `NSTextInputClient` conformance is the input method's reach, so detaching
 /// it leaves nothing behind (the view retires its client as it goes) and
 /// sizing has no native converter.
 impl crate::host::Text<ContentViewRef> for MacOSTextInput {
-    fn for_window(window: &ContentViewRef) -> std::sync::Arc<dyn crate::text::TextInput> {
-        std::sync::Arc::new(Self {
+    fn for_window(window: &ContentViewRef) -> Rc<dyn crate::text::TextInput> {
+        Rc::new(Self {
             window: window.clone(),
         })
     }

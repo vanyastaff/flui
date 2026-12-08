@@ -7,9 +7,11 @@ use std::sync::Arc;
 use flui_foundation::memory::{MemoryPressureLevel, ReclaimMemory};
 use flui_painting::paint::Image;
 
+mod encoded;
 mod loads;
 mod ordered_slots;
 
+pub use encoded::EncodedImage;
 pub use loads::{ImageLoad, ImageSource, LoadServices};
 
 /// How an [`ImageCache`] keeps and decodes images.
@@ -42,7 +44,8 @@ impl Default for ImageCacheConfig {
 
 impl ImageCacheConfig {
     /// Keep at most `bytes` of decoded pixels (`width * height * 4` per
-    /// image).
+    /// image), and of the encoded bytes a source in memory keeps alive while
+    /// its image is kept.
     ///
     /// The least recently used images go first once the total passes it; an
     /// image larger than it is handed to its waiters and not kept, and `0`

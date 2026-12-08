@@ -1,6 +1,7 @@
 //! The Android host: NativeActivity through `android-activity`, and the
 //! `FluiView` it installs (ADR-0348).
 
+use std::rc::Rc;
 use std::sync::{Arc, Weak};
 
 use android_activity::AndroidApp;
@@ -11,8 +12,7 @@ use crate::display::android::AndroidDisplays;
 use crate::drag::android::AndroidTransfer;
 use crate::error::PlatformError;
 use crate::haptics::android::AndroidHaptics;
-use crate::host::Host;
-use crate::host::SharedClipboard;
+use crate::host::{Host, NativeClipboard};
 use crate::input::android::AndroidInput;
 use crate::lifecycle::android::ActivityRule;
 use crate::lifecycle::notice::SystemNotices;
@@ -62,8 +62,8 @@ impl AndroidHost for Android {
     }
 
     /// The system `ClipboardManager`, through JNI.
-    fn clipboard(app: &AndroidApp, api: AndroidApi) -> Arc<dyn SharedClipboard> {
-        Arc::new(AndroidClipboard::new(app.clone(), api))
+    fn clipboard(app: &AndroidApp, api: AndroidApi) -> Rc<dyn NativeClipboard> {
+        Rc::new(AndroidClipboard::new(app.clone(), api))
     }
 
     /// `FluiView`'s drag and drop.
@@ -87,8 +87,8 @@ impl AndroidHost for Android {
         Arc::new(activity_preferences(app, api, signal))
     }
 
-    fn notices(app: &Arc<AppDelivery>) -> Arc<dyn NoticeChannel> {
-        Arc::new(SystemNotices::new(Arc::clone(app)))
+    fn notices(app: &Rc<AppDelivery>) -> Rc<dyn NoticeChannel> {
+        Rc::new(SystemNotices::new(Rc::clone(app)))
     }
 
     /// The lifecycle feature's reading of the Activity's callbacks.
