@@ -42,6 +42,46 @@ fn workspace_target_dir(root: &Path) -> PathBuf {
         .into_std_path_buf()
 }
 
+/// A nested Cargo command that builds in a shared cache: its target directory,
+/// and Cargo's build directory inside it. A user-wide `build.build-dir` with
+/// `{workspace-path-hash}` would otherwise put each temporary project's
+/// intermediates under that project's own path hash, compiled cold on every
+/// run and never removed.
+trait InSharedCache {
+    fn in_shared_cache(&mut self, cache: &Path) -> &mut Self;
+}
+
+impl InSharedCache for std::process::Command {
+    fn in_shared_cache(&mut self, cache: &Path) -> &mut Self {
+        self.arg("--target-dir")
+            .arg(cache)
+            .env("CARGO_BUILD_BUILD_DIR", cache.join("build"))
+    }
+}
+
+/// The environment a nested build gets names a build directory inside its
+/// cache, whatever build directory the user's configuration names.
+#[test]
+fn a_nested_build_keeps_its_intermediates_in_the_shared_cache() {
+    let cache = Path::new("/cache/cli-template-check");
+    let mut command = std::process::Command::new("cargo");
+    command.arg("check").in_shared_cache(cache);
+    let build_dir = command
+        .get_envs()
+        .find(|(name, _)| *name == "CARGO_BUILD_BUILD_DIR")
+        .and_then(|(_, value)| value);
+    assert_eq!(build_dir, Some(cache.join("build").as_os_str()));
+    let args: Vec<&std::ffi::OsStr> = command.get_args().collect();
+    assert_eq!(
+        args,
+        [
+            std::ffi::OsStr::new("check"),
+            std::ffi::OsStr::new("--target-dir"),
+            cache.as_os_str()
+        ]
+    );
+}
+
 /// Generate a project with `--local` and prove it actually compiles.
 ///
 /// This is the real gate on the templates: the file-existence tests below pass
@@ -177,8 +217,7 @@ fn assert_generated_project_compiles(template: &str) {
     let output = std::process::Command::new(&cargo)
         .arg("check")
         .arg("--offline")
-        .arg("--target-dir")
-        .arg(target.join("cli-template-check"))
+        .in_shared_cache(&target.join("cli-template-check"))
         .current_dir(&project)
         .output()
         .expect("run cargo check on the generated project");
@@ -191,8 +230,7 @@ fn assert_generated_project_compiles(template: &str) {
     if declares_links {
         let output = std::process::Command::new(&cargo)
             .args(["check", "--offline", "--features", "links"])
-            .arg("--target-dir")
-            .arg(target.join("cli-template-check"))
+            .in_shared_cache(&target.join("cli-template-check"))
             .current_dir(&project)
             .output()
             .expect("run cargo check with the links feature");
@@ -265,8 +303,7 @@ fn run_generated_counter_tests(cargo: &str, project: &Path, target: &Path) {
     // it), and `--lib` is exactly that one target.
     let output = std::process::Command::new(cargo)
         .args(["test", "--offline", "--lib"])
-        .arg("--target-dir")
-        .arg(target.join("cli-template-check"))
+        .in_shared_cache(&target.join("cli-template-check"))
         .args(["--", "--nocapture"])
         .current_dir(project)
         .output()
@@ -360,8 +397,7 @@ fn generated_widget_project_test_passes() {
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
     let output = std::process::Command::new(&cargo)
         .args(["test", "--offline"])
-        .arg("--target-dir")
-        .arg(target.join("cli-template-check"))
+        .in_shared_cache(&target.join("cli-template-check"))
         .args(["--", "--nocapture"])
         .current_dir(&project)
         .output()

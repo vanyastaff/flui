@@ -55,12 +55,12 @@ use flui_runtime::owner_turn::{CloseRequestRouter, QuitRequest, SessionEnd};
 use flui_runtime::presentation::PresentationWindow;
 use flui_runtime::pump::FrameOutcome;
 
+use flui_foundation::sync::CrossThreadMutex;
 use flui_runtime::ui_runtime::{RuntimeHostServices, UiRuntime};
 use flui_scheduler::{ClockSource, PostFrameHandle};
 use flui_semantics::platform::PlatformAccessibility;
 use flui_view::__runtime::{FlushHost, FlushWrite, OwnerNotify};
 use flui_view::CloseReason;
-use parking_lot::Mutex;
 
 use crate::text_store_host::RecordingTextStoreHost;
 
@@ -146,8 +146,8 @@ pub struct HeadlessHost {
     flush: Option<FlushHost>,
     /// The registry's writes waiting for the next pump to run them, as a
     /// runner's IO pool runs them.
-    // `Arc<Mutex>`: the writer closure `FlushHost::new` takes is `Send + Sync`.
-    flush_writes: Arc<Mutex<Vec<FlushWrite>>>,
+    // `Arc<CrossThreadMutex>`: the writer closure `FlushHost::new` takes is `Send + Sync`.
+    flush_writes: Arc<CrossThreadMutex<Vec<FlushWrite>>>,
     /// The closes the windows' widgets asked for, which the next turn
     /// carries out.
     close_asks: CloseAsks,
@@ -369,7 +369,7 @@ impl HeadlessHost {
         // runtime's demand for a next frame is observable here.
         let needs_redraw = Arc::new(AtomicBool::new(false));
         let wake_flag = Arc::clone(&needs_redraw);
-        let flush_writes = Arc::new(Mutex::new(Vec::new()));
+        let flush_writes = Arc::new(CrossThreadMutex::new(Vec::new()));
         let flush = storage.as_ref().map(|_| {
             let queued = Arc::clone(&flush_writes);
             FlushHost::new(

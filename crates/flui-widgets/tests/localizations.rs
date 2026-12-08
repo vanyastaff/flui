@@ -2,8 +2,9 @@
 //! predicate, construction guards and root panic paths stay unit tests in
 //! `src/localization/localizations.rs`.
 
-use parking_lot::Mutex;
+use std::cell::RefCell;
 use std::fmt;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use flui_foundation::TextDirection;
@@ -34,7 +35,7 @@ type ReadFn<T> = Arc<dyn Fn(&dyn BuildContext) -> T + Send + Sync>;
 #[derive(Clone, StatelessView)]
 struct Capture<T: Clone + Send + Sync + 'static> {
     read: ReadFn<T>,
-    captured: Arc<Mutex<Option<T>>>,
+    captured: Rc<RefCell<Option<T>>>,
 }
 
 impl<T: Clone + Send + Sync + 'static> fmt::Debug for Capture<T> {
@@ -45,19 +46,19 @@ impl<T: Clone + Send + Sync + 'static> fmt::Debug for Capture<T> {
 
 impl<T: Clone + Send + Sync + 'static> StatelessView for Capture<T> {
     fn build(&self, ctx: &dyn BuildContext) -> impl IntoView {
-        *self.captured.lock() = Some((self.read)(ctx));
+        *self.captured.borrow_mut() = Some((self.read)(ctx));
         SizedBox::shrink()
     }
 }
 
 fn capture<T: Clone + Send + Sync + 'static>(
     read: impl Fn(&dyn BuildContext) -> T + Send + Sync + 'static,
-) -> (Capture<T>, Arc<Mutex<Option<T>>>) {
-    let captured = Arc::new(Mutex::new(None));
+) -> (Capture<T>, Rc<RefCell<Option<T>>>) {
+    let captured = Rc::new(RefCell::new(None));
     (
         Capture {
             read: Arc::new(read),
-            captured: Arc::clone(&captured),
+            captured: Rc::clone(&captured),
         },
         captured,
     )
@@ -79,5 +80,5 @@ pub(crate) fn the_global_delegate_makes_an_rtl_locale_subtree_rtl() {
         )
         .boxed(),
     );
-    assert_eq!(captured.lock().clone(), Some(TextDirection::Rtl));
+    assert_eq!(captured.borrow().clone(), Some(TextDirection::Rtl));
 }

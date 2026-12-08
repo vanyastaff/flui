@@ -21,7 +21,6 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::common::{child_process, lay_out, loose};
 use flui_view::navigation::RouteParseError;
-use parking_lot::Mutex;
 
 // Exercise the public prelude import path.
 use flui_widgets::__test_access::{Navigator, NavigatorHandle, NavigatorRoute, SimpleRoute};
@@ -161,12 +160,12 @@ pub(crate) fn delivered_route_results_remain_completed() {
 
 /// Records which route contents were built.
 #[derive(Clone, Default)]
-struct Built(Arc<Mutex<Vec<&'static str>>>);
+struct Built(Rc<RefCell<Vec<&'static str>>>);
 
 fn page(built: &Built, name: &'static str) -> SimpleRoute<i32> {
     let built = built.clone();
     SimpleRoute::new(move |_ctx| {
-        built.0.lock().push(name);
+        built.0.borrow_mut().push(name);
         SizedBox::new(10.0, 10.0).into_view().boxed()
     })
     .named(name)
