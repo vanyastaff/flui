@@ -14,8 +14,9 @@
 //! every run builds the same tree. The state is written the way FLUI's
 //! documentation teaches it, with nothing an author would add to make it
 //! faster: the page's signals are created in `create_state`, each widget reads
-//! the signals it shows, a row and a card are keyed by their number, a row
-//! holds its own hover, and no cache or `RepaintBoundary` is added beyond what
+//! the signals it shows, a row and a card are keyed by their number and are
+//! `PartialEq`, so a rebuild of their list skips the equal ones (ADR-0412), a
+//! row holds its own hover, and no cache or `RepaintBoundary` is added beyond what
 //! the catalog's widgets place themselves.
 //!
 //! "Live" is off when the page mounts. While it is on, a task ticks every
@@ -154,7 +155,7 @@ enum DashboardRoute {
 
 /// Where an order is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Status {
+pub(crate) enum Status {
     Paid,
     Pending,
     Shipped,
@@ -162,9 +163,9 @@ enum Status {
 }
 
 impl Status {
-    const ALL: [Self; 4] = [Self::Paid, Self::Pending, Self::Shipped, Self::Refunded];
+    pub(crate) const ALL: [Self; 4] = [Self::Paid, Self::Pending, Self::Shipped, Self::Refunded];
 
-    fn label(self) -> &'static str {
+    pub(crate) fn label(self) -> &'static str {
         match self {
             Self::Paid => "Paid",
             Self::Pending => "Pending",
@@ -174,7 +175,7 @@ impl Status {
     }
 
     /// The pill's background and text colours.
-    fn colors(self) -> (Color, Color) {
+    pub(crate) fn colors(self) -> (Color, Color) {
         match self {
             Self::Paid => (Color::rgb(220, 252, 231), Color::rgb(22, 101, 52)),
             Self::Pending => (Color::rgb(254, 249, 195), Color::rgb(133, 77, 14)),
@@ -251,7 +252,7 @@ const SENTENCES: [&str; 8] = [
 
 /// The splitmix64 finalizer: a well-spread number for each row number, so
 /// the generated data is the same on every run and looks unordered.
-fn mix(seed: u64) -> u64 {
+pub(crate) fn mix(seed: u64) -> u64 {
     let mut x = seed.wrapping_add(0x9E37_79B9_7F4A_7C15);
     x = (x ^ (x >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
     x = (x ^ (x >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
@@ -259,26 +260,26 @@ fn mix(seed: u64) -> u64 {
 }
 
 /// The pick of `mix(seed)` among `len` choices.
-fn pick(seed: u64, len: usize) -> usize {
+pub(crate) fn pick(seed: u64, len: usize) -> usize {
     // `len` is a small constant array's length, so both conversions are exact.
     (mix(seed) % len as u64) as usize
 }
 
 /// One order of the table.
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct Order {
-    number: u32,
-    first: &'static str,
-    last: &'static str,
-    status: Status,
-    amount_cents: u64,
+pub(crate) struct Order {
+    pub(crate) number: u32,
+    pub(crate) first: &'static str,
+    pub(crate) last: &'static str,
+    pub(crate) status: Status,
+    pub(crate) amount_cents: u64,
     /// How far the order is fulfilled, from 0 to 1.
-    progress: f64,
+    pub(crate) progress: f64,
 }
 
 impl Order {
     /// The order on row `row` (0-based).
-    fn generate(row: u32) -> Self {
+    pub(crate) fn generate(row: u32) -> Self {
         let seed = u64::from(row) * 5;
         Self {
             number: 10_001 + row,
@@ -290,11 +291,11 @@ impl Order {
         }
     }
 
-    fn customer(&self) -> String {
+    pub(crate) fn customer(&self) -> String {
         format!("{} {}", self.first, self.last)
     }
 
-    fn initials(&self) -> String {
+    pub(crate) fn initials(&self) -> String {
         self.first
             .chars()
             .take(1)
@@ -304,21 +305,21 @@ impl Order {
 }
 
 /// `cents` as dollars with two decimals.
-fn dollars(cents: u64) -> String {
+pub(crate) fn dollars(cents: u64) -> String {
     format!("${}.{:02}", cents / 100, cents % 100)
 }
 
 /// One message of the feed.
 #[derive(Clone, Debug, PartialEq)]
-struct Message {
-    number: u32,
-    author: String,
-    body: String,
+pub(crate) struct Message {
+    pub(crate) number: u32,
+    pub(crate) author: String,
+    pub(crate) body: String,
 }
 
 impl Message {
     /// The message on row `row` (0-based): one to five sentences.
-    fn generate(row: u32) -> Self {
+    pub(crate) fn generate(row: u32) -> Self {
         let seed = u64::from(row) * 4 + 1_000_003;
         let sentences = 1 + pick(seed, 5);
         let body = (0..sentences)
@@ -560,17 +561,17 @@ impl StatelessView for Sidebar {
 
 /// What the "live" switch starts and stops: a task that counts ticks.
 #[derive(Clone)]
-struct Live {
-    ticks: Signal<u64>,
-    writer: WriterSource,
-    driver: Option<AsyncDriver>,
-    task: Rc<RefCell<Option<TaskToken>>>,
+pub(crate) struct Live {
+    pub(crate) ticks: Signal<u64>,
+    pub(crate) writer: WriterSource,
+    pub(crate) driver: Option<AsyncDriver>,
+    pub(crate) task: Rc<RefCell<Option<TaskToken>>>,
 }
 
 impl Live {
     /// Start ticking when `on`, stop when not. A switch turned on twice keeps
     /// one task: the new one replaces the old.
-    fn switch(&self, on: bool) {
+    pub(crate) fn switch(&self, on: bool) {
         let started = on.then(|| self.start()).flatten();
         // Taken out of the cell before it drops: the task's destructor drops
         // its captures, and the cell is free while it does.
@@ -931,9 +932,11 @@ impl StatelessView for OrdersTable {
 }
 
 /// One order: avatar and customer, number, status pill, amount and how far it
-/// is fulfilled. Keyed by its number, so a sort moves its element; it holds
-/// its own hover, so the pointer entering it rebuilds it alone.
-#[derive(Clone, StatefulView)]
+/// is fulfilled. Keyed by its number, so a sort moves its element; equal to the
+/// row it replaces when its order is, so the table's rebuild skips it
+/// (ADR-0412); it holds its own hover, so the pointer entering it rebuilds it
+/// alone.
+#[derive(Clone, PartialEq, StatefulView)]
 struct OrderRow {
     #[view(key)]
     key: ValueKey<u32>,
@@ -1008,8 +1011,9 @@ impl ViewState<OrderRow> for OrderRowState {
     }
 }
 
-/// One message, its text wrapped to the card. Keyed by its number.
-#[derive(Clone, StatelessView)]
+/// One message, its text wrapped to the card. Keyed by its number, and equal
+/// to the card it replaces when its message is (ADR-0412).
+#[derive(Clone, PartialEq, StatelessView)]
 struct MessageCard {
     #[view(key)]
     key: ValueKey<u32>,

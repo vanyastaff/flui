@@ -148,11 +148,11 @@ deny = [
     { crate = "openssl" },    # Prefer rustls
     { crate = "native-tls" }, # Prefer rustls
 
-    # One Unicode source (ADR-0092 §6): FLUI segments through ICU4X, the data
+    # One Unicode source (ADR-0416 §6): FLUI segments through ICU4X, the data
     # Parley shapes with. Only the third-party crates that bring it may name it.
     { crate = "unicode-segmentation", wrappers = [
         "convert_case",
-    ], reason = "FLUI segments text through ICU4X (ADR-0092 §6)" },
+    ], reason = "FLUI segments text through ICU4X (ADR-0416 §6)" },
 
     # UI state is owner-local (ADR-0136): a value crosses a thread because the
     # compiler proves it may, never through a wrapper that asserts it or checks

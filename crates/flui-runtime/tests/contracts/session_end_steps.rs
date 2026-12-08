@@ -20,7 +20,7 @@ use flui_runtime::owner_turn::{
     SessionEnd, SessionEndHost, SessionEndStep,
 };
 use flui_runtime::window_system::WindowSystem;
-use flui_view::__runtime::WritesInFlight;
+use flui_view::__runtime::UnstoredWrites;
 use flui_view::CloseReason;
 
 /// Panics as it drops, as a handler's capture whose destructor fails does.
@@ -86,7 +86,7 @@ impl SessionEndHost for RecordingHost {
 
     fn close_for_session_end(&mut self, _may_start: &dyn Fn() -> bool) {}
 
-    fn flush(&mut self, _deadline: web_time::Instant) -> Option<WritesInFlight> {
+    fn flush(&mut self, _deadline: web_time::Instant) -> Option<UnstoredWrites> {
         None
     }
 
@@ -98,7 +98,7 @@ impl SessionEndHost for RecordingHost {
 
     fn hold_background(
         &mut self,
-        _writes: WritesInFlight,
+        _writes: UnstoredWrites,
         _until: web_time::Instant,
     ) -> SessionEndAnswer {
         SessionEndAnswer::Proceed

@@ -20,6 +20,7 @@ use crate::app::{
     hot_reload::LoopReload,
 };
 use flui_engine::RasterPlacement;
+use flui_foundation::panic::catch;
 use flui_native::{HostWindow, PendingWindow, PlatformProxy, WindowOpen};
 use flui_view::View;
 use flui_view::dev_reload::Unapplied;
@@ -375,11 +376,7 @@ impl MainController {
             return;
         }
         let host = APP_RUNTIME.with(|slot| slot.borrow().main_host_lifecycle);
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "ADR-0287: an installer's panic is held so the window install is cancelled"
-        )]
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let result = catch(|| {
             (self
                 .installer
                 .as_mut()
@@ -389,15 +386,15 @@ impl MainController {
                 host,
                 opening,
             )
-        }));
+        });
         let result = match result {
             Ok(result) => result,
             Err(payload) => {
                 let message = flui_runtime::frame_failure::panic_text(
                     self.config.frame_failure_detail,
-                    payload.as_ref(),
+                    payload.payload(),
                 );
-                flui_foundation::panic::discard_payload(payload);
+                drop(payload);
                 Err(AppWindowError::InstallerPanicked { message })
             }
         };
@@ -538,16 +535,11 @@ impl MainController {
             contain(|| drop(old));
             let _ = self.ingress.quit_now();
         } else if let Some(mut observer) = self.error.take() {
-            #[expect(
-                clippy::disallowed_methods,
-                reason = "ADR-0287: an error observer's panic is contained and the observer dropped"
-            )]
-            let observed =
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| observer(&error)));
+            let observed = catch(|| observer(&error));
             match observed {
                 Ok(()) => self.error = Some(observer),
                 Err(payload) => {
-                    flui_foundation::panic::discard_payload(payload);
+                    drop(payload);
                     contain(|| drop(observer));
                 }
             }
@@ -629,17 +621,13 @@ pub(super) fn drive_main_window() {
         .controller
         .as_mut()
         .expect("BUG: controller lease is populated until Drop");
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "ADR-0287: the owner turn records a frame's panic and exits (ADR-0258)"
-    )]
-    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| controller.drive()));
+    let result = catch(|| controller.drive());
     if let Err(payload) = result {
         let message = flui_runtime::frame_failure::panic_text(
             controller.config.frame_failure_detail,
-            payload.as_ref(),
+            payload.payload(),
         );
-        flui_foundation::panic::discard_payload(payload);
+        drop(payload);
         controller.fail(AppWindowError::InstallerPanicked { message });
     }
 }
@@ -1136,11 +1124,7 @@ where
     let opening = std::mem::take(&mut application.opening);
     // A panic out of the platform's own loop is terminal (ADR-0258 §3): held
     // for the exit's end, and the teardown runs as after any other end.
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "ADR-0287: the platform loop's panic is held so the teardown still runs (ADR-0258)"
-    )]
-    let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let run = catch(|| {
         platform.run(crate::app::runner::opening_app_handler(
             opening,
             move |owner| {
@@ -1218,7 +1202,7 @@ where
                 Ok(())
             },
         ))
-    }));
+    });
     let result = run.unwrap_or_else(|payload| {
         super::terminal::hold_terminal(payload, "platform loop");
         Ok(())
@@ -1355,19 +1339,14 @@ where
     let identity = APP_RUNTIME.with(|slot| Arc::clone(&slot.borrow().loop_identity));
     let factory_identity = Arc::clone(&identity);
     let installer = Box::new(move |handle: &AppHandle, window, host, carried| {
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "ADR-0287: a root factory's panic becomes a window install error"
-        )]
-        let root = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| factory(handle)))
-            .map_err(|payload| {
-                let message = flui_runtime::frame_failure::panic_text(
-                    installer_config.frame_failure_detail,
-                    payload.as_ref(),
-                );
-                flui_foundation::panic::discard_payload(payload);
-                AppWindowError::FactoryPanicked { message }
-            })?;
+        let root = catch(|| factory(handle)).map_err(|payload| {
+            let message = flui_runtime::frame_failure::panic_text(
+                installer_config.frame_failure_detail,
+                payload.payload(),
+            );
+            drop(payload);
+            AppWindowError::FactoryPanicked { message }
+        })?;
         if !handle.ingress.accepting()
             || !APP_RUNTIME
                 .with(|slot| Arc::ptr_eq(&slot.borrow().loop_identity, &factory_identity))
@@ -1411,15 +1390,10 @@ where
             source: Arc::new(error),
         })?;
     }
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "ADR-0287: a ready callback's panic is discarded; the caller decides what it costs"
-    )]
     if let Some(ready) = ready
-        && let Err(payload) =
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| ready(&handle)))
+        && let Err(payload) = catch(|| ready(&handle))
     {
-        flui_foundation::panic::discard_payload(payload);
+        drop(payload);
         return Err(LaunchError::OnReadyPanicked);
     }
     Ok(())

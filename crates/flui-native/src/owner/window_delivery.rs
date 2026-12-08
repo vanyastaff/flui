@@ -19,6 +19,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 
+use flui_foundation::panic::catch;
 use parking_lot::Mutex;
 
 use flui_platform::input::capabilities::InputCapabilities;
@@ -798,16 +799,12 @@ impl WindowDelivery {
             let Some(taken) = drain.next() else {
                 return own_answer;
             };
-            #[expect(
-                clippy::disallowed_methods,
-                reason = "ADR-0287: a handler's panic stops the drain but the queued tail is delivered"
-            )]
-            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let outcome = catch(|| {
                 let answer = self.deliver(taken.delivery);
                 if taken.began_drain {
                     own_answer = answer;
                 }
-            }));
+            });
             if let Err(failure) = outcome {
                 break failure;
             }
@@ -820,7 +817,7 @@ impl WindowDelivery {
                 let _ = self.deliver(taken.delivery);
             });
         }
-        std::panic::resume_unwind(failure)
+        failure.raise()
     }
 
     /// One delivery of the window's FIFO. An input the handler was asked

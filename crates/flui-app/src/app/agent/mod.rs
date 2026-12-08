@@ -142,16 +142,9 @@ impl Disconnect {
         }
         // Traced once the quit is asked: a subscriber is user code, and one
         // that panics must not keep the app running past its driver.
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "ADR-0287: a subscriber's panic must not keep the app past its driver"
-        )]
-        let traced = std::panic::catch_unwind(|| {
+        drop(flui_foundation::panic::catch(|| {
             tracing::info!("the driver disconnected; the app exits");
-        });
-        if let Err(payload) = traced {
-            flui_foundation::panic::discard_payload(payload);
-        }
+        }));
     }
 }
 

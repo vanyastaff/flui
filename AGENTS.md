@@ -252,7 +252,7 @@ are checked by `cargo heli nextest run` of the crates that own them.
 | No two records in `docs/adr/` share a number | a step of CI's `checks` job (ADR-0383 §9) |
 | A line a change adds to Markdown or a Rust comment holds no long dash and no word of the prose stop-list, and an added, copied or renamed-into file path outside `docs/plans/` holds no process marker | `tools/prose-check.sh`, a step of CI's `checks` job |
 | A value crosses a thread because the compiler proves it may: `send_wrapper`-style crates are banned | `deny.toml` (ADR-0323 §3) |
-| User code runs through `flui_foundation::panic` (`commit`, `FirstPanic`) and an OS entry through `os_entry`: `std::panic::catch_unwind` is a disallowed method, and a site that still catches by hand carries `#[expect(clippy::disallowed_methods, reason = "ADR-0287: …")]` on its statement or function (ADR-0303 §6) | clippy (`disallowed-methods`) |
+| User code runs through `flui_foundation::panic` (`commit`, `FirstPanic`, `catch`) and an OS entry through `os_entry`: `std::panic::catch_unwind` is a disallowed method, and a site that still catches by hand carries `#[expect(clippy::disallowed_methods, reason = "ADR-0287: …")]` on its statement or function (ADR-0303 §6) | clippy (`disallowed-methods`) |
 | State two threads share is locked with `parking_lot`, which does not poison: a std `Mutex`, `RwLock` or `Condvar` guard is a disallowed method (ADR-0408) | clippy (`disallowed-methods`) |
 
 ### Rules a reader holds

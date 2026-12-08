@@ -12,17 +12,14 @@
 //! published, at any size. The frame still hit-tests the resting pointer
 //! again (`hit_test_nodes_visited`, held by the files; `docs/gaps.md`).
 
-use flui::geometry::Rect;
-use flui::rendering::objects::RenderParagraph;
 use flui::widgets::SizedBox;
-use flui_protocol::geometry::LogicalPoint;
 use flui_testing::heap::HeapCounts;
 use flui_testing::scenario::gesture::{Gesture, Pointer};
 use flui_testing::scenario::{TestWindow, Tester, WindowSpec};
 
 use super::dashboard::page::{DashboardApp, Rows, WINDOW_HEIGHT, WINDOW_WIDTH};
-use super::dashboard::{settled, shows_an_order_number};
-use super::{UnobservedTester, baselines, measured};
+use super::dashboard::{middle_of_the_table, settled};
+use super::{baselines, measured};
 
 /// Replaces an empty root in the dashboard's window with the dashboard over
 /// `rows` orders and runs until it settles, inside one measured window, and
@@ -71,25 +68,6 @@ fn perf_the_dashboard_starts_over_1000_orders() {
 #[test]
 fn perf_the_dashboard_starts_over_3000_orders() {
     hold_start("dashboard_startup_3000", 3_000);
-}
-
-/// The middle of the order rows the window shows: the centre of the middle
-/// one of the order numbers laid out inside the window, at the window's
-/// horizontal centre so it lies inside the row and off its number's text.
-fn middle_of_the_table(t: &mut UnobservedTester) -> LogicalPoint {
-    let window = Rect::from_ltwh(0.0, 0.0, f64::from(WINDOW_WIDTH), f64::from(WINDOW_HEIGHT));
-    let shown = t
-        .frame()
-        .read_all::<RenderParagraph, bool>(shows_an_order_number)
-        .into_iter()
-        .filter(|(_, number)| *number)
-        .filter_map(|(geometry, _)| geometry.rect())
-        .filter(|rect| window.contains_rect(rect))
-        .collect::<Vec<Rect>>();
-    let row = shown
-        .get(shown.len() / 2)
-        .expect("the window shows some of the orders table");
-    LogicalPoint::new(f64::from(WINDOW_WIDTH) / 2.0, row.center().y)
 }
 
 /// Holds one frame of the settled dashboard over `rows` orders, a mouse

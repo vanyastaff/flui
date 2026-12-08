@@ -44,8 +44,9 @@ counterpart has, adapted to Rust:
   of a `#[non_exhaustive]` type, never a `get_x`. `with_x` stays where Flutter has `withX` or a
   setter: a finished value (`Color::with_alpha`), a render object's chaining pair of `set_x`.
   The rule is [ADR-0325](adr/ADR-0325-a-context-is-bound-as-ctx-and-a-description-builder-has-no-with.md).
-- **Units.** A type generic over `Unit` defaults to logical pixels, `T: Unit = f64`, as `Size`,
-  `Rect` and `Offset` do, so a signature writes `BoxDecoration`, not `BoxDecoration<f64>`.
+- **Units.** A type generic over its `CoordinateSpace` defaults to logical pixels,
+  `T: CoordinateSpace = f64`, as `Size`, `Rect` and `Offset` do, so a signature writes
+  `BoxDecoration`, not `BoxDecoration<f64>`.
 
 The `child_form` table tests of `flui-widgets` and `flui-material` hold a row for each widget of
 their catalog whose form was ever in doubt; a widget that changes form changes its row.

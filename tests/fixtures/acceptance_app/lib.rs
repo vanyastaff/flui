@@ -9,6 +9,8 @@ pub mod app;
 
 pub mod dashboard;
 
+pub mod gui_bench;
+
 #[cfg(test)]
 #[expect(
     deprecated,
@@ -30,3 +32,6 @@ mod persistence;
 
 #[cfg(test)]
 mod ime;
+
+#[cfg(test)]
+mod gui_bench_rows;

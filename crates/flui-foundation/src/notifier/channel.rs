@@ -12,7 +12,6 @@ use std::{
     any::Any,
     cell::{Cell, OnceCell, RefCell},
     fmt,
-    panic::{AssertUnwindSafe, catch_unwind},
     rc::Rc,
 };
 
@@ -674,7 +673,7 @@ impl<Arg> Notifier<Arg> {
     /// a snapshot of `(id, callback)` pairs is taken under a borrow, which is
     /// released before any callback fires (re-entrancy safe), each listener's
     /// live registration is re-checked so one removed mid-notify is skipped, and
-    /// each callback is `catch_unwind`-isolated so a panicking listener does not
+    /// each callback runs contained (`panic::catch`) so a panicking listener does not
     /// abort the rest. Listeners fire in ascending [`ListenerId`] order (the
     /// list keeps them in that order). Listeners
     /// *added* during a notify round are NOT fired in that round — only in the
@@ -795,18 +794,13 @@ impl<Arg> Notifier<Arg> {
                 if storage.is_disposed.get() || !storage.entries.borrow().contains(*id) {
                     continue;
                 }
-                #[expect(
-                    clippy::disallowed_methods,
-                    reason = "ADR-0287: a listener's panic must not stop the remaining listeners"
-                )]
-                if let Err(payload) =
-                    catch_unwind(AssertUnwindSafe(|| callback.invoke(arg, recovery)))
-                {
-                    let failure_text = crate::panic::payload_text(payload.as_ref())
+                if let Err(caught) = crate::panic::catch(|| callback.invoke(arg, recovery)) {
+                    let failure_text = caught
+                        .text()
                         .unwrap_or("<non-string panic payload>")
                         .to_owned();
                     // Own the failure before diagnostics or nested retirement.
-                    recovery.capture(payload);
+                    recovery.capture(caught.into_payload());
                     recovery.run(|| {
                         tracing::error!(
                             target: "flui.notifier",
@@ -846,6 +840,7 @@ impl<Arg> Notifier<Arg> {
 
 #[cfg(test)]
 mod tests {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::*;

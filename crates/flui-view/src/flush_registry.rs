@@ -673,20 +673,28 @@ impl FlushHost {
 
     /// Write the latest unconfirmed bytes of every value before `deadline`,
     /// waiting for a write already in flight first. Synchronous, on the owner
-    /// thread; runs no application code. Failed bytes are written again,
+    /// thread; it runs only the storages' own code. Failed bytes are written again,
     /// each value at most once per flush.
     ///
     /// A write still unanswered at the deadline is handed to the IO pool to
     /// finish, and its name is reported unfinished.
     #[must_use]
     pub fn flush_within(&self, deadline: Instant) -> FlushReport {
-        let shared = &self.shared;
-        let owed: FxHashSet<ValueKey> = shared.slots.lock().entries.keys().copied().collect();
+        self.shared.flush_within(deadline)
+    }
+}
+
+impl Shared {
+    /// [`FlushHost::flush_within`], on whichever thread calls it: it runs only
+    /// the storages' own code, and the registry's lock is released around
+    /// every write.
+    fn flush_within(self: &Arc<Self>, deadline: Instant) -> FlushReport {
+        let owed: FxHashSet<ValueKey> = self.slots.lock().entries.keys().copied().collect();
         let mut attempted = FxHashSet::default();
         loop {
-            let mut slots = shared.slots.lock();
+            let mut slots = self.slots.lock();
             if slots.entries.values().any(|entry| entry.writing) {
-                if shared
+                if self
                     .write_ended
                     .wait_until(&mut slots, deadline)
                     .timed_out()
@@ -709,13 +717,13 @@ impl FlushHost {
             let Begin::Write(slot, mode) = begin else {
                 continue;
             };
-            let mut write = PendingWrite::new(Arc::clone(shared), key, slot, mode);
+            let mut write = PendingWrite::new(Arc::clone(self), key, slot, mode);
             if !poll_until(Pin::new(&mut write), deadline) {
-                shared.hand_to_pool(write);
+                self.hand_to_pool(write);
                 break;
             }
         }
-        let slots = shared.slots.lock();
+        let slots = self.slots.lock();
         let mut report = FlushReport::default();
         let mut touched = owed;
         touched.extend(attempted);
@@ -729,49 +737,84 @@ impl FlushHost {
         report
     }
 }
-
 impl FlushHost {
-    /// A handle another thread waits on for the writes in flight now, which
-    /// [`flush_within`](Self::flush_within) left to the IO pool: a phone's
-    /// host keeps the process running for them after its session end
-    /// returned. `None` when no write is in flight: bytes owed and not
-    /// started (a failed write, one the IO pool refused) would not move by
-    /// waiting, since nothing starts them off the owner thread. It starts no
-    /// write and runs no application code.
+    /// What the last flush left unstored, for another thread to keep
+    /// writing: a phone's host keeps the process running for it after its
+    /// session end returned, when the owner may get no turn (a stopped
+    /// Android Activity runs none). `None` when every published value is
+    /// stored. It starts no write and runs no application code.
     #[must_use]
-    pub fn writes_in_flight(&self) -> Option<WritesInFlight> {
-        let writing = self
-            .shared
-            .slots
-            .lock()
-            .entries
-            .values()
-            .any(|entry| entry.writing);
-        writing.then(|| WritesInFlight {
+    pub fn unstored(&self) -> Option<UnstoredWrites> {
+        let unstored = !self.shared.slots.lock().entries.is_empty();
+        unstored.then(|| UnstoredWrites {
             shared: Arc::clone(&self.shared),
         })
     }
 }
 
-/// The writes of a [`FlushHost`] that are in flight, for a thread to wait on
-/// ([`FlushHost::writes_in_flight`]).
-pub struct WritesInFlight {
+/// The first pause between two of [`UnstoredWrites::store_until`]'s passes
+/// over the values still unstored; each pause doubles it, and no pass starts
+/// once the next pause would reach the deadline. A failure that outlasts the
+/// passes (a full disk, a refused permission) is reported then, by name.
+const UNSTORED_RETRY: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// Whether a write that failed with `error` may store the same bytes when
+/// tried again later: the storage was out of reach, busy or full. A conflict,
+/// an unsupported write, a value over its limit or a cancelled storage give
+/// the same answer to the same bytes, and only the owner can change those.
+fn may_store_later(error: &StorageError) -> bool {
+    matches!(
+        error,
+        StorageError::Inaccessible { .. } | StorageError::Busy | StorageError::Full
+    )
+}
+
+/// The values a [`FlushHost`]'s flush left unstored (writes in flight, bytes
+/// a failed or refused write kept owed), for a thread to store
+/// ([`FlushHost::unstored`]).
+pub struct UnstoredWrites {
     shared: Arc<Shared>,
 }
 
-impl fmt::Debug for WritesInFlight {
+impl fmt::Debug for UnstoredWrites {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("WritesInFlight").finish_non_exhaustive()
+        f.debug_struct("UnstoredWrites").finish_non_exhaustive()
     }
 }
 
-impl WritesInFlight {
-    /// Block the calling thread until no write is in flight or `deadline`
-    /// passes, and name every value whose bytes are not stored then: still
-    /// writing, owed, or failed. Empty when everything published is stored.
+impl UnstoredWrites {
+    /// Store what is unstored by `deadline`, on the calling thread: wait for
+    /// the writes in flight, then write each value still owed, failed ones
+    /// again, in passes 100 ms apart and doubling. Passes stop once every
+    /// value is stored, once no value left could be stored by trying again
+    /// (every failure is a conflict, a refusal or a limit:
+    /// [`may_store_later`]), or once the next pause would reach `deadline`.
+    /// Name every value whose bytes are not stored then: still writing, owed,
+    /// or failed. Empty when everything published is stored. The writes run
+    /// the storages' own code ([`Storage::publish`]); a panic there unwinds
+    /// out of this call with every unstored value still owed.
     #[must_use]
-    pub fn wait_until(&self, deadline: Instant) -> Vec<StorageName> {
+    pub fn store_until(&self, deadline: Instant) -> Vec<StorageName> {
+        let mut pause = UNSTORED_RETRY;
+        loop {
+            // What the pass stored is read below, over every value.
+            drop(self.shared.flush_within(deadline));
+            if self.unstored_names().is_empty() {
+                return Vec::new();
+            }
+            if !self.another_pass_may_store() {
+                break;
+            }
+            let now = Instant::now();
+            if now + pause >= deadline {
+                break;
+            }
+            std::thread::sleep(pause);
+            pause = pause.saturating_mul(2);
+        }
         let mut slots = self.shared.slots.lock();
+        // A write handed to the pool at the deadline may still land: what
+        // stands once the deadline passed is what is reported.
         while slots.entries.values().any(|entry| entry.writing) {
             if self
                 .shared
@@ -782,7 +825,26 @@ impl WritesInFlight {
                 break;
             }
         }
-        slots
+        drop(slots);
+        self.unstored_names()
+    }
+
+    /// Whether a value is still being written or last failed in a way a
+    /// later write may store ([`may_store_later`]).
+    fn another_pass_may_store(&self) -> bool {
+        self.shared
+            .slots
+            .lock()
+            .entries
+            .values()
+            .any(|entry| entry.writing || entry.failure.as_ref().is_some_and(may_store_later))
+    }
+
+    /// The values whose bytes are not stored now.
+    fn unstored_names(&self) -> Vec<StorageName> {
+        self.shared
+            .slots
+            .lock()
             .entries
             .iter()
             .filter(|(_, entry)| !matches!(entry.state(), FlushState::Clean))
@@ -1039,6 +1101,75 @@ mod tests {
         );
     }
 
+    /// What the flush left unstored is stored by another thread: a value
+    /// whose write failed twice is written again in a later pass, and one
+    /// that keeps failing past passes whose pauses double is named once the
+    /// deadline draws near, and one a
+    /// later write cannot store (a conflict) is named after one pass.
+    fn unstored_values_are_written_again_until_stored_or_the_deadline() {
+        let storage = MemoryStorage::new();
+        let (host, _signals) = host();
+        let store = shared(&storage);
+        let notes = host.registry().publisher(NOTES, Arc::clone(&store));
+        storage.fail_next(StorageError::Full);
+        storage.fail_next(StorageError::Full);
+        storage.fail_next(StorageError::Full);
+        notes.publish(Arc::from(&b"one"[..]), WriteMode::Replace, Revision::new(1));
+        let inline = flush(&host);
+        assert_eq!(inline.failed, [(NOTES, StorageError::Full)]);
+        let unstored = host.unstored().expect("the failed value is unstored");
+        let stored = std::thread::spawn(move || {
+            unstored.store_until(Instant::now() + Duration::from_secs(5))
+        })
+        .join()
+        .expect("the storing thread returns");
+        assert_eq!(stored, Vec::<StorageName>::new(), "every value is stored");
+        assert_eq!(storage.contents(&NOTES).as_deref(), Some(&b"one"[..]));
+        assert!(host.unstored().is_none(), "nothing is left unstored");
+
+        // A conflict answers the same bytes the same way: after one pass the
+        // value is named, though a second pass would have stored it.
+        storage.fail_next(StorageError::Conflict);
+        storage.fail_next(StorageError::Conflict);
+        notes.publish(Arc::from(&b"two"[..]), WriteMode::Replace, Revision::new(2));
+        let _ = flush(&host);
+        let unstored = host.unstored().expect("the conflicting value is unstored");
+        let started = Instant::now();
+        assert_eq!(
+            unstored.store_until(started + Duration::from_secs(5)),
+            [NOTES]
+        );
+        assert!(
+            started.elapsed() < super::UNSTORED_RETRY,
+            "no pass waits for a conflict to change: {:?}",
+            started.elapsed()
+        );
+        assert_eq!(notes.state(), FlushState::Failed(StorageError::Conflict));
+
+        // The inline flush and three passes, 100 and 200 ms apart, fail; a
+        // fourth pass, which a pause that did not double would reach within
+        // the window, would store the value.
+        for _ in 0..4 {
+            storage.fail_next(StorageError::Full);
+        }
+        notes.publish(
+            Arc::from(&b"three"[..]),
+            WriteMode::Replace,
+            Revision::new(3),
+        );
+        let _ = flush(&host);
+        let unstored = host.unstored().expect("the failed value is unstored");
+        let started = Instant::now();
+        let window = Duration::from_millis(500);
+        assert_eq!(unstored.store_until(started + window), [NOTES]);
+        assert!(
+            started.elapsed() >= Duration::from_millis(250),
+            "passes ran until the deadline drew near: {:?}",
+            started.elapsed()
+        );
+        assert_eq!(notes.state(), FlushState::Failed(StorageError::Full));
+    }
+
     /// Edits a publisher makes while its write is in flight are written once,
     /// after it, rebased onto it: the storage ends with the latest edit, not
     /// a conflict.
@@ -1157,6 +1288,10 @@ mod tests {
                 (
                     "a_failed_write_keeps_its_bytes_until_replaced_or_flushed",
                     a_failed_write_keeps_its_bytes_until_replaced_or_flushed,
+                ),
+                (
+                    "unstored_values_are_written_again_until_stored_or_the_deadline",
+                    unstored_values_are_written_again_until_stored_or_the_deadline,
                 ),
                 (
                     "same_writer_edits_rebase_instead_of_conflicting",

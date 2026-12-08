@@ -12,7 +12,7 @@ the common ones.
 | Layer | Module | One-paragraph description |
 |---|---|---|
 | 0 | `events`, `ids` | The owned input vocabulary and identities. |
-| 1 | `close`, `containment` | `close` holds the terminal close policy (`CloseMode`, `CloseTombstone`, `ClosePanic`) every owner shares; `containment` runs a synchronous dispatch phase under `caught` or `try_run`; its phases fold their failures into one `FirstPanic`, resumed once mandatory cleanup finishes. |
+| 1 | `close`, `containment` | `close` holds the terminal close policy (`CloseMode`, `CloseTombstone`, `ClosePanic`) every owner shares; `containment` runs a synchronous dispatch phase under `caught` or foundation's `catch`; its phases fold their failures into one `FirstPanic`, resumed once mandatory cleanup finishes. |
 | 2 | `pointer` | Pointer delivery: hit testing, the `InteractionLane` that resolves and invokes pointer routes, `PointerRouter`, `PointerCapture`, `MouseTracker` (enter/exit/hover), the `TransformGuard` stack-RAII, `PointerEventResampler` (frame-rate adaptation with a 100-event pressure threshold, preserved sequence boundaries and 1 ms minimum sample interval), its `SamplingClock`, and wheel preferences. Route resolution on Down and cached-route invocation on every Move/Up are on the per-pointer hot path (`benches/pointer_route_bench.rs`). |
 | 2 | `focus` | The presentation-owned `FocusManager` (`FocusManager::new` returns an `Rc<Self>`; there is no thread-local focus state), `FocusScopeNode` / reading-order Tab traversal and directional traversal. |
 | 2 | `text_input` | `TextInputOwner` and the `TextInputHandle` a text widget attaches through, `ClipboardHandle`, and what a widget's text store is built from (`LockArbiter`, `CompositionLedger`, `EditGeneration`). |
@@ -39,7 +39,7 @@ them. Compile-time assertions in `src/lib.rs` cover only those data types.
 | Arena slots | `RefCell<BTreeMap<..>>` in the one `Rc` every arena handle shares, and per-slot `RefCell` | exact owner-local slot transactions; callbacks and user destruction run after releasing borrows |
 | Recognizer state | `Cell` / `RefCell` behind `Rc` identity | synchronous owner-local mutation; callback configuration is immutable |
 | Pointer router / interaction lane | `Rc` + `RefCell` | explicitly owner-local executable callbacks |
-| Pointer resampler | `Arc<parking_lot::Mutex<ResamplerInner>>` and shared output batches | source pressure coalescing and frozen delivery prefixes; no lock crosses a callback |
+| Pointer resampler | `Rc<RefCell<ResamplerInner>>` and shared output batches, owner thread only (ADR-0323 §5) | source pressure coalescing and frozen delivery prefixes; no borrow crosses a callback |
 | Focus manager | `Rc` + `RefCell` / `Cell`, one per presentation; its listener ledgers are the foundation channels (`ChangeNotifier` per node, `Notifier<FocusChange>` for the manager) | owner-local focus tree; membership, snapshot delivery and withdrawal are the channels' |
 
 Negative compiler fixtures reject transfer of executable recognizers, builders
@@ -106,8 +106,8 @@ Local design choices and why. Each entry names the conflict, the choice, and the
   Up/Cancel withdrawal with same-ID recovery during frame/input driving.
   The source pressure threshold does not cap prepared output debt; repeated
   observer failures require subsequent healthy driving or explicit cancellation.
-  Shared queues commit each packet once; concurrent driver callbacks have no
-  completion-order guarantee, so ordered UI delivery remains owner-synchronous.
+  Shared queues commit each packet once, and every driver runs on the owner
+  thread, so UI delivery is ordered (ADR-0323 §5).
   Source admission reserves reusable shared batch storage. A live frozen prefix
   prevents its batch identity from being reused even after cancellation; retiring
   prefixes releases unused pool storage while keeping one idle buffer. The public
@@ -173,7 +173,7 @@ Local design choices and why. Each entry names the conflict, the choice, and the
   pins those authority boundaries and stale capabilities after owner recreation.
 
 - **Diagnostics participate in the subsystem's ownership boundary.** Router
-  mutations and ignored sampling windows release their borrow or mutex before
+  mutations and ignored sampling windows release their borrow before
   tracing invokes user code. Focus commits primary/history and enters its
   notification round before diagnostics, then completes observers and accepted
   FIFO requests before resuming the first failure. The public

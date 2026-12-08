@@ -28,7 +28,7 @@ ellipsis. One shaper, one font door, and a shaped paragraph on the wire make
   [ADR-0016](https://github.com/vanyastaff/flui/blob/6af2cf426809dbf8a33bbb415e904f0bfdc847c4/docs/adr/ADR-0016-unified-font-system-registration.md): the shared
   `FontSystem` was the boundary; this changed who could mutate it and what
   the engine read. That predecessor is retired; current shared collection and
-  per-UI-runtime shaping ownership are ADR-0092 §§1–5.
+  per-UI-runtime shaping ownership are ADR-0416 §§1–5.
 
 ---
 
@@ -84,7 +84,7 @@ feature and are installed at font-system construction — Roboto when the host
 database is empty, each icon family when absent — before the generic
 families are bound. The engine never touches `db_mut`.
 
-The original `SharedFontSystem` doors above are removed. Under ADR-0092 §§2–3,
+The original `SharedFontSystem` doors above are removed. Under ADR-0416 §§2–3,
 `FontCollection::register_font` admits a face to the shared collection and each
 UI runtime owns its shaping context. The collection generation reaches measured
 render objects at the next frame, and paint consumes the carried shaped runs.
@@ -119,7 +119,7 @@ glyph run carries is the index of its paint run (adjacent non-empty spans that
 paint one colour), and the layout keeps each paint run's colour beside its runs.
 `TextPainter::set_text` gives a span recolour's colours to the cached layout and
 builds a new `Arc<ShapedParagraph>` from that same layout, so painted-as-measured
-still holds by the identity of the layout that measured (ADR-0092 §4), and the
+still holds by the identity of the layout that measured (ADR-0416 §4), and the
 recolour is `Invalidation::Paint`. A root-only recolour keeps the very `Arc`, as
 before. A recolour that gives two spans of one paint run different colours
 splits a glyph run, which only a new layout does: it stays

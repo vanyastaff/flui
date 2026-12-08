@@ -67,11 +67,11 @@ child without claiming that arbitrary framework panics are recoverable.
 
 ## Decision
 
-### The seam: per-presentation `catch_unwind` in `draw_frame_entered`
+### The seam: per-presentation containment in `draw_frame_entered`
 
 Each presentation's complete segment
 (`draw_frame_for_presentation`) runs inside
-`catch_unwind(AssertUnwindSafe(..))`. A caught payload becomes
+`flui_foundation::panic::catch(..)`, which asserts unwind safety. A caught panic becomes
 `FramePaintOutcome::Errored` for that presentation only; the loop continues to
 the next sibling. This is a **deliberate architectural seam**, sanctioned as
 the frame-boundary exception to the panic policy's "a panic is a bug report"
@@ -198,7 +198,7 @@ preserves its observable recovery floor and narrows several blast radii:
 Every recovery described above that has an attributable element, substitute,
 or lazy host enters a frame-scoped `RecoveredPanic` queue, except the explicitly
 unreported count probes. `UiRuntime` takes that queue exactly once after the
-entire presentation attempt and outside its `catch_unwind`. The timing includes
+entire presentation attempt and outside its `catch`. The timing includes
 the layout fixpoint and late post-pipeline lazy service, and still drains
 recoveries if later Tail or Scene work unwinds. Records are delivered in queue
 order before any terminal report for that attempt. Every produced presentation

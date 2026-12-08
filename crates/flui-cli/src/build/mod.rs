@@ -65,6 +65,8 @@ pub(crate) mod util;
 mod tests;
 /// Web/WASM platform build support
 pub(crate) mod web;
+/// A web build's code under a content-addressed directory
+pub(crate) mod web_bundle;
 /// The page a web build writes
 pub(crate) mod web_page;
 

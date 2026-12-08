@@ -407,7 +407,7 @@ the dispatch layer moves there too.
   its presentation is closing or stale is not retried: its pipelines still
   see the new generation at their next frame. The feed's thread is detached
   and outside the runtime's execution services, which may refuse a job and
-  drop it, while the feed must run once (ADR-0092 §7). The scan is a value dropped once
+  drop it, while the feed must run once (ADR-0416 §7). The scan is a value dropped once
   the feed is done, and no font state is process-global. Every UI runtime the
   runners build gets a clone of that one collection. This crate's unit tests
   park the feed with its wake (`park_host_feed`), so none lands in the middle

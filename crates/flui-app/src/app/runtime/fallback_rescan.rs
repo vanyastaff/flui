@@ -17,8 +17,8 @@
 //! order; a per-paragraph locale in the fallback key is the follow-up
 //! (`docs/gaps.md#locale-edge-layout-direction-per-app-language-system-fonts-and-fallback`).
 
+use flui_foundation::panic::catch;
 use std::cell::RefCell;
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 
@@ -229,15 +229,11 @@ fn install(order: &mut FallbackOrder, tag: &str, ask: &AskHost) -> bool {
 /// payload is discarded under containment, since the payload's destructor is
 /// the panicking code's too (ADR-0281 §2).
 pub(crate) fn contained<T>(what: &str, f: impl FnOnce() -> T) -> Option<T> {
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "ADR-0287: a rescan callback's panic is logged and contained"
-    )]
-    match catch_unwind(AssertUnwindSafe(f)) {
+    match catch(f) {
         Ok(value) => Some(value),
         Err(payload) => {
             tracing::error!("{what} panicked");
-            flui_foundation::panic::discard_payload(payload);
+            drop(payload);
             None
         }
     }

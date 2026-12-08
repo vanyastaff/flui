@@ -431,15 +431,20 @@ rules through a real baseline-positioning parent.
 
 ### Floating-header snap subscriptions follow the attached controller
 
-Both floating-header modes retain their current invalidation handle while
-attached. Replacing or withdrawing a snap controller removes the outgoing
-value subscription and installs the replacement outside controller borrows.
-Detach withdraws the invalidation handle before removing the current listener;
-the widget continues to own cancellation and controller retirement.
-`harness_swapping_the_snap_controller_moves_the_layout_listener` tests initial
-absence, replacement, withdrawal and detach through complete render frames
-for both floating and floating-pinned headers. The frame's layout telemetry
-distinguishes callbacks from an outgoing controller from the new controller.
+The floating state (`sliver/floating_header_state.rs`: the effective scroll offset, the snap
+animation and its controller subscription) is one private type that the two floating persistent
+headers and `RenderSliverFloatingHeader` each hold. It retains the current invalidation handle
+while attached, and detach withdraws the handle before removing the current listener; the
+widget continues to own cancellation and controller retirement. A floating persistent header
+can have its snap controller replaced or withdrawn: the outgoing value subscription is removed
+and the replacement installed outside controller borrows.
+`harness_swapping_the_snap_controller_moves_the_layout_listener` tests initial absence,
+replacement, withdrawal and detach through complete render frames for both floating and
+floating-pinned headers; the frame's layout telemetry distinguishes callbacks from an outgoing
+controller from the new controller. `RenderSliverFloatingHeader` takes its controller once, in
+`new`, and has no setter for it: `harness_floating_header_snaps_open_when_released_past_half`
+tests that an attached one asks for layout when its controller moves, that a removed one asks
+for none, and that one without a controller never snaps.
 
 ### Hidden layout retention does not imply accessibility retention
 
@@ -792,7 +797,7 @@ real element tree and checks preserved render IDs and child state.
 `compute_dry_layout` and `compute_dry_baseline`. The context is the UI runtime's
 `TextContext`, lent by the pipeline (flui-rendering's "Layout and paint contexts lend the
 UI runtime's text context"), so a paragraph measures with its own UI runtime's fonts
-rather than an ambient collection (ADR-0092 §10 step 3; flui-painting mapping decision 14), and
+rather than an ambient collection (ADR-0416 §3; flui-painting mapping decision 14), and
 paints the runs of the layout that measured (step 4). Every
 `harness_*` test for both objects runs through the lent context. flui-runtime's
 `two_ui_runtimes_measure_text_through_their_own_contexts` shows the loan reaches a
@@ -1047,6 +1052,25 @@ header shares with its widget, and runs the widget's wake when the value differs
 A wake that panics fails that layout; its delivery, and a change written with no wake
 installed, stay owed to the next write. The rows of `harness/child_sized_header.rs` and the
 shared row `harness_resizing_header_hits_and_publishes_a_child_only_where_it_paints` pin it.
+
+`RenderSliverFloatingHeader` measures its child as the pinned header does and writes a minimum
+of zero and the child's extent. Where it is drawn is the effective scroll offset of the floating
+state the persistent floating headers keep too, hiding at the child's extent. It paints from
+the overlap a preceding pinned sliver leaves, so it returns below that sliver (in Flutter #129869
+a floating header ignores the overlap and stays hidden under the pinned one), with its
+child's trailing part showing; the negative overlap of a scroll view pulled past its start is
+no paint origin, so a header at its own place moves with the content
+(`a_floating_header_moves_with_the_content_pulled_past_the_start`; the pinned and persistent
+headers keep the viewport's edge there). It reports no scroll obstruction, since it is not pinned.
+A settle snaps a partly shown header open when more than half shows and to its hidden
+place otherwise, where the persistent floating headers snap by the direction of the scroll that
+ended; a header still at its own place does not snap. The layout after a settle decides it
+(`FloatingHeaderState::owe_settle`, which a stop drops): the update path can deliver the settle
+before the layout of the scroll's last steps, and the decision reads where the header shows once
+they are in. A child whose extent changes while the header snaps hidden moves the snap's end to
+where the header now hides (`FloatingHeaderState::retarget_hiding_snap`). Both are rows of
+`harness_floating_header_snaps_open_when_released_past_half`. Its layout extent is what is left of it
+past the real scroll offset (`FloatingHeaderSnapMode::Overlay`) or its paint extent (`Scroll`).
 
 ### A sliver clip is one answer, written when layout commits
 

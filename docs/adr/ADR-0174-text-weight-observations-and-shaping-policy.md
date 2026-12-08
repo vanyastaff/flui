@@ -7,7 +7,7 @@
 - **Revised:** 2026-11-03 — Android native execution ran on a Galaxy S21 (`docs/platform-parity.md:342`).
 - **Revised:** 2026-10-11 — motion consumer integration is implemented independently under ADR-0195; native text-weight execution limits remain.
 - **Related:** [ADR-0172](ADR-0172-host-owned-system-preferences.md),
-  [ADR-0092](ADR-0092-per-realm-text-over-parley.md).
+  [ADR-0416](ADR-0416-text-shapes-per-ui-runtime-over-parley-and-crosses-the-display-list-as-neutral-runs.md).
 
 ## Decision
 

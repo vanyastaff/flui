@@ -750,9 +750,11 @@ impl ScrollSequence {
     }
 
     /// Dispatch one delta from the runner at `runner`: participants above
-    /// take their part root to leaf, `consume` takes the runner's, and the
+    /// take their part root to leaf, `consume` takes the runner's and the
     /// remainder goes back up within the latch. Returns what everyone
-    /// consumed.
+    /// consumed. `consume` gets `failure` for the user code it runs (the
+    /// leaf's activity listeners), so its panics and the participants' are
+    /// held in the order the step meets them.
     ///
     /// A delta that is not finite is dropped here, before anyone sees it:
     /// finite inputs still make one (a jump across an extent near `f64::MAX`
@@ -764,7 +766,7 @@ impl ScrollSequence {
         runner: usize,
         cause: ScrollCause,
         available: Vec2,
-        consume: impl FnOnce(Vec2) -> Vec2,
+        consume: impl FnOnce(Vec2, &mut FirstPanic) -> Vec2,
         failure: &mut FirstPanic,
     ) -> Vec2 {
         if !(available.x.is_finite() && available.y.is_finite()) {
@@ -785,11 +787,11 @@ impl ScrollSequence {
         runner: usize,
         cause: ScrollCause,
         available: Vec2,
-        consume: impl FnOnce(Vec2) -> Vec2,
+        consume: impl FnOnce(Vec2, &mut FirstPanic) -> Vec2,
         failure: &mut FirstPanic,
     ) -> Vec2 {
         if self.is_ended() {
-            return consume(available);
+            return consume(available, failure);
         }
         let runner = runner.min(self.links.len());
         // Every plane once per step, the runner's at `runner`.
@@ -811,7 +813,7 @@ impl ScrollSequence {
                 sequence = self.id.get(),
                 "a scroll runner's plane cannot be crossed; the step reaches no participant"
             );
-            return clamp_consumed(consume(available), available, "leaf");
+            return clamp_consumed(consume(available, failure), available, "leaf");
         };
         let mut remaining = total;
         for index in (runner..self.links.len()).rev() {
@@ -846,7 +848,7 @@ impl ScrollSequence {
             .to_local_delta(offer, focal)
             .filter(|local| *local != Vec2::ZERO)
         {
-            let local_taken = clamp_consumed(consume(local), local, "leaf");
+            let local_taken = clamp_consumed(consume(local, failure), local, "leaf");
             taken = root_taken(&plane, local_taken, local, offer, focal);
         }
         remaining = rest_of(remaining - taken, total);
