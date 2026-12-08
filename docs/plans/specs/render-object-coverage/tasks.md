@@ -82,7 +82,7 @@
 | RC6 | `RenderOverflowBar`, `OverflowBar` | R9 | `flui-objects`, `flui-widgets` | RC0 | | done |
 | RC7 | `RenderImage` colour, blend mode and opacity | R10 | `flui-objects`, `flui-widgets` | RC0 | | done |
 | RC8 | The walk takes its extent source; `RenderSliverVariedExtentList` with authored extents, `SliverVariedExtentList`, the `ListView` constructor | R5 | `flui-objects`, `flui-view`, `flui-widgets` | RC0, RC42, RC43 | | done |
-| RC9 | `RenderTreeSliver` with the reveal map and roster snapshots, `TreeSliver` and its roster | R6 | `flui-objects`, `flui-view`, `flui-widgets` | RC8, RC43, RC42 | | not started |
+| RC9 | `RenderTreeSliver` with the reveal map and roster snapshots, `TreeSliver` and its roster | R6 | `flui-objects`, `flui-view`, `flui-widgets` | RC8, RC43, RC42 | | in review |
 | RC10 | `RenderPinnedHeaderSliver`, `RenderSliverResizingHeader`, `HeaderFrame`, their widgets; group rows | R7 | `flui-objects`, `flui-widgets` | RC43 | | done |
 | RC11 | `RenderSliverFloatingHeader`, `SliverFloatingHeader`; the floating state leaves `sliver_persistent_header.rs` | R7 | `flui-objects`, `flui-widgets` | RC10 | | not started |
 | RC12 | `RenderSliverLayoutBuilder` and its element, `RenderSliverFractionalPadding`, `PageView::pad_ends` | R8 | `flui-objects`, `flui-view`, `flui-widgets` | RC2 | | done |
@@ -2847,3 +2847,156 @@ written for a non-zero correction on an unshown list landed where the estimate's
 them, so none gives an expected value; the arm stays, with its comment, untested. The
 `Changing` half of the arm is not reachable: a walk runs only once its layout settled any
 change.
+
+### RC9
+
+Built: `crates/flui-objects/src/sliver/sliver_tree/` holds `RenderTreeSliver` (`mod.rs`), the
+roster's types (`roster.rs`: `TreeRowDelegate`, `RosterRevision` of a `RosterId` from a private
+`AtomicIdMint` and an edit number, `RosterEdit`), `TreeIndentation` (`indentation.rs`:
+`try_new`, `STANDARD`, `NONE`), `TreeReveal`, `MAX_TREE_REVEALS` and the private `RevealMap`
+(`reveal.rs`), and the private `TreeAnchor` (`anchor.rs`). The walk takes the rows' placement
+through `BandRows` (`virtualized_band.rs`: `window` maps the viewport's window through the reveal
+map, `inset` narrows each row's cross-axis extent), `AuthoredExtents::placed_by` and
+`band_geometry`; with rows set the walk never truncates the count. `ExtentAnswers` with its
+`ItemAnswers` adapter (`item_extent.rs`) lets the varied-extent list and the tree share
+`AuthoredExtents`. The tree splices each edit since the applied revision into its offset index,
+resets on another roster, an outrun log, an edit past the rows or edits that do not add up, keeps
+the ranges each edit inserted so the eager pass asks only those rows, ignores the element's item
+count, keeps one `AnimationSample` per reveal (reused by its animation's identity, marked for
+layout on a tick), drops a row the reveal clip hides whole from the shown record, and sets a row
+in from the right when the cross axis runs backward. `crates/flui-view/src/element/sliver_tree.rs`
+holds its `LazyMultiBoxRender` block, `SliverTreeConfig` and the alias `SliverTree`.
+`crates/flui-widgets/src/scroll/tree_sliver/` holds `TreeSliver` (`indentation`, `duration`,
+`controller`), `TreeNodeSource`, `TreeRow`, `TreeRowExtent` (`fixed`, `by`, `same_as`),
+`TreeSliverController` (`toggle`, `expand`, `collapse`, `is_expanded`; `TreeCommandError::Detached`
+and `Busy`), `TreeSliverState` and `DEFAULT_TREE_TOGGLE_DURATION` (150 ms); the roster
+(`roster.rs`) shares its rows copy on write with each revision and logs its latest 64 edits. Each
+row is keyed by its node and wrapped in a tree item's `Semantics`. The gallery page `tree-sliver`
+(`examples/gallery/src/pages/widgets/scroll/tree_sliver.rs`) shows `TreeSliver`, and the other
+new names are under `[widgets] support` in `examples/gallery/coverage.toml`. "Mapping decisions"
+in `crates/flui-objects/ARCHITECTURE.md` gains "A tree sliver lays out a roster's rows and keeps
+the shown row in place" and the pinned-children decision names the six slivers;
+`crates/flui-widgets/ARCHITECTURE.md` gains "A tree sliver owns its expansion, its rows and its
+reveals in one model".
+
+No frozen crate changed. Recorded in `docs/gaps.md`: ADR-0051 decision 1's bullet is rewritten,
+not removed, since the tree returns the correction measured on the rows as laid out and
+`crates/flui-rendering/ARCHITECTURE.md` still says no sliver calls `splice`; a tree sliver
+builds the rows a reveal hides, and a block of more than a thousand rows cuts the band while it
+animates ([gaps](../../../gaps.md#a-tree-sliver-builds-the-rows-a-reveal-hides)); the list
+publishes an unknown size, not a tree, no row publishes its set size, and the development
+agent's outline carries a level only on a heading
+([gaps](../../../gaps.md#a-tree-sliver-publishes-a-list-of-unknown-size-not-a-tree)); the tree
+has no keyboard traversal ([gaps](../../../gaps.md#a-tree-sliver-has-no-keyboard-traversal)).
+
+Decisions the spec left open: the correction an edit, a reveal's progress or a walk's answers
+owe is one owner's, `TreeAnchor`, which records the first row whose visible part ends past the
+scroll offset after each walk, moves it with each edit (a removed row lands on the edit), and
+returns how far the rows as laid out moved it, alone, at the offset it recorded, owed until a
+layout at another offset; the splice's own correction and the walk's index-space correction are
+discarded, since both are in the index's coordinates and wrong by what the blocks above hide
+while a reveal runs (design-parity.md, W9, writer 1, named the sum of the splices'
+corrections). The first step's question is settled: the lazy element re-slots a keyed row whose
+index moved, so a row keeps its state when rows are inserted above it
+(`a_row_keeps_its_state_when_rows_are_inserted_above_it`). A reveal's tick marks layout only;
+`set_reveals` marks layout and semantics. Past `MAX_TREE_REVEALS` (32) the render object shows
+the extra blocks whole and the widget finishes its oldest reveal. A toggle changes the rows at
+once without a duration or without a `Vsync` above the tree. The roster's rows are copied once
+per batch of edits between two builds, `O(n)`, and the node index a revision uses to find a key
+is built on the first lookup; a node listed twice answers its first row and is logged. A
+roster that spends every edit number goes on under a new identity, which the render object
+meets as a replaced roster. A builder that answers `ChildLayout::NoChild` below the row count
+ends the band for that layout and logs a `BUG:` error, and no producer of `NoChild` exists in the
+workspace. The widget reports each row's position among its siblings and no set size, and the
+list's mapping makes no row a member of its set.
+
+Tests. Harness (`crates/flui-objects/tests/harness/tree_sliver.rs`, the family
+`family_tree_sliver`): `harness_tree_sliver_indents_a_row_by_its_depth` (and a new indentation,
+the refused ones, a pinned row outside the band),
+`harness_tree_sliver_indents_from_the_right_in_rtl`,
+`harness_tree_sliver_paints_a_row_at_its_offset_minus_the_scroll_offset`,
+`harness_tree_sliver_reveal_clip_starts_at_the_parent_rows_trailing_edge` (the parent at row 0
+and row 1), `harness_tree_sliver_reveal_clip_holds_under_a_scroll_offset`,
+`harness_tree_sliver_a_row_under_the_reveal_clip_takes_no_hit`,
+`harness_tree_sliver_a_nested_reveal_is_clipped_by_both_blocks` (and a crossing reveal left
+out), `harness_tree_sliver_a_toggle_asks_only_for_the_rows_it_adds`,
+`harness_tree_sliver_two_toggles_in_one_update_apply_in_order`,
+`harness_tree_sliver_an_outrun_edit_log_resets_the_index` (and edits that do not add up),
+`harness_tree_sliver_a_toggle_above_the_viewport_keeps_the_top_row_in_place` (an unrevealed and
+a half-revealed block, a removal that takes the top row, a jump in the frame of an edit, an
+insert at the start, a pass the viewport stops over a failed sliver above the tree),
+`harness_tree_sliver_answers_from_the_revision_it_was_given` (and the revision and reveals held,
+handed over again, as no change),
+`harness_tree_sliver_a_replaced_roster_with_the_same_edit_number_resets_the_index` (and the
+point among the old rows forgotten),
+`harness_tree_sliver_a_row_that_fails_to_build_does_not_shorten_the_index`,
+`harness_tree_sliver_ignores_an_item_count_that_differs_from_its_revision`,
+`harness_tree_sliver_keeps_the_top_row_in_place_when_rows_above_are_first_asked` (with and
+without a reveal above), `harness_tree_sliver_builds_the_rows_a_hidden_block_brings_into_view`,
+`harness_tree_sliver_asks_every_row_again_when_the_dimensions_its_rows_read_change`. In
+`shown.rs` the shared row `harness_tree_sliver_hits_and_publishes_a_child_only_where_it_paints`,
+`harness_tree_sliver_publishes_its_pinned_child_without_painting_it` and the tree sliver among
+the keeper guard's lazy slivers; `harness_lazy_slivers_keep_a_pinned_child_out_of_band` takes it;
+a row of `configuration.rs` with its `shown`, `exact` and `pending_correction` layout facts. The
+splice's own tests in `flui-rendering` are unchanged. Widget tests
+(`crates/flui-widgets/tests/tree_sliver.rs`, over the scenario tester):
+`a_tree_asks_for_a_nodes_children_only_when_it_expands`,
+`a_toggle_without_a_duration_changes_rows_at_once` (and a child row set in by one level),
+`collapsing_a_node_removes_its_rows`, `a_second_toggle_during_a_reveal_turns_it_back`,
+`a_parent_collapsing_over_an_animating_child_drops_the_childs_animation`,
+`collapsing_every_node_after_expanding_every_node_settles`,
+`a_multilevel_collapse_slides_by_its_whole_descendant_extent`,
+`collapsing_the_last_parent_at_the_end_of_the_scroll_keeps_rows_on_screen`,
+`a_row_keeps_its_state_when_rows_are_inserted_above_it`,
+`a_changed_extent_rule_starts_a_new_roster` (and a function rule kept across rebuilds, a toggle
+asking it only for the rows it adds, another function),
+`a_toggle_during_a_layout_builder_pass_keeps_rows_and_extents_in_step`,
+`a_tree_row_publishes_its_level_and_expanded_state`. Flutter's record is pinned as R6 lists it.
+
+`cargo fmt --all`, `cargo clippy --locked -p flui-objects -p flui-view -p flui-widgets -p
+flui-gallery --all-targets -- -D warnings` and `cargo clippy --locked -p flui
+--no-default-features --test facade_it -- -D warnings`: clean. `cargo test --locked
+--no-fail-fast`, one crate at a time: `flui-objects` 16 unit, 64 harness (1 ignored), 20 and 2
+doc tests passed; `flui-view` 40 unit, 1 `error_view_recovery`, 8 perf, 114 `view_it` and 25
+and 16 doc tests passed; `flui-widgets` 35 unit, 2 `image`, 1 nested-scroll, 30 perf, 1
+routable, 305 `widgets_it` and 75 and 3 doc tests passed; `flui-gallery` 22 `gallery_it`
+passed. `tools/prose-check.sh` over the merge base prints nothing. Heli, nextest and
+cargo-gamma were not installed, so plain cargo ran and the changed lines were mutated by hand.
+
+Each changed line that carries behaviour was mutated by hand: 64 mutants in `flui-objects` (42),
+`flui-view` (4) and `flui-widgets` (18), each behind a switch read from the environment in a
+scratch build of the head, run one at a time against the harness and the widget tests; the
+switches were then removed and the files restored from the commit. Caught on the first run
+(37): the anchor's edited row left unmoved and the correction never returned alone; the shift
+counting a block from the row after its start, a block hiding its shown fraction, nested blocks
+adding nothing to the enclosing one, the clip's start not moved by the blocks above, the clip
+replaced by the innermost block's, a hidden row taken as shown, a block's extent counting what
+its nested blocks hide, a block uncovering its whole extent; edits never spliced, the anchor not
+moved by an edit, the item count obeyed, the inset ignored when the cross axis runs backward, a
+hidden row shown, no clip on a shown row, the eager pass skipped or never run, the geometry at the
+index's total, the inset not clamped, the walk laying a row out at the full cross extent; the
+adaptor's `update` not handing the rows or the reveals on, its item count zero; in the widget,
+children asked for collapsed nodes, a second toggle starting a new block, settled blocks never
+finished, toggles never animating, an extent rule change ignored, keys finding no row, the level
+at the depth, the expanded state not published, a collapse removing its rows at once, a settled
+collapse keeping them, every position zero, reveals not handed over, every extent 50. Survivors
+of the first run, pinned by the cases named above and caught on the rerun (21): a removed top
+row not landing on the edit; an owed correction not walked again at its offset; the walk's own
+moves dropped or taken in the index's coordinates; the point recorded at the sliver's start; a
+recorded point applied at another offset; the window not mapped through the reveal map, in the
+map and in the walk; a crossing reveal kept; a revision whose edits do not add up applied; new
+dimensions not marking the answers stale; the anchor not forgotten on a reset; the revision held
+and the reveals held taken as a change; a pinned row placed at the leading edge; a new
+indentation ignored; a refused indentation accepted; in the widget, the roster's edit log not
+kept or never reaching the applied revision, any two function rules taken as the same, every
+row at depth 0. Survivors, each shown to change nothing a test can see (6): the eager pass's
+inserted ranges not moved by an edit and an edit's inserted range not recorded (the pass then
+visits every row and asks only the unanswered ones, since `AuthoredExtents::ask` skips an
+answered row: the same answers at a cost in visits); a row's `layout_offset` left at its index
+offset (no production code reads a sliver child's `layout_offset`); the walk truncating the
+count at `ChildLayout::NoChild` (nothing in the workspace produces `NoChild`);
+`Model::remove_block` keeping the reveals inside the block (the build's sweep of reveals whose
+node left the roster drops them, at the latest when the inner clock settles, and no row they
+covered is shown meanwhile); `create` ignoring the configuration's reveals (`TreeSliver`'s first
+build has none, and its sliver element is not created again while its reveals run; the next
+`update` hands them on).
