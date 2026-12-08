@@ -21,11 +21,11 @@ use crate::{
     HostWindow, OpenWindowError, OpenedWindow, PendingWindow, PlatformError, ProxySendError,
     WindowRequest, platform::Platform,
 };
+use flui_foundation::sync::CrossThreadMutex;
 use flui_foundation::{
     AtomicIdMint, ClaimSlot, IdExhausted, IdMint, claim_slot, panic::FirstPanic,
 };
 use flui_platform::WindowId;
-use parking_lot::Mutex;
 use rustc_hash::FxHashMap;
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -297,20 +297,20 @@ struct QueuedOpen {
 }
 
 pub(crate) struct OwnerSignal {
-    state: Mutex<State>,
+    state: CrossThreadMutex<State>,
     notify: Notify,
-    owner: Mutex<ThreadId>,
+    owner: CrossThreadMutex<ThreadId>,
     /// Asks the host's exit policy at once when called on the owner thread;
     /// `None` where the owner serves no platform for other threads. The
     /// platform itself stays in [`OwnerTurnSlot`] on the owner thread
     /// (ADR-0327 §2).
-    immediate_exit: Mutex<Option<ImmediateExit>>,
+    immediate_exit: CrossThreadMutex<Option<ImmediateExit>>,
 }
 
 impl OwnerSignal {
     pub(crate) fn new(notify: Notify) -> Arc<Self> {
         Arc::new(Self {
-            state: Mutex::new(State {
+            state: CrossThreadMutex::new(State {
                 accepting: true,
                 running: false,
                 pending: false,
@@ -329,8 +329,8 @@ impl OwnerSignal {
                 unreported_window_post: None,
             }),
             notify,
-            owner: Mutex::new(std::thread::current().id()),
-            immediate_exit: Mutex::new(None),
+            owner: CrossThreadMutex::new(std::thread::current().id()),
+            immediate_exit: CrossThreadMutex::new(None),
         })
     }
     /// Let the owner ask `platform`'s exit policy again when another thread

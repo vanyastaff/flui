@@ -8,12 +8,12 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use flui_foundation::geometry::WindowMetrics;
+use flui_foundation::sync::CrossThreadMutex;
 use flui_platform::{
     CursorGrab, InvalidGeometry, PublicationMint, WindowCapabilities, WindowExecutionState,
     WindowExtent, WindowFocus, WindowGeometry, WindowInsets, WindowInteraction, WindowLevel,
     WindowMode, WindowRevision, WindowState,
 };
-use parking_lot::Mutex;
 
 use crate::owner::window_delivery::{Publication, WindowDelivery};
 
@@ -580,7 +580,7 @@ impl ModeChange {
 /// in either order until then: the samples cannot be ordered without a lock
 /// held across them, and a backend's sample may wait on its owner thread.
 pub(crate) struct WindowStateCell {
-    last: Mutex<Slot>,
+    last: CrossThreadMutex<Slot>,
     /// Counts every invalidation, from any thread. A read takes the count
     /// before it reads the OS, so an invalidation that lands during the read
     /// leaves the cell stale. At one per nanosecond it would take centuries to
@@ -671,7 +671,7 @@ impl WindowStateCell {
             journal
         };
         Self {
-            last: Mutex::new(Slot {
+            last: CrossThreadMutex::new(Slot {
                 state: initial,
                 read_after: 0,
                 frozen,

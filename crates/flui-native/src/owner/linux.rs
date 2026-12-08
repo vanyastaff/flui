@@ -22,8 +22,8 @@ pub(crate) use session::{LinuxNotices, LinuxPreferences, PortalSlot, SessionLoop
 mod session {
     use std::sync::{Arc, Weak};
 
+    use flui_foundation::sync::CrossThreadMutex;
     use flui_platform::{Brightness, SessionEndAnswer, SessionEndPhase, SystemNotice};
-    use parking_lot::Mutex;
 
     use crate::owner::sources::SystemPreferenceSource;
 
@@ -56,7 +56,7 @@ mod session {
     /// The portal's source as the loop and its windows reach it: weakly,
     /// since the loop starts it as it runs and stops it as it ends.
     #[derive(Clone, Default)]
-    pub(crate) struct PortalSlot(Arc<Mutex<Option<Weak<dyn LinuxPreferences>>>>);
+    pub(crate) struct PortalSlot(Arc<CrossThreadMutex<Option<Weak<dyn LinuxPreferences>>>>);
 
     impl PortalSlot {
         /// The colour scheme the portal reports; light while it is not
