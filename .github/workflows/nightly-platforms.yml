@@ -233,6 +233,9 @@ jobs:
 
       - name: Counter and acceptance scenarios on the desktop
         if: ${{ !cancelled() }}
+        # The step takes about 40 min, most of it building the scenarios' apps: a
+        # scenario that stops answering fails the step at 75 min instead of holding the job.
+        timeout-minutes: 75
         env:
           FLUI_CLI_LIVE_DEVICE: desktop
           FLUI_FRAME_TIMES: ${{ runner.temp }}/frame-times.jsonl
@@ -287,6 +290,7 @@ jobs:
         run: cargo fetch --locked
 
       - name: Counter and acceptance scenarios on the desktop
+        timeout-minutes: 75
         env:
           FLUI_CLI_LIVE_DEVICE: desktop
           WAYLAND_DISPLAY: ""
