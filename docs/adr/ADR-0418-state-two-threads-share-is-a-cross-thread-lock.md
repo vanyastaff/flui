@@ -113,7 +113,9 @@ holds it for each crate as soon as that crate moves.
   (`try_lock_answers_none_while_held`), a mapped guard keeps the lock held
   (`a_mapped_guard_keeps_the_lock_held`), and a waiter parked on another thread is woken by
   `notify_one` or times out
-  (`the_condvar_wakes_a_waiter_on_another_thread_and_times_out_otherwise`).
+  (`the_condvar_wakes_a_waiter_on_another_thread_and_times_out_otherwise`), `notify_all` counts
+  whom it woke (`notify_all_counts_the_waiters_it_woke`), and `{:?}` never blocks
+  (`debug_prints_the_value_and_never_blocks`).
 - The `compile_fail` doctest on `CrossThreadMutex` (an `Rc` refused) and the `const` size
   assertions in `crates/flui-foundation/src/sync.rs`.
 - `cargo deny check bans` (CI's `deps` job) refuses `parking_lot` in a crate outside the

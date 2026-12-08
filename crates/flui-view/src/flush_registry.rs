@@ -1161,6 +1161,55 @@ mod tests {
         assert_eq!(notes.state(), FlushState::Failed(StorageError::Full));
     }
 
+    /// A flush waits for a write the IO pool has in flight: past its deadline
+    /// it names the value unfinished, and a write that lands before the
+    /// deadline is reported stored.
+    fn a_flush_waits_for_a_write_in_flight_until_its_deadline() {
+        let storage = MemoryStorage::new();
+        let (host, pool) = host_with_pool();
+        let session = host.registry().publisher(SESSION, shared(&storage));
+        session.publish(
+            Arc::from(&b"in flight"[..]),
+            WriteMode::Replace,
+            Revision::new(1),
+        );
+        assert_eq!(
+            pool.lock().len(),
+            1,
+            "the publish handed its write to the pool"
+        );
+
+        let stalled = host.flush_within(Instant::now() + Duration::from_millis(20));
+        assert_eq!(stalled.unfinished, [SESSION], "{stalled:?}");
+        let unstored = host.unstored().expect("the write in flight is unstored");
+        assert_eq!(
+            unstored.store_until(Instant::now() + Duration::from_millis(20)),
+            [SESSION],
+            "the storing thread stops at its deadline too"
+        );
+
+        let runner = {
+            let pool = Arc::clone(&pool);
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(20));
+                run_next(&pool)
+            })
+        };
+        let report = flush(&host);
+        assert!(
+            runner.join().expect("the pool thread returns"),
+            "the write finished in one poll"
+        );
+        assert!(
+            report.is_complete(),
+            "the landed write is stored: {report:?}"
+        );
+        assert_eq!(
+            storage.contents(&SESSION).as_deref(),
+            Some(&b"in flight"[..])
+        );
+    }
+
     /// Edits a publisher makes while its write is in flight are written once,
     /// after it, rebased onto it: the storage ends with the latest edit, not
     /// a conflict.
@@ -1283,6 +1332,10 @@ mod tests {
                 (
                     "unstored_values_are_written_again_until_stored_or_the_deadline",
                     unstored_values_are_written_again_until_stored_or_the_deadline,
+                ),
+                (
+                    "a_flush_waits_for_a_write_in_flight_until_its_deadline",
+                    a_flush_waits_for_a_write_in_flight_until_its_deadline,
                 ),
                 (
                     "same_writer_edits_rebase_instead_of_conflicting",

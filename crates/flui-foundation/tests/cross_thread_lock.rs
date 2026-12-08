@@ -45,27 +45,27 @@ fn a_mapped_guard_keeps_the_lock_held() {
     assert_eq!(lock.lock().1, "ab");
 }
 
-/// A waiter on another thread wakes when it is notified, and a wait nobody
-/// notifies ends at its deadline. The waiter marks itself waiting under the
-/// lock before it waits, so the notification always finds it inside `wait`.
-#[test]
-fn the_condvar_wakes_a_waiter_on_another_thread_and_times_out_otherwise() {
-    #[derive(Default)]
-    struct Handshake {
-        waiting: bool,
-        ready: bool,
-    }
-    let shared = Arc::new((
-        CrossThreadMutex::new(Handshake::default()),
-        CrossThreadCondvar::new(),
-    ));
+#[derive(Default)]
+struct Handshake {
+    waiting: bool,
+    ready: bool,
+}
+
+type Shared = Arc<(CrossThreadMutex<Handshake>, CrossThreadCondvar)>;
+
+/// Starts a thread that marks itself waiting under the lock and then waits
+/// for `ready`, and returns once it is parked: it set `waiting` under the
+/// lock and released the lock only by entering its wait. The thread answers
+/// whether it was woken before its 30 s deadline.
+fn park_one_waiter() -> (Shared, thread::JoinHandle<bool>) {
+    let shared = Shared::default();
     let waiter = {
         let shared = Arc::clone(&shared);
         thread::spawn(move || {
             let (state, changed) = &*shared;
             let mut state = state.lock();
             state.waiting = true;
-            changed.notify_all();
+            let _ = changed.notify_all();
             let deadline = Instant::now() + Duration::from_secs(30);
             while !state.ready {
                 if changed.wait_until(&mut state, deadline) == WaitEnd::TimedOut {
@@ -81,9 +81,20 @@ fn the_condvar_wakes_a_waiter_on_another_thread_and_times_out_otherwise() {
         while !state.waiting {
             changed.wait(&mut state);
         }
+    }
+    (shared, waiter)
+}
+
+/// `notify_one` wakes the one parked waiter and says so; with nobody
+/// waiting it says no one was woken, and a wait nobody notifies ends at its
+/// deadline.
+#[test]
+fn the_condvar_wakes_a_waiter_on_another_thread_and_times_out_otherwise() {
+    let (shared, waiter) = park_one_waiter();
+    {
+        let (state, changed) = &*shared;
+        let mut state = state.lock();
         state.ready = true;
-        // The waiter set `waiting` under this lock and released it only by
-        // entering its wait, so it is parked now.
         assert!(changed.notify_one(), "the waiter was parked on the condvar");
     }
     assert!(
@@ -92,9 +103,44 @@ fn the_condvar_wakes_a_waiter_on_another_thread_and_times_out_otherwise() {
     );
 
     let (state, changed) = &*shared;
+    assert!(!changed.notify_one(), "nobody waits once the waiter left");
     let mut state = state.lock();
     assert_eq!(
         changed.wait_until(&mut state, Instant::now() + Duration::from_millis(10)),
         WaitEnd::TimedOut
+    );
+}
+
+/// `notify_all` counts the waiters it woke.
+#[test]
+fn notify_all_counts_the_waiters_it_woke() {
+    let (shared, waiter) = park_one_waiter();
+    {
+        let (state, changed) = &*shared;
+        let mut state = state.lock();
+        state.ready = true;
+        assert_eq!(changed.notify_all(), 1);
+    }
+    assert!(waiter.join().expect("the waiter does not panic"));
+    assert_eq!(shared.1.notify_all(), 0);
+}
+
+/// `{:?}` prints the value, never blocks on a held lock, and names the
+/// condvar.
+#[test]
+fn debug_prints_the_value_and_never_blocks() {
+    let lock = CrossThreadMutex::new((1_u8, "a"));
+    assert_eq!(
+        format!("{lock:?}"),
+        r#"CrossThreadMutex { data: (1, "a") }"#
+    );
+    let held = lock.lock();
+    assert_eq!(format!("{held:?}"), r#"(1, "a")"#);
+    assert_eq!(format!("{lock:?}"), "CrossThreadMutex { data: <locked> }");
+    let part = CrossThreadMutexGuard::map(held, |pair| &mut pair.1);
+    assert_eq!(format!("{part:?}"), r#""a""#);
+    assert_eq!(
+        format!("{:?}", CrossThreadCondvar::new()),
+        "CrossThreadCondvar"
     );
 }

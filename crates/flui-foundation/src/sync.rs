@@ -65,10 +65,15 @@ impl<T: Default + Send> Default for CrossThreadMutex<T> {
 }
 impl<T: ?Sized + Send + fmt::Debug> fmt::Debug for CrossThreadMutex<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        // `parking_lot`'s `Debug` reads through `try_lock` and prints
-        // `<locked>` while a holder has it, so `{:?}` never blocks; `T`'s
-        // `Debug` runs under that guard and must not lock this mutex.
-        fmt::Debug::fmt(&self.0, f)
+        // Read through `try_lock`, so `{:?}` never blocks: a held lock prints
+        // `<locked>`. `T`'s `Debug` runs under the guard and must not lock
+        // this mutex.
+        let mut out = f.debug_struct("CrossThreadMutex");
+        match self.0.try_lock() {
+            Some(value) => out.field("data", &&*value),
+            None => out.field("data", &format_args!("<locked>")),
+        };
+        out.finish()
     }
 }
 
