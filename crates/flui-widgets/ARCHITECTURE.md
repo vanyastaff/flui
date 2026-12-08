@@ -453,7 +453,7 @@ accessibility tree, retaining the host/key identity (ADR-0223).
 (`RenderLeaderLayer` under a `LayerLink` minted with the state) and takes a
 `LeaderWatch` on that link in `create_state`. The state owns the watch and the
 listener's `Subscription` in one `Option`, `None` without a pipeline or a post-frame
-lane and after `dispose`; the listener holds a `Weak` to the record that keeps the
+lane, and is dropped with the state; the listener holds a `Weak` to the record that keeps the
 latest callback, and runs it through `commit`. The report divides the watch's origin,
 which is in the scene root's device pixels, by the pipeline's device pixel ratio.
 

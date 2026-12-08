@@ -129,8 +129,9 @@ pub struct GeometryObserverState {
     link: LayerLink,
     child: Child,
     /// The watch and its listener's registration. `None` where the element
-    /// has no pipeline or no post-frame lane to report through, and after
-    /// `dispose`, so this field alone says whether a report can run.
+    /// has no pipeline or no post-frame lane to report through, so this field
+    /// alone says whether a report can run. Dropped with the state, which ends
+    /// every report.
     observing: Option<Observing>,
 }
 
@@ -235,9 +236,5 @@ impl ViewState<GeometryObserver> for GeometryObserverState {
                 outbox.release(std::mem::replace(on_change, latest));
             });
         }
-    }
-
-    fn dispose(&mut self) {
-        self.observing = None;
     }
 }
