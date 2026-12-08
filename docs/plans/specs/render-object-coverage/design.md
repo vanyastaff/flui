@@ -943,10 +943,6 @@ What is still unknown, and what would settle each. Nothing below is built on unr
   needs; no code begins one contact on two owners today, and the function is private to
   `scroll_owner.rs`. The first step of the two-axis widget's task adds the entry that begins
   both and its two tests.
-- **A parent-data type outside `flui-rendering` (W21).** `ParentData` is a public trait and
-  `position_child` stores the offset, so `GridParentData` should be definable in
-  `flui-objects`; every such type on `main` is in `flui-rendering`. The grid task's first step
-  defines it and mounts one child. If it fails, the type is a one-file gated addition.
 - **The engine cost of an isolated group (W26).** What an offscreen group costs in the
   retained scene, and whether damage tracking can patch a blend-mode change without redrawing
   the group. The ADR measures it with the perf scenarios of ADR-0396.

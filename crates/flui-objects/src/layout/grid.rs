@@ -846,7 +846,7 @@ impl RenderGrid {
                 .enumerate()
             {
                 if let Some(line) = ctx.child_distance_to_actual_baseline(child, kind)? {
-                    baselines[slot] = highest(baselines[slot], line + offset.dy);
+                    baselines[slot] = Some(highest(baselines[slot], line + offset.dy));
                 }
             }
         }
@@ -870,13 +870,9 @@ fn valid_gap(gap: f64) -> f64 {
     }
 }
 
-/// The higher (smaller) of a baseline found so far and `line`, a line that is not finite left
-/// out.
-fn highest(found: Option<f64>, line: f64) -> Option<f64> {
-    if !line.is_finite() {
-        return found;
-    }
-    Some(found.map_or(line, |found| found.min(line)))
+/// The higher (smaller) of a baseline found so far and `line`.
+fn highest(found: Option<f64>, line: f64) -> f64 {
+    found.map_or(line, |found| found.min(line))
 }
 
 /// Each child's first column and span.
@@ -982,7 +978,7 @@ impl RenderBox for RenderGrid {
             };
             let child_size = ctx.child_dry_layout(child, child_constraints)?;
             let offset = self.child_offset(&specs[child], cell, child_size);
-            found = highest(found, line + offset.dy);
+            found = Some(highest(found, line + offset.dy));
         }
         Ok(found)
     }

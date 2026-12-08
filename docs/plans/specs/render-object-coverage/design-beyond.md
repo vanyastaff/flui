@@ -229,28 +229,31 @@ single commit of a lazy sliver's shown answer, which W20 and W25 both join
   - `TrackSize` has the six variants and the `serde` derive, under the name CSS Grid gives a
     track's size. It is the one track type: `RenderTable`, `Table` and flui-material's
     `DataColumn::column_width` take it.
-  - `resolve(tracks, min_extent, max_extent, query) -> RenderResult<Vec<f64>>` is the table's
-    width algorithm moved, and `intrinsic_extent(tracks, kind, query)` the sum its intrinsic
-    widths take. `query(track, kind)` answers the largest intrinsic extent of a track's
-    content, which the table computes over the column's cells. The gap between tracks joins
-    `resolve` with the grid, whose rows pin it; the table has none. `RenderTable`'s rows are
-    the proof that nothing changed.
+  - `resolve(tracks, gap, min_extent, max_extent, query) -> RenderResult<Vec<f64>>` is the
+    table's width algorithm moved, and `intrinsic_extent(tracks, gap, kind, query)` the sum its
+    intrinsic widths take. `query(track, kind)` answers the largest intrinsic extent of a
+    track's content, which the table computes over the column's cells. The gaps between tracks
+    come out of the room before the tracks share it; the table passes 0, and the grid's rows
+    pin it. `RenderTable`'s rows are the proof that nothing changed.
   - `minmax(min, 1fr)` of CSS is `TrackSize::max(min, TrackSize::Flex(1.0))` as the table
     already evaluates the combinator: the width is the larger of the two and the flex is
     carried over.
-- **`RenderGrid`** *(proposed, `layout/grid.rs`)*, `Arity = Variable`:
+- **`RenderGrid`** *(`layout/grid.rs`)*, `Arity = Variable`:
   - *Configuration.* Column tracks, row tracks, the size of tracks added implicitly (content
     by default), a gap per axis, the default alignment in a cell, the text direction.
-  - *Per child.* `GridParentData` *(proposed)*: an optional start column and row, a span on
+  - *Per child.* `GridParentData`: an optional start column and row, a span on
     each axis (at least one), an optional alignment. `GridCell` is the `ParentDataView` that
     writes it.
   - *Placement.* Children that name a cell are placed first; two that overlap are a layout
-    error that names both (layering is `Stack`'s job, inside a cell). The rest take the next
-    free cell in row order, a spanning one the next free run. No dense packing: the visual
-    order never departs from the child order, which is the reading and focus order.
+    error, which names its two children in a `tracing` warning (layering is `Stack`'s job,
+    inside a cell). The rest take the next free cell in row order, a spanning one the next free
+    run. No dense packing: the visual order never departs from the child order, which is the
+    reading and focus order.
   - *Sizing.* Columns first: a content track takes the widest single-span child's intrinsic
-    width; a spanning child's excess over its tracks and gaps is shared equally among the
-    tracks it spans that can grow (content or flex), or among all of them when none can; then
+    width; a spanning child that crosses a content track, the narrowest spans first, divides its
+    excess over its tracks and gaps equally among the tracks it spans that can grow (content or
+    flex), and each content track keeps its share (a flex track grows only with the free room;
+    a fixed or fraction track keeps its size, so a child spanning only those overflows); then
     `resolve` distributes the free width. Rows second, with column widths known: a content row
     takes the tallest child at its resolved width. Flex tracks on an unbounded axis are a
     layout error.
@@ -267,9 +270,9 @@ single commit of a lazy sliver's shown answer, which W20 and W25 both join
   .column(..).row(..).column_span(..).row_span(..)`.
 - **Crates.** `flui-objects`, `flui-widgets`. `GridParentData` is defined in `flui-objects`:
   `ParentData` is a public trait and a child's offset is stored through `position_child`, not in
-  the parent data. Every parent-data type on `main` lives in `flui-rendering`, so this is the
-  first one outside it ([design.md](design.md), "Unverified"); if it cannot be, the type is one
-  new file in `flui-rendering/src/parent_data/` and the grid's task becomes gated.
+  the parent data. It is the first parent-data type outside `flui-rendering`; the harness seeds
+  only that crate's types at mount, so the grid's rows write it after mount
+  ([gaps](../../../gaps.md#the-render-object-harness-seeds-no-parent-data-type-defined-outside-flui-rendering)).
 - **Later users.** A lazy table on W16's viewport resolves its column widths with `resolve`.
 - **Pitfalls elsewhere (recollection).** CSS: a share with a content minimum that overflows; a
   row height that depends on a width resolved in the wrong pass; dense placement and reading

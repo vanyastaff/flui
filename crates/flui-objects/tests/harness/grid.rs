@@ -187,6 +187,16 @@ pub(super) fn harness_grid_places_a_child_at_the_cell_its_parent_data_names() {
     assert_eq!(placed(&run, "reaching").0, Offset::new(20.0, 0.0));
     assert_eq!(placed(&run, "next").0, Offset::new(20.0, 0.0));
     assert_eq!(run.hit_first(25.0, 5.0), Some(run.id("next")));
+
+    // A cell that names only its column starts in row 0, above a second declared row.
+    let run = lay_out(
+        RenderGrid::new()
+            .with_columns(vec![TrackSize::Fixed(10.0); 3])
+            .with_rows(vec![TrackSize::Fixed(10.0); 2]),
+        [leaf("column_only", 10.0, 10.0).at(GridParentData::new().column(2))],
+        up_to(400.0, 400.0),
+    );
+    assert_eq!(placed(&run, "column_only").0, Offset::new(20.0, 0.0));
 }
 
 pub(super) fn harness_grid_shares_free_space_among_fraction_tracks() {
@@ -230,13 +240,13 @@ pub(super) fn harness_grid_shares_free_space_among_fraction_tracks() {
     );
 
     // With no flex track, the tracks grow equally to the minimum width left after the gap: two
-    // columns of 20 under a minimum of 100 and a gap of 10 are 45 each.
+    // columns of 20 under a minimum of 100, a maximum of 200 and a gap of 10 are 45 each.
     let run = lay_out(
         RenderGrid::new()
             .with_columns(vec![TrackSize::Fixed(20.0); 2])
             .with_column_gap(10.0),
         [leaf("left", 10.0, 10.0), leaf("right", 10.0, 10.0)],
-        BoxConstraints::new(100.0, 100.0, 0.0, 100.0),
+        BoxConstraints::new(100.0, 200.0, 0.0, 100.0),
     );
     assert_eq!(placed(&run, "right").0, Offset::new(55.0, 0.0));
 }
@@ -290,6 +300,50 @@ pub(super) fn harness_grid_sizes_a_content_track_to_its_widest_child() {
         has_visual_overflow(&mut narrow),
         "the 50-wide column ends at 120"
     );
+    assert_eq!(
+        narrow.hit_first(95.0, 5.0),
+        Some(narrow.id("b")),
+        "inside the grid"
+    );
+    assert_eq!(
+        narrow.hit_first(105.0, 5.0),
+        None,
+        "past the grid's edge, where it clips"
+    );
+
+    // The child asking for unbounded room leaves the column at its other child's widest (60),
+    // not at the floor (20) an unbounded column would shrink to.
+    let run = lay_out(
+        RenderGrid::new().with_columns(vec![
+            TrackSize::Intrinsic { flex: None },
+            TrackSize::Fixed(10.0),
+        ]),
+        [
+            node(
+                "ranged",
+                box_node(RenderTestBox::new(20.0, 60.0, 10.0, 10.0)),
+            ),
+            leaf("beside", 10.0, 10.0),
+            node(
+                "unbounded",
+                box_node(RenderTestBox::new(5.0, f64::INFINITY, 8.0, 8.0)),
+            ),
+        ],
+        up_to(400.0, 400.0),
+    );
+    assert_eq!(placed(&run, "beside").0, Offset::new(60.0, 0.0));
+
+    // A combinator over a content operand reads its children too: `max(10, content)` over a
+    // 30-wide child is 30.
+    let run = lay_out(
+        RenderGrid::new().with_columns(vec![
+            TrackSize::max(TrackSize::Fixed(10.0), TrackSize::Intrinsic { flex: None }),
+            TrackSize::Fixed(10.0),
+        ]),
+        [leaf("wide", 30.0, 10.0), leaf("beside", 10.0, 10.0)],
+        up_to(400.0, 400.0),
+    );
+    assert_eq!(placed(&run, "beside").0, Offset::new(30.0, 0.0));
 
     // With no spans, the columns are the ones `RenderTable` computes for the same tracks and
     // cells, at both widths.
@@ -677,6 +731,10 @@ pub(super) fn harness_grid_intrinsics_match_its_layout() {
     assert_eq!(
         grid_size(&lay_out(grid(), tree(), up_to(narrowest, 1000.0))).width,
         narrowest
+    );
+    assert!(
+        !has_visual_overflow(&mut lay_out(grid(), tree(), up_to(narrowest, 1000.0))),
+        "at its narrowest each column shrinks to its floor and every child fits"
     );
 }
 
