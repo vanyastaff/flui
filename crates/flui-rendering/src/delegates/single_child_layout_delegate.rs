@@ -147,6 +147,7 @@ pub struct AspectRatioDelegate {
 
 impl AspectRatioDelegate {
     /// Creates a new aspect ratio delegate.
+    #[must_use]
     pub fn new(aspect_ratio: f64) -> Self {
         Self { aspect_ratio }
     }

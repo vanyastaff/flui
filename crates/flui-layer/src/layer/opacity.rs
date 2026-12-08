@@ -60,6 +60,7 @@ pub struct OpacityLayer {
 impl OpacityLayer {
     /// Composites the subtree at `alpha` (clamped to `0.0..=1.0`) with `BlendMode::SrcOver`.
     #[inline]
+    #[must_use]
     pub fn new(alpha: f64) -> Self {
         Self {
             alpha: super::unit_alpha(alpha),
@@ -70,6 +71,7 @@ impl OpacityLayer {
 
     /// Like [`Self::new`], also translating the subtree by `offset`.
     #[inline]
+    #[must_use]
     pub fn with_offset(alpha: f64, offset: Offset<f64>) -> Self {
         Self {
             alpha: super::unit_alpha(alpha),
@@ -81,6 +83,7 @@ impl OpacityLayer {
     /// An opacity group with an explicit blend mode, for `saveLayer` paths that carry an
     /// advanced mode (Multiply, Screen, …); plain opacity is always `SrcOver`.
     #[inline]
+    #[must_use]
     pub fn with_blend(alpha: f64, offset: Offset<f64>, blend: BlendMode) -> Self {
         Self {
             alpha: super::unit_alpha(alpha),
@@ -91,6 +94,7 @@ impl OpacityLayer {
 
     /// Alpha 0: the subtree composites to nothing.
     #[inline]
+    #[must_use]
     pub const fn transparent() -> Self {
         Self {
             alpha: 0.0,
@@ -101,6 +105,7 @@ impl OpacityLayer {
 
     /// Alpha 1: the group is the identity for `SrcOver`.
     #[inline]
+    #[must_use]
     pub const fn opaque() -> Self {
         Self {
             alpha: 1.0,
@@ -111,36 +116,42 @@ impl OpacityLayer {
 
     /// The group's alpha in `0.0..=1.0`.
     #[inline]
+    #[must_use]
     pub const fn alpha(&self) -> f64 {
         self.alpha
     }
 
     /// The translation applied to the subtree (see [`Self::with_offset`]).
     #[inline]
+    #[must_use]
     pub const fn offset(&self) -> Offset<f64> {
         self.offset
     }
 
     /// Whether alpha is 0.
     #[inline]
+    #[must_use]
     pub fn is_invisible(&self) -> bool {
         self.alpha <= 0.0
     }
 
     /// Whether alpha is 1 (an identity group under `SrcOver`; not under an advanced blend).
     #[inline]
+    #[must_use]
     pub fn is_opaque(&self) -> bool {
         self.alpha >= 1.0
     }
 
     /// Whether the layer translates its subtree.
     #[inline]
+    #[must_use]
     pub fn has_offset(&self) -> bool {
         !self.offset.is_zero()
     }
 
     /// The blend mode: `SrcOver` for plain opacity, the caller's mode for advanced-blend groups.
     #[inline]
+    #[must_use]
     pub const fn blend(&self) -> BlendMode {
         self.blend
     }

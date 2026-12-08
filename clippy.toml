@@ -54,6 +54,7 @@ disallowed-methods = [
     { path = "wgpu::Device::create_render_pipeline", reason = "ADR-0420: create it through flui-engine's PipelineDevice::create_render_pipeline, which uses the driver's pipeline cache and counts a frame's builds" },
     { path = "wgpu::Device::create_compute_pipeline", reason = "ADR-0420: the engine creates no compute pipeline; the first one comes with a method of flui-engine's PipelineDevice that creates it through the driver's pipeline cache and counts a frame's builds" },
     { path = "wgpu::Device::create_mesh_pipeline", reason = "ADR-0420: the engine creates no mesh-shader pipeline; one is a render pipeline too, and its first comes with a method of flui-engine's PipelineDevice that creates it through the driver's pipeline cache and counts a frame's builds" },
+    { path = "wgpu::RenderPass::set_scissor_rect", reason = "a pass takes its scissor as flui-engine's TexelRect through CountedPass::set_scissor: the texels of its own attachment, which RootRect::in_attachment alone derives from a recorded scissor" },
 ]
 
 # A hash table on an owner or frame path hashes with `rustc_hash` (FxHashMap/FxHashSet); a

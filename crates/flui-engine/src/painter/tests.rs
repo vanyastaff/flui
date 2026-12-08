@@ -223,6 +223,42 @@ fn reused_ssaa_tiles_do_not_retain_previous_geometry() {
     );
 }
 
+fn a_supersampled_path_under_a_hard_clip_fills_the_clip_and_nothing_else() {
+    use flui_foundation::geometry::Point;
+    use flui_painting::{
+        paint::Paint,
+        paint::{Clip, Path},
+        styling::Color,
+    };
+    let (device, queue) = test_device_and_queue();
+    // The triangle covers the whole clip, which is neither square nor at equal
+    // offsets, so the supersample tile is the clip and each of its corners
+    // tells a scissor measured or scaled wrongly from one that is right.
+    let mut triangle = Path::new();
+    triangle.move_to(Point::new(4.0, 4.0));
+    triangle.line_to(Point::new(124.0, 4.0));
+    triangle.line_to(Point::new(4.0, 124.0));
+    triangle.close();
+    let pixels = render_to_rgba(&device, &queue, 128, wgpu::Color::BLACK, |painter| {
+        painter.clip_rect(Rect::from_xywh(24.0, 16.0, 40.0, 24.0), Clip::HardEdge);
+        painter.draw_path(&triangle, &Paint::fill(Color::BLUE));
+    });
+    for (x, y) in [(25, 17), (62, 17), (25, 38), (62, 38), (44, 28)] {
+        assert_eq!(
+            pixel_at(&pixels, 128, x, y),
+            [0, 0, 255, 255],
+            "({x}, {y}) is inside the clip and the path"
+        );
+    }
+    for (x, y) in [(22, 17), (66, 38), (25, 13), (62, 42), (10, 10), (80, 30)] {
+        assert_eq!(
+            pixel_at(&pixels, 128, x, y),
+            [0, 0, 0, 255],
+            "({x}, {y}) is outside the clip"
+        );
+    }
+}
+
 fn degenerate_rounded_paths_preserve_contour_coverage() {
     use flui_foundation::geometry::RRect;
     use flui_painting::{
@@ -802,7 +838,7 @@ fn retained_presentation_preserves_bytes_and_fallbacks() {
 /// composites with its own blend mode.
 #[test]
 fn painter_images_and_offscreen_results_read_back_as_specified() {
-    let cases: [(&str, fn()); 103] = [
+    let cases: [(&str, fn()); 104] = [
         (
             "degenerate rounded path coverage",
             degenerate_rounded_paths_preserve_contour_coverage,
@@ -814,6 +850,10 @@ fn painter_images_and_offscreen_results_read_back_as_specified() {
         (
             "reused SSAA tile clears geometry",
             reused_ssaa_tiles_do_not_retain_previous_geometry,
+        ),
+        (
+            "supersampled path under a hard clip",
+            a_supersampled_path_under_a_hard_clip_fills_the_clip_and_nothing_else,
         ),
         (
             "rounded rectangle route quality",
@@ -2491,11 +2531,11 @@ fn external_descriptor(
     alpha: crate::resources::external_textures::ExternalAlpha,
     sampling: crate::resources::external_textures::ExternalSampling,
 ) -> crate::resources::external_textures::ExternalTextureDescriptor {
-    crate::resources::external_textures::ExternalTextureDescriptor {
+    crate::resources::external_textures::ExternalTextureDescriptor::new(
         sampling,
         alpha,
-        color: crate::resources::external_textures::ExternalColorEncoding::EncodedSrgb,
-    }
+        crate::resources::external_textures::ExternalColorEncoding::EncodedSrgb,
+    )
 }
 
 fn external_resource_sampling_survives_update() {

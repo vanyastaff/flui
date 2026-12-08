@@ -47,6 +47,7 @@ pub struct SceneBuilder {
 
 impl SceneBuilder {
     /// A builder with nothing under its root.
+    #[must_use]
     pub fn new() -> Self {
         Self {
             tree: LayerTree::new(Layer::from(OffsetLayer::zero())),

@@ -5,16 +5,20 @@
 
 use super::{
     Arc, DrawRun, DrawSegment, GpuResources, GradientKind, GradientMesh, PipelineSet, ScissorRect,
-    clamp_scissor_to_attachment,
+    scissor_texels,
 };
-use crate::{record::command_ir::spans_within, replay::clip::MaskFootprint};
+use crate::{
+    pixel_space::{AttachmentOrigin, TexelRect},
+    record::command_ir::spans_within,
+    replay::clip::MaskFootprint,
+};
 
 // Render-pass state is local: barriers start a fresh cache. Pipeline families
 // share group zero, while the clipped shape (empty), glyph and gradient group
 // one have distinct layouts.
 #[derive(Default)]
 struct QuadReplayState {
-    scissor: Option<(u32, u32, u32, u32)>,
+    scissor: Option<TexelRect>,
     /// What group 1 holds: `0` the clipped shape layout's empty group, `1` the
     /// glyph atlas, `2` a gradient's stops; `None` when unknown.
     secondary: Option<u8>,
@@ -36,19 +40,14 @@ impl QuadReplayState {
         &mut self,
         pass: &mut crate::frame::encoder::CountedPass<'_>,
         rect: ScissorRect,
-        w: u32,
-        h: u32,
-        origin: (i64, i64),
+        size: (u32, u32),
+        origin: AttachmentOrigin,
     ) -> bool {
-        let rect = match rect {
-            Some((x, y, rw, rh)) => clamp_scissor_to_attachment(x, y, rw, rh, w, h, origin),
-            None => Some((0, 0, w, h)),
-        };
-        let Some(rect) = rect else {
+        let Some(rect) = scissor_texels(rect, size, origin) else {
             return false;
         };
         if self.scissor != Some(rect) {
-            pass.set_scissor_rect(rect.0, rect.1, rect.2, rect.3);
+            pass.set_scissor(rect);
             self.scissor = Some(rect);
         }
         true
@@ -831,7 +830,7 @@ impl super::GpuReplay {
         }
         let (w, h) = viewport_size;
         for (piece, region) in spans_within(regions, range.clone()) {
-            if state.scissor(pass, region.scissor, w, h, self.attachment_origin) {
+            if state.scissor(pass, region.scissor, (w, h), self.attachment_origin) {
                 pass.draw_indexed(0..6, 0, piece.start as u32..piece.end as u32);
             }
         }
@@ -898,7 +897,7 @@ impl super::GpuReplay {
                 }
                 0..6
             };
-            if state.scissor(pass, run.scissor, w, h, origin) {
+            if state.scissor(pass, run.scissor, (w, h), origin) {
                 pass.draw_indexed(indices, 0, piece.start as u32..piece.end as u32);
             }
         }

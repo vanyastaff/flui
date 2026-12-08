@@ -1,5 +1,5 @@
 //! TextPainter unit tests extracted from
-//! `crates/flui-painting/src/text_painter/mod.rs` during the text-painter
+//! `crates/flui-painting/src/text_painter.rs` during the text-painter
 //! module split.
 
 use std::sync::Arc;

@@ -29,6 +29,7 @@
 //! - **R3** — `LoadOp::Clear(TRANSPARENT)` on every offscreen pass; all inner
 //!   passes use `LoadOp::Load`.
 
+use crate::pixel_space::AttachmentOrigin;
 use std::sync::Arc;
 
 use crate::error::Result;
@@ -128,9 +129,9 @@ impl GpuReplay {
     /// the intersection is empty.
     pub(crate) fn tight_attachment_bounds(
         bounds: flui_foundation::geometry::Rect<f64>,
-        attachment_origin: (i64, i64),
+        attachment_origin: AttachmentOrigin,
         viewport_size: (u32, u32),
-    ) -> Option<((i64, i64), (u32, u32))> {
+    ) -> Option<(AttachmentOrigin, (u32, u32))> {
         let (vp_w, vp_h) = viewport_size;
         if vp_w == 0 || vp_h == 0 {
             return None;
@@ -140,8 +141,8 @@ impl GpuReplay {
             && bounds.right().is_finite()
             && bounds.bottom().is_finite()
         {
-            let att_left = attachment_origin.0;
-            let att_top = attachment_origin.1;
+            let att_left = attachment_origin.x;
+            let att_top = attachment_origin.y;
             let att_right = att_left + i64::from(vp_w);
             let att_bottom = att_top + i64::from(vp_h);
 
@@ -154,7 +155,7 @@ impl GpuReplay {
             if w == 0 || h == 0 {
                 return None;
             }
-            Some(((left, top), (w, h)))
+            Some((AttachmentOrigin::new(left, top), (w, h)))
         } else {
             Some((attachment_origin, viewport_size))
         }
@@ -200,8 +201,8 @@ impl GpuReplay {
         let foreground = fg_result?;
 
         let att_rect = flui_foundation::geometry::Rect::from_xywh(
-            self.attachment_origin.0 as f64,
-            self.attachment_origin.1 as f64,
+            self.attachment_origin.x as f64,
+            self.attachment_origin.y as f64,
             f64::from(viewport_size.0),
             f64::from(viewport_size.1),
         );
@@ -214,12 +215,12 @@ impl GpuReplay {
             opacity: 1.0,
             tint: [1.0, 1.0, 1.0],
             src_uv_min: [
-                ((draw_bounds.left() - tight_origin.0 as f64) / f64::from(tight_dim.0)) as f32,
-                ((draw_bounds.top() - tight_origin.1 as f64) / f64::from(tight_dim.1)) as f32,
+                ((draw_bounds.left() - tight_origin.x as f64) / f64::from(tight_dim.0)) as f32,
+                ((draw_bounds.top() - tight_origin.y as f64) / f64::from(tight_dim.1)) as f32,
             ],
             src_uv_max: [
-                ((draw_bounds.right() - tight_origin.0 as f64) / f64::from(tight_dim.0)) as f32,
-                ((draw_bounds.bottom() - tight_origin.1 as f64) / f64::from(tight_dim.1)) as f32,
+                ((draw_bounds.right() - tight_origin.x as f64) / f64::from(tight_dim.0)) as f32,
+                ((draw_bounds.bottom() - tight_origin.y as f64) / f64::from(tight_dim.1)) as f32,
             ],
             clip: None,
         };
@@ -620,13 +621,13 @@ impl GpuReplay {
                         let out_fb = op.output_fb();
                         let dst_rect = op.output_support;
                         let uv = [
-                            ((dst_rect.left() - out_fb.origin.0 as f64) / f64::from(out_fb.dim.0))
+                            ((dst_rect.left() - out_fb.origin.x as f64) / f64::from(out_fb.dim.0))
                                 as f32,
-                            ((dst_rect.top() - out_fb.origin.1 as f64) / f64::from(out_fb.dim.1))
+                            ((dst_rect.top() - out_fb.origin.y as f64) / f64::from(out_fb.dim.1))
                                 as f32,
-                            ((dst_rect.right() - out_fb.origin.0 as f64) / f64::from(out_fb.dim.0))
+                            ((dst_rect.right() - out_fb.origin.x as f64) / f64::from(out_fb.dim.0))
                                 as f32,
-                            ((dst_rect.bottom() - out_fb.origin.1 as f64) / f64::from(out_fb.dim.1))
+                            ((dst_rect.bottom() - out_fb.origin.y as f64) / f64::from(out_fb.dim.1))
                                 as f32,
                         ];
                         self.composite_group_texture(
@@ -817,17 +818,17 @@ impl GpuReplay {
         );
 
         let att_rect = flui_foundation::geometry::Rect::from_xywh(
-            self.attachment_origin.0 as f64,
-            self.attachment_origin.1 as f64,
+            self.attachment_origin.x as f64,
+            self.attachment_origin.y as f64,
             f64::from(vp_w),
             f64::from(vp_h),
         );
         let composite_bounds = layer.bounds.intersect(&att_rect).unwrap_or(att_rect);
         let local_bounds = flui_foundation::geometry::Rect::from_ltrb(
-            composite_bounds.left() - tight_origin.0 as f64,
-            composite_bounds.top() - tight_origin.1 as f64,
-            composite_bounds.right() - tight_origin.0 as f64,
-            composite_bounds.bottom() - tight_origin.1 as f64,
+            composite_bounds.left() - tight_origin.x as f64,
+            composite_bounds.top() - tight_origin.y as f64,
+            composite_bounds.right() - tight_origin.x as f64,
+            composite_bounds.bottom() - tight_origin.y as f64,
         );
         let uv = [
             (local_bounds.left() / f64::from(tight_dim.0)) as f32,
@@ -986,7 +987,7 @@ pub(crate) fn apply_image_filter_passes(
     pass_frames: &[crate::record::command_ir::FilterFrame],
     input_tex: PooledTexture,
     input_support: flui_foundation::geometry::Rect<f64>,
-    fb_origin: (i64, i64),
+    fb_origin: AttachmentOrigin,
     fb_dim: (u32, u32),
     surface_format: wgpu::TextureFormat,
     pipelines: &PipelineSet,
@@ -1077,9 +1078,9 @@ pub(crate) fn apply_image_filter_passes(
                 ),
 
                 ImageFilterPass::Resample { map, filter } => {
-                    let src_origin = glam::DVec2::new(cur_origin.0 as f64, cur_origin.1 as f64);
+                    let src_origin = glam::DVec2::new(cur_origin.x as f64, cur_origin.y as f64);
                     let dst_origin =
-                        glam::DVec2::new(next_fb.origin.0 as f64, next_fb.origin.1 as f64);
+                        glam::DVec2::new(next_fb.origin.x as f64, next_fb.origin.y as f64);
                     let texel_map = glam::DAffine2::from_translation(-src_origin)
                         * *map
                         * glam::DAffine2::from_translation(dst_origin);
@@ -1111,8 +1112,8 @@ pub(crate) fn apply_image_filter_passes(
         cur_origin = next_fb.origin;
         cur_dim = next_fb.dim;
         let frame = flui_foundation::geometry::Rect::from_xywh(
-            cur_origin.0 as f64,
-            cur_origin.1 as f64,
+            cur_origin.x as f64,
+            cur_origin.y as f64,
             f64::from(cur_dim.0),
             f64::from(cur_dim.1),
         );

@@ -1,7 +1,7 @@
 # Render-object test harness (`flui_rendering::testing`)
 
 Headless integration testing for `RenderBox` and `RenderSliver` types through the
-**real** [`PipelineOwner`](../src/pipeline/owner/mod.rs) pipeline — no mocks, no GPU,
+**real** [`PipelineOwner`](../src/pipeline/owner.rs) pipeline: no mocks, no GPU,
 no window.
 
 ## Enabling
@@ -122,7 +122,7 @@ Implements [`Probe`](../src/testing/inspect.rs) and [`BoxQueryRun`](../src/testi
 
 Implemented on both [`LayoutRun`](../src/testing/harness.rs) and
 [`FrameRun`](../src/testing/harness.rs). The queries use the production
-[`PipelineOwner`](../src/pipeline/owner/mod.rs) memoization path — they do **not**
+[`PipelineOwner`](../src/pipeline/owner.rs) memoization path. They do **not**
 require a prior layout pass, but you can call them after `run_layout` or
 `run_frame` to assert proxy forwarding contracts. `check_predictions` is the
 exception: it bypasses the caches and asks only boxes whose layout is current, so
@@ -292,7 +292,7 @@ fails CI if a new render object lacks harness coverage.
 |-------|--------|
 | [`flui_layer::testing`](../../flui-layer/README.md) | Layer-tree walkers (`structure`, `first_picture_bounds`, `opacity_alphas`, `picture_count`) |
 | [`flui_foundation`](../../flui-foundation/docs/TESTING.md) | `inspect` snapshot query API for structured assertions |
-| [`flui_painting::testing`](../../flui-painting/src/testing/mod.rs) | Display-list recording when testing paint in isolation |
+| [`flui_painting::testing`](../../flui-painting/src/testing.rs) | Display-list recording when testing paint in isolation |
 
 ## Paint snapshots & phase pumping
 
