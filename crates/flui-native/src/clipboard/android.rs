@@ -38,7 +38,6 @@ use crate::android_sdk::android::content::{
 use crate::android_sdk::android::os::{BaseBundle, PersistableBundle};
 
 #[cfg(target_os = "android")]
-
 #[cfg(target_os = "android")]
 use crate::host::{ClearDecision, ExpiredClear, ExpiredEntry, ExpiringRecord, SyncClipboard};
 use crate::host::{admit_text, host_text};
