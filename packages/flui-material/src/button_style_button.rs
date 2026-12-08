@@ -43,7 +43,7 @@
 //!
 //! ```text
 //! ConstrainedBox(min/fixed/max size)
-//!   Material(color, elevation, shape)
+//!   Material(color and elevation read from cells at paint, shape)
 //!     InkWell(overlay_color, shared states controller, enabled = on_pressed.is_some(),
 //!             description: button, identifier, toggled: selected when a toggle)
 //!       Padding(padding)
@@ -75,6 +75,25 @@
 //! sync is idempotent). A toggle button's `Selected` bit is synced the same
 //! way, by this state alone: the `InkWell` never touches it.
 //!
+//! # Painted fields are read at paint (ADR-0423)
+//!
+//! The state resolves the whole style against the controller's states in one
+//! function, into locals, in `create_state`, in the controller's listener, in
+//! `did_update_view`, in `did_change_dependencies` and in `build`. The painted
+//! fields (background, elevation, foreground) go into the cells of a
+//! `ControlColors` the state owns; the `Material` surface reads the
+//! background and the elevation from them at paint, so a hover or a press
+//! that moves only those repaints the surface and builds nothing. The
+//! listener schedules a rebuild only when a field the build reads (padding,
+//! the three sizes, shape, the text style with the foreground folded in) or
+//! `Disabled` resolves otherwise than at the last build. A resolver that
+//! panics in the listener changes no cell and schedules a rebuild, whose
+//! `build` resolves again and raises the panic at the button.
+//!
+//! The label still takes the foreground at build, folded into its text
+//! style, so a style whose foreground varies by state rebuilds on that
+//! change; the label reading it at paint is ADR-0423 §4, not built yet.
+//!
 //! [`overlay_color`](crate::ButtonStyle::overlay_color) is the one property
 //! NOT baked to a single value here: it is handed to `InkWell` as a live
 //! [`WidgetStateProperty`] (closing over the widget/default styles) so
@@ -82,9 +101,12 @@
 //! which fires independently of this type's rebuild — see `ink_well.rs`)
 //! keep resolving it fresh.
 
+use std::cell::RefCell;
 use std::rc::Rc;
 
+use flui_sdk::foundation::panic::{FirstPanic, discard_payload};
 use flui_sdk::foundation::{Listenable, Subscription};
+use flui_sdk::geometry::EdgeInsets;
 use flui_sdk::painting::styling::Color;
 use flui_sdk::painting::typography::TextStyle;
 use flui_sdk::rendering::BoxConstraints;
@@ -96,8 +118,10 @@ use flui_sdk::widgets::{
 };
 
 use crate::button_style::ButtonStyle;
+use crate::control_colors::{ControlColors, PaintedFields};
 use crate::ink_well::InkWell;
 use crate::material::Material;
+use crate::shape::MaterialShape;
 use crate::theme_data::ThemeData;
 use flui_sdk::widgets::__private::node::Description;
 
@@ -123,8 +147,7 @@ pub(crate) fn resolve_property<T: Clone + Default>(
 
 /// Resolves every field of one [`ButtonStyle`] against `styles` for
 /// `states`, tier-by-tier — the per-property expansion of
-/// [`resolve_property`] used by both [`ButtonStyleButtonCoreState::build`]
-/// and [`overlay_color_property`].
+/// [`resolve_property`] used by `ButtonStyleSource::resolve`.
 macro_rules! resolve_field {
     ($states:expr, $widget:expr, $theme:expr, $default:expr, $field:ident) => {
         resolve_property(
@@ -261,17 +284,164 @@ impl std::fmt::Debug for ButtonStyleButtonCore {
     }
 }
 
+/// The three tiers a button's style resolves through, as the state last saw
+/// them: refreshed in `create_state` and `did_update_view`.
+#[derive(Clone)]
+struct StyleTiers {
+    widget: Option<Rc<ButtonStyle>>,
+    theme: Option<Rc<ButtonStyle>>,
+    /// The view's [`DefaultStyle`] computed, recomputed when the view names
+    /// another theme or table.
+    default: Rc<ButtonStyle>,
+}
+
+/// The fields of a resolved style the build reads: a state change that
+/// moves one of them rebuilds the button (ADR-0423 §6).
+#[derive(Clone, Debug, PartialEq)]
+struct BuildFields {
+    padding: EdgeInsets,
+    constraints: BoxConstraints,
+    shape: MaterialShape,
+    /// The label's text style, the foreground folded into its colour: the
+    /// label reads its colour at build until it reads it at paint
+    /// (ADR-0423 §4).
+    text_style: TextStyle,
+    /// Semantics and the node's switches read it (ADR-0322 §2).
+    disabled: bool,
+}
+
+/// A style resolved against one set of states: what is painted from the
+/// control's cells, and what the build reads.
+struct ResolvedStyle {
+    painted: PaintedFields,
+    build: BuildFields,
+}
+
+/// What the button's state and its controller's listener share: the tiers
+/// resolving reads, the cells it writes and the build fields of the last
+/// build.
+struct ButtonStyleSource {
+    tiers: RefCell<StyleTiers>,
+    colors: ControlColors,
+    /// The build fields the last build composed with; `None` before the
+    /// first build.
+    built: RefCell<Option<BuildFields>>,
+}
+
+impl ButtonStyleSource {
+    /// Resolves every painted and build field of the style against
+    /// `states` into locals. Runs the style's resolvers, which are
+    /// application code; no borrow of this source is held while they run.
+    fn resolve(&self, states: &WidgetStates) -> ResolvedStyle {
+        let tiers = self.tiers.borrow().clone();
+        let widget_style = tiers.widget.as_deref();
+        let theme_style = tiers.theme.as_deref();
+        let default_style = Some(&*tiers.default);
+
+        let background = resolve_field!(
+            states,
+            widget_style,
+            theme_style,
+            default_style,
+            background_color
+        )
+        .unwrap_or(Color::TRANSPARENT);
+        let foreground = resolve_field!(
+            states,
+            widget_style,
+            theme_style,
+            default_style,
+            foreground_color
+        );
+        let elevation = resolve_field!(states, widget_style, theme_style, default_style, elevation)
+            .unwrap_or(0.0);
+        let padding = resolve_field!(states, widget_style, theme_style, default_style, padding)
+            .unwrap_or_default();
+        let minimum_size = resolve_field!(
+            states,
+            widget_style,
+            theme_style,
+            default_style,
+            minimum_size
+        )
+        .unwrap_or(flui_sdk::geometry::Size::ZERO);
+        let fixed_size =
+            resolve_field!(states, widget_style, theme_style, default_style, fixed_size);
+        let maximum_size = resolve_field!(
+            states,
+            widget_style,
+            theme_style,
+            default_style,
+            maximum_size
+        )
+        .unwrap_or(flui_sdk::geometry::Size::INFINITY);
+        // `side` is NOT resolved here: `Material`/`MaterialShape` has no
+        // border-side painting path yet (see `ButtonStyle::side`'s doc
+        // comment), so nothing in this composition would consume it. Each
+        // button's `default_style` (and any widget-level override) still
+        // carries the slot; `OutlinedButton`'s own tests exercise its
+        // resolution directly.
+        let shape = resolve_field!(states, widget_style, theme_style, default_style, shape)
+            .unwrap_or_default();
+        let text_style =
+            resolve_field!(states, widget_style, theme_style, default_style, text_style);
+
+        ResolvedStyle {
+            painted: PaintedFields {
+                background,
+                foreground,
+                elevation: surface_elevation(elevation),
+            },
+            build: BuildFields {
+                padding,
+                constraints: effective_constraints(minimum_size, maximum_size, fixed_size),
+                shape,
+                text_style: fold_foreground_into_text_style(text_style, foreground),
+                disabled: states.contains_state(WidgetState::Disabled),
+            },
+        }
+    }
+
+    /// Resolves the style against `states` and commits its painted fields to
+    /// the cells, outside a build. Returns whether a build field differs from
+    /// the last build's, so the caller rebuilds; a resolver that panics
+    /// changes no cell and asks for a rebuild, whose build resolves again
+    /// and raises the panic at the control (ADR-0423 §2).
+    fn refresh(&self, states: &WidgetStates) -> bool {
+        let mut failure = FirstPanic::new();
+        let Some(resolved) = failure.contain(|| self.resolve(states)) else {
+            if let Some(payload) = failure.into_payload() {
+                discard_payload(payload);
+            }
+            return true;
+        };
+        self.colors.commit(resolved.painted);
+        self.built.borrow().as_ref() != Some(&resolved.build)
+    }
+}
+
+/// The elevation a button's surface is given: the resolved value when it is
+/// finite and positive, else zero. The surface normalizes what it reads as
+/// well; normalizing here keeps a cell from notifying for a change it would
+/// paint alike.
+fn surface_elevation(elevation: f64) -> f64 {
+    if elevation.is_finite() && elevation > 0.0 {
+        elevation
+    } else {
+        0.0
+    }
+}
+
 /// Persistent state behind [`ButtonStyleButtonCore`] — see
 /// `crate::ink_well::InkWellState`, whose `create_state`/`did_update_view`
 /// ordering this mirrors exactly (see the module docs).
 pub(crate) struct ButtonStyleButtonCoreState {
     states: WidgetStatesController,
-    /// Rebuilds the button on every change of `states`; detaches when the
-    /// state drops.
+    source: Rc<ButtonStyleSource>,
+    /// Resolves the style on every change of `states`, commits its painted
+    /// fields and rebuilds only when a build field changed; detaches when
+    /// the state drops.
     _states_listener: Subscription,
-    /// The view's [`DefaultStyle`] computed, refreshed when the view names
-    /// another theme or table.
-    default_style: Rc<ButtonStyle>,
 }
 
 impl StatefulView for ButtonStyleButtonCore {
@@ -288,14 +458,33 @@ impl StatefulView for ButtonStyleButtonCore {
             initial = initial.with_state(WidgetState::Selected);
         }
         let states = WidgetStatesController::new(initial);
+        let source = Rc::new(ButtonStyleSource {
+            tiers: RefCell::new(StyleTiers {
+                widget: self.style.clone(),
+                theme: self.theme_style.clone(),
+                default: self.default_style.compute(),
+            }),
+            colors: ControlColors::new(PaintedFields::UNRESOLVED),
+            built: RefCell::new(None),
+        });
+        // Before the first build: the surface is created with the cells'
+        // resolved values.
+        let _first_build_follows = source.refresh(&initial);
         let rebuild = ctx.rebuild_handle();
-        let states_listener = states.listen(std::rc::Rc::new(move || {
-            rebuild.schedule(flui_sdk::view::RebuildReason::StateChange);
+        // The listener holds the controller and the source; dropping the
+        // subscription with the state lets both go.
+        let states_listener = states.listen(Rc::new({
+            let (states, source) = (states.clone(), Rc::clone(&source));
+            move || {
+                if source.refresh(&states.value()) {
+                    rebuild.schedule(flui_sdk::view::RebuildReason::StateChange);
+                }
+            }
         }));
         ButtonStyleButtonCoreState {
             states,
+            source,
             _states_listener: states_listener,
-            default_style: self.default_style.compute(),
         }
     }
 }
@@ -306,92 +495,58 @@ impl ViewState<ButtonStyleButtonCore> for ButtonStyleButtonCoreState {
         old_view: &ButtonStyleButtonCore,
         new_view: &ButtonStyleButtonCore,
     ) {
+        // The tiers first, so a listener the state updates below fire
+        // resolves against the new view's style.
+        {
+            let mut tiers = self.source.tiers.borrow_mut();
+            tiers.widget.clone_from(&new_view.style);
+            tiers.theme.clone_from(&new_view.theme_style);
+            if !new_view.default_style.same_source(&old_view.default_style) {
+                tiers.default = new_view.default_style.compute();
+            }
+        }
         if new_view.is_interactive() != old_view.is_interactive() {
             self.states
                 .update(WidgetState::Disabled, !new_view.is_interactive());
-        }
-        if !new_view.default_style.same_source(&old_view.default_style) {
-            self.default_style = new_view.default_style.compute();
         }
         if new_view.is_selected() != old_view.is_selected() {
             self.states
                 .update(WidgetState::Selected, new_view.is_selected());
         }
+        // A style changed with no state change: the cells take its colours
+        // now, and the build that follows reads its build fields.
+        let _rebuilds_anyway = self.source.refresh(&self.states.value());
+    }
+
+    fn did_change_dependencies(&mut self, _ctx: &dyn LifecycleContext) {
+        let _rebuilds_anyway = self.source.refresh(&self.states.value());
     }
 
     fn build(&self, view: &ButtonStyleButtonCore, _ctx: &dyn BuildContext) -> impl IntoView {
-        let states = self.states.value();
-        let widget_style = view.style.as_deref();
-        let default_style = Some(&*self.default_style);
-        // Set by the caller via `theme_style` when its `ThemeData`
-        // component-theme slot is configured — see the module docs.
-        let theme_style = view.theme_style.as_deref();
+        // Resolved again here, uncontained: a resolver that panics reaches
+        // this build and its `ErrorView`. No build fields are recorded until
+        // it returns, so after a failed build the listener's next change
+        // rebuilds whatever it resolves.
+        *self.source.built.borrow_mut() = None;
+        let resolved = self.source.resolve(&self.states.value());
+        self.source.colors.commit(resolved.painted);
+        let BuildFields {
+            padding,
+            constraints,
+            shape,
+            text_style,
+            disabled: _,
+        } = resolved.build.clone();
+        *self.source.built.borrow_mut() = Some(resolved.build);
 
-        let background_color = resolve_field!(
-            &states,
-            widget_style,
-            theme_style,
-            default_style,
-            background_color
-        )
-        .unwrap_or(Color::TRANSPARENT);
-        let foreground_color = resolve_field!(
-            &states,
-            widget_style,
-            theme_style,
-            default_style,
-            foreground_color
-        );
-        let elevation =
-            resolve_field!(&states, widget_style, theme_style, default_style, elevation)
-                .unwrap_or(0.0);
-        let padding = resolve_field!(&states, widget_style, theme_style, default_style, padding)
-            .unwrap_or_default();
-        let minimum_size = resolve_field!(
-            &states,
-            widget_style,
-            theme_style,
-            default_style,
-            minimum_size
-        )
-        .unwrap_or(flui_sdk::geometry::Size::ZERO);
-        let fixed_size = resolve_field!(
-            &states,
-            widget_style,
-            theme_style,
-            default_style,
-            fixed_size
-        );
-        let maximum_size = resolve_field!(
-            &states,
-            widget_style,
-            theme_style,
-            default_style,
-            maximum_size
-        )
-        .unwrap_or(flui_sdk::geometry::Size::INFINITY);
-        // `side` is NOT resolved here: `Material`/`MaterialShape` has no
-        // border-side painting path yet (see `ButtonStyle::side`'s doc
-        // comment), so nothing in this composition would consume it. Each
-        // button's `default_style` (and any widget-level override) still
-        // carries the slot — `OutlinedButton`'s own tests exercise its
-        // resolution directly — this composition step just has nothing to
-        // do with the result yet.
-        let shape = resolve_field!(&states, widget_style, theme_style, default_style, shape)
-            .unwrap_or_default();
-        let text_style = resolve_field!(
-            &states,
-            widget_style,
-            theme_style,
-            default_style,
-            text_style
-        );
-
-        let text_style = fold_foreground_into_text_style(text_style, foreground_color);
-
-        let constraints = effective_constraints(minimum_size, maximum_size, fixed_size);
-
-        let overlay_color = overlay_color_property(widget_style, theme_style, &self.default_style);
+        let overlay_color = {
+            let tiers = self.source.tiers.borrow();
+            overlay_color_property(
+                tiers.widget.as_deref(),
+                tiers.theme.as_deref(),
+                &tiers.default,
+            )
+        };
 
         // Flutter's `Semantics(container: true, button: true, enabled: …)`
         // around the button is the well's own node here: one element and one
@@ -418,10 +573,12 @@ impl ViewState<ButtonStyleButtonCore> for ButtonStyleButtonCoreState {
             ink_well = ink_well.on_tap(move |ctx| on_pressed(ctx));
         }
 
+        // The surface reads its fill and elevation from the cells at paint,
+        // so a state change that moves only them repaints it without a build.
         ConstrainedBox::new(constraints).child(
             Material::new()
-                .color(background_color)
-                .elevation(elevation)
+                .color(self.source.colors.background())
+                .elevation(self.source.colors.elevation())
                 .shape(shape)
                 .child(ink_well),
         )
@@ -479,7 +636,7 @@ fn effective_constraints(
 /// Builds the live [`WidgetStateProperty`] handed to the inner `InkWell` —
 /// see the module docs on why `overlay_color` is not baked to a single
 /// value like every other property. It resolves through all three cascade
-/// tiers (widget/theme/default), as [`ButtonStyleButtonCoreState::build`]'s
+/// tiers (widget/theme/default), as `ButtonStyleSource::resolve`'s
 /// own per-property resolution does, so a theme-configured `overlay_color`
 /// reaches the live property too. It holds only the tiers' overlay
 /// properties, and a single tier's is handed on as it is.
@@ -551,6 +708,59 @@ mod tests {
         let themed = overlay_color_property(None, Some(&widget), &ButtonStyle::default());
         assert_eq!(themed.resolve(&hovered), Some(red));
         assert_eq!(themed.resolve(&WidgetStates::NONE), None);
+    }
+
+    /// A resolver that panics after an earlier field resolved changes no
+    /// cell: the style resolves into locals and is committed only whole
+    /// (ADR-0423 §2). The refresh asks for the rebuild whose build raises it.
+    #[test]
+    fn a_resolver_that_panics_commits_no_field() {
+        let hovered = WidgetStates::NONE.with_state(WidgetState::Hovered);
+        let idle = Color::rgb(1, 1, 1);
+        let lit = Color::rgb(9, 9, 9);
+        let style = ButtonStyle {
+            background_color: Some(WidgetStateProperty::resolve_with(
+                move |states: &WidgetStates| {
+                    Some(if states.contains_state(WidgetState::Hovered) {
+                        lit
+                    } else {
+                        idle
+                    })
+                },
+            )),
+            // Resolved after the background.
+            text_style: Some(WidgetStateProperty::resolve_with(
+                |states: &WidgetStates| {
+                    assert!(!states.contains_state(WidgetState::Hovered), "no hover");
+                    None
+                },
+            )),
+            ..ButtonStyle::default()
+        };
+        let source = ButtonStyleSource {
+            tiers: RefCell::new(StyleTiers {
+                widget: Some(Rc::new(style)),
+                theme: None,
+                default: Rc::new(ButtonStyle::default()),
+            }),
+            colors: ControlColors::new(PaintedFields::UNRESOLVED),
+            built: RefCell::new(None),
+        };
+        let resolved = source.resolve(&WidgetStates::NONE);
+        source.colors.commit(resolved.painted);
+        *source.built.borrow_mut() = Some(resolved.build);
+        assert!(
+            !source.refresh(&WidgetStates::NONE),
+            "the same states move no build field"
+        );
+        assert_eq!(source.colors.background().get(), idle);
+
+        assert!(source.refresh(&hovered), "a panic asks for a rebuild");
+        assert_eq!(
+            source.colors.background().get(),
+            idle,
+            "the background resolved before the panic is not committed"
+        );
     }
 
     // ------------------------------------------------------------------

@@ -22,6 +22,7 @@
 //! the private surface view's `RenderView::RenderObject` associated type
 //! does not need to vary with which shape is configured.
 
+use flui_sdk::painting::PaintValue;
 use flui_sdk::painting::paint::Clip;
 use flui_sdk::painting::styling::Color;
 use flui_sdk::rendering::BoxProtocol;
@@ -123,8 +124,8 @@ use crate::theme_data::ThemeData;
 #[derive(Clone, Debug, StatelessView)]
 pub struct Material {
     /// `None` paints the theme's `color_scheme.surface`, resolved in `build`.
-    color: Option<Color>,
-    elevation: f64,
+    color: Option<PaintValue<Color>>,
+    elevation: PaintValue<f64>,
     shape: MaterialShape,
     clip_behavior: Clip,
     child: Child,
@@ -150,17 +151,19 @@ impl Material {
     pub fn new() -> Self {
         Self {
             color: None,
-            elevation: 0.0,
+            elevation: PaintValue::Fixed(0.0),
             shape: MaterialShape::default(),
             clip_behavior: Clip::None,
             child: Child::empty(),
         }
     }
 
-    /// Sets the fill color in place of the theme's surface color.
+    /// Sets the fill color in place of the theme's surface color: a fixed
+    /// color, or a [`PaintValue::Live`] cell the surface reads at paint and
+    /// repaints on when it changes, with no build (ADR-0423 §3).
     #[must_use]
-    pub fn color(mut self, color: Color) -> Self {
-        self.color = Some(color);
+    pub fn color(mut self, color: impl Into<PaintValue<Color>>) -> Self {
+        self.color = Some(color.into());
         self
     }
 
@@ -169,11 +172,12 @@ impl Material {
     /// `double elevation` (M3 has no discrete elevation "levels" at the
     /// `Material` layer; token tables like `_surfaceTintElevationOpacities`
     /// operate on the same continuous value). A negative or non-finite
-    /// elevation casts no shadow: the render object stores it as `0.0`
-    /// (where Flutter asserts `elevation >= 0.0`).
+    /// elevation casts no shadow: the render object paints it as `0.0`
+    /// (where Flutter asserts `elevation >= 0.0`). A [`PaintValue::Live`]
+    /// cell is read at paint, as [`color`](Self::color)'s is.
     #[must_use]
-    pub fn elevation(mut self, elevation: f64) -> Self {
-        self.elevation = elevation;
+    pub fn elevation(mut self, elevation: impl Into<PaintValue<f64>>) -> Self {
+        self.elevation = elevation.into();
         self
     }
 
@@ -220,21 +224,21 @@ impl StatelessView for Material {
                     .map(|view| DefaultTextStyle::new(body, view)),
             );
         }
-        let color = match self.color {
-            Some(color) => color,
+        let color = match &self.color {
+            Some(color) => color.clone(),
             // Depends on the color scheme alone, so a change to another
             // slot of the theme does not rebuild every surface.
             // No `Theme` ancestor: the light baseline, as Flutter's `Theme.of`
             // falls back to `ThemeData.fallback()`.
-            None => {
+            None => PaintValue::Fixed(
                 Theme::color_scheme_of(ctx)
                     .unwrap_or_else(ColorScheme::light)
-                    .surface
-            }
+                    .surface,
+            ),
         };
         MaterialSurface {
             color,
-            elevation: self.elevation,
+            elevation: self.elevation.clone(),
             shape: self.shape,
             clip_behavior: self.clip_behavior,
             child,
@@ -246,8 +250,8 @@ impl StatelessView for Material {
 /// child already wrapped in the theme's body text style.
 #[derive(Clone, Debug)]
 struct MaterialSurface {
-    color: Color,
-    elevation: f64,
+    color: PaintValue<Color>,
+    elevation: PaintValue<f64>,
     shape: MaterialShape,
     clip_behavior: Clip,
     child: Child,
@@ -305,8 +309,8 @@ impl RenderView for MaterialSurface {
         &self,
         ctx: &flui_sdk::view::RenderObjectContext<'_>,
     ) -> Self::RenderObject {
-        let mut render_object = RenderPhysicalShape::new(self.color)
-            .with_elevation(self.elevation)
+        let mut render_object = RenderPhysicalShape::new(self.color.clone())
+            .with_elevation(self.elevation.clone())
             .with_clip_behavior(self.clip_behavior)
             .with_path_clip_configuration(self.path_clip_configuration());
         // Creation is not a mounted update; the initial target is already
@@ -320,8 +324,8 @@ impl RenderView for MaterialSurface {
         ctx: &flui_sdk::view::RenderObjectContext<'_>,
         render_object: &mut Self::RenderObject,
     ) -> flui_sdk::rendering::RenderUpdateImpact {
-        let mut impact = render_object.set_color(self.color);
-        impact |= render_object.set_elevation(self.elevation);
+        let mut impact = render_object.set_color(self.color.clone());
+        impact |= render_object.set_elevation(self.elevation.clone());
         impact |= render_object.set_clip_behavior(self.clip_behavior);
         let shape_impact =
             render_object.set_path_clip_configuration(self.path_clip_configuration());
