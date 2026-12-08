@@ -1,4 +1,5 @@
 //! Real async builders publish before retiring caller-owned values.
+use flui_foundation::sync::CrossThreadLock;
 use flui_scheduler::{OwnerFrame, UpdateScheduler};
 use flui_view::__runtime::{BuildOwner, ElementTree};
 use flui_view::element::{AsyncSnapshot, ConnectionState};
@@ -7,7 +8,6 @@ use flui_view::{
     element::{FutureBuilder, FutureFactory, SnapshotBuilder, StreamBuilder, StreamFactory},
 };
 use futures_core::Stream;
-use flui_foundation::sync::CrossThreadLock;
 use std::{
     collections::VecDeque,
     future::Future,

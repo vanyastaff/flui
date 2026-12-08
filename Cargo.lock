@@ -2697,7 +2697,6 @@ dependencies = [
  "flui-view",
  "futures-core",
  "hashbrown 0.17.2",
- "parking_lot",
  "percent-encoding",
  "proptest",
  "rustc-hash 2.1.3",

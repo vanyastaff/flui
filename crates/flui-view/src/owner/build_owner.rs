@@ -725,12 +725,12 @@ mod tests {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     use flui_foundation::panic::payload_text;
+    use flui_foundation::sync::CrossThreadLock;
     use flui_objects::RenderSizedBox;
     use flui_rendering::{
         pipeline::{PipelineCell, PipelineOwner},
         protocol::BoxProtocol,
     };
-    use flui_foundation::sync::CrossThreadLock;
 
     use super::*;
     use crate::{
@@ -839,7 +839,8 @@ mod tests {
 
     fn reentrant_retry_preserves_the_first_panic() {
         let inbox = Arc::new(ExternalBuildInbox::default());
-        let scheduler_slot: Arc<CrossThreadLock<Option<ExternalBuildScheduler>>> = Arc::new(CrossThreadLock::new(None));
+        let scheduler_slot: Arc<CrossThreadLock<Option<ExternalBuildScheduler>>> =
+            Arc::new(CrossThreadLock::new(None));
         let callback_slot = Arc::clone(&scheduler_slot);
         let wake_calls = Arc::new(AtomicUsize::new(0));
         let callback_calls = Arc::clone(&wake_calls);

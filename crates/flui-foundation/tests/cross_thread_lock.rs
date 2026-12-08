@@ -69,7 +69,10 @@ fn the_condvar_wakes_a_waiter_on_another_thread_and_times_out_otherwise() {
         *ready.lock() = true;
         changed.notify_all();
     }
-    assert!(waiter.join().expect("the waiter does not panic"), "woken before its deadline");
+    assert!(
+        waiter.join().expect("the waiter does not panic"),
+        "woken before its deadline"
+    );
 
     let (ready, changed) = &*shared;
     let mut ready = ready.lock();

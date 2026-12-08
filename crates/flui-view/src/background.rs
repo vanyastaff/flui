@@ -28,9 +28,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::{Context, Poll, Waker};
 
+use flui_foundation::sync::CrossThreadLock;
 use flui_platform::capability::{Abandoned, Capability, Completion, CompletionSource, Resolver};
 use flui_platform::executor::{ComputeJob, Executor, IoFuture, SpawnError};
-use flui_foundation::sync::CrossThreadLock;
 
 /// The background-work capability: `ctx.capability::<BackgroundCapability>()`
 /// hands out a [`Background`].

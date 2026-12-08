@@ -10,9 +10,9 @@ use std::{
 };
 
 use flui_foundation::panic::FirstPanic;
+use flui_foundation::sync::{CrossThreadGuard, CrossThreadLock, MappedCrossThreadGuard};
 use flui_foundation::{ElementId, RebuildReasons};
 use flui_foundation::{IdExhausted, IdMint};
-use flui_foundation::sync::{CrossThreadGuard, CrossThreadLock, MappedCrossThreadGuard};
 
 #[derive(Default)]
 struct WakeState {

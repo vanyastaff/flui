@@ -1,5 +1,6 @@
 //! Public owner and key envelopes are destroyed; the first failure is raised (ADR-0281).
 use flui_foundation::observe::TreeObserver;
+use flui_foundation::sync::CrossThreadLock;
 use flui_foundation::{ElementId, ViewKey};
 use flui_rendering::{
     pipeline::{PipelineCell, PipelineOwner},
@@ -7,7 +8,6 @@ use flui_rendering::{
 };
 use flui_view::__runtime::{BuildOwner, ElementTree, GlobalKeyScope};
 use flui_view::{RebuildReason, RenderView, View, ViewExt};
-use flui_foundation::sync::CrossThreadLock;
 use std::{
     any::Any,
     cell::RefCell,

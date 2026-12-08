@@ -30,8 +30,8 @@ use std::sync::Arc;
 use std::task::{Context, Poll, Wake, Waker};
 use std::time::Instant;
 
-use flui_platform::{Storage, StorageError, StorageFuture, StorageName, StoredVersion, WriteMode};
 use flui_foundation::sync::{CrossThreadCondvar, CrossThreadLock, WaitEnd};
+use flui_platform::{Storage, StorageError, StorageFuture, StorageName, StoredVersion, WriteMode};
 
 use crate::owner_notify::{LifecycleEvent, OwnerNotify};
 use crate::persist::Revision;
@@ -694,11 +694,7 @@ impl Shared {
         loop {
             let mut slots = self.slots.lock();
             if slots.entries.values().any(|entry| entry.writing) {
-                if self
-                    .write_ended
-                    .wait_until(&mut slots, deadline)
-                    == WaitEnd::TimedOut
-                {
+                if self.write_ended.wait_until(&mut slots, deadline) == WaitEnd::TimedOut {
                     break;
                 }
                 continue;
@@ -816,12 +812,7 @@ impl UnstoredWrites {
         // A write handed to the pool at the deadline may still land: what
         // stands once the deadline passed is what is reported.
         while slots.entries.values().any(|entry| entry.writing) {
-            if self
-                .shared
-                .write_ended
-                .wait_until(&mut slots, deadline)
-                == WaitEnd::TimedOut
-            {
+            if self.shared.write_ended.wait_until(&mut slots, deadline) == WaitEnd::TimedOut {
                 break;
             }
         }
@@ -862,10 +853,10 @@ mod tests {
     use std::task::{Context, Waker};
     use std::time::{Duration, Instant};
 
+    use flui_foundation::sync::CrossThreadLock;
     use flui_platform::{Storage, StorageError, StorageName, StoredVersion, WriteMode};
     use flui_scheduler::AppLifecycleState;
     use flui_testing::storage::MemoryStorage;
-    use flui_foundation::sync::CrossThreadLock;
 
     use super::{FlushHost, FlushState, FlushWrite};
     use crate::__runtime::LifecycleSource;

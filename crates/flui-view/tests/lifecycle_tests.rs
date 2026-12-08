@@ -3,8 +3,8 @@
 //! Tests the lifecycle states and transitions: Initial → Active ⇄ Inactive →
 //! Defunct
 
-use flui_view::LifecycleContext;
 use flui_foundation::sync::CrossThreadLock;
+use flui_view::LifecycleContext;
 use std::future::Future;
 use std::sync::{
     Arc,
