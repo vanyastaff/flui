@@ -94,16 +94,21 @@ retained, and one set outside it: the residents a keep-alive lease holds
 ([ADR-0056](../../docs/adr/ADR-0056-keep-alive-is-an-element-side-lease.md), the
 focused row of ADR-0265 among them) and the index the render object names through
 `LazyMultiBoxRender::kept_outside_band` (a list's stuck header). The manager forms
-the set once per service pass, before the reconcile, as a `KeptOutsideBand`; the
-reconcile, the band eviction and the build admission read it and nothing else. A
-kept keyless resident is reconciled like one in the band, so a stuck header shows
-its data as it changes. The kept index comes from the last layout, which may have
-run before or after the data moved: the resident at it when the set forms stays
-kept wherever a key moves it, and the resident the reconcile places at it is kept
-too. A build outside the band is admitted only for the kept index. Pinned by
+the set once per service pass, before the reconcile, as a `KeptOutsideBand`, which
+the reconcile and the build admission read; the band eviction reads its kept index
+and resolves the holds again after the reconcile, whose updates may take or release
+one. A kept keyless resident is reconciled like one in the band, so a stuck header
+shows its data as it changes, and a view built for the kept index is mounted in
+that pass when it replaces the resident's. The kept index comes from the last
+layout, which may have run before or after the data moved: the resident at it when
+the set forms stays kept wherever a key moves it, and the resident the reconcile
+places at it is kept too. A build outside the band is admitted only for the kept
+index. Pinned by
 `a_stuck_header_outside_the_band_rebuilds_when_its_data_changes`,
-`a_stuck_header_keeps_its_state_when_a_row_is_inserted_above_it` and
-`a_sticky_header_that_is_no_longer_current_is_released` in `flui-widgets`.
+`a_stuck_header_whose_view_type_changes_is_replaced_in_one_pass`,
+`a_stuck_header_keeps_its_state_when_a_row_is_inserted_above_it`,
+`a_sticky_header_that_is_no_longer_current_is_released` and
+`a_hold_taken_in_an_update_keeps_a_row_the_band_leaves` in `flui-widgets`.
 
 ### Missing inherited providers remain ancestry dependencies
 

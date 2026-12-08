@@ -3,9 +3,13 @@
 //! When more than one rule decides what a lazy list shows, the rules run here in a fixed order
 //! over the one `PartsBuilder` its `SliverParts::begin` handed out:
 //!
-//! 1. *Band.* Every child the walk placed is shown, in the order the walk placed it.
+//! 1. *Band.* Every child the walk placed is shown, in the order the walk placed it. The list
+//!    hands over its placed children without the stuck header.
 //! 2. *Pinned.* The pinned residents outside the band are laid out and announced (ADR-0265),
-//!    without the index the sticky rule takes.
+//!    without the index the sticky rule takes. Leaving it out is an economy: the sticky step
+//!    lays the header out under the same constraints, which the pipeline answers from its cache,
+//!    places it last and shows it, and a slot both announced and shown is published once, so
+//!    the pinned step's layout of it would change nothing a reader sees.
 //! 3. *Sticky.* The header of the section at the leading edge ([`StickyRows`]) is laid out by
 //!    this step alone when the band left it, stored in the offset index through the walk's own
 //!    extent rule, positioned at its stuck offset and shown last: it paints over the rows, is
@@ -37,7 +41,9 @@ pub(super) struct BandParts<'a> {
     pub(super) geometry: &'a SliverGeometry,
     /// The `[first, last)` band the walk retained.
     pub(super) band: Range<usize>,
-    /// The children the walk positioned in the band, in slot order.
+    /// The children the walk positioned in the band, in slot order, without the stuck header:
+    /// the list takes it out before its placement runs, so a header the walk placed is
+    /// neither slid nor shown by the band step.
     pub(super) placed: &'a [Placed],
     /// The list's sticky rows and the header this pass sticks
     /// ([`StickyRows::stuck`]), resolved before the walk's children were placed.
@@ -83,12 +89,10 @@ impl BandParts<'_> {
 
         // Band.
         for child in self.placed {
-            if Some(child.logical) != stuck {
-                pass.show(child.slot, None);
-            }
+            pass.show(child.slot, None);
         }
 
-        // Pinned, without the stuck header.
+        // Pinned, without the stuck header (an economy, see the module documentation).
         let shared: &Virtualizer = virtualizer;
         pinned.lay_out(self.band.clone(), ctx, pass, |index| {
             if Some(index) == stuck {

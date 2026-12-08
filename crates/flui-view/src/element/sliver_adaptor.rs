@@ -738,9 +738,10 @@ impl<R: LazyMultiBoxRender> ChildManager for SliverAdaptorManager<R> {
             .map(|node| node.element().view_type_id())
             .expect("BUG: host must be live while its own ChildManager services it");
 
-        // One kept set for the whole pass, resolved to its residents before
-        // the reconcile can move one: the reconcile, the band eviction and the
-        // build admission below read it and nothing else.
+        // The kept set, resolved to its residents before the reconcile can
+        // move one: the reconcile and the build admission below read it, and
+        // the band eviction reads its kept index and resolves the holds again,
+        // since the reconcile's updates may take or release one.
         let kept = self
             .sparse_children
             .kept_outside_band(self.kept_index(pipeline), tree, owner);
@@ -1623,9 +1624,11 @@ impl SliverList {
     /// pushes it off. The header stays built while the band has left it, and
     /// its extent is the list's scroll obstruction. One level pins.
     #[must_use]
-    pub fn sticky_rows(mut self, rows: impl Into<Rc<StickyRows>>) -> Self {
-        self.config.sticky_rows = Some(rows.into());
-        self
+    pub fn sticky_rows(self, rows: impl Into<Rc<StickyRows>>) -> Self {
+        Self {
+            config: self.config.sticky_rows(rows),
+            ..self
+        }
     }
 }
 

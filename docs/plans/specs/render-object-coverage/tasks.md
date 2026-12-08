@@ -3537,7 +3537,7 @@ each over the measured and the authored list): `harness_sticky_row_stays_at_the_
 `reveal_offset`, a fresh mount past the band with a taller header),
 `harness_sticky_row_works_in_all_four_axis_directions`,
 `harness_the_list_without_sticky_rows_paints_and_hits_as_before`,
-`harness_a_stuck_header_that_is_also_pinned_is_laid_out_once` (a counting child laid out once,
+`harness_a_stuck_header_that_is_also_pinned_is_shown_at_the_sticky_offset` (a counting child laid out once,
 at the sticky rule's offset). Widget tests (`crates/flui-widgets/tests/sticky_rows.rs` in
 `widgets_it`): `a_sticky_header_far_above_the_band_stays_built_and_painted` (a section of a
 thousand rows scrolled to its end: built, drawn, pressed, the row under it takes no hit),
@@ -3574,7 +3574,7 @@ caught by the rebuild test; the render object never dropping its kept index, cau
 released and the keyed tests; the stuck header announced instead of shown, caught by the far
 above and the focused tests; every resident kept, caught by the released and the ten-thousand
 tests. On the harness, the sticky step's settlement removed is caught by
-`harness_a_stuck_header_that_is_also_pinned_is_laid_out_once`. Survives: the pinned step's
+`harness_a_stuck_header_that_is_also_pinned_is_shown_at_the_sticky_offset`. Survives: the pinned step's
 exclusion of the stuck index removed. The pinned step then lays the header out and announces it,
 and the sticky step lays it out again under the same constraints, which the pipeline answers from
 its cache, places it and shows it; a slot both announced and shown publishes once, so nothing a

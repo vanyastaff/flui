@@ -1212,7 +1212,7 @@ Acceptance: `harness_sticky_row_stays_at_the_leading_edge_within_its_section`,
 `a_sticky_header_far_above_the_band_stays_built_and_painted` (a section of a thousand rows,
 scrolled to its end), `a_sticky_header_that_is_no_longer_current_is_released`,
 `a_focused_sticky_header_is_painted_and_hit`,
-`harness_a_stuck_header_that_is_also_pinned_is_laid_out_once` (a counting child; its offset
+`harness_a_stuck_header_that_is_also_pinned_is_shown_at_the_sticky_offset` (a counting child; its offset
 is the sticky rule's),
 `a_stuck_header_outside_the_band_rebuilds_when_its_data_changes` (keyless rows),
 `a_stuck_header_keeps_its_state_when_a_row_is_inserted_above_it` (keyed rows),

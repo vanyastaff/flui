@@ -18,19 +18,21 @@ use flui_foundation::Leaf;
 use flui_foundation::geometry::{Point, Rect, Size};
 use flui_foundation::inspect::{Fields, Inspect};
 use flui_objects::{
-    ItemExtentDelegate, ItemExtentDimensions, RenderColoredBox, RenderSliverList,
-    RenderSliverVariedExtentList, RenderViewport, StickyRows,
+    EAGER_EXTENT_LIMIT, ItemExtentDelegate, ItemExtentDimensions, RenderColoredBox,
+    RenderSliverList, RenderSliverVariedExtentList, RenderViewport, StickyRows,
 };
 use flui_painting::styling::Color;
 use flui_rendering::RenderResult;
-use flui_rendering::constraints::AxisDirection;
+use flui_rendering::constraints::{AxisDirection, SliverGeometry};
 use flui_rendering::context::BoxLayoutContext;
 use flui_rendering::parent_data::{BoxParentData, SliverMultiBoxAdaptorParentData};
 use flui_rendering::testing::{FrameRun, ParentDataSeed, Probe, TreeNode, box_node, sliver_node};
 use flui_rendering::traits::RenderBox;
 use flui_rendering::view::ScrollPosition;
 
-use super::sliver_testing::{AXES, CROSS, at, filler, frame, hits, physical, sized, viewport};
+use super::sliver_testing::{
+    AXES, CROSS, MAIN, at, filler, fixed, frame, hits, physical, sized, viewport,
+};
 
 /// The rows of every list here: a thousand, 20 px along the axis.
 const COUNT: usize = 1_000;
@@ -117,15 +119,27 @@ fn item(index: usize, node: TreeNode) -> TreeNode {
 /// The list `list` along `axis`, labelled `list`, over [`COUNT`] rows whose headers are
 /// `header` long, sticking [`HEADERS`] when `sticky`, holding a child for each of `seeded`.
 fn list(list: List, axis: AxisDirection, header: f64, sticky: bool, seeded: &[usize]) -> TreeNode {
-    let rows = sticky.then(headers);
+    list_of(list, axis, header, COUNT, sticky.then(headers), seeded)
+}
+
+/// The list `list` along `axis`, labelled `list`, over `count` rows whose headers are `header`
+/// long, sticking `rows`, holding a child for each of `seeded`.
+fn list_of(
+    list: List,
+    axis: AxisDirection,
+    header: f64,
+    count: usize,
+    rows: Option<Rc<StickyRows>>,
+    seeded: &[usize],
+) -> TreeNode {
     let node = match list {
         List::Measured => {
-            let mut render = RenderSliverList::new(COUNT, ROW);
+            let mut render = RenderSliverList::new(count, ROW);
             let _impact = render.set_sticky_rows(rows.as_ref());
             sliver_node(render)
         }
         List::Authored => {
-            let mut render = RenderSliverVariedExtentList::new(Rc::new(Extents { header }), COUNT);
+            let mut render = RenderSliverVariedExtentList::new(Rc::new(Extents { header }), count);
             let _impact = render.set_sticky_rows(rows.as_ref());
             sliver_node(render)
         }
@@ -296,10 +310,11 @@ pub(super) fn harness_sticky_row_is_hit_before_the_row_it_covers() {
 }
 
 /// The list's scroll obstruction is the stuck header's extent, 30 px over rows of 20, at the
-/// top and past the band; the viewport sums it. Scrolled past the list, no header sticks and the
-/// list obstructs nothing. The authored list reveals a row 30 px before its offset, so it lands
-/// below the header, and a header at its own offset. A header first laid out past the band is
-/// laid out by the sticky rule at its own extent.
+/// top and past the band; the viewport sums it. With the leading edge at the list's end or past
+/// it, no header sticks and the list obstructs nothing. The authored list reveals a row 30 px
+/// before its offset, so it lands below the header, and a header at its own offset. A header
+/// first laid out past the band is laid out by the sticky rule at its own extent, and what it
+/// adds above the leading row is the list's scroll-offset correction.
 pub(super) fn harness_sticky_row_reports_its_extent_as_obstruction() {
     const HEADER: f64 = 30.0;
     let axis = AxisDirection::TopToBottom;
@@ -308,7 +323,7 @@ pub(super) fn harness_sticky_row_reports_its_extent_as_obstruction() {
             axis,
             0.0,
             [
-                list(list_kind, axis, HEADER, true, &[0, 1, 2, 50, 51]),
+                list(list_kind, axis, HEADER, true, &[0, 1, 2, 50, 51, 100]),
                 filler(axis, 500.0),
             ],
         );
@@ -328,27 +343,56 @@ pub(super) fn harness_sticky_row_reports_its_extent_as_obstruction() {
             assert_eq!(viewport, HEADER, "{list_kind:?} at {pixels}: the viewport");
         }
         let list_end = run.sliver_geometry(run.id("list")).scroll_extent;
-        scroll_to(&mut run, list_end + 100.0);
-        assert_eq!(
-            run.sliver_geometry(run.id("list"))
-                .max_scroll_obstruction_extent,
-            0.0,
-            "{list_kind:?}: scrolled past the list"
-        );
+        for (pixels, at) in [
+            (list_end, "at the list's end"),
+            (list_end + 100.0, "past it"),
+        ] {
+            scroll_to(&mut run, pixels);
+            assert_eq!(
+                run.sliver_geometry(run.id("list"))
+                    .max_scroll_obstruction_extent,
+                0.0,
+                "{list_kind:?}: scrolled {at}"
+            );
+            assert!(
+                !painted(&run).contains(&Color::GREEN),
+                "{list_kind:?}: scrolled {at}, no header is painted"
+            );
+        }
         // Mounted past the band, the header is laid out first by the sticky rule: measured
-        // or asked there, stored, and the anchor kept in place.
+        // or asked there at 30 px against the 20 px each row before row 50 was taken for, and
+        // stored. The 10 px it adds above row 50 is the list's scroll-offset correction, so row
+        // 50 stays at the leading edge under the header rather than 10 px below it. The
+        // authored list asks every row of a count within its eager limit at once, so its count
+        // here is above the limit, where an unasked row is estimated.
+        let count = match list_kind {
+            List::Measured => COUNT,
+            List::Authored => 2 * EAGER_EXTENT_LIMIT,
+        };
         let fresh = frame(
             axis,
             viewport(
                 axis,
                 PAST_THE_BAND,
-                [list(list_kind, axis, HEADER, true, &[0, 50, 51])],
+                [list_of(
+                    list_kind,
+                    axis,
+                    HEADER,
+                    count,
+                    Some(headers()),
+                    &[0, 50, 51],
+                )],
             ),
         );
         assert_eq!(
             rect_in_root(&fresh, "row0"),
             physical(axis, (0.0, HEADER), (0.0, CROSS)),
             "{list_kind:?}: a header first laid out past the band"
+        );
+        assert_eq!(
+            rect_in_root(&fresh, "row50"),
+            physical(axis, (0.0, ROW), (0.0, CROSS)),
+            "{list_kind:?}: the header's correction keeps row 50 at the leading edge"
         );
         assert_eq!(
             fresh
@@ -399,6 +443,83 @@ pub(super) fn harness_sticky_row_works_in_all_four_axis_directions() {
                 "{axis:?} {list_kind:?}: pushed off by header 100"
             );
         }
+    }
+}
+
+/// A pinned sliver before the list that paints 30 px it takes no layout room for: the list's
+/// leading edge is the end of that overlap, so the header of the row there sticks below the
+/// pinned sliver. At 1 000 px row 50 is at the overlap's end and header 0 lies 30 px down; at
+/// 2 010 px header 100 is at the overlap's end and sticks, where the list's own scroll offset
+/// (1 980 px, row 99) would still stick header 0.
+pub(super) fn harness_sticky_row_sticks_below_a_pinned_sliver_before_the_list() {
+    const PINNED: f64 = 30.0;
+    let axis = AxisDirection::TopToBottom;
+    let pinned = || {
+        fixed(
+            SliverGeometry::new(PINNED, PINNED, 0.0)
+                .with_layout_extent(0.0)
+                .with_max_scroll_obstruction(PINNED),
+        )
+    };
+    for list_kind in LISTS {
+        let mut run = mounted(
+            axis,
+            PAST_THE_BAND,
+            [
+                pinned(),
+                list(list_kind, axis, ROW, true, &[0, 50, 99, 100, 101]),
+            ],
+        );
+        assert_eq!(
+            rect_in_root(&run, "row0"),
+            physical(axis, (PINNED, PINNED + ROW), (0.0, CROSS)),
+            "{list_kind:?}: header 0 sticks at the end of the overlap"
+        );
+        scroll_to(&mut run, 2_010.0);
+        assert_eq!(
+            rect_in_root(&run, "row100"),
+            physical(axis, (PINNED, PINNED + ROW), (0.0, CROSS)),
+            "{list_kind:?}: header 100, at the end of the overlap, sticks"
+        );
+        assert!(
+            !painted(&run).contains(&Color::BLUE),
+            "{list_kind:?}: header 0 is not stuck"
+        );
+    }
+}
+
+/// Headers listed past the item count (headers computed for a longer list, or data that shrank)
+/// change nothing: the last header within the count sticks to the list's end and no layout
+/// asks the offset index for an index it does not hold.
+pub(super) fn harness_sticky_row_ignores_a_header_past_the_item_count() {
+    let axis = AxisDirection::TopToBottom;
+    let rows = || Rc::new(StickyRows::try_new([0, 100, COUNT, 5 * COUNT]).expect("increasing"));
+    for list_kind in LISTS {
+        let mut run = mounted(
+            axis,
+            2_010.0,
+            [list_of(
+                list_kind,
+                axis,
+                ROW,
+                COUNT,
+                Some(rows()),
+                &[0, 100, 101, 998, 999],
+            )],
+        );
+        assert_eq!(
+            rect_in_root(&run, "row100"),
+            physical(axis, (0.0, ROW), (0.0, CROSS)),
+            "{list_kind:?}: header 100 sticks"
+        );
+        let list_end = run.sliver_geometry(run.id("list")).scroll_extent;
+        scroll_to(&mut run, list_end - MAIN);
+        assert_eq!(
+            rect_in_root(&run, "row100"),
+            physical(axis, (0.0, ROW), (0.0, CROSS)),
+            "{list_kind:?}: header 100 sticks to the list's end"
+        );
+        assert_eq!(kept(&run, list_kind), Some(100), "{list_kind:?}");
     }
 }
 
@@ -487,10 +608,12 @@ impl RenderBox for CountingBox {
     }
 }
 
-/// A header the band has left that is also pinned (it holds focus) is laid out once in a pass,
-/// by the sticky rule, at the sticky rule's offset, and shown: painted and hit, not only
-/// announced.
-pub(super) fn harness_a_stuck_header_that_is_also_pinned_is_laid_out_once() {
+/// A header the band has left that is also pinned (it holds focus) is laid out by the sticky
+/// rule: once in a pass, at the sticky rule's offset, and shown, so painted and hit, not only
+/// announced. Without the sticky step's layout it is not laid out at all. That the pinned step
+/// leaves it out is an economy no reader sees (`band_parts.rs`, the module documentation): the
+/// pipeline answers a second layout under the same constraints from its cache.
+pub(super) fn harness_a_stuck_header_that_is_also_pinned_is_shown_at_the_sticky_offset() {
     let axis = AxisDirection::TopToBottom;
     for list_kind in LISTS {
         let layouts = Rc::new(Cell::new(0));

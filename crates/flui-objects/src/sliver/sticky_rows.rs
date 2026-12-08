@@ -55,12 +55,6 @@ impl StickyRows {
         Ok(Self { headers })
     }
 
-    /// The header indices, in increasing order.
-    #[must_use]
-    pub fn headers(&self) -> &[usize] {
-        &self.headers
-    }
-
     /// The header of the section that holds row `index`: the last header at or before it, or
     /// `None` for a row above the first header.
     ///

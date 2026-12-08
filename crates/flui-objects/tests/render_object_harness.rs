@@ -16942,12 +16942,20 @@ fn family_sticky_rows() {
                 sticky_rows::harness_sticky_row_works_in_all_four_axis_directions,
             ),
             (
+                "sticky_row_sticks_below_a_pinned_sliver_before_the_list",
+                sticky_rows::harness_sticky_row_sticks_below_a_pinned_sliver_before_the_list,
+            ),
+            (
+                "sticky_row_ignores_a_header_past_the_item_count",
+                sticky_rows::harness_sticky_row_ignores_a_header_past_the_item_count,
+            ),
+            (
                 "the_list_without_sticky_rows_paints_and_hits_as_before",
                 sticky_rows::harness_the_list_without_sticky_rows_paints_and_hits_as_before,
             ),
             (
-                "a_stuck_header_that_is_also_pinned_is_laid_out_once",
-                sticky_rows::harness_a_stuck_header_that_is_also_pinned_is_laid_out_once,
+                "a_stuck_header_that_is_also_pinned_is_shown_at_the_sticky_offset",
+                sticky_rows::harness_a_stuck_header_that_is_also_pinned_is_shown_at_the_sticky_offset,
             ),
         ],
     );

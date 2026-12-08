@@ -405,7 +405,8 @@ impl RenderSliverVariedExtentList {
             rows.stuck(&self.virtualizer, &constraints)
                 .map(|header| (rows, header))
         });
-        // The stuck header's offset is the sticky rule's: it takes no part in placement.
+        // The stuck header's offset is the sticky rule's: it takes no part in placement,
+        // and `BandParts` takes the placed children without it.
         if let Some((_, header)) = sticky {
             self.placed.retain(|child| child.logical != header);
         }
