@@ -88,9 +88,9 @@ pub(crate) fn project_logo_dir(project_dir: &Path) -> PathBuf {
 ///
 /// # Errors
 ///
-/// [`Error::Logo`] for a project logo that is not a file, is larger than
-/// 1 MiB, cannot be read, or does not start with a PNG's signature and its
-/// `IHDR` chunk.
+/// [`Error::Logo`] for a project logo that is not a file, is a symbolic
+/// link to nothing, is larger than 1 MiB, cannot be read, or does not start
+/// with a PNG's signature and its `IHDR` chunk.
 pub(crate) fn read_logos(project_dir: &Path) -> Result<Vec<LogoFile>, Error> {
     Logo::ALL
         .into_iter()
@@ -120,7 +120,20 @@ fn read_project_logo(path: &Path) -> Result<Option<Vec<u8>>, Error> {
     };
     let metadata = match std::fs::metadata(path) {
         Ok(metadata) => metadata,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        // A symbolic link to nothing names a logo the project meant to
+        // have, so it is refused rather than replaced by FLUI's.
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return match std::fs::symlink_metadata(path) {
+                Ok(_) => Err(refuse(format!(
+                    "it is a symbolic link to {}, which does not exist",
+                    std::fs::read_link(path).map_or_else(
+                        |_| "a path".to_owned(),
+                        |target| target.display().to_string()
+                    )
+                ))),
+                Err(_) => Ok(None),
+            };
+        }
         Err(error) => return Err(refuse(error.to_string())),
     };
     if !metadata.is_file() {

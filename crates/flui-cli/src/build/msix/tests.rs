@@ -502,17 +502,24 @@ fn the_architecture_is_the_targets() {
 }
 
 /// A project logo is read only when it is a file of at most 1 MiB that
-/// starts as a PNG does: its signature, then its `IHDR` chunk. A missing
-/// one is FLUI's.
+/// starts as a PNG does: its signature, then its whole 13-byte `IHDR`
+/// chunk. A missing one is FLUI's; a symbolic link to nothing is refused.
+/// The layout stages a project logo's own bytes.
 #[test]
 fn a_project_logo_is_a_png_file() {
     let project = tempfile::tempdir().expect("a temporary directory");
     let own = project_logo_dir(project.path());
     std::fs::create_dir_all(&own).expect("the logo directory");
     let store = own.join(Logo::Store.file_name());
-    // FLUI's own logo is a PNG; the project's copy of it is accepted.
-    let png = Logo::Square44.default_png();
-    std::fs::write(&store, png).expect("a logo");
+    // A signature, then an `IHDR` chunk of 13 bytes of data and its CRC.
+    let mut ihdr = PNG_SIGNATURE.to_vec();
+    ihdr.extend_from_slice(&13_u32.to_be_bytes());
+    ihdr.extend_from_slice(b"IHDR");
+    ihdr.extend_from_slice(&[0; 13 + 4]);
+    // The project's own bytes, which no logo of FLUI's holds.
+    let mut own_png = ihdr.clone();
+    own_png.extend_from_slice(b"the project's own logo");
+    std::fs::write(&store, &own_png).expect("a logo");
     let logos = read_logos(project.path()).expect("the logos");
     assert_eq!(
         logos
@@ -525,17 +532,45 @@ fn a_project_logo_is_a_png_file() {
             (Logo::Square44, LogoSource::Default),
         ]
     );
+    let output = tempfile::tempdir().expect("a temporary directory");
+    let executable = project.path().join("notes.exe");
+    std::fs::write(&executable, b"MZ").expect("the executable");
+    let content = stage(
+        &output.path().join("msix"),
+        &executable,
+        &[],
+        "<Package/>",
+        &logos,
+    )
+    .expect("the layout");
+    assert_eq!(
+        std::fs::read(content.join("Assets").join(Logo::Store.file_name())).expect("the logo"),
+        own_png
+    );
 
-    let mut oversized = png.to_vec();
-    oversized.resize(1024 * 1024 + 1, 0);
+    // Exactly 1 MiB is a logo.
+    let mut largest = ihdr.clone();
+    largest.resize(1024 * 1024, 0);
+    std::fs::write(&store, &largest).expect("a logo");
+    assert!(read_logos(project.path()).is_ok());
+
+    let mut oversized = largest.clone();
+    oversized.push(0);
     let mut without_ihdr = PNG_SIGNATURE.to_vec();
     without_ihdr.extend_from_slice(b"\0\0\0\x0dIDAT");
     without_ihdr.resize(64, 0);
+    let mut truncated = ihdr.clone();
+    truncated.truncate(PNG_SIGNATURE.len() + 8 + 5);
+    let mut length_12 = ihdr.clone();
+    length_12[PNG_SIGNATURE.len()..PNG_SIGNATURE.len() + 4].copy_from_slice(&12_u32.to_be_bytes());
+    length_12.resize(64, 0);
     for (case, bytes) in [
         ("empty", Vec::new()),
         ("a GIF", b"GIF89a".to_vec()),
         ("a signature alone", PNG_SIGNATURE.to_vec()),
         ("no IHDR", without_ihdr),
+        ("an IHDR cut short", truncated),
+        ("an IHDR of 12 bytes", length_12),
         ("over 1 MiB", oversized),
     ] {
         std::fs::write(&store, &bytes).expect("a logo");
@@ -552,6 +587,20 @@ fn a_project_logo_is_a_png_file() {
         matches!(&refused, Err(Error::Logo { reason, .. }) if reason.contains("not a file")),
         "{refused:?}"
     );
+
+    #[cfg(unix)]
+    {
+        std::fs::remove_dir(&store).expect("the directory goes");
+        std::os::unix::fs::symlink(own.join("gone.png"), &store).expect("a symbolic link");
+        let refused = read_logos(project.path());
+        assert!(
+            matches!(
+                &refused,
+                Err(Error::Logo { path, reason }) if *path == store && reason.contains("gone.png")
+            ),
+            "{refused:?}"
+        );
+    }
 }
 
 /// The layout holds the marker, and under `layout/` the executable, the
