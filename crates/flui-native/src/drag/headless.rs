@@ -19,6 +19,7 @@
 use std::sync::Arc;
 
 use flui_foundation::DataTransferId;
+use flui_foundation::panic::catch;
 use flui_platform::transfer::data::{
     DragTransport, DropFeedback, RepresentationDescriptor, RepresentationIndex, TransferError,
     TransferLimits, TransferRequest,
@@ -106,19 +107,14 @@ impl DragTransport for DragDouble {
         };
         // A source's failure is contained as the OS contains it: the target
         // sees the transfer fail, and the provider stays for its next request.
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "ADR-0287: a source's panic fails the transfer and the provider stays"
-        )]
-        let served =
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| serve(representation)));
+        let served = catch(|| serve(representation));
         if let Err(displaced) = provider.restore(serve) {
             // The slot is the session's own, so nothing else fills it; a
             // refused provider is dropped, contained (ADR-0281).
             crate::owner::panic_boundary::contain_owner_callback(|| drop(displaced));
         }
-        let result = served.unwrap_or_else(|payload| {
-            flui_foundation::panic::discard_payload(payload);
+        // A failure's payload is discarded, contained, when it drops (ADR-0281).
+        let result = served.unwrap_or_else(|_failure| {
             crate::owner::panic_boundary::contain_owner_callback(|| {
                 tracing::error!("the drag's provider panicked; the request fails");
             });

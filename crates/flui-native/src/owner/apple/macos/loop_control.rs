@@ -18,6 +18,7 @@ use std::ptr::NonNull;
 
 use std::time::Duration;
 
+use flui_foundation::panic::catch;
 use flui_platform::{Launch, SessionEndAnswer, SessionEndPhase};
 
 use super::owner_lane::{
@@ -744,13 +745,9 @@ impl Drop for LoopOwnership {
         // A callback destructor can panic as well as a callback body. Keep
         // detachment outside the shield so even bootstrap unwinding cannot
         // leave AppKit pointing at the delegate that this guard will drop.
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "ADR-0287: loop detachment finishes and the phase is set even if finish panics"
-        )]
-        let cleanup = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let cleanup = catch(|| {
             self.control.finish(self.main);
-        }));
+        });
         self.control.update(self.main, LoopState::stopped);
         if let Err(payload) = cleanup {
             report_contained_panic(payload);

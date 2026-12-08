@@ -149,8 +149,7 @@ pub mod testing;
 mod static_assertions {
     use crate::ids::{FocusNodeId, PointerId};
     use crate::pointer::{
-        LocalPayloadTarget, PathClipTarget, PointerEventResampler, ScrollTarget, ShaderMaskTarget,
-        SmartZoomTarget,
+        LocalPayloadTarget, PathClipTarget, ScrollTarget, ShaderMaskTarget, SmartZoomTarget,
     };
 
     // Helper trait for static assertions
@@ -168,6 +167,4 @@ mod static_assertions {
     impl AssertSendSync for PathClipTarget {}
     impl AssertSendSync for ShaderMaskTarget {}
     impl AssertSendSync for LocalPayloadTarget {}
-
-    impl AssertSendSync for PointerEventResampler {}
 }
