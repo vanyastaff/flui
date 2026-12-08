@@ -68,7 +68,7 @@ roxmltree = { workspace = true }
 # The Chrome lane (`chrome`): the BiDi WebSocket to a ChromeDriver on the loopback, so the client
 # handshake alone and no TLS (the version `flui-cli`'s browser relay speaks); a screenshot's base64;
 # text typed a grapheme cluster at a time, the unit a WebDriver key action takes, as ICU4X segments
-# it (FLUI's one Unicode source, ADR-0092 §6).
+# it (FLUI's one Unicode source, ADR-0416 §6).
 tungstenite = { version = "0.30", default-features = false, features = [
     "handshake",
 ], optional = true }

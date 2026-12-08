@@ -1,5 +1,5 @@
 //! Carets, selection boxes, hit-testing and word boundaries read the layout
-//! that measured and painted (ADR-0092 §10 step 5; flui-painting
+//! that measured and painted (ADR-0416 §1; flui-painting
 //! `ARCHITECTURE.md`, mapping decision 15).
 //!
 //! Every row lays a `TextPainter` out on a collection holding only the

@@ -21,7 +21,7 @@
   session), [ADR-0069](ADR-0069-a-keydown-produces-one-semantic-event.md) (one text-editing
   authority; the input method is a route), [ADR-0078](ADR-0078-rules-live-in-types-and-lints.md)
   (capability acquisition), [ADR-0082](ADR-0082-platform-api-contract-crate.md) (the trait moves
-  to `flui-platform`), [ADR-0092](ADR-0092-per-realm-text-over-parley.md) (the layout that
+  to `flui-platform`), [ADR-0416](ADR-0416-text-shapes-per-ui-runtime-over-parley-and-crosses-the-display-list-as-neutral-runs.md) (the layout that
   answers geometry queries)
 - **Refs:** decision D10 and owner decision 8 in the [decision index](https://github.com/vanyastaff/flui/blob/083b0f75da003030e908d107825e9f4db4e54437/design/decisions.md);
   panel record in
@@ -100,7 +100,7 @@ thread, in `flui-platform` ([ADR-0082](ADR-0082-platform-api-contract-crate.md))
   granted is refused with a typed error, never blocked on. Edits made under a platform lock are
   one undo step and one change notification to the widget.
 - The implementor is the field's editing state over its text layout (a `TextFieldState` over
-  Parley, [ADR-0092](ADR-0092-per-realm-text-over-parley.md)); the controller's
+  Parley, [ADR-0416](ADR-0416-text-shapes-per-ui-runtime-over-parley-and-crosses-the-display-list-as-neutral-runs.md)); the controller's
   `Arc<Mutex<…>>` does not survive into this surface. Until then the built-in field implements
   it over today's state ("Interim implementation" below).
 

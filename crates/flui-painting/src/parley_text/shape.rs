@@ -1,4 +1,4 @@
-//! Shaping a paragraph on a UI runtime's [`TextContext`] (ADR-0092 §1).
+//! Shaping a paragraph on a UI runtime's [`TextContext`] (ADR-0416 §1).
 //!
 //! One ranged builder per paragraph: the defaults first, then each span's
 //! style over its byte range. The result answers the paragraph's metrics,
@@ -1912,7 +1912,7 @@ mod tests {
     /// Latin-first paragraph stays LTR under `Rtl` and a Hebrew-first one is
     /// RTL under `Ltr`. SkParagraph would order the first as an RTL
     /// paragraph; this pins the divergence until the base direction can be
-    /// set (ADR-0092 §10 step 5).
+    /// set (`ARCHITECTURE.md`, mapping decision 12; ADR-0416).
     #[test]
     fn rtl_aligns_lines_right_without_setting_the_base_direction() {
         let ltr = shaped("abc 123 !", TextDirection::Ltr);

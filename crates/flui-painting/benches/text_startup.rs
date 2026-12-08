@@ -1,5 +1,5 @@
 //! What text costs before the first frame and while it is held
-//! (ADR-0092 gate 6).
+//! (ADR-0416 §7).
 //!
 //! The question: how long it takes to build the font collection (bundled fonts only, from a host
 //! scan, and from a host feed), to scan the host's fonts and to run the feed, and how much heap a

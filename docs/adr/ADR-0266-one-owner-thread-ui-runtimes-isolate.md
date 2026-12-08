@@ -16,7 +16,7 @@
   for the `xtask send-positions` gate only (Confirmation): the rule stands and its reader confirms
   it.
 - **Related:** [ADR-0043](ADR-0043-presentation-bundled-trees-and-realm-globalkey-scope.md) (the
-  `GlobalKey` scope a UI runtime owns), [ADR-0092](ADR-0092-per-realm-text-over-parley.md) (text
+  `GlobalKey` scope a UI runtime owns), [ADR-0416](ADR-0416-text-shapes-per-ui-runtime-over-parley-and-crosses-the-display-list-as-neutral-runs.md) (text
   per UI runtime), [ADR-0097](ADR-0097-no-process-global-state-gate.md) (the host's `APP_RUNTIME`
   trampoline), [ADR-0136](ADR-0136-owner-local-ui-surfaces.md) (the owner-local surface and its
   gates), [ADR-0242](ADR-0242-typed-inspect-and-tracing-conventions.md) decision 8 (the span
@@ -76,7 +76,7 @@ A UI runtime is a unit of isolation for:
   sibling's wake never redraws them);
 - teardown: closing its last presentation ends it and nothing else;
 - failure: a panic in its owner turn is contained there (ADR-0258);
-- text and fonts state (ADR-0092).
+- text and fonts state (ADR-0416).
 
 It is not a unit of frame time. A long synchronous callback, build or layout in one runtime
 delays every other runtime's next frame, because they share the owner thread.

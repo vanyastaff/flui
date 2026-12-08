@@ -1,5 +1,5 @@
 //! The grapheme and word boundaries an editor steps through
-//! (`flui_painting::text_boundaries`, ADR-0092 §6).
+//! (`flui_painting::text_boundaries`, ADR-0416 §6).
 
 use flui_painting::text_boundaries::{
     grapheme_floor, graphemes, is_grapheme_boundary, next_grapheme_boundary, next_word_start,

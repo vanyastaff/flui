@@ -521,7 +521,7 @@ percent-encoding = "2"
 skrifa = { version = "0.49.0", default-features = false, features = ["std"] }
 zeno = { version = "0.3.3", default-features = false, features = ["std", "eval"] }
 yazi = { version = "0.2.1", default-features = false, features = ["std"] }
-# Host font discovery (ADR-0092 §7): one scan of the platform's font
+# Host font discovery (ADR-0416 §7): one scan of the platform's font
 # directories, and fontconfig's configuration through a pure-Rust parser.
 fontdb = { version = "0.24", default-features = false, features = [
     "std",
@@ -529,7 +529,7 @@ fontdb = { version = "0.24", default-features = false, features = [
     "memmap",
     "fontconfig",
 ] }
-# The host's locale, which picks the Han fallback list (ADR-0092 §7).
+# The host's locale, which picks the Han fallback list (ADR-0416 §7).
 sys-locale = "0.3"
 # Full BCP 47 language identity and syntactic admission at the platform boundary.
 language-tags = "0.3.2"
@@ -538,11 +538,11 @@ language-tags = "0.3.2"
 icu_properties = { version = "2.3", default-features = false, features = ["compiled_data"] }
 # Web logical-key admission uses the same ICU4X data cohort for NFC and combining classes.
 icu_normalizer = { version = "2.3", default-features = false, features = ["compiled_data"] }
-# Parley shaping and measurement (ADR-0092 §10).
+# Parley shaping and measurement (ADR-0416 §1).
 # No `system`: fontique's host scan reaches `windows`, which tier S forbids.
 parley = { version = "0.13.0", default-features = false, features = ["std"] }
 # ICU4X grapheme and word segmentation for hit-testing and word boundaries on
-# the Parley layout (ADR-0092 §10 step 5): the copy Parley already builds and
+# the Parley layout (ADR-0416 §6): the copy Parley already builds and
 # marks its clusters with, so no second one, and no dictionary or LSTM data.
 icu_segmenter = { version = "2.1.2", default-features = false, features = ["compiled_data"] }
 static_assertions = "1.1"

@@ -1,11 +1,11 @@
 //! The Parley path's font collection and per-UI runtime text context
-//! (ADR-0092 §2–§3).
+//! (ADR-0416 §2–§3).
 //!
 //! One [`FontCollection`] serves the app: every UI runtime builds its own
 //! [`TextContext`] from it, and a face registered on the collection reaches
 //! every context built from it, including ones built earlier. The collection
 //! is add-only: there is no way to remove a face, so a glyph key that names a
-//! face never outlives it (ADR-0092 §2).
+//! face never outlives it (ADR-0416 §2).
 //!
 //! No FLUI lock guards either type. The collection is fontique's shared mode:
 //! a registration writes under fontique's own mutex and bumps a version, and
@@ -14,7 +14,7 @@
 //!
 //! The app's collection is fed from the host: the faces one scan of the host
 //! found, its generic families and FLUI's fallback lists for the host
-//! (ADR-0092 §7). The app builds it with [`FontCollection::with_host_feed`],
+//! (ADR-0416 §7). The app builds it with [`FontCollection::with_host_feed`],
 //! which holds the bundled faces at once, and runs the returned
 //! [`HostFontFeed`] off the owner thread; the host's faces then arrive as a
 //! registration's do, through the collection's generation.
@@ -30,7 +30,7 @@
 
 #[expect(
     clippy::disallowed_types,
-    reason = "the host face cache's lock, off the text path (ADR-0092 §3)"
+    reason = "the host face cache's lock, off the text path (ADR-0416 §3)"
 )]
 use parking_lot::Mutex;
 use std::borrow::Cow;
@@ -103,7 +103,7 @@ impl FontCollection {
     /// With `bundled-fonts` the bundled Roboto keeps every generic and a
     /// host copy of a bundled family is never fed, so text naming no family
     /// measures alike on every host; the host's faces serve families only it
-    /// has and the fallback past them (ADR-0092 §7). The app's composition
+    /// has and the fallback past them (ADR-0416 §7). The app's composition
     /// root builds one per app, before the first frame; it parses each font
     /// file the scan found, so it costs more than the scan itself. A file
     /// that cannot be read is skipped. The collection keeps no handle on
@@ -525,7 +525,7 @@ impl fmt::Debug for HostFontFeed {
 #[derive(Clone)]
 #[expect(
     clippy::disallowed_types,
-    reason = "off the text path (ADR-0092 §3): taken by the host feed once as it lands and by a development restart, never while measuring, shaping or painting"
+    reason = "off the text path (ADR-0416 §3): taken by the host feed once as it lands and by a development restart, never while measuring, shaping or painting"
 )]
 pub struct HostFaceCache(Arc<Mutex<CacheState>>);
 
@@ -554,7 +554,7 @@ enum CacheState {
 impl HostFaceCache {
     #[expect(
         clippy::disallowed_types,
-        reason = "the cache's own lock, off the text path (ADR-0092 §3)"
+        reason = "the cache's own lock, off the text path (ADR-0416 §3)"
     )]
     fn holding(state: CacheState) -> Self {
         Self(Arc::new(Mutex::new(state)))
@@ -696,7 +696,7 @@ impl FontCollection {
 ///
 /// Not `Clone`, and its install takes `&mut self`: one collection has one
 /// feed and so one of these, so two installs never interleave their
-/// per-script writes, with no lock on the text path (ADR-0092 §3). `Send`:
+/// per-script writes, with no lock on the text path (ADR-0416 §3). `Send`:
 /// the platform layer keeps it on the thread it asks the host from.
 #[derive(Debug)]
 pub struct FallbackOrder {
@@ -1709,7 +1709,7 @@ mod tests {
     }
 
     /// Keys stay equal across a source-cache prune while a registry holds
-    /// the face's blob (ADR-0092 §5): fontique keeps a file-backed blob only
+    /// the face's blob (ADR-0416 §5): fontique keeps a file-backed blob only
     /// weakly, so without a holder a prune drops it, the next shape loads
     /// the file again under a new blob id, and every key naming the old id
     /// changes. The arm without a registry shows the prune does that here.
@@ -1873,7 +1873,7 @@ mod tests {
     }
 
     /// The family rule (`resolve_family_name`) over what a collection holds,
-    /// and what it keeps out of a shaped run (ADR-0092 §7, gate 5).
+    /// and what it keeps out of a shaped run (ADR-0416 §7, gate 5).
     mod family_resolution {
         use std::sync::Arc;
 

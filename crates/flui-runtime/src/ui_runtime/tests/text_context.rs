@@ -198,8 +198,8 @@ fn probe_paragraph_width(ui_runtime: &UiRuntime) -> f64 {
     })
 }
 
-/// A UI runtime measures text in the faces of its own collection (ADR-0092 §10
-/// step 4a): the probe face, registered only on A's collection, sizes A's
+/// A UI runtime measures text in the faces of its own collection (ADR-0416
+/// §3): the probe face, registered only on A's collection, sizes A's
 /// paragraph at four em, while B's falls back. Fails if layout measures on any
 /// other collection, which never sees the face.
 fn a_ui_runtime_measures_text_with_the_faces_of_its_own_collection() {
@@ -239,7 +239,7 @@ fn paragraph_blob_ids(list: &flui_painting::DisplayList) -> std::collections::BT
 }
 
 /// The performance overlay's labels are shaped at scene assembly through the
-/// UI runtime's own text context (ADR-0092): the readout's runs name only faces
+/// UI runtime's own text context (ADR-0416 §4): the readout's runs name only faces
 /// of the UI runtime's collection. Fails if the overlay is shaped over a
 /// collection of its own, or carries no shaped labels for the engine to
 /// shape instead.

@@ -2279,7 +2279,7 @@ fn platform_replacement_contains_reentrant_retirement() {
 }
 
 /// Every UI runtime a runner builds shapes over the app's one font collection
-/// (ADR-0092 §2): two `WindowPolicy::Isolated` windows go through
+/// (ADR-0416 §2): two `WindowPolicy::Isolated` windows go through
 /// `host::build_ui_runtime`, the one call every runner site (desktop, web,
 /// Android, iOS, secondary windows) builds its UI runtime with, and each UI runtime's
 /// `TextContext` must be built over `runtime_font_collection()`. Runtime A comes

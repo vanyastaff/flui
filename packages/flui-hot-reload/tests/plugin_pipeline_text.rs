@@ -1,5 +1,5 @@
 //! A plugin pipeline measures its text through the context it is mounted
-//! with, never through one it builds for itself (ADR-0092 §10 step 3).
+//! with, never through one it builds for itself (ADR-0416 §3).
 
 use flui_painting::testing::text_context_lends;
 use flui_sdk::hooks::TextContextHandle;
