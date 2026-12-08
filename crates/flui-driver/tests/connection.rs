@@ -2,7 +2,7 @@
 //! typed call, a wait, a performed sequence, its clock, the window the connection keeps, an answer
 //! the agent left unanswered and a host tool that hung, and the end of a test.
 
-use parking_lot::Mutex;
+use flui_foundation::sync::CrossThreadMutex;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -264,7 +264,7 @@ fn a_device_s_end_names_what_it_cannot_check() {
 }
 
 /// What a scripted agent was asked: each request's method and the window its parameters name.
-type Asked = Arc<Mutex<Vec<(String, Option<String>)>>>;
+type Asked = Arc<CrossThreadMutex<Vec<(String, Option<String>)>>>;
 
 /// A scripted agent that lists `w1`, `w2`, `w3` the first time it is asked and `w3`, `w2` after,
 /// as though `w1` closed and `w3` came forward, answers `semantics.locate` with `locate` and

@@ -429,7 +429,7 @@ fn a_redacted_trace_replay_refuses_the_row_that_would_type_the_redaction() {
 
 #[cfg(any(unix, windows))]
 mod scripted {
-    use parking_lot::Mutex;
+    use flui_foundation::sync::CrossThreadMutex;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -759,7 +759,7 @@ mod scripted {
         ];
         std::fs::write(dir.join("trace.jsonl"), rows.join("\n") + "\n").expect("the rows");
 
-        let sent = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let sent = Arc::new(CrossThreadMutex::new(Vec::<Value>::new()));
         let seen = Arc::clone(&sent);
         let mut located = 0;
         let agent = ScriptedAgent::start(
