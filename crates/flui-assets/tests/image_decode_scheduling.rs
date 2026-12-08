@@ -13,7 +13,6 @@
 )]
 mod lanes;
 
-use parking_lot::{Condvar, Mutex};
 use std::ffi::OsString;
 use std::io::{Seek, SeekFrom};
 use std::num::NonZeroUsize;
@@ -23,6 +22,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use flui_assets::{ImageCache, ImageCacheConfig, ImageSource};
+use flui_foundation::sync::{CrossThreadCondvar, CrossThreadMutex, WaitEnd};
 use flui_platform::assets::{AssetBundle, AssetKey, DirectoryAssets};
 use flui_platform::testing::{ScriptedHttp, ScriptedResponse};
 use lanes::{ThreadLanes, block_on};
@@ -126,20 +126,21 @@ fn decodes_leave_the_io_lane_free() {
 #[derive(Default)]
 struct Gate {
     decodes: AtomicUsize,
-    open: Mutex<bool>,
-    opened: Condvar,
+    open: CrossThreadMutex<bool>,
+    opened: CrossThreadCondvar,
 }
 
 impl Gate {
     fn pass(&self) -> std::io::Result<()> {
         self.decodes.fetch_add(1, Ordering::SeqCst);
+        let deadline = Instant::now() + Duration::from_secs(5);
         let mut open = self.open.lock();
-        // The condition, not `timed_out()`: parking_lot reports a timeout without checking it again
-        // when the gate opened during the last wait.
-        self.opened
-            .wait_while_for(&mut open, |open| !*open, Duration::from_secs(5));
-        if !*open {
-            return Err(std::io::Error::other("the gate never opened"));
+        // The condition decides, not the wait's end: a wait can time out just
+        // as the gate opens, and one can end with no notification at all.
+        while !*open {
+            if self.opened.wait_until(&mut open, deadline) == WaitEnd::TimedOut && !*open {
+                return Err(std::io::Error::other("the gate never opened"));
+            }
         }
         Ok(())
     }
@@ -277,7 +278,7 @@ fn decode_slots_go_to_the_earliest_admitted_ready_load() {
     const NETWORK: &[u8; 8] = b"FLUIORDN";
     const FILE: &[u8; 8] = b"FLUIORDF";
     let gate = Arc::new(Gate::default());
-    let order = Arc::new(Mutex::new(Vec::new()));
+    let order = Arc::new(CrossThreadMutex::new(Vec::new()));
     let hook_gate = Arc::clone(&gate);
     register_signed_png(BLOCKER, "flui-order-blocker", move || hook_gate.pass());
     for (signature, extension, name) in [

@@ -14,9 +14,9 @@ use std::task::{Context, Poll, Waker};
 use std::time::{Duration, Instant};
 
 use flui_assets::LoadServices;
+use flui_foundation::sync::CrossThreadMutex;
 use flui_foundation::testing::CountingWaker;
 use flui_platform::executor::{ComputeJob, Executor, IoFuture, Lane, RoomFuture, SpawnError};
-use parking_lot::Mutex;
 
 /// How long [`block_on`] waits before it fails the test.
 const BLOCK_ON_BUDGET: Duration = Duration::from_secs(10);
@@ -47,7 +47,7 @@ pub fn block_on<F: Future>(future: F) -> F::Output {
 /// A native host's default lanes: a one-worker tokio runtime for IO, a
 /// thread per compute job.
 pub struct ThreadLanes {
-    io: Mutex<Option<tokio::runtime::Runtime>>,
+    io: CrossThreadMutex<Option<tokio::runtime::Runtime>>,
 }
 
 impl ThreadLanes {
@@ -58,7 +58,7 @@ impl ThreadLanes {
             .build()
             .expect("the IO lane's runtime starts");
         Arc::new(Self {
-            io: Mutex::new(Some(runtime)),
+            io: CrossThreadMutex::new(Some(runtime)),
         })
     }
 
@@ -111,7 +111,8 @@ impl Executor for ThreadLanes {
 
 impl Drop for ThreadLanes {
     fn drop(&mut self) {
-        if let Some(runtime) = self.io.get_mut().take() {
+        let runtime = self.io.lock().take();
+        if let Some(runtime) = runtime {
             runtime.shutdown_background();
         }
     }
@@ -121,8 +122,8 @@ impl Drop for ThreadLanes {
 /// [`run_until_idle`](Self::run_until_idle), on the test's thread.
 #[derive(Default)]
 pub struct QueuedLanes {
-    compute: Mutex<VecDeque<ComputeJob>>,
-    io: Mutex<Vec<IoFuture>>,
+    compute: CrossThreadMutex<VecDeque<ComputeJob>>,
+    io: CrossThreadMutex<Vec<IoFuture>>,
     /// What each lane answers, and who waits for room on it.
     refusals: Arc<Refusals>,
     /// Compute jobs accepted so far.
@@ -136,14 +137,14 @@ pub struct QueuedLanes {
 /// room on them.
 #[derive(Default)]
 struct Refusals {
-    compute: Mutex<Option<SpawnError>>,
-    io: Mutex<Option<SpawnError>>,
+    compute: CrossThreadMutex<Option<SpawnError>>,
+    io: CrossThreadMutex<Option<SpawnError>>,
     /// Waiting for room while a lane refuses as saturated.
-    room: Mutex<Vec<Waker>>,
+    room: CrossThreadMutex<Vec<Waker>>,
 }
 
 impl Refusals {
-    fn of(&self, lane: Lane) -> &Mutex<Option<SpawnError>> {
+    fn of(&self, lane: Lane) -> &CrossThreadMutex<Option<SpawnError>> {
         match lane {
             Lane::Compute => &self.compute,
             _ => &self.io,
