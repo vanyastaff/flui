@@ -1296,8 +1296,9 @@ as follows.
   is away from its start
   ([gaps](../../docs/gaps.md#a-floating-header-hears-a-nested-scroll-only-once-the-nested-scrollable-reaches-its-start)).
 - **Overscroll at the boundary** (#54059). The inner scrollable's own physics answers a pull past
-  its edge, and what it leaves goes up the chain (§5); `Contain` keeps it (§6). A bouncing list at its start overscrolls itself and the list around it does not
-  move (`a_bouncing_list_at_its_edge_overscrolls_itself_and_not_the_list_around_it`),
+  its edge, and what it leaves goes up the chain (§5); `Contain` keeps it (§6). A bouncing list at its start overscrolls itself, and the list around it stays at its start, held
+  there by the clamp a drag remainder meets at its extents
+  (`a_bouncing_list_at_its_edge_overscrolls_itself_and_not_the_list_around_it`),
   `contained_scrollable_keeps_its_remainder` pins `Contain`, and a fling residual reaches a
   bouncing scrollable at its extent, which overshoots (§4,
   `nested_fling_bouncing_parent_at_extent_absorbs_before_grandparent`). A drag remainder never
@@ -1310,7 +1311,7 @@ as follows.
   `fling_handoff_inherits_sequence_across_three_levels`. The residual is the run's speed at the
   edge and the outer list's first moving frame goes at it
   (`a_fling_handed_across_the_boundary_keeps_its_speed`), but neither list moves in the frame
-  after the crossing
+  after the crossing, and no row hands a fling the other way, from the outer list to the inner one
   ([gaps](../../docs/gaps.md#a-fling-handed-to-the-scrollable-around-it-stands-still-for-a-frame)).
 - **A snapping header under a pull to refresh**. `post_scroll` runs leaf to root, so a
   pull at the list's start opens the header before it reaches the indicator, and both decide at
