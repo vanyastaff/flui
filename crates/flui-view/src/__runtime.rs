@@ -403,8 +403,9 @@ impl LeaseLines {
     pub const CAPACITY: usize = 1024;
 
     /// Queue `event`, or count it missed when the stream is full: the next line that fits is
-    /// preceded by an `events.gap` naming how many were missed. Whether it was queued. The
-    /// reader is not woken: [`Self::wake`] does, where no owner state is borrowed.
+    /// preceded by an `events.gap` naming how many were missed. Whether a line was queued, a gap
+    /// alone included. The reader is not woken: [`Self::wake`] does, where no owner state is
+    /// borrowed.
     pub fn push(&self, event: Event) -> bool {
         let mut state = self.state.lock();
         if state.ended {
@@ -424,7 +425,7 @@ impl LeaseLines {
                 state.missed = 1;
                 drop(state);
                 self.arrived.notify_all();
-                return false;
+                return true;
             }
         }
         state.lines.push_back(event);

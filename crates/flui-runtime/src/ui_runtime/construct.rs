@@ -246,7 +246,6 @@ impl UiRuntime {
             needs_redraw,
             input_taps: crate::InputTaps::new(Arc::clone(&wake)),
             decision_recorder: super::recording::DecisionRecorder::default(),
-            agent_recordings: super::agent_record::AgentRecordings::default(),
             agent_side: Cell::new(None),
             composes_host_half,
             floor_owed,

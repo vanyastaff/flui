@@ -1,178 +1,165 @@
-//! The recordings agents ask of a UI runtime (`recording.start`, ADR-0288 §11).
+//! The recordings agents ask of a UI runtime (`recording.start`, ADR-0288 §11, ADR-0421 §1).
 //!
-//! Each recording is a tap beside the application's own (ADR-0215 §1): it turns every row the
-//! runtime delivers into the recording format and queues it for the agent's reader. The queue is
+//! A recording is a hold of the lease `recording.start` was asked through: a tap beside the
+//! application's own (ADR-0215 §1) that turns every row the runtime delivers into the recording
+//! format and writes it to the lease's one stream as a `recording.row` event. The stream is
 //! bounded, so a reader that falls behind costs the runtime nothing but its own rows: the rows
-//! that do not fit are counted, and the next row that fits is preceded by a `gap` row naming how
-//! many were lost. The `end` row always fits, and counts every row the recording lost, the tap's
-//! and the queue's.
+//! that do not fit are counted, and the next row that fits is preceded by a `gap` row naming
+//! how many were lost. The native layer's lines take at most [`NATIVE_ROWS`] of the stream's
+//! places, so a backend's readings never crowd out the rows a replay needs first. The `end` row
+//! always fits, and counts every row the recording lost, the tap's and the stream's. The
+//! recording's [`RecordSummary`] is counted as each row is written, so `recording.stop` answers
+//! it as the tap ends.
 //!
-//! A recording ends with its `end` row when its reader asks it to stop, when the window it was
-//! started on closes, and when the runtime goes; the owner ends it at its next drain, the close
-//! or its drop. Its reader going removes the tap with no row sent. A tap removed before its `end`
-//! row (its registry already gone) ends the queue without one, so a reader never waits on a
-//! recording nothing fills.
+//! A recording ends with its `end` row when `recording.stop` names it and when the window it
+//! was started on closes. Its lease ending removes the tap with no row sent: the lease's reader
+//! went. A tap removed before its `end` row (its registry already gone) ends the recording
+//! without one.
+//!
+//! A runtime holds at most [`MAX_RECORDINGS`] recordings, its observers' leases at most
+//! [`MAX_OBSERVER_RECORDINGS`](super::agent_lease::MAX_OBSERVER_RECORDINGS) of them, so a driver
+//! always finds a place; one lease holds at most
+//! [`MAX_LEASE_RECORDINGS`](super::agent_lease::MAX_LEASE_RECORDINGS).
 
-use std::cell::RefCell;
 use std::collections::{BTreeMap, VecDeque};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
-use std::time::{Duration, Instant};
 
-use flui_foundation::PresentationId;
-use flui_foundation::panic::FirstPanic;
-use flui_foundation::sync::{CrossThreadCondvar, CrossThreadMutex, WaitEnd};
+use flui_foundation::sync::CrossThreadMutex;
+use flui_protocol::events::Event;
 use flui_protocol::input_recording::{self as rec, Row};
-use flui_protocol::{
-    native_recording, record::RecordLayer, record::RecordParams, record::RecordRow,
+use flui_protocol::method;
+use flui_protocol::record::{
+    RecordEvent, RecordLayer, RecordNativeEvent, RecordParams, RecordStopParams, RecordSummary,
+    Recording,
 };
+use flui_protocol::session::ClientRole;
+use flui_protocol::{native_recording, tree::WindowId};
 use flui_scheduler::ClockSource;
-use flui_view::__runtime::{RecordSource, Reply, WakeSlot};
-use flui_view::dev_agent::AgentRecording;
+use flui_view::__runtime::LeaseLines;
 
-use super::agent::{AgentError, window_of};
-use super::{UiCommandSender, UiRuntime};
+use super::UiRuntime;
+use super::agent::AgentError;
+use super::agent_lease::{MAX_LEASE_RECORDINGS, MAX_OBSERVER_RECORDINGS};
+use super::agent_serve::{Answer, Serve, ServeContext};
 use crate::input_record::InputRecord;
 use crate::input_tap::{InputTap, InputTapHandle};
 use crate::recording_wire::{Privacy, record_to_wire, start_to_wire};
 
-/// The most recordings one UI runtime holds at once. One past it is refused with
-/// [`AgentError::TooManyRecordings`]; one whose reader went no longer counts.
+/// The most recordings one UI runtime holds at once, over all its windows' leases. One past it
+/// is refused with [`AgentError::TooManyRecordings`].
 pub(crate) const MAX_RECORDINGS: usize = 8;
 
-/// The most rows one recording's queue holds before it counts the rest as lost.
-const QUEUE_ROWS: usize = 1024;
+/// The most lines a lease's stream holds when a recording writes a native line: the rest of it
+/// is the input's and the events', so a backend's readings never crowd out the rows a replay
+/// needs first.
+const NATIVE_ROWS: usize = LeaseLines::CAPACITY * 3 / 4;
 
-/// The most native rows one recording's queue holds: the rest of it is the input's, so a
-/// backend's readings never crowd out the rows a replay needs first.
-const NATIVE_ROWS: usize = 768;
-
+/// What one recording has written, and what it owes.
 #[derive(Default)]
-struct QueueState {
-    rows: VecDeque<RecordRow>,
-    /// Input rows lost since the last input `gap` row was queued.
+struct WriterState {
+    /// Input rows lost since the last input `gap` row was written.
     missed: u64,
-    /// Input rows the queue lost in all.
+    /// Input rows lost in all.
     lost: u64,
-    /// Native lines queued now.
-    native: usize,
-    /// Per native stream, the rows lost since its last `gap` line was queued.
+    /// Per native stream, the rows lost since its last `gap` line was written.
     native_missed: BTreeMap<u32, u64>,
-    /// Nothing is queued after what is there: the `end` row went in, or the tap went without it.
+    /// What the recording came to, counted as each row is written.
+    summary: RecordSummary,
+    /// Nothing is written after what is there: the `end` row went, or the tap went without it.
     ended: bool,
 }
 
-impl QueueState {
-    /// Queue the input `gap` row still owed, past the bound.
-    fn owe_gap(&mut self) {
-        if self.missed > 0 {
-            let lost_rows = std::mem::take(&mut self.missed);
-            self.rows
-                .push_back(RecordRow::Input(Row::Gap { rows: lost_rows }));
-        }
-    }
-
-    /// Queue every native stream's `gap` line still owed, past the bound: the recording ends.
-    fn owe_native_gaps(&mut self) {
-        for (stream, rows) in std::mem::take(&mut self.native_missed) {
-            self.queue_native(stream, native_recording::Line::Gap { rows });
-        }
-    }
-
-    fn queue_native(&mut self, stream: u32, line: native_recording::Line) {
-        self.rows.push_back(RecordRow::Native { stream, line });
-        self.native += 1;
-    }
-
-    fn native_full(&self) -> bool {
-        self.native >= NATIVE_ROWS || self.rows.len() >= QUEUE_ROWS
-    }
-
-    /// Count a native row of `stream` lost.
-    fn miss_native(&mut self, stream: u32) {
-        let missed = self.native_missed.entry(stream).or_default();
-        *missed = missed.saturating_add(1);
-    }
-
-    /// The oldest row queued.
-    fn pop(&mut self) -> Option<RecordRow> {
-        let row = self.rows.pop_front()?;
-        if matches!(row, RecordRow::Native { .. }) {
-            self.native -= 1;
-        }
-        Some(row)
-    }
-}
-
-/// One recording's queue, shared by its tap, its reader and the runtime's list.
-#[derive(Default)]
+/// One recording's writer into its lease's stream, shared by its tap, the native fan-out and the
+/// hold.
 struct RecordQueue {
-    state: CrossThreadMutex<QueueState>,
-    arrived: CrossThreadCondvar,
-    /// The reader's waker.
-    wake: WakeSlot,
-    /// The reader asked the recording to end.
-    stop: AtomicBool,
-    /// The reader went.
-    abandoned: AtomicBool,
+    lines: Arc<LeaseLines>,
+    window: WindowId,
+    number: u64,
+    state: CrossThreadMutex<WriterState>,
 }
 
 impl RecordQueue {
-    /// Queue input `row`, or count it lost when there is no room; whether the reader is to be
-    /// woken.
+    fn new(lines: Arc<LeaseLines>, window: WindowId, number: u64) -> Self {
+        Self {
+            lines,
+            window,
+            number,
+            state: CrossThreadMutex::new(WriterState::default()),
+        }
+    }
+
+    fn row_event(&self, row: Row) -> Event {
+        Event::RecordingRow(Box::new(RecordEvent::new(self.number, self.window, row)))
+    }
+
+    fn native_event(&self, stream: u32, line: native_recording::Line) -> Event {
+        Event::RecordingNativeLine(Box::new(RecordNativeEvent::new(
+            self.number,
+            self.window,
+            stream,
+            line,
+        )))
+    }
+
+    /// Write input `row` when there is room, or count it lost; whether a row was written.
     #[must_use]
     fn push(&self, row: Row) -> bool {
         let mut state = self.state.lock();
         if state.ended {
             return false;
         }
-        if state.rows.len() >= QUEUE_ROWS {
-            state.missed = state.missed.saturating_add(1);
-            state.lost = state.lost.saturating_add(1);
-            return false;
-        }
+        let mut written = false;
         if state.missed > 0 {
-            state.owe_gap();
-            if state.rows.len() >= QUEUE_ROWS {
-                // The gap took the last place: this row is lost too, and the next gap says so.
-                state.missed = 1;
+            let rows = state.missed;
+            if self.lines.try_push(self.row_event(Row::Gap { rows })).is_err() {
+                state.missed = state.missed.saturating_add(1);
                 state.lost = state.lost.saturating_add(1);
-                drop(state);
-                self.arrived.notify_all();
-                return true;
+                return false;
             }
+            state.missed = 0;
+            state.summary.lost_rows = state.summary.lost_rows.saturating_add(rows);
+            written = true;
         }
-        state.rows.push_back(RecordRow::Input(row));
-        drop(state);
-        self.arrived.notify_all();
-        true
+        if self.lines.try_push(self.row_event(row)).is_ok() {
+            state.summary.rows = state.summary.rows.saturating_add(1);
+            return true;
+        }
+        state.missed = state.missed.saturating_add(1);
+        state.lost = state.lost.saturating_add(1);
+        written
     }
 
-    /// Queue `line` of native `stream`, or count it lost when the native layer's share of the
-    /// queue is full; whether the reader is to be woken.
+    /// Write `line` of native `stream`, or count it lost when the native layer's share of the
+    /// stream is full; whether a line was written.
     #[must_use]
     fn push_native(&self, stream: u32, line: native_recording::Line) -> bool {
         let mut state = self.state.lock();
         if state.ended {
             return false;
         }
-        if state.native_full() {
-            state.miss_native(stream);
+        if self.lines.len() >= NATIVE_ROWS {
+            miss_native(&mut state, stream);
             return false;
         }
+        let mut written = false;
         if let Some(rows) = state.native_missed.remove(&stream) {
-            state.queue_native(stream, native_recording::Line::Gap { rows });
-            if state.native_full() {
-                // The gap took the last place: this line is lost too.
-                state.miss_native(stream);
-                drop(state);
-                self.arrived.notify_all();
-                return true;
+            let gap = self.native_event(stream, native_recording::Line::Gap { rows });
+            if self.lines.try_push(gap).is_err() {
+                state.native_missed.insert(stream, rows.saturating_add(1));
+                return false;
             }
+            state.summary.native_lost_rows = state.summary.native_lost_rows.saturating_add(rows);
+            written = true;
         }
-        state.queue_native(stream, line);
-        drop(state);
-        self.arrived.notify_all();
+        if self.lines.len() >= NATIVE_ROWS
+            || self
+                .lines
+                .try_push(self.native_event(stream, line))
+                .is_err()
+        {
+            miss_native(&mut state, stream);
+            return written;
+        }
         true
     }
 
@@ -189,26 +176,37 @@ impl RecordQueue {
     fn lose_native(&self, stream: u32) {
         let mut state = self.state.lock();
         if !state.ended {
-            state.miss_native(stream);
+            miss_native(&mut state, stream);
         }
     }
 
-    /// The tap's `end` row, which counts the `lost_rows` the tap lost: queued past the bound
-    /// after the gaps still owed, counting the queue's losses too.
+    /// The gaps still owed, written past the bound: the recording ends.
+    fn owe_gaps(&self, state: &mut WriterState) {
+        for (stream, rows) in std::mem::take(&mut state.native_missed) {
+            self.lines
+                .push_last(self.native_event(stream, native_recording::Line::Gap { rows }));
+            state.summary.native_lost_rows = state.summary.native_lost_rows.saturating_add(rows);
+        }
+        if state.missed > 0 {
+            let rows = std::mem::take(&mut state.missed);
+            self.lines.push_last(self.row_event(Row::Gap { rows }));
+            state.summary.lost_rows = state.summary.lost_rows.saturating_add(rows);
+        }
+    }
+
+    /// The tap's `end` row, which counts the `lost_rows` the tap lost: written past the bound
+    /// after the gaps still owed, counting the stream's losses too.
     fn end(&self, lost_rows: u64) {
         let mut state = self.state.lock();
         if state.ended {
             return;
         }
-        state.owe_native_gaps();
-        state.owe_gap();
+        self.owe_gaps(&mut state);
         let lost_rows = lost_rows.saturating_add(state.lost);
-        state
-            .rows
-            .push_back(RecordRow::Input(Row::End { lost_rows }));
+        self.lines.push_last(self.row_event(Row::End { lost_rows }));
+        state.summary.lost_rows = lost_rows;
+        state.summary.complete = true;
         state.ended = true;
-        drop(state);
-        self.arrived.notify_all();
     }
 
     /// The tap went: a recording that has no `end` row by now gets none, and still says what it
@@ -218,16 +216,23 @@ impl RecordQueue {
         if state.ended {
             return;
         }
-        state.owe_native_gaps();
-        state.owe_gap();
+        self.owe_gaps(&mut state);
         state.ended = true;
-        drop(state);
-        self.arrived.notify_all();
     }
 
     fn is_ended(&self) -> bool {
         self.state.lock().ended
     }
+
+    fn summary(&self) -> RecordSummary {
+        self.state.lock().summary
+    }
+}
+
+/// Count a row of native `stream` lost.
+fn miss_native(state: &mut WriterState, stream: u32) {
+    let missed = state.native_missed.entry(stream).or_default();
+    *missed = missed.saturating_add(1);
 }
 
 /// The most setup lines kept per native stream for a recording that starts later.
@@ -348,7 +353,7 @@ impl NativeLines {
         };
         // Woken with the fan-out let go: a waker is the reader's code.
         for queue in woken {
-            queue.wake.wake();
+            queue.lines.wake();
         }
     }
 
@@ -433,7 +438,8 @@ impl NativeFanOut {
     }
 }
 
-/// The tap a recording registers: each row in the recording's format, queued for its reader.
+/// The tap a recording registers: each row in the recording's format, written to its lease's
+/// stream.
 struct RecordingTap {
     queue: Arc<RecordQueue>,
     privacy: Privacy,
@@ -456,7 +462,7 @@ impl InputTap for RecordingTap {
             },
         };
         if woken {
-            self.queue.wake.wake();
+            self.queue.lines.wake();
         }
     }
 }
@@ -464,269 +470,82 @@ impl InputTap for RecordingTap {
 impl Drop for RecordingTap {
     fn drop(&mut self) {
         self.queue.close();
-        self.queue.wake.wake();
+        self.queue.lines.wake();
     }
 }
 
-/// The reading half of a recording, behind the [`AgentRecording`] a window's `record` answers.
-/// Dropping it removes the recording's tap at the owner's next drain.
-struct RecordStream {
-    queue: Arc<RecordQueue>,
-    owner: UiCommandSender,
-}
-
-impl RecordSource for RecordStream {
-    fn try_next(&mut self) -> Option<RecordRow> {
-        self.queue.state.lock().pop()
-    }
-
-    fn recv_timeout(&mut self, timeout: Duration) -> Option<RecordRow> {
-        let deadline = Instant::now().checked_add(timeout);
-        let mut state = self.queue.state.lock();
-        loop {
-            if let Some(row) = state.pop() {
-                return Some(row);
-            }
-            if state.ended {
-                return None;
-            }
-            match deadline {
-                Some(deadline) => {
-                    if self.queue.arrived.wait_until(&mut state, deadline) == WaitEnd::TimedOut {
-                        return state.pop();
-                    }
-                }
-                None => {
-                    self.queue.arrived.wait(&mut state);
-                }
-            }
-        }
-    }
-
-    fn is_finished(&self) -> bool {
-        let state = self.queue.state.lock();
-        state.ended && state.rows.is_empty()
-    }
-
-    fn register(&mut self, waker: &std::task::Waker) {
-        self.queue.wake.register(waker);
-    }
-
-    fn stop(&mut self) {
-        if self.queue.stop.swap(true, Ordering::AcqRel) || self.queue.is_ended() {
-            return;
-        }
-        // Recorded first: the wake is the platform's, and a stop it fails to deliver is taken at
-        // the owner's next drain all the same.
-        self.owner.wake_owner();
-    }
-}
-
-impl Drop for RecordStream {
-    fn drop(&mut self) {
-        self.queue.abandoned.store(true, Ordering::Release);
-        if !self.queue.is_ended() {
-            self.owner.wake_owner();
-        }
-    }
-}
-
-/// One recording a UI runtime holds.
-struct Held {
-    /// The window it was started on: it ends when that window closes.
-    presentation: PresentationId,
+/// One recording a lease holds. Dropping it removes its tap with no `end` row: the lease's
+/// reader went.
+pub(crate) struct RecordingHold {
+    number: u64,
     queue: Arc<RecordQueue>,
     tap: InputTapHandle,
 }
 
-impl Held {
-    /// Deliver what the runtime admitted for it, then its `end` row, and remove its tap.
-    fn end(self) {
-        if let Err(incomplete) = self.tap.finish() {
+impl RecordingHold {
+    /// Deliver what the runtime admitted for it, then its `end` row, and remove its tap: what it
+    /// came to.
+    pub(super) fn end(self) -> RecordSummary {
+        let Self { number: _, queue, tap } = self;
+        if let Err(incomplete) = tap.finish() {
             tracing::debug!(
                 lost_rows = incomplete.lost_rows,
                 "an agent's recording ended without its end row"
             );
         }
+        queue.close();
+        queue.summary()
     }
 }
 
-/// The recordings a UI runtime holds for agents. Owner thread only.
-#[derive(Default)]
-pub(crate) struct AgentRecordings(RefCell<Vec<Held>>);
-
-impl AgentRecordings {
-    /// Takes out the recordings `picked` selects, with no borrow held after.
-    fn take(&self, mut picked: impl FnMut(&Held) -> bool) -> Vec<Held> {
-        self.0
-            .borrow_mut()
-            .extract_if(.., |held| picked(held))
-            .collect()
-    }
-
-    /// Ends every recording: the runtime goes. A recording whose reader went is removed with no
-    /// row. The first panic is returned once every one has ended.
-    pub(crate) fn end_all(&self) -> FirstPanic {
-        let mut first = FirstPanic::new();
-        for held in self.take(|_| true) {
-            if held.queue.abandoned.load(Ordering::Acquire) {
-                first.contain(|| drop(held));
-            } else {
-                first.contain(|| held.end());
-            }
-        }
-        first
-    }
-}
-
-impl UiRuntime {
-    /// The owner half of `AgentWindow::record`: starts a recording of this runtime and answers
-    /// with it.
-    pub(super) fn start_agent_recording(
-        &self,
-        presentation: PresentationId,
-        params: &RecordParams,
-        reply: &Reply<AgentRecording>,
-    ) {
-        // Answered with the list let go: the answer wakes its asker, which is user code.
-        let answer = self
-            .agent_recording(presentation, params)
-            .map_err(|error| error.into_error(window_of(presentation)));
-        if !reply.send(answer) {
-            // The recording, if one was made, dropped with the answer: its tap goes at the next
-            // drain.
-            tracing::trace!("dropping a development agent's recording nobody waits for");
-        }
-    }
-
-    fn agent_recording(
-        &self,
-        presentation: PresentationId,
-        params: &RecordParams,
-    ) -> Result<AgentRecording, AgentError> {
-        if self.presentations.get(presentation).is_none() {
-            return Err(AgentError::PresentationGone);
-        }
-        if params.layers.is_empty() {
-            return Err(AgentError::InvalidArgument {
-                reason: "a recording names at least one layer",
-            });
-        }
-        let native = params.layers.contains(&RecordLayer::Native);
-        if native && !params.layers.contains(&RecordLayer::Input) {
-            return Err(AgentError::InvalidArgument {
-                reason: "a recording of `native` records `input` too",
-            });
-        }
-        // The fan-out the recording joins once its tap is in, when it holds the native layer.
-        let native_lines = if native {
-            let Some(lines) = self.native_lines.borrow().clone() else {
-                return Err(AgentError::NotSupported {
-                    capability: "record",
-                    reason: "this app journals no native layer: a debug build serving an agent does",
-                });
-            };
-            Some(lines)
-        } else {
-            None
-        };
-        if params
-            .layers
-            .iter()
-            .any(|layer| !matches!(layer, RecordLayer::Input | RecordLayer::Native))
-        {
-            return Err(AgentError::NotSupported {
-                capability: "record",
-                reason: "this build records the `input` and `native` layers only",
-            });
-        }
-        // A recording whose reader went no longer counts: the drain's sweep removes it.
-        let held = self
-            .agent_recordings
-            .0
-            .borrow()
-            .iter()
-            .filter(|held| !held.queue.abandoned.load(Ordering::Acquire))
-            .count();
-        if held >= MAX_RECORDINGS {
-            return Err(AgentError::TooManyRecordings);
-        }
-        let privacy = if params.keep_text {
-            Privacy::KeepText
-        } else {
-            Privacy::Redact
-        };
-        let clock = match &self.clock {
-            ClockSource::Manual(_) => rec::Clock::Virtual,
-            _ => rec::Clock::Monotonic,
-        };
-        let header = start_to_wire(&self.recording_start(), clock, privacy).map_err(|_| {
-            AgentError::RecordingRefused {
-                reason: "the runtime's windows or preferences hold a value the recording \
-                         format does not",
-            }
-        })?;
-        let queue = Arc::new(RecordQueue::default());
-        let tap = self
-            .input_taps
-            .install(RecordingTap {
-                queue: Arc::clone(&queue),
-                privacy,
-            })
-            .map_err(|_| AgentError::RecordingRefused {
-                reason: "the runtime has registered every input tap it can",
-            })?;
-        if let Some(lines) = &native_lines {
-            lines.join(&queue, privacy);
-        }
-        self.agent_recordings.0.borrow_mut().push(Held {
-            presentation,
-            queue: Arc::clone(&queue),
-            tap,
+/// Why a recording of `params` cannot start, if it cannot.
+fn refuse_layers(params: &RecordParams) -> Option<AgentError> {
+    if params.layers.is_empty() {
+        return Some(AgentError::InvalidArgument {
+            reason: "a recording names at least one layer",
         });
-        Ok(flui_view::__runtime::agent_recording(
-            header,
-            RecordStream {
-                queue,
-                owner: self.sender_prototype.clone(),
-            },
-        ))
     }
-
-    /// Ends the recordings whose reader asked to stop, with their `end` rows, and removes the
-    /// ones whose reader went. The first panic is returned once every one has run.
-    pub(super) fn sweep_agent_recordings(&self) -> FirstPanic {
-        let gone = self
-            .agent_recordings
-            .take(|held| held.queue.abandoned.load(Ordering::Acquire));
-        let stopped = self
-            .agent_recordings
-            .take(|held| held.queue.stop.load(Ordering::Acquire));
-        let mut first = FirstPanic::new();
-        for held in gone {
-            first.contain(|| drop(held));
-        }
-        for held in stopped {
-            first.contain(|| held.end());
-        }
-        first
+    if params.layers.contains(&RecordLayer::Native) && !params.layers.contains(&RecordLayer::Input)
+    {
+        return Some(AgentError::InvalidArgument {
+            reason: "a recording of `native` records `input` too",
+        });
     }
-
-    /// Ends the recordings started on `presentation`, which closed, with their `end` rows. The
-    /// first panic is returned once every one has ended.
-    pub(super) fn end_agent_recordings_of(&self, presentation: PresentationId) -> FirstPanic {
-        let mut first = FirstPanic::new();
-        for held in self
-            .agent_recordings
-            .take(|held| held.presentation == presentation)
-        {
-            first.contain(|| held.end());
-        }
-        first
+    if params
+        .layers
+        .iter()
+        .any(|layer| !matches!(layer, RecordLayer::Input | RecordLayer::Native))
+    {
+        return Some(AgentError::NotSupported {
+            capability: "record",
+            reason: "this build records the `input` and `native` layers only",
+        });
     }
+    None
 }
 
 impl UiRuntime {
+    /// How many recordings the runtime holds over all its windows' leases, and how many of them
+    /// observers' leases hold.
+    fn held_recordings(&self) -> (usize, usize) {
+        self.presentations
+            .iter()
+            .filter_map(|state| {
+                Self::with_leases(state, |leases| {
+                    let mut all = 0;
+                    let mut observed = 0;
+                    for (holds, _) in leases.each_observed() {
+                        all += holds.recordings.len();
+                    }
+                    for holds in leases.each_observer() {
+                        observed += holds.recordings.len();
+                    }
+                    (all, observed)
+                })
+            })
+            .fold((0, 0), |(all, observed), (a, o)| (all + a, observed + o))
+    }
+
     /// Hands this runtime's recordings of the `native` layer (ADR-0288 §11) the lines of the
     /// host's native journal, which `lines` fans out. A host makes one [`NativeLines`] for its
     /// backend, installs the journal with it before it creates the platform, and attaches it to
@@ -734,5 +553,121 @@ impl UiRuntime {
     /// `not_supported`. Attaching again replaces the fan-out for later recordings.
     pub fn attach_native_journal(&self, lines: &NativeLines) {
         self.native_lines.replace(Some(lines.clone()));
+    }
+}
+
+impl Serve for method::RecordingStart {
+    /// Starts a recording held by the call's lease, writing to its stream (module docs).
+    fn serve(ctx: &mut ServeContext<'_, Recording>, params: RecordParams) -> Answer<Recording> {
+        if let Some(refused) = refuse_layers(&params) {
+            return Answer::Now(Err(refused));
+        }
+        let runtime = ctx.runtime;
+        let native_lines = if params.layers.contains(&RecordLayer::Native) {
+            let Some(lines) = runtime.native_lines.borrow().clone() else {
+                return Answer::Now(Err(AgentError::NotSupported {
+                    capability: "record",
+                    reason: "this app journals no native layer: a debug build serving an agent does",
+                }));
+            };
+            Some(lines)
+        } else {
+            None
+        };
+        let (all, observed) = runtime.held_recordings();
+        if all >= MAX_RECORDINGS
+            || (ctx.role == ClientRole::Observer && observed >= MAX_OBSERVER_RECORDINGS)
+        {
+            return Answer::Now(Err(AgentError::TooManyRecordings));
+        }
+        let lease = ctx.lease;
+        let admitted = UiRuntime::with_leases(ctx.state, |leases| {
+            let number = leases.next_number();
+            let Some((holds, lines)) = leases.observed_mut(lease) else {
+                return Err(AgentError::LeaseEnded);
+            };
+            if holds.recordings.len() >= MAX_LEASE_RECORDINGS {
+                return Err(AgentError::TooManyRecordings);
+            }
+            let number = number.ok_or(AgentError::TooManyRecordings)?;
+            Ok((number, Arc::clone(lines)))
+        });
+        let (number, lines) = match admitted {
+            Some(Ok(admitted)) => admitted,
+            Some(Err(error)) => return Answer::Now(Err(error)),
+            None => return Answer::Now(Err(AgentError::PresentationGone)),
+        };
+        let privacy = if params.keep_text {
+            Privacy::KeepText
+        } else {
+            Privacy::Redact
+        };
+        let clock = match &runtime.clock {
+            ClockSource::Manual(_) => rec::Clock::Virtual,
+            _ => rec::Clock::Monotonic,
+        };
+        let Ok(header) = start_to_wire(&runtime.recording_start(), clock, privacy) else {
+            return Answer::Now(Err(AgentError::RecordingRefused {
+                reason: "the runtime's windows or preferences hold a value the recording \
+                         format does not",
+            }));
+        };
+        let queue = Arc::new(RecordQueue::new(lines, ctx.window, number));
+        let Ok(tap) = runtime.input_taps.install(RecordingTap {
+            queue: Arc::clone(&queue),
+            privacy,
+        }) else {
+            return Answer::Now(Err(AgentError::RecordingRefused {
+                reason: "the runtime has registered every input tap it can",
+            }));
+        };
+        if let Some(native) = &native_lines {
+            native.join(&queue, privacy);
+        }
+        let hold = RecordingHold { number, queue, tap };
+        // The table holds it before the answer goes: an answer nobody takes leaves it writing to
+        // the lease's stream, listed among the lease's holds.
+        let held = UiRuntime::with_leases(ctx.state, |leases| match leases.observed_mut(lease) {
+            Some((holds, _)) => {
+                holds.recordings.push(hold);
+                None
+            }
+            None => Some(hold),
+        });
+        if let Some(Some(unheld)) = held {
+            drop(unheld);
+            return Answer::Now(Err(AgentError::LeaseEnded));
+        }
+        Answer::Now(Ok(Recording::new(ctx.window, number, header)))
+    }
+}
+
+impl Serve for method::RecordingStop {
+    /// Ends one recording of the call's lease with its `end` row and answers what it came to.
+    fn serve(
+        ctx: &mut ServeContext<'_, RecordSummary>,
+        params: RecordStopParams,
+    ) -> Answer<RecordSummary> {
+        let lease = ctx.lease;
+        let taken = UiRuntime::with_leases(ctx.state, |leases| {
+            let Some((holds, _)) = leases.observed_mut(lease) else {
+                return Err(AgentError::LeaseEnded);
+            };
+            let at = holds
+                .recordings
+                .iter()
+                .position(|hold| hold.number == params.recording)
+                .ok_or(AgentError::InvalidArgument {
+                    reason: "this lease holds no recording of that number in this window",
+                })?;
+            Ok(holds.recordings.remove(at))
+        });
+        match taken {
+            // Ended with the table let go: the tap's last rows run the tap's code alone, and the
+            // reader's wake is the reader's.
+            Some(Ok(hold)) => Answer::Now(Ok(hold.end())),
+            Some(Err(error)) => Answer::Now(Err(error)),
+            None => Answer::Now(Err(AgentError::PresentationGone)),
+        }
     }
 }

@@ -132,18 +132,14 @@ pub(crate) enum AgentError {
     /// taken.
     #[error("the window already holds as many waits as it admits")]
     TooManyWaits,
-    /// The presentation already has as many live subscriptions as it admits; one ends (its
-    /// stream is dropped) before another is taken.
+    /// The window, or the lease asked through, already holds as many subscriptions as it
+    /// admits; one ends (`events.unsubscribe`, or its lease's end) before another is taken.
     #[error("the window already has as many event subscriptions as it admits")]
     TooManySubscriptions,
     /// The UI runtime already holds as many recordings as it admits; one ends (its reader is
     /// dropped, or stops it) before another is taken.
     #[error("the window's runtime already holds as many recordings as it admits")]
     TooManyRecordings,
-    /// The window already keeps as many perf spans as it admits, one per caller; one ends (its
-    /// caller stops it, or its lease is released) before another is taken.
-    #[error("the window already keeps as many perf spans as it admits")]
-    TooManyPerfSpans,
     /// The runtime cannot start a recording: `reason` says why.
     #[error("{reason}")]
     RecordingRefused {
@@ -269,7 +265,6 @@ impl AgentError {
             | Self::TooManyWaits
             | Self::TooManySubscriptions
             | Self::TooManyRecordings
-            | Self::TooManyPerfSpans
             | Self::InputQueueFull
             | Self::TooManyActs
             | Self::TooManyLeases
@@ -313,7 +308,6 @@ impl AgentError {
             | Self::TooManyWaits
             | Self::TooManySubscriptions
             | Self::TooManyRecordings
-            | Self::TooManyPerfSpans
             | Self::InputQueueFull
             | Self::TooManyActs
             | Self::InputTimedOut

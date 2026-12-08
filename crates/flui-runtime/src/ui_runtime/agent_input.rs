@@ -41,7 +41,6 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::time::Duration;
 
-use flui_foundation::PresentationId;
 use flui_foundation::panic::FirstPanic;
 use flui_interaction::ids::InputSurface;
 use flui_platform::input::keyboard::{Code, Key, KeyEvent, KeyState};
@@ -907,57 +906,24 @@ impl UiRuntime {
         }
     }
 
-    /// How many leases each window's handles have let go so far, counted before a drain reads its
-    /// commands: every call asked through one of them was enqueued before it was let go, so the
-    /// drain takes the call first and releases the lease after ([`Self::release_counted_leases`]).
-    pub(super) fn count_released_leases(&self) -> Vec<(PresentationId, usize)> {
-        self.presentations
-            .iter()
-            .filter_map(|state| {
-                let count = state.dev_agent.borrow().as_ref()?.released_count();
-                (count > 0).then(|| (state.id(), count))
-            })
-            .collect()
-    }
-
-    /// Release the leases [`Self::count_released_leases`] counted, every window's even if one's
-    /// handler panics; the first panic is returned. A lease counted but not yet taken stays with
-    /// its port for the next drain.
-    pub(super) fn release_counted_leases(
-        &self,
-        counted: Vec<(PresentationId, usize)>,
-    ) -> FirstPanic {
+    /// Let go what driver lease `lease` held in `state`'s window, the latest press first, and
+    /// answer the injections queued and the acts held through it `gone`: its holder has gone.
+    /// The first panic of a handler or an answer's wake is returned, after the last answer.
+    pub(super) fn release_lease_input(&self, state: &PresentationState, lease: LeaseId) -> FirstPanic {
         let mut first = FirstPanic::new();
-        for (presentation, count) in counted {
-            let Some(state) = self.presentations.get(presentation) else {
-                // It closed, and released everything as it did.
-                continue;
-            };
-            let leases = state
-                .dev_agent
-                .borrow()
-                .as_ref()
-                .map_or_default(|slot| slot.take_released(count));
-            first.contain(|| self.release_agent_leases(state, leases));
-        }
+        first.contain(|| self.release_agent_lease(state, lease));
         first
     }
 
-    /// Release what each of `leases` holds in `state`'s window, and drop the work queued and the
-    /// acts held through them: their holders have gone.
-    fn release_agent_leases(&self, state: &PresentationState, leases: Vec<LeaseId>) {
+    /// Release what `lease` holds in `state`'s window, and drop the work queued and the acts
+    /// held through it: its holder has gone.
+    fn release_agent_lease(&self, state: &PresentationState, lease: LeaseId) {
         let time = self.event_time_at(flui_foundation::MonotonicClock::now(&self.clock));
-        let mut batch = Vec::new();
-        let mut dropped = Vec::new();
-        {
-            let mut input = state.agent_input.borrow_mut();
-            for lease in &leases {
-                let (released, jobs) = input.forget(*lease, time);
-                batch.extend(released);
-                dropped.extend(jobs);
-            }
-        }
-        let held = state.agent_acts.borrow_mut().forget(&leases);
+        let (batch, dropped) = state.agent_input.borrow_mut().forget(lease, time);
+        let held = state
+            .agent_acts
+            .borrow_mut()
+            .forget(std::slice::from_ref(&lease));
         let mut sent = self.send_agent_input(state, batch);
         // An answer wakes its asker, user code: they go after the input is let go, and before a
         // panic continues.

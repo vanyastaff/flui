@@ -499,11 +499,7 @@ impl Serve for method::InputInject {
     /// Plays the actions through the call's lease, one tick per frame boundary, and answers once
     /// a frame has passed since the last one, with the reading the call asks for.
     fn serve(ctx: &mut ServeContext<'_, ActOutcome>, params: InputParams) -> Answer<ActOutcome> {
-        let Some(lease) = ctx.lease else {
-            return Answer::Now(Err(AgentError::InvalidArgument {
-                reason: "input.inject is asked through an input lease",
-            }));
-        };
+        let lease = ctx.lease;
         if params
             .via
             .is_some_and(|via| via.require && via.prefer != InputPath::Synthetic)
@@ -537,11 +533,7 @@ impl Serve for method::InputInject {
 impl Serve for method::InputReleaseActions {
     /// Lets go what the call's lease holds once the work queued before it has run.
     fn serve(ctx: &mut ServeContext<'_, Released>, _: WindowParams) -> Answer<Released> {
-        let Some(lease) = ctx.lease else {
-            return Answer::Now(Err(AgentError::InvalidArgument {
-                reason: "input.release_actions is asked through an input lease",
-            }));
-        };
+        let lease = ctx.lease;
         ctx.runtime.queue_release(ctx.state, lease, ctx.park());
         Answer::Later
     }
@@ -732,6 +724,14 @@ impl Serve for method::ClockSet {
         let applied = ctx.state.apply_motion(params.request);
         let result = match applied {
             Ok((state, demand)) => {
+                // The rate is the driver lease's hold: its end puts the clock back at its own.
+                let leased = ctx.state.leased_motion_rate();
+                let lease = ctx.lease;
+                UiRuntime::with_leases(ctx.state, |leases| {
+                    if let Some(holds) = leases.driver_mut(lease) {
+                        holds.clock = leased;
+                    }
+                });
                 if demand {
                     // An accepted inspection sample outlives animation pause or run completion.
                     ctx.state

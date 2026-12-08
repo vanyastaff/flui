@@ -332,9 +332,7 @@ impl Serve for method::ElementScrollUntilVisible {
         if let Err(error) = takes_semantic_path(&params.options, Forms::Synthetic) {
             return Answer::Now(Err(error));
         }
-        let Some(lease) = ctx.lease else {
-            return Answer::Now(Err(unleased()));
-        };
+        let lease = ctx.lease;
         let scrollable = match Aimed::try_new(&params.target, ctx.window) {
             Ok(scrollable) => scrollable,
             Err(error) => return Answer::Now(Err(error)),

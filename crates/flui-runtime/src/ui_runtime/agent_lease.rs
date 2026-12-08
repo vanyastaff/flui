@@ -27,7 +27,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use flui_animation::PlaybackRate;
 use flui_foundation::PresentationId;
 use flui_foundation::panic::{FirstPanic, catch, discard_payload};
-use flui_foundation::sequence::IdMint;
+use flui_foundation::IdMint;
 use flui_protocol::session::ClientRole;
 use flui_view::__runtime::{LeaseEnd, LeaseId, LeaseLines, Reply};
 use flui_view::dev_agent::WindowLease;
@@ -231,6 +231,11 @@ impl Leases {
                     .iter_mut()
                     .map(|lease| (&mut lease.holds, &lease.lines)),
             )
+    }
+
+    /// What each observer's lease holds.
+    pub(super) fn each_observer(&self) -> impl Iterator<Item = &ObserverHolds> {
+        self.observers.iter().map(|lease| &lease.holds)
     }
 
     /// How many observers' leases the window holds.
@@ -505,7 +510,9 @@ fn release_lease(
     first.retire(span);
     for recording in recordings {
         match ending {
-            Ending::Close => first.contain(|| recording.end()),
+            Ending::Close => first.contain(|| {
+                recording.end();
+            }),
             // Its reader went with the holder: no `end` row.
             Ending::Holder => first.contain(|| drop(recording)),
         };

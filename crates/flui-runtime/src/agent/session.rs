@@ -21,7 +21,7 @@ use serde::Serialize;
 use serde_json::Value;
 use web_time::Instant;
 
-use super::dispatch::{self, Admitted, Leases, Recordings, Running, Subscriptions};
+use super::dispatch::{self, Admitted, AppSubscriptions, Leases, Running};
 use super::service::{Shared, Taken};
 
 /// What the service writes: a result is the method's output as a JSON value.
@@ -41,8 +41,6 @@ const EVENT_ROOM: usize = 64;
 /// for, and the conversation closes.
 const MAX_UNSENT: usize = 1024;
 
-/// How soon a window too busy to give a stream is asked again.
-const RETRY_SOON: Duration = Duration::from_millis(20);
 
 /// Where a conversation is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -102,16 +100,18 @@ pub struct Session {
     wake: Arc<WakeSlot>,
     waiting: VecDeque<Admitted>,
     running: Option<Running>,
-    subscriptions: Subscriptions,
-    /// Its recordings: their rows go out as `recording.row` events, to this conversation only.
-    recordings: Recordings,
-    /// Its input leases: what it injected stays held until it releases it or goes.
+    /// The answer of the running request, held until every line its window's lease stream held
+    /// when it came has gone out.
+    answered: Option<Result<Value, ErrorObject>>,
+    /// Its subscriptions to the app's events, each a cursor on the service's log.
+    app_subscriptions: AppSubscriptions,
+    /// Its leases, one per window it called: what a call leaves stays held until the
+    /// conversation lets it go or goes, and each lease's stream carries the window's events and
+    /// recording rows to this conversation only.
     leases: Leases,
     outgoing: VecDeque<Outgoing>,
     /// Answers in `outgoing`.
     unsent_answers: usize,
-    /// When a window too busy to give a stream is asked again.
-    retry_at: Option<Instant>,
     /// The role its hello was admitted with; `None` before.
     role: Option<ClientRole>,
 }
@@ -129,12 +129,11 @@ impl Session {
             wake,
             waiting: VecDeque::new(),
             running: None,
-            subscriptions: Subscriptions::default(),
-            recordings: Recordings::default(),
+            answered: None,
+            app_subscriptions: AppSubscriptions::default(),
             leases: Leases::default(),
             outgoing: VecDeque::new(),
             unsent_answers: 0,
-            retry_at: None,
             role: None,
         }
     }
@@ -206,44 +205,27 @@ impl Session {
         }
         self.run_requests(now, waker);
         let room = EVENT_ROOM.saturating_sub(self.outgoing.len());
-        let drained = self.subscriptions.drain(
-            &self.shared.registry,
-            &self.shared.process_events,
-            room,
-            waker,
-        );
-        self.retry_at = if drained.retry {
-            now.checked_add(RETRY_SOON)
-        } else {
-            None
-        };
-        for event in drained.events {
+        let lines = self.leases.drain(room, waker);
+        self.push_events(lines.events);
+        let room = EVENT_ROOM.saturating_sub(self.outgoing.len());
+        let app = self
+            .app_subscriptions
+            .drain(&self.shared.process_events, room);
+        self.push_events(app.events);
+        if lines.held || app.held {
+            // More events are queued than there was room for: poll again once the transport
+            // has transmitted what is here.
+            waker.wake_by_ref();
+        }
+    }
+
+    /// Queue `events` as event lines.
+    fn push_events(&mut self, events: Vec<flui_protocol::events::Event>) {
+        for event in events {
             // An event that cannot be written is skipped, not the conversation.
             if let Some(bytes) = encode(&Line::Event(event)) {
                 self.push(bytes, false);
             }
-        }
-        for (window, code) in drained.refused {
-            super::trace(|| {
-                tracing::warn!(window = %window, code = %code, "a subscription cannot reach a window");
-            });
-        }
-        let room = EVENT_ROOM.saturating_sub(self.outgoing.len());
-        let rows = self.recordings.drain(room, waker);
-        for event in rows.events {
-            if let Some(bytes) = encode(&Line::Event(event)) {
-                self.push(bytes, false);
-            }
-        }
-        if rows.ended {
-            // A `recording.stop` waits for its recording's `end` row, written above: it is
-            // answered after it.
-            self.run_requests(now, waker);
-        }
-        if drained.held || rows.held {
-            // More events are queued than there was room for: poll again once the transport
-            // has transmitted what is here.
-            waker.wake_by_ref();
         }
     }
 
@@ -257,10 +239,13 @@ impl Session {
                 let Some(admitted) = self.waiting.pop_front() else {
                     return;
                 };
+                let role = self
+                    .role
+                    .expect("BUG: a request is admitted only after the hello set the role");
                 self.running = Some(dispatch::start(
                     &self.shared,
-                    &mut self.subscriptions,
-                    &mut self.recordings,
+                    role,
+                    &mut self.app_subscriptions,
                     &mut self.leases,
                     admitted,
                     now,
@@ -270,15 +255,32 @@ impl Session {
                 .running
                 .as_mut()
                 .expect("BUG: a request runs once one was started");
-            let Some(outcome) =
-                running.poll(&mut self.subscriptions, &mut self.recordings, now, waker)
-            else {
-                return;
-            };
+            if self.answered.is_none() {
+                let Some(outcome) = running.poll(&mut self.leases, now, waker) else {
+                    return;
+                };
+                self.answered = Some(outcome);
+            }
+            // What the window wrote before it answered goes out first: a recording's `end` row
+            // precedes the answer to the `recording.stop` that wrote it.
+            if let Some(window) = running.window {
+                let room = EVENT_ROOM.saturating_sub(self.outgoing.len());
+                let lines = self.leases.drain_window(window, room);
+                let held = lines.held;
+                self.push_events(lines.events);
+                if held {
+                    waker.wake_by_ref();
+                    return;
+                }
+            }
             let running = self
                 .running
                 .take()
                 .expect("BUG: the request just answered is the one running");
+            let outcome = self
+                .answered
+                .take()
+                .expect("BUG: the request answered before its lines went out");
             let elapsed_ms =
                 u64::try_from(now.saturating_duration_since(running.started).as_millis())
                     .unwrap_or(u64::MAX);
@@ -308,8 +310,7 @@ impl Session {
     }
 
     /// When [`Self::poll`] is due even if nothing wakes: the handshake's or the running
-    /// request's deadline, the end of lingering, or a retry. `None` when only a wake makes
-    /// more to do.
+    /// request's deadline, or the end of lingering. `None` when only a wake makes more to do.
     #[must_use]
     pub fn next_deadline(&self) -> Option<Instant> {
         match &self.phase {
@@ -318,13 +319,7 @@ impl Session {
                 (Some(quiet_at), Some(until)) => Some(*quiet_at.min(until)),
                 (deadline, None) | (None, deadline) => *deadline,
             },
-            Phase::Open => {
-                let request = self.running.as_ref().and_then(|running| running.deadline);
-                match (request, self.retry_at) {
-                    (Some(request), Some(retry)) => Some(request.min(retry)),
-                    (deadline, None) | (None, deadline) => deadline,
-                }
-            }
+            Phase::Open => self.running.as_ref().and_then(|running| running.deadline),
             Phase::Closed => None,
         }
     }
@@ -532,17 +527,15 @@ impl Session {
         self.outgoing.push_back(Outgoing { bytes, answer });
     }
 
-    /// Lets go of every request, subscription and input lease: the owners forget what they hold
-    /// for them, and let go the input the connection holds.
+    /// Lets go of every request, app subscription and lease: each lease's end releases what it
+    /// held in its window, the input the connection holds included.
     fn drop_requests(&mut self) {
         self.waiting.clear();
         self.running = None;
-        self.subscriptions = Subscriptions::default();
-        self.recordings = Recordings::default();
-        self.leases = Leases::default();
-        self.retry_at = None;
+        self.answered = None;
+        self.app_subscriptions = AppSubscriptions::default();
+        self.leases.end_all();
     }
-
     /// Ends the conversation with nothing more to transmit.
     fn close(&mut self) {
         self.drop_requests();
@@ -554,6 +547,9 @@ impl Session {
 
 impl Drop for Session {
     fn drop(&mut self) {
+        // The leases end first: each end is queued on its window's inbox before the seat is free,
+        // so a next driver's lease is admitted after what this one held is released.
+        self.leases.end_all();
         self.shared.release(self.conversation);
         if self.role.is_some_and(|role| role.is_driver()) {
             self.shared.driver_gone();

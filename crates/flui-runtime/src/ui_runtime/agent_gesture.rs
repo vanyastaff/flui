@@ -623,9 +623,6 @@ fn hold(ctx: &mut ServeContext<'_, ActOutcome>, asked: Asked<'_>) -> Answer<ActO
         Perform::Semantic(_) => false,
         Perform::Input(_) | Perform::FocusThen(_) => true,
     };
-    if injects && ctx.lease.is_none() {
-        return Answer::Now(Err(unleased()));
-    }
     let checks = if options.force {
         Checks::Attached
     } else {
@@ -640,7 +637,7 @@ fn hold(ctx: &mut ServeContext<'_, ActOutcome>, asked: Asked<'_>) -> Answer<ActO
         snapshot: options.snapshot,
     };
     let deadline = deadline_of(ctx.state.clock().now(), options);
-    let lease = if injects { ctx.lease } else { None };
+    let lease = injects.then_some(ctx.lease);
     let held = HeldAct::new(deadline, lease, Holding::Gesture(act), ctx.park());
     ctx.runtime
         .hold_act(ctx.state, held, &ctx.if_panics, &mut ctx.caught);
@@ -890,9 +887,7 @@ impl Serve for method::ElementPressKeys {
         if let Err(error) = takes_semantic_path(&params.options, Forms::Synthetic) {
             return Answer::Now(Err(error));
         }
-        let Some(lease) = ctx.lease else {
-            return Answer::Now(Err(unleased()));
-        };
+        let lease = ctx.lease;
         let before = match agent::tree_before(ctx.state, ctx.window, params.options.snapshot) {
             Ok(before) => before,
             Err(error) => return Answer::Now(Err(error)),

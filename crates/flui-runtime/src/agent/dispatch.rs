@@ -1,10 +1,14 @@
-//! What each method the agent serves does: parse its typed parameters, ask the window's owner,
-//! and write the typed output once the owner answers.
+//! What each method the agent serves does: parse its typed parameters, ask the window's owner
+//! through the conversation's lease on it, and write the typed output once the owner answers.
 //!
 //! A window method ([`WindowMethod`]) takes one route, generated from the protocol's table: its
-//! parameters name the window it asks, through the seam's one call, and the owner answers with
-//! the method's output or the protocol's error object. The app's own methods (`window.list`,
-//! `events.*`) are answered here.
+//! parameters name the window it asks, and it is asked through the conversation's one lease on
+//! that window ([`Leases`], ADR-0421 §1), opened in the conversation's role on the window's
+//! first call. What the call leaves (held input, a clock rate, a perf span, a recording, a
+//! subscription) is a hold of that lease, and goes when the lease ends. The app's own method
+//! (`window.list`) and the subscriptions to the app's events (`app.reloaded`) are answered here:
+//! an app subscription is a cursor on the service's log, held by the conversation
+//! ([`AppSubscriptions`]).
 //!
 //! Nothing here waits. A request [starts](start) at once and is then [polled](Running::poll)
 //! until its answer comes or its deadline passes; the waker a poll registers is woken when the
@@ -21,28 +25,21 @@
     )
 )]
 
-use std::collections::btree_map::Entry;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::marker::PhantomData;
 use std::task::Waker;
 use std::time::Duration;
 
-use flui_protocol::input_recording::Row;
 use flui_protocol::method::{
-    Addressed, ElementDoubleTap, ElementDragTo, ElementFling, ElementLongPress, ElementPinch,
-    ElementPressKeys, ElementScrollUntilVisible, ElementSwipe, ElementTap, ElementTypeText,
-    EventsSubscribe, EventsUnsubscribe, InputInject, InputReleaseActions, Method, PerfStart,
-    PerfStop, RecordingStart, RecordingStop, WindowList, WindowMethod,
+    Addressed, EventsSubscribe, EventsUnsubscribe, Method, WindowList, WindowMethod,
 };
 use flui_protocol::{
     act::Effect, act::EffectKind, envelope::RequestId, error::ErrorCode, error::ErrorObject,
     error::HandleKind, error::Retry, events::Event, events::EventFilter, events::EventName,
     events::Subscription, method::METHODS, method::MethodRow, method::ServedBy,
-    record::RecordEvent, record::RecordParams, record::RecordSummary, record::Recording,
-    session::ClientRole, tree::WindowId, window::Windows,
+    session::ClientRole, session::Empty, tree::WindowId, window::Windows,
 };
-use flui_protocol::{native_recording, record::RecordNativeEvent, record::RecordRow};
-use flui_view::dev_agent::{AgentAnswer, AgentEvents, AgentRecording, AgentWindow, InputLease};
+use flui_view::dev_agent::{AgentAnswer, AgentWindow, WindowLease};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -52,17 +49,11 @@ use super::process_events::{Cursor, ProcessEvents};
 use super::registry::{Lookup, Registry};
 use super::service::Shared;
 
-/// The methods the app answers itself, not one of its windows.
-const APPS_OWN: &[&str] = &[
-    EventsSubscribe::NAME,
-    EventsUnsubscribe::NAME,
-    RecordingStart::NAME,
-    RecordingStop::NAME,
-    WindowList::NAME,
-];
+/// The method the app answers itself, not one of its windows.
+const APPS_OWN: &[&str] = &[WindowList::NAME];
 
-/// Whether the agent answers `method`: one of the app's own, or a window method this build's
-/// windows answer.
+/// Whether the agent answers `method`: the app's own, or a window method this build's windows
+/// answer.
 pub(super) fn serves(method: &MethodRow) -> bool {
     method.served_by == ServedBy::Agent
         && (APPS_OWN.contains(&method.name) || crate::ui_runtime::window_answers(method.name))
@@ -123,20 +114,19 @@ pub(super) struct Running {
     pub(super) started: Instant,
     /// When it answers `timeout`; `None` waits without a deadline.
     pub(super) deadline: Option<Instant>,
+    /// The window it was asked of: every line that window's lease stream holds when the answer
+    /// comes goes out before the answer, so a recording's `end` row precedes the answer to the
+    /// `recording.stop` that wrote it.
+    pub(super) window: Option<WindowId>,
     work: Work,
 }
 
 enum Work {
     /// Answered when it started.
     Done(Option<Result<Value, ErrorObject>>),
-    /// A window method, waiting for the window's answer.
+    /// A window method, waiting for the conversation's lease on the window and then for the
+    /// window's answer.
     Window(Box<dyn WindowAnswer>),
-    /// A subscription, waiting for a stream of each window.
-    Subscribe(Subscribing),
-    /// A recording, waiting for the window's owner to start it.
-    Record(Starting),
-    /// A recording asked to stop, waiting for its `end` row to be taken.
-    Stop(u64),
 }
 
 impl Running {
@@ -144,17 +134,13 @@ impl Running {
     /// `waker` registered to be woken when the owner answers.
     pub(super) fn poll(
         &mut self,
-        subscriptions: &mut Subscriptions,
-        recordings: &mut Recordings,
+        leases: &mut Leases,
         now: Instant,
         waker: &Waker,
     ) -> Option<Result<Value, ErrorObject>> {
         let answered = match &mut self.work {
             Work::Done(outcome) => outcome.take(),
-            Work::Window(answer) => answer.poll(waker),
-            Work::Subscribe(subscribing) => subscribing.poll(subscriptions, waker),
-            Work::Record(starting) => starting.poll(recordings, waker),
-            Work::Stop(recording) => recordings.stopped(*recording),
+            Work::Window(answer) => answer.poll(leases, waker),
         };
         if answered.is_some() {
             return answered;
@@ -189,130 +175,119 @@ fn timed_out(method: &MethodRow) -> ErrorObject {
     }
 }
 
-/// Start `admitted` at `now`.
+/// Start `admitted` at `now`, for a conversation admitted as `role`.
 pub(super) fn start(
     shared: &Shared,
-    subscriptions: &mut Subscriptions,
-    recordings: &mut Recordings,
+    role: ClientRole,
+    app: &mut AppSubscriptions,
     leases: &mut Leases,
     admitted: Admitted,
     now: Instant,
 ) -> Running {
     let Admitted { id, method, params } = admitted;
-    let (work, holds_for) = match method.name {
-        WindowList::NAME => done(serve::<WindowList>(params, |_| {
+    let routed = match method.name {
+        WindowList::NAME => Routed::done(serve::<WindowList>(params, |_| {
             Ok(Windows::new(shared.registry.list()))
         })),
-        EventsUnsubscribe::NAME => done(serve::<EventsUnsubscribe>(params, |params| {
-            subscriptions.remove(params.subscription)
-        })),
-        EventsSubscribe::NAME => match parse::<EventsSubscribe>(params) {
-            Ok(params) => (
-                subscribe(shared, subscriptions, params.events),
-                Duration::ZERO,
-            ),
-            Err(error) => done(Err(error)),
-        },
-        RecordingStart::NAME => match parse::<RecordingStart>(params) {
-            Ok(params) => (record(shared, recordings, params), Duration::ZERO),
-            Err(error) => done(Err(error)),
-        },
-        RecordingStop::NAME => match parse::<RecordingStop>(params) {
-            Ok(params) => match recordings.stop(params.recording) {
-                Ok(()) => (Work::Stop(params.recording), Duration::ZERO),
-                Err(error) => done(Err(error)),
+        EventsSubscribe::NAME => match parse::<EventsSubscribe>(params.clone()) {
+            Ok(asked) => match app_events(&asked.events) {
+                Ok(true) => Routed::done(app.subscribe(shared)),
+                Ok(false) => window_route(shared, role, leases, method, params),
+                Err(error) => Routed::done(Err(error)),
             },
-            Err(error) => done(Err(error)),
+            Err(error) => Routed::done(Err(error)),
         },
-        _ => window_route(shared, leases, method, params)
-            .unwrap_or_else(|| done(Err(not_supported(method)))),
+        EventsUnsubscribe::NAME => match parse::<EventsUnsubscribe>(params.clone()) {
+            Ok(asked) if asked.window.is_none() => Routed::done(app.unsubscribe(asked.subscription)),
+            Ok(_) => window_route(shared, role, leases, method, params),
+            Err(error) => Routed::done(Err(error)),
+        },
+        _ => window_route(shared, role, leases, method, params),
     };
     // A timeout too long to reach is no deadline at all.
-    let deadline = now.checked_add(shared.limits.reply_timeout.saturating_add(holds_for));
+    let deadline = now.checked_add(shared.limits.reply_timeout.saturating_add(routed.holds_for));
     Running {
         id,
         method,
         started: now,
         deadline,
-        work,
+        window: routed.window,
+        work: routed.work,
     }
 }
 
-fn done(outcome: Result<Value, ErrorObject>) -> (Work, Duration) {
-    (Work::Done(Some(outcome)), Duration::ZERO)
+/// Where a request was routed.
+struct Routed {
+    work: Work,
+    /// How long the window may hold it past the reply timeout.
+    holds_for: Duration,
+    window: Option<WindowId>,
 }
 
-/// The window methods asked through the connection's input lease on the window: the ones whose
-/// effect stays the connection's (synthetic input it holds, a perf span it started), so it goes
-/// with the connection (ADR-0400 §2). A perf span is the caller's whose lease it was asked
-/// through, and the window refuses `perf.*` asked through none, so an observer's `perf.start`
-/// takes a lease too: it holds no input, since an observer may call nothing that injects.
-/// `element.scroll_into_view` is a semantics action and holds nothing.
-/// `contracts/agent_gestures.rs` sends every gesture over the wire through it, and
-/// `contracts/agent_perf.rs` the spans of two connections.
-const LEASED: &[&str] = &[
-    InputInject::NAME,
-    InputReleaseActions::NAME,
-    PerfStart::NAME,
-    PerfStop::NAME,
-    ElementDoubleTap::NAME,
-    ElementDragTo::NAME,
-    ElementFling::NAME,
-    ElementLongPress::NAME,
-    ElementPinch::NAME,
-    ElementPressKeys::NAME,
-    ElementScrollUntilVisible::NAME,
-    ElementSwipe::NAME,
-    ElementTap::NAME,
-    ElementTypeText::NAME,
-];
-
-/// Whether the window method `name` is asked through the connection's lease ([`LEASED`]).
-fn through_lease(name: &str) -> bool {
-    LEASED.contains(&name)
+impl Routed {
+    fn done(outcome: Result<Value, ErrorObject>) -> Self {
+        Self {
+            work: Work::Done(Some(outcome)),
+            holds_for: Duration::ZERO,
+            window: None,
+        }
+    }
 }
 
-/// Start a window method: the route generated for each one the table declares. Synthetic input
-/// and the gestures that make it are asked through the connection's lease on the window
-/// ([`Leases`], [`LEASED`]).
+/// Whether `filters` select the app's events, which a conversation reads on its own cursor,
+/// rather than one window's; a subscription that mixes the two is refused.
+fn app_events(filters: &[EventFilter]) -> Result<bool, ErrorObject> {
+    let app = filters
+        .iter()
+        .filter(|filter| filter.event == EventName::AppReloaded)
+        .count();
+    if app == 0 {
+        return Ok(false);
+    }
+    if app < filters.len() || filters.iter().any(|filter| filter.window.is_some()) {
+        return Err(ErrorObject::new(
+            ErrorCode::InvalidArgument,
+            "a subscription selects the app's events or one window's, not both",
+        ));
+    }
+    Ok(true)
+}
+
+/// Start a window method through the conversation's lease on the window it addresses: the
+/// route generated for each one the table declares.
 fn window_route(
     shared: &Shared,
+    role: ClientRole,
     leases: &mut Leases,
     method: &MethodRow,
     params: Value,
-) -> Option<(Work, Duration)> {
-    let leased = through_lease(method.name);
+) -> Routed {
     macro_rules! routes {
         ($($ty:ident = $name:literal, $effect:ident, $tier:ident, $params:ty => $output:ty;)+) => {
             match method.name {
-                $($name => Some(ask::<flui_protocol::method::$ty>(shared, params, |window, params| {
-                    if leased {
-                        leases.call::<flui_protocol::method::$ty>(window, params)
-                    } else {
-                        window.call::<flui_protocol::method::$ty>(params)
-                    }
-                })),)+
-                _ => None,
+                $($name => ask::<flui_protocol::method::$ty>(shared, role, leases, params),)+
+                _ => Routed::done(Err(not_supported(method))),
             }
         };
     }
     flui_protocol::for_each_window_method!(routes)
 }
 
-/// Ask the window `params` address `M` through `call`: the work that waits for its answer, and
-/// how long the window may hold the request past the reply timeout.
+/// Ask the window `params` address `M` through the conversation's lease on it: the work that
+/// waits for the lease and then for the answer.
 fn ask<M: WindowMethod>(
     shared: &Shared,
+    role: ClientRole,
+    leases: &mut Leases,
     params: Value,
-    call: impl FnOnce(&AgentWindow, M::Params) -> Result<AgentAnswer<M::Output>, ErrorObject>,
-) -> (Work, Duration)
+) -> Routed
 where
     M::Params: DeserializeOwned,
     M::Output: Serialize,
 {
     let params = match parse::<M>(params) {
         Ok(params) => params,
-        Err(error) => return done(Err(error)),
+        Err(error) => return Routed::done(Err(error)),
     };
     let window = match params.window() {
         Some(id) => window(&shared.registry, id),
@@ -320,40 +295,62 @@ where
     };
     let window = match window {
         Ok(window) => window,
-        Err(error) => return done(Err(error)),
+        Err(error) => return Routed::done(Err(error)),
     };
     let holds_for = params.holds_for();
-    match call(&window, params) {
-        Ok(answer) => (
-            Work::Window(Box::new(Typed::<M> {
-                answer,
-                _method: PhantomData,
-            })),
-            holds_for,
-        ),
-        Err(error) => done(Err(error)),
+    if let Err(error) = leases.open(&window, role) {
+        return Routed::done(Err(error));
+    }
+    Routed {
+        work: Work::Window(Box::new(Leased::<M> {
+            window: window.id(),
+            params: Some(params),
+            answer: None,
+            _method: PhantomData,
+        })),
+        holds_for,
+        window: Some(window.id()),
     }
 }
 
 /// A window method's answer, as the JSON value the reply carries.
 trait WindowAnswer: Send {
     /// The answer once the owner gave it, registering `waker` while it has not.
-    fn poll(&mut self, waker: &Waker) -> Option<Result<Value, ErrorObject>>;
+    fn poll(&mut self, leases: &mut Leases, waker: &Waker) -> Option<Result<Value, ErrorObject>>;
 }
 
-struct Typed<M: WindowMethod> {
-    answer: AgentAnswer<M::Output>,
+/// A window method asked through the conversation's lease: its parameters until the lease is
+/// open, then its answer.
+struct Leased<M: WindowMethod> {
+    window: WindowId,
+    params: Option<M::Params>,
+    answer: Option<AgentAnswer<M::Output>>,
     _method: PhantomData<fn() -> M>,
 }
 
-impl<M: WindowMethod> WindowAnswer for Typed<M>
+impl<M: WindowMethod> WindowAnswer for Leased<M>
 where
     M::Output: Serialize,
 {
-    fn poll(&mut self, waker: &Waker) -> Option<Result<Value, ErrorObject>> {
+    fn poll(&mut self, leases: &mut Leases, waker: &Waker) -> Option<Result<Value, ErrorObject>> {
+        if self.answer.is_none() {
+            let lease = match leases.ready(self.window, waker)? {
+                Ok(lease) => lease,
+                Err(error) => return Some(Err(error)),
+            };
+            let params = self
+                .params
+                .take()
+                .expect("BUG: a leased call is asked once, when its lease is open");
+            match lease.call::<M>(params) {
+                Ok(answer) => self.answer = Some(answer),
+                Err(error) => return Some(Err(error)),
+            }
+        }
+        let answer = self.answer.as_mut()?;
         // Registered before the answer is looked at, so one sent in between still wakes.
-        self.answer.register(waker);
-        let outcome = self.answer.try_take()?;
+        answer.register(waker);
+        let outcome = answer.try_take()?;
         Some(outcome.and_then(encode::<M>))
     }
 }
@@ -400,15 +397,20 @@ where
 fn window(registry: &Registry, id: WindowId) -> Result<AgentWindow, ErrorObject> {
     match registry.lookup(id) {
         Lookup::Open(window) => Ok(window),
-        Lookup::Closed => Err(ErrorObject::new(ErrorCode::Gone, "the window has closed")
-            .retry(Retry::Never)
-            .handle(HandleKind::Window, id.to_string())),
+        Lookup::Closed => Err(window_gone(id)),
         Lookup::Unknown => Err(ErrorObject::new(
             ErrorCode::UnknownHandle,
             format!("window {id} was never issued"),
         )
         .handle(HandleKind::Window, id.to_string())),
     }
+}
+
+/// What a call on window `id`, which closed, answers.
+fn window_gone(id: WindowId) -> ErrorObject {
+    ErrorObject::new(ErrorCode::Gone, "the window has closed")
+        .retry(Retry::Never)
+        .handle(HandleKind::Window, id.to_string())
 }
 
 /// The app's only window, for a locator that names none.
@@ -426,589 +428,213 @@ fn only_window(registry: &Registry) -> Result<AgentWindow, ErrorObject> {
     }
 }
 
-/// Start `events.subscribe`: ask a stream of every open window, when a filter selects a window's
-/// events, and read the application's events from now on, when one selects them.
-fn subscribe(shared: &Shared, subscriptions: &Subscriptions, filters: Vec<EventFilter>) -> Work {
-    // Refused here, not by the windows: a subscription that asks no window would otherwise
-    // stand with nothing to stream.
-    if filters.is_empty() {
-        return Work::Done(Some(Err(ErrorObject::new(
-            ErrorCode::InvalidArgument,
-            "a subscription names at least one event",
-        ))));
-    }
-    if subscriptions.live.len() >= shared.limits.subscriptions {
-        return Work::Done(Some(Err(ErrorObject::new(
-            ErrorCode::Busy,
-            format!(
-                "a connection holds at most {} subscriptions",
-                shared.limits.subscriptions
-            ),
-        ))));
-    }
-    let process = selects_process(&filters).then(|| shared.process_events.cursor());
-    let mut asked = Vec::new();
-    let mut reached = BTreeSet::new();
-    let windows = if selects_windows(&filters) {
-        shared.registry.list()
-    } else {
-        Vec::new()
-    };
-    for id in windows {
-        reached.insert(id);
-        let Lookup::Open(window) = shared.registry.lookup(id) else {
-            continue;
-        };
-        match window.subscribe(filters.clone()) {
-            Ok(answer) => asked.push(answer),
-            // A window that closed in between has nothing to stream.
-            Err(error) if error.code == ErrorCode::Gone => {}
-            Err(error) => return Work::Done(Some(Err(error))),
-        }
-    }
-    Work::Subscribe(Subscribing {
-        filters,
-        asked,
-        streams: Vec::new(),
-        reached,
-        process,
-    })
-}
-
-/// Whether `filters` select an event of the application, which no window streams: an
-/// `app.reloaded` filter that names no window.
-fn selects_process(filters: &[EventFilter]) -> bool {
-    filters
-        .iter()
-        .any(|filter| filter.event == EventName::AppReloaded && filter.window.is_none())
-}
-
-/// Whether `filters` select an event a window streams: any filter but an `app.reloaded` one.
-fn selects_windows(filters: &[EventFilter]) -> bool {
-    filters
-        .iter()
-        .any(|filter| filter.event != EventName::AppReloaded)
-}
-
-/// A subscription waiting for a stream of each window it asked.
-struct Subscribing {
-    filters: Vec<EventFilter>,
-    asked: Vec<AgentAnswer<AgentEvents>>,
-    streams: Vec<AgentEvents>,
-    reached: BTreeSet<WindowId>,
-    /// Where it reads the application's events, taken when the request started.
-    process: Option<Cursor>,
-}
-
-impl Subscribing {
-    /// The subscription's number, registered on `subscriptions`, once every window answered;
-    /// the first refusal other than `gone`.
-    fn poll(
-        &mut self,
-        subscriptions: &mut Subscriptions,
-        waker: &Waker,
-    ) -> Option<Result<Value, ErrorObject>> {
-        let mut waiting = Vec::with_capacity(self.asked.len());
-        for mut answer in self.asked.drain(..) {
-            answer.register(waker);
-            match answer.try_take() {
-                Some(Ok(stream)) => self.streams.push(stream),
-                // A window that closed in between has nothing to stream.
-                Some(Err(error)) if error.code == ErrorCode::Gone => {}
-                Some(Err(error)) => return Some(Err(error)),
-                None => waiting.push(answer),
-            }
-        }
-        self.asked = waiting;
-        if !self.asked.is_empty() {
-            return None;
-        }
-        let number = subscriptions.insert(Subscribed {
-            filters: std::mem::take(&mut self.filters),
-            streams: std::mem::take(&mut self.streams),
-            asked: Vec::new(),
-            reached: std::mem::take(&mut self.reached),
-            process: self.process.take(),
-        });
-        Some(encode::<EventsSubscribe>(Subscription::new(number)))
-    }
-}
-
-/// What one drain of a conversation's subscriptions found.
+/// What one drain of a conversation's streams found.
 pub(super) struct Drained {
-    /// The events the streams held, oldest first per stream.
+    /// The lines taken, oldest first per stream.
     pub(super) events: Vec<Event>,
-    /// The windows a subscription could not reach for good, and why: traced by the caller.
-    pub(super) refused: Vec<(WindowId, ErrorCode)>,
-    /// The drain stopped at its room with events still queued.
+    /// The drain stopped at its room with lines still queued.
     pub(super) held: bool,
-    /// A window was too busy to give a stream: it is asked again at a later drain.
-    pub(super) retry: bool,
 }
 
-/// One conversation's event subscriptions.
+/// One conversation's subscriptions to the app's events (`app.reloaded`): a cursor each on the
+/// service's log, numbered by the conversation. They hold nothing in a window, and end with the
+/// conversation.
 #[derive(Default)]
-pub(super) struct Subscriptions {
+pub(super) struct AppSubscriptions {
     next: u64,
-    live: BTreeMap<u64, Subscribed>,
+    live: BTreeMap<u64, Cursor>,
 }
 
-/// One subscription: its filters, a stream per window it reaches, windows opened after it was
-/// made included, and its place in the application's events when it selects them.
-struct Subscribed {
-    filters: Vec<EventFilter>,
-    streams: Vec<AgentEvents>,
-    /// Streams asked of windows opened since, not answered yet.
-    asked: Vec<(WindowId, AgentAnswer<AgentEvents>)>,
-    /// Every window a stream was asked of, or that has none to give.
-    reached: BTreeSet<WindowId>,
-    /// Where it reads the application's events; `None` when it selects none.
-    process: Option<Cursor>,
-}
-
-impl Subscriptions {
-    fn insert(&mut self, subscribed: Subscribed) -> u64 {
+impl AppSubscriptions {
+    /// A subscription reading the app's events from now on, within the conversation's bound.
+    fn subscribe(&mut self, shared: &Shared) -> Result<Value, ErrorObject> {
+        if self.live.len() >= shared.limits.subscriptions {
+            return Err(ErrorObject::new(
+                ErrorCode::Busy,
+                format!(
+                    "a connection holds at most {} subscriptions to the app's events",
+                    shared.limits.subscriptions
+                ),
+            )
+            .retry(Retry::Soon));
+        }
         self.next += 1;
-        self.live.insert(self.next, subscribed);
-        self.next
+        self.live.insert(self.next, shared.process_events.cursor());
+        encode::<EventsSubscribe>(Subscription::new(None, self.next))
     }
 
-    fn remove(&mut self, subscription: u64) -> Result<flui_protocol::session::Empty, ErrorObject> {
+    fn unsubscribe(&mut self, subscription: u64) -> Result<Value, ErrorObject> {
         if self.live.remove(&subscription).is_some() {
-            Ok(flui_protocol::session::Empty::default())
+            encode::<EventsUnsubscribe>(Empty::default())
         } else {
             Err(ErrorObject::new(
                 ErrorCode::UnknownHandle,
-                format!("subscription {subscription} is not this connection's"),
+                format!("subscription {subscription} to the app's events is not this connection's"),
             )
             .handle(HandleKind::Subscription, subscription.to_string()))
         }
     }
 
-    /// Up to `room` events the streams and the application's log hold now, taken in turn from
-    /// each stream and each subscription's place in the log, oldest first per stream and in the
-    /// log; a stream whose window closed is let go once it is read out. Each subscription first
-    /// asks a stream of every window opened since it was made, and takes the streams asked
-    /// earlier that the owners answered. `waker` is registered with every stream and answer
-    /// still waited on; the log wakes the conversation itself.
-    pub(super) fn drain(
-        &mut self,
-        registry: &Registry,
-        process_events: &ProcessEvents,
-        room: usize,
-        waker: &Waker,
-    ) -> Drained {
+    /// Up to `room` events of the app's log, taken in turn from each subscription's cursor.
+    pub(super) fn drain(&mut self, process_events: &ProcessEvents, room: usize) -> Drained {
         let mut drained = Drained {
             events: Vec::new(),
-            refused: Vec::new(),
             held: false,
-            retry: false,
         };
-        if self.live.is_empty() {
-            return drained;
+        let mut taken = true;
+        'drain: while taken {
+            taken = false;
+            for cursor in self.live.values_mut() {
+                if drained.events.len() >= room {
+                    // Held only for an event that waits, so a full connection does not keep
+                    // polling for a log it has read out.
+                    drained.held |= process_events.pending(*cursor);
+                    break 'drain;
+                }
+                if let Some(event) = process_events.next(cursor) {
+                    drained.events.push(event);
+                    taken = true;
+                }
+            }
         }
-        let windows = registry.list();
-        for subscribed in self.live.values_mut() {
-            subscribed.reach(&windows, registry, &mut drained, waker);
-            for stream in &mut subscribed.streams {
-                // Registered before the stream is read, so an event queued in between wakes.
-                stream.register(waker);
+        drained
+    }
+}
+
+/// The conversation's lease on one window.
+enum Slot {
+    /// Asked of the window's owner, not answered yet.
+    Opening(AgentAnswer<WindowLease>),
+    Open(WindowLease),
+}
+
+impl Slot {
+    /// Whether the lease ended (its window closed) and its stream was read out.
+    fn is_spent(&self) -> bool {
+        match self {
+            Self::Opening(_) => false,
+            Self::Open(lease) => lease.is_ended() && lease.stream().is_finished(),
+        }
+    }
+}
+
+/// The leases one conversation holds, one per window it called (ADR-0421 §1): each opened in
+/// the conversation's role on the window's first call, and ended when the conversation goes and
+/// they are dropped. A lease whose window closed is let go once its stream is read out, and
+/// before another is opened.
+#[derive(Default)]
+pub(super) struct Leases(BTreeMap<WindowId, Slot>);
+
+impl Leases {
+    /// Ask `window` for a lease in `role`, unless the conversation holds one on it; the leases
+    /// of windows that closed are let go first.
+    fn open(&mut self, window: &AgentWindow, role: ClientRole) -> Result<(), ErrorObject> {
+        let id = window.id();
+        if self.0.get(&id).is_some_and(Slot::is_spent) {
+            self.0.remove(&id);
+        }
+        if self.0.contains_key(&id) {
+            return Ok(());
+        }
+        self.0.retain(|_, slot| !slot.is_spent());
+        let answer = window.lease(role)?;
+        self.0.insert(id, Slot::Opening(answer));
+        Ok(())
+    }
+
+    /// The lease on `window`, once its owner delivered it; the refusal, which lets the slot go.
+    /// `None` while it is asked, with `waker` registered.
+    fn ready(
+        &mut self,
+        window: WindowId,
+        waker: &Waker,
+    ) -> Option<Result<&WindowLease, ErrorObject>> {
+        let Some(slot) = self.0.get_mut(&window) else {
+            return Some(Err(window_gone(window)));
+        };
+        if let Slot::Opening(answer) = slot {
+            // Registered before the answer is looked at, so one sent in between still wakes.
+            answer.register(waker);
+            match answer.try_take()? {
+                Ok(lease) => *slot = Slot::Open(lease),
+                Err(error) => {
+                    self.0.remove(&window);
+                    return Some(Err(error));
+                }
+            }
+        }
+        match self.0.get(&window) {
+            Some(Slot::Open(lease)) => Some(Ok(lease)),
+            _ => unreachable!("BUG: the slot was just opened"),
+        }
+    }
+
+    /// Up to `room` lines the open leases' streams hold, taken in turn from each, oldest first
+    /// per stream; `waker` is registered with each. A lease whose stream ended and is read out
+    /// is let go.
+    pub(super) fn drain(&mut self, room: usize, waker: &Waker) -> Drained {
+        let mut drained = Drained {
+            events: Vec::new(),
+            held: false,
+        };
+        for slot in self.0.values() {
+            if let Slot::Open(lease) = slot {
+                // Registered before the stream is read, so a line queued in between wakes.
+                lease.stream().register(waker);
             }
         }
         let mut taken = true;
         'drain: while taken {
             taken = false;
-            for subscribed in self.live.values_mut() {
-                for stream in &mut subscribed.streams {
-                    if drained.events.len() >= room {
-                        drained.held = true;
-                        break 'drain;
-                    }
-                    if let Some(event) = stream.try_next() {
-                        drained.events.push(event);
-                        taken = true;
-                    }
-                }
-                if let Some(cursor) = &mut subscribed.process {
-                    if drained.events.len() >= room {
-                        // Held only for an event that waits, so a full connection does not keep
-                        // polling for a log it has read out.
-                        drained.held |= process_events.pending(*cursor);
-                        break 'drain;
-                    }
-                    if let Some(event) = process_events.next(cursor) {
-                        drained.events.push(event);
-                        taken = true;
-                    }
-                }
-            }
-        }
-        for subscribed in self.live.values_mut() {
-            subscribed.streams.retain(|stream| !stream.is_finished());
-        }
-        drained
-    }
-}
-
-impl Subscribed {
-    /// Asks a stream of every window not reached yet, and takes the streams the owners
-    /// answered. A window whose owner was busy (a full inbox, its subscriptions at their cap)
-    /// is asked again at the next drain; one that closed, or refused for good, is not.
-    fn reach(
-        &mut self,
-        windows: &[WindowId],
-        registry: &Registry,
-        drained: &mut Drained,
-        waker: &Waker,
-    ) {
-        // A subscription that selects only the application's events asks no window.
-        let windows = if selects_windows(&self.filters) {
-            windows
-        } else {
-            &[]
-        };
-        for &id in windows {
-            if self.reached.contains(&id) {
-                continue;
-            }
-            let Lookup::Open(window) = registry.lookup(id) else {
-                self.reached.insert(id);
-                continue;
-            };
-            match window.subscribe(self.filters.clone()) {
-                Ok(answer) => {
-                    self.reached.insert(id);
-                    self.asked.push((id, answer));
-                }
-                Err(error) if error.retry == Retry::Soon => drained.retry = true,
-                Err(error) => {
-                    self.reached.insert(id);
-                    drained.refused.push((id, error.code));
-                }
-            }
-        }
-        let mut waiting = Vec::with_capacity(self.asked.len());
-        for (id, mut answer) in self.asked.drain(..) {
-            answer.register(waker);
-            match answer.try_take() {
-                Some(Ok(stream)) => self.streams.push(stream),
-                Some(Err(error)) if error.retry == Retry::Soon => {
-                    self.reached.remove(&id);
-                    drained.retry = true;
-                }
-                // The window closed in between, or refused for good.
-                Some(Err(error)) => {
-                    if error.code != ErrorCode::Gone {
-                        drained.refused.push((id, error.code));
-                    }
-                }
-                None => waiting.push((id, answer)),
-            }
-        }
-        self.asked = waiting;
-    }
-}
-
-/// Start `recording.start`: ask the window `params` name (the only one when they name none) for a
-/// recording of its runtime.
-fn record(shared: &Shared, recordings: &Recordings, params: RecordParams) -> Work {
-    if recordings.live.len() >= shared.limits.recordings {
-        return Work::Done(Some(Err(ErrorObject::new(
-            ErrorCode::Busy,
-            format!(
-                "a connection holds at most {} recordings; stop one first",
-                shared.limits.recordings
-            ),
-        ))));
-    }
-    let window = match params.window {
-        Some(id) => window(&shared.registry, id),
-        None => only_window(&shared.registry),
-    };
-    let window = match window {
-        Ok(window) => window,
-        Err(error) => return Work::Done(Some(Err(error))),
-    };
-    match window.record(params) {
-        Ok(answer) => Work::Record(Starting {
-            window: window.id(),
-            answer,
-        }),
-        Err(error) => Work::Done(Some(Err(error))),
-    }
-}
-
-/// A recording waiting for the window's owner to start it.
-struct Starting {
-    window: WindowId,
-    answer: AgentAnswer<AgentRecording>,
-}
-
-impl Starting {
-    /// The recording's number and first line, registered on `recordings`, once the owner
-    /// started it; the owner's refusal.
-    fn poll(
-        &mut self,
-        recordings: &mut Recordings,
-        waker: &Waker,
-    ) -> Option<Result<Value, ErrorObject>> {
-        // Registered before the answer is looked at, so one sent in between still wakes.
-        self.answer.register(waker);
-        let recording = match self.answer.try_take()? {
-            Ok(recording) => recording,
-            Err(error) => return Some(Err(error)),
-        };
-        let header = recording.header().clone();
-        let number = recordings.insert(self.window, recording);
-        Some(encode::<RecordingStart>(Recording::new(number, header)))
-    }
-}
-
-/// One conversation's recordings, numbered from 1 in the order they started. Their rows go out
-/// as `recording.row` events, to this conversation only; one that ended is held with what it came to
-/// until `recording.stop` names it or the conversation ends.
-#[derive(Default)]
-pub(super) struct Recordings {
-    next: u64,
-    live: BTreeMap<u64, Recorded>,
-}
-
-/// One recording a conversation holds.
-struct Recorded {
-    /// The window it was started on.
-    window: WindowId,
-    /// `None` once its last row was taken.
-    recording: Option<AgentRecording>,
-    /// What it came to so far.
-    summary: RecordSummary,
-}
-
-impl Recorded {
-    /// Count `row` in the summary.
-    fn count(&mut self, row: &RecordRow) {
-        match row {
-            RecordRow::Input(Row::Gap { rows }) => {
-                self.summary.lost_rows = self.summary.lost_rows.saturating_add(*rows);
-            }
-            // The `end` row counts every input row the recording lost.
-            RecordRow::Input(Row::End { lost_rows }) => {
-                self.summary.lost_rows = *lost_rows;
-                self.summary.complete = true;
-            }
-            RecordRow::Input(_) => self.summary.rows = self.summary.rows.saturating_add(1),
-            RecordRow::Native {
-                line: native_recording::Line::Gap { rows },
-                ..
-            } => {
-                self.summary.native_lost_rows = self.summary.native_lost_rows.saturating_add(*rows);
-            }
-            RecordRow::Native { .. } => {}
-        }
-    }
-}
-
-/// What one drain of a conversation's recordings found.
-pub(super) struct DrainedRows {
-    /// The rows taken, as `recording.row` events, oldest first per recording.
-    pub(super) events: Vec<Event>,
-    /// The drain stopped at its room with rows still queued.
-    pub(super) held: bool,
-    /// A recording's last row was taken: a `recording.stop` waiting on it can be answered.
-    pub(super) ended: bool,
-}
-
-impl Recordings {
-    fn insert(&mut self, window: WindowId, recording: AgentRecording) -> u64 {
-        self.next += 1;
-        self.live.insert(
-            self.next,
-            Recorded {
-                window,
-                recording: Some(recording),
-                summary: RecordSummary::default(),
-            },
-        );
-        self.next
-    }
-
-    /// Ask recording `number` to end; its `end` row follows the rows recorded before.
-    fn stop(&mut self, number: u64) -> Result<(), ErrorObject> {
-        let recorded = self.live.get_mut(&number).ok_or_else(|| {
-            ErrorObject::new(
-                ErrorCode::UnknownHandle,
-                format!("recording {number} is not this connection's"),
-            )
-            .handle(HandleKind::Recording, number.to_string())
-        })?;
-        if let Some(recording) = &mut recorded.recording {
-            recording.stop();
-        }
-        Ok(())
-    }
-
-    /// What recording `number` came to, once its last row was taken; it is let go then.
-    fn stopped(&mut self, number: u64) -> Option<Result<Value, ErrorObject>> {
-        let Entry::Occupied(recorded) = self.live.entry(number) else {
-            return Some(Err(ErrorObject::new(
-                ErrorCode::UnknownHandle,
-                format!("recording {number} is not this connection's"),
-            )
-            .handle(HandleKind::Recording, number.to_string())));
-        };
-        if recorded.get().recording.is_some() {
-            return None;
-        }
-        Some(encode::<RecordingStop>(recorded.remove().summary))
-    }
-
-    /// Up to `room` rows the recordings hold now, taken in turn from each and oldest first per
-    /// recording, as `recording.row` events. `waker` is registered with every recording still running.
-    pub(super) fn drain(&mut self, room: usize, waker: &Waker) -> DrainedRows {
-        let mut drained = DrainedRows {
-            events: Vec::new(),
-            held: false,
-            ended: false,
-        };
-        for recorded in self.live.values_mut() {
-            if let Some(recording) = &mut recorded.recording {
-                // Registered before the recording is read, so a row queued in between wakes.
-                recording.register(waker);
-            }
-        }
-        let mut taken = true;
-        while taken {
-            taken = false;
-            for (&number, recorded) in &mut self.live {
-                let Some(recording) = &mut recorded.recording else {
+            for slot in self.0.values() {
+                let Slot::Open(lease) = slot else {
                     continue;
                 };
                 if drained.events.len() >= room {
                     drained.held = true;
-                    break;
+                    break 'drain;
                 }
-                if let Some(row) = recording.try_next() {
-                    recorded.count(&row);
-                    drained.events.push(match row {
-                        RecordRow::Native { stream, line } => Event::RecordingNativeLine(Box::new(
-                            RecordNativeEvent::new(number, recorded.window, stream, line),
-                        )),
-                        RecordRow::Input(row) => Event::RecordingRow(Box::new(RecordEvent::new(
-                            number,
-                            recorded.window,
-                            row,
-                        ))),
-                    });
+                if let Some(event) = lease.stream().try_next() {
+                    drained.events.push(event);
                     taken = true;
                 }
             }
-            if drained.held {
-                break;
-            }
         }
-        for recorded in self.live.values_mut() {
-            if recorded
-                .recording
-                .as_ref()
-                .is_some_and(AgentRecording::is_finished)
-            {
-                recorded.recording = None;
-                drained.ended = true;
-            }
-        }
+        self.0.retain(|_, slot| !slot.is_spent());
         drained
     }
-}
 
-/// The input leases one connection holds, one per window it injected into: what its input holds
-/// stays the connection's, and is let go when the connection goes and they are dropped.
-#[derive(Default)]
-pub(super) struct Leases(BTreeMap<WindowId, InputLease>);
-
-impl Leases {
-    /// Ask `window` `M` through the connection's lease on it, taken on first use; taking one lets
-    /// go the leases on windows that have closed since.
-    fn call<M: WindowMethod>(
-        &mut self,
-        window: &AgentWindow,
-        params: M::Params,
-    ) -> Result<AgentAnswer<M::Output>, ErrorObject> {
-        if !self.0.contains_key(&window.id()) {
-            self.0.retain(|_, lease| lease.is_open());
-        }
-        let lease = match self.0.entry(window.id()) {
-            Entry::Occupied(held) => held.into_mut(),
-            Entry::Vacant(free) => {
-                let lease = window.input_lease()?;
-                free.insert(lease)
-            }
+    /// Up to `room` lines of `window`'s lease stream.
+    pub(super) fn drain_window(&mut self, window: WindowId, room: usize) -> Drained {
+        let mut drained = Drained {
+            events: Vec::new(),
+            held: false,
         };
-        lease.call::<M>(params)
+        let Some(Slot::Open(lease)) = self.0.get(&window) else {
+            return drained;
+        };
+        while let Some(event) = (drained.events.len() < room)
+            .then(|| lease.stream().try_next())
+            .flatten()
+        {
+            drained.events.push(event);
+        }
+        drained.held = drained.events.len() >= room;
+        drained
+    }
+
+    /// Ends every lease: the owners release what each held.
+    pub(super) fn end_all(&mut self) {
+        self.0.clear();
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use flui_protocol::method::{
-        ElementActionability, ElementDoubleTap, ElementDragTo, ElementFling, ElementLongPress,
-        ElementPerformAction, ElementPinch, ElementPressKeys, ElementScrollIntoView,
-        ElementScrollUntilVisible, ElementSwipe, ElementTap, ElementTypeText, InputInject,
-        InputReleaseActions, PerfStart, PerfStop,
-    };
-    use flui_protocol::method::{METHODS, Method, MethodEffect, ServedBy};
+    use flui_protocol::method::{METHODS, MethodEffect};
     use flui_protocol::session::ClientRole;
 
-    use super::{may_call, through_lease};
-
-    /// The window methods the dispatcher asks through the connection's lease are exactly those
-    /// whose effect stays the connection's: each that may inject synthetic input, and a perf span.
-    /// A semantics action holds nothing, and a read never goes through it. Fails when an entry
-    /// leaves the lease's list, or when the table gains an acting `element.*` method this table
-    /// does not name.
-    #[test]
-    fn the_dispatcher_asks_through_the_lease_what_stays_the_connections() {
-        let leased = [
-            InputInject::NAME,
-            InputReleaseActions::NAME,
-            PerfStart::NAME,
-            PerfStop::NAME,
-            ElementDoubleTap::NAME,
-            ElementDragTo::NAME,
-            ElementFling::NAME,
-            ElementLongPress::NAME,
-            ElementPinch::NAME,
-            ElementPressKeys::NAME,
-            ElementScrollUntilVisible::NAME,
-            ElementSwipe::NAME,
-            ElementTap::NAME,
-            ElementTypeText::NAME,
-        ];
-        let not_leased = [
-            ElementScrollIntoView::NAME,
-            ElementPerformAction::NAME,
-            ElementActionability::NAME,
-        ];
-        for name in leased {
-            assert!(through_lease(name), "{name} goes through the lease");
-        }
-        for name in not_leased {
-            assert!(!through_lease(name), "{name} does not");
-        }
-        for method in METHODS
-            .iter()
-            .filter(|method| method.served_by == ServedBy::Agent)
-        {
-            if method.name.starts_with("element.") && method.effect.changes_app() {
-                assert!(
-                    leased.contains(&method.name) || not_leased.contains(&method.name),
-                    "{} is named by this table",
-                    method.name
-                );
-            }
-            if !leased.contains(&method.name) {
-                assert!(!through_lease(method.name), "{} does not", method.name);
-            }
-        }
-    }
+    use super::may_call;
 
     /// Over every method of the table, an observer may call exactly those that read or only
     /// annotate, and the driver every one. Fails if an observer is let act, or refused an

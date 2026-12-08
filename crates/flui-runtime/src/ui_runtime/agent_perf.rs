@@ -37,27 +37,22 @@
 //!
 //! # Whose a span is
 //!
-//! A span is its caller's: the input lease the call was asked through ([`LeaseId`], minted
-//! for one holder and never reused by the window), which over the wire is one connection's (a
-//! connection holds one lease per window, ADR-0400 §2). `perf.start` and `perf.stop` asked
-//! through no lease are refused `invalid_argument`, so no two callers share a span. A window
-//! keeps one span per caller, at most [`MAX_SPANS`]: measuring only reads, so one caller's span
-//! never refuses another's start, and a development tool that measures beside the driver
-//! leaves the driver's span alone. A caller's span goes when its lease is released, at the
-//! drain that releases what the lease holds
-//! ([`DevAgentSlot::take_released`](super::agent::DevAgentSlot::take_released)), so a
-//! connection that ends without `perf.stop` leaves nothing behind.
+//! A span is a hold of the lease the call was asked through (ADR-0421 §1): the lease's
+//! [`ObserverHolds`](super::agent_lease::ObserverHolds) keep at most one, so a window keeps at
+//! most one span per lease, eight at most with its driver and seven observers. Measuring only
+//! reads: one lease's span never refuses another's start, and a development tool that measures
+//! beside the driver leaves the driver's span alone. A span goes with its lease, in the owner
+//! turn that ends it, so a connection that ends without `perf.stop` leaves nothing behind.
 //!
 //! # Edges
 //!
-//! - `perf.start` while the caller's own span runs is refused `invalid_argument`, and the
-//!   span keeps its frames; with [`MAX_SPANS`] spans running it is refused `busy`.
-//! - `perf.stop` from a caller with no span running is refused `invalid_argument`; the other
-//!   callers' spans run on.
+//! - `perf.start` while the lease's own span runs is refused `invalid_argument`, and the span
+//!   keeps its frames.
+//! - `perf.stop` through a lease with no span running is refused `invalid_argument`; the other
+//!   leases' spans run on.
 //! - A window that closes between the two drops its spans with it; `perf.stop` answers `gone`,
 //!   as every call on a closed window does.
 
-use std::cell::RefCell;
 use std::collections::VecDeque;
 
 use flui_protocol::method;
@@ -66,7 +61,6 @@ use flui_protocol::perf::{
 };
 use flui_protocol::session::{Empty, WindowParams};
 use flui_scheduler::{FrameId, FrameSnapshot, PresentOutcome};
-use flui_view::__runtime::LeaseId;
 use web_time::Duration;
 
 use super::UiRuntime;
@@ -80,23 +74,12 @@ pub(super) const MAX_SAMPLES: usize = 3600;
 /// The most slowest frames a span reports, whatever `worst` asks for.
 pub(super) const MAX_WORST: usize = 64;
 
-/// How many spans a window keeps at once, one per caller: twice the connections the agent's
-/// service admits by default, with room for callers in the process. Each holds about 30 KiB.
-pub(super) const MAX_SPANS: usize = 8;
-
 /// How many slowest frames a span reports when `worst` is absent.
 const DEFAULT_WORST: usize = 5;
 
 /// The refresh periods of work that make a dropped frame janky when `jank_multiplier` is
 /// absent: JankStats' default.
 const DEFAULT_JANK_MULTIPLIER: f64 = 2.0;
-
-/// A window agent's frame sampling: the spans `perf.start` began, one per caller. Owner thread
-/// only.
-#[derive(Debug, Default)]
-pub(crate) struct PerfSampling {
-    spans: RefCell<Vec<PerfSpan>>,
-}
 
 /// One slow frame, as the report names it.
 #[derive(Debug, Clone, Copy)]
@@ -136,11 +119,9 @@ impl PeriodsSeen {
     }
 }
 
-/// The frames of one caller's span between `perf.start` and `perf.stop`.
+/// The frames of one lease's span between `perf.start` and `perf.stop`.
 #[derive(Debug)]
 pub(super) struct PerfSpan {
-    /// Whose it is: only this caller stops it, and its release ends it.
-    caller: LeaseId,
     /// The last snapshot taken; the next pull starts after it.
     cursor: Option<FrameId>,
     jank_multiplier: f64,
@@ -172,16 +153,14 @@ fn refresh_period(presentation: &PresentationState) -> Option<Duration> {
 }
 
 impl PerfSpan {
-    /// `caller`'s span keeping `worst_kept` slowest frames, judging jank at `jank_multiplier`
+    /// A span keeping `worst_kept` slowest frames, judging jank at `jank_multiplier`
     /// periods, taking the frames recorded after `cursor`.
     pub(super) fn new(
-        caller: LeaseId,
         cursor: Option<FrameId>,
         jank_multiplier: f64,
         worst_kept: usize,
     ) -> Self {
         Self {
-            caller,
             cursor,
             jank_multiplier,
             worst_kept,
@@ -308,130 +287,85 @@ fn frame_sample(frame: &SlowFrame) -> FrameSample {
     ])
 }
 
-impl PerfSampling {
-    /// How many spans run.
-    #[cfg(test)]
-    pub(super) fn running(&self) -> usize {
-        self.spans.borrow().len()
+/// A span from what `presentation` recorded so far, with `params`' options.
+fn start_span(
+    presentation: &PresentationState,
+    params: &PerfStartParams,
+) -> Result<PerfSpan, AgentError> {
+    let jank_multiplier = params.jank_multiplier.unwrap_or(DEFAULT_JANK_MULTIPLIER);
+    if !(jank_multiplier.is_finite() && jank_multiplier >= 1.0) {
+        return Err(AgentError::InvalidArgument {
+            reason: "jank_multiplier is a finite number of refresh periods, at least 1",
+        });
     }
-
-    /// Takes the frames `presentation` presented since each running span's last pull.
-    pub(super) fn after_frame(&self, presentation: &PresentationState) {
-        for span in self.spans.borrow_mut().iter_mut() {
-            span.pull(presentation);
-        }
-    }
-
-    /// Lets go the spans `released` started: their callers have gone.
-    pub(super) fn forget(&self, released: &[LeaseId]) {
-        self.spans
-            .borrow_mut()
-            .retain(|span| !released.contains(&span.caller));
-    }
-
-    /// Starts `caller`'s span, from what `presentation` recorded so far.
-    fn start(
-        &self,
-        presentation: &PresentationState,
-        caller: LeaseId,
-        params: &PerfStartParams,
-    ) -> Result<(), AgentError> {
-        let jank_multiplier = params.jank_multiplier.unwrap_or(DEFAULT_JANK_MULTIPLIER);
-        if !(jank_multiplier.is_finite() && jank_multiplier >= 1.0) {
-            return Err(AgentError::InvalidArgument {
-                reason: "jank_multiplier is a finite number of refresh periods, at least 1",
-            });
-        }
-        let worst_kept = params
-            .worst
-            .map_or(DEFAULT_WORST, |worst| {
-                usize::try_from(worst).unwrap_or(MAX_WORST)
-            })
-            .min(MAX_WORST);
-        let mut spans = self.spans.borrow_mut();
-        if spans.iter().any(|span| span.caller == caller) {
-            return Err(AgentError::InvalidArgument {
-                reason: "this caller's perf span already runs on this window; its perf.stop ends it",
-            });
-        }
-        if spans.len() == MAX_SPANS {
-            return Err(AgentError::TooManyPerfSpans);
-        }
-        let cursor = presentation
-            .clock()
-            .frames_since(None)
-            .last()
-            .map(|snapshot| snapshot.frame_id);
-        spans.push(PerfSpan::new(caller, cursor, jank_multiplier, worst_kept));
-        Ok(())
-    }
-
-    /// Ends `caller`'s span and reports it, its last frames taken first.
-    fn stop(
-        &self,
-        presentation: &PresentationState,
-        caller: LeaseId,
-    ) -> Result<PerfReport, AgentError> {
-        let mut spans = self.spans.borrow_mut();
-        let Some(at) = spans.iter().position(|span| span.caller == caller) else {
-            return Err(AgentError::InvalidArgument {
-                reason: "this caller has no perf span on this window; perf.start begins one",
-            });
-        };
-        let mut span = spans.swap_remove(at);
-        span.pull(presentation);
-        Ok(span.report(refresh_period(presentation)))
-    }
-}
-
-/// What `perf.start` or `perf.stop` asked through no lease answers: a span is its caller's,
-/// and the lease is the caller.
-fn unleased() -> AgentError {
-    AgentError::InvalidArgument {
-        reason: "perf.start and perf.stop are asked through an input lease, whose span it is",
-    }
+    let worst_kept = params
+        .worst
+        .map_or(DEFAULT_WORST, |worst| {
+            usize::try_from(worst).unwrap_or(MAX_WORST)
+        })
+        .min(MAX_WORST);
+    let cursor = presentation
+        .clock()
+        .frames_since(None)
+        .last()
+        .map(|snapshot| snapshot.frame_id);
+    Ok(PerfSpan::new(cursor, jank_multiplier, worst_kept))
 }
 
 impl UiRuntime {
-    /// A frame has passed: every window agent's running perf spans take the frames presented
-    /// since their last pull.
+    /// A frame has passed: the span of every lease of every window takes the frames presented
+    /// since its last pull.
     pub(super) fn sample_agent_perf(&self) {
         for presentation in self.presentations.iter() {
-            if let Some(slot) = &*presentation.dev_agent.borrow() {
-                slot.perf.after_frame(presentation);
-            }
+            Self::with_leases(presentation, |leases| {
+                for (holds, _) in leases.each_observed_mut() {
+                    if let Some(span) = holds.span.as_mut() {
+                        span.pull(presentation);
+                    }
+                }
+            });
         }
     }
 }
 
 impl Serve for method::PerfStart {
-    /// Begins keeping the window's presented frames for the caller (module docs, "Edges").
+    /// Begins keeping the window's presented frames for the call's lease (module docs, "Edges").
     fn serve(ctx: &mut ServeContext<'_, Empty>, params: PerfStartParams) -> Answer<Empty> {
-        let slot = ctx.state.dev_agent.borrow();
-        let Some(slot) = slot.as_ref() else {
-            return Answer::Now(Err(AgentError::PresentationGone));
-        };
-        let Some(caller) = ctx.lease else {
-            return Answer::Now(Err(unleased()));
-        };
-        Answer::Now(
-            slot.perf
-                .start(ctx.state, caller, &params)
-                .map(|()| Empty::default()),
-        )
+        let lease = ctx.lease;
+        let started = UiRuntime::with_leases(ctx.state, |leases| {
+            let Some((holds, _)) = leases.observed_mut(lease) else {
+                return Err(AgentError::LeaseEnded);
+            };
+            if holds.span.is_some() {
+                return Err(AgentError::InvalidArgument {
+                    reason: "this lease's perf span already runs on this window; its perf.stop ends it",
+                });
+            }
+            holds.span = Some(start_span(ctx.state, &params)?);
+            Ok(Empty::default())
+        });
+        Answer::Now(started.unwrap_or(Err(AgentError::PresentationGone)))
     }
 }
 
 impl Serve for method::PerfStop {
-    /// Ends the caller's span and reports its frames (module docs).
+    /// Ends the lease's span and reports its frames (module docs).
     fn serve(ctx: &mut ServeContext<'_, PerfReport>, _: WindowParams) -> Answer<PerfReport> {
-        let slot = ctx.state.dev_agent.borrow();
-        let Some(slot) = slot.as_ref() else {
-            return Answer::Now(Err(AgentError::PresentationGone));
+        let lease = ctx.lease;
+        let span = UiRuntime::with_leases(ctx.state, |leases| {
+            let Some((holds, _)) = leases.observed_mut(lease) else {
+                return Err(AgentError::LeaseEnded);
+            };
+            holds.span.take().ok_or(AgentError::InvalidArgument {
+                reason: "this lease has no perf span on this window; perf.start begins one",
+            })
+        });
+        let mut span = match span {
+            Some(Ok(span)) => span,
+            Some(Err(error)) => return Answer::Now(Err(error)),
+            None => return Answer::Now(Err(AgentError::PresentationGone)),
         };
-        let Some(caller) = ctx.lease else {
-            return Answer::Now(Err(unleased()));
-        };
-        Answer::Now(slot.perf.stop(ctx.state, caller))
+        span.pull(ctx.state);
+        Answer::Now(Ok(span.report(refresh_period(ctx.state))))
     }
 }
