@@ -4039,7 +4039,7 @@ built) and the "Unverified" bullet of design.md on a parent-data type outside `f
 now settled.
 
 Checks: `cargo fmt --all`; `cargo clippy -p flui-objects -p flui-widgets -p flui-testing -p flui-gallery
---all-targets -- -D warnings`: clean. `cargo test --no-fail-fast` per package: flui-objects 18
+--all-targets -- -D warnings`: clean. `cargo test --no-fail-fast` per package: flui-objects 19
 unit, 67 harness (1 ignored), 20 and 2 doc; flui-gallery 22 `main`, with
 `every_catalog_export_is_shown_or_classified` and `every_page_opens_at_its_route_and_settles`
 over the new page; flui-widgets 38 unit, 2 `image_target`, 1 `nested_scroll_ui`, 31 perf, 1
