@@ -504,7 +504,7 @@ impl BandExtents<'_> {
         clippy::too_many_arguments,
         reason = "each argument is a distinct borrow of the walk's state; the walk calls this from two loops"
     )]
-    fn settle(
+    pub(super) fn settle(
         &self,
         ctx: &mut SliverLayoutContext<'_, Variable, SliverMultiBoxAdaptorParentData>,
         virtualizer: &mut Virtualizer,

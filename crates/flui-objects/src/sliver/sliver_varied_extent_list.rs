@@ -46,6 +46,12 @@
 //! once and its answer kept by the settlement beside the index, since a pin moves no offset
 //! (ADR-0265 §2), and a band that reaches it later stores that answer without asking again.
 //!
+//! With [`StickyRows`] the header of the section at the leading edge is painted there over the
+//! rows until the next header pushes it off (`super::band_parts`); a header the band has left is
+//! asked once like any item, kept built through [`RenderSliverVariedExtentList::kept_outside_band`]
+//! and laid out at its answer. Its extent is the list's scroll obstruction, and
+//! [`RenderSliverVariedExtentList::reveal_offset`] reveals an item below it.
+//!
 //! Extents known only by laying an item out are `RenderSliverList`'s.
 
 use std::collections::BTreeMap;
@@ -67,11 +73,14 @@ use flui_rendering::{
 };
 
 use super::answer_settlement::{AnswerSettlement, Settled};
+use super::band_parts::{BandParts, add_correction};
 use super::item_extent::{ItemAnswers, ItemExtentDelegate, ItemExtentDimensions};
 use super::pinned::{PinnedChildren, PinnedPlace};
 use super::placement::{Placed, Placement, PlacementTrack};
+use super::sticky_rows::{StickyRows, replace_sticky_rows};
 use super::virtualized_band::{
-    AuthoredExtents, BandExtents, constraints_to_scroll_window, walk_virtualizer_band,
+    AuthoredExtents, BandExtents, constraints_to_scroll_window, stored_extent,
+    walk_virtualizer_band,
 };
 use crate::shown::{PartsBuilder, SliverParts};
 
@@ -146,6 +155,10 @@ pub struct RenderSliverVariedExtentList {
     placed: Vec<Placed>,
     /// The pinned residents outside the band (`set_pinned_indices`).
     pinned: PinnedChildren,
+    /// The headers of the list's sections, when its rows stick (`set_sticky_rows`).
+    sticky: Option<Rc<StickyRows>>,
+    /// The stuck header the last layout wants built outside its band.
+    kept_outside_band: Option<usize>,
 }
 
 impl RenderSliverVariedExtentList {
@@ -167,6 +180,8 @@ impl RenderSliverVariedExtentList {
             placement: PlacementTrack::default(),
             placed: Vec::new(),
             pinned: PinnedChildren::default(),
+            sticky: None,
+            kept_outside_band: None,
         }
     }
 
@@ -186,6 +201,44 @@ impl RenderSliverVariedExtentList {
     #[must_use]
     pub fn item_offset(&self, index: usize) -> Option<f64> {
         (index < self.virtualizer.len()).then(|| self.virtualizer.offset_of(index))
+    }
+
+    /// The scroll offset, in logical pixels from the list's start, that reveals item `index` at
+    /// the leading edge: [`item_offset`](Self::item_offset), less the extent of the header of
+    /// its section when the list has sticky rows and the item is not that header, so the item
+    /// lands below the stuck header rather than behind it. Not below zero.
+    ///
+    /// Complexity: `O(log n)` in the item count and in the number of headers.
+    #[must_use]
+    pub fn reveal_offset(&self, index: usize) -> Option<f64> {
+        let offset = self.item_offset(index)?;
+        let header = self
+            .sticky
+            .as_deref()
+            .and_then(|rows| rows.header_of(index))
+            .filter(|&header| header != index);
+        Some(header.map_or(offset, |header| {
+            (offset - stored_extent(&self.virtualizer, header)).max(0.0)
+        }))
+    }
+
+    /// Sticks the header of the section at the leading edge, or none with `None`: the header
+    /// of the first visible item is painted at the leading edge over the rows until the next
+    /// header pushes it off, stays built while the band has left it
+    /// ([`kept_outside_band`](Self::kept_outside_band)), and its extent is the list's scroll
+    /// obstruction. Headers equal to the ones held, shared or not, are no change.
+    pub fn set_sticky_rows(
+        &mut self,
+        sticky: Option<&Rc<StickyRows>>,
+    ) -> flui_rendering::RenderUpdateImpact {
+        replace_sticky_rows(&mut self.sticky, sticky)
+    }
+
+    /// The stuck header the last layout wants built though it lies outside the band it
+    /// retained, which the element keeps beside the children a keep-alive lease holds.
+    #[must_use]
+    pub fn kept_outside_band(&self) -> Option<usize> {
+        self.kept_outside_band
     }
 
     /// Replaces the delegate. Every answer is forgotten and asked again when the new delegate
@@ -348,6 +401,14 @@ impl RenderSliverVariedExtentList {
             let moved = self.settlement.moved(&self.virtualizer);
             geometry.scroll_offset_correction = (moved != 0.0).then_some(moved);
         }
+        let sticky = self.sticky.as_deref().and_then(|rows| {
+            rows.stuck(&self.virtualizer, &constraints)
+                .map(|header| (rows, header))
+        });
+        // The stuck header's offset is the sticky rule's: it takes no part in placement.
+        if let Some((_, header)) = sticky {
+            self.placed.retain(|child| child.logical != header);
+        }
         if self.placement.is_active() {
             let settled = !requested && geometry.scroll_offset_correction.is_none();
             self.placement
@@ -358,9 +419,6 @@ impl RenderSliverVariedExtentList {
                     );
                 });
         }
-        for child in &self.placed {
-            pass.show(child.slot, None);
-        }
         let outside_band = self
             .pinned
             .indices()
@@ -370,10 +428,28 @@ impl RenderSliverVariedExtentList {
         self.settlement
             .ask_pinned(&self.virtualizer, &answers, &dimensions, outside_band)?;
         let item_count = self.item_count;
-        let virtualizer = &self.virtualizer;
         let settlement = &self.settlement;
-        self.pinned
-            .lay_out(cache_first..cache_last, ctx, &mut pass, |index| {
+        // The stuck header the band left is asked, or taken from the answers held, by the
+        // walk's own rule; its moves are measured as the walk's are.
+        let extents = BandExtents::Authored(AuthoredExtents::new(
+            &answers,
+            dimensions,
+            settlement.held(),
+        ));
+        let mut sticky_moves = 0.0;
+        let stuck = BandParts {
+            constraints: &constraints,
+            geometry: &geometry,
+            band: cache_first..cache_last,
+            placed: &self.placed,
+            sticky,
+        }
+        .lay_out(
+            &mut self.virtualizer,
+            ctx,
+            &mut pass,
+            &self.pinned,
+            |virtualizer, index| {
                 (index < item_count).then(|| {
                     let layout_offset = virtualizer.offset_of(index);
                     let extent = settlement.pinned_extent(virtualizer, index);
@@ -388,11 +464,24 @@ impl RenderSliverVariedExtentList {
                         ),
                     }
                 })
-            })?;
+            },
+            &extents,
+            &mut sticky_moves,
+        )?;
+        if self.settlement.has_shown() {
+            let moved = self.settlement.moved(&self.virtualizer);
+            geometry.scroll_offset_correction = (moved != 0.0).then_some(moved);
+        } else {
+            add_correction(&mut geometry, sticky_moves);
+        }
+        self.kept_outside_band = stuck.kept_outside_band;
         ctx.emit_retain_band(cache_first, cache_last);
         // Nothing fails past this point: what the walk moved the point leaves on the geometry.
         self.settlement.close();
-        Ok((geometry, pass))
+        Ok((
+            geometry.with_max_scroll_obstruction(stuck.obstruction),
+            pass,
+        ))
     }
 }
 
@@ -454,6 +543,7 @@ impl RenderSliver for RenderSliverVariedExtentList {
         ctx: &mut SliverLayoutContext<'_, Variable, Self::ParentData>,
     ) -> flui_rendering::RenderResult<SliverGeometry> {
         let constraints = *ctx.constraints();
+        self.kept_outside_band = None;
         let pass = self.shown.begin(&constraints);
         let laid_out = self.lay_out(ctx, pass);
         self.shown.commit(laid_out)

@@ -57,7 +57,7 @@ use std::{cell::RefCell, collections::BTreeSet, fmt, marker::PhantomData, rc::Rc
 use flui_foundation::{ElementId, RenderId, ViewKey};
 use flui_objects::{
     CarouselConfig, CarouselItemFrames, Placement, RenderSliverCarousel,
-    RenderSliverFixedExtentList, RenderSliverGrid, RenderSliverList,
+    RenderSliverFixedExtentList, RenderSliverGrid, RenderSliverList, StickyRows,
 };
 use flui_rendering::{
     parent_data::SliverMultiBoxAdaptorParentData, pipeline::PipelineCell, protocol::SliverProtocol,
@@ -166,6 +166,14 @@ pub trait LazyMultiBoxRender:
     ) -> flui_rendering::RenderUpdateImpact {
         let _ = placement;
         flui_rendering::RenderUpdateImpact::NONE
+    }
+
+    /// The one index the last layout wants built though it lies outside the band it retained
+    /// (a list's stuck header), or `None`, which is the default. The element keeps it with the
+    /// children a keep-alive lease holds: its reconcile updates it, its eviction spares it and
+    /// a build request for it is admitted.
+    fn kept_outside_band(&self) -> Option<usize> {
+        None
     }
 }
 
@@ -730,6 +738,12 @@ impl<R: LazyMultiBoxRender> ChildManager for SliverAdaptorManager<R> {
             .map(|node| node.element().view_type_id())
             .expect("BUG: host must be live while its own ChildManager services it");
 
+        // One kept set for the whole pass, resolved to its residents before
+        // the reconcile can move one: the reconcile, the band eviction and the
+        // build admission below read it and nothing else.
+        let kept = self
+            .sparse_children
+            .kept_outside_band(self.kept_index(pipeline), tree, owner);
         // Reconcile against the (possibly just-updated) delegate BEFORE
         // evicting by band: a keyed resident whose old index falls outside
         // the new band but whose data moved inside it is relocated by the
@@ -744,6 +758,7 @@ impl<R: LazyMultiBoxRender> ChildManager for SliverAdaptorManager<R> {
                     find_index_by_key: self.find_index_by_key.as_deref(),
                     item_count: self.item_count(pipeline),
                     retain_band: (retain_first, retain_last),
+                    kept: &kept,
                 },
                 host,
                 tree,
@@ -762,16 +777,19 @@ impl<R: LazyMultiBoxRender> ChildManager for SliverAdaptorManager<R> {
         // is correctly evicted then not rebuilt.
         let retain_did_work =
             self.sparse_children
-                .retain_band(retain_first, retain_last, tree, owner);
-        // Build each requested index that is (a) within the retain band and
-        // (b) not already built. We check first to avoid calling the builder
+                .retain_band(retain_first, retain_last, &kept, tree, owner);
+        // Build each requested index that is (a) within the retain band or the
+        // kept index and (b) not already built. We check first to avoid calling the builder
         // for already-present indices (idempotency without closure overhead)
         // and to accurately track whether any new child was mounted.
         let mut any_new_build = false;
         let mut reached_end_at: Option<usize> = None;
         for &logical_index in requested_indices {
-            if logical_index < retain_first || logical_index >= retain_last {
-                // Fell outside the band we just retained — skip.
+            if (logical_index < retain_first || logical_index >= retain_last)
+                && !kept.admits(logical_index)
+            {
+                // Fell outside the band we just retained and is not the kept
+                // index: skip.
                 continue;
             }
             if reached_end_at.is_some_and(|end| logical_index >= end) {
@@ -873,6 +891,17 @@ impl<R: LazyMultiBoxRender> SliverAdaptorManager<R> {
                     render_object.set_pinned_indices(&pinned)
                 })
                 .is_some_and(|impact| !impact.is_none())
+        })
+    }
+
+    /// The index the render object's last layout wants built outside its band
+    /// ([`LazyMultiBoxRender::kept_outside_band`]).
+    fn kept_index(&self, pipeline: &PipelineCell) -> Option<usize> {
+        let render_id = self.render_id?;
+        pipeline.with(|owner| {
+            owner
+                .render_object::<R>(render_id)
+                .and_then(R::kept_outside_band)
         })
     }
 
@@ -1237,21 +1266,32 @@ pub(crate) type SliverAdaptorElement<R> =
 /// future knob can be added without breaking a caller — a struct literal
 /// would break on any new field, `Default` or not, which is why literals are
 /// not part of the contract.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct ListConfig {
     /// Default per-item extent (logical pixels), used to seed the virtualizer
     /// until real measurements arrive from laid-out children.
     pub item_extent_estimate: f64,
+    /// The headers of the list's sections, when the header of the section at
+    /// the leading edge sticks there ([`StickyRows`]).
+    pub sticky_rows: Option<Rc<StickyRows>>,
 }
 
 impl ListConfig {
-    /// A list config with the given per-item extent estimate.
+    /// A list config with the given per-item extent estimate and no sticky rows.
     #[must_use]
     pub const fn new(item_extent_estimate: f64) -> Self {
         Self {
             item_extent_estimate,
+            sticky_rows: None,
         }
+    }
+
+    /// The same config, sticking the header of the section at the leading edge.
+    #[must_use]
+    pub fn sticky_rows(mut self, rows: impl Into<Rc<StickyRows>>) -> Self {
+        self.sticky_rows = Some(rows.into());
+        self
     }
 }
 
@@ -1280,11 +1320,14 @@ impl LazyMultiBoxRender for RenderSliverList {
     const KIND: &'static str = "SliverList";
 
     fn create(config: &Self::Config, item_count: usize) -> Self {
-        RenderSliverList::new(item_count, config.item_extent_estimate)
+        let mut list = RenderSliverList::new(item_count, config.item_extent_estimate);
+        let _ = list.set_sticky_rows(config.sticky_rows.as_ref());
+        list
     }
 
     fn update(&mut self, config: &Self::Config) -> flui_rendering::RenderUpdateImpact {
         self.set_default_extent_estimate(config.item_extent_estimate)
+            | self.set_sticky_rows(config.sticky_rows.as_ref())
     }
 
     fn item_count(&self) -> usize {
@@ -1300,6 +1343,10 @@ impl LazyMultiBoxRender for RenderSliverList {
         placement: Option<&Placement>,
     ) -> flui_rendering::RenderUpdateImpact {
         RenderSliverList::set_placement(self, placement)
+    }
+
+    fn kept_outside_band(&self) -> Option<usize> {
+        RenderSliverList::kept_outside_band(self)
     }
 }
 
@@ -1568,6 +1615,17 @@ impl SliverList {
     #[must_use]
     pub fn over(item_extent_estimate: f64, children: &Rc<StaticChildren>) -> Self {
         Self::new(0, item_extent_estimate, Rc::new(|_| None)).over_static_children(children)
+    }
+
+    /// Stick the header of the section at the leading edge: `rows` names the
+    /// indices that head a section, and the header of the first visible row
+    /// is painted at the leading edge over the rows until the next header
+    /// pushes it off. The header stays built while the band has left it, and
+    /// its extent is the list's scroll obstruction. One level pins.
+    #[must_use]
+    pub fn sticky_rows(mut self, rows: impl Into<Rc<StickyRows>>) -> Self {
+        self.config.sticky_rows = Some(rows.into());
+        self
     }
 }
 

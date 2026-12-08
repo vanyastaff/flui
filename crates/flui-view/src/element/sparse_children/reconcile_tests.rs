@@ -188,12 +188,14 @@ fn keyless_residents_outside_the_band_are_carried_over_not_rebuilt() {
     let find = |key: &dyn ViewKey| (key.key_eq(&ValueKey::new(7u32))).then_some(5);
     let outcome = {
         let mut element_owner = fx.owner.element_owner_mut();
+        let kept = fx.sparse.kept_outside_band(None, &fx.tree, &element_owner);
         fx.sparse.reconcile(
             ReconcileSource {
                 builder: &*builder,
                 find_index_by_key: Some(&find),
                 item_count: 100,
                 retain_band: (4, 8),
+                kept: &kept,
             },
             fx.host,
             &mut fx.tree,
