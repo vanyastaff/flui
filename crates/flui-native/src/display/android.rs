@@ -1002,7 +1002,10 @@ pub(crate) mod source {
         api: AndroidApi,
     ) -> jni::errors::Result<i32> {
         if api.since::<ContextDisplay>().is_some() {
-            match env.as_cast::<ContextApi30<'_>>(activity)?.get_display(env) {
+            let display = env
+                .as_cast::<ContextApi30<'_>>(activity)
+                .and_then(|context| context.get_display(env));
+            match display {
                 Ok(display) => {
                     if !display.is_null() {
                         return env.as_cast::<Display<'_>>(&display)?.get_display_id(env);
