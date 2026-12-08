@@ -599,9 +599,9 @@ The cheapest tasks are RC2, RC6, RC7 and RC33, then RC4 and RC34; RC5 and RC37 a
   the typed outcome of a stopped activation and the order under a panic; the doors tests
   use; liveness per group at the snapshot; the snapshot from the unpruned hit path and the
   terminal event for every end of a contact; a field's overlays in its group; configuration
-  read at delivery; a down that stops a fling. It carries `Supersedes: ADR-0208 §2 rule 4
-  only (who admits a hold)` and states the ownership row "consuming region, outside contact"
-  itself. ADR-0208 is not edited in this task. Its first step settles the W12 points of
+  read at delivery; a down that stops a fling. It names ADR-0208 §2 rule 4 (who admits a
+  hold) as the section its acceptance supersedes, and states the ownership row "consuming
+  region, outside contact" itself. ADR-0208 is not edited in this task. Its first step settles the W12 points of
   [design.md](design.md), "Unverified", by reading
   `crates/flui-interaction/src/gesture/arena/` and the binding's teardown paths.
 - **On acceptance** (the owner's change, or this task's last commit once the owner says
@@ -4311,10 +4311,9 @@ its two reports are forum threads. SwiftUI has no such primitive; its two report
 forum threads on `Menu` and `confirmationDialog`. The option beyond the familiar ones is the
 HTML Standard's popover light dismiss (option 4).
 
-One conflict between records, for the owner: `docs/adr/README.md` and "Execution rules" above
-say a `Proposed` record writes its `Supersedes:` pair at acceptance, and RC14's block says
-the ADR carries `Supersedes: ADR-0208 §2 rule 4 only (who admits a hold)`. The ADR carries
-the line, as the task says; ADR-0208 has no `Superseded-by:` yet.
+The ADR names ADR-0208 §2 rule 4 under `Related:` and carries no `Supersedes:` line while it
+is `Proposed`: `docs/adr/README.md`, AGENTS.md ("ADR Policy") and "Execution rules" above give
+the `Supersedes:` and `Superseded-by:` pair to the change that accepts it.
 
 Files outside the task's list: design.md (the ADR's link, the three producers, owner
 decision 8, five "Unverified" bullets), design-parity.md W12, requirements.md R12 (two

@@ -749,10 +749,10 @@ The tap ADR is
 `Proposed`. It changes one accepted decision: ADR-0208 §2 rule 4 names the moving scrollable
 as the only producer of a hold. The code already has a second, the double tap's hold on a
 bounced down (`crates/flui-interaction/src/gesture/recognizers/double_tap.rs`), and a
-consuming tap region becomes a third. The tap ADR
-carries `Supersedes: ADR-0208 §2 rule 4 only (who admits a hold)`, names all three and states
-the new ownership row itself; ADR-0208 keeps its text and gets its `Superseded-by:` line on
-acceptance. The task that builds the hold adds the row to `assert_ownership_table` and
+consuming tap region becomes a third. The tap ADR names ADR-0208 §2 rule 4 (who admits a
+hold) as the section its acceptance supersedes, names all three and states the new ownership
+row itself. The change that accepts it writes `Supersedes:` on it and `Superseded-by:` on
+ADR-0208, which keeps its text. The task that builds the hold adds the row to `assert_ownership_table` and
 rewrites "A hold is an admission kind" of `crates/flui-interaction/docs/ARCHITECTURE.md`.
 
 Decisions of one crate go to "Mapping decisions" of `crates/flui-objects/ARCHITECTURE.md`, not

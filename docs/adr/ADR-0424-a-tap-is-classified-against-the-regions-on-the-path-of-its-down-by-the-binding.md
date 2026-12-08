@@ -2,10 +2,9 @@
 
 - **Status:** Proposed (2026-12-08)
 - **Date:** 2026-12-08
-- **Supersedes:** [ADR-0208](ADR-0208-gesture-ownership-table-and-composition.md) §2 rule 4 only
-  (who admits a hold)
-- **Related:** [ADR-0208](ADR-0208-gesture-ownership-table-and-composition.md) (the ownership
-  table and rule 5, which stand);
+- **Related:** [ADR-0208](ADR-0208-gesture-ownership-table-and-composition.md) (§2 rule 4,
+  who admits a hold, is the section the change that accepts this record supersedes; the
+  ownership table and rule 5 stand);
   [ADR-0207](ADR-0207-host-input-boundary-and-timeline.md) (a contact and its sequence);
   [ADR-0287](ADR-0287-owner-state-is-committed-before-user-code-runs.md) and
   [ADR-0281](ADR-0281-a-destructor-that-panics-during-an-unwind-aborts-as-in-std.md) (state is
