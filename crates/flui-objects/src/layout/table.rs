@@ -633,7 +633,12 @@ impl RenderBox for RenderTable {
 
         let mut row_top = 0.0_f64;
         for y in 0..row_count {
+            // The measure pass of `perform_layout`, with each cell's dry
+            // layout and dry baseline in place of its layout and baseline.
             let mut row_height = 0.0_f64;
+            let mut have_baseline = false;
+            let mut before_baseline = 0.0_f64;
+            let mut after_baseline = 0.0_f64;
             for (x, &width) in widths.iter().enumerate() {
                 let idx = x + y * column_count;
                 let alignment = ctx
@@ -642,9 +647,20 @@ impl RenderBox for RenderTable {
                     .unwrap_or(self.default_vertical_alignment);
                 match alignment {
                     TableCellVerticalAlignment::Baseline => {
-                        // Baseline metrics require a real layout pass, so
-                        // this combination is unsupported for dry layout.
-                        return Ok(Size::ZERO);
+                        let cc = BoxConstraints::tight_for(Some(width), None);
+                        let size = ctx.child_dry_layout(idx, cc)?;
+                        let baseline = match self.text_baseline {
+                            Some(kind) => ctx.child_dry_baseline(idx, cc, kind)?,
+                            None => None,
+                        };
+                        match baseline {
+                            Some(distance) => {
+                                before_baseline = before_baseline.max(distance);
+                                after_baseline = after_baseline.max(size.height - distance);
+                                have_baseline = true;
+                            }
+                            None => row_height = row_height.max(size.height),
+                        }
                     }
                     TableCellVerticalAlignment::Top
                     | TableCellVerticalAlignment::Middle
@@ -656,6 +672,9 @@ impl RenderBox for RenderTable {
                     }
                     TableCellVerticalAlignment::Fill => {}
                 }
+            }
+            if have_baseline {
+                row_height = row_height.max(before_baseline + after_baseline);
             }
             row_top += row_height;
         }

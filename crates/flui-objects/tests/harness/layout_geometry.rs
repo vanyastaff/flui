@@ -2672,7 +2672,14 @@ pub(super) fn harness_table_resolves_each_column_width_kind() {
 ///   (60 → 30), so they are 40 tall. A table that took a cell's minimum for
 ///   its ideal width would make them 20 wide and 60 tall, or 26.67 wide and
 ///   45 tall when it grows to a width of 100. Baseline cells report their
-///   bottom edge, 40; dry layout does not answer a row of baseline cells.
+///   bottom edge, 40; a baseline cell with none sits at 40 and makes the row
+///   as tall as itself, 50; the dry layout of the row is the layout's.
+/// - A combinator over a content column takes both its ideal and its floor
+///   through the operands: `max(40, content)` is 100 wide with a floor of 40,
+///   `min(200, content)` 80 with a floor of 10, so the deficit of 60 is shared
+///   20 and 20, then 10 and 10.
+/// - A fraction's floor is its share of the maximum, so it keeps its 80 when
+///   the content column beside it gives up the deficit of 60.
 pub(super) fn harness_table_shrinks_columns_to_their_minimums_and_stacks_rows() {
     struct Case {
         name: &'static str,
@@ -2682,7 +2689,6 @@ pub(super) fn harness_table_shrinks_columns_to_their_minimums_and_stacks_rows() 
         size: Size,
         placements: Vec<(Offset, Size)>,
         intrinsic_widths: (f64, f64),
-        dry_layout: Size,
         min_intrinsic_height: f64,
         dry_baseline: Option<f64>,
     }
@@ -2749,7 +2755,6 @@ pub(super) fn harness_table_shrinks_columns_to_their_minimums_and_stacks_rows() 
                 placed(90.0, 25.0, 100.0, 12.0),
             ],
             intrinsic_widths: (160.0, 280.0),
-            dry_layout: Size::new(190.0, 55.0),
             min_intrinsic_height: 55.0,
             dry_baseline: None,
         },
@@ -2773,7 +2778,6 @@ pub(super) fn harness_table_shrinks_columns_to_their_minimums_and_stacks_rows() 
                 placed(70.0, 0.0, 50.0, 10.0),
             ],
             intrinsic_widths: (70.0, 180.0),
-            dry_layout: Size::new(120.0, 10.0),
             min_intrinsic_height: 10.0,
             dry_baseline: None,
         },
@@ -2804,7 +2808,6 @@ pub(super) fn harness_table_shrinks_columns_to_their_minimums_and_stacks_rows() 
                 placed(70.0, 5.0, 20.0, 5.0),
             ],
             intrinsic_widths: (90.0, 90.0),
-            dry_layout: Size::new(90.0, 10.0),
             min_intrinsic_height: 10.0,
             dry_baseline: None,
         },
@@ -2814,23 +2817,75 @@ pub(super) fn harness_table_shrinks_columns_to_their_minimums_and_stacks_rows() 
             cells: vec![area(), area(), leaf(40.0, 10.0)],
             constraints: BoxConstraints::new(0.0, 100.0, 0.0, INF),
             size: Size::new(100.0, 40.0),
-            placements: area_placements.clone(),
+            placements: area_placements,
             intrinsic_widths: (80.0, 160.0),
-            dry_layout: Size::new(100.0, 40.0),
             min_intrinsic_height: 40.0,
             dry_baseline: None,
         },
         Case {
             name: "baseline cells whose height follows their width",
             table: table(area_widths()).with_text_baseline(Some(TextBaseline::Alphabetic)),
-            cells: vec![on_baseline(area()), on_baseline(area()), leaf(40.0, 10.0)],
+            cells: vec![
+                on_baseline(area()),
+                on_baseline(area()),
+                on_baseline(leaf(40.0, 50.0)),
+            ],
             constraints: BoxConstraints::new(0.0, 100.0, 0.0, INF),
-            size: Size::new(100.0, 40.0),
-            placements: area_placements,
+            size: Size::new(100.0, 50.0),
+            placements: vec![
+                placed(0.0, 0.0, 30.0, 40.0),
+                placed(30.0, 0.0, 30.0, 40.0),
+                placed(60.0, 40.0, 40.0, 50.0),
+            ],
             intrinsic_widths: (80.0, 160.0),
-            dry_layout: Size::ZERO,
-            min_intrinsic_height: 40.0,
+            min_intrinsic_height: 50.0,
             dry_baseline: Some(40.0),
+        },
+        Case {
+            name: "combinators over a content column",
+            table: table([
+                TrackSize::max(TrackSize::Fixed(40.0), TrackSize::Intrinsic { flex: None }),
+                TrackSize::min(TrackSize::Fixed(200.0), TrackSize::Intrinsic { flex: None }),
+                TrackSize::Fixed(50.0),
+            ]),
+            cells: vec![
+                narrowable(20.0, 100.0, 10.0),
+                narrowable(10.0, 80.0, 10.0),
+                leaf(50.0, 10.0),
+            ],
+            constraints: BoxConstraints::new(0.0, 170.0, 0.0, INF),
+            size: Size::new(170.0, 10.0),
+            placements: vec![
+                placed(0.0, 0.0, 70.0, 10.0),
+                placed(70.0, 0.0, 50.0, 10.0),
+                placed(120.0, 0.0, 50.0, 10.0),
+            ],
+            intrinsic_widths: (100.0, 230.0),
+            min_intrinsic_height: 10.0,
+            dry_baseline: None,
+        },
+        Case {
+            name: "a fraction keeps its share in a shrink",
+            table: table([
+                TrackSize::Fraction(0.5),
+                TrackSize::Intrinsic { flex: None },
+                TrackSize::Fixed(40.0),
+            ]),
+            cells: vec![
+                leaf(10.0, 10.0),
+                narrowable(20.0, 100.0, 10.0),
+                leaf(40.0, 10.0),
+            ],
+            constraints: BoxConstraints::new(0.0, 160.0, 0.0, INF),
+            size: Size::new(160.0, 10.0),
+            placements: vec![
+                placed(0.0, 0.0, 80.0, 10.0),
+                placed(80.0, 0.0, 40.0, 10.0),
+                placed(120.0, 0.0, 40.0, 10.0),
+            ],
+            intrinsic_widths: (60.0, 140.0),
+            min_intrinsic_height: 10.0,
+            dry_baseline: None,
         },
     ];
     for case in cases {
@@ -2853,7 +2908,7 @@ pub(super) fn harness_table_shrinks_columns_to_their_minimums_and_stacks_rows() 
             name,
             "dry layout",
             run.dry_layout(root, case.constraints),
-            case.dry_layout,
+            case.size,
         );
         mismatches.check(
             name,
@@ -2967,7 +3022,8 @@ pub(super) fn harness_table_lines_baseline_cells_up_and_grows_the_row_below() {
             TableCellParentData::zero().with_alignment(TableCellVerticalAlignment::Baseline),
         )
     };
-    let run = frame(
+    let constraints = BoxConstraints::new(0.0, 300.0, 0.0, INF);
+    let mut run = frame(
         over(
             box_node(
                 RenderTable::new(3)
@@ -2980,7 +3036,7 @@ pub(super) fn harness_table_lines_baseline_cells_up_and_grows_the_row_below() {
                 baseline(10.0, None),
             ],
         ),
-        BoxConstraints::new(0.0, 300.0, 0.0, INF),
+        constraints,
     );
     let case = "baseline row";
     // before = max(20, 5) = 20; after = max(30 − 20, 20 − 5) = 15;
@@ -3001,6 +3057,14 @@ pub(super) fn harness_table_lines_baseline_cells_up_and_grows_the_row_below() {
             placed(50.0, 15.0, 50.0, 20.0),
             placed(100.0, 20.0, 50.0, 10.0),
         ],
+    );
+    // the dry layout of the row lines the dry baselines up the same way
+    let root = run.root();
+    mismatches.check(
+        case,
+        "dry layout",
+        run.dry_layout(root, constraints),
+        Size::new(150.0, 35.0),
     );
     mismatches.assert_none("table baseline row");
 }

@@ -153,8 +153,8 @@ fn combine_flex(a: Option<f64>, b: Option<f64>, fold: impl Fn(f64, f64) -> f64) 
     }
 }
 
-/// Convergence tolerance, in logical pixels, of the two-round shrink in
-/// [`resolve`], as `wrap.rs`'s `PRECISION_TOLERANCE`.
+/// Convergence tolerance of the two-round shrink in [`resolve`]: a millionth of a logical pixel,
+/// below what a column width can show, so a deficit smaller than it ends the rounds.
 const EPSILON: f64 = 1e-6;
 
 /// The extents of `tracks`, in order, for a parent that allows between `min_extent` and
@@ -249,7 +249,7 @@ fn grow_and_shrink(
             }
         }
     } else if total < min_extent {
-        // Passes 2 and 3 are mutually exclusive.
+        // The flex grow above and this equal grow are the two exclusive branches of pass 2.
         let delta = (min_extent - total) / track_count as f64;
         for e in extents.iter_mut() {
             *e += delta;
