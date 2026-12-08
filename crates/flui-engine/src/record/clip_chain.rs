@@ -33,27 +33,6 @@ struct ClipLink {
     op: ClipOp,
     hard: bool,
     depth: usize,
-    charge: ClipCharge,
-}
-
-#[derive(Debug)]
-struct ClipCharge {
-    budget: Option<Arc<RecordingBudget>>,
-    bytes: usize,
-}
-
-impl ClipCharge {
-    fn release_now(&mut self) {
-        if let Some(budget) = self.budget.take() {
-            budget.release(self.bytes, 1);
-        }
-    }
-}
-
-impl Drop for ClipCharge {
-    fn drop(&mut self) {
-        self.release_now();
-    }
 }
 
 const MAX_POOLED_CLIP_LINKS: usize = 256;
@@ -74,7 +53,6 @@ impl ClipLinkPool {
             if let Some(link) = Arc::get_mut(&mut arc) {
                 link.parent = ClipChain::default();
                 link.shape = ValidatedClip::Rect(Rect::ZERO);
-                link.charge.release_now();
                 if self.free_links.len() < MAX_POOLED_CLIP_LINKS {
                     self.free_links.push(arc);
                 }
@@ -230,7 +208,7 @@ impl ClipChain {
         affine: ValidatedAffine,
         op: ClipOp,
         hard: bool,
-        budget: &Arc<RecordingBudget>,
+        budget: &mut RecordingBudget,
     ) -> Result<Self, RecordError> {
         self.append_inner(shape, affine, op, hard, budget, None)
     }
@@ -241,7 +219,7 @@ impl ClipChain {
         affine: ValidatedAffine,
         op: ClipOp,
         hard: bool,
-        budget: &Arc<RecordingBudget>,
+        budget: &mut RecordingBudget,
         pool: &mut ClipLinkPool,
     ) -> Result<Self, RecordError> {
         self.append_inner(shape, affine, op, hard, budget, Some(pool))
@@ -253,7 +231,7 @@ impl ClipChain {
         affine: ValidatedAffine,
         op: ClipOp,
         hard: bool,
-        budget: &Arc<RecordingBudget>,
+        budget: &mut RecordingBudget,
         pool: Option<&mut ClipLinkPool>,
     ) -> Result<Self, RecordError> {
         if let Some(error) = budget.error() {
@@ -291,10 +269,6 @@ impl ClipChain {
                 .error()
                 .expect("BUG: failed clip admission records its error"));
         }
-        let charge = ClipCharge {
-            budget: Some(Arc::clone(budget)),
-            bytes,
-        };
         let arc = if let Some(pool) = pool {
             let arc = if let Some(mut recycled) = pool.free_links.pop() {
                 let link = Arc::get_mut(&mut recycled)
@@ -305,7 +279,6 @@ impl ClipChain {
                 link.op = op;
                 link.hard = hard;
                 link.depth = depth;
-                link.charge = charge;
                 recycled
             } else {
                 Arc::new(ClipLink {
@@ -315,7 +288,6 @@ impl ClipChain {
                     op,
                     hard,
                     depth,
-                    charge,
                 })
             };
             pool.frame_links.push(Arc::clone(&arc));
@@ -328,7 +300,6 @@ impl ClipChain {
                 op,
                 hard,
                 depth,
-                charge,
             })
         };
         Ok(Self(Some(arc)))
@@ -364,7 +335,6 @@ impl ClipChain {
             cursor = link.parent.0.as_deref();
         }
         for link in ordered[..count].iter().rev().flatten() {
-            let _ = &link.charge;
             let mut node = MaskNode {
                 bounds: [0.0; 4],
                 radii_x: [0.0; 4],

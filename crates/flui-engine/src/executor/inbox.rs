@@ -111,8 +111,9 @@ pub struct SlotStatus {
 
 /// The values one slot's owner and executor exchange.
 pub(crate) struct InboxState {
-    /// The frame waiting for the executor; a later frame supersedes it.
-    pub(crate) frame: Option<SceneSnapshot>,
+    /// The frame waiting for the executor, with when it was placed here (the
+    /// start of its `inbox_wait_us`); a later frame supersedes it and its time.
+    pub(crate) frame: Option<(SceneSnapshot, web_time::Instant)>,
     /// The slot's surface and size, changed only through
     /// [`SlotSurface::on`]: a [`SlotSize::Pending`](super::SlotSize::Pending) size is the one the
     /// executor applies next.

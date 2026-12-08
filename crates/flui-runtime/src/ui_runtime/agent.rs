@@ -636,6 +636,8 @@ pub(crate) struct DevAgentSlot {
     issued: Rc<RefCell<IssuedHandles>>,
     /// The input the window was delivered since the slot was made.
     pub(super) journal: super::agent_journal::InputJournal,
+    /// The failures the window contained since the slot was made.
+    pub(super) log: super::agent_log::WindowLog,
     /// The frame samples a `perf.start` keeps until its starter's `perf.stop`, or until the
     /// lease it was asked through is released ([`Self::take_released`]).
     pub(super) perf: super::agent_perf::PerfSampling,
@@ -1193,6 +1195,7 @@ impl UiRuntime {
                     collecting: Weak::new(),
                     issued: Rc::default(),
                     journal: super::agent_journal::InputJournal::default(),
+                    log: super::agent_log::WindowLog::default(),
                     perf: super::agent_perf::PerfSampling::default(),
                 }
             });

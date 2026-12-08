@@ -82,14 +82,11 @@ fn inset_box_shadow_renders_per_corner_rotated_and_bordered_in_single_pass() {
         .expect("render single-pass inset shadow");
     assert_eq!(
         sp_capture.counters().gpu,
-        GpuWork {
-            render_passes: 1,
-            pipeline_binds: 2,
-            bind_group_binds: 1,
-            draws: 2,
-            texture_copies: 0,
-            clip_masks: 0,
-        },
+        GpuWork::default()
+            .render_passes(1)
+            .pipeline_binds(2)
+            .bind_group_binds(1)
+            .draws(2),
         "borderless rounded inset shadow must execute with 0 offscreen passes and 0 tessellation"
     );
 
@@ -319,14 +316,11 @@ fn inset_box_shadow_renders_per_corner_rotated_and_bordered_in_single_pass() {
     let drop_bytes = cap3.read_rgba().expect("read analytic drop shadows");
     assert_eq!(
         cap3.counters().gpu,
-        GpuWork {
-            render_passes: 1,
-            pipeline_binds: 1,
-            bind_group_binds: 1,
-            draws: 1,
-            texture_copies: 0,
-            clip_masks: 0,
-        }
+        GpuWork::default()
+            .render_passes(1)
+            .pipeline_binds(1)
+            .bind_group_binds(1)
+            .draws(1)
     );
     assert!(
         pixel_at(&drop_bytes, 64, 16, 18)[0] < 220

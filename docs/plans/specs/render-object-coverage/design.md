@@ -478,10 +478,13 @@ two things the new users need are not there.
   sub-offset into the removed item), read from the runs it cut, so an edit that moves nothing
   above the anchor returns `None` exactly. The correction is relative to the scroll offset the
   anchor was observed at, not to the offset the next layout starts from, so it is never added
-  to the accumulator the walk drains (`accumulate_anchor_correction`, `virtualized_band.rs`):
-  the sliver sums the corrections of the splices it applied and returns that sum as the
-  scroll offset correction of a pass that does nothing else, before its walk queries, and the
-  viewport lays out again at the corrected offset. An `at` past the end is
+  to the accumulator the walk drains (`accumulate_anchor_correction`, `virtualized_band.rs`).
+  The tree reads no splice's correction. What a structural edit owes is the move of the row
+  the layout's scroll offset names, measured on the rows as laid out and returned as the
+  scroll offset correction of a pass that does nothing else, after which the viewport lays
+  out again at the corrected offset
+  ([ADR-0417](../../../adr/ADR-0417-a-structural-edit-is-corrected-by-the-measured-move-of-the-shown-row.md)).
+  An `at` past the end is
   `SpliceOutOfRangeError` in every build and changes nothing. The module documentation states the
   splice. Acceptance, in `flui-rendering`'s tests: through the public API in `tests/`,
   `a_splice_keeps_the_extents_on_both_sides`, `a_splice_moves_the_anchor_with_its_item`,
@@ -497,22 +500,26 @@ two things the new users need are not there.
   `a_join_that_overflows_the_root_grows_the_tree`, and
   `splice_matches_the_item_wise_model`, a property test against `Vec::splice` on an
   item-wise model.
-- **The anchor a splice uses comes from the layout, not the index.** The index adopts the
+- **The row a sliver keeps in place comes from the layout, not the index.** The index adopts the
   anchor its caller passes to `set_measured` and `splice`. The measured source stores every
   resident in every pass with the walk's first visible item (`anchor = (range.first, 0.0)`),
   so its stored anchor is current. The authored source stores only what the index has not
   been told, so its stored anchor is whatever the last asking `set_measured` passed: the walk's
   first visible item, or `(0, 0.0)` for the eager pass, which measures its change against the
-  point the viewport showed when the change began (`answer_settlement.rs`). A splice between
-  two layouts therefore takes its anchor from what the last layout showed, not from the
-  index, and returns where it moved, so its correction, applied before the next walk queries,
-  puts the row the user was looking at back at the top.
+  point the layout's scroll offset names on the rows as last laid out
+  (`answer_settlement.rs`). The tree shares that owner: it passes `splice` a placeholder
+  anchor, states where its rows lie under the reveals (`RevealedRows`), and the settlement
+  moves its point with each splice and returns how far the rows as laid out moved it, which
+  puts the row the user was looking at back at the top (ADR-0417).
 - **One owner, every writer.** The render object owns its `Virtualizer`, and an object whose
   extents are authored states every operation that writes it, because a write the design
   missed is a row that asks its delegate at the wrong revision. For the walk these are
   `set_count` at the start of each pass (`virtualized_band.rs`), `set_measured`, the
-  truncation on `ChildLayout::NoChild`, the lazy element's `set_item_count` and the adaptive
-  default estimate; outside it, the object's `update`, and its answer settlement's
+  truncation on `ChildLayout::NoChild`, the lazy element's `set_item_count` (the list's; the
+  tree takes its count from its roster and ignores it) and the adaptive
+  default estimate; outside it, for the tree, the splices of a revision's edits at the start
+  of a layout and the reset of a roster it cannot edit into (`set_count` and
+  `invalidate_from(0)`), and for both the answer settlement's
   `invalidate_from`, eager `set_measured` and `set_default_estimate`. W8 and W9 give
   the rule for each.
 - **Why this is enough.** The index stores extents and derives offsets, so an authored

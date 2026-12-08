@@ -43,7 +43,7 @@ host that fed the frame its input. At `af8d59a`:
 | That reassemble sets the layout flag on every node itself, past the invalidation walk, so it does to each node what the walk does besides: it discards the node's layout cache and lifts its layout poison | `PipelineOwner::reassemble`; the walk is `commit_needs_layout` (`crates/flui-rendering/src/pipeline/scheduler.rs`); Flutter's `reassemble` goes through `markNeedsLayout`, which clears the box's cache (`flutter/flutter@3.50.1 rendering/object.dart:2033`, `rendering/box.dart:2861`) |
 | The engine computes a frame in two steps with a typed value between them, and no test above the engine reads it: the painter records a Command IR, and replay turns it into render passes | `record::command_ir::{DrawItem, DrawRun}`, `pub(crate)` (`crates/flui-engine/src/record/command_ir.rs:830`, `:1342`); `crates/flui-engine/ARCHITECTURE.md`, "Record/replay boundary" |
 | A headless window's frames are drawn by nothing: its sink keeps the scene. The capture that runs a window slot's frame protocol and reads it back is the engine's own, for its own tests | `HeadlessSink` (`crates/flui-testing/src/host/sink.rs:22`); `#[cfg(test)] pub(crate) struct RetainedCapture` (`crates/flui-engine/src/headless.rs:462`) |
-| What the raster side did for a frame is private to the engine's own tests | `pub(crate) struct RasterCounters` (`crates/flui-engine/src/frame/protocol.rs:27`), `RetainedCapture::counters` (`headless.rs:936`) |
+| What the raster side did for a frame reaches the frame's record only from a window a raster backend draws, and no perf scenario holds it | `flui_foundation::RasterCounters` (`crates/flui-foundation/src/raster_counters.rs`), carried by `FrameSettlement::counters`, `FrameSnapshot::raster` and `FrameReport::raster`, which `FrameReport::counters` does not list; `RetainedCapture::counters` (`crates/flui-engine/src/headless.rs`) |
 
 The defects reviews find most often here are a copy of state that misses its source and a mark
 that was not made ([`AGENTS.md`](../../AGENTS.md), "Recurring defects"). Both are invisible at the
@@ -61,9 +61,10 @@ returning?
   ([`AGENTS.md`](../../AGENTS.md), "Rules a reader holds").
 - A release binary, and a scenario a perf file holds, pay nothing for a diagnostic.
 - One kit per layer; the tester composes the kits and owns no layer's knowledge.
-- The pipeline crates take only render-scaling's tasks and defect fixes for now
-  ([`AGENTS.md`](../../AGENTS.md), "Working here"): what this record adds to them is test support,
-  one defect fix (§3) and one rule moved to its seam (§5).
+- A change to the pipeline crates builds a render-scaling task, closes an item of
+  `docs/gaps.md`, fixes a defect or carries an ADR ([`AGENTS.md`](../../AGENTS.md), "Working
+  here"): what this record adds to them is test support, one defect fix (§3) and one rule moved
+  to its seam (§5).
 
 ## Considered options
 
@@ -384,7 +385,7 @@ pub trait Present {
         &mut self,
         version: &SceneVersion,
         damage: DamageRegion,
-    ) -> Result<RasterCounts, Self::Error>;
+    ) -> Result<flui_foundation::RasterCounters, Self::Error>;
     /// The kept image: the `Pixels` record.
     fn kept(&mut self) -> Result<RasterImage, Self::Error>;
 }
@@ -398,7 +399,7 @@ pub trait Present {
 - **Two renderers, one device.** The cold renderer shares the device with the window's and nothing
   else: its own painter, atlases and recording cache. A capture, a golden or a `recompute`
   between two frames changes neither the next frame's counts nor its kept image
-  (`a_cold_draw_leaves_the_window_s_renderer_alone`).
+  (not built yet: [gaps](../gaps.md#accepted-adr-sections-not-built-yet)).
 - **One rule for a frame's damage.** A window mounted with the renderer has a sink that keeps an
   image, and `FrameSink`'s contract gives every such sink one rule, `flui_layer::RasterBase`.
   `flui-app`'s `RasterHost` adds one thing outside it today, the users of a frame's texture
@@ -421,7 +422,7 @@ frame's. The engine's part of a failure is then one of four rows:
 | `recompute` parts at `Pixels` alone | what the engine kept: a recording replayed after its content changed, or a partial frame whose damage left a changed pixel as it was |
 | Two captures: `Scene` equal, `Raster` different | the recording: the dispatch of a layer or a command, batching, the lowering of a clip or an effect into draw items |
 | Two captures: `Raster` equal, `Pixels` different, and `recompute` holds in both | the replay or a shader; where the two were taken on two adapters, the adapter |
-| A scenario's raster counts moved and its other counts did not | the engine's work for a frame: what it entered, culled, recorded, replayed and evicted |
+| A frame's raster counts (`FrameReport::raster`) moved and its other counts did not | the engine's work for a frame: what it entered, culled, recorded and replayed, and the context's pipelines built and recordings evicted since the previous report |
 
 The third row's adapter question is asked of a second backend. The pull-request lane runs the
 engine's readbacks on Vulkan, and the main lane runs them on GL as well
@@ -430,15 +431,24 @@ branch, `WGPU_BACKEND=gl` on a desk). Both are Mesa's software rasterizers: a fr
 in the same pixels rules out one backend's translation of a shader, not a fault the two share,
 and a device's adapter is a run on that device.
 
-The fourth row is cost. `RasterCounts` is the engine's `RasterCounters` field by field: counts of
-the path to a frame, which `Frame::report` holds as its `raster` section at a window with the
-renderer. A perf scenario that renders hands them to `Baselines::hold` beside its other counts,
-under their own keys, so no file of a scenario without a renderer changes; a hold that fails
-prints the keys that moved under the report section that declares each: build, pipeline, scene,
-raster. The heap and the instructions of a window that renders include the driver's, so such a
-scenario holds counts only. The engine's cost in those two instruments is held in a `perf` target
-of `flui-engine`'s own (ADR-0396 §5), whose scenarios draw scenes with no render object above
-them: what moves there is the engine's by construction.
+The fourth row is cost. `flui_foundation::RasterCounters` holds the counts of the path to a
+frame. The sink hands them over as the frame settles (`FrameSettlement::counters` for a frame it
+queued, `FrameSink::take_raster_counters` for one it presented inline), the runtime records them
+on the frame's `FrameSnapshot::raster` and its `frame_telemetry` event, and `FrameReport::raster`
+copies them for the frame a pump settled, none for a pump that settled none. A headless window
+draws nothing, so its frames carry none unless a test hands its sink counts of its own
+(`HeadlessHost::report_raster_counters`). A frame's own counts (the walk, the recording, the GPU
+work) are the sum of its passes. The pipelines compiled on the frame path and the recordings the
+cache evicted are the work of the painter every window of a GPU context shares: a delivered
+report carries that work since the previous delivered report on the context, from any window,
+and a frame that fails, is skipped or is not shown, or a scene drawn outside a frame, adds to the
+next report. The two timings (`inbox_wait_us`, `raster_cpu_us`) and `FrameReport::gpu_time` are
+measurements, not counts. The raster counts are not a baseline section: `FrameReport::counters`
+lists none of them, so no perf scenario holds them, and the scenario that would hold them under
+their own keys waits with the `Raster` and `Pixels` seams ([gaps](../gaps.md#accepted-adr-sections-not-built-yet)). Such a
+scenario holds counts only, since the heap and the instructions of a window that renders include
+the driver's; the engine's cost in those two instruments is for a `perf` target of `flui-engine`'s
+own (ADR-0396 §5), whose scenarios draw scenes with no render object above them.
 
 A defect found by any row is pinned in `flui-engine` (§6). Three of its oracles stand: the CPU
 model of the blender (`blend_oracle.rs`), the analytic coverage reference (`crates/flui-engine/src/tests/aa_oracle.rs`),
@@ -528,20 +538,25 @@ without the fix, and a reader checks that the test is the fixed crate's own.
   `Stale` naming that seam and node. `recompute_of_a_hidden_window_is_refused`.
 - The `Pixels` row of `a_planted_stale_result_is_named_at_its_seam` runs with no adapter: a
   renderer of the kit's that keeps its first image stands behind the seam.
-- `a_window_s_renderer_draws_what_a_cold_one_draws` and
-  `a_stale_kept_image_parts_from_the_cold_frame` (`flui-engine`): `Present::kept` over a run of
-  frames against `Rasterize`'s image of the last, the second after a region of the kept image
-  was overwritten; `present_counts_what_the_capture_counted`; and
-  `a_cold_draw_leaves_the_window_s_renderer_alone`, the counts and the kept image of the next
-  frame with a cold draw before it and without.
-- `a_frame_s_damage_is_composed_in_one_place` (`flui-layer`): `RasterBase` adds the users of a
-  frame's texture updates, and `flui-app`'s `RasterHost` holds no union of its own.
-- `a_report_s_raster_section_covers_the_frames_of_its_move` (`flui-testing`): frames a tap and
-  a settle presented are not in the `raster` section of the pump after them.
-- `a_raster_record_survives_what_was_drawn_before` (`flui-engine`): one scene's `Raster` record
-  after an empty history and after frames that filled the atlases and the recording cache.
-- `a_hold_names_the_section_of_each_moved_key` (`flui-testing`), and the `perf_*` scenarios of
-  `flui-engine`'s `perf` target.
+- The `Raster` and `Pixels` seams' tests (`Present::kept` over a run of frames against
+  `Rasterize`'s image of the last, a cold draw beside a window's renderer, one scene's `Raster`
+  record after frames that filled the atlases and the recording cache), `RasterBase` adding the
+  users of a frame's texture updates, and the perf scenarios that hold the raster counts wait
+  with the parts of §5 not built ([gaps](../gaps.md#accepted-adr-sections-not-built-yet)).
+- `a_report_carries_only_the_raster_counters_of_the_frame_its_pump_settled` (`flui-testing`):
+  a pump that settled no frame carries no raster counters, not the previous frame's. In
+  `flui-engine`, `a_failed_frames_pipeline_builds_reach_the_next_report_of_another_slot`,
+  `a_lent_scenes_pipeline_builds_reach_the_next_report`,
+  `consecutive_reports_count_each_build_and_eviction_once`,
+  `a_torn_painters_evictions_reach_the_next_report` and
+  `a_rebuilt_devices_first_report_counts_none_of_the_lost_devices_work`: which report carries the
+  painter's work, and `a_report_carries_the_builds_of_every_formats_pipeline_set`;
+  `a_window_frame_reports_only_when_its_counters_are_delivered`,
+  `a_frame_not_shown_after_its_first_pass_leaves_its_work_to_the_next_report` and
+  `a_skipped_frame_leaves_the_painters_work_to_the_next_report`: a report is made only for a
+  frame whose counters are delivered and of which a pass committed;
+  `a_frame_presented_twice_reports_both_passes`: a frame's counts sum its passes.
+- `a_hold_names_the_section_of_each_moved_key` (`flui-testing`).
 - `two_tests_and_two_testers_write_apart` (`flui-testing`): captures written under one root by
   two tests, one of them with two testers, are read back whole;
   `a_second_run_leaves_nothing_of_the_first`, a run that holds fewer seams after one that held

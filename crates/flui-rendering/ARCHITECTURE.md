@@ -15,7 +15,7 @@ residency; offsets expose no unused implicit-scrolling policy flag
 
 | Area | FLUI module | Notes |
 |---|---|---|
-| Render object storage and state | [`src/storage/entry.rs`](src/storage/entry.rs), [`src/storage/state/mod.rs`](src/storage/state/mod.rs), [`src/storage/flags.rs`](src/storage/flags.rs), [`src/traits/render_object.rs`](src/traits/render_object.rs) | The render-object base is split: trait surface in `traits/render_object.rs`, owned storage in `storage/entry.rs`, mutable per-frame state in `storage/state.rs`, atomic flags in `storage/flags.rs`. Parent linkage is in [`src/storage/links.rs`](src/storage/links.rs). |
+| Render object storage and state | [`src/storage/entry.rs`](src/storage/entry.rs), [`src/storage/state/mod.rs`](src/storage/state/mod.rs), [`src/storage/flags.rs`](src/storage/flags.rs), [`src/traits/render_object.rs`](src/traits/render_object.rs) | The render-object base is split: trait surface in `traits/render_object.rs`, owned storage in `storage/entry.rs`, mutable per-frame state in `storage/state/mod.rs`, `Cell<RenderFlags>` flags in `storage/flags.rs`. Parent linkage is in [`src/storage/links.rs`](src/storage/links.rs). |
 | Pipeline | [`src/pipeline/owner/mod.rs`](src/pipeline/owner/mod.rs) | `PipelineOwner` holds the root node and dirty lists. Single-threaded phase serialisation: `run_layout` / `run_compositing` / `run_paint` / `run_semantics`, each a method of the matching `FramePass<Phase>` only, a pass that borrows the owner for one phase (ADR-0399). `PipelineOwner::is_laying_out` / `is_painting` are a debug-build cross-check; the type system is the load-bearing enforcement. |
 | Box protocol | [`src/protocol/box_protocol.rs`](src/protocol/box_protocol.rs), [`src/parent_data/box_parent_data.rs`](src/parent_data/box_parent_data.rs) | `BoxConstraints`, `BoxParentData`, `Size`-based geometry. |
 | Sliver protocol | [`src/protocol/sliver_protocol.rs`](src/protocol/sliver_protocol.rs), [`src/parent_data/sliver_parent_data.rs`](src/parent_data/sliver_parent_data.rs) | Sliver protocol for scrollable layout. |
@@ -889,14 +889,13 @@ this.
 
 | Producer | Why not now | Trigger | Shape when reopened |
 |---|---|---|---|
-| `RenderBackdropFilter` filter/blend (`enabled` → `PAINT`) | no widget → no caller | the `BackdropFilter` widget (driver: a `FlexibleSpaceBar` blur) | `backdrop_filter:` field at a fixed position (alpha does not commute — position decided at the field) |
+| `RenderBackdropFilter` filter/blend (`enabled` -> `PAINT`) | `BackdropFilter` pushes its layer through `with_backdrop_filter` on repaint | animated backdrop-filter property updates without boundary re-record | `backdrop_filter:` field at a fixed position (alpha does not commute, position decided at the field) |
 | `RenderShaderMask` | no widget; its shader is lane-resolved like a path clipper | the `ShaderMask` widget | `shader_mask:` field with a walk-resolved target, as `PathTarget` |
 | `ImageFiltered` | no render object | its port (driver: a stretching overscroll indicator) | a field; `enabled` → `PAINT` |
 | `RenderPhysicalModel`/`RenderPhysicalShape` | shadow + fill are display-list content, and a descriptor clip wraps own draws | `Material` implicit elevation/shape animation (`_MaterialInterior`) | seal a drawing scope-owner's own draw runs into a picture of their own and re-record only that picture on a property change; measure the layered shape first; needs an ADR |
 | `RenderFlow` per-child transforms | variable fragment | an animated `Flow` delegate in the catalog | re-record the flow's own fragment (a per-node picture re-record, not a layer patch); the `paint_effects` clip stays the prefix outside it |
 | `RenderFittedBox` | NOT nesting (the fixed order is exactly its clip-outside-transform) but its translation fast path (`paint_child_at`, a `Some ↔ None` transform transition) and its overflow-gated layout-derived clip | a per-frame fit animation in the catalog | a per-node fragment re-record for the child offset; the overflow clip stays structural |
-| Overflow-gated clips (the `OverflowClip` keepers [flui-objects lists](../flui-objects/ARCHITECTURE.md#an-overflow-clip-is-one-answer-written-when-layout-commits), whose clip is the record's answer and `clip_behavior`, and the box viewports, on `has_visual_overflow && clip_behavior != Clip::None`; rect = own size — enumerate with the `rg` command in trade-off 1 above) | no patchable property | none; re-check the enumeration when one gains a property | n/a |
-| `ClipSuperellipse` | no render object, widget, or variant (its layer debug-asserts against `Clip::None`, unlike rect/rrect/path, which only skip the push) | its port | a `PaintClip` variant; note the per-layer `Clip::None` difference |
+| Overflow-gated clips (the `OverflowClip` keepers [flui-objects lists](../flui-objects/ARCHITECTURE.md#an-overflow-clip-is-one-answer-written-when-layout-commits), whose clip is the record's answer and `clip_behavior`, and the box viewports, on `has_visual_overflow && clip_behavior != Clip::None`; rect = own size) | no patchable property | none; re-check the enumeration when one gains a property | n/a |
 | `blend` on `PaintOpacity` | zero producers | the first advanced-blend producer | additive field on the `#[non_exhaustive]` struct |
 
 The market survey behind this shape (`AGENTS.md`, "Design stance": other frameworks are a checklist of edge cases) covered
@@ -1607,10 +1606,9 @@ Semantics geometry ignores the area.
 
 **Known limits.** Distance is measured to the candidate's bounding rect in its own local
 space: it is not comparable across differently scaled subtrees, and it ignores a child's
-shape (a circle is measured to its box). The pointer kind is not known at hit-test time,
-so `min_target` is the scope's single profile, not per kind. A `HitSlop` reads its
-default `min_target` from the scope's provider on every hit test, so a live host update
-applies with no rebuild. Covered by the `hit_slop::` rows of the widgets'
+shape (a circle is measured to its box). A `HitSlop` reads its
+default `min_target` from the scope's provider on every hit test for the asking pointer kind,
+so a live host update applies with no rebuild. Covered by the `hit_slop::` rows of the widgets'
 `pointer_and_gesture_recognition` table and `harness_hit_slop_extends_the_child_hit_area`.
 
 ### Input regions follow what paint draws, mapped once per reporter
@@ -1880,11 +1878,13 @@ control, checking published extents and the cached items' committed geometry.
 | `layout_roots` | the scheduler's `layout_drained_total` | dirty layout entries drained, including ones skipped as already clean |
 | `layout_mark_steps` | `DirtyTracker::commit_needs_layout`, per node it marks | nodes the layout-invalidation walks marked; a walk stops where an earlier one settled the path, so N sibling marks cost N + depth (`sibling_layout_marks_share_one_ancestor_walk`, `tests/layout_dirty_root.rs`) |
 | `nodes_laid_out` | `SubtreeArena`'s box and sliver record sites, drained in `layout_dirty_root` | nodes past the clean-child short-circuit; a cache hit and an intrinsic query do not count |
+| `nodes_acquired` | `SubtreeArena`'s walk entry sites | render nodes the layout walks entered, including nodes served from a cache |
 | `nodes_painted` | `FragmentComposer`, next to `paint_raw` | nodes whose `paint_raw` ran; a boundary kept as it is is not a paint |
-| `layers_produced` | `FragmentComposer::seal_picture`, `push_layer`, and `refresh_boundary`'s patched effects | layers created fresh this pass, including a layer a composited-layer update patches into a kept boundary's content |
+| `layers_produced` | `FragmentComposer::seal_picture`, `push_layer`, and `refresh_boundary`'s patched effects | scene entries created fresh this pass, including effects a composited-layer update patches into a republished content |
 | `layers_reused` | `FragmentComposer::seal_picture` and `refresh_boundary`'s unpatched entries | chunks a repaint kept for the render objects that owed no paint, and entries a composited-layer update shares unchanged with the content it replaces |
+| `scene_ops` | `SceneWriter` buffered patch operations | publishes, placements and retirements buffered by paint (ADR-0304 §3) |
 | `semantics_nodes_updated` | `run_semantics`, from `SemanticsOwner::flush`'s return | nodes in the delivered accessibility update; 0 when the diff is empty |
-| `frames_produced` | `run_frame` | frames that committed a layer tree |
+| `frames_produced` | `run_frame` | frames whose paint pass committed its scene work |
 
 The composer's counts are folded into the owner only on `run_paint`'s commit path, so a paint pass that fails partway adds nothing. Every field is a plain integer (a `Cell` on the `!Send` layout arena): no atomics, no locks. `perf_counters_are_live_on_a_full_reassemble` (`crates/flui-widgets/tests/perf.rs`) pins that every counter but `layers_reused` moves on a full frame (not that each of a counter's
 increment sites does), and `perf_scrolling_a_10k_list_one_screen_lays_out_only_the_band` bounds `nodes_laid_out` by the band; the exact per-counter rules above are unasserted.

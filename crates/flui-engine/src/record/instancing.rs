@@ -996,12 +996,23 @@ impl<T> InstanceBatch<T> {
         }
     }
 
-    /// Add an instance to the batch
+    /// Add an instance to an unbounded replay-side scratch batch (`texture_batch`).
     ///
     /// Returns true if batch is full and should be flushed.
     #[must_use]
     pub(crate) fn add(&mut self, instance: T) -> bool {
-        self.instances.push(instance);
+        self.instances.push_unbounded(instance);
+        self.instances.len() >= self.max_instances
+    }
+
+    /// Add an instance to a record-side budgeted batch.
+    #[must_use]
+    pub(crate) fn add_budgeted(
+        &mut self,
+        budget: &mut crate::record::budget::RecordingBudget,
+        instance: T,
+    ) -> bool {
+        self.instances.push(budget, instance);
         self.instances.len() >= self.max_instances
     }
 
@@ -1017,9 +1028,9 @@ impl<T> InstanceBatch<T> {
         self.instances.len()
     }
 
-    /// Clear the batch
+    /// Clear an unbounded replay-side scratch batch.
     pub(crate) fn clear(&mut self) {
-        self.instances.clear();
+        self.instances.clear_unbounded();
     }
 
     /// Get instance data as byte slice

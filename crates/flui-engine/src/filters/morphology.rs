@@ -45,9 +45,9 @@ use generated::morphology;
 /// Apply a morphological filter (dilate or erode) to `source_tex` via two
 /// separable sub-passes (H then V), returning the filtered texture.
 ///
-/// The caller must composite (or otherwise use) the returned texture before
-/// dropping it.  Dropping without compositing returns the texture to the pool
-/// silently — not a soundness error, but produces an invisible layer.
+/// The caller composites (or otherwise uses) the returned texture, then hands
+/// it back with `TexturePool::release`: a texture dropped instead is freed,
+/// not pooled, and one never composited leaves the layer invisible.
 ///
 /// ## Parameters
 ///
@@ -163,8 +163,7 @@ pub(crate) fn apply_morphology(
         encoder,
         "Morphology V Pass",
     );
-    // `h_tex` drops here, returning to the pool.  Only `v_tex` remains live.
-    drop(h_tex);
+    resources.layer_texture_pool_mut().release(h_tex);
 
     v_tex
 }

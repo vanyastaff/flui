@@ -164,13 +164,14 @@ Local design choices and why. Each entry names the conflict, the choice, and the
   close window returns, while rejected ownership during that window follows its
   failure mode.
 - **Dispatch identity does not imply activation authority.** A saved dispatch
-  handle carries an exact lane ticket but runs only while that lane is entered
-  on its owner thread. `UiRuntime::enter` establishes this scope for mounted
-  consumers; standalone composition uses `InteractionLane::enter`. Nested
-  activation restores the previous ticket on return or unwind. An inactive,
-  foreign, wrong-thread or closed lane is rejected before invoking its targets,
-  rather than borrowing another runtime's active lane. `lane_capability_matrix`
-  pins those authority boundaries and stale capabilities after owner recreation.
+  handle holds its lane weakly, so it is `!Send` and stays on the owner thread,
+  and it runs only while that lane is entered. `UiRuntime::enter` establishes
+  this scope for mounted consumers; standalone composition uses
+  `InteractionLane::enter`. Nested activation restores the previous lane on
+  return or unwind. An inactive, foreign or closed lane is rejected before
+  invoking its targets, rather than borrowing another runtime's active lane.
+  `lane_capability_matrix` pins those authority boundaries and stale
+  capabilities after owner recreation.
 
 - **Diagnostics participate in the subsystem's ownership boundary.** Router
   mutations and ignored sampling windows release their borrow before
@@ -765,12 +766,12 @@ pointer-down callback claims nothing.
 
 A `PressProbe` asks a hit entry's handler with a Down built and localised as
 dispatch localises one, delivering nothing and keeping no copy of any answer:
-the lane holds only the handler it already holds. It answers on the lane's
-owner thread while the lane lives, without the UI runtime's scope a
-registration needs, since the question arrives between owner turns; off that
-thread, or once the lane is gone, it refuses with `WrongThread` or `OwnerGone`,
-which its callers treat as "do not begin". The handler's answer may run user
-code (admission predicates) and runs with no lane borrow held.
+the lane holds only the handler it already holds. The probe holds its lane
+weakly, so it stays on the lane's owner thread; it answers while the lane
+lives, without the UI runtime's scope a registration needs, since the question
+arrives between owner turns, and once the lane is gone it refuses with
+`OwnerGone`, which its callers treat as "do not begin". The handler's answer
+may run user code (admission predicates) and runs with no lane borrow held.
 
 `RenderListener::claims_presses` answers a different question, a title bar's:
 whether a press must reach the application instead of moving the window, which

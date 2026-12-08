@@ -1,7 +1,10 @@
 //! Owner-local interaction callback storage for ADR-0027.
 //!
-//! Executable interaction handlers remain behind owner-thread `Rc` cells; only
-//! opaque identity tickets are `Send + Sync`. Production pointer dispatch
+//! Executable interaction handlers remain behind owner-thread `Rc` cells, and a
+//! capability that resolves its lane (a dispatch handle, a press probe) holds it
+//! by `Weak`, so it is `!Send + !Sync` and cannot leave the owner thread (ADR-0323
+//! §1). Only the opaque target and route identities are `Send + Sync`; they keep
+//! nothing alive and resolve only through their lane. Production pointer dispatch
 //! resolves hit-test `PointerTarget`s through this lane, invokes the retained
 //! owner-local cells synchronously, and releases cached routes at the end of the
 //! pointer sequence.
@@ -14,7 +17,6 @@ use std::cell::{Cell, RefCell};
 use std::fmt;
 use std::num::NonZeroU64;
 use std::rc::{Rc, Weak};
-use std::thread::{self, ThreadId};
 
 use flui_foundation::geometry::Matrix4;
 use flui_foundation::geometry::{Offset, Rect, Size};
@@ -38,10 +40,26 @@ struct TargetId(NonZeroU64);
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 struct RouteId(NonZeroU64);
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct LaneTicket {
-    lane_id: LaneId,
-    owner: ThreadId,
+/// A lane as an owner-thread holder names it: its identity, which a target's
+/// lane id is compared with, and a weak reference that resolves while the lane
+/// lives. The `Weak` keeps every holder on the lane's thread.
+#[derive(Clone)]
+struct LaneRef {
+    id: LaneId,
+    lane: Weak<LocalLaneInner>,
+}
+
+impl LaneRef {
+    /// The lane, or [`OwnerGone`](InteractionDispatchError::OwnerGone) once it
+    /// is dropped or its drop has begun: the lane's destructor closes its owner
+    /// latch before any capture's `Drop` runs, so a capture that reenters finds
+    /// the lane gone.
+    fn upgrade(&self) -> Result<Rc<LocalLaneInner>, InteractionDispatchError> {
+        self.lane
+            .upgrade()
+            .filter(|lane| !lane.owner.is_closed())
+            .ok_or(InteractionDispatchError::OwnerGone)
+    }
 }
 
 /// Why an owner-local interaction operation could not complete.
@@ -52,9 +70,6 @@ pub enum InteractionDispatchError {
     /// A private monotonic identity source has no unused values remaining.
     #[error("interaction identity space is exhausted")]
     IdentifierExhausted,
-    /// The capability was used away from its owner thread.
-    #[error("interaction capability used from the wrong thread")]
-    WrongThread,
     /// No interaction UI runtime is active on the owner thread.
     #[error("no interaction ui_runtime is active")]
     InactiveRuntime,
@@ -963,7 +978,7 @@ type ScrollAxisDeclaration = (flui_foundation::geometry::Axis, Rc<dyn Fn() -> bo
 struct LocalLaneInner {
     owner: std::sync::Arc<DispatchOwner>,
     target_owners: RefCell<FxHashMap<TargetId, std::sync::Arc<DispatchOwner>>>,
-    ticket: LaneTicket,
+    id: LaneId,
     target_ids: MonotonicIdSource,
     route_ids: MonotonicIdSource,
     targets: RefCell<FxHashMap<TargetId, Rc<HandlerCell>>>,
@@ -993,8 +1008,6 @@ impl LocalLaneInner {
 }
 
 thread_local! {
-    static LOCAL_LANES: RefCell<FxHashMap<LaneId, Weak<LocalLaneInner>>> =
-        RefCell::new(FxHashMap::default());
     #[cfg_attr(
         target_os = "android",
         allow(
@@ -1002,7 +1015,7 @@ thread_local! {
             reason = "Android's OS-TLS `thread_local!` expansion can erase this explicit const initializer"
         )
     )]
-    static ACTIVE_LANES: RefCell<Vec<LaneTicket>> = const { RefCell::new(Vec::new()) };
+    static ACTIVE_LANES: RefCell<Vec<LaneRef>> = const { RefCell::new(Vec::new()) };
 }
 
 /// Owner-affine storage for local interaction handlers and resolved routes.
@@ -1026,10 +1039,7 @@ impl InteractionLane {
         let inner = Rc::new(LocalLaneInner {
             owner: std::sync::Arc::new(DispatchOwner::default()),
             target_owners: RefCell::new(FxHashMap::default()),
-            ticket: LaneTicket {
-                lane_id,
-                owner: thread::current().id(),
-            },
+            id: lane_id,
             target_ids: MonotonicIdSource::new(),
             route_ids: MonotonicIdSource::new(),
             targets: RefCell::new(FxHashMap::default()),
@@ -1044,17 +1054,22 @@ impl InteractionLane {
             scroll_target_axes: RefCell::new(FxHashMap::default()),
             routes: RefCell::new(FxHashMap::default()),
         });
-        LOCAL_LANES.with(|registry| {
-            registry.borrow_mut().insert(lane_id, Rc::downgrade(&inner));
-        });
         Ok(Self { inner })
     }
 
-    /// Mint the Send-safe, least-privilege capability for this lane.
+    fn lane_ref(&self) -> LaneRef {
+        LaneRef {
+            id: self.inner.id,
+            lane: Rc::downgrade(&self.inner),
+        }
+    }
+
+    /// Mint the least-privilege capability for this lane. It holds the lane
+    /// weakly, so it stays on the lane's owner thread.
     #[must_use]
     pub fn dispatch_handle(&self) -> InteractionDispatchHandle {
         InteractionDispatchHandle {
-            ticket: self.inner.ticket,
+            lane: self.lane_ref(),
             owner: OwnerLatch {
                 lane: std::sync::Arc::clone(&self.inner.owner),
                 presentation: None,
@@ -1064,9 +1079,9 @@ impl InteractionLane {
 
     /// Activate this lane for the dynamic extent of `callback`.
     pub fn enter<R>(&self, callback: impl FnOnce() -> R) -> R {
-        ACTIVE_LANES.with(|active| active.borrow_mut().push(self.inner.ticket));
+        ACTIVE_LANES.with(|active| active.borrow_mut().push(self.lane_ref()));
         let _activation = LaneActivation {
-            ticket: self.inner.ticket,
+            lane_id: self.inner.id,
             _lane: self,
         };
         callback()
@@ -1156,11 +1171,6 @@ impl Drop for InteractionLane {
             .owner
             .closed
             .store(true, std::sync::atomic::Ordering::Release);
-        let removed_registry_entry = LOCAL_LANES
-            .try_with(|registry| registry.borrow_mut().remove(&self.inner.ticket.lane_id))
-            .ok()
-            .flatten();
-        drop(removed_registry_entry);
 
         let routes = self.inner.routes.take();
         let targets = self.inner.targets.take();
@@ -1172,7 +1182,8 @@ impl Drop for InteractionLane {
         let shader_mask_targets = self.inner.shader_mask_targets.take();
         let payload_targets = self.inner.payload_targets.take();
 
-        // Registry removal and every storage withdrawal precede user Drop.
+        // The closed latch, which ends every weak resolution of this lane, and
+        // every storage withdrawal precede user Drop.
         // One boundary carries the first failure across all storage families;
         // catch_unwind alone would lose it before retiring the next family.
         for route in ordered_lane_values(routes) {
@@ -1220,7 +1231,7 @@ fn ordered_lane_values<K: Ord + Copy, V>(values: FxHashMap<K, V>) -> impl Iterat
 }
 
 struct LaneActivation<'lane> {
-    ticket: LaneTicket,
+    lane_id: LaneId,
     _lane: &'lane InteractionLane,
 }
 
@@ -1228,21 +1239,23 @@ impl Drop for LaneActivation<'_> {
     fn drop(&mut self) {
         let _ = ACTIVE_LANES.try_with(|active| {
             let popped = active.borrow_mut().pop();
-            if popped != Some(self.ticket) {
+            if popped.map(|entry| entry.id) != Some(self.lane_id) {
                 tracing::error!("interaction lane activation stack was not LIFO");
             }
         });
     }
 }
 
-/// Send-safe ticket for owner-local interaction registration and route access.
+/// Owner-thread capability for interaction registration and route access.
 ///
-/// It carries identity and terminal lane/presentation authority. Calls succeed while its lane is the
-/// active top scope on the owner thread.
+/// It holds its lane weakly, with the lane's identity and terminal
+/// lane/presentation authority; the `Weak` makes it `!Send + !Sync`, so it
+/// never leaves the owner thread. Calls succeed while its lane is the active
+/// top scope.
 #[doc(hidden)]
 #[derive(Clone)]
 pub struct InteractionDispatchHandle {
-    ticket: LaneTicket,
+    lane: LaneRef,
     owner: OwnerLatch,
 }
 
@@ -1254,13 +1267,13 @@ pub struct InteractionDispatchHandle {
 /// set the question its dispatch gates `add_pointer` by, so the probe keeps no
 /// copy of any target's answer.
 ///
-/// A probe holds only the lane's identity. It answers on the lane's owner
-/// thread while the lane lives, inside or outside the UI runtime's scope, since
-/// a platform's question arrives between owner turns; anywhere else it refuses
-/// with a typed error, which a caller treats as "do not begin".
-#[derive(Clone, Copy)]
+/// A probe holds its lane weakly, so it stays on the lane's owner thread. It
+/// answers while the lane lives, inside or outside the UI runtime's scope,
+/// since a platform's question arrives between owner turns; once the lane is
+/// gone it refuses with a typed error, which a caller treats as "do not begin".
+#[derive(Clone)]
 pub struct PressProbe {
-    ticket: LaneTicket,
+    lane: LaneRef,
 }
 
 impl std::fmt::Debug for PressProbe {
@@ -1280,27 +1293,16 @@ impl PressProbe {
     ///
     /// # Errors
     ///
-    /// [`WrongThread`](InteractionDispatchError::WrongThread) off the lane's
-    /// owner thread, and [`OwnerGone`](InteractionDispatchError::OwnerGone)
-    /// once the lane is gone: no answer, which a caller treats as "do not
-    /// begin", never as "nothing takes it".
+    /// [`OwnerGone`](InteractionDispatchError::OwnerGone) once the lane is
+    /// gone: no answer, which a caller treats as "do not begin", never as
+    /// "nothing takes it".
     pub fn claims_press(
         &self,
         target: PointerTarget,
         dispatch: PointerDispatch<'_>,
     ) -> Result<bool, InteractionDispatchError> {
-        if thread::current().id() != self.ticket.owner {
-            return Err(InteractionDispatchError::WrongThread);
-        }
-        let lane = LOCAL_LANES
-            .with(|registry| {
-                registry
-                    .borrow()
-                    .get(&self.ticket.lane_id)
-                    .and_then(Weak::upgrade)
-            })
-            .ok_or(InteractionDispatchError::OwnerGone)?;
-        if target.lane_id != self.ticket.lane_id {
+        let lane = self.lane.upgrade()?;
+        if target.lane_id != self.lane.id {
             return Ok(false);
         }
         let handler = lane
@@ -1333,9 +1335,6 @@ impl PressProbe {
             PointerButton, PointerButtons, PointerId, PointerPosition, PointerPress, PointerRole,
             PointerSample, PointerSource,
         };
-        if thread::current().id() != self.ticket.owner {
-            return Err(InteractionDispatchError::WrongThread);
-        }
         let Some(target) = entry.pointer_target else {
             return Ok(false);
         };
@@ -1529,7 +1528,7 @@ impl Drop for DispatchCustody {
 impl InteractionDispatchHandle {
     pub(crate) fn scoped_owner(&self) -> Self {
         Self {
-            ticket: self.ticket,
+            lane: self.lane.clone(),
             owner: OwnerLatch {
                 lane: std::sync::Arc::clone(&self.owner.lane),
                 presentation: Some(std::sync::Arc::new(DispatchOwner::default())),
@@ -1581,15 +1580,7 @@ impl InteractionDispatchHandle {
     /// Withdraw this owner's authority on the owner thread, keeping custody
     /// of its captures for a later [`DispatchCustody::retire`].
     pub(crate) fn withdraw_owner(&self, mode: crate::close::CloseMode) -> Option<DispatchCustody> {
-        let lane = LOCAL_LANES
-            .try_with(|lanes| {
-                lanes
-                    .borrow()
-                    .get(&self.ticket.lane_id)
-                    .and_then(Weak::upgrade)
-            })
-            .ok()
-            .flatten();
+        let lane = self.lane.upgrade().ok();
         self.withdraw_owner_inner(lane.as_deref(), mode)
     }
 
@@ -1600,7 +1591,7 @@ impl InteractionDispatchHandle {
         mode: crate::close::CloseMode,
     ) -> Option<DispatchCustody> {
         assert!(
-            self.ticket == lane.inner.ticket,
+            self.lane.id == lane.inner.id,
             "BUG: terminal dispatch owner belongs to another ui_runtime"
         );
         self.withdraw_owner_inner(Some(&lane.inner), mode)
@@ -1661,35 +1652,24 @@ impl InteractionDispatchHandle {
         if self.owner.is_closed() {
             return Err(InteractionDispatchError::OwnerGone);
         }
-        if thread::current().id() != self.ticket.owner {
-            return Err(InteractionDispatchError::WrongThread);
-        }
+        let lane = self.lane.upgrade()?;
 
-        let lane = LOCAL_LANES.with(|registry| {
-            registry
-                .borrow()
-                .get(&self.ticket.lane_id)
-                .and_then(Weak::upgrade)
-        });
-        let lane = lane.ok_or(InteractionDispatchError::OwnerGone)?;
-
-        let active = ACTIVE_LANES.with(|active| active.borrow().last().copied());
+        let active = ACTIVE_LANES.with(|active| active.borrow().last().map(|entry| entry.id));
         match active {
             None => Err(InteractionDispatchError::InactiveRuntime),
-            Some(ticket) if ticket != self.ticket => Err(InteractionDispatchError::WrongRuntime),
+            Some(id) if id != self.lane.id => Err(InteractionDispatchError::WrongRuntime),
             Some(_) => Ok(lane),
         }
     }
 
     /// Confirm this handle may act on the currently active ui_runtime.
     ///
-    /// The whole of the UI runtime contract in one call — right thread, a UI runtime
-    /// active, that UI runtime is this one, and its lane is still alive — for
+    /// The whole of the UI runtime contract in one call (a UI runtime active,
+    /// that UI runtime is this one, and its lane is still alive), for
     /// capabilities minted from this handle that do their own work.
     ///
     /// # Errors
     ///
-    /// [`WrongThread`](InteractionDispatchError::WrongThread),
     /// [`InactiveRuntime`](InteractionDispatchError::InactiveRuntime),
     /// [`WrongRuntime`](InteractionDispatchError::WrongRuntime), or
     /// [`OwnerGone`](InteractionDispatchError::OwnerGone).
@@ -1698,7 +1678,7 @@ impl InteractionDispatchHandle {
     }
 
     fn validate_lane(&self, lane_id: LaneId) -> Result<(), InteractionDispatchError> {
-        if lane_id == self.ticket.lane_id {
+        if lane_id == self.lane.id {
             Ok(())
         } else {
             Err(InteractionDispatchError::WrongRuntime)
@@ -1752,7 +1732,7 @@ impl InteractionDispatchHandle {
             .borrow_mut()
             .insert(target_id, Rc::new(HandlerCell::new(Rc::new(handler))));
         Ok(PointerTarget {
-            lane_id: self.ticket.lane_id,
+            lane_id: self.lane.id,
             target_id,
         })
     }
@@ -1823,7 +1803,7 @@ impl InteractionDispatchHandle {
     #[must_use]
     pub fn press_probe(&self) -> PressProbe {
         PressProbe {
-            ticket: self.ticket,
+            lane: self.lane.clone(),
         }
     }
 
@@ -1873,7 +1853,7 @@ impl InteractionDispatchHandle {
             .borrow_mut()
             .insert(target_id, Rc::new(MouseRegionCell::new(callbacks)));
         Ok(MouseRegionTarget {
-            lane_id: self.ticket.lane_id,
+            lane_id: self.lane.id,
             target_id,
         })
     }
@@ -2001,7 +1981,7 @@ impl InteractionDispatchHandle {
             .borrow_mut()
             .insert(target_id, Rc::new(ScrollCell::new(Rc::new(handler))));
         Ok(ScrollTarget {
-            lane_id: self.ticket.lane_id,
+            lane_id: self.lane.id,
             target_id,
         })
     }
@@ -2145,7 +2125,7 @@ impl InteractionDispatchHandle {
             .borrow_mut()
             .insert(target_id, Rc::new(PanZoomCell::new(Rc::new(handler))));
         Ok(PanZoomTarget {
-            lane_id: self.ticket.lane_id,
+            lane_id: self.lane.id,
             target_id,
         })
     }
@@ -2257,7 +2237,7 @@ impl InteractionDispatchHandle {
             .borrow_mut()
             .insert(target_id, Rc::new(SmartZoomCell::new(Rc::new(handler))));
         Ok(SmartZoomTarget {
-            lane_id: self.ticket.lane_id,
+            lane_id: self.lane.id,
             target_id,
         })
     }
@@ -2350,7 +2330,7 @@ impl InteractionDispatchHandle {
             .borrow_mut()
             .insert(target_id, Rc::new(PathClipCell::new(Rc::new(clipper))));
         Ok(PathClipTarget {
-            lane_id: self.ticket.lane_id,
+            lane_id: self.lane.id,
             target_id,
         })
     }
@@ -2427,7 +2407,7 @@ impl InteractionDispatchHandle {
             .borrow_mut()
             .insert(target_id, Rc::new(ShaderMaskCell::new(Rc::new(factory))));
         Ok(ShaderMaskTarget {
-            lane_id: self.ticket.lane_id,
+            lane_id: self.lane.id,
             target_id,
         })
     }
@@ -2507,7 +2487,7 @@ impl InteractionDispatchHandle {
         self.stamp(&lane, target_id);
         lane.payload_targets.borrow_mut().insert(target_id, payload);
         Ok(LocalPayloadTarget {
-            lane_id: self.ticket.lane_id,
+            lane_id: self.lane.id,
             target_id,
         })
     }
@@ -2628,7 +2608,7 @@ impl InteractionDispatchHandle {
             .insert(route_id, Rc::new(ResolvedHitRoute { entries }));
         Ok(RouteResolution {
             token: ResolvedRouteToken {
-                lane_id: self.ticket.lane_id,
+                lane_id: self.lane.id,
                 route_id,
             },
             misses,
@@ -2953,18 +2933,11 @@ impl fmt::Debug for InteractionDispatchHandle {
 /// active on the current thread.
 pub(crate) fn active_dispatch_handle() -> Result<InteractionDispatchHandle, InteractionDispatchError>
 {
-    let ticket = ACTIVE_LANES.with(|active| active.borrow().last().copied());
-    let ticket = ticket.ok_or(InteractionDispatchError::InactiveRuntime)?;
-    let lane = LOCAL_LANES
-        .with(|registry| {
-            registry
-                .borrow()
-                .get(&ticket.lane_id)
-                .and_then(Weak::upgrade)
-        })
-        .ok_or(InteractionDispatchError::OwnerGone)?;
+    let active = ACTIVE_LANES.with(|active| active.borrow().last().cloned());
+    let active = active.ok_or(InteractionDispatchError::InactiveRuntime)?;
+    let lane = active.upgrade()?;
     Ok(InteractionDispatchHandle {
-        ticket,
+        lane: active,
         owner: OwnerLatch {
             lane: std::sync::Arc::clone(&lane.owner),
             presentation: None,

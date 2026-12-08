@@ -7,8 +7,8 @@ use flui_painting::styling::Color;
 use super::{DamageMode, LayerDiffer};
 use crate::{
     BackdropFilterLayer, ClipRectLayer, ContentToken, DamageRect, DamageRegion, FollowerLayer,
-    FullReason, Layer, LayerId, LayerLink, LayerNode, LayerTree, LeaderLayer, OffsetLayer,
-    OpacityLayer, PictureLayer, ResyncReason, TransformLayer,
+    FullReason, Layer, LayerId, LayerLink, LayerNode, LeaderLayer, OffsetLayer, OpacityLayer,
+    PictureLayer, ResyncReason, StampedTree, TransformLayer,
 };
 
 const SURFACE: (u32, u32) = (400, 400);
@@ -33,7 +33,7 @@ fn full_fill() -> Layer {
 /// A frame under construction: a stamped root, scaled by `dpr` as the paint
 /// pass's root transform is, holding one small background picture.
 struct Frame {
-    tree: LayerTree,
+    tree: StampedTree,
 }
 
 impl Frame {
@@ -42,7 +42,7 @@ impl Frame {
             dpr, dpr, 1.0,
         ))))
         .with_boundary(id(ROOT), root_token.clone());
-        let mut tree = LayerTree::new(root);
+        let mut tree = StampedTree::new(root);
         let root_id = tree.root();
         tree.push_child(root_id, picture(Rect::from_xywh(0.0, 0.0, 10.0, 10.0)));
         Self { tree }
@@ -76,7 +76,7 @@ impl Frame {
         self.tree.push_child(parent, layer.into())
     }
 
-    fn scene(self) -> LayerTree {
+    fn scene(self) -> StampedTree {
         self.tree
     }
 }
@@ -99,7 +99,7 @@ fn covering(l: f64, t: f64, r: f64, b: f64) -> (u32, u32, u32, u32) {
     (rect.left(), rect.top(), rect.right(), rect.bottom())
 }
 
-fn one_boundary(root: &ContentToken, token: &ContentToken, at: Offset<f64>) -> LayerTree {
+fn one_boundary(root: &ContentToken, token: &ContentToken, at: Offset<f64>) -> StampedTree {
     let mut frame = Frame::new(1.0, root);
     let parent = frame.root();
     frame.boundary(parent, 2, token, at, Size::new(20.0, 20.0));
@@ -299,7 +299,7 @@ fn unbounded_picture_takes_the_clip() {
 #[test]
 fn unstamped_root_is_full() {
     let scene = || {
-        let mut tree = LayerTree::new(Layer::from(OffsetLayer::zero()));
+        let mut tree = StampedTree::new(Layer::from(OffsetLayer::zero()));
         let root = tree.root();
         tree.push_child(root, picture(Rect::from_xywh(0.0, 0.0, 10.0, 10.0)));
         tree
@@ -320,7 +320,7 @@ fn unstamped_root_is_full() {
 fn root_id_change_is_full() {
     let token = ContentToken::mint();
     let scene = |root_id: u64| {
-        LayerTree::new(
+        StampedTree::new(
             LayerNode::new(Layer::from(OffsetLayer::zero()))
                 .with_boundary(id(root_id), token.clone()),
         )
@@ -739,7 +739,7 @@ fn a_leader_move_damages_its_follower() {
     assert_eq!(partial(region), covering(100.0, 100.0, 230.0, 130.0));
 }
 
-fn backdrop_scene(tokens: &[ContentToken; 2], changed_at: Offset<f64>) -> LayerTree {
+fn backdrop_scene(tokens: &[ContentToken; 2], changed_at: Offset<f64>) -> StampedTree {
     filtered_backdrop_scene(tokens, changed_at, ImageFilter::blur(2.0))
 }
 
@@ -747,7 +747,7 @@ fn filtered_backdrop_scene(
     tokens: &[ContentToken; 2],
     changed_at: Offset<f64>,
     filter: ImageFilter,
-) -> LayerTree {
+) -> StampedTree {
     let mut frame = Frame::new(1.0, &tokens[0]);
     let parent = frame.root();
     frame.boundary(parent, 2, &tokens[1], changed_at, Size::new(20.0, 20.0));

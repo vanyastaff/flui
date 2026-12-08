@@ -532,7 +532,7 @@ impl<B: RasterBackend> RasterExecutor<B> {
             let mut state = inbox.lock();
             state.phase = SlotPhase::Refused;
             let extra = state.hold_failure(failure);
-            let frame = state.frame.take();
+            let frame = state.frame.take().map(|(frame, _queued_at)| frame);
             if let Some(frame) = frame.as_ref() {
                 state.settle(frame, FrameStatus::Failed, None);
             }
@@ -842,7 +842,7 @@ impl<B: RasterBackend> RasterExecutor<B> {
             let mut state = inbox.lock();
             state.phase = SlotPhase::Detached;
             state.in_flight = 0;
-            state.frame.take()
+            state.frame.take().map(|(frame, _queued_at)| frame)
         };
         retire(frame, None, first);
     }
@@ -965,13 +965,13 @@ impl<B: RasterBackend> RasterExecutor<B> {
         // deadline, then returned) no further backend call of this service
         // runs: the owner gave its windows up (ADR-0305 §9).
         let died = || shared.health() == ExecutorHealth::Died;
-        let (size, generation, visibility, color, latency, frame) = {
+        let (size, generation, visibility, color, latency, frame, queued_at) = {
             let mut state = slot.inbox.lock();
             // A full ring holds the next frame where it is.
-            let frame = if state.settlements.len() < slot.inbox.depth {
-                state.frame.take()
+            let (frame, queued_at) = if state.settlements.len() < slot.inbox.depth {
+                state.frame.take().unzip()
             } else {
-                None
+                (None, None)
             };
             (
                 pending_size(state.surface.size),
@@ -980,8 +980,12 @@ impl<B: RasterBackend> RasterExecutor<B> {
                 state.color.take(),
                 state.latency.take(),
                 frame,
+                queued_at,
             )
         };
+        let inbox_wait_us = queued_at.map_or(0, |at| {
+            u64::try_from(at.elapsed().as_micros()).unwrap_or(u64::MAX)
+        });
         if let Some(visibility) = visibility {
             if !slot.visibility.is_shown() && visibility.is_shown() {
                 slot.owe_full(RESET);
@@ -1116,7 +1120,7 @@ impl<B: RasterBackend> RasterExecutor<B> {
         let (verdict, render_failure, surface_loss, render_report, counters) = if died() {
             (FrameStatus::Failed, None, SurfaceLoss::Kept, None, None)
         } else {
-            render(backend, slot, &frame)
+            render(backend, slot, &frame, inbox_wait_us)
         };
         // A render that panicked dropped the painter every slot shares (ADR-0305 §7): counted
         // before the settlement is written, so an owner that drains it reads the count too.
@@ -1239,6 +1243,7 @@ fn render<B: RasterBackend>(
     backend: &mut B,
     slot: &mut ExecutorSlot,
     frame: &SceneSnapshot,
+    inbox_wait_us: u64,
 ) -> (
     FrameStatus,
     Option<SlotFailure>,
@@ -1269,13 +1274,18 @@ fn render<B: RasterBackend>(
     let damage = slot.full_redraw.map_or(frame.damage, DamageRegion::Full);
     let mut caught = FirstPanic::new();
     let rendered = caught.contain(|| {
+        let render_start = web_time::Instant::now();
         let outcome = backend.render(slot.id, frame.stamp, &frame.scene, damage)?;
-        let counters = matches!(
-            outcome,
-            PresentOutcome::Presented | PresentOutcome::NoDamage
-        )
-        .then(|| backend.take_last_counters(slot.id))
-        .flatten();
+        let raster_cpu_us = u64::try_from(render_start.elapsed().as_micros()).unwrap_or(u64::MAX);
+        let counters = outcome
+            .delivers_counters()
+            .then(|| backend.take_last_counters(slot.id))
+            .flatten()
+            .map(|mut counters| {
+                counters.inbox_wait_us = inbox_wait_us;
+                counters.raster_cpu_us = raster_cpu_us;
+                counters
+            });
         Ok::<_, Error>((outcome, counters))
     });
     let Some(rendered) = rendered else {
@@ -1475,7 +1485,7 @@ fn close(inbox: &SlotInbox, first: &mut FirstPanic) -> usize {
     let frame = {
         let mut state = inbox.lock();
         state.phase = SlotPhase::Detached;
-        let frame = state.frame.take();
+        let frame = state.frame.take().map(|(frame, _queued_at)| frame);
         if let Some(frame) = frame.as_ref() {
             state.settle(frame, FrameStatus::Failed, None);
         }

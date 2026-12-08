@@ -162,8 +162,6 @@ impl SliverConstraints {
     /// prevents cache misses due to floating-point rounding errors.
     ///
     /// Infinite values are preserved unchanged.
-    ///
-    // TODO: a real normalize() (min≥0, max≥min) can live here if a caller needs it
     #[inline]
     #[must_use]
     pub fn round_for_cache(&self) -> Self {

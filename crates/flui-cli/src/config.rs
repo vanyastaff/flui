@@ -24,6 +24,17 @@
 //! keystore = "keys/upload.jks"
 //! alias = "upload"
 //!
+//! # Optional: who publishes the MSIX package (`flui build windows --msix`),
+//! # the subject of the certificate that signs it; without it the package is
+//! # an unsigned test package. The key is a `.pfx` file, its password from
+//! # FLUI_WINDOWS_CERTIFICATE_PASSWORD, or `thumbprint`, a certificate in the
+//! # user's store; `timestamp_url` keeps the signature valid past the
+//! # certificate's expiry.
+//! [signing.windows]
+//! publisher = "CN=Example Corp, O=Example Corp, C=US"
+//! certificate = "keys/example.pfx"
+//! timestamp_url = "http://timestamp.digicert.com"
+//!
 //! # Optional: the path a web build is served from, its page's `<base href>`.
 //! [web]
 //! base_href = "/apps/demo/"
@@ -40,6 +51,7 @@ use crate::app_id::AppId;
 use crate::build::android_signing::AndroidReleaseKey;
 use crate::build::app_floor::{AppFloors, PlatformsConfig};
 use crate::build::app_version::{AppVersion, BuildNumber};
+use crate::build::msix::WindowsSigning;
 use crate::build::web_page::{BaseHref, ThemeColor, WebPage};
 use crate::error::{CliError, CliResult, ResultExt};
 use crate::types::{DisplayName, ProjectName};
@@ -94,11 +106,15 @@ pub(crate) struct SigningConfig {
     /// `[signing.android]`: the release key of the APK.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) android: Option<AndroidReleaseKey>,
+    /// `[signing.windows]`: the MSIX package's publisher and the certificate
+    /// that signs it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) windows: Option<WindowsSigning>,
 }
 
 impl SigningConfig {
     fn is_empty(&self) -> bool {
-        self.android.is_none()
+        self.android.is_none() && self.windows.is_none()
     }
 }
 
@@ -285,6 +301,23 @@ pub(crate) fn nearest_project(root: &Path) -> CliResult<Option<Project>> {
     }))
 }
 
+/// The project whose `flui.toml` is in `root` itself, the file a build in
+/// `root` brings its cargo configuration in line with; `None` when `root`
+/// holds none, whatever a directory above it holds.
+///
+/// # Errors
+/// When `flui.toml` cannot be read or parsed.
+pub(crate) fn project_at(root: &Path) -> CliResult<Option<Project>> {
+    let path = root.join("flui.toml");
+    if !path.is_file() {
+        return Ok(None);
+    }
+    Ok(Some(Project {
+        config: FluiConfig::load_from(&path)?,
+        dir: root.to_path_buf(),
+    }))
+}
+
 /// Why a `flui.toml` with the `[hot_reload]` section of a host/worker project is refused, and
 /// what replaces it: the worker path is gone (ADR-0394 §7), and an application's own library
 /// reloads as images.
@@ -294,6 +327,30 @@ const WORKER_RELOAD_REMOVED: &str = "`[hot_reload]` belongs to the removed host/
      `hot_reload_worker!`, put `#[flui::main]` on a `run` function in that crate's `src/lib.rs` \
      and call it from `src/main.rs`, as `flui create` writes. `flui run` then reloads the library \
      as images (docs/hot-reload.md)";
+
+/// Whether the `flui.toml` at `path` names Windows (in any case) in
+/// `[build] target_platforms`, read from its TOML alone, so a file whose
+/// other tables do not load still answers.
+///
+/// # Errors
+///
+/// When the file cannot be read or is not TOML.
+pub(crate) fn targets_windows(path: &Path) -> CliResult<bool> {
+    let table = read_bounded(path)?
+        .parse::<toml::Table>()
+        .with_context(|| format!("failed to parse {}", path.display()))?;
+    Ok(table
+        .get("build")
+        .and_then(|build| build.get("target_platforms"))
+        .and_then(toml::Value::as_array)
+        .is_some_and(|platforms| {
+            platforms.iter().any(|platform| {
+                platform
+                    .as_str()
+                    .is_some_and(|platform| platform.eq_ignore_ascii_case("windows"))
+            })
+        }))
+}
 
 /// Whether `content` declares the `[hot_reload]` section of a host/worker project.
 fn declares_worker_reload(content: &str) -> bool {
@@ -514,6 +571,33 @@ mod tests {
         }
     }
 
+    /// The project of a build is the `flui.toml` of the directory it runs
+    /// in, the one `sync_app_id_env` and the assets read: a member crate
+    /// under a project's directory has none of its own.
+    #[test]
+    fn a_build_reads_the_project_of_its_own_directory() {
+        let workspace = tempfile::tempdir().expect("a temporary directory");
+        let member = workspace.path().join("member");
+        std::fs::create_dir_all(&member).expect("the member");
+        std::fs::write(
+            workspace.path().join("flui.toml"),
+            "[app]\nname = \"a\"\nversion = \"0.1.0\"\nid = \"com.example.a\"\n",
+        )
+        .expect("a flui.toml");
+
+        assert!(project_at(&member).expect("nothing to read").is_none());
+        assert!(
+            nearest_project(&member)
+                .expect("the project above")
+                .is_some()
+        );
+        let project = project_at(workspace.path())
+            .expect("a flui.toml")
+            .expect("the project");
+        assert_eq!(project.dir, workspace.path());
+        assert_eq!(project.config.app.id.as_str(), "com.example.a");
+    }
+
     #[test]
     fn a_web_base_path_is_read_and_a_bad_one_refused() {
         let with = |web: &str| {
@@ -689,6 +773,7 @@ mod tests {
                 true,
             ),
             ("version = \"1.2.3\"\ndisplay_name = \"\"", false),
+            ("version = \"1.2.3\"\ndisplay_name = \"   \"", false),
             ("version = \"1.2.3\"\ndisplay_name = \"a\\u0001\"", false),
             ("version = \"1.2.3\"\ndisplay_name = \"a\\uFFFF\"", false),
             (too_long.as_str(), false),

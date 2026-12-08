@@ -143,9 +143,9 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     //   erode  (op ≈ 1): neutral = vec4(1) — min with 1 is opaque white.
     var acc: vec4<f32> = select(vec4<f32>(0.0), vec4<f32>(1.0), u.op > 0.5);
 
-    // `r` derives from the uniform buffer alone, so every invocation runs
-    // the same trip count and the sampling inside stays uniform.
-    // wgsl-uniformity: uniform
+    // The source has one mip level, so the samples below read it at explicit
+    // LOD 0 and take no derivative: the loop needs no uniformity argument, and
+    // `no_shader_evaluates_implicit_derivatives_inside_a_loop` keeps it so.
     for (var i: i32 = -r; i <= r; i++) {
         let sample_uv: vec2<f32> = in.uv + dir * f32(i) * texel_size;
 
@@ -164,10 +164,10 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
             sample_uv.x <= u.content_rect_uv.z &&
             sample_uv.y <= u.content_rect_uv.w;
 
-        // Sample the premultiplied source, or transparent black (decal) outside.
+        // Sample the premultiplied source at mip 0, or transparent black (decal) outside.
         let texel: vec4<f32> = select(
             vec4<f32>(0.0),
-            textureSample(src_texture, src_sampler, sample_uv),
+            textureSampleLevel(src_texture, src_sampler, sample_uv, 0.0),
             inside,
         );
 

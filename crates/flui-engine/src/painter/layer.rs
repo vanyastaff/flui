@@ -195,11 +195,11 @@ impl FramePainter {
     }
 
     /// Fail the frame for a layer filter that cannot be recorded.
-    pub(crate) fn reject_image_filter(&self, error: crate::record::command_ir::RecordError) {
+    pub(crate) fn reject_image_filter(&mut self, error: crate::record::command_ir::RecordError) {
         self.current_segment.budget.record_error(error);
     }
 
-    pub(crate) fn reject_image_filter_parameter(&self, error: crate::error::GeometryError) {
+    pub(crate) fn reject_image_filter_parameter(&mut self, error: crate::error::GeometryError) {
         self.current_segment
             .budget
             .record_error(crate::record::command_ir::RecordError::Geometry(error));
@@ -638,7 +638,7 @@ impl FramePainter {
     /// nothing.
     ///
     /// See mapping decision 19 in `ARCHITECTURE.md`.
-    pub(super) fn composite_region(&self, local_bounds: Option<Rect<f64>>) -> Rect<f64> {
+    pub(super) fn composite_region(&mut self, local_bounds: Option<Rect<f64>>) -> Rect<f64> {
         let clip = self.clip_bounds();
         let ctm = self.state.current_transform_matrix();
         match local_bounds {
@@ -654,7 +654,7 @@ impl FramePainter {
     /// Children record only their local suffix; inherited coverage is applied
     /// once to the finished group, after its effects.
     pub(super) fn composite_clip(
-        &self,
+        &mut self,
         local_bounds: Option<Rect<f64>>,
         _blend: flui_painting::paint::BlendMode,
         _content_was_clipped: bool,
@@ -674,7 +674,7 @@ impl FramePainter {
                             affine,
                             crate::record::clip_chain::ClipOp::Intersect,
                             true,
-                            &self.current_segment.budget,
+                            &mut self.current_segment.budget,
                         )
                     })
                 });
@@ -979,7 +979,7 @@ impl FramePainter {
                         .expect("BUG: identity is an admitted clip transform"),
                         crate::record::clip_chain::ClipOp::Intersect,
                         true,
-                        &self.current_segment.budget,
+                        &mut self.current_segment.budget,
                     )
                 });
             match result {

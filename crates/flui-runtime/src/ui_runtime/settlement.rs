@@ -62,8 +62,10 @@ pub(crate) struct PendingFrame {
 
 impl PendingFrame {
     /// The frame, given the stamp `epoch` the sink was handed it under.
-    pub(super) fn stamped(self, epoch: FrameEpoch) -> Self {
-        Self { epoch, ..self }
+    pub(super) fn stamped(mut self, epoch: FrameEpoch) -> Self {
+        self.epoch = epoch;
+        self.telemetry.epoch = epoch;
+        self
     }
 
     /// When the frame was handed to its sink.
@@ -87,6 +89,7 @@ impl PendingFrame {
 /// presentation's frame ids and input epochs.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct SubmittedTelemetry {
+    pub(super) epoch: FrameEpoch,
     pub(super) frame_time: Instant,
     pub(super) segment: Option<(Instant, Instant, FramePhaseDurations)>,
     pub(super) cut: FrameTelemetryCut,
@@ -144,6 +147,7 @@ impl UiRuntime {
             epoch: FrameEpoch::ZERO,
             submitted_at: producer.clock().now(),
             telemetry: SubmittedTelemetry {
+                epoch: FrameEpoch::ZERO,
                 frame_time,
                 segment: producer.take_last_segment_span(),
                 cut: producer.clock().telemetry_cut(),
@@ -265,6 +269,7 @@ impl UiRuntime {
             address,
             epoch,
             verdict,
+            counters,
         } = settlement;
         let stale = |why: &'static str| {
             tracing::trace!(
@@ -310,7 +315,7 @@ impl UiRuntime {
         for superseded in superseded {
             held.contain(|| Self::abandon_pending_frame(producer, superseded));
         }
-        let tail = self.settle_pending_frame(producer, frame, verdict, held);
+        let tail = self.settle_pending_frame(producer, frame, verdict, counters, held);
         // The settlement discharged the frame in flight, and no owner turn follows it: a wait
         // that reads settledness is answered here on a host that composes no half of its own,
         // behind the settlement's own tail and its failure.
@@ -382,6 +387,7 @@ impl UiRuntime {
         producer: &PresentationState,
         frame: PendingFrame,
         render_verdict: SubmitVerdict,
+        raster_counters: Option<flui_foundation::RasterCounters>,
         mut held: FirstPanic,
     ) -> VerdictTail {
         let PendingFrame {
@@ -489,11 +495,11 @@ impl UiRuntime {
                     // the others leave the queue to its deadline.
                     producer.haptics().frame_presented(haptics);
                     self.record_submit_telemetry(
-                        epoch,
                         telemetry,
                         producer,
                         submit_at,
                         PresentOutcome::Presented,
+                        raster_counters,
                         EpochDisposition::Drain,
                     );
                     tracing::trace!(
@@ -636,11 +642,11 @@ impl UiRuntime {
                     tail.retry_needed = true;
                     tail.retry_draw = RetryDraw::Repaint;
                     self.record_submit_telemetry(
-                        epoch,
                         telemetry,
                         producer,
                         submit_at,
                         PresentOutcome::Errored,
+                        raster_counters,
                         EpochDisposition::Retain,
                     );
                     tracing::debug!(
@@ -681,11 +687,11 @@ impl UiRuntime {
                     reported.contain(|| self.mark_needs_full_repaint_for(producer));
                     reported.contain(|| {
                         self.record_submit_telemetry(
-                            epoch,
                             telemetry,
                             producer,
                             submit_at,
                             PresentOutcome::Errored,
+                            raster_counters,
                             EpochDisposition::Retain,
                         );
                     });
@@ -738,11 +744,11 @@ impl UiRuntime {
                         });
                     held.contain(|| {
                         self.record_submit_telemetry(
-                            epoch,
                             telemetry,
                             producer,
                             submit_at,
                             PresentOutcome::Errored,
+                            raster_counters,
                             EpochDisposition::Drain,
                         );
                         // The sink already logged the backend-specific error at

@@ -149,7 +149,7 @@ pub const GROUPS: &[(&str, GroupKind)];
 |-------|------|----|-------|
 | `session` | subject | the client's connection to one target | `attach`, `capabilities`, `close` |
 | `app` | subject | the application: its process, its build, its launch configuration | `launch`, `reload`, `build`, `config` |
-| `window` | subject | one window | `list`, `placement`, `environment`, `snapshot`, `screenshot`, `rendered_screenshot`, `announcements` |
+| `window` | subject | one window | `list`, `placement`, `environment`, `snapshot`, `screenshot`, `rendered_screenshot`, `announcements`, `log` |
 | `element` | subject | one element, named by a target | `locate`, `actionability`, the gestures, `type_text`, `press_keys`, `perform_action` |
 | `input` | instrument | the input a client plays, what of it is held, and the journal of what a window was delivered | `inject`, `perform_actions`, `release_actions`, `journal` |
 | `events` | instrument | the connection's event streams | `subscribe`, `unsubscribe` |
@@ -168,7 +168,7 @@ record that lands its first row:
 |-------|-----|
 | `os`, `device` | the lane's rows: `os.snapshot`, `os.screenshot`, `os.perform_actions`, `os.compare_projection`; `device.list` and the device's lifecycle |
 | `emulation` | overrides of what the platform reports, `emulation.set_preferences` first |
-| `navigation`, `log`, `clipboard`, `storage`, `display`, `assets`, `permission`, `network` | a window's route stack; the app's log and failures; the device's clipboard, documents and displays |
+| `navigation`, `log`, `clipboard`, `storage`, `display`, `assets`, `permission`, `network` | a window's route stack; the app's own log; the device's clipboard, documents and displays |
 | `layout`, `pixels`, `baseline`, `trace`, `explore`, `report` | the driver spec's facilities |
 
 A contributor places a new method by these steps, taking the first that applies:
@@ -182,7 +182,8 @@ A contributor places a new method by these steps, taking the first that applies:
    that instrument holds or recorded: that instrument. A journal belongs to the instrument one
    of whose methods produces its entries (`input.inject` makes the entries `input.journal`
    reads), and to the subject where no method does (`window.announcements`: nothing speaks an
-   announcement but the app).
+   announcement but the app; `window.log`: nothing makes the failures a window contained but
+   the app).
 5. It works one of the facilities the table of reserved names lists: that group, which the
    record that lands the row adds to `GROUPS` with its kind.
 6. It is about the client's own connection: `session`.
@@ -494,6 +495,8 @@ vocabulary! {
         WindowSnapshotChanged => "window.snapshot_changed",
         /// An announcement joined the journal `window.announcements` reads.
         WindowAnnouncementAdded => "window.announcement_added",
+        /// An entry joined the journal `window.log` reads.
+        WindowLogEntryAdded => "window.log_entry_added",
         /// An entry joined the journal `input.journal` reads.
         InputEntryAdded => "input.entry_added",
         /// The subscriber's queue overflowed. Sent unasked.
@@ -538,7 +541,7 @@ Which events an app emits is as it was; the names do not change it:
 
 | Name | Today |
 |------|-------|
-| `window.frame`, `window.snapshot_changed`, `window.closed`, `input.entry_added` | emitted to a subscription that selects it |
+| `window.frame`, `window.snapshot_changed`, `window.closed`, `window.log_entry_added`, `input.entry_added` | emitted to a subscription that selects it |
 | `events.gap`, `recording.row`, `recording.native_line` | sent unasked; a filter that names one selects nothing (ADR-0288 §11) |
 | `window.opened`, `window.announcement_added` | named and accepted by a filter, emitted by nothing: a wait on one ends at its timeout. `window.opened` is the half of the old `window` event that no code sends (`crates/flui-runtime/src/ui_runtime/agent_events.rs:351` sends the close alone) |
 
@@ -704,7 +707,7 @@ impl Service {
   runs is not in `app.config`, which keeps what was configured: a motion override shows in
   `window.environment`'s `motion`, and the performance overlay's live state has no read yet.
 - **Text.** `title` and `name` are fields the trace writer already redacts by name
-  (`TEXT_FIELDS`, `crates/flui-driver/src/trace/redact.rs:21`); each new string field is put on
+  (`TEXT_FIELDS`, `crates/flui-driver/src/trace/redact.rs:23`); each new string field is put on
   one side by `every_text_field_of_the_wire_is_redacted_or_named_as_kept`.
 - **There is no `app.theme`.** A theme is a value a package publishes down a subtree, which the
   runtime cannot name and which differs by element. Its home is `inspect.inherited`, the
