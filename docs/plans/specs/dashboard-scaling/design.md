@@ -169,9 +169,9 @@ DS10 добавляет глагол: тестер меняет логическ
 - **Прокрутка содержимого, разложенного целиком: снята.** `scroll_wheel` раскладывает 140 и
   рисует 4 007 узлов на всех трёх размерах; растёт только hit-test.
 - **Цена монтирования строки: подтверждена.** Строка монтирует ровно 28 элементов
-  (`elements_mounted` 8 908 / 28 508 / 84 508) и держит 59 393 байта живой кучи против 22 КБ
-  у Iced (zgui около 79 КБ памяти процесса). Пункт «An order row of the dashboard keeps nearly
-  three times its share of the heap».
+  (`elements_mounted` 8 908 / 28 508 / 84 508) и держит 52 376 байт живой кучи против 22 КБ
+  у Iced (zgui около 79 КБ памяти процесса). Пункт «An order row of the dashboard keeps more than
+  twice its share of the heap».
 - **Не было в списке: окно растёт без роста счётчиков работы.** У `hover_nav` все счётчики
   работы равны на трёх размерах, а инструкции растут 2,85 / 3,49 / 5,66 млн; у всех восьми
   плоских окон на 3 000 строк куча просит на 3–51 выделение и на 2,4–47 МБ больше, чем на 300,
@@ -285,7 +285,7 @@ DS7 берёт инструкции.
 | `page_overview` | линейное по смыслу | 21,53 | `elements_mounted` 1 000, `elements_unmounted` 429 | как ожидалось |
 | `resize` | линейное по смыслу | 133,22 | `nodes_laid_out` 9 750, `paragraphs_shaped` 826 | как ожидалось; `reallocations` на 1 000 на 25 % ниже прямой |
 | `messages_resize` | линейное по смыслу | 1 582,3, по 300 и 1 000 | `nodes_laid_out` 12 857, `paragraphs_shaped` 3 066 | как ожидалось; инструкции на 3 000 не меряются, `reallocations` на 1 000 на 17 % ниже прямой |
-| `startup` | линейное по смыслу | 19,73 | `elements_mounted` 1 000, `live_bytes` 2,12 МБ | цель памяти не пройдена: «An order row of the dashboard keeps nearly three times its share of the heap» |
+| `startup` | линейное по смыслу | 19,73 | `elements_mounted` 1 000, `live_bytes` 2,12 МБ | цель памяти не пройдена: «An order row of the dashboard keeps more than twice its share of the heap» |
 | `idle` | плоское, ноль | 0,015 | `hit_test_nodes_visited` 36 | W5 не пройдена: «A frame that changes nothing hit-tests a resting pointer again» |
 
 Инструкции всех строк лежат на прямой через 300 и 3 000 с отклонением на 1 000 не больше 5 %,
