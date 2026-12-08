@@ -149,7 +149,7 @@ impl FocalFling {
                         0,
                         ScrollCause::SideEffect,
                         available,
-                        consume,
+                        |offer, _| consume(offer),
                         &mut failure,
                     );
                     failure.resume();
