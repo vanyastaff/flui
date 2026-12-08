@@ -47,7 +47,7 @@ use crate::owner::watch::Watch;
 pub(crate) trait WebHost: 'static {
     /// The displays, made once per loop: the loop holds them for the table's
     /// displays position and hands them to the window it opens.
-    fn displays() -> Arc<dyn HostDisplays>;
+    fn displays() -> Rc<dyn HostDisplays>;
 
     /// The system preference source, for the table's preference position,
     /// kept until the loop quits; it wakes the owner behind `signal` when what
@@ -535,7 +535,7 @@ pub(crate) trait HostDisplays {
 
     /// Keep the snapshot current from the browser's events, each of which
     /// wakes the owner behind `signal`, until the watch is dropped.
-    fn observe(self: Arc<Self>, signal: &Arc<OwnerSignal>) -> Watch;
+    fn observe(self: Rc<Self>, signal: &Arc<OwnerSignal>) -> Watch;
 
     /// Watch the device pixel ratio for a window's layout: `on_change` runs
     /// each time it changes while `active` holds, until the watch is dropped.
@@ -597,7 +597,7 @@ pub struct WebLoop {
     /// quits.
     preferences: RefCell<Option<Rc<dyn SystemPreferenceSource>>>,
     /// The screens, as the table made them; shared with the window.
-    pub(crate) displays: Arc<dyn HostDisplays>,
+    pub(crate) displays: Rc<dyn HostDisplays>,
     /// The browser listeners that keep `displays` current; present while the
     /// platform runs.
     display_observers: RefCell<Option<Watch>>,
@@ -776,7 +776,7 @@ impl WebLoop {
     fn start_raf_loop(&self) {
         let running = Rc::clone(&self.running);
         let window = Rc::clone(&self.window);
-        let displays = Arc::downgrade(&self.displays);
+        let displays = Rc::downgrade(&self.displays);
         let signal = Arc::downgrade(&self.signal);
         let frames = Arc::clone(&self.frames);
 
@@ -980,7 +980,7 @@ impl host::Loop for WebLoop {
         // Display events wake the owner through the same signal; they are
         // observed from here on so the first snapshot already follows them.
         *self.display_observers.borrow_mut() =
-            Some(Arc::clone(&self.displays).observe(&self.signal));
+            Some(Rc::clone(&self.displays).observe(&self.signal));
 
         // The page being hidden is the end of the session: the browser may
         // discard it without another event.

@@ -1224,7 +1224,8 @@ pub(crate) mod source {
         CapabilityAbsence, DisplayColor, DisplayDescription, DisplayId, DisplayKey,
         DisplaySnapshot, RefreshPeriod,
     };
-    use parking_lot::Mutex;
+    use std::cell::RefCell;
+    use std::rc::Rc;
     use wasm_bindgen::{JsCast, JsValue};
 
     use super::capability::{
@@ -1243,7 +1244,7 @@ pub(crate) mod source {
     pub struct WebDisplays {
         source: DisplaySource,
         pub(super) features: BrowserFeatures,
-        state: Mutex<State>,
+        state: RefCell<State>,
     }
 
     impl std::fmt::Debug for WebDisplays {
@@ -1300,11 +1301,11 @@ pub(crate) mod source {
         /// it.
         fn snapshot(&self) -> Result<DisplaySnapshot, PlatformError> {
             let snapshot = self.source.snapshot_with(|| {
-                let mut state = self.state.lock();
+                let mut state = self.state.borrow_mut();
                 self.sample(&mut state)
             });
             // Reported with the state let go: a subscriber is user code.
-            let refused = std::mem::take(&mut self.state.lock().refused);
+            let refused = std::mem::take(&mut self.state.borrow_mut().refused);
             for refused in refused {
                 refused.report();
             }
@@ -1314,12 +1315,12 @@ pub(crate) mod source {
         /// The id is a product of sampling: it follows the cached snapshot.
         fn current_display(&self) -> Option<DisplayId> {
             crate::owner::web::HostDisplays::snapshot(self).ok()?;
-            self.state.lock().current
+            self.state.borrow_mut().current
         }
 
         /// A new published period marks the snapshot stale.
         fn frame(&self, timestamp_ms: f64) -> bool {
-            let mut state = self.state.lock();
+            let mut state = self.state.borrow_mut();
             if state.estimator.frame(timestamp_ms).is_none() {
                 return false;
             }
@@ -1328,15 +1329,15 @@ pub(crate) mod source {
         }
 
         fn measuring(&self) -> bool {
-            self.state.lock().estimator.measuring()
+            self.state.borrow_mut().estimator.measuring()
         }
 
         fn frames_resumed(&self) {
-            self.state.lock().estimator.skip_gap();
+            self.state.borrow_mut().estimator.skip_gap();
         }
 
         fn observe(
-            self: Arc<Self>,
+            self: Rc<Self>,
             signal: &Arc<crate::owner::signal::OwnerSignal>,
         ) -> crate::owner::watch::Watch {
             crate::owner::watch::Watch::new(super::events::DisplayObservers::start(&self, signal))
@@ -1353,11 +1354,11 @@ pub(crate) mod source {
     }
 
     impl WebDisplays {
-        pub(crate) fn new() -> Arc<Self> {
-            Arc::new(Self {
+        pub(crate) fn new() -> Rc<Self> {
+            Rc::new(Self {
                 source: DisplaySource::new(),
                 features: BrowserFeatures::detect(),
-                state: Mutex::new(State {
+                state: RefCell::new(State {
                     current: None,
                     estimator: RefreshEstimator::new(),
                     details: None,
@@ -1372,13 +1373,13 @@ pub(crate) mod source {
         /// The cadence may have changed (the tab became visible, the page changed
         /// scale or screen): measure again.
         pub(super) fn restart_estimate(&self) {
-            self.state.lock().estimator.restart();
+            self.state.borrow_mut().estimator.restart();
         }
 
         /// The window is on another screen: the published period described the
         /// previous one, so none is reported until the new screen is measured.
         pub(super) fn forget_estimate(&self) {
-            let mut state = self.state.lock();
+            let mut state = self.state.borrow_mut();
             state.estimator.forget();
             self.source.invalidate();
         }
@@ -1386,7 +1387,7 @@ pub(crate) mod source {
         /// `window.screen` changed (another size, another display): sample again,
         /// and take the page's pixel ratio then as the display's own scale.
         pub(super) fn screen_changed(&self) {
-            let mut state = self.state.lock();
+            let mut state = self.state.borrow_mut();
             state.screen_ratio = None;
             // Without screen access this event is the only sign of a move to
             // another monitor, and it cannot be told from a change of the same
@@ -1405,9 +1406,9 @@ pub(crate) mod source {
         }
 
         /// Replace the `ScreenDetails` object, or drop it when access ended.
-        /// Returns the previous one so the caller retires it outside the lock.
+        /// Returns the previous one so the caller retires it outside the borrow.
         pub(super) fn set_details(&self, details: Option<JsValue>) -> Option<JsValue> {
-            let mut state = self.state.lock();
+            let mut state = self.state.borrow_mut();
             if details.is_none() && state.details.is_none() {
                 // Nothing was granted and nothing is: not an event.
                 return None;
@@ -1848,10 +1849,10 @@ mod events {
 
     impl DisplayObservers {
         /// Start observing for `displays`; every change wakes `signal`.
-        pub(crate) fn start(displays: &Arc<WebDisplays>, signal: &Arc<OwnerSignal>) -> Self {
+        pub(crate) fn start(displays: &Rc<WebDisplays>, signal: &Arc<OwnerSignal>) -> Self {
             let active = Rc::new(Cell::new(true));
             let pixel_ratio = displays.features.match_media.map(|proof| {
-                let displays = Arc::downgrade(displays);
+                let displays = Rc::downgrade(displays);
                 let signal = Arc::downgrade(signal);
                 // A new scale is a new snapshot and a new cadence to measure.
                 PixelRatioWatch::start(
@@ -1880,7 +1881,7 @@ mod events {
                     ScreenAccess::start(
                         permissions,
                         screen_details,
-                        Arc::downgrade(displays),
+                        Rc::downgrade(displays),
                         Arc::downgrade(signal),
                         &active,
                     )
@@ -1904,7 +1905,7 @@ mod events {
     /// gamut answer changes: the page moved to another screen, or the system
     /// switched HDR. Each marks the snapshot stale and wakes the owner.
     fn color_listeners(
-        displays: &Arc<WebDisplays>,
+        displays: &Rc<WebDisplays>,
         signal: &Arc<OwnerSignal>,
         active: &Rc<Cell<bool>>,
     ) -> Vec<Listener> {
@@ -1915,7 +1916,7 @@ mod events {
             .into_iter()
             .filter_map(|query| {
                 let list = media.query(&window, query).ok().flatten()?;
-                let displays = Arc::downgrade(displays);
+                let displays = Rc::downgrade(displays);
                 let signal = Arc::downgrade(signal);
                 let active = Rc::clone(active);
                 Listener::add(list.as_ref(), "change", move |_| {
@@ -1948,12 +1949,12 @@ mod events {
     // ==================== Visibility ====================
 
     fn visibility_listener(
-        displays: &Arc<WebDisplays>,
+        displays: &Rc<WebDisplays>,
         signal: &Arc<OwnerSignal>,
         active: &Rc<Cell<bool>>,
     ) -> Option<Listener> {
         let document = web_sys::window()?.document()?;
-        let displays = Arc::downgrade(displays);
+        let displays = Rc::downgrade(displays);
         let active = Rc::clone(active);
         let watched = document.clone();
         let signal = Arc::downgrade(signal);
@@ -1984,7 +1985,7 @@ mod events {
     /// `window.screen` raises `change` when its size, pixel ratio or position
     /// changes, without any permission, where the browser has the event.
     fn screen_change_listener(
-        displays: &Arc<WebDisplays>,
+        displays: &Rc<WebDisplays>,
         signal: &Arc<OwnerSignal>,
         active: &Rc<Cell<bool>>,
         ratio: Option<std::rc::Weak<PixelRatioShared>>,
@@ -1993,7 +1994,7 @@ mod events {
             .features
             .screen_change?
             .target(&web_sys::window()?)?;
-        let displays = Arc::downgrade(displays);
+        let displays = Rc::downgrade(displays);
         let signal = Arc::downgrade(signal);
         let active = Rc::clone(active);
         match Listener::add(&target, "change", move |_| {
@@ -2278,7 +2279,7 @@ mod events {
     struct ScreenAccess {
         permissions: WebFeature<PermissionsQuery>,
         screen_details: WebFeature<GetScreenDetails>,
-        displays: Weak<WebDisplays>,
+        displays: std::rc::Weak<WebDisplays>,
         signal: Weak<OwnerSignal>,
         active: Rc<Cell<bool>>,
         /// The `PermissionStatus` and its `change` listener, when one could be
@@ -2309,7 +2310,7 @@ mod events {
         fn start(
             permissions: WebFeature<PermissionsQuery>,
             screen_details: WebFeature<GetScreenDetails>,
-            displays: Weak<WebDisplays>,
+            displays: std::rc::Weak<WebDisplays>,
             signal: Weak<OwnerSignal>,
             active: &Rc<Cell<bool>>,
         ) -> Rc<Self> {
