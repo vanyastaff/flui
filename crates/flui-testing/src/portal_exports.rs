@@ -4,7 +4,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
 
-use parking_lot::Mutex;
+use flui_foundation::sync::CrossThreadMutex;
 
 /// A headless window's simulated `xdg-foreign` exports: the handle each portal
 /// request is answered with, and how many exports requests still hold.
@@ -14,7 +14,7 @@ pub struct HeadlessPortalExports {
     handle: Arc<str>,
     /// Each export a request may still hold; one released is `true`.
     // `Arc` and atomics: `PortalParent::wayland` takes an `Any + Send` export.
-    exports: Arc<Mutex<Vec<Weak<AtomicBool>>>>,
+    exports: Arc<CrossThreadMutex<Vec<Weak<AtomicBool>>>>,
 }
 
 impl HeadlessPortalExports {
