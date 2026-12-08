@@ -70,16 +70,18 @@ impl Java {
             MessageLevel::Warning | MessageLevel::Error => Rdrawable::ic_dialog_alert(env)?,
         };
         builder.set_icon(env, icon)?;
-        for (label, button) in layout.labels(request).into_iter().zip(0..3) {
-            let Some(label) = label else {
-                continue;
-            };
+        let [positive, negative, neutral] = layout.labels(request);
+        if let Some(label) = positive {
             let label = env.new_string(label)?;
-            match button {
-                0 => builder.set_positive_button(env, &label, &listener),
-                1 => builder.set_negative_button(env, &label, &listener),
-                _ => builder.set_neutral_button(env, &label, &listener),
-            }?;
+            builder.set_positive_button(env, &label, &listener)?;
+        }
+        if let Some(label) = negative {
+            let label = env.new_string(label)?;
+            builder.set_negative_button(env, &label, &listener)?;
+        }
+        if let Some(label) = neutral {
+            let label = env.new_string(label)?;
+            builder.set_neutral_button(env, &label, &listener)?;
         }
         builder.set_on_cancel_listener(env, &listener)?;
         builder.set_on_dismiss_listener(env, &listener)?;

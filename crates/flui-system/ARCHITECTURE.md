@@ -502,9 +502,10 @@ with another protocol, or whose manifest declares no `FluiDocuments`, refuses th
 classes alone and work without them. The calls into Android's own classes go through the typed
 bindings of `android_sdk/` (generated from `android.jar` by `tools/android-sdk-bindings.sh` from
 `android_sdk/members.txt`, ADR-0377 §5; the crate has a set of its own because it does not depend
-on `flui-native`), so a misspelt SDK class, method or descriptor does not compile. The names and
-signatures of the crate's own classes (`FluiCallback`, `FluiDocuments`) are spelled by hand and no
-compiler checks them
+on `flui-native`), so a misspelt SDK method or descriptor does not compile. Spelled by hand, with
+no compiler to check them: the names and signatures of the crate's own classes (`FluiCallback`,
+`FluiDocuments`), and the SDK exception classes `is_a` tests for and the listener interfaces
+`Java::proxy` implements, which `is_instance_of` and `find_class` take by name
 ([`docs/gaps.md`](../../docs/gaps.md#jni-calls-are-hand-written-signature-strings)).
 
 Threads:

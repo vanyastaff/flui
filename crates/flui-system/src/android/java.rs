@@ -21,9 +21,10 @@
 //! reference back.
 //!
 //! Calls into Android's own classes go through the typed bindings of
-//! `android_sdk`; only the names and signatures of the crate's own classes
-//! (`FluiCallback`, `FluiDocuments`) are spelled here, and no compiler checks
-//! them.
+//! `android_sdk`. Spelled here by hand, with no compiler to check them: the
+//! names and signatures of the crate's own classes (`FluiCallback`,
+//! `FluiDocuments`), the SDK exception classes `is_a` tests for and
+//! the listener interfaces `Java::proxy` implements.
 
 mod alert;
 mod saf;

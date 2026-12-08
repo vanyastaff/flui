@@ -17,11 +17,11 @@
 )]
 #![expect(
     clippy::allow_attributes_without_reason,
-    reason = "the `bind_java_type!` input of a static field and of a camel-case method carries `#[allow(non_snake_case)]`"
+    reason = "the `bind_java_type!` input of `Intent`'s overloaded constructor and `putExtra` carries `#[allow(non_snake_case)]`"
 )]
 #![expect(
     clippy::too_many_arguments,
-    reason = "`ContentResolver.query` takes seven arguments with the environment, which the binding passes on as written"
+    reason = "`ContentResolver.query` takes eight arguments counting `self` and the environment, which the binding passes on as written"
 )]
 
 pub(crate) mod android;
