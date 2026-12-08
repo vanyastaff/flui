@@ -55,7 +55,9 @@ pub struct FrameRequest {
     /// Whether the platform discarded what the window showed since the window's last frame: an
     /// X11 `Expose` of a window no compositing manager redirects (the server keeps no copy of a
     /// window's pixels, so a window mapped, or uncovered by another, shows what lay there
-    /// before). The frame draws the whole window, though nothing in it changed. A platform whose
+    /// before). The UI runtime publishes its retained scene with full damage, so the raster side
+    /// draws and presents the whole window though nothing in the tree changed, and so does every
+    /// later frame until one is shown. No layer is painted or recorded again. A platform whose
     /// compositor keeps the window's last frame never sets it.
     pub content_lost: bool,
 }

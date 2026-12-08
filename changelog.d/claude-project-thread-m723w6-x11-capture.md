@@ -1,7 +1,9 @@
 ### Added
 
 - **`flui-platform`**: `FrameRequest::content_lost`, set when the platform discarded what the
-  window showed; the UI runtime paints the whole tree in that frame though nothing in it changed.
+  window showed; the UI runtime then publishes its retained scene with full damage, so the whole
+  window is drawn and presented again though nothing in the tree changed, with no layer painted or
+  recorded again.
 
 ### Fixed
 

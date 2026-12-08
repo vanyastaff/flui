@@ -173,12 +173,14 @@ impl UiRuntime {
 
     /// The frame a platform asks for after it discarded what `presentation`'s window showed
     /// ([`FrameRequest::content_lost`](flui_platform::FrameRequest::content_lost)) draws the
-    /// whole window, though nothing in the tree changed: the root is marked for paint, as
-    /// [`Self::mark_needs_full_repaint_for`] marks it, and the frame's gate opens. It asks for no
-    /// wake, since the platform's request is the frame. A presentation that cannot be seen asks
-    /// for no frame, as a redraw does not; the root's paint mark stays for its first frame seen.
+    /// whole window, though nothing in the tree changed: the presentation owes its window the
+    /// held scene with full damage (`PresentationState::lose_content`), which a frame that paints
+    /// nothing publishes, and the frame's gate opens. Nothing is painted or recorded again: the
+    /// raster side replays the retained scene over the whole surface. It asks for no wake, since
+    /// the platform's request is the frame. A presentation that cannot be seen asks for no frame,
+    /// as a redraw does not; the debt waits for its first frame seen.
     pub(super) fn redraw_lost_content(&self, presentation: &PresentationState) {
-        Self::mark_root_needs_paint(presentation);
+        presentation.lose_content();
         self.mark_redraw_for(presentation);
     }
 
@@ -609,10 +611,11 @@ impl UiRuntime {
     }
 
     /// Whether a presentation's tree waits for a frame: a pending build, a
-    /// dirty render node, a completion the next frame takes, or a texture
+    /// dirty render node, a completion the next frame takes, a texture
     /// update the held version owes a publication for (ADR-0304 §8), which a
     /// frame fed while the previous one rendered leaves after the redraw mark
-    /// was cleared. A presentation waiting out a dropped frame's backoff, one
+    /// was cleared, or a window that lost what it showed and was given no
+    /// frame since. A presentation waiting out a dropped frame's backoff, one
     /// whose sink holds as many frames as it may, one whose device rebuild
     /// was given up and one that cannot be seen have none: the backoff's
     /// deadline is [due work](Self::has_pending_due_work), the frame an unseen
@@ -629,7 +632,8 @@ impl UiRuntime {
                 && !presentation.device_abandoned()
                 && (presentation.has_pending_work_snapshot()
                     || presentation.has_eligible_completion()
-                    || presentation.owes_texture_frame())
+                    || presentation.owes_texture_frame()
+                    || presentation.owes_lost_content())
         })
     }
 

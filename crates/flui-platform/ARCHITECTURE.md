@@ -367,11 +367,14 @@ this one path (ADR-0151 §9).
   showed.** `FrameRequest::content_lost` is set by a host whose server keeps
   no copy of a window's pixels: the X11 host sets it on the frame an `Expose`
   asks for, which a window's map after its first frame raises too. The UI
-  runtime then paints the whole tree in that frame though nothing in it
-  changed (`UiRuntime::note_frame_request`), since a frame gate that runs only
-  for changed content would leave the exposed part showing what lay there
-  before. A host whose compositor keeps the window's last frame never sets
-  it.
+  runtime then publishes its retained scene in that frame with full damage
+  though nothing in the tree changed (`UiRuntime::note_frame_request`), and
+  every later publication too until a frame submitted since is shown: the
+  raster side draws the whole window from what it retained and presents it,
+  with no layer painted or recorded again. Damage counted from the last
+  frame shown would draw nothing where the tree did not change, and leave
+  the exposed part showing what lay there before. A host whose compositor
+  keeps the window's last frame never sets it.
 
 ## Mapping decisions
 

@@ -1109,9 +1109,10 @@ impl UiRuntime {
     /// (ADR-0347): one naming another presentation's frame, an incarnation
     /// the window no longer presents, is dropped, from the frame clock and the
     /// recording alike. A request whose platform discarded what the window
-    /// showed ([`FrameRequest::content_lost`]) gives the frame the whole tree to
-    /// paint ([`Self::redraw_lost_content`]); the recording keeps no mark of it,
-    /// since it changes what the frame draws and nothing of the tree's state.
+    /// showed ([`FrameRequest::content_lost`]) has the frame draw the whole window
+    /// from the held scene ([`Self::redraw_lost_content`]); the recording keeps no
+    /// mark of it, since it changes where the frame draws and nothing of the
+    /// tree's state.
     ///
     /// The command inbox is drained first. The frame applies what it holds
     /// (assistive requests among it) before it renders, so their rows precede
