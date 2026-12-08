@@ -49,7 +49,7 @@ impl PresentationState {
     ) -> GestureBinding {
         // The arena's deadlines read the ui_runtime's clock: a recognizer's
         // timeout and the frame that polls it share one timeline.
-        let gestures = GestureBinding::with_settings_and_clock(preset, Arc::new(clock.clone()));
+        let gestures = GestureBinding::with_settings_and_clock(preset, Rc::new(clock.clone()));
         flui_interaction::__runtime::set_pointer_capture_wake(&gestures, Rc::downgrade(window));
         let cursor_window = Rc::downgrade(window);
         gestures

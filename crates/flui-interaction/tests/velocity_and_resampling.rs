@@ -1143,7 +1143,7 @@ fn binding_terminal_withdrawal_cancels_prepared_contact_output() {
     for before_input in [false, true] {
         for cancel in [false, true] {
             let lane = flui_interaction::pointer::InteractionLane::try_new().expect("lane");
-            let clock = std::sync::Arc::new(flui_foundation::ManualClock::new());
+            let clock = Rc::new(flui_foundation::ManualClock::new());
             let binding = Rc::new(GestureBinding::with_clock(clock.clone()));
             binding.set_resampling_enabled(true).expect("mode");
             let observed = Rc::new(RefCell::new(Vec::new()));
@@ -1255,7 +1255,7 @@ fn binding_reentry_orders_motion_before_observing_input() {
     };
     for button_edge in [false, true] {
         let lane = flui_interaction::pointer::InteractionLane::try_new().expect("lane");
-        let clock = std::sync::Arc::new(flui_foundation::ManualClock::new());
+        let clock = Rc::new(flui_foundation::ManualClock::new());
         let binding = Rc::new(GestureBinding::with_clock(clock.clone()));
         binding.set_resampling_enabled(true).expect("mode");
         let observed = Rc::new(RefCell::new(Vec::new()));
