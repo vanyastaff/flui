@@ -410,12 +410,11 @@ fn align(
 }
 
 /// `at` moved so that `extent` from it stays inside `low..high`; an extent
-/// that does not fit, or is not finite, stands at the start (`low` when
+/// that does not fit, or is not a number, stands at the start (`low` when
 /// `start_is_low`). Always finite where `low` is.
 fn within(at: f64, extent: f64, (low, high): (f64, f64), start_is_low: bool) -> f64 {
     let at = if at.is_finite() { at } else { low };
-    // Written so that a NaN extent takes the branch.
-    if !(extent <= high - low) {
+    if extent.is_nan() || extent > high - low {
         let start = if start_is_low { low } else { high - extent };
         return if start.is_finite() { start } else { low };
     }
