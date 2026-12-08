@@ -1195,6 +1195,9 @@ impl UiRuntime {
             caught.raise();
         }
         if let Some(shown) = shown {
+            if let Some(agent) = self.agent_side.get() {
+                agent.frame_shown(self, presentation_id, &shown);
+            }
             // Last, as the debug line below: a subscriber is user code.
             Self::emit_frame_shown(&shown);
         }
