@@ -1,3 +1,3 @@
 ### Fixed
 
-- On Windows, a jump list change that fails after the shell opened its list session (a task's shell link, `AddUserTasks` or `CommitList` failing, or a panic) now abandons the session with `AbortList` instead of leaving it open.
+- On Windows, a jump list change no longer leaves the shell's list session open when a task's shell link cannot be made (the tasks are now built before the session opens) or when `AddUserTasks` or `CommitList` fails or panics (the session is abandoned with `AbortList`).
