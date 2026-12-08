@@ -157,9 +157,9 @@ graph LR
       listed in `version::BREAKING`;
     - `wire_schema::the_additivity_check_refuses_a_removed_field_a_respelled_name_and_a_new_required_one`,
       now also for a removed method, a listed rename and a new definition;
-    - `method_table::every_method_is_named_group_dot_verb_once_and_listed_in_order`,
+    - `method_table::every_method_is_named_group_dot_member_once_and_listed_in_order`,
       `the_core_set_is_the_thirteen_tools_mcp_lists_by_default`,
-      `the_ops_protocol_0_5_renamed_are_methods_now`;
+      `every_respelled_method_is_a_method_under_its_latest_name`;
     - `wire_spelling::every_vocabulary_enum_is_spelled_as_it_is_named` and one round-trip table
       per group (locator, element ref, targets, input, outcomes, waits, events, captures, perf,
       audits, errors, hello).
