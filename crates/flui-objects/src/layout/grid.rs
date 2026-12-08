@@ -243,9 +243,14 @@ fn place(
         areas[child] = Some(area);
     }
 
-    // The width the other children flow in: every one of their spans fits it.
+    // The width the other children flow in: every one of their spans fits it. A span past the
+    // limit is refused here, so the cursor arithmetic below stays within `2 * MAX_GRID_TRACKS`.
     for spec in specs.iter().filter(|spec| !spec.names_a_cell()) {
-        columns = columns.max(spec.column_span.get());
+        let span = spec.column_span.get();
+        if span > MAX_GRID_TRACKS {
+            return Err(past_the_limit());
+        }
+        columns = columns.max(span);
     }
 
     let (mut row, mut column) = (0_usize, 0_usize);

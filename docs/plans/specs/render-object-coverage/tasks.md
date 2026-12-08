@@ -3867,7 +3867,10 @@ Decisions the spec left open, taken here:
   ([gaps](../../../gaps.md#a-grids-refusal-of-overlapping-cells-does-not-name-the-two-children-in-its-error)).
 - `MAX_GRID_TRACKS` (65 536) bounds the tracks on each axis, declared and implicit: a grid that
   declares more, or a cell or span reaching past it, is a contract violation, so an index an
-  application computed wrongly does not allocate without bound.
+  application computed wrongly does not allocate without bound. An unplaced span is checked
+  before the cursor adds it to a column: a span of `usize::MAX` after another unplaced child
+  overflowed that sum (a debug panic, "attempt to add with overflow"), which the case of
+  `harness_grid_refuses_a_cell_past_its_track_limit` shows when the check is taken out.
 - A child's intrinsic extent that is not finite counts as zero, so one child asking for
   unbounded room does not stretch its tracks (R21's last pitfall).
 - Under `TextDirection::Rtl` column 0 is the rightmost; a directional alignment resolves against
@@ -3970,6 +3973,11 @@ Checks: `cargo fmt --all`; `cargo clippy -p flui-objects -p flui-widgets -p flui
 unit, 67 harness (1 ignored), 20 and 2 doc; flui-gallery 22 `main`, with
 `every_catalog_export_is_shown_or_classified` and `every_page_opens_at_its_route_and_settles`
 over the new page; flui-widgets 38 unit, 2 `image_target`, 1 `nested_scroll_ui`, 31 perf, 1
-`routable_ui`, 392 `main`, 76 and 3 doc passed. `tools/prose-check.sh` against the merge base
+`routable_ui`, 392 `main`, 76 and 3 doc passed. The facade, whose `rendering::objects` and widget
+roots take the new names by glob: `cargo clippy -p flui --all-targets -- -D warnings` clean, and
+flui 2 unit, 13 `main` (4 ignored, GPU), 1 `wasm_consumer`, 15 and 7 doc passed; its
+`thread_boundary_ui` fails the 4 trybuild cases RC36 records (one of flui-animation, three
+thread-boundary cases), none of which names a grid. `tools/preflight.sh --no-mutants` finds no
+removed name still named and no edited expectation. `tools/prose-check.sh` against the merge base
 prints nothing. Heli, nextest and cargo-gamma are not installed in this session, so the
 mutations above were made by hand.

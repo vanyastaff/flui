@@ -614,6 +614,25 @@ pub(super) fn harness_grid_refuses_a_cell_past_its_track_limit() {
             "{case}"
         );
     }
+    // The largest span after an unplaced child is refused, not carried into the cursor's sum.
+    let refused = try_lay_out(
+        RenderGrid::new(),
+        [
+            leaf("first", 10.0, 10.0),
+            leaf("huge", 10.0, 10.0).at(GridParentData::new().column_span(usize::MAX)),
+        ],
+        up_to(400.0, 400.0),
+    );
+    assert!(
+        matches!(
+            refused,
+            Err(RenderError::ContractViolation {
+                render_object: "RenderGrid",
+                ..
+            })
+        ),
+        "{refused:?}"
+    );
     // A grid that declares more tracks than the limit, on either axis.
     let past = vec![TrackSize::Fixed(0.0); MAX_GRID_TRACKS + 1];
     for (case, grid) in [
