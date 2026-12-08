@@ -310,6 +310,13 @@ pub struct Announcer {
     request_frame: Arc<dyn Fn() + Send + Sync>,
 }
 
+// A completion on another thread announces through a clone: the queue's lock
+// exists for that, so the handle staying `Send + Sync` is held here.
+const _: fn() = || {
+    fn assert_send_sync<T: Send + Sync>() {}
+    assert_send_sync::<Announcer>();
+};
+
 /// Why an announcement was refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
