@@ -200,7 +200,7 @@ generate_set() {
     local block="$work/block.rs"
     sed -n '/^    bind_java_type! {$/,/^    }$/p' "$raw" | sed 's/^    //' >"$block"
     local emitted wanted
-    emitted=$(grep -cE '^        (static )?fn |^        static [A-Za-z_][A-Za-z0-9_]* \{|^        [a-z_][a-z0-9_]*: ' "$block" || true)
+    emitted=$(grep -cE '^        (static )?fn |^        (static )?[A-Za-z_][A-Za-z0-9_]* \{|^        [a-z_][a-z0-9_]*: ' "$block" || true)
     wanted=$(wc -l <"$keep")
     if [ "$emitted" -ne "$wanted" ]; then
       echo "android-sdk-bindings: $name binds $emitted members, $wanted listed" >&2

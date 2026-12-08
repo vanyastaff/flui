@@ -129,3 +129,48 @@ fn debug_prints_the_value_and_never_blocks() {
         "CrossThreadCondvar"
     );
 }
+
+/// `get_mut` reaches the value through the exclusive borrow, with no guard.
+#[test]
+fn get_mut_changes_the_value_without_a_guard() {
+    let mut lock = CrossThreadMutex::new(1_u32);
+    *lock.get_mut() += 1;
+    assert_eq!(*lock.lock(), 2);
+}
+
+/// `wait_while_until` decides by the condition, not by how the wait ended:
+/// a condition already clear does not wait, one still holding at the
+/// deadline times out, and one that clears as the time runs out is `Woken`.
+#[test]
+fn wait_while_until_ends_on_the_condition_not_on_the_wake() {
+    let lock = CrossThreadMutex::new(Handshake {
+        waiting: false,
+        ready: true,
+    });
+    let changed = CrossThreadCondvar::new();
+    let mut held = lock.lock();
+    assert_eq!(
+        changed.wait_while_until(&mut held, |state| !state.ready, Instant::now()),
+        WaitEnd::Woken,
+        "a condition already clear does not wait"
+    );
+    assert_eq!(
+        changed.wait_while_until(&mut held, |state| state.ready, Instant::now()),
+        WaitEnd::TimedOut,
+        "a condition still holding at the deadline times out"
+    );
+    let mut checks = 0;
+    assert_eq!(
+        changed.wait_while_until(
+            &mut held,
+            |_| {
+                checks += 1;
+                checks == 1
+            },
+            Instant::now(),
+        ),
+        WaitEnd::Woken,
+        "a condition that clears as the deadline passes is not a timeout"
+    );
+    assert_eq!(checks, 2, "a timeout checks the condition once more");
+}

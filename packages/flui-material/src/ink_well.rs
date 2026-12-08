@@ -19,7 +19,7 @@ use flui_sdk::view::environment::MediaQuery;
 use flui_sdk::view::environment::VsyncScope;
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::__private::node::{
-    ActionBinding, ActionBindings, ControlTap, Description, InteractiveNode,
+    ActionBinding, ActionBindings, ControlCursor, ControlTap, Description, InteractiveNode,
 };
 use flui_sdk::widgets::{
     Action, ActionOutcome, ActivateIntent, ButtonActivateIntent, CustomPaint, PressHold,
@@ -105,6 +105,16 @@ const PRESS_DEACTIVATION_DELAY: Duration = Duration::from_millis(100);
 /// switched off, so an Enter reaching it stops there rather than activating
 /// an enclosing control. An enabled well with no handler is not disabled.
 /// A well is still hit where it is, as its opaque mouse region made it.
+///
+/// # Cursor
+///
+/// The well shows Flutter's default, `WidgetStateMouseCursor.adaptiveClickable`
+/// (`flutter/flutter@3.50.1 packages/flutter/lib/src/material/ink_well.dart:1380-1383`):
+/// the pointing hand on the web while it can be pressed, and the arrow on
+/// every other platform, over the cursor of what lies behind it; its child's
+/// own cursor still shows over the child. A well that cannot be pressed
+/// applies no cursor (ADR-0322 §2), where Flutter shows the arrow. It takes
+/// no `mouse_cursor` of its own.
 ///
 /// # Press-state timing
 ///
@@ -672,6 +682,7 @@ impl ViewState<InkWell> for InkWellState {
         // hit over its whole box, enabled or not.
         let mut node = InteractiveNode::new(content)
             .behavior(HitTestBehavior::Opaque)
+            .cursor(ControlCursor::ADAPTIVE_CLICKABLE)
             .enabled(view.is_enabled())
             .states(self.states.clone())
             .bindings(&self.bindings);
@@ -878,23 +889,30 @@ mod tests {
 
     /// An enabled well without a handler is not operated: it mounts no
     /// mouse part and no pointer hovers it, as Flutter's `InkWell` without
-    /// callbacks. The mouse part is the well's `RenderInteractive::mouse`.
+    /// callbacks. A well with a handler asks for the arrow off the web
+    /// (`adaptiveClickable`). The mouse part is the well's
+    /// `RenderInteractive::mouse`.
     ///
     /// Red-check: give the node's mouse part to every enabled control (its
-    /// press not asked for), and the well without a handler mounts one.
+    /// press not asked for), and the well without a handler mounts one; drop
+    /// the well's cursor, and the one with a handler defers.
     #[test]
     fn an_enabled_well_without_a_handler_tracks_no_pointer() {
+        use flui_interaction::events::{Cursor, CursorIcon};
+        use flui_interaction::pointer::CursorRequest;
+
         for handler in [true, false] {
             let well = SwitchedWell::new(true, handler);
             let mut t = mount(well.clone());
-            let has_mouse_part = t
+            let cursor = t
                 .frame()
-                .read::<RenderInteractive, bool>(&find::root(), |object| object.mouse().is_some())
+                .read::<RenderInteractive, Option<CursorRequest>>(&find::root(), |object| {
+                    object.mouse().map(|mouse| mouse.cursor().clone())
+                })
                 .expect("the well's node is one interactive object");
-            assert_eq!(
-                has_mouse_part, handler,
-                "handler: {handler}: the mouse part"
-            );
+            let expected =
+                handler.then_some(CursorRequest::Show(Cursor::Icon(CursorIcon::Default)));
+            assert_eq!(cursor, expected, "handler: {handler}: the mouse part");
             hover(&mut t);
             t.pump();
             assert_eq!(
@@ -907,7 +925,7 @@ mod tests {
     }
 
     /// A hovered well that loses its handler and stays enabled keeps no
-    /// `Hovered` (no exit will come to clear it, its mouse part is gone) and
+    /// `Hovered` (no exit will come to clear it, its mouse part keeps no target) and
     /// is not disabled; Tab passes it, and an Enter from a focused descendant
     /// stops at it and presses nothing. Its activation declines without a
     /// handler, so this Enter does not tell switched-off bindings from live
