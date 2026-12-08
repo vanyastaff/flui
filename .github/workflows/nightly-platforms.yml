@@ -448,23 +448,19 @@ jobs:
           fetch-depth: 0
       - name: Install pinned Rust
         uses: ./.github/actions/rust-toolchain
-      - name: The failing readback with and without Early-Z
+      - name: The failing readback under GPU-based validation
         shell: bash
         env:
           FLUI_REQUIRE_GPU: "1"
           WGPU_BACKEND: dx12
           WGPU_VALIDATION: "1"
+          WGPU_DEBUG: "1"
+          WGPU_GPU_BASED_VALIDATION: "1"
           RUST_BACKTRACE: "1"
         run: |
           cargo test -p flui-engine --features testing --lib --locked \
             scroll_one_row_under_fixed_clip -- --nocapture --test-threads 1 \
-            && echo "RESULT with Early-Z: pass" || echo "RESULT with Early-Z: FAIL"
-          FLUI_DIAG_NO_EARLY_Z=1 cargo test -p flui-engine --features testing --lib --locked \
-            scroll_one_row_under_fixed_clip -- --nocapture --test-threads 1 \
-            && echo "RESULT without Early-Z: pass" || echo "RESULT without Early-Z: FAIL"
-          FLUI_DIAG_NO_EARLY_Z=1 cargo test -p flui-engine --features testing --lib --locked \
-            readback -- --test-threads 1 2>&1 | grep -E "^test |test result" \
-            ; echo "RESULT readbacks without Early-Z listed above"
+            && echo "RESULT: pass" || echo "RESULT: FAIL"
 
   report:
     name: report

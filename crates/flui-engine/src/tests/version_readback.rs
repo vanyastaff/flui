@@ -3635,10 +3635,16 @@ struct StderrLog;
 impl log::Log for StderrLog {
     fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
         metadata.level() <= log::Level::Warn
+            || (metadata.level() <= log::Level::Info && metadata.target().starts_with("wgpu_hal"))
     }
     fn log(&self, record: &log::Record<'_>) {
         if self.enabled(record.metadata()) {
-            eprintln!("LOG {} {}: {}", record.level(), record.target(), record.args());
+            eprintln!(
+                "LOG {} {}: {}",
+                record.level(),
+                record.target(),
+                record.args()
+            );
         }
     }
     fn flush(&self) {}
@@ -3659,7 +3665,7 @@ static STDERR_LOG: StderrLog = StderrLog;
 #[test]
 fn scroll_one_row_under_fixed_clip() {
     log::set_logger(&STDERR_LOG).ok();
-    log::set_max_level(log::LevelFilter::Warn);
+    log::set_max_level(log::LevelFilter::Info);
     const VISIBLE: usize = 10;
     const FRAMES: usize = 40;
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
