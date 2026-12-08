@@ -333,6 +333,12 @@ impl Session {
         }
     }
 
+    /// How many windows the conversation holds a lease on, asked for or delivered.
+    #[cfg(test)]
+    pub(crate) fn leases_held(&self) -> usize {
+        self.leases.len()
+    }
+
     fn line(&mut self, line: &[u8], now: Instant) {
         match self.phase {
             Phase::Greeting { .. } => self.greet(line, now),

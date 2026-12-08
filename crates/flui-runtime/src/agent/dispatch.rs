@@ -637,6 +637,12 @@ impl Leases {
     pub(super) fn end_all(&mut self) {
         self.0.clear();
     }
+
+    /// How many windows a lease is held on, asked for or delivered.
+    #[cfg(test)]
+    pub(super) fn len(&self) -> usize {
+        self.0.len()
+    }
 }
 
 #[cfg(test)]

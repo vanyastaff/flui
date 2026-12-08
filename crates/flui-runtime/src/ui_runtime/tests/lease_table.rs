@@ -436,10 +436,13 @@ fn observers_hold_six_of_a_runtimes_recordings_and_a_driver_finds_a_place() {
 }
 
 /// A subscription is one hold of the lease it was asked through: it selects its own window
-/// only (a filter naming another window is `invalid_argument`), its numbers are the window's,
-/// and one lease holds sixteen before `busy`. Unsubscribing lets one go.
+/// only (a filter naming another window is `invalid_argument`, one naming none selects the
+/// lease's window, the app's event beside a window's is `invalid_argument`), its numbers are the
+/// window's, one lease holds sixteen before `busy`, and the window 64 over all its leases, past
+/// which the caller is refused `busy`, retry `soon`. Unsubscribing lets one go.
 ///
-/// Fails if a subscription is counted anywhere but its lease, or selects another window.
+/// Fails if a subscription is counted anywhere but its lease and its window, or selects another
+/// window.
 #[test]
 fn a_subscription_is_one_hold_of_one_lease() {
     let (ui_runtime, window) = shown();
@@ -475,6 +478,69 @@ fn a_subscription_is_one_hold_of_one_lease() {
     )
     .expect("the subscription ends");
     subscribe(subscribe_frames(at)).expect("the place it left");
+
+    // A filter naming no window selects the lease's own.
+    let unnamed = SubscribeParams::new(vec![EventFilter::new(EventName::WindowFrame)]);
+    let others: Vec<WindowLease> = (0..4)
+        .map(|n| {
+            open(&ui_runtime, &window, ClientRole::Observer)
+                .unwrap_or_else(|refused| panic!("observer {n}: {refused:?}"))
+        })
+        .collect();
+    let resolved = served(
+        &ui_runtime,
+        others[0]
+            .call::<method::EventsSubscribe>(unnamed)
+            .expect("room"),
+    )
+    .expect("a filter naming no window");
+    assert_eq!(resolved.window, Some(at), "{resolved:?}");
+
+    // The app's event beside a window's is refused: a subscription selects one or the other.
+    let mut reloads = subscribe_frames(at);
+    reloads
+        .events
+        .push(EventFilter::new(EventName::AppReloaded));
+    let refused = served(
+        &ui_runtime,
+        others[0]
+            .call::<method::EventsSubscribe>(reloads)
+            .expect("room"),
+    )
+    .expect_err("the app's event beside a window's");
+    assert_eq!(refused.code, ErrorCode::InvalidArgument, "{refused:?}");
+
+    // The window keeps 64 over all its leases: the first lease's 16, then 48 more, then none,
+    // and the refused caller is told to come back `soon`.
+    let mut held = 17;
+    for other in &others[..3] {
+        while held < 64 {
+            let made = served(
+                &ui_runtime,
+                other
+                    .call::<method::EventsSubscribe>(subscribe_frames(at))
+                    .expect("room"),
+            );
+            if made.is_err() {
+                break;
+            }
+            held += 1;
+        }
+    }
+    assert_eq!(held, 64, "the window's leases hold 64 together");
+    let refused = served(
+        &ui_runtime,
+        others[3]
+            .call::<method::EventsSubscribe>(subscribe_frames(at))
+            .expect("room"),
+    )
+    .expect_err("a window at its bound");
+    assert_eq!(refused.code, ErrorCode::Busy, "{refused:?}");
+    assert_eq!(
+        refused.retry,
+        flui_protocol::error::Retry::Soon,
+        "{refused:?}"
+    );
 }
 
 /// A stop names the window and the recording's number there, and answers the summary the
@@ -671,4 +737,53 @@ fn a_clock_set_marks_a_frame_in_the_turn_it_is_served() {
         host_demand(state),
         "the turn that served it asked for a frame"
     );
+}
+
+/// The library's unit tests count what each test thread asks of the heap; a test that reads no
+/// count is unaffected.
+#[global_allocator]
+static ALLOCATOR: flui_foundation::testing::heap::CountingAllocator =
+    flui_foundation::testing::heap::CountingAllocator;
+
+/// Taking a place of the inbox for a command, freeing it unsent, taking the last one, finding
+/// none left, and taking a lease's end place each ask nothing of the heap: a place is one
+/// compare-and-swap on a count.
+///
+/// Fails if a place, or an end place, is a value the sender allocates.
+#[test]
+fn sending_a_command_allocates_nothing_for_its_place() {
+    use flui_foundation::testing::heap::{CountingAllocator, HeapCounts};
+
+    assert!(CountingAllocator::is_installed(), "the counts are read");
+    let (ui_runtime, _window) = shown();
+    let sender = ui_runtime.command_sender();
+    let capacity = sender.capacity();
+
+    let (counts, place) = HeapCounts::during(|| sender.reserve());
+    assert_eq!(counts.allocations, 0, "a place: {counts:?}");
+    let (counts, ()) = HeapCounts::during(|| drop(place.expect("the inbox is empty")));
+    assert_eq!(counts.allocations, 0, "a place freed unsent: {counts:?}");
+
+    let held: Vec<_> = (1..capacity)
+        .map(|n| {
+            sender
+                .reserve()
+                .unwrap_or_else(|| panic!("place {n} of {capacity}"))
+        })
+        .collect();
+    let (counts, (last, none)) = HeapCounts::during(|| (sender.reserve(), sender.reserve()));
+    assert_eq!(
+        counts.allocations, 0,
+        "the last place, then none: {counts:?}"
+    );
+    assert!(last.is_some(), "the inbox's last place is taken");
+    assert!(none.is_none(), "an inbox with every place taken has none");
+    drop(last);
+    drop(held);
+    assert!(sender.reserve().is_some(), "every place came back");
+
+    let end = crate::ui_runtime::agent_lease::EndPlace::default();
+    let (counts, permit) = HeapCounts::during(|| end.take());
+    assert_eq!(counts.allocations, 0, "an end place: {counts:?}");
+    assert!(permit.is_some(), "the first take gets it");
 }

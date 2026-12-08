@@ -278,6 +278,7 @@ pub(crate) fn dropping_ui_runtime_a_cannot_wake_ui_runtime_b() {
 // presentation's committed semantics tree through the owner inbox
 // (ADR-0095 §3).
 // ========================================================================
+mod conversation_leases;
 mod lease_table;
 mod leased;
 pub(crate) use leased::LeasedWindow;
