@@ -30,11 +30,12 @@
 //! - [`snapshot`]: what an action reads back, down to a [`SnapshotDelta`](snapshot::SnapshotDelta);
 //! - [`wait`]: the [`Condition`](wait::Condition)s a wait holds out for and its [`WaitOutcome`](wait::WaitOutcome);
 //! - [`events`]: the [`Event`](events::Event)s a subscriber streams;
+//! - [`clock`] and [`overlay`]: `clock.set`'s animation clock and the build status `overlay.show_build_status` draws over a window;
 //! - [`log`]: the [`LogEntry`](log::LogEntry)s for the failures a window contained, in its bounded
 //!   journal (`window.log`) and as `window.log_entry_added` events;
 //! - [`inspect`]: the owned snapshot of an inspected tree, [`InspectNode`](inspect::InspectNode), with typed
 //!   [`InspectValue`](inspect::InspectValue) fields (ADR-0242);
-//! - [`capture`], [`perf`] and [`audit`]: pixels, frame performance and audits, each with
+//! - [`window`], [`perf`] and [`audit`]: a window's pixels and list, frame performance and audits, each with
 //!   its [`Verdict`](verdict::Verdict) where it judges;
 //! - [`launch`]: the environment variables and intent extras that tell an app where its agent
 //!   listens, and the exit code of an app whose driver went;
