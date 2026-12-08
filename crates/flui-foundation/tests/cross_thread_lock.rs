@@ -172,4 +172,5 @@ fn wait_while_until_ends_on_the_condition_not_on_the_wake() {
         WaitEnd::Woken,
         "a condition that clears as the deadline passes is not a timeout"
     );
+    assert_eq!(checks, 2, "a timeout checks the condition once more");
 }

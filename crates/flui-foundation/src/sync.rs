@@ -159,7 +159,8 @@ impl<T: ?Sized + fmt::Debug> fmt::Debug for MappedCrossThreadMutexGuard<'_, T> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[must_use = "a wait can end without a notification: check the state the condvar guards"]
 pub enum WaitEnd {
-    /// A notification, or a spurious wake-up, ended it before its time.
+    /// A notification, or a spurious wake-up, ended it before its time; for
+    /// [`CrossThreadCondvar::wait_while_until`], the condition no longer holds.
     Woken,
     /// Its deadline or timeout passed.
     TimedOut,
@@ -205,7 +206,8 @@ impl CrossThreadCondvar {
     /// Releases `guard`'s lock and blocks while `blocked` holds of the value,
     /// checking it again under the lock after each wake-up, until `deadline`.
     /// `TimedOut` only when `blocked` still holds once the deadline passed: a
-    /// value that changed just as the time ran out ends the wait `Woken`.
+    /// value that changed just as the time ran out ends the wait `Woken`, so
+    /// after a timeout `blocked` runs once more.
     #[inline]
     pub fn wait_while_until<T: ?Sized>(
         &self,
