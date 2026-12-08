@@ -30,7 +30,7 @@ Confirmation named clippy's `disallowed-types` for the lock types in owner-local
 
 Those two rules cannot both be held by clippy. A raw `parking_lot::Mutex` reads the same in a
 waker's ready queue as in a test recorder or a cache only the owner touches, and clippy reads one
-`disallowed-types` list for the whole workspace: thirteen crates opt into it for the FxHash rule
+`disallowed-types` list for the whole workspace: the crates listed there opt into it for the FxHash rule
 ([gaps](../gaps.md#most-crates-still-hash-ids-with-siphash)), and listing the lock types there
 flags every lock in them, about 500 mentions. `flui-painting` keeps a `clippy.toml` of its own
 for ADR-0416 §3, which must repeat the root's entries and had drifted from them (an old
