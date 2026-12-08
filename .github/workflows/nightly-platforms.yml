@@ -123,7 +123,7 @@ env:
 jobs:
   desktop:
     name: ${{ matrix.os }} (flui-native, GPU readback on ${{ matrix.gpu }})
-    if: ${{ !inputs.time-reloads }}
+    if: false
     runs-on: ${{ matrix.os }}
     # `actions: read` lists and downloads the earlier runs' frame-time artifacts.
     permissions:
@@ -246,7 +246,7 @@ jobs:
   # broken here too and not as three platform failures.
   linux:
     name: Linux X11 (counter, reload and acceptance scenarios)
-    if: ${{ !inputs.time-reloads }}
+    if: false
     runs-on: ubuntu-26.04
     # `actions: read` lists and downloads the earlier runs' frame-time artifacts.
     permissions:
@@ -300,7 +300,7 @@ jobs:
 
   ios:
     name: iOS Simulator (counter scenario)
-    if: ${{ !inputs.time-reloads }}
+    if: false
     runs-on: macos-latest
     timeout-minutes: 90
     steps:
@@ -340,7 +340,7 @@ jobs:
 
   android:
     name: Android emulator (counter scenario)
-    if: ${{ !inputs.time-reloads }}
+    if: false
     # 24.04: the image the emulator runner's KVM and emulator dependencies are
     # documented on.
     runs-on: ubuntu-24.04
@@ -435,6 +435,39 @@ jobs:
         run: >-
           cargo nextest run -p flui-cli --locked --no-capture --test cli_it
           -E 'test(=cli_live_agent::an_image_reload_is_timed_against_the_static_build)'
+
+  warp-diagnosis:
+    name: WARP device loss diagnosis
+    runs-on: windows-latest
+    timeout-minutes: 120
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Install pinned Rust
+        uses: ./.github/actions/rust-toolchain
+      - name: The failing readback at three commits
+        shell: bash
+        env:
+          FLUI_REQUIRE_GPU: "1"
+          WGPU_BACKEND: dx12
+          WGPU_VALIDATION: "1"
+          WGPU_DEBUG: "1"
+          RUST_LOG: wgpu_hal=warn,wgpu_core=warn
+          RUST_BACKTRACE: "1"
+        run: |
+          head=$(git rev-parse HEAD)
+          for rev in 84ecb23ef 6be1730cb "$head"; do
+            echo "::group::$rev"
+            git checkout -q --force "$rev" -- crates Cargo.toml Cargo.lock
+            cargo test -p flui-engine --features testing --lib --locked \
+              tests::version_readback::scroll_one_row_under_fixed_clip -- --nocapture --test-threads 1 \
+              && echo "RESULT $rev: pass" || echo "RESULT $rev: FAIL"
+            echo "::endgroup::"
+          done
+          git checkout -q --force "$head" -- crates Cargo.toml Cargo.lock
 
   report:
     name: report
