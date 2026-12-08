@@ -69,8 +69,9 @@ impl PresentationState {
     }
 
     /// End what `surface` had open once it stops showing the subtree its input
-    /// went to: its held pointer input is dropped, then its gesture binding
-    /// cancels its contacts and ends its latches and its hover
+    /// went to: its held pointer input is dropped and the sequences a replay
+    /// opened on it close, then its gesture binding cancels its contacts and
+    /// ends the arena contests they opened, its latches and its hover
     /// ([`GestureBinding::withdraw_surface`](flui_interaction::binding::GestureBinding::withdraw_surface)),
     /// which runs handlers.
     pub(crate) fn end_surface_input(&self, surface: EmbeddedSurfaceId) {

@@ -7,14 +7,17 @@
   that is not a live box of the presentation's render tree (`UnknownRoot`, `SliverRoot`) or that
   could not be checked while a frame held the tree (`RenderTreeBusy`). Rebind and release end
   what the surface had open: its held pointer input is dropped, its contacts are cancelled and
-  their tail refused, its latches end, and its hovered regions exit. Pointer input on a surface
-  that shows no subtree is refused. `RenderingBinding::hit_test_from` and
-  `PipelineOwner::hit_test_from` walk the subtree under a given root in that root's coordinates,
-  and find nothing from a root the window's walk would not reach
+  their tail refused, the gesture contests they opened end, a double tap's held one included,
+  its latches end, and its hovered regions exit. Pointer input on a surface that shows no
+  subtree is refused. `RenderingBinding::hit_test_from` and `PipelineOwner::hit_test_from` walk
+  the subtree under a given root in that root's coordinates, and find nothing from a root the
+  window does not show (not placed by an ancestor's last layout, left out by an ancestor's last
+  paint as an `Offstage` child is, or under a hidden follower); an ancestor's `IgnorePointer`,
+  `AbsorbPointer` or clip does not apply to it
   ([ADR-0207](/docs/adr/ADR-0207-host-input-boundary-and-timeline.md) §5).
 - **`flui-interaction`**: `GestureBinding::withdraw_surface` ends everything an embedded surface
-  has open: contacts, touchpad swipes, wheel latches, pan-zoom sessions, queued hover moves and
-  the hover of its sources.
+  has open: contacts, the arena contests their Downs opened (held ones included), touchpad
+  swipes, wheel latches, pan-zoom sessions, queued hover moves and the hover of its sources.
 - **`flui-testing`**: `HeadlessHost::render_root` names the root of the primary window's render
   tree.
 

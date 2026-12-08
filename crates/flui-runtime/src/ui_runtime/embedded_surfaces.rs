@@ -75,9 +75,11 @@ impl UiRuntime {
     /// [`embed_surface`](Self::embed_surface). What the surface had open
     /// ends first, so no input reaches the new subtree in the old one's
     /// coordinates: its held pointer input is dropped, its contacts hear a
-    /// `Cancel` and the rest of each is refused until a fresh Down, its
-    /// latches end, and its hovering sources exit what they hovered and are
-    /// forgotten until their next motion. A frame is asked for.
+    /// `Cancel` and the rest of each is refused until a fresh Down, the arena
+    /// contests its Downs opened end without a winner (one a double tap holds
+    /// after its contact ended included), its latches end, and its hovering
+    /// sources exit what they hovered and are forgotten until their next
+    /// motion. A frame is asked for.
     ///
     /// # Errors
     ///
