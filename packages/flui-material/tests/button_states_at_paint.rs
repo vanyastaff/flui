@@ -32,21 +32,23 @@ fn window() -> TestWindow {
 const ON: LogicalPoint = LogicalPoint::new(60.0, 24.0);
 
 /// The colour for `states`: pressed over hovered over idle.
-fn by_state(states: &WidgetStates) -> Option<Color> {
-    Some(if states.contains_state(WidgetState::Pressed) {
+fn by_state(states: &WidgetStates) -> Color {
+    if states.contains_state(WidgetState::Pressed) {
         PRESSED
     } else if states.contains_state(WidgetState::Hovered) {
         HOVERED
     } else {
         IDLE
-    })
+    }
 }
 
 /// A style whose background and elevation follow the states; its overlay
 /// is the theme's, which the well paints through its painter.
 fn colour_style() -> ButtonStyle {
     ButtonStyle {
-        background_color: Some(WidgetStateProperty::resolve_with(by_state)),
+        background_color: Some(WidgetStateProperty::resolve_with(
+            |states: &WidgetStates| Some(by_state(states)),
+        )),
         elevation: Some(WidgetStateProperty::resolve_with(
             |states: &WidgetStates| {
                 Some(if states.contains_state(WidgetState::Pressed) {
@@ -169,7 +171,7 @@ pub fn hovering_and_pressing_a_button_repaints_without_building() {
     assert!(painted(&mut t, HOVERED, 3.0));
 
     let left = builds(&mut t, |t| {
-        mouse.move_to(t, LogicalPoint::new(500.0, 500.0))
+        mouse.move_to(t, LogicalPoint::new(500.0, 500.0));
     });
     assert_eq!(surface(&mut t), (IDLE, 2.0));
     assert!(painted(&mut t, IDLE, 2.0));
@@ -257,7 +259,7 @@ pub fn a_resolver_that_panics_on_hover_reaches_the_error_view() {
                     refusals.set(refusals.get() - 1);
                     panic!("{REFUSAL}");
                 }
-                by_state(states)
+                Some(by_state(states))
             }
         })),
         ..colour_style()
@@ -280,7 +282,11 @@ pub fn a_resolver_that_panics_on_hover_reaches_the_error_view() {
         1,
         "the build raised the resolver's panic once and its boundary contained it: {log}"
     );
-    assert!(t.frame().render_all::<RenderErrorBox>().is_empty());
+    assert_eq!(
+        t.frame().render_all::<RenderErrorBox>().len(),
+        0,
+        "no error view stays"
+    );
     assert_eq!(surface(&mut t), (HOVERED, 3.0));
     t.finish();
 }

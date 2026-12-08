@@ -8219,14 +8219,14 @@ fn harness_physical_shape_live_values_repaint_without_layout() {
 
     let blue = Color::rgb(0, 0, 255);
     let green = Color::rgb(0, 255, 0);
-    let steps: [(&str, Box<dyn Fn()>); 3] = [
-        ("color", Box::new(|| assert!(color.set(blue)))),
-        ("shadow", Box::new(|| assert!(shadow.set(green)))),
-        ("elevation", Box::new(|| assert!(elevation.set(6.0)))),
-    ];
-    for (name, change) in steps {
+    for name in ["color", "shadow", "elevation"] {
         let before = run.owner().counters();
-        change();
+        let changed = match name {
+            "color" => color.set(blue),
+            "shadow" => shadow.set(green),
+            _ => elevation.set(6.0),
+        };
+        assert!(changed, "the {name} cell changed");
         run.pump();
         let after = run.owner().counters();
         assert_eq!(
