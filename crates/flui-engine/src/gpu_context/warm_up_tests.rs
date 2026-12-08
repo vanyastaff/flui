@@ -287,7 +287,7 @@ fn a_warmed_formats_first_frame_through_every_cache_builds_no_pipeline() {
 /// reports them: no site creates a pipeline outside the count.
 ///
 /// Red-check: hand `ClipMaskPipeline::prepare` or `Scene3dPipelines::try_new`
-/// a `PipelineDevice::ahead` in place of `PipelineSet::frame_device` and the
+/// a `PipelineDevice::ahead` in place of the set's frame device and the
 /// frame reports none.
 #[test]
 fn a_frame_reports_the_clip_mask_and_3d_pipelines_it_builds() {
