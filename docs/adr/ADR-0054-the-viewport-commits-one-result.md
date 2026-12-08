@@ -5,6 +5,9 @@
 - **Amended:** 2026-10-11 — implemented geometric clip coverage closes the former rectangular-AA limitation; viewport commitment/degradation rules are unchanged.
 - **Amended:** 2026-11-03 — decision 2 reaches below the viewport: a lazy sliver records only a
   measured child extent, never a stand-in (see "Implementation notes").
+- **Revised:** 2026-12-08: decision 2 applies and keeps the scroll offset corrections of a
+  degraded pass, which "Recorded divergences and gaps" listed as dropped
+  ([ADR-0417](ADR-0417-a-structural-edit-is-corrected-by-the-measured-move-of-the-shown-row.md) §2).
 - **Related:** [ADR-0017](ADR-0017-build-during-layout-callback-seam.md) (+ amendment), [ADR-0053](ADR-0053-one-lazy-child-lifecycle-for-multi-box-slivers.md); issue #537; #833 (the per-pixel rebuild) and #834 (the pipeline's positioned-this-pass stamp)
 
 ## Context
@@ -44,7 +47,11 @@ committed that loop's result were inconsistent with each other and with Flutter
    viewport whose pass was degraded still lays out and positions (the tree stays internally
    consistent: every offset and every child geometry come from one pass) but does not apply
    viewport or content dimensions to the scroll position, so the user's offset survives a broken
-   child; publishing resumes when the child recovers. Its size is always what the current
+   child; publishing resumes when the child recovers. A scroll offset correction is not a
+   dimension: the pass applies each one a sliver returns and keeps their sum on the offset
+   whatever it reads later, because a sliver returns a correction once and no stand-in carries
+   one (the walk strips it from a stand-in's geometry). A sliver defers none itself: it cannot tell
+   whether the viewport took its correction. Its size is always what the current
    constraints admit, never a stored size a new constraint might reject.
 3. **Flutter's center model and `anchor`.** `center` is the first forward child; the reverse group
    is the prefix before it, walked backwards and laid out first, its correction negated; `anchor`
@@ -76,14 +83,6 @@ committed that loop's result were inconsistent with each other and with Flutter
 - Every setter added here returns no impact on equality. The per-pixel rebuild of the viewport
   subtree on scroll (#833) and the slivers' hit-test child-count snapshot (replaced by #834's
   placed-generation stamp) are closed separately.
-- A degraded pass drops the scroll-offset correction a sliver already drained (from a list, a
-  wrapper, an earlier healthy attempt or the carousel), so a child that shrinks on failure and
-  regrows on recovery still drifts the first visible item: the shrink is dropped and the regrowth
-  is applied. The walk already strips `scroll_offset_correction` from a stand-in sliver
-  geometry, so no correction can come from a stand-in; the planned fix applies corrections in a
-  degraded pass and commits the corrected pixels while still withholding viewport and content
-  dimensions. A sliver-local deferral is rejected: the sliver cannot tell whether the viewport
-  took its correction.
 
 ## Status of the decisions
 
