@@ -78,52 +78,71 @@ factor for each; the ratios are what the choice rests on.
 
 ## Decision
 
-Option 3, with downscale c in premultiplied alpha.
+Option 3, with downscale c for a reduction past one half and a in premultiplied alpha.
 
-1. **The render object publishes its demand.** `Image` hands its `RenderImage` a
-   `DisplayDemand`, a cell the `Image`'s state owns. After each layout the render object writes
-   the constraints it was laid out under, with its own `width` and `height` folded in (the
-   `BoxConstraints::tighten` its `compute_size` applies), and its placement, when either changed
-   since the last write; a change marks the `Image` for a rebuild through the rebuild handle it
-   acquired in `init_state`. No `LayoutBuilder`: intrinsics and dry layout stay `RenderImage`'s.
-2. **The request.** In `build` the state turns the demand into an `ImageRequest`: the folded
-   constraints in physical pixels at the pipeline's device pixel ratio
-   (`PipelineOwner::device_pixel_ratio`, acquired in `init_state`), and the placement. Before the
-   first layout, an `Image` whose `width` and `height` are both set requests at once with those;
-   any other `Image` requests after its first layout, one frame later. `Image::full_resolution()`
-   requests the source whatever the layout, for content shown under a zoom.
+1. **The render object reports, the state decides after the frame.** `Image` hands its
+   `RenderImage` a `DisplayDemand`, a cell the `Image`'s state owns. After a layout whose folded
+   constraints (its own `width` and `height` folded in by the `BoxConstraints::tighten` its
+   `compute_size` applies) differ from the cell's, the render object writes them and registers
+   the state's check with the `PostFrameHandle` the state acquired in `init_state` (a
+   registration asks for no frame, ADR-0367). Nothing is scheduled from layout (the
+   `RebuildHandle` rule, ADR-0078). The check runs after the frame, computes the size needed, and
+   starts a load only when that size grows past the step shown; a resize that stays within a
+   step does nothing. No `LayoutBuilder`: intrinsics and dry layout stay `RenderImage`'s.
+2. **The request.** The check builds an `ImageRequest` from the cell's constraints in physical
+   pixels at the device pixel ratio `build` read through `MediaQuery::device_pixel_ratio_of`
+   (tracked, so a move to a screen of another ratio rebuilds and runs the check; the pipeline's
+   ratio where no `MediaQuery` is above), and from the placement of the current view (a
+   placement change repaints without a layout, so the cell does not carry it). Every first load
+   waits for the first layout: one frame later than today, and one load where a request before
+   layout could be clamped by the parent and load twice. `Image::full_resolution()` requests the
+   source whatever the layout, for content shown under a zoom.
 3. **The size kept.** On the compute lane, once the source's dimensions are read from its header,
    `ImageRequest::decode_size(source)` runs `RenderImage`'s own box computation (moved to
    `flui-painting` beside `ImagePlacement`, so both call one function) to get the box, then the
-   placement's drawn rectangle in it: a `BoxFit` scales by that fit's factor, a repeat draws
-   copies at the same scale, and `BoxFit::None` and `ImagePlacement::Sliced` (whose `center` is
-   in source pixels) need the full source. The kept size is the smallest step
-   `source × 2^(-k/4)` (integer `k ≥ 0`, each axis rounded up) that is at least the drawn size on
-   both axes, so the kept image holds at most 41 % more pixels than drawn and a resize animation
-   crosses a step every few frames.
-4. **One entry per source, upgraded in place.** The cache keeps one entry per source, holding its
-   largest decode so far and the source's dimensions. A request whose kept size the entry covers
-   is a hit; a larger one starts a load for its step and, when it lands, replaces the entry, which
-   never shrinks. A load in flight is joined by a request it covers and not by a larger one, so a
-   source has at most one load per step in flight. Network, asset and file sources keep no
-   encoded bytes (ADR-0387), so an upgrade reads or fetches again; one happens only when an
-   `Image` grows past its step.
-5. **The answer.** A load answers `DecodedImage { pixels, source_size }`. The resolve transaction
-   publishes an answer only for the current source generation, as it does now, and only when it
-   covers the pixels shown: a late answer for a smaller step is dropped, and a growing `Image`
-   keeps showing its current pixels until the larger step lands, whatever `gapless_playback`
-   says, because the source did not change. `ImageCacheKey` stays the source alone.
+   placement's drawn rectangle in it: a `BoxFit` scales by that fit's factors (two for `Fill`), a
+   repeat draws copies at the same scale, and `BoxFit::None` and `ImagePlacement::Sliced` (whose
+   `center` is in source pixels) need the full source. Each axis keeps the smallest step
+   `source × 2^(-k/4)` (integer `k ≥ 0`, rounded up) at least as large as it is drawn, so each
+   axis holds at most 19 % more than drawn (41 % of the area) for every placement, `Fill`
+   included.
+4. **One entry and one fetch per source.** The cache keeps one entry per source: its largest
+   decode, the source's dimensions and, while that decode is below the source, the encoded bytes,
+   charged to the budget and dropped first under moderate memory pressure. A load is per source,
+   not per size: every request for a source joins its one fetch, and after the header the decode
+   runs once at the per-axis maximum of the sizes its joined requests need. A request the entry
+   covers is a hit. A larger one is an upgrade, decoded from the kept bytes with no fetch, or
+   fetched again once pressure dropped them; a source has at most one upgrade in flight, and a
+   request arriving during it waits for it and then asks for what is needed then, so a growing
+   animation decodes at most twice past its first step. An upgrade whose source dimensions differ
+   from the entry's (a file rewritten, a URL that answers another image) keeps the entry and
+   answers it: the entry shows the image decoded first until it is evicted, as ADR-0387 states.
+5. **The answer carries its ticket.** A load answers `DecodedImage { pixels, source_size }`, and
+   the resolve transaction tags each request with the source generation it was made for. It
+   publishes an answer of the current generation when nothing of that generation is shown yet, or
+   when the answer is larger on an axis than the pixels of that generation shown; an answer of an
+   older generation is dropped, as now, so a `gapless_playback` image shows the old source's
+   pixels only until the new source's first answer, whatever its size. A failed upgrade keeps the
+   pixels shown and records the step that failed: the state asks for that step again only after
+   the source changes or the `Image` remounts, so an offline resize starts no fetch per frame.
+   `ImageCacheKey` stays the source alone.
 6. **The natural size is the source's.** `RenderImage` takes `source_size` apart from its pixels:
    its intrinsic size, `natural_size`, box and intrinsics read `source_size / scale`, and its
-   paint maps the whole decoded image onto the rectangle the full source would fill. No scalar
-   rescale, so a decode of 1000×333 at 0.3 lays out exactly as the full decode.
-7. **The downscale.** `flui_painting::paint::Image::decode_at(bytes, request)` decodes in full
-   under `Image::decode`'s limits, premultiplies, averages each source block into one pixel
-   (`image::imageops::thumbnail`), and returns straight alpha. The transient full decode is the
-   cost option d or 4 would remove; it stays bounded by `MAX_DECODED_IMAGE_BYTES`.
-8. **Custom providers.** `ImageProvider::resolve_async` and `cached` take the `ImageRequest` and
-   answer `DecodedImage`. A provider that cannot choose a size answers its full decode with
-   `source_size` equal to its pixels, and stays correct.
+   paint maps the whole decoded image onto the rectangle the full source would fill, per axis, as
+   `ImagePlacement::paint` already maps logical size to decoded pixels. A layout whose
+   constraints depend on the image's intrinsics (`IntrinsicHeight` above it) lays out first with
+   the empty image's and upgrades once when the source size lands.
+7. **The downscale.** `flui_painting::paint::Image::decode_at(bytes, size)` decodes in full under
+   `Image::decode`'s limits and premultiplies; a reduction to one half or less on both axes
+   averages each source block into one pixel (`image::imageops::thumbnail`, 7.6 ms above), and a
+   smaller one, where block averaging aliases, filters with a triangle (`resize`, whose support
+   widens with the ratio); it returns straight alpha. The transient full decode is the cost option
+   d or 4 would remove; it stays bounded by `MAX_DECODED_IMAGE_BYTES`, and one upgrade in flight
+   per source bounds how many a growing image holds.
+8. **Custom providers.** `ImageProvider::resolve_async`, `cached` and `decode_job` take the
+   `ImageRequest` and answer `DecodedImage`, a `DecodeJob`'s steps included. A provider that cannot
+   choose a size answers its full decode with `source_size` equal to its pixels, and stays
+   correct.
 
 ### Consequences
 
@@ -131,30 +150,38 @@ Option 3, with downscale c in premultiplied alpha.
   argument in the application.
 - Good, because the kept pixels are the drawn ones at most one step up, not the bound's cover: a
   4:3 photo contained in a square keeps 4:3 at the square's width, where a cover keeps 78 % more.
-- Good, because layout and intrinsics do not depend on the decode (flutter/flutter#136508), and an
-  area average in premultiplied alpha neither aliases (flutter/flutter#193779) nor fringes.
-- Bad, because an `Image` without both `width` and `height` starts its first load one frame later
-  than today.
+- Good, because layout and intrinsics do not depend on the decode (flutter/flutter#136508), and
+  premultiplied filtering neither aliases (flutter/flutter#193779) nor fringes.
+- Bad, because every keyed `Image` starts its first load one frame later than today.
 - Bad, because a decode briefly holds the full source and its downscaled copy at once, until
   option d or 4 lands.
-- Bad, because an upgrade of a network image fetches it again; the platform's HTTP cache may serve
-  it.
+- Bad, because an entry below its source keeps its encoded bytes beside its pixels, until memory
+  pressure drops them.
+- Bad, because an `Image` drawn far smaller than its source's entry (a thumbnail after the detail
+  view upgraded it) samples a larger texture than it shows; decoded images upload without
+  mipmaps, so it is filtered by the engine's sampler alone until mipmapped uploads exist
+  ([gaps](../gaps.md)).
 - Bad, because content zoomed past its layout shows the step's pixels unless it asks for
   `full_resolution`.
 
 ### Confirmation
 
 - `flui-assets`: a 400×300 source requested under tight 50×50 at a device pixel ratio of 2 keeps
-  100×75 with `BoxFit::Contain` (drawn 100×75, step `k = 8`) and 142×107 with `BoxFit::Cover`
-  (drawn 133.3×100, step `k = 6`), and reports 400×300 for both; a request the entry covers is a
-  hit and loads nothing; a larger one replaces the entry, and a late smaller answer does not.
+  100×75 with `BoxFit::Contain` (drawn 100×75, `k = 8` on both axes) and 142×107 with
+  `BoxFit::Cover` (drawn 133.3×100, `k = 6`), and reports 400×300 for both; two requests of
+  different sizes joined to one fetch decode once at their maximum; a request the entry covers
+  loads nothing; an upgrade decodes from the kept bytes without a fetch; an upgrade answering
+  other source dimensions keeps the entry.
 - `flui-painting`: `decode_size` for every `BoxFit`, a repeat, `Sliced`, and constraints with a
   minimum on an unbounded axis, each against the rectangle `ImagePlacement::paint` draws; a
-  half-transparent edge averaged in premultiplied alpha keeps its colour.
+  half-transparent edge downscaled in premultiplied alpha keeps its colour; a reduction to 0.84
+  keeps a one-pixel stripe pattern's mean.
 - `flui-widgets`: an `Image::memory` of a large source in a 50×50 box lays out and answers
   intrinsics as the full decode does, and its runtime's cache holds the step's bytes; growing the
-  box past a step loads once and keeps showing the old pixels; shrinking loads nothing; a source
-  change during an upgrade shows only the new source.
+  box past a step loads once and keeps showing the old pixels; shrinking loads nothing; a late
+  smaller answer does not replace a larger one; a `gapless_playback` source change shows the new
+  source's first answer; a failed upgrade is not retried per frame; a device pixel ratio change
+  upgrades.
 
 ## Pros and cons of the options
 
