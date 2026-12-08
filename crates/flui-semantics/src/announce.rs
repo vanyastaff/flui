@@ -64,13 +64,16 @@ impl Channel {
         if self.pending.is_empty() && extra.is_none() {
             return None;
         }
-        let joined = self
+        let mut joined = self
             .pending
             .iter()
             .map(|(_, message)| &**message)
             .chain(extra)
             .collect::<Vec<&str>>()
             .join("\n");
+        // A message may end in the mark itself; trimmed, the value alternates
+        // against what the node shows for every message, so it always changes.
+        joined.truncate(joined.trim_end_matches(REPEAT_MARK).len());
         let shown = self.shown.trim_end_matches(REPEAT_MARK);
         Some(if joined == shown && !self.shown.ends_with(REPEAT_MARK) {
             let mut marked = joined;

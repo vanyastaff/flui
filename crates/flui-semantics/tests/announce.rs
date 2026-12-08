@@ -148,7 +148,8 @@ fn announcements_reach_the_live_region_value() {
 }
 
 /// Messages of one frame are spoken together, and a message equal to the one
-/// the node shows still changes its value, so the adapter announces it again.
+/// the node shows still changes its value, so the adapter announces it again,
+/// one that itself ends in the repeat mark included; each leaves the queue.
 #[test]
 fn a_repeated_announcement_changes_the_value() {
     let announcements = announcements();
@@ -179,6 +180,20 @@ fn a_repeated_announcement_changes_the_value() {
     assert_ne!(values[1], values[2], "a second repeat is a change too");
     for value in values.iter().flatten() {
         assert_eq!(value.trim_end_matches('\u{200B}'), "Saved");
+    }
+
+    // A message that ends in the mark, announced while the node shows the
+    // marked value and while it shows the unmarked one.
+    let mut shown = values[2].clone();
+    for _ in 0..2 {
+        announcer
+            .announce("Saved\u{200B}", Urgency::Polite)
+            .expect("accepted");
+        owner.flush();
+        let value = delivered_value(&received, &announcements, Urgency::Polite);
+        assert_ne!(value, shown, "a message ending in the mark is a change");
+        assert!(!owner.needs_flush(), "the message left the queue");
+        shown = value;
     }
 }
 

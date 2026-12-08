@@ -500,7 +500,8 @@ pipeline keeps one `Announcements`: the queue and the two synthetic identities, 
 pipeline's identity source on first request and installed in every `SemanticsOwner` it creates.
 The owner publishes two `Label` nodes, polite and assertive, live and atomic, as the last children
 of the root, in both the full and the incremental path. A flush takes the pending messages of
-each urgency as one value, one message per line, and appends a zero-width space when the value
+each urgency as one value, one message per line, trims the zero-width spaces it ends in and appends
+one when the value
 would repeat what the node shows. A message leaves the queue when an update carrying it is
 delivered, matched by the number it was accepted under, or when the full queue
 (`Announcer::MAX_PENDING` per urgency) drops it, oldest first, for a later one, with a `debug`
