@@ -1668,8 +1668,9 @@ fn serve(
     provider: &mut flui_platform::transfer::drag::OsDragProvider,
     index: RepresentationIndex,
 ) -> Option<TransferPayload> {
-    // The payload is discarded, contained, when the failure drops (ADR-0281).
-    catch(|| provider(index).ok()).unwrap_or_else(|_failure| {
+    catch(|| provider(index).ok()).unwrap_or_else(|failure| {
+        // Discarded, contained, before the diagnostic (ADR-0281).
+        drop(failure);
         contain_owner_callback(|| {
             tracing::error!(target: "flui_native::android", "a drag's provider panicked");
         });
