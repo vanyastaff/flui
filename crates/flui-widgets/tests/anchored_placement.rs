@@ -338,6 +338,15 @@ fn a_placement_of_a_child_larger_than_the_area_is_finite() {
         }
     }
 
+    // An anchor at infinity in an area of no bound still gives a finite corner.
+    let unbounded = Rect::from_ltwh(0.0, 0.0, f64::INFINITY, f64::INFINITY);
+    let far = Rect::from_ltwh(f64::INFINITY, f64::INFINITY, 1.0, 1.0);
+    let placed = placement.place(far, Size::new(60.0, 40.0), unbounded, LTR, None);
+    assert!(
+        placed.offset.dx.is_finite() && placed.offset.dy.is_finite(),
+        "{placed:?}"
+    );
+
     let child = Size::new(60.0, 40.0);
     for anchor in [
         Rect::from_ltwh(-500.0, -500.0, 10.0, 10.0),
