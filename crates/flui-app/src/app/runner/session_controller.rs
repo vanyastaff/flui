@@ -239,8 +239,9 @@ mod tests {
         owner_dispatch::{prepare_ui_runtime_alongside, teardown_platform_ui_runtime},
     };
     use super::*;
+    use crate::app::runner::RunRaising as _;
     use crate::app::runner::window_routes::OwnerOpenRouted as _;
-    use flui_native::Platform;
+
     use flui_testing::window_commands::AdmitAndApply as _;
     use flui_view::{LifecycleContext, StatefulView, View, ViewState};
     use std::{
@@ -356,7 +357,7 @@ mod tests {
         let saved = Rc::new(RefCell::new(None));
         let installed = Rc::clone(&saved);
         Box::new(flui_native::testing::HeadlessPlatform::new())
-            .run(crate::app::runner::app_handler(move |owner| {
+            .run_raising(crate::app::runner::app_handler(move |owner| {
                 *installed.borrow_mut() = Some(owner);
                 Ok(())
             }))
@@ -457,7 +458,7 @@ mod tests {
             RuntimeTask, dispatch_platform_ui_runtime, install_platform_ui_runtime,
         };
         let _clear = super::super::host::OwnerHostClearGuard::arm();
-        Box::new(flui_native::testing::HeadlessPlatform::new()).run(crate::app::runner::app_handler(move |owner| {
+        Box::new(flui_native::testing::HeadlessPlatform::new()).run_raising(crate::app::runner::app_handler(move |owner| {
             let window = owner.open_routed(flui_platform::WindowOptions::default())?.try_ready()?;
             let retained_window = Rc::clone(&window);
             let outer = install_platform_ui_runtime(crate::app::ui_runtime::UiRuntime::for_test(), &crate::app::window_test_support::headless_test_window());
@@ -482,7 +483,7 @@ mod tests {
         };
         let _clear = super::super::host::OwnerHostClearGuard::arm();
         Box::new(flui_native::testing::HeadlessPlatform::new())
-            .run(crate::app::runner::app_handler(move |owner| {
+            .run_raising(crate::app::runner::app_handler(move |owner| {
                 let window = owner
                     .open_routed(flui_platform::WindowOptions::default())?
                     .try_ready()?;
