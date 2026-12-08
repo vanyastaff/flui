@@ -31,7 +31,7 @@ use std::task::{Context, Poll, Wake, Waker};
 use std::time::Instant;
 
 use flui_platform::{Storage, StorageError, StorageFuture, StorageName, StoredVersion, WriteMode};
-use parking_lot::{Condvar, Mutex};
+use flui_foundation::sync::{CrossThreadCondvar, CrossThreadLock, WaitEnd};
 
 use crate::owner_notify::{LifecycleEvent, OwnerNotify};
 use crate::persist::Revision;
@@ -260,9 +260,9 @@ struct RegistryHost {
 
 /// What the registry's sides share.
 struct Shared {
-    slots: Mutex<Slots>,
+    slots: CrossThreadLock<Slots>,
     /// Signalled whenever a write in flight ends, for the flush to wait on.
-    write_ended: Condvar,
+    write_ended: CrossThreadCondvar,
     host: RegistryHost,
 }
 
@@ -634,8 +634,8 @@ impl FlushHost {
     pub fn new(writer: FlushWriter, notify: OwnerNotify) -> Self {
         Self {
             shared: Arc::new(Shared {
-                slots: Mutex::new(Slots::default()),
-                write_ended: Condvar::new(),
+                slots: CrossThreadLock::new(Slots::default()),
+                write_ended: CrossThreadCondvar::new(),
                 host: RegistryHost { writer, notify },
             }),
         }
@@ -697,7 +697,7 @@ impl Shared {
                 if self
                     .write_ended
                     .wait_until(&mut slots, deadline)
-                    .timed_out()
+                    == WaitEnd::TimedOut
                 {
                     break;
                 }
@@ -820,7 +820,7 @@ impl UnstoredWrites {
                 .shared
                 .write_ended
                 .wait_until(&mut slots, deadline)
-                .timed_out()
+                == WaitEnd::TimedOut
             {
                 break;
             }
@@ -865,7 +865,7 @@ mod tests {
     use flui_platform::{Storage, StorageError, StorageName, StoredVersion, WriteMode};
     use flui_scheduler::AppLifecycleState;
     use flui_testing::storage::MemoryStorage;
-    use parking_lot::Mutex;
+    use flui_foundation::sync::CrossThreadLock;
 
     use super::{FlushHost, FlushState, FlushWrite};
     use crate::__runtime::LifecycleSource;
@@ -877,8 +877,8 @@ mod tests {
 
     /// A host with no IO pool, so every write is left to the
     /// flush, recording the events it signals its owner with.
-    fn host() -> (FlushHost, Arc<Mutex<Vec<LifecycleEvent>>>) {
-        let signals = Arc::new(Mutex::new(Vec::new()));
+    fn host() -> (FlushHost, Arc<CrossThreadLock<Vec<LifecycleEvent>>>) {
+        let signals = Arc::new(CrossThreadLock::new(Vec::new()));
         let log = Arc::clone(&signals);
         let host = FlushHost::new(
             Box::new(Err),
@@ -891,7 +891,7 @@ mod tests {
     }
 
     /// The writes a host handed its IO pool, which the test runs by hand.
-    type Pool = Arc<Mutex<Vec<FlushWrite>>>;
+    type Pool = Arc<CrossThreadLock<Vec<FlushWrite>>>;
 
     /// A host whose IO pool accepts every write and runs it
     /// only when the test calls [`run_next`].

@@ -230,7 +230,7 @@ pub(crate) fn dispatch_notification_calls_handler_and_stops_on_true() {
 
     let outer_called = Arc::new(AtomicBool::new(false));
     let inner_called = Arc::new(AtomicBool::new(false));
-    let received_delta = Arc::new(parking_lot::Mutex::new(0.0_f64));
+    let received_delta = Arc::new(flui_foundation::sync::CrossThreadLock::new(0.0_f64));
 
     let outer_listener = {
         let outer_called = Arc::clone(&outer_called);

@@ -1,6 +1,6 @@
 //! `tracing_subscriber::Layer` implementation that captures
 //! [`ReconcileEvent`](super::super::reconcile_event::ReconcileEvent)
-//! emissions into an `Arc<Mutex<Vec<CollectedEvent>>>` so tests can
+//! emissions into an `Arc<CrossThreadLock<Vec<CollectedEvent>>>` so tests can
 //! assert on the reconciler's trace stream.
 //!
 //! # Why a parallel `CollectedEvent` type?
@@ -50,7 +50,7 @@
 //! installs/drops race its rebuild — a freshly installed collector
 //! can then miss events, tripping the vacuous-pass guard.
 
-use parking_lot::Mutex;
+use flui_foundation::sync::CrossThreadLock;
 use std::sync::Arc;
 
 use tracing::field::{Field, Visit};
@@ -91,14 +91,14 @@ pub struct CollectedEvent {
 /// `Vec`).
 #[derive(Debug, Clone, Default)]
 pub struct ReconcileEventCollector {
-    events: Arc<Mutex<Vec<CollectedEvent>>>,
+    events: Arc<CrossThreadLock<Vec<CollectedEvent>>>,
 }
 
 impl ReconcileEventCollector {
     /// Construct an empty collector.
     pub fn new() -> Self {
         Self {
-            events: Arc::new(Mutex::new(Vec::new())),
+            events: Arc::new(CrossThreadLock::new(Vec::new())),
         }
     }
 
@@ -135,7 +135,7 @@ impl ReconcileEventCollector {
 /// API.
 #[derive(Debug, Clone)]
 pub struct CollectorLayer {
-    events: Arc<Mutex<Vec<CollectedEvent>>>,
+    events: Arc<CrossThreadLock<Vec<CollectedEvent>>>,
 }
 
 impl<S> Layer<S> for CollectorLayer

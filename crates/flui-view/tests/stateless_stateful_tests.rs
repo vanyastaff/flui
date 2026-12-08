@@ -8,7 +8,7 @@
     reason = "`LifecycleCallbackState` names each callback counter with its `_called` suffix"
 )]
 
-use parking_lot::Mutex;
+use flui_foundation::sync::CrossThreadLock;
 use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering},
@@ -84,7 +84,7 @@ impl View for LeafView {
 // ============================================================================
 
 /// What a state saw, in order: its creation, initialization and updates.
-type HookLog = Arc<Mutex<Vec<String>>>;
+type HookLog = Arc<CrossThreadLock<Vec<String>>>;
 
 #[derive(Clone)]
 struct HookOrderView {

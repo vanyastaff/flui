@@ -24,7 +24,7 @@
     reason = "a panic from `unwrap` is the test failure report (docs/PANIC-POLICY.md)"
 )]
 
-use parking_lot::Mutex;
+use flui_foundation::sync::CrossThreadLock;
 use std::{
     any::TypeId,
     sync::atomic::{AtomicUsize, Ordering},
@@ -92,11 +92,11 @@ impl<C: View + Clone + 'static> View for WrapperView<C> {
 
 #[derive(Clone)]
 struct InitPanicView {
-    failed_ids: std::sync::Arc<Mutex<Vec<flui_foundation::ElementId>>>,
+    failed_ids: std::sync::Arc<CrossThreadLock<Vec<flui_foundation::ElementId>>>,
 }
 
 struct InitPanicState {
-    failed_ids: std::sync::Arc<Mutex<Vec<flui_foundation::ElementId>>>,
+    failed_ids: std::sync::Arc<CrossThreadLock<Vec<flui_foundation::ElementId>>>,
 }
 
 impl StatefulView for InitPanicView {
@@ -213,7 +213,7 @@ fn stateless_build_panic_substitutes_registered_error_view() {
 // ============================================================================
 
 fn lifecycle_recovery_factory_panic_leaves_the_original_child_retryable() {
-    let failed_ids = std::sync::Arc::new(Mutex::new(Vec::new()));
+    let failed_ids = std::sync::Arc::new(CrossThreadLock::new(Vec::new()));
 
     let mut tree = ElementTree::new();
     let mut owner = BuildOwner::new();

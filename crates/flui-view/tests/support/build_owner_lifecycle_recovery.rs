@@ -42,11 +42,11 @@ impl View for DependencyPanicView {
 
 #[derive(Clone)]
 struct InitPanicView {
-    failed_id: Arc<parking_lot::Mutex<Option<ElementId>>>,
+    failed_id: Arc<flui_foundation::sync::CrossThreadLock<Option<ElementId>>>,
 }
 
 struct InitPanicState {
-    failed_id: Arc<parking_lot::Mutex<Option<ElementId>>>,
+    failed_id: Arc<flui_foundation::sync::CrossThreadLock<Option<ElementId>>>,
 }
 
 impl crate::StatefulView for InitPanicView {
@@ -165,7 +165,7 @@ fn production_layout_builder_contains_a_stateful_descendant_init_panic() {
     let mut owner = BuildOwner::new();
     let mut tree = ElementTree::new();
     let pipeline = PipelineCell::new(PipelineOwner::new(flui_rendering::TextContextHandle::standalone()));
-    let failed_id = Arc::new(parking_lot::Mutex::new(None));
+    let failed_id = Arc::new(flui_foundation::sync::CrossThreadLock::new(None));
     let child = InitPanicView {
         failed_id: Arc::clone(&failed_id),
     };
