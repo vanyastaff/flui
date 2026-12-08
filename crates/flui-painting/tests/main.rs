@@ -1111,6 +1111,10 @@ fn image_decode_contract() {
                 "a_reduction_of_a_large_block_keeps_its_colour",
                 image_decode::a_reduction_of_a_large_block_keeps_its_colour,
             ),
+            (
+                "a_step_is_the_smallest_power_of_the_fourth_root_of_a_half_that_covers",
+                image_decode::a_step_is_the_smallest_power_of_the_fourth_root_of_a_half_that_covers,
+            ),
         ],
     );
 }

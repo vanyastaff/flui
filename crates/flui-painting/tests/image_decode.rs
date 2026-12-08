@@ -1,11 +1,15 @@
-//! `Image::decode` and `Image::decode_at` on bytes nobody vouches for: a header that asks for more
-//! pixels than the limit is refused before a pixel buffer exists, and any
-//! other bytes decode or come back as a typed error, never a panic.
+//! `Image::decode` and `Image::decode_at` on bytes nobody vouches for: a
+//! header that asks for more pixels than the limit is refused before a pixel
+//! buffer exists, and any other bytes decode or come back as a typed error,
+//! never a panic.
 
-use flui_painting::paint::{Image, ImageDecodeError, MAX_DECODED_IMAGE_BYTES};
+use flui_foundation::testing::heap::largest_allocation_during;
+use flui_painting::paint::{Image, ImageDecodeError, MAX_DECODED_IMAGE_BYTES, decode_step};
 use proptest::prelude::*;
 
-use crate::foreign_image::decodes_within_the_limit_or_fails_typed;
+use crate::foreign_image::{
+    decodes_within_the_limit_or_fails_typed, reduces_within_the_limit_or_fails_typed,
+};
 
 /// A 4x2 PNG.
 const TINY_PNG: &[u8] = include_bytes!("fixtures/tiny.png");
@@ -143,6 +147,7 @@ pub(crate) fn a_sixteen_bit_header_is_measured_at_its_own_depth() {
 pub(crate) fn arbitrary_bytes_decode_or_fail_typed() {
     proptest!(|(bytes in proptest::collection::vec(any::<u8>(), 0..512))| {
         decodes_within_the_limit_or_fails_typed(&bytes);
+        reduces_within_the_limit_or_fails_typed(&bytes);
     });
     proptest!(|(
         edits in proptest::collection::vec((0..TINY_PNG.len(), any::<u8>()), 1..8),
@@ -154,6 +159,7 @@ pub(crate) fn arbitrary_bytes_decode_or_fail_typed() {
         }
         png.truncate(cut);
         decodes_within_the_limit_or_fails_typed(&png);
+        reduces_within_the_limit_or_fails_typed(&png);
     });
 }
 
@@ -380,9 +386,44 @@ pub(crate) fn a_halving_averages_whole_blocks() {
 
 /// A reduction whose blocks span more source pixels than a `u32` sum of
 /// `u8` channels holds (`255 × 16 843 010` overflows it) keeps the colour:
-/// 4200 × 4200 white, 17.6 million pixels, reduced to one.
+/// 4200 × 4200 white, 17.6 million pixels, reduced to one. A slight
+/// reduction of the same source asks for no block of twice the source's
+/// RGBA8 pixels, where a filter through `f32` would take four times them.
 pub(crate) fn a_reduction_of_a_large_block_keeps_its_colour() {
     let white = image::RgbaImage::from_pixel(4200, 4200, image::Rgba([255, 255, 255, 255]));
-    let kept = Image::decode_at(&png_of(&white), |_| (1, 1)).expect("the image decodes");
+    let png = png_of(&white);
+    let kept = Image::decode_at(&png, |_| (1, 1)).expect("the image decodes");
     assert_eq!(kept.pixels.data(), [255, 255, 255, 255]);
+
+    let (largest, kept) = largest_allocation_during(|| Image::decode_at(&png, |_| (4000, 4000)));
+    let kept = kept.expect("the image decodes");
+    assert_eq!((kept.pixels.width(), kept.pixels.height()), (4000, 4000));
+    assert!(
+        largest < 2 * 4200 * 4200 * 4,
+        "the reduction asked for a block of {largest} bytes"
+    );
+}
+
+/// `decode_step` keeps the smallest step of `2^(-1/4)` of the source that
+/// covers the drawn size, and the source or one pixel at the edges.
+pub(crate) fn a_step_is_the_smallest_power_of_the_fourth_root_of_a_half_that_covers() {
+    // 400 × 2^(-8/4) = 100 exactly; 400 × 2^(-6/4) = 141.4 covers 133.3
+    // where 400 × 2^(-7/4) = 118.9 does not.
+    assert_eq!(decode_step(400, 100.0), 100);
+    assert_eq!(decode_step(400, 133.3), 142);
+    // The first step down: 400 × 2^(-1/4) = 336.4.
+    assert_eq!(decode_step(400, 300.0), 337);
+    assert_eq!(decode_step(400, 399.0), 400);
+    assert_eq!(decode_step(2, 1.0), 1);
+    assert_eq!(decode_step(1, 0.5), 1);
+    assert_eq!(decode_step(400, -5.0), 1);
+    assert_eq!(decode_step(400, f64::NEG_INFINITY), 1);
+    assert_eq!(decode_step(300, 100.0), 107);
+    assert_eq!(decode_step(400, 400.0), 400);
+    assert_eq!(decode_step(400, 1e9), 400);
+    assert_eq!(decode_step(400, f64::INFINITY), 400);
+    assert_eq!(decode_step(400, f64::NAN), 400);
+    assert_eq!(decode_step(400, 0.0), 1);
+    assert_eq!(decode_step(0, 10.0), 0);
+    assert_eq!(decode_step(u32::MAX, 1.0), 1);
 }

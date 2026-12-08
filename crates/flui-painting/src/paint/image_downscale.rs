@@ -92,31 +92,3 @@ pub(super) fn downscale(
     RgbaImage::from_raw(target.0, target.1, reduced.into_vec())
         .ok_or_else(|| malformed(&"the reduced buffer does not match its size"))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_step_is_the_smallest_power_of_the_fourth_root_of_a_half_that_covers() {
-        // 400 × 2^(-8/4) = 100 exactly; 400 × 2^(-6/4) = 141.4 covers 133.3
-        // where 400 × 2^(-7/4) = 118.9 does not.
-        assert_eq!(decode_step(400, 100.0), 100);
-        assert_eq!(decode_step(400, 133.3), 142);
-        // The first step down: 400 × 2^(-1/4) = 336.4.
-        assert_eq!(decode_step(400, 300.0), 337);
-        assert_eq!(decode_step(400, 399.0), 400);
-        assert_eq!(decode_step(2, 1.0), 1);
-        assert_eq!(decode_step(1, 0.5), 1);
-        assert_eq!(decode_step(400, -5.0), 1);
-        assert_eq!(decode_step(400, f64::NEG_INFINITY), 1);
-        assert_eq!(decode_step(300, 100.0), 107);
-        assert_eq!(decode_step(400, 400.0), 400);
-        assert_eq!(decode_step(400, 1e9), 400);
-        assert_eq!(decode_step(400, f64::INFINITY), 400);
-        assert_eq!(decode_step(400, f64::NAN), 400);
-        assert_eq!(decode_step(400, 0.0), 1);
-        assert_eq!(decode_step(0, 10.0), 0);
-        assert_eq!(decode_step(u32::MAX, 1.0), 1);
-    }
-}
