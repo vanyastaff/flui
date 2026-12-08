@@ -5,7 +5,8 @@
 //! no screen has, a toplevel it never configures, a frame callback it never
 //! answers, an output that goes with no `leave`, a burst of configures, a
 //! touchpad's pinch, swipe and hold on a gestures global of the version a test
-//! picks, touches on a seat that offers them, a
+//! picks, touches on a seat that offers them, a pen on a tablet it offers
+//! (sent only while the client holds the pen's tablet, as wlroots does), a
 //! connection it closes in the middle of a request.
 //!
 //! It runs on a thread of its own. A test connects the host to
@@ -59,6 +60,10 @@ use wayland_protocols::wp::pointer_gestures::zv1::server::zwp_pointer_gesture_sw
 use wayland_protocols::wp::pointer_gestures::zv1::server::zwp_pointer_gestures_v1::{
     self, ZwpPointerGesturesV1,
 };
+use wayland_protocols::wp::tablet::zv2::server::zwp_tablet_manager_v2::{self, ZwpTabletManagerV2};
+use wayland_protocols::wp::tablet::zv2::server::zwp_tablet_seat_v2::{self, ZwpTabletSeatV2};
+use wayland_protocols::wp::tablet::zv2::server::zwp_tablet_tool_v2::{self, ZwpTabletToolV2};
+use wayland_protocols::wp::tablet::zv2::server::zwp_tablet_v2::{self, ZwpTabletV2};
 use wayland_protocols::wp::viewporter::server::wp_viewport::{self, WpViewport};
 use wayland_protocols::wp::viewporter::server::wp_viewporter::{self, WpViewporter};
 use wayland_protocols::xdg::foreign::zv2::server::zxdg_exported_v2::{self, ZxdgExportedV2};
@@ -181,6 +186,7 @@ pub struct Offer {
     withhold_frame_callbacks: bool,
     hang_up: Option<HangUp>,
     exporter: bool,
+    tablet: bool,
 }
 
 impl Default for Offer {
@@ -198,6 +204,7 @@ impl Default for Offer {
             withhold_frame_callbacks: false,
             hang_up: None,
             exporter: false,
+            tablet: false,
         }
     }
 }
@@ -296,6 +303,15 @@ impl Offer {
     #[must_use]
     pub fn exporter(mut self) -> Self {
         self.exporter = true;
+        self
+    }
+
+    /// Offer `zwp_tablet_manager_v2`: each tablet seat a client asks for
+    /// is told one tablet and one pen on it, a tool of type `pen` with
+    /// pressure and tilt, which [`Step::PenIn`] and the steps after it play.
+    #[must_use]
+    pub fn tablet(mut self) -> Self {
+        self.tablet = true;
         self
     }
 }
@@ -469,6 +485,35 @@ pub enum Step {
     /// The compositor takes every touch point down back
     /// (`wl_touch.cancel`): a gesture of its own claimed them.
     TouchCancel,
+    /// The pen comes into proximity of the toplevel's surface at a logical
+    /// point, on every pen the compositor told a client. A frame follows
+    /// each pen step, as a compositor groups one hardware report.
+    PenIn {
+        /// Logical x on the surface.
+        x: f64,
+        /// Logical y on the surface.
+        y: f64,
+    },
+    /// The pen moves to a logical point, with its pressure and tilt there.
+    PenMotion {
+        /// Logical x on the surface.
+        x: f64,
+        /// Logical y on the surface.
+        y: f64,
+        /// Pressure, 0 to 1 of the tool's range.
+        pressure: f64,
+        /// Tilt in degrees from the surface's normal, along x and along y.
+        tilt: (f64, f64),
+    },
+    /// The pen's tip touches the tablet, at this pressure.
+    PenDown {
+        /// Pressure, 0 to 1 of the tool's range.
+        pressure: f64,
+    },
+    /// The pen's tip lifts off the tablet, its pressure falling to 0.
+    PenUp,
+    /// The pen leaves proximity.
+    PenOut,
 }
 
 /// A protocol error the compositor posted to the client.
@@ -527,6 +572,8 @@ pub struct Heard {
     pub pinches: u32,
     /// How many touch objects the client made.
     pub touches: u32,
+    /// How many tablet seats the client asked for.
+    pub tablet_seats: u32,
     /// How many swipe objects the client made.
     pub swipes: u32,
     /// How many hold objects the client made.
@@ -816,6 +863,8 @@ struct Compositor {
     touches: Vec<WlTouch>,
     swipes: Vec<ZwpPointerGestureSwipeV1>,
     holds: Vec<ZwpPointerGestureHoldV1>,
+    /// Each pen told a client, with the tablet it is on.
+    pens: Vec<(ZwpTabletToolV2, ZwpTabletV2)>,
     withheld: Vec<WlCallback>,
     /// Each surface's fractional-scale object.
     fractional: Vec<(WlSurface, WpFractionalScaleV1)>,
@@ -837,6 +886,9 @@ impl Compositor {
         }
         if let Some(version) = offer.seat {
             display.create_global::<Self, WlSeat, ()>(version, ());
+        }
+        if offer.tablet {
+            display.create_global::<Self, ZwpTabletManagerV2, ()>(1, ());
         }
         if offer.exporter {
             display.create_global::<Self, ZxdgExporterV2, ()>(1, ());
@@ -868,6 +920,7 @@ impl Compositor {
             touches: Vec::new(),
             swipes: Vec::new(),
             holds: Vec::new(),
+            pens: Vec::new(),
             withheld: Vec::new(),
             fractional: Vec::new(),
         }
@@ -1106,6 +1159,60 @@ impl Compositor {
             Step::TouchCancel => {
                 for touch in &self.touches {
                     touch.cancel();
+                }
+            }
+            Step::PenIn { x, y } => {
+                let serial = self.next_serial();
+                let time = self.time();
+                let Some(toplevel) = &self.toplevel else {
+                    return;
+                };
+                for (pen, tablet) in self
+                    .pens
+                    .iter()
+                    .filter(|(pen, _)| pen.client() == toplevel.surface.client())
+                {
+                    pen.proximity_in(serial, tablet, &toplevel.surface);
+                    pen.motion(x, y);
+                    pen.frame(time);
+                }
+            }
+            Step::PenMotion {
+                x,
+                y,
+                pressure,
+                tilt: (tilt_x, tilt_y),
+            } => {
+                let time = self.time();
+                for (pen, _) in &self.pens {
+                    pen.motion(x, y);
+                    pen.pressure(pressure_units(pressure));
+                    pen.tilt(tilt_x, tilt_y);
+                    pen.frame(time);
+                }
+            }
+            Step::PenDown { pressure } => {
+                let serial = self.next_serial();
+                let time = self.time();
+                for (pen, _) in &self.pens {
+                    pen.down(serial);
+                    pen.pressure(pressure_units(pressure));
+                    pen.frame(time);
+                }
+            }
+            Step::PenUp => {
+                let time = self.time();
+                for (pen, _) in &self.pens {
+                    pen.up();
+                    pen.pressure(0);
+                    pen.frame(time);
+                }
+            }
+            Step::PenOut => {
+                let time = self.time();
+                for (pen, _) in &self.pens {
+                    pen.proximity_out();
+                    pen.frame(time);
                 }
             }
         }
@@ -2036,5 +2143,120 @@ impl Dispatch<ZwpPointerGestureHoldV1, ()> for Compositor {
 
     fn destroyed(state: &mut Self, _: ClientId, hold: &ZwpPointerGestureHoldV1, (): &()) {
         state.holds.retain(|held| held.id() != hold.id());
+    }
+}
+
+/// `pressure`, 0 to 1, in the protocol's units (0 to 65535), clamped.
+fn pressure_units(pressure: f64) -> u32 {
+    // The clamp holds the product in 0..=65535, which a u32 holds exactly.
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "clamped to 0..=65535 first"
+    )]
+    let units = (pressure.clamp(0.0, 1.0) * 65535.0).round() as u32;
+    units
+}
+
+impl GlobalDispatch<ZwpTabletManagerV2, ()> for Compositor {
+    fn bind(
+        _: &mut Self,
+        _: &DisplayHandle,
+        _: &Client,
+        resource: New<ZwpTabletManagerV2>,
+        (): &(),
+        data_init: &mut DataInit<'_, Self>,
+    ) {
+        data_init.init(resource, ());
+    }
+}
+
+impl Dispatch<ZwpTabletManagerV2, ()> for Compositor {
+    fn request(
+        state: &mut Self,
+        client: &Client,
+        _: &ZwpTabletManagerV2,
+        request: zwp_tablet_manager_v2::Request,
+        (): &(),
+        display: &DisplayHandle,
+        data_init: &mut DataInit<'_, Self>,
+    ) {
+        let zwp_tablet_manager_v2::Request::GetTabletSeat { tablet_seat, .. } = request else {
+            return;
+        };
+        let tablet_seat = data_init.init(tablet_seat, ());
+        state
+            .shared
+            .note(|heard| heard.tablet_seats = heard.tablet_seats.saturating_add(1));
+        let version = tablet_seat.version();
+        // One tablet and one pen on it, each announced before its `done`.
+        let Ok(tablet) = client.create_resource::<ZwpTabletV2, (), Self>(display, version, ())
+        else {
+            return;
+        };
+        tablet_seat.tablet_added(&tablet);
+        tablet.name("FLUI scripted tablet".to_owned());
+        tablet.done();
+        let Ok(pen) = client.create_resource::<ZwpTabletToolV2, (), Self>(display, version, ())
+        else {
+            return;
+        };
+        tablet_seat.tool_added(&pen);
+        pen._type(zwp_tablet_tool_v2::Type::Pen);
+        pen.capability(zwp_tablet_tool_v2::Capability::Pressure);
+        pen.capability(zwp_tablet_tool_v2::Capability::Tilt);
+        pen.done();
+        state.pens.push((pen, tablet));
+    }
+}
+
+impl Dispatch<ZwpTabletSeatV2, ()> for Compositor {
+    fn request(
+        _: &mut Self,
+        _: &Client,
+        _: &ZwpTabletSeatV2,
+        _: zwp_tablet_seat_v2::Request,
+        (): &(),
+        _: &DisplayHandle,
+        _: &mut DataInit<'_, Self>,
+    ) {
+    }
+}
+
+impl Dispatch<ZwpTabletV2, ()> for Compositor {
+    fn request(
+        _: &mut Self,
+        _: &Client,
+        _: &ZwpTabletV2,
+        _: zwp_tablet_v2::Request,
+        (): &(),
+        _: &DisplayHandle,
+        _: &mut DataInit<'_, Self>,
+    ) {
+    }
+
+    fn destroyed(state: &mut Self, _: ClientId, tablet: &ZwpTabletV2, (): &()) {
+        // A pen on a tablet the client let go of can come into proximity no
+        // more: `proximity_in` names its tablet.
+        state
+            .pens
+            .retain(|(_, held)| Resource::id(held) != Resource::id(tablet));
+    }
+}
+
+impl Dispatch<ZwpTabletToolV2, ()> for Compositor {
+    fn request(
+        _: &mut Self,
+        _: &Client,
+        _: &ZwpTabletToolV2,
+        _: zwp_tablet_tool_v2::Request,
+        (): &(),
+        _: &DisplayHandle,
+        _: &mut DataInit<'_, Self>,
+    ) {
+    }
+
+    fn destroyed(state: &mut Self, _: ClientId, pen: &ZwpTabletToolV2, (): &()) {
+        state.pens.retain(|(held, _)| held.id() != pen.id());
     }
 }
