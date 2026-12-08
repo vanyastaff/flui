@@ -1733,13 +1733,8 @@ pub(super) fn harness_varied_extent_list_keeps_the_point_it_shows_across_an_inte
     };
     let from_the_band_on =
         |index: usize, _: &ItemExtentDimensions| if index >= 5_995 { 100.0 } else { 50.0 };
-    let rules: [(&str, fn(usize, &ItemExtentDimensions) -> f64); 2] = [
-        ("the estimate stays", around_the_top),
-        ("the estimate moves", from_the_band_on),
-    ];
-    for (rule, extents) in rules {
-        stopped_pass_keeps_the_row_a_jump_showed(rule, Extents::by(extents));
-    }
+    stopped_pass_keeps_the_row_a_jump_showed("the estimate stays", Extents::by(around_the_top));
+    stopped_pass_keeps_the_row_a_jump_showed("the estimate moves", Extents::by(from_the_band_on));
 
     // A change that fails reports what its answers moved so far: 100 rows of 40 px under a
     // sliver whose child fails, scrolled to row 50, answer 80 px, and the 2,000 px that moves
