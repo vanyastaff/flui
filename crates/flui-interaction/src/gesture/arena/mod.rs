@@ -273,7 +273,7 @@ impl GestureDisposition {
 ///
 /// let arena = GestureArena::new();
 /// let pointer = PointerId::new(core::num::NonZeroU64::MIN);
-/// let recognizer = Rc::new(MyRecognizer::default());
+/// let recognizer = std::rc::Rc::new(MyRecognizer::default());
 /// let entry = arena.add(pointer, &recognizer);
 /// *recognizer.entry.borrow_mut() = Some(entry.clone());
 /// entry.resolve(GestureDisposition::Accepted);
