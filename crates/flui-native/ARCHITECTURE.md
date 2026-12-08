@@ -127,8 +127,7 @@ trait depends on `flui-platform` instead.
   the system hands only to `android_main`, through `android_platform(app)`.
 - **No public path names an OS type (ADR-0151 §8).** The crate's public API,
   hidden items included, names from outside the workspace only `cursor_icon`
-  (the contract's cursor), `parking_lot` (the lock the window's callback
-  setters hand out), `raw_window_handle`, `smallvec` (the pointer assembly's
+  (the contract's cursor), `raw_window_handle`, `smallvec` (the pointer assembly's
   inline buffers, hidden, for `tests/`) and `web_time` (the web's `Instant`),
   on every target it builds a host for: Linux, Windows and macOS with every
   feature, iOS, Android and wasm32 with their defaults. Beyond those crates:

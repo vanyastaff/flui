@@ -169,7 +169,6 @@ deny = [
         # Not moved yet.
         "flui-engine",
         "flui-layer",
-        "flui-native",
         "flui-painting",
         "flui-rendering",
     ], reason = "lock state two threads share with flui_foundation::sync::CrossThreadMutex (ADR-0418)" },
