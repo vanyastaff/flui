@@ -726,14 +726,14 @@ impl<R> Ticket<R> {
     /// # Panics
     ///
     /// Resumes the panic the job raised on the lane's thread.
-    pub fn wait(self) -> Result<R> {
+    pub fn wait(mut self) -> Result<R> {
         match self.answered.recv() {
             Ok(Ok(answer)) => return Ok(answer),
             Ok(Err(payload)) => std::panic::resume_unwind(payload),
             Err(_) => {}
         }
         Err(Error::Lane {
-            lane: self.lane,
+            lane: std::mem::take(&mut self.lane),
             unavailable: false,
             message: if self.state.load(Ordering::Acquire) == CANCELLED {
                 "the job was cancelled before it ran".into()
@@ -741,6 +741,25 @@ impl<R> Ticket<R> {
                 "the lane's thread ended before the job answered".into()
             },
         })
+    }
+}
+
+/// A ticket dropped after its job answered destroys the answer here, on the caller's thread: a
+/// value whose destructor panics, or the panic the job raised, is destroyed under containment
+/// and never raised from this destructor (ADR-0281).
+impl<R> Drop for Ticket<R> {
+    fn drop(&mut self) {
+        match self.answered.try_recv() {
+            Ok(Ok(value)) => {
+                let mut dropping = FirstPanic::new();
+                dropping.contain(|| drop(value));
+                if let Some(payload) = dropping.into_payload() {
+                    discard_payload(payload);
+                }
+            }
+            Ok(Err(payload)) => discard_payload(payload),
+            Err(_) => {}
+        }
     }
 }
 

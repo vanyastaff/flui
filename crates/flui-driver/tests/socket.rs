@@ -934,6 +934,24 @@ fn a_lane_worker_serves_past_job_values_that_panic_as_they_drop() {
     assert_eq!(log.releases(), 1, "the worker's release at its end ran");
 }
 
+/// A ticket dropped after its job answered destroys the answer on the caller's thread under
+/// containment: a value whose destructor panics, and a panic the job raised whose payload panics
+/// as it drops, end nothing, and the worker serves on.
+#[test]
+fn a_ticket_dropped_after_its_answer_destroys_it_quietly() {
+    let (lane, _log) = ScriptedLane::new(Isolation::Xvfb);
+    let worker = LaneWorker::start(lane).expect("the worker starts");
+    let answered = worker.submit(|_| PanicsOnDrop).expect("the job is queued");
+    let raised = worker
+        .submit(|_| -> () { std::panic::panic_any(PanicsOnDrop) })
+        .expect("the panicking job is queued");
+    // The lane runs its jobs in order: once this one answers, both answers above are buffered.
+    assert_eq!(worker.run(|_| 7).expect("the worker serves"), 7);
+    drop(answered);
+    drop(raised);
+    assert_eq!(worker.run(|_| 8).expect("the worker serves on"), 8);
+}
+
 /// A lane whose destructor panics, with a payload whose own destructor panics too, ends its
 /// worker quietly: the worker destroys the lane under containment, and nothing is raised from
 /// the worker's own destructor.
