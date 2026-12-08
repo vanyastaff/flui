@@ -717,6 +717,42 @@ fn a_subscriber_whose_waker_panics_as_it_leaves_costs_the_rest_nothing() {
     );
 }
 
+/// A leaving subscriber whose waker panics and whose request is the last
+/// clone of a value whose `Drop` panics: both drops run, the waker's panic
+/// reaches the caller once, and the subscriber still waiting gets its image.
+///
+/// Red-check: drop `ImageLoad`'s fields bare (the request's drop panics while
+/// the waker's panic unwinds, and the test binary aborts).
+fn a_leaving_subscriber_drops_its_request_after_its_wakers_panic() {
+    let fixture = Fixture::new();
+    let mut staying = fixture.load(&sized(100, 75));
+    let panics_on_drop = {
+        let guard = PanicsOnDrop;
+        ImageRequest::new(move |_source| {
+            let _guard = &guard;
+            (100, 75)
+        })
+    };
+    let mut leaving = fixture.load(&panics_on_drop);
+    drop(panics_on_drop);
+    let waker = std::task::Waker::from(Arc::new(PanicsOnWake));
+    assert!(
+        std::pin::Pin::new(&mut leaving)
+            .poll(&mut std::task::Context::from_waker(&waker))
+            .is_pending(),
+        "the waker waits on the settle and claim channels"
+    );
+    let left = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || drop(leaving)));
+    let payload = left.expect_err("the waker's panic reaches the caller");
+    assert_eq!(
+        payload.downcast_ref::<&str>().copied(),
+        Some("the waker panics")
+    );
+    flui_foundation::panic::discard_payload(payload);
+    fixture.lanes.run_until_idle();
+    assert_eq!(pixels(&answered(&mut staying)), (100, 75));
+}
+
 /// A departed subscriber's request whose last clone is the one the decode
 /// took to ask it: its `Drop` panics as the decode lets it go, which fails
 /// no waiter, and the decode is kept. The request still waiting drops the
@@ -1151,6 +1187,10 @@ fn image_requests_share_one_entry_per_source() {
         (
             "a subscriber whose waker panics as it leaves",
             a_subscriber_whose_waker_panics_as_it_leaves_costs_the_rest_nothing,
+        ),
+        (
+            "a leaving subscriber's request after its waker",
+            a_leaving_subscriber_drops_its_request_after_its_wakers_panic,
         ),
         (
             "a departed request dropped in the decode",
