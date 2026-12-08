@@ -30,8 +30,8 @@
 //! and does nothing, and a loop that ends meanwhile has the lender drop the
 //! host when the call returns.
 
-use std::fmt;
 use std::cell::RefCell;
+use std::fmt;
 use std::rc::Rc;
 
 use flui_runtime::dev_agent::{AgentWindowSource, DevAgentHost};
