@@ -27,8 +27,8 @@ pub(crate) fn pass() -> ! {
 
 /// Runs `cases` as rows of `test` (its exact path inside this binary), each in
 /// its own child process, then panics once naming every row that failed,
-/// aborted or ran past the time limit. Called from a row of a contract table
-/// (`cases::run_cases`), each child runs that row alone.
+/// aborted or ran past the time limit. When it is called from a row of a contract
+/// table (`cases::run_cases`), each child runs that row alone.
 pub(crate) fn run_rows(test: &str, cases: &[&str]) {
     let mut failures = Vec::new();
     for case in cases {

@@ -6,6 +6,10 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 type Case = (&'static str, fn());
 
 /// Names the table row a child process runs alone (see `child_process`).
+#[allow(
+    dead_code,
+    reason = "a test binary that includes this file without `child_process` never names a child row"
+)]
 pub(crate) const CHILD_ROW: &str = "FLUI_CHILD_ROW";
 
 thread_local! {
@@ -15,6 +19,10 @@ thread_local! {
 }
 
 /// The table row running on this thread, if any.
+#[allow(
+    dead_code,
+    reason = "a test binary that includes this file without `child_process` never reads the row"
+)]
 pub(crate) fn current_row() -> Option<&'static str> {
     CURRENT_ROW.with(Cell::get)
 }
@@ -36,9 +44,10 @@ pub fn run_cases(family: &str, cases: &[Case]) {
         if child_row.as_deref().is_some_and(|row| row != *name) {
             continue;
         }
-        CURRENT_ROW.with(|row| row.set(Some(name)));
+        // A table run inside a row restores that row afterwards.
+        let outer = CURRENT_ROW.with(|row| row.replace(Some(name)));
         let outcome = catch_unwind(AssertUnwindSafe(case));
-        CURRENT_ROW.with(|row| row.set(None));
+        CURRENT_ROW.with(|row| row.set(outer));
         if let Err(payload) = outcome {
             let message = payload
                 .downcast_ref::<String>()
