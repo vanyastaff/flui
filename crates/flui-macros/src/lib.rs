@@ -255,7 +255,8 @@ pub fn derive_inspect(input: TokenStream) -> TokenStream {
 /// or `#[motion(fraction)]` for a value in its own units, which rests within
 /// `0.001`. A missing, unknown or doubled key, or a key on a field of another
 /// type, is refused naming the field. The derive reads the written type, so an
-/// alias of `f64` takes `f64`'s `0.001` unmarked. A width that depends on a
+/// alias of `f64`, or a type written as a macro, takes `f64`'s `0.001` unmarked.
+/// A width that depends on a
 /// type, const or lifetime parameter cannot be summed in an array length on
 /// stable Rust, so such a type is refused. The struct must be `Clone`.
 /// Interpolation, for a tween or a keyframe track, is [`macro@Lerp`]'s.

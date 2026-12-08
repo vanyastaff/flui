@@ -150,7 +150,8 @@ The derive concatenates its fields' distances in declaration order. A field whos
 
 Any other key, either key on a field whose written type is not `f64`, or both keys on one field,
 is a compile error naming the field. Fields of other types take their own converter's distances.
-The derive reads the written type, so a type alias of `f64` is not seen as one and takes `f64`'s
+The derive reads the written type, so a type alias of `f64`, or a type written as a macro that
+expands to `f64`, is not seen as one and takes `f64`'s
 `Units(0.001)`. A user's struct of an `Offset`, a `#[motion(length)]` width and a
 `#[motion(fraction)]` opacity gets half a device pixel for the first three components and 0.001
 for the fourth. A manual converter states each component's unit itself.
@@ -236,7 +237,8 @@ its rest needs its own decision, and `docs/gaps.md` keeps it.
 - Good, because every scroll reader sees the presentation's ratio, including during a frame.
 - Bad, because every manual `MotionValue` and every derived one with an `f64` field breaks
   (allowed before 1.0).
-- Bad, because a type alias of `f64` in a derived struct escapes the derive's check.
+- Bad, because a type alias of `f64`, or a type macro expanding to it, in a derived struct escapes
+  the derive's check.
 - Bad, because the ratio is held in two places, the pipeline cell and the `VsyncDriver`, written
   by one function.
 - Bad, because a fling released before a ratio change keeps its old tolerance to the end.
@@ -246,8 +248,10 @@ its rest needs its own decision, and `docs/gaps.md` keeps it.
 - The compiler: `rest_distances` is the only method, its return type has one `RestDistance` per
   component, and `DevicePixelRatio` cannot be built outside `1/32..=32`
   (`crates/flui-painting/tests/compile_fail/device_pixel_ratio_literal.rs`).
-- Trybuild cases of `flui-macros`: an unmarked `f64` field, an unknown key, `length` on a `Color`
-  field and both keys on one field each fail with the field's name.
+- The trybuild cases `crates/flui-sdk/tests/ui/motion_field_unit.rs`: an unmarked `f64` field, an
+  unknown key, `length` on a `Color` field and both keys on one field each fail with the field's
+  name; `flui-macros`' unit test `a_field_written_f64_states_one_unit` adds a key with a value
+  (`length = 2.0`), an empty list and a doubled attribute, each naming the field.
 - Tests of `flui-animation`:
   - `library_converters_state_their_rest_units`: each of `Offset`, `Size`, `Rect`, `EdgeInsets`
     returns `DevicePixels(0.5)` for every component, and each of `f64`, `Alignment`, `Color`

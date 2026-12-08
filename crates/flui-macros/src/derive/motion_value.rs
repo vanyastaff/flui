@@ -7,7 +7,8 @@
 //! A field whose written type is `f64` states its unit (ADR-0415 §2):
 //! `#[motion(length)]` rests within half a device pixel and
 //! `#[motion(fraction)]` within `f64`'s own `0.001`. The derive reads the
-//! written type, so an alias of `f64` takes `f64`'s distance unmarked.
+//! written type, so an alias of `f64`, or a type written as a macro that
+//! expands to one, takes `f64`'s distance unmarked.
 //!
 //! A field's vector has a concrete width: stable Rust cannot sum associated
 //! constants that depend on a generic parameter in an array length, so a field
@@ -187,8 +188,10 @@ fn field_unit(field: &Field, member: &Member, refusals: &mut Refusals) -> Option
         Member::Unnamed(index) => index.index.to_string(),
     };
     let mut given: Vec<(Unit, &syn::Attribute)> = Vec::new();
+    // An empty list is refused with this, so it names the field too.
+    let expected = format!("{UNITS} for field `{name}`");
     for attr in named(&field.attrs, "motion") {
-        parse_entries(attr, UNITS, refusals, |meta, _| {
+        parse_entries(attr, &expected, refusals, |meta, _| {
             let unit = if is_named(&meta.path, "length") {
                 Unit::Length
             } else if is_named(&meta.path, "fraction") {
@@ -196,6 +199,13 @@ fn field_unit(field: &Field, member: &Member, refusals: &mut Refusals) -> Option
             } else {
                 return Err(meta.error(format!("field `{name}`: `#[motion(..)]` takes {UNITS}")));
             };
+            // A key followed by a value (`length = 2.0`) is refused here, so
+            // the refusal names the field.
+            if !(meta.input.is_empty() || meta.input.peek(syn::Token![,])) {
+                return Err(meta.error(format!(
+                    "field `{name}`: `#[motion(..)]` takes {UNITS} with no value"
+                )));
+            }
             given.push((unit, attr));
             Ok(())
         });
@@ -243,7 +253,8 @@ fn field_unit(field: &Field, member: &Member, refusals: &mut Refusals) -> Option
 }
 
 /// Whether `ty` is written `f64`, `core::primitive::f64` or
-/// `std::primitive::f64`. An alias is a path the derive cannot resolve.
+/// `std::primitive::f64`. An alias is a path the derive cannot resolve, and a
+/// type macro is tokens it does not expand.
 fn is_f64(ty: &Type) -> bool {
     match ty {
         Type::Group(group) => is_f64(&group.elem),
@@ -363,6 +374,10 @@ mod tests {
                 twice: std::primitive::f64,
                 #[motion(length)]
                 r#raw: f64,
+                #[motion(length = 2.0)]
+                valued: f64,
+                #[motion()]
+                empty: f64,
             }
         };
         assert_refused(
@@ -375,6 +390,8 @@ mod tests {
                 "field `tint`: `#[motion(..)]` states the unit",
                 "field `both` takes one of",
                 "field `twice` takes one of",
+                "field `valued`: `#[motion(..)]` takes `length` or `fraction` with no value",
+                "the list is empty; expected `length` or `fraction` for field `empty`",
             ],
         );
     }

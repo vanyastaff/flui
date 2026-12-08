@@ -25,7 +25,8 @@ key, both keys, or a key on a field of another type is refused naming the field,
 and `#[motion]` on the type or elsewhere in the item is refused where it stands.
 The derive reads the written type: `f64`, `core::primitive::f64` and
 `std::primitive::f64` need the attribute, while an alias of `f64` is a path it
-cannot resolve and takes `f64`'s distance unmarked. The nested spring case in
+cannot resolve, and a type written as a macro (`my_f64!()`) is tokens it does not expand: each
+takes `f64`'s distance unmarked. The nested spring case in
 `motion_value_derive_contract` observes nested geometry retaining its own
 completion timing rather than adopting the scalar field's distance.
 
