@@ -1,60 +1,65 @@
-//! Implicitly-animated widgets driven deterministically through the headless
-//! binding: a configuration change animates the property over frames instead of
-//! snapping, and re-reads the interpolated value into the render tree — no
-//! `thread::sleep`.
+//! Implicitly animated widgets on a manual clock: a configuration change animates the property
+//! over frames instead of snapping, and the frame shows the interpolated value.
 //!
-//! Each test drives a small stateful *probe* that holds a shared target and
-//! rebuilds the animated widget under a `VsyncScope` over the harness's `Vsync`.
-//! Mutating the target then `pump()`-ing reconciles the animated widget (which
-//! retargets its controller in `did_update_view`); `pump_for(dt)` then advances
-//! the controller frame-by-frame.
+//! A row mounts the widget on the scenario tester, replaces the root with the next
+//! configuration (which retargets the controller in `did_update_view`) and moves the clock with
+//! `pump_for`. A root replacement advances no time; the frame after it is the first tick, which
+//! anchors the run. It reads the property from the frame: an opacity or container field by
+//! render type, a transform from the presented layers, a place or size from the view a
+//! [`probe`] names.
+//!
+//! The rows that read the animation registry they own stay on the old host: whether every owner
+//! withdrew from it on unmount, a registry swapped or adopted mid-run, a registration moved
+//! across a `TickerMode`, a frame count read from the registry. The tester's runtime owns its
+//! registry and reports only what still ticks (`Tester::ticking`).
 
 use flui_animation::__runtime::VsyncDriver;
 use flui_view::LifecycleContext;
+use std::cell::Cell;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
 use crate::common::{LaidOut, lay_out_animated, loose, tight};
 use flui_animation::{MotionOverride, MotionSpec, SharedCurve, Vsync, curves};
-use flui_foundation::geometry::{Angle, EdgeInsets, Matrix4, Offset};
+use flui_foundation::geometry::{Angle, EdgeInsets, Matrix4, Offset, Rect, Size};
+use flui_objects::RenderAnimatedOpacity;
 use flui_objects::TranslationFraction;
+use flui_objects::{RenderContainer, RenderOpacity, RenderSemanticsAnnotations};
 use flui_painting::Alignment;
 use flui_painting::styling::Color;
+use flui_protocol::geometry::LogicalPoint;
+use flui_rendering::constraints::BoxConstraints;
+use flui_testing::fixture::Constrain;
+use flui_testing::frame::RenderGeometry;
+use flui_testing::scenario::gesture::tap_at;
+use flui_testing::scenario::{Tester, find};
 use flui_view::environment::VsyncScope;
 use flui_view::prelude::{BuildContext, StatefulView};
 use flui_view::{IntoView, ViewExt, ViewState};
 use flui_widgets::{
     Animated, AnimatedAlign, AnimatedContainer, AnimatedCrossFade, AnimatedDefaultTextStyle,
     AnimatedLerp, AnimatedOpacity, AnimatedPadding, AnimatedPositioned, AnimatedRotation,
-    AnimatedScale, AnimatedSlide, Center, ColoredBox, CrossFadeState, MotionBuilder, Opacity,
-    RotationPath, Semantics, SizedBox, Stack, Text,
+    AnimatedScale, AnimatedSlide, Center, ColoredBox, CrossFadeState, GestureDetector,
+    MotionBuilder, Opacity, RotationPath, Semantics, SizedBox, Stack, Text,
 };
-use parking_lot::Mutex;
 
 /// A 100 ms run pumped in 20 ms frames spans the run in five steps.
 const FRAME: Duration = Duration::from_millis(20);
 const RUN: Duration = Duration::from_millis(100);
 
 fn assert_target_and_curve_retarget_preserves_sample<V: flui_view::View, const N: usize>(
-    tree: impl Fn(Vsync, f64, SharedCurve) -> V,
-    sample: impl Fn(&mut LaidOut) -> [f64; N],
+    tree: impl Fn(f64, SharedCurve) -> V,
+    sample: impl Fn(&mut Tester) -> [f64; N],
     [initial, target, replacement]: [f64; 3],
 ) {
-    let registry = Vsync::new();
-    let mut laid = lay_out_animated(
-        tree(registry.clone(), initial, SharedCurve::new(curves::LINEAR)),
-        loose(200.0),
-        registry.clone(),
-    );
-    let initial_sample = sample(&mut laid);
-    laid.pump_widget(tree(
-        registry.clone(),
-        target,
-        SharedCurve::new(curves::LINEAR),
-    ));
-    laid.pump_for(FRAME);
-    laid.pump_for(FRAME);
-    let displayed = sample(&mut laid);
+    let shown = |value, curve| framed(tree(value, curve), loose(200.0));
+    let mut t = Tester::mount(shown(initial, SharedCurve::new(curves::LINEAR)));
+    let initial_sample = sample(&mut t);
+    t.replace_root(shown(target, SharedCurve::new(curves::LINEAR)));
+    t.pump_for(FRAME);
+    t.pump_for(FRAME);
+    let displayed = sample(&mut t);
     assert!(
         displayed
             .into_iter()
@@ -63,12 +68,8 @@ fn assert_target_and_curve_retarget_preserves_sample<V: flui_view::View, const N
         "the mounted property actually moved: {initial_sample:?} to {displayed:?}",
     );
 
-    laid.pump_widget(tree(
-        registry,
-        replacement,
-        SharedCurve::new(curves::EASE_IN),
-    ));
-    let retargeted = sample(&mut laid);
+    t.replace_root(shown(replacement, SharedCurve::new(curves::EASE_IN)));
+    let retargeted = sample(&mut t);
     for (before, after) in displayed.into_iter().zip(retargeted) {
         assert!(
             (after - before).abs() < 1e-12,
@@ -79,85 +80,155 @@ fn assert_target_and_curve_retarget_preserves_sample<V: flui_view::View, const N
 
 pub(crate) fn opacity_retarget_with_a_new_curve_keeps_the_displayed_sample() {
     assert_target_and_curve_retarget_preserves_sample(
-        |registry, target, curve| {
-            VsyncScope::new(
-                registry,
-                AnimatedOpacity::new(target)
-                    .child(SizedBox::new(100.0, 50.0))
-                    .duration(RUN)
-                    .curve(curve),
-            )
+        |target, curve| {
+            AnimatedOpacity::new(target)
+                .child(SizedBox::new(100.0, 50.0))
+                .duration(RUN)
+                .curve(curve)
         },
-        |laid| [laid.opacity(laid.current_root())],
+        |t| [opacity(t)],
         [0.0, 1.0, 0.0],
     );
 }
 
 pub(crate) fn opacity_retarget_preserves_the_painted_velocity() {
-    let registry = Vsync::new();
     let tree = |target, curve: SharedCurve| {
-        VsyncScope::new(
-            registry.clone(),
-            AnimatedOpacity::new(target)
-                .child(SizedBox::new(100.0, 50.0))
-                .duration(Duration::from_secs(1))
-                .curve(curve),
-        )
+        AnimatedOpacity::new(target)
+            .child(SizedBox::new(100.0, 50.0))
+            .duration(Duration::from_secs(1))
+            .curve(curve)
     };
-    let mut laid = lay_out_animated(
+    let mut t = mount(
         tree(0.0, SharedCurve::new(curves::LINEAR)),
         tight(100.0, 50.0),
-        registry.clone(),
     );
-    laid.pump_widget(tree(1.0, SharedCurve::new(curves::LINEAR)));
-    laid.pump_for(Duration::from_millis(1));
-    laid.pump_for(Duration::from_millis(250));
+    t.replace_root(framed(
+        tree(1.0, SharedCurve::new(curves::LINEAR)),
+        tight(100.0, 50.0),
+    ));
+    t.pump_for(Duration::from_millis(1));
+    t.pump_for(Duration::from_millis(250));
     let h = Duration::from_micros(100);
-    let previous = laid.opacity(laid.current_root());
-    laid.pump_for(h);
-    let seam = laid.opacity(laid.current_root());
+    let previous = opacity(&mut t);
+    t.pump_for(h);
+    let seam = opacity(&mut t);
     let arriving = (seam - previous) / h.as_secs_f64();
     assert!(
         arriving > 0.1,
         "the rendered opacity was moving before retarget"
     );
-    laid.pump_widget(tree(0.0, SharedCurve::new(curves::EASE_IN)));
-    assert!((laid.opacity(laid.current_root()) - seam).abs() < 1e-12);
-    laid.pump_for(h);
-    let departing = (laid.opacity(laid.current_root()) - seam) / h.as_secs_f64();
+    t.replace_root(framed(
+        tree(0.0, SharedCurve::new(curves::EASE_IN)),
+        tight(100.0, 50.0),
+    ));
+    assert!((opacity(&mut t) - seam).abs() < 1e-12);
+    t.pump_for(h);
+    let departing = (opacity(&mut t) - seam) / h.as_secs_f64();
     assert!(
         (departing - arriving).abs() < 0.01,
         "the painted path must inherit its velocity: before {arriving}, after {departing}"
     );
 }
 
+// --- Scenario tester ----------------------------------------------------------------------------
+
+/// The name of the animated view a row reads the size of.
+const VIEW: &str = "view";
+/// The name of the child a row reads the place of.
+const CHILD: &str = "child";
+
+/// `view` laid out under `constraints` at the window's top-left corner.
+fn framed(view: impl IntoView, constraints: BoxConstraints) -> Constrain {
+    Constrain::new(constraints).child(view)
+}
+
+fn mount(view: impl IntoView, constraints: BoxConstraints) -> Tester {
+    Tester::mount(framed(view, constraints))
+}
+
+/// `child`, named `name` so that [`bounds`] finds it.
+fn probe(name: &'static str, child: impl IntoView) -> Semantics {
+    Semantics::new().identifier(name).child(child)
+}
+
+/// The bounds of the view [`probe`] named `name`, in the window: under [`framed`] the animated
+/// view stands at the window's origin, so a child's origin is its offset in the view.
+fn bounds(t: &mut Tester, name: &str) -> Rect {
+    let named = t
+        .frame()
+        .read_all::<RenderSemanticsAnnotations, Option<String>>(|annotations| {
+            annotations.configuration().identifier().map(str::to_owned)
+        })
+        .into_iter()
+        .filter(|(_, identifier)| identifier.as_deref() == Some(name))
+        .map(|(geometry, _)| geometry)
+        .collect::<Vec<RenderGeometry>>();
+    let [geometry] = named.as_slice() else {
+        panic!("one {name} expected, found {}", named.len());
+    };
+    geometry.rect().expect("the probe is laid out")
+}
+
+fn size_of(t: &mut Tester, name: &str) -> Size {
+    bounds(t, name).size()
+}
+
+fn origin_of(t: &mut Tester, name: &str) -> Offset {
+    let origin = bounds(t, name).min;
+    Offset::new(origin.x, origin.y)
+}
+
+/// The opacity of the one animated opacity in the frame.
+fn opacity(t: &mut Tester) -> f64 {
+    let [(_, opacity)] = <[_; 1]>::try_from(
+        t.frame()
+            .read_all::<RenderAnimatedOpacity, f64>(RenderAnimatedOpacity::opacity),
+    )
+    .expect("one animated opacity");
+    opacity
+}
+
+/// The matrix of the one transform layer the window presented.
+fn transform(t: &mut Tester) -> Matrix4 {
+    let matrices = t.frame().transforms();
+    let [matrix] = matrices.as_slice() else {
+        panic!("one transform layer expected, got {matrices:?}");
+    };
+    *matrix
+}
+
+/// The rotation of the one transform layer, in turns.
+fn turns(t: &mut Tester) -> f64 {
+    let matrix = transform(t);
+    matrix[(1, 0)].atan2(matrix[(0, 0)]) / std::f64::consts::TAU
+}
+
+/// The horizontal scale of the one transform layer.
+fn scale(t: &mut Tester) -> f64 {
+    transform(t).m[0]
+}
+
 pub(crate) fn padding_retarget_preserves_the_laid_out_velocity() {
-    let registry = Vsync::new();
     let tree = |padding, curve: SharedCurve| {
-        VsyncScope::new(
-            registry.clone(),
+        framed(
             AnimatedPadding::new(padding)
-                .child(SizedBox::new(20.0, 10.0))
+                .child(probe(CHILD, SizedBox::new(20.0, 10.0)))
                 .duration(Duration::from_secs(1))
                 .curve(curve),
+            tight(100.0, 80.0),
         )
     };
-    let mut laid = lay_out_animated(
-        tree(EdgeInsets::ZERO, SharedCurve::new(curves::LINEAR)),
-        tight(100.0, 80.0),
-        registry.clone(),
-    );
-    let position = |laid: &mut LaidOut| laid.offset(laid.child(laid.current_root(), 0));
-    laid.pump_widget(tree(
+    let mut t = Tester::mount(tree(EdgeInsets::ZERO, SharedCurve::new(curves::LINEAR)));
+    t.replace_root(tree(
         EdgeInsets::new(10.0, 0.0, 0.0, 20.0),
         SharedCurve::new(curves::LINEAR),
     ));
-    laid.pump_for(Duration::from_millis(1));
-    laid.pump_for(Duration::from_millis(250));
+    t.pump_for(Duration::from_millis(1));
+    t.pump_for(Duration::from_millis(250));
     let h = Duration::from_micros(100);
-    let previous = position(&mut laid);
-    laid.pump_for(h);
-    let seam = position(&mut laid);
+    let previous = origin_of(&mut t, CHILD);
+    t.pump_for(h);
+    let seam = origin_of(&mut t, CHILD);
     let arriving = [
         (seam.dx - previous.dx) / h.as_secs_f64(),
         (seam.dy - previous.dy) / h.as_secs_f64(),
@@ -166,13 +237,13 @@ pub(crate) fn padding_retarget_preserves_the_laid_out_velocity() {
         arriving.iter().all(|velocity| *velocity > 1.0),
         "both layout components must be moving"
     );
-    laid.pump_widget(tree(
+    t.replace_root(tree(
         EdgeInsets::new(30.0, 0.0, 0.0, 5.0),
         SharedCurve::new(curves::EASE_IN),
     ));
-    assert_eq!(position(&mut laid), seam);
-    laid.pump_for(h);
-    let after = position(&mut laid);
+    assert_eq!(origin_of(&mut t, CHILD), seam);
+    t.pump_for(h);
+    let after = origin_of(&mut t, CHILD);
     let departing = [
         (after.dx - seam.dx) / h.as_secs_f64(),
         (after.dy - seam.dy) / h.as_secs_f64(),
@@ -187,17 +258,14 @@ pub(crate) fn padding_retarget_preserves_the_laid_out_velocity() {
 
 pub(crate) fn padding_retarget_with_a_new_curve_keeps_the_displayed_sample() {
     assert_target_and_curve_retarget_preserves_sample(
-        |registry, target, curve| {
-            VsyncScope::new(
-                registry,
-                AnimatedPadding::new(EdgeInsets::all(target))
-                    .child(SizedBox::new(20.0, 10.0))
-                    .duration(RUN)
-                    .curve(curve),
-            )
+        |target, curve| {
+            AnimatedPadding::new(EdgeInsets::all(target))
+                .child(probe(CHILD, SizedBox::new(20.0, 10.0)))
+                .duration(RUN)
+                .curve(curve)
         },
-        |laid| {
-            let offset = laid.offset(laid.child(laid.current_root(), 0));
+        |t| {
+            let offset = origin_of(t, CHILD);
             [offset.dx, offset.dy]
         },
         [0.0, 40.0, 5.0],
@@ -206,9 +274,9 @@ pub(crate) fn padding_retarget_with_a_new_curve_keeps_the_displayed_sample() {
 
 pub(crate) fn container_retarget_with_a_new_curve_keeps_the_displayed_sample() {
     assert_target_and_curve_retarget_preserves_sample(
-        |registry, target, curve| {
-            VsyncScope::new(
-                registry,
+        |target, curve| {
+            probe(
+                VIEW,
                 AnimatedContainer::new()
                     .child(SizedBox::shrink())
                     .width(target)
@@ -217,8 +285,8 @@ pub(crate) fn container_retarget_with_a_new_curve_keeps_the_displayed_sample() {
                     .curve(curve),
             )
         },
-        |laid| {
-            let size = laid.size(laid.current_root());
+        |t| {
+            let size = size_of(t, VIEW);
             [size.width, size.height]
         },
         [20.0, 100.0, 60.0],
@@ -226,32 +294,30 @@ pub(crate) fn container_retarget_with_a_new_curve_keeps_the_displayed_sample() {
 }
 
 pub(crate) fn container_retarget_preserves_the_laid_out_size_velocity() {
-    let registry = Vsync::new();
     let tree = |width, height, curve: SharedCurve| {
-        VsyncScope::new(
-            registry.clone(),
-            AnimatedContainer::new()
-                .child(SizedBox::shrink())
-                .width(width)
-                .height(height)
-                .duration(Duration::from_secs(1))
-                .curve(curve),
+        framed(
+            probe(
+                VIEW,
+                AnimatedContainer::new()
+                    .child(SizedBox::shrink())
+                    .width(width)
+                    .height(height)
+                    .duration(Duration::from_secs(1))
+                    .curve(curve),
+            ),
+            loose(200.0),
         )
     };
-    let mut laid = lay_out_animated(
-        tree(20.0, 30.0, SharedCurve::new(curves::LINEAR)),
-        loose(200.0),
-        registry.clone(),
-    );
-    laid.pump_widget(tree(100.0, 90.0, SharedCurve::new(curves::LINEAR)));
-    laid.pump_for(Duration::from_millis(1));
-    laid.pump_for(Duration::from_millis(250));
+    let mut t = Tester::mount(tree(20.0, 30.0, SharedCurve::new(curves::LINEAR)));
+    t.replace_root(tree(100.0, 90.0, SharedCurve::new(curves::LINEAR)));
+    t.pump_for(Duration::from_millis(1));
+    t.pump_for(Duration::from_millis(250));
     // Layout rounds sizes to hundredths of a logical pixel. A 5 ms interval
     // resolves both moving axes; the tolerance includes that quantization.
     let h = Duration::from_millis(5);
-    let previous = laid.size(laid.current_root());
-    laid.pump_for(h);
-    let seam = laid.size(laid.current_root());
+    let previous = size_of(&mut t, VIEW);
+    t.pump_for(h);
+    let seam = size_of(&mut t, VIEW);
     let arriving = [
         (seam.width - previous.width) / h.as_secs_f64(),
         (seam.height - previous.height) / h.as_secs_f64(),
@@ -260,10 +326,10 @@ pub(crate) fn container_retarget_preserves_the_laid_out_size_velocity() {
         arriving.iter().all(|v| *v > 1.0),
         "size must be moving: previous {previous:?}, seam {seam:?}, velocities {arriving:?}"
     );
-    laid.pump_widget(tree(40.0, 10.0, SharedCurve::new(curves::EASE_IN)));
-    assert_eq!(laid.size(laid.current_root()), seam);
-    laid.pump_for(h);
-    let after = laid.size(laid.current_root());
+    t.replace_root(tree(40.0, 10.0, SharedCurve::new(curves::EASE_IN)));
+    assert_eq!(size_of(&mut t, VIEW), seam);
+    t.pump_for(h);
+    let after = size_of(&mut t, VIEW);
     let departing = [
         (after.width - seam.width) / h.as_secs_f64(),
         (after.height - seam.height) / h.as_secs_f64(),
@@ -277,60 +343,49 @@ pub(crate) fn container_retarget_preserves_the_laid_out_size_velocity() {
 }
 
 pub(crate) fn container_color_retarget_preserves_painted_alpha_progress() {
-    use flui_painting::DrawOp;
-    let alpha = |laid: &LaidOut| {
-        laid.draw_ops()
-            .into_iter()
-            .find_map(|command| {
-                if let DrawOp::Rect { paint, .. } = command.op {
-                    Some(f64::from(paint.color.alpha_f32()))
-                } else {
-                    None
-                }
-            })
-            .unwrap_or(0.0)
+    let alpha = |t: &mut Tester| {
+        t.frame()
+            .draw_list()
+            .rects()
+            .first()
+            .map_or(0.0, |(_, color)| f64::from(color.alpha_f32()))
     };
-    let registry = Vsync::new();
     let tree = |color, curve: SharedCurve| {
-        VsyncScope::new(
-            registry.clone(),
+        framed(
             AnimatedContainer::new()
                 .child(SizedBox::square(20.0))
                 .color(color)
                 .duration(Duration::from_secs(1))
                 .curve(curve),
+            loose(200.0),
         )
     };
-    let mut laid = lay_out_animated(
-        tree(Color::TRANSPARENT, SharedCurve::new(curves::LINEAR)),
-        loose(200.0),
-        registry.clone(),
-    );
-    laid.pump_widget(tree(Color::WHITE, SharedCurve::new(curves::LINEAR)));
-    laid.pump_for(Duration::from_millis(1));
-    for (delta, t) in [(30, 0.03_f64), (10, 0.04)] {
-        laid.pump_for(Duration::from_millis(delta));
-        let expected = t * t * (3.0 - 2.0 * t);
+    let mut t = Tester::mount(tree(Color::TRANSPARENT, SharedCurve::new(curves::LINEAR)));
+    t.replace_root(tree(Color::WHITE, SharedCurve::new(curves::LINEAR)));
+    t.pump_for(Duration::from_millis(1));
+    for (delta, progress) in [(30, 0.03_f64), (10, 0.04)] {
+        t.pump_for(Duration::from_millis(delta));
+        let expected = progress * progress * (3.0 - 2.0 * progress);
         assert!(
-            (alpha(&laid) - expected).abs() < 1e-8,
+            (alpha(&mut t) - expected).abs() < 1e-8,
             "implicit container must record fractional alpha: {} vs {expected}",
-            alpha(&laid)
+            alpha(&mut t)
         );
     }
-    laid.pump_for(Duration::from_millis(210));
+    t.pump_for(Duration::from_millis(210));
     let h = Duration::from_millis(20);
-    let previous = alpha(&laid);
-    laid.pump_for(h);
-    let seam = alpha(&laid);
+    let previous = alpha(&mut t);
+    t.pump_for(h);
+    let seam = alpha(&mut t);
     let arriving = seam - previous;
     assert!(
         arriving >= 3.0 / 255.0,
         "painted alpha must be moving: {arriving}"
     );
-    laid.pump_widget(tree(Color::BLACK, SharedCurve::new(curves::EASE_IN)));
-    assert_eq!(alpha(&laid), seam);
-    laid.pump_for(h);
-    let departing = alpha(&laid) - seam;
+    t.replace_root(tree(Color::BLACK, SharedCurve::new(curves::EASE_IN)));
+    assert_eq!(alpha(&mut t), seam);
+    t.pump_for(h);
+    let departing = alpha(&mut t) - seam;
     assert!(
         (departing - arriving).abs() <= 2.0 / 255.0,
         "painted alpha progress was lost: {arriving} -> {departing}"
@@ -621,21 +676,18 @@ pub(crate) fn align_registry_migration_finishes_before_a_wake_failure() {
 
 pub(crate) fn align_retarget_with_a_new_curve_keeps_the_displayed_sample() {
     assert_target_and_curve_retarget_preserves_sample(
-        |registry, target, curve| {
-            VsyncScope::new(
-                registry,
-                AnimatedAlign::new(if target == 0.0 {
-                    Alignment::TOP_LEFT
-                } else {
-                    Alignment::BOTTOM_RIGHT
-                })
-                .child(SizedBox::new(20.0, 10.0))
-                .duration(RUN)
-                .curve(curve),
-            )
+        |target, curve| {
+            AnimatedAlign::new(if target == 0.0 {
+                Alignment::TOP_LEFT
+            } else {
+                Alignment::BOTTOM_RIGHT
+            })
+            .child(probe(CHILD, SizedBox::new(20.0, 10.0)))
+            .duration(RUN)
+            .curve(curve)
         },
-        |laid| {
-            let offset = laid.offset(laid.child(laid.current_root(), 0));
+        |t| {
+            let offset = origin_of(t, CHILD);
             [offset.dx, offset.dy]
         },
         [0.0, 1.0, 0.0],
@@ -643,37 +695,32 @@ pub(crate) fn align_retarget_with_a_new_curve_keeps_the_displayed_sample() {
 }
 
 pub(crate) fn align_retarget_preserves_the_laid_out_velocity() {
-    let registry = Vsync::new();
     let tree = |target, curve: SharedCurve| {
-        VsyncScope::new(
-            registry.clone(),
+        framed(
             AnimatedAlign::new(target)
-                .child(SizedBox::new(20.0, 10.0))
+                .child(probe(CHILD, SizedBox::new(20.0, 10.0)))
                 .duration(Duration::from_secs(1))
                 .curve(curve),
+            tight(100.0, 80.0),
         )
     };
-    let mut laid = lay_out_animated(
-        tree(Alignment::TOP_LEFT, SharedCurve::new(curves::LINEAR)),
-        tight(100.0, 80.0),
-        registry.clone(),
-    );
-    let position = |laid: &mut LaidOut| laid.offset(laid.child(laid.current_root(), 0));
-    laid.pump_widget(tree(
+    let mut t = Tester::mount(tree(Alignment::TOP_LEFT, SharedCurve::new(curves::LINEAR)));
+    let position = |t: &mut Tester| origin_of(t, CHILD);
+    t.replace_root(tree(
         Alignment::BOTTOM_RIGHT,
         SharedCurve::new(curves::LINEAR),
     ));
-    laid.pump_for(Duration::from_millis(1));
-    laid.pump_for(Duration::from_millis(250));
+    t.pump_for(Duration::from_millis(1));
+    t.pump_for(Duration::from_millis(250));
     // One-sided second-order differences, `(3x(0) − 4x(∓h) + x(∓2h)) / 2h`:
     // the departing segment accelerates, and a first-order difference would
     // read half a step of that acceleration as lost velocity.
     let h = Duration::from_micros(100);
-    let earlier = position(&mut laid);
-    laid.pump_for(h);
-    let previous = position(&mut laid);
-    laid.pump_for(h);
-    let seam = position(&mut laid);
+    let earlier = position(&mut t);
+    t.pump_for(h);
+    let previous = position(&mut t);
+    t.pump_for(h);
+    let seam = position(&mut t);
     let rate = |near: f64, middle: f64, far: f64| {
         (3.0 * near - 4.0 * middle + far) / (2.0 * h.as_secs_f64())
     };
@@ -682,16 +729,12 @@ pub(crate) fn align_retarget_preserves_the_laid_out_velocity() {
         rate(seam.dy, previous.dy, earlier.dy),
     ];
     assert!(arriving.iter().all(|velocity| *velocity > 1.0));
-    laid.pump_widget(tree(Alignment::TOP_LEFT, SharedCurve::new(curves::EASE_IN)));
-    assert_eq!(
-        position(&mut laid),
-        seam,
-        "the layout seam must be continuous"
-    );
-    laid.pump_for(h);
-    let after = position(&mut laid);
-    laid.pump_for(h);
-    let later = position(&mut laid);
+    t.replace_root(tree(Alignment::TOP_LEFT, SharedCurve::new(curves::EASE_IN)));
+    assert_eq!(position(&mut t), seam, "the layout seam must be continuous");
+    t.pump_for(h);
+    let after = position(&mut t);
+    t.pump_for(h);
+    let later = position(&mut t);
     let departing = [
         -rate(seam.dx, after.dx, later.dx),
         -rate(seam.dy, after.dy, later.dy),
@@ -705,29 +748,31 @@ pub(crate) fn align_retarget_preserves_the_laid_out_velocity() {
 }
 
 pub(crate) fn align_changes_leave_an_unchanged_factor_on_its_original_deadline() {
-    let registry = Vsync::new();
     let curve = SharedCurve::new(curves::LINEAR);
     let tree = |alignment, factor| {
-        VsyncScope::new(
-            registry.clone(),
-            AnimatedAlign::new(alignment)
-                .child(SizedBox::square(10.0))
-                .width_factor(factor)
-                .duration(RUN)
-                .curve(curve.clone()),
+        framed(
+            probe(
+                VIEW,
+                AnimatedAlign::new(alignment)
+                    .child(SizedBox::square(10.0))
+                    .width_factor(factor)
+                    .duration(RUN)
+                    .curve(curve.clone()),
+            ),
+            loose(200.0),
         )
     };
-    let mut laid = lay_out_animated(tree(Alignment::CENTER, 2.0), loose(200.0), registry.clone());
-    laid.pump_widget(tree(Alignment::BOTTOM_RIGHT, 5.0));
-    laid.pump_for(Duration::from_millis(1));
-    laid.pump_for(Duration::from_millis(40));
-    let seam = laid.size(laid.current_root()).width;
+    let mut t = Tester::mount(tree(Alignment::CENTER, 2.0));
+    t.replace_root(tree(Alignment::BOTTOM_RIGHT, 5.0));
+    t.pump_for(Duration::from_millis(1));
+    t.pump_for(Duration::from_millis(40));
+    let seam = size_of(&mut t, VIEW).width;
     assert!(seam > 20.0 && seam < 50.0, "factor motion is live: {seam}");
-    laid.pump_widget(tree(Alignment::TOP_LEFT, 5.0));
-    assert_eq!(laid.size(laid.current_root()).width, seam);
-    laid.pump_for(Duration::from_millis(60));
+    t.replace_root(tree(Alignment::TOP_LEFT, 5.0));
+    assert_eq!(size_of(&mut t, VIEW).width, seam);
+    t.pump_for(Duration::from_millis(60));
     assert_eq!(
-        laid.size(laid.current_root()).width,
+        size_of(&mut t, VIEW).width,
         50.0,
         "changing alignment must not extend the factor's deadline"
     );
@@ -771,70 +816,61 @@ pub(crate) fn align_spring_settles_and_optional_factors_snap_independently() {
 }
 
 pub(crate) fn invalid_align_targets_preserve_all_running_layout_properties() {
-    let registry = Vsync::new();
     let curve = SharedCurve::new(curves::LINEAR);
     let tree = |alignment, factor| {
-        VsyncScope::new(
-            registry.clone(),
-            AnimatedAlign::new(alignment)
-                .child(SizedBox::square(10.0))
-                .width_factor(factor)
-                .duration(RUN)
-                .curve(curve.clone()),
+        framed(
+            probe(
+                VIEW,
+                AnimatedAlign::new(alignment)
+                    .child(probe(CHILD, SizedBox::square(10.0)))
+                    .width_factor(factor)
+                    .duration(RUN)
+                    .curve(curve.clone()),
+            ),
+            loose(200.0),
         )
     };
-    let mut laid = lay_out_animated(
-        tree(Alignment::TOP_LEFT, 2.0),
-        loose(200.0),
-        registry.clone(),
-    );
-    laid.pump_widget(tree(Alignment::BOTTOM_RIGHT, 5.0));
-    laid.pump_for(Duration::from_millis(1));
-    laid.pump_for(Duration::from_millis(40));
-    let size = laid.size(laid.current_root());
-    let child = laid.child(laid.current_root(), 0);
-    let offset = laid.offset(child);
-    laid.pump_widget(tree(Alignment::TOP_LEFT, f64::NAN));
-    assert_eq!(laid.size(laid.current_root()), size);
-    let child = laid.child(laid.current_root(), 0);
-    assert_eq!(laid.offset(child), offset);
-    laid.pump_for(Duration::from_millis(60));
-    assert_eq!(laid.size(laid.current_root()).width, 50.0);
-    let child = laid.child(laid.current_root(), 0);
-    assert_eq!(laid.offset(child).dx, 40.0);
-    assert_eq!(laid.offset(child).dy, 190.0);
+    let mut t = Tester::mount(tree(Alignment::TOP_LEFT, 2.0));
+    t.replace_root(tree(Alignment::BOTTOM_RIGHT, 5.0));
+    t.pump_for(Duration::from_millis(1));
+    t.pump_for(Duration::from_millis(40));
+    let size = size_of(&mut t, VIEW);
+    let offset = origin_of(&mut t, CHILD);
+    t.replace_root(tree(Alignment::TOP_LEFT, f64::NAN));
+    assert_eq!(size_of(&mut t, VIEW), size);
+    assert_eq!(origin_of(&mut t, CHILD), offset);
+    t.pump_for(Duration::from_millis(60));
+    assert_eq!(size_of(&mut t, VIEW).width, 50.0);
+    let offset = origin_of(&mut t, CHILD);
+    assert_eq!(offset.dx, 40.0);
+    assert_eq!(offset.dy, 190.0);
 }
 
 pub(crate) fn rotation_retarget_preserves_the_painted_velocity() {
-    let registry = Vsync::new();
     let tree = |target, curve: SharedCurve| {
-        VsyncScope::new(
-            registry.clone(),
+        framed(
             AnimatedRotation::new(Angle::from_turns(target))
                 .child(SizedBox::new(20.0, 10.0))
                 .path(RotationPath::Numeric)
                 .duration(Duration::from_secs(1))
                 .curve(curve),
+            tight(100.0, 80.0),
         )
     };
-    let mut laid = lay_out_animated(
-        tree(0.0, SharedCurve::new(curves::LINEAR)),
-        tight(100.0, 80.0),
-        registry.clone(),
-    );
-    laid.pump_widget(tree(0.25, SharedCurve::new(curves::LINEAR)));
-    laid.pump_for(Duration::from_millis(1));
-    laid.pump_for(Duration::from_millis(250));
+    let mut t = Tester::mount(tree(0.0, SharedCurve::new(curves::LINEAR)));
+    t.replace_root(tree(0.25, SharedCurve::new(curves::LINEAR)));
+    t.pump_for(Duration::from_millis(1));
+    t.pump_for(Duration::from_millis(250));
     let h = Duration::from_micros(100);
-    let previous = layer_turns(&mut laid);
-    laid.pump_for(h);
-    let seam = layer_turns(&mut laid);
+    let previous = turns(&mut t);
+    t.pump_for(h);
+    let seam = turns(&mut t);
     let arriving = (seam - previous) / h.as_secs_f64();
     assert!(arriving > 0.1, "the painted rotation was moving");
-    laid.pump_widget(tree(0.0, SharedCurve::new(curves::EASE_IN)));
-    assert!((layer_turns(&mut laid) - seam).abs() < 1e-12);
-    laid.pump_for(h);
-    let departing = (layer_turns(&mut laid) - seam) / h.as_secs_f64();
+    t.replace_root(tree(0.0, SharedCurve::new(curves::EASE_IN)));
+    assert!((turns(&mut t) - seam).abs() < 1e-12);
+    t.pump_for(h);
+    let departing = (turns(&mut t) - seam) / h.as_secs_f64();
     assert!(
         (departing - arriving).abs() < 0.01,
         "rotation must inherit velocity: before {arriving}, after {departing}"
@@ -843,17 +879,14 @@ pub(crate) fn rotation_retarget_preserves_the_painted_velocity() {
 
 pub(crate) fn rotation_retarget_with_a_new_curve_keeps_the_displayed_sample() {
     assert_target_and_curve_retarget_preserves_sample(
-        |registry, target, curve| {
-            VsyncScope::new(
-                registry,
-                AnimatedRotation::new(Angle::from_turns(target))
-                    .child(SizedBox::new(20.0, 10.0))
-                    .path(RotationPath::Numeric)
-                    .duration(RUN)
-                    .curve(curve),
-            )
+        |target, curve| {
+            AnimatedRotation::new(Angle::from_turns(target))
+                .child(SizedBox::new(20.0, 10.0))
+                .path(RotationPath::Numeric)
+                .duration(RUN)
+                .curve(curve)
         },
-        |laid| [layer_turns(laid)],
+        |t| [turns(t)],
         [0.125, 0.375, 0.125],
     );
 }
@@ -1264,10 +1297,10 @@ pub(crate) fn a_detached_ticker_mode_lands_an_implicit_run() {
                 VsyncScope::detached(mode)
             }
         };
-        let mut laid = crate::common::lay_out(tree(0.0), tight(100.0, 50.0));
-        laid.pump_widget(tree(1.0));
+        let mut t = mount(tree(0.0), tight(100.0, 50.0));
+        t.replace_root(framed(tree(1.0), tight(100.0, 50.0)));
         assert_eq!(
-            laid.opacity(laid.current_root()),
+            opacity(&mut t),
             1.0,
             "absent or refused parent clocks must settle the implicit run"
         );
@@ -1385,55 +1418,23 @@ pub(crate) fn reparenting_across_ticker_mode_moves_the_registration() {
 // AnimatedOpacity
 // ----------------------------------------------------------------------------
 
-#[derive(Clone, StatefulView)]
-struct OpacityProbe {
-    vsync: Vsync,
-    target: Arc<Mutex<f64>>,
-}
-
-struct OpacityProbeState {
-    vsync: Vsync,
-    target: Arc<Mutex<f64>>,
-}
-
-impl StatefulView for OpacityProbe {
-    type State = OpacityProbeState;
-
-    fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
-        OpacityProbeState {
-            vsync: self.vsync.clone(),
-            target: Arc::clone(&self.target),
-        }
-    }
-}
-
-impl ViewState<OpacityProbe> for OpacityProbeState {
-    fn build(&self, _view: &OpacityProbe, _ctx: &dyn BuildContext) -> impl IntoView {
-        VsyncScope::new(
-            self.vsync.clone(),
-            AnimatedOpacity::new(*self.target.lock())
+pub(crate) fn animated_opacity_retargets_from_the_current_value_midflight() {
+    let tree = |target| {
+        framed(
+            AnimatedOpacity::new(target)
                 .child(SizedBox::new(100.0, 50.0))
                 .duration(RUN),
+            tight(100.0, 50.0),
         )
-    }
-}
-
-pub(crate) fn animated_opacity_retargets_from_the_current_value_midflight() {
-    let vsync = Vsync::new();
-    let target = Arc::new(Mutex::new(0.0));
-    let probe = OpacityProbe {
-        vsync: vsync.clone(),
-        target: Arc::clone(&target),
     };
-    let mut laid = lay_out_animated(probe, tight(100.0, 50.0), vsync);
+    let mut t = Tester::mount(tree(0.0));
 
     // Start a 0 → 1 run and advance partway.
-    *target.lock() = 1.0;
-    laid.pump();
-    laid.pump_for(FRAME); // detection (~0.0)
-    laid.pump_for(FRAME);
-    laid.pump_for(FRAME); // ~0.4 along the linear-ish curve
-    let midflight = laid.opacity(laid.current_root());
+    t.replace_root(tree(1.0));
+    t.pump_for(FRAME); // detection (~0.0)
+    t.pump_for(FRAME);
+    t.pump_for(FRAME); // ~0.4 along the linear-ish curve
+    let midflight = opacity(&mut t);
     assert!(
         midflight > 0.1 && midflight < 0.9,
         "should be partway through the first run, got {midflight}",
@@ -1441,10 +1442,9 @@ pub(crate) fn animated_opacity_retargets_from_the_current_value_midflight() {
 
     // Retarget back toward 0.0 mid-flight: the new run must begin from the
     // CURRENT displayed value, not snap to 1.0 first.
-    *target.lock() = 0.0;
-    laid.pump();
-    laid.pump_for(FRAME); // detection frame of the reverse run holds ~midflight
-    let after_retarget = laid.opacity(laid.current_root());
+    t.replace_root(tree(0.0));
+    t.pump_for(FRAME); // detection frame of the reverse run holds ~midflight
+    let after_retarget = opacity(&mut t);
     assert!(
         (after_retarget - midflight).abs() < 0.2,
         "retarget holds near the current value {midflight}, not a snap to 1.0 \
@@ -1453,88 +1453,49 @@ pub(crate) fn animated_opacity_retargets_from_the_current_value_midflight() {
 
     // Then it descends toward the new target.
     for _ in 0..5 {
-        laid.pump_for(FRAME);
+        t.pump_for(FRAME);
     }
+    let settled = opacity(&mut t);
     assert!(
-        laid.opacity(laid.current_root()) < 0.1,
-        "the reverse run settles near 0.0, got {}",
-        laid.opacity(laid.current_root()),
+        settled < 0.1,
+        "the reverse run settles near 0.0, got {settled}",
     );
 }
-
-// ----------------------------------------------------------------------------
-// AnimatedPadding
-// ----------------------------------------------------------------------------
-
-// ----------------------------------------------------------------------------
-// AnimatedAlign
-// ----------------------------------------------------------------------------
 
 // ----------------------------------------------------------------------------
 // AnimatedContainer
 // ----------------------------------------------------------------------------
 
-#[derive(Clone, StatefulView)]
-struct ContainerProbe {
-    vsync: Vsync,
-    side: Arc<Mutex<f64>>,
-}
-
-struct ContainerProbeState {
-    vsync: Vsync,
-    side: Arc<Mutex<f64>>,
-}
-
-impl StatefulView for ContainerProbe {
-    type State = ContainerProbeState;
-
-    fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
-        ContainerProbeState {
-            vsync: self.vsync.clone(),
-            side: Arc::clone(&self.side),
-        }
-    }
-}
-
-impl ViewState<ContainerProbe> for ContainerProbeState {
-    fn build(&self, _view: &ContainerProbe, _ctx: &dyn BuildContext) -> impl IntoView {
-        let side = *self.side.lock();
-        VsyncScope::new(
-            self.vsync.clone(),
-            AnimatedContainer::new()
-                .child(SizedBox::new(10.0, 10.0))
-                .width(side)
-                .height(side)
-                .duration(RUN),
-        )
-    }
-}
-
 pub(crate) fn animated_container_interpolates_size_over_frames() {
-    let vsync = Vsync::new();
-    let side = Arc::new(Mutex::new(20.0));
-    let probe = ContainerProbe {
-        vsync: vsync.clone(),
-        side: Arc::clone(&side),
+    let tree = |side| {
+        framed(
+            probe(
+                VIEW,
+                AnimatedContainer::new()
+                    .child(SizedBox::new(10.0, 10.0))
+                    .width(side)
+                    .height(side)
+                    .duration(RUN),
+            ),
+            loose(200.0),
+        )
     };
-    let mut laid = lay_out_animated(probe, loose(200.0), vsync);
+    let mut t = Tester::mount(tree(20.0));
+    let width = |t: &mut Tester| -> f64 { size_of(t, VIEW).width };
 
-    let width = |laid: &crate::common::LaidOut| -> f64 { laid.size(laid.current_root()).width };
-
+    let initial = width(&mut t);
     assert!(
-        (width(&laid) - 20.0).abs() < 1e-3,
-        "container starts at the initial 20px width, got {}",
-        width(&laid),
+        (initial - 20.0).abs() < 1e-3,
+        "container starts at the initial 20px width, got {initial}",
     );
 
-    *side.lock() = 100.0;
-    laid.pump();
-    laid.pump_for(FRAME); // detection (~20)
+    t.replace_root(tree(100.0));
+    t.pump_for(FRAME); // detection (~20)
 
     let mut samples = Vec::new();
     for _ in 0..5 {
-        laid.pump_for(FRAME);
-        samples.push(width(&laid));
+        t.pump_for(FRAME);
+        samples.push(width(&mut t));
     }
     for pair in samples.windows(2) {
         assert!(
@@ -1579,63 +1540,37 @@ pub(crate) fn animated_container_interpolates_size_over_frames() {
 // Overshoot stays inside the property's domain
 // ----------------------------------------------------------------------------
 
-/// A container whose one animated property is set by `configure` from a shared
-/// value, eased along `curves::EASE_OUT_BACK` (which overshoots past the target).
-#[derive(Clone, StatefulView)]
-struct OvershootProbe {
-    vsync: Vsync,
-    value: Arc<Mutex<f64>>,
-    configure: fn(AnimatedContainer, f64) -> AnimatedContainer,
-}
-
-struct OvershootProbeState {
-    probe: OvershootProbe,
-}
-
-impl StatefulView for OvershootProbe {
-    type State = OvershootProbeState;
-
-    fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
-        OvershootProbeState {
-            probe: self.clone(),
-        }
-    }
-}
-
-impl ViewState<OvershootProbe> for OvershootProbeState {
-    fn build(&self, _view: &OvershootProbe, _ctx: &dyn BuildContext) -> impl IntoView {
-        let container = AnimatedContainer::new()
-            .child(SizedBox::new(10.0, 10.0))
-            .duration(RUN)
-            .curve(curves::EASE_OUT_BACK);
-        VsyncScope::new(
-            self.probe.vsync.clone(),
-            (self.probe.configure)(container, *self.probe.value.lock()),
-        )
-    }
-}
-
-/// Animate the configured property from `from` to `0` along the overshooting
-/// curve, checking `check` on every 10 ms frame of the run.
+/// Animate the property `configure` sets on a container from `from` to `0` along
+/// `curves::EASE_OUT_BACK`, which overshoots past the target, checking `check` on every 10 ms
+/// frame of the run.
 fn overshoot_to_zero(
     configure: fn(AnimatedContainer, f64) -> AnimatedContainer,
     from: f64,
-    check: fn(&LaidOut),
+    check: fn(&mut Tester),
 ) {
-    let vsync = Vsync::new();
-    let value = Arc::new(Mutex::new(from));
-    let probe = OvershootProbe {
-        vsync: vsync.clone(),
-        value: Arc::clone(&value),
-        configure,
+    let tree = |value| {
+        let container = AnimatedContainer::new()
+            .child(probe(CHILD, SizedBox::new(10.0, 10.0)))
+            .duration(RUN)
+            .curve(curves::EASE_OUT_BACK);
+        framed(configure(container, value), loose(200.0))
     };
-    let mut laid = lay_out_animated(probe, loose(200.0), vsync);
-    *value.lock() = 0.0;
-    laid.pump();
+    let mut t = Tester::mount(tree(from));
+    t.replace_root(tree(0.0));
     for _ in 0..12 {
-        laid.pump_for(Duration::from_millis(10));
-        check(&laid);
+        t.pump_for(Duration::from_millis(10));
+        check(&mut t);
     }
+}
+
+/// The one container's committed size and the size of its decorated area inside the margin.
+fn container_sizes(t: &mut Tester) -> (Size, Size) {
+    let [(geometry, inner)] = <[_; 1]>::try_from(
+        t.frame()
+            .read_all::<RenderContainer, Size>(RenderContainer::inner_size),
+    )
+    .expect("one container");
+    (geometry.size.expect("the container is laid out"), inner)
 }
 
 /// An overshooting padding (16 → 0 along a back-out curve) never pushes the
@@ -1644,10 +1579,8 @@ pub(crate) fn overshooting_padding_stays_non_negative() {
     overshoot_to_zero(
         |container, value| container.padding(EdgeInsets::all(value)),
         16.0,
-        |laid| {
-            let container = laid.find_by_render_type("RenderContainer");
-            let child = laid.only_child(container);
-            let offset = laid.offset(child);
+        |t| {
+            let offset = origin_of(t, CHILD);
             assert!(
                 offset.dx >= 0.0 && offset.dy >= 0.0,
                 "padding pushed the child to {offset:?}"
@@ -1661,10 +1594,8 @@ pub(crate) fn overshooting_margin_stays_non_negative() {
     overshoot_to_zero(
         |container, value| container.margin(EdgeInsets::all(value)),
         16.0,
-        |laid| {
-            let root = laid.find_by_render_type("RenderContainer");
-            let outer = laid.size(root);
-            let inner = laid.container_inner_size(root);
+        |t| {
+            let (outer, inner) = container_sizes(t);
             assert!(
                 outer.width >= inner.width && outer.height >= inner.height,
                 "margin shrank the box: outer {outer:?}, inner {inner:?}"
@@ -1678,8 +1609,8 @@ pub(crate) fn overshooting_size_stays_non_negative() {
     overshoot_to_zero(
         |container, value| container.width(value).height(value),
         10.0,
-        |laid| {
-            let size = laid.size(laid.find_by_render_type("RenderContainer"));
+        |t| {
+            let (size, _) = container_sizes(t);
             assert!(
                 size.width >= 0.0 && size.height >= 0.0,
                 "negative size {size:?}"
@@ -1690,40 +1621,41 @@ pub(crate) fn overshooting_size_stays_non_negative() {
 
 /// Owning motion refuses non-finite components before changing live goals.
 pub(crate) fn non_finite_container_targets_preserve_the_last_admitted_layout() {
-    let registry = Vsync::new();
-    let mut animated = lay_out_animated(
-        VsyncScope::new(
-            registry.clone(),
+    let mut t = mount(
+        probe(
+            VIEW,
             AnimatedContainer::new()
                 .child(SizedBox::new(10.0, 10.0))
                 .width(f64::NAN)
                 .height(f64::NAN),
         ),
         loose(200.0),
-        registry.clone(),
     );
-    assert_eq!(animated.size(animated.current_root()).width, 10.0);
+    assert_eq!(size_of(&mut t, VIEW).width, 10.0);
     let tree = |width, height| {
-        VsyncScope::new(
-            registry.clone(),
-            AnimatedContainer::new()
-                .child(SizedBox::square(10.0))
-                .width(width)
-                .height(height)
-                .duration(RUN)
-                .curve(curves::LINEAR),
+        framed(
+            probe(
+                VIEW,
+                AnimatedContainer::new()
+                    .child(SizedBox::square(10.0))
+                    .width(width)
+                    .height(height)
+                    .duration(RUN)
+                    .curve(curves::LINEAR),
+            ),
+            loose(200.0),
         )
     };
-    animated.pump_widget(tree(20.0, 30.0));
-    animated.pump_widget(tree(100.0, 90.0));
-    animated.pump_for(Duration::from_millis(1));
-    animated.pump_for(Duration::from_millis(40));
-    let seam = animated.size(animated.current_root());
+    t.replace_root(tree(20.0, 30.0));
+    t.replace_root(tree(100.0, 90.0));
+    t.pump_for(Duration::from_millis(1));
+    t.pump_for(Duration::from_millis(40));
+    let seam = size_of(&mut t, VIEW);
     assert!(seam.width > 20.0 && seam.width < 100.0);
-    animated.pump_widget(tree(40.0, f64::INFINITY));
-    assert_eq!(animated.size(animated.current_root()), seam);
-    animated.pump_for(Duration::from_millis(60));
-    let settled = animated.size(animated.current_root());
+    t.replace_root(tree(40.0, f64::INFINITY));
+    assert_eq!(size_of(&mut t, VIEW), seam);
+    t.pump_for(Duration::from_millis(60));
+    let settled = size_of(&mut t, VIEW);
     assert_eq!((settled.width, settled.height), (100.0, 90.0));
 }
 
@@ -1731,63 +1663,30 @@ pub(crate) fn non_finite_container_targets_preserve_the_last_admitted_layout() {
 // AnimatedContainer transform
 // ----------------------------------------------------------------------------
 
-#[derive(Clone, StatefulView)]
-struct TransformProbe {
-    vsync: Vsync,
-    transform: Arc<Mutex<Matrix4>>,
-    color: Arc<Mutex<Color>>,
-}
-
-struct TransformProbeState {
-    probe: TransformProbe,
-}
-
-impl StatefulView for TransformProbe {
-    type State = TransformProbeState;
-
-    fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
-        TransformProbeState {
-            probe: self.clone(),
-        }
-    }
-}
-
-impl ViewState<TransformProbe> for TransformProbeState {
-    fn build(&self, _view: &TransformProbe, _ctx: &dyn BuildContext) -> impl IntoView {
-        VsyncScope::new(
-            self.probe.vsync.clone(),
-            AnimatedContainer::new()
-                .child(SizedBox::new(10.0, 10.0))
-                .transform(*self.probe.transform.lock())
-                .color(*self.probe.color.lock())
-                .duration(RUN)
-                .curve(curves::LINEAR),
-        )
-    }
+/// A linear container of `transform` and `color`, laid out under `loose(200)`.
+fn transformed(transform: Matrix4, color: Color) -> Constrain {
+    framed(
+        AnimatedContainer::new()
+            .child(SizedBox::new(10.0, 10.0))
+            .transform(transform)
+            .color(color)
+            .duration(RUN)
+            .curve(curves::LINEAR),
+        loose(200.0),
+    )
 }
 
 /// A scale-in from a collapsed transform: every intermediate layer matrix is the
 /// finite uniform scale `scaling(s, s, 1)`, with `s` growing strictly between the
 /// ends.
 pub(crate) fn animated_container_animates_its_transform() {
-    let vsync = Vsync::new();
-    let transform = Arc::new(Mutex::new(Matrix4::scaling(0.0, 0.0, 1.0)));
-    let probe = TransformProbe {
-        vsync: vsync.clone(),
-        transform: Arc::clone(&transform),
-        color: Arc::new(Mutex::new(Color::BLACK)),
-    };
-    let mut laid = lay_out_animated(probe, loose(200.0), vsync);
-    *transform.lock() = Matrix4::IDENTITY;
-    laid.pump();
-    laid.pump_for(FRAME); // detection
+    let mut t = Tester::mount(transformed(Matrix4::scaling(0.0, 0.0, 1.0), Color::BLACK));
+    t.replace_root(transformed(Matrix4::IDENTITY, Color::BLACK));
+    t.pump_for(FRAME); // detection
     let mut scales = Vec::new();
     for _ in 0..3 {
-        laid.pump_for(FRAME);
-        let matrices = laid.transform_layer_matrices();
-        let [matrix] = matrices.as_slice() else {
-            panic!("one transform layer expected, got {matrices:?}");
-        };
+        t.pump_for(FRAME);
+        let matrix = transform(&mut t);
         let s = matrix.m[0];
         assert!(s > 0.0 && s < 1.0, "intermediate scale {s} in {matrix:?}");
         let expected = Matrix4::scaling(s, s, 1.0);
@@ -1818,27 +1717,17 @@ fn layer_scale(laid: &mut LaidOut) -> f64 {
 /// A change to another property restarts the shared controller; the running
 /// transform re-anchors at the scale shown now instead of snapping back to its start.
 pub(crate) fn animated_container_reanchors_unchanged_properties_on_restart() {
-    let vsync = Vsync::new();
-    let transform = Arc::new(Mutex::new(Matrix4::scaling(0.0, 0.0, 1.0)));
-    let color = Arc::new(Mutex::new(Color::BLACK));
-    let probe = TransformProbe {
-        vsync: vsync.clone(),
-        transform: Arc::clone(&transform),
-        color: Arc::clone(&color),
-    };
-    let mut laid = lay_out_animated(probe, loose(200.0), vsync);
-    *transform.lock() = Matrix4::IDENTITY;
-    laid.pump();
-    laid.pump_for(FRAME); // detection
-    laid.pump_for(FRAME);
-    laid.pump_for(FRAME);
-    let before = layer_scale(&mut laid);
+    let mut t = Tester::mount(transformed(Matrix4::scaling(0.0, 0.0, 1.0), Color::BLACK));
+    t.replace_root(transformed(Matrix4::IDENTITY, Color::BLACK));
+    t.pump_for(FRAME); // detection
+    t.pump_for(FRAME);
+    t.pump_for(FRAME);
+    let before = scale(&mut t);
     assert!(before > 0.3 && before < 1.0, "half way: scale {before}");
-    *color.lock() = Color::WHITE;
-    laid.pump();
-    laid.pump_for(FRAME); // detection
-    laid.pump_for(FRAME);
-    let after = layer_scale(&mut laid);
+    t.replace_root(transformed(Matrix4::IDENTITY, Color::WHITE));
+    t.pump_for(FRAME); // detection
+    t.pump_for(FRAME);
+    let after = scale(&mut t);
     assert!(
         after >= before && after < 1.0,
         "the transform continues from {before}: now {after}"
@@ -1848,23 +1737,18 @@ pub(crate) fn animated_container_reanchors_unchanged_properties_on_restart() {
 /// A colour change restarts the shared controller; an unchanged collapsed, rotated
 /// transform keeps its exact matrix on every frame instead of dropping its rotation.
 pub(crate) fn animated_container_keeps_an_unchanged_collapsed_transform_on_restart() {
-    let vsync = Vsync::new();
     let collapsed = Matrix4::rotation_z(1.0) * Matrix4::scaling(0.0, 1.0, 1.0);
-    let color = Arc::new(Mutex::new(Color::BLACK));
-    let probe = TransformProbe {
-        vsync: vsync.clone(),
-        transform: Arc::new(Mutex::new(collapsed)),
-        color: Arc::clone(&color),
-    };
-    let mut laid = lay_out_animated(probe, loose(200.0), vsync);
-    *color.lock() = Color::WHITE;
-    laid.pump();
-    laid.pump_for(FRAME); // detection
+    let mut t = Tester::mount(transformed(collapsed, Color::BLACK));
+    t.replace_root(transformed(collapsed, Color::WHITE));
+    t.pump_for(FRAME); // detection
     for frame in 0..3 {
-        laid.pump_for(FRAME);
+        t.pump_for(FRAME);
         // A collapsed matrix paints no layer, so read the render object.
-        let container = laid.find_by_render_type("RenderContainer");
-        let shown = laid.container_transform(container);
+        let [(_, shown)] = <[_; 1]>::try_from(
+            t.frame()
+                .read_all::<RenderContainer, Option<Matrix4>>(RenderContainer::transform),
+        )
+        .expect("one container");
         assert_eq!(shown.map(|m| m.m), Some(collapsed.m), "frame {frame}");
     }
 }
@@ -1873,67 +1757,26 @@ pub(crate) fn animated_container_keeps_an_unchanged_collapsed_transform_on_resta
 // AnimatedRotation
 // ----------------------------------------------------------------------------
 
-#[derive(Clone, StatefulView)]
-struct RotationProbe {
-    vsync: Vsync,
-    angle: Arc<Mutex<Angle>>,
-    path: Arc<Mutex<RotationPath>>,
-}
-
-struct RotationProbeState {
-    probe: RotationProbe,
-}
-
-impl StatefulView for RotationProbe {
-    type State = RotationProbeState;
-
-    fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
-        RotationProbeState {
-            probe: self.clone(),
-        }
-    }
-}
-
-impl ViewState<RotationProbe> for RotationProbeState {
-    fn build(&self, _view: &RotationProbe, _ctx: &dyn BuildContext) -> impl IntoView {
-        VsyncScope::new(
-            self.probe.vsync.clone(),
-            AnimatedRotation::new(*self.probe.angle.lock())
-                .child(SizedBox::new(10.0, 10.0))
-                .path(*self.probe.path.lock())
-                .duration(RUN)
-                .curve(curves::LINEAR),
-        )
-    }
-}
-
-/// The Z-rotation in turns of the one transform layer, `atan2(m[1][0], m[0][0])`;
-/// the centring translation does not affect it.
-#[track_caller]
-fn layer_turns(laid: &mut LaidOut) -> f64 {
-    let matrices = laid.transform_layer_matrices();
-    let [matrix] = matrices.as_slice() else {
-        panic!("one transform layer expected, got {matrices:?}");
-    };
-    matrix[(1, 0)].atan2(matrix[(0, 0)]) / std::f64::consts::TAU
+/// A linear rotation to `angle` along `path`, laid out under `loose(200)`.
+fn rotated(angle: Angle, path: RotationPath) -> Constrain {
+    framed(
+        AnimatedRotation::new(angle)
+            .child(SizedBox::new(10.0, 10.0))
+            .path(path)
+            .duration(RUN)
+            .curve(curves::LINEAR),
+        loose(200.0),
+    )
 }
 
 /// Rotate 0 → ¾ turn and read the child's rotation, in turns, half way through
 /// the run.
 fn rotation_at_half_way(path: RotationPath) -> f64 {
-    let vsync = Vsync::new();
-    let angle = Arc::new(Mutex::new(Angle::ZERO));
-    let probe = RotationProbe {
-        vsync: vsync.clone(),
-        angle: Arc::clone(&angle),
-        path: Arc::new(Mutex::new(path)),
-    };
-    let mut laid = lay_out_animated(probe, loose(200.0), vsync);
-    *angle.lock() = Angle::from_turns(0.75);
-    laid.pump();
-    laid.pump_for(FRAME); // detection
-    laid.pump_for(RUN / 2);
-    layer_turns(&mut laid)
+    let mut t = Tester::mount(rotated(Angle::ZERO, path));
+    t.replace_root(rotated(Angle::from_turns(0.75), path));
+    t.pump(); // the first tick anchors the run
+    t.pump_for(RUN / 2);
+    turns(&mut t)
 }
 
 /// `Shorter` reaches ¾ turn by turning back: half way it shows −⅛ turn.
@@ -1958,44 +1801,35 @@ pub(crate) fn animated_rotation_takes_the_numeric_arc() {
 /// `Numeric` 0 → ¾ turn switched to `Shorter` a quarter of the way brakes its
 /// incoming velocity before turning back to the nearest equivalent.
 pub(crate) fn animated_rotation_retargets_on_a_path_change() {
-    let vsync = Vsync::new();
-    let angle = Arc::new(Mutex::new(Angle::ZERO));
-    let path = Arc::new(Mutex::new(RotationPath::Numeric));
-    let probe = RotationProbe {
-        vsync: vsync.clone(),
-        angle: Arc::clone(&angle),
-        path: Arc::clone(&path),
-    };
-    let mut laid = lay_out_animated(probe, loose(200.0), vsync);
-    *angle.lock() = Angle::from_turns(0.75);
-    laid.pump();
-    laid.pump_for(FRAME); // detection
-    laid.pump_for(RUN / 4);
-    let before = layer_turns(&mut laid);
+    let three_quarters = Angle::from_turns(0.75);
+    let mut t = Tester::mount(rotated(Angle::ZERO, RotationPath::Numeric));
+    t.replace_root(rotated(three_quarters, RotationPath::Numeric));
+    t.pump_for(FRAME); // detection
+    t.pump_for(RUN / 4);
+    let before = turns(&mut t);
     assert!(
         before > 0.1 && before < 0.3,
         "a quarter of the way: {before} turns"
     );
-    *path.lock() = RotationPath::Shorter;
-    laid.pump();
-    assert!((layer_turns(&mut laid) - before).abs() < 1e-12);
-    laid.pump_for(Duration::from_micros(100));
+    t.replace_root(rotated(three_quarters, RotationPath::Shorter));
+    assert!((turns(&mut t) - before).abs() < 1e-12);
+    t.pump_for(Duration::from_micros(100));
     assert!(
-        layer_turns(&mut laid) > before,
+        turns(&mut t) > before,
         "changing the path preserves the incoming direction at the seam"
     );
     // Kept short so both candidate angles stay inside (-½, ½] turn, where the
     // read-back rotation is unambiguous.
-    laid.pump_for(RUN / 2);
-    let after = layer_turns(&mut laid);
+    t.pump_for(RUN / 2);
+    let after = turns(&mut t);
     assert!(
         after < before,
         "the shorter arc turns back from {before}: now {after} turns"
     );
     assert!(after > 0.0, "still short of the target: {after} turns");
-    laid.pump_for(RUN);
+    t.pump_for(RUN);
     assert!(
-        (layer_turns(&mut laid) + 0.25).abs() < 1e-12,
+        (turns(&mut t) + 0.25).abs() < 1e-12,
         "the shorter path settles at the nearest equivalent"
     );
 }
@@ -2004,10 +1838,8 @@ pub(crate) fn animated_rotation_retargets_on_a_path_change() {
 /// before it: a 10 s fade replaced by a 100 ms linear one is half way after
 /// 50 ms.
 pub(crate) fn motion_replaces_the_configured_motion() {
-    let registry = Vsync::new();
     let tree = |target| {
-        VsyncScope::new(
-            registry.clone(),
+        framed(
             AnimatedOpacity::new(target)
                 .child(SizedBox::new(100.0, 50.0))
                 .duration(Duration::from_secs(10))
@@ -2015,13 +1847,14 @@ pub(crate) fn motion_replaces_the_configured_motion() {
                     duration: RUN,
                     curve: SharedCurve::new(curves::LINEAR),
                 }),
+            tight(100.0, 50.0),
         )
     };
-    let mut laid = lay_out_animated(tree(0.0), tight(100.0, 50.0), registry.clone());
-    laid.pump_widget(tree(1.0));
-    laid.pump_for(Duration::ZERO);
-    laid.pump_for(RUN / 2);
-    let opacity = laid.opacity(laid.current_root());
+    let mut t = Tester::mount(tree(0.0));
+    t.replace_root(tree(1.0));
+    t.pump(); // the first tick anchors the run
+    t.pump_for(RUN / 2);
+    let opacity = opacity(&mut t);
     assert!(
         (0.4..=0.6).contains(&opacity),
         "half way through the replacing 100 ms run, got {opacity}"
@@ -2032,21 +1865,16 @@ pub(crate) fn motion_replaces_the_configured_motion() {
 /// first frame after the change.
 pub(crate) fn implicit_widgets_land_on_their_target_under_reduced_motion() {
     fn land<V: flui_view::View>(
-        tree: impl Fn(Vsync, bool) -> V,
-        sample: impl Fn(&mut LaidOut) -> f64,
+        tree: impl Fn(bool) -> V,
+        sample: impl Fn(&mut Tester) -> f64,
         expected: f64,
         name: &str,
     ) {
-        let registry = Vsync::new();
-        let mut laid = lay_out_animated(
-            tree(registry.clone(), false),
-            tight(100.0, 100.0),
-            registry.clone(),
-        );
-        laid.set_motion_override(MotionOverride::Reduce);
-        laid.pump_widget(tree(registry, true));
-        laid.pump_for(Duration::ZERO);
-        let landed = sample(&mut laid);
+        let mut t = mount(tree(false), tight(100.0, 100.0));
+        t.platform().set_motion(MotionOverride::Reduce);
+        t.replace_root(framed(tree(true), tight(100.0, 100.0)));
+        t.pump();
+        let landed = sample(&mut t);
         assert!(
             (landed - expected).abs() < 1e-6,
             "{name} lands on {expected} in the first frame, got {landed}"
@@ -2054,185 +1882,160 @@ pub(crate) fn implicit_widgets_land_on_their_target_under_reduced_motion() {
     }
     let slow = Duration::from_secs(10);
     land(
-        |registry, on| {
-            VsyncScope::new(
-                registry,
-                AnimatedOpacity::new(if on { 1.0 } else { 0.0 })
-                    .child(SizedBox::new(20.0, 20.0))
-                    .duration(slow),
-            )
+        |on| {
+            AnimatedOpacity::new(if on { 1.0 } else { 0.0 })
+                .child(SizedBox::new(20.0, 20.0))
+                .duration(slow)
         },
-        |laid| laid.opacity(laid.current_root()),
+        opacity,
         1.0,
         "opacity",
     );
     land(
-        |registry, on| {
-            VsyncScope::new(
-                registry,
-                AnimatedPadding::new(EdgeInsets::all(if on { 30.0 } else { 0.0 }))
-                    .child(SizedBox::new(20.0, 20.0))
-                    .duration(slow),
-            )
+        |on| {
+            AnimatedPadding::new(EdgeInsets::all(if on { 30.0 } else { 0.0 }))
+                .child(probe(CHILD, SizedBox::new(20.0, 20.0)))
+                .duration(slow)
         },
-        |laid| laid.offset(laid.child(laid.current_root(), 0)).dx,
+        |t| origin_of(t, CHILD).dx,
         30.0,
         "padding",
     );
     land(
-        |registry, on| {
-            VsyncScope::new(
-                registry,
-                AnimatedRotation::new(Angle::from_turns(if on { 0.25 } else { 0.0 }))
-                    .child(SizedBox::new(20.0, 20.0))
-                    .duration(slow),
-            )
+        |on| {
+            AnimatedRotation::new(Angle::from_turns(if on { 0.25 } else { 0.0 }))
+                .child(SizedBox::new(20.0, 20.0))
+                .duration(slow)
         },
-        layer_turns,
+        turns,
         0.25,
         "rotation",
     );
     land(
-        |registry, on| {
-            VsyncScope::new(
-                registry,
-                AnimatedAlign::new(if on {
-                    Alignment::BOTTOM_RIGHT
-                } else {
-                    Alignment::TOP_LEFT
-                })
-                .child(SizedBox::new(20.0, 20.0))
-                .duration(slow),
-            )
+        |on| {
+            AnimatedAlign::new(if on {
+                Alignment::BOTTOM_RIGHT
+            } else {
+                Alignment::TOP_LEFT
+            })
+            .child(probe(CHILD, SizedBox::new(20.0, 20.0)))
+            .duration(slow)
         },
-        |laid| laid.offset(laid.child(laid.current_root(), 0)).dx,
+        |t| origin_of(t, CHILD).dx,
         80.0,
         "align",
     );
     land(
-        |registry, on| {
-            VsyncScope::new(
-                registry,
-                Center::new().child(
-                    AnimatedContainer::new()
-                        .child(SizedBox::shrink())
-                        .width(if on { 80.0 } else { 20.0 })
-                        .height(20.0)
-                        .duration(slow),
-                ),
-            )
+        |on| {
+            Center::new().child(probe(
+                VIEW,
+                AnimatedContainer::new()
+                    .child(SizedBox::shrink())
+                    .width(if on { 80.0 } else { 20.0 })
+                    .height(20.0)
+                    .duration(slow),
+            ))
         },
-        |laid| laid.size(laid.child(laid.current_root(), 0)).width,
+        |t| size_of(t, VIEW).width,
         80.0,
         "container",
     );
     land(
-        |registry, on| {
-            VsyncScope::new(
-                registry,
-                AnimatedScale::new(if on { 2.0 } else { 1.0 })
-                    .child(SizedBox::new(20.0, 20.0))
-                    .duration(slow),
-            )
+        |on| {
+            AnimatedScale::new(if on { 2.0 } else { 1.0 })
+                .child(SizedBox::new(20.0, 20.0))
+                .duration(slow)
         },
-        layer_scale,
+        scale,
         2.0,
         "scale",
     );
     land(
-        |registry, on| {
-            VsyncScope::new(
-                registry,
-                AnimatedSlide::new(TranslationFraction::new(if on { 1.0 } else { 0.0 }, 0.0))
-                    .child(SizedBox::new(20.0, 20.0))
-                    .duration(slow),
-            )
+        |on| {
+            AnimatedSlide::new(TranslationFraction::new(if on { 1.0 } else { 0.0 }, 0.0))
+                .child(SizedBox::new(20.0, 20.0))
+                .duration(slow)
         },
-        |laid| {
-            let matrices = laid.transform_layer_matrices();
-            matrices.first().map_or(0.0, |matrix| matrix[(0, 3)])
+        |t| {
+            t.frame()
+                .transforms()
+                .first()
+                .map_or(0.0, |matrix| matrix[(0, 3)])
         },
         100.0,
         "slide",
     );
     land(
-        |registry, on| {
-            VsyncScope::new(
-                registry,
-                Stack::new(vec![
-                    AnimatedPositioned::new(SizedBox::shrink())
-                        .left(if on { 60.0 } else { 0.0 })
-                        .top(0.0)
-                        .width(20.0)
-                        .height(20.0)
-                        .duration(slow)
-                        .into_view()
-                        .boxed(),
-                ]),
-            )
+        |on| {
+            Stack::new(vec![
+                AnimatedPositioned::new(probe(CHILD, SizedBox::shrink()))
+                    .left(if on { 60.0 } else { 0.0 })
+                    .top(0.0)
+                    .width(20.0)
+                    .height(20.0)
+                    .duration(slow)
+                    .into_view()
+                    .boxed(),
+            ])
         },
-        |laid| laid.offset(laid.child(laid.current_root(), 0)).dx,
+        |t| origin_of(t, CHILD).dx,
         60.0,
         "positioned",
     );
     land(
-        |registry, on| {
-            VsyncScope::new(
-                registry,
-                Center::new().child(
-                    Animated::new(if on { 80.0 } else { 20.0 }, |width: &f64| {
-                        SizedBox::new(*width, 10.0)
-                    })
-                    .duration(slow),
-                ),
-            )
+        |on| {
+            Center::new().child(probe(
+                VIEW,
+                Animated::new(if on { 80.0 } else { 20.0 }, |width: &f64| {
+                    SizedBox::new(*width, 10.0)
+                })
+                .duration(slow),
+            ))
         },
-        |laid| laid.size(laid.child(laid.current_root(), 0)).width,
+        |t| size_of(t, VIEW).width,
         80.0,
         "Animated",
     );
     land(
-        |registry, on| {
-            VsyncScope::new(
-                registry,
-                Center::new().child(
-                    AnimatedLerp::new(if on { 80.0 } else { 20.0 }, |width: &f64| {
-                        SizedBox::new(*width, 10.0)
-                    })
-                    .duration(slow),
-                ),
-            )
+        |on| {
+            Center::new().child(probe(
+                VIEW,
+                AnimatedLerp::new(if on { 80.0 } else { 20.0 }, |width: &f64| {
+                    SizedBox::new(*width, 10.0)
+                })
+                .duration(slow),
+            ))
         },
-        |laid| laid.size(laid.child(laid.current_root(), 0)).width,
+        |t| size_of(t, VIEW).width,
         80.0,
         "AnimatedLerp",
     );
     land(
-        |registry, on| {
-            VsyncScope::new(
-                registry,
-                Center::new().child(
-                    AnimatedCrossFade::new(
-                        SizedBox::new(100.0, 20.0),
-                        SizedBox::new(100.0, 80.0),
-                        if on {
-                            CrossFadeState::ShowSecond
-                        } else {
-                            CrossFadeState::ShowFirst
-                        },
-                    )
-                    .duration(slow),
-                ),
-            )
+        |on| {
+            Center::new().child(probe(
+                VIEW,
+                AnimatedCrossFade::new(
+                    SizedBox::new(100.0, 20.0),
+                    SizedBox::new(100.0, 80.0),
+                    if on {
+                        CrossFadeState::ShowSecond
+                    } else {
+                        CrossFadeState::ShowFirst
+                    },
+                )
+                .duration(slow),
+            ))
         },
         // The second layer is fully shown and the box has its height: the
         // product is 80 only when both the fade and the resize have landed.
-        |laid| {
-            let second = *laid
-                .find_all_by_render_type("RenderOpacity")
+        |t| {
+            let second = t
+                .frame()
+                .read_all::<RenderOpacity, f64>(RenderOpacity::opacity)
                 .last()
+                .map(|(_, opacity)| *opacity)
                 .expect("the second child's layer");
-            laid.opacity(second) * laid.size(laid.child(laid.current_root(), 0)).height
+            second * size_of(t, VIEW).height
         },
         80.0,
         "cross-fade",
@@ -2251,15 +2054,15 @@ pub(crate) fn translation_fractions_interpolate_finitely() {
 /// `AnimatedLerp` passes overshoot through to the interpolation, and a
 /// motion change alone applies to the run in progress.
 pub(crate) fn animated_lerp_keeps_overshoot_and_applies_motion_changes() {
-    let registry = Vsync::new();
-    let width = |laid: &LaidOut| laid.size(laid.child(laid.current_root(), 0)).width;
+    let width = |t: &mut Tester| size_of(t, VIEW).width;
     let tree = |target: f64, motion: MotionSpec| {
-        VsyncScope::new(
-            registry.clone(),
-            Center::new().child(
+        framed(
+            Center::new().child(probe(
+                VIEW,
                 AnimatedLerp::new(target, |width: &f64| SizedBox::new(width.max(0.0), 10.0))
                     .motion(motion),
-            ),
+            )),
+            loose(400.0),
         )
     };
     // An underdamped spring carries the progress past 1.
@@ -2267,25 +2070,22 @@ pub(crate) fn animated_lerp_keeps_overshoot_and_applies_motion_changes() {
         flui_animation::SpringDescription::with_damping_ratio(1.0, 400.0, 0.3)
             .expect("an underdamped spring"),
     );
-    let mut laid = lay_out_animated(tree(0.0, back.clone()), loose(400.0), registry.clone());
-    laid.pump_widget(tree(100.0, back));
-    laid.pump_for(Duration::ZERO);
+    let mut t = Tester::mount(tree(0.0, back.clone()));
+    t.replace_root(tree(100.0, back));
     let mut widest = 0.0_f64;
     for _ in 0..20 {
-        laid.pump_for(RUN / 5);
-        widest = widest.max(width(&laid));
+        t.pump_for(RUN / 5);
+        widest = widest.max(width(&mut t));
     }
     assert!(
         widest > 100.0,
         "an underdamped spring overshoots, got {widest}"
     );
-    for _ in 0..40 {
-        laid.pump_for(RUN);
-    }
+    t.pump_for(RUN * 40);
+    let settled = width(&mut t);
     assert!(
-        (width(&laid) - 100.0).abs() < 1e-6,
-        "and settles on the target, got {}",
-        width(&laid)
+        (settled - 100.0).abs() < 1e-6,
+        "and settles on the target, got {settled}"
     );
 
     let slow = MotionSpec::Curve {
@@ -2296,73 +2096,71 @@ pub(crate) fn animated_lerp_keeps_overshoot_and_applies_motion_changes() {
         duration: RUN,
         curve: SharedCurve::new(curves::LINEAR),
     };
-    laid.pump_widget(tree(0.0, slow));
-    laid.pump_for(Duration::ZERO);
-    laid.pump_for(Duration::from_secs(1));
-    assert!(width(&laid) > 80.0, "a 10 s run is barely under way");
-    laid.pump_widget(tree(0.0, fast));
-    laid.pump_for(Duration::ZERO);
-    laid.pump_for(RUN);
-    laid.pump_for(RUN);
+    t.replace_root(tree(0.0, slow));
+    t.pump_for(Duration::from_secs(1));
+    assert!(width(&mut t) > 80.0, "a 10 s run is barely under way");
+    t.replace_root(tree(0.0, fast));
+    t.pump_for(RUN * 2);
+    let finished = width(&mut t);
     assert!(
-        width(&laid).abs() < 1e-6,
-        "the shorter motion finishes the same run, got {}",
-        width(&laid)
+        finished.abs() < 1e-6,
+        "the shorter motion finishes the same run, got {finished}"
     );
+}
+
+/// A linear cross-fade between `first` and `second`, centred in a 200 square.
+fn cross_fade(
+    first: impl IntoView,
+    second: impl IntoView,
+    shown: CrossFadeState,
+    motion: MotionSpec,
+) -> Constrain {
+    framed(
+        Center::new().child(probe(
+            VIEW,
+            AnimatedCrossFade::new(first, second, shown).motion(motion),
+        )),
+        tight(200.0, 200.0),
+    )
+}
+
+fn linear_run() -> MotionSpec {
+    MotionSpec::Curve {
+        duration: RUN,
+        curve: SharedCurve::new(curves::LINEAR),
+    }
 }
 
 /// Only the shown child is in the semantics tree, before, during and after a
 /// cross-fade.
 pub(crate) fn cross_fade_announces_only_the_shown_child() {
-    let registry = Vsync::new();
     let tree = |shown| {
-        VsyncScope::new(
-            registry.clone(),
-            Center::new().child(
-                AnimatedCrossFade::new(
-                    Semantics::new()
-                        .label("first")
-                        .child(SizedBox::new(100.0, 20.0)),
-                    Semantics::new()
-                        .label("second")
-                        .child(SizedBox::new(100.0, 80.0)),
-                    shown,
-                )
-                .motion(MotionSpec::Curve {
-                    duration: RUN,
-                    curve: SharedCurve::new(curves::LINEAR),
-                }),
-            ),
+        cross_fade(
+            Semantics::new()
+                .label("first")
+                .child(SizedBox::new(100.0, 20.0)),
+            Semantics::new()
+                .label("second")
+                .child(SizedBox::new(100.0, 80.0)),
+            shown,
+            linear_run(),
         )
     };
-    let announced = |laid: &LaidOut, label: &str| {
-        laid.a11y_tree()
-            .expect("semantics enabled")
-            .find_by_label(label)
-            .is_ok()
-    };
-    let mut laid = lay_out_animated(
-        tree(CrossFadeState::ShowFirst),
-        tight(200.0, 200.0),
-        registry.clone(),
-    );
-    laid.enable_semantics();
-    laid.pump();
+    let announced = |t: &mut Tester, label: &str| !t.find_all(&find::text(label).all()).is_empty();
+    let mut t = Tester::mount(tree(CrossFadeState::ShowFirst));
     assert!(
-        announced(&laid, "first") && !announced(&laid, "second"),
+        announced(&mut t, "first") && !announced(&mut t, "second"),
         "at rest"
     );
-    laid.pump_widget(tree(CrossFadeState::ShowSecond));
-    laid.pump_for(Duration::ZERO);
-    laid.pump_for(RUN / 2);
+    t.replace_root(tree(CrossFadeState::ShowSecond));
+    t.pump_for(RUN / 2);
     assert!(
-        announced(&laid, "second") && !announced(&laid, "first"),
+        announced(&mut t, "second") && !announced(&mut t, "first"),
         "mid-fade"
     );
-    laid.pump_for(RUN);
-    laid.pump_for(RUN);
+    t.pump_for(RUN * 2);
     assert!(
-        announced(&laid, "second") && !announced(&laid, "first"),
+        announced(&mut t, "second") && !announced(&mut t, "first"),
         "settled"
     );
 }
@@ -2373,30 +2171,16 @@ pub(crate) fn cross_fade_focuses_only_the_shown_child() {
     use flui_interaction::focus::FocusNode;
     use flui_widgets::Focus;
 
-    let registry = Vsync::new();
     let (first, second) = (FocusNode::new(), FocusNode::new());
     let tree = |shown| {
-        VsyncScope::new(
-            registry.clone(),
-            Center::new().child(
-                AnimatedCrossFade::new(
-                    Focus::new(SizedBox::new(100.0, 20.0)).focus_node(std::rc::Rc::clone(&first)),
-                    Focus::new(SizedBox::new(100.0, 80.0)).focus_node(std::rc::Rc::clone(&second)),
-                    shown,
-                )
-                .motion(MotionSpec::Curve {
-                    duration: RUN,
-                    curve: SharedCurve::new(curves::LINEAR),
-                }),
-            ),
+        cross_fade(
+            Focus::new(SizedBox::new(100.0, 20.0)).focus_node(std::rc::Rc::clone(&first)),
+            Focus::new(SizedBox::new(100.0, 80.0)).focus_node(std::rc::Rc::clone(&second)),
+            shown,
+            linear_run(),
         )
     };
-    let mut laid = lay_out_animated(
-        tree(CrossFadeState::ShowFirst),
-        tight(200.0, 200.0),
-        registry.clone(),
-    );
-    laid.pump();
+    let mut t = Tester::mount(tree(CrossFadeState::ShowFirst));
     let _ = second.request_focus();
     assert!(
         !second.has_primary_focus(),
@@ -2405,8 +2189,8 @@ pub(crate) fn cross_fade_focuses_only_the_shown_child() {
     let _ = first.request_focus();
     assert!(first.has_primary_focus(), "the shown first child does");
 
-    laid.pump_widget(tree(CrossFadeState::ShowSecond));
-    laid.pump_for(Duration::ZERO);
+    t.replace_root(tree(CrossFadeState::ShowSecond));
+    t.pump();
     assert!(
         !first.has_primary_focus(),
         "a child that stops being shown gives up focus"
@@ -2430,53 +2214,36 @@ pub(crate) fn cross_fade_keeps_its_selection_when_a_retarget_is_refused() {
             f64::NAN
         }
     }
-    let registry = Vsync::new();
+    let taps = [Rc::new(Cell::new(0_u32)), Rc::new(Cell::new(0_u32))];
     let tree = |shown, motion: MotionSpec| {
-        VsyncScope::new(
-            registry.clone(),
-            Center::new().child(
-                AnimatedCrossFade::new(
-                    ColoredBox::new(Color::rgb(255, 0, 0)).child(SizedBox::new(100.0, 20.0)),
-                    ColoredBox::new(Color::rgb(0, 0, 255)).child(SizedBox::new(100.0, 80.0)),
-                    shown,
-                )
-                .motion(motion),
-            ),
+        cross_fade(
+            tappable(&taps[0], Color::rgb(255, 0, 0), 20.0),
+            tappable(&taps[1], Color::rgb(0, 0, 255), 80.0),
+            shown,
+            motion,
         )
-    };
-    let linear = MotionSpec::Curve {
-        duration: RUN,
-        curve: SharedCurve::new(curves::LINEAR),
     };
     let refused = MotionSpec::Curve {
         duration: RUN,
         curve: SharedCurve::new(NonFiniteSlope),
     };
-    let mut laid = lay_out_animated(
-        tree(CrossFadeState::ShowFirst, linear),
-        tight(200.0, 200.0),
-        registry.clone(),
+    let mut t = Tester::mount(tree(CrossFadeState::ShowFirst, linear_run()));
+    t.replace_root(tree(CrossFadeState::ShowSecond, refused));
+    t.pump_for(RUN * 2);
+    assert_eq!(
+        faded(&mut t),
+        [1.0, 0.0],
+        "the first child is still fully shown"
     );
-    laid.pump_widget(tree(CrossFadeState::ShowSecond, refused));
-    laid.pump_for(Duration::ZERO);
-    laid.pump_for(RUN);
-    laid.pump_for(RUN);
-    let ids = laid.find_all_by_render_type("RenderOpacity");
-    let shown = *ids
-        .iter()
-        .find(|&&id| (laid.opacity(id) - 1.0).abs() < 1e-6)
-        .expect("one child is still fully shown");
-    let height = laid.size(laid.child(laid.current_root(), 0)).height;
+    let height = size_of(&mut t, VIEW).height;
     assert!(
         (height - 20.0).abs() < 1e-6,
         "the box keeps the first child's size, got {height}"
     );
-    let hits = laid.hit_test_pointer(
-        Offset::new(100.0, 100.0),
-        flui_interaction::events::PointerKind::Mouse,
-    );
-    assert!(
-        hits.path().iter().any(|entry| entry.target == shown),
+    t.perform(&tap_at(LogicalPoint::new(100.0, 100.0)));
+    assert_eq!(
+        [taps[0].get(), taps[1].get()],
+        [1, 0],
         "pointers still reach the child shown"
     );
 }
@@ -2486,75 +2253,52 @@ pub(crate) fn cross_fade_keeps_its_selection_when_a_retarget_is_refused() {
 /// builds its subtree from it.
 pub(crate) fn single_value_implicit_widgets_show_the_half_way_value() {
     fn half_way<V: flui_view::View>(
-        tree: impl Fn(Vsync, bool) -> V,
-        sample: impl Fn(&mut LaidOut) -> f64,
+        tree: impl Fn(bool) -> V,
+        sample: impl Fn(&mut Tester) -> f64,
         expected: f64,
         name: &str,
     ) {
-        let registry = Vsync::new();
-        let mut laid = lay_out_animated(
-            tree(registry.clone(), false),
-            tight(100.0, 100.0),
-            registry.clone(),
-        );
-        laid.pump_widget(tree(registry, true));
-        laid.pump_for(Duration::ZERO);
-        laid.pump_for(RUN / 2);
-        let shown = sample(&mut laid);
+        let mut t = mount(tree(false), tight(100.0, 100.0));
+        t.replace_root(framed(tree(true), tight(100.0, 100.0)));
+        t.pump(); // the first tick anchors the run
+        t.pump_for(RUN / 2);
+        let shown = sample(&mut t);
         assert!(
             (shown - expected).abs() < 1e-6,
             "{name} is half way at {expected}, got {shown}"
         );
     }
-    let linear = || MotionSpec::Curve {
-        duration: RUN,
-        curve: SharedCurve::new(curves::LINEAR),
-    };
     half_way(
-        |registry, on| {
-            VsyncScope::new(
-                registry,
-                AnimatedScale::new(if on { 2.0 } else { 1.0 })
-                    .child(SizedBox::new(20.0, 20.0))
-                    .motion(linear()),
-            )
+        |on| {
+            AnimatedScale::new(if on { 2.0 } else { 1.0 })
+                .child(SizedBox::new(20.0, 20.0))
+                .motion(linear_run())
         },
-        layer_scale,
+        scale,
         1.5,
         "scale",
     );
     half_way(
-        |registry, on| {
-            VsyncScope::new(
-                registry,
-                AnimatedSlide::new(TranslationFraction::new(if on { 1.0 } else { 0.0 }, 0.0))
-                    .child(SizedBox::new(20.0, 20.0))
-                    .motion(linear()),
-            )
+        |on| {
+            AnimatedSlide::new(TranslationFraction::new(if on { 1.0 } else { 0.0 }, 0.0))
+                .child(SizedBox::new(20.0, 20.0))
+                .motion(linear_run())
         },
-        |laid| {
-            let matrices = laid.transform_layer_matrices();
-            let [matrix] = matrices.as_slice() else {
-                panic!("one transform layer expected, got {matrices:?}");
-            };
-            matrix[(0, 3)]
-        },
+        |t| transform(t)[(0, 3)],
         50.0,
         "slide",
     );
     half_way(
-        |registry, on| {
-            VsyncScope::new(
-                registry,
-                Center::new().child(
-                    Animated::new(if on { 80.0 } else { 20.0 }, |width: &f64| {
-                        SizedBox::new(*width, 10.0)
-                    })
-                    .motion(linear()),
-                ),
-            )
+        |on| {
+            Center::new().child(probe(
+                VIEW,
+                Animated::new(if on { 80.0 } else { 20.0 }, |width: &f64| {
+                    SizedBox::new(*width, 10.0)
+                })
+                .motion(linear_run()),
+            ))
         },
-        |laid| laid.size(laid.child(laid.current_root(), 0)).width,
+        |t| size_of(t, VIEW).width,
         50.0,
         "Animated",
     );
@@ -2564,31 +2308,27 @@ pub(crate) fn single_value_implicit_widgets_show_the_half_way_value() {
 /// size grows with it: half way through a 100 ms linear run the child sits
 /// half way and is half grown.
 pub(crate) fn positioned_edges_and_size_move_half_way() {
-    let registry = Vsync::new();
     let tree = |on: bool| {
-        VsyncScope::new(
-            registry.clone(),
+        framed(
             Stack::new(vec![
-                AnimatedPositioned::new(SizedBox::shrink())
+                AnimatedPositioned::new(probe(CHILD, SizedBox::shrink()))
                     .left(if on { 80.0 } else { 0.0 })
                     .top(10.0)
                     .width(if on { 40.0 } else { 20.0 })
                     .height(20.0)
-                    .motion(MotionSpec::Curve {
-                        duration: RUN,
-                        curve: SharedCurve::new(curves::LINEAR),
-                    })
+                    .motion(linear_run())
                     .into_view()
                     .boxed(),
             ]),
+            tight(200.0, 200.0),
         )
     };
-    let mut laid = lay_out_animated(tree(false), tight(200.0, 200.0), registry.clone());
-    laid.pump_widget(tree(true));
-    laid.pump_for(Duration::ZERO);
-    laid.pump_for(RUN / 2);
-    let child = laid.child(laid.current_root(), 0);
-    let (offset, size) = (laid.offset(child), laid.size(child));
+    let mut t = Tester::mount(tree(false));
+    t.replace_root(tree(true));
+    t.pump(); // the first tick anchors the run
+    t.pump_for(RUN / 2);
+    let bounds = bounds(&mut t, CHILD);
+    let (offset, size) = (Offset::new(bounds.left(), bounds.top()), bounds.size());
     assert!(
         (offset.dx - 40.0).abs() < 1e-6 && (offset.dy - 10.0).abs() < 1e-6,
         "half way to left 80 at top 10, got {offset:?}"
@@ -2599,136 +2339,115 @@ pub(crate) fn positioned_edges_and_size_move_half_way() {
     );
 }
 
+/// A cross-fade child of `color` and `height` that counts the taps it takes in `taps`.
+fn tappable(taps: &Rc<Cell<u32>>, color: Color, height: f64) -> GestureDetector {
+    let taps = Rc::clone(taps);
+    GestureDetector::new()
+        .on_tap(move |_| taps.set(taps.get() + 1))
+        .child(ColoredBox::new(color).child(SizedBox::new(100.0, height)))
+}
+
+/// The opacity of each child of the one cross-fade, first then second.
+fn faded(t: &mut Tester) -> Vec<f64> {
+    t.frame()
+        .read_all::<RenderOpacity, f64>(RenderOpacity::opacity)
+        .into_iter()
+        .map(|(_, opacity)| opacity)
+        .collect()
+}
+
 /// A cross-fade moves both opacities and its size half way at half time,
 /// lands on the shown child's size, and routes pointers to the shown child
 /// even when the faded-out one lies over it.
 pub(crate) fn cross_fade_fades_resizes_and_routes_pointers_to_the_shown_child() {
-    let registry = Vsync::new();
+    let taps = [Rc::new(Cell::new(0_u32)), Rc::new(Cell::new(0_u32))];
     let tree = |shown| {
-        VsyncScope::new(
-            registry.clone(),
-            Center::new().child(
-                AnimatedCrossFade::new(
-                    ColoredBox::new(Color::rgb(255, 0, 0)).child(SizedBox::new(100.0, 20.0)),
-                    ColoredBox::new(Color::rgb(0, 0, 255)).child(SizedBox::new(100.0, 80.0)),
-                    shown,
-                )
-                .motion(MotionSpec::Curve {
-                    duration: RUN,
-                    curve: SharedCurve::new(curves::LINEAR),
-                }),
-            ),
+        cross_fade(
+            tappable(&taps[0], Color::rgb(255, 0, 0), 20.0),
+            tappable(&taps[1], Color::rgb(0, 0, 255), 80.0),
+            shown,
+            linear_run(),
         )
     };
-    let height = |laid: &LaidOut| laid.size(laid.child(laid.current_root(), 0)).height;
-    let opacities = |laid: &LaidOut| -> Vec<f64> {
-        laid.find_all_by_render_type("RenderOpacity")
-            .into_iter()
-            .map(|id| laid.opacity(id))
-            .collect()
-    };
-    let mut laid = lay_out_animated(
-        tree(CrossFadeState::ShowFirst),
-        tight(200.0, 200.0),
-        registry.clone(),
-    );
-    assert!((height(&laid) - 20.0).abs() < 1e-6);
+    let height = |t: &mut Tester| size_of(t, VIEW).height;
+    let mut t = Tester::mount(tree(CrossFadeState::ShowFirst));
+    assert!((height(&mut t) - 20.0).abs() < 1e-6);
 
-    laid.pump_widget(tree(CrossFadeState::ShowSecond));
-    laid.pump_for(Duration::ZERO);
-    laid.pump_for(RUN / 2);
-    let half = opacities(&laid);
+    t.replace_root(tree(CrossFadeState::ShowSecond));
+    t.pump(); // the first tick anchors the run
+    t.pump_for(RUN / 2);
+    let half = faded(&mut t);
     assert_eq!(half.len(), 2, "both children are painted mid-fade");
     assert!(
         half.iter().all(|opacity| (opacity - 0.5).abs() < 1e-6),
         "both children are half faded, got {half:?}"
     );
-    let resizing = height(&laid);
+    let resizing = height(&mut t);
     assert!(
         resizing > 20.0 && resizing < 80.0,
         "the size is between the children's, got {resizing}"
     );
-    laid.pump_for(RUN);
-    laid.pump_for(RUN);
+    t.pump_for(RUN * 2);
     assert!(
-        (height(&laid) - 80.0).abs() < 1e-6,
+        (height(&mut t) - 80.0).abs() < 1e-6,
         "lands on the second child's size"
     );
 
     // Back to the first: the faded-out second child now lies over it.
-    laid.pump_widget(tree(CrossFadeState::ShowFirst));
-    laid.pump_for(Duration::ZERO);
-    laid.pump_for(RUN);
-    laid.pump_for(RUN);
-    let ids = laid.find_all_by_render_type("RenderOpacity");
-    let shown = *ids
-        .iter()
-        .find(|&&id| (laid.opacity(id) - 1.0).abs() < 1e-6)
-        .expect("one child is fully shown");
-    let hidden = *ids
-        .iter()
-        .find(|&&id| laid.opacity(id) < 1e-6)
-        .expect("one child is fully hidden");
-    let hits = laid.hit_test_pointer(
-        Offset::new(100.0, 100.0),
-        flui_interaction::events::PointerKind::Mouse,
+    t.replace_root(tree(CrossFadeState::ShowFirst));
+    t.pump_for(RUN * 2);
+    assert_eq!(faded(&mut t), [1.0, 0.0], "the first child is shown again");
+    t.perform(&tap_at(LogicalPoint::new(100.0, 100.0)));
+    assert_eq!(
+        [taps[0].get(), taps[1].get()],
+        [1, 0],
+        "only the shown child is hit"
     );
-    let targets: Vec<_> = hits.path().iter().map(|entry| entry.target).collect();
-    assert!(
-        targets.contains(&shown) && !targets.contains(&hidden),
-        "only the shown child is hit: shown {shown:?}, hidden {hidden:?}, path {targets:?}, size {:?} at {:?}",
-        laid.size(laid.child(laid.current_root(), 0)),
-        laid.offset(laid.child(laid.current_root(), 0))
-    );
+}
+
+/// Text under an animated default style of `style`, centred under `loose(400)` and named
+/// [`VIEW`].
+fn styled_text(style: flui_painting::typography::TextStyle) -> Constrain {
+    framed(
+        Center::new().child(probe(
+            VIEW,
+            AnimatedDefaultTextStyle::new(style, Text::new("Inbox")).motion(linear_run()),
+        )),
+        loose(400.0),
+    )
 }
 
 /// Text under an animated default style grows between the two font sizes,
 /// and a change mid-flight starts from the size shown instead of jumping.
 pub(crate) fn default_text_style_grows_between_sizes_and_restarts_from_the_shown_one() {
     use flui_painting::typography::TextStyle;
-    let registry = Vsync::new();
     let tree = |size: f64| {
-        VsyncScope::new(
-            registry.clone(),
-            Center::new().child(
-                AnimatedDefaultTextStyle::new(
-                    TextStyle {
-                        font_size: Some(size),
-                        ..TextStyle::default()
-                    },
-                    Text::new("Inbox"),
-                )
-                .motion(MotionSpec::Curve {
-                    duration: RUN,
-                    curve: SharedCurve::new(curves::LINEAR),
-                }),
-            ),
-        )
+        styled_text(TextStyle {
+            font_size: Some(size),
+            ..TextStyle::default()
+        })
     };
-    let height = |laid: &LaidOut| laid.size(laid.child(laid.current_root(), 0)).height;
-    let mut laid = lay_out_animated(tree(10.0), loose(400.0), registry.clone());
-    let small = height(&laid);
-    laid.pump_widget(tree(40.0));
-    laid.pump_for(Duration::ZERO);
-    laid.pump_for(RUN);
-    laid.pump_for(RUN);
-    let large = height(&laid);
+    let height = |t: &mut Tester| size_of(t, VIEW).height;
+    let mut t = Tester::mount(tree(10.0));
+    let small = height(&mut t);
+    t.replace_root(tree(40.0));
+    t.pump_for(RUN * 2);
+    let large = height(&mut t);
     assert!(
         large > small,
         "the larger size lays out taller: {small} to {large}"
     );
 
-    laid.pump_widget(tree(10.0));
-    laid.pump_for(Duration::ZERO);
-    laid.pump_for(RUN / 2);
-    let shrinking = height(&laid);
+    t.replace_root(tree(10.0));
+    t.pump(); // the first tick anchors the run
+    t.pump_for(RUN / 2);
+    let shrinking = height(&mut t);
     assert!(
         shrinking > small && shrinking < large,
         "half way the text is between the sizes: {small} < {shrinking} < {large}"
     );
-    laid.pump_widget(tree(40.0));
-    laid.pump_for(Duration::ZERO);
-    let restarted = height(&laid);
+    t.replace_root(tree(40.0));
+    let restarted = height(&mut t);
     assert!(
         (restarted - shrinking).abs() < 1e-6,
         "a change mid-flight starts from the size shown: {shrinking} then {restarted}"
@@ -2738,36 +2457,31 @@ pub(crate) fn default_text_style_grows_between_sizes_and_restarts_from_the_shown
 /// Interrupting a spring mid-flight keeps the velocity shown: the value's
 /// rate of change just after the retarget matches the rate just before.
 fn assert_spring_retarget_keeps_velocity<V: flui_view::View>(
-    tree: impl Fn(Vsync, f64) -> V,
-    sample: impl Fn(&mut LaidOut) -> f64,
+    tree: impl Fn(f64) -> V,
+    sample: impl Fn(&mut Tester) -> f64,
     [initial, target, replacement]: [f64; 3],
     name: &str,
 ) {
-    let registry = Vsync::new();
-    let mut laid = lay_out_animated(
-        tree(registry.clone(), initial),
-        tight(200.0, 200.0),
-        registry.clone(),
-    );
-    laid.pump_widget(tree(registry.clone(), target));
-    laid.pump_for(Duration::ZERO);
-    laid.pump_for(Duration::from_millis(60));
+    let mut t = mount(tree(initial), tight(200.0, 200.0));
+    t.replace_root(framed(tree(target), tight(200.0, 200.0)));
+    t.pump(); // the first tick anchors the run
+    t.pump_for(Duration::from_millis(60));
     let h = Duration::from_micros(100);
-    let previous = sample(&mut laid);
-    laid.pump_for(h);
-    let seam = sample(&mut laid);
+    let previous = sample(&mut t);
+    t.pump_for(h);
+    let seam = sample(&mut t);
     let arriving = (seam - previous) / h.as_secs_f64();
     assert!(
         arriving.abs() > 1e-3,
         "{name} was moving before the retarget"
     );
-    laid.pump_widget(tree(registry, replacement));
+    t.replace_root(framed(tree(replacement), tight(200.0, 200.0)));
     assert!(
-        (sample(&mut laid) - seam).abs() < 1e-9,
+        (sample(&mut t) - seam).abs() < 1e-9,
         "{name}: a retarget advances no time"
     );
-    laid.pump_for(h);
-    let departing = (sample(&mut laid) - seam) / h.as_secs_f64();
+    t.pump_for(h);
+    let departing = (sample(&mut t) - seam) / h.as_secs_f64();
     assert!(
         (departing - arriving).abs() <= 0.01 * arriving.abs().max(1.0),
         "{name} keeps its velocity across the retarget: before {arriving}, after {departing}"
@@ -2782,95 +2496,83 @@ pub(crate) fn new_implicit_widgets_keep_velocity_across_a_spring_retarget() {
             .expect("a critically damped spring")
     };
     assert_spring_retarget_keeps_velocity(
-        |registry, scale| {
-            VsyncScope::new(
-                registry,
-                AnimatedScale::new(scale)
-                    .child(SizedBox::new(20.0, 20.0))
-                    .spring(spring()),
-            )
+        |scale| {
+            AnimatedScale::new(scale)
+                .child(SizedBox::new(20.0, 20.0))
+                .spring(spring())
         },
-        layer_scale,
+        scale,
         [1.0, 2.0, 1.5],
         "scale",
     );
     assert_spring_retarget_keeps_velocity(
-        |registry, dx| {
-            VsyncScope::new(
-                registry,
-                AnimatedSlide::new(TranslationFraction::new(dx, 0.0))
-                    .child(SizedBox::new(20.0, 20.0))
-                    .spring(spring()),
-            )
+        |dx| {
+            AnimatedSlide::new(TranslationFraction::new(dx, 0.0))
+                .child(SizedBox::new(20.0, 20.0))
+                .spring(spring())
         },
-        |laid| {
-            let matrices = laid.transform_layer_matrices();
-            matrices.first().map_or(0.0, |matrix| matrix[(0, 3)])
+        |t| {
+            t.frame()
+                .transforms()
+                .first()
+                .map_or(0.0, |matrix| matrix[(0, 3)])
         },
         [0.0, 1.0, 0.5],
         "slide",
     );
     assert_spring_retarget_keeps_velocity(
-        |registry, left| {
-            VsyncScope::new(
-                registry,
-                Stack::new(vec![
-                    AnimatedPositioned::new(SizedBox::shrink())
-                        .left(left)
-                        .top(0.0)
-                        .width(20.0)
-                        .height(20.0)
-                        .spring(spring())
-                        .into_view()
-                        .boxed(),
-                ]),
-            )
+        |left| {
+            Stack::new(vec![
+                AnimatedPositioned::new(probe(CHILD, SizedBox::shrink()))
+                    .left(left)
+                    .top(0.0)
+                    .width(20.0)
+                    .height(20.0)
+                    .spring(spring())
+                    .into_view()
+                    .boxed(),
+            ])
         },
-        |laid| laid.offset(laid.child(laid.current_root(), 0)).dx,
+        |t| origin_of(t, CHILD).dx,
         [0.0, 100.0, 50.0],
         "positioned",
     );
     assert_spring_retarget_keeps_velocity(
         // Read through an opacity, which publishes the value unrounded; a laid
         // out width snaps to the pixel grid and hides a 100 µs step.
-        |registry, alpha| {
-            VsyncScope::new(
-                registry,
-                Animated::new(alpha, |alpha: &f64| {
-                    Opacity::new(*alpha).child(SizedBox::new(20.0, 20.0))
-                })
-                .spring(spring()),
-            )
+        |alpha| {
+            Animated::new(alpha, |alpha: &f64| {
+                Opacity::new(*alpha).child(SizedBox::new(20.0, 20.0))
+            })
+            .spring(spring())
         },
-        |laid| laid.opacity(laid.current_root()),
+        |t| {
+            let [(_, opacity)] = <[_; 1]>::try_from(
+                t.frame()
+                    .read_all::<RenderOpacity, f64>(RenderOpacity::opacity),
+            )
+            .expect("one opacity");
+            opacity
+        },
         [0.0, 1.0, 0.5],
         "Animated",
     );
     assert_spring_retarget_keeps_velocity(
-        |registry, progress| {
-            VsyncScope::new(
-                registry,
-                Center::new().child(
-                    AnimatedCrossFade::new(
-                        SizedBox::new(100.0, 20.0),
-                        SizedBox::new(100.0, 20.0),
-                        if progress > 0.5 {
-                            CrossFadeState::ShowSecond
-                        } else {
-                            CrossFadeState::ShowFirst
-                        },
-                    )
-                    .spring(spring()),
-                ),
+        |progress| {
+            Center::new().child(
+                AnimatedCrossFade::new(
+                    SizedBox::new(100.0, 20.0),
+                    SizedBox::new(100.0, 20.0),
+                    if progress > 0.5 {
+                        CrossFadeState::ShowSecond
+                    } else {
+                        CrossFadeState::ShowFirst
+                    },
+                )
+                .spring(spring()),
             )
         },
-        |laid| {
-            let second = *laid
-                .find_all_by_render_type("RenderOpacity")
-                .last()
-                .expect("the second child's layer");
-            laid.opacity(second)
-        },
+        |t| *faded(t).last().expect("the second child's layer"),
         [0.0, 1.0, 0.0],
         "cross-fade",
     );
@@ -2879,23 +2581,18 @@ pub(crate) fn new_implicit_widgets_keep_velocity_across_a_spring_retarget() {
 /// A first placement with a non-finite value is refused as a whole, like a
 /// later one: no valid field from it is applied on its own.
 pub(crate) fn an_invalid_first_placement_is_refused_as_a_whole() {
-    let registry = Vsync::new();
-    let mut laid = lay_out_animated(
-        VsyncScope::new(
-            registry.clone(),
-            Stack::new(vec![
-                AnimatedPositioned::new(SizedBox::new(20.0, 20.0))
-                    .left(f64::NAN)
-                    .top(10.0)
-                    .into_view()
-                    .boxed(),
-            ]),
-        ),
+    let mut t = mount(
+        Stack::new(vec![
+            AnimatedPositioned::new(probe(CHILD, SizedBox::new(20.0, 20.0)))
+                .left(f64::NAN)
+                .top(10.0)
+                .into_view()
+                .boxed(),
+        ]),
         tight(200.0, 200.0),
-        registry,
     );
-    laid.pump_for(Duration::ZERO);
-    let offset = laid.offset(laid.child(laid.current_root(), 0));
+    t.pump();
+    let offset = origin_of(&mut t, CHILD);
     assert!(
         offset.dy.abs() < 1e-9,
         "the valid top is not applied on its own, got {offset:?}"
@@ -2959,12 +2656,10 @@ pub(crate) fn animated_lerp_retires_each_anchor_on_unmount() {
     }
 
     const START: f64 = 20.0;
-    let registry = Vsync::new();
     let charges = Rc::new(Cell::new(0));
     let unwinding = Rc::new(std::cell::RefCell::new(Vec::new()));
     let tree = |width: f64| {
-        VsyncScope::new(
-            registry.clone(),
+        framed(
             Center::new().child(
                 AnimatedLerp::new(
                     Anchor {
@@ -2976,14 +2671,15 @@ pub(crate) fn animated_lerp_retires_each_anchor_on_unmount() {
                 )
                 .duration(RUN),
             ),
+            loose(400.0),
         )
     };
-    let mut laid = lay_out_animated(tree(START), loose(400.0), registry.clone());
-    laid.pump_widget(tree(80.0));
-    laid.pump_for(RUN / 2);
+    let mut t = Tester::mount(tree(START));
+    t.replace_root(tree(80.0));
+    t.pump_for(RUN / 2);
     charges.set(1);
     let unmounted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        laid.pump_widget(SizedBox::new(10.0, 10.0));
+        t.replace_root(SizedBox::new(10.0, 10.0));
     }));
     charges.set(0);
     let failure = unmounted.expect_err("the first anchor's failure reaches the caller");
@@ -3004,34 +2700,21 @@ pub(crate) fn animated_lerp_retires_each_anchor_on_unmount() {
 /// height still lay out half way between them.
 pub(crate) fn default_text_style_keeps_a_traded_line_height_shapeable() {
     use flui_painting::typography::TextStyle;
-    let registry = Vsync::new();
     let tree = |font_size: f64, height: f64| {
-        VsyncScope::new(
-            registry.clone(),
-            Center::new().child(
-                AnimatedDefaultTextStyle::new(
-                    TextStyle {
-                        font_size: Some(font_size),
-                        height: Some(height),
-                        ..TextStyle::default()
-                    },
-                    Text::new("Inbox"),
-                )
-                .motion(MotionSpec::Curve {
-                    duration: RUN,
-                    curve: SharedCurve::new(curves::LINEAR),
-                }),
-            ),
-        )
+        styled_text(TextStyle {
+            font_size: Some(font_size),
+            height: Some(height),
+            ..TextStyle::default()
+        })
     };
     // Each end shapes on its own; half way, the size and the relative
     // height are each about 5e29, whose product overflows f32.
     let huge = 1e30;
-    let mut laid = lay_out_animated(tree(huge, 1.0), loose(400.0), registry.clone());
-    laid.pump_widget(tree(1.0, huge));
-    laid.pump_for(Duration::ZERO);
-    laid.pump_for(RUN / 2);
-    let height = laid.size(laid.child(laid.current_root(), 0)).height;
+    let mut t = Tester::mount(tree(huge, 1.0));
+    t.replace_root(tree(1.0, huge));
+    t.pump(); // the first tick anchors the run
+    t.pump_for(RUN / 2);
+    let height = size_of(&mut t, VIEW).height;
     assert!(
         height.is_finite() && height > 0.0,
         "half way the text lays out, got a height of {height}"
