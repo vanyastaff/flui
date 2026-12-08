@@ -83,9 +83,9 @@ pub(crate) fn try_test_device_and_queue(
 
 /// A device with `TIMESTAMP_QUERY`, for a suite that reads GPU timestamps
 /// back; `None` without an adapter (as [`try_test_device_and_queue`]). An
-/// adapter that offers no timestamp queries fails a run under
-/// `FLUI_REQUIRE_GPU`, unless it is on wgpu's GL backend, and is otherwise
-/// skipped with the reason printed.
+/// adapter that offers no timestamp queries is skipped with the reason
+/// printed, `FLUI_REQUIRE_GPU` or not: only a missing adapter or device
+/// fails a run that demands a GPU.
 #[cfg(feature = "testing")]
 pub(crate) fn try_timestamp_device_and_queue(
     label: &str,
@@ -103,16 +103,12 @@ pub(crate) fn try_timestamp_device_and_queue(
             "{label}: the adapter {:?} offers no TIMESTAMP_QUERY",
             info.name
         );
-        // wgpu's GL backend offers timestamps only with `GL_ARB_timer_query`,
-        // which an OpenGL ES context (the one wgpu opens on Linux and the
-        // web) never lists: that lane skips softly, as `renderer_or_skip`
-        // leaves a capability a runner lacks. On every other backend a run
-        // that demands a GPU fails, since the queries are expected there.
-        if info.backend == wgpu::Backend::Gl {
-            eprintln!("skipping {reason}");
-        } else {
-            resolve_unavailable_gpu(&reason, is_gpu_required());
-        }
+        // `TIMESTAMP_QUERY` is optional on every backend: an OpenGL ES
+        // context never lists it, and neither does a virtual adapter such
+        // as the macOS runner's "Apple Paravirtual device". A GPU that works
+        // but lacks it is a capability the host lacks, not an unavailable
+        // GPU, so `FLUI_REQUIRE_GPU` does not turn it into a failure.
+        eprintln!("skipping {reason}");
         return None;
     }
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
