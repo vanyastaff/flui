@@ -50,7 +50,7 @@ struct Fixture {
 
 fn fixture_with(configure: impl FnOnce(HapticsHostBuilder) -> HapticsHostBuilder) -> Fixture {
     let clock = ManualClock::new();
-    let binding = GestureBinding::with_clock(Arc::new(clock.clone()));
+    let binding = GestureBinding::with_clock(Rc::new(clock.clone()));
     let fake = Arc::new(FakeHaptics::new());
     let actuator: Arc<dyn PlatformHaptics> = fake.clone();
     let frames = Rc::new(Cell::new(0));
@@ -787,7 +787,7 @@ fn sustained_requests_with_no_observer_degrade_to_immediate_when_the_mailbox_is_
 #[test]
 fn hiding_the_window_while_a_frame_plays_suppresses_the_request_once() {
     let clock = ManualClock::new();
-    let binding = GestureBinding::with_clock(Arc::new(clock));
+    let binding = GestureBinding::with_clock(Rc::new(clock));
     let fake = Arc::new(FakeHaptics::new());
     let host_slot: Rc<std::cell::OnceCell<std::rc::Weak<HapticsHost>>> = Rc::default();
     let hide = Rc::new(Cell::new(false));
@@ -841,7 +841,7 @@ fn hiding_the_window_while_a_frame_plays_suppresses_the_request_once() {
 #[test]
 fn closing_while_a_frame_plays_reports_every_outcome() {
     let clock = ManualClock::new();
-    let binding = GestureBinding::with_clock(Arc::new(clock));
+    let binding = GestureBinding::with_clock(Rc::new(clock));
     let fake = Arc::new(FakeHaptics::new());
     let host_slot: Rc<std::cell::OnceCell<std::rc::Weak<HapticsHost>>> = Rc::default();
     let close = Rc::new(Cell::new(false));
@@ -940,7 +940,7 @@ impl PlatformHaptics for FailsOnCall {
 #[test]
 fn a_backend_panic_in_a_frame_keeps_every_other_request() {
     let clock = ManualClock::new();
-    let binding = GestureBinding::with_clock(Arc::new(clock));
+    let binding = GestureBinding::with_clock(Rc::new(clock));
     let backend: Arc<dyn PlatformHaptics> = Arc::new(FailsOnCall {
         calls: std::sync::atomic::AtomicUsize::new(0),
         failing: 2,

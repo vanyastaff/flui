@@ -2,7 +2,7 @@
 //! over host observations and subtree overrides, and accessibility floors
 //! (ADR-0212).
 
-use std::{cell::Cell, rc::Rc, sync::Arc, time::Duration};
+use std::{cell::Cell, rc::Rc, time::Duration};
 
 use flui_foundation::ManualClock;
 use flui_interaction::{
@@ -125,7 +125,7 @@ fn accessibility_timing_floors_hold_under_overrides() {
     );
 
     // The recognizer arms the floored deadline, not the authored one.
-    let clock = Arc::new(ManualClock::new());
+    let clock = Rc::new(ManualClock::new());
     let arena = GestureArena::binding_driven(clock.clone());
     let floored = GestureSettings::resolve_preferences(
         &GestureSettings::preset(TargetPlatform::Android, PointerKind::Touch),
