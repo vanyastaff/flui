@@ -42,7 +42,7 @@ fn owner_context(owner: &OwnerPlatform, window: &Rc<dyn HostWindow>) {
     let _ = owner.text_store_host(window);
     let turns = Rc::new(Cell::new(0_u32));
     let seen = Rc::clone(&turns);
-    let _ = owner.on_wake(Box::new(move || seen.set(seen.get() + 1)));
+    owner.on_wake(Box::new(move || seen.set(seen.get() + 1)));
     let haptics: Rc<dyn PlatformHaptics> = Rc::new(LocalHaptics(turns));
     haptics.perform(HapticFeedback::SelectionClick);
 }

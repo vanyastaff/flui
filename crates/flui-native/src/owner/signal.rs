@@ -19,13 +19,13 @@ use super::call_point::{Called, HandlerSlot, call, retire};
 use super::panic_boundary::contain_owner_callback;
 use crate::{
     HostWindow, OpenWindowError, OpenedWindow, PendingWindow, PlatformError, ProxySendError,
-    WakeRegistrationError, WindowRequest, platform::Platform,
+    WindowRequest, platform::Platform,
 };
+use flui_foundation::sync::CrossThreadMutex;
 use flui_foundation::{
     AtomicIdMint, ClaimSlot, IdExhausted, IdMint, claim_slot, panic::FirstPanic,
 };
 use flui_platform::WindowId;
-use parking_lot::Mutex;
 use rustc_hash::FxHashMap;
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -297,20 +297,20 @@ struct QueuedOpen {
 }
 
 pub(crate) struct OwnerSignal {
-    state: Mutex<State>,
+    state: CrossThreadMutex<State>,
     notify: Notify,
-    owner: Mutex<ThreadId>,
+    owner: CrossThreadMutex<ThreadId>,
     /// Asks the host's exit policy at once when called on the owner thread;
     /// `None` where the owner serves no platform for other threads. The
     /// platform itself stays in [`OwnerTurnSlot`] on the owner thread
     /// (ADR-0327 §2).
-    immediate_exit: Mutex<Option<ImmediateExit>>,
+    immediate_exit: CrossThreadMutex<Option<ImmediateExit>>,
 }
 
 impl OwnerSignal {
     pub(crate) fn new(notify: Notify) -> Arc<Self> {
         Arc::new(Self {
-            state: Mutex::new(State {
+            state: CrossThreadMutex::new(State {
                 accepting: true,
                 running: false,
                 pending: false,
@@ -329,8 +329,8 @@ impl OwnerSignal {
                 unreported_window_post: None,
             }),
             notify,
-            owner: Mutex::new(std::thread::current().id()),
-            immediate_exit: Mutex::new(None),
+            owner: CrossThreadMutex::new(std::thread::current().id()),
+            immediate_exit: CrossThreadMutex::new(None),
         })
     }
     /// Let the owner ask `platform`'s exit policy again when another thread
@@ -537,12 +537,10 @@ impl OwnerSignal {
     pub(crate) fn owner(&self) -> ThreadId {
         *self.owner.lock()
     }
-    /// Registers into `slot`, which the host's loop keeps.
-    pub(crate) fn register_in(
-        &self,
-        slot: &OwnerTurnSlot,
-        callback: Callback,
-    ) -> Result<(), WakeRegistrationError> {
+    /// Registers into `slot`, which the host's loop keeps, replacing the
+    /// callback there. Once the signal no longer accepts owner work the
+    /// callback is dropped instead, since no turn would run it.
+    pub(crate) fn register_in(&self, slot: &OwnerTurnSlot, callback: Callback) {
         debug_assert_eq!(self.owner(), std::thread::current().id());
         let mut incoming = Some(callback);
         let (previous, accepted) = {
@@ -559,7 +557,7 @@ impl OwnerSignal {
         contain_owner_callback(|| drop(previous));
         contain_owner_callback(|| drop(incoming));
         if !accepted {
-            return Err(WakeRegistrationError::OwnerGone);
+            return;
         }
         // A wake that found no callback is owed to this one.
         if let Err(error) = self.schedule() {
@@ -567,7 +565,6 @@ impl OwnerSignal {
                 || tracing::error!(%error, "owed owner turn could not be posted"),
             );
         }
-        Ok(())
     }
     pub(crate) fn start(&self) -> Result<(), ProxySendError<()>> {
         self.state.lock().running = true;

@@ -178,7 +178,7 @@ impl LoopControl {
     }
 
     /// The application released its last hold on the session end
-    /// (`Platform::release_session_end`): answer the terminate request that
+    /// (`OwnerPlatform::release_session_end`): answer the terminate request that
     /// waits, if one does.
     ///
     /// The release happens wherever the last `SessionEndBlock` is dropped,

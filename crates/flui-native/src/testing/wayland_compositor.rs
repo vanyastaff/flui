@@ -38,7 +38,7 @@ use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use parking_lot::Mutex;
+use flui_foundation::sync::CrossThreadMutex;
 use rustix::event::{EventfdFlags, PollFd, PollFlags, eventfd, poll};
 use wayland_protocols::wp::fractional_scale::v1::server::wp_fractional_scale_manager_v1::{
     self, WpFractionalScaleManagerV1,
@@ -471,7 +471,7 @@ pub struct Heard {
 /// What the test thread and the compositor's thread share.
 #[derive(Debug, Default)]
 struct Shared {
-    heard: Mutex<Heard>,
+    heard: CrossThreadMutex<Heard>,
 }
 
 impl Shared {

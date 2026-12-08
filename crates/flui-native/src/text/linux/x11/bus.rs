@@ -18,8 +18,8 @@ use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::time::Duration;
 
+use flui_foundation::sync::CrossThreadMutex;
 use futures_util::StreamExt;
-use parking_lot::Mutex;
 use rustc_hash::{FxHashMap, FxHashSet};
 use tokio::sync::mpsc;
 use zbus::message::Type as MessageType;
@@ -194,7 +194,7 @@ impl Heard {
 /// What the bus task heard, waiting for the owner's turn, and what wakes
 /// the owner for it.
 pub(crate) struct Inbox {
-    heard: Mutex<Heards>,
+    heard: CrossThreadMutex<Heards>,
     wake: Box<dyn Fn() + Send + Sync>,
     /// How many calls the task awaits an answer to, as its last turn left
     /// them.
@@ -315,7 +315,7 @@ impl Bus {
         let (commands, receiver) = mpsc::channel(MAX_COMMANDS);
         let (lifecycle, lifecycles) = mpsc::unbounded_channel();
         let inbox = Arc::new(Inbox {
-            heard: Mutex::new(Heards::default()),
+            heard: CrossThreadMutex::new(Heards::default()),
             #[cfg(test)]
             awaited: std::sync::atomic::AtomicUsize::new(0),
             wake,

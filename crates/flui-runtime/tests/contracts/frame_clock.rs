@@ -10,7 +10,6 @@ use flui_runtime::pump::{FrameClockSource, SampledClock};
 use flui_runtime::sink::{FrameSink, SubmitVerdict};
 use flui_runtime::ui_runtime::{RuntimeHostServices, UiRuntime};
 use flui_view::prelude::*;
-use parking_lot::Mutex;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::{Arc, atomic::AtomicBool};
@@ -236,22 +235,22 @@ struct LateFontDiagnostic {
 #[derive(Clone, StatefulView)]
 struct ChangingProbeText {
     size: Arc<std::sync::atomic::AtomicU64>,
-    rebuild: Arc<Mutex<Option<flui_view::RebuildHandle>>>,
+    rebuild: Rc<RefCell<Option<flui_view::RebuildHandle>>>,
 }
 
-struct ChangingProbeTextState(Arc<Mutex<Option<flui_view::RebuildHandle>>>);
+struct ChangingProbeTextState(Rc<RefCell<Option<flui_view::RebuildHandle>>>);
 
 impl StatefulView for ChangingProbeText {
     type State = ChangingProbeTextState;
 
     fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
-        ChangingProbeTextState(Arc::clone(&self.rebuild))
+        ChangingProbeTextState(Rc::clone(&self.rebuild))
     }
 }
 
 impl ViewState<ChangingProbeText> for ChangingProbeTextState {
     fn init_state(&mut self, ctx: &dyn LifecycleContext) {
-        *self.0.lock() = Some(ctx.rebuild_handle());
+        *self.0.borrow_mut() = Some(ctx.rebuild_handle());
     }
 
     fn build(&self, view: &ChangingProbeText, _: &dyn BuildContext) -> impl IntoView {
@@ -346,7 +345,7 @@ fn late_font_diagnostic_case(change_on_report: bool) {
     let sibling_mounted = Rc::new(RefCell::new(None));
     let sibling_builds = Rc::new(RefCell::new(Vec::new()));
     let size = Arc::new(AtomicU64::new(20.0_f64.to_bits()));
-    let rebuild = Arc::new(Mutex::new(None));
+    let rebuild = Rc::new(RefCell::new(None));
     runtime
         .attach_root_widget_to(
             sibling_id,
@@ -359,7 +358,7 @@ fn late_font_diagnostic_case(change_on_report: bool) {
                 flui_widgets::Center::new()
                     .child(ChangingProbeText {
                         size: Arc::clone(&size),
-                        rebuild: Arc::clone(&rebuild),
+                        rebuild: Rc::clone(&rebuild),
                     })
                     .boxed(),
             ]),
@@ -390,18 +389,18 @@ fn late_font_diagnostic_case(change_on_report: bool) {
             .schedule(move |_| observed.set(observed.get() + 1))
             .expect("completion admitted before font diagnostic");
     }
-    let reports = Arc::new(Mutex::new(Vec::new()));
-    let reported = Arc::clone(&reports);
+    let reports = Rc::new(RefCell::new(Vec::new()));
+    let reported = Rc::clone(&reports);
     let registered = fonts;
     let register_once = AtomicBool::new(true);
     let authored_size = Arc::clone(&size);
     let rebuild = rebuild
-        .lock()
+        .borrow_mut()
         .as_ref()
         .expect("mounted probe owns rebuild capability")
         .clone();
     runtime.set_frame_failure_handler(Some(FrameFailureHandler::new(move |report| {
-        reported.lock().push(record_failure(report));
+        reported.borrow_mut().push(record_failure(report));
         if report.address.presentation_id == primary_id
             && matches!(report.kind, FrameFailureKind::SamplingPanic { .. })
             && register_once.swap(false, Ordering::SeqCst)
@@ -458,7 +457,7 @@ fn late_font_diagnostic_case(change_on_report: bool) {
         presentation_id,
     };
     assert_eq!(
-        reports.lock().as_slice(),
+        reports.borrow_mut().as_slice(),
         &[
             RecordedFailure {
                 address: address(primary_id),
@@ -492,7 +491,7 @@ fn late_font_diagnostic_case(change_on_report: bool) {
     assert_eq!(sibling_builds.borrow().last().copied(), Some(0.5));
     assert_eq!(primary_completed.get(), 1);
     assert_eq!(sibling_completed.get(), 1);
-    assert_eq!(reports.lock().len(), 2);
+    assert_eq!(reports.borrow_mut().len(), 2);
 }
 
 struct BackgroundDeadline {
@@ -558,10 +557,10 @@ fn background_deadline_case(unknown: bool) {
     )
     .expect("background runtime");
     runtime.set_frame_failure_detail(FrameFailureDetail::Verbatim);
-    let reports = Arc::new(Mutex::new(Vec::new()));
-    let reported = Arc::clone(&reports);
+    let reports = Rc::new(RefCell::new(Vec::new()));
+    let reported = Rc::clone(&reports);
     runtime.set_frame_failure_handler(Some(FrameFailureHandler::new(move |report| {
-        reported.lock().push(record_failure(report));
+        reported.borrow_mut().push(record_failure(report));
     })));
     let primary_mounted = Rc::new(RefCell::new(None));
     let primary_builds = Rc::new(RefCell::new(Vec::new()));
@@ -697,7 +696,7 @@ fn background_deadline_case(unknown: bool) {
     } else {
         Vec::new()
     };
-    assert_eq!(reports.lock().as_slice(), expected);
+    assert_eq!(reports.borrow_mut().as_slice(), expected);
 
     runtime.update_host_lifecycle(flui_scheduler::AppLifecycleState::Resumed);
     let _ = runtime.pump(&mut clock, &mut Sink);
@@ -708,7 +707,7 @@ fn background_deadline_case(unknown: bool) {
     assert_eq!(primary_completed.get(), 1);
     assert_eq!(sibling_completed.get(), 1);
     assert_eq!(unknown_effects.get(), usize::from(unknown));
-    assert_eq!(reports.lock().as_slice(), expected);
+    assert_eq!(reports.borrow_mut().as_slice(), expected);
 }
 
 fn delivery_case(delivery: Delivery) {
@@ -725,10 +724,10 @@ fn delivery_case(delivery: Delivery) {
     )
     .expect("runtime");
     runtime.set_frame_failure_detail(FrameFailureDetail::Verbatim);
-    let reports = Arc::new(Mutex::new(Vec::new()));
-    let reported = Arc::clone(&reports);
+    let reports = Rc::new(RefCell::new(Vec::new()));
+    let reported = Rc::clone(&reports);
     runtime.set_frame_failure_handler(Some(FrameFailureHandler::new(move |report| {
-        reported.lock().push(record_failure(report));
+        reported.borrow_mut().push(record_failure(report));
     })));
     let armed = Rc::new(Cell::new(true));
     let deadline_armed = Rc::clone(&armed);
@@ -868,7 +867,7 @@ fn delivery_case(delivery: Delivery) {
         );
     }
     {
-        let reports = reports.lock();
+        let reports = reports.borrow_mut();
         if delivery == Delivery::Healthy {
             assert!(reports.is_empty());
         } else {
@@ -1061,10 +1060,10 @@ fn source_failure_case(failure: SourceFailure) {
     )
     .expect("runtime");
     runtime.set_frame_failure_detail(FrameFailureDetail::Verbatim);
-    let reports = Arc::new(Mutex::new(Vec::new()));
-    let reported = Arc::clone(&reports);
+    let reports = Rc::new(RefCell::new(Vec::new()));
+    let reported = Rc::clone(&reports);
     runtime.set_frame_failure_handler(Some(FrameFailureHandler::new(move |report| {
-        reported.lock().push(record_failure(report));
+        reported.borrow_mut().push(record_failure(report));
     })));
     let primary_mounted = Rc::new(RefCell::new(None));
     let primary_builds = Rc::new(RefCell::new(Vec::new()));
@@ -1160,7 +1159,7 @@ fn source_failure_case(failure: SourceFailure) {
         "source failure does not invent completion"
     );
     {
-        let reports = reports.lock();
+        let reports = reports.borrow_mut();
         assert_eq!(
             reports.as_slice(),
             &[RecordedFailure {
@@ -1214,13 +1213,13 @@ fn source_failure_case(failure: SourceFailure) {
         "accepted completion survives rejection"
     );
     assert_eq!(sibling_completed.get(), 1, "old completion is not replayed");
-    assert_eq!(reports.lock().len(), 1);
+    assert_eq!(reports.borrow_mut().len(), 1);
     if failure == SourceFailure::Curve {
         let _next_run = run_source(source, SourceFailure::Curve);
         let _ = runtime.pump(&mut clock, &mut Sink);
         clock.advance(Duration::from_millis(250));
         let _ = runtime.pump(&mut clock, &mut Sink);
-        let reports = reports.lock();
+        let reports = reports.borrow_mut();
         assert_eq!(reports.len(), 2, "a new rejected attempt has a new report");
         assert_eq!(
             reports[1].consecutive_failures, 1,

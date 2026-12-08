@@ -51,8 +51,8 @@ ADR-0092 whole and states the rule as the code on `main` follows it, the clauses
 against ADR-0092 included, so the chain ends here. The ten stay in force for their other
 decisions.
 
-Two things stay with other records: the bidi base direction, which is Parley's own from the
-paragraph's first strong character (flui-painting `ARCHITECTURE.md`, mapping decision 12), and
+Two things stay with other records: the bidi base direction, which is the paragraph's explicit
+direction set on the builder (flui-painting `ARCHITECTURE.md`, mapping decision 12), and
 numeric text sizing (ADR-0183).
 
 ADR-0092's measurements (the shaping spike, the `arabic_mixed` glyph-count difference, the
@@ -393,14 +393,14 @@ separating from recording.
   maintained layout, and 0.14's reshaping at line edges arrives with a version bump.
 - Good, because fontique's shared mode gives every UI runtime the same faces with one atomic load
   per query and no FLUI lock.
-- Bad, because FLUI adapts Parley in places: the CR LF substitution, the base direction it cannot
-  set yet, and ADR-0114's doc-hidden `set_prior_line_width` adapter for alignment.
+- Bad, because FLUI adapts Parley in places: the CR LF substitution and ADR-0114's doc-hidden
+  `set_prior_line_width` adapter for alignment.
 - Bad, because fontique's shared mode takes a `std::sync::Mutex` that a panic would poison, which
   is why the feed reads each source on a scratch collection first.
 
 ### 2. `parley_engine` alone, FLUI's own line breaking
 
-- Good, because the CR LF rule, alignment widths and the base direction would be FLUI's code, with
+- Good, because the CR LF rule and alignment widths would be FLUI's code, with
   no doc-hidden adapter.
 - Bad, because FLUI would own UAX #14 breaking, UAX #9 L1 reordering after breaking and the
   reshaping at line edges that Parley 0.14 just added, each a source of the cluster and caret
@@ -430,6 +430,5 @@ separating from recording.
 ## More information
 
 ADR-0092's body keeps the shaping spike (branch `spike/parley_atlas`), the `arabic_mixed` table,
-the `text_startup` figures and the upstream `Item`-boundary reading. Revisit §1 when a Parley
-release lets FLUI set the bidi base direction, and §7's feed when fontique's `load_fonts_from_paths`
-or shared mode changes how a registration copies its data.
+the `text_startup` figures and the upstream `Item`-boundary reading. Revisit §7's feed when
+fontique's `load_fonts_from_paths` or shared mode changes how a registration copies its data.

@@ -5,17 +5,17 @@
 //! texture.
 
 use flui_foundation::geometry::Rect;
+use flui_foundation::sync::CrossThreadMutex;
 use flui_layer::{DamageRect, DamageRegion, TextureRegistration};
 use flui_painting::Alignment;
 use flui_painting::paint::{Image, TextureId};
 use flui_painting::styling::Color;
 use flui_view::Signal;
 use flui_widgets::{Align, ColoredBox, Offstage, Padding, Texture};
-use parking_lot::Mutex;
 
 use super::*;
 
-type Shared = Arc<Mutex<Option<TextureRegistration>>>;
+type Shared = Arc<CrossThreadMutex<Option<TextureRegistration>>>;
 
 /// Registers a texture when mounted, shares the registration with the test
 /// and shows the texture; dropping its state retires it.
@@ -242,14 +242,14 @@ struct Seen {
 /// a frame it does not present leaves them in the registry.
 fn taking_sink(
     fixture: &Fixture,
-    seen: &Arc<Mutex<Vec<Seen>>>,
+    seen: &Rc<RefCell<Vec<Seen>>>,
     mut verdict: impl FnMut(u32) -> crate::sink::SubmitVerdict + Send + 'static,
 ) -> ScriptedSink {
     let registry = fixture
         .ui_runtime
         .texture_registry(fixture.ui_runtime.presentation_id())
         .expect("primary presentation");
-    let seen = Arc::clone(seen);
+    let seen = Rc::clone(seen);
     ScriptedSink::new(move |index, publication| {
         let answer = verdict(index);
         let frames = if answer == crate::sink::SubmitVerdict::Presented {
@@ -262,7 +262,7 @@ fn taking_sink(
         } else {
             Vec::new()
         };
-        seen.lock().push(Seen {
+        seen.borrow_mut().push(Seen {
             version: publication.scene.id(),
             damage: publication.damage,
             frames,
@@ -299,12 +299,12 @@ fn texture_id(fixture: &Fixture) -> TextureId {
 /// publishes nothing.
 pub(crate) fn a_fed_frame_republishes_the_held_version() {
     let fixture = mounted(Placement::Small);
-    let seen = Arc::new(Mutex::new(Vec::new()));
+    let seen = Rc::new(RefCell::new(Vec::new()));
     let mut sink = taking_sink(&fixture, &seen, |_| crate::sink::SubmitVerdict::Presented);
     fixture.ui_runtime.render_frame(&mut sink);
     fixture.ui_runtime.render_frame(&mut sink);
     assert_eq!(
-        seen.lock().len(),
+        seen.borrow().len(),
         1,
         "nothing changed after the first frame"
     );
@@ -317,7 +317,7 @@ pub(crate) fn a_fed_frame_republishes_the_held_version() {
     );
     fixture.ui_runtime.render_frame(&mut sink);
     fixture.ui_runtime.render_frame(&mut sink);
-    let seen = seen.lock();
+    let seen = seen.borrow();
     assert_eq!(seen.len(), 2, "the texture frame is published once");
     assert_eq!(
         seen[1],
@@ -336,7 +336,7 @@ pub(crate) fn a_fed_frame_republishes_the_held_version() {
 /// registry for the next publication.
 pub(crate) fn a_hidden_texture_repaints_nothing() {
     let fixture = mounted(Placement::Small);
-    let seen = Arc::new(Mutex::new(Vec::new()));
+    let seen = Rc::new(RefCell::new(Vec::new()));
     let mut sink = taking_sink(&fixture, &seen, |_| crate::sink::SubmitVerdict::Presented);
     fixture.ui_runtime.render_frame(&mut sink);
     fixture
@@ -357,7 +357,7 @@ pub(crate) fn a_hidden_texture_repaints_nothing() {
             "a hidden texture's frame owes no frame"
         );
     }
-    let seen = seen.lock().clone();
+    let seen = seen.borrow().clone();
     assert_eq!(seen.len(), 2, "nothing is published: {seen:?}");
     let registry = fixture
         .ui_runtime
@@ -373,13 +373,13 @@ pub(crate) fn a_hidden_texture_repaints_nothing() {
 /// runner's gate still sees it, and its next frame publishes it.
 pub(crate) fn a_frame_fed_during_a_submit_is_still_owed() {
     let fixture = mounted(Placement::Small);
-    let seen = Arc::new(Mutex::new(Vec::new()));
+    let seen = Rc::new(RefCell::new(Vec::new()));
     let mut sink = {
         let registry = fixture
             .ui_runtime
             .texture_registry(fixture.ui_runtime.presentation_id())
             .expect("primary presentation");
-        let (seen, shared) = (Arc::clone(&seen), Arc::clone(&fixture.shared));
+        let (seen, shared) = (Rc::clone(&seen), Arc::clone(&fixture.shared));
         ScriptedSink::new(move |index, publication| {
             let frames = registry
                 .take_updates()
@@ -387,7 +387,7 @@ pub(crate) fn a_frame_fed_during_a_submit_is_still_owed() {
                 .iter()
                 .map(|(id, image)| (*id, image.data()[0]))
                 .collect();
-            seen.lock().push(Seen {
+            seen.borrow_mut().push(Seen {
                 version: publication.scene.id(),
                 damage: publication.damage,
                 frames,
@@ -411,7 +411,7 @@ pub(crate) fn a_frame_fed_during_a_submit_is_still_owed() {
         "the runner's gate still sees the texture frame"
     );
     fixture.ui_runtime.render_frame(&mut sink);
-    let seen = seen.lock();
+    let seen = seen.borrow();
     assert_eq!(seen.len(), 3, "{seen:?}");
     assert_eq!(seen[2].version, seen[0].version, "the held version again");
     assert_eq!(seen[2].frames, [(texture_id(&fixture), 10)]);
@@ -424,7 +424,7 @@ pub(crate) fn a_frame_fed_during_a_submit_is_still_owed() {
 /// texture, for the frame that applies a version.
 pub(crate) fn a_refused_window_costs_no_texture_frame() {
     let fixture = mounted(Placement::Small);
-    let seen = Arc::new(Mutex::new(Vec::new()));
+    let seen = Rc::new(RefCell::new(Vec::new()));
     let mut sink = taking_sink(&fixture, &seen, |_| crate::sink::SubmitVerdict::Refused);
     fixture.ui_runtime.render_frame(&mut sink);
     for shade in 1..=3 {
@@ -435,7 +435,7 @@ pub(crate) fn a_refused_window_costs_no_texture_frame() {
             "a refused window owes no texture frame"
         );
     }
-    let seen = seen.lock().clone();
+    let seen = seen.borrow().clone();
     assert_eq!(seen.len(), 1, "only the refused frame: {seen:?}");
     let registry = fixture
         .ui_runtime
@@ -453,7 +453,7 @@ pub(crate) fn a_shown_refused_version_takes_texture_frames_again() {
     use crate::sink::{FrameSettlement, SubmitVerdict};
 
     let mut fixture = mounted(Placement::Small);
-    let seen = Arc::new(Mutex::new(Vec::new()));
+    let seen = Rc::new(RefCell::new(Vec::new()));
     let mut sink = taking_sink(&fixture, &seen, |index| match index {
         1 | 2 => SubmitVerdict::Queued,
         _ => SubmitVerdict::Presented,
@@ -482,7 +482,7 @@ pub(crate) fn a_shown_refused_version_takes_texture_frames_again() {
     feed(&fixture.shared, 3);
     fixture.ui_runtime.render_frame(&mut sink);
 
-    let seen = seen.lock().clone();
+    let seen = seen.borrow().clone();
     assert_eq!(
         seen.len(),
         4,
@@ -502,10 +502,10 @@ pub(crate) fn a_shown_refused_version_takes_texture_frames_again() {
 /// than a no-present frame every period.
 pub(crate) fn a_texture_frame_while_a_new_size_waits_owes_nothing() {
     let fixture = mounted(Placement::Gated);
-    let seen = Arc::new(Mutex::new(Vec::new()));
+    let seen = Rc::new(RefCell::new(Vec::new()));
     let mut sink = taking_sink(&fixture, &seen, |_| crate::sink::SubmitVerdict::Presented);
     fixture.ui_runtime.render_frame(&mut sink);
-    assert_eq!(seen.lock().len(), 1, "the first frame is shown");
+    assert_eq!(seen.borrow().len(), 1, "the first frame is shown");
 
     let mut resized = taking_sink(&fixture, &seen, |_| crate::sink::SubmitVerdict::Presented)
         .with_size(SURFACE.0 - 100, SURFACE.1);
@@ -524,18 +524,18 @@ pub(crate) fn a_texture_frame_while_a_new_size_waits_owes_nothing() {
         !fixture.ui_runtime.has_pending_work(),
         "the texture frame owes no frame under the new size"
     );
-    let seen = seen.lock().clone();
+    let seen = seen.borrow().clone();
     assert_eq!(seen.len(), 1, "nothing more is published: {seen:?}");
 }
 
 /// Unmounting the widget that owns the registration retires its texture.
 pub(crate) fn unmounting_the_owner_retires_its_texture() {
     let fixture = mounted(Placement::Whole);
-    let seen = Arc::new(Mutex::new(Vec::new()));
+    let seen = Rc::new(RefCell::new(Vec::new()));
     let mut sink = {
-        let seen = Arc::clone(&seen);
+        let seen = Rc::clone(&seen);
         ScriptedSink::new(move |_, publication| {
-            seen.lock().push(publication.scene.id());
+            seen.borrow_mut().push(publication.scene.id());
             crate::sink::SubmitVerdict::Presented
         })
     };
@@ -559,7 +559,7 @@ pub(crate) fn unmounting_the_owner_retires_its_texture() {
 /// the retry takes it.
 pub(crate) fn a_texture_frame_not_taken_is_published_again() {
     let fixture = mounted(Placement::Small);
-    let seen = Arc::new(Mutex::new(Vec::new()));
+    let seen = Rc::new(RefCell::new(Vec::new()));
     let mut sink = taking_sink(&fixture, &seen, |index| {
         if index == 1 {
             crate::sink::SubmitVerdict::NotShown
@@ -573,7 +573,7 @@ pub(crate) fn a_texture_frame_not_taken_is_published_again() {
     fixture.ui_runtime.render_frame(&mut sink);
     fixture.ui_runtime.render_frame(&mut sink);
 
-    let seen = seen.lock();
+    let seen = seen.borrow();
     assert_eq!(
         seen.len(),
         3,
@@ -595,11 +595,12 @@ pub(crate) fn a_texture_frame_not_taken_is_published_again() {
 /// more.
 pub(crate) fn a_refused_submit_keeps_its_damage_owed() {
     let fixture = mounted(Placement::Small);
-    let seen = Arc::new(Mutex::new(Vec::new()));
+    let seen = Rc::new(RefCell::new(Vec::new()));
     let mut sink = {
-        let seen = Arc::clone(&seen);
+        let seen = Rc::clone(&seen);
         ScriptedSink::new(move |index, publication| {
-            seen.lock().push((publication.base, publication.damage));
+            seen.borrow_mut()
+                .push((publication.base, publication.damage));
             if index == 1 {
                 crate::sink::SubmitVerdict::Retry
             } else {
@@ -615,7 +616,7 @@ pub(crate) fn a_refused_submit_keeps_its_damage_owed() {
     fixture.ui_runtime.render_frame(&mut sink);
     fixture.ui_runtime.render_frame(&mut sink);
 
-    let seen = seen.lock();
+    let seen = seen.borrow();
     assert_eq!(seen.len(), 3, "the refused frame is retried");
     assert!(
         seen[1].0.is_some(),

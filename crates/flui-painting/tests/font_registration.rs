@@ -455,7 +455,11 @@ fn host_feed_contract() {
 }
 
 /// Records the `feature` field of every warning a subscriber hears.
-struct FeatureReports(std::sync::Mutex<Vec<String>>);
+#[expect(
+    clippy::disallowed_types,
+    reason = "a tracing subscriber is `Sync`, so the test's record of what it hears is locked; no text path code runs under it"
+)]
+struct FeatureReports(flui_foundation::sync::CrossThreadMutex<Vec<String>>);
 
 impl tracing::Subscriber for FeatureReports {
     fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
@@ -489,10 +493,7 @@ impl tracing::Subscriber for FeatureReports {
         let mut feature = Feature(None);
         event.record(&mut feature);
         if let Some(feature) = feature.0 {
-            self.0
-                .lock()
-                .expect("BUG: the test's own lock")
-                .push(feature);
+            self.0.lock().push(feature);
         }
     }
 
@@ -527,7 +528,13 @@ fn a_missing_icon_face_is_reported_once_per_collection_and_family() {
         ("Material Icons", "material-icons"),
         ("CupertinoIcons", "cupertino-icons"),
     ];
-    let reports = Arc::new(FeatureReports(std::sync::Mutex::new(Vec::new())));
+    #[expect(
+        clippy::disallowed_types,
+        reason = "a tracing subscriber is `Sync`, so the test's record of what it hears is locked; no text path code runs under it"
+    )]
+    let reports = Arc::new(FeatureReports(
+        flui_foundation::sync::CrossThreadMutex::new(Vec::new()),
+    ));
     let (first, second) = (FontCollection::new(), FontCollection::new());
     tracing::subscriber::with_default(Arc::clone(&reports), || {
         // Interest cached by an earlier dispatcher would hide this one.
@@ -550,7 +557,7 @@ fn a_missing_icon_face_is_reported_once_per_collection_and_family() {
             }
         }
     }
-    let mut heard = reports.0.lock().expect("BUG: the test's own lock").clone();
+    let mut heard = reports.0.lock().clone();
     heard.sort();
     expected.sort();
     assert_eq!(

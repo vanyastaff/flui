@@ -728,7 +728,7 @@ pub(crate) fn a_withholding_surface_backs_off_to_the_ceiling_and_starts_over_onc
 /// A subscriber, scoped to the current thread, that keeps the `host_reports_occlusion` of each
 /// `surface_withholds_frames` event.
 #[derive(Clone, Default)]
-struct WithheldReports(std::sync::Arc<parking_lot::Mutex<Vec<String>>>);
+struct WithheldReports(std::sync::Arc<flui_foundation::sync::CrossThreadMutex<Vec<String>>>);
 
 impl tracing::Subscriber for WithheldReports {
     fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {

@@ -8,7 +8,7 @@ use std::{
 };
 
 use flui_foundation::geometry::{Bounds, DevicePixelRatio, Point, Size};
-use parking_lot::Mutex;
+use flui_foundation::sync::CrossThreadMutex;
 use raw_window_handle::{
     HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle, Win32WindowHandle,
     WindowsDisplayHandle,
@@ -885,7 +885,7 @@ impl WindowsWindow {
             retirement: self.delivery.retirement(),
             presented: self.delivery.presentation_reports(),
             frame_post: self.frame_post.clone(),
-            tracker: Mutex::default(),
+            tracker: CrossThreadMutex::default(),
         }
     }
 
@@ -2007,7 +2007,7 @@ pub(crate) struct Win32Surface {
     presented: crate::owner::frame_timing::PresentationReports,
     /// What the statistics last reported, so each read reports only a new
     /// present.
-    tracker: Mutex<super::frame_timing::PresentTracker>,
+    tracker: CrossThreadMutex<super::frame_timing::PresentTracker>,
     /// The window's frame requests.
     frame_post: super::proc::FramePost,
 }

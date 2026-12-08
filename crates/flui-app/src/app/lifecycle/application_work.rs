@@ -14,6 +14,7 @@
 
 use std::sync::Arc;
 
+use flui_foundation::sync::{CrossThreadCondvar, CrossThreadMutex, WaitEnd};
 use flui_runtime::execution::SpawnError;
 use tokio_util::sync::CancellationToken;
 use web_time::Instant;
@@ -44,8 +45,8 @@ pub(super) struct Running {
 struct Shared {
     /// A child of the loop's root, so the loop's exit cancels it too.
     token: CancellationToken,
-    state: parking_lot::Mutex<State>,
-    idle: parking_lot::Condvar,
+    state: CrossThreadMutex<State>,
+    idle: CrossThreadCondvar,
 }
 
 #[derive(Debug, Default)]
@@ -62,8 +63,8 @@ impl ApplicationWork {
         Self {
             shared: Arc::new(Shared {
                 token: root.child_token(),
-                state: parking_lot::Mutex::new(State::default()),
-                idle: parking_lot::Condvar::new(),
+                state: CrossThreadMutex::new(State::default()),
+                idle: CrossThreadCondvar::new(),
             }),
         }
     }
@@ -96,7 +97,7 @@ impl ApplicationWork {
         self.shared.token.cancel();
         let mut state = self.shared.state.lock();
         while state.running > 0 {
-            if self.shared.idle.wait_until(&mut state, by).timed_out() {
+            if self.shared.idle.wait_until(&mut state, by) == WaitEnd::TimedOut {
                 break;
             }
         }

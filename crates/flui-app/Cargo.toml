@@ -131,7 +131,6 @@ flui-animation = { workspace = true }
 
 # Utilities
 tracing.workspace = true
-parking_lot.workspace = true
 rustc-hash.workspace = true
 thiserror.workspace = true
 # UiRuntime owner inbox (bounded typed mailbox)
