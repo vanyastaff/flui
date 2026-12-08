@@ -478,13 +478,13 @@ mod tests {
                 Some((58, 23, 1.15)),
             ),
             (
-                // The surface the viewport is given is 50 × 20; the buffer
+                // The surface the viewport is given is 20 × 50; the buffer
                 // is sized from it, not from 49.6 × 1.15 (57.04).
                 "a buffer sized from the surface side the viewport is given",
                 true,
                 138,
-                (49.6, 20.0),
-                Some((58, 23, 1.15)),
+                (20.0, 49.6),
+                Some((23, 58, 1.15)),
             ),
             (
                 // 179 / 120 is 1.49...: a hair under the half stays down.
