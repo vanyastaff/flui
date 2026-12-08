@@ -37,7 +37,7 @@ mod cases {
     use flui_native::{HostWindow, Platform as _, WaylandPlatform};
     use flui_platform::PortalParent;
     use flui_platform::input::keyboard::{KeyPress, KeyState};
-    use flui_platform::input::pointer::{PointerEvent, TouchpadSwipePhase};
+    use flui_platform::input::pointer::{PanZoomPhase, PointerEvent, TouchpadSwipePhase};
     use flui_platform::{Availability, PlatformInput, WindowOptions};
     use flui_testing::window_commands::AdmitAndApply as _;
     use flui_testing::window_handler::{HandlerCall, RecordingWindowHandler};
@@ -125,6 +125,10 @@ mod cases {
             (
                 "a_gestures_global_without_holds_gives_the_window_none",
                 a_gestures_global_without_holds_gives_the_window_none,
+            ),
+            (
+                "touches_and_a_pinch_through_the_wire_are_recorded",
+                touches_and_a_pinch_through_the_wire_are_recorded,
             ),
             (
                 "each_portal_request_exports_the_window_and_releases_the_export_as_it_ends",
@@ -580,6 +584,27 @@ mod cases {
                     _ => None,
                 })
         }
+
+        /// Every pointer event the window was delivered, in order.
+        fn pointer_events(&self) -> Vec<PointerEvent> {
+            self.handler
+                .inputs()
+                .into_iter()
+                .filter_map(|input| match input {
+                    PlatformInput::Pointer(event) => Some(event),
+                    _ => None,
+                })
+                .collect()
+        }
+
+        /// The contacts the window was delivered, as [`contact_line`] spells
+        /// them.
+        fn contacts(&self) -> Vec<String> {
+            self.pointer_events()
+                .iter()
+                .filter_map(contact_line)
+                .collect()
+        }
     }
 
     /// A touchpad hold and swipe the compositor sends through
@@ -657,6 +682,180 @@ mod cases {
             session.touchpad_availability(),
             Some((Availability::Unavailable, Availability::Native))
         );
+    }
+
+    /// Two touch points and a touchpad pinch, sent through the wire the way
+    /// a compositor reports a touchscreen (`wl_touch`, a frame per report)
+    /// and a touchpad (`zwp_pointer_gesture_pinch_v1`), are journalled as the
+    /// host's registry heard them: the recording replays to what the window
+    /// was delivered, and its outline matches the checked-in
+    /// `wayland_scripted_touch_and_pinch.jsonl`
+    /// (`FLUI_NATIVE_RECORDING_BLESS` writes it anew).
+    fn touches_and_a_pinch_through_the_wire_are_recorded() {
+        let recorder = flui_native::journal::recorder::Recorder::start(
+            flui_native::journal::codec::Backend::Wayland,
+        );
+        let session = Session::open(
+            Offer::default().seat(7).touch().pointer_gestures(3),
+            WindowOptions::default().title("touch and pinch"),
+        );
+        session.heard_until("a touch and a pinch object", |heard| {
+            heard.touches > 0 && heard.pinches > 0
+        });
+        session.turn_until("the window's first frame", |session| {
+            session.compositor.heard().frames > 0
+        });
+        for step in [
+            Step::TouchDown {
+                id: 0,
+                x: 100.0,
+                y: 80.0,
+            },
+            Step::TouchDown {
+                id: 1,
+                x: 200.0,
+                y: 80.0,
+            },
+            Step::TouchMotion {
+                id: 1,
+                x: 210.0,
+                y: 90.0,
+            },
+            Step::TouchUp { id: 0 },
+            Step::TouchUp { id: 1 },
+            Step::TouchDown {
+                id: 2,
+                x: 50.0,
+                y: 50.0,
+            },
+            Step::TouchCancel,
+            Step::PointerEnter { x: 40.0, y: 30.0 },
+            Step::PinchBegin { fingers: 2 },
+            Step::PinchUpdate {
+                dx: 4.0,
+                dy: -2.0,
+                scale: 1.5,
+                rotation: 10.0,
+            },
+            Step::PinchUpdate {
+                dx: 0.0,
+                dy: 0.0,
+                scale: 2.0,
+                rotation: 0.0,
+            },
+            Step::PinchEnd { cancelled: false },
+        ] {
+            session.compositor.play(step);
+        }
+        session.turn_until("the pinch's end", |session| {
+            session.contacts().last().map(String::as_str) == Some("panzoom end")
+        });
+        let delivered = session.pointer_events();
+        let lines = session.contacts();
+        drop(session);
+        let recordings: Vec<_> = recorder
+            .finish()
+            .into_iter()
+            .filter(|recording| {
+                recording.header.stream == flui_native::journal::codec::Stream::Registry
+            })
+            .collect();
+        let [recording] = recordings.as_slice() else {
+            panic!("one registry, the seat's: {}", recordings.len());
+        };
+        let replayed: Vec<PointerEvent> = recording
+            .replay()
+            .expect("a registry's recording replays")
+            .into_iter()
+            .filter_map(|input| match input {
+                PlatformInput::Pointer(event) => Some(event),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            replayed, delivered,
+            "the journal replays to what the window was delivered"
+        );
+        let mut written = Vec::new();
+        recording.write(&mut written).expect("a recording writes");
+        if std::env::var_os("FLUI_NATIVE_RECORDING_BLESS").is_some() {
+            let path = concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/native_recording/wayland_scripted_touch_and_pinch.jsonl"
+            );
+            std::fs::write(path, &written).expect("the recording is written");
+        }
+        let golden = flui_native::journal::codec::NativeRecording::read(
+            include_str!("native_recording/wayland_scripted_touch_and_pinch.jsonl").as_bytes(),
+        )
+        .expect("the checked-in recording reads");
+        let outline = |recording: &flui_native::journal::codec::NativeRecording| -> Vec<String> {
+            recording
+                .replay()
+                .expect("a registry's recording replays")
+                .iter()
+                .filter_map(PlatformInput::as_pointer)
+                .filter_map(contact_line)
+                .collect()
+        };
+        assert_eq!(
+            outline(recording),
+            lines,
+            "the outline is what the window heard"
+        );
+        assert_eq!(
+            outline(&golden),
+            lines,
+            "the run matches the checked-in recording"
+        );
+    }
+
+    /// A contact's event without its time, which each run stamps anew: its
+    /// kind, its pointer and where it is, or a pinch's phase and transform.
+    fn contact_line(event: &PointerEvent) -> Option<String> {
+        Some(match event {
+            PointerEvent::Enter(signal) => format!("enter {:?}", signal.pointer.kind),
+            PointerEvent::Leave(signal) => format!("leave {:?}", signal.pointer.kind),
+            PointerEvent::Down(press) => {
+                let at = press.sample.position.get();
+                format!(
+                    "down {:?} p{} ({}, {})",
+                    press.pointer.kind,
+                    press.pointer.id.get(),
+                    at.x,
+                    at.y
+                )
+            }
+            PointerEvent::Move(movement) => {
+                let at = movement.current().position.get();
+                format!(
+                    "move {:?} p{} ({}, {})",
+                    movement.pointer.kind,
+                    movement.pointer.id.get(),
+                    at.x,
+                    at.y
+                )
+            }
+            PointerEvent::Up(release) => format!(
+                "up {:?} p{}",
+                release.pointer.kind,
+                release.pointer.id.get()
+            ),
+            PointerEvent::Cancel(cancel) => format!(
+                "cancel {:?} p{} {:?}",
+                cancel.pointer.kind,
+                cancel.pointer.id.get(),
+                cancel.reason
+            ),
+            PointerEvent::PanZoom(gesture) => match gesture.phase {
+                PanZoomPhase::Start => "panzoom start".to_owned(),
+                PanZoomPhase::Update(transform) => format!("panzoom update {transform:?}"),
+                PanZoomPhase::End => "panzoom end".to_owned(),
+                PanZoomPhase::Cancelled => "panzoom cancelled".to_owned(),
+                _ => format!("panzoom {:?}", gesture.phase),
+            },
+            _ => return None,
+        })
     }
 
     /// A held key repeats on a seat older than `repeat_info` (version 4),
