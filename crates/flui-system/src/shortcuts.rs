@@ -432,24 +432,39 @@ impl ShortcutFeed {
     /// Send `event`; one sent after the end is dropped. An
     /// [`Ended`](ShortcutEvent::Ended) ends the feed.
     pub fn send(&self, event: ShortcutEvent) {
-        let waiting = {
+        let (next, ended) = {
             let mut state = self.lock();
             if state.ended.is_some() {
                 return;
             }
-            if let ShortcutEvent::Ended(error) = &event {
-                state.ended = Some(*error);
-            }
-            if let Some(waiting) = state.waiting.pop_front() {
-                Some((waiting, event))
-            } else {
-                state.queue(event);
-                None
+            match event {
+                // The end answers every caller still waiting, since each
+                // later `next` answers it too.
+                ShortcutEvent::Ended(error) => {
+                    state.ended = Some(error);
+                    if state.waiting.is_empty() {
+                        state.queue(ShortcutEvent::Ended(error));
+                    }
+                    (None, Some((std::mem::take(&mut state.waiting), error)))
+                }
+                event => {
+                    if let Some(waiting) = state.waiting.pop_front() {
+                        (Some((waiting, event)), None)
+                    } else {
+                        state.queue(event);
+                        (None, None)
+                    }
+                }
             }
         };
         // Resolved outside the lock: settling posts to the owner.
-        if let Some((waiting, event)) = waiting {
+        if let Some((waiting, event)) = next {
             let _ = waiting.resolve(event);
+        }
+        if let Some((waiting, error)) = ended {
+            for waiting in waiting {
+                let _ = waiting.resolve(ShortcutEvent::Ended(error));
+            }
         }
     }
 
