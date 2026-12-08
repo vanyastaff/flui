@@ -182,7 +182,7 @@ fn a_filter_for_an_event_nothing_emits_is_accepted_and_selects_nothing() {
     .expect("a filter for an event nothing emits is admitted");
     tap(&ui_runtime, &window);
     frame(&ui_runtime, &mut sink);
-    assert!(drain(&mut stream).is_empty());
+    assert_eq!(names(&drain(&mut stream)), [] as [EventName; 0]);
 }
 
 #[test]
