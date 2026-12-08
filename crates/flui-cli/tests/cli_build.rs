@@ -524,41 +524,55 @@ fn signing_project(table: &str) -> TempDir {
 const CERTIFICATE: &str = "identity = \"Apple Development: Jane Doe (ABCDE12345)\"\n";
 
 /// Each signing `flui.toml` cannot be built with is refused before anything
-/// compiles, naming what to change: no `target` directory is made.
+/// compiles, naming what to change: no `target` directory is made. A macOS
+/// bundle is staged, and so its signing resolved, only on a Mac, so off one
+/// its refusal is the dry run's.
 #[test]
 fn an_apple_signing_refusal_is_made_before_the_compile() {
-    let mut cases = vec![
+    let macos: &[&str] = if cfg!(target_os = "macos") {
+        &["build", "macos"]
+    } else {
+        &["build", "macos", "--dry-run"]
+    };
+    let mut cases: Vec<(&[&str], String, &str)> = vec![
         (
-            "ios",
+            &["build", "ios"],
             format!("{CERTIFICATE}team = \"ABCDE12345\"\n"),
             "names an identity but no `ios_profile`",
         ),
         (
-            "ios",
+            &["build", "ios"],
             "identity = \"-\"\n".to_owned(),
             "an iOS device runs no ad hoc signed application",
         ),
         (
-            "ios",
+            &["build", "ios"],
             format!(
                 "{CERTIFICATE}team = \"ABCDE12345\"\nios_profile = \"signing/gone.mobileprovision\"\n"
             ),
             "is not a file",
         ),
         (
-            "ios",
+            &["build", "ios"],
+            format!(
+                "{CERTIFICATE}team = \"ZZZZZ99999\"\nios_profile = \"signing/notes.mobileprovision\"\n"
+            ),
+            "is a certificate of team ABCDE12345",
+        ),
+        (
+            &["build", "ios"],
             "identity = \"--deep\"\n".to_owned(),
             "[signing.apple] identity `--deep` is not a signing identity",
         ),
         (
-            "macos",
+            macos,
             CERTIFICATE.to_owned(),
             "declares the associated domains notes.example.com",
         ),
     ];
     if !cfg!(target_os = "macos") {
         cases.push((
-            "ios",
+            &["build", "ios"],
             format!(
                 "{CERTIFICATE}team = \"ABCDE12345\"\nios_profile = \"signing/notes.mobileprovision\"\n"
             ),
@@ -566,12 +580,12 @@ fn an_apple_signing_refusal_is_made_before_the_compile() {
         ));
     }
     let mut failures = Vec::new();
-    for (platform, table, expected) in cases {
+    for (args, table, expected) in cases {
         let project = signing_project(&table);
         let output = flui()
             .current_dir(project.path())
             .env("CARGO_NET_OFFLINE", "true")
-            .args(["build", platform])
+            .args(args)
             .output()
             .expect("run flui build");
         let stderr = String::from_utf8_lossy(&output.stderr);
@@ -579,85 +593,147 @@ fn an_apple_signing_refusal_is_made_before_the_compile() {
             || !stderr.contains(expected)
             || project.path().join("target").exists()
         {
-            failures.push(format!("{platform} with {table:?}: {stderr}"));
+            failures.push(format!("{args:?} with {table:?}: {stderr}"));
         }
     }
     assert!(failures.is_empty(), "{failures:#?}");
 }
 
+/// Off a Mac `flui build macos` stages no bundle, so it resolves no signing
+/// plan and refuses nothing of `[signing.apple]`: it says the executable it
+/// copies is not signed, before cargo runs.
+#[test]
+fn a_mac_build_off_a_mac_signs_nothing_and_says_so() {
+    if cfg!(target_os = "macos") {
+        // A Mac stages and signs the bundle; the refusal of this table there
+        // is a case of `an_apple_signing_refusal_is_made_before_the_compile`.
+        return;
+    }
+    let project = signing_project(CERTIFICATE);
+    let output = flui()
+        .current_dir(project.path())
+        .env("CARGO_NET_OFFLINE", "true")
+        .args(["build", "macos"])
+        .output()
+        .expect("run flui build macos");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("this host copies the bare executable, which is not signed"),
+        "{stderr}"
+    );
+    assert!(
+        !stderr.contains("declares the associated domains"),
+        "no signing plan is resolved: {stderr}"
+    );
+}
+
 /// `flui build ios --dry-run` prints how the bundle would be signed: the
-/// profile's decoding, the profile's copy, `codesign` with the entitlements
-/// file and the verification, and the entitlements with the declared domain;
-/// it compiles nothing and writes nothing of its own, and its `--json` form
-/// is the `build.plan` event. A dry run is refused for a platform that signs
-/// no bundle.
+/// profile's decoding, where nested code is looked for, the profile's copy,
+/// `codesign` with the entitlements file and the verification, and the
+/// entitlements with the declared domain; it compiles nothing and writes
+/// nothing of its own. With `--json` it is the `build.plan` event between
+/// `build.start` and a `build.done` that says `dry_run`. A dry run is
+/// refused for a platform that signs no bundle.
 #[test]
 fn a_dry_run_prints_the_signing_plan_and_builds_nothing() {
     let project = signing_project(&format!(
         "{CERTIFICATE}team = \"ABCDE12345\"\nios_profile = \"signing/notes.mobileprovision\"\n"
     ));
     let root = project.path();
-    let output = flui()
-        .current_dir(root)
-        .env("CARGO_NET_OFFLINE", "true")
-        .args(["build", "ios", "--dry-run"])
-        .output()
-        .expect("run flui build ios --dry-run");
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        output.status.success(),
-        "{stdout}{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let profile = root.join("signing/notes.mobileprovision");
-    for expected in [
-        "Signing: signed with the application's certificate".to_owned(),
-        format!("security cms -D -i {}", profile.display()),
-        format!("cp {} ", profile.display()),
-        "notes.app/embedded.mobileprovision".to_owned(),
-        "codesign --force --sign 'Apple Development: Jane Doe (ABCDE12345)' --entitlements notes.entitlements".to_owned(),
-        "codesign --verify --strict --verbose=2".to_owned(),
-        "notes.entitlements:\n<?xml".to_owned(),
-        "<string>applinks:notes.example.com</string>".to_owned(),
-        "<string>ABCDE12345.com.example.notes</string>".to_owned(),
-    ] {
-        if cfg!(target_os = "macos") && expected.starts_with("cp ") {
-            continue;
+    // On a Mac the dry run decodes the profile with `security cms -D`, which
+    // refuses the test's profile: no test can sign one. The decoded
+    // profile's plan is held by the plan tests of `apple_signing`, with
+    // the decoder answered.
+    if !cfg!(target_os = "macos") {
+        let output = flui()
+            .current_dir(root)
+            .env("CARGO_NET_OFFLINE", "true")
+            .args(["build", "ios", "--dry-run"])
+            .output()
+            .expect("run flui build ios --dry-run");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success(),
+            "{stdout}{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let profile = root.join("signing/notes.mobileprovision");
+        for expected in [
+            "Signing: signed with the application's certificate".to_owned(),
+            format!("security cms -D -i {}", profile.display()),
+            "Frameworks/*.framework, Frameworks/*.dylib: codesign --force --sign 'Apple \
+             Development: Jane Doe (ABCDE12345)' <item>"
+                .to_owned(),
+            format!("cp {} ", profile.display()),
+            "notes.app/embedded.mobileprovision".to_owned(),
+            "codesign --force --sign 'Apple Development: Jane Doe (ABCDE12345)' --entitlements \
+             notes.entitlements"
+                .to_owned(),
+            "codesign --verify --deep --strict --verbose=2".to_owned(),
+            "notes.entitlements, written in the scratch directory:\n<?xml".to_owned(),
+            "<string>applinks:notes.example.com</string>".to_owned(),
+            "<string>ABCDE12345.com.example.notes</string>".to_owned(),
+            "This host has no `codesign`".to_owned(),
+        ] {
+            assert!(stdout.contains(&expected), "{expected}\n{stdout}");
         }
-        assert!(stdout.contains(&expected), "{expected}\n{stdout}");
+        assert!(!root.join("target").exists(), "a dry run compiles nothing");
+        assert!(
+            !root.join(".cargo").exists(),
+            "a dry run leaves the cargo configuration as it is"
+        );
     }
-    assert_eq!(
-        stdout.contains("This host has no `codesign`"),
-        !cfg!(target_os = "macos"),
-        "{stdout}"
-    );
-    assert!(!root.join("target").exists(), "a dry run compiles nothing");
-    assert!(
-        !root.join(".cargo").exists(),
-        "a dry run leaves the cargo configuration as it is"
-    );
 
     let unsigned = signing_project("team = \"ABCDE12345\"\n");
     let json = flui()
         .current_dir(unsigned.path())
         .env("CARGO_NET_OFFLINE", "true")
-        .args(["build", "macos", "--dry-run", "--json"])
+        .args(["build", "macos", "--dry-run", "--json", "--output", "dist"])
         .output()
         .expect("run flui build macos --dry-run --json");
     let events = ndjson_events(&json.stdout);
-    let plan = events
+    let names: Vec<&str> = events
         .iter()
-        .find(|event| event["event"] == "build.plan")
-        .unwrap_or_else(|| panic!("no build.plan in {events:?}"));
-    assert_eq!(plan["signing"], "unsigned", "{plan}");
-    assert_eq!(plan["after_staging"], serde_json::json!([]), "{plan}");
-    assert!(
-        plan["notes"][0]
-            .as_str()
-            .is_some_and(|note| note.contains("notes.example.com")),
-        "{plan}"
+        .filter_map(|event| event["event"].as_str())
+        .collect();
+    assert_eq!(
+        names,
+        ["build.start", "build.plan", "build.done"],
+        "{events:?}"
+    );
+    let bundle = unsigned
+        .path()
+        .canonicalize()
+        .expect("the project")
+        .join("dist/notes.app");
+    assert_eq!(
+        events[1],
+        serde_json::json!({
+            "event": "build.plan",
+            "signing": "unsigned",
+            "bundle": bundle.display().to_string(),
+            "entitlements_file": null,
+            "entitlements": null,
+            "before_compile": [],
+            "nested_code": [],
+            "after_staging": [],
+            "notes": [
+                "No [signing.apple] identity in flui.toml: the bundle is not signed; the links \
+                 of its associated domains (notes.example.com) do not open it until it is \
+                 signed with a certificate and a profile that allows them"
+            ],
+        })
+    );
+    assert_eq!(events[2]["ok"], true, "{}", events[2]);
+    assert_eq!(events[2]["dry_run"], true, "{}", events[2]);
+    assert_eq!(
+        events[2]["artifacts"],
+        serde_json::json!([]),
+        "{}",
+        events[2]
     );
     assert!(!unsigned.path().join("target").exists());
+    assert!(!unsigned.path().join("dist").exists());
 
     let refused = flui()
         .current_dir(unsigned.path())
