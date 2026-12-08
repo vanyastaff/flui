@@ -223,6 +223,16 @@ fn scaffolded_platforms_ignore_and_clean_what_builds_write() {
         wrongly_tracked.is_empty(),
         "build outputs the scaffolded .gitignore files track: {wrongly_tracked:?}"
     );
+    // The keys `[signing.android]` and `[signing.windows]` name stay out of
+    // git wherever the project keeps them.
+    let tracked_keys: Vec<_> = ["keys/release.jks", "release.keystore", "keys/example.pfx"]
+        .into_iter()
+        .filter(|path| !git_ignores(&project, path))
+        .collect();
+    assert!(
+        tracked_keys.is_empty(),
+        "signing keys the scaffolded .gitignore files track: {tracked_keys:?}"
+    );
     let wrongly_ignored: Vec<_> = SOURCES
         .iter()
         .filter(|path| git_ignores(&project, path))

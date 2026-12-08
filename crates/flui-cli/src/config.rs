@@ -773,6 +773,7 @@ mod tests {
                 true,
             ),
             ("version = \"1.2.3\"\ndisplay_name = \"\"", false),
+            ("version = \"1.2.3\"\ndisplay_name = \"   \"", false),
             ("version = \"1.2.3\"\ndisplay_name = \"a\\u0001\"", false),
             ("version = \"1.2.3\"\ndisplay_name = \"a\\uFFFF\"", false),
             (too_long.as_str(), false),

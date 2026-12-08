@@ -157,9 +157,11 @@ Thumbs.db
 *.pdb
 Cargo.lock
 
-# Signing keys: flui.toml's [signing.android] names one, which stays out of git
+# Signing keys: flui.toml's [signing.android] and [signing.windows] name them,
+# which stay out of git
 *.jks
 *.keystore
+*.pfx
 ";
 
 /// `rust-analyzer.toml` for a generated project, read by rust-analyzer in
