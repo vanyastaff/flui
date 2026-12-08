@@ -213,7 +213,7 @@ mod tests {
 
     fn inbox() -> Arc<Inbox> {
         Arc::new(Inbox {
-            queue: parking_lot::Mutex::new(std::collections::VecDeque::new()),
+            queue: flui_foundation::sync::CrossThreadMutex::new(std::collections::VecDeque::new()),
             signal: std::sync::Weak::new(),
         })
     }

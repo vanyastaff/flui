@@ -576,9 +576,9 @@ pub(crate) mod source {
 
     use android_activity::AndroidApp;
     use android_activity::ndk::native_window::NativeWindow;
+    use flui_foundation::sync::CrossThreadMutex;
     use flui_platform::{CapabilityAbsence, DisplayId, DisplayKey, DisplaySnapshot, FrameRateHint};
     use jni::{Env, objects::JObject};
-    use parking_lot::Mutex;
 
     use super::sample::{
         ColorReport, DisplayColorReport, FrameRateRequests, HighestHdrSdrRatio, RawDisplay, list,
@@ -705,7 +705,7 @@ pub(crate) mod source {
         library: Arc<dyn SymbolSource>,
         frame_rate: FrameRateRequests,
         invalidator: Arc<Invalidator>,
-        activity: Mutex<Option<ActivityDisplay>>,
+        activity: CrossThreadMutex<Option<ActivityDisplay>>,
         /// Set when a sample found another highest rate for the Activity's display,
         /// until the window has asked again with it.
         max_rate_changed: AtomicBool,
@@ -714,7 +714,7 @@ pub(crate) mod source {
         cross_window_blur: AtomicBool,
         /// Whether the last density read was refused, so a run of refusals is
         /// reported once.
-        scale_streak: Mutex<ScaleStreaks<DisplayId>>,
+        scale_streak: CrossThreadMutex<ScaleStreaks<DisplayId>>,
     }
 
     impl std::fmt::Debug for AndroidDisplays {
@@ -739,10 +739,10 @@ pub(crate) mod source {
                 api,
                 frame_rate: FrameRateRequests::resolve(&library, api),
                 library,
-                activity: Mutex::new(None),
+                activity: CrossThreadMutex::new(None),
                 max_rate_changed: AtomicBool::new(false),
                 cross_window_blur: AtomicBool::new(false),
-                scale_streak: Mutex::new(ScaleStreaks::default()),
+                scale_streak: CrossThreadMutex::new(ScaleStreaks::default()),
             }
         }
     }

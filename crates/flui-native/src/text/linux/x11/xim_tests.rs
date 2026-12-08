@@ -13,10 +13,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
+use flui_foundation::sync::CrossThreadMutex;
 use flui_platform::WindowId;
 use flui_platform::text::store::{TextStore, TextStoreHost};
 use flui_testing::text_store_kit::InMemoryTextStore;
-use parking_lot::Mutex;
 use tokio::sync::mpsc;
 use web_time::Instant;
 use x11rb::connection::Connection as _;
@@ -58,7 +58,7 @@ const NIHO: &[u8] = &[
 const N: &[u8] = &[0x1b, 0x25, 0x47, 0xe3, 0x82, 0x93, 0x1b, 0x25, 0x40];
 
 /// What the stand-in heard, as lines.
-type Heard = Arc<Mutex<Vec<String>>>;
+type Heard = Arc<CrossThreadMutex<Vec<String>>>;
 
 /// What a test has the stand-in do apart from its script.
 enum Control {

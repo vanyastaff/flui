@@ -27,7 +27,7 @@ fn doorbell() -> Arc<OwnedFd> {
 /// doorbell performs the next scripted action on the display thread.
 struct ScriptedSession {
     views: Vec<OutputView>,
-    script: Arc<Mutex<VecDeque<Action>>>,
+    script: Arc<flui_foundation::sync::CrossThreadMutex<VecDeque<Action>>>,
     doorbell: Arc<OwnedFd>,
     closed: Arc<AtomicBool>,
 }
@@ -70,7 +70,7 @@ struct Rig {
     displays: Arc<LinuxDisplays>,
     signal: Arc<OwnerSignal>,
     watcher: Option<DisplayWatcher>,
-    script: Arc<Mutex<VecDeque<Action>>>,
+    script: Arc<flui_foundation::sync::CrossThreadMutex<VecDeque<Action>>>,
     doorbell: Arc<OwnedFd>,
     closed: Arc<AtomicBool>,
     wakes: Arc<AtomicUsize>,
@@ -97,13 +97,13 @@ fn view(output: u32) -> OutputView {
 /// doorbell and its closed flag.
 type Parts = (
     ScriptedSession,
-    Arc<Mutex<VecDeque<Action>>>,
+    Arc<flui_foundation::sync::CrossThreadMutex<VecDeque<Action>>>,
     Arc<OwnedFd>,
     Arc<AtomicBool>,
 );
 
 fn session(views: Vec<OutputView>) -> Parts {
-    let script = Arc::new(Mutex::new(VecDeque::new()));
+    let script = Arc::new(flui_foundation::sync::CrossThreadMutex::new(VecDeque::new()));
     let doorbell = doorbell();
     let closed = Arc::new(AtomicBool::new(false));
     let session = ScriptedSession {
@@ -141,7 +141,11 @@ fn rig(initial: Vec<OutputView>) -> Rig {
     }
 }
 
-fn ring(script: &Mutex<VecDeque<Action>>, doorbell: &OwnedFd, action: Action) {
+fn ring(
+    script: &flui_foundation::sync::CrossThreadMutex<VecDeque<Action>>,
+    doorbell: &OwnedFd,
+    action: Action,
+) {
     script.lock().push_back(action);
     rustix::io::write(doorbell.as_fd(), &1_u64.to_ne_bytes()).expect("the doorbell rings");
 }

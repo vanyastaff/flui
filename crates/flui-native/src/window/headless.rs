@@ -14,6 +14,7 @@ use std::{
 
 use cursor_icon::CursorIcon;
 use flui_foundation::geometry::{Bounds, Point, Size, device_size, snap};
+use flui_foundation::sync::CrossThreadMutex;
 use flui_platform::input::regions::{DeviceInputRegion, InputRegion};
 use flui_platform::text::store::TextStoreHost;
 use flui_platform::{
@@ -24,7 +25,6 @@ use flui_platform::{
     WindowInteraction, WindowLevel, WindowMaterial, WindowMode, WindowOptions, WindowPosition,
     WindowState, haptics::PlatformHaptics,
 };
-use parking_lot::Mutex;
 
 use crate::host::{self, ScreenBounds, WindowFacets, WindowPositions};
 use crate::host_window::HostWindow;
@@ -83,7 +83,8 @@ impl HeadlessWindowPolicy {
 /// platform would give the first window of each the same id. One mint for the
 /// process issues each id once, never 0, and refuses the open with
 /// [`OpenWindowError::IdsExhausted`] once it has issued them all.
-static HEADLESS_WINDOW_IDS: Mutex<WindowIdMint> = Mutex::new(WindowIdMint::new());
+static HEADLESS_WINDOW_IDS: CrossThreadMutex<WindowIdMint> =
+    CrossThreadMutex::new(WindowIdMint::new());
 
 /// The windows the headless platform tracks, and what the simulated OS gives
 /// every window opened from now on.
@@ -520,7 +521,7 @@ const PRESENTS_KEPT: usize = 16;
 #[derive(Debug)]
 struct HeadlessPresents {
     count: std::sync::atomic::AtomicU64,
-    in_flight: Mutex<std::collections::VecDeque<flui_foundation::FrameStamp>>,
+    in_flight: CrossThreadMutex<std::collections::VecDeque<flui_foundation::FrameStamp>>,
     /// The window's reports, told which presentation each present shows.
     reports: crate::owner::frame_timing::PresentationReports,
 }
@@ -1107,7 +1108,7 @@ impl HeadlessHostWindow {
             },
             presents: Arc::new(HeadlessPresents {
                 count: std::sync::atomic::AtomicU64::new(0),
-                in_flight: Mutex::default(),
+                in_flight: CrossThreadMutex::default(),
                 reports,
             }),
         };

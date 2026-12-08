@@ -23,7 +23,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use parking_lot::Mutex;
+use flui_foundation::sync::CrossThreadMutex;
 use rustix::event::{PollFd, PollFlags, poll};
 use zbus::{OwnedFd, OwnedObjectPath, interface, object_server::SignalEmitter};
 
@@ -68,9 +68,9 @@ struct Held {
     /// How many inhibitors were asked for.
     taken: AtomicUsize,
     /// The stand-in's end of each inhibitor's socket.
-    ends: Mutex<Vec<StdOwnedFd>>,
+    ends: CrossThreadMutex<Vec<StdOwnedFd>>,
     /// How long the stand-in takes to answer a session lookup.
-    session_delay: Mutex<Duration>,
+    session_delay: CrossThreadMutex<Duration>,
     /// How many times the adapter read the session's `LockedHint`, the last
     /// step of its session setup: past the first, `Lock` and `Unlock` signals
     /// have a subscriber.
@@ -139,7 +139,7 @@ impl Session {
 
 fn inbox() -> Arc<Inbox> {
     Arc::new(Inbox {
-        queue: Mutex::new(VecDeque::new()),
+        queue: CrossThreadMutex::new(VecDeque::new()),
         signal: std::sync::Weak::new(),
     })
 }

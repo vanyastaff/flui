@@ -44,7 +44,7 @@ enum Answer {
 /// The system behind the source: its values, its clock, whether the
 /// application is active, and the retries armed on its timer.
 struct VirtualSystem {
-    state: Mutex<SystemState>,
+    state: flui_foundation::sync::CrossThreadMutex<SystemState>,
 }
 
 struct SystemState {
@@ -141,7 +141,7 @@ impl Rig {
         signal.start().expect("the owner signal starts");
         let source = Arc::new(NoticedPreferences::new(
             VirtualSystem {
-                state: Mutex::new(SystemState {
+                state: flui_foundation::sync::CrossThreadMutex::new(SystemState {
                     host,
                     now: web_time::Instant::now(),
                     values: values(500),
@@ -206,7 +206,7 @@ impl Rig {
         rig
     }
 
-    fn system(&self) -> parking_lot::MutexGuard<'_, SystemState> {
+    fn system(&self) -> flui_foundation::sync::CrossThreadMutexGuard<'_, SystemState> {
         self.source.system().state.lock()
     }
 

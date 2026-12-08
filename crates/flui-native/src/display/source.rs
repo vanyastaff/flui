@@ -8,8 +8,8 @@
 //! each display source hands the value its platform reports straight to the
 //! one for its unit, and one check there refuses what describes no cadence.
 
+use flui_foundation::sync::CrossThreadMutex;
 use flui_platform::{DisplayDescription, DisplayId, DisplayKey, DisplayRegistry, DisplaySnapshot};
-use parking_lot::Mutex;
 
 use crate::error::PlatformError;
 
@@ -134,7 +134,7 @@ impl MeasuredPeriod {
 /// answered until `invalidate` marks it stale.
 pub(crate) struct DisplaySource {
     registry: DisplayRegistry,
-    last: Mutex<DisplaySnapshot>,
+    last: CrossThreadMutex<DisplaySnapshot>,
     /// Set from any thread when the displays may differ from `last`; cleared
     /// before a sample reads the OS, so an invalidation that lands during the
     /// read survives it.
@@ -156,7 +156,7 @@ pub(crate) struct DisplaySource {
         target_os = "android",
         test
     ))]
-    misses: Mutex<MissLedger>,
+    misses: CrossThreadMutex<MissLedger>,
 }
 
 #[cfg(any(
@@ -184,7 +184,7 @@ impl DisplaySource {
     pub(crate) fn new() -> Self {
         Self {
             registry: DisplayRegistry::new(),
-            last: Mutex::new(DisplaySnapshot::empty()),
+            last: CrossThreadMutex::new(DisplaySnapshot::empty()),
             #[cfg(any(
                 windows,
                 target_os = "linux",
@@ -203,7 +203,7 @@ impl DisplaySource {
                 target_os = "android",
                 test
             ))]
-            misses: Mutex::new(MissLedger::default()),
+            misses: CrossThreadMutex::new(MissLedger::default()),
         }
     }
 
@@ -797,7 +797,7 @@ mod tests {
     #[test]
     fn a_monitor_resolves_only_once_its_snapshot_is_published() {
         let source = DisplaySource::new();
-        let resolvable = parking_lot::Mutex::new(Vec::<u32>::new());
+        let resolvable = flui_foundation::sync::CrossThreadMutex::new(Vec::<u32>::new());
         let seen_during_sample = Cell::new(None);
         source
             .snapshot_with_aux(
