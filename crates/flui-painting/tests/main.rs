@@ -1084,12 +1084,28 @@ fn image_decode_contract() {
                 image_decode::a_decode_at_a_size_keeps_it_and_reports_its_source,
             ),
             (
-                "a_reduction_darkens_no_translucent_edge",
-                image_decode::a_reduction_darkens_no_translucent_edge,
+                "a_reduction_weighs_each_colour_by_its_alpha",
+                image_decode::a_reduction_weighs_each_colour_by_its_alpha,
             ),
             (
                 "a_slight_reduction_filters_instead_of_picking",
                 image_decode::a_slight_reduction_filters_instead_of_picking,
+            ),
+            (
+                "a_translucent_colour_survives_a_reduction",
+                image_decode::a_translucent_colour_survives_a_reduction,
+            ),
+            (
+                "a_halving_averages_whole_blocks",
+                image_decode::a_halving_averages_whole_blocks,
+            ),
+            (
+                "a_decode_at_of_malformed_bytes_fails_before_asking_a_size",
+                image_decode::a_decode_at_of_malformed_bytes_fails_before_asking_a_size,
+            ),
+            (
+                "an_rgb_header_is_measured_as_its_rgba8_copy",
+                image_decode::an_rgb_header_is_measured_as_its_rgba8_copy,
             ),
         ],
     );

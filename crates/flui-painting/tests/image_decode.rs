@@ -14,6 +14,12 @@ const TINY_PNG: &[u8] = include_bytes!("fixtures/tiny.png");
 /// `bit_depth` bits a channel, the header's checksum restated so the decoder
 /// reads past it.
 fn png_declaring(width: u32, height: u32, bit_depth: u8) -> Vec<u8> {
+    png_declaring_colour(width, height, bit_depth, 6)
+}
+
+/// [`png_declaring`] with the header's colour type set to `colour_type`
+/// (2 is RGB, 6 is RGBA).
+fn png_declaring_colour(width: u32, height: u32, bit_depth: u8, colour_type: u8) -> Vec<u8> {
     fn crc32(bytes: &[u8]) -> u32 {
         let mut crc = !0_u32;
         for &byte in bytes {
@@ -35,6 +41,7 @@ fn png_declaring(width: u32, height: u32, bit_depth: u8) -> Vec<u8> {
     png[16..20].copy_from_slice(&width.to_be_bytes());
     png[20..24].copy_from_slice(&height.to_be_bytes());
     png[24] = bit_depth;
+    png[25] = colour_type;
     let crc = crc32(&png[12..29]);
     png[29..33].copy_from_slice(&crc.to_be_bytes());
     png
@@ -196,30 +203,40 @@ pub(crate) fn a_decode_at_a_size_keeps_it_and_reports_its_source() {
         full.pixels.data(),
         Image::decode(&png).expect("decodes").data()
     );
+
+    let dot = png_of(&image::RgbaImage::from_pixel(
+        1,
+        1,
+        image::Rgba([9, 9, 9, 255]),
+    ));
+    let kept = Image::decode_at(&dot, |_| (5, 0)).expect("the dot decodes");
+    assert_eq!(
+        (kept.pixels.width(), kept.pixels.height()),
+        (1, 1),
+        "a one-pixel source keeps one pixel, asked for more or for none"
+    );
 }
 
-/// Opaque white beside transparent black reduces to white at partial alpha,
-/// not grey: the reduction averages in premultiplied alpha, by blocks where
-/// both axes halve and by a triangle filter where one keeps more than half.
-pub(crate) fn a_reduction_darkens_no_translucent_edge() {
+/// Opaque red beside transparent green reduces to red at partial alpha, not
+/// to a darker or greener red: the reduction averages in premultiplied alpha,
+/// where a transparent pixel's colour weighs nothing, by blocks where both
+/// axes halve and by a triangle filter where one keeps more than half.
+pub(crate) fn a_reduction_weighs_each_colour_by_its_alpha() {
     let checker = image::RgbaImage::from_fn(12, 12, |x, y| {
-        if (x + y) % 2 == 0 {
-            image::Rgba([255, 255, 255, 255])
+        if (x + y).is_multiple_of(2) {
+            image::Rgba([255, 0, 0, 255])
         } else {
-            image::Rgba([0, 0, 0, 0])
+            image::Rgba([0, 255, 0, 0])
         }
     });
     let png = png_of(&checker);
     for target in [(3, 3), (9, 9)] {
         let kept = Image::decode_at(&png, |_| target).expect("the checker decodes");
         for pixel in kept.pixels.data().as_chunks::<4>().0 {
+            assert!(pixel[3] > 0, "{target:?}: every kept pixel covers some red");
             assert!(
-                pixel[3] > 0,
-                "{target:?}: every kept pixel covers some white"
-            );
-            assert!(
-                pixel[..3].iter().all(|&channel| channel >= 250),
-                "{target:?}: a straight colour of {pixel:?} was darkened by its transparent neighbours"
+                pixel[0] >= 250 && pixel[1] <= 2 && pixel[2] == 0,
+                "{target:?}: {pixel:?} took colour from its transparent neighbours"
             );
         }
     }
@@ -227,30 +244,131 @@ pub(crate) fn a_reduction_darkens_no_translucent_edge() {
 
 /// A slight reduction of one-pixel stripes filters them instead of picking
 /// whole source pixels: block averaging at 0.84 keeps most pixels pure black
-/// or white, the triangle filter blends them.
+/// or white, the triangle filter blends them. One axis keeping more than
+/// half is enough, whichever axis it is and though the other halves.
 pub(crate) fn a_slight_reduction_filters_instead_of_picking() {
-    let stripes = image::RgbaImage::from_fn(100, 4, |x, _| {
-        let level = if x % 2 == 0 { 0 } else { 255 };
+    let across = |x: u32| {
+        let level = if x.is_multiple_of(2) { 0 } else { 255 };
+        image::Rgba([level, level, level, 255])
+    };
+    let columns = image::RgbaImage::from_fn(100, 8, |x, _| across(x));
+    let rows = image::RgbaImage::from_fn(8, 100, |_, y| across(y));
+    for (stripes, target) in [(&columns, (84, 8)), (&columns, (84, 4)), (&rows, (4, 84))] {
+        let kept = Image::decode_at(&png_of(stripes), |_| target).expect("the stripes decode");
+        let reds: Vec<u8> = kept
+            .pixels
+            .data()
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|pixel| pixel[0])
+            .collect();
+        let mean = reds.iter().map(|&red| f64::from(red)).sum::<f64>() / reds.len() as f64;
+        assert!(
+            (mean - 127.5).abs() < 8.0,
+            "{target:?}: the stripes' mean is kept, got {mean}"
+        );
+        let picked = reds.iter().filter(|&&red| red == 0 || red == 255).count();
+        assert!(
+            picked * 4 < reds.len(),
+            "{target:?}: {picked} of {} kept pixels are a whole source pixel",
+            reds.len()
+        );
+    }
+}
+
+/// An RGB header is measured as the RGBA8 copy it becomes, four bytes a
+/// pixel, not as its own three: one row past the RGBA8 limit is refused
+/// though its RGB buffer fits.
+pub(crate) fn an_rgb_header_is_measured_as_its_rgba8_copy() {
+    const WIDTH: u32 = 8192;
+    let rows = u32::try_from(MAX_DECODED_IMAGE_BYTES / (4 * u64::from(WIDTH)))
+        .expect("BUG: the limit's rows fit u32")
+        + 1;
+    assert!(u64::from(WIDTH) * u64::from(rows) * 3 <= MAX_DECODED_IMAGE_BYTES);
+    assert_eq!(
+        Image::decode(&png_declaring_colour(WIDTH, rows, 8, 2)),
+        Err(ImageDecodeError::TooLarge {
+            requested: u64::from(WIDTH) * u64::from(rows) * 4,
+            limit: MAX_DECODED_IMAGE_BYTES,
+        })
+    );
+}
+
+/// Bytes that are not an image fail `decode_at` as they fail `decode`,
+/// before the size is asked for.
+pub(crate) fn a_decode_at_of_malformed_bytes_fails_before_asking_a_size() {
+    let mut asked = false;
+    let failed = Image::decode_at(b"not an image", |size| {
+        asked = true;
+        size
+    });
+    assert!(
+        matches!(failed, Err(ImageDecodeError::Malformed(_))),
+        "{failed:?}"
+    );
+    assert!(!asked, "the size is not asked for bytes with no header");
+}
+
+/// Each translucent colour comes back from a reduction within one step of
+/// itself, its alpha kept: the premultiplied round trip rounds to nearest
+/// both ways. A transparent pixel beside a translucent one leaves the
+/// translucent one's colour straight.
+pub(crate) fn a_translucent_colour_survives_a_reduction() {
+    for level in 0..=255_u8 {
+        let colour = image::Rgba([level, 255 - level, level / 2, 128]);
+        let png = png_of(&image::RgbaImage::from_pixel(4, 4, colour));
+        for target in [(2, 2), (3, 3)] {
+            let kept = Image::decode_at(&png, |_| target).expect("the image decodes");
+            for pixel in kept.pixels.data().as_chunks::<4>().0 {
+                assert_eq!(pixel[3], 128, "{colour:?} at {target:?}: alpha kept");
+                for (channel, (&got, &wanted)) in pixel[..3].iter().zip(&colour.0[..3]).enumerate()
+                {
+                    assert!(
+                        got.abs_diff(wanted) <= 1,
+                        "{colour:?} at {target:?}: channel {channel} came back as {got}"
+                    );
+                }
+            }
+        }
+    }
+
+    let half = image::RgbaImage::from_fn(4, 2, |x, _| {
+        if x < 2 {
+            image::Rgba([0, 0, 0, 0])
+        } else {
+            image::Rgba([200, 100, 50, 128])
+        }
+    });
+    let kept = Image::decode_at(&png_of(&half), |_| (2, 1)).expect("the image decodes");
+    let pixels = kept.pixels.data().as_chunks::<4>().0;
+    assert_eq!(pixels[0][3], 0, "the transparent block stays transparent");
+    assert!(
+        pixels[1][..3]
+            .iter()
+            .zip([200_u8, 100, 50])
+            .all(|(&got, wanted)| got.abs_diff(wanted) <= 1)
+            && pixels[1][3] == 128,
+        "the translucent block keeps its straight colour, got {:?}",
+        pixels[1]
+    );
+}
+
+/// A reduction by two or more on both axes averages whole blocks: an edge on
+/// a block boundary stays sharp, where a filter wider than a block would
+/// blend across it.
+pub(crate) fn a_halving_averages_whole_blocks() {
+    let edge = image::RgbaImage::from_fn(8, 8, |x, _| {
+        let level = if x < 4 { 0 } else { 255 };
         image::Rgba([level, level, level, 255])
     });
-    let kept = Image::decode_at(&png_of(&stripes), |_| (84, 4)).expect("the stripes decode");
-    let reds: Vec<u8> = kept
-        .pixels
-        .data()
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .map(|pixel| pixel[0])
-        .collect();
-    let mean = reds.iter().map(|&red| f64::from(red)).sum::<f64>() / reds.len() as f64;
-    assert!(
-        (mean - 127.5).abs() < 8.0,
-        "the stripes' mean is kept, got {mean}"
-    );
-    let picked = reds.iter().filter(|&&red| red == 0 || red == 255).count();
-    assert!(
-        picked * 4 < reds.len(),
-        "{picked} of {} kept pixels are a whole source pixel",
-        reds.len()
-    );
+    let kept = Image::decode_at(&png_of(&edge), |_| (4, 4)).expect("the edge decodes");
+    for row in kept.pixels.data().as_chunks::<4>().0.chunks(4) {
+        let reds: Vec<u8> = row.iter().map(|pixel| pixel[0]).collect();
+        assert_eq!(
+            reds,
+            [0, 0, 255, 255],
+            "the edge stays on its block boundary"
+        );
+    }
 }

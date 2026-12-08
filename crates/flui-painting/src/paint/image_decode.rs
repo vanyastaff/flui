@@ -67,16 +67,6 @@ pub struct DecodedImage {
 }
 
 impl DecodedImage {
-    /// An image kept at its source size.
-    #[must_use]
-    pub fn full(pixels: Image) -> Self {
-        let source_size = (pixels.width(), pixels.height());
-        Self {
-            pixels,
-            source_size,
-        }
-    }
-
     /// Whether these pixels hold at least `size` on each axis.
     #[must_use]
     pub fn covers(&self, size: (u32, u32)) -> bool {

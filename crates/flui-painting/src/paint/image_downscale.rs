@@ -15,12 +15,13 @@ const STEPS_PER_HALVING: i32 = 4;
 /// `drawn` past `source`, infinite or NaN keeps the source.
 #[must_use]
 pub fn decode_step(source: u32, drawn: f64) -> u32 {
-    if source == 0 || drawn.is_nan() || drawn >= f64::from(source) {
+    if drawn.is_nan() {
         return source;
     }
-    let drawn = drawn.max(1.0);
     let mut kept = source;
-    // At most 4 × 32 steps take a `u32` axis below one pixel.
+    // A step is the ceiling of a positive value, so never below one; at
+    // most 4 × 32 steps take a `u32` axis to one pixel, past which every
+    // step is one.
     for step in 1..=STEPS_PER_HALVING * 32 {
         let next =
             (f64::from(source) * (-f64::from(step) / f64::from(STEPS_PER_HALVING)).exp2()).ceil();
@@ -78,8 +79,8 @@ fn premultiply(rgba: &mut RgbaImage) {
 fn unpremultiply(rgba: &mut RgbaImage) {
     for pixel in rgba.pixels_mut() {
         let alpha = u16::from(pixel[3]);
+        // A pixel no source alpha reached holds premultiplied zeros already.
         if alpha == 0 {
-            pixel.0[..3].fill(0);
             continue;
         }
         for channel in &mut pixel.0[..3] {
@@ -101,6 +102,12 @@ mod tests {
         // where 400 × 2^(-7/4) = 118.9 does not.
         assert_eq!(decode_step(400, 100.0), 100);
         assert_eq!(decode_step(400, 133.3), 142);
+        // The first step down: 400 × 2^(-1/4) = 336.4.
+        assert_eq!(decode_step(400, 300.0), 337);
+        assert_eq!(decode_step(400, 399.0), 400);
+        assert_eq!(decode_step(2, 1.0), 1);
+        assert_eq!(decode_step(1, 0.5), 1);
+        assert_eq!(decode_step(400, -5.0), 1);
         assert_eq!(decode_step(300, 100.0), 107);
         assert_eq!(decode_step(400, 400.0), 400);
         assert_eq!(decode_step(400, 1e9), 400);
