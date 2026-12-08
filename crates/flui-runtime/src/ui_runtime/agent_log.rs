@@ -604,6 +604,71 @@ mod tests {
         );
     }
 
+    /// Records the `panic` field of each event it sees.
+    #[derive(Clone, Default)]
+    struct PanicFields(std::sync::Arc<parking_lot::Mutex<Vec<String>>>);
+
+    impl tracing::field::Visit for &PanicFields {
+        fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+            if field.name() == "panic" {
+                self.0.lock().push(format!("{value:?}"));
+            }
+        }
+    }
+
+    impl tracing::Subscriber for PanicFields {
+        fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+            true
+        }
+        fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+            tracing::span::Id::from_u64(1)
+        }
+        fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+        fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+        fn event(&self, event: &tracing::Event<'_>) {
+            event.record(&mut &*self);
+        }
+        fn enter(&self, _: &tracing::span::Id) {}
+        fn exit(&self, _: &tracing::span::Id) {}
+    }
+
+    /// The trace of a journal that panicked keeps the panic's text under `Verbatim` and only
+    /// the redaction marker under `Redacted`, as the report it failed to journal does.
+    #[test]
+    fn a_journal_panic_is_traced_under_the_reports_detail_policy() {
+        for (detail, keeps_text) in [
+            (FrameFailureDetail::Verbatim, true),
+            (FrameFailureDetail::Redacted, false),
+        ] {
+            let (ui_runtime, address) = runtime();
+            ui_runtime.set_frame_failure_detail(detail);
+            let _window = ui_runtime
+                .dev_agent_window(address.presentation_id)
+                .expect("the window is open");
+            let state = ui_runtime
+                .presentations
+                .get(address.presentation_id)
+                .expect("the runtime's window is open");
+            let fields = PanicFields::default();
+            tracing::subscriber::with_default(fields.clone(), || {
+                tracing::callsite::rebuild_interest_cache();
+                // The slot is borrowed, so the journal's read of it panics.
+                let _held = state.dev_agent.borrow_mut();
+                ui_runtime.report_contained_panic(address, &"while the slot is borrowed");
+            });
+            tracing::callsite::rebuild_interest_cache();
+            let fields = fields.0.lock().clone();
+            let [text] = fields.as_slice() else {
+                panic!("one journal panic is traced under {detail:?}, got {fields:?}");
+            };
+            if keeps_text {
+                assert!(text.contains("borrow"), "{detail:?} keeps the text: {text}");
+            } else {
+                assert_eq!(text, flui_foundation::diagnostics::REDACTED_VALUE);
+            }
+        }
+    }
+
     /// Each frame segment and sampling stage has its wire name.
     #[test]
     fn each_segment_and_stage_has_its_wire_name() {
