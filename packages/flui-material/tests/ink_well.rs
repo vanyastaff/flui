@@ -1318,7 +1318,7 @@ pub fn a_rebuild_changes_the_presses_a_well_answers() {
         },
         window(60, 40),
     );
-    let mut rebuild = |t: &mut Tester, tap, secondary_tap| {
+    let rebuild = |t: &mut Tester, tap, secondary_tap| {
         presses.set(Presses { tap, secondary_tap });
         t.pump();
     };
