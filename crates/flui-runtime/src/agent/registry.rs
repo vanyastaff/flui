@@ -213,6 +213,10 @@ mod tests {
 
         assert!(registry.list().is_empty(), "the closed window moves out");
         assert!(
+            matches!(registry.lookup(id), Lookup::Closed),
+            "a request naming it answers gone"
+        );
+        assert!(
             lock_free_at_drop.load(Ordering::SeqCst),
             "the port's last reference dropped while the registry was locked"
         );

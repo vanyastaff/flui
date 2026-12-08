@@ -766,12 +766,14 @@ impl UiRuntime {
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::task::{Wake, Waker};
 
     use crate::recording_wire::Privacy;
 
-    use super::{NativeLines, RecordQueue};
+    use flui_protocol::{native_recording, record::RecordRow};
+
+    use super::{NativeForms, NativeLines, RecordQueue};
 
     /// A reader's waker that records, when it is dropped, whether the fan-out's lock was free.
     struct LockFreeAtDrop {
@@ -819,5 +821,160 @@ mod tests {
             free.load(Ordering::SeqCst),
             "the reader's waker dropped while the fan-out was locked"
         );
+    }
+
+    /// A waker that counts its wakes.
+    struct CountsWakes(AtomicUsize);
+
+    impl Wake for CountsWakes {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    fn line(json: serde_json::Value) -> native_recording::Line {
+        serde_json::from_value::<native_recording::Line>(json).expect("a native line")
+    }
+
+    fn header() -> native_recording::Line {
+        line(serde_json::json!({ "header": {
+            "flui_native_recording": 1, "backend": "win32", "provenance": "test",
+        } }))
+    }
+
+    fn row(notice: &str) -> native_recording::Line {
+        line(serde_json::json!({ "row": { "row": "notice", "notice": notice } }))
+    }
+
+    /// The native rows a queue holds, in order.
+    fn native_rows(queue: &RecordQueue) -> Vec<(u32, native_recording::Line)> {
+        let state = queue.state.lock();
+        state
+            .rows
+            .iter()
+            .filter_map(|row| match row {
+                RecordRow::Native { stream, line } => Some((*stream, line.clone())),
+                RecordRow::Input(_) => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_fan_out_reads_only_the_recordings_still_running() {
+        let lines = NativeLines::default();
+        let kept = Arc::new(RecordQueue::default());
+        let redacted = Arc::new(RecordQueue::default());
+        lines.join(&kept, Privacy::KeepText);
+        lines.join(&redacted, Privacy::Redact);
+        assert_eq!(
+            lines.wants(),
+            NativeForms {
+                kept: true,
+                redacted: true
+            }
+        );
+
+        kept.close();
+        assert_eq!(
+            lines.wants(),
+            NativeForms {
+                kept: false,
+                redacted: true
+            },
+            "an ended recording wants nothing"
+        );
+        assert_eq!(
+            lines.0.lock().readers.len(),
+            1,
+            "the ended reader is let go"
+        );
+
+        drop(redacted);
+        assert_eq!(lines.wants(), NativeForms::default());
+        assert!(
+            lines.0.lock().readers.is_empty(),
+            "the gone reader is let go"
+        );
+    }
+
+    #[test]
+    fn an_ended_queue_let_go_while_upgraded_drops_its_waker_with_the_fan_out_unlocked() {
+        let lines = NativeLines::default();
+        let free = Arc::new(AtomicBool::new(false));
+        let queue = Arc::new(RecordQueue::default());
+        queue.wake.register(&Waker::from(Arc::new(LockFreeAtDrop {
+            lines: lines.clone(),
+            free: Arc::clone(&free),
+        })));
+        lines.join(&queue, Privacy::Redact);
+        queue.close();
+
+        let mut held = Some(queue);
+        lines.with_readers(|_, readers| {
+            assert_eq!(readers.ended.len(), 1, "the ended recording is upgraded");
+            drop(held.take());
+        });
+
+        assert!(
+            free.load(Ordering::SeqCst),
+            "the ended reader's waker dropped while the fan-out was locked"
+        );
+    }
+
+    #[test]
+    fn a_line_is_queued_in_the_form_each_recording_wants_and_wakes_its_reader() {
+        let lines = NativeLines::default();
+        let wakes = Arc::new(CountsWakes(AtomicUsize::new(0)));
+        let queue = Arc::new(RecordQueue::default());
+        queue.wake.register(&Waker::from(Arc::clone(&wakes)));
+        lines.join(&queue, Privacy::Redact);
+
+        lines.line(3, false, Some(&row("sleep")), Some(&row("wake")));
+        lines.line(3, false, Some(&row("session_locked")), None);
+
+        assert_eq!(native_rows(&queue), [(3, row("wake"))]);
+        assert_eq!(
+            wakes.0.load(Ordering::SeqCst),
+            1,
+            "only a queued line wakes"
+        );
+    }
+
+    #[test]
+    fn a_lost_line_is_a_gap_before_the_next_line_of_its_stream() {
+        let lines = NativeLines::default();
+        let queue = Arc::new(RecordQueue::default());
+        lines.join(&queue, Privacy::Redact);
+
+        lines.lost(5);
+        lines.line(5, false, None, Some(&row("wake")));
+
+        assert_eq!(
+            native_rows(&queue),
+            [
+                (5, native_recording::Line::Gap { rows: 1 }),
+                (5, row("wake"))
+            ]
+        );
+    }
+
+    #[test]
+    fn a_late_recording_begins_each_stream_with_a_header_from_its_header() {
+        let lines = NativeLines::default();
+        // Stream 1 kept a setup line before any header, so it has no header to give.
+        lines.line(1, true, Some(&row("sleep")), Some(&row("sleep")));
+        lines.line(2, true, Some(&header()), Some(&header()));
+        let queue = Arc::new(RecordQueue::default());
+
+        lines.join(&queue, Privacy::Redact);
+
+        let rows = native_rows(&queue);
+        assert_eq!(
+            rows.len(),
+            1,
+            "only the stream with a header begins: {rows:?}"
+        );
+        assert_eq!(rows[0].0, 2);
+        assert!(matches!(rows[0].1, native_recording::Line::Header(_)));
     }
 }
