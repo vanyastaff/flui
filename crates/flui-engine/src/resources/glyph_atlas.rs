@@ -2,7 +2,7 @@
 //!
 //! The engine does not shape text and does not rasterise it either: a
 //! paragraph arrives as a [`flui_painting::ShapedParagraph`] the recorder
-//! shaped and measured (ADR-0065, ADR-0092 §4), and every glyph bitmap comes
+//! shaped and measured (ADR-0065, ADR-0416 §4), and every glyph bitmap comes
 //! from the atlas's [`GlyphRasterizer`], keyed by the key each run places
 //! (ADR-0067). The engine's atlas is a [`TextAtlas`]: [`FontRasterizer`]
 //! drawing the faces the paragraphs' runs carry, which the atlas's own

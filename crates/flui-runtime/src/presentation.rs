@@ -157,7 +157,7 @@ pub(crate) struct RuntimeCapabilities<'a> {
     /// [`FrameClock`] read the same source as the UI runtime's frame clock.
     pub(crate) clock: &'a ClockSource,
     /// The UI runtime's text context, installed on the presentation's pipeline so
-    /// its layout measures text through the UI runtime (ADR-0092 §10 step 3).
+    /// its layout measures text through the UI runtime (ADR-0416 §3).
     pub(crate) text: flui_rendering::TextContextHandle,
     /// The UI runtime's drag sessions, which this presentation's widgets reach
     /// through `LifecycleContext::drag_and_drop`.

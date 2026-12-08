@@ -7,7 +7,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use flui_animation::{Animatable as _, Animation, AnimationController, Tween};
-use flui_foundation::geometry::{Offset, Point, Rect, Size};
+use flui_foundation::geometry::{Matrix4, Offset, Point, Rect, Size};
 use flui_interaction::pointer::{HitTestBehavior, PointerDispatch};
 use flui_objects::{RenderConstrainedBox, RenderPadding, RenderParagraph, TranslationFraction};
 use flui_painting::{Alignment, DrawOp, paint::Paint, styling::Color};
@@ -222,6 +222,25 @@ fn draw_commands_read_the_elements_painting_and_leave_a_siblings_out() {
         layers.kinds().any(|kind| kind == "Picture"),
         "the scene's outline:\n{layers}"
     );
+    t.finish();
+}
+
+/// The transform layers of the presented scene: one per painted transform, its matrix as the
+/// render object pushed it, and none for a scene without one.
+///
+/// Fails if `Frame::transforms` reads another frame's scene or drops a layer.
+#[test]
+fn the_frame_reads_the_matrix_of_each_transform_layer() {
+    let mut t = Tester::mount(
+        Center::new().child(Transform::scale(2.0, 3.0).child(SizedBox::new(10.0, 10.0))),
+    );
+    let matrices = t.frame().transforms();
+    let [matrix] = matrices.as_slice() else {
+        panic!("one transform layer, got {matrices:?}");
+    };
+    assert_eq!((matrix.m[0], matrix.m[5]), (2.0, 3.0));
+    t.replace_root(Center::new().child(SizedBox::new(10.0, 10.0)));
+    assert_eq!(t.frame().transforms(), Vec::<Matrix4>::new());
     t.finish();
 }
 

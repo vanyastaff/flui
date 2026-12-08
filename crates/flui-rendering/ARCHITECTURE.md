@@ -1679,7 +1679,7 @@ has no numeric getter or equality relation and uses no new identity registry.
 
 **Rule.** A `PipelineOwner` holds the UI runtime's `TextContextHandle`
 (`Rc<RefCell<flui_painting::TextContext>>`), a constructor argument: `PipelineOwner::new` and
-`new_with_capacity` take it, and there is no `Default` (ADR-0092 §10 step 3). A pipeline with no
+`new_with_capacity` take it, and there is no `Default` (ADR-0416 §3). A pipeline with no
 UI runtime behind it (a hot-reload plugin image, a test) passes `TextContextHandle::standalone`, a
 context over a collection of its own. The layout walk passes the
 cell to every box node it lays out or measures — leaves through `layout_leaf_only`, parents

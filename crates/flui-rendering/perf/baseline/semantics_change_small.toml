@@ -5,5 +5,16 @@
 [semantics_change_small]
 allocated_bytes = 15248
 allocations = 152
+frames_produced = 0
 instructions = 164091
+layers_produced = 0
+layers_reused = 0
+layout_mark_steps = 0
+layout_passes = 0
+layout_roots = 0
+nodes_acquired = 0
+nodes_laid_out = 0
+nodes_painted = 0
 reallocations = 0
+scene_ops = 0
+semantics_nodes_updated = 8

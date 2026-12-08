@@ -308,7 +308,7 @@ impl FramePainter {
         let replay = GpuReplay::new(&device, library.current(), size.0, size.1);
 
         // Glyph bitmaps come from `FontRasterizer` over the faces each paragraph's
-        // runs carry (ADR-0092 §5): the atlas owns its rasterizer and the
+        // runs carry (ADR-0416 §5): the atlas owns its rasterizer and the
         // registry of faces it has drawn, and shares no font state.
         let font_source = crate::frame::protocol::FontSource::Ordinary;
         let glyph_atlas = GlyphAtlas::new(

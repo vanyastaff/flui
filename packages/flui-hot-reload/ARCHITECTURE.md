@@ -74,7 +74,7 @@ version record this package reports into.
 ### The plugin image is a UI runtime of its own for text
 
 `PluginPipeline::mount` takes the `TextContextHandle` its pipeline measures
-through (ADR-0092 §10 step 3b), and `app_plugin!` passes
+through (ADR-0416 §3), and `app_plugin!` passes
 `TextContextHandle::standalone()`: a context over the plugin image's own font
 collection, holding the bundled faces. It does not take the host UI runtime's
 context. The plugin is a `dlopen`ed image the host reaches only through

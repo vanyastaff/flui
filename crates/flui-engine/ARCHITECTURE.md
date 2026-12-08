@@ -1044,7 +1044,7 @@ GPU.
 
 glyphon is gone ([ADR-0067](../../docs/adr/ADR-0067-engine-owned-glyph-atlas.md)).
 A paragraph arrives as the `ShapedParagraph` its recorder measured
-(ADR-0092 §4) and is recorded by `DrawBatcher::draw_paragraph`: each run's
+(ADR-0416 §4) and is recorded by `DrawBatcher::draw_paragraph`: each run's
 face goes into the atlas rasterizer's registry (`FontRegistry::prepare_run`;
 a run whose blob holds no face is warned and skipped), each glyph the run
 places (`ShapedRun::placed_glyphs`, a `GlyphKey` per glyph) is looked up in
