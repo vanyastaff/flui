@@ -618,11 +618,10 @@ A spring component rests within a distance its converter states with its unit
 (`RestDistance`). Geometry (`Offset`, `Size`, `Rect`, `EdgeInsets`) is a length and rests within
 half a device pixel (`REST_DEVICE_PIXELS`) at the ratio its `Vsync` reads
 (`Vsync::device_pixel_ratio`), and a run in flight re-plans its rest when that ratio changes;
-`f64`, `Alignment` and `Color` rest within `0.001` of their own units. No presentation sets its
-ratio on its `VsyncDriver` yet, so an application's springs rest at a ratio of 1
-([gaps](../../../docs/gaps.md#two-rest-distances-for-logical-pixels)). An `f64` field cannot tell
-a width from an opacity, so the derive asks: `#[motion(length)]` or `#[motion(fraction)]` on
-every field written `f64`.
+`f64`, `Alignment` and `Color` rest within `0.001` of their own units. Each presentation sets
+its ratio on its `VsyncDriver`, so a spring rests against the display it moves on. An `f64` field
+cannot tell a width from an opacity, so the derive asks: `#[motion(length)]` or
+`#[motion(fraction)]` on every field written `f64`.
 
 ```rust
 use flui_animation::{MotionValue, RestDistance};
@@ -947,7 +946,7 @@ Simulation constructors return `Err(SimulationError)` on invalid input
 (`SpringDescription::try_new`, `with_damping_ratio`, `with_duration_and_bounce`,
 `with_response_and_damping`, `SpringSimulation::try_new`, `FrictionSimulation::try_new`,
 `BoundedFrictionSimulation::try_new`, `BouncingScrollSimulation::try_new`,
-`SimulationBounds::try_new`, `Tolerance::try_new`, `Tolerance::for_device_pixel_ratio`). These
+`SimulationBounds::try_new`, `Tolerance::try_new`). These
 constructors, meant for constants, panic instead:
 
 | Constructor | Panics if |

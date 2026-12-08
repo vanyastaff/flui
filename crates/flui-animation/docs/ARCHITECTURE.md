@@ -449,7 +449,8 @@ cloning the observer clones the mapping.
   `x` is the resting position, `dx` is `0.0` and `is_done` stays true, so rest does not depend
   on how frames partition time. A spring is stored as `(ω, ζ)` and evaluated by one closed form
   for every ratio, finite over `[0, ∞]`. `SpeedLimit::Derived` takes the speed limit from the
-  motion's own time scale; scroll physics use `Tolerance::for_device_pixel_ratio` (ADR-0200).
+  motion's own time scale; scroll physics use `Tolerance::for_device_pixel_ratio`, half a device
+  pixel at a `DevicePixelRatio`, which cannot fail (ADR-0415 §5).
   `BouncingScrollSimulation` hands friction to an edge spring with the friction's position and
   velocity. Friction uses `exp_m1` and `ln_1p`, so a drag near one keeps small motion; a
   position it never reaches answers `+inf` for `time_at_x`.
@@ -486,7 +487,7 @@ contained and never own an animation outcome. The crate depends on no profiler.
 | Presentation playback and motion policy | [ADR-0176](../../../docs/adr/ADR-0176-presentation-animation-playback.md), [ADR-0195](../../../docs/adr/ADR-0195-presentation-motion-policy.md), [ADR-0192](../../../docs/adr/ADR-0192-accessible-loading-motion.md) |
 | Ordered delivery and first-failure custody | [ADR-0177](../../../docs/adr/ADR-0177-controller-ordered-delivery.md), [ADR-0178](../../../docs/adr/ADR-0178-notification-first-failure-custody.md), [ADR-0281](../../../docs/adr/ADR-0281-a-destructor-that-panics-during-an-unwind-aborts-as-in-std.md), [ADR-0287](../../../docs/adr/ADR-0287-owner-state-is-committed-before-user-code-runs.md) |
 | Controller seat lifetime | [ADR-0179](../../../docs/adr/ADR-0179-controller-registration-ownership.md) |
-| Rest distances and their units, the presentation ratio, derived rest velocity | [ADR-0415](../../../docs/adr/ADR-0415-motion-rests-within-half-a-device-pixel.md), [ADR-0186](../../../docs/adr/ADR-0186-typed-animation-rest-thresholds.md), [ADR-0200](../../../docs/adr/ADR-0200-dynamics-derived-rest-velocity.md) |
+| Rest distances and their units, the presentation ratio, derived rest velocity | [ADR-0415](../../../docs/adr/ADR-0415-motion-rests-within-half-a-device-pixel.md) |
 | Single-parent registry tree | [ADR-0191](../../../docs/adr/ADR-0191-single-parent-animation-registries.md) |
 | Directional phase names | [ADR-0193](../../../docs/adr/ADR-0193-directional-phase-names.md) |
 | Typed admission errors, not serialized | [ADR-0198](../../../docs/adr/ADR-0198-typed-animation-admission-errors.md), [ADR-0381](../../../docs/adr/ADR-0381-animation-errors-are-not-serialized.md) |

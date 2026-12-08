@@ -236,7 +236,7 @@ impl RunTag {
 
     /// Whether the run, as the leaf and the participants shared it, reached
     /// `edge` from where the leaf stands: within half a device pixel, the
-    /// slop a ballistic run rests within (ADR-0155), however long the list.
+    /// slop a ballistic run rests within (ADR-0415 §5), however long the list.
     fn reached(&self, pixels: f64, edge: f64, device_pixel_ratio: DevicePixelRatio) -> bool {
         (pixels + self.deflected.get() - edge).abs() <= rest_slop(device_pixel_ratio)
     }
