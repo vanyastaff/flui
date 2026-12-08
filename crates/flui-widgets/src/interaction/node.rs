@@ -1385,3 +1385,25 @@ mod cursor_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod control_tap_tests {
+    use super::ControlTap;
+
+    /// A tap's debug form names each press it has a slot for, so a node printed in a failing
+    /// test shows which recognizers it mounts.
+    #[test]
+    fn a_tap_prints_the_presses_it_has() {
+        let printed = |tap: ControlTap| format!("{tap:?}");
+        let none = printed(ControlTap::new());
+        assert!(none.starts_with("ControlTap {"), "{none}");
+        assert!(none.contains("double_tap: false"), "{none}");
+        assert!(none.contains("secondary_tap: false"), "{none}");
+        let double = printed(ControlTap::new().on_double_tap(|_| {}));
+        assert!(double.contains("double_tap: true"), "{double}");
+        assert!(double.contains("secondary_tap: false"), "{double}");
+        let secondary = printed(ControlTap::new().on_secondary_tap(|_| {}));
+        assert!(secondary.contains("secondary_tap: true"), "{secondary}");
+        assert!(secondary.contains("double_tap: false"), "{secondary}");
+    }
+}

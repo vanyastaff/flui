@@ -29,7 +29,8 @@ use flui_sdk::rendering::objects::FocusRingStyle;
 use flui_sdk::view::SignalWriteExt;
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::{
-    Center, Semantics, SizedBox, Text, WidgetState, WidgetStates, WidgetStatesController,
+    Center, GestureDetector, Semantics, SizedBox, Text, WidgetState, WidgetStates,
+    WidgetStatesController,
 };
 use flui_testing::scenario::gesture::{Gesture, Pointer, tap_at};
 use flui_testing::scenario::tree::nodes_below_window;
@@ -1172,20 +1173,7 @@ pub fn each_press_of_a_well_reaches_its_own_handler() {
     type Act = fn(&mut Tester);
     let cases: [(&str, Act, &[&str]); 4] = [
         ("tap", |t| t.tap(&find::text("Well")), &["tap"]),
-        (
-            "double tap",
-            |t| {
-                let finger = HeldPointer::touch();
-                let at = LogicalPoint::new(30.0, 20.0);
-                finger.press(t, at);
-                finger.release(t);
-                // Past the double-tap minimum between the taps (40 ms in Flutter 3.50.1).
-                t.pump_for(Duration::from_millis(50));
-                finger.press(t, at);
-                finger.release(t);
-            },
-            &["double"],
-        ),
+        ("double tap", double_tap, &["double"]),
         (
             "long press",
             |t| t.long_press(&find::text("Well")),
@@ -1219,23 +1207,69 @@ pub fn each_press_of_a_well_reaches_its_own_handler() {
 /// A well whose only handler is a press other than the tap is enabled and answers that press:
 /// Flutter's `isWidgetEnabled` counts every press callback, not only `onTap`.
 pub fn a_well_with_only_another_press_is_enabled() {
-    let log: TapLog = Rc::default();
-    let states = WidgetStatesController::default();
-    let long = log.clone();
-    let mut t = Tester::mount_in(
-        InkWell::new()
+    type Mount = fn(InkWell, TapLog) -> InkWell;
+    let cases: [(&str, Mount, fn(&mut Tester)); 3] = [
+        (
+            "double tap",
+            |well, log| well.on_double_tap(move |_| log.borrow_mut().push("double tap")),
+            double_tap,
+        ),
+        (
+            "long press",
+            |well, log| well.on_long_press(move |_| log.borrow_mut().push("long press")),
+            |t| t.long_press(&find::text("Well")),
+        ),
+        (
+            "secondary tap",
+            |well, log| well.on_secondary_tap(move |_| log.borrow_mut().push("secondary tap")),
+            |t| t.secondary_tap(&find::text("Well")),
+        ),
+    ];
+    for (name, mount, act) in cases {
+        let log: TapLog = Rc::default();
+        let states = WidgetStatesController::default();
+        let well = InkWell::new()
             .child(labelled(60.0, 40.0))
-            .states_controller(states.clone())
-            .on_long_press(move |_| long.borrow_mut().push("long")),
+            .states_controller(states.clone());
+        let mut t = Tester::mount_in(mount(well, log.clone()), window(60, 40));
+        assert!(
+            !states.value().contains_state(WidgetState::Disabled),
+            "a {name} handler enables the well"
+        );
+        act(&mut t);
+        t.pump_for(Duration::from_millis(400));
+        assert_eq!(log.borrow().as_slice(), [name]);
+        t.finish();
+    }
+}
+
+/// A secondary tap on a well without a handler for it reaches the detector around the well:
+/// the well's press group takes only the buttons it has a handler for, as Flutter's
+/// `InkWell` does.
+pub fn a_secondary_tap_the_well_does_not_take_reaches_the_detector_around_it() {
+    let log: TapLog = Rc::default();
+    let outer = log.clone();
+    let mut t = Tester::mount_in(
+        GestureDetector::new()
+            .on_secondary_tap(move |_| outer.borrow_mut().push("outer"))
+            .child(InkWell::new().child(labelled(60.0, 40.0)).on_tap(|_| {})),
         window(60, 40),
     );
-    assert!(
-        !states.value().contains_state(WidgetState::Disabled),
-        "a long press handler enables the well"
-    );
-    t.long_press(&find::text("Well"));
-    assert_eq!(log.borrow().as_slice(), ["long"]);
+    t.secondary_tap(&find::text("Well"));
+    assert_eq!(log.borrow().as_slice(), ["outer"]);
     t.finish();
+}
+
+/// Two taps on the well's centre, past the double-tap minimum between them (40 ms in Flutter
+/// 3.50.1).
+fn double_tap(t: &mut Tester) {
+    let finger = HeldPointer::touch();
+    let at = LogicalPoint::new(30.0, 20.0);
+    finger.press(t, at);
+    finger.release(t);
+    t.pump_for(Duration::from_millis(50));
+    finger.press(t, at);
+    finger.release(t);
 }
 
 /// A rebuild that adds a press the well did not take gives it the recognizer for it, and one

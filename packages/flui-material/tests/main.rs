@@ -275,6 +275,10 @@ fn action_component_contracts() {
             ink_well::a_well_with_only_another_press_is_enabled,
         ),
         (
+            "ink_well::a secondary tap the well does not take reaches the detector around it",
+            ink_well::a_secondary_tap_the_well_does_not_take_reaches_the_detector_around_it,
+        ),
+        (
             "ink_well::a rebuild changes the presses a well answers",
             ink_well::a_rebuild_changes_the_presses_a_well_answers,
         ),
