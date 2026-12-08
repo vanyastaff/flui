@@ -1168,56 +1168,6 @@
         }
       ]
     },
-    "CaptureMeta": {
-      "properties": {
-        "blob": {
-          "$ref": "#/$defs/BlobRef"
-        },
-        "frame": {
-          "format": "uint64",
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
-          ]
-        },
-        "height": {
-          "format": "uint32",
-          "minimum": 0,
-          "type": "integer"
-        },
-        "region": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/LogicalRect"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "scale": {
-          "format": "double",
-          "type": "number"
-        },
-        "source": {
-          "$ref": "#/$defs/CaptureSource"
-        },
-        "width": {
-          "format": "uint32",
-          "minimum": 0,
-          "type": "integer"
-        }
-      },
-      "required": [
-        "source",
-        "width",
-        "height",
-        "scale",
-        "blob"
-      ],
-      "type": "object"
-    },
     "CaptureSource": {
       "oneOf": [
         {
@@ -9855,6 +9805,56 @@
       ],
       "type": "object"
     },
+    "Screenshot": {
+      "properties": {
+        "blob": {
+          "$ref": "#/$defs/BlobRef"
+        },
+        "frame": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "height": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "region": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LogicalRect"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "scale": {
+          "format": "double",
+          "type": "number"
+        },
+        "source": {
+          "$ref": "#/$defs/CaptureSource"
+        },
+        "width": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "source",
+        "width",
+        "height",
+        "scale",
+        "blob"
+      ],
+      "type": "object"
+    },
     "ScreenshotParams": {
       "properties": {
         "region": {
@@ -14767,7 +14767,7 @@
     "window.rendered_screenshot": {
       "effect": "read_only",
       "output": {
-        "$ref": "#/$defs/CaptureMeta"
+        "$ref": "#/$defs/Screenshot"
       },
       "params": {
         "$ref": "#/$defs/ScreenshotParams"
@@ -14778,7 +14778,7 @@
     "window.screenshot": {
       "effect": "read_only",
       "output": {
-        "$ref": "#/$defs/CaptureMeta"
+        "$ref": "#/$defs/Screenshot"
       },
       "params": {
         "$ref": "#/$defs/ScreenshotParams"

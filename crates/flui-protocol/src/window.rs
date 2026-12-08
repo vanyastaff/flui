@@ -82,13 +82,7 @@ impl BlobRef {
 /// What a screenshot answers; the pixels are the blob.
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-// The schema keeps the definition name it published as `CaptureMeta`: renaming a definition is a
-// break, and the bytes on the wire are the same.
-#[cfg_attr(
-    feature = "schemars",
-    derive(schemars::JsonSchema),
-    schemars(rename = "CaptureMeta")
-)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[non_exhaustive]
 pub struct Screenshot {
     /// Where the pixels came from: `rendered` whenever they were not the presented texture.
