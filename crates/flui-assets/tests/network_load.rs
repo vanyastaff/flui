@@ -815,46 +815,61 @@ fn a_panicking_waker_keeps_its_outcome() {
 }
 
 /// The lead's lanes shut down while it waits for a slot: the lead answers
-/// `LanesRefused`, and a subscriber on other lanes takes the load over.
+/// `LanesRefused`, and a subscriber on other lanes takes the load over. A
+/// lead that left before the refusal took its waiter with it and is told
+/// nothing, and the subscriber still takes the load over.
+///
+/// Red-check: expect the lead's waiter to still be there when its lanes
+/// refuse (the refusal of a lead that left panics).
 fn shutting_down_refuses_the_lead() {
-    let http = ScriptedHttp::new();
-    let busy = QueuedLanes::new();
-    let (registry, mut loads) = held_loads(&http, &busy, LOAD_SLOTS);
-    let retiring = QueuedLanes::new();
-    let other = QueuedLanes::new();
-    http.respond(URL, ScriptedResponse::ok(PNG.to_vec()));
-    let mut lead = registry.load(
-        &ImageSource::network(URL, &http.handle()),
-        &ImageRequest::full(),
-        &retiring.services(),
-    );
-    let mut joined = registry.load(
-        &ImageSource::network(URL, &http.handle()),
-        &ImageRequest::full(),
-        &other.services(),
-    );
-    assert!(poll_once(&mut lead).is_pending());
-    assert!(poll_once(&mut joined).is_pending());
-    retiring.shut_down();
+    for lead_leaves in [false, true] {
+        let http = ScriptedHttp::new();
+        let busy = QueuedLanes::new();
+        let (registry, mut loads) = held_loads(&http, &busy, LOAD_SLOTS);
+        let retiring = QueuedLanes::new();
+        let other = QueuedLanes::new();
+        http.respond(URL, ScriptedResponse::ok(PNG.to_vec()));
+        let mut lead = registry.load(
+            &ImageSource::network(URL, &http.handle()),
+            &ImageRequest::full(),
+            &retiring.services(),
+        );
+        let mut joined = registry.load(
+            &ImageSource::network(URL, &http.handle()),
+            &ImageRequest::full(),
+            &other.services(),
+        );
+        assert!(poll_once(&mut lead).is_pending());
+        assert!(poll_once(&mut joined).is_pending());
+        let lead = if lead_leaves {
+            drop(lead);
+            None
+        } else {
+            Some(lead)
+        };
+        retiring.shut_down();
 
-    http.release(&nth_url(0));
-    busy.run_until_idle();
-    assert!(poll_once(&mut loads[0]).is_ready());
-    assert!(
-        matches!(
-            poll_once(&mut lead),
-            std::task::Poll::Ready(Err(error))
-                if matches!(error.kind(), ImageLoadErrorKind::LanesRefused(SpawnError::ShuttingDown))
-        ),
-        "the lead's lanes refused it"
-    );
-    assert!(poll_once(&mut joined).is_pending());
-    other.run_until_idle();
-    let std::task::Poll::Ready(image) = poll_once(&mut joined) else {
-        panic!("the joined subscriber took the load over");
-    };
-    image.expect("the takeover decodes");
-    assert_eq!(http.requests_to(URL), 1);
+        http.release(&nth_url(0));
+        busy.run_until_idle();
+        assert!(poll_once(&mut loads[0]).is_ready());
+        if let Some(mut lead) = lead {
+            assert!(
+                matches!(
+                    poll_once(&mut lead),
+                    std::task::Poll::Ready(Err(error))
+                        if matches!(error.kind(), ImageLoadErrorKind::LanesRefused(SpawnError::ShuttingDown))
+                ),
+                "the lead's lanes refused it"
+            );
+        }
+        assert!(poll_once(&mut joined).is_pending());
+        other.run_until_idle();
+        let std::task::Poll::Ready(image) = poll_once(&mut joined) else {
+            panic!("the joined subscriber took the load over, the lead left: {lead_leaves}");
+        };
+        image.expect("the takeover decodes");
+        assert_eq!(http.requests_to(URL), 1);
+    }
 }
 
 /// Loads queued for slots on lanes that shut down are refused one after
