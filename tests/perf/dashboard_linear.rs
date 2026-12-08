@@ -437,6 +437,10 @@ fn perf_dashboard_messages_resize_with_1000_messages() {
     messages_resize("dashboard_messages_resize_1000", 1_000);
 }
 
+/// Its file holds no `instructions` line: CI's `perf-gates` job leaves this
+/// test out, since under callgrind it alone ran about eight minutes, past the
+/// budget for the job, and the 300 and 1 000 windows lie on one line with it
+/// (the job's comment in `.github/workflows/ci.yml`).
 #[test]
 fn perf_dashboard_messages_resize_with_3000_messages() {
     messages_resize("dashboard_messages_resize_3000", 3_000);

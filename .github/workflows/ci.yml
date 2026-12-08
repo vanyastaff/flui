@@ -1258,12 +1258,17 @@ jobs:
       # tree as the files' other lines describe. Each scenario writes the file
       # a bless of this run would write to FLUI_PERF_OUT before it compares,
       # so a miss needs no second run under callgrind: a second run doubled
-      # the job and took it past its limit.
+      # the job and took it past its limit. The dashboard's messages resized
+      # at 3 000 cards are left out, and their file holds no `instructions`:
+      # under callgrind that window alone ran 493 s of the step's 587 s
+      # (133.5 G instructions), and the windows at 300 and 1 000 lie on one
+      # line with it (13.90, 44.91 and 133.52 G, 0.0% off the line at 1 000).
       - name: cargo nextest run --release --test perf (instructions, under callgrind)
         id: instructions
         run: >-
           cargo nextest run --locked --release --no-fail-fast --workspace --exclude flui-native
           --features flui/material,flui/cupertino,flui/native,flui/serde --test perf
+          -E 'not test(=dashboard_linear::perf_dashboard_messages_resize_with_3000_messages)'
         env:
           FLUI_PERF_BASELINE: check
           FLUI_PERF_OUT: ${{ runner.temp }}/perf-records
@@ -1278,7 +1283,7 @@ jobs:
             record="$RECORDS/$(basename "$file")"
             if [ -f "$record" ]; then
               cp "$record" "$file"
-            else
+            elif grep -q '^instructions = ' "$file"; then
               echo "::warning::no scenario reached its baseline hold for $file in this run; the artifact keeps the file as it was"
             fi
           done

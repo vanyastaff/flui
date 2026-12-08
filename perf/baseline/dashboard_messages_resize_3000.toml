@@ -13,7 +13,6 @@ elements_rebuilt = 600
 elements_unmounted = 0
 frames_produced = 61
 hit_test_nodes_visited = 60723
-instructions = 133521297143
 layers_produced = 362880
 layers_reused = 0
 layout_passes = 61
