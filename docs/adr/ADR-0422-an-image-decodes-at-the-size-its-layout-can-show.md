@@ -93,7 +93,9 @@ Option 3, with downscale b in premultiplied alpha.
    registration asks for no frame, ADR-0367). Nothing is scheduled from layout (the
    `RebuildHandle` rule, ADR-0078). The check runs after the frame, computes the size needed, and
    starts a load only when that size grows past the step shown; a resize that stays within a
-   step does nothing. No `LayoutBuilder`: intrinsics and dry layout stay `RenderImage`'s.
+   step does nothing. A queue that refuses the registration (its UI runtime retired) defers the
+   whole source's load to the next build, never into layout. No `LayoutBuilder`: intrinsics and
+   dry layout stay `RenderImage`'s.
 2. **The request.** The check builds an `ImageRequest` from the cell's constraints in physical
    pixels at the device pixel ratio `build` read through `MediaQuery::device_pixel_ratio_of`
    (tracked, so a move to a screen of another ratio rebuilds and runs the check; the pipeline's
@@ -127,14 +129,19 @@ Option 3, with downscale b in premultiplied alpha.
 5. **The answer carries its ticket.** A load answers `DecodedImage { pixels, source_size }`, and
    the resolve transaction tags each request with the source generation it was made for. It
    publishes an answer of the current generation when nothing of that generation is shown yet, or
-   when the answer covers the pixels of that generation shown on both axes and exceeds them on one
-   (the cache keeps at least its entry's size, so a later answer of one source covers an earlier
-   one); an answer of an older generation is dropped, as now, so a `gapless_playback` image shows
-   the old source's pixels only until the new source's first answer, whatever its size. A failed
-   upgrade, or a provider that panics, keeps the pixels shown and records the step that failed:
-   the state asks for that step again only after the source changes or the `Image` remounts, so
-   an offline resize starts no fetch per frame. A first load in flight is kept while the size
-   needed stays within the step it asked for.
+   when the answer covers the pixels of that generation shown on both axes and exceeds them on one;
+   an answer of an older generation is dropped, as now, so a `gapless_playback` image shows
+   the old source's pixels only until the new source's first answer, whatever its size. An
+   upgrade asks for the per-axis maximum of the pixels shown and the size needed, so an answer
+   that keeps its request covers the pixels shown and shows, whether or not a cache keeps its
+   entry's size. A failed upgrade, a provider that panics in `cached`, `decode_job`,
+   `resolve_async` or its future, or an upgrade answered short of the size it asked for or not
+   shown, keeps the pixels shown and refuses that size: no size a refused one covers is asked
+   again until the source changes or the `Image` remounts, and a generation keeps at most four
+   refused sizes, folded into their per-axis maximum past that bound, so an offline resize starts
+   no fetch per frame. A first load in flight is kept whatever the layout asks meanwhile, since its
+   step is known only once its answer gives the source's size; that answer checks again, so a box
+   that grew past the step loads once more after it.
    `ImageCacheKey` stays the source alone.
 6. **The natural size is the source's.** `RenderImage` takes `source_size` apart from its pixels:
    its intrinsic size, `natural_size`, box and intrinsics read `source_size / scale`, and its
@@ -198,7 +205,8 @@ Option 3, with downscale b in premultiplied alpha.
   box past a step loads once and keeps showing the old pixels; shrinking loads nothing; a late
   smaller answer does not replace a larger one; a `gapless_playback` source change shows the new
   source's first answer; a failed upgrade is not retried per frame; a device pixel ratio change
-  upgrades.
+  upgrades; a `Fill` box grown wider and shorter loads once and shows both axes; failures at sizes
+  that do not cover each other are each asked once.
 
 ## Pros and cons of the options
 
