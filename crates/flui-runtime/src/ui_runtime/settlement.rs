@@ -391,7 +391,7 @@ impl UiRuntime {
         mut held: FirstPanic,
     ) -> VerdictTail {
         let PendingFrame {
-            epoch: _,
+            epoch,
             submitted_at: _,
             telemetry,
             shown,
