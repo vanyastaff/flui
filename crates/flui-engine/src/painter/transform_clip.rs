@@ -17,7 +17,7 @@ use super::FramePainter;
     )
 )]
 impl FramePainter {
-    fn validate_current_transform(&self) {
+    fn validate_current_transform(&mut self) {
         if let Err(error) = crate::record::clip_geometry::ValidatedAffine::try_new(
             glam::DMat4::from_cols_array(&self.state.current_transform_matrix().m),
         ) {
@@ -37,7 +37,7 @@ impl FramePainter {
             .map_err(crate::record::command_ir::RecordError::Geometry)
             .and_then(|shape| {
                 self.state
-                    .append_clip(shape, op, hard, &self.current_segment.budget)
+                    .append_clip(shape, op, hard, &mut self.current_segment.budget)
             });
         match result {
             Ok(()) => true,
@@ -210,7 +210,7 @@ impl FramePainter {
     /// layer: the scissor is the clip's device-space bounding box already
     /// intersected with every ancestor clip, and every draw inside the layer is
     /// subject to it, so nothing the offscreen holds can fall outside.
-    pub(crate) fn clip_bounds(&self) -> Rect<f64> {
+    pub(crate) fn clip_bounds(&mut self) -> Rect<f64> {
         self.state.current_scissor().map_or_else(
             || match self.filter_desired_output() {
                 Ok(bounds) => bounds,

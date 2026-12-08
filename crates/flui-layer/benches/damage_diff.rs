@@ -18,16 +18,16 @@ use criterion::{Criterion, criterion_group, criterion_main};
 use flui_foundation::RenderId;
 use flui_foundation::geometry::{Matrix4, Offset, Rect};
 use flui_layer::{
-    ContentToken, DamageMode, Layer, LayerDiffer, LayerNode, LayerTree, OffsetLayer, PictureLayer,
-    TransformLayer,
+    ContentToken, DamageMode, Layer, LayerDiffer, LayerNode, OffsetLayer, PictureLayer,
+    StampedTree, TransformLayer,
 };
 use flui_painting::{Canvas, paint::Paint, styling::Color};
 
 const BOUNDARIES: usize = 1_000;
 const SURFACE: (u32, u32) = (1920, 1080);
 
-fn scene(root: &ContentToken, tokens: &[ContentToken]) -> LayerTree {
-    let mut tree = LayerTree::new(
+fn scene(root: &ContentToken, tokens: &[ContentToken]) -> StampedTree {
+    let mut tree = StampedTree::new(
         LayerNode::new(Layer::from(TransformLayer::new(Matrix4::scaling(
             2.0, 2.0, 1.0,
         ))))

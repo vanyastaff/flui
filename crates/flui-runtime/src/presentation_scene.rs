@@ -316,13 +316,13 @@ impl PresentationScene {
         if slotted {
             return;
         }
-        let mut content = BoundaryContent::builder();
+        let mut content = writer.content_builder();
         for node in wanted {
             content.slot(node);
         }
         writer.push(SceneOp::Publish {
             node: root,
-            content: Arc::new(content.finish()),
+            content: content.finish_shared(),
         });
     }
 

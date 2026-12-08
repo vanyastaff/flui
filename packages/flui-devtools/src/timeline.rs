@@ -788,6 +788,26 @@ fn produced_event(frame: &crate::ProducedFrame) -> TimelineEvent {
     if let Some(gpu) = frame.gpu_time() {
         args["gpu_us"] = json!(saturating_micros(gpu));
     }
+    if let Some(raster) = frame.raster() {
+        args["nodes_entered"] = json!(raster.nodes_entered);
+        args["cull_tests"] = json!(raster.cull_tests);
+        args["chunks_recorded"] = json!(raster.chunks_recorded);
+        args["region_passes"] = json!(raster.region_passes);
+        args["recording_cache_hits"] = json!(raster.recording_cache_hits);
+        args["recording_cache_evictions"] = json!(raster.recording_cache_evictions);
+        args["recording_cache_bytes"] = json!(raster.recording_cache_bytes);
+        args["pipeline_builds"] = json!(raster.pipeline_builds);
+        args["glyph_atlas_occupancy_permille"] = json!(raster.glyph_atlas_occupancy_permille);
+        args["texture_atlas_occupancy_permille"] = json!(raster.texture_atlas_occupancy_permille);
+        args["inbox_wait_us"] = json!(raster.inbox_wait_us);
+        args["raster_cpu_us"] = json!(raster.raster_cpu_us);
+        args["render_passes"] = json!(raster.gpu.render_passes);
+        args["pipeline_binds"] = json!(raster.gpu.pipeline_binds);
+        args["bind_group_binds"] = json!(raster.gpu.bind_group_binds);
+        args["draws"] = json!(raster.gpu.draws);
+        args["texture_copies"] = json!(raster.gpu.texture_copies);
+        args["clip_masks"] = json!(raster.gpu.clip_masks);
+    }
     TimelineEvent {
         name: format!(
             "Frame {} [{} {}]",

@@ -4,9 +4,15 @@
 /// What one frame did, phase by phase: what [`Frame::report`](crate::frame::Frame::report)
 /// reads for a scenario tester's frames of the UI runtime.
 ///
-/// Counts, not timings: every figure is a deterministic function of the tree
-/// and the change applied, which is what lets a perf scenario compare them
-/// exactly against a checked-in baseline.
+/// The `build`, `pipeline`, `probes` and `scene` sections are counts, each a
+/// deterministic function of the tree and the change applied: they are what
+/// [`counters`](Self::counters) lists and a perf scenario compares exactly
+/// against a checked-in baseline. `raster` holds counts too, but it is present
+/// only for a frame a raster backend settled, and its `inbox_wait_us` and
+/// `raster_cpu_us` are timings, as `gpu_time` is: no baseline holds them, and
+/// `counters` lists none of them. The derived `PartialEq` compares every
+/// field, timings included, so two reports of a GPU run are compared through
+/// `counters` or a section, not as wholes.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct FrameReport {
@@ -21,6 +27,11 @@ pub struct FrameReport {
     /// The retained scene's work: what the frame's patch changed and what
     /// applying it cost (ADR-0304 §4, §8).
     pub scene: SceneReport,
+    /// Raster counters and queue timings settled with the frame, when a GPU
+    /// raster backend ran it.
+    pub raster: Option<flui_foundation::RasterCounters>,
+    /// How long the frame ran on the GPU, once read back (ADR-0388).
+    pub gpu_time: Option<std::time::Duration>,
 }
 
 impl FrameReport {
@@ -65,6 +76,13 @@ impl FrameReport {
         by_reason.clear();
         *self = Self::default();
         self.build.by_reason = by_reason;
+    }
+
+    /// Copies the raster counters and GPU duration from `snapshot` onto this
+    /// report without allocating.
+    pub fn record_snapshot(&mut self, snapshot: &flui_scheduler::FrameSnapshot) {
+        self.raster = snapshot.raster;
+        self.gpu_time = snapshot.gpu_time;
     }
 }
 
@@ -180,6 +198,13 @@ impl std::ops::AddAssign<&FrameReport> for FrameReport {
         self.pipeline += rhs.pipeline;
         self.probes += rhs.probes;
         self.scene += rhs.scene;
+        if let Some(raster) = rhs.raster {
+            *self.raster.get_or_insert_with(Default::default) += raster;
+        }
+        if let Some(gpu_time) = rhs.gpu_time {
+            let total = self.gpu_time.get_or_insert(std::time::Duration::ZERO);
+            *total = total.saturating_add(gpu_time);
+        }
     }
 }
 
@@ -458,5 +483,91 @@ mod tests {
             );
         }
         assert_eq!(FrameReport::section_of("allocations"), None);
+    }
+
+    #[test]
+    fn sum_and_clear_preserve_raster_counters_and_gpu_time_semantics() {
+        use std::time::Duration;
+
+        use flui_foundation::{GpuWork, RasterCounters};
+
+        // Every field non-zero and distinct, so a sum that drops or swaps one
+        // shows in it.
+        let raster = |base: u64| {
+            let mut counters = RasterCounters::default();
+            counters.nodes_entered = base + 1;
+            counters.cull_tests = base + 2;
+            counters.chunks_recorded = base + 3;
+            counters.region_passes = base + 4;
+            counters.recording_cache_hits = base + 5;
+            counters.recording_cache_evictions = base + 6;
+            counters.recording_cache_bytes = base + 7;
+            counters.pipeline_builds = u32::try_from(base + 8).expect("a small test count");
+            counters.glyph_atlas_occupancy_permille =
+                u16::try_from(base + 9).expect("a small test count");
+            counters.texture_atlas_occupancy_permille =
+                u16::try_from(base + 10).expect("a small test count");
+            counters.inbox_wait_us = base + 11;
+            counters.raster_cpu_us = base + 12;
+            counters.gpu = GpuWork::default()
+                .render_passes(base + 13)
+                .pipeline_binds(base + 14)
+                .bind_group_binds(base + 15)
+                .draws(base + 16)
+                .texture_copies(base + 17)
+                .clip_masks(base + 18);
+            counters
+        };
+
+        // A report with no raster section takes the first one summed in.
+        let mut first = FrameReport::reserved();
+        let with_raster = FrameReport {
+            raster: Some(raster(100)),
+            gpu_time: Some(Duration::from_micros(250)),
+            ..FrameReport::default()
+        };
+        first += &with_raster;
+        assert_eq!(first.raster, Some(raster(100)));
+        assert_eq!(first.gpu_time, Some(Duration::from_micros(250)));
+
+        // One without leaves the sum as it is.
+        first += &FrameReport::default();
+        assert_eq!(first.raster, Some(raster(100)));
+        assert_eq!(first.gpu_time, Some(Duration::from_micros(250)));
+
+        let second = FrameReport {
+            raster: Some(raster(0)),
+            gpu_time: Some(Duration::from_micros(175)),
+            ..FrameReport::default()
+        };
+        first += &second;
+        let mut expected = RasterCounters::default();
+        expected.nodes_entered = 101 + 1;
+        expected.cull_tests = 102 + 2;
+        expected.chunks_recorded = 103 + 3;
+        expected.region_passes = 104 + 4;
+        expected.recording_cache_hits = 105 + 5;
+        expected.recording_cache_evictions = 106 + 6;
+        expected.recording_cache_bytes = 107;
+        expected.pipeline_builds = 108 + 8;
+        expected.glyph_atlas_occupancy_permille = 109;
+        expected.texture_atlas_occupancy_permille = 110;
+        expected.inbox_wait_us = 111 + 11;
+        expected.raster_cpu_us = 112 + 12;
+        expected.gpu = GpuWork::default()
+            .render_passes(113 + 13)
+            .pipeline_binds(114 + 14)
+            .bind_group_binds(115 + 15)
+            .draws(116 + 16)
+            .texture_copies(117 + 17)
+            .clip_masks(118 + 18);
+        assert_eq!(first.raster, Some(expected));
+        assert_eq!(first.gpu_time, Some(Duration::from_micros(425)));
+
+        let cap = first.build.by_reason.capacity();
+        first.clear();
+        assert_eq!(first.raster, None);
+        assert_eq!(first.gpu_time, None);
+        assert_eq!(first.build.by_reason.capacity(), cap);
     }
 }

@@ -17,8 +17,8 @@ use crate::{
 };
 
 use super::{
-    DEPTH_FORMAT, IsolatedSurface, SHADOW_MAP_SIZE, load_material_image,
-    resources::{AttachmentKey, Scene3dResources},
+    DEPTH_FORMAT, IsolatedSurface, SHADOW_MAP_SIZE, SpatialViewport, load_material_image,
+    resources::{AttachmentKey, MaterialViews, Scene3dResources},
     uniforms::{Instance3dUniforms, Scene3dUniforms, ShadowUniforms},
 };
 
@@ -27,12 +27,13 @@ impl GpuReplay {
         &mut self,
         scene: &Scene3d,
         live_surfaces: &mut [Option<IsolatedSurface>],
-        instance_surfaces: &[Option<usize>],
-        vp_px: (u32, u32),
-        logical_size: (f64, f64),
+        instance_surfaces: &[Option<u16>],
+        viewport: SpatialViewport,
+        mut segment_pool: Option<&mut crate::record::batches::SegmentPool>,
         ctx: &mut crate::replay::ReplayContext<'_>,
     ) -> Result<PooledTexture> {
-        let (vp_w, vp_h) = vp_px;
+        let (vp_w, vp_h) = viewport.px;
+        let logical_size = viewport.logical;
         let clear = scene.clear_color().to_rgba_f32_array();
         let clear_wgpu = wgpu::Color {
             r: f64::from(clear[0] * clear[3]),
@@ -42,11 +43,21 @@ impl GpuReplay {
         };
 
         // Step 1: Rasterize deduplicated live 2D `DisplayList` material textures.
-        let mut live_textures: Vec<Option<PooledTexture>> = Vec::with_capacity(live_surfaces.len());
+        let mut live_textures = std::mem::take(&mut ctx.resources.scene3d_mut().live_textures);
+        live_textures.clear();
         for slot in live_surfaces.iter_mut() {
             if let Some(sub) = slot.take() {
-                let tex = self.rasterize_isolated_surface(sub, ctx)?;
-                live_textures.push(Some(tex));
+                match self.rasterize_isolated_surface(sub, segment_pool.as_deref_mut(), ctx) {
+                    Ok(tex) => live_textures.push(Some(tex)),
+                    Err(err) => {
+                        let pool = ctx.resources.layer_texture_pool_mut();
+                        for held in live_textures.drain(..).flatten() {
+                            pool.release(held);
+                        }
+                        ctx.resources.scene3d_mut().live_textures = live_textures;
+                        return Err(err);
+                    }
+                }
             } else {
                 live_textures.push(None);
             }
@@ -68,6 +79,11 @@ impl GpuReplay {
         let encoder: &mut crate::frame::encoder::FrameEncoder = encoder;
 
         let Some(pipes_3d) = pipelines.ensure_scene3d(device) else {
+            let pool = resources.layer_texture_pool_mut();
+            for held in live_textures.drain(..).flatten() {
+                pool.release(held);
+            }
+            resources.scene3d_mut().live_textures = live_textures;
             let fallback_out =
                 resources
                     .layer_texture_pool_mut()
@@ -185,13 +201,8 @@ impl GpuReplay {
         };
 
         // Step 3: Ensure all mesh buffers, material textures, and mipmaps are resident.
-        struct MaterialViews {
-            base: Option<wgpu::TextureView>,
-            is_live_premul: bool,
-            metallic_roughness: Option<wgpu::TextureView>,
-            normal: Option<wgpu::TextureView>,
-        }
-        let mut mat_views: Vec<MaterialViews> = Vec::with_capacity(scene.instances().len());
+        let mut mat_views = std::mem::take(&mut resources.scene3d_mut().mat_views);
+        mat_views.clear();
         for (idx, inst) in scene.instances().iter().enumerate() {
             let (base_view, is_live_premul) = match &inst.material.base_color_texture {
                 Some(SurfaceContent::Image(img)) => (load_material_image(resources, img), false),
@@ -199,7 +210,7 @@ impl GpuReplay {
                     instance_surfaces
                         .get(idx)
                         .and_then(|&slot| slot)
-                        .and_then(|s_idx| live_textures.get(s_idx))
+                        .and_then(|s_idx| live_textures.get(usize::from(s_idx)))
                         .and_then(Option::as_ref)
                         .map(|t| t.view().clone()),
                     true,
@@ -591,11 +602,20 @@ impl GpuReplay {
         shadow_bgs.clear();
         opaque_draws.clear();
         blend_draws.clear();
+        mat_views.clear();
+        {
+            let pool = resources.layer_texture_pool_mut();
+            for held in live_textures.drain(..).flatten() {
+                pool.release(held);
+            }
+        }
         {
             let s3d = resources.scene3d_mut();
             s3d.shadow_bgs = shadow_bgs;
             s3d.opaque_draws = opaque_draws;
             s3d.blend_draws = blend_draws;
+            s3d.mat_views = mat_views;
+            s3d.live_textures = live_textures;
         }
         Ok(resolved)
     }
