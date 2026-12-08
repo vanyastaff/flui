@@ -49,15 +49,57 @@ fn headers(indices: impl IntoIterator<Item = usize>) -> StickyRows {
     StickyRows::try_new(indices).expect("the test's headers rise")
 }
 
-/// A lazy list of `count` rows `ROW` high whose sections start at `rows`.
-fn sections(count: usize, rows: StickyRows, pressed: &Pressed) -> ListView {
+/// Which lazy list a test mounts.
+#[derive(Clone, Copy, Debug)]
+enum Lazy {
+    /// `ListView::builder`, over `RenderSliverList`.
+    Measured,
+    /// `ListView::varied_extent`, over `RenderSliverVariedExtentList`.
+    Authored,
+}
+
+const LISTS: [Lazy; 2] = [Lazy::Measured, Lazy::Authored];
+
+/// Every row `ROW` high, whatever the window.
+#[derive(Debug)]
+struct Uniform;
+
+impl ItemExtentDelegate for Uniform {
+    fn extent(&self, _index: usize, _dimensions: &ItemExtentDimensions) -> f64 {
+        ROW
+    }
+
+    fn should_relayout(&self, _old: &dyn ItemExtentDelegate) -> bool {
+        false
+    }
+}
+
+/// A `kind` list of `count` rows `ROW` high built by `build`, unsticky.
+fn lazy(
+    kind: Lazy,
+    count: usize,
+    build: impl Fn(usize) -> Option<BoxedView> + 'static,
+) -> ListView {
+    match kind {
+        Lazy::Measured => ListView::builder(count, ROW, build),
+        Lazy::Authored => ListView::varied_extent(count, Uniform, build),
+    }
+}
+
+/// A `kind` list of `count` buttons `ROW` high whose sections start at `rows`.
+fn sections_of(kind: Lazy, count: usize, rows: StickyRows, pressed: &Pressed) -> ListView {
     let rows = Rc::new(rows);
     let names = Rc::clone(&rows);
     let pressed = Rc::clone(pressed);
-    ListView::builder(count, ROW, move |index| {
+    lazy(kind, count, move |index| {
         Some(button(name(index, &names), &pressed))
     })
     .sticky_rows(rows)
+}
+
+/// A measured list of `count` buttons `ROW` high whose sections start at `rows`.
+fn sections(count: usize, rows: StickyRows, pressed: &Pressed) -> ListView {
+    sections_of(Lazy::Measured, count, rows, pressed)
 }
 
 /// Whether the semantics tree has a button `label`.
@@ -65,33 +107,93 @@ fn announces(t: &mut Tester, label: &str) -> bool {
     !t.find_all(&find::button(label).all()).is_empty()
 }
 
-/// A section of a thousand rows scrolled to its end: its header, 19,800 px above the band, is
-/// built, painted at the leading edge and takes the press over the row it covers.
+/// A section of a thousand rows scrolled to its end, on each list: its header, 19,800 px above
+/// the band and kept by the list's element as its kept index, is built, painted at the leading
+/// edge and takes the press over the row it covers.
 #[test]
 fn a_sticky_header_far_above_the_band_stays_built_and_painted() {
-    let pressed = Pressed::default();
-    let controller = ScrollController::new();
-    let mut t = show(sections(1_100, headers([0, 1_000]), &pressed).controller(controller.clone()));
-    controller
-        .jump_to(990.0 * ROW)
-        .expect("no build is running");
-    t.pump();
-    assert!(!announces(&mut t, "Row 1"), "the band is the window");
-    assert_eq!(t.rect(&find::button("Header 0")).y, 0.0);
-    assert_eq!(t.rect(&find::button("Row 999")).y, 180.0);
-    let painted = t
-        .frame()
-        .draw_commands(&find::button("Header 0"))
-        .expect("the header is built");
-    assert!(!painted.is_empty(), "the stuck header is painted");
+    for kind in LISTS {
+        let pressed = Pressed::default();
+        let controller = ScrollController::new();
+        let mut t = show(
+            sections_of(kind, 1_100, headers([0, 1_000]), &pressed).controller(controller.clone()),
+        );
+        controller
+            .jump_to(990.0 * ROW)
+            .expect("no build is running");
+        t.pump();
+        assert!(
+            !announces(&mut t, "Row 1"),
+            "{kind:?}: the band is the window"
+        );
+        assert_eq!(t.rect(&find::button("Header 0")).y, 0.0, "{kind:?}");
+        assert_eq!(t.rect(&find::button("Row 999")).y, 180.0, "{kind:?}");
+        let painted = t
+            .frame()
+            .draw_commands(&find::button("Header 0"))
+            .expect("the header is built");
+        assert!(!painted.is_empty(), "{kind:?}: the stuck header is painted");
 
-    t.tap(&find::button("Header 0"));
-    assert!(
-        t.try_tap(&find::button("Row 990")).is_err(),
-        "the row under the header takes no hit"
-    );
-    assert_eq!(*pressed.borrow(), ["Header 0"]);
-    t.finish();
+        t.tap(&find::button("Header 0"));
+        assert!(
+            t.try_tap(&find::button("Row 990")).is_err(),
+            "{kind:?}: the row under the header takes no hit"
+        );
+        assert_eq!(*pressed.borrow(), ["Header 0"], "{kind:?}");
+        t.finish();
+    }
+}
+
+/// Each list rebuilt with other sticky rows sticks the new header: deep in the first section,
+/// rows that start a section at row 400 stick header 400 in place of header 0, which is
+/// released, and rows taken away stick none.
+#[test]
+fn changing_the_sticky_rows_sticks_the_new_header() {
+    for kind in LISTS {
+        let pressed = Pressed::default();
+        let controller = ScrollController::new();
+        let list = |rows: StickyRows| {
+            sections_of(kind, 1_100, rows, &pressed).controller(controller.clone())
+        };
+        let mut t = show(list(headers([0, 1_000])));
+        controller
+            .jump_to(500.0 * ROW)
+            .expect("no build is running");
+        t.pump();
+        assert_eq!(t.rect(&find::button("Header 0")).y, 0.0, "{kind:?}");
+
+        t.replace_root(
+            Constrain::tight(Size::new(200.0, 200.0)).child(list(headers([0, 400, 1_000]))),
+        );
+        t.pump();
+        assert_eq!(
+            t.rect(&find::button("Header 400")).y,
+            0.0,
+            "{kind:?}: the new header sticks"
+        );
+        assert!(
+            !announces(&mut t, "Header 0"),
+            "{kind:?}: the old header is released"
+        );
+
+        let names = headers([0, 400, 1_000]);
+        let pressed_rows = Rc::clone(&pressed);
+        t.replace_root(
+            Constrain::tight(Size::new(200.0, 200.0)).child(
+                lazy(kind, 1_100, move |index| {
+                    Some(button(name(index, &names), &pressed_rows))
+                })
+                .controller(controller.clone()),
+            ),
+        );
+        t.pump();
+        assert!(
+            !announces(&mut t, "Header 400"),
+            "{kind:?}: without sticky rows the header has left with its row"
+        );
+        assert_eq!(t.rect(&find::button("Row 500")).y, 0.0, "{kind:?}");
+        t.finish();
+    }
 }
 
 /// A section header that logs its mount and its retirement.
@@ -260,6 +362,138 @@ fn a_stuck_header_outside_the_band_rebuilds_when_its_data_changes() {
     t.pump();
     assert!(!announces(&mut t, "Header 0"), "the old name is gone");
     assert_eq!(t.rect(&find::button("Renamed")).y, 0.0);
+    t.finish();
+}
+
+/// A keyless list whose stuck header, outside the band, is rebuilt as a view of another type
+/// shows the new header in the frame of the rebuild, and the builder is asked for it once: the
+/// reconcile mounts the kept index's new view in the pass that built it.
+#[test]
+fn a_stuck_header_whose_view_type_changes_is_replaced_in_one_pass() {
+    let pressed = Pressed::default();
+    let controller = ScrollController::new();
+    let header_builds = Rc::new(std::cell::Cell::new(0_usize));
+    let list = |replaced: bool| {
+        let rows = Rc::new(headers([0, 1_000]));
+        let names = Rc::clone(&rows);
+        let pressed = Rc::clone(&pressed);
+        let header_builds = Rc::clone(&header_builds);
+        ListView::builder(1_100, ROW, move |index| {
+            if index != 0 {
+                return Some(button(name(index, &names), &pressed));
+            }
+            header_builds.set(header_builds.get() + 1);
+            Some(if replaced {
+                Padding::all(0.0)
+                    .child(button("New header".to_owned(), &pressed))
+                    .boxed()
+            } else {
+                button("Header 0".to_owned(), &pressed)
+            })
+        })
+        .repaint_boundaries(false)
+        .sticky_rows(rows)
+        .controller(controller.clone())
+    };
+    let mut t = show(list(false));
+    controller
+        .jump_to(500.0 * ROW)
+        .expect("no build is running");
+    t.pump();
+    assert_eq!(t.rect(&find::button("Header 0")).y, 0.0);
+
+    header_builds.set(0);
+    t.replace_root(Constrain::tight(Size::new(200.0, 200.0)).child(list(true)));
+    assert_eq!(
+        header_builds.get(),
+        1,
+        "the builder is asked once for the replaced header"
+    );
+    assert!(!announces(&mut t, "Header 0"), "the old header is gone");
+    assert_eq!(t.rect(&find::button("New header")).y, 0.0);
+    t.finish();
+}
+
+/// A keyed row that takes a keep-alive hold in `did_update_view` when its view asks it to.
+#[derive(Clone, StatefulView)]
+struct HoldingRow {
+    hold: bool,
+    #[view(key)]
+    key: flui_foundation::ValueKey<u32>,
+    disposed: Rc<std::cell::Cell<bool>>,
+}
+
+struct HoldingRowState {
+    handle: Option<flui_view::KeepAliveHandle>,
+    lease: Option<flui_view::KeepAliveLease>,
+    disposed: Rc<std::cell::Cell<bool>>,
+}
+
+impl StatefulView for HoldingRow {
+    type State = HoldingRowState;
+    fn create_state(&self, _ctx: &dyn LifecycleContext) -> HoldingRowState {
+        HoldingRowState {
+            handle: None,
+            lease: None,
+            disposed: Rc::clone(&self.disposed),
+        }
+    }
+}
+
+impl ViewState<HoldingRow> for HoldingRowState {
+    fn init_state(&mut self, ctx: &dyn LifecycleContext) {
+        self.handle = Some(ctx.keep_alive_handle());
+    }
+    fn did_update_view(&mut self, _old: &HoldingRow, view: &HoldingRow) {
+        if view.hold && self.lease.is_none() {
+            self.lease = self.handle.as_ref().map(flui_view::KeepAliveHandle::hold);
+        }
+    }
+    fn build(&self, _view: &HoldingRow, _ctx: &dyn BuildContext) -> impl IntoView {
+        SizedBox::new(200.0, ROW).child(Text::new("Holding"))
+    }
+    fn dispose(&mut self) {
+        self.disposed.set(true);
+    }
+}
+
+/// A keyed row that takes a keep-alive hold in the update of the frame whose band leaves it is
+/// kept: the band eviction resolves the holds after the reconcile that ran the update.
+#[test]
+fn a_hold_taken_in_an_update_keeps_a_row_the_band_leaves() {
+    let disposed = Rc::new(std::cell::Cell::new(false));
+    let controller = ScrollController::new();
+    let list = |hold: bool| {
+        let disposed = Rc::clone(&disposed);
+        ListView::builder(1_000, ROW, move |index| {
+            Some(if index == 0 {
+                HoldingRow {
+                    hold,
+                    key: flui_foundation::ValueKey::new(0),
+                    disposed: Rc::clone(&disposed),
+                }
+                .boxed()
+            } else {
+                SizedBox::new(200.0, ROW)
+                    .child(Text::new(format!("Row {index}")))
+                    .boxed()
+            })
+        })
+        .repaint_boundaries(false)
+        .controller(controller.clone())
+    };
+    let mut t = show(list(false));
+    assert!(!t.find_all(&find::text("Holding").all()).is_empty());
+
+    controller
+        .jump_to(500.0 * ROW)
+        .expect("no build is running");
+    t.replace_root(Constrain::tight(Size::new(200.0, 200.0)).child(list(true)));
+    t.pump();
+    assert!(
+        !disposed.get(),
+        "the row that took a hold in its update is kept"
+    );
     t.finish();
 }
 
@@ -452,20 +686,23 @@ fn a_sticky_header_is_read_before_its_sections_rows() {
     );
     t.finish();
 }
-/// Ten thousand sections of three rows. A jump to the middle asks the builder only for rows near
-/// the window, and leaves as many elements built as the same list without sticky rows mounted
-/// at that offset: the rows the jump left are released and no other header is kept.
+/// Ten thousand sections of forty rows, each longer than the window and its cache. A jump to
+/// the middle of section 5,000 asks the builder only for rows near the window and its header,
+/// 400 px above it and outside the band, so the list's element keeps it as its kept index; the
+/// rows the jump left are released and no other header is kept, so the elements built are the
+/// same list's without sticky rows mounted at that offset, and one row more.
 #[test]
 fn a_list_of_ten_thousand_sections_builds_only_its_window() {
     const SECTIONS: usize = 10_000;
-    // Row 15,001: the middle of section 5,000, whose header 15,000 is a row above the window.
-    const MIDDLE: f64 = 15_001.0 * ROW;
+    const SECTION: usize = 40;
+    const HEADER: usize = 5_000 * SECTION;
+    const FIRST: usize = HEADER + 20;
     let builds = Rc::new(RefCell::new(Vec::new()));
-    let rows = Rc::new(headers((0..SECTIONS).map(|section| section * 3)));
-    let list = |asked: Option<&Rc<RefCell<Vec<usize>>>>| {
+    let rows = Rc::new(headers((0..SECTIONS).map(|section| section * SECTION)));
+    let list = |count: usize, asked: Option<&Rc<RefCell<Vec<usize>>>>| {
         let names = Rc::clone(&rows);
         let asked = asked.map(Rc::clone);
-        ListView::builder(SECTIONS * 3, ROW, move |index| {
+        ListView::builder(count, ROW, move |index| {
             if let Some(asked) = &asked {
                 asked.borrow_mut().push(index);
             }
@@ -476,37 +713,40 @@ fn a_list_of_ten_thousand_sections_builds_only_its_window() {
             )
         })
     };
-
-    let mut plain =
-        show(list(None).controller(ScrollController::with_initial_scroll_offset(MIDDLE)));
-    let window_elements = plain.frame().element_count();
-    plain.finish();
+    let elements = |view: ListView| {
+        let mut t = show(view);
+        let count = t.frame().element_count();
+        t.finish();
+        count
+    };
+    let middle = || ScrollController::with_initial_scroll_offset(FIRST as f64 * ROW);
+    let window_elements = elements(list(SECTIONS * SECTION, None).controller(middle()));
+    let one_row = elements(list(2, None)) - elements(list(1, None));
 
     let controller = ScrollController::new();
     let mut t = show(
-        list(Some(&builds))
+        list(SECTIONS * SECTION, Some(&builds))
             .sticky_rows(Rc::clone(&rows))
             .controller(controller.clone()),
     );
     builds.borrow_mut().clear();
-    controller.jump_to(MIDDLE).expect("no build is running");
+    controller
+        .jump_to(FIRST as f64 * ROW)
+        .expect("no build is running");
     t.pump();
-    assert_eq!(t.rect(&find::text("Header 15000")).y, 0.0);
+    assert_eq!(t.rect(&find::text(format!("Header {HEADER}"))).y, 0.0);
     let built = builds.borrow();
     assert!(
-        built.len() <= 60,
-        "a jump builds the window, not the sections: {} rows",
-        built.len()
-    );
-    assert!(
-        built.iter().all(|&index| index.abs_diff(15_001) < 60),
-        "every row built is near the window: {built:?}"
+        built
+            .iter()
+            .all(|&index| index == HEADER || index.abs_diff(FIRST) < 40),
+        "every row built is near the window or its header: {built:?}"
     );
     drop(built);
     assert_eq!(
         t.frame().element_count(),
-        window_elements,
-        "the sticky list keeps nothing built beyond its window"
+        window_elements + one_row,
+        "the window's elements and the stuck header's"
     );
     t.finish();
 }
