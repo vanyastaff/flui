@@ -38,6 +38,9 @@
 
 // Every public item is documented; keep it that way.
 #![deny(missing_docs)]
+// Ids and fingerprints the process mints hash with `rustc_hash`; a table keyed
+// by values an application supplies says so at its site.
+#![warn(clippy::disallowed_types)]
 
 mod animation_sample;
 mod decoration_position;
@@ -125,7 +128,8 @@ pub use sliver::{
 pub use sliver::{
     EAGER_EXTENT_LIMIT, ItemExtentDelegate, ItemExtentDimensions, MAX_TREE_REVEALS,
     RenderSliverVariedExtentList, RenderTreeSliver, RosterEdit, RosterId, RosterRevision,
-    TreeIndentation, TreeIndentationError, TreeReveal, TreeRowDelegate,
+    StickyRows, StickyRowsError, TreeIndentation, TreeIndentationError, TreeReveal,
+    TreeRowDelegate,
 };
 pub use sliver::{
     FloatingHeaderMode, FloatingMode, FloatingPinnedMode, RenderSliverFloatingExtentHeader,

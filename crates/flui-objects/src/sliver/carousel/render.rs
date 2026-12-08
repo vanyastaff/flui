@@ -2,7 +2,9 @@
 //! keyline it passes.
 
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
+
+use rustc_hash::FxHashMap;
 use std::fmt;
 use std::rc::Rc;
 
@@ -31,7 +33,7 @@ use crate::sliver::pinned::{PinnedChildren, PinnedPlace};
 #[derive(Clone, Default)]
 #[non_exhaustive]
 pub struct CarouselItemFrames {
-    frames: Rc<RefCell<HashMap<usize, ItemFrame>>>,
+    frames: Rc<RefCell<FxHashMap<usize, ItemFrame>>>,
     initial: Rc<Cell<Option<usize>>>,
 }
 

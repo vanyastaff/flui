@@ -1,0 +1,165 @@
+//! The pass of a lazy list after its band walk, built in one order and committed once.
+//!
+//! When more than one rule decides what a lazy list shows, the rules run here in a fixed order
+//! over the one `PartsBuilder` its `SliverParts::begin` handed out:
+//!
+//! 1. *Band.* Every child the walk placed is shown, in the order the walk placed it. The list
+//!    hands over its placed children without the stuck header.
+//! 2. *Pinned.* The pinned residents outside the band are laid out and announced (ADR-0265),
+//!    without the index the sticky rule takes. Leaving it out is an economy: the sticky step
+//!    lays the header out under the same constraints, which the pipeline answers from its cache,
+//!    places it last and shows it, and a slot both announced and shown is published once, so
+//!    the pinned step's layout of it would change nothing a reader sees.
+//! 3. *Sticky.* The header of the section at the leading edge ([`StickyRows`]) is laid out by
+//!    this step alone when the band left it, stored in the offset index through the walk's own
+//!    extent rule, positioned at its stuck offset and shown last: it paints over the rows, is
+//!    hit before them and is read where it is painted.
+//!
+//! No step commits on its own and one child is laid out by one rule: a header inside the band is
+//! the walk's, which this pass only moves; one outside it is the sticky step's, even when it is
+//! also pinned.
+
+use std::ops::Range;
+
+use flui_foundation::Variable;
+use flui_rendering::constraints::{SliverConstraints, SliverGeometry, child_paint_offset};
+use flui_rendering::context::SliverLayoutContext;
+use flui_rendering::parent_data::SliverMultiBoxAdaptorParentData;
+use flui_rendering::virtualization::Virtualizer;
+
+use super::pinned::{PinnedChildren, PinnedPlace};
+use super::placement::Placed;
+use super::sticky_rows::StickyRows;
+use super::virtualized_band::{BandExtents, point, stored_extent};
+use crate::shown::PartsBuilder;
+
+/// What a lazy list's band walk leaves for the rest of its pass.
+pub(super) struct BandParts<'a> {
+    /// The constraints of the pass.
+    pub(super) constraints: &'a SliverConstraints,
+    /// The geometry the walk computed, which paint offsets are taken against.
+    pub(super) geometry: &'a SliverGeometry,
+    /// The `[first, last)` band the walk retained.
+    pub(super) band: Range<usize>,
+    /// The children the walk positioned in the band, in slot order, without the stuck header:
+    /// the list takes it out before its placement runs, so a header the walk placed is
+    /// neither slid nor shown by the band step.
+    pub(super) placed: &'a [Placed],
+    /// The list's sticky rows and the header this pass sticks
+    /// ([`StickyRows::stuck`]), resolved after the walk, before the list's placement runs.
+    pub(super) sticky: Option<(&'a StickyRows, usize)>,
+}
+
+/// What the sticky step leaves for the list's geometry and its element.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) struct Stuck {
+    /// The index the list wants built though it lies outside its band: the stuck header the
+    /// band left, resident or not.
+    pub(super) kept_outside_band: Option<usize>,
+    /// The main-axis extent of the stuck header shown, which the list reports as its scroll
+    /// obstruction; `0.0` when it shows none.
+    pub(super) obstruction: f64,
+}
+
+impl BandParts<'_> {
+    /// Runs the band, pinned and sticky steps on `pass`. `place_pinned` gives where a pinned
+    /// resident outside the band goes; `extents` and `pending_correction` are the walk's own, so
+    /// a stuck header the band left is measured or asked by the rule that measured or asked the
+    /// band, and its anchor correction joins the walk's.
+    ///
+    /// # Errors
+    ///
+    /// A pinned child's or the stuck header's layout error, and an authored extent that is not
+    /// finite or is negative.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "each argument is a distinct borrow of the list's layout state or its context"
+    )]
+    pub(super) fn lay_out(
+        &self,
+        virtualizer: &mut Virtualizer,
+        ctx: &mut SliverLayoutContext<'_, Variable, SliverMultiBoxAdaptorParentData>,
+        pass: &mut PartsBuilder,
+        pinned: &PinnedChildren,
+        mut place_pinned: impl FnMut(&Virtualizer, usize) -> Option<PinnedPlace>,
+        extents: &BandExtents<'_>,
+        pending_correction: &mut f64,
+    ) -> flui_rendering::RenderResult<Stuck> {
+        let stuck = self.sticky.map(|(_, header)| header);
+
+        // Band.
+        for child in self.placed {
+            pass.show(child.slot, None);
+        }
+
+        // Pinned, without the stuck header (an economy, see the module documentation).
+        let shared: &Virtualizer = virtualizer;
+        pinned.lay_out(self.band.clone(), ctx, pass, |index| {
+            if Some(index) == stuck {
+                None
+            } else {
+                place_pinned(shared, index)
+            }
+        })?;
+
+        // Sticky.
+        let Some((rows, header)) = self.sticky else {
+            return Ok(Stuck::default());
+        };
+        let outside = !self.band.contains(&header);
+        let kept_outside_band = outside.then_some(header);
+        let slot = (0..ctx.child_count()).find(|&slot| {
+            ctx.child_parent_data(slot)
+                .is_some_and(|data| data.index == header)
+        });
+        let Some(slot) = slot else {
+            if outside {
+                // The band does not request it; the element admits it as the kept index.
+                let _outcome = ctx.request_child_build(header);
+            }
+            return Ok(Stuck {
+                kept_outside_band,
+                obstruction: 0.0,
+            });
+        };
+        if outside {
+            let anchor = (
+                virtualizer
+                    .query(&point(self.constraints.scroll_offset))
+                    .first,
+                0.0,
+            );
+            let _resident = extents.settle(
+                ctx,
+                virtualizer,
+                header,
+                Some(slot),
+                self.constraints,
+                anchor,
+                pending_correction,
+            )?;
+            let layout_offset = virtualizer.offset_of(header);
+            if let Some(data) = ctx.child_parent_data_mut(slot) {
+                data.layout_offset = layout_offset;
+            }
+        }
+        let extent = stored_extent(virtualizer, header);
+        let main = rows.stuck_offset(header, virtualizer, self.constraints);
+        ctx.position_child(
+            slot,
+            child_paint_offset(self.constraints, self.geometry, main, extent),
+        );
+        pass.show(slot, None);
+        Ok(Stuck {
+            kept_outside_band,
+            obstruction: extent,
+        })
+    }
+}
+
+/// Adds `correction` to the scroll-offset correction `geometry` returns. A sum of zero returns
+/// none: the walk refuses a zero correction.
+pub(super) fn add_correction(geometry: &mut SliverGeometry, correction: f64) {
+    let total = geometry.scroll_offset_correction.unwrap_or(0.0) + correction;
+    geometry.scroll_offset_correction = (total != 0.0).then_some(total);
+}

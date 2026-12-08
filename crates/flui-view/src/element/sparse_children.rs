@@ -12,6 +12,7 @@
 //! there is no insertion cursor.
 
 use rustc_hash::FxHashMap;
+use smallvec::SmallVec;
 use std::any::TypeId;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -168,9 +169,39 @@ impl SparseChildren {
         true
     }
 
+    /// The children kept outside the band for one service pass: the ones
+    /// `owner`'s keep-alive leases hold, and the resident at `kept_index`, the
+    /// index the render object asks to keep
+    /// (`LazyMultiBoxRender::kept_outside_band`).
+    ///
+    /// Formed before the reconcile, for the reconcile and the build admission;
+    /// the band eviction resolves the holds again after it
+    /// ([`Self::retain_band`]). Each holder costs one walk to its nearest
+    /// sparse host, and resolving it per pass rather than caching it at
+    /// acquisition is what makes a holder grafted between two lists re-target
+    /// instead of pinning the row it left. The kept index is read from the
+    /// last layout, which may have run before or after the data moved: its
+    /// resident before the reconcile stays kept wherever a key moves it, and
+    /// whichever resident the reconcile places at the index is kept too
+    /// ([`KeptOutsideBand::asked`]).
+    pub(crate) fn kept_outside_band(
+        &self,
+        kept_index: Option<usize>,
+        tree: &ElementTree,
+        owner: &ElementOwner<'_>,
+    ) -> KeptOutsideBand {
+        KeptOutsideBand {
+            held: owner.keep_alive.held_children(tree),
+            resident: kept_index.and_then(|index| self.get(index)),
+            index: kept_index,
+        }
+    }
+
     /// Evict every child whose logical index falls outside the half-open band
-    /// `[first, last)` — the children that have scrolled out of the cache band.
-    /// `O(K)` in the currently-built child count `K` (bounded by the band).
+    /// `[first, last)`, the children that have scrolled out of the cache band,
+    /// unless a keep-alive lease holds it now or `kept` names it as the render
+    /// object's kept index. `O(K)` in the currently-built child count `K`
+    /// (bounded by the band and the kept set).
     ///
     /// Returns `true` if at least one child was evicted, `false` if all built
     /// children were already inside the band (no work done). Callers use this
@@ -179,28 +210,27 @@ impl SparseChildren {
         &mut self,
         first: usize,
         last: usize,
+        kept: &KeptOutsideBand,
         tree: &mut ElementTree,
         owner: &mut ElementOwner<'_>,
     ) -> bool {
-        // Keep-alive is honoured *here and only here*. Band eviction is the
-        // "this scrolled away" path, which is exactly what a hold opts out of.
-        //
-        // The reconcile path must NOT consult holds: a resident the data source
-        // stopped producing is destroyed regardless, because a held child
-        // squatting on index 3 while a keyed resident relocates onto 3 would
-        // leave two attached children stamped 3 and trip the uniqueness
-        // assertion in the band walk. A hold is consulted only by band
-        // eviction, while a removal destroys unconditionally.
-        // Resolved once for the pass, not per candidate: each holder costs one
-        // walk to its nearest sparse host, and resolving it *now* rather than
-        // caching it at acquisition is what makes a holder grafted between two
-        // lists re-target instead of pinning the row it left.
+        // Keep-alive is honoured by band eviction. Band eviction is the "this
+        // scrolled away" path, which is exactly what a hold or the kept index
+        // opts out of. A removal by the data source is the reconcile's and
+        // destroys unconditionally: a held child squatting on index 3 while a
+        // keyed resident relocates onto 3 would leave two attached children
+        // stamped 3 and trip the uniqueness assertion in the band walk.
+        // The holds are resolved here, after the reconcile, and not taken from
+        // `kept`: the reconcile updates residents, and a `did_update_view` may
+        // take or release a hold that this eviction must see.
         let held = owner.keep_alive.held_children(tree);
         let out_of_band: Vec<usize> = self
             .by_logical_index
             .iter()
             .filter(|(logical_index, child)| {
-                (**logical_index < first || **logical_index >= last) && !held.contains(child)
+                (**logical_index < first || **logical_index >= last)
+                    && !held.contains(child)
+                    && !kept.asked(**logical_index, **child)
             })
             .map(|(logical_index, _)| *logical_index)
             .collect();
@@ -263,12 +293,14 @@ impl SparseChildren {
     /// layout pass retained is neither built nor evicted here — it is carried
     /// over for the band eviction that follows, so a scroll that rebuilds the
     /// host never calls the builder for an item it is about to drop.
-    /// A **kept-alive** resident is the exception, and reconciles like an
+    /// A **kept** resident ([`KeptOutsideBand`]: a kept-alive one, or the
+    /// render object's kept index) is the exception, and reconciles like an
     /// in-band one: it is not about to be dropped, so carrying it over would
-    /// freeze its content at whatever the data said when it left the band —
-    /// see [ADR-0056](../../../../docs/adr/ADR-0056-keep-alive-is-an-element-side-lease.md). A view
+    /// freeze its content at whatever the data said when it left the band
+    /// ([ADR-0056](../../../../docs/adr/ADR-0056-keep-alive-is-an-element-side-lease.md)). A view
     /// built for an out-of-band index that claims no resident is dropped, not
-    /// mounted.
+    /// mounted, unless it is the kept index: a kept resident whose view type
+    /// changed is replaced in this pass.
     ///
     /// `host` is the adaptor element's own id (the parent for fresh mounts).
     pub(crate) fn reconcile(
@@ -284,6 +316,7 @@ impl SparseChildren {
             find_index_by_key,
             item_count,
             retain_band: (band_first, band_last),
+            kept,
         } = source;
         let in_band = |index: usize| index >= band_first && index < band_last;
         // The identity a lazy-delegate panic (the item builder or
@@ -309,8 +342,6 @@ impl SparseChildren {
             /// Keyless and outside the band: left to the band eviction.
             carried_over: bool,
         }
-        // Same one-walk-per-holder resolution the band eviction uses.
-        let held = owner.keep_alive.held_children(tree);
         let mut residents: Vec<Resident> = self
             .by_logical_index
             .iter()
@@ -319,12 +350,12 @@ impl SparseChildren {
                 // Carrying over is an optimisation for a resident that is
                 // *about to be dropped* by the band eviction that follows, so
                 // rebuilding it would call the builder for an item on its way
-                // out. A held child is the exact opposite: it persists
-                // indefinitely, so skipping it would leave it showing whatever
-                // its data said when it left the band, and would deny it the
-                // update that might release the hold. Held children therefore
-                // reconcile like in-band residents.
-                let carried_over = key_hash.is_none() && !in_band(index) && !held.contains(&id);
+                // out. A kept child (held, or the render object's kept index)
+                // is the exact opposite: it persists, so skipping it would leave
+                // it showing whatever its data said when it left the band, and
+                // would deny it the update that might release a hold. Kept
+                // children therefore reconcile like in-band residents.
+                let carried_over = key_hash.is_none() && !in_band(index) && !kept.keeps(index, id);
                 Resident {
                     index,
                     id,
@@ -479,13 +510,15 @@ impl SparseChildren {
                     }
                     next.insert(*index, live);
                 }
-            } else if in_band(*index) {
+            } else if in_band(*index) || kept.admits(*index) {
                 let child = mount_sparse_child(*index, view, host, tree, owner, pipeline);
                 next.insert(*index, child);
                 any_work = true;
             }
-            // An unclaimed view outside the band would be evicted by the
-            // band before it was ever laid out: not mounted.
+            // Any other unclaimed view outside the band would be evicted by
+            // the band before it was ever laid out: not mounted. The kept
+            // index is spared by the eviction, so its view is mounted here, in
+            // the pass that built it, as an in-band one is.
         }
         self.by_logical_index = next;
         ReconcileOutcome {
@@ -512,6 +545,9 @@ pub(crate) struct ReconcileSource<'a> {
     /// Keyed residents are always reconciled — their data may have moved
     /// into the band.
     pub(crate) retain_band: (usize, usize),
+    /// The children kept outside the band for this service pass: a keyless
+    /// one among them is reconciled like an in-band resident, not carried over.
+    pub(crate) kept: &'a KeptOutsideBand,
 }
 
 /// What [`SparseChildren::reconcile`] did.
@@ -524,6 +560,46 @@ pub(crate) struct ReconcileOutcome {
     /// `None`: the data source shrank and the render object's count should
     /// be clamped to it.
     pub(crate) end_reached_at: Option<usize>,
+}
+
+/// The children a lazy element keeps built outside its band for one service
+/// pass ([`SparseChildren::kept_outside_band`]): the ones a keep-alive lease
+/// holds, and the index the render object asks to keep, resolved to its
+/// resident when it has one. The reconcile and the build admission read this
+/// set; the band eviction reads its kept index and resolves the holds again,
+/// since the reconcile runs user code that may take or drop a hold.
+#[derive(Debug, Default)]
+pub(crate) struct KeptOutsideBand {
+    /// The residents keep-alive leases held when the set formed.
+    held: SmallVec<[ElementId; 2]>,
+    /// The resident at the kept index when the set formed.
+    resident: Option<ElementId>,
+    /// The index the render object asks to keep, resident or not.
+    index: Option<usize>,
+}
+
+impl KeptOutsideBand {
+    /// Whether the resident `child`, now at `index`, is kept for the
+    /// reconcile: a lease held it when the set formed, or the render object
+    /// asks for it ([`Self::asked`]).
+    pub(crate) fn keeps(&self, index: usize, child: ElementId) -> bool {
+        self.asked(index, child) || self.held.contains(&child)
+    }
+
+    /// Whether the resident `child`, now at `index`, is the one the render
+    /// object asks to keep: it stood at the kept index when the set formed,
+    /// or it stands there now. A layout that ran after the data moved names
+    /// the header's new index while its element still stands at the old one,
+    /// and the reconcile then moves it there.
+    pub(crate) fn asked(&self, index: usize, child: ElementId) -> bool {
+        self.index == Some(index) || self.resident == Some(child)
+    }
+
+    /// Whether a view for `index`, outside the band, is built: it is the
+    /// index the render object asks to keep.
+    pub(crate) fn admits(&self, index: usize) -> bool {
+        self.index == Some(index)
+    }
 }
 
 /// Mount `view` at `logical_index`, substituting the registered `ErrorView`

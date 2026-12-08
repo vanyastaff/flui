@@ -30,7 +30,7 @@ mod alert;
 mod saf;
 mod starts;
 
-use parking_lot::Mutex;
+use flui_foundation::sync::CrossThreadMutex;
 use std::cell::RefCell;
 use std::sync::{Arc, OnceLock};
 
@@ -69,11 +69,11 @@ type Called = Box<dyn FnMut(&mut Env<'_>, &str, i32) + Send>;
 
 /// The closure one `FluiCallback` runs, for as long as Java holds the
 /// object.
-struct CallbackSlot(Mutex<Option<Called>>);
+struct CallbackSlot(CrossThreadMutex<Option<Called>>);
 
 impl CallbackSlot {
     fn new(called: impl FnMut(&mut Env<'_>, &str, i32) + Send + 'static) -> Arc<Self> {
-        Arc::new(Self(Mutex::new(Some(Box::new(called)))))
+        Arc::new(Self(CrossThreadMutex::new(Some(Box::new(called)))))
     }
 
     /// Run the closure for one call. It runs outside the lock, so a call
@@ -253,9 +253,9 @@ fn with_string(
 /// An answer that two threads race to give: a message box's listener on
 /// Java's main thread, and its hold or the refusal of its work on the owner
 /// thread. Whichever takes it first answers.
-pub(crate) struct Waiting<T>(Arc<Mutex<Option<Resolver<T>>>>);
+pub(crate) struct Waiting<T: Send>(Arc<CrossThreadMutex<Option<Resolver<T>>>>);
 
-impl<T> Clone for Waiting<T> {
+impl<T: Send> Clone for Waiting<T> {
     fn clone(&self) -> Self {
         Self(Arc::clone(&self.0))
     }
@@ -264,7 +264,7 @@ impl<T> Clone for Waiting<T> {
 impl<T: Send + 'static> Waiting<T> {
     /// `answer`, waiting for its value.
     pub(crate) fn new(answer: Resolver<T>) -> Self {
-        Self(Arc::new(Mutex::new(Some(answer))))
+        Self(Arc::new(CrossThreadMutex::new(Some(answer))))
     }
 
     /// The answer, for whoever takes it first.

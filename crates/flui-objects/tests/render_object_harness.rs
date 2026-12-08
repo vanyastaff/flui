@@ -95,8 +95,8 @@
 //! | `RenderSliverFillRemainingWithScrollable` | `harness_sliver_fill_remaining_with_scrollable_*` | yes | — | — | yes | — |
 //! | `RenderSliverIgnorePointer` | `harness_sliver_ignore_pointer_*`, `harness_a_sliver_proxy_*`, `harness_a_childless_sliver_proxy_*` | yes | yes | — | yes | pass-through |
 //! | `RenderSliverSubtreeAnchor` | `harness_sliver_subtree_anchor_*`, `harness_a_sliver_proxy_*`, `harness_a_childless_sliver_proxy_*` | yes | yes | — | — | attach identity, pass-through |
-//! | `RenderSliverList` | `harness_sliver_list_*` | yes | yes | yes | yes | shown record |
-//! | `RenderSliverVariedExtentList` | `harness_varied_extent_list_*`, `harness_lazy_slivers_*`, `harness_a_lazy_sliver_*` | yes | yes | yes | yes | authored extents, shown record |
+//! | `RenderSliverList` | `harness_sliver_list_*`, `harness_sticky_row_*` | yes | yes | yes | yes | shown record, sticky rows |
+//! | `RenderSliverVariedExtentList` | `harness_varied_extent_list_*`, `harness_lazy_slivers_*`, `harness_a_lazy_sliver_*`, `harness_sticky_row_*` | yes | yes | yes | yes | authored extents, shown record, sticky rows |
 //! | `RenderTreeSliver` | `harness_tree_sliver_*`, `harness_lazy_slivers_*`, `harness_a_lazy_sliver_*` | yes | yes | yes | yes | authored extents, reveals, roster edits, shown record |
 //! | `RenderSliverMainAxisGroup` | `harness_sliver_main_axis_group_*` | yes | — | — | yes | — |
 //! | `RenderSliverCrossAxisGroup` | `harness_sliver_cross_axis_group_*` | yes | yes | yes | — | axes, tracks |
@@ -189,6 +189,8 @@ mod sliver_layout_builder;
 mod sliver_pass_through;
 #[path = "harness/sliver_testing.rs"]
 mod sliver_testing;
+#[path = "harness/sticky_rows.rs"]
+mod sticky_rows;
 #[path = "harness/tree_sliver.rs"]
 mod tree_sliver;
 #[path = "harness/varied_extent.rs"]
@@ -4795,19 +4797,19 @@ fn harness_animated_transform_completion_keeps_semantics_after_wake_failure() {
 #[derive(Debug, Clone)]
 struct ScriptedAnimation {
     controller: AnimationController,
-    value: Arc<parking_lot::Mutex<f64>>,
+    value: Rc<Cell<f64>>,
 }
 
 impl ScriptedAnimation {
     fn new(value: f64) -> Self {
         Self {
             controller: ticking_controller(100, 0.0),
-            value: Arc::new(parking_lot::Mutex::new(value)),
+            value: Rc::new(Cell::new(value)),
         }
     }
 
     fn set(&self, value: f64) {
-        *self.value.lock() = value;
+        self.value.set(value);
         let poke = if self.controller.value() == 0.0 {
             1.0
         } else {
@@ -4843,7 +4845,7 @@ impl Animation<f64> for ScriptedAnimation {
         self.controller.listen_status_with_recovery(observer)
     }
     fn value(&self) -> f64 {
-        *self.value.lock()
+        self.value.get()
     }
     fn status(&self) -> flui_animation::AnimationStatus {
         self.controller.status()
@@ -7137,10 +7139,10 @@ fn harness_custom_paint_regions_project_clip_and_rebind_owner() {
     // region ID. The pipeline must discard that foreign tree before publication.
     let mut foreign_source = SemanticsIdentitySource::default();
     let foreign_id = foreign_source.allocate(1).unwrap()[0];
-    let updates = Arc::new(parking_lot::Mutex::new(Vec::new()));
+    let updates = Rc::new(std::cell::RefCell::new(Vec::new()));
     let delivered = updates.clone();
     let mut owner = SemanticsOwner::new(Rc::new(move |update| {
-        delivered.lock().push(update.clone());
+        delivered.borrow_mut().push(update.clone());
     }));
     let node = owner.insert(
         SemanticsNode::new()
@@ -7157,7 +7159,7 @@ fn harness_custom_paint_regions_project_clip_and_rebind_owner() {
         "owner replacement rebuilds under the pipeline authority"
     );
     {
-        let published = updates.lock();
+        let published = updates.borrow();
         assert_eq!(
             published.len(),
             2,
@@ -11719,9 +11721,6 @@ fn harness_intrinsic_width_shrink_wrapping_width_oracle() {
 /// GREEN once the dry-intrinsics channel is wired and would be RED
 /// before it (the accessor did not exist).
 fn harness_dry_layout_child_intrinsic_channel_matches_standalone_query() {
-    use parking_lot::Mutex;
-    use std::sync::Arc;
-
     use flui_foundation::Single;
     use flui_rendering::{
         constraints::BoxConstraints,
@@ -11731,13 +11730,13 @@ fn harness_dry_layout_child_intrinsic_channel_matches_standalone_query() {
     };
 
     // Shared cell: `compute_dry_layout` writes the child intrinsic it observed.
-    let captured: Arc<Mutex<f64>> = Arc::new(Mutex::new(f64::NAN));
+    let captured: Rc<Cell<f64>> = Rc::new(Cell::new(f64::NAN));
 
     // Inline proxy whose only job is to expose the child's max-intrinsic-width
     // during a dry-layout pass.
     #[derive(Debug)]
     struct IntrinsicCapture {
-        captured: Arc<Mutex<f64>>,
+        captured: Rc<Cell<f64>>,
     }
 
     inspect_nothing!(IntrinsicCapture);
@@ -11774,7 +11773,7 @@ fn harness_dry_layout_child_intrinsic_channel_matches_standalone_query() {
             Ok({
                 // Read the child's max intrinsic width through the new channel.
                 let via_channel = ctx.child_max_intrinsic_width(0, f64::INFINITY)?;
-                *self.captured.lock() = via_channel;
+                self.captured.set(via_channel);
                 // Return the child dry size so the tree is structurally valid.
                 ctx.child_dry_layout(0, constraints)?
             })
@@ -11785,7 +11784,7 @@ fn harness_dry_layout_child_intrinsic_channel_matches_standalone_query() {
     // Flex row max-intrinsic-width = sum of children = 100.
     let mut run = RenderTester::mount(
         box_node(IntrinsicCapture {
-            captured: Arc::clone(&captured),
+            captured: Rc::clone(&captured),
         })
         .child(
             box_node(RenderFlex::row())
@@ -11804,7 +11803,7 @@ fn harness_dry_layout_child_intrinsic_channel_matches_standalone_query() {
     let constraints = BoxConstraints::new(0.0, 500.0, 0.0, 300.0);
     run.dry_layout(run.root(), constraints);
 
-    let via_channel = *captured.lock();
+    let via_channel = captured.get();
     assert!(
         !via_channel.is_nan(),
         "compute_dry_layout was not called — channel not exercised"
@@ -13748,6 +13747,7 @@ const FAMILY_FILES: &[(&str, &str)] = family_files![
     sliver_layout_builder,
     sliver_pass_through,
     sliver_testing,
+    sticky_rows,
     tree_sliver,
     varied_extent,
     wrap_overflow
@@ -16933,6 +16933,54 @@ fn family_varied_extent() {
     );
 }
 
+#[test]
+fn family_sticky_rows() {
+    run_family(
+        "sticky_rows",
+        &[
+            (
+                "sticky_row_stays_at_the_leading_edge_within_its_section",
+                sticky_rows::harness_sticky_row_stays_at_the_leading_edge_within_its_section,
+            ),
+            (
+                "sticky_row_is_pushed_off_by_the_next_header",
+                sticky_rows::harness_sticky_row_is_pushed_off_by_the_next_header,
+            ),
+            (
+                "sticky_row_is_hit_before_the_row_it_covers",
+                sticky_rows::harness_sticky_row_is_hit_before_the_row_it_covers,
+            ),
+            (
+                "sticky_row_reports_its_extent_as_obstruction",
+                sticky_rows::harness_sticky_row_reports_its_extent_as_obstruction,
+            ),
+            (
+                "sticky_row_works_in_all_four_axis_directions",
+                sticky_rows::harness_sticky_row_works_in_all_four_axis_directions,
+            ),
+            (
+                "sticky_row_sticks_below_a_pinned_sliver_before_the_list",
+                sticky_rows::harness_sticky_row_sticks_below_a_pinned_sliver_before_the_list,
+            ),
+            (
+                "sticky_row_sticks_nothing_in_a_list_the_viewport_has_not_reached",
+                sticky_rows::harness_sticky_row_sticks_nothing_in_a_list_the_viewport_has_not_reached,
+            ),
+            (
+                "sticky_row_ignores_a_header_past_the_item_count",
+                sticky_rows::harness_sticky_row_ignores_a_header_past_the_item_count,
+            ),
+            (
+                "the_list_without_sticky_rows_paints_and_hits_as_before",
+                sticky_rows::harness_the_list_without_sticky_rows_paints_and_hits_as_before,
+            ),
+            (
+                "a_stuck_header_that_is_also_pinned_is_shown_at_the_sticky_offset",
+                sticky_rows::harness_a_stuck_header_that_is_also_pinned_is_shown_at_the_sticky_offset,
+            ),
+        ],
+    );
+}
 #[test]
 fn family_tree_sliver() {
     run_family(

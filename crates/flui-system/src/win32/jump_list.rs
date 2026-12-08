@@ -374,7 +374,7 @@ mod tests {
     /// a commit with the code it was given.
     #[derive(Default)]
     struct KeptLists {
-        committed: parking_lot::Mutex<Vec<Vec<TaskLink>>>,
+        committed: flui_foundation::sync::CrossThreadMutex<Vec<Vec<TaskLink>>>,
         fail: Option<i32>,
     }
 

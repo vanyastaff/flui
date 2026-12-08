@@ -8,7 +8,7 @@
 //! binding then hears each press and release while it is held; dropping it
 //! unbinds the shortcuts.
 
-use parking_lot::Mutex;
+use flui_foundation::sync::{CrossThreadMutex, CrossThreadMutexGuard};
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::{any::Any, fmt, rc::Rc};
@@ -409,14 +409,14 @@ impl FeedState {
 /// release past its bound drops the oldest press or release, counted by
 /// [`ShortcutBinding::dropped`].
 #[derive(Clone)]
-pub struct ShortcutFeed(Arc<Mutex<FeedState>>);
+pub struct ShortcutFeed(Arc<CrossThreadMutex<FeedState>>);
 
 impl ShortcutFeed {
     /// The most presses and releases a binding holds that nobody took.
     pub const MAX_QUEUED: usize = 256;
 
     pub(crate) fn new() -> Self {
-        Self(Arc::new(Mutex::new(FeedState {
+        Self(Arc::new(CrossThreadMutex::new(FeedState {
             queued: VecDeque::new(),
             waiting: VecDeque::new(),
             ended: None,
@@ -424,7 +424,7 @@ impl ShortcutFeed {
         })))
     }
 
-    fn lock(&self) -> parking_lot::MutexGuard<'_, FeedState> {
+    fn lock(&self) -> CrossThreadMutexGuard<'_, FeedState> {
         // A panic while the lock is held leaves a queue that is whole.
         self.0.lock()
     }
@@ -484,10 +484,15 @@ impl ShortcutFeed {
 
 impl fmt::Debug for ShortcutFeed {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let state = self.lock();
+        // Read under the lock, written after it: the formatter's sink is
+        // the caller's code.
+        let (queued, ended) = {
+            let state = self.lock();
+            (state.queued.len(), state.ended)
+        };
         f.debug_struct("ShortcutFeed")
-            .field("queued", &state.queued.len())
-            .field("ended", &state.ended)
+            .field("queued", &queued)
+            .field("ended", &ended)
             .finish_non_exhaustive()
     }
 }
