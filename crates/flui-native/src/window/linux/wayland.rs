@@ -614,7 +614,7 @@ mod toplevel {
             let scale = buffer_scale(
                 self.viewported,
                 ScaleTold {
-                    fractional: applied.told.fractional_scale.ratio(),
+                    fractional: applied.told.fractional_scale.fractional(),
                     preferred: applied.told.preferred_scale.ratio(),
                     outputs,
                 },
