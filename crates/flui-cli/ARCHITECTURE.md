@@ -126,7 +126,7 @@ which reads `cargo tree` over normal edges without procedural macros for the tar
 only the tables and the edges from `cargo metadata --filter-platform`
 (`declarations_are_joined_over_the_graph_the_target_links`).
 
-One entry, `Declarations::collect(Build, targets)`, serves the Android, iOS, macOS and Linux
+One entry, `Declarations::collect(Build, targets)`, serves the Android, iOS, macOS, Linux and MSIX
 writers, the one-instance check and `flui doctor`. A `Build` is a directory, a `Selection` and
 the features the build turns on. The selection is what the build compiles: a named member, an
 example of one (which links its package's dev-dependencies), or cargo's default for the
@@ -266,6 +266,34 @@ id `flui.toml` declares, else the executable's name in ASCII (`app_id::executabl
 (`DesktopBuilder::cargo_env`, `a_build_compiles_no_application_id_in_by_itself`): the id reaches
 the application only from the cargo configuration every command writes from `flui.toml`, so one
 application is compiled with one identity whatever command, target or example builds it.
+
+`flui build windows --msix` (`build/msix.rs`) makes the package Windows installs. Its identity is
+`flui.toml`'s: `Name` is `[app] id` with `_` as `-` (3 to 50 of `A-Za-z0-9.-`), `Version` is
+`[app] version` as `major.minor.patch.0` (each part at most 65535, revision 0 as the Store
+requires), `ProcessorArchitecture` the target's (`x64`, `arm64`, `x86`), and `Publisher` is
+`[signing.windows] publisher`, a distinguished name led by `CN=` in the manifest schema's grammar
+and checked when the file loads. Without one the package is a test package published as
+`CN=<name>` with the organization ID Windows requires of an unsigned package, and the build says
+so (`an_identity_msix_refuses_is_refused`). Every refusal, the signing certificate's included, is
+made before the application compiles (`MsixPlan::try_new`). `AppxManifest.xml` names one
+full-trust application with `runFullTrust`, targets Windows 10 1809 (build 17763, the first to
+install MSIX itself; FLUI's own floor stays lower for the unpackaged application), and declares
+each URL scheme as a `uap:Protocol` and each file type as a `uap:FileTypeAssociation` with
+`desktop2:AllowSilentDefaultTakeOver`, so the extension's default stays the user's as it does for
+the unpackaged registration (`the_manifest_matches_its_golden`,
+`the_manifest_has_the_structure_the_packager_checks`). The layout under `<output>/msix/` holds
+the executable, the assets, the manifest and three logos, the project's
+`platforms/windows/Assets/*.png` where present and FLUI's defaults otherwise
+(`the_layout_holds_the_package`). A Windows host packs it with the SDK's `makeappx`, found on
+`PATH` or in the highest SDK under `%ProgramFiles(x86)%\Windows Kits\10\bin`; any other host with
+`makemsix` on `PATH` (`makemsix_on_path_packs_the_layout`); with neither, the build fails naming
+both and leaves the layout (`without_a_packager_the_layout_stays`). Only a Windows host signs,
+with `signtool` and the `.pfx` `[signing.windows] certificate` names, its password read from
+`FLUI_WINDOWS_CERTIFICATE_PASSWORD` and never printed; a certificate named on another host is
+refused, since an unrelated NSS tool there is also called `signtool`
+(`the_certificate_is_decided_before_the_build`). `flui doctor` warns a project whose
+`target_platforms` name Windows and that names no publisher (`project.windows-identity`,
+`doctor_warns_when_a_windows_project_names_no_publisher`).
 
 `flui doctor` reads the same declarations for a manifest the CLI does not write
 (`declarations/verify.rs`, `commands/doctor/project.rs`): the project's hand-written Android
@@ -596,7 +624,8 @@ its deadline and reported as a timeout. A `Problem` row, not an error, is the
 result of a missing or hung tool: discovery never fails the command. The
 builders' own probes run through the same deadline (`PROBE_TIMEOUT`):
 `rustc --print target-libdir` and `rustc -vV` in `build/util/environment.rs`,
-`cargo ndk --version` in `build/android.rs`.
+`cargo ndk --version` in `build/android.rs`. The MSIX packager and `signtool` run through
+`output_with_timeout` too, under ten and five minutes (`build/msix.rs`).
 
 ### The dev loop multiplexes four sources
 

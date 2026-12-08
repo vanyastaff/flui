@@ -93,7 +93,7 @@ it. Inside the FLUI checkout, generate against the local source instead:
 | `flui record <file>` | Write the input of an app started with `flui run --agent` to a recording file until Ctrl-C; `--native <dir>` writes its backend streams too. See [Driving an app from an agent](#driving-an-app-from-an-agent). |
 | `flui perf record <file>` | Measure the frame times of an app started with `flui run --agent` until Enter or the end of input, and append them to a records file. See [Frame times across runs](#frame-times-across-runs). |
 | `flui perf trend <file>` | Judge a records file against the records of earlier runs and warn for a scenario slower than its history. See [Frame times across runs](#frame-times-across-runs). |
-| `flui build <platform>` | Build for `desktop`, `macos`, `windows`, `linux`, `ios`, `android` or `web`; prints every artifact with its size. |
+| `flui build <platform>` | Build for `desktop`, `macos`, `windows`, `linux`, `ios`, `android` or `web`; prints every artifact with its size. `flui build windows --msix` also makes an MSIX package. |
 | `flui test` | `cargo test` with `--unit`, `--integration`, `--release`, and harness args after `--`. |
 | `flui analyze` | `cargo clippy --workspace --all-targets -D warnings` (`--pedantic`, `--fix`). |
 | `flui format` | `cargo fmt --all` (`--check` exits 4 when unformatted). |
@@ -364,6 +364,7 @@ flui build macos --universal                # arm64 + x86_64 binary fused with l
 flui build ios --simulator <UDID>           # native app for one simulator
 flui build ios --lib --universal            # XCFramework instead of an app
 flui build android --release                # APK signed with [signing.android], no Gradle needed
+flui build windows --release --msix         # MSIX package, identity from flui.toml
 flui build web --release
 flui build desktop --example counter   # inside the FLUI checkout
 flui build desktop --package my-app-host
@@ -408,6 +409,27 @@ signed with the debug key, and the build says so: a store refuses it. The result
 `platforms/android/gradlew`, Gradle builds the APK instead, so an app that
 grows Java or Kotlin code keeps working with the same command.
 
+`flui build windows --msix` stages the package's layout under `<output>/msix/` (the executable,
+the assets, `AppxManifest.xml` and the logos) and packs it into
+`<output>/<name>_<version>_<arch>.msix` with the Windows SDK's `makeappx` on Windows, or with
+`makemsix` from Microsoft's [msix-packaging](https://github.com/microsoft/msix-packaging) tools on
+another host. The package is named by `[app] id` (`_` becomes `-`), versioned
+`major.minor.patch.0` from `[app] version`, and declares the URL schemes and file types the
+linked crates declare; it installs on Windows 10 1809 or later. Its logos are
+`platforms/windows/Assets/StoreLogo.png`, `Square150x150Logo.png` and `Square44x44Logo.png` when
+the project has them, FLUI's otherwise. Who publishes it, and the certificate that signs it:
+
+```toml
+[signing.windows]
+publisher = "CN=Example Corp, O=Example Corp, C=US"   # the certificate's subject
+certificate = "keys/example.pfx"                      # optional; relative to flui.toml
+```
+
+with the certificate's password in `FLUI_WINDOWS_CERTIFICATE_PASSWORD`. Only a Windows host signs
+(`signtool`); elsewhere a certificate is refused, and a package with a publisher but no certificate
+is left for you to sign. Without a publisher the package is a test package, which
+`Add-AppxPackage -AllowUnsigned <file>` installs, and `flui doctor` warns about it.
+
 ## Checking the environment
 
 ```bash
@@ -428,7 +450,9 @@ what the crates the app links declare for its manifests
 (`[package.metadata.flui.declares]`, ADR-0307) and fails on a malformed table,
 as `flui build` would. `project.android-manifest` fails when
 `<project>/platforms/android/app/src/main/AndroidManifest.xml` was not written by
-`flui build`, listing what it lacks. `--manifest PATH`, repeatable, checks a
+`flui build`, listing what it lacks. `project.windows-identity` warns a project whose
+`target_platforms` name `windows` and that names no `[signing.windows] publisher`: its MSIX
+package would be a test package. `--manifest PATH`, repeatable, checks a
 manifest FLUI does not write, such as an embedding project's
 `AndroidManifest.xml` or `PrivacyInfo.xcprivacy` (XML form), against the
 crates of the project in the current directory: one `project.manifest` check
@@ -540,6 +564,12 @@ min = 26
 base_href = "/apps/demo/"
 description = "A FLUI application."
 theme_color = "#1a73e8"
+
+# Optional: who publishes the MSIX package (`flui build windows --msix`) and
+# the certificate that signs it; its password in FLUI_WINDOWS_CERTIFICATE_PASSWORD.
+[signing.windows]
+publisher = "CN=Example Corp, O=Example Corp, C=US"
+certificate = "keys/example.pfx"
 ```
 
 `[app].id` is the application's one identifier; `flui create` makes it from
