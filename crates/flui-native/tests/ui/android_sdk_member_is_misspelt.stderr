@@ -1,0 +1,10 @@
+error[E0599]: no method named `has_amplitud_control` found for reference `&VibratorApi26<'_>` in the current scope
+  --> tests/ui/android_sdk_member_is_misspelt.rs:14:14
+   |
+14 |     vibrator.has_amplitud_control(env).unwrap_or(false)
+   |              ^^^^^^^^^^^^^^^^^^^^
+   |
+help: there is a method `has_amplitude_control` with a similar name
+   |
+14 |     vibrator.has_amplitude_control(env).unwrap_or(false)
+   |                          +
