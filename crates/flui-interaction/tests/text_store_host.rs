@@ -315,7 +315,7 @@ fn close_applies_a_queued_focus_change_before_its_completion() {
 
 /// A push platform that logs its calls.
 #[derive(Default)]
-struct Push(parking_lot::Mutex<Vec<&'static str>>);
+struct Push(flui_foundation::sync::CrossThreadMutex<Vec<&'static str>>);
 
 impl PlatformTextInput for Push {
     fn set_ime_allowed(&self, allowed: bool) {

@@ -19,7 +19,7 @@ use flui_platform::text::store::{
 
 #[derive(Default)]
 struct Platform {
-    allowed: parking_lot::Mutex<Vec<bool>>,
+    allowed: flui_foundation::sync::CrossThreadMutex<Vec<bool>>,
 }
 
 impl PlatformTextInput for Platform {
@@ -489,7 +489,7 @@ fn closing_during_a_grant_cancels_the_tail_and_preserves_the_first_failure() {
 
 /// A platform capability that records whether its destructor ran during an
 /// unwind.
-struct UnwindProbePlatform(Arc<parking_lot::Mutex<Option<bool>>>);
+struct UnwindProbePlatform(Arc<flui_foundation::sync::CrossThreadMutex<Option<bool>>>);
 
 impl PlatformTextInput for UnwindProbePlatform {
     fn set_ime_allowed(&self, _: bool) {}
@@ -547,7 +547,7 @@ impl TextStore for ClosingStore {
 /// clone of its own across the store, so a failing rejection of the client
 /// cannot destroy the backend during its unwind.
 fn store_closing_its_owner_while_gated_releases_the_platform_outside_the_unwind() {
-    let released = Arc::new(parking_lot::Mutex::new(None));
+    let released = Arc::new(flui_foundation::sync::CrossThreadMutex::new(None));
     let platform: Arc<dyn PlatformTextInput> = Arc::new(UnwindProbePlatform(Arc::clone(&released)));
     let owner = TextInputOwner::new(TextInputBackend::Push(platform));
     let handle = owner.handle();
@@ -621,7 +621,7 @@ impl Drop for CloseOnDropStore {
 /// clone attach or detach held is left for that unwind to destroy.
 fn retired_store_closing_its_owner_releases_the_platform_outside_the_unwind() {
     for replace in [true, false] {
-        let released = Arc::new(parking_lot::Mutex::new(None));
+        let released = Arc::new(flui_foundation::sync::CrossThreadMutex::new(None));
         let platform: Arc<dyn PlatformTextInput> =
             Arc::new(UnwindProbePlatform(Arc::clone(&released)));
         let owner = TextInputOwner::new(TextInputBackend::Push(platform));

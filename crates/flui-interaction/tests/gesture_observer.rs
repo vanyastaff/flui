@@ -1068,7 +1068,10 @@ fn a_pass_that_leaves_observations_queued_asks_its_window_for_a_frame() {
 }
 
 /// A panic payload that records its name when it is destroyed.
-struct NamedPayload(&'static str, Arc<parking_lot::Mutex<Vec<&'static str>>>);
+struct NamedPayload(
+    &'static str,
+    Arc<flui_foundation::sync::CrossThreadMutex<Vec<&'static str>>>,
+);
 
 impl Drop for NamedPayload {
     fn drop(&mut self) {
@@ -1077,7 +1080,7 @@ impl Drop for NamedPayload {
 }
 
 /// What a window keeps so that its drop fails.
-struct FailingWindowDrop(Arc<parking_lot::Mutex<Vec<&'static str>>>);
+struct FailingWindowDrop(Arc<flui_foundation::sync::CrossThreadMutex<Vec<&'static str>>>);
 
 impl Drop for FailingWindowDrop {
     fn drop(&mut self) {
@@ -1087,7 +1090,7 @@ impl Drop for FailingWindowDrop {
 
 fn a_window_failing_its_wake_and_its_drop_keeps_the_first_failure_and_delivers_next_frame() {
     let log = Log::default();
-    let discarded = Arc::new(parking_lot::Mutex::new(Vec::new()));
+    let discarded = Arc::new(flui_foundation::sync::CrossThreadMutex::new(Vec::new()));
     let window: Rc<dyn flui_platform::PlatformWindow> =
         Rc::new(wake_window().keeping(FailingWindowDrop(Arc::clone(&discarded))));
     let a = Member::new("a", &log);
@@ -1126,7 +1129,7 @@ fn a_window_failing_its_wake_and_its_drop_keeps_the_first_failure_and_delivers_n
 
 fn a_window_dropped_by_its_successful_wake_contains_its_drop_failure() {
     let log = Log::default();
-    let discarded = Arc::new(parking_lot::Mutex::new(Vec::new()));
+    let discarded = Arc::new(flui_foundation::sync::CrossThreadMutex::new(Vec::new()));
     let window: Rc<dyn flui_platform::PlatformWindow> =
         Rc::new(wake_window().keeping(FailingWindowDrop(Arc::clone(&discarded))));
     let a = Member::new("a", &log);

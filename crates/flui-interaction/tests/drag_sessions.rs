@@ -47,7 +47,7 @@ use flui_platform::{
 /// A drag the OS cannot take: the window has no drag source.
 const NO_OS_DRAG: DragError =
     DragError::Unsupported(Unsupported::new(UnsupportedReason::NotOnThisPlatform));
-use parking_lot::Mutex;
+use flui_foundation::sync::CrossThreadMutex;
 
 const COPY: TransferActions = TransferActions::COPY;
 const MOVE: TransferActions = TransferActions::MOVE;
@@ -80,13 +80,13 @@ fn logged(log: &Log) -> Vec<String> {
 /// What the OS side saw of the transport.
 #[derive(Default)]
 struct RecordingSource {
-    feedback: Mutex<Vec<(DataTransferId, DropFeedback)>>,
-    concluded: Mutex<Vec<DataTransferId>>,
+    feedback: CrossThreadMutex<Vec<(DataTransferId, DropFeedback)>>,
+    concluded: CrossThreadMutex<Vec<DataTransferId>>,
     /// Concluding a drop panics, as a failing backend would.
     fail_conclude: std::sync::atomic::AtomicBool,
     /// The next drop feedback panics after it is recorded, as a failing backend would.
     fail_feedback: std::sync::atomic::AtomicBool,
-    requests: Mutex<Vec<(DataTransferId, RepresentationIndex, TransferCompleter)>>,
+    requests: CrossThreadMutex<Vec<(DataTransferId, RepresentationIndex, TransferCompleter)>>,
 }
 
 impl DragTransport for RecordingSource {

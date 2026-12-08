@@ -12,10 +12,7 @@ use std::{
     cell::{Cell, RefCell},
     panic::{AssertUnwindSafe, catch_unwind},
     rc::Rc,
-    sync::{
-        Arc,
-        atomic::{AtomicU32, Ordering},
-    },
+    sync::atomic::{AtomicU32, Ordering},
     time::Duration,
 };
 
@@ -2206,16 +2203,16 @@ fn op_strategy() -> impl Strategy<Value = Op> {
 struct ModelMember {
     index: usize,
     kind: MemberKind,
-    log: Arc<parking_lot::Mutex<Vec<(usize, GestureDisposition)>>>,
+    log: Rc<RefCell<Vec<(usize, GestureDisposition)>>>,
     arena: GestureArena,
-    entry: parking_lot::Mutex<Option<GestureArenaEntry>>,
+    entry: RefCell<Option<GestureArenaEntry>>,
 }
 
 impl ModelMember {
     fn record(&self, disposition: GestureDisposition) {
-        self.log.lock().push((self.index, disposition));
+        self.log.borrow_mut().push((self.index, disposition));
         if let MemberKind::Reentrant = self.kind {
-            let entry = self.entry.lock().clone();
+            let entry = self.entry.borrow().clone();
             if let Some(entry) = entry {
                 entry.resolve(GestureDisposition::Accepted);
                 entry.release();
@@ -2253,7 +2250,7 @@ struct Sequence {
 
 struct Model {
     arena: GestureArena,
-    log: Arc<parking_lot::Mutex<Vec<(usize, GestureDisposition)>>>,
+    log: Rc<RefCell<Vec<(usize, GestureDisposition)>>>,
     members: Vec<Rc<ModelMember>>,
     entries: Vec<GestureArenaEntry>,
     /// Members withdrawn by their own rejection before any verdict.
@@ -2272,7 +2269,7 @@ impl Model {
     fn new() -> Self {
         Self {
             arena: GestureArena::new(),
-            log: Arc::default(),
+            log: Rc::default(),
             members: Vec::new(),
             entries: Vec::new(),
             withdrawn: Vec::new(),
@@ -2283,7 +2280,7 @@ impl Model {
 
     fn verdicts(&self, member: usize) -> Vec<GestureDisposition> {
         self.log
-            .lock()
+            .borrow()
             .iter()
             .filter(|(index, _)| *index == member)
             .map(|(_, disposition)| *disposition)
@@ -2312,12 +2309,12 @@ impl Model {
         let member = Rc::new(ModelMember {
             index,
             kind,
-            log: Arc::clone(&self.log),
+            log: Rc::clone(&self.log),
             arena: self.arena.clone(),
-            entry: parking_lot::Mutex::new(None),
+            entry: RefCell::new(None),
         });
         let entry = self.arena.add(id(pointer), &member);
-        *member.entry.lock() = Some(entry.clone());
+        *member.entry.borrow_mut() = Some(entry.clone());
         self.members.push(member);
         self.entries.push(entry);
         self.withdrawn.push(false);
@@ -2438,13 +2435,13 @@ impl Model {
     /// After teardown: stale handles change nothing, and each pointer ID
     /// serves a fresh contest.
     fn check_reuse(&mut self) -> Result<(), TestCaseError> {
-        let before = self.log.lock().len();
+        let before = self.log.borrow().len();
         for entry in &self.entries {
             quietly(|| entry.resolve(GestureDisposition::Accepted));
             quietly(|| entry.sweep());
         }
         prop_assert_eq!(
-            self.log.lock().len(),
+            self.log.borrow().len(),
             before,
             "a stale handle produced a verdict"
         );

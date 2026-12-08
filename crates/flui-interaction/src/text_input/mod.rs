@@ -1603,7 +1603,7 @@ impl std::fmt::Debug for TextInputHandle {
 mod tests {
 
     use crate::testing::InMemoryTextStore;
-    use parking_lot::Mutex;
+    use flui_foundation::sync::CrossThreadMutex as Mutex;
 
     use super::*;
 
