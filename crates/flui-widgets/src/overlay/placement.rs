@@ -438,7 +438,9 @@ fn non_negative_room(value: f64) -> f64 {
 /// the popup that shows it. The popup's state creates one, so a new popup
 /// starts with no side, and hands it to each build's [`AnchoredLayout`],
 /// which reads it before and writes it after it places the child, in
-/// layout, on the thread that owns the tree.
+/// layout, on the thread that owns the tree. A dry baseline query places
+/// the child too and writes its side; a side written so is kept only while
+/// the child still fits there.
 #[derive(Clone, Default)]
 pub struct PlacementMemory(Rc<Cell<Option<PlacementSide>>>);
 
