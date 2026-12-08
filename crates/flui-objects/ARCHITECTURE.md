@@ -1275,8 +1275,9 @@ overlap of a pinned header to the body through a `RenderSliverOverlapAbsorber` a
 leaves, and the header is a participant of the nested scroll connection that every scrollable
 in its body reaches through its own ancestors
 ([ADR-0209](../../docs/adr/ADR-0209-nested-scroll-connection.md) §1, §7). What FLUI does not
-reach is content that scrolls under a translucent pinned header. Flutter's tracker records six
-behaviours for this design; against ADR-0209 they stand as follows.
+reach is content that scrolls under a translucent pinned header. Six behaviours are recorded for
+this design (flutter/flutter issue numbers where a thread was read); against ADR-0209 they stand
+as follows.
 
 - **Several inner scrollables under one header** (flutter/flutter#40740; the issue numbers
   below are of the same tracker). Each scrollable
@@ -1302,7 +1303,7 @@ behaviours for this design; against ADR-0209 they stand as follows.
   `nested_fling_bouncing_parent_at_extent_absorbs_before_grandparent`). A drag remainder never
   takes a bouncing ancestor past its extent, and ADR-0209 does not say whether it should
   ([gaps](../../docs/gaps.md#a-drag-at-a-nested-scrollables-edge-never-stretches-the-scrollable-around-it)).
-- **A fling handed across the boundary** (#59440). The leaf runs the fling and a participant
+- **A fling handed across the boundary**. The leaf runs the fling and a participant
   above takes part of each step, so a header's collapse and the list's motion are one run, and
   a residual the list leaves at its edge goes on in the header or in the scrollable around it
   under the same sequence (§4): `collapsing_header_inherits_the_fling_across_its_collapse`,
@@ -1311,13 +1312,13 @@ behaviours for this design; against ADR-0209 they stand as follows.
   (`a_fling_handed_across_the_boundary_keeps_its_speed`), but neither list moves in the frame
   after the crossing
   ([gaps](../../docs/gaps.md#a-fling-handed-to-the-scrollable-around-it-stands-still-for-a-frame)).
-- **A snapping header under a pull to refresh** (#31898). `post_scroll` runs leaf to root, so a
+- **A snapping header under a pull to refresh**. `post_scroll` runs leaf to root, so a
   pull at the list's start opens the header before it reaches the indicator, and both decide at
   `released` (§1): the indicator refreshes past its threshold, the header settles by its policy
   (§9). The contact that opens the header stays latched to it (§5), so the next contact pulls
   the indicator, and under the mid-drag hand-off preset (§6) the same contact goes on to pull it:
   `a_snapping_header_under_a_pull_to_refresh_settles_and_refreshes`.
-- **No pair of slivers wired by hand to pass an overlap** (#22393). There is no overlap to pass:
+- **No pair of slivers wired by hand to pass an overlap**. There is no overlap to pass:
   the body starts where the header ends (`collapsing_header_collapses_before_or_after_the_content`),
   a focused or revealed row is brought out below the header
   (`collapsing_header_reveals_focused_row_from_tab_and_assistive_request`), and each scrollable
