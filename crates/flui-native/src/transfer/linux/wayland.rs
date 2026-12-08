@@ -34,8 +34,9 @@
 //! The dispatch records what the compositor said and runs no handler; a
 //! listener hears it with nothing of the devices held.
 
+use std::any::Any;
 use std::cell::RefCell;
-use std::rc::Rc;
+use std::rc::{self, Rc};
 use std::sync::Weak;
 use std::thread::ThreadId;
 
@@ -90,7 +91,7 @@ pub(crate) enum DragWire {
 /// What the drag feature hears of the devices: called by a dispatch on the
 /// owner thread, with nothing of the devices held. It records what it hears
 /// and runs no handler.
-pub(crate) trait DragListener {
+pub(crate) trait DragListener: Any {
     /// `seat`'s device was told `wire`.
     fn dragged(&self, seat: &WlSeat, wire: DragWire);
 }
@@ -103,13 +104,14 @@ pub(crate) struct DataDevices {
 }
 
 /// What the devices hold, owner-local. A listener is called with no cell of
-/// it borrowed. The listeners are the features' `Arc`s, which their pipe
-/// threads share; the devices hold them weakly.
+/// it borrowed. The selection's listeners are the clipboard's `Arc`, which
+/// its pipe threads share, and the drag's listener the drag itself; the
+/// devices hold each weakly.
 struct Shared {
     state: RefCell<State>,
     listeners: RefCell<Vec<Weak<dyn DeviceListener>>>,
     /// The drag feature, which takes the offers of the drags.
-    drags: RefCell<Option<Weak<dyn DragListener>>>,
+    drags: RefCell<Option<rc::Weak<dyn DragListener>>>,
 }
 
 #[derive(Default)]
@@ -267,8 +269,18 @@ impl DataDevices {
 
     /// `listener` hears the drags over the client's surfaces from now on,
     /// while it lives, and takes their offers.
-    pub(crate) fn listen_drags(&self, listener: Weak<dyn DragListener>) {
+    pub(crate) fn listen_drags(&self, listener: rc::Weak<dyn DragListener>) {
         *self.shared.drags.borrow_mut() = Some(listener);
+    }
+
+    /// The drag listener, while it lives: what the dispatch of a drag's
+    /// objects records into.
+    pub(crate) fn drags(&self) -> Option<Rc<dyn DragListener>> {
+        self.shared
+            .drags
+            .borrow()
+            .as_ref()
+            .and_then(rc::Weak::upgrade)
     }
 
     /// The compositor announced global `name`: bind it if it is the data
@@ -539,7 +551,7 @@ impl Dispatch<WlDataDevice, ()> for WaylandState {
         _: &QueueHandle<Self>,
     ) {
         let shared = Rc::clone(&wayland.devices.shared);
-        let drags = shared.drags.borrow().as_ref().and_then(Weak::upgrade);
+        let drags = wayland.devices.drags();
         let wire = match (&drags, event) {
             (
                 Some(_),
