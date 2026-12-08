@@ -152,7 +152,7 @@ T19 были нужны модальность ввода, Back/Dismiss и пр�
 | ID | Задача | Требования | Зависит от | Статус |
 |---|---|---|---|---|
 | T45 | Material/Cupertino: обёртки стиля | W12 | каждый виджет | todo |
-| T46 | Вклад в AccessKit (custom actions, `ShowContextMenu`) | A7 | — (в любой момент) | todo |
+| T46 | Вклад в AccessKit (custom actions, `ShowContextMenu`) | A7 | нет | merged: проверено по исходникам закреплённых и последних адаптеров (ни один не передаёт ни то, ни другое); текст запроса в [#3459](https://github.com/vanyastaff/flui/issues/3459#issuecomment-7533702454), Android уже в AccessKit/accesskit#846 |
 | T47 | Сборка матрицы A6 и проверка версии адаптеров | A6 | T24–T26, T29–T34; focus-keyboard T15 (нативный тур) | todo |
 | T48 | Аудит достижимости `pub`, имён и конвенций | M3, N1–N5 | все | todo |
 
