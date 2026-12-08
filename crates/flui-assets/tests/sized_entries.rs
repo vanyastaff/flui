@@ -291,16 +291,24 @@ fn an_upgrade_of_another_source_size_keeps_the_entry() {
     assert_eq!((pixels(&kept), kept.source_size), ((100, 75), SOURCE));
 }
 
-/// The budget counts the encoded bytes an entry keeps beside its pixels: an
-/// entry that fits by its pixels alone but not with its bytes is not kept.
+/// The budget counts the encoded bytes an entry keeps beside its pixels. An
+/// entry whose pixels fit but whose pixels and bytes do not is kept without
+/// its bytes, so a larger request reads the source again; one whose pixels
+/// do not fit is not kept.
 ///
-/// Red-check: charge an entry its pixels alone (the smaller budget keeps it).
+/// Red-check: charge an entry its pixels alone (the budget one byte short
+/// keeps the bytes, and the upgrade reads once), or refuse the whole entry
+/// when its bytes do not fit (the budget one byte short keeps nothing).
 fn the_budget_counts_the_kept_bytes() {
     let encoded = png(SOURCE.0, SOURCE.1).len();
     let pixel_bytes = 100 * 75 * 4;
-    for (budget, kept) in [
-        (pixel_bytes + encoded, true),
-        (pixel_bytes + encoded - 1, false),
+    // The budget, whether the entry is kept, and the reads once a larger
+    // request has loaded.
+    for (budget, kept, reads) in [
+        (pixel_bytes + encoded, true, 1),
+        (pixel_bytes + encoded - 1, true, 2),
+        (pixel_bytes, true, 2),
+        (pixel_bytes - 1, false, 2),
     ] {
         let fixture = Fixture::budgeted(ImageCacheConfig::default().budget(budget));
         let answer = fixture.settle(&sized(100, 75));
@@ -312,6 +320,12 @@ fn the_budget_counts_the_kept_bytes() {
                 .is_some(),
             kept,
             "a budget of {budget} for {pixel_bytes} pixel and {encoded} encoded bytes"
+        );
+        fixture.settle(&sized(200, 150));
+        assert_eq!(
+            fixture.reads(),
+            reads,
+            "a budget of {budget}: the upgrade decodes the kept bytes or reads again"
         );
     }
 }

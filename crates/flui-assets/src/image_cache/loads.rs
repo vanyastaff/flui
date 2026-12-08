@@ -1037,13 +1037,19 @@ impl DecodedImages {
         }
         let below_source = pixel_size(&image) != image.source_size;
         let in_memory = matches!(key, SourceKey::Memory(_));
-        let entry = Entry {
+        let mut entry = Entry {
             decoded: image.clone(),
             encoded: (below_source && !in_memory).then_some(encoded),
         };
-        let size = charged(key, &entry);
+        let mut size = charged(key, &entry);
         if size > self.budget {
-            return image;
+            // Pixels that fit are kept without their bytes: a larger request
+            // then fetches again, as after memory pressure.
+            entry.encoded = None;
+            size = charged(key, &entry);
+            if size > self.budget {
+                return image;
+            }
         }
         if let Some(replaced) = state.entries.put(key.clone(), entry) {
             state.bytes -= charged(key, &replaced);
