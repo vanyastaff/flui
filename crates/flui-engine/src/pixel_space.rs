@@ -82,6 +82,24 @@ impl RootRect {
         }
     }
 
+    /// This rect in the pixels of an attachment that holds `tile` alone at
+    /// `scale` texels a pixel: cut to the tile, measured from the tile's
+    /// corner and scaled. A rect of no pixels when the two share none.
+    pub(crate) fn scaled_into(self, tile: Self, scale: u32) -> Self {
+        let cut = self.intersection(tile);
+        if cut.is_empty() {
+            return Self::new(0, 0, 0, 0);
+        }
+        // A cut that holds a pixel lies inside the tile, so its corner from
+        // the tile's is below the tile's extent and scales within `i64`.
+        Self::new(
+            (cut.x - tile.x) * i64::from(scale),
+            (cut.y - tile.y) * i64::from(scale),
+            cut.width.saturating_mul(scale),
+            cut.height.saturating_mul(scale),
+        )
+    }
+
     /// Whether a `width × height` quad at `(x, y)` shares no pixel with it.
     pub(crate) const fn misses(self, x: i64, y: i64, width: i64, height: i64) -> bool {
         x + width <= self.x || y + height <= self.y || x >= self.right() || y >= self.bottom()
@@ -349,6 +367,39 @@ mod tests {
             assert_eq!(a.intersection(other), shared, "{a:?} with {other:?}");
             assert_eq!(other.intersection(a), shared, "{other:?} with {a:?}");
         }
+    }
+
+    #[test]
+    fn a_rect_scaled_into_a_tile_is_cut_to_it_and_measured_from_its_corner() {
+        let tile = RootRect::new(-20, 10, 40, 30);
+        // (rect, scaled)
+        let rows = [
+            // Inside the tile.
+            (RootRect::new(-15, 14, 10, 6), RootRect::new(10, 8, 20, 12)),
+            // The tile itself: the whole attachment.
+            (tile, RootRect::new(0, 0, 80, 60)),
+            // Cut by the tile's left and top edges.
+            (RootRect::new(-30, 0, 25, 16), RootRect::new(0, 0, 30, 12)),
+            // Cut by its right and bottom edges.
+            (RootRect::new(10, 35, 50, 50), RootRect::new(60, 50, 20, 10)),
+            // Outside the tile, and at the ends of the types: no pixels.
+            (RootRect::new(20, 10, 5, 5), RootRect::new(0, 0, 0, 0)),
+            (
+                RootRect::new(i64::MAX - 1, i64::MAX - 1, u32::MAX, u32::MAX),
+                RootRect::new(0, 0, 0, 0),
+            ),
+            (
+                RootRect::new(i64::MIN, i64::MIN, 1, 1),
+                RootRect::new(0, 0, 0, 0),
+            ),
+        ];
+        for (rect, scaled) in rows {
+            assert_eq!(rect.scaled_into(tile, 2), scaled, "{rect:?} into {tile:?}");
+        }
+        assert_eq!(
+            RootRect::new(-15, 14, 10, 6).scaled_into(tile, 1),
+            RootRect::new(5, 4, 10, 6)
+        );
     }
 
     #[test]

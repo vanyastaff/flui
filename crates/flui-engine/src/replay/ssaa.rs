@@ -568,26 +568,14 @@ impl GpuReplay {
         );
 
         // The copy replays into the supersample attachment, which is its root:
-        // geometry was remapped above, and each recorded scissor is cut to the
-        // tile, moved to the tile's corner and doubled. A cut of no pixels
-        // stays a scissor that admits nothing, so its draw is skipped; a batch
-        // with no scissor covers the whole attachment.
+        // geometry was remapped above, and each recorded scissor is rewritten
+        // into that attachment's pixels. One the tile holds none of stays a
+        // scissor that admits nothing, so its draw is skipped; a batch with no
+        // scissor covers the whole attachment.
         let tile = RootRect::new(tile_x, tile_y, tile_w, tile_h);
         for batch in &mut remapped_segment.tess_batches {
             if let Some(scissor) = batch.scissor {
-                let cut = scissor.intersection(tile);
-                // A cut that holds a pixel lies inside the tile, so its corner
-                // from the tile's is in `0..tile` and doubles without overflow.
-                batch.scissor = Some(if cut.is_empty() {
-                    RootRect::new(0, 0, 0, 0)
-                } else {
-                    RootRect::new(
-                        (cut.x - tile_x) * 2,
-                        (cut.y - tile_y) * 2,
-                        cut.width * 2,
-                        cut.height * 2,
-                    )
-                });
+                batch.scissor = Some(scissor.scaled_into(tile, 2));
             }
         }
 
