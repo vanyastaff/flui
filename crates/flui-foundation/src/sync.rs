@@ -27,9 +27,7 @@ use std::time::Instant;
 /// `T: Send` is the least a crossing needs, so a value that can never leave
 /// its thread does not compile here:
 ///
-/// ```compile_fail
-/// let _ = flui_foundation::sync::CrossThreadMutex::new(std::rc::Rc::new(0));
-/// ```
+/// `tests/ui/cross_thread_mutex_needs_send.rs` pins the diagnostic (`tests/compiler_guards.rs`).
 #[repr(transparent)]
 pub struct CrossThreadMutex<T: ?Sized + Send>(parking_lot::Mutex<T>);
 
@@ -163,9 +161,7 @@ impl<T: ?Sized + fmt::Debug> fmt::Debug for MappedCrossThreadMutexGuard<'_, T> {
 ///
 /// `T: Send`, as for [`CrossThreadMutex`]:
 ///
-/// ```compile_fail
-/// let _ = flui_foundation::sync::CrossThreadReentrantMutex::new(std::rc::Rc::new(0));
-/// ```
+/// `tests/ui/cross_thread_reentrant_mutex_needs_send.rs` pins the diagnostic (`tests/compiler_guards.rs`).
 #[repr(transparent)]
 pub struct CrossThreadReentrantMutex<T: ?Sized + Send>(parking_lot::ReentrantMutex<T>);
 

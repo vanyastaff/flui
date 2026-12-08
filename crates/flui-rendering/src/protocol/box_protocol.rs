@@ -60,6 +60,7 @@ pub struct ChildState<P: ParentData + Default> {
 
 impl<P: ParentData + Default> ChildState<P> {
     /// Creates a new child state with default values.
+    #[must_use]
     pub fn new(id: RenderId) -> Self {
         Self {
             id,
@@ -262,6 +263,7 @@ impl BoxConstraintsCacheKey {
     /// Creates a cache key from constraints.
     ///
     /// Returns `None` if any value is NaN.
+    #[must_use]
     pub fn from_constraints(c: &BoxConstraints) -> Option<Self> {
         // NaN check using is_nan()
         if c.min_width.is_nan()
@@ -389,6 +391,7 @@ impl<'ctx, A: Arity, P: ParentData + Default> RawBoxLayoutContext<'ctx, A, P> {
     ///
     /// Drivers supply a [`TextSource`] when constructing a context. Render
     /// hooks receive the complete context rather than an extractable source.
+    #[must_use]
     pub fn new(constraints: BoxConstraints, text: TextSource<'ctx>) -> Self {
         Self {
             storage: BoxLayoutContextStorage::Direct {
@@ -1111,6 +1114,7 @@ pub struct ErasedChildState {
 
 impl ErasedChildState {
     /// Creates an empty child slot.
+    #[must_use]
     pub fn new(id: flui_foundation::RenderId) -> Self {
         Self {
             geometry_degraded: false,
@@ -1403,6 +1407,7 @@ pub struct BoxHitTestResult {
 
 impl BoxHitTestResult {
     /// Creates a new empty hit test result.
+    #[must_use]
     pub fn new() -> Self {
         Self { path: Vec::new() }
     }
@@ -1413,11 +1418,13 @@ impl BoxHitTestResult {
     }
 
     /// Returns whether any targets were hit.
+    #[must_use]
     pub fn is_empty(&self) -> bool {
         self.path.is_empty()
     }
 
     /// Returns the number of hit entries.
+    #[must_use]
     pub fn len(&self) -> usize {
         self.path.len()
     }
@@ -1439,6 +1446,7 @@ pub struct BoxHitTestEntry {
 
 impl BoxHitTestEntry {
     /// Creates a new hit test entry.
+    #[must_use]
     pub fn new(target_id: u64, transform: Matrix4) -> Self {
         Self {
             target_id,
@@ -1447,6 +1455,7 @@ impl BoxHitTestEntry {
     }
 
     /// Creates a hit test entry with identity transform.
+    #[must_use]
     pub fn with_id(target_id: u64) -> Self {
         Self::new(target_id, Matrix4::IDENTITY)
     }
@@ -1538,6 +1547,7 @@ impl<A: Arity, P: ParentData> std::fmt::Debug for RawBoxHitTestContext<'_, A, P>
 
 impl<'ctx, A: Arity, P: ParentData> RawBoxHitTestContext<'ctx, A, P> {
     /// Creates a new box hit test context.
+    #[must_use]
     pub fn new(position: Offset) -> Self {
         Self {
             position,
@@ -1567,6 +1577,7 @@ impl<'ctx, A: Arity, P: ParentData> RawBoxHitTestContext<'ctx, A, P> {
     ///
     /// O(1) -- reads the cached composition. See the type-level doc for
     /// the incremental-composition design.
+    #[must_use]
     pub fn current_transform(&self) -> Matrix4 {
         self.composed_transform
     }

@@ -48,6 +48,7 @@ impl LayerLink {
 
     /// The raw identity, for diagnostics.
     #[inline]
+    #[must_use]
     pub fn id(&self) -> u64 {
         self.id.get()
     }

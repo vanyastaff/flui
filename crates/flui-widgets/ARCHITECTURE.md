@@ -809,7 +809,7 @@ names:
 |---|---|---|
 | `AnimatedIcon` | the frame at the target progress, no morph | `animated_icon::reduced_motion_shows_the_target_frame` |
 | `SymbolEffect` | discrete and repeating effects keep the icon still; `replace`, `appear`, `disappear`, `draw_on` and `draw_off` show their end on the next frame | `symbol_effect::reduced_motion_keeps_the_icon_still_or_at_its_end` |
-| `ReorderableList`, `ReorderableGrid` | no lift scale; the shift, the landing and the return happen at once; the session's autoscroll still runs | `reorderable::reduced_motion_moves_the_rows_at_once` |
+| `ReorderableList`, `ReorderableGrid` | `reorderable::reduced_motion_moves_the_rows_at_once` |
 | `Carousel` | autoplay off; `animate_to_item` jumps; the snap after a user's fling is physical scrolling and unchanged | `carousel::reduced_motion_stops_autoplay_and_moves_at_once` |
 | `PageIndicator` | the dots follow the page without a transition | `page_indicator::reduced_motion_turns_the_page_at_once` |
 | `ParticleEmitter` | emits nothing; live particles are gone on the next frame | `particles::reduced_motion_emits_nothing` |
@@ -1115,6 +1115,34 @@ written (`the_alternatives_perform_the_transfer_the_drag_would`). `Dismissible`
 and `SwipeActions` keep taking commands: the caller chooses the intent their
 gesture performs, and the gesture performs the first command of the same
 alternatives.
+
+The input-path matrix (ADR-0216) is one row per behavioural widget: a test
+that reaches the widget's intent by its gesture and by every alternative path
+(the semantics custom action, the keys, the visible control or the menu
+pressed with a mouse, a finger and a virtual pointer, and under reduced
+motion), through `assert_gesture_alternatives` or, for a pair of widgets, the
+same paths driven by hand:
+
+| Widget | Rows (`flui-widgets` tests unless named) |
+|--------|------|
+| `Dismissible` | `dismissible_with_a_visible_control`, `dismissible_with_a_context_menu` |
+| `SwipeActions` | `swipe_actions_with_visible_controls`, `swipe_actions_with_the_plain_context_menu`, `swipe_actions_with_a_presented_menu` |
+| `ContextMenuArea` | `context_menu_area`, `context_menu_area_right_to_left` |
+| `ReorderableList`, `ReorderableGrid` | `reorderable_list`, `reorderable_grid` |
+| `Draggable` with `DropTarget` | `draggable_and_drop_target_by_every_path` |
+| `RefreshIndicator` | `refresh_indicator_with_a_visible_control` |
+| `PageView` | `page_view_with_page_controls`, `page_view_with_buttons_beside_it` |
+| `InteractiveViewer` | `interactive_viewer_with_pan_controls`, `interactive_viewer_with_zoom_controls` |
+| `AnchoredDrag` | `anchored_drag_with_anchor_controls` |
+| flui-material's `TabBarView` | `tab_bar_view_with_its_tab_bar`, `tab_bar_view_without_a_tab_bar` (flui-material) |
+| a package's own behavioural widget | `a_package_gesture_widget_reaches_its_intent_on_every_path` (flui-sdk) |
+
+`GestureDetector` takes no alternatives: it is the raw recognizer layer a
+behavioural widget builds on, and its `on_long_press` reaches assistive
+technology only as `ShowContextMenu`. What the matrix cannot show is delivery through
+a platform adapter: no AccessKit adapter routes custom actions or
+`ShowContextMenu` yet ([gaps](../../docs/gaps.md#no-accessibility-on-mobile-and-the-web)), so the focus-revealed
+control stays on every menu.
 
 ### Mounted gesture policy ownership
 

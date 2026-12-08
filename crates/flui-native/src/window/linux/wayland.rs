@@ -2016,9 +2016,9 @@ mod toplevel {
         }
 
         /// Sessions start from the window under the pointer grab it holds
-        /// (`wl_data_source`).
+        /// (`wl_data_source`), where the seats' data devices start any.
         fn drag_source(&self) -> Option<Rc<dyn flui_platform::transfer::drag::PlatformDragSource>> {
-            Some(Rc::clone(&self.drag).source(self.id))
+            Rc::clone(&self.drag).source(self.id)
         }
 
         /// A new export of the window for this one request (`xdg-foreign`):

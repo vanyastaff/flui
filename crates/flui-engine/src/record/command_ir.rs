@@ -32,8 +32,8 @@ pub(crate) use filter::{
     LayerFilterChain, MorphOp,
 };
 
-/// Scissor rect type (x, y, width, height) in physical pixels.
-pub(crate) type ScissorRect = Option<(i64, i64, u32, u32)>;
+/// A recorded scissor: `None` for no active clip, which is the whole attachment.
+pub(crate) type ScissorRect = Option<crate::pixel_space::RootRect>;
 
 /// Tracks a sub-range of instances that share the same scissor state.
 /// Used to split instanced draw calls when clipping changes.
