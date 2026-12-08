@@ -23,6 +23,7 @@ repository.workspace = true
 autotests = false
 
 [dependencies]
+rustc-hash.workspace = true
 serde = { workspace = true, optional = true }
 flui-rendering = { workspace = true }
 flui-layer = { workspace = true }
@@ -42,7 +43,6 @@ testing = ["flui-rendering/testing"]
 serde = ["dep:serde", "flui-painting/serde"]
 
 [dev-dependencies]
-parking_lot.workspace = true
 flui-rendering = { workspace = true, features = ["testing"] }
 # Checkout-only test edge: versionless, so Cargo drops it from the published manifest.
 flui-objects = { path = ".", features = ["testing"] }

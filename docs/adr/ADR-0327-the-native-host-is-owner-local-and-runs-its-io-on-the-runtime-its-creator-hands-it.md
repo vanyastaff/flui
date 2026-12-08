@@ -17,6 +17,9 @@
   for the `xtask send-impls` gate only (Confirmation): the rule stands and its reader confirms it.
   [ADR-0375](ADR-0375-before-the-first-release-a-pull-request-runs-a-fixed-gate-and-no-api-contract-gate.md)
   for the `send-positions` list only (Confirmation): the rule stands and its reader confirms it.
+  [ADR-0419](ADR-0419-a-com-object-of-the-win32-host-is-send-and-sync-and-keeps-owner-state-in-a-slot-of-its-thread.md)
+  for the deletion of `OwnerSlot` in §1 and §5 step 7 only: it stays for `ComState` and
+  `OwnerWeak`.
 - **Related:** [ADR-0323](ADR-0323-a-value-stays-on-the-owner-thread-unless-its-signature-names-what-crosses.md)
   §1, §2 and §4 (the rule this record applies to `flui-native`, and the five capability traits
   of `flui-platform` whose bounds wait on it), [ADR-0047](ADR-0047-unified-execution-services.md)

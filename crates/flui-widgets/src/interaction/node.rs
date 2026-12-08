@@ -71,7 +71,7 @@ pub struct InteractiveNode {
     /// The switch of ADR-0322 §2: `Disabled` and the semantics' `enabled`
     /// read it alone; the parts that operate the control also need a press.
     enabled: bool,
-    /// The tap family and the raw contact ends: the control's value, shared,
+    /// The presses and the raw contact ends: the control's value, shared,
     /// so a control that only taps hands the one it already holds.
     press: Option<Rc<dyn NodePress>>,
     focus: Option<FocusConfig>,
@@ -252,7 +252,7 @@ impl std::fmt::Debug for InteractiveNode {
     }
 }
 
-/// What a node's pointer part reads of its control: the tap family its press
+/// What a node's pointer part reads of its control: the presses its press
 /// group mounts and, for a control that follows the contact itself, the
 /// raw ends of that contact.
 pub(super) trait NodePress: PressSource {
@@ -310,7 +310,7 @@ impl std::fmt::Debug for ActionBindings {
     }
 }
 
-/// The tap family and the long press of a control on an
+/// The tap family, the secondary tap, the long press and the double tap of a control on an
 /// [`InteractiveNode`]: the slots of [`GestureDetector`](crate::GestureDetector)
 /// of those families, mounted as the same press group, so the control
 /// competes in the gesture arena exactly as a detector with these slots
@@ -331,6 +331,8 @@ impl std::fmt::Debug for ControlTap {
             .field("tap_up", &self.press.tap_up.is_some())
             .field("tap_cancel", &self.press.tap_cancel.is_some())
             .field("long_press", &self.press.long_press.is_some())
+            .field("double_tap", &self.press.double_tap.is_some())
+            .field("secondary_tap", &self.press.secondary_tap.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -398,6 +400,32 @@ impl ControlTap {
         self.press.long_press = Some(event_callback(callback));
         self
     }
+
+    /// As [`GestureDetector::on_double_tap`](crate::GestureDetector::on_double_tap):
+    /// the press group gains the double tap, so a lone tap waits for the
+    /// double-tap timeout before it fires, as it does on a detector with both.
+    #[must_use]
+    pub fn on_double_tap<F, R>(mut self, callback: F) -> Self
+    where
+        F: Fn(&mut EventContext<'_>) -> R + 'static,
+        R: EventOutcome,
+    {
+        self.press.double_tap = Some(event_callback(callback));
+        self
+    }
+
+    /// As [`GestureDetector::on_secondary_tap`](crate::GestureDetector::on_secondary_tap):
+    /// a press and release of the secondary button within the tap slop.
+    #[must_use]
+    pub fn on_secondary_tap<F, R>(mut self, callback: F) -> Self
+    where
+        F: Fn(&mut EventContext<'_>) -> R + 'static,
+        R: EventOutcome,
+    {
+        self.press.secondary_tap = Some(event_callback(callback));
+        self
+    }
+
     /// As [`Listener::on_pointer_up`].
     #[must_use]
     pub fn on_pointer_up<F, R>(mut self, callback: F) -> Self
@@ -628,7 +656,7 @@ impl InteractiveNode {
         same_list && self.operable() == other.operable()
     }
 
-    /// Answer the tap family `tap` sets, recognized as a
+    /// Answer the presses `tap` sets, recognized as a
     /// [`GestureDetector`](crate::GestureDetector) with those slots
     /// recognizes it, and observe the raw contact ends it asks for. A control
     /// that keeps its tap across builds hands the `Rc` it holds, so a rebuild
@@ -1355,5 +1383,27 @@ mod cursor_tests {
                 "{case}: inoperable"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod control_tap_tests {
+    use super::ControlTap;
+
+    /// A tap's debug form names each press it has a slot for, so a node printed in a failing
+    /// test shows which recognizers it mounts.
+    #[test]
+    fn a_tap_prints_the_presses_it_has() {
+        let printed = |tap: ControlTap| format!("{tap:?}");
+        let none = printed(ControlTap::new());
+        assert!(none.starts_with("ControlTap {"), "{none}");
+        assert!(none.contains("double_tap: false"), "{none}");
+        assert!(none.contains("secondary_tap: false"), "{none}");
+        let double = printed(ControlTap::new().on_double_tap(|_| {}));
+        assert!(double.contains("double_tap: true"), "{double}");
+        assert!(double.contains("secondary_tap: false"), "{double}");
+        let secondary = printed(ControlTap::new().on_secondary_tap(|_| {}));
+        assert!(secondary.contains("secondary_tap: true"), "{secondary}");
+        assert!(secondary.contains("double_tap: false"), "{secondary}");
     }
 }

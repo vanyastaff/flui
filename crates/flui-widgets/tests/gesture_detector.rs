@@ -2629,7 +2629,9 @@ pub(crate) fn scoped_position_smoothing_reaches_drag_slot_updates() {
 
 /// A tap reports a cancel only for a press it showed: a contact lost before
 /// the press timeout reports nothing, one lost after reports down then
-/// cancel, and a tap reports down, up, tap.
+/// cancel, and a tap reports down, up, tap. A detector whose only slot is
+/// the cancel still mounts its tap, as Flutter's `GestureDetector` does for
+/// `onTapCancel` alone, and reports the cancel.
 pub(crate) fn a_tap_cancel_only_follows_a_tap_down() {
     use flui_widgets::SizedBox;
     use std::{cell::RefCell, rc::Rc, time::Duration};
@@ -2639,11 +2641,13 @@ pub(crate) fn a_tap_cancel_only_follows_a_tap_down() {
         Tap,
         LostEarly,
         LostLate,
+        LostLateCancelOnly,
     }
     for (row, expected) in [
         (Row::Tap, vec!["down", "up", "tap"]),
         (Row::LostEarly, vec![]),
         (Row::LostLate, vec!["down", "cancel"]),
+        (Row::LostLateCancelOnly, vec!["cancel"]),
     ] {
         let log = Rc::new(RefCell::new(Vec::new()));
         let entry = |name: &'static str| {
@@ -2651,19 +2655,20 @@ pub(crate) fn a_tap_cancel_only_follows_a_tap_down() {
             move || log.borrow_mut().push(name)
         };
         let (down, up, tap, cancel) = (entry("down"), entry("up"), entry("tap"), entry("cancel"));
+        let mut inner = GestureDetector::new()
+            .behavior(flui_interaction::pointer::HitTestBehavior::Opaque)
+            .on_tap_cancel(move |_, _| cancel());
+        if !matches!(row, Row::LostLateCancelOnly) {
+            inner = inner
+                .on_tap_down(move |_, _| down())
+                .on_tap_up(move |_, _| up())
+                .on_tap(move |_| tap());
+        }
         let mut t = mount(
             GestureDetector::new()
                 .behavior(flui_interaction::pointer::HitTestBehavior::Opaque)
                 .on_long_press(|_| {})
-                .child(
-                    GestureDetector::new()
-                        .behavior(flui_interaction::pointer::HitTestBehavior::Opaque)
-                        .on_tap_down(move |_, _| down())
-                        .on_tap_up(move |_, _| up())
-                        .on_tap(move |_| tap())
-                        .on_tap_cancel(move |_, _| cancel())
-                        .child(SizedBox::new(100.0, 100.0)),
-                ),
+                .child(inner.child(SizedBox::new(100.0, 100.0))),
             Size::new(100.0, 100.0),
         );
         finger().press(&mut t, LogicalPoint::new(50.0, 50.0));
@@ -2678,7 +2683,7 @@ pub(crate) fn a_tap_cancel_only_follows_a_tap_down() {
                 finger().move_to(&mut t, LogicalPoint::new(50.0, 95.0));
                 finger().release(&mut t);
             }
-            Row::LostLate => {
+            Row::LostLate | Row::LostLateCancelOnly => {
                 // The long press takes the contact after its deadline.
                 t.pump_for(Duration::from_millis(700));
                 finger().release(&mut t);

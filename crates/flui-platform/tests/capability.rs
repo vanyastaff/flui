@@ -1,7 +1,7 @@
 //! The seam's owner-thread result type and poster (ADR-0152 §2, items 5 and
 //! 6): what settles when, and what ends at retirement.
 
-use parking_lot::Mutex;
+use flui_foundation::sync::CrossThreadMutex;
 use std::{
     cell::{Cell, RefCell},
     future::Future,
@@ -25,14 +25,14 @@ use flui_platform::{
 
 /// A hand-run owner: posted jobs queue until [`Owner::turn`].
 struct Owner {
-    queue: Arc<Mutex<Option<Vec<OwnerJob>>>>,
+    queue: Arc<CrossThreadMutex<Option<Vec<OwnerJob>>>>,
     pending: PendingCompletions,
     source: CompletionSource,
 }
 
 impl Owner {
     fn new() -> Self {
-        let queue = Arc::new(Mutex::new(Some(Vec::new())));
+        let queue = Arc::new(CrossThreadMutex::new(Some(Vec::new())));
         let sink = Arc::clone(&queue);
         let poster = OwnerPoster::new(move |job| match sink.lock().as_mut() {
             Some(jobs) => {
@@ -171,7 +171,7 @@ fn retirement_ends_pending_completions_and_refuses_posts() {
     assert_eq!(polled.poll(), Some(Err(Abandoned::OwnerRetired)));
     assert_eq!(polled.poll(), None);
 
-    let posted_ran = Arc::new(Mutex::new(false));
+    let posted_ran = Arc::new(CrossThreadMutex::new(false));
     let posted = Arc::clone(&posted_ran);
     assert_eq!(
         owner.source.poster().post(move || *posted.lock() = true),

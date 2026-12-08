@@ -3,7 +3,6 @@
 //! merge and boundary rules do with it.
 
 use std::rc::Rc;
-use std::sync::Arc;
 
 use flui_foundation::RenderId;
 use flui_foundation::geometry::{DevicePixelRatio, Rect};
@@ -12,7 +11,7 @@ use flui_semantics::{
     AccessibilityNodeId, DuplicateIdentifier, Placement, SemanticsConfiguration,
     SemanticsDiagnostic, SemanticsNode, SemanticsOwner, SemanticsRole, TreeUpdate,
 };
-use parking_lot::Mutex;
+use std::cell::RefCell;
 
 const IDENTIFIER: &str = "row-7-delete";
 
@@ -29,10 +28,10 @@ fn render_id(index: u32) -> RenderId {
 /// A labelled button named by [`IDENTIFIER`] under a window root, published
 /// once: the update the adapter received and the owner that sent it.
 fn published_button() -> (SemanticsOwner, TreeUpdate) {
-    let received: Arc<Mutex<Vec<TreeUpdate>>> = Arc::default();
-    let sink = Arc::clone(&received);
+    let received: Rc<RefCell<Vec<TreeUpdate>>> = Rc::default();
+    let sink = Rc::clone(&received);
     let mut owner = SemanticsOwner::new(Rc::new(move |update: &TreeUpdate| {
-        sink.lock().push(update.clone());
+        sink.borrow_mut().push(update.clone());
     }));
     let mut root = SemanticsNode::new().with_source_render_id(render_id(1));
     root.set_rect(Rect::from_ltwh(0.0, 0.0, 200.0, 100.0));
@@ -49,7 +48,7 @@ fn published_button() -> (SemanticsOwner, TreeUpdate) {
     owner.set_root(Some(root));
     owner.flush();
     let update = received
-        .lock()
+        .borrow_mut()
         .pop()
         .expect("the first flush publishes the tree");
     (owner, update)
