@@ -800,12 +800,11 @@ impl RetainedCapture {
                 .register(
                     id,
                     texture,
-                    crate::resources::external_textures::ExternalTextureDescriptor {
-                        sampling: crate::resources::external_textures::ExternalSampling::Nearest,
-                        alpha: crate::resources::external_textures::ExternalAlpha::Straight,
-                        color:
-                            crate::resources::external_textures::ExternalColorEncoding::EncodedSrgb,
-                    },
+                    crate::resources::external_textures::ExternalTextureDescriptor::new(
+                        crate::resources::external_textures::ExternalSampling::Nearest,
+                        crate::resources::external_textures::ExternalAlpha::Straight,
+                        crate::resources::external_textures::ExternalColorEncoding::EncodedSrgb,
+                    ),
                 )
                 .expect("supported test texture");
         }

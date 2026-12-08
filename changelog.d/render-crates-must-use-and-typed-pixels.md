@@ -7,4 +7,5 @@
 - **`flui-rendering`**: `testing::FrameReport` is `#[non_exhaustive]`; a pattern over it ends in
   `..`.
 - **`flui-engine`**: `testing::ExternalTextureDescriptor` is `#[non_exhaustive]` and is built by
-  `ExternalTextureDescriptor::new(sampling, alpha, color)`, not by a struct literal.
+  `ExternalTextureDescriptor::new(sampling, alpha, color)`: a struct literal of it no longer
+  compiles outside the crate.

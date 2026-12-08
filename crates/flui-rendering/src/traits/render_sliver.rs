@@ -379,9 +379,10 @@ pub trait RenderSliver: flui_foundation::inspect::Inspect + 'static {
     // Mirror the RenderBox trait methods of the same names (render_box.rs).
     // The blanket `impl<T: RenderSliver …> RenderObject<SliverProtocol> for T`
     // forwards each of these so overrides here are visible through the
-    // `&dyn RenderObject<SliverProtocol>` vtable — which is what the pipeline
-    // compositing-bits walk (`owner.rs:2355`) and `RenderNode::kind`
-    // (`storage/node.rs:592`) both call.
+    // `&dyn RenderObject<SliverProtocol>` vtable, which is what the pipeline's
+    // compositing-bits walk (`update_subtree_compositing_bits_impl` in
+    // `pipeline/owner/compositing.rs`) and `RenderNode::kind`
+    // (`storage/node.rs`) both call.
 
     /// Whether this node is a repaint boundary.
     ///

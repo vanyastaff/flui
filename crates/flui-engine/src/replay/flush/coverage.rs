@@ -97,14 +97,14 @@ fn crop(
         bounds[3] = bounds[3].max(y);
     }
     let cut = scissor_texels(scissor, viewport, origin)?;
-    let left = (bounds[0].floor() - 1.0).max(f64::from(cut.x));
-    let top = (bounds[1].floor() - 1.0).max(f64::from(cut.y));
+    let left = (bounds[0].floor() - 1.0).max(f64::from(cut.x()));
+    let top = (bounds[1].floor() - 1.0).max(f64::from(cut.y()));
     let right = (bounds[2].ceil() + 1.0).min(f64::from(cut.right()));
     let bottom = (bounds[3].ceil() + 1.0).min(f64::from(cut.bottom()));
     if right <= left || bottom <= top {
         return None;
     }
-    let scissor = TexelRect::new(
+    let scissor = TexelRect::try_new(
         left as u32,
         top as u32,
         (right - left) as u32,
@@ -112,10 +112,10 @@ fn crop(
     )?;
     // Preserve the attachment's 2x2 derivative quads at rounded SDF edges.
     // Alignment may extend before the original scissor, which stays separate.
-    let x = scissor.x & !1;
-    let y = scissor.y & !1;
+    let x = scissor.x() & !1;
+    let y = scissor.y() & !1;
     Some(CoverageCrop {
-        region: TexelRect::new(x, y, right as u32 - x, bottom as u32 - y)?,
+        region: TexelRect::try_new(x, y, right as u32 - x, bottom as u32 - y)?,
         scissor,
     })
 }
@@ -128,10 +128,10 @@ fn mapping_binding(
     resources: &mut GpuResources,
 ) -> wgpu::BindGroup {
     let data = [
-        region.x as f32,
-        region.y as f32,
-        region.width as f32,
-        region.height as f32,
+        region.x() as f32,
+        region.y() as f32,
+        region.width() as f32,
+        region.height() as f32,
         viewport.0 as f32,
         viewport.1 as f32,
         0.0,
@@ -159,10 +159,10 @@ fn image_isolation_binding(
     resources: &mut GpuResources,
 ) -> wgpu::BindGroup {
     let data = [
-        region.x as f32,
-        region.y as f32,
-        region.width as f32,
-        region.height as f32,
+        region.x() as f32,
+        region.y() as f32,
+        region.width() as f32,
+        region.height() as f32,
         viewport.0 as f32,
         viewport.1 as f32,
         0.0,

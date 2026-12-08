@@ -7,15 +7,23 @@
 //! scissor takes nothing else. An [`AttachmentOrigin`] is the bridge: the
 //! root pixel an attachment's texel (0, 0) covers.
 //!
-//! A [`RootRect`] becomes a [`TexelRect`] only through
-//! [`RootRect::in_attachment`], which moves it by the origin and clamps it to
-//! the attachment. The two rects are different types, so a recorded scissor
-//! cannot reach a pass unclamped and an attachment's origin cannot be read as
-//! a pixel shift or a size.
+//! No function but [`RootRect::in_attachment`] takes a [`RootRect`] to a
+//! [`TexelRect`]: it moves the rect by the origin and clamps it to the
+//! attachment. A [`TexelRect`] is built in this module alone and holds at
+//! least one texel, and a pass takes its scissor as one, so a recorded rect
+//! handed to a pass does not compile and an empty scissor does not exist.
+//! Code that computes a crop in texels of its own builds the rect with
+//! [`TexelRect::try_new`].
+//!
+//! Root is the target a segment replays into. The supersampled path replays a
+//! copy of a segment whose geometry and scissors it rewrote into its own
+//! attachment's pixels: for that copy the attachment is the root, at
+//! [`AttachmentOrigin::ROOT`].
 
 use flui_foundation::geometry::Rect;
 
-/// A rect of whole root pixels: signed position, unsigned size.
+/// A rect of whole root pixels: signed position, unsigned size. Any four
+/// values are a rect, one of no pixels included.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct RootRect {
     pub(crate) x: i64,
@@ -47,6 +55,11 @@ impl RootRect {
     /// One past its last column; saturates instead of wrapping.
     pub(crate) const fn right(self) -> i64 {
         self.x.saturating_add(self.width as i64)
+    }
+
+    /// Whether it holds no pixel.
+    pub(crate) const fn is_empty(self) -> bool {
+        self.width == 0 || self.height == 0
     }
 
     /// One past its last row; saturates instead of wrapping.
@@ -100,7 +113,7 @@ impl RootRect {
         let right = x.saturating_add(i64::from(self.width)).clamp(0, width);
         let bottom = y.saturating_add(i64::from(self.height)).clamp(0, height);
         // Each edge lies in `0..=size`, so it fits `u32`.
-        TexelRect::new(
+        TexelRect::try_new(
             left as u32,
             top as u32,
             extent(left, right),
@@ -116,7 +129,7 @@ fn extent(from: i64, to: i64) -> u32 {
 }
 
 /// The root pixel an attachment's texel (0, 0) covers.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct AttachmentOrigin {
     pub(crate) x: i64,
     pub(crate) y: i64,
@@ -144,15 +157,15 @@ impl AttachmentOrigin {
 /// scissor takes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct TexelRect {
-    pub(crate) x: u32,
-    pub(crate) y: u32,
-    pub(crate) width: u32,
-    pub(crate) height: u32,
+    x: u32,
+    y: u32,
+    width: u32,
+    height: u32,
 }
 
 impl TexelRect {
     /// `None` for a rect of no texels.
-    pub(crate) const fn new(x: u32, y: u32, width: u32, height: u32) -> Option<Self> {
+    pub(crate) const fn try_new(x: u32, y: u32, width: u32, height: u32) -> Option<Self> {
         if width == 0 || height == 0 {
             None
         } else {
@@ -168,7 +181,7 @@ impl TexelRect {
     /// Every texel of an attachment of `size`; `None` for an attachment of
     /// no texels.
     pub(crate) const fn whole(size: (u32, u32)) -> Option<Self> {
-        Self::new(0, 0, size.0, size.1)
+        Self::try_new(0, 0, size.0, size.1)
     }
 
     /// This rect as an attachment that holds `region` alone addresses it:
@@ -181,6 +194,26 @@ impl TexelRect {
             width: self.width,
             height: self.height,
         }
+    }
+
+    /// Its first column.
+    pub(crate) const fn x(self) -> u32 {
+        self.x
+    }
+
+    /// Its first row.
+    pub(crate) const fn y(self) -> u32 {
+        self.y
+    }
+
+    /// Its columns, at least one.
+    pub(crate) const fn width(self) -> u32 {
+        self.width
+    }
+
+    /// Its rows, at least one.
+    pub(crate) const fn height(self) -> u32 {
+        self.height
     }
 
     /// One past its last column. An attachment's side fits `u32`, and a rect
@@ -202,7 +235,7 @@ mod tests {
     const SIZE: (u32, u32) = (100, 50);
 
     fn texels(x: u32, y: u32, width: u32, height: u32) -> Option<TexelRect> {
-        TexelRect::new(x, y, width, height)
+        TexelRect::try_new(x, y, width, height)
     }
 
     #[test]
@@ -363,9 +396,48 @@ mod tests {
     }
 
     #[test]
+    fn the_bounds_of_a_root_rect_are_its_pixels_as_a_float_rect() {
+        // Neither square nor at the origin, so a swapped axis or extent shows.
+        let bounds = RootRect::new(-7, 3, 20, 10).bounds();
+        assert_eq!(
+            (bounds.left(), bounds.top(), bounds.right(), bounds.bottom()),
+            (-7.0, 3.0, 13.0, 13.0)
+        );
+    }
+
+    #[test]
+    fn a_root_rect_is_empty_when_either_extent_is_zero() {
+        assert!(!RootRect::new(-7, 3, 1, 1).is_empty());
+        assert!(RootRect::new(-7, 3, 0, 10).is_empty());
+        assert!(RootRect::new(-7, 3, 20, 0).is_empty());
+    }
+
+    #[test]
+    fn a_rect_addressed_from_a_region_keeps_its_size_and_moves_by_the_regions_corner() {
+        let region = TexelRect::try_new(2, 6, 12, 8).expect("a region of texels");
+        let scissor = TexelRect::try_new(3, 10, 9, 4).expect("a scissor of texels");
+        assert_eq!(
+            scissor.addressed_from(region),
+            texels(1, 4, 9, 4).expect("texels")
+        );
+        assert_eq!(
+            region.addressed_from(region),
+            texels(0, 0, 12, 8).expect("texels")
+        );
+        assert_eq!(
+            (scissor.x(), scissor.y(), scissor.width(), scissor.height()),
+            (3, 10, 9, 4)
+        );
+        assert_eq!((scissor.right(), scissor.bottom()), (12, 14));
+    }
+
+    #[test]
     fn an_origin_offset_is_the_origin_of_the_attachment_inside() {
         let outer = AttachmentOrigin::new(-30, 40);
         assert_eq!(outer.offset(5, -5), AttachmentOrigin::new(-25, 35));
-        assert_eq!(AttachmentOrigin::ROOT, AttachmentOrigin::default());
+        assert_eq!(
+            AttachmentOrigin::ROOT.offset(5, -5),
+            AttachmentOrigin::new(5, -5)
+        );
     }
 }

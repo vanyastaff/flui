@@ -42,8 +42,8 @@ impl MaskFootprint {
     ) -> Option<Self> {
         let rect = super::flush::scissor_texels(scissor, attachment, origin)?;
         Some(Self {
-            left: rect.x,
-            top: rect.y,
+            left: rect.x(),
+            top: rect.y(),
             right: rect.right(),
             bottom: rect.bottom(),
         })

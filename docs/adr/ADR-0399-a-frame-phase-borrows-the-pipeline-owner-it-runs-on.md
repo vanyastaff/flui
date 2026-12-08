@@ -28,7 +28,7 @@ The order is right; the moves are what it costs:
 | A `PipelineOwner` is 4,240 bytes | `size_of::<PipelineOwner>()` on Linux x86-64 at the commit this record lands with |
 | One frame moves it about a dozen times | `run_frame_in_place` builds a vacant owner for the slot (`PipelineOwner::vacant`), swaps it in, passes the owner by value to `run_frame_contained`, which rebinds it five times (`into_layout`, `into_compositing`, `into_paint`, `into_semantics`, `finish`), returns it in a tuple and swaps it back |
 | A label change spends about 4% of its instructions copying it | callgrind over `perf_scaling_a_label_change_costs_the_same_on_any_tree_size` (`memcpy` called from `in_place`, `run_frame_contained`, `over`, `into_layout`, `into_idle` and `Semantics::finish`) |
-| `rebind_phase` lists every field by hand | `crates/flui-rendering/src/pipeline/owner.rs`: about fifty fields, a mirror each new field must join |
+| `rebind_phase` lists every field by hand | `crates/flui-rendering/src/pipeline/owner/mod.rs`: about fifty fields, a mirror each new field must join |
 | The slot is kept on an unwind by catching it | `contain_phase` and the pending-dirty drain run under `catch_unwind` so the owner can be written back before the panic resumes: two `#[expect(clippy::disallowed_methods)]` sites that exist only because the owner leaves its slot |
 
 Flutter runs the same four phases on the owner in place and checks their order with debug flags.

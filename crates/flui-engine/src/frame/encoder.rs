@@ -167,7 +167,7 @@ impl CountedPass<'_> {
     )]
     pub(crate) fn set_scissor(&mut self, rect: crate::pixel_space::TexelRect) {
         self.pass
-            .set_scissor_rect(rect.x, rect.y, rect.width, rect.height);
+            .set_scissor_rect(rect.x(), rect.y(), rect.width(), rect.height());
     }
 
     pub(crate) fn set_viewport(

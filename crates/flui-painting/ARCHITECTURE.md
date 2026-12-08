@@ -81,7 +81,7 @@ The wire carries no serde ([ADR-0066](../../docs/adr/ADR-0066-display-list-comma
 
 `Paint` is interned per canvas: each `draw_*` scans a small pool of `Arc<Paint>`s
 for an equal paint and shares the `Arc` (`Canvas::intern_paint`,
-`src/canvas.rs:101`). `Path` is copy-on-write over `Arc<kurbo::BezPath>`
+`src/canvas.rs`). `Path` is copy-on-write over `Arc<kurbo::BezPath>`
 (`src/paint/path.rs:139`): a path the list keeps for a `DrawOp` (`ClipPath`, `Path`,
 `Shadow`) holds that `Arc` plus an inline shape hint (`Rect`, `Oval`, `RRect`, or
 `RSuperellipse`), a pending
@@ -666,7 +666,7 @@ paragraph's first strong character, so Latin-first text under `Rtl` is still
 ordered as an LTR paragraph, and Hebrew-first text under `Ltr` is ordered RTL.
 
 **Why:** Parley 0.11.1 has no way to set it: its analysis calls the bidi
-resolver with `None` for the base level (`analysis.rs:539-546`), and
+resolver with `None` for the base level (`analysis/mod.rs:539-546`), and
 neither the builder nor the layout exposes one. Explicit directional
 alignment can be honoured without changing run order.
 

@@ -567,72 +567,27 @@ impl GpuReplay {
             (scale_x, scale_y),
         );
 
-        // ── Scissor remap: full-frame → tile-local 2× space ─────────────────
-        //
-        // The `tess_batches` scissor was captured at record time in full-frame
-        // device-pixel coordinates (via `state.current_scissor()`).  We are
-        // now rendering into a 2× tile attachment whose top-left corresponds to
-        // `(tile_x, tile_y)` in full-frame space.  Applying the full-frame
-        // scissor verbatim against the tile attachment would clip to entirely
-        // the wrong region or fully clip the path (BLOCKER finding).
-        //
-        // Algorithm per batch:
-        //   1. Intersect the full-frame scissor with the tile rect.
-        //      If the intersection is empty → the entire tile is clipped →
-        //      set the batch's scissor to a zero-area rect (nothing drawn).
-        //   2. Translate the intersected rect to be tile-relative, then
-        //      scale both origin and extent by 2 (1× → 2× supersampled space).
-        //   3. Store the result back; `flush_tessellated_geometry` will apply it
-        //      against the (supersample_w × supersample_h) attachment.
-        //
-        // When the batch scissor is `None` (no clip), the geometry fills the
-        // entire tile — leave it as `None` so the full 2× attachment is covered.
+        // The copy replays into the supersample attachment, which is its root:
+        // geometry was remapped above, and each recorded scissor is cut to the
+        // tile, moved to the tile's corner and doubled. A cut of no pixels
+        // stays a scissor that admits nothing, so its draw is skipped; a batch
+        // with no scissor covers the whole attachment.
+        let tile = RootRect::new(tile_x, tile_y, tile_w, tile_h);
         for batch in &mut remapped_segment.tess_batches {
-            if let Some(RootRect {
-                x: sx,
-                y: sy,
-                width: sw,
-                height: sh,
-            }) = batch.scissor
-            {
-                // Tile rect in full-frame device pixels.
-                let tile_right = tile_x + i64::from(tile_w);
-                let tile_bottom = tile_y + i64::from(tile_h);
-
-                // Full-frame scissor right/bottom edges.
-                let scis_right = sx.saturating_add(i64::from(sw));
-                let scis_bottom = sy.saturating_add(i64::from(sh));
-
-                // Intersect: [max(left), max(top), min(right), min(bottom)].
-                let inter_x = sx.max(tile_x);
-                let inter_y = sy.max(tile_y);
-                let inter_right = scis_right.min(tile_right);
-                let inter_bottom = scis_bottom.min(tile_bottom);
-
-                if inter_right <= inter_x || inter_bottom <= inter_y {
-                    // Intersection is empty → tile is fully clipped → nothing
-                    // should be drawn.  Use a 1×1 off-target rect as a sentinel
-                    // (wgpu requires non-zero extent; clamping to attachment dims
-                    // means it will simply not intersect any drawn pixels).
-                    batch.scissor = Some(RootRect::new(
-                        i64::from(supersample_w),
-                        i64::from(supersample_h),
-                        1,
-                        1,
-                    ));
+            if let Some(scissor) = batch.scissor {
+                let cut = scissor.intersection(tile);
+                // A cut that holds a pixel lies inside the tile, so its corner
+                // from the tile's is in `0..tile` and doubles without overflow.
+                batch.scissor = Some(if cut.is_empty() {
+                    RootRect::new(0, 0, 0, 0)
                 } else {
-                    // Translate to tile-local coordinates and scale to 2× space.
-                    let local_x = (inter_x - tile_x) * 2;
-                    let local_y = (inter_y - tile_y) * 2;
-                    let local_w = (inter_right - inter_x) * 2;
-                    let local_h = (inter_bottom - inter_y) * 2;
-                    batch.scissor = Some(RootRect::new(
-                        local_x,
-                        local_y,
-                        local_w as u32,
-                        local_h as u32,
-                    ));
-                }
+                    RootRect::new(
+                        (cut.x - tile_x) * 2,
+                        (cut.y - tile_y) * 2,
+                        cut.width * 2,
+                        cut.height * 2,
+                    )
+                });
             }
         }
 

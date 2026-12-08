@@ -940,7 +940,8 @@ into their attachment-to-root mapping. The two whole-pixel spaces are types
 (`pixel_space.rs`): a recorded scissor is a `RootRect`, an attachment's place in
 root space is an `AttachmentOrigin`, and a pass takes its scissor as a
 `TexelRect` (`CountedPass::set_scissor`), which `RootRect::in_attachment` alone
-derives from a recorded one. An integer texel grid keeps the final
+derives from a recorded one and which always holds a texel: its fields are
+private to that module. An integer texel grid keeps the final
 composite aligned while cropping it independently of the input working domain.
 Replay restores the previous attachment state on both success and refusal.
 The frame boundary resets it after a contained unwind.

@@ -2491,11 +2491,11 @@ fn external_descriptor(
     alpha: crate::resources::external_textures::ExternalAlpha,
     sampling: crate::resources::external_textures::ExternalSampling,
 ) -> crate::resources::external_textures::ExternalTextureDescriptor {
-    crate::resources::external_textures::ExternalTextureDescriptor {
+    crate::resources::external_textures::ExternalTextureDescriptor::new(
         sampling,
         alpha,
-        color: crate::resources::external_textures::ExternalColorEncoding::EncodedSrgb,
-    }
+        crate::resources::external_textures::ExternalColorEncoding::EncodedSrgb,
+    )
 }
 
 fn external_resource_sampling_survives_update() {

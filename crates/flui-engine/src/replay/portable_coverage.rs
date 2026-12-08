@@ -355,8 +355,8 @@ impl PreparedCoverage {
                 reason: "coverage requires a single-layer, single-sample D2 COPY_SRC render attachment",
             });
         }
-        let size = (region.width, region.height);
-        let origin = (region.x, region.y);
+        let size = (region.width(), region.height());
+        let origin = (region.x(), region.y());
         let target_size = (texture.width(), texture.height());
         if origin
             .0
@@ -475,27 +475,27 @@ impl PreparedCoverage {
                 return Ok(());
             };
             if scissor
-                .x
-                .checked_add(scissor.width)
+                .x()
+                .checked_add(scissor.width())
                 .is_none_or(|right| right > self.target_size.0)
                 || scissor
-                    .y
-                    .checked_add(scissor.height)
+                    .y()
+                    .checked_add(scissor.height())
                     .is_none_or(|bottom| bottom > self.target_size.1)
             {
                 return Err(Error::InvalidTargetSize {
-                    width: scissor.width,
-                    height: scissor.height,
+                    width: scissor.width(),
+                    height: scissor.height(),
                 });
             }
-            let left = scissor.x.max(self.origin.0);
-            let top = scissor.y.max(self.origin.1);
+            let left = scissor.x().max(self.origin.0);
+            let top = scissor.y().max(self.origin.1);
             let right = scissor.right().min(self.origin.0 + self.size.0);
             let bottom = scissor.bottom().min(self.origin.1 + self.size.1);
             if right <= left || bottom <= top {
                 return Ok(());
             }
-            let Some(scissor) = TexelRect::new(left, top, right - left, bottom - top) else {
+            let Some(scissor) = TexelRect::try_new(left, top, right - left, bottom - top) else {
                 return Ok(());
             };
             let uniform_slice = resources.uniform_pool_mut().alloc(bytemuck::cast_slice(&[

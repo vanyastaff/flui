@@ -224,7 +224,7 @@ The cheapest tasks are RC2, RC6, RC7 and RC33, then RC4 and RC34; RC5 and RC37 a
   `system_gesture_exclusion.rs`, sized so the stack's clip keeps every region; in
   `flui-rendering`, the `docs/TESTING.md` section on reading an overflow answer, the
   overflow-gated clips of `ARCHITECTURE.md` (the paint-scope producers and the deferred
-  producers' row), and two stale comments in `src/testing/harness.rs` and `src/testing/mod.rs`,
+  producers' row), and two stale comments in `src/testing/harness.rs` and `src/testing.rs`,
   which change no code there.
 - **Tests:** R2's rows for the seven overflow objects, as named there, among them
   `harness_overflow_clip_publishes_what_a_clip_rect_publishes`; the shared row and the
@@ -413,7 +413,7 @@ The cheapest tasks are RC2, RC6, RC7 and RC33, then RC4 and RC34; RC5 and RC37 a
   inserted, anchor) -> Result<SplicedAnchor, SpliceOutOfRangeError>` in O(log n) plus the runs
   removed, with the caller's anchor moved with its item and returned with the change of that
   item's offset; `Virtualizer::extent_of(index) -> Option<ItemExtent>`; the module
-  documentation of `virtualization/mod.rs` corrected where it says a mid-list insert or delete
+  documentation of `virtualization.rs` corrected where it says a mid-list insert or delete
   goes through `set_count`. ADR-0003 decided both the edit and the public `ItemExtent`; the
   code and the document disagree with it, which is why the freeze admits the change
   ("Decisions for the owner", 12 and 13). If the owner declines 13, `extent_of` is dropped
