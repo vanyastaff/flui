@@ -452,33 +452,44 @@ fn a_sticky_header_is_read_before_its_sections_rows() {
     );
     t.finish();
 }
-
-/// Ten thousand sections of three rows: a jump to the middle builds the rows of the window and
-/// its cache and the one stuck header, not the other headers.
+/// Ten thousand sections of three rows. A jump to the middle asks the builder only for rows near
+/// the window, and leaves as many elements built as the same list without sticky rows mounted
+/// at that offset: the rows the jump left are released and no other header is kept.
 #[test]
 fn a_list_of_ten_thousand_sections_builds_only_its_window() {
     const SECTIONS: usize = 10_000;
+    // Row 15,001: the middle of section 5,000, whose header 15,000 is a row above the window.
+    const MIDDLE: f64 = 15_001.0 * ROW;
     let builds = Rc::new(RefCell::new(Vec::new()));
     let rows = Rc::new(headers((0..SECTIONS).map(|section| section * 3)));
-    let names = Rc::clone(&rows);
-    let asked = Rc::clone(&builds);
+    let list = |asked: Option<&Rc<RefCell<Vec<usize>>>>| {
+        let names = Rc::clone(&rows);
+        let asked = asked.map(Rc::clone);
+        ListView::builder(SECTIONS * 3, ROW, move |index| {
+            if let Some(asked) = &asked {
+                asked.borrow_mut().push(index);
+            }
+            Some(
+                SizedBox::new(200.0, ROW)
+                    .child(Text::new(name(index, &names)))
+                    .boxed(),
+            )
+        })
+    };
+
+    let mut plain =
+        show(list(None).controller(ScrollController::with_initial_scroll_offset(MIDDLE)));
+    let window_elements = plain.frame().element_count();
+    plain.finish();
+
     let controller = ScrollController::new();
-    let list = ListView::builder(SECTIONS * 3, ROW, move |index| {
-        asked.borrow_mut().push(index);
-        Some(
-            SizedBox::new(200.0, ROW)
-                .child(Text::new(name(index, &names)))
-                .boxed(),
-        )
-    })
-    .sticky_rows(rows)
-    .controller(controller.clone());
-    let mut t = show(list);
+    let mut t = show(
+        list(Some(&builds))
+            .sticky_rows(Rc::clone(&rows))
+            .controller(controller.clone()),
+    );
     builds.borrow_mut().clear();
-    // Row 15,001: the middle of section 5,000, whose header 15,000 is a row above the window.
-    controller
-        .jump_to(15_001.0 * ROW)
-        .expect("no build is running");
+    controller.jump_to(MIDDLE).expect("no build is running");
     t.pump();
     assert_eq!(t.rect(&find::text("Header 15000")).y, 0.0);
     let built = builds.borrow();
@@ -492,5 +503,10 @@ fn a_list_of_ten_thousand_sections_builds_only_its_window() {
         "every row built is near the window: {built:?}"
     );
     drop(built);
+    assert_eq!(
+        t.frame().element_count(),
+        window_elements,
+        "the sticky list keeps nothing built beyond its window"
+    );
     t.finish();
 }
