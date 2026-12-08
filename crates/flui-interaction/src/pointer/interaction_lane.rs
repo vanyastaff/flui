@@ -70,9 +70,6 @@ pub enum InteractionDispatchError {
     /// A private monotonic identity source has no unused values remaining.
     #[error("interaction identity space is exhausted")]
     IdentifierExhausted,
-    /// The capability was used away from its owner thread.
-    #[error("interaction capability used from the wrong thread")]
-    WrongThread,
     /// No interaction UI runtime is active on the owner thread.
     #[error("no interaction ui_runtime is active")]
     InactiveRuntime,

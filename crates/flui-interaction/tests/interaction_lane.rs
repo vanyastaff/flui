@@ -235,6 +235,63 @@ fn a_press_probe_asks_each_targets_own_handler() {
     );
 }
 
+/// Asks its probe about its target from its `Drop`, which runs while the
+/// lane that holds it is being dropped, and records the answer.
+struct AsksOnDrop {
+    probe: flui_interaction::pointer::PressProbe,
+    target: std::rc::Rc<std::cell::Cell<Option<PointerTarget>>>,
+    answer: std::rc::Rc<std::cell::RefCell<Option<Result<bool, InteractionDispatchError>>>>,
+}
+
+impl Drop for AsksOnDrop {
+    fn drop(&mut self) {
+        let target = self.target.get().expect("the target was registered");
+        let answer = self.probe.claims_press_on(
+            &hit_entry(target),
+            flui_foundation::geometry::Offset::new(10.0, 10.0),
+            flui_interaction::events::PointerKind::Touch,
+        );
+        *self.answer.borrow_mut() = Some(answer);
+    }
+}
+
+/// A probe asked while its lane is being dropped, from the `Drop` of a value
+/// a handler on that lane captured, refuses: the lane's storage is still
+/// allocated, but its drop has begun and no target can answer any more.
+///
+/// Fails with the probe resolving the lane while its storage is alive and
+/// answering from the emptied target table that nothing claims the press.
+#[test]
+fn a_press_probe_asked_during_its_lanes_drop_refuses() {
+    use std::cell::{Cell, RefCell};
+    use std::rc::Rc;
+
+    let lane = InteractionLane::try_new().expect("lane");
+    let handle = lane.dispatch_handle();
+    let target = Rc::new(Cell::new(None));
+    let answer = Rc::new(RefCell::new(None));
+    let asks = AsksOnDrop {
+        probe: handle.press_probe(),
+        target: Rc::clone(&target),
+        answer: Rc::clone(&answer),
+    };
+    let registered = lane.enter(|| {
+        handle
+            .register_pointer(move |_| {
+                let _ = &asks;
+            })
+            .expect("target")
+    });
+    target.set(Some(registered));
+
+    drop(lane);
+    assert_eq!(
+        answer.borrow_mut().take(),
+        Some(Err(InteractionDispatchError::OwnerGone)),
+        "a probe asked during its lane's drop refuses"
+    );
+}
+
 #[test]
 fn explicit_pointer_capture_contract() {
     let rows: &[(&str, fn())] = &[
