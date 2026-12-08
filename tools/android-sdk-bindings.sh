@@ -106,7 +106,7 @@ member_since() {
   class_since=$(printf '%s\n' "$block" | head -n1 | sed -n 's/.* since="\([0-9]*\)".*/\1/p')
   if [[ "$member" == *"("* ]]; then
     kind=method
-    key="${member/<init>/\&lt;init>}"
+    key=$(printf '%s' "$member" | sed 's/<init>/\&lt;init>/')
   else
     kind=field
     key="${member%%:*}"
@@ -193,7 +193,10 @@ generate_set() {
         }
       }' "$types" | sort)
     jbindgen classfile "$classes/$class.class" --rust-name "$name" --root "$root_module" \
-      --no-jni-init "${skips[@]}" "${maps[@]}" -o "$raw" >/dev/null 2>&1
+      --no-jni-init "${skips[@]}" "${maps[@]}" -o "$raw" >/dev/null || {
+      echo "android-sdk-bindings: jbindgen failed on L$class;" >&2
+      return 1
+    }
     local block="$work/block.rs"
     sed -n '/^    bind_java_type! {$/,/^    }$/p' "$raw" | sed 's/^    //' >"$block"
     local emitted wanted

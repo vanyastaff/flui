@@ -200,7 +200,8 @@ that thread by itself.
   host's refusal, settled once at an owner turn).
 - `flui-native`'s `compiler_guards`: `tests/ui/android_sdk_member_is_misspelt.rs` (a member the
   generated bindings do not declare fails to compile on Linux) beside
-  `tests/ui_pass/android_sdk_members_resolve.rs`; `tools/android-sdk-bindings.sh --check` compares
+  `tests/ui_pass/android_sdk_members_resolve.rs`; `tools/android-sdk-bindings.sh --check`, run by hand
+  for now (no CI job yet: [`docs/gaps.md`](../gaps.md#jni-calls-are-hand-written-signature-strings)), compares
   the checked-in bindings with what the platform generates.
 - The leaf rule of §1 itself (no Java for a call or a listener, no Swift outside a capability
   crate's `ios/`) is read by the reviewer of each change (ADR-0371).

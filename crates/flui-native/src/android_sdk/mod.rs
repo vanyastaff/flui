@@ -7,12 +7,9 @@
 //! binding when the binding is first used, so such a type is used only behind a gate that the
 //! device's API level passes.
 
-#![allow(
-    missing_docs,
+#![expect(
     elided_lifetimes_in_paths,
-    clippy::allow_attributes,
-    clippy::allow_attributes_without_reason,
-    reason = "jbindgen's output and the `bind_java_type!` expansion: undocumented items, bare `allow(non_snake_case)` on overloads, impls without the anonymous lifetime"
+    reason = "the `bind_java_type!` expansion writes impls without the anonymous lifetime"
 )]
 
 pub(crate) mod android;
