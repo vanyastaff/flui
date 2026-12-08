@@ -529,7 +529,7 @@ impl Children {
                 );
                 break;
             }
-            let _timed_out = self.settled.wait_until(&mut tracked, Instant::now() + left);
+            let _timed_out = self.settled.wait_until(&mut tracked, until);
         }
         // Marked as being ended while out of `running`, so a `kill` in
         // between does not take them for exited.
