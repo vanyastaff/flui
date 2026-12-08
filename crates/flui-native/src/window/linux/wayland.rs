@@ -104,7 +104,6 @@ mod toplevel {
     use std::sync::{Arc, Weak};
 
     use flui_foundation::geometry::{DevicePixelRatio, Size};
-    use flui_platform::capability::{PortalParent, Resolver};
     use flui_platform::input::capabilities::InputCapabilities;
     use flui_platform::{
         AdmittedCommand, ApplyError, CloseDecision, Cursor, CursorError, CursorGrab,
@@ -113,6 +112,7 @@ mod toplevel {
         WindowHandler, WindowId, WindowInteraction, WindowLevel, WindowMode, WindowOptions,
         WindowState,
     };
+    use flui_platform::{PortalParent, PortalParentAnswer};
     use flui_semantics::platform::PlatformAccessibility;
     use parking_lot::Mutex;
     use raw_window_handle::{
@@ -2026,7 +2026,7 @@ mod toplevel {
         /// `wayland:<handle>`, and holds the export, which its drop releases,
         /// so the handle names the window only while the request lasts. A
         /// compositor with no exporter, or a closed window, answers no window.
-        fn portal_parent(&self, answer: Resolver<PortalParent>) {
+        fn portal_parent(&self, answer: PortalParentAnswer) {
             match &self.exporter {
                 Some(exporter) if !self.closed.get() => {
                     let pending = Arc::new(PendingExport {
@@ -2040,8 +2040,7 @@ mod toplevel {
                     let _ = exporter.export_toplevel(&self.surface.0, &self.queue, pending);
                 }
                 _ => {
-                    // The owner retiring first leaves nothing waiting.
-                    let _ = answer.resolve(PortalParent::none());
+                    answer.answer(PortalParent::none());
                 }
             }
         }
@@ -2050,7 +2049,7 @@ mod toplevel {
     /// One export a portal request waits for: who hears the handle, the
     /// connection its release is sent on, and the window's exports it joins.
     pub(crate) struct PendingExport {
-        answer: Mutex<Option<Resolver<PortalParent>>>,
+        answer: Mutex<Option<PortalParentAnswer>>,
         connection: Connection,
         exports: Arc<Mutex<Exports>>,
     }
@@ -2611,7 +2610,7 @@ mod toplevel {
                 exported: Mutex::new(Some(exported.clone())),
                 connection: pending.connection.clone(),
             });
-            // Taken out before it is answered: resolving runs no code of the
+            // Taken out before it is answered: answering runs no code of the
             // request's, but the lock is still released first.
             let answer = pending.answer.lock().take();
             let window_open = {
@@ -2625,13 +2624,13 @@ mod toplevel {
             match answer {
                 Some(answer) if window_open => {
                     let held = HeldExport(cell);
-                    let _ = answer.resolve(PortalParent::wayland(&handle, held));
+                    answer.answer(PortalParent::wayland(&handle, held));
                 }
                 // The window closed before the compositor named the export:
                 // it names nothing.
                 Some(answer) => {
                     cell.release();
-                    let _ = answer.resolve(PortalParent::none());
+                    answer.answer(PortalParent::none());
                 }
                 // The protocol sends one handle; a second has no request.
                 None => cell.release(),

@@ -1155,13 +1155,6 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 - The likely shape is a frame the plugin owned settling the widget retry, since the widget tree it replaces is not shown.
 - The check is a frame that fails, then a scene plugin that takes the window: the loop goes quiet once the plugin's scene is shown.
 
-### The window and capability areas of flui-platform import each other
-
-> **Environments:** all · **Who it hurts:** A contributor who changes either area and has to build both; the rule that a crate's top-level modules import in one direction (AGENTS.md, "Rules a reader holds") · **Parity:** none (module graph)
-
-- `flui-platform`'s areas import in one direction except these two. `PlatformWindow::portal_parent` takes a `capability::Resolver<capability::PortalParent>` (`crates/flui-platform/src/window/platform_window.rs`), and `capability::WindowRef` holds the window it names as a `Weak<dyn PlatformWindow>` beside its `WindowId` and `SurfaceTarget` (`crates/flui-platform/src/capability/window_ref.rs`). The two files named each other before the crate was grouped by area.
-- The entry closes when one of the two areas stops naming the other, which is a change to the window contract or to the capability seam (ADR-0254, ADR-0151 §2).
-
 ### Two versions of zbus on Linux
 
 > **Environments:** Linux · **Who it hurts:** Every Linux application, which compiles both D-Bus stacks · **Parity:** none (build graph)
