@@ -23,7 +23,7 @@ default = []
 headless = ["dep:flui-platform", "dep:flui-testing", "dep:flui-view", "dep:web-time"]
 # Test support: a scripted OS lane and its activity guard, and a scripted agent served over a
 # local socket, for tests of the driver itself and of front ends built on it (ADR-0243).
-testing = ["dep:parking_lot"]
+testing = []
 # The Wayland lane on Linux: libei through the RemoteDesktop portal, for a nested or headless
 # compositor of its own (ADR-0238 §5); off by default, since no Wayland session runs OS input
 # without one.
@@ -34,7 +34,6 @@ wayland = ["dep:reis"]
 chrome = ["dep:base64", "dep:icu_segmenter", "dep:rustls", "dep:tungstenite", "dep:ureq", "dep:zip"]
 
 [dependencies]
-parking_lot = { workspace = true, optional = true }
 # The wire: the method table, its parameters and outputs, the envelope and the launch contract.
 # With its schemas, which tell a replay where each method's parameters and output hold a handle.
 flui-protocol = { workspace = true, features = ["serde", "schemars"] }
@@ -192,7 +191,6 @@ objc2-core-graphics = { workspace = true, features = [
 ] }
 
 [dev-dependencies]
-parking_lot.workspace = true
 flui-driver = { path = ".", features = ["chrome", "headless", "testing", "wayland"] }
 flui-foundation = { workspace = true }
 # `testing::ScriptedPipe` for the test of how a line is written to the app.

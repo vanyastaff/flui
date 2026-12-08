@@ -430,7 +430,9 @@ fn an_element_that_turns_actionable_on_the_last_frame_is_acted_on() {
 /// are asked for at most that long, and its failure names the bound.
 #[test]
 fn a_composed_gesture_waits_no_longer_than_a_day_whatever_its_timeout() {
-    let asked = Arc::new(parking_lot::Mutex::new(Vec::<u64>::new()));
+    let asked = Arc::new(flui_foundation::sync::CrossThreadMutex::new(
+        Vec::<u64>::new(),
+    ));
     let log = Arc::clone(&asked);
     let agent = ScriptedAgent::start(
         &[
