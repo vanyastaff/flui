@@ -539,30 +539,43 @@ impl<O: ViewportOffset + 'static> RenderViewport<O> {
         let max_layout_cycles = MAX_LAYOUT_CYCLES_PER_CHILD * ctx.child_count();
         let mut accepted = false;
         let mut degraded = false;
+        // The corrections this pass handed the proposal. A sliver returns one once and moves
+        // its own record with it (ADR-0417 §2), so each is applied whatever the pass reads
+        // later and kept on every exit below.
+        let mut corrected = 0.0;
         for _ in 0..max_layout_cycles {
             self.core.layout.scroll_offset = layout_offset.pixels();
-            let correction = self.attempt_layout(
+            let correction = match self.attempt_layout(
                 ctx,
                 main_axis_extent,
                 cross_axis_extent,
                 layout_offset.pixels(),
-            )?;
+            ) {
+                Ok(correction) => correction,
+                Err(error) => {
+                    self.core.keep_corrections(corrected);
+                    return Err(error);
+                }
+            };
+            // A correction is a sliver's own measurement and is applied in a degraded pass too: the
+            // one a stand-in replays is dropped where the child is laid out.
+            if correction != 0.0 {
+                layout_offset.correct_by(correction);
+                corrected += correction;
+                continue;
+            }
             // A descendant's layout failed, or a poisoned one served its
             // stand-in, somewhere in this pass: the extents it accumulated
             // describe geometry this frame did not compute. Position what the
-            // pass staged — the tree stays internally consistent, since every
-            // offset and every child geometry come from one pass — but
-            // publish nothing to the scroll position. A correction or a
-            // content extent taken from a stand-in would move the user's
-            // offset to a place the real content never had, and the frame
-            // after the child recovers would have to move it back.
+            // pass staged (the tree stays internally consistent, since every
+            // offset and every child geometry come from one pass) but
+            // publish no dimensions to the scroll position. A content extent
+            // taken from a stand-in would clamp the user's offset to a place
+            // the real content never had, and the frame after the child
+            // recovers would have to move it back.
             if ctx.descendant_layout_degraded() {
                 degraded = true;
                 break;
-            }
-            if correction != 0.0 {
-                layout_offset.correct_by(correction);
-                continue;
             }
 
             // The anchor shifts both ends of the published scroll range by the room it opens
@@ -580,12 +593,13 @@ impl<O: ViewportOffset + 'static> RenderViewport<O> {
                 break;
             }
         }
+        // A budget spent on corrections over a stand-in is a degraded pass as well.
+        let degraded = degraded || (!accepted && ctx.descendant_layout_degraded());
         if degraded {
-            // Undo any offset movement `apply_viewport_dimension` made above.
+            // Undo any offset movement `apply_viewport_dimension` made above, and keep the
+            // pass's corrections: the proposal that holds them is not accepted.
             let drift = pixels_before_pass - self.core.offset.pixels();
-            if drift != 0.0 {
-                self.core.offset.correct_by(drift);
-            }
+            self.core.keep_corrections(drift + corrected);
             tracing::warn!(
                 child_count = ctx.child_count(),
                 "RenderViewport laid out over a degraded descendant; scroll \
@@ -611,8 +625,11 @@ impl<O: ViewportOffset + 'static> RenderViewport<O> {
             );
         }
 
-        if !degraded {
-            self.core.offset.accept_layout(layout_offset)?;
+        if !degraded && let Err(error) = self.core.offset.accept_layout(layout_offset) {
+            // The offset was written while its descendants were measured: the proposal is
+            // refused, and its corrections are relative, so they hold at the new offset.
+            self.core.keep_corrections(corrected);
+            return Err(error);
         }
         let cache_extent = self.core.calculated_cache_extent(main_axis_extent);
         self.core.commit_positions(ctx, size, cache_extent);

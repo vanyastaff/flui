@@ -886,6 +886,8 @@ fn every_text_field_of_the_wire_is_redacted_or_named_as_kept() {
         "provenance",
         "reason",
         "reasons",
+        // The lifecycle hook, frame step or sampling stage a log entry names.
+        "site",
         "tags",
         "target",
         "ty",

@@ -15,5 +15,10 @@
     clippy::transmute_ptr_to_ptr,
     reason = "the `bind_java_type!` expansion of `is_instance_of` transmutes a reference to its supertype"
 )]
+#![expect(
+    clippy::allow_attributes_without_reason,
+    reason = "the `bind_java_type!` input of a static field and of a camel-case method carries `#[allow(non_snake_case)]`"
+)]
 
 pub(crate) mod android;
+pub(crate) mod java;
