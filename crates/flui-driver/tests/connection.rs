@@ -198,6 +198,13 @@ fn a_served_gesture_that_outlives_its_reply_deadline_releases_what_it_pressed() 
         .frame_period(Duration::from_millis(33))
         .expect("a headless launch");
     let mut driver = Driver::launch(launch).expect("the headless app starts");
+    // The conversation's first call to a window opens its lease there, an owner turn before the
+    // call goes in (ADR-0421 §2): a read takes it, so the press is timed from its own turn.
+    let window = driver.windows().expect("the windows")[0];
+    driver
+        .window(window)
+        .journal()
+        .expect("a read opens the conversation's lease");
     let press: LongPressParams = serde_json::from_value(json!({
         "target": { "locator": { "identifier": "hold" } },
         "duration_ms": 800,
