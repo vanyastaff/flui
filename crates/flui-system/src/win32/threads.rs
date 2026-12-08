@@ -3,6 +3,7 @@
 //! ask for (`ShellExecuteExW`, `IFileOperation` and `ICustomDestinationList`
 //! a single-threaded one, the WinRT storage calls a multithreaded one).
 
+use flui_foundation::panic::FirstPanic;
 use flui_foundation::sync::CrossThreadMutex;
 use std::cell::RefCell;
 use std::sync::Arc;
@@ -212,6 +213,11 @@ impl ShellThreads {
                 // abandons the thread meanwhile still answers the refusal; work
                 // that unwinds drops the resolver as it goes, ending the
                 // completion `ProviderDropped`.
+                if worker.is_answered() {
+                    // The owner refused the request before its thread began:
+                    // its work does not run after the caller heard it would not.
+                    return;
+                }
                 let unwinding = worker.dropped_on_unwind();
                 let value = work();
                 unwinding.answer(value);
@@ -239,16 +245,28 @@ impl ShellThreads {
             *running = kept;
             late
         };
+        // Every abandoned request gives its place back and refuses its
+        // caller before any code it does not own may panic: the refusal and
+        // the warning's subscriber run contained, and the first panic is
+        // raised once all are answered.
+        let mut first = FirstPanic::new();
+        let count = abandoned.len();
         for mut request in abandoned {
             request.place.release();
-            tracing::warn!(
-                after = ?self.abandon_after,
-                "a shell request did not end in time: its thread is abandoned and its place reclaimed"
-            );
             if let Some(abandon) = request.abandon.take() {
-                abandon();
+                first.contain(abandon);
             }
         }
+        if count > 0 {
+            first.contain(|| {
+                tracing::warn!(
+                    count,
+                    after = ?self.abandon_after,
+                    "shell requests did not end in time: their threads are abandoned and their places reclaimed"
+                );
+            });
+        }
+        first.resume();
     }
 
     /// How many places are taken now.
@@ -296,6 +314,11 @@ impl<T: Send + 'static> OnceAnswer<T> {
     /// answers.
     pub(crate) fn dropped_on_unwind(self) -> AnswerOrDrop<T> {
         AnswerOrDrop(Some(self))
+    }
+
+    /// Whether the other taker answered already.
+    pub(crate) fn is_answered(&self) -> bool {
+        self.0.lock().is_none()
     }
 }
 
@@ -397,6 +420,25 @@ mod tests {
             .expect("a panicking request gave its place back");
     }
 
+    /// Work that panics ends its caller's completion `ProviderDropped` as its
+    /// thread unwinds, with no later request needed to reclaim it.
+    #[test]
+    fn work_that_panics_ends_its_request_without_waiting_for_the_next() {
+        let owner = TestOwner::new();
+        let threads = ShellThreads::default();
+        let (completion, answer) = owner.ctx(None).completions().pending();
+        threads.answer(
+            "flui-shell-test",
+            answer,
+            || "refused",
+            || -> &'static str { panic!("the work fails") },
+        );
+        let landed: Landed = Rc::new(RefCell::new(None));
+        let into = Rc::clone(&landed);
+        completion.on_complete(move |outcome| *into.borrow_mut() = Some(outcome));
+        owner.turn_until(|| landed.borrow().is_some());
+        assert_eq!(*landed.borrow(), Some(Err(Abandoned::ProviderDropped)));
+    }
     #[test]
     fn a_request_past_its_deadline_is_abandoned_its_caller_refused_and_its_place_reclaimed() {
         let owner = TestOwner::new();
@@ -432,8 +474,8 @@ mod tests {
             })
             .collect();
 
-        // Every place is taken by a hung request; the next one reclaims the
-        // first late one's place and runs.
+        // Each request reclaimed the one before it, so the last hung request
+        // holds a place; the next one reclaims it and runs.
         let (completion, answer) = owner.ctx(None).completions().pending();
         threads.answer("flui-shell-test", answer, || "refused", || "ran");
         let next = Rc::new(RefCell::new(None));
