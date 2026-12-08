@@ -124,13 +124,17 @@ impl PresentationState {
         if let Some(side) = agent_side {
             side.withdraw_window(self);
         }
-        let agent = self.dev_agent.take();
         if let Some(side) = agent_side {
-            // A delivery's panic is held like any other step's failure: the close goes on,
-            // preserving.
+            // The readers the close leaves are answered first: each job an agent parked is
+            // answered `gone`, then every lease in the window ends, each recording with its
+            // `end` row (ADR-0421 §2). A delivery's panic is held like any other step's failure:
+            // the close goes on, preserving.
             let abandoned = side.abandon_jobs(self);
             failure.invoke(|| abandoned.resume());
+            let ended = side.end_leases_of(self);
+            failure.invoke(|| ended.resume());
         }
+        let agent = self.dev_agent.take();
         // A closed presentation settles no frame it queued: a later settlement finds no record
         // and is stale.
         failure.retire(self.take_pending_frames());
@@ -265,7 +269,9 @@ impl PresentationState {
         let keys = self.widgets.withdraw_owner_authority();
         let mut failure = self.agent_side.get().map_or_default(|side| {
             side.withdraw_window(self);
-            side.abandon_jobs(self)
+            let mut failure = side.abandon_jobs(self);
+            failure.absorb(side.end_leases_of(self));
+            failure
         });
         failure.retire(self.take_pending_frames());
         flui_interaction::__runtime::withdraw_focus(&self.focus);

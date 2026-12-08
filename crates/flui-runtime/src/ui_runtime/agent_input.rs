@@ -704,8 +704,8 @@ impl Abandoned {
     }
 
     /// Answer that the lease it was asked through was released first.
-    fn lease_released(self) {
-        self.refuse(|| AgentError::LeaseReleased);
+    fn lease_ended(self) {
+        self.refuse(|| AgentError::LeaseEnded);
     }
 
     fn refuse(self, error: impl FnOnce() -> AgentError) {
@@ -962,10 +962,10 @@ impl UiRuntime {
         // An answer wakes its asker, user code: they go after the input is let go, and before a
         // panic continues.
         sent.panic
-            .absorb(super::deliver_each(dropped, Abandoned::lease_released));
+            .absorb(super::deliver_each(dropped, Abandoned::lease_ended));
         sent.panic.absorb(super::deliver_each(
             held,
-            super::agent_held::HeldAct::lease_released,
+            super::agent_held::HeldAct::lease_ended,
         ));
         sent.resume();
     }

@@ -14,9 +14,8 @@
 
 use rustc_hash::FxHashMap;
 use std::cell::RefCell;
-use std::num::{NonZeroU32, NonZeroU64};
+use std::num::NonZeroU32;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 
 use crate::input_lowering::LoweringError;
@@ -29,9 +28,9 @@ use flui_protocol::method::{self, Method as _};
 use flui_protocol::{
     act::ActOutcome, act::ActionRequest, act::ActionabilityCheck, act::ActionabilityParams,
     act::Effect, act::EffectKind, act::EffectUnit, error::ErrorCode, error::ErrorObject,
-    error::HandleKind, error::Retry, events::EventFilter, input::InputPath, locator::Ambiguity,
+    error::HandleKind, error::Retry, input::InputPath, locator::Ambiguity,
     locator::LocateParams, locator::Locator, locator::Matches, locator::Pick,
-    locator::STRICT_CANDIDATES, locator::resolve_strict, record::RecordParams, snapshot::Snapshot,
+    locator::STRICT_CANDIDATES, locator::resolve_strict, session::ClientRole, snapshot::Snapshot,
     snapshot::SnapshotReading, tree::ElementId, tree::ElementRef, tree::ReadQuery, tree::Tree,
     tree::WindowId, wait::WaitOutcome, wire::ActionName,
 };
@@ -39,7 +38,7 @@ use flui_semantics::{
     Placement, SemanticsActionError, TreeSnapshot, WireActionError, WireLocateError, WireReadError,
 };
 use flui_view::__runtime::{AgentPort, LeaseId, Reply, WindowCall};
-use flui_view::dev_agent::{AgentAnswer, AgentEvents, AgentRecording, AgentWindow};
+use flui_view::dev_agent::{AgentWindow, WindowLease};
 use web_time::Instant;
 
 use super::UiRuntime;
@@ -201,9 +200,24 @@ pub(crate) enum AgentError {
     /// before another is taken.
     #[error("the window already has as much injected input queued as it keeps")]
     InputQueueFull,
-    /// The input lease the call was asked through was released before the call ran.
-    #[error("the input lease it was asked through was released before it ran")]
-    LeaseReleased,
+    /// The lease the call was asked through ended before the call ran, or its window closed and
+    /// ended it.
+    #[error("the lease it was asked through ended before it ran")]
+    LeaseEnded,
+    /// The window's driver's seat is taken: one driver lease is held, and another is admitted
+    /// once it ends (ADR-0421 §2).
+    #[error("the window's driver lease is held by another client")]
+    DriverSeatTaken,
+    /// The window, or its runtime, holds as many observers' leases as it admits, or the window
+    /// has minted every lease id.
+    #[error("the window holds as many leases as it admits")]
+    TooManyLeases,
+    /// A lease that observes asked a row that changes the app: only the driver's lease acts.
+    #[error("{method} changes the app, and this lease observes: only the window's driver acts")]
+    NotDriver {
+        /// The row asked.
+        method: &'static str,
+    },
     /// An injection stopped part of the way through: `played` of its `total` ticks went out
     /// before `failure` stopped it.
     #[error("{failure} (after {played} of {total} ticks)")]
@@ -258,14 +272,16 @@ impl AgentError {
             | Self::TooManyPerfSpans
             | Self::InputQueueFull
             | Self::TooManyActs
+            | Self::TooManyLeases
             | Self::TreeBusy(_) => ErrorCode::Busy,
             Self::InputPartial { failure, .. } => failure.code(),
             Self::InputFailed(answer) => answer.code,
             Self::NotActionable { .. } => ErrorCode::NotActionable,
             Self::InputTimedOut => ErrorCode::Timeout,
             Self::RuntimeGone => ErrorCode::ShuttingDown,
+            Self::DriverSeatTaken | Self::NotDriver { .. } => ErrorCode::NotDriver,
             Self::PresentationGone
-            | Self::LeaseReleased
+            | Self::LeaseEnded
             | Self::NodeNotFound { issued: true, .. }
             | Self::NodeGone { .. } => ErrorCode::Gone,
             Self::NodeNotFound { issued: false, .. } | Self::UnknownPresentation { .. } => {
@@ -301,6 +317,8 @@ impl AgentError {
             | Self::InputQueueFull
             | Self::TooManyActs
             | Self::InputTimedOut
+            | Self::TooManyLeases
+            | Self::DriverSeatTaken
             | Self::TreeBusy(_) => Retry::Soon,
             Self::NoMatch | Self::NotActionable { .. } => Retry::WhenAppears,
             Self::InputFailed(answer) => answer.retry,
@@ -638,13 +656,12 @@ pub(crate) struct DevAgentSlot {
     pub(super) journal: super::agent_journal::InputJournal,
     /// The failures the window contained since the slot was made.
     pub(super) log: super::agent_log::WindowLog,
-    /// The frame samples a `perf.start` keeps until its starter's `perf.stop`, or until the
-    /// lease it was asked through is released ([`Self::take_released`]).
-    pub(super) perf: super::agent_perf::PerfSampling,
+    /// The window's leases: the one record of what each client holds in it (ADR-0421 §1).
+    pub(super) leases: RefCell<super::agent_lease::Leases>,
 }
 
-/// The development seam's port: a [`flui_view::dev_agent::AgentWindow`]
-/// enqueues its calls through it, while its presentation is open.
+/// The development seam's port: a [`flui_view::dev_agent::AgentWindow`] and its leases enqueue
+/// their requests through it, while its presentation is open.
 ///
 /// A call on another thread can hold the port (upgraded from the window's
 /// weak reference) past the presentation's close, so the port's lifetime
@@ -659,12 +676,6 @@ pub(crate) struct DevAgentPort {
     sender: UiCommandSender,
     window: WindowId,
     open: CrossThreadMutex<bool>,
-    /// The last input lease minted; ids are never reused within the port.
-    leases: AtomicU64,
-    /// Leases let go since the owner last took them: each is released once,
-    /// so the list holds at most one entry per lease minted, and the owner
-    /// empties it at each drain.
-    released: CrossThreadMutex<Vec<LeaseId>>,
 }
 
 // A refusal is the protocol's error object itself, which the window answers with.
@@ -705,68 +716,20 @@ impl AgentPort for DevAgentPort {
         *self.open.lock()
     }
 
-    fn call(&self, call: WindowCall) -> Result<(), ErrorObject> {
-        self.admit(UiCommand::Agent {
+    fn open_lease(&self, role: ClientRole, reply: Reply<WindowLease>) -> Result<(), ErrorObject> {
+        self.admit(UiCommand::AgentLeaseOpen {
             presentation_id: self.sender.presentation_id,
-            call,
+            role,
+            reply,
         })
     }
 
-    fn subscribe(
-        &self,
-        filters: Vec<EventFilter>,
-    ) -> Result<AgentAnswer<AgentEvents>, ErrorObject> {
-        let (reply, answer) = flui_view::__runtime::reply_pair();
-        self.admit(UiCommand::AgentSubscribe {
+    fn call(&self, lease: LeaseId, call: WindowCall) -> Result<(), ErrorObject> {
+        self.admit(UiCommand::Agent {
             presentation_id: self.sender.presentation_id,
-            filters,
-            reply,
-        })?;
-        Ok(answer)
-    }
-
-    fn lease(&self) -> Result<LeaseId, ErrorObject> {
-        if !self.is_open() {
-            return Err(AgentError::PresentationGone.into_error(self.window));
-        }
-        let last = self
-            .leases
-            .try_update(Ordering::AcqRel, Ordering::Acquire, |last| {
-                last.checked_add(1)
-            })
-            .map_err(|_| {
-                ErrorObject::new(
-                    ErrorCode::Busy,
-                    "the window has handed out every input lease",
-                )
-                .retry(Retry::Never)
-            })?;
-        let minted = last
-            .checked_add(1)
-            .and_then(NonZeroU64::new)
-            .expect("BUG: the update refused the last lease id");
-        Ok(LeaseId::new(minted))
-    }
-
-    fn release(&self, lease: LeaseId) {
-        if !self.is_open() {
-            // The presentation released everything as it closed.
-            return;
-        }
-        self.released.lock().push(lease);
-        // Recorded first: the wake is the platform's, and a release it fails to deliver is
-        // taken at the owner's next drain all the same.
-        self.sender.wake_owner();
-    }
-
-    fn record(&self, params: RecordParams) -> Result<AgentAnswer<AgentRecording>, ErrorObject> {
-        let (reply, answer) = flui_view::__runtime::reply_pair();
-        self.admit(UiCommand::AgentRecord {
-            presentation_id: self.sender.presentation_id,
-            params,
-            reply,
-        })?;
-        Ok(answer)
+            lease,
+            call,
+        })
     }
 }
 
@@ -775,21 +738,15 @@ impl DevAgentSlot {
         self.port.close();
     }
 
-    /// How many leases the window's handles have let go that the owner has not released yet.
-    pub(super) fn released_count(&self) -> usize {
-        self.port.released.lock().len()
+    /// The sender a lease's end goes through.
+    pub(super) fn sender(&self) -> &UiCommandSender {
+        &self.port.sender
     }
 
-    /// The first `count` leases let go, oldest first, taken to be released. A perf span one of
-    /// them started goes with it: its conversation has ended.
-    pub(super) fn take_released(&self, count: usize) -> Vec<LeaseId> {
-        let taken: Vec<LeaseId> = {
-            let mut released = self.port.released.lock();
-            let count = count.min(released.len());
-            released.drain(..count).collect()
-        };
-        self.perf.forget(&taken);
-        taken
+    /// The port a lease's calls go through.
+    pub(super) fn port(&self) -> Weak<dyn AgentPort> {
+        let port: Weak<dyn AgentPort> = Arc::downgrade(&self.port) as _;
+        port
     }
 }
 
@@ -1189,14 +1146,12 @@ impl UiRuntime {
                         sender,
                         window,
                         open: CrossThreadMutex::new(true),
-                        leases: AtomicU64::new(0),
-                        released: CrossThreadMutex::default(),
                     }),
                     collecting: Weak::new(),
                     issued: Rc::default(),
                     journal: super::agent_journal::InputJournal::default(),
                     log: super::agent_log::WindowLog::default(),
-                    perf: super::agent_perf::PerfSampling::default(),
+                    leases: RefCell::default(),
                 }
             });
             let kept = slot.collecting.upgrade();

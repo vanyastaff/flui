@@ -120,8 +120,8 @@ impl HeldAct {
     }
 
     /// The lease the act injects through was let go before the act ended.
-    pub(crate) fn lease_released(self) {
-        send_reply(&self.reply, None, Err(AgentError::LeaseReleased));
+    pub(crate) fn lease_ended(self) {
+        send_reply(&self.reply, None, Err(AgentError::LeaseEnded));
     }
 
     /// One attempt in `ctx`'s window: the act back while it holds on.

@@ -512,11 +512,11 @@ impl Drop for UiRuntime {
         for presentation in presentations {
             first.contain(|| drop(presentation));
         }
-        // The agents' recordings end with their `end` rows: the runtime they
+        // The agents' leases end, each recording with its `end` row: the runtime they
         // record goes. Delivering the rows still queued reaches the
         // application's taps too, each call contained by the registry.
         if let Some(agent) = self.agent_side.get() {
-            first.absorb(agent.end_all_recordings(self));
+            first.absorb(agent.end_all_leases(self));
         }
         // The ui_runtime is the only strong owner of its owner-local post-frame
         // callbacks and async tasks: retire them here, on the owner thread,

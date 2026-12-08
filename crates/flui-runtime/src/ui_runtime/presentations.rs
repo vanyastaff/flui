@@ -866,10 +866,6 @@ impl UiRuntime {
         // The removed presentation is destroyed under containment, after a
         // failure too; the first failure stays the one resumed (ADR-0281 §3).
         first_panic.contain(|| drop(removed));
-        // The agents' recordings started on it end with their `end` rows.
-        if let Some(agent) = self.agent_side.get() {
-            first_panic.absorb(agent.end_recordings_of(self, id));
-        }
         first_panic.contain(|| self.synchronize_window_lifecycle());
         first_panic.resume();
         true
