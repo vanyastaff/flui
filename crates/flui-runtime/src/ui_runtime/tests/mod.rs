@@ -626,3 +626,32 @@ fn close_settlement_matrix() {
         ],
     );
 }
+
+mod input_recording;
+
+#[test]
+fn input_recording_matrix() {
+    crate::table_test::run_table(
+        "input_recording_matrix",
+        &[
+            (
+                "input_recording::a_key_returns_its_handled_verdict_and_records_it",
+                input_recording::a_key_returns_its_handled_verdict_and_records_it as fn(),
+            ),
+            (
+                "input_recording::a_recorded_dispatch_that_panicked_is_recorded_then_raised",
+                input_recording::a_recorded_dispatch_that_panicked_is_recorded_then_raised
+                    as fn(),
+            ),
+            (
+                "input_recording::a_held_press_is_recorded_when_the_commit_replays_it",
+                input_recording::a_held_press_is_recorded_when_the_commit_replays_it as fn(),
+            ),
+            (
+                "input_recording::an_assistive_focus_move_is_recorded_for_a_hosted_presentation_only",
+                input_recording::an_assistive_focus_move_is_recorded_for_a_hosted_presentation_only
+                    as fn(),
+            ),
+        ],
+    );
+}
