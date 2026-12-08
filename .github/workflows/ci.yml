@@ -1255,38 +1255,38 @@ jobs:
           tool: cargo-nextest@0.9
 
       # The features of the `test` job's run, so the windows build the same
-      # tree as the files' other lines describe. Each scenario writes the file
-      # a bless of this run would write to FLUI_PERF_OUT before it compares,
-      # so a miss needs no second run under callgrind: a second run doubled
-      # the job and took it past its limit. The dashboard's messages resized
-      # at 3 000 cards are left out, and their file holds no `instructions`:
-      # under callgrind that window alone ran 493 s of the step's 587 s
-      # (133.5 G instructions), and the windows at 300 and 1 000 lie on one
-      # line with it (13.90, 44.91 and 133.52 G, 0.0% off the line at 1 000).
+      # tree as the files' other lines describe. The dashboard's messages
+      # resized at 3 000 cards are left out and their file holds no
+      # `instructions` (docs/testing.md, beside `perf-gates`).
       - name: cargo nextest run --release --test perf (instructions, under callgrind)
         id: instructions
-        run: >-
-          cargo nextest run --locked --release --no-fail-fast --workspace --exclude flui-native
-          --features flui/material,flui/cupertino,flui/native,flui/serde --test perf
-          -E 'not test(=dashboard_linear::perf_dashboard_messages_resize_with_3000_messages)'
-        env:
-          FLUI_PERF_BASELINE: check
-          FLUI_PERF_OUT: ${{ runner.temp }}/perf-records
-
-      - name: Bless the instructions that moved
-        if: failure() && steps.instructions.outcome == 'failure'
-        env:
-          RECORDS: ${{ runner.temp }}/perf-records
         run: |
           set -euo pipefail
-          for file in perf/baseline/*.toml crates/*/perf/baseline/*.toml packages/*/perf/baseline/*.toml; do
-            record="$RECORDS/$(basename "$file")"
-            if [ -f "$record" ]; then
-              cp "$record" "$file"
-            elif grep -q '^instructions = ' "$file"; then
-              echo "::warning::no scenario reached its baseline hold for $file in this run; the artifact keeps the file as it was"
-            fi
-          done
+          cargo nextest run --locked --release --no-fail-fast --color never \
+            --workspace --exclude flui-native \
+            --features flui/material,flui/cupertino,flui/native,flui/serde --test perf \
+            -E 'not test(=dashboard_linear::perf_dashboard_messages_resize_with_3000_messages)' \
+            2>&1 | tee "$RUNNER_TEMP/perf-instructions.log"
+        env:
+          FLUI_PERF_BASELINE: check
+
+      # Only the tests that failed run again, in `bless` mode: a bless writes a
+      # file when its test's body ends, so both trees of a scaling pair are
+      # written and a test whose budget broke writes nothing.
+      - name: Bless the instructions that moved
+        if: failure() && steps.instructions.outcome == 'failure'
+        run: |
+          set -euo pipefail
+          filter=$(awk '/^ *(FAIL|TIMEOUT|SIG[A-Z]+) \[/ { sub(/^[^)]*\) /, ""); print "(binary_id(" $1 ") & test(=" $2 "))" }' \
+            "$RUNNER_TEMP/perf-instructions.log" | sort -u | paste -sd '|' | sed 's/|/ | /g')
+          if [ -z "$filter" ]; then
+            echo "::error::the run failed before any test failed; nothing to bless"
+            exit 1
+          fi
+          echo "blessing: $filter"
+          FLUI_PERF_BASELINE=bless cargo nextest run --locked --release --no-fail-fast \
+            --workspace --exclude flui-native \
+            --features flui/material,flui/cupertino,flui/native,flui/serde --test perf -E "$filter"
           git diff -- 'perf/baseline/*.toml' 'crates/*/perf/baseline/*.toml' 'packages/*/perf/baseline/*.toml'
           echo "::error::the instructions above moved; a change that was meant takes the files of the perf-instructions artifact"
 
