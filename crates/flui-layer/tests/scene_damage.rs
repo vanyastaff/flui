@@ -2,7 +2,7 @@
 //! before and after it, closed over what filters read, and it covers what a
 //! full diff of the two versions finds (ADR-0304 §4, §6, §11).
 
-use std::collections::HashMap;
+use rustc_hash::FxHashMap;
 use std::sync::Arc;
 
 use flui_foundation::geometry::{Matrix4, Offset, Point, Rect, Size};
@@ -1671,9 +1671,9 @@ fn mutate(rng: &mut Rng, owner: &mut SceneOwner, model: &mut Model, plant: bool)
 /// content lands instead of damaging it every frame.
 struct Oracle {
     differ: LayerDiffer,
-    ids: HashMap<(SceneNodeId, u8, usize), RenderId>,
-    tokens: HashMap<ContentVersion, ContentToken>,
-    nodes: HashMap<SceneNodeId, ContentToken>,
+    ids: FxHashMap<(SceneNodeId, u8, usize), RenderId>,
+    tokens: FxHashMap<ContentVersion, ContentToken>,
+    nodes: FxHashMap<SceneNodeId, ContentToken>,
     surface: ContentToken,
 }
 
@@ -1681,9 +1681,9 @@ impl Oracle {
     fn new() -> Self {
         Self {
             differ: LayerDiffer::new(DamageMode::On { full_above: 2.0 }),
-            ids: HashMap::new(),
-            tokens: HashMap::new(),
-            nodes: HashMap::new(),
+            ids: FxHashMap::default(),
+            tokens: FxHashMap::default(),
+            nodes: FxHashMap::default(),
             surface: ContentToken::mint(),
         }
     }

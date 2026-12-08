@@ -110,6 +110,7 @@
 //! | `RenderWrap` | `harness_render_wrap_*`, `harness_wrap_*` | yes | yes | yes | yes | shown clip |
 //! | `RenderOverflowBar` | `harness_overflow_bar_*` | yes | yes | — | yes | dry layout, intrinsics, baseline, rtl, updates |
 //! | `RenderFirstThatFits` | `harness_first_that_fits_*` | yes | yes | yes | yes | dry layout, baseline, shown record |
+//! | `RenderGrid` | `harness_grid_*` | yes | yes | no | yes | intrinsics, dry layout, dry baseline, rtl, errors |
 //! | `RenderIntrinsicWidth` | `harness_intrinsic_width_*` | yes | — | — | yes | queries |
 //! | `RenderIntrinsicHeight` | `harness_intrinsic_height_*` | yes | — | — | yes | queries |
 //! | `RenderConstrainedOverflowBox` | `harness_constrained_overflow_box_*` | yes | — | — | yes | — |
@@ -167,6 +168,8 @@ mod first_that_fits;
 mod flutter_corpus;
 #[path = "harness/frame_contracts.rs"]
 mod frame_contracts;
+#[path = "harness/grid.rs"]
+mod grid;
 #[path = "harness/image_paint.rs"]
 mod image_paint;
 #[path = "harness/layout_geometry.rs"]
@@ -327,6 +330,7 @@ const RENDER_OBJECT_TYPES: &[&str] = &[
     "RenderListBody",
     "RenderFlow",
     "RenderTable",
+    "RenderGrid",
     "RenderTheater",
     "RenderToolbarItems",
     "RenderAbsorbPointer",
@@ -12433,6 +12437,10 @@ fn table_tight_width_loose_height(width: f64, max_height: f64) -> BoxConstraints
     BoxConstraints::new(width, width, 0.0, max_height)
 }
 
+#[expect(
+    clippy::disallowed_types,
+    reason = "`RenderTable::with_column_widths` takes the std map its column indices are authored in"
+)]
 fn harness_table_grid_lays_out_each_cell_at_its_exact_offset_and_size() {
     // 2 columns: Fixed(50) + Flex(1.0, the default) under a tight 200px
     // width -> column widths resolve to [50, 150] (pass 2 grows the flex
@@ -13788,6 +13796,7 @@ const FAMILY_FILES: &[(&str, &str)] = family_files![
     first_that_fits,
     flutter_corpus,
     frame_contracts,
+    grid,
     image_paint,
     layout_geometry,
     overflow_bar,
@@ -16454,6 +16463,10 @@ fn family_shown() {
                 shown::harness_wrap_hits_and_publishes_a_child_only_where_it_paints,
             ),
             (
+                "grid_hits_and_publishes_a_child_only_where_it_paints",
+                shown::harness_grid_hits_and_publishes_a_child_only_where_it_paints,
+            ),
+            (
                 "wrap_that_stops_hits_and_publishes_a_child_only_where_it_paints",
                 shown::harness_wrap_that_stops_hits_and_publishes_a_child_only_where_it_paints,
             ),
@@ -16899,6 +16912,75 @@ fn family_first_that_fits() {
             (
                 "first_that_fits_dry_layout_makes_the_same_choice",
                 first_that_fits::harness_first_that_fits_dry_layout_makes_the_same_choice,
+            ),
+        ],
+    );
+}
+
+#[test]
+fn family_grid() {
+    run_family(
+        "grid",
+        &[
+            (
+                "grid_places_a_child_at_the_cell_its_parent_data_names",
+                grid::harness_grid_places_a_child_at_the_cell_its_parent_data_names,
+            ),
+            (
+                "grid_shares_free_space_among_fraction_tracks",
+                grid::harness_grid_shares_free_space_among_fraction_tracks,
+            ),
+            (
+                "grid_sizes_a_content_track_to_its_widest_child",
+                grid::harness_grid_sizes_a_content_track_to_its_widest_child,
+            ),
+            (
+                "grid_shares_the_width_of_a_spanning_child_among_its_tracks",
+                grid::harness_grid_shares_the_width_of_a_spanning_child_among_its_tracks,
+            ),
+            (
+                "grid_shares_the_height_of_a_spanning_child_among_its_rows",
+                grid::harness_grid_shares_the_height_of_a_spanning_child_among_its_rows,
+            ),
+            (
+                "grid_sizes_rows_after_columns",
+                grid::harness_grid_sizes_rows_after_columns,
+            ),
+            (
+                "grid_places_unplaced_children_in_row_order",
+                grid::harness_grid_places_unplaced_children_in_row_order,
+            ),
+            (
+                "grid_refuses_overlapping_explicit_cells",
+                grid::harness_grid_refuses_overlapping_explicit_cells,
+            ),
+            (
+                "grid_refuses_a_cell_past_its_track_limit",
+                grid::harness_grid_refuses_a_cell_past_its_track_limit,
+            ),
+            (
+                "grid_refuses_tracks_and_gaps_past_the_largest_finite_length",
+                grid::harness_grid_refuses_tracks_and_gaps_past_the_largest_finite_length,
+            ),
+            (
+                "grid_intrinsics_match_its_layout",
+                grid::harness_grid_intrinsics_match_its_layout,
+            ),
+            (
+                "grid_mirrors_its_columns_in_rtl",
+                grid::harness_grid_mirrors_its_columns_in_rtl,
+            ),
+            (
+                "grid_of_flex_tracks_under_an_unbounded_axis_is_a_layout_error",
+                grid::harness_grid_of_flex_tracks_under_an_unbounded_axis_is_a_layout_error,
+            ),
+            (
+                "grid_setters_report_what_they_change",
+                grid::harness_grid_setters_report_what_they_change,
+            ),
+            (
+                "grid_describes_its_tracks_alignment_and_direction",
+                grid::harness_grid_describes_its_tracks_alignment_and_direction,
             ),
         ],
     );

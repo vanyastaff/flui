@@ -1267,12 +1267,12 @@ animations; only one level pins.
 
 Acceptance: `harness_grid_shares_free_space_among_fraction_tracks`,
 `harness_grid_sizes_a_content_track_to_its_widest_child`,
-`harness_grid_shares_a_spanning_childs_width_among_its_tracks`,
+`harness_grid_shares_the_width_of_a_spanning_child_among_its_tracks`,
 `harness_grid_sizes_rows_after_columns` (a wrapping paragraph),
 `harness_grid_places_unplaced_children_in_row_order`,
 `harness_grid_refuses_overlapping_explicit_cells`,
 `harness_grid_intrinsics_match_its_layout`, `harness_grid_mirrors_its_columns_in_rtl`,
-`harness_grid_of_fraction_tracks_under_an_unbounded_axis_is_a_layout_error`; the rows of
+`harness_grid_of_flex_tracks_under_an_unbounded_axis_is_a_layout_error`; the rows of
 `RenderTable` unchanged over the shared module; `flui-sdk`'s surface test and the material
 data table's tests green under the new name.
 

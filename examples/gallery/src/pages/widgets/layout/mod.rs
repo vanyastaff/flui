@@ -16,6 +16,7 @@ mod flow;
 mod fractional_translation;
 mod fractionally_sized_box;
 mod geometry_observer;
+mod grid;
 mod ignore_baseline;
 mod intrinsic_height;
 mod intrinsic_width;
@@ -54,6 +55,7 @@ const PAGES: &[&Page] = &[
     &fractional_translation::PAGE,
     &fractionally_sized_box::PAGE,
     &geometry_observer::PAGE,
+    &grid::PAGE,
     &ignore_baseline::PAGE,
     &intrinsic_height::PAGE,
     &intrinsic_width::PAGE,

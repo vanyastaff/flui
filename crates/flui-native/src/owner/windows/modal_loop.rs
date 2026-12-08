@@ -18,7 +18,7 @@ use std::rc::{Rc, Weak as RcWeak};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
-use parking_lot::Mutex;
+use flui_foundation::sync::CrossThreadMutex;
 use smallvec::SmallVec;
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -237,11 +237,11 @@ impl Drop for AskAgainAfter {
 /// set to deliver now. `Send + Sync`: it holds only the thread's handle and
 /// its pace, both made for other threads.
 #[derive(Clone, Default)]
-pub(crate) struct ModalWake(Arc<Mutex<Option<PacerDoor>>>);
+pub(crate) struct ModalWake(Arc<CrossThreadMutex<Option<PacerDoor>>>);
 
 /// What a pacing thread leaves at the door: its pace and its handle.
 struct PacerDoor {
-    pace: Arc<Mutex<PacerPace>>,
+    pace: Arc<CrossThreadMutex<PacerPace>>,
     thread: std::thread::Thread,
 }
 
@@ -268,7 +268,7 @@ impl ModalWake {
         *self.0.lock() = Some(door);
     }
 
-    fn close(&self, pace: &Arc<Mutex<PacerPace>>) {
+    fn close(&self, pace: &Arc<CrossThreadMutex<PacerPace>>) {
         let mut door = self.0.lock();
         if door
             .as_ref()
@@ -537,7 +537,7 @@ struct PacerPace {
 /// [`MODAL_FRAME`] when the pacing's timer is due, and otherwise sleeps,
 /// with no timeout while nothing is due.
 pub(crate) struct PacerThread {
-    pace: Arc<Mutex<PacerPace>>,
+    pace: Arc<CrossThreadMutex<PacerPace>>,
     thread: Option<std::thread::JoinHandle<()>>,
     /// The door the thread waits at for work other threads hand the owner.
     wake: ModalWake,
@@ -548,7 +548,7 @@ impl PacerThread {
     /// while it runs; `None`, with a warning, when the thread does not start.
     pub(crate) fn start(owner_window: HWND, wake: &ModalWake) -> Option<Self> {
         let address = owner_window.0 as isize;
-        let pace = Arc::new(Mutex::new(PacerPace::default()));
+        let pace = Arc::new(CrossThreadMutex::new(PacerPace::default()));
         let paced = Arc::clone(&pace);
         let spawned = std::thread::Builder::new()
             .name("flui-drag-frames".into())

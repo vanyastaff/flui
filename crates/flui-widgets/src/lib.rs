@@ -57,8 +57,6 @@
 // Lint levels come from `[workspace.lints]`. Every public
 // item is documented; keep it that way.
 #![deny(missing_docs)]
-// Ids the process mints hash with `rustc_hash`; std maps need an `#[expect]` (AGENTS.md "Current forms").
-#![warn(clippy::disallowed_types)]
 #![expect(
     clippy::module_inception,
     reason = "a one-type family module named after its type (`flex/flex.rs`, `text/text.rs`) is the catalog's house style"
@@ -222,10 +220,10 @@ pub use interaction::{DragSlot, ForcePressSlot, TransformSlot};
 pub use layout::{
     Align, AspectRatio, Baseline, Center, ConstrainedBox, CustomMultiChildLayout,
     CustomSingleChildLayout, FirstThatFits, FittedBox, Flow, FractionalTranslation,
-    FractionallySizedBox, IgnoreBaseline, IntrinsicHeight, IntrinsicWidth, LayoutBuilder, LayoutId,
-    LimitedBox, ListBody, OverflowBar, OverflowBox, Padding, PreferredSize, PreferredSizeView,
-    RotatedBox, SizedBox, SizedOverflowBox, Table, TableCell, TableRow, Transform,
-    UnconstrainedBox,
+    FractionallySizedBox, Grid, GridCell, IgnoreBaseline, IntrinsicHeight, IntrinsicWidth,
+    LayoutBuilder, LayoutId, LimitedBox, ListBody, OverflowBar, OverflowBox, Padding,
+    PreferredSize, PreferredSizeView, RotatedBox, SizedBox, SizedOverflowBox, Table, TableCell,
+    TableRow, Transform, UnconstrainedBox,
 };
 pub use motion::{
     Animate, AnimateExt, AnimateState, AnimatedSwitcher, AnimatedSwitcherLayoutBuilder,
@@ -385,11 +383,11 @@ pub mod prelude {
         EditableTextState, ExcludeFocus, ExcludeSemantics, Expanded, ExpansionState, FirstThatFits,
         FittedBox, Flex, Flexible, FlightDirection, Flow, Focus, FocusScope, FocusTraversalGroup,
         Form, FormField, FormFieldHandle, FormHandle, FractionalTranslation, FractionallySizedBox,
-        FutureBuilder, GeometryObserver, GestureDetector, GridView, HandleInfo, HandleSide, Hero,
-        HeroController, HeroMode, HitSlop, Icon, IconData, IconTheme, IconThemeData,
-        IgnoreBaseline, IgnorePointer, Image, ImageProvider, IndexedSemantics, IndexedStack,
-        InheritedTheme, Intent, IntrinsicHeight, IntrinsicWidth, LayoutBuilder, LayoutId,
-        LimitedBox, ListBody, ListView, Listener, Localizations, LocalizationsDelegate,
+        FutureBuilder, GeometryObserver, GestureDetector, Grid, GridCell, GridView, HandleInfo,
+        HandleSide, Hero, HeroController, HeroMode, HitSlop, Icon, IconData, IconTheme,
+        IconThemeData, IgnoreBaseline, IgnorePointer, Image, ImageProvider, IndexedSemantics,
+        IndexedStack, InheritedTheme, Intent, IntrinsicHeight, IntrinsicWidth, LayoutBuilder,
+        LayoutId, LimitedBox, ListBody, ListView, Listener, Localizations, LocalizationsDelegate,
         MergeSemantics, MouseRegion, NextFocusAction, NextFocusIntent, Offstage, Opacity,
         OverflowBar, OverflowBox, Overlay, OverlayEntry, OverlayEntryId, OverlayHandle, Padding,
         PageController, PageHandle, PageRoute, PageView, PanClaimRegion, PasteTextIntent,

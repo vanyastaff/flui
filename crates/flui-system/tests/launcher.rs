@@ -256,7 +256,7 @@ fn a_scheme_is_named_once_whatever_its_case_and_never_a_refused_one() {
     for malformed in ["", "1abc", "a b", "a:b", "ſcheme", "ht%74p"] {
         assert_eq!(Scheme::try_new(malformed), None, "{malformed:?}");
     }
-    let allowed = std::collections::HashSet::from([
+    let allowed = rustc_hash::FxHashSet::from_iter([
         Scheme::HTTPS,
         Scheme::try_new("HTTPS").expect("https"),
         Scheme::MAILTO,

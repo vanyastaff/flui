@@ -1,7 +1,7 @@
 //! The window class's dispatch rule, through a hook set of the tests' own
 //! over the quiet host's sources.
 
-use parking_lot::Mutex;
+use flui_foundation::sync::CrossThreadMutex;
 use std::cell::RefCell;
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
@@ -338,7 +338,7 @@ fn broadcast_subscribers_hear_a_message_in_order() {
 
 /// A `tracing` subscriber that keeps the `entry` and `panic` fields of every
 /// event that has a panic.
-struct Logged(Arc<Mutex<Vec<(String, String)>>>);
+struct Logged(Arc<CrossThreadMutex<Vec<(String, String)>>>);
 
 impl tracing::Subscriber for Logged {
     fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
@@ -398,7 +398,7 @@ fn a_failing_subscriber_is_logged_and_a_session_end_still_granted() {
         Rc::default(),
     )
     .expect("receiver");
-    let log = Arc::new(Mutex::new(Vec::new()));
+    let log = Arc::new(CrossThreadMutex::new(Vec::new()));
     let answer = tracing::subscriber::with_default(Logged(Arc::clone(&log)), || {
         receiver.send_with_for_test(WM_QUERYENDSESSION, 0, 0)
     });
