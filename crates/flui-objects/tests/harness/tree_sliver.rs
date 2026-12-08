@@ -1458,6 +1458,43 @@ pub(super) fn harness_tree_sliver_a_replaced_roster_owes_nothing_of_the_rows_it_
     assert_eq!(run.sliver_geometry(tree_id).scroll_offset_correction, None);
 }
 
+/// A layout that fails keeps the row it took, and the next layout measures from it while its
+/// offset names that row. Four rows inserted at row 5 under a top at 1,000, the first of them
+/// refusing, fail the layout with row 20 kept as it lay, from 1,000 to 1,050. Laid out at
+/// 1,030 once the row answers, row 20, moved by 200, is 30 px in at 1,230. Laid out at 2,000,
+/// which names a row whose place before the edit is not known, the tree shows what 2,000 holds.
+pub(super) fn harness_tree_sliver_a_failed_layout_keeps_its_row_while_the_offset_names_it() {
+    for (case, scrolled_to, lands) in [
+        ("inside the kept row", 1_030.0, 1_230.0),
+        ("another row", 2_000.0, 2_000.0),
+    ] {
+        let mut tree = Tree::flat(100, 50.0);
+        let refusing = tree.refusing();
+        let mut run = frame(scrolled(1_000.0, tree_sliver(tree.revision(), 0.0, &[])));
+        let tree_id = run.id("tree");
+        tree.edit(5, 0, vec![(1, 50.0); 4]);
+        refusing.set(Some((5, f64::NAN)));
+        let revision = tree.revision();
+        update(&mut run, |sliver| sliver.set_rows(revision));
+        assert!(
+            run.owner().is_layout_poisoned(tree_id),
+            "{case}: precondition, the layout of the edit fails"
+        );
+        refusing.set(None);
+        scroll_to(&mut run, scrolled_to);
+        assert!(
+            !run.owner().is_layout_poisoned(tree_id),
+            "{case}: precondition, laid out"
+        );
+        assert_eq!(tree_scroll_offset(&run), lands, "{case}");
+        assert_eq!(
+            run.sliver_geometry(tree_id).scroll_offset_correction,
+            None,
+            "{case}: nothing is left owed"
+        );
+    }
+}
+
 /// A removal that takes the tail of the rows with the row on top lands the viewport on the
 /// rows' new end. Twenty 50 px rows scrolled to 900, row 18 on top and a sliver after the tree
 /// 100 below it: rows 10 to 19 removed leave 500 of rows, the tree lays out at 500, and the

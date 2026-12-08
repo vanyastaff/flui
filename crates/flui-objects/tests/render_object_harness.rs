@@ -16903,6 +16903,10 @@ fn family_tree_sliver() {
                 tree_sliver::harness_tree_sliver_a_replaced_roster_owes_nothing_of_the_rows_it_replaced,
             ),
             (
+                "tree_sliver_a_failed_layout_keeps_its_row_while_the_offset_names_it",
+                tree_sliver::harness_tree_sliver_a_failed_layout_keeps_its_row_while_the_offset_names_it,
+            ),
+            (
                 "tree_sliver_a_removal_of_the_tail_with_the_top_row_lands_on_the_new_end",
                 tree_sliver::harness_tree_sliver_a_removal_of_the_tail_with_the_top_row_lands_on_the_new_end,
             ),

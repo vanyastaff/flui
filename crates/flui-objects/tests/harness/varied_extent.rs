@@ -1513,9 +1513,10 @@ pub(super) fn harness_sliver_list_records_each_child_at_its_own_extent() {
 ///
 /// - that refuses row 60, or panics there, in its first layout and answers once laid out
 ///   again: the list lands at 4,000, row 50 on top, as an uninterrupted change does; finished
-///   after a scroll to 3,000 it lands at 5,000, as far past row 50 as the scroll put it, and
-///   after the count shrank to 40 rows it moves by the list's end against row 50's leading
-///   edge;
+///   after a scroll to 2,010, still inside row 50 as it lay, it lands at 4,010, as far into
+///   row 50 as the scroll put it; after a scroll to 3,000, which names another row, it owes
+///   nothing; and after the count shrank to 40 rows it moves by the list's end against row
+///   50's leading edge;
 /// - with the list followed by another sliver and scrolled 1,000 px past the list's end: the
 ///   list's offset grows by the whole 4,000 px the list grew, so the sliver after it stays put;
 /// - while an earlier sliver's child fails, so the viewport lays out over a stand-in: it applies
@@ -1527,10 +1528,11 @@ pub(super) fn harness_sliver_list_records_each_child_at_its_own_extent() {
 ///
 /// The correction a walk's own answers make stays owed while its layout does not return: after
 /// a walk that fails part-way and after a pinned row that refuses once the walk returned, the
-/// next layout puts the row the jump showed on top, and one a scroll moved stays as far past
-/// that row as the scroll put it. A walk that returns its correction in a pass over a failed
-/// sliver has it applied in that pass, a change that fails reports what its answers moved so
-/// far, and a correction its offset cannot hold is returned once.
+/// next layout puts the row the jump showed on top, and one a scroll moved inside that row
+/// stays as far into it as the scroll put it; a scroll to another row owes nothing. A walk
+/// that returns its correction in a pass over a failed sliver has it applied in that pass, a
+/// change that fails reports what its answers moved so far, and a correction its offset
+/// cannot hold is returned once.
 pub(super) fn harness_varied_extent_list_keeps_the_point_it_shows_across_an_interrupted_change() {
     let replace = |run: &mut FrameRun, extents: Extents| {
         let list_id = run.id("list");
@@ -1574,13 +1576,15 @@ pub(super) fn harness_varied_extent_list_keeps_the_point_it_shows_across_an_inte
         );
     }
 
-    // A change refused part-way at 2,000 keeps row 50, and the layout that finishes it returns
-    // the 2,000 px its answers moved that row at whatever offset it runs: scrolled to 3,000, the
-    // viewport lands at 5,000, as far past row 50 as the scroll put it. One finished after the
-    // count shrank below row 50 moves by the list's end against row 50's leading edge, which
-    // the viewport clamps to the end of its content.
+    // A change refused part-way at 2,000 keeps row 50, which lay from 2,000 to 2,040. The
+    // layout that finishes it at 2,010, inside that row, returns the 2,000 px its answers moved
+    // row 50 and lands 10 px into it. One scrolled to 3,000 names a row whose place before the
+    // change is not known: it shows what 3,000 holds. One finished after the count shrank below
+    // row 50 moves by the list's end against row 50's leading edge, which the viewport clamps
+    // to the end of its content.
     for (case, scrolled_to, count, expected) in [
-        ("scrolled", 3_000.0, 100, 5_000.0),
+        ("scrolled inside the row", 2_010.0, 100, 4_010.0),
+        ("scrolled to another row", 3_000.0, 100, 3_000.0),
         ("shrunk", 2_000.0, 40, 40.0 * 80.0 - 400.0),
     ] {
         let failing = Rc::new(Cell::new(true));
@@ -1614,8 +1618,8 @@ pub(super) fn harness_varied_extent_list_keeps_the_point_it_shows_across_an_inte
     // of 50 px jump to 300,000, row 6,000 on top; rows 5,995 to 5,999 answer 100 (250 px above
     // row 6,000), rows 6,001 to 6,010 answer 25, so the band's mean stays 50, and row 6,011
     // refuses. Laid out again at 300,000, the list owes those 250 px, so row 6,000 stays on
-    // top; scrolled to 400,000 instead, where the refused row is out of the band, it owes the
-    // same 250 px, measured on row 6,000, the row the failed layout kept.
+    // top, and laid out at 300,020, inside row 6,000 as it lay, it is 20 px into it; scrolled
+    // to 400,000 instead, which names another row, it owes nothing.
     let failed_walk = || {
         let refusing = Rc::new(Cell::new(true));
         let refuses = Rc::clone(&refusing);
@@ -1662,6 +1666,15 @@ pub(super) fn harness_varied_extent_list_keeps_the_point_it_shows_across_an_inte
         "a failed walk at the same offset: row 6,000 stays on top"
     );
 
+    let (mut run, refusing) = failed_walk();
+    refusing.set(false);
+    scroll_to(&mut run, 300_020.0);
+    assert_eq!(
+        list_scroll_offset(&run) - row_offset(&run, 6_000),
+        20.0,
+        "a failed walk, then an offset inside the row: 20 px into row 6,000"
+    );
+
     let (mut run, _refusing) = failed_walk();
     scroll_to(&mut run, 400_000.0);
     assert!(
@@ -1670,8 +1683,8 @@ pub(super) fn harness_varied_extent_list_keeps_the_point_it_shows_across_an_inte
     );
     assert_eq!(
         list_scroll_offset(&run),
-        400_250.0,
-        "a failed walk, then another offset: as far past row 6,000 as the scroll put it"
+        400_000.0,
+        "a failed walk, then another row's offset: nothing owed"
     );
 
     // The same correction left by a layout that fails after its walk returned: at 600,000 the

@@ -9,8 +9,9 @@
 //! A scroll offset is a place in the rows as the last layout laid them out. A layout therefore
 //! finds the row at its offset before it changes anything ([`begin`](AnswerSettlement::begin)),
 //! applies what changed since (answers asked again, rows inserted or removed, a block revealed
-//! further), and returns how far that row moved as its scroll offset correction. No scroll
-//! offset is ever compared with another: the move does not depend on where the viewport stands.
+//! further), and returns how far that row moved as its scroll offset correction. The move does
+//! not depend on where the viewport stands, so a layout whose offset also moved (a drag, a
+//! fling, a sliver above that changed its extent) returns it like any other.
 //!
 //! # The rules
 //!
@@ -30,8 +31,12 @@
 //!   (`ViewportCore::keep_corrections`, ADR-0054), so nothing is owed after a return.
 //! - **A layout that does not return keeps its point.** A refused answer, a failure after the
 //!   walk and a panic leave the point where [`begin`](AnswerSettlement::begin) put it, before
-//!   the first change. The next layout takes no new point: it measures everything that moved
-//!   the kept one and returns the whole correction, at whatever offset it runs.
+//!   the first change. The next layout whose offset names the same row (the same offset, or
+//!   another inside the row as it lay) takes no new point: it measures everything that moved
+//!   the kept one and returns the whole correction.
+//! - **An offset that names another row after a failure starts over.** The failed layout
+//!   changed the rows and laid nothing out, so where that other row lay is not known. The
+//!   layout takes its point once it has applied what changed since, and measures its own walk.
 //! - **The estimate of answered rows is the mean of their answers.** A pass that leaves every
 //!   row answered sets the estimate, which then moves no offset, to the mean of every answer, for
 //!   the rows a larger count adds.
@@ -82,8 +87,8 @@ impl LaidRows for Virtualizer {
 enum Shown {
     /// The viewport's leading edge at or above the rows' start: no change moves it.
     Start,
-    /// The leading edge of `row`, the first row visible, which started at `at`.
-    Row { row: usize, at: f64 },
+    /// The leading edge of `row`, the first row visible, which lay from `at` to `end`.
+    Row { row: usize, at: f64, end: f64 },
     /// The viewport scrolled past the rows' end, which lay at `total`: every change moves it.
     PastEnd { total: f64 },
 }
@@ -103,6 +108,11 @@ impl Shown {
         Self::Row {
             row,
             at: rows.start(row),
+            end: if row + 1 < rows.len() {
+                rows.start(row + 1)
+            } else {
+                total
+            },
         }
     }
 
@@ -110,7 +120,7 @@ impl Shown {
     fn shift(self, rows: &impl LaidRows) -> f64 {
         match self {
             Self::Start => 0.0,
-            Self::Row { row, at } if row < rows.len() => rows.start(row) - at,
+            Self::Row { row, at, .. } if row < rows.len() => rows.start(row) - at,
             // The rows shrank below it since: its leading edge is the rows' end.
             Self::Row { at, .. } => rows.total() - at,
             Self::PastEnd { total } => rows.total() - total,
@@ -122,15 +132,33 @@ impl Shown {
     /// is taken, so none overflows.
     fn edited(self, at: usize, removed: usize, inserted: usize) -> Self {
         match self {
-            Self::Row { row, at: start } if row >= at => {
+            Self::Row {
+                row,
+                at: start,
+                end,
+            } if row >= at => {
                 let row = if row - at < removed {
                     at
                 } else {
                     (row - removed).saturating_add(inserted)
                 };
-                Self::Row { row, at: start }
+                Self::Row {
+                    row,
+                    at: start,
+                    end,
+                }
             }
             unmoved => unmoved,
+        }
+    }
+
+    /// Whether `offset` is a place in this point's row as it lay: at or above the rows' start,
+    /// inside the row, or past the rows' end.
+    fn spans(self, offset: f64) -> bool {
+        match self {
+            Self::Start => offset.is_nan() || offset <= 0.0,
+            Self::Row { at, end, .. } => at <= offset && offset < end,
+            Self::PastEnd { total } => offset >= total,
         }
     }
 }
@@ -142,8 +170,12 @@ enum Phase {
     Unshown,
     /// A layout showed the rows, and every change since is settled.
     Settled,
-    /// A layout took `shown` before it changed anything and has not returned since.
-    Changing { shown: Shown },
+    /// A layout at `offset` took `shown` before it changed anything and has not returned
+    /// since.
+    Changing { shown: Shown, offset: f64 },
+    /// A layout failed, and the next one ran at an offset that names another row than the one
+    /// kept: the point is taken once that layout has applied what changed.
+    Unmeasured,
 }
 
 /// What one layout does before it walks the band.
@@ -218,21 +250,30 @@ impl AnswerSettlement {
 
     /// Takes the point `rows` show at scroll offset `offset`, before this layout changes
     /// anything: `rows` are the rows as the last layout laid them out. Rows no layout has shown
-    /// have no point, and a point an earlier layout took and did not return from is kept.
+    /// have no point. A point an earlier layout took and did not return from is kept while
+    /// `offset` names its row, and is given up otherwise, for [`settle`](Self::settle) to take
+    /// another on the rows this layout readies.
     pub(super) fn begin(&mut self, rows: &impl LaidRows, offset: f64) {
-        if self.phase == Phase::Settled {
-            self.phase = Phase::Changing {
+        self.phase = match self.phase {
+            Phase::Settled => Phase::Changing {
                 shown: Shown::at(rows, offset),
-            };
-        }
+                offset,
+            },
+            Phase::Changing {
+                shown,
+                offset: taken_at,
+            } if offset != taken_at && !shown.spans(offset) => Phase::Unmeasured,
+            kept => kept,
+        };
     }
 
     /// Moves the recorded row with an edit of the rows: `removed` rows left at row `at`, and
     /// `inserted` took their place.
     pub(super) fn edit(&mut self, at: usize, removed: usize, inserted: usize) {
-        if let Phase::Changing { shown } = self.phase {
+        if let Phase::Changing { shown, offset } = self.phase {
             self.phase = Phase::Changing {
                 shown: shown.edited(at, removed, inserted),
+                offset,
             };
         }
     }
@@ -242,6 +283,7 @@ impl AnswerSettlement {
         match self.phase {
             Phase::Changing {
                 shown: Shown::Row { row, .. },
+                ..
             } => Some(row),
             _ => None,
         }
@@ -252,12 +294,14 @@ impl AnswerSettlement {
     /// kept in place, and the layout shows what its offset holds.
     pub(super) fn follow(&mut self, row: Option<usize>) {
         if let Phase::Changing {
-            shown: Shown::Row { at, .. },
+            shown: Shown::Row { at, end, .. },
+            offset,
         } = self.phase
         {
             self.phase = match row {
                 Some(row) => Phase::Changing {
-                    shown: Shown::Row { row, at },
+                    shown: Shown::Row { row, at, end },
+                    offset,
                 },
                 None => Phase::Settled,
             };
@@ -292,9 +336,18 @@ impl AnswerSettlement {
         Ok(())
     }
 
-    /// What a layout over `rows`, as laid out now, does before it walks: return alone what the
-    /// changes since [`begin`](Self::begin) moved the point, or walk when they moved nothing.
-    pub(super) fn settle(&mut self, rows: &impl LaidRows) -> Settled {
+    /// What a layout at `offset` over `rows`, as it readied them, does before it walks: return
+    /// alone what the changes since [`begin`](Self::begin) moved the point, or walk when they
+    /// moved nothing. A layout that follows a failed one at an offset the kept point does not
+    /// span takes its point here, on `rows`, and walks.
+    pub(super) fn settle(&mut self, rows: &impl LaidRows, offset: f64) -> Settled {
+        if self.phase == Phase::Unmeasured {
+            self.phase = Phase::Changing {
+                shown: Shown::at(rows, offset),
+                offset,
+            };
+            return Settled::Walk;
+        }
         let moved = self.moved(rows);
         if moved == 0.0 {
             return Settled::Walk;
@@ -306,7 +359,7 @@ impl AnswerSettlement {
     /// How far `rows`, as laid out now, moved the point since it was taken; zero without a
     /// point, and for a move that is not finite, which no offset can be corrected by.
     pub(super) fn moved(&self, rows: &impl LaidRows) -> f64 {
-        let Phase::Changing { shown } = self.phase else {
+        let Phase::Changing { shown, .. } = self.phase else {
             return 0.0;
         };
         let moved = shown.shift(rows);

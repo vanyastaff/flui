@@ -462,7 +462,8 @@ impl RenderTreeSliver {
         // The scroll offset is a place in the rows as the last layout laid them out, so the
         // point is taken on those before anything below changes them. It stays with the
         // settlement until this layout returns: a refusal or a panic below leaves it for the
-        // next layout, which then measures everything that moved it.
+        // next layout, which measures everything that moved it while its offset names the
+        // same row.
         let before = RevealMap::new(&self.laid_reveals, &self.virtualizer);
         self.settlement.begin(
             &RevealedRows {
@@ -471,6 +472,9 @@ impl RenderTreeSliver {
             },
             constraints.scroll_offset,
         );
+        // The fractions belong to the rows as they were: the index changes from here on, and a
+        // layout that returns records its own.
+        self.laid_reveals.clear();
         self.apply_revision(&rows);
         self.adopt_dimensions(dimensions, &*rows);
         let answers = RowAnswers(&*rows);
@@ -479,10 +483,13 @@ impl RenderTreeSliver {
 
         let fractions = self.reveal_fractions();
         let map = RevealMap::new(&fractions, &self.virtualizer);
-        let settled = self.settlement.settle(&RevealedRows {
-            map: &map,
-            virtualizer: &self.virtualizer,
-        });
+        let settled = self.settlement.settle(
+            &RevealedRows {
+                map: &map,
+                virtualizer: &self.virtualizer,
+            },
+            constraints.scroll_offset,
+        );
         if let Settled::Alone(correction) = settled {
             self.laid_reveals = fractions;
             return Ok((SliverGeometry::scroll_offset_correction(correction), pass));

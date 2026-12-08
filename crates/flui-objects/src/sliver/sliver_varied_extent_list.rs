@@ -308,7 +308,8 @@ impl RenderSliverVariedExtentList {
         self.settlement.begin(&self.virtualizer, window.offset);
         self.settlement
             .ask(&mut self.virtualizer, &answers, dimensions)?;
-        if let Settled::Alone(correction) = self.settlement.settle(&self.virtualizer) {
+        if let Settled::Alone(correction) = self.settlement.settle(&self.virtualizer, window.offset)
+        {
             return Ok((SliverGeometry::scroll_offset_correction(correction), pass));
         }
 
