@@ -1425,3 +1425,74 @@ fn the_tree_follows_the_platform_its_window_names() {
         );
     }
 }
+
+/// An arena member that counts its accepted verdict and may panic in it.
+struct VerdictMember {
+    accepted: Rc<Cell<usize>>,
+    panics: bool,
+}
+
+impl flui_interaction::gesture::GestureArenaMember for VerdictMember {
+    fn accept_gesture(&self, _: flui_interaction::gesture::GestureContest) {
+        self.accepted.set(self.accepted.get() + 1);
+        assert!(!self.panics, "flush verdict");
+    }
+
+    fn reject_gesture(&self, _: flui_interaction::gesture::GestureContest) {}
+}
+
+/// One dispatch whose handler (`on_pointer_down`) and whose flush (a deferred
+/// arena verdict) panic as the row says: the flush runs after a handler panic,
+/// and the first panic of the two is the one the dispatch raises.
+///
+/// Fails against a dispatch that skips the flush after a handler panic, that
+/// swallows a flush panic, or that resumes the later panic of two.
+#[test]
+fn a_dispatch_runs_its_flush_and_raises_the_first_panic() {
+    use flui_foundation::geometry::Offset;
+    use flui_interaction::{events::PointerKind, ids::PointerId, testing::input::pointer_down};
+    use flui_platform::PlatformInput;
+
+    for (handler_panics, flush_panics, raised) in [
+        (false, false, None),
+        (true, false, Some("handler down")),
+        (false, true, Some("flush verdict")),
+        (true, true, Some("handler down")),
+    ] {
+        let mut host = HeadlessHost::new(HeadlessWindow::new(40, 40));
+        host.attach(
+            &flui_widgets::Listener::new()
+                .behavior(flui_interaction::pointer::HitTestBehavior::Opaque)
+                .on_pointer_down(move |_, _| assert!(!handler_panics, "handler down"))
+                .child(flui_widgets::SizedBox::new(40.0, 40.0)),
+        )
+        .expect("a fresh host has no root yet");
+        let _ = host.pump_next_frame();
+        let accepted = Rc::new(Cell::new(0));
+        let member = Rc::new(VerdictMember {
+            accepted: Rc::clone(&accepted),
+            panics: flush_panics,
+        });
+        let pointer = PointerId::new(std::num::NonZeroU64::new(900).expect("nonzero"));
+        let _entry = host.arena().add(pointer, &member);
+        host.arena().close(pointer);
+        assert_eq!(accepted.get(), 0, "the lone verdict waits for the flush");
+
+        let down = pointer_down(Offset::new(4.0, 6.0), PointerKind::Touch).expect("finite down");
+        let result = catch_unwind(AssertUnwindSafe(|| {
+            host.dispatch(PlatformInput::Pointer(down));
+        }));
+
+        let text = result.err().map(|payload| panic_text(&*payload));
+        assert_eq!(
+            text.as_deref(),
+            raised,
+            "handler {handler_panics}, flush {flush_panics}"
+        );
+        assert_eq!(
+            accepted.get(),
+            1,
+            "the flush delivers the verdict, handler {handler_panics}, flush {flush_panics}"
+        );
+    }
+}

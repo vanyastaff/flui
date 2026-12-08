@@ -57,9 +57,15 @@ use crate::{
 /// With the name and device of every row whose contact went to an owner the
 /// table does not give it to.
 pub fn assert_ownership_table() {
+    run_rows(ROWS);
+}
+
+/// Run each of `rows` for a touch and a mouse contact, then fail naming every
+/// row that panicked.
+fn run_rows(rows: &[(&str, Row)]) {
     let mut failures = Vec::new();
     for device in [PointerKind::Touch, PointerKind::Mouse] {
-        for &(name, row) in ROWS {
+        for &(name, row) in rows {
             // A row's panic is that row's failure; its payload is destroyed
             // contained when `caught` drops.
             if let Err(caught) = catch(|| row(device)) {
@@ -1105,6 +1111,41 @@ fn tap_and_drag_in_pager(device: PointerKind) {
             route.run(&swipe(device, heading(degrees))),
             [owner],
             "motion at {degrees}°"
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn passes(_: PointerKind) {}
+
+    fn fails(_: PointerKind) {
+        panic!("owner mismatch marker");
+    }
+
+    #[test]
+    fn rows_that_pass_pass_the_table() {
+        run_rows(&[("passing row", passes as Row)]);
+    }
+
+    #[test]
+    fn a_failing_row_fails_the_table_and_is_named_for_each_device() {
+        let raised =
+            catch(|| run_rows(&[("passing row", passes as Row), ("bad row", fails as Row)]))
+                .expect_err("a failing row fails the table");
+        let text = raised.text().unwrap_or_default().to_owned();
+        for device in ["Touch", "Mouse"] {
+            assert!(
+                text.contains(&format!("bad row ({device}): "))
+                    && text.contains("owner mismatch marker"),
+                "the failing row is named with its device and message: {text}"
+            );
+        }
+        assert!(
+            !text.contains("passing row"),
+            "a passing row is not named: {text}"
         );
     }
 }
