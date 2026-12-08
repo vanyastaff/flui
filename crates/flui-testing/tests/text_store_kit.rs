@@ -570,6 +570,7 @@ fn kit_fails_a_store_that_publishes_no_application_edit() {
         "publication_finishes_accepted_writes_and_keeps_the_first_failure",
         "publication_respects_the_queue_bound_and_a_closed_commit_gate",
         "publication_reports_app_edits_from_failed_queued_work",
+        "publication_keeps_reentrant_application_edits_before_platform_writes",
     ] {
         assert_kit_catches(Fault::NeverPublishesAppEdits, case);
     }
