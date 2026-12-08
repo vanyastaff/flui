@@ -13,7 +13,6 @@
 //! row (its registry already gone) ends the queue without one, so a reader never waits on a
 //! recording nothing fills.
 
-use super::agent_events::UNBOUNDED_WAIT_SLICE;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -498,10 +497,7 @@ impl RecordSource for RecordStream {
                     }
                 }
                 None => {
-                    let _ = self
-                        .queue
-                        .arrived
-                        .wait_until(&mut state, Instant::now() + UNBOUNDED_WAIT_SLICE);
+                    self.queue.arrived.wait(&mut state);
                 }
             }
         }

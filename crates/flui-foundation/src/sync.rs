@@ -192,6 +192,13 @@ impl CrossThreadCondvar {
         Self(parking_lot::Condvar::new())
     }
 
+    /// Releases `guard`'s lock and blocks until notified, then holds the lock
+    /// again. A wake-up can be spurious: the caller checks its condition again.
+    #[inline]
+    pub fn wait<T: ?Sized>(&self, guard: &mut CrossThreadMutexGuard<'_, T>) {
+        self.0.wait(&mut guard.0);
+    }
+
     /// Releases `guard`'s lock and blocks until notified or until
     /// `deadline`, whichever comes first, then holds the lock again.
     #[inline]

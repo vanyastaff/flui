@@ -37,10 +37,6 @@ pub(crate) const MAX_SUBSCRIPTIONS: usize = 64;
 /// The most events one subscriber's queue holds before it counts the rest as missed.
 const QUEUE_EVENTS: usize = 256;
 
-/// How long one wait parks when the caller's timeout overflows `Instant`: the wait then has no
-/// deadline and repeats until an event arrives or the stream ends.
-pub(super) const UNBOUNDED_WAIT_SLICE: Duration = Duration::from_hours(1);
-
 #[derive(Default)]
 struct QueueState {
     events: VecDeque<Event>,
@@ -171,10 +167,7 @@ impl EventStream {
                     }
                 }
                 None => {
-                    let _ = self
-                        .queue
-                        .arrived
-                        .wait_until(&mut state, Instant::now() + UNBOUNDED_WAIT_SLICE);
+                    self.queue.arrived.wait(&mut state);
                 }
             }
         }
