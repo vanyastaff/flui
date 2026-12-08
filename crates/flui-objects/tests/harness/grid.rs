@@ -16,8 +16,8 @@ use std::collections::HashMap;
 use flui_foundation::TextDirection;
 use flui_foundation::geometry::{Offset, Size};
 use flui_objects::{
-    GridParentData, MAX_GRID_TRACKS, RenderColoredBox, RenderGrid, RenderParagraph, RenderTable,
-    TrackSize,
+    AspectRatioFactor, GridParentData, MAX_GRID_TRACKS, RenderAspectRatio, RenderColoredBox,
+    RenderGrid, RenderParagraph, RenderTable, TrackSize,
 };
 use flui_painting::paint::Clip;
 use flui_painting::typography::TextSpan;
@@ -179,7 +179,7 @@ pub(super) fn harness_grid_places_a_child_at_the_cell_its_parent_data_names() {
             leaf("reaching", 10.0, 10.0).at(GridParentData::new()
                 .row(0)
                 .column(0)
-                .alignment(Alignment::new(3.0, -1.0).into())),
+                .alignment(AlignmentGeometry::Absolute(Alignment::new(3.0, -1.0)))),
             leaf("next", 10.0, 10.0),
         ],
         up_to(400.0, 400.0),
@@ -249,6 +249,51 @@ pub(super) fn harness_grid_shares_free_space_among_fraction_tracks() {
         BoxConstraints::new(100.0, 200.0, 0.0, 100.0),
     );
     assert_eq!(placed(&run, "right").0, Offset::new(55.0, 0.0));
+
+    // A fraction is a share of the maximum less the gaps: two halves 10 apart under 100 are 45
+    // each and fill it, not 50 each and 110.
+    let mut run = lay_out(
+        RenderGrid::new()
+            .with_columns(vec![TrackSize::Fraction(0.5); 2])
+            .with_rows(vec![TrackSize::Fraction(0.5); 2])
+            .with_column_gap(10.0)
+            .with_row_gap(20.0),
+        [
+            leaf("a", 10.0, 10.0),
+            leaf("b", 10.0, 10.0),
+            leaf("c", 10.0, 10.0),
+        ],
+        up_to(100.0, 100.0),
+    );
+    assert_eq!(placed(&run, "b").0, Offset::new(55.0, 0.0));
+    assert_eq!(placed(&run, "c").0, Offset::new(0.0, 60.0));
+    assert_eq!(grid_size(&run), Size::new(100.0, 100.0));
+    assert!(!has_visual_overflow(&mut run));
+
+    // A content track with a flex grows past its content into the free room: 200 less the fixed
+    // 20 leaves 180 for the 30-wide child's column.
+    let run = lay_out(
+        RenderGrid::new().with_columns(vec![
+            TrackSize::Intrinsic { flex: Some(1.0) },
+            TrackSize::Fixed(20.0),
+        ]),
+        [leaf("content", 30.0, 10.0), leaf("fixed", 10.0, 10.0)],
+        up_to(200.0, 100.0),
+    );
+    assert_eq!(placed(&run, "fixed").0, Offset::new(180.0, 0.0));
+
+    // `min(40, content)` is the content up to 40.
+    for (width, column) in [(60.0, 40.0), (25.0, 25.0)] {
+        let run = lay_out(
+            RenderGrid::new().with_columns(vec![
+                TrackSize::min(TrackSize::Fixed(40.0), TrackSize::Intrinsic { flex: None }),
+                TrackSize::Fixed(10.0),
+            ]),
+            [leaf("content", width, 10.0), leaf("beside", 10.0, 10.0)],
+            up_to(400.0, 100.0),
+        );
+        assert_eq!(placed(&run, "beside").0.dx, column, "a child {width} wide");
+    }
 }
 
 pub(super) fn harness_grid_sizes_a_content_track_to_its_widest_child() {
@@ -346,32 +391,50 @@ pub(super) fn harness_grid_sizes_a_content_track_to_its_widest_child() {
     assert_eq!(placed(&run, "beside").0, Offset::new(30.0, 0.0));
 
     // With no spans, the columns are the ones `RenderTable` computes for the same tracks and
-    // cells, at both widths.
+    // cells: three full rows whose content column holds a child that can shrink from 90 to 20,
+    // at a width where it takes its widest (400) and one where it shrinks (100).
+    let rows = || {
+        [
+            leaf("a", 30.0, 10.0),
+            leaf("b", 40.0, 10.0),
+            node(
+                "ranged",
+                box_node(RenderTestBox::new(20.0, 90.0, 10.0, 10.0)),
+            ),
+            leaf("d", 10.0, 5.0),
+            leaf("e", 25.0, 10.0),
+            leaf("f", 10.0, 5.0),
+        ]
+    };
+    let mut columns = Vec::new();
     for max_width in [400.0, 100.0] {
-        let finite = || {
-            children()
-                .into_iter()
-                .filter(|child| child.label != "unbounded")
-        };
-        let grid = lay_out(grid(), finite(), up_to(max_width, 400.0));
+        let grid = lay_out(grid(), rows(), up_to(max_width, 400.0));
         let mut table = box_node(RenderTable::new(2).with_column_widths(HashMap::from([
             (0, TrackSize::Intrinsic { flex: None }),
             (1, TrackSize::Fixed(50.0)),
-        ])));
-        for child in finite() {
+        ])))
+        .label("table");
+        for child in rows() {
             table = table.child(child.node);
         }
         let table = RenderTester::mount(table)
             .with_constraints(up_to(max_width, 400.0))
             .run_layout();
-        for label in ["a", "b", "c", "d", "f"] {
+        for label in ["a", "b", "ranged", "d", "e", "f"] {
             assert_eq!(
-                placed(&grid, label).0.dx,
-                table.offset(table.id(label)).dx,
+                placed(&grid, label).0,
+                table.offset(table.id(label)),
                 "{label} at {max_width}"
             );
         }
+        assert_eq!(
+            grid_size(&grid).width,
+            table.box_geometry(table.id("table")).width,
+            "{max_width}"
+        );
+        columns.push(placed(&grid, "f").0.dx);
     }
+    assert_eq!(columns, [90.0, 50.0], "the content column shrinks at 100");
 }
 
 pub(super) fn harness_grid_shares_the_width_of_a_spanning_child_among_its_tracks() {
@@ -468,7 +531,7 @@ pub(super) fn harness_grid_sizes_rows_after_columns() {
             leaf("centred", 30.0, 12.0).at(GridParentData::new()
                 .column(1)
                 .row(0)
-                .alignment(Alignment::CENTER.into())),
+                .alignment(AlignmentGeometry::Absolute(Alignment::CENTER))),
             leaf("below", 10.0, 10.0),
         ],
         up_to(400.0, 400.0),
@@ -543,6 +606,29 @@ pub(super) fn harness_grid_places_unplaced_children_in_row_order() {
     );
     assert_eq!(placed(&run, "pair").0, Offset::new(20.0, 0.0));
     assert_eq!(placed(&run, "after").0, Offset::new(0.0, 10.0));
+
+    // An unplaced child that spans two rows holds its column in the next row too: in two columns
+    // `tall` takes (0, 0) and (1, 0), `a` takes (0, 1), `b` finds (1, 0) taken and takes (1, 1),
+    // and `c` wraps to row 2.
+    let run = lay_out(
+        RenderGrid::new().with_columns(vec![TrackSize::Fixed(10.0); 2]),
+        [
+            leaf("tall", 10.0, 20.0).at(GridParentData::new().row_span(2)),
+            leaf("a", 10.0, 10.0),
+            leaf("b", 10.0, 10.0),
+            leaf("c", 10.0, 10.0),
+        ],
+        up_to(400.0, 400.0),
+    );
+    for (label, at) in [
+        ("tall", Offset::new(0.0, 0.0)),
+        ("a", Offset::new(10.0, 0.0)),
+        ("b", Offset::new(10.0, 10.0)),
+        ("c", Offset::new(0.0, 20.0)),
+    ] {
+        assert_eq!(placed(&run, label).0, at, "{label}");
+    }
+    assert_eq!(grid_size(&run), Size::new(20.0, 30.0));
 }
 
 pub(super) fn harness_grid_refuses_overlapping_explicit_cells() {
@@ -675,8 +761,8 @@ pub(super) fn harness_grid_refuses_a_cell_past_its_track_limit() {
 
 pub(super) fn harness_grid_intrinsics_match_its_layout() {
     // Two content columns 8 apart, rows 4 apart, holding boxes whose widest and narrowest
-    // widths differ, a child that spans both and two paragraphs, which give the grid a
-    // baseline.
+    // widths differ, a child that spans both, two paragraphs, which give the grid a baseline,
+    // and a box half as tall as it is wide, whose height follows its column's width.
     let tree = || {
         [
             node("a", box_node(RenderTestBox::new(20.0, 50.0, 10.0, 10.0))),
@@ -686,9 +772,28 @@ pub(super) fn harness_grid_intrinsics_match_its_layout() {
             node("upper", box_node(paragraph("upper"))).at(GridParentData::new()
                 .row(2)
                 .column(1)
-                .alignment(Alignment::BOTTOM_RIGHT.into())),
+                .alignment(AlignmentGeometry::Absolute(Alignment::BOTTOM_RIGHT))),
             node("lower", box_node(paragraph("lower words"))).at(GridParentData::new().row(3)),
+            node(
+                "half",
+                box_node(RenderAspectRatio::new(AspectRatioFactor::new_unchecked(
+                    2.0,
+                ))),
+            )
+            .at(GridParentData::new().row(4)),
         ]
+    };
+    // The upper paragraph's own baseline, laid out alone.
+    let own_baseline = |kind| {
+        let mut run = RenderTester::mount(box_node(paragraph("upper")).label("text"))
+            .with_constraints(up_to(1000.0, 1000.0))
+            .run_layout();
+        let id = run.id("text");
+        edit_render_object::<RenderParagraph, _>(run.owner_mut(), id, |text| {
+            text.compute_distance_to_actual_baseline(kind)
+                .expect("BUG: a laid-out paragraph answers its baseline")
+        })
+        .expect("a paragraph has a baseline")
     };
     let grid = || {
         RenderGrid::new()
@@ -718,9 +823,9 @@ pub(super) fn harness_grid_intrinsics_match_its_layout() {
                 grid.compute_distance_to_actual_baseline(kind)
                     .expect("BUG: a laid-out grid answers its baseline")
             });
-            assert!(actual.is_some(), "{kind:?} under {constraints:?}");
-            assert!(
-                actual.is_some_and(|line| line < placed(&run, "lower").0.dy),
+            assert_eq!(
+                actual,
+                Some(placed(&run, "upper").0.dy + own_baseline(kind)),
                 "the highest baseline, the upper paragraph's: {kind:?} under {constraints:?}"
             );
             assert_eq!(
@@ -755,6 +860,33 @@ pub(super) fn harness_grid_intrinsics_match_its_layout() {
         !has_visual_overflow(&mut lay_out(grid(), tree(), up_to(narrowest, 1000.0))),
         "at its narrowest each column shrinks to its floor and every child fits"
     );
+
+    // Under a tight width above the natural one the content columns grow to it, and the half-tall
+    // box with them: the intrinsic heights at that width are the height it lays out at.
+    for width in [200.0, widest + 40.0] {
+        let constraints = BoxConstraints::new(width, width, 0.0, f64::INFINITY);
+        let mut run = lay_out(grid(), tree(), constraints);
+        let id = run.id("grid");
+        let size = run.box_geometry(id);
+        assert_eq!(size.width, width);
+        assert_eq!(run.max_intrinsic_height(id, width), size.height, "{width}");
+        assert_eq!(run.min_intrinsic_height(id, width), size.height, "{width}");
+    }
+
+    // A flex column is as wide as the width asked about: the paragraph wraps at 120 there, as it
+    // does in the layout.
+    const TEXT: &str = "a flex column is as wide as the width asked about";
+    let wrapped = paragraph_size(TEXT, up_to(120.0, f64::INFINITY)).height;
+    assert!(wrapped > paragraph_size(TEXT, up_to(f64::INFINITY, f64::INFINITY)).height);
+    let mut run = lay_out(
+        RenderGrid::new().with_columns(vec![TrackSize::Flex(1.0)]),
+        [node("text", box_node(paragraph(TEXT)))],
+        BoxConstraints::new(120.0, 120.0, 0.0, f64::INFINITY),
+    );
+    let id = run.id("grid");
+    assert_eq!(run.box_geometry(id).height, wrapped);
+    assert_eq!(run.max_intrinsic_height(id, 120.0), wrapped);
+    assert_eq!(run.min_intrinsic_height(id, 120.0), wrapped);
 }
 
 pub(super) fn harness_grid_mirrors_its_columns_in_rtl() {
@@ -768,9 +900,9 @@ pub(super) fn harness_grid_mirrors_its_columns_in_rtl() {
             leaf("left", 10.0, 10.0).at(GridParentData::new()
                 .row(2)
                 .alignment(AlignmentGeometry::Absolute(Alignment::TOP_LEFT))),
-            leaf("end", 10.0, 10.0).at(GridParentData::new()
-                .row(3)
-                .alignment(AlignmentDirectional::TOP_END.into())),
+            leaf("end", 10.0, 10.0).at(GridParentData::new().row(3).alignment(
+                AlignmentGeometry::Directional(AlignmentDirectional::TOP_END),
+            )),
         ]
     };
     let grid = |direction| {
@@ -913,8 +1045,8 @@ pub(super) fn harness_grid_setters_report_what_they_change() {
         ("the row gap", grid.set_row_gap(4.0), grid.set_row_gap(4.0)),
         (
             "the alignment",
-            grid.set_alignment(Alignment::CENTER.into()),
-            grid.set_alignment(Alignment::CENTER.into()),
+            grid.set_alignment(AlignmentGeometry::Absolute(Alignment::CENTER)),
+            grid.set_alignment(AlignmentGeometry::Absolute(Alignment::CENTER)),
         ),
         (
             "the text direction",
@@ -946,4 +1078,225 @@ pub(super) fn harness_grid_setters_report_what_they_change() {
         assert_eq!(gapless.set_column_gap(gap), none, "a column gap of {gap}");
         assert_eq!(gapless.set_row_gap(gap), none, "a row gap of {gap}");
     }
+}
+
+pub(super) fn harness_grid_shares_the_height_of_a_spanning_child_among_its_rows() {
+    // Two content rows of 10 and 20 and a fixed row of 15, 5 apart. `tall` spans the two content
+    // rows in column 1 and is 60 tall: it needs 25 more than their 35, and each takes 12.5 (22.5
+    // and 32.5).
+    let run = lay_out(
+        RenderGrid::new()
+            .with_columns(vec![TrackSize::Fixed(10.0); 2])
+            .with_rows(vec![
+                TrackSize::Intrinsic { flex: None },
+                TrackSize::Intrinsic { flex: None },
+                TrackSize::Fixed(15.0),
+            ])
+            .with_row_gap(5.0),
+        [
+            leaf("a", 10.0, 10.0).at(GridParentData::new().row(0).column(0)),
+            leaf("b", 10.0, 20.0).at(GridParentData::new().row(1).column(0)),
+            leaf("tall", 10.0, 60.0).at(GridParentData::new().column(1).row_span(2)),
+            leaf("c", 10.0, 10.0).at(GridParentData::new().row(2).column(0)),
+        ],
+        up_to(400.0, 400.0),
+    );
+    for (label, at) in [
+        ("a", Offset::new(0.0, 0.0)),
+        ("b", Offset::new(0.0, 27.5)),
+        ("tall", Offset::new(10.0, 0.0)),
+        ("c", Offset::new(0.0, 65.0)),
+    ] {
+        assert_eq!(placed(&run, label).0, at, "{label}");
+    }
+    assert_eq!(grid_size(&run), Size::new(20.0, 80.0));
+    let snapshot = run.node_snapshot(run.id("tall"));
+    assert_eq!(snapshot.get::<u64>("parent.row_span"), Ok(2));
+    assert!(
+        snapshot.field("parent.column_span").is_none(),
+        "a span of one is not reported"
+    );
+
+    // A row span past the declared rows adds content rows: `tall` over rows 1 and 2, past one
+    // declared row of 10, needs 30 of two empty content rows, and each takes 15.
+    let run = lay_out(
+        RenderGrid::new()
+            .with_columns(vec![TrackSize::Fixed(10.0)])
+            .with_rows(vec![TrackSize::Fixed(10.0)]),
+        [
+            leaf("tall", 10.0, 30.0).at(GridParentData::new().row(1).row_span(2)),
+            leaf("after", 10.0, 10.0),
+        ],
+        up_to(400.0, 400.0),
+    );
+    assert_eq!(placed(&run, "tall").0, Offset::new(0.0, 10.0));
+    assert_eq!(
+        placed(&run, "after").0,
+        Offset::ZERO,
+        "the flowed child takes the free row 0"
+    );
+    assert_eq!(grid_size(&run), Size::new(10.0, 40.0));
+}
+
+pub(super) fn harness_grid_refuses_tracks_and_gaps_past_the_largest_finite_length() {
+    fn refused(result: Result<impl std::fmt::Debug, RenderError>, case: &str) {
+        assert!(
+            matches!(
+                result,
+                Err(RenderError::ContractViolation {
+                    render_object: "RenderGrid",
+                    ..
+                })
+            ),
+            "{case}: {result:?}"
+        );
+    }
+    use flui_rendering::storage::IntrinsicDimension;
+    let three = || vec![TrackSize::Fixed(10.0); 3];
+    for (case, grid, dimension) in [
+        (
+            "a column gap of 1e308",
+            RenderGrid::new()
+                .with_columns(three())
+                .with_column_gap(1e308),
+            IntrinsicDimension::MaxWidth,
+        ),
+        (
+            "two columns of f64::MAX",
+            RenderGrid::new().with_columns(vec![TrackSize::Fixed(f64::MAX); 2]),
+            IntrinsicDimension::MinWidth,
+        ),
+        (
+            "a row gap of 1e308",
+            RenderGrid::new().with_rows(three()).with_row_gap(1e308),
+            IntrinsicDimension::MaxHeight,
+        ),
+        (
+            "two rows of f64::MAX",
+            RenderGrid::new().with_rows(vec![TrackSize::Fixed(f64::MAX); 2]),
+            IntrinsicDimension::MinHeight,
+        ),
+    ] {
+        let children = || [leaf("cell", 10.0, 10.0)];
+        refused(
+            try_lay_out(grid.clone(), children(), up_to(400.0, 400.0)),
+            case,
+        );
+        let mut run = mount(grid, children(), up_to(400.0, 400.0));
+        let id = run.id("grid");
+        refused(
+            run.owner_mut().box_dry_layout(id, up_to(400.0, 400.0)),
+            case,
+        );
+        refused(
+            run.owner_mut()
+                .box_intrinsic_dimension(id, dimension, f64::INFINITY),
+            case,
+        );
+    }
+    // A sum that stays finite lays out, past the grid's edge.
+    let mut run = lay_out(
+        RenderGrid::new()
+            .with_columns(three())
+            .with_column_gap(1e307),
+        [
+            leaf("a", 10.0, 10.0),
+            leaf("b", 10.0, 10.0),
+            leaf("c", 10.0, 10.0),
+        ],
+        up_to(400.0, 400.0),
+    );
+    assert_eq!(placed(&run, "c").0, Offset::new(2e307 + 20.0, 0.0));
+    assert_eq!(grid_size(&run), Size::new(400.0, 10.0));
+    assert!(has_visual_overflow(&mut run));
+}
+
+pub(super) fn harness_grid_describes_its_tracks_alignment_and_direction() {
+    use flui_foundation::inspect::{OwnedValue, Variant};
+    let columns = vec![TrackSize::Fixed(30.0), TrackSize::Flex(1.0)];
+    let rows = vec![TrackSize::min(
+        TrackSize::Fixed(40.0),
+        TrackSize::Intrinsic { flex: None },
+    )];
+    let run = lay_out(
+        RenderGrid::new()
+            .with_columns(columns.clone())
+            .with_rows(rows.clone())
+            .with_implicit_track(TrackSize::Fixed(5.0))
+            .with_column_gap(4.0)
+            .with_row_gap(6.0)
+            .with_alignment(AlignmentGeometry::Absolute(Alignment::CENTER))
+            .with_text_direction(TextDirection::Rtl)
+            .with_clip_behavior(Clip::None),
+        [
+            leaf("cell", 10.0, 10.0).at(GridParentData::new()
+                .column_span(2)
+                .row_span(3)
+                .alignment(AlignmentGeometry::Absolute(Alignment::new(0.5, -1.0)))),
+            leaf("directional", 10.0, 10.0).at(GridParentData::new().row(3).alignment(
+                AlignmentGeometry::Directional(AlignmentDirectional::BOTTOM_END),
+            )),
+        ],
+        up_to(400.0, 400.0),
+    );
+    let grid = run.node_snapshot(run.id("grid"));
+    let value = |name: &str| grid.field(name).map(|field| field.value.clone());
+    assert_eq!(grid.get::<u64>("columns"), Ok(2));
+    assert_eq!(grid.get::<u64>("rows"), Ok(1));
+    assert_eq!(
+        value("column_tracks"),
+        Some(OwnedValue::Debug(format!("{columns:?}")))
+    );
+    assert_eq!(
+        value("row_tracks"),
+        Some(OwnedValue::Debug(format!("{rows:?}")))
+    );
+    assert_eq!(
+        value("implicit_track"),
+        Some(OwnedValue::Debug(format!("{:?}", TrackSize::Fixed(5.0))))
+    );
+    assert_eq!(grid.get::<f64>("column_gap"), Ok(4.0));
+    assert_eq!(grid.get::<f64>("row_gap"), Ok(6.0));
+    assert_eq!(grid.get::<Offset>("alignment"), Ok(Offset::ZERO));
+    assert!(grid.field("alignment_directional").is_none());
+    assert_eq!(
+        grid.get::<Variant<'_>>("text_direction")
+            .map(|direction| direction.name),
+        Ok("Rtl")
+    );
+    assert_eq!(
+        grid.get::<Variant<'_>>("clip_behavior")
+            .map(|clip| clip.name),
+        Ok("None")
+    );
+
+    // A cell reports the spans and the alignment its parent data names; a directional one is
+    // reported with `x` standing for its start component.
+    let cell = run.node_snapshot(run.id("cell"));
+    assert_eq!(cell.get::<u64>("parent.column_span"), Ok(2));
+    assert_eq!(cell.get::<u64>("parent.row_span"), Ok(3));
+    assert_eq!(
+        cell.get::<Offset>("parent.alignment"),
+        Ok(Offset::new(0.5, -1.0))
+    );
+    assert!(cell.field("parent.alignment_directional").is_none());
+    let directional = run.node_snapshot(run.id("directional"));
+    assert_eq!(
+        directional.get::<Offset>("parent.alignment_directional"),
+        Ok(Offset::new(1.0, 1.0))
+    );
+    assert!(directional.field("parent.alignment").is_none());
+
+    // The default alignment is directional, at the top start.
+    let run = lay_out(
+        RenderGrid::new(),
+        [leaf("cell", 10.0, 10.0)],
+        up_to(400.0, 400.0),
+    );
+    let grid = run.node_snapshot(run.id("grid"));
+    assert_eq!(
+        grid.get::<Offset>("alignment_directional"),
+        Ok(Offset::new(-1.0, -1.0))
+    );
+    assert!(grid.field("alignment").is_none());
 }

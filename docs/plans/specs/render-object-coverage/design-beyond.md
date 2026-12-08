@@ -235,6 +235,11 @@ single commit of a lazy sliver's shown answer, which W20 and W25 both join
     track's content, which the table computes over the column's cells. The gaps between tracks
     come out of the room before the tracks share it; the table passes 0, and the grid's rows
     pin it. `RenderTable`'s rows are the proof that nothing changed.
+  - A `Fraction` is a share of the maximum less the gaps, as CSS's `fr` shares what the gaps
+    leave: `[Fraction(0.5); 2]` 10 apart under 100 are 45 each and fill the grid. A share of
+    the whole maximum would overflow by the gaps whenever the fractions sum to one, which is
+    what a caller who writes halves means. The table passes no gap, so its fractions are
+    unchanged.
   - `minmax(min, 1fr)` of CSS is `TrackSize::max(min, TrackSize::Flex(1.0))` as the table
     already evaluates the combinator: the width is the larger of the two and the flex is
     carried over.
@@ -256,7 +261,9 @@ single commit of a lazy sliver's shown answer, which W20 and W25 both join
     a fixed or fraction track keeps its size, so a child spanning only those overflows); then
     `resolve` distributes the free width. Rows second, with column widths known: a content row
     takes the tallest child at its resolved width. Flex tracks on an unbounded axis are a
-    layout error.
+    layout error, and so are an axis's tracks and gaps that sum past the largest finite length
+    (a gap of `1e308` between three tracks), in the layout, the dry layout and the intrinsic
+    sizes: no cell or size the grid publishes is infinite.
   - *A flex track has no content floor.* `TrackSize::Flex` is the table's: a child wider than
     its share overflows its cell and the grid clips it through its `OverflowClip`. The floor is
     asked for explicitly, `Intrinsic { flex: Some(1.0) }`. CSS's implicit `min-width: auto` is

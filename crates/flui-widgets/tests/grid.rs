@@ -185,3 +185,41 @@ fn a_grid_reads_its_children_in_their_order() {
     assert_eq!(names, ["first", "second", "third"]);
     t.finish();
 }
+
+#[test]
+fn a_grid_cell_spans_rows_and_an_equal_cell_lays_nothing_out() {
+    // Two columns of 10, rows 5 apart. `tall` names column 1 and spans rows 0 and 1; it is 35
+    // tall, 10 more than the two rows of 10 and their gap, so each row takes 5. The other
+    // boxes flow around it: (0, 0), then (1, 0), then row 2.
+    let view = || {
+        Constrain::loose(Size::new(200.0, 200.0)).child(
+            Grid::new(vec![
+                GridCell::new(SizedBox::new(10.0, 35.0))
+                    .column(1)
+                    .row_span(2)
+                    .boxed(),
+                SizedBox::new(10.0, 10.0).boxed(),
+                SizedBox::new(10.0, 10.0).boxed(),
+                SizedBox::new(10.0, 10.0).boxed(),
+            ])
+            .columns(vec![TrackSize::Fixed(10.0); 2])
+            .row_gap(5.0),
+        )
+    };
+    let mut t = Tester::mount(view());
+    assert_eq!(
+        offsets(&mut t),
+        [
+            Offset::new(10.0, 0.0),
+            Offset::new(0.0, 0.0),
+            Offset::new(0.0, 20.0),
+            Offset::new(0.0, 40.0)
+        ]
+    );
+    assert_eq!(grid_size(&mut t), Size::new(20.0, 50.0));
+
+    // The same tree again: every cell's parent data is unchanged, so nothing is laid out.
+    t.replace_root(view());
+    assert_eq!(t.frame().report().pipeline.nodes_laid_out, 0);
+    t.finish();
+}

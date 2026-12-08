@@ -1033,9 +1033,8 @@ The cheapest tasks are RC2, RC6, RC7 and RC33, then RC4 and RC34; RC5 and RC37 a
 
 ### RC41. Grid
 
-- **What:** W21. `RenderGrid`, `GridParentData`, `Grid`, `GridCell`. The first step defines the
-  parent-data type in `flui-objects` and mounts one child ([design.md](design.md),
-  "Unverified"); if that cannot work the task stops and is marked gated here.
+- **What:** W21. `RenderGrid`, `GridParentData`, `Grid`, `GridCell`. `GridParentData` is defined in
+  `flui-objects`, beside the grid.
 - **Owns:** `crates/flui-objects/src/layout/grid.rs` (new),
   `crates/flui-objects/tests/harness/grid.rs` (new),
   `crates/flui-widgets/src/layout/grid.rs` (new) and its test module.
@@ -3873,6 +3872,21 @@ Decisions the spec left open, taken here:
   `harness_grid_refuses_a_cell_past_its_track_limit` shows when the check is taken out.
 - A child's intrinsic extent that is not finite counts as zero, so one child asking for
   unbounded room does not stretch its tracks (R21's last pitfall).
+- A `Fraction` is a share of the axis's maximum less its gaps (`tracks::room`), as CSS's `fr`
+  shares what the gaps leave: two halves 10 apart under 100 are 45 each and fill the grid, where
+  a share of the whole maximum overflowed it by the gap. The table passes no gap, so its
+  fractions are unchanged. `TrackSize::Fraction`'s doc, `tracks.rs`, the grid's module doc,
+  `Grid`'s doc and W21 state it.
+- An axis whose tracks and gaps sum to a length that is not finite (a gap of `1e308` between
+  three tracks, two tracks of `f64::MAX`) is `RenderError::contract_violation`, in the layout,
+  the dry layout and the intrinsic sizes, so no cell or size the grid publishes is infinite.
+- `RenderGrid::inspect` writes the counts, the track lists and the implicit track (as `Debug`
+  fields, as `RenderTable` writes its `TrackSize`), the gaps, the alignment (`alignment`, or
+  `alignment_directional` with `x` standing for the start, as `GridParentData` reports its own),
+  the text direction and the clip.
+- The flow pass of the placement reads the named areas and only the flowed areas that reach
+  past the cursor's row, which leave the list when the cursor moves to a later row. The overlap
+  check among named cells stays quadratic in the number of children that name a cell.
 - Under `TextDirection::Rtl` column 0 is the rightmost; a directional alignment resolves against
   the grid's direction, which `Grid` reads from the ambient `Directionality`.
 - The grid clips through `OverflowClip` when a child lies outside it, so it joins the boxes of
@@ -3894,22 +3908,37 @@ Tests: R21's nine rows as R21 names them (`harness_grid_shares_free_space_among_
 `harness_grid_mirrors_its_columns_in_rtl`,
 `harness_grid_of_fraction_tracks_under_an_unbounded_axis_is_a_layout_error`), in
 `crates/flui-objects/tests/harness/grid.rs` under the `render_object_harness` family `grid`, with
-three more: `harness_grid_places_a_child_at_the_cell_its_parent_data_names` (the first step, a
+six more: `harness_grid_places_a_child_at_the_cell_its_parent_data_names` (the first step, a
 span of 0, and a child aligned past its cell hit under the later child),
-`harness_grid_refuses_a_cell_past_its_track_limit` and
-`harness_grid_setters_report_what_they_change`. The content-track row also lays a `RenderTable`
-out over the same tracks and cells and checks each column starts where the grid's does, at two
-widths (R21: "with no spans, the column widths are the ones `RenderTable` computes"). The
-intrinsics row checks the dry layout and the dry baseline against the layout under five
-constraints, the intrinsic heights at the laid-out width, the intrinsic widths against the
-layout's width at the widest and narrowest, and the baseline against the upper paragraph's.
+`harness_grid_shares_the_height_of_a_spanning_child_among_its_rows` (a named row span over two
+content rows, and one past the declared rows),
+`harness_grid_refuses_a_cell_past_its_track_limit`,
+`harness_grid_refuses_tracks_and_gaps_past_the_largest_finite_length` (a gap of `1e308` and
+tracks of `f64::MAX` on each axis, refused by the layout, the dry layout and the intrinsic size,
+and a large finite sum that lays out),
+`harness_grid_setters_report_what_they_change` and
+`harness_grid_describes_its_tracks_alignment_and_direction` (every field of `RenderGrid::inspect`
+and the spans and both alignments of `GridParentData`'s). The fraction row also lays out two
+halves on each axis with their gaps, a content track with a flex grown into the free room and a
+`min(40, content)` track. The unplaced-children row also flows a child that spans two rows. The
+content-track row also lays a `RenderTable` out over the same tracks and three full rows of
+cells, one of which shrinks from 90 to 20, and checks each child's offset and the width against
+the grid's at a width where the content column takes its widest and one where it shrinks
+(R21: "with no spans, the column widths are the ones `RenderTable` computes"). The intrinsics row
+checks the dry layout and the dry baseline against the layout under five constraints, the
+intrinsic heights at the laid-out width and at a tight width above the natural one (a box half
+as tall as its column is wide), and at 120 for a flex column holding a wrapping paragraph, the
+intrinsic widths against the layout's width at the widest and narrowest, and the baseline as the
+upper paragraph's own plus its offset.
 `RenderGrid` has its `render_object_harness` coverage row, its `configuration.rs` row and layout
 fact, and its overflow keeper in `harness/shown.rs`. `flui-widgets`' `tests/grid.rs`, a module
 of `tests/main.rs`: `a_grid_cell_places_its_child_and_moves_it_when_it_changes`,
 `a_grid_updates_its_render_object_when_its_configuration_changes`,
-`a_grid_puts_column_zero_at_the_start_edge_of_the_ambient_direction` and
+`a_grid_puts_column_zero_at_the_start_edge_of_the_ambient_direction`,
 `a_grid_reads_its_children_in_their_order` (the semantics nodes in child order against the cells'
-order). The gallery's `examples/gallery/src/pages/widgets/layout/grid.rs` shows `Grid` and
+order) and `a_grid_cell_spans_rows_and_an_equal_cell_lays_nothing_out` (`GridCell::row_span`,
+and no node laid out after an equal tree replaces the root). `flui-testing`'s
+`has_visual_overflow` reads a grid, and `overflow_probe`'s table holds a grid row. The gallery's `examples/gallery/src/pages/widgets/layout/grid.rs` shows `Grid` and
 `GridCell` in three stories.
 
 Mutations, made by hand one at a time over the new and changed lines (`grid.rs` and `tracks.rs`
@@ -3962,7 +3991,10 @@ both crates (the modules and re-exports), `src/shown.rs` and `ARCHITECTURE.md` o
 (the grid among the keepers of `OverflowClip`, and a mapping decision for its parent data),
 `tests/render_object_harness.rs`, `tests/harness/configuration.rs` and `tests/harness/shown.rs`
 (the coverage row, the family, the configuration row and the overflow keeper),
-`crates/flui-widgets/tests/main.rs`, the gallery page and its registration in
+`crates/flui-widgets/tests/main.rs`, `tests/overflow_probe.rs` and `ARCHITECTURE.md` of
+flui-widgets (a grid row, and `GridCell` among the parent-data views),
+`crates/flui-testing/src/widgets.rs` (`has_visual_overflow` reads a grid), the gallery page and
+its registration in
 `examples/gallery/src/pages/widgets/layout/mod.rs`, `docs/gaps.md` (two entries),
 `changelog.d/render-coverage-grid.md`, W21 of design-beyond.md (the gap parameter and the rules as
 built) and the "Unverified" bullet of design.md on a parent-data type outside `flui-rendering`,

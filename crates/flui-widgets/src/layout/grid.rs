@@ -14,8 +14,9 @@ use crate::Directionality;
 use crate::support::generic_render_view_element;
 
 /// Lays its children out on a grid of column and row tracks, each sized by a [`TrackSize`]: a
-/// fixed length, a share of the free room, the content's size, a fraction of the room, or the
-/// larger or smaller of two of those.
+/// fixed length, a share of the free room, the content's size, a fraction of the room left
+/// after the gaps (two halves fill the grid with its gap), or the larger or smaller of two of
+/// those.
 ///
 /// A child wrapped in a [`GridCell`] that names a column or a row starts at that cell and may
 /// span several tracks; the other children take the next free cells in row order. A cell named
@@ -70,7 +71,7 @@ impl<C> Grid<C> {
             implicit_track: TrackSize::Intrinsic { flex: None },
             column_gap: 0.0,
             row_gap: 0.0,
-            alignment: AlignmentDirectional::TOP_START.into(),
+            alignment: AlignmentGeometry::Directional(AlignmentDirectional::TOP_START),
             clip_behavior: Clip::HardEdge,
             site: CreationSite::here(),
         }
@@ -124,7 +125,8 @@ impl<C> Grid<C> {
     /// [`AlignmentDirectional`] follows the ambient [`Directionality`].
     #[must_use]
     pub fn alignment(mut self, alignment: impl Into<AlignmentGeometry>) -> Self {
-        self.alignment = alignment.into();
+        let alignment: AlignmentGeometry = alignment.into();
+        self.alignment = alignment;
         self
     }
 
@@ -246,7 +248,8 @@ impl GridCell {
     /// Aligns the child in its cell by `alignment` in place of the grid's.
     #[must_use]
     pub fn alignment(mut self, alignment: impl Into<AlignmentGeometry>) -> Self {
-        self.data = self.data.alignment(alignment.into());
+        let alignment: AlignmentGeometry = alignment.into();
+        self.data = self.data.alignment(alignment);
         self
     }
 }

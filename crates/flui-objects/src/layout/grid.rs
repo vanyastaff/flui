@@ -16,10 +16,14 @@
 //!   fixed or fraction track keeps its size. `tracks::resolve` then distributes the room. Rows
 //!   second, the same way, each child asked for its intrinsic height at the width of the
 //!   columns it spans. A child's intrinsic extent that is not finite counts as zero: one child
-//!   asking for unbounded room does not stretch its tracks.
+//!   asking for unbounded room does not stretch its tracks. A `Fraction` track is a share of the
+//!   axis's maximum less its gaps, so fractions that sum to one fill it with the gaps.
 //! - **An unbounded axis.** A track with a flex factor on an axis whose maximum is unbounded is a
 //!   layout error: there is no free room to share. The intrinsic sizes measure such a track as
 //!   `tracks::intrinsic_extent` does.
+//! - **A total past the largest finite length.** An axis whose tracks and gaps sum to a length
+//!   that is not finite is a layout error, in the layout, the dry layout and the intrinsic sizes,
+//!   so no cell or size the grid publishes is infinite.
 //! - **Cells.** Each child is laid out under loose constraints of its cell's size and aligned in
 //!   it by its own alignment or the grid's. Under `TextDirection::Rtl` column 0 is the rightmost
 //!   and a directional alignment's start is the right edge.
@@ -213,8 +217,8 @@ fn place(
         return Err(past_the_limit());
     }
     let mut areas: Vec<Option<Area>> = vec![None; specs.len()];
-    // Every area placed so far, with its child, which the next one must not overlap.
-    let mut placed: Vec<(usize, Area)> = Vec::with_capacity(specs.len());
+    // The areas the children name, with their child, which no other area may overlap.
+    let mut named: Vec<(usize, Area)> = Vec::new();
     let mut columns = declared_columns;
 
     for (child, spec) in specs.iter().enumerate() {
@@ -227,7 +231,7 @@ fn place(
             columns: spec.column_span.get(),
             rows: spec.row_span.get(),
         })?;
-        if let Some(&(other, _)) = placed.iter().find(|(_, placed)| placed.overlaps(&area)) {
+        if let Some(&(other, _)) = named.iter().find(|(_, named)| named.overlaps(&area)) {
             tracing::warn!(
                 first = other,
                 second = child,
@@ -239,7 +243,7 @@ fn place(
             ));
         }
         columns = columns.max(area.column_end());
-        placed.push((child, area));
+        named.push((child, area));
         areas[child] = Some(area);
     }
 
@@ -253,6 +257,10 @@ fn place(
         columns = columns.max(span);
     }
 
+    // The flowed areas that reach past the cursor's row. A flowed area that ends at or before
+    // that row lies behind the cursor and cannot block it, so it leaves this list when the
+    // cursor moves to a new row; a search for a free run reads the named areas and these only.
+    let mut open: Vec<Area> = Vec::new();
     let (mut row, mut column) = (0_usize, 0_usize);
     for (child, spec) in specs.iter().enumerate() {
         if spec.names_a_cell() {
@@ -263,6 +271,7 @@ fn place(
             if column + span_columns > columns {
                 row += 1;
                 column = 0;
+                open.retain(|area| area.row_end() > row);
                 continue;
             }
             let candidate = within_limit(Area {
@@ -271,29 +280,32 @@ fn place(
                 columns: span_columns,
                 rows: span_rows,
             })?;
-            match placed
+            let blocking = named
                 .iter()
-                .find(|(_, placed)| placed.overlaps(&candidate))
-            {
+                .map(|(_, area)| area)
+                .chain(open.iter())
+                .find(|area| area.overlaps(&candidate));
+            match blocking {
                 // The blocking area ends past `column`, since it overlaps a run starting there.
-                Some((_, blocking)) => column = blocking.column_end(),
+                Some(blocking) => column = blocking.column_end(),
                 None => break candidate,
             }
         };
         column = area.column_end();
-        placed.push((child, area));
+        open.push(area);
         areas[child] = Some(area);
     }
 
-    let rows = placed
+    let areas = areas
+        .into_iter()
+        .map(|area| area.expect("BUG: every child is placed by one of the two passes"))
+        .collect::<Vec<Area>>();
+    let rows = areas
         .iter()
-        .map(|(_, area)| area.row_end())
+        .map(Area::row_end)
         .fold(declared_rows, usize::max);
     Ok(Placement {
-        areas: areas
-            .into_iter()
-            .map(|area| area.expect("BUG: every child is placed by one of the two passes"))
-            .collect(),
+        areas,
         columns,
         rows,
     })
@@ -311,6 +323,20 @@ fn within_limit(area: Area) -> RenderResult<Area> {
 
 fn past_the_limit() -> RenderError {
     RenderError::contract_violation("RenderGrid", "a cell lies past MAX_GRID_TRACKS")
+}
+
+/// `total` when it is finite: the tracks and gaps of an axis that sum past the largest finite
+/// length (a gap of `1e308` between three tracks, a `Fixed(f64::MAX)` beside another track) are
+/// refused, so no cell or size the grid publishes is infinite.
+fn finite_total(total: f64) -> RenderResult<f64> {
+    if total.is_finite() {
+        Ok(total)
+    } else {
+        Err(RenderError::contract_violation(
+            "RenderGrid",
+            "its tracks and gaps sum past the largest finite length",
+        ))
+    }
 }
 
 /// What a grid asks of a child while it sizes its tracks.
@@ -344,9 +370,9 @@ macro_rules! measure_with {
 
 /// The content extent of each of `tracks` for `kind`: the largest `kind` extent of the children
 /// that span the track alone, grown by the shares of the children that span several tracks.
-/// `spans` holds each child's first track and span on this axis; `available` is the maximum a
-/// fraction is a share of; `extent_of(child, kind)` measures a child. Only a child that spans
-/// a content track is measured.
+/// `spans` holds each child's first track and span on this axis; `available` is the room a
+/// fraction is a share of (the maximum less the gaps); `extent_of(child, kind)` measures a child.
+/// Only a child that spans a content track is measured.
 fn content_extents(
     tracks: &[&TrackSize],
     gap: f64,
@@ -422,13 +448,13 @@ fn starts(extents: &[f64], gap: f64) -> Vec<f64> {
 
 /// A grid's tracks once sized, and where each child's cell lies.
 #[derive(Debug)]
-struct Sized {
+struct SizedTracks {
     placement: Placement,
     widths: Vec<f64>,
     heights: Vec<f64>,
 }
 
-impl Sized {
+impl SizedTracks {
     /// The tracks and gaps together.
     fn content_size(&self, column_gap: f64, row_gap: f64) -> Size {
         Size::new(
@@ -619,7 +645,7 @@ impl RenderGrid {
     fn axis_tracks<'a>(&'a self, declared: &'a [TrackSize], count: usize) -> Vec<&'a TrackSize> {
         (0..count)
             .map(|index| declared.get(index).unwrap_or(&self.implicit_track))
-            .collect()
+            .collect::<Vec<&TrackSize>>()
     }
 
     /// Refuses a flexing track on an axis whose maximum is unbounded.
@@ -646,7 +672,7 @@ impl RenderGrid {
         specs: &[GridParentData],
         constraints: BoxConstraints,
         measure: &mut impl FnMut(usize, ChildExtent) -> RenderResult<f64>,
-    ) -> RenderResult<Sized> {
+    ) -> RenderResult<SizedTracks> {
         let placement = place(specs, self.columns.len(), self.rows.len())?;
         self.check_bounded(&placement, constraints)?;
         let widths = self.resolve_columns(
@@ -657,6 +683,7 @@ impl RenderGrid {
         )?;
         let rows = self.axis_tracks(&self.rows, placement.rows);
         let row_spans = row_spans(&placement);
+        let row_room = tracks::room(rows.len(), self.row_gap, constraints.max_height);
         let mut height_of = |child: usize, kind| {
             measure(
                 child,
@@ -666,7 +693,7 @@ impl RenderGrid {
         let row_min = content_extents(
             &rows,
             self.row_gap,
-            constraints.max_height,
+            row_room,
             &row_spans,
             IntrinsicQuery::Min,
             &mut height_of,
@@ -674,7 +701,7 @@ impl RenderGrid {
         let row_max = content_extents(
             &rows,
             self.row_gap,
-            constraints.max_height,
+            row_room,
             &row_spans,
             IntrinsicQuery::Max,
             &mut height_of,
@@ -686,11 +713,15 @@ impl RenderGrid {
             constraints.max_height,
             |track, kind| Ok(pick(&row_min, &row_max, track, kind)),
         )?;
-        Ok(Sized {
+        let sized = SizedTracks {
             placement,
             widths,
             heights,
-        })
+        };
+        let content = sized.content_size(self.column_gap, self.row_gap);
+        finite_total(content.width)?;
+        finite_total(content.height)?;
+        Ok(sized)
     }
 
     /// The column widths for a grid between `min_width` and `max_width`.
@@ -703,11 +734,12 @@ impl RenderGrid {
     ) -> RenderResult<Vec<f64>> {
         let columns = self.axis_tracks(&self.columns, placement.columns);
         let column_spans = column_spans(placement);
+        let column_room = tracks::room(columns.len(), self.column_gap, max_width);
         let mut width_of = |child: usize, kind| measure(child, ChildExtent::Width(kind));
         let column_min = content_extents(
             &columns,
             self.column_gap,
-            max_width,
+            column_room,
             &column_spans,
             IntrinsicQuery::Min,
             &mut width_of,
@@ -715,7 +747,7 @@ impl RenderGrid {
         let column_max = content_extents(
             &columns,
             self.column_gap,
-            max_width,
+            column_room,
             &column_spans,
             IntrinsicQuery::Max,
             &mut width_of,
@@ -736,7 +768,7 @@ impl RenderGrid {
     }
 
     /// Each child's cell, in the box of `size`, in child order.
-    fn cells(&self, sized: &Sized, size: Size) -> Vec<Rect> {
+    fn cells(&self, sized: &SizedTracks, size: Size) -> Vec<Rect> {
         let lefts = starts(&sized.widths, self.column_gap);
         let tops = starts(&sized.heights, self.row_gap);
         sized
@@ -752,7 +784,7 @@ impl RenderGrid {
                 };
                 Rect::from_ltwh(left, tops[area.row], width, height)
             })
-            .collect()
+            .collect::<Vec<Rect>>()
     }
 
     /// Where a child of `child_size` sits in `cell` under its parent data `spec`.
@@ -785,12 +817,12 @@ impl RenderGrid {
             kind,
             &mut |child, kind| measure(child, ChildExtent::Width(kind)),
         )?;
-        tracks::intrinsic_extent(
+        finite_total(tracks::intrinsic_extent(
             columns.iter().copied(),
             self.column_gap,
             kind,
             |track, _| Ok(content[track]),
-        )
+        )?)
     }
 
     /// The grid's intrinsic height of `kind` at `width`: its columns resolved for that width
@@ -823,9 +855,12 @@ impl RenderGrid {
                 )
             },
         )?;
-        tracks::intrinsic_extent(rows.iter().copied(), self.row_gap, kind, |track, _| {
-            Ok(content[track])
-        })
+        finite_total(tracks::intrinsic_extent(
+            rows.iter().copied(),
+            self.row_gap,
+            kind,
+            |track, _| Ok(content[track]),
+        )?)
     }
 
     /// Lays the children out and returns the grid's size and whether a child lies outside it.
@@ -886,7 +921,7 @@ fn column_spans(placement: &Placement) -> Vec<(usize, usize)> {
         .areas
         .iter()
         .map(|area| (area.column, area.columns))
-        .collect()
+        .collect::<Vec<(usize, usize)>>()
 }
 
 /// Each child's first row and span.
@@ -895,7 +930,7 @@ fn row_spans(placement: &Placement) -> Vec<(usize, usize)> {
         .areas
         .iter()
         .map(|area| (area.row, area.rows))
-        .collect()
+        .collect::<Vec<(usize, usize)>>()
 }
 
 /// The content extent of `track` for `kind`.
@@ -914,7 +949,7 @@ fn specs_of<'a>(
 ) -> Vec<GridParentData> {
     (0..count)
         .map(|child| read(child).copied().unwrap_or_default())
-        .collect()
+        .collect::<Vec<GridParentData>>()
 }
 
 impl flui_foundation::inspect::Inspect for RenderGrid {
@@ -923,14 +958,52 @@ impl flui_foundation::inspect::Inspect for RenderGrid {
     }
 
     fn inspect(&self, out: &mut flui_foundation::inspect::Fields<'_>) {
-        // `TrackSize` is a recursive enum with no single typed value; the counts and gaps
-        // describe the grid's shape.
         out.field("columns", &self.columns.len());
         out.field("rows", &self.rows.len());
+        // `TrackSize` is a recursive enum (`Max`/`Min` box two more) with no single typed
+        // value, so the track lists and the implicit track are `Debug` fields.
+        for (name, tracks) in [("column_tracks", &self.columns), ("row_tracks", &self.rows)] {
+            #[expect(
+                deprecated,
+                reason = "TrackSize carries fractions and nested sizes, with no single typed value"
+            )]
+            out.value(
+                name,
+                flui_foundation::inspect::Value::Debug(flui_foundation::inspect::Untyped::new(
+                    tracks,
+                )),
+            );
+        }
+        #[expect(
+            deprecated,
+            reason = "TrackSize carries fractions and nested sizes, with no single typed value"
+        )]
+        out.value(
+            "implicit_track",
+            flui_foundation::inspect::Value::Debug(flui_foundation::inspect::Untyped::new(
+                &self.implicit_track,
+            )),
+        );
         out.field("column_gap", &self.column_gap)
             .unit(flui_foundation::inspect::Unit::LogicalPx);
         out.field("row_gap", &self.row_gap)
             .unit(flui_foundation::inspect::Unit::LogicalPx);
+        match self.alignment {
+            AlignmentGeometry::Absolute(alignment) => {
+                out.field("alignment", &alignment)
+                    .unit(flui_foundation::inspect::Unit::Fraction);
+            }
+            AlignmentGeometry::Directional(alignment) => {
+                // Reported in the normalized coordinates of an `Alignment`, `x` standing for
+                // the start component, as `GridParentData` reports its own.
+                out.field(
+                    "alignment_directional",
+                    &Alignment::new(alignment.start, alignment.y),
+                )
+                .unit(flui_foundation::inspect::Unit::Fraction);
+            }
+        }
+        out.field("text_direction", &self.text_direction);
         out.field("clip_behavior", &self.clip_behavior);
     }
 }

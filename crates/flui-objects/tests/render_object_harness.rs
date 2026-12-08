@@ -16878,6 +16878,10 @@ fn family_grid() {
                 grid::harness_grid_shares_the_width_of_a_spanning_child_among_its_tracks,
             ),
             (
+                "grid_shares_the_height_of_a_spanning_child_among_its_rows",
+                grid::harness_grid_shares_the_height_of_a_spanning_child_among_its_rows,
+            ),
+            (
                 "grid_sizes_rows_after_columns",
                 grid::harness_grid_sizes_rows_after_columns,
             ),
@@ -16894,6 +16898,10 @@ fn family_grid() {
                 grid::harness_grid_refuses_a_cell_past_its_track_limit,
             ),
             (
+                "grid_refuses_tracks_and_gaps_past_the_largest_finite_length",
+                grid::harness_grid_refuses_tracks_and_gaps_past_the_largest_finite_length,
+            ),
+            (
                 "grid_intrinsics_match_its_layout",
                 grid::harness_grid_intrinsics_match_its_layout,
             ),
@@ -16908,6 +16916,10 @@ fn family_grid() {
             (
                 "grid_setters_report_what_they_change",
                 grid::harness_grid_setters_report_what_they_change,
+            ),
+            (
+                "grid_describes_its_tracks_alignment_and_direction",
+                grid::harness_grid_describes_its_tracks_alignment_and_direction,
             ),
         ],
     );

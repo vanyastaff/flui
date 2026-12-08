@@ -410,7 +410,7 @@ as:
 
 - `ParentDataView::{debug_type_name, typical_ancestor_description}` — catalog
   widgets (`Expanded`/`Flexible`/`Positioned`/`DirectionalPositioned`/`TableCell`/
-  `LayoutId`/`SliverCrossAxisItem`) override with short labels and ancestor
+  `GridCell`/`LayoutId`/`SliverCrossAxisItem`) override with short labels and ancestor
   families;
 - `RenderObject::child_parent_data_type_id` — the render parent declares the
   `ParentData` `TypeId` it expects on children;

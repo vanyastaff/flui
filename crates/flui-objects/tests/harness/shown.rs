@@ -6,9 +6,9 @@
 //! the semantics visit and the reported clip all read it.
 //!
 //! The overflow boxes (`RenderStack`, `RenderIndexedStack`, `RenderWrap`,
-//! `RenderFittedBox`, `RenderAnimatedSize`, `RenderConstraintsTransformBox`,
-//! `RenderAnimatedInset`) are each built by an [`OverflowBox`] over the same
-//! content: a 200×200
+//! `RenderGrid`, `RenderFittedBox`, `RenderAnimatedSize`,
+//! `RenderConstraintsTransformBox`, `RenderAnimatedInset`) are each built by an
+//! [`OverflowBox`] over the same content: a 200×200
 //! unclipped stack holding `target`, which lies partly outside the 100×100
 //! box, and `wholly`, which lies wholly outside it. Each child is a labelled
 //! semantics container over a system-gesture-exclusion input region over a
