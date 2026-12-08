@@ -8,7 +8,6 @@
 use std::io::ErrorKind;
 use std::path::Path;
 
-use flui_native::Platform;
 use flui_native::storage::{DataDirs, FileStore, data_dirs};
 use flui_native::testing::HeadlessPlatform;
 use flui_platform::{AppDataDir, StorageError, StorageName, StoredVersion, WriteMode};
@@ -424,23 +423,19 @@ fn copy_aside_keeps_the_value_under_the_first_free_name() {
 fn a_headless_platform_keeps_values_in_memory_without_a_root() {
     let app = AppDataDir::try_new("dev.flui.headless-memory").expect("a directory name");
     let platform = HeadlessPlatform::new();
-    let store = platform
-        .data_store(&app)
-        .expect("headless always has a store");
+    let store = platform.data_store(&app);
     store
         .write(&NOTES, b"kept", WriteMode::Replace)
         .expect("a memory write succeeds");
 
-    let again = platform.data_store(&app).expect("a second store");
+    let again = platform.data_store(&app);
     let stored = again.read(&NOTES, 1024).expect("the value reads");
     assert_eq!(
         stored.bytes.as_deref(),
         Some(&b"kept"[..]),
         "one platform, one memory"
     );
-    let other = HeadlessPlatform::new()
-        .data_store(&app)
-        .expect("another platform's store");
+    let other = HeadlessPlatform::new().data_store(&app);
     assert_eq!(
         other.read(&NOTES, 1024).expect("reads").bytes,
         None,
@@ -450,7 +445,6 @@ fn a_headless_platform_keeps_values_in_memory_without_a_root() {
     assert_eq!(
         platform
             .data_store(&neighbour)
-            .expect("the neighbour's store")
             .read(&NOTES, 1024)
             .expect("reads")
             .bytes,
@@ -472,8 +466,7 @@ fn a_headless_data_root_keeps_values_on_disk_under_it() {
     let app = AppDataDir::try_new("app").expect("a directory name");
     let store = HeadlessPlatform::new()
         .with_data_root(dir.path())
-        .data_store(&app)
-        .expect("a store under the root");
+        .data_store(&app);
     store
         .write(&NOTES, b"roaming", WriteMode::Replace)
         .expect("written");
@@ -496,9 +489,7 @@ fn a_headless_data_root_keeps_values_on_disk_under_it() {
 /// first free number in its scope, and a value over the limit is too large.
 fn the_memory_store_compares_and_copies_as_the_file_store_does() {
     let app = AppDataDir::try_new("dev.flui.headless-semantics").expect("a directory name");
-    let store = HeadlessPlatform::new()
-        .data_store(&app)
-        .expect("headless always has a store");
+    let store = HeadlessPlatform::new().data_store(&app);
     let first = store
         .write(
             &NOTES,

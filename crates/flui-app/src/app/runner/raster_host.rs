@@ -38,6 +38,7 @@ use flui_engine::{
 };
 use flui_foundation::geometry::DeviceSize;
 use flui_foundation::panic::FirstPanic;
+use flui_foundation::sync::CrossThreadMutex;
 use flui_foundation::{FrameEpoch, PresentationAddress};
 use flui_layer::{DamageMode, RasterBase, SurfaceKey};
 use flui_platform::{DisplayColor, FramePacing, RedrawRequester, SurfaceTarget};
@@ -200,7 +201,7 @@ impl Executor {
 /// out under the lock and calls with the lock released: a requester is the
 /// platform's code.
 #[derive(Clone, Default)]
-struct Redraws(Arc<parking_lot::Mutex<RedrawList>>);
+struct Redraws(Arc<CrossThreadMutex<RedrawList>>);
 
 /// The redraw requesters of every attached window, shared with the wake.
 type RedrawList = Arc<[Arc<dyn RedrawRequester>]>;

@@ -45,7 +45,7 @@ struct Script {
 }
 
 #[derive(Clone, Default)]
-struct Scripted(Arc<Mutex<Script>>);
+struct Scripted(Arc<CrossThreadMutex<Script>>);
 
 /// An image whose code every element runs already, counting the elements it is asked about; or,
 /// when it refuses, one that every element is behind and whose adopters refuse each; when stale,
@@ -923,7 +923,7 @@ fn attach_and_detach_pair_once_per_loop_and_a_second_attach_is_refused() {
 fn a_detach_that_arrives_during_a_hook_call_runs_when_the_call_returns() {
     let hook = Scripted::default();
     let reload = CodeReload::from_config(&AppConfig::new().dev_reload(hook.clone()));
-    let guard = Arc::new(Mutex::new(Some(
+    let guard = Arc::new(CrossThreadMutex::new(Some(
         reload.attach(no_wake()).expect("attaches"),
     )));
     let dropped_inside = Arc::clone(&guard);
@@ -972,7 +972,7 @@ fn a_panicking_attach_leaves_the_loop_without_reload() {
 /// A development agent that records what the loop told it of each reload.
 #[cfg(not(target_os = "ios"))]
 #[derive(Clone, Default)]
-struct Agent(Arc<Mutex<Vec<Applied>>>);
+struct Agent(Arc<CrossThreadMutex<Vec<Applied>>>);
 
 #[cfg(not(target_os = "ios"))]
 impl flui_view::dev_agent::DevAgentHook for Agent {

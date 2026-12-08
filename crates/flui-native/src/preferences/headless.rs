@@ -3,7 +3,7 @@
 
 use std::sync::{Arc, Weak};
 
-use parking_lot::Mutex;
+use flui_foundation::sync::CrossThreadMutex;
 
 use crate::error::PlatformError;
 use crate::host;
@@ -64,7 +64,7 @@ impl host::Preferences<HeadlessLoop> for HeadlessPreferences {
 #[derive(Clone)]
 pub struct HeadlessPreferences {
     signal: Weak<OwnerSignal>,
-    preferences: Weak<Mutex<SimulatedPreferences>>,
+    preferences: Weak<CrossThreadMutex<SimulatedPreferences>>,
 }
 
 impl std::fmt::Debug for HeadlessPreferences {

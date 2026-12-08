@@ -346,7 +346,7 @@ pub use process::end_process;
 // handed to `on_ready`, never re-exported with a public minting seam.
 pub use owner::{
     OpenWindowError, OpenedWindow, OwnerPlatform, PendingWindow, PlatformProxy, ProxySendError,
-    WaitError, WakeRegistrationError, WindowHandlerFactory, WindowOpen, WindowRequest,
+    WaitError, WindowHandlerFactory, WindowOpen, WindowRequest,
 };
 
 /// Get the current platform implementation

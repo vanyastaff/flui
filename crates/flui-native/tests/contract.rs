@@ -1027,14 +1027,12 @@ mod native_windows {
                 let initial = web_time::Instant::now() + Duration::from_millis(80);
                 let state = Arc::new(Mutex::new((Some(initial), 0_usize)));
                 let wake_state = Arc::clone(&state);
-                owner
-                    .on_wake(Box::new(move || {
-                        let mut state = wake_state.lock();
-                        if state.1 == 1 {
-                            *state = (Some(initial), 2);
-                        }
-                    }))
-                    .expect("native owner wake registration");
+                owner.on_wake(Box::new(move || {
+                    let mut state = wake_state.lock();
+                    if state.1 == 1 {
+                        *state = (Some(initial), 2);
+                    }
+                }));
                 let callback_state = Arc::clone(&state);
                 let callback_proxy = owner.proxy();
                 let weak = Rc::downgrade(&window);

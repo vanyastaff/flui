@@ -12,14 +12,13 @@
 use std::collections::VecDeque;
 use std::pin::Pin;
 use std::rc::Rc;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::task::{Context, Poll, Waker};
 
 use flui_testing::scenario::Tester;
 use flui_widgets::ConnectionState;
 use flui_widgets::Stream;
-use parking_lot::Mutex;
+use std::cell::RefCell;
 
 // Exercise the public prelude import path.
 use flui_widgets::prelude::*;
@@ -46,24 +45,24 @@ struct Seen {
 
 #[derive(Default)]
 struct Channel {
-    events: Mutex<VecDeque<Event>>,
-    waker: Mutex<Option<Waker>>,
+    events: RefCell<VecDeque<Event>>,
+    waker: RefCell<Option<Waker>>,
     subscriptions: AtomicUsize,
 }
 
 struct Controlled {
-    channel: Arc<Channel>,
+    channel: Rc<Channel>,
 }
 
 impl Stream for Controlled {
     type Item = Result<Payload, Boom>;
 
     fn poll_next(self: Pin<&mut Self>, ctx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-        let event = self.channel.events.lock().pop_front();
+        let event = self.channel.events.borrow_mut().pop_front();
         if let Some(event) = event {
             return Poll::Ready(event);
         }
-        let _prev = self.channel.waker.lock().replace(ctx.waker().clone());
+        let _prev = self.channel.waker.borrow_mut().replace(ctx.waker().clone());
         Poll::Pending
     }
 }
@@ -71,29 +70,30 @@ impl Stream for Controlled {
 /// Test-side producer.
 #[derive(Clone)]
 struct Sender {
-    channel: Arc<Channel>,
+    channel: Rc<Channel>,
 }
 
 impl Sender {
     fn new() -> Self {
         Self {
-            channel: Arc::new(Channel::default()),
+            channel: Rc::new(Channel::default()),
         }
     }
 
     fn factory(&self) -> StreamFactory<Payload, Boom> {
-        let channel = Arc::clone(&self.channel);
+        let channel = Rc::clone(&self.channel);
         Rc::new(move || {
             channel.subscriptions.fetch_add(1, Ordering::Relaxed);
             Box::pin(Controlled {
-                channel: Arc::clone(&channel),
+                channel: Rc::clone(&channel),
             })
         })
     }
 
     fn push(&self, event: Event) {
-        self.channel.events.lock().push_back(event);
-        if let Some(waker) = self.channel.waker.lock().as_ref() {
+        self.channel.events.borrow_mut().push_back(event);
+        let waker = self.channel.waker.borrow().clone();
+        if let Some(waker) = waker {
             waker.wake_by_ref();
         }
     }
@@ -112,9 +112,9 @@ impl Sender {
 }
 
 /// Records every snapshot the builder was handed, by reference.
-fn recording_builder(log: Arc<Mutex<Vec<Seen>>>) -> SnapshotBuilder<Payload, Boom> {
+fn recording_builder(log: Rc<RefCell<Vec<Seen>>>) -> SnapshotBuilder<Payload, Boom> {
     Rc::new(move |_ctx, snapshot| {
-        log.lock().push(Seen {
+        log.borrow_mut().push(Seen {
             state: snapshot.connection_state(),
             data: snapshot.data().map(|payload| payload.0),
             error: snapshot.error().map(|boom| boom.0),
@@ -123,8 +123,8 @@ fn recording_builder(log: Arc<Mutex<Vec<Seen>>>) -> SnapshotBuilder<Payload, Boo
     })
 }
 
-fn last(log: &Arc<Mutex<Vec<Seen>>>) -> Seen {
-    *log.lock().last().expect("at least one build")
+fn last(log: &Rc<RefCell<Vec<Seen>>>) -> Seen {
+    *log.borrow().last().expect("at least one build")
 }
 
 fn active(data: Option<i32>, error: Option<&'static str>) -> Seen {
@@ -146,13 +146,13 @@ fn waiting(data: Option<i32>, error: Option<&'static str>) -> Seen {
 /// `'tracks events and errors of stream until completion'`:
 /// `Waiting` → `Active(d)` → `Active(err)` → `Active(d)` → `Done`.
 pub(crate) fn stream_builder_data_error_data_then_done() {
-    let log = Arc::new(Mutex::new(Vec::new()));
+    let log = Rc::new(RefCell::new(Vec::new()));
     let sender = Sender::new();
 
     let mut t = Tester::mount(StreamBuilder::keyed(
         Some(1_u32),
         sender.factory(),
-        recording_builder(Arc::clone(&log)),
+        recording_builder(Rc::clone(&log)),
     ));
     assert_eq!(last(&log), waiting(None, None));
 

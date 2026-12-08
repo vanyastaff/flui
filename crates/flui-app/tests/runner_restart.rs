@@ -4,7 +4,9 @@
 //! application on the headless platform with the testing kit's scripted
 //! hook.
 
-use parking_lot::Mutex;
+use flui_foundation::sync::CrossThreadMutex;
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
@@ -325,7 +327,7 @@ fn a_restart_drops_the_earlier_scope() {
 /// handle outlived its service is cancelled and waited for before the entry
 /// runs, and a spawner it kept refuses from then on.
 fn a_restart_cancels_and_joins_the_earlier_applications_tasks() {
-    type Kept = Arc<Mutex<Option<(flui_app::TaskSpawner, flui_app::TaskHandle<()>)>>>;
+    type Kept = Arc<CrossThreadMutex<Option<(flui_app::TaskSpawner, flui_app::TaskHandle<()>)>>>;
     let kept: Kept = Arc::default();
     let ended = Arc::new(AtomicBool::new(false));
     let service = {
@@ -393,12 +395,12 @@ fn a_restart_cancels_and_joins_the_earlier_applications_tasks() {
 fn an_app_handle_of_the_earlier_application_is_refused() {
     let hook = ScriptedReload::new();
     hook.entry(runs(note(&Lives::new())));
-    let earlier: Arc<Mutex<Option<AppHandle>>> = Arc::default();
-    let kept = Arc::clone(&earlier);
+    let earlier: Rc<RefCell<Option<AppHandle>>> = Rc::default();
+    let kept = Rc::clone(&earlier);
     let application = Application::new()
         .config(development(&hook))
         .on_ready(move |handle| {
-            kept.lock().replace(handle.clone());
+            kept.borrow_mut().replace(handle.clone());
         });
     let run = running_with(&hook, application, note(&Lives::new()));
 
@@ -406,7 +408,7 @@ fn an_app_handle_of_the_earlier_application_is_refused() {
     turns(&run);
     assert_eq!(hook.take_outcomes(), [restarted(version(2, 2))]);
     let handle = earlier
-        .lock()
+        .borrow_mut()
         .take()
         .expect("the earlier application was ready");
     assert!(
@@ -481,7 +483,7 @@ fn an_entry_without_an_application_fails_the_restart() {
 fn a_second_run_in_one_entry_is_refused_and_the_first_is_composed() {
     let (composed, refused) = (Lives::new(), Lives::new());
     let hook = ScriptedReload::new();
-    let second = Arc::new(Mutex::new(None));
+    let second = Arc::new(CrossThreadMutex::new(None));
     {
         let (composed, refused, second) = (note(&composed), note(&refused), Arc::clone(&second));
         hook.entry(move || {
@@ -722,7 +724,7 @@ impl flui_platform::capability::Capability for Provided {
 
 /// A root that asks for [`Provided`] when its state is created.
 #[derive(Clone)]
-struct Asks(Arc<Mutex<Vec<Option<u32>>>>);
+struct Asks(Arc<CrossThreadMutex<Vec<Option<u32>>>>);
 
 struct AsksState;
 
@@ -753,7 +755,7 @@ impl flui_view::View for Asks {
 /// widgets acquire; the earlier application's provider is gone with its
 /// scope.
 fn a_restart_composes_the_later_applications_capabilities() {
-    let answers = Arc::new(Mutex::new(Vec::new()));
+    let answers = Arc::new(CrossThreadMutex::new(Vec::new()));
     let hook = ScriptedReload::new();
     {
         let asks = Asks(Arc::clone(&answers));
@@ -785,14 +787,14 @@ const PROBE_FONT: &[u8] = include_bytes!("../../flui-painting/assets/fonts/probe
 /// §4 step 3: the window stays, and the font registrations, which are the
 /// application's, are made again by the later application.
 fn a_restart_keeps_the_window_and_registers_the_fonts_again() {
-    fn registers(seen: &Arc<Mutex<Vec<String>>>) -> impl FnOnce(&AppHandle) + 'static {
+    fn registers(seen: &Arc<CrossThreadMutex<Vec<String>>>) -> impl FnOnce(&AppHandle) + 'static {
         let seen = Arc::clone(seen);
         move |_| {
             let outcome = flui_app::register_font(PROBE_FONT);
             seen.lock().push(format!("{outcome:?}"));
         }
     }
-    let outcomes = Arc::new(Mutex::new(Vec::new()));
+    let outcomes = Arc::new(CrossThreadMutex::new(Vec::new()));
     let hook = ScriptedReload::new();
     {
         let (outcomes, later) = (Arc::clone(&outcomes), note(&Lives::new()));
@@ -856,7 +858,7 @@ fn a_face_only_the_earlier_application_registered_is_gone() {
 /// application's callback; the earlier application's is gone with it.
 fn opened_files_after_a_restart_reach_the_later_application() {
     fn hears(
-        heard: &Arc<Mutex<Vec<&'static str>>>,
+        heard: &Arc<CrossThreadMutex<Vec<&'static str>>>,
         who: &'static str,
     ) -> impl Fn(&[flui_platform::OpenedFile]) + 'static {
         let heard = Arc::clone(heard);
@@ -876,7 +878,7 @@ fn opened_files_after_a_restart_reach_the_later_application() {
         );
         run.run_owner_turn();
     }
-    let heard = Arc::new(Mutex::new(Vec::new()));
+    let heard = Arc::new(CrossThreadMutex::new(Vec::new()));
     let hook = ScriptedReload::new();
     {
         let (heard, later) = (Arc::clone(&heard), note(&Lives::new()));

@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use flui_devtools::{Capture, CaptureSubscription, CapturedFrame};
-use parking_lot::Mutex;
+use flui_sdk::foundation::sync::CrossThreadMutex;
 use tracing::Dispatch;
 use tracing::field::{Field, Visit};
 use tracing_subscriber::Registry;
@@ -75,7 +75,7 @@ fn ending_a_sink_handle_removes_exactly_that_sink() {
 
 /// The `ERROR` events a subscriber saw: their target and message.
 #[derive(Clone, Default)]
-struct ErrorEvents(Arc<Mutex<Vec<(String, String)>>>);
+struct ErrorEvents(Arc<CrossThreadMutex<Vec<(String, String)>>>);
 
 struct MessageText(String);
 
@@ -142,7 +142,7 @@ fn a_panicking_sink_is_reported_once_per_frame_and_the_others_still_run() {
 }
 
 /// A slot for a sink's handle that a sink itself can empty.
-type HandleSlot = Arc<Mutex<Option<CaptureSubscription>>>;
+type HandleSlot = Arc<CrossThreadMutex<Option<CaptureSubscription>>>;
 
 /// A sink that removes itself, and one that removes a later sink, during a delivery: nothing
 /// deadlocks, that delivery still reaches every sink it started with, and the removed sinks
@@ -152,7 +152,7 @@ type HandleSlot = Arc<Mutex<Option<CaptureSubscription>>>;
 #[test]
 fn a_sink_removed_during_a_delivery_finishes_that_delivery_and_misses_the_next() {
     let capture = Capture::new();
-    let calls: Arc<Mutex<Vec<&'static str>>> = Arc::default();
+    let calls: Arc<CrossThreadMutex<Vec<&'static str>>> = Arc::default();
     let (own, later): (HandleSlot, HandleSlot) = (Arc::default(), Arc::default());
     let sink = |name: &'static str, removes: Option<HandleSlot>| {
         let calls = Arc::clone(&calls);

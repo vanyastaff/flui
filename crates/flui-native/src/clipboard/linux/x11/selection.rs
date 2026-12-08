@@ -113,6 +113,7 @@ use super::connection::{
     Connection, REPLY_TIMEOUT, Replied, checked, reply_within, serving_reply_within,
 };
 use flui_foundation::panic::FirstPanic;
+use flui_foundation::sync::CrossThreadMutex;
 use flui_platform::{
     ClipboardEntryId, ClipboardError, ClipboardRead, ClipboardWrite, ClipboardWritten,
     capability::Resolver,
@@ -305,7 +306,7 @@ impl<V: 'static> Drop for Owed<V> {
 /// What the thread tells the owner thread about its primary selection, and
 /// the wake that has the owner's loop read it.
 pub(super) struct Notice {
-    state: parking_lot::Mutex<NoticeState>,
+    state: CrossThreadMutex<NoticeState>,
     wake: Box<dyn Fn() + Send + Sync>,
 }
 
@@ -325,7 +326,7 @@ impl Notice {
     /// A notice that calls `wake` for the owner's loop to read it.
     pub(super) fn new(wake: Box<dyn Fn() + Send + Sync>) -> Self {
         Self {
-            state: parking_lot::Mutex::new(NoticeState::default()),
+            state: CrossThreadMutex::new(NoticeState::default()),
             wake,
         }
     }

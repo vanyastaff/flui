@@ -207,7 +207,7 @@ where
             disconnect.arm(move || {
                 let _ = quit.request_quit();
             });
-            install_owner_platform(owner)?;
+            install_owner_platform(owner);
             super::host::install_configured_executors(&config);
             super::host::install_host_storage(&config);
             // Started before the page's one window opens, as a desktop loop starts

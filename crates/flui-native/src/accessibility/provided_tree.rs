@@ -267,7 +267,7 @@ mod tests {
     use std::sync::Arc;
 
     use accesskit::{ActivationHandler, Node, NodeId, Role, TreeId, TreeInfo, TreeUpdate};
-    use parking_lot::Mutex;
+    use flui_foundation::sync::CrossThreadMutex;
 
     use super::{Busy, Provided, ProvidedAdapter, ProvidedTree};
     use crate::accessibility::bridge::BridgeShared;
@@ -342,13 +342,13 @@ mod tests {
     }
 
     /// What the composition root was told, in order.
-    type Heard = Arc<Mutex<Vec<bool>>>;
+    type Heard = Arc<CrossThreadMutex<Vec<bool>>>;
 
     /// A tree over a bridge whose composition root records what it is told,
     /// with a service reported enabled.
     fn heard_tree() -> (Rc<ProvidedTree<HeldTree>>, Arc<BridgeShared>, Heard) {
         let shared = Arc::new(BridgeShared::new());
-        let heard = Arc::new(Mutex::new(Vec::new()));
+        let heard = Arc::new(CrossThreadMutex::new(Vec::new()));
         let log = Arc::clone(&heard);
         shared.set_activation_listener(Arc::new(move |active| log.lock().push(active)));
         let tree = Rc::new(ProvidedTree::new(Arc::clone(&shared)));
@@ -447,7 +447,7 @@ mod tests {
     #[test]
     fn a_question_with_no_service_enabled_tells_nobody_and_keeps_nothing() {
         let shared = Arc::new(BridgeShared::new());
-        let heard: Heard = Arc::new(Mutex::new(Vec::new()));
+        let heard: Heard = Arc::new(CrossThreadMutex::new(Vec::new()));
         let log = Arc::clone(&heard);
         shared.set_activation_listener(Arc::new(move |active| log.lock().push(active)));
         let _ = shared.publish(whole("Submit"));
@@ -506,7 +506,7 @@ mod tests {
         let tree = Rc::new(ProvidedTree::<HeldTree>::new(Arc::clone(&shared)));
         tree.services_changed(true);
         TOLD_TREE.with(|told| *told.borrow_mut() = Some(Rc::clone(&tree)));
-        let seen = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::new(CrossThreadMutex::new(Vec::new()));
         let (log, bridge) = (Arc::clone(&seen), Arc::clone(&shared));
         shared.set_activation_listener(Arc::new(move |active| {
             if active {
@@ -558,7 +558,7 @@ mod tests {
         use accesskit::ActionHandler as _;
 
         let (tree, shared, _) = heard_tree();
-        let actions = Arc::new(Mutex::new(Vec::new()));
+        let actions = Arc::new(CrossThreadMutex::new(Vec::new()));
         let log = Arc::clone(&actions);
         shared.set_action_listener(Arc::new(move |request| log.lock().push(request.action)));
         let inner = tree

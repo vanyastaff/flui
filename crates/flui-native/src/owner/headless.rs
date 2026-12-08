@@ -16,12 +16,12 @@ use rustc_hash::FxHashMap;
 
 use crate::host::MemoryClipboard;
 use flui_foundation::geometry::Point;
+use flui_foundation::sync::CrossThreadMutex;
 use flui_foundation::{ClaimSlot, DataTransferId, claim_slot};
 use flui_platform::transfer::data::{DropFeedback, RepresentationDescriptor, TransferActions};
 use flui_platform::transfer::drag::{
     OsDragEndHook, OsDragProvider, OsDragStart, PlatformDragSource,
 };
-use parking_lot::Mutex;
 
 use crate::host;
 use crate::owner::app_delivery::AppDelivery;
@@ -128,7 +128,7 @@ pub(crate) trait HeadlessHost: 'static {
 /// opened and closed them: what its drag source checks a request's press
 /// against, as a native window checks its contact registry.
 #[derive(Debug, Default)]
-pub(crate) struct HeldPresses(Mutex<Vec<HeldPress>>);
+pub(crate) struct HeldPresses(CrossThreadMutex<Vec<HeldPress>>);
 
 /// One press sequence a headless window holds, and the contact holding it.
 #[derive(Debug, Clone, Copy)]
@@ -394,7 +394,7 @@ pub(crate) struct HeadlessState {
     /// ([`HeadlessHost::displays`]); replaced by
     /// [`HeadlessPlatform::with_displays`](crate::testing::HeadlessPlatform::with_displays) and changed through
     /// [`HeadlessDisplayControls`](crate::testing::HeadlessDisplayControls).
-    pub(crate) displays: Arc<Mutex<SimulatedDisplays>>,
+    pub(crate) displays: Arc<CrossThreadMutex<SimulatedDisplays>>,
     /// The channel system notices take to the host; a wake marks every window
     /// opened here stale first.
     pub(crate) notices: Rc<dyn crate::owner::notices::NoticeChannel>,
@@ -421,7 +421,7 @@ pub(crate) struct HeadlessState {
         std::collections::HashMap<flui_platform::AppDataDir, crate::storage::MemoryStore>,
     /// What `Platform::preferences` reports, which the OS may change from any
     /// thread, as Linux's portal source does.
-    pub(crate) preferences: Arc<Mutex<SimulatedPreferences>>,
+    pub(crate) preferences: Arc<CrossThreadMutex<SimulatedPreferences>>,
     /// What makes the drag source of a window opened now, as the table names
     /// it ([`HeadlessHost::drag_source`]).
     drag_source: WindowDragSource,
@@ -507,7 +507,7 @@ impl HeadlessLoop {
             text_store_host: None,
             input_availability: default_input_availability(),
             devices: H::devices(),
-            displays: Arc::new(Mutex::new(SimulatedDisplays {
+            displays: Arc::new(CrossThreadMutex::new(SimulatedDisplays {
                 snapshot: H::displays(),
                 failure: None,
             })),
@@ -854,8 +854,8 @@ struct HeadlessDeferredOwnerHooks {
 }
 
 impl OwnerHooks for HeadlessDeferredOwnerHooks {
-    fn on_wake(&self, callback: Box<dyn FnMut()>) -> Result<(), crate::WakeRegistrationError> {
-        self.signal.register_in(&self.turn, callback)
+    fn on_wake(&self, callback: Box<dyn FnMut()>) {
+        self.signal.register_in(&self.turn, callback);
     }
 
     fn open_owner_window(

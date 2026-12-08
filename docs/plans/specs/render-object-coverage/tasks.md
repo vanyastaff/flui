@@ -106,7 +106,7 @@
 | RC30 | Native views, broken into tasks when RC29 is accepted | R17 | set by RC29 | RC29 | yes | not started |
 | RC31 | The sliver per-child transform seam: the hook, the hit-test transform, a twice-painted child walked once | R15, R25 | `flui-rendering` | RC26 | yes | not started |
 | RC32 | Tap regions, accessibility activations: one production door, a class for every action, classification by ancestry, the consuming stop and its typed outcome | R12 | `flui-protocol`, `flui-view`, `flui-runtime`, `flui-testing`, `flui-widgets` (tests) | RC15 | | not started |
-| RC33 | `AnchoredPlacement`; the popup menu and the selection toolbar move onto it | R23 | `flui-widgets` | — | | not started |
+| RC33 | `AnchoredPlacement`; the popup menu and the selection toolbar move onto it | R23 | `flui-widgets` | none | | done |
 | RC34 | `RenderFirstThatFits`, `FirstThatFits` | R24 | `flui-objects`, `flui-widgets` | RC43 | | done |
 | RC35 | The leading-run rule; `RenderWrap` with `max_runs`, an indicator and a keyed reserve; a stateful `Wrap` that relabels it on the split's wake | R22 | `flui-objects`, `flui-widgets` | RC43 | | done |
 | RC36 | The `tracks` module; `TableColumnWidth` becomes `TrackSize` in every crate and package; `RenderTable` moves onto it | R21 | `flui-objects`, `flui-widgets`, `flui-sdk`, `flui-material` | none | | done |
@@ -944,11 +944,12 @@ The cheapest tasks are RC2, RC6, RC7 and RC33, then RC4 and RC34; RC5 and RC37 a
 ### RC33. Anchored placement
 
 - **What:** W23. `AnchoredPlacement`, `PlacementSide`, `NoFit`, `Placed`, `PlacementMemory`,
-  `PlacementArea::of`, the one layout delegate over them. `MenuPlacement` and the selection
-  toolbar's `ToolbarLayout` are deleted; the popup menu configures the delegate with
+  `PlacementArea::of`, the one layout delegate over them. The popup menu's and the selection
+  toolbar's own delegates are deleted; the popup menu configures the delegate with
   `NoFit::Overlap` and the selection toolbar with its over-and-under order, each holding a
   `PlacementMemory` in its state.
-- **Owns:** `crates/flui-widgets/src/overlay/placement.rs` (new) and its test module; the
+- **Owns:** `crates/flui-widgets/src/overlay/placement.rs` (new) and
+  `crates/flui-widgets/tests/anchored_placement.rs` (new); the
   placement code of `crates/flui-widgets/src/popup_menu.rs` and
   `crates/flui-widgets/src/text/selection_menu/toolbar.rs`.
 - **Tests:** `a_placement_takes_its_preferred_side_when_it_fits`,
@@ -958,9 +959,14 @@ The cheapest tasks are RC2, RC6, RC7 and RC33, then RC4 and RC34; RC5 and RC37 a
   `a_placement_of_a_child_larger_than_the_area_is_finite`,
   `a_placement_that_shrinks_fits_on_its_roomiest_side`,
   `a_placement_that_overlaps_reports_that_it_covers_its_anchor`,
-  `a_placement_stays_above_the_keyboard`; the popup menu's and the selection toolbar's
-  placement tests unchanged. `rg 'MenuPlacement'` finds nothing in the repository, and
-  `rg 'ToolbarLayout' crates/` finds nothing; `packages/flui-cupertino/src/
+  `a_placement_stays_above_the_keyboard`; through the widgets,
+  `the_menu_keeps_clear_of_the_safe_area_and_overlaps_on_the_roomier_side`,
+  `the_menu_keeps_its_side_until_its_preferred_side_has_room_to_spare`,
+  `the_menu_keeps_its_side_across_the_rebuilds_a_keyboard_causes`,
+  `the_toolbar_centres_over_the_selection_and_keeps_clear_of_the_safe_area` and
+  `the_toolbar_goes_back_over_the_selection_once_it_has_room_to_spare`; the popup menu's and
+  the selection toolbar's earlier placement tests unchanged. A search for the menu's old delegate finds nothing in the repository,
+  and `rg 'ToolbarLayout' crates/` finds nothing; `packages/flui-cupertino/src/
   navigation_toolbar.rs` keeps its own type of that name, which is another concept.
 - **Checks:** clippy and nextest for `flui-widgets`; clippy and nextest for
   `packages/flui-material` and `packages/flui-cupertino` (users of the menu and the toolbar).
@@ -3725,6 +3731,158 @@ expectation; the mutation run was not made, since cargo-gamma is not installed.
 Files outside the task's list: `crates/flui-widgets/tests/contracts.rs` (the four rows of
 `nested_scroll_channel`) and `crates/flui-widgets/tests/collapsing_header.rs`, where the two
 header rows sit beside the screen they build on.
+
+### RC33
+
+Built: `crates/flui-widgets/src/overlay/placement.rs`, exported from the crate root:
+`PlacementSide`, `PlacementAlignment`, `NoFit`, `Placed` (`offset`, `side`, `covers_anchor`),
+`AnchoredPlacement` (`new`, `fallback`, `alignment`, `gap`, `margin`, `no_fit`; `limit`,
+`place`), `PlacementMemory`, `PlacementArea` (`of`) and the delegate `AnchoredLayout`. `limit`
+is the room of the roomiest listed side under `NoFit::Shrink` and the area less the margin under
+`NoFit::Overlap`; `place` keeps `current` while the child still fits there unless a side listed
+before it holds the child with `FLIP_BACK_SLACK` (16) to spare along its axis, else takes the
+first listed side with room, else the roomiest, then clamps into the area less the margin, a
+child larger than it standing at the area's start (the right in right-to-left text), and
+computes `covers_anchor` from the rectangles. `AnchoredLayout` limits the child to `limit`,
+reads the memory before `place` and writes the side after it, and leaves the memory out of
+`should_relayout`. `PlacementArea::of` depends on `view_padding` and `view_insets` of the
+nearest `MediaQuery` and takes `view_insets + padding()`. The popup menu's own delegate and the
+selection toolbar's `ToolbarLayout` are deleted: `MenuPanel` builds `AnchoredLayout` with below
+then above, a start alignment and `NoFit::Overlap`, its state holding the memory; the toolbar's
+look is built by a stateful `PlacedToolbar` whose state holds the memory, with above then below,
+gap and margin 8 and `NoFit::Overlap`.
+
+Decisions the spec left open, taken here:
+
+- `limit` and `place` take the reading direction, which the proposed signatures left out: the
+  room on `Start` is the left or the right of the anchor. The room of one side stays private, and
+  `Placed` has no `anchor_in_area`: no caller reads either.
+- The alignment along a side is `PlacementAlignment` (`Start`, `Center`, `End`). A start or end
+  alignment hangs from the anchor's other edge where the child would run past the area: that is
+  the menu's horizontal flip at a window edge, which its placement row
+  ("a click by the right edge flips left") pins and which a shift into the area alone would not
+  give.
+- The toolbar placed against two anchor points, the top of the start's line and the bottom of
+  the end's line, with a gap of 8 over and 32 under. Its anchor is now one rectangle between the
+  two points, reaching 24 further down for the handle under the end, with one gap of 8. A
+  toolbar is centred between the x of the selection's two ends rather than over its start, the
+  changelog's "Changed" line.
+- The remembered side is given back: a side listed before the current one takes the child back
+  once it has 16 to spare. The deleted toolbar delegate went back over the selection as soon as
+  it fitted; the menu, whose anchor does not move while it is open, changes only when its window
+  does.
+- A child with room on no side goes on the roomiest listed side, compared by the area of each
+  room, the earlier on a tie. The menu and the toolbar went to their second side before.
+- `covers_anchor` is computed: the child's rectangle overlaps the anchor's interior, a
+  zero-size anchor (the menu's pointer) included. A child with room on no side that ends in the
+  gap covers nothing and says so.
+- A dry baseline query of `RenderCustomSingleChildLayoutBox` calls `position_for_child` too,
+  which writes the memory; the delegate cannot tell it from a layout without a hook in the frozen
+  `flui-rendering`, so it is the `docs/gaps.md` entry "A dry baseline query of an anchored
+  placement writes the side it remembers".
+- `NoFit::Shrink` is the default of `AnchoredPlacement::new`, so a caller asks for a covered
+  anchor by name.
+- The tests are integration tests (`crates/flui-widgets/tests/anchored_placement.rs`), as the
+  Definition of Done asks, in place of a test module beside `placement.rs`.
+- `a_placement_stays_above_the_keyboard` runs on `HeadlessHost`: a scenario `Tester` window has
+  no keyboard inset, which the ADR-0400 entry of `docs/gaps.md` lists.
+- `PlacementArea::of` takes the window's insets off the overlay's edges: an overlay that does not
+  reach a window edge under a `MediaQuery` still carrying its inset loses room, the `docs/gaps.md`
+  entry "An anchored placement takes the window's insets off an overlay that does not reach the
+  window's edges".
+
+Tests (`crates/flui-widgets/tests/anchored_placement.rs`):
+`a_placement_takes_its_preferred_side_when_it_fits` (each of the four sides, with gap 4),
+`a_placement_falls_back_in_order` (below and after without room, over taken; after taken over
+over), `a_placement_shifts_to_stay_inside` (margin 8 at both edges; a negative, NaN or infinite
+gap and margin are none; an area narrower than twice the margin is its middle line),
+`a_placement_does_not_flip_back_and_forth_at_the_threshold` (room 49 and 51 alternated, the side
+kept; 15 to spare kept, 16 taken back; the first listed side kept with 1 to spare; along x,
+after the anchor with 1 to spare not taken back and with 16 taken; afresh, the preferred side;
+an unlisted current side not
+kept; a child taller than the room by 1e-6 fits, by 1e-5 does not),
+`a_placement_keeps_its_side_across_a_rebuild` (`Tester`: an anchor moved by a signal keeps the
+child over it, 16 to spare takes it back under, a new placement lays it out again, a fresh mount
+goes under), `a_placement_mirrors_in_rtl` (both sides and both edge alignments in both
+directions, the flip at the left edge, the limit on `Start` right-to-left, a mounted child
+following a change of direction),
+`a_placement_of_a_child_larger_than_the_area_is_finite` (the area's start in both directions,
+infinite and NaN sizes and anchors, an unbounded area, inside the area for anchors in and out of
+it), `a_placement_that_shrinks_fits_on_its_roomiest_side` (`Shrink` the default, the limit, and a
+mounted child of 1000 held to 384 by 168 at 8, 124),
+`a_placement_that_overlaps_reports_that_it_covers_its_anchor` (the limit with and without a
+margin), `a_placement_stays_above_the_keyboard` (a docked keyboard 100 tall, a bottom safe area
+100 tall, a keyboard 100 tall over a bottom safe area 100 tall, a keyboard and a safe area that
+rise after mount, a keyboard taller than the window, and none).
+Through the widgets: `contracts::context_menu_area` gains
+`the_menu_keeps_clear_of_the_safe_area_and_overlaps_on_the_roomier_side`,
+`the_menu_keeps_its_side_until_its_preferred_side_has_room_to_spare` (the window grown under an
+open menu) and `the_menu_keeps_its_side_across_the_rebuilds_a_keyboard_causes` (`HeadlessHost`:
+a keyboard rising and falling under a menu assistive technology opened, each move rebuilding
+the menu), and `contracts::selection_menu` gains
+`the_toolbar_centres_over_the_selection_and_keeps_clear_of_the_safe_area` (centred between the ends of "beta";
+a top safe area puts it 32 under the line; room on neither side keeps its height at the safe
+area's top) and `the_toolbar_goes_back_over_the_selection_once_it_has_room_to_spare` (a scroll
+under, 4 to spare kept under, 20 to spare back over). The earlier rows of both and of
+`contracts::selection_area_menu` pass unchanged.
+
+Each rule was broken by hand once, the file restored after each run (`cargo test -p
+flui-widgets --test widgets_it` with the module's or the contract's filter), each caught:
+the side given back without the 16 to spare (`a_placement_does_not_flip_back_and_forth_at_the_threshold`,
+`a_placement_keeps_its_side_across_a_rebuild`, `contracts::context_menu_area`,
+`contracts::selection_menu`); never given back (the same four); a slack of 15
+(`a_placement_does_not_flip_back_and_forth_at_the_threshold`); the fit strict, and the fit
+without its tolerance (the same); the two `End` alignments swapped (`a_placement_mirrors_in_rtl`);
+`End` read left to right (`a_placement_mirrors_in_rtl` and two more); the gap and margin taken
+raw, and no middle line for a narrow area (`a_placement_shifts_to_stay_inside`); crossed edges
+kept (`a_placement_stays_above_the_keyboard`, the keyboard taller than the window); `Overlap` the
+default (`a_placement_mirrors_in_rtl`, `a_placement_that_shrinks_fits_on_its_roomiest_side`); the
+delegate's width limit dropped (`a_placement_that_shrinks_fits_on_its_roomiest_side`); the
+padding left out of the area, and the area depending on the padding alone
+(`a_placement_stays_above_the_keyboard`); each term of `should_relayout` dropped: the placement
+(`a_placement_keeps_its_side_across_a_rebuild`), the area (`a_placement_stays_above_the_keyboard`)
+and the direction (`a_placement_mirrors_in_rtl`); the roomiest side taken as the first
+(`a_placement_that_shrinks_fits_on_its_roomiest_side`,
+`a_placement_that_overlaps_reports_that_it_covers_its_anchor`, `contracts::context_menu_area`).
+Through the widgets: the menu's and the toolbar's `PlacementArea::default()` for
+`PlacementArea::of`, a new `PlacementMemory` on each build, and `NoFit::Shrink` for `Overlap`,
+each caught by `contracts::context_menu_area` or `contracts::selection_menu`; the toolbar centred
+on the selection's start, and its anchor without the handle's clearance, each caught by
+`contracts::selection_menu`. The menu's new memory on each build survived the first run (a
+window resize lays the menu out again without building it) and is caught by
+`the_menu_keeps_its_side_across_the_rebuilds_a_keyboard_causes`, added for it. The earlier rules
+of the first round (the current side never kept, no fallback but the roomiest, no shift into the
+area, the start alignment and the fallback above of the menu, the margin, gap and fallback below
+of the toolbar, `covers_anchor` always false, the non-finite guards) were broken by hand at
+`416d8194` and caught. For the second round's rows: the flip-back allowed past the current side,
+caught by `a_placement_does_not_flip_back_and_forth_at_the_threshold`; the area taking
+`view_padding` whole, and depending on the insets alone, each caught by
+`a_placement_stays_above_the_keyboard`; the spare along x read as a height, caught by
+`a_placement_does_not_flip_back_and_forth_at_the_threshold`. cargo-gamma is not installed in this session, so no mutation run was made.
+
+Checks: `cargo fmt --all`; `cargo clippy -p flui-widgets -p flui-material -p flui-cupertino -p
+flui-gallery --all-targets -- -D warnings`: clean. `cargo test --no-fail-fast` of the same four:
+`flui-widgets` 38 unit, 3 `image`, 3 `image_async`, 4 `image_network`, 1 `nested_scroll_ui`, 31
+perf, 1 `routable_ui`, 398 `widgets_it` and 76 doc tests passed; `flui-material` 8 unit, 23
+`material_it`, 12 perf, 47 doc tests; `flui-cupertino` 6 `cupertino_it`, 3 perf, 12 doc tests;
+`flui-gallery` 22 `gallery_it`, among them `every_catalog_export_is_shown_or_classified` with the
+eight names under `support`. `tools/prose-check.sh` against the merge base prints nothing.
+
+Searches: `rg` for the menu's old delegate finds nothing in the repository, and
+`rg 'ToolbarLayout' crates/` finds nothing; `rg 'anchor_in_area'` finds only this record; the
+room of one side is the private `room_inside`.
+
+Files outside the task's list: `crates/flui-widgets/src/overlay/mod.rs` and
+`crates/flui-widgets/src/lib.rs` (the module and the exports), `crates/flui-widgets/tests/main.rs`
+(the module), `crates/flui-widgets/tests/context_menu_area.rs`,
+`crates/flui-widgets/tests/selection_menu.rs` and `crates/flui-widgets/tests/contracts.rs` (the
+widgets' placement rows), the doc of `ContextMenuArea` in `context_menu.rs`, the doc of `toolbar` in `editable_text/handles.rs` and
+`selection_area/menu.rs`, the menu paragraph of `crates/flui-widgets/ARCHITECTURE.md`,
+`examples/gallery/coverage.toml` (the eight names under `support`: none is a view),
+`changelog.d/render-coverage-anchored-placement.md`, `docs/gaps.md` (the floating keyboard
+clause of "No text input on mobile and the Web", and the entries "An anchored placement takes the
+window's insets off an overlay that does not reach the window's edges" and "A dry baseline query of an
+anchored placement writes the side it remembers") and W23 of `design-beyond.md`.
 
 ### RC36
 

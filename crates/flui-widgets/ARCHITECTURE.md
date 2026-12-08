@@ -1269,16 +1269,23 @@ panic reaches the caller. Unmounting the area removes its route.
 
 The menu hangs from the pointer, or from the area's bounds for a key or
 assistive technology, growing towards the reading direction's trailing side
-and down, flipped across the anchor on an axis without room and then kept
-inside the overlay. The anchor is converted from root coordinates into the
-overlay's space through the render node every serving `Overlay` publishes
-(an `AnchoredBox` around its theater), so a navigator that does not start at
-the window's corner still places the menu at the pointer. The overlay does
-not inherit the area's `Directionality`, so the panel takes the area's
-direction explicitly. There is no type-ahead and no press-drag-release
-selection after a long press; the design packages style the panel. Pinned by
-the `context_menu_area` family in `tests/contracts.rs`
-(`the_menu_opens_where_the_pointer_points`,
+and down. The overlay's `AnchoredPlacement` places it: inside the overlay
+less the keyboard and the safe area (`PlacementArea::of`), from the anchor's
+trailing edge where it would run past the area, over the anchor where there
+is no room under it, and, with room on neither side, at its full size on the
+side with more room, kept inside the area. Once over the anchor it stays
+there until under the anchor has room to spare again. The anchor is
+converted from root coordinates into the overlay's space through the render
+node every serving `Overlay` publishes (an `AnchoredBox` around its
+theater), so a navigator that does not start at the window's corner still
+places the menu at the pointer. The overlay does not inherit the area's
+`Directionality`, so the panel takes the area's direction explicitly. There
+is no type-ahead and no press-drag-release selection after a long press; the
+design packages style the panel. Pinned by the `context_menu_area` family in
+`tests/contracts.rs` (`the_menu_opens_where_the_pointer_points`,
+`the_menu_keeps_clear_of_the_safe_area_and_overlaps_on_the_roomier_side`,
+`the_menu_keeps_its_side_until_its_preferred_side_has_room_to_spare`,
+`the_menu_keeps_its_side_across_the_rebuilds_a_keyboard_causes`,
 `the_menu_opens_below_the_row_for_assistive_technology`,
 `arrow_keys_home_and_end_move_between_items`,
 `escape_and_an_outside_tap_close_the_menu_and_restore_focus`,

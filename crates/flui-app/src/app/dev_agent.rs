@@ -30,16 +30,17 @@
 //! and does nothing, and a loop that ends meanwhile has the lender drop the
 //! host when the call returns.
 
+use std::cell::RefCell;
 use std::fmt;
-use std::sync::Arc;
+use std::rc::Rc;
 
 use flui_runtime::dev_agent::{AgentWindowSource, DevAgentHost};
 use flui_view::dev_agent::DevAgentHook;
-use parking_lot::Mutex;
 
-/// One hook installed on a configuration, until a loop takes it.
+/// One hook installed on a configuration, until a loop takes it. Only the owner
+/// thread reaches it: the configuration holds `Rc` state and is not `Send`.
 #[derive(Default)]
-struct Pending(Mutex<Option<Box<dyn DevAgentHook>>>);
+struct Pending(RefCell<Option<Box<dyn DevAgentHook>>>);
 
 /// The development agent hooks installed on an [`AppConfig`](crate::AppConfig),
 /// in the order they were installed, until a loop takes them.
@@ -51,7 +52,7 @@ struct Pending(Mutex<Option<Box<dyn DevAgentHook>>>);
 /// with, the loop takes them all.
 #[derive(Clone)]
 pub(crate) struct DevAgent {
-    hooks: Vec<Arc<Pending>>,
+    hooks: Vec<Rc<Pending>>,
     windows: AgentWindowSource,
 }
 
@@ -63,7 +64,9 @@ impl DevAgent {
             hooks: Vec::new(),
             windows: AgentWindowSource::dev_agent(),
         });
-        agents.hooks.push(Arc::new(Pending(Mutex::new(Some(hook)))));
+        agents
+            .hooks
+            .push(Rc::new(Pending(RefCell::new(Some(hook)))));
         agents
     }
 
@@ -73,7 +76,7 @@ impl DevAgent {
         let hooks: Vec<Box<dyn DevAgentHook>> = self
             .hooks
             .iter()
-            .filter_map(|pending| pending.0.lock().take())
+            .filter_map(|pending| pending.0.borrow_mut().take())
             .collect();
         (!hooks.is_empty()).then(|| DevAgentHost::attach(self.windows, hooks))
     }
@@ -84,7 +87,7 @@ impl fmt::Debug for DevAgent {
         let waiting = self
             .hooks
             .iter()
-            .filter(|pending| pending.0.lock().is_some())
+            .filter(|pending| pending.0.borrow().is_some())
             .count();
         f.debug_struct("DevAgent")
             .field("installed", &self.hooks.len())

@@ -6,9 +6,11 @@
 //! shared state (ADR-0323 §2). [`CrossThreadMutex`] is that lock, and
 //! [`CrossThreadCondvar`] waits on it. Naming them at each such site states
 //! that a second thread reaches the value, which a bare mutex does not.
+//! [`CrossThreadReentrantMutex`] is the same lock for a holder whose own
+//! thread may lock it again.
 //!
-//! Both are `parking_lot`'s, re-wrapped with `#[repr(transparent)]`: the same
-//! size and the same calls, each `#[inline]`. Neither poisons, so a panic
+//! Each is `parking_lot`'s, re-wrapped with `#[repr(transparent)]`: the same
+//! size and the same calls, each `#[inline]`. None poisons, so a panic
 //! contained while the guard was held leaves the value usable by the next
 //! caller (ADR-0408).
 
@@ -151,6 +153,74 @@ impl<T: ?Sized + fmt::Debug> fmt::Debug for MappedCrossThreadMutexGuard<'_, T> {
     }
 }
 
+/// A value two threads share whose holder may lock it again on its own
+/// thread, as when the code it calls under the guard calls back in.
+///
+/// A second thread blocks until the first releases every guard it holds. The
+/// guard gives `&T` only, since two guards of one thread may live at once:
+/// mutation goes through a `Cell` or `RefCell` inside, whose borrow states
+/// what a re-entered call finds.
+///
+/// `T: Send`, as for [`CrossThreadMutex`]:
+///
+/// ```compile_fail
+/// let _ = flui_foundation::sync::CrossThreadReentrantMutex::new(std::rc::Rc::new(0));
+/// ```
+#[repr(transparent)]
+pub struct CrossThreadReentrantMutex<T: ?Sized + Send>(parking_lot::ReentrantMutex<T>);
+
+impl<T: Send> CrossThreadReentrantMutex<T> {
+    /// A lock holding `value`.
+    #[inline]
+    pub const fn new(value: T) -> Self {
+        Self(parking_lot::ReentrantMutex::new(value))
+    }
+}
+
+impl<T: ?Sized + Send> CrossThreadReentrantMutex<T> {
+    /// Blocks until no other thread holds the lock, then holds it until the
+    /// guard drops. The thread that already holds it gets a second guard at
+    /// once.
+    #[inline]
+    pub fn lock(&self) -> CrossThreadReentrantMutexGuard<'_, T> {
+        CrossThreadReentrantMutexGuard(self.0.lock())
+    }
+}
+
+impl<T: ?Sized + Send + fmt::Debug> fmt::Debug for CrossThreadReentrantMutex<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // Read through `try_lock`, so `{:?}` never blocks: a lock another
+        // thread holds prints `<locked>`; the holder's own thread reads it.
+        let mut out = f.debug_struct("CrossThreadReentrantMutex");
+        match self.0.try_lock() {
+            Some(value) => out.field("data", &&*value),
+            None => out.field("data", &format_args!("<locked>")),
+        };
+        out.finish()
+    }
+}
+
+/// A held lock of a [`CrossThreadReentrantMutex`]; the lock is free to other
+/// threads once every guard of its holder has dropped.
+#[repr(transparent)]
+#[must_use = "the lock is released when the guard drops"]
+pub struct CrossThreadReentrantMutexGuard<'a, T: ?Sized>(parking_lot::ReentrantMutexGuard<'a, T>);
+
+impl<T: ?Sized> Deref for CrossThreadReentrantMutexGuard<'_, T> {
+    type Target = T;
+
+    #[inline]
+    fn deref(&self) -> &T {
+        &self.0
+    }
+}
+
+impl<T: ?Sized + fmt::Debug> fmt::Debug for CrossThreadReentrantMutexGuard<'_, T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(&**self, f)
+    }
+}
+
 /// How a timed wait on a [`CrossThreadCondvar`] ended.
 #[expect(
     clippy::exhaustive_enums,
@@ -260,4 +330,12 @@ const _: () = {
             == size_of::<parking_lot::MappedMutexGuard<'static, u64>>()
     );
     assert!(size_of::<CrossThreadCondvar>() == size_of::<parking_lot::Condvar>());
+    assert!(
+        size_of::<CrossThreadReentrantMutex<u64>>()
+            == size_of::<parking_lot::ReentrantMutex<u64>>()
+    );
+    assert!(
+        size_of::<CrossThreadReentrantMutexGuard<'static, u64>>()
+            == size_of::<parking_lot::ReentrantMutexGuard<'static, u64>>()
+    );
 };

@@ -50,7 +50,7 @@ impl crate::host::Text<ViewRef> for IosTextSizing {
             view: NativeOwner::new(window.view.clone(), window.marker),
             responder: NativeOwner::new(responder, window.marker),
             captured: NativeOwner::new(RefCell::new(None), window.marker),
-            authority: parking_lot::Mutex::new(Arc::new(AtomicBool::new(true))),
+            authority: RefCell::new(Arc::new(AtomicBool::new(true))),
             signal: window.signal.clone(),
         })
     }
@@ -67,7 +67,7 @@ struct WindowText {
     /// Cleared when the view's traits change, the window closes or the
     /// platform fences captures; a capture made under it is current while it
     /// holds.
-    authority: parking_lot::Mutex<Arc<AtomicBool>>,
+    authority: RefCell<Arc<AtomicBool>>,
     /// The owner, woken when what was captured no longer holds.
     signal: std::sync::Weak<OwnerSignal>,
 }
@@ -92,7 +92,7 @@ impl crate::text::TextInput for WindowText {
         if let Some(cached) = cached.filter(crate::CapturedTextSizing::is_current) {
             return Ok(crate::TextSizingCaptureState::Ready(cached));
         }
-        let authority = Arc::clone(&self.authority.lock());
+        let authority = Arc::clone(&self.authority.borrow());
         let view = self.view.get(marker);
         let traits =
             objc2::exception::catch(std::panic::AssertUnwindSafe(|| view.traitCollection()))
@@ -118,8 +118,7 @@ impl crate::text::TextInput for WindowText {
     /// The view's traits changed: the last capture stops being current, and
     /// the owner is woken to capture again.
     fn invalidate_sizing(&self) {
-        let retired =
-            std::mem::replace(&mut *self.authority.lock(), Arc::new(AtomicBool::new(true)));
+        let retired = self.authority.replace(Arc::new(AtomicBool::new(true)));
         retired.store(false, Ordering::Release);
         if let Some(marker) = MainThreadMarker::new() {
             let dropped = self.captured.get(marker).borrow_mut().take();
@@ -131,7 +130,7 @@ impl crate::text::TextInput for WindowText {
     }
 
     fn fence_sizing(&self) {
-        self.authority.lock().store(false, Ordering::Release);
+        self.authority.borrow().store(false, Ordering::Release);
     }
 
     /// The window closed: no capture of it stays current, the client lets

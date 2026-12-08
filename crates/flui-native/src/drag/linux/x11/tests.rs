@@ -5,7 +5,7 @@
 //! CI runs the crate's tests under `xvfb-run`, which sets `DISPLAY`; the
 //! live cases skip without it. The model's cases need no server.
 
-use parking_lot::Mutex;
+use flui_foundation::sync::{CrossThreadMutex, CrossThreadMutexGuard};
 use std::cell::Cell;
 use std::num::NonZeroU64;
 use std::rc::Rc;
@@ -41,7 +41,9 @@ use x11rb::{COPY_DEPTH_FROM_PARENT, COPY_FROM_PARENT, CURRENT_TIME, NONE};
 use super::X11Drag;
 use super::model::{self, ActionAtoms, Message, MessageAtoms};
 use super::source::{FINISH_TIMEOUT, MAX_CHUNK};
-use crate::owner::linux::x11::{InputTarget, LoopDrag as _, WindowRef, WindowScale, X11Connection};
+use crate::owner::linux::x11::{
+    InputTarget, LoopDrag as _, PeerWindows, WindowRef, WindowScale, X11Connection,
+};
 use crate::owner::window_delivery::WindowDelivery;
 
 // ============================================================================
@@ -390,11 +392,11 @@ const QUIET: Duration = Duration::from_secs(1);
 /// process per case, the `xdnd-selection` test group does. The connection
 /// it holds keeps the server from resetting between cases, as Xvfb does
 /// once its last client leaves.
-static SERVER: Mutex<Option<RustConnection>> = Mutex::new(None);
+static SERVER: CrossThreadMutex<Option<RustConnection>> = CrossThreadMutex::new(None);
 
 /// The server for this case alone; a case that finds no server opens no
 /// window and skips.
-fn server() -> parking_lot::MutexGuard<'static, Option<RustConnection>> {
+fn server() -> CrossThreadMutexGuard<'static, Option<RustConnection>> {
     let mut server = SERVER.lock();
     let present = std::env::var_os("DISPLAY").is_some_and(|display| !display.is_empty());
     if present && server.is_none() {
@@ -434,6 +436,9 @@ fn assert_no_window_manager(connection: &RustConnection) {
 /// The transfer and one window of its connection a source drags over.
 struct Target {
     connection: Arc<X11Connection>,
+    /// The table of peers' windows the transfer hears them through, as the
+    /// loop shares it.
+    peers: Rc<PeerWindows>,
     drag: Rc<X11Drag>,
     xid: xproto::Window,
     handler: Rc<RecordingWindowHandler>,
@@ -457,7 +462,8 @@ impl Target {
         let wake = Box::new(move || {
             rung.fetch_add(1, Ordering::SeqCst);
         });
-        let drag = X11Drag::try_new(&connection, wake).expect("the transfer is made");
+        let peers = PeerWindows::new(Arc::clone(&connection));
+        let drag = X11Drag::try_new(&peers, wake).expect("the transfer is made");
         let xcb = connection.xcb();
         let xid = xcb.generate_id().expect("an X id");
         xcb.create_window(
@@ -492,6 +498,7 @@ impl Target {
         xcb.flush().expect("the requests are sent");
         Some(Self {
             connection,
+            peers,
             drag,
             xid,
             handler,
@@ -510,7 +517,7 @@ impl Target {
             .expect("the connection holds")
         {
             if let Event::DestroyNotify(destroyed) = &event {
-                self.connection.peer_destroyed(destroyed.window);
+                self.peers.peer_destroyed(destroyed.window);
                 self.drag.window_destroyed(destroyed.window);
             }
             self.drag.event(&event);

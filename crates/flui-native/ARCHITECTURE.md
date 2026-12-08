@@ -69,7 +69,7 @@ trait depends on `flui-platform` instead.
   the `WindowId` of every window it opens from a `flui_platform::WindowIdMint`
   in its own state (the Win32 `WindowSet`, the AppKit `MacOSWindows`, the X11
   `X11Windows`, the Wayland loop's table, the UIKit scene state,
-  the Android loop's `ActivityWindowIds`, the Web loop's state), never from an
+  the Android loop's `ActivityWindowIds`, `WebLoop::window_ids`), never from an
   HWND, an `NSWindow` address or an X id, which the OS reuses. The headless
   host's mint is one for the process (`HEADLESS_WINDOW_IDS`), since a test
   builds several headless platforms whose windows meet in one application
@@ -4126,8 +4126,12 @@ thread never drops it there. Each host clears the slot on the owner as it
 quits. Win32 keeps it in its owner control context, which `WM_NCDESTROY`
 frees on the thread the loop never leaves; AppKit
 keeps it main-thread-bound in its loop control, made on main the first time
-the owner needs it. Test, headless only:
-`an_owner_turn_callback_keeps_owner_local_state_until_the_quit`.
+the owner needs it. `on_wake` returns nothing: every host has owner turns,
+and a callback offered once the signal has fenced admission (a quit) or the
+loop has dropped its slot is dropped on the owner, contained, and never runs,
+since no turn would come. Tests, headless only:
+`an_owner_turn_callback_keeps_owner_local_state_until_the_quit` and
+`an_owner_turn_callback_offered_after_the_quit_is_dropped_unrun`.
 **Unasserted:** no test pins the Win32 and AppKit paths.
 
 A posted turn is acknowledged when it begins (`OwnerSignal::begin_turn`), not
@@ -4737,8 +4741,9 @@ client wrote, so one that is the root or the connection's own names no window
 manager (`X11Connection::is_peers`, the rule an `INCR` requestor follows too;
 `a_check_window_that_is_no_window_managers_is_refused`). The events a client
 selects on a window are one mask, which each selection replaces: on a peer's
-window the connection selects the union of what each feature asked
-(`X11Connection::hear_peer`, `forget_peer`), so the window manager's watch and
+window the platform selects the union of what each feature asked, kept in one
+owner-local table the windows, the drag and the loop share
+(`PeerWindows::hear_peer`, `forget_peer`), so the window manager's watch and
 a transfer whose requestor is the same window keep each other's events
 (`features_that_hear_one_peer_window_keep_each_others_events`). A command is
 checked against what the window honours now, read first if the window is
@@ -6207,7 +6212,7 @@ keyboard composed, committed, passed Escape on while composing and sent its acti
 
 ### The platform names the data roots; the Web keeps values in IndexedDB
 
-`Platform::data_store` answers where an application keeps its data, so the host
+`OwnerPlatform::data_store` answers where an application keeps its data, so the host
 asks the running backend instead of guessing from the target. The default is
 `storage::data_dirs` (the `dirs` crate), in the process's container when it
 runs in one (`storage::container`, over `flui_platform::sandbox`'s detection
@@ -6615,7 +6620,7 @@ message-only window could not be: `WM_QUERYENDSESSION` and `WM_ENDSESSION`, `WM_
 (`lifecycle::windows::host_events`; rules in `lifecycle::windows::messages` and
 `lifecycle::windows::memory_watch`). A session-end query the host answers with a block is refused and
 registered as a shutdown reason on the first visible window of the thread (the receiver otherwise);
-`Platform::release_session_end` withdraws it. The host's answer carries no reason text, so the system is given
+`OwnerPlatform::release_session_end` withdraws it. The host's answer carries no reason text, so the system is given
 a fixed neutral one. A critical session end is never blocked, and a panicking hook answers
 `Proceed`. The low-memory event is a level, not an edge: the watch reports once, stays deaf for
 `HOLD_INTERVAL`, and only then waits again. `WTSRegisterSessionNotification` asks for this session only.

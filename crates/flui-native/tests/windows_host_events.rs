@@ -65,7 +65,7 @@ fn hosted(
                 drop(host);
                 quit.request_quit().expect("the loop takes a quit");
             }
-        }))?;
+        }));
         let host = Hosted {
             owner,
             receiver: receiver_of_this_thread(),
