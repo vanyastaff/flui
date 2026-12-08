@@ -356,7 +356,7 @@ impl UiRuntime {
             presentation
                 .renderer()
                 .root_pipeline_owner()
-                .with(flui_rendering::PipelineOwner::device_pixel_ratio)
+                .device_pixel_ratio()
                 .get()
         })
     }
@@ -373,6 +373,19 @@ impl UiRuntime {
         self.presentations
             .get(id)
             .and_then(|presentation| presentation.scene.totals().ok())
+    }
+
+    /// The most recently recorded [`FrameSnapshot`](flui_scheduler::FrameSnapshot)
+    /// of `id`'s frame clock, without allocating. `None` if `id` is not
+    /// resident or has not recorded a frame yet.
+    #[must_use]
+    pub fn latest_frame_snapshot(
+        &self,
+        id: PresentationId,
+    ) -> Option<flui_scheduler::FrameSnapshot> {
+        self.presentations
+            .get(id)
+            .and_then(|presentation| presentation.clock().latest_frame())
     }
 
     /// Whether `id`'s pipeline holds a semantics tree: something (assistive

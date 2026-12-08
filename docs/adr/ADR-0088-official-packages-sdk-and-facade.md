@@ -160,7 +160,8 @@ already reads; no parallel allowlist is added, and an entry that admits nothing 
 - **Stable closure:** whole modules re-exported at the facade's paths
   (`pub use flui_x as x`), with no wrappers or newtypes, so `flui_sdk::m::T` and `flui::m::T` are
   the same type.
-- **Evolving part:** only the named modules `pipeline`, `hooks` and `gpu`. Evolving painting and
+- **Evolving part:** only the named modules `pipeline`, `hooks` and, once its consumer lands,
+  `gpu` (ADR-0089 §5). Evolving painting and
   rendering items go in `pipeline`; there is no Evolving `paint` module, because `painting` is the
   Stable path the facade already uses. A package's exposure to them is
   `grep -E 'flui_sdk::(pipeline|hooks|gpu)::'`.

@@ -283,6 +283,9 @@ struct HostSlot {
     /// a frame that finds another count repaints in full
     /// ([`RasterHost::before_frame`]).
     painters: PainterEpoch,
+    /// Raster counters from the last inline frame settled on this slot, until
+    /// [`SlotFrame::take_raster_counters`] takes them.
+    last_counters: Option<flui_foundation::RasterCounters>,
 }
 
 /// What the owner keeps of a frame a raster thread holds, to settle it.

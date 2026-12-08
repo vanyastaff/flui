@@ -160,9 +160,9 @@ conversation:
   ([Accepted ADR sections not built yet](docs/gaps.md#accepted-adr-sections-not-built-yet)).
   While ADR-0304, ADR-0305 or ADR-0306 has a bullet there, a change to `flui-layer`,
   `flui-rendering`, `flui-painting` or `flui-engine` builds a task of
-  `docs/plans/specs/render-scaling/` or fixes a
-  defect, and it writes a new ADR for that pipeline only when the step it builds cannot be built
-  without one.
+  `docs/plans/specs/render-scaling/`, closes an item of `docs/gaps.md`, fixes a defect, or
+  carries an ADR (writing a new one or superseding an outdated one and rewriting the documents
+  that taught it in the same change).
 - **A replacement finishes in its own change.** A PR that brings a form to replace another (a
   primitive, an API, a rule, an ADR decision) moves every user of the old form and deletes it, or
   marks it `#[deprecated(note = "use …")]` and adds a `docs/gaps.md` entry for what is left.
@@ -194,13 +194,14 @@ conversation:
   the rest.
 - Commits are `area: what changed`. On a pull request `ci.yml` runs one fixed gate, `clippy` and
   `test` on Linux (ADR-0375): main checks wasm32, type-checks the Windows, macOS, iOS and Android
-  backends and runs the nested, compile-fail and feature-gated suites, the sizes, perf and miri,
+  backends and runs the nested, compile-fail and feature-gated suites, the sizes and miri,
   and Windows, macOS, the iOS Simulator and an Android emulator run nightly on main
   (`nightly-platforms.yml`). So a change to a native backend, a shader or a trybuild case is run
   locally before the PR, and a change that can move a size (the changes
   [testing](docs/testing.md) lists beside the `size` job) or that changes the steps of a job only
   main runs ("Before each push" item 14) is run on its branch with
-  `gh workflow run CI --ref <branch>`. A red
+  `gh workflow run CI --ref <branch>`. The perf scenarios run in `perf.yml` on request only, and a change
+  that moves a perf count runs `gh workflow run Perf --ref <branch>`. A red
   `main` is fixed forward within the hour or reverted.
 - No process markers (`Cycle N`, `PR #NNN review`, `Phase B`, slice labels) in code or docs.
   Archival roots are exempt (`docs/plans`). That root holds the live specs, and their task IDs

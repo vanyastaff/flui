@@ -253,7 +253,7 @@ pub(super) struct EditableTextStore {
     /// Asks the window's pointer targets whether they would take a press
     /// ([`Self::press_target_at`]); set by the field's render view, `None`
     /// before it is mounted or in a window without an interaction lane.
-    press_probe: Rc<Cell<Option<PressProbe>>>,
+    press_probe: Rc<RefCell<Option<PressProbe>>>,
     obscure: Rc<Cell<bool>>,
     text_input: Rc<Cell<TextInputOptions>>,
     obscuring_character: Rc<Cell<char>>,
@@ -299,7 +299,7 @@ pub(super) struct FieldParts {
     pub(super) handle: Option<TextInputHandle>,
     pub(super) pipeline: Option<PipelineCell>,
     pub(super) inner_anchor: SubtreeAnchor,
-    pub(super) press_probe: Rc<Cell<Option<PressProbe>>>,
+    pub(super) press_probe: Rc<RefCell<Option<PressProbe>>>,
     pub(super) obscure: Rc<Cell<bool>>,
     pub(super) text_input: Rc<Cell<TextInputOptions>>,
     pub(super) obscuring_character: Rc<Cell<char>>,
@@ -1155,7 +1155,7 @@ impl EditableTextStore {
             if on_field {
                 return Ok(PressTarget::Field);
             }
-            let Some(probe) = self.press_probe.get() else {
+            let Some(probe) = self.press_probe.borrow().clone() else {
                 return Ok(PressTarget::Nothing);
             };
             let global = Offset::new(point.x, point.y);

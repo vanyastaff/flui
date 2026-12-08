@@ -20,18 +20,19 @@
 //!
 //! A file holds the lines of two runs, which build the scenarios two ways
 //! (ADR-0396 §3). A run without `FLUI_PERF_INSTRUCTIONS` owns the work and
-//! heap counters, at the opt-level [`BLESS_COMMAND`] builds with, and CI's
-//! `test` job checks them on every pull request. A run with
+//! heap counters, at the opt-level [`BLESS_COMMAND`] builds with, and
+//! `perf.yml`'s `perf-counts` job checks them. A run with
 //! `FLUI_PERF_INSTRUCTIONS=callgrind` owns the `instructions` line of each
-//! window, built in release, and CI's `perf-gates` job checks it on `main`
-//! and blesses it. Each run compares only its own lines and writes the other
-//! run's back as the file has them, so neither undoes the other and no line
+//! window, built in release, and `perf.yml`'s `perf-gates` job checks it and
+//! blesses it. Both jobs run on request only. Each run compares only its own
+//! lines and writes the other run's back as the file has them, so neither
+//! undoes the other and no line
 //! is compared across the two builds.
 //!
 //! When `FLUI_PERF_OUT` names a directory, a `check` or `bless` run first
 //! writes each scenario's file there as `<scenario>.toml`, as a bless of this
-//! run would write it. CI's `test` job compares that directory with the
-//! baselines afterwards, so a scenario that held nothing (it stopped running,
+//! run would write it. `perf.yml`'s `perf-counts` job compares that directory
+//! with the baselines afterwards, so a scenario that held nothing (it stopped running,
 //! or no longer reaches the hold) fails there, and a cost that fell, which
 //! passes, shows in the job's log.
 //!
@@ -135,9 +136,9 @@ impl Kind {
 }
 
 /// The command that rewrites the work and heap counters of every baseline
-/// file of the workspace: each perf target, with the features of CI's `test`
-/// job, which checks them. The `instructions` lines are blessed by CI's
-/// `perf-gates` job alone, since callgrind's counts follow the host's
+/// file of the workspace: each perf target, with the features of `perf.yml`'s
+/// `perf-counts` job, which checks them. The `instructions` lines are blessed
+/// by its `perf-gates` job alone, since callgrind's counts follow the host's
 /// valgrind and processor.
 pub const BLESS_COMMAND: &str = "FLUI_PERF_BASELINE=bless CARGO_PROFILE_DEV_OPT_LEVEL=0 cargo nextest run --locked --no-fail-fast --workspace --exclude flui-native --features flui/material,flui/cupertino,flui/native,flui/serde --test perf";
 

@@ -35,6 +35,7 @@ use crate::{
     error::{Error, Result},
     executor::PresentOutcome,
     executor::{DeviceRequestId, DeviceWaker, RasterBackend, SlotConfig, SlotId, SlotTarget},
+    frame::painter_reports::{PainterReports, WindowFrame, WindowReport},
     layers::dispatcher::LayerDispatcher,
     painter::FramePainter,
     pipelines::PipelineDevice,
@@ -246,6 +247,10 @@ pub struct GpuContext {
     /// How many of the next offscreen frames panic after their recording.
     #[cfg(test)]
     panics_ahead: u32,
+    /// When set, the next offscreen frame fails after its recording, before
+    /// its submission, as a refused submission does.
+    #[cfg(test)]
+    fail_next_frame: bool,
     /// When set, the next frame's painter setup panics, as a tracing
     /// subscriber can.
     #[cfg(test)]
@@ -256,8 +261,14 @@ pub struct GpuContext {
     /// When set, the next torn painter's drop panics.
     #[cfg(test)]
     panic_in_next_cleanup: bool,
-    /// Unread frame tallies keyed by the slot that rendered them.
+    /// Unread frame reports keyed by the slot that rendered them.
     unread_counters: FxHashMap<SlotId, crate::frame::protocol::RasterCounters>,
+    /// The painter's work on this device and what the committed reports of
+    /// every slot counted of it: one record, so a frame of any slot reports
+    /// the work since the previous one.
+    painter_reports: PainterReports,
+    /// Whether per-pass `RenderGraph` timestamp profiling is armed.
+    pass_profiling: bool,
     /// How many of the next device rebuilds fail.
     #[cfg(test)]
     rebuilds_failing: u32,
@@ -421,8 +432,12 @@ impl GpuContext {
             #[cfg(test)]
             panics_ahead: 0,
             #[cfg(test)]
+            fail_next_frame: false,
+            #[cfg(test)]
             panic_in_next_cleanup: false,
             unread_counters: FxHashMap::default(),
+            painter_reports: PainterReports::default(),
+            pass_profiling: false,
             #[cfg(test)]
             panic_in_next_setup: false,
             #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -612,6 +627,9 @@ impl GpuContext {
         // the times they had not read back.
         self.gpu_timers.clear();
         self.unread_counters.clear();
+        // The lost device's painter work goes with its painter: the new
+        // device's first report counts none of it.
+        self.painter_reports = PainterReports::default();
         for kept in self.textures.values_mut() {
             kept.leave_device();
         }
@@ -716,6 +734,7 @@ impl GpuContext {
                 texture: Some(texture),
                 format,
                 size,
+                shown: true,
             }),
         )?;
         self.warm_pipelines(format);
@@ -734,13 +753,14 @@ impl GpuContext {
         surface: PendingSurface,
         config: SlotConfig,
     ) -> Result<()> {
-        let window = WindowSlot::attach(
+        let mut window = WindowSlot::attach(
             &self.gpu(),
             surface,
             config.surface_color,
             config.display_color,
             config.frame_latency,
         )?;
+        window.set_shown(config.visibility.is_shown());
         let format = window.expected_format(&self.gpu());
         self.insert(slot, ContextSlot::Window(Box::new(window)))?;
         if let Some(format) = format {
@@ -867,7 +887,39 @@ impl GpuContext {
         {
             painter.drop_recordings_of(dead);
         }
-        self.slots.remove(slot).is_some()
+        let removed = self.slots.remove(slot).is_some();
+        if removed {
+            self.reclaim_if_all_windows_hidden();
+        }
+        removed
+    }
+
+    fn reclaim_if_all_windows_hidden(&mut self) {
+        let mut has_slot = false;
+        let any_shown = self.slots.iter().any(|(_, entry)| {
+            has_slot = true;
+            entry.is_shown()
+        });
+        if has_slot
+            && !any_shown
+            && let Some(painter) = self.painter.as_mut()
+        {
+            painter.reclaim_transient_pools();
+        }
+    }
+
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) fn transient_scratch_bytes(&self) -> Option<(usize, usize)> {
+        self.painter
+            .as_ref()
+            .map(FramePainter::transient_scratch_bytes)
+    }
+
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) fn glyph_atlas_occupancy_permille(&self) -> Option<u16> {
+        self.painter
+            .as_ref()
+            .map(|p| p.atlas_occupancies_permille().0)
     }
 
     /// Notes that `slot` draws `scene` with `painter`, which drops the
@@ -1029,9 +1081,10 @@ impl GpuContext {
         self.note_lineage(slot, scene, &mut painter);
         let own_textures = self.lend_textures(slot, &mut painter);
         #[cfg(test)]
-        let panics = self.injected_panic();
+        let fault = self.injected_fault();
         let domain = &self.domain;
         let timers = &mut self.gpu_timers;
+        let painter_reports = &mut self.painter_reports;
         let mut caught = FirstPanic::new();
         let drawn = caught.contain(|| {
             let mut timer =
@@ -1040,7 +1093,7 @@ impl GpuContext {
             painter.resize(size.0, size.1);
             let drawn = (|| {
                 domain.poll()?;
-                let counters = {
+                let mut counters = {
                     let mut backend = LayerDispatcher::new(&mut painter);
                     crate::layers::walk::record_scene(scene, None, reads, &mut backend)?
                 };
@@ -1065,27 +1118,20 @@ impl GpuContext {
                     timer.end(encoder.untallied(), timed);
                 }
                 #[cfg(test)]
-                assert!(
-                    !panics,
-                    "injected panic between a slot's encoding and its submission"
-                );
+                match fault {
+                    Some(InjectedFault::Panic) => {
+                        panic!("injected panic between a slot's encoding and its submission")
+                    }
+                    Some(InjectedFault::Error) => return Err(Error::Timeout),
+                    None => {}
+                }
                 let gpu = encoder.work();
                 painter.submit_encoder(encoder)?;
                 if let (Some((timer, _)), Some(timed)) = (timer.as_mut(), timed) {
                     timer.submitted(timed);
                 }
-                let (evictions, bytes) = painter.take_recording_cache_counts();
-                let (glyph_occ, tex_occ) = painter.atlas_occupancies_permille();
-                let pipeline_builds = painter.take_pipeline_builds();
-                Ok::<_, Error>(crate::frame::protocol::RasterCounters {
-                    recording_cache_evictions: evictions,
-                    recording_cache_bytes: bytes,
-                    pipeline_builds,
-                    glyph_atlas_occupancy_permille: glyph_occ,
-                    texture_atlas_occupancy_permille: tex_occ,
-                    gpu,
-                    ..counters
-                })
+                counters.gpu = gpu;
+                Ok::<_, Error>(counters)
             })();
             // Earlier frames the GPU has finished are read back once this
             // one is submitted, whose poll ran their readbacks' callbacks.
@@ -1096,7 +1142,10 @@ impl GpuContext {
             // does, with its encoder discarded, as the window path's frame
             // protocol closes its own: the painter is whole for the next one.
             painter.finish_frame();
-            drawn
+            // A frame that commits reports the painter's work since the
+            // previous report, its close included; one that fails reports
+            // nothing, and its work is in the next report of any slot.
+            drawn.map(|counters| painter_reports.report(&mut painter, counters))
         });
         self.take_back_textures(slot, &mut painter, own_textures);
         drop(submission_scope);
@@ -1199,6 +1248,7 @@ impl GpuContext {
             domain,
             slots,
             gpu_timers,
+            painter_reports,
             ..
         } = self;
         let Some(ContextSlot::Window(window)) = slots.get_mut(slot) else {
@@ -1208,7 +1258,7 @@ impl GpuContext {
         let rendered = caught.contain(|| {
             painter.resize(size.0, size.1);
             let gpu = slot_device(adapter, domain);
-            match draw {
+            let (drawn, rendered) = match draw {
                 WindowDraw::Frame { damage, frame } => {
                     let mut timer = frame_timer(gpu_timers, slot, domain);
                     let rendered = window.render(
@@ -1224,12 +1274,19 @@ impl GpuContext {
                     if let Some(timer) = timer {
                         timer.collect();
                     }
-                    rendered.map(|outcome| (outcome, Some(window.counters())))
+                    (WindowFrame::Managed, rendered)
                 }
-                WindowDraw::Immediate { font_reset } => window
-                    .render_immediate(&gpu, &mut painter, &mut blit, scene, font_reset)
-                    .map(|outcome| (outcome, None)),
-            }
+                WindowDraw::Immediate { font_reset } => (
+                    WindowFrame::Lent,
+                    window.render_immediate(&gpu, &mut painter, &mut blit, scene, font_reset),
+                ),
+            };
+            // What the frame reports is `WindowReport::of`'s to decide; a
+            // frame that failed reports nothing, and its work waits.
+            rendered.map(|outcome| {
+                let decided = WindowReport::of(drawn, outcome, window.counters());
+                (outcome, painter_reports.deliver(&mut painter, decided))
+            })
         });
         self.blit = Some(blit);
         self.take_back_textures(slot, &mut painter, own_textures);
@@ -1263,7 +1320,10 @@ impl GpuContext {
     /// The drop runs under `caught`, which holds the frame's panic: a cached
     /// value's destructor is not ours, and one that panics costs the library
     /// too, while the frame's panic stays the one the slot's record gets.
-    fn keep_pipelines(&mut self, painter: FramePainter, caught: &mut FirstPanic) {
+    fn keep_pipelines(&mut self, mut painter: FramePainter, caught: &mut FirstPanic) {
+        // The recording cache goes with the painter: what it and the library
+        // counted reaches the next report first.
+        let _bytes = self.painter_reports.gather(&mut painter);
         #[cfg(test)]
         let cleanup_panics = std::mem::take(&mut self.panic_in_next_cleanup);
         self.pipelines = caught.contain(|| {
@@ -1293,9 +1353,30 @@ impl GpuContext {
         painter.precompile_fragment_program(program)
     }
 
+    /// Arms or disarms per-pass GPU [`PassTiming`](crate::device::PassTiming) capture
+    /// on this context's painter and every painter it builds later. Only
+    /// [`HeadlessRenderer::set_pass_profiling`](crate::HeadlessRenderer::set_pass_profiling)
+    /// arms it.
+    ///
+    /// When disabled (the default), `RenderGraph` passes write no timestamps and
+    /// submit no `map_async` readback buffers.
+    pub(crate) fn set_pass_profiling(&mut self, enabled: bool) {
+        self.pass_profiling = enabled;
+        if let Some(painter) = self.painter.as_mut() {
+            painter.set_pass_profiling(enabled);
+        }
+    }
+
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) fn pass_profiler_map_async_calls(&self) -> u64 {
+        self.painter
+            .as_ref()
+            .map_or(0, FramePainter::pass_profiler_map_async_calls)
+    }
+
     /// Drains the latest resolved per-pass GPU [`PassTiming`](crate::device::PassTiming)
     /// records from `RenderGraph` execution.
-    pub fn take_pass_timings(&mut self) -> Vec<crate::device::PassTiming> {
+    pub(crate) fn take_pass_timings(&mut self) -> Vec<crate::device::PassTiming> {
         let _ = self.domain.poll();
         let Some(painter) = self.painter.as_mut() else {
             return Vec::new();
@@ -1385,6 +1466,13 @@ impl GpuContext {
         self.panics_ahead = frames;
     }
 
+    /// Make the next offscreen frame fail after its recording, before its
+    /// submission.
+    #[cfg(test)]
+    pub(crate) fn fail_next_frame(&mut self) {
+        self.fail_next_frame = true;
+    }
+
     /// Make the next frame's painter setup panic, after its texture
     /// uploads, as a tracing subscriber can.
     #[cfg(test)]
@@ -1451,12 +1539,15 @@ impl GpuContext {
             .map(|painter| painter.recording_cache_work().0)
     }
 
-    /// Whether this frame panics, counting it off.
+    /// The fault this offscreen frame meets after its recording, counting it
+    /// off.
     #[cfg(test)]
-    fn injected_panic(&mut self) -> bool {
-        let panics = self.panics_ahead > 0;
-        self.panics_ahead = self.panics_ahead.saturating_sub(1);
-        panics
+    fn injected_fault(&mut self) -> Option<InjectedFault> {
+        if self.panics_ahead > 0 {
+            self.panics_ahead -= 1;
+            return Some(InjectedFault::Panic);
+        }
+        std::mem::take(&mut self.fail_next_frame).then_some(InjectedFault::Error)
     }
 
     /// Start building `format`'s pipeline library on a worker, when no frame
@@ -1582,6 +1673,7 @@ impl GpuContext {
         );
         #[cfg(test)]
         let sets_before = painter.pipeline_sets_built();
+        painter.set_pass_profiling(self.pass_profiling);
         painter.retarget(format);
         #[cfg(test)]
         {
@@ -1727,7 +1819,11 @@ impl RasterBackend for GpuContext {
         match target {
             SlotTarget::Window(surface) => self.attach_window(slot, surface, config),
             SlotTarget::Offscreen { size, format } => {
-                self.attach_offscreen(slot, device_extent(size)?, format)
+                self.attach_offscreen(slot, device_extent(size)?, format)?;
+                if let Some(entry) = self.slots.get_mut(slot) {
+                    entry.set_shown(config.visibility.is_shown());
+                }
+                Ok(())
             }
         }
     }
@@ -1765,10 +1861,14 @@ impl RasterBackend for GpuContext {
     }
 
     fn set_visibility(&mut self, slot: SlotId, visibility: crate::executor::SlotVisibility) {
-        if !visibility.is_shown()
-            && let Some((window, _)) = self.window_slot(slot)
-        {
-            window.release_retained_targets();
+        let shown = visibility.is_shown();
+        if let Some(entry) = self.slots.get_mut(slot) {
+            entry.set_shown(shown);
+        } else {
+            return;
+        }
+        if !shown {
+            self.reclaim_if_all_windows_hidden();
         }
     }
 
@@ -1885,6 +1985,16 @@ enum WindowDraw {
     Immediate {
         font_reset: crate::executor::FontReset,
     },
+}
+
+/// A fault a test injects into an offscreen frame after its recording.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug)]
+enum InjectedFault {
+    /// The frame panics.
+    Panic,
+    /// The frame fails, as a refused submission does.
+    Error,
 }
 
 /// `size` as a texture extent; a side of zero or less is refused.

@@ -20,7 +20,10 @@ use flui_rendering::RenderUpdateImpact;
 use flui_rendering::constraints::BoxConstraints;
 use flui_rendering::context::SliverLayoutContext;
 use flui_rendering::parent_data::SliverMultiBoxAdaptorParentData;
+use flui_rendering::virtualization::Virtualizer;
 
+use super::item_extent::{ExtentAnswers, ItemExtentDimensions, asked_extent};
+use super::virtualized_band::stored_extent;
 use crate::shown::PartsBuilder;
 
 /// Where one pinned child goes: the constraints it is laid out under, its
@@ -85,5 +88,65 @@ impl PinnedChildren {
             pass.announce(slot);
         }
         Ok(())
+    }
+}
+
+/// The answers of pinned rows outside the band that the offset index holds none for, by index:
+/// kept beside the index, since a pin moves no offset (ADR-0265 §2), and forgotten with the
+/// index's answers and when the row is no longer pinned outside the band. The varied-extent
+/// list and the tree sliver hold one each.
+#[derive(Debug, Default)]
+pub(super) struct PinnedAnswers(Vec<(usize, f64)>);
+
+impl PinnedAnswers {
+    /// Asks `answers` once for each pinned row in `outside_band` that neither the index nor this
+    /// record holds an answer for, and forgets the answers of rows no longer listed.
+    ///
+    /// # Errors
+    ///
+    /// An answer that is not finite or is negative; the answers asked before it are kept.
+    pub(super) fn ask(
+        &mut self,
+        virtualizer: &Virtualizer,
+        answers: &dyn ExtentAnswers,
+        dimensions: &ItemExtentDimensions,
+        outside_band: impl Iterator<Item = usize>,
+    ) -> flui_rendering::RenderResult<()> {
+        let mut kept = 0;
+        for index in outside_band {
+            if index >= virtualizer.len() || virtualizer.is_measured(index) {
+                continue;
+            }
+            let answer = match self.0.iter().position(|&(held, _)| held == index) {
+                Some(at) => self.0.remove(at).1,
+                None => asked_extent(answers, index, dimensions)?,
+            };
+            self.0.insert(kept, (index, answer));
+            kept += 1;
+        }
+        self.0.truncate(kept);
+        Ok(())
+    }
+
+    /// The answers [`ask`](Self::ask) holds, by index, for a layout to store rather than ask
+    /// again.
+    pub(super) fn held(&self) -> &[(usize, f64)] {
+        &self.0
+    }
+
+    /// The extent a pinned row outside the band is laid out at: its stored answer, the answer
+    /// [`ask`](Self::ask) holds for it, or its estimate past the count.
+    pub(super) fn extent(&self, virtualizer: &Virtualizer, index: usize) -> f64 {
+        if !virtualizer.is_measured(index)
+            && let Some(&(_, answer)) = self.0.iter().find(|&&(held, _)| held == index)
+        {
+            return answer;
+        }
+        stored_extent(virtualizer, index)
+    }
+
+    /// Forgets every answer: the index's answers, or the rows they were asked for, changed.
+    pub(super) fn clear(&mut self) {
+        self.0.clear();
     }
 }

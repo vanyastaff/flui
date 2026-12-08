@@ -50,6 +50,13 @@ pub(super) struct FallbackTextures {
     _textures: [wgpu::Texture; 4],
 }
 
+pub(super) struct MaterialViews {
+    pub(super) base: Option<wgpu::TextureView>,
+    pub(super) is_live_premul: bool,
+    pub(super) metallic_roughness: Option<wgpu::TextureView>,
+    pub(super) normal: Option<wgpu::TextureView>,
+}
+
 /// Persistent 3D mesh buffer cache, lazy fallback PBR textures, lazy shadow-map
 /// target, reusable MSAA / Depth / WBOIT attachments, and warm-frame scratch
 /// vectors owned by [`crate::resources::GpuResources`].
@@ -75,6 +82,9 @@ pub(crate) struct Scene3dResources {
     pub(super) blend_draws: Vec<(f64, NonZeroU64, wgpu::BindGroup)>,
     pub(super) opaque_cards: Vec<(bool, wgpu::BindGroup)>,
     pub(super) wboit_cards: Vec<(bool, wgpu::BindGroup)>,
+    pub(super) live_textures: Vec<Option<crate::resources::texture_pool::PooledTexture>>,
+    pub(super) mat_views: Vec<MaterialViews>,
+    pub(super) rendered_cards: Vec<Option<crate::resources::texture_pool::PooledTexture>>,
 }
 
 impl Scene3dResources {
@@ -119,6 +129,9 @@ impl Scene3dResources {
             blend_draws: Vec::new(),
             opaque_cards: Vec::new(),
             wboit_cards: Vec::new(),
+            live_textures: Vec::new(),
+            mat_views: Vec::new(),
+            rendered_cards: Vec::new(),
         }
     }
 
@@ -168,6 +181,14 @@ impl Scene3dResources {
             self.meshes.clear();
             self.total_mesh_bytes = 0;
             self.fallbacks = None;
+            self.shadow_bgs = Vec::new();
+            self.opaque_draws = Vec::new();
+            self.blend_draws = Vec::new();
+            self.opaque_cards = Vec::new();
+            self.wboit_cards = Vec::new();
+            self.live_textures = Vec::new();
+            self.mat_views = Vec::new();
+            self.rendered_cards = Vec::new();
         }
     }
 

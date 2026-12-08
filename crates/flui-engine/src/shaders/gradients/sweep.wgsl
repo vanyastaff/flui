@@ -105,25 +105,45 @@ fn shadeFragment(in: VertexOutput) -> ShadedFragment {
         in.clip_and_flags.x,
     );
 
-    // Compute angle from center using atan2
+    // Compute canonical angle in [0, 2*PI) clockwise from +X.
+    let two_pi = 6.28318530718;
     let offset = in.local_pos - in.center;
-    let angle = atan2(offset.y, offset.x);
+    let raw_angle = atan2(offset.y, offset.x);
+    var angle = select(raw_angle, raw_angle + two_pi, raw_angle < 0.0);
 
-    // Map angle to [0, 1] based on start/end angle range
+    // Map angle to signed parameter t over [start_angle, end_angle].
+    // CPU packing normalizes start_angle into [0, 2*PI) while preserving
+    // end_angle - start_angle. When the sweep stays within [0, 2*PI], angles
+    // before start_angle yield t < 0 and angles past end_angle yield t > 1
+    // (matching Skia and Impeller). When the sweep crosses the +X seam
+    // (end_angle > 2*PI or end_angle < 0), unwrap across the seam so full
+    // rotated turns and sectors straddling +X remain continuous.
     let start_angle = in.angles.x;
     let end_angle = in.angles.y;
     let angle_range = end_angle - start_angle;
 
     var t: f32;
     if (abs(angle_range) > 0.0001) {
-        // Wrap the position, never the span: reducing a complete turn modulo
-        // 2*PI turns its denominator into zero and paints only the first stop.
-        // A negative span reverses traversal from the same start angle.
-        let direction = select(-1.0, 1.0, angle_range > 0.0);
-        var shifted = (angle - start_angle) * direction;
-        let two_pi = 6.28318530718;
-        shifted = shifted - floor(shifted / two_pi) * two_pi;
-        t = shifted / abs(angle_range);
+        if (end_angle > two_pi) {
+            let cut = select(
+                0.5 * ((end_angle - two_pi) + start_angle),
+                start_angle,
+                angle_range >= two_pi,
+            );
+            if (angle < cut) {
+                angle = angle + two_pi;
+            }
+        } else if (end_angle < 0.0) {
+            let cut = select(
+                0.5 * (start_angle + end_angle + two_pi),
+                start_angle,
+                -angle_range >= two_pi,
+            );
+            if (angle > cut) {
+                angle = angle - two_pi;
+            }
+        }
+        t = (angle - start_angle) / angle_range;
     } else {
         t = 0.0;
     }

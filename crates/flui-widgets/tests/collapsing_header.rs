@@ -7,24 +7,28 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use flui_animation::Vsync;
+use flui_foundation::{ValueListenable, ValueNotifier};
 use flui_interaction::focus::FocusNode;
 use flui_interaction::gesture::RemainderHandoff;
 use flui_interaction::gesture::{
     GestureProfiles, GestureSettings, GestureSettingsSource, GestureValues,
 };
+use flui_objects::StackFit;
 use flui_semantics::SemanticsRole;
 use flui_testing::a11y::{Action, ActionRequest, Role, TreeId};
 use flui_view::environment::VsyncScope;
 use flui_view::{BoxedView, ViewExt};
 use flui_widgets::{
-    CollapsingHeader, Column, Focus, HeaderExtents, HeaderExtentsError, HeaderOrder, NestedScroll,
-    PageSnap, ScrollCause, ScrollController, ScrollEndReason, ScrollView, Scrollbar, Semantics,
-    SingleChildScrollView, SizedBox, ViewportFraction,
+    Alternative, CollapsingHeader, Column, ControlSpec, Focus, GestureAlternatives, HeaderExtents,
+    HeaderExtentsError, HeaderOrder, IndexedStack, NestedScroll, PageSnap, RefreshController,
+    RefreshIndicator, RefreshIntent, ScrollCause, ScrollController, ScrollEndReason, ScrollView,
+    Scrollbar, Semantics, SingleChildScrollView, SizedBox, ValueListenableBuilder,
+    ViewportFraction,
 };
 
 use crate::common::LaidOut;
 use crate::nested_scroll::{
-    DEVICES, Device, Probe, Seen, at, drag, mounted, seq, settle, show, slow,
+    DEVICES, Device, Probe, Seen, at, drag, mounted, remainder_preset, seq, settle, show, slow,
 };
 use flui_protocol::wire::ActionName;
 use flui_testing::scenario::{Tester, find};
@@ -35,6 +39,9 @@ const EXPANDED: f64 = 200.0;
 /// The rows of the body, each this tall.
 const ROWS: usize = 8;
 const ROW: f64 = 100.0;
+/// The pull a refresh indicator above the header refreshes at: short enough that one contact
+/// opens the header and pulls past it.
+const THRESHOLD: f64 = 30.0;
 
 /// What a screen's rows read beside the window: the list's controller, the focus nodes whose
 /// geometry places the body and the rows, and the probe above the header.
@@ -806,6 +813,306 @@ pub(crate) fn collapsing_header_rests_within_half_a_device_pixel() {
                 expanded,
                 "{device:?} at {ratio}: expanded is {expanded}"
             );
+        }
+    }
+}
+
+/// Two bodies under one header, a list each, kept mounted in an `IndexedStack` as the pages of
+/// tabs are: each list reaches the header through its own ancestors (ADR-0209 §7), so a scroll
+/// of the shown list moves neither the other list nor what the header decides by. With the
+/// first list away from its start, a pull on the second at its start expands the header, and a
+/// scroll of the second collapses it again without moving the first.
+pub(crate) fn two_kept_alive_bodies_under_one_header_scroll_apart() {
+    for device in DEVICES {
+        let (first, second, probe) = (
+            ScrollController::new(),
+            ScrollController::new(),
+            Probe::new(),
+        );
+        let shown = Rc::new(Cell::new(0_usize));
+        let rebuild = Rc::new(ValueNotifier::new(0_u32));
+        let body = FocusNode::with_debug_label("body");
+        let tabs = {
+            let (first, second, shown) = (first.clone(), second.clone(), Rc::clone(&shown));
+            ValueListenableBuilder::new(
+                Rc::clone(&rebuild) as Rc<dyn ValueListenable<u32>>,
+                move |_ctx, _, _child| {
+                    let list = |controller: &ScrollController| {
+                        SingleChildScrollView::new()
+                            .controller(controller.clone())
+                            .child(SizedBox::new(300.0, ROWS as f64 * ROW))
+                            .boxed()
+                    };
+                    IndexedStack::new(vec![list(&first), list(&second)])
+                        .index(Some(shown.get()))
+                        .fit(StackFit::Expand)
+                        .boxed()
+                },
+            )
+        };
+        let tabs = Focus::new(tabs)
+            .focus_node(Rc::clone(&body))
+            .can_request_focus(false)
+            .skip_traversal(true);
+        let header = CollapsingHeader::new(extents(), SizedBox::new(300.0, EXPANDED), tabs);
+        let mut t = show(300.0, 300.0, NestedScroll::new(probe.connection(), header));
+        let drag = |t: &mut Tester, from: f64, to: f64| {
+            t.perform(&seq::slow(device, at(150.0, from), at(150.0, to)));
+            t.settle();
+        };
+        let show_tab = |t: &mut Tester, index: usize| {
+            shown.set(index);
+            rebuild.notify();
+            t.pump();
+        };
+
+        drag(&mut t, 290.0, 40.0);
+        assert!(
+            near(body.rect().top(), COLLAPSED),
+            "{device:?}: the drag collapsed the header, at {}",
+            body.rect().top()
+        );
+        let scrolled = first.pixels();
+        assert!(
+            scrolled > 50.0,
+            "{device:?}: and moved the first list, at {scrolled}"
+        );
+        assert_eq!(second.pixels(), 0.0, "{device:?}: the second list stays");
+
+        show_tab(&mut t, 1);
+        assert_eq!(
+            (first.pixels(), second.pixels()),
+            (scrolled, 0.0),
+            "{device:?}: changing tabs moves neither list"
+        );
+        drag(&mut t, 190.0, 290.0);
+        assert!(
+            body.rect().top() > COLLAPSED + 50.0,
+            "{device:?}: the second list at its start hands the pull to the header, though the \
+             first is away from its start: the header at {}",
+            body.rect().top()
+        );
+        assert_eq!(
+            (first.pixels(), second.pixels()),
+            (scrolled, 0.0),
+            "{device:?}: and neither list moves"
+        );
+        drag(&mut t, 290.0, 40.0);
+        assert!(
+            near(body.rect().top(), COLLAPSED) && second.pixels() > 50.0,
+            "{device:?}: a scroll of the second list collapses the header and moves that list, \
+             the header at {} and the list at {}",
+            body.rect().top(),
+            second.pixels()
+        );
+        assert_eq!(first.pixels(), scrolled, "{device:?}: the first list stays");
+
+        let second_at = second.pixels();
+        show_tab(&mut t, 0);
+        drag(&mut t, 190.0, 230.0);
+        assert!(
+            first.pixels() < scrolled - 10.0,
+            "{device:?}: back on the first tab, the first list moves back from where it was \
+             left, at {}",
+            first.pixels()
+        );
+        assert!(
+            near(body.rect().top(), COLLAPSED),
+            "{device:?}: while the header waits for it to reach its start, at {}",
+            body.rect().top()
+        );
+        assert_eq!(
+            second.pixels(),
+            second_at,
+            "{device:?}: the second list stays"
+        );
+
+        let started = probe.started();
+        assert_eq!(
+            started.len(),
+            4,
+            "{device:?}: one sequence for each drag: {:?}",
+            probe.seen()
+        );
+        assert_eq!(
+            probe.ended(),
+            started
+                .iter()
+                .map(|&id| (id, ScrollEndReason::Released))
+                .collect::<Vec<_>>(),
+            "{device:?}: each ends once"
+        );
+    }
+}
+
+/// A snapping header under a pull to refresh. A pull at the list's start reaches the header
+/// first, the nearer participant (ADR-0209 §1: `post_scroll` runs leaf to root), and both
+/// decide at the release (§1, `released`): the header settles on an extent by its snap policy
+/// (§9), and the indicator refreshes past its threshold. The header takes the first delta, so
+/// the contact stays latched to it (§5) and the next contact pulls the indicator; under the
+/// mid-drag hand-off preset (§6) the contact that opens the header goes on to pull it. A pull
+/// that opens the header less than half way settles it back and refreshes nothing.
+pub(crate) fn a_snapping_header_under_a_pull_to_refresh_settles_and_refreshes() {
+    for device in DEVICES {
+        for handoff in [
+            RemainderHandoff::NextSequence,
+            RemainderHandoff::AtEdgeWithinSequence,
+        ] {
+            let mut screen = RefreshScreen::new(remainder_preset(handoff));
+            screen.collapse(device);
+            let pull = screen.pull(device, 40.0);
+            assert_eq!(
+                pull.most, 0.0,
+                "{device:?}/{handoff:?}: a short pull opens the header and pulls nothing"
+            );
+            assert!(
+                near(screen.screen.extent(), COLLAPSED),
+                "{device:?}/{handoff:?}: the header, opened less than half way, settles \
+                 collapsed, at {}",
+                screen.screen.extent()
+            );
+            assert_eq!(
+                screen.refreshes.get(),
+                0,
+                "{device:?}/{handoff:?}: and nothing refreshes"
+            );
+
+            screen.collapse(device);
+            let pull = screen.pull(device, 230.0);
+            assert!(
+                !pull.while_closed,
+                "{device:?}/{handoff:?}: the indicator is pulled only once the header is open"
+            );
+            assert_eq!(
+                screen.screen.extent(),
+                EXPANDED,
+                "{device:?}/{handoff:?}: the header rests open"
+            );
+            match handoff {
+                RemainderHandoff::NextSequence => {
+                    assert_eq!(
+                        (pull.most, screen.refreshes.get()),
+                        (0.0, 0),
+                        "{device:?}: the contact that opened the header pulls nothing"
+                    );
+                    let pull = screen.pull(device, 80.0);
+                    assert!(
+                        pull.most >= THRESHOLD,
+                        "{device:?}: the next contact pulls the indicator past its threshold, \
+                         {}",
+                        pull.most
+                    );
+                }
+                _ => assert!(
+                    pull.most >= THRESHOLD,
+                    "{device:?}/{handoff:?}: what the opened header leaves pulls the \
+                     indicator past its threshold, {}",
+                    pull.most
+                ),
+            }
+            assert_eq!(
+                screen.refreshes.get(),
+                1,
+                "{device:?}/{handoff:?}: the release refreshes once"
+            );
+            assert_eq!(
+                screen.screen.extent(),
+                EXPANDED,
+                "{device:?}/{handoff:?}: and the header stays open"
+            );
+            assert_eq!(
+                screen.screen.list.pixels(),
+                0.0,
+                "{device:?}/{handoff:?}: the list stays at its start"
+            );
+        }
+    }
+}
+
+/// The screen of a snapping header under a refresh indicator that counts its refreshes, each
+/// done when the driver first polls it.
+struct RefreshScreen {
+    screen: Screen,
+    refresh: RefreshController,
+    refreshes: Rc<Cell<u32>>,
+}
+
+/// What a pull did to the indicator: the furthest it was pulled, and whether it was pulled while
+/// the header was not open.
+struct Pull {
+    most: f64,
+    while_closed: bool,
+}
+
+impl RefreshScreen {
+    fn new(presets: GestureProfiles) -> Self {
+        let refresh = RefreshController::new();
+        let refreshes = Rc::new(Cell::new(0_u32));
+        let (tree, parts) = screen_tree(
+            extents(),
+            |header| header.snap_policy(Rc::new(PageSnap::new(ViewportFraction::FULL))),
+            Some(presets),
+            false,
+        );
+        let started = Rc::clone(&refreshes);
+        let indicator = RefreshIndicator::new(
+            GestureAlternatives::try_new(Alternative::VisibleControl(ControlSpec::new(
+                RefreshIntent::command("Refresh inbox"),
+                SizedBox::new(24.0, 24.0),
+            )))
+            .expect("one labelled command"),
+            tree,
+        )
+        .threshold_px(THRESHOLD)
+        .controller(refresh.clone())
+        .on_refresh(move |_ctx| {
+            started.set(started.get() + 1);
+            std::future::ready(())
+        });
+        Self {
+            screen: Screen {
+                t: show(300.0, 300.0, indicator),
+                parts,
+            },
+            refresh,
+            refreshes,
+        }
+    }
+
+    /// Collapse the header over a list at its start.
+    fn collapse(&mut self, device: Device) {
+        self.screen.drag_up(device, 250.0);
+        self.screen.list.jump_to(0.0).expect("no build is running");
+        self.screen.t.pump();
+        assert!(
+            near(self.screen.extent(), COLLAPSED),
+            "{device:?}: premise: collapsed over a list at its start, at {}",
+            self.screen.extent()
+        );
+    }
+
+    /// A drag down by `distance` that ends at the bottom of the window, then everything
+    /// settles.
+    fn pull(&mut self, device: Device, distance: f64) -> Pull {
+        let (most, while_closed) = (Cell::new(0.0_f64), Cell::new(false));
+        let (refresh, parts) = (&self.refresh, &self.screen.parts);
+        seq::slow_stepped(
+            &mut self.screen.t,
+            device,
+            at(150.0, 290.0 - distance),
+            at(150.0, 290.0),
+            || {
+                let pull = refresh.pull_distance_px();
+                most.set(most.get().max(pull));
+                if pull > 0.0 && !near(parts.extent(), EXPANDED) {
+                    while_closed.set(true);
+                }
+            },
+        );
+        self.screen.settle();
+        Pull {
+            most: most.get(),
+            while_closed: while_closed.get(),
         }
     }
 }

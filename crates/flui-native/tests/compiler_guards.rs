@@ -6,6 +6,8 @@ mod trybuild_ui {
         let cases = trybuild::TestCases::new();
         cases.pass("tests/ui_pass/owner_and_shared_authority.rs");
         cases.pass("tests/ui_pass/window_handler_holds_rc.rs");
+        cases.pass("tests/ui_pass/android_sdk_members_resolve.rs");
+        cases.compile_fail("tests/ui/android_sdk_member_is_misspelt.rs");
         cases.compile_fail("tests/ui/host_table_names_every_position.rs");
         cases.compile_fail("tests/ui/platform_and_host_window_are_sealed.rs");
         cases.compile_fail("tests/ui/owner_platform_is_not_send.rs");

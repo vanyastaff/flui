@@ -3,7 +3,7 @@
 
 #[cfg(doc)]
 use super::{EditableText, PlatformSelection};
-use std::{cell::Cell, ops::Range, rc::Rc};
+use std::{cell::RefCell, ops::Range, rc::Rc};
 
 use flui_foundation::TextDirection;
 use flui_interaction::focus::FocusNode;
@@ -51,7 +51,7 @@ pub(super) struct EditableTextRenderView {
     /// Where the field's store finds the probe of the window's pointer
     /// targets: set from the render-object context on every build and
     /// update, so it follows the UI runtime the field is mounted in.
-    pub(super) press_probe: Rc<Cell<Option<PressProbe>>>,
+    pub(super) press_probe: Rc<RefCell<Option<PressProbe>>>,
 }
 
 /// What `build_field_view` mounts the editable under: the inner anchor that
@@ -59,7 +59,7 @@ pub(super) struct EditableTextRenderView {
 /// probe to.
 pub(super) struct FieldMount {
     pub(super) inner_anchor: flui_objects::SubtreeAnchor,
-    pub(super) press_probe: Rc<Cell<Option<PressProbe>>>,
+    pub(super) press_probe: Rc<RefCell<Option<PressProbe>>>,
 }
 
 impl EditableTextRenderView {
@@ -90,7 +90,7 @@ impl RenderView for EditableTextRenderView {
     type RenderObject = RenderEditable;
 
     fn create_render_object(&self, ctx: &flui_view::RenderObjectContext<'_>) -> Self::RenderObject {
-        self.press_probe.set(ctx.press_probe());
+        *self.press_probe.borrow_mut() = ctx.press_probe();
         // The ambient reading direction is the line's base direction, as it
         // is for `Text` without one; a dependency, so a flip relays out.
         self.build_render_object(crate::Directionality::of_render_object(ctx))
@@ -101,7 +101,7 @@ impl RenderView for EditableTextRenderView {
         ctx: &flui_view::RenderObjectContext<'_>,
         render_object: &mut Self::RenderObject,
     ) -> flui_rendering::RenderUpdateImpact {
-        self.press_probe.set(ctx.press_probe());
+        *self.press_probe.borrow_mut() = ctx.press_probe();
         let mut span = TextSpan::new(self.text.clone());
         if let Some(style) = self.text_style.clone() {
             span = span.with_style(style);
