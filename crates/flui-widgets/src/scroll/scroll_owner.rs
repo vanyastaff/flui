@@ -26,7 +26,7 @@ use std::rc::{Rc, Weak};
 use flui_animation::{Animation, AnimationController, AnimationRunFuture, Simulation};
 use flui_animation::{SpringDescription, SpringSimulation};
 use flui_foundation::InputSequenceId;
-use flui_foundation::geometry::{Axis, Point, Vec2};
+use flui_foundation::geometry::{Axis, DevicePixelRatio, Point, Vec2};
 use flui_foundation::panic::FirstPanic;
 use flui_interaction::gesture::GestureSettingsProvider;
 use flui_interaction::gesture::{HoldEnd, RemainderHandoff};
@@ -145,7 +145,7 @@ pub(crate) fn settle_spring(
         metrics.pixels,
         target,
         velocity,
-        metrics.ballistic_tolerance()?,
+        metrics.ballistic_tolerance(),
     )
     .ok()
 }
@@ -193,7 +193,7 @@ struct Release {
     /// The extents the run was built for.
     extents: (f64, f64),
     mode: ReleaseMode,
-    device_pixel_ratio: f64,
+    device_pixel_ratio: DevicePixelRatio,
 }
 
 /// How a release comes to rest.
@@ -237,7 +237,7 @@ impl RunTag {
     /// Whether the run, as the leaf and the participants shared it, reached
     /// `edge` from where the leaf stands: within half a device pixel, the
     /// slop a ballistic run rests within (ADR-0155), however long the list.
-    fn reached(&self, pixels: f64, edge: f64, device_pixel_ratio: f64) -> bool {
+    fn reached(&self, pixels: f64, edge: f64, device_pixel_ratio: DevicePixelRatio) -> bool {
         (pixels + self.deflected.get() - edge).abs() <= rest_slop(device_pixel_ratio)
     }
 }
@@ -269,7 +269,7 @@ enum RunStart {
 struct Residual {
     velocity: f64,
     edge: f64,
-    device_pixel_ratio: f64,
+    device_pixel_ratio: DevicePixelRatio,
 }
 
 /// See the [module](self) documentation.
@@ -444,7 +444,7 @@ impl ScrollOwner {
     }
 
     /// The device pixel ratio of the presentation this owner scrolls in.
-    fn device_pixel_ratio(&self) -> f64 {
+    fn device_pixel_ratio(&self) -> DevicePixelRatio {
         presentation_device_pixel_ratio(self.env.plane.pipeline().as_ref())
     }
 
@@ -1361,7 +1361,7 @@ impl ScrollOwner {
         sequence: &Rc<ScrollSequence>,
         position: usize,
         velocity: f64,
-        device_pixel_ratio: f64,
+        device_pixel_ratio: DevicePixelRatio,
         failure: &mut FirstPanic,
     ) -> RunStart {
         self.start_release(
@@ -1381,7 +1381,7 @@ impl ScrollOwner {
         sequence: &Rc<ScrollSequence>,
         position: usize,
         velocity: f64,
-        device_pixel_ratio: f64,
+        device_pixel_ratio: DevicePixelRatio,
         start: ReleaseStart,
         failure: &mut FirstPanic,
     ) -> RunStart {
@@ -1572,7 +1572,7 @@ impl ScrollOwner {
         sequence: &Rc<ScrollSequence>,
         position: usize,
         physical: Vec2,
-        device_pixel_ratio: f64,
+        device_pixel_ratio: DevicePixelRatio,
         failure: &mut FirstPanic,
     ) -> Acceptance {
         if !self.alive.get() {
@@ -1617,7 +1617,7 @@ impl ScrollOwner {
         id: InputSequenceId,
         device: ScrollDevice,
         physical: Vec2,
-        device_pixel_ratio: f64,
+        device_pixel_ratio: DevicePixelRatio,
     ) -> bool {
         let mut failure = FirstPanic::new();
         let started = self.settle_within(id, device, physical, device_pixel_ratio, &mut failure);
@@ -1644,7 +1644,7 @@ impl ScrollOwner {
         id: InputSequenceId,
         device: ScrollDevice,
         physical: Vec2,
-        device_pixel_ratio: f64,
+        device_pixel_ratio: DevicePixelRatio,
         failure: &mut FirstPanic,
     ) -> bool {
         if !self.alive.get() || self.contact().is_some() {
@@ -2013,7 +2013,7 @@ impl ScrollOwner {
         self: &Rc<Self>,
         target: f64,
         cause: ScrollCause,
-        device_pixel_ratio: f64,
+        device_pixel_ratio: DevicePixelRatio,
     ) -> MoveOutcome {
         if !self.alive.get() || !target.is_finite() {
             return MoveOutcome::Unmoved;
@@ -2035,7 +2035,7 @@ impl ScrollOwner {
         self: &Rc<Self>,
         target: f64,
         cause: ScrollCause,
-        device_pixel_ratio: f64,
+        device_pixel_ratio: DevicePixelRatio,
         failure: &mut FirstPanic,
     ) -> MoveOutcome {
         if cause == ScrollCause::Programmatic {
@@ -2090,7 +2090,7 @@ impl ScrollOwner {
         code: Code,
         auto_repeat: bool,
         target: f64,
-        device_pixel_ratio: f64,
+        device_pixel_ratio: DevicePixelRatio,
     ) -> MoveOutcome {
         if !self.alive.get() || !target.is_finite() || self.refused() {
             return MoveOutcome::Unmoved;
@@ -2176,7 +2176,7 @@ impl ScrollOwner {
     /// [`ArenaLost`](ScrollEndReason::ArenaLost) once this scrollable's own
     /// drag lost too. The scroll activity ends unless the owner drives a
     /// run now: its settle, or motion reentrant code started instead.
-    pub(crate) fn hold_ended(self: &Rc<Self>, end: HoldEnd, device_pixel_ratio: f64) {
+    pub(crate) fn hold_ended(self: &Rc<Self>, end: HoldEnd, device_pixel_ratio: DevicePixelRatio) {
         let mut failure = FirstPanic::new();
         let Some(sequence) = self.contact().filter(|sequence| sequence.is_held()) else {
             self.end_activity_at_rest(&mut failure);
@@ -2229,7 +2229,7 @@ impl ScrollOwner {
         self: &Rc<Self>,
         completed: bool,
         physical: Vec2,
-        device_pixel_ratio: f64,
+        device_pixel_ratio: DevicePixelRatio,
     ) {
         let mut failure = FirstPanic::new();
         let Some(sequence) = self.contact() else {

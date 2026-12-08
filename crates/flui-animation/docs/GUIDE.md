@@ -855,15 +855,17 @@ assert!(SimulationBounds::try_new(1.0, 0.0).is_err());
 ```
 
 A `Tolerance` is a distance and a speed limit in the simulation's units. Scroll physics use
-`Tolerance::for_device_pixel_ratio`, half a device pixel, with a speed limit derived from the
-motion's own time scale.
+`Tolerance::for_device_pixel_ratio`, half a device pixel at the presentation's ratio, which cannot
+fail, with a speed limit derived from the motion's own time scale.
 
 ```rust
 use flui_animation::{SpeedLimit, Tolerance};
+use flui_foundation::geometry::DevicePixelRatio;
 
 # fn main() -> Result<(), flui_animation::SimulationError> {
 let precise = Tolerance::try_new(1e-4, SpeedLimit::AtMost(1e-4))?;
-let screen = Tolerance::for_device_pixel_ratio(2.0)?;
+let two = DevicePixelRatio::try_new(2.0).expect("a ratio in range");
+let screen = Tolerance::for_device_pixel_ratio(two);
 assert_eq!(screen, Tolerance::try_new(0.25, SpeedLimit::Derived)?);
 # let _ = precise;
 # Ok(())
