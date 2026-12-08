@@ -109,8 +109,9 @@ impl PresentationState {
     /// — all before the caller ever attaches/mounts a root widget.
     ///
     /// Builds the presentation's pipeline here, from the UI runtime's text
-    /// context, so no presentation pipeline measures on any other; a
-    /// `device_pixel_ratio` of `None` keeps the pipeline's default of `1.0`.
+    /// context, so no presentation pipeline measures on any other. Its pipeline
+    /// and animation registry take `device_pixel_ratio`, or
+    /// `DevicePixelRatio::ONE` for `None`, once both exist (ADR-0415 §3).
     pub(crate) fn new(
         id: PresentationId,
         device_pixel_ratio: Option<flui_foundation::geometry::DevicePixelRatio>,
@@ -128,9 +129,6 @@ impl PresentationState {
         } = window.into();
         let pipeline = PipelineCell::new(PipelineOwner::new(capabilities.text));
         pipeline.withdraw_layout();
-        if let Some(device_pixel_ratio) = device_pixel_ratio {
-            pipeline.with_mut(|owner| owner.set_device_pixel_ratio(device_pixel_ratio));
-        }
         let gestures = Self::build_gestures(id, &window, capabilities.clock, gesture_profiles);
         gestures
             .set_resampling_enabled(pointer_resampling == PointerResampling::FrameAligned)
@@ -413,6 +411,11 @@ impl PresentationState {
             #[cfg(test)]
             flush_count: Cell::new(0),
         };
+        // The pipeline and the animation registry exist: both take the window's
+        // ratio, or ONE when it reports none.
+        state.set_device_pixel_ratio(
+            device_pixel_ratio.unwrap_or(flui_foundation::geometry::DevicePixelRatio::ONE),
+        );
         state.attach_surface();
         state.clock.set_hidden(!state.window_visible.get());
         // A window opened covered owes its surface from the start; a runtime that installs the
@@ -569,6 +572,8 @@ impl PresentationState {
             #[cfg(test)]
             flush_count: Cell::new(0),
         };
+        // The registry follows the ratio the given pipeline carries.
+        state.set_device_pixel_ratio(state.pipeline.device_pixel_ratio());
         state.attach_surface();
         state.clock.set_hidden(!state.window_visible.get());
         state

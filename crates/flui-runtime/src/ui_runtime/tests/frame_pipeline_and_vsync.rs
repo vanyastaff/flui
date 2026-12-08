@@ -270,3 +270,70 @@ pub(crate) fn an_unmounted_root_asks_for_the_frame_that_empties_its_semantics() 
     assert_eq!(nodes(), 0, "the frame removed what the root built");
     assert!(!ui_runtime.has_pending_work());
 }
+
+/// A presentation's ratio has two readers that must agree (ADR-0415 §3): its
+/// pipeline cell, which paint and the scroll physics read without borrowing
+/// the owner, and its animation registry, which a spring on a length rests
+/// against. Assembly writes both, a metrics change writes both, and a metrics
+/// change whose surface resize panics writes neither.
+pub(crate) fn the_pipeline_and_the_vsync_share_the_presentation_ratio() {
+    use crate::owner::WindowObservation;
+    use flui_foundation::PresentationAddress;
+    use flui_foundation::geometry::{DevicePixelRatio, Size, WindowMetrics};
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+
+    let ratio = |value: f64| DevicePixelRatio::try_new(value).expect("a ratio in range");
+    let shared = |ui_runtime: &UiRuntime, id: PresentationId| {
+        let presentation = ui_runtime.presentations.get(id).expect("installed");
+        let pipeline = presentation
+            .renderer()
+            .root_pipeline_owner()
+            .device_pixel_ratio();
+        let vsync = presentation.vsync().device_pixel_ratio();
+        assert_eq!(pipeline, vsync, "the pipeline and the registry agree");
+        pipeline
+    };
+
+    // Assembly with no ratio reported: both read ONE.
+    let mut ui_runtime = UiRuntime::for_test();
+    let primary = ui_runtime.presentation_id();
+    assert_eq!(shared(&ui_runtime, primary), DevicePixelRatio::ONE);
+
+    // Assembly of a window at 2: both read 2 before any metrics change.
+    let window: Rc<dyn flui_platform::PlatformWindow> = Rc::new(
+        flui_platform::testing::MockWindow::new()
+            .with_id(flui_platform::WindowId::try_from_raw(42).expect("a nonzero window id"))
+            .with_size(400.0, 300.0)
+            .with_scale_factor(ratio(2.0)),
+    );
+    let assembled = ui_runtime.assemble_presentation(window);
+    let second = ui_runtime.install_presentation(assembled);
+    assert_eq!(shared(&ui_runtime, second), ratio(2.0));
+
+    // A metrics change to 3 reaches both.
+    let address = PresentationAddress {
+        ui_runtime_id: ui_runtime.id(),
+        presentation_id: second,
+    };
+    let metrics = |scale: f64| {
+        WindowMetrics::from_logical(Size::new(400.0, 300.0), ratio(scale)).expect("metrics")
+    };
+    ui_runtime.apply_window_observation(address, WindowObservation::Metrics(metrics(3.0)), &|_| {});
+    assert_eq!(shared(&ui_runtime, second), ratio(3.0));
+    assert_eq!(
+        shared(&ui_runtime, primary),
+        DevicePixelRatio::ONE,
+        "only its own"
+    );
+
+    // A surface resize that panics leaves both at the old ratio.
+    let failed = catch_unwind(AssertUnwindSafe(|| {
+        ui_runtime.apply_window_observation(
+            address,
+            WindowObservation::Metrics(metrics(1.5)),
+            &|_| panic!("surface resize failure"),
+        );
+    }));
+    assert!(failed.is_err(), "the resize failure resumes");
+    assert_eq!(shared(&ui_runtime, second), ratio(3.0));
+}

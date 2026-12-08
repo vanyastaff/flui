@@ -356,7 +356,7 @@ impl UiRuntime {
             presentation
                 .renderer()
                 .root_pipeline_owner()
-                .with(flui_rendering::PipelineOwner::device_pixel_ratio)
+                .device_pixel_ratio()
                 .get()
         })
     }

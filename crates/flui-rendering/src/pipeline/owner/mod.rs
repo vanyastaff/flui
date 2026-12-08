@@ -53,6 +53,7 @@ pub use relocation::{
 };
 pub use tree_edit::{ParentDataSlot, RenderChildrenEdit};
 
+use std::cell::Cell;
 use std::rc::Rc;
 
 use flui_foundation::RenderId;
@@ -360,8 +361,10 @@ pub struct PipelineOwner {
     /// Device pixel ratio threaded into every paint pass (text shaping
     /// and hairline snapping are DPR-dependent). Set by the platform
     /// binding on surface creation / DPI change; defaults to 1.0 for
-    /// headless tests.
-    device_pixel_ratio: flui_foundation::geometry::DevicePixelRatio,
+    /// headless tests. Shared with the [`PipelineCell`] that holds this
+    /// owner, which reads it without borrowing the owner (ADR-0415 §3): one
+    /// value, written only through [`Self::set_device_pixel_ratio`].
+    device_pixel_ratio: Rc<Cell<flui_foundation::geometry::DevicePixelRatio>>,
 
     /// Private sender cloned only into node-bound invalidation capabilities.
     dirty_sender: DirtySender,

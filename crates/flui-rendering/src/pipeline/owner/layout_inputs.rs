@@ -205,7 +205,7 @@ impl PipelineOwner {
     ///
     /// [`DevicePixelRatio::ONE`]: flui_foundation::geometry::DevicePixelRatio::ONE
     pub fn device_pixel_ratio(&self) -> flui_foundation::geometry::DevicePixelRatio {
-        self.device_pixel_ratio
+        self.device_pixel_ratio.get()
     }
 
     /// Sets the device pixel ratio for subsequent paint passes.
@@ -217,7 +217,7 @@ impl PipelineOwner {
     ///
     /// [`DevicePixelRatio`]: flui_foundation::geometry::DevicePixelRatio
     pub fn set_device_pixel_ratio(&mut self, ratio: flui_foundation::geometry::DevicePixelRatio) {
-        self.device_pixel_ratio = ratio;
+        self.device_pixel_ratio.set(ratio);
         let dpr = ratio.get();
         // Assistive technology reads bounds in physical pixels: the
         // semantics owner republishes its root under the new scale, and

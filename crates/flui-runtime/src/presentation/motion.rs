@@ -24,6 +24,20 @@ impl PresentationState {
         &self.vsync_driver
     }
 
+    /// Store this presentation's device pixel ratio where its readers find it
+    /// (ADR-0415 §3): in its pipeline cell, which paint and the scroll physics
+    /// read, and in its [`VsyncDriver`], whose registry a spring on a length
+    /// rests against. The one writer of both, so they never disagree.
+    pub(crate) fn set_device_pixel_ratio(
+        &self,
+        ratio: flui_foundation::geometry::DevicePixelRatio,
+    ) {
+        self.renderer()
+            .root_pipeline_owner()
+            .with_mut(|owner| owner.set_device_pixel_ratio(ratio));
+        self.vsync_driver.set_device_pixel_ratio(ratio);
+    }
+
     /// This frame's animation tick for the UI runtime's raw frame time `raw`
     /// (measured from the UI runtime's start): monotonic and finite, so a stale
     /// or repeated `raw` repeats the previous tick.

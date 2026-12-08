@@ -552,10 +552,14 @@ impl UiRuntime {
         self.presentations.primary().haptics().handle()
     }
 
-    /// The native resize batch updates render scale before publishing size,
-    /// scale and appearance together. Keep this partial operation internal so
-    /// external hosts cannot leave the inherited ratio behind the renderer.
-    pub(crate) fn set_pipeline_device_pixel_ratio_for(
+    /// Store presentation `id`'s device pixel ratio in its pipeline cell and
+    /// its animation registry together (ADR-0415 §3), and re-project its input
+    /// regions. The native resize batch calls it in the step that resizes the
+    /// surface, before publishing size, scale and appearance together, so a
+    /// resize that panics leaves both at the old ratio. `false` when no such
+    /// presentation is hosted. Internal so external hosts cannot leave the
+    /// inherited ratio behind the renderer.
+    pub(crate) fn set_presentation_device_pixel_ratio(
         &self,
         id: PresentationId,
         device_pixel_ratio: flui_foundation::geometry::DevicePixelRatio,
@@ -563,10 +567,7 @@ impl UiRuntime {
         let Some(presentation) = self.presentations.get(id) else {
             return false;
         };
-        presentation
-            .renderer()
-            .root_pipeline_owner()
-            .with_mut(|owner| owner.set_device_pixel_ratio(device_pixel_ratio));
+        presentation.set_device_pixel_ratio(device_pixel_ratio);
         // The logical regions are unchanged, but their device pixels are not; a scale
         // change need not composite a frame, so the backend re-projects them now
         // (ADR-0217 §5).

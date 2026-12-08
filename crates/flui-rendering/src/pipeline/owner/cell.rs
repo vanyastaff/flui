@@ -15,6 +15,7 @@ use std::{
 };
 
 use flui_foundation::RenderId;
+use flui_foundation::geometry::DevicePixelRatio;
 use flui_foundation::inspect::{SnapshotError, SnapshotNode, SnapshotQuery};
 
 use flui_layer::LayerLink;
@@ -67,17 +68,23 @@ struct PipelineSlot {
     leader_watches: Rc<LeaderWatches>,
     /// Whether [`PipelineCell::inspect_render`] is walking the tree.
     inspecting: Cell<bool>,
+    /// The owner's device pixel ratio, the one value both read: the cell
+    /// answers it without borrowing the owner, so a reader during a frame
+    /// sees the presentation's ratio (ADR-0415 §3).
+    device_pixel_ratio: Rc<Cell<DevicePixelRatio>>,
 }
 
 impl PipelineCell {
     /// Wraps a fresh, idle [`PipelineOwner`] in an owner-local cell.
     pub fn new(owner: PipelineOwner) -> Self {
         let leader_watches = Rc::clone(&owner.leader_watches);
+        let device_pixel_ratio = Rc::clone(&owner.device_pixel_ratio);
         Self(Rc::new(PipelineSlot {
             owner: RefCell::new(owner),
             leader_watches,
             layout_available: Cell::new(true),
             inspecting: Cell::new(false),
+            device_pixel_ratio,
         }))
     }
 
@@ -115,6 +122,26 @@ impl PipelineCell {
     #[must_use]
     pub fn downgrade(&self) -> WeakPipelineCell {
         WeakPipelineCell(Rc::downgrade(&self.0))
+    }
+
+    /// The device pixel ratio of the presentation this pipeline draws, read
+    /// without borrowing the owner, so a reader inside a frame sees it too
+    /// (ADR-0415 §3). The same value as [`PipelineOwner::device_pixel_ratio`],
+    /// written by [`PipelineOwner::set_device_pixel_ratio`].
+    ///
+    /// ```
+    /// use flui_foundation::geometry::DevicePixelRatio;
+    /// use flui_rendering::pipeline::{PipelineCell, PipelineOwner};
+    ///
+    /// let cell = PipelineCell::new(PipelineOwner::new(flui_rendering::TextContextHandle::standalone()));
+    /// let three = DevicePixelRatio::try_new(3.0).expect("a ratio");
+    /// cell.with_mut(|owner| owner.set_device_pixel_ratio(three));
+    /// // Read while a frame holds the owner.
+    /// cell.with_mut(|_| assert_eq!(cell.device_pixel_ratio(), three));
+    /// ```
+    #[must_use]
+    pub fn device_pixel_ratio(&self) -> DevicePixelRatio {
+        self.0.device_pixel_ratio.get()
     }
 
     /// [`Self::with`], but answers `None` instead of panicking when a
@@ -457,6 +484,15 @@ impl WeakPipelineCell {
     #[must_use]
     pub fn upgrade(&self) -> Option<PipelineCell> {
         self.0.upgrade().map(PipelineCell)
+    }
+
+    /// [`PipelineCell::device_pixel_ratio`], or [`DevicePixelRatio::ONE`]
+    /// once the presentation is gone.
+    #[must_use]
+    pub fn device_pixel_ratio(&self) -> DevicePixelRatio {
+        self.0
+            .upgrade()
+            .map_or(DevicePixelRatio::ONE, |slot| slot.device_pixel_ratio.get())
     }
 }
 

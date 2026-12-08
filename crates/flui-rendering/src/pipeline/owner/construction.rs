@@ -94,7 +94,9 @@ impl PipelineOwner {
             retained_pixel_ratio: flui_foundation::geometry::DevicePixelRatio::ONE,
             unrecorded_paint: false,
             last_hidden_follower_ids: FxHashSet::default(),
-            device_pixel_ratio: flui_foundation::geometry::DevicePixelRatio::ONE,
+            device_pixel_ratio: std::rc::Rc::new(std::cell::Cell::new(
+                flui_foundation::geometry::DevicePixelRatio::ONE,
+            )),
             dirty_sender,
             dirty_rx,
             local_dirty,
