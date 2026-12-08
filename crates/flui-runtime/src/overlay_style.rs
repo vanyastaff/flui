@@ -9,6 +9,7 @@
 //! The native presentation detaching forgets the last delivery, so the next
 //! frame after it attaches again resends.
 
+use flui_foundation::panic::catch;
 use std::cell::Cell;
 
 use flui_foundation::geometry::Point;
@@ -54,17 +55,13 @@ impl OverlayStyleCoalescer {
             // style is a no-op; a panic restores the previous delivery, and the
             // next accepted frame with this style tries again.
             let previous = self.delivered.replace(Some(style));
-            #[expect(
-                clippy::disallowed_methods,
-                reason = "ADR-0287: a chrome's set_overlay_style panic restores the previous delivery"
-            )]
-            if let Err(payload) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            if let Err(payload) = catch(|| {
                 chrome.set_overlay_style(style);
-            })) {
+            }) {
                 if self.delivered.get() == Some(style) {
                     self.delivered.set(previous);
                 }
-                std::panic::resume_unwind(payload);
+                payload.raise();
             }
         }
     }

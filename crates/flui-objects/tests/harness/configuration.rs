@@ -371,6 +371,14 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
     ("RenderSliverClipRRect", || {
         in_viewport(sliver_node(RenderSliverClipRRect::new()).child(adapter()))
     }),
+    ("RenderDecoratedSliver", || {
+        in_viewport(
+            sliver_node(RenderDecoratedSliver::new(BoxDecoration::with_color(
+                Color::BLUE,
+            )))
+            .child(adapter()),
+        )
+    }),
     ("RenderIndexedSemantics", || {
         box_node(RenderIndexedSemantics::new(11)).child(leaf())
     }),
@@ -641,6 +649,12 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
     ("RenderPinnedHeaderSliver", || {
         header(RenderPinnedHeaderSliver::new(HeaderFrameRecord::new()))
     }),
+    ("RenderSliverFloatingHeader", || {
+        header(RenderSliverFloatingHeader::new(
+            HeaderFrameRecord::new(),
+            None,
+        ))
+    }),
     ("RenderSliverResizingHeader", || {
         in_viewport(
             sliver_node(RenderSliverResizingHeader::new(
@@ -729,6 +743,7 @@ const LAYOUT_FACTS: &[(&str, &str, &str)] = &[
     ("RenderListener", "has_child", "true"),
     ("RenderSliverClipRect", "clip", "0,0 400x40"),
     ("RenderSliverClipRRect", "clip", "0,0 400x40"),
+    ("RenderDecoratedSliver", "decoration_rect", "0,0 400x40"),
     ("RenderSliverCarousel", "shown", "5"),
     ("RenderSliverFixedExtentList", "shown", "11"),
     ("RenderSliverGrid", "shown", "6"),
@@ -742,6 +757,9 @@ const LAYOUT_FACTS: &[(&str, &str, &str)] = &[
     ("RenderSliverResizingHeader", "shown", "1"),
     ("RenderSliverResizingHeader", "measured", "true"),
     ("RenderSliverResizingHeader", "min_extent", "40"),
+    ("RenderSliverFloatingHeader", "measured", "true"),
+    ("RenderSliverFloatingHeader", "max_extent", "1000"),
+    ("RenderSliverFloatingHeader", "effective_scroll_offset", "0"),
     ("RenderSliverMainAxisGroup", "laid_out_children", "2"),
     ("RenderViewport", "scroll_offset", "0"),
     ("RenderShrinkWrappingViewport", "scroll_offset", "0"),

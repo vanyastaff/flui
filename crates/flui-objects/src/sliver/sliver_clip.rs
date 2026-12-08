@@ -20,12 +20,15 @@
 //!   `Ok`, so the record is built over the stand-in geometry: zero in the pass that fails, over
 //!   which the shape is empty, and the last committed geometry in a later pass that serves the
 //!   poisoned child, which the clip shows as the pipeline serves it, as every pass-through sliver
-//!   does. The layout context answers only `descendant_layout_degraded`, which such a later pass
-//!   sets too, so the clip cannot refuse the failing pass alone; at `Clip::None` the semantics
-//!   walk publishes the failed child in that pass (`docs/gaps.md`, "A lazy sliver whose child's
-//!   layout fails is hit and published before it is painted"). The geometry handed on is the
-//!   child's, which the walk has already accepted, so a pass that writes the record is one the
-//!   walk stores.
+//!   does. That shape is built over the later pass's constraints, the only ones the layout knows,
+//!   while a served child paints what its last layout placed, so after a scroll the shape and
+//!   the content part (`docs/gaps.md`, "A sliver clip or decoration over a served sliver child is
+//!   placed by the serving pass"). The layout context answers only `descendant_layout_degraded`,
+//!   which such a later pass sets too, so the clip cannot refuse the failing pass alone; at
+//!   `Clip::None` the semantics walk publishes the failed child in that pass (`docs/gaps.md`, "A
+//!   lazy sliver whose child's layout fails is hit and published before it is painted"). The
+//!   geometry handed on is the child's, which the walk has already accepted, so a pass that
+//!   writes the record is one the walk stores.
 //! - **Finite.** A shape that is not finite (a constraint or a corner radius that is not) is
 //!   refused: the record keeps the frame and no shape, so while the behaviour clips the child is
 //!   not painted, hit or published, and at `Clip::None`, which reads no shape, it is shown whole.

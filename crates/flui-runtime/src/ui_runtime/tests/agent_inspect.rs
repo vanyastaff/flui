@@ -26,9 +26,12 @@ enum InspectTarget {
 }
 
 /// Asks `window` to inspect `target` with `params`.
-#[expect(
-    clippy::result_large_err,
-    reason = "the protocol's error object is the answer under test"
+#[cfg_attr(
+    target_pointer_width = "64",
+    expect(
+        clippy::result_large_err,
+        reason = "the protocol's error object is the answer under test"
+    )
 )]
 fn ask(
     window: &AgentWindow,
@@ -72,9 +75,12 @@ fn shown() -> (UiRuntime, AgentWindow) {
     (ui_runtime, window)
 }
 
-#[expect(
-    clippy::result_large_err,
-    reason = "the protocol's error object is the answer under test"
+#[cfg_attr(
+    target_pointer_width = "64",
+    expect(
+        clippy::result_large_err,
+        reason = "the protocol's error object is the answer under test"
+    )
 )]
 fn inspect(
     ui_runtime: &UiRuntime,
@@ -87,9 +93,12 @@ fn inspect(
     reply.try_take().expect("the owner answered at the drain")
 }
 
-#[expect(
-    clippy::result_large_err,
-    reason = "the protocol's error object is the answer under test"
+#[cfg_attr(
+    target_pointer_width = "64",
+    expect(
+        clippy::result_large_err,
+        reason = "the protocol's error object is the answer under test"
+    )
 )]
 fn whole(
     ui_runtime: &UiRuntime,

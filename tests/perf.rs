@@ -16,7 +16,10 @@
 //! ADR-0400 §4): the paragraph that shows a label, the one text field.
 //!
 //! The module `dashboard` holds the scenarios of the fixture's dashboard, a
-//! screen that grows with its rows, in its own 1280×800 window.
+//! screen that grows with its rows, in its own 1280×800 window; the module
+//! `dashboard_startup` holds its start and its frame with nothing to do, and
+//! `dashboard_linear` its interactions whose work grows with its rows by what
+//! they do.
 //!
 //! The counts are held to one file per scenario in `perf/baseline/` as
 //! `FLUI_PERF_BASELINE` says; `flui_testing::perf::BLESS_COMMAND` and
@@ -46,7 +49,7 @@ use flui::widgets::SizedBox;
 use flui_protocol::geometry::LogicalPoint;
 use flui_testing::heap::CountingAllocator;
 use flui_testing::heap::sites::SiteProfiler;
-use flui_testing::perf::{Baselines, Cost, MEASURED_STEPS};
+use flui_testing::perf::{Baselines, MEASURED_STEPS, Measured};
 use flui_testing::scenario::gesture::{Gesture, Pointer, tap_at};
 use flui_testing::scenario::{Headless, TestWindow, Tester, Unobserved, WindowSpec};
 use flui_testing::storage::MemoryStorage;
@@ -55,6 +58,10 @@ use crate::app::{AcceptanceApp, Faults};
 
 #[path = "perf/dashboard.rs"]
 mod dashboard;
+#[path = "perf/dashboard_linear.rs"]
+mod dashboard_linear;
+#[path = "perf/dashboard_startup.rs"]
+mod dashboard_startup;
 
 #[global_allocator]
 static ALLOCATOR: CountingAllocator = CountingAllocator;
@@ -69,9 +76,36 @@ const SCENARIOS: &[&str] = &[
     "app_start",
     "app_toggle_compact",
     "app_type_title",
+    "dashboard_click_filter_1000",
+    "dashboard_click_filter_300",
+    "dashboard_click_filter_3000",
+    "dashboard_click_sort_1000",
+    "dashboard_click_sort_300",
+    "dashboard_click_sort_3000",
+    "dashboard_idle_1000",
+    "dashboard_idle_300",
+    "dashboard_idle_3000",
+    "dashboard_key_search_1000",
+    "dashboard_key_search_300",
+    "dashboard_key_search_3000",
+    "dashboard_messages_resize_1000",
+    "dashboard_messages_resize_300",
+    "dashboard_messages_resize_3000",
     "dashboard_mounted_1000",
     "dashboard_mounted_300",
     "dashboard_mounted_3000",
+    "dashboard_page_messages_1000",
+    "dashboard_page_messages_300",
+    "dashboard_page_messages_3000",
+    "dashboard_page_overview_1000",
+    "dashboard_page_overview_300",
+    "dashboard_page_overview_3000",
+    "dashboard_resize_1000",
+    "dashboard_resize_300",
+    "dashboard_resize_3000",
+    "dashboard_startup_1000",
+    "dashboard_startup_300",
+    "dashboard_startup_3000",
 ];
 
 /// The window the application's own rows run it in (the fixture's `testing.rs`,
@@ -97,7 +131,7 @@ fn every_baseline_file_is_a_scenario() {
     baselines().assert_files_are_scenarios();
 }
 
-/// Run `steps` in the scenario's measured window and return what they cost.
+/// Run `steps` in the scenario's measured window and return what they cost and did.
 ///
 /// Built with flui-testing's `dhat` feature, the window also records the stack of every
 /// allocation and prints the lines of FLUI code that asked most, after the scenario's name;
@@ -109,19 +143,19 @@ fn measured(
     t: &mut UnobservedTester,
     scenario: &str,
     steps: impl FnOnce(&mut UnobservedTester),
-) -> Cost {
+) -> Measured {
     let profiler = SiteProfiler::start(format!(
         "{}/target/dhat/{scenario}.json",
         env!("CARGO_MANIFEST_DIR")
     ));
-    let cost = t.measure(steps).cost();
+    let window = t.measure(steps);
     if let Some(profiler) = profiler {
         match profiler.finish(MEASURED_STEPS) {
             Ok(sites) => println!("{scenario}: where the measured steps allocated\n{sites}"),
             Err(error) => eprintln!("{scenario}: {error}"),
         }
     }
-    cost
+    window
 }
 
 /// The tester every scenario drives: no agent, so its counts are the application's.
@@ -141,7 +175,7 @@ fn window() -> TestWindow {
 fn perf_the_application_starts_to_its_home_screen() {
     let mut t = Tester::mount_unobserved(SizedBox::shrink(), window());
     let app = AcceptanceApp::new(Faults::NONE);
-    let cost = measured(&mut t, "app_start", |t| {
+    let window = measured(&mut t, "app_start", |t| {
         t.replace_root(app);
         t.settle();
     });
@@ -150,7 +184,7 @@ fn perf_the_application_starts_to_its_home_screen() {
         ("elements", frame.element_count() as u64),
         ("render_objects", frame.render_object_count() as u64),
     ];
-    let _held = baselines().hold_measured("app_start", &work, &cost);
+    let _held = baselines().hold_measured("app_start", &work, &window.cost());
     assert!(
         work[0].1 > 100,
         "the start reaches the loaded Home screen, not the Loading screen alone"
@@ -164,14 +198,14 @@ fn perf_the_application_starts_to_its_home_screen() {
 fn perf_a_settled_application_frame_does_nothing() {
     let mut t = Tester::mount_unobserved(AcceptanceApp::new(Faults::NONE), window());
     t.settle();
-    let cost = measured(&mut t, "app_idle_frame", |t| t.pump());
+    let window = measured(&mut t, "app_idle_frame", |t| t.pump());
     let report = t.frame().report().clone();
-    let _held = baselines().hold_measured("app_idle_frame", &report.counters(), &cost);
+    let _held = baselines().hold_measured("app_idle_frame", &report.counters(), &window.cost());
     assert_eq!(report.build.elements_built, 0, "nothing is built");
     assert_eq!(report.pipeline.nodes_laid_out, 0, "nothing is laid out");
     assert_eq!(report.pipeline.nodes_painted, 0, "nothing is painted");
     assert_eq!(
-        cost.heap().allocations,
+        window.cost().heap().allocations,
         0,
         "a frame with nothing to do asks the heap for nothing"
     );
@@ -254,9 +288,9 @@ fn tree(t: &mut UnobservedTester) -> [(&'static str, u64); 2] {
 fn perf_a_note_opens_from_the_list() {
     let mut t = settled_home();
     let row = aim(&mut t, "Note 1");
-    let cost = measured(&mut t, "app_open_note", |t| tap_and_settle(t, row));
+    let window = measured(&mut t, "app_open_note", |t| tap_and_settle(t, row));
     let work = tree(&mut t);
-    let _held = baselines().hold_measured("app_open_note", &work, &cost);
+    let _held = baselines().hold_measured("app_open_note", &work, &window.cost());
     assert!(shows(&mut t, "Editing note 1"), "the Note page is on top");
     t.finish();
 }
@@ -266,9 +300,9 @@ fn perf_a_note_opens_from_the_list() {
 fn perf_settings_opens_over_home() {
     let mut t = settled_home();
     let settings = aim(&mut t, "Settings");
-    let cost = measured(&mut t, "app_settings_open", |t| tap_and_settle(t, settings));
+    let window = measured(&mut t, "app_settings_open", |t| tap_and_settle(t, settings));
     let work = tree(&mut t);
-    let _held = baselines().hold_measured("app_settings_open", &work, &cost);
+    let _held = baselines().hold_measured("app_settings_open", &work, &window.cost());
     assert!(shows(&mut t, "Compact rows are off"), "Settings is on top");
     t.finish();
 }
@@ -281,9 +315,9 @@ fn perf_settings_closes_to_home() {
     let home = tree(&mut t);
     tap(&mut t, "Settings");
     let back = aim(&mut t, "Back");
-    let cost = measured(&mut t, "app_settings_close", |t| tap_and_settle(t, back));
+    let window = measured(&mut t, "app_settings_close", |t| tap_and_settle(t, back));
     let work = tree(&mut t);
-    let _held = baselines().hold_measured("app_settings_close", &work, &cost);
+    let _held = baselines().hold_measured("app_settings_close", &work, &window.cost());
     assert!(shows(&mut t, "Compact rows: off"), "Back returns to Home");
     assert_eq!(work, home, "the popped page leaves nothing in the tree");
     t.finish();
@@ -295,9 +329,9 @@ fn perf_settings_closes_to_home() {
 fn perf_compact_rows_toggle() {
     let mut t = settled_home();
     let toggle = aim(&mut t, "Compact rows: off");
-    let cost = measured(&mut t, "app_toggle_compact", |t| tap_and_settle(t, toggle));
+    let window = measured(&mut t, "app_toggle_compact", |t| tap_and_settle(t, toggle));
     let work = tree(&mut t);
-    let _held = baselines().hold_measured("app_toggle_compact", &work, &cost);
+    let _held = baselines().hold_measured("app_toggle_compact", &work, &window.cost());
     assert!(shows(&mut t, "Compact rows: on"), "the toggle took");
     t.finish();
 }
@@ -320,7 +354,7 @@ fn perf_the_notes_list_scrolls() {
     let mut t = settled_home();
     let before = row_top(&mut t, "Note 12");
     let start = LogicalPoint::new(f64::from(WIDTH) / 2.0, f64::from(HEIGHT) - 80.0);
-    let cost = measured(&mut t, "app_scroll_notes", |t| {
+    let window = measured(&mut t, "app_scroll_notes", |t| {
         t.perform(
             &Gesture::new()
                 .pointer(
@@ -335,7 +369,7 @@ fn perf_the_notes_list_scrolls() {
         t.settle();
     });
     let work = tree(&mut t);
-    let _held = baselines().hold_measured("app_scroll_notes", &work, &cost);
+    let _held = baselines().hold_measured("app_scroll_notes", &work, &window.cost());
     let moved = before - row_top(&mut t, "Note 12");
     assert!(
         moved > DRAG / 2.0 && moved <= DRAG,
@@ -359,12 +393,12 @@ fn perf_a_title_is_typed() {
         .center();
     t.perform(&tap_at(LogicalPoint::new(field.x, field.y)));
     t.settle();
-    let cost = measured(&mut t, "app_type_title", |t| {
+    let window = measured(&mut t, "app_type_title", |t| {
         t.perform(&Gesture::new().text(" and groceries").build());
         t.settle();
     });
     let work = tree(&mut t);
-    let _held = baselines().hold_measured("app_type_title", &work, &cost);
+    let _held = baselines().hold_measured("app_type_title", &work, &window.cost());
     let title = t
         .frame()
         .read_all::<RenderEditable, String>(|field| field.plain_text().to_owned());

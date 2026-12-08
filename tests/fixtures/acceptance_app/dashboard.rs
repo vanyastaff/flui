@@ -14,8 +14,9 @@
 //! every run builds the same tree. The state is written the way FLUI's
 //! documentation teaches it, with nothing an author would add to make it
 //! faster: the page's signals are created in `create_state`, each widget reads
-//! the signals it shows, a row and a card are keyed by their number, a row
-//! holds its own hover, and no cache or `RepaintBoundary` is added beyond what
+//! the signals it shows, a row and a card are keyed by their number and are
+//! `PartialEq`, so a rebuild of their list skips the equal ones (ADR-0412), a
+//! row holds its own hover, and no cache or `RepaintBoundary` is added beyond what
 //! the catalog's widgets place themselves.
 //!
 //! "Live" is off when the page mounts. While it is on, a task ticks every
@@ -931,9 +932,11 @@ impl StatelessView for OrdersTable {
 }
 
 /// One order: avatar and customer, number, status pill, amount and how far it
-/// is fulfilled. Keyed by its number, so a sort moves its element; it holds
-/// its own hover, so the pointer entering it rebuilds it alone.
-#[derive(Clone, StatefulView)]
+/// is fulfilled. Keyed by its number, so a sort moves its element; equal to the
+/// row it replaces when its order is, so the table's rebuild skips it
+/// (ADR-0412); it holds its own hover, so the pointer entering it rebuilds it
+/// alone.
+#[derive(Clone, PartialEq, StatefulView)]
 struct OrderRow {
     #[view(key)]
     key: ValueKey<u32>,
@@ -1008,8 +1011,9 @@ impl ViewState<OrderRow> for OrderRowState {
     }
 }
 
-/// One message, its text wrapped to the card. Keyed by its number.
-#[derive(Clone, StatelessView)]
+/// One message, its text wrapped to the card. Keyed by its number, and equal
+/// to the card it replaces when its message is (ADR-0412).
+#[derive(Clone, PartialEq, StatelessView)]
 struct MessageCard {
     #[view(key)]
     key: ValueKey<u32>,

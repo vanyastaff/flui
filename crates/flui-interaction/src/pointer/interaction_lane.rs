@@ -22,7 +22,7 @@ use flui_painting::paint::{Path, Shader};
 
 use super::hit_test::{EventPropagation, HitTestEntry, HitTestResult, transform_pointer_event};
 use super::pointer_capture::{CaptureRequest, ContactCapture, PointerCapture, PointerCaptureError};
-use crate::containment::{FirstPanic, caught, try_run};
+use crate::containment::{FirstPanic, catch, caught};
 use crate::events::{
     PanZoomEvent, PointerEvent, PointerEventExt, PointerSource, ScrollEvent, SmartZoomEvent,
 };
@@ -1416,7 +1416,7 @@ impl OwnerLatch {
 /// failure, or else the first failing destructor, is the one resumed, and a
 /// later destructor panic is discarded behind it (ADR-0281 §3).
 fn invoke_snapshot<C, S, R>(cell: C, snapshot: S, call: impl FnOnce(&S) -> R) -> R {
-    let outcome = try_run(|| call(&snapshot));
+    let outcome = catch(|| call(&snapshot));
     let mut first = FirstPanic::new();
     let retired = caught(|| drop(snapshot));
     keep_first(&mut first, retired, "dispatch snapshot retirement");
@@ -1429,7 +1429,7 @@ fn invoke_snapshot<C, S, R>(cell: C, snapshot: S, call: impl FnOnce(&S) -> R) ->
         }
         Err(failure) => {
             drop(first);
-            crate::containment::raise(failure)
+            failure.raise()
         }
     }
 }

@@ -794,9 +794,9 @@ impl DragGestureRecognizer {
         self.active.set(None);
         let accepted = self.started.replace(false);
         let rail = self.rail.take();
-        let (clock, clock_failure) = match crate::containment::try_run(|| self.arena.sample_now()) {
+        let (clock, clock_failure) = match crate::containment::catch(|| self.arena.sample_now()) {
             Ok(now) => (now, FirstPanic::new()),
-            Err(failure) => (active.state.borrow().last_time, failure),
+            Err(failure) => (active.state.borrow().last_time, FirstPanic::from(failure)),
         };
         let (velocity, measured, global_velocity, position, global) = {
             let mut state = active.state.borrow_mut();

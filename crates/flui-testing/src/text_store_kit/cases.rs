@@ -1,7 +1,7 @@
 //! Versioned text-store lock, editing and publication checks.
 
+use flui_foundation::panic::{CaughtPanic, catch};
 use std::cell::{Cell, RefCell};
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::{Rc, Weak};
 
 use flui_foundation::geometry::{Bounds, Point};
@@ -648,11 +648,7 @@ fn a_panicking_grant_releases_the_lock(fixture: &mut dyn TextStoreFixture) -> Ou
     let store = fresh(fixture, CORPUS);
     let grant_ran = Rc::new(Cell::new(false));
     let ran = Rc::clone(&grant_ran);
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "ADR-0287: the kit observes the panic of a deliberately failing grant"
-    )]
-    let unwound = catch_unwind(AssertUnwindSafe(|| {
+    let unwound = catch(|| {
         let _ = store.request_lock(
             LockGrant::read_write(move |_| {
                 ran.set(true);
@@ -660,15 +656,15 @@ fn a_panicking_grant_releases_the_lock(fixture: &mut dyn TextStoreFixture) -> Ou
             }),
             LockTiming::Sync,
         );
-    }));
+    });
     match unwound {
-        Err(payload) => {
+        Err(caught) => {
             if !grant_ran.get() {
                 // A store failure before the grant is not evidence that the
                 // deliberately panicking grant released its lock.
-                std::panic::resume_unwind(payload);
+                caught.raise();
             }
-            flui_foundation::panic::discard_payload(payload);
+            drop(caught);
         }
         Ok(()) => return Err("a panicking grant did not unwind out of request_lock".to_owned()),
     }
@@ -1116,11 +1112,7 @@ fn publication_finishes_accepted_writes_and_keeps_the_first_failure(
         let records_return = !matches!(behavior, PublicationBehavior::FailBefore);
         let observer = PublicationObserver::new(&store, behavior);
         store.set_observer(Some(Rc::clone(&observer) as Rc<dyn TextStoreObserver>));
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "ADR-0287: the kit observes the panic of a failing application edit"
-        )]
-        let result = catch_unwind(AssertUnwindSafe(|| fixture.app_replace_all("new😀")));
+        let result = catch(|| fixture.app_replace_all("new😀"));
         ensure_eq(
             observer.writes_completed.get(),
             completed,
@@ -1159,20 +1151,13 @@ fn publication_finishes_accepted_writes_and_keeps_the_first_failure(
     Ok(())
 }
 
-fn publication_failure(result: std::thread::Result<()>) -> Option<String> {
-    match result {
-        Ok(()) => None,
-        Err(payload) => {
-            let message = payload
-                .downcast_ref::<&str>()
-                .copied()
-                .map(str::to_owned)
-                .or_else(|| payload.downcast_ref::<String>().cloned())
-                .unwrap_or_else(|| "a non-string publication failure".to_owned());
-            flui_foundation::panic::discard_payload(payload);
-            Some(message)
-        }
-    }
+fn publication_failure(result: Result<(), CaughtPanic>) -> Option<String> {
+    result.err().map(|caught| {
+        caught
+            .text()
+            .unwrap_or("a non-string publication failure")
+            .to_owned()
+    })
 }
 
 fn publication_keeps_reentrant_application_edits_before_platform_writes(
@@ -1278,13 +1263,9 @@ fn publication_respects_the_queue_bound_and_a_closed_commit_gate(
         };
         let observer = PublicationObserver::new(&store, behavior);
         store.set_observer(Some(Rc::clone(&observer) as Rc<dyn TextStoreObserver>));
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "ADR-0287: the kit observes the panic of a failing application edit"
-        )]
-        let failure = publication_failure(catch_unwind(AssertUnwindSafe(|| {
+        let failure = publication_failure(catch(|| {
             fixture.app_replace_all("new😀");
-        })));
+        }));
         ensure_eq(
             failure.as_deref(),
             matches!(closes, GateClosure::FailingGrant).then_some("queued grant failure"),
@@ -1362,13 +1343,9 @@ fn queued_work_app_edit(fixture: &mut dyn TextStoreFixture, in_settle: bool) -> 
     };
     let observer = PublicationObserver::new(&store, behavior);
     store.set_observer(Some(Rc::clone(&observer) as Rc<dyn TextStoreObserver>));
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "ADR-0287: the kit observes the panic of a failing application edit"
-    )]
-    let failure = publication_failure(catch_unwind(AssertUnwindSafe(|| {
+    let failure = publication_failure(catch(|| {
         fixture.app_replace_all("new😀");
-    })));
+    }));
     fixture.set_owner_hook(None);
     store.set_observer(None);
     ensure_eq(
@@ -1654,11 +1631,7 @@ fn a_grant_that_panics_after_marking_leaves_the_committed_text(
     let before = fixture.owner_notifications();
     let marked = Rc::new(Cell::new(false));
     let ran = Rc::clone(&marked);
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "ADR-0287: the kit observes the panic of a deliberately failing grant"
-    )]
-    let unwound = catch_unwind(AssertUnwindSafe(|| {
+    let unwound = catch(|| {
         let _ = store.request_lock(
             LockGrant::read_write(move |session| {
                 let _ = session.set_composition(Some(Composition {
@@ -1670,10 +1643,10 @@ fn a_grant_that_panics_after_marking_leaves_the_committed_text(
             }),
             LockTiming::Sync,
         );
-    }));
+    });
     match unwound {
-        Err(payload) if marked.get() => flui_foundation::panic::discard_payload(payload),
-        Err(payload) => std::panic::resume_unwind(payload),
+        Err(caught) if marked.get() => drop(caught),
+        Err(caught) => caught.raise(),
         Ok(()) => return Err("a panicking grant did not unwind out of request_lock".to_owned()),
     }
     fixture.pump();

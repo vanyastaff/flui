@@ -9,7 +9,7 @@
     dead_code,
     reason = "the launcher's argument parsing uses the rest of the page's surface"
 )]
-mod page;
+pub(super) mod page;
 
 use flui::painting::typography::InlineSpan;
 use flui::rendering::objects::RenderParagraph;
@@ -19,7 +19,7 @@ use self::page::{DashboardApp, Rows, WINDOW_HEIGHT, WINDOW_WIDTH};
 use super::{UnobservedTester, baselines, tree};
 
 /// The settled dashboard over `rows` orders, in its 1280×800 window.
-fn settled(rows: u32) -> UnobservedTester {
+pub(super) fn settled(rows: u32) -> UnobservedTester {
     let rows = Rows::try_new(rows).expect("the scenario's row count is in range");
     let mut t = Tester::mount_unobserved(
         DashboardApp::new(rows),
@@ -29,16 +29,20 @@ fn settled(rows: u32) -> UnobservedTester {
     t
 }
 
+/// Whether `paragraph` shows an order's number, which each row of the table
+/// shows once.
+pub(super) fn shows_an_order_number(paragraph: &RenderParagraph) -> bool {
+    paragraph.painter().text().is_some_and(|text| {
+        let text = InlineSpan::to_plain_text(text);
+        text.strip_prefix("#1")
+            .is_some_and(|digits| digits.bytes().all(|byte| byte.is_ascii_digit()))
+    })
+}
+
 /// How many paragraphs show an order's number: one per row the table built.
 fn order_numbers(t: &mut UnobservedTester) -> usize {
     t.frame()
-        .read_all::<RenderParagraph, bool>(|paragraph| {
-            paragraph.painter().text().is_some_and(|text| {
-                let text = InlineSpan::to_plain_text(text);
-                text.strip_prefix("#1")
-                    .is_some_and(|digits| digits.bytes().all(|byte| byte.is_ascii_digit()))
-            })
-        })
+        .read_all::<RenderParagraph, bool>(shows_an_order_number)
         .into_iter()
         .filter(|(_, number)| *number)
         .count()
