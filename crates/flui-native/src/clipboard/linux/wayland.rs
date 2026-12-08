@@ -75,7 +75,7 @@ use crate::host::{
 };
 use crate::owner::linux::wayland::{LastInput, SeatInput, WaylandClipboard, WaylandState};
 use crate::transfer::linux::wayland::pipe::{self, PipeError};
-use crate::transfer::linux::wayland::{DataDevices, DeviceListener, OfferData};
+use crate::transfer::linux::wayland::{DataDevices, DeviceListener, OfferTold};
 
 mod primary;
 mod reads;
@@ -372,9 +372,11 @@ impl WaylandClipboard for SeatClipboard {
     fn selection_offers_hint(&self) -> Option<bool> {
         let seat = self.last_input.latest()?.seat;
         let offer = self.devices.selection_of(&seat)?;
-        offer
-            .data::<OfferData>()?
-            .types(|types| types.iter().any(|mime| mime == CONCEALED_HINT))
+        // An offer told nothing names no type.
+        let named = self.devices.told(&offer, |told| {
+            told.types().iter().any(|mime| mime == CONCEALED_HINT)
+        });
+        Some(named.unwrap_or(false))
     }
 
     fn has_primary_selection(&self) -> bool {
@@ -435,7 +437,7 @@ impl NativeClipboard for SeatClipboard {
                         .as_ref()
                         .and_then(|selection| selection.offer.as_ref())
                         .and_then(|offer| {
-                            let (form, mime) = preferred(offer.data::<OfferData>()?)?;
+                            let (form, mime) = self.devices.told(offer, preferred)??;
                             Some(Read::Offer(offer.clone(), form, mime))
                         })
                         .unwrap_or(Read::Now(Ok(None)))
@@ -693,16 +695,13 @@ impl SelectionCheck {
 
 /// The form a read asks `offer` for, with the MIME type its owner offered
 /// it under first: an owner may match what it is asked for exactly.
-fn preferred(offer: &OfferData) -> Option<(TextForm, String)> {
-    offer
-        .types(|types| {
-            let form = TextForm::preferred(types.iter().map(String::as_str))?;
-            let mime = types
-                .iter()
-                .find(|mime| TextForm::named(mime) == Some(form))?;
-            Some((form, mime.clone()))
-        })
-        .flatten()
+fn preferred(offer: &OfferTold) -> Option<(TextForm, String)> {
+    let types = offer.types();
+    let form = TextForm::preferred(types.iter().map(String::as_str))?;
+    let mime = types
+        .iter()
+        .find(|mime| TextForm::named(mime) == Some(form))?;
+    Some((form, mime.clone()))
 }
 
 /// The MIME types a source offers: each text form, and [`CONCEALED_HINT`]
@@ -979,7 +978,7 @@ mod tests {
     /// spelling the owner offered first, whatever else it offers.
     #[test]
     fn a_read_asks_for_the_spelling_offered_first() {
-        let data = OfferData::new();
+        let mut data = OfferTold::default();
         for mime in [
             "image/png",
             "UTF8_STRING",
@@ -992,7 +991,7 @@ mod tests {
             preferred(&data),
             Some((TextForm::PlainUtf8, "text/plain;charset=UTF-8".to_owned()))
         );
-        assert_eq!(preferred(&OfferData::new()), None);
+        assert_eq!(preferred(&OfferTold::default()), None);
     }
 
     /// A concealed write offers KDE's password-manager hint beside its text
