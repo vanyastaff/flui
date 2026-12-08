@@ -6,11 +6,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use flui_assets::{
-    ImageCache, ImageCacheConfig, ImageLoadError, ImageLoadErrorKind, ImageRequest, ImageSource,
-    LoadServices,
+    ImageCache, ImageCacheConfig, ImageLoadError, ImageLoadErrorKind, ImageSource, LoadServices,
 };
 use flui_foundation::sync::CrossThreadMutex;
-use flui_painting::paint::{DecodedImage, ImageDecodeError};
+use flui_painting::paint::{DecodedImage, ImageDecodeError, ImageRequest};
 use flui_platform::executor::{Lane, SpawnError};
 use flui_platform::http::{
     Http, HttpAuthority, HttpClient, HttpError, HttpFuture, HttpRequest, HttpResponse, StatusCode,

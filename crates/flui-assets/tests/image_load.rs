@@ -7,11 +7,10 @@ use std::num::NonZeroUsize;
 use std::sync::{Arc, OnceLock};
 
 use flui_assets::{
-    ImageCache, ImageCacheConfig, ImageLoadError, ImageLoadErrorKind, ImageRequest, ImageSource,
-    LoadServices,
+    ImageCache, ImageCacheConfig, ImageLoadError, ImageLoadErrorKind, ImageSource, LoadServices,
 };
 use flui_foundation::memory::{MemoryPressureLevel, ReclaimMemory};
-use flui_painting::paint::DecodedImage;
+use flui_painting::paint::{DecodedImage, ImageRequest};
 use flui_platform::assets::{AssetBundle, AssetKey, DirectoryAssets};
 use flui_platform::executor::{Lane, SpawnError};
 use flui_platform::testing::MemoryAssets;

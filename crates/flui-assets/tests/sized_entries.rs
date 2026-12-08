@@ -7,12 +7,11 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::task::Poll;
 
 use flui_assets::{
-    EncodedImage, ImageCache, ImageCacheConfig, ImageLoad, ImageLoadErrorKind, ImageRequest,
-    ImageSource,
+    EncodedImage, ImageCache, ImageCacheConfig, ImageLoad, ImageLoadErrorKind, ImageSource,
 };
 use flui_foundation::memory::{MemoryPressureLevel, ReclaimMemory};
 use flui_foundation::sync::CrossThreadMutex;
-use flui_painting::paint::DecodedImage;
+use flui_painting::paint::{DecodedImage, ImageRequest};
 use flui_platform::assets::{AssetBundle, AssetFuture, AssetKey, AssetSource};
 
 use crate::image_load::poll;

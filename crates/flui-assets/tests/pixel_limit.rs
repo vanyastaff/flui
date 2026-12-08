@@ -1,8 +1,9 @@
 //! An image whose header declares more pixels than the decoder's cap is
 //! refused by size before the decoder allocates them.
 
-use flui_assets::{ImageCache, ImageLoadErrorKind, ImageRequest, ImageSource, LoadServices};
+use flui_assets::{ImageCache, ImageLoadErrorKind, ImageSource, LoadServices};
 use flui_painting::paint::ImageDecodeError;
+use flui_painting::paint::ImageRequest;
 use flui_platform::assets::{AssetBundle, AssetKey, DirectoryAssets};
 
 use crate::lanes::block_on;

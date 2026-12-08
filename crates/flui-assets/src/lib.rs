@@ -1,7 +1,7 @@
 //! The decoded images a FLUI application shows, and the loads that fill them.
 //!
 //! An [`ImageCache`] keeps one decoded entry per [`ImageSource`] within a byte
-//! budget, at the largest size an [`ImageRequest`] for it asked for, shares one
+//! budget, at the largest size an [`ImageRequest`](flui_painting::paint::ImageRequest) for it asked for, shares one
 //! load among every request for the same source, reads an
 //! application's asset through the host's asset bundle (ADR-0384) on
 //! the IO lane of the caller's lanes and decodes it on their compute lane
@@ -18,7 +18,8 @@
 //! ```
 //! use std::sync::Arc;
 //!
-//! use flui_assets::{ImageCache, ImageCacheConfig, ImageRequest, ImageSource, LoadServices};
+//! use flui_assets::{ImageCache, ImageCacheConfig, ImageSource, LoadServices};
+//! use flui_painting::paint::ImageRequest;
 //! use flui_platform::assets::{AssetBundle, AssetKey, DirectoryAssets};
 //!
 //! let cache = ImageCache::new(ImageCacheConfig::default().budget(64 * 1024 * 1024));
@@ -49,5 +50,5 @@ mod image_cache;
 pub use crate::capability::ImageCacheCapability;
 pub use crate::error::{ImageLoadError, ImageLoadErrorKind};
 pub use crate::image_cache::{
-    EncodedImage, ImageCache, ImageCacheConfig, ImageLoad, ImageRequest, ImageSource, LoadServices,
+    EncodedImage, ImageCache, ImageCacheConfig, ImageLoad, ImageSource, LoadServices,
 };
