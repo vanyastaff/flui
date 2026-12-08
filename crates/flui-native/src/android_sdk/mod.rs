@@ -11,5 +11,9 @@
     elided_lifetimes_in_paths,
     reason = "the `bind_java_type!` expansion writes impls without the anonymous lifetime"
 )]
+#![expect(
+    clippy::transmute_ptr_to_ptr,
+    reason = "the `bind_java_type!` expansion of `is_instance_of` transmutes a reference to its supertype"
+)]
 
 pub(crate) mod android;

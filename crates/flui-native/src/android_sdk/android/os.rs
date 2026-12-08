@@ -5,6 +5,28 @@
 use jni::bind_java_type;
 
 bind_java_type! {
+    pub BaseBundle => "android.os.BaseBundle",
+    methods {
+        fn get_long(arg0: JString, arg1: jlong) -> jlong,
+        fn put_boolean(arg0: JString, arg1: jboolean),
+        fn put_long(arg0: JString, arg1: jlong),
+    },
+}
+
+bind_java_type! {
+    pub PersistableBundle => "android.os.PersistableBundle",
+    type_map = {
+        crate::android_sdk::android::os::BaseBundle => "android.os.BaseBundle",
+    },
+    constructors {
+        fn new(),
+    },
+    is_instance_of = {
+        crate::android_sdk::android::os::BaseBundle,
+    },
+}
+
+bind_java_type! {
     pub VibrationAttributesApi33 => "android.os.VibrationAttributes",
     type_map = {
         crate::android_sdk::android::os::VibrationAttributesApi33 => "android.os.VibrationAttributes",
