@@ -83,8 +83,8 @@ doc comment names the invariant (§5's `DevicePixelRatio` and `DeviceCoord` are 
 - **One narrowing point.** The display list records `f64`; `flui-engine` narrows to `f32` where
   it ingests a command (the kurbo-to-lyon adapter, instance baking, uniform packing). By then
   coordinates are relative to the current layer, so they are small. The GPU stays `f32`. This
-  mirrors Flutter's `double` framework over a `float` engine. Narrowing at record time instead
-  would halve `DrawOp` (224 bytes now) but split the conversion across every recorder; measure
+  mirrors Flutter's `double` framework over a `float` engine. Record-time narrowing has no size
+  case left: ADR-0333 holds a large payload by id, and `DrawOp` is at most 64 bytes
   before moving it.
 - **One widening point.** Parley's `f32` metrics widen at the text boundary; widening is exact.
 - **Tolerances follow Flutter's scale.** Scroll-axis comparisons use Flutter's
