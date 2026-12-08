@@ -145,8 +145,10 @@ bullets and ADR-0306 has none, so the four crates are frozen.
 - **G3.** A gated change is the smallest one that serves its requirement, and it comes with the
   ADR that decides it. No task adds a hook to a frozen crate "for later".
 
-Ungated: R1–R5, R7–R9, R12, R18, R20–R24, the geometry observer of R19 and the first half of
-R10. Gated in part: R11, R13–R17, R25, R26, the visibility observer of R19 (two fields on the
+Ungated: R1–R5, R7–R9, R18, R20–R24, the geometry observer of R19 and the first half of
+R10. Gated in part: R11, R12 (two read-only predicates of `flui-rendering` that its liveness
+reads; [design.md](design.md), "Decisions for the owner", 21), R13–R17, R25, R26, the
+visibility observer of R19 (two fields on the
 leader watch) and the second half of R10. R6 waits on one defect fix in `flui-rendering`
 (`Virtualizer::splice`, which ADR-0003 decided and the code lacked; RC42); the freeze admits a defect
 fix, and the owner confirms that reading ([design.md](design.md), "Decisions for the owner",
@@ -748,55 +750,67 @@ Widget `TapRegion`, render object `RenderTapRegion`.
 The tap ADR decides the mechanism; these are what it must deliver
 ([design-parity.md](design-parity.md), W12).
 
-- A region hears a typed event that says the phase, the buttons, and the origin (a pointer of
-  a kind, or an accessibility activation). The phases are `Down`, then exactly one of `Up` and
-  `Cancel`, and `Tap` after an `Up` whose contact never travelled past the hit slop of its
-  pointer kind and that no other member held on its down. A `Tap` has no bound on its
-  duration. Every way a contact ends delivers that one terminal event to the regions that
-  heard its `Down`: an up, a platform cancel, a second down on the same pointer, eviction at
-  the pointer cap, a lost capture, a window that lost focus, a removed device, a withdrawn
-  surface, a route replaced at admission, a lifecycle pause, a closing presentation. The one
-  exception is a close that preserves a failure, which runs no optional callback and tells no
-  region. A contact that ends while its `Down` is being delivered tells its terminal to the
-  regions that have heard the `Down` and no `Down` to the rest.
+- A region hears a typed event that says the phase, the contact it belongs to, the buttons
+  pressed at its down, and the origin (a pointer of a kind, or an accessibility activation).
+  The phases are `Down`, then exactly one of `Up` and `Cancel`, and `Tap` after an `Up` whose
+  contact never travelled past the hit slop of its pointer kind and that no other member held
+  on its down. A `Tap` has no bound on its duration. A terminal carries the id of its down, so
+  two contacts outside a region end apart. Every way a contact ends delivers that one terminal
+  event to the regions that heard its `Down`: an up, a platform cancel, a second down on the
+  same pointer, eviction at the pointer cap, a lost capture, a window that lost focus, a
+  removed device, a withdrawn surface, a route replaced at admission, a lifecycle pause, a
+  closing presentation. The one exception is a close that preserves a failure, from its
+  start or from its first held panic, which runs no optional callback and tells no region. A
+  close asked for while a contact's terminal is in flight tells that contact's regions at its
+  retirement. A contact that ends while its `Down` is being delivered tells its terminal to
+  the regions that have heard the `Down`, after the callback that ended it returns, and no
+  `Down` to the rest; the rest of that down's work does not run against the next contact.
+- A region hears a contact's `Down` after the route's targets and its `Tap` before the
+  detector under it acts.
 - A contact that another member holds on its down, a scrollable the touch stopped or a double
   tap's bounce, reports `Down` and `Up` and no `Tap`. A down the binding refuses, a click that
   only brings its window forward among them, reaches no region, and neither does a down whose
-  hit test the tree could not answer.
+  hit test the tree could not answer. A down whose hit test lost a subtree to a panic is
+  outside no region. A wheel, a pan-zoom session and a touchpad swipe reach no region.
 - A pointer event is *inside* a region when the region, or a region of its group, is on the hit
   path of the contact's down as the hit test returned it, before the binding prunes that path
   for any reason; otherwise it is *outside*. Geometry is not consulted. The up and the tap
   of a contact are classified against the path of its down. A press on an embedded surface is
   inside the regions around the view that embeds it.
 - A contact reports to the regions that were live at its down, and to no other: a region that
-  mounts, or joins a group, while the contact is down hears no `Up` and no `Tap` of it.
+  mounts, or joins a group, while the contact is down hears no `Up` and no `Tap` of it, and
+  one whose group changes meanwhile keeps the answer of the down.
 - A region is on the path wherever a pointer lands inside its box, whether or not its child
   takes the hit.
 - A popup route has one way to be dismissed by a pointer. A modal one, a dialog, keeps its
   barrier, and a press on it reaches no region beneath it, in its navigator or in one around
-  it. A menu is dismissed by a tap outside it and has no barrier: what is under it scrolls,
-  hovers and takes a secondary click, and a press outside closes it at its release, whatever
-  its length, unless the press became a drag.
+  it; a region above the navigator still hears. A menu is dismissed by a tap outside it and
+  has no barrier: what is under it scrolls and hovers, and a press outside closes it at its
+  release, whatever its length, unless the press became a drag. Escape and, where the
+  platform publishes one, the dismiss node close a route of either kind, once.
 - A menu carries the group of the widget that opened it, so a tap inside the menu is inside
   the opener and a press on the opener is inside the menu. A field's own overlays (its
   selection handles, its selection toolbar) are in the field's group, so a press on one is
-  inside the field.
+  inside the field. Groups do not nest: a surface opened from inside a region joins its
+  opener's group only, which the ADR leaves open for a popover that holds a field.
 - A region can consume outside taps: the tap dismisses and no tap or long-press detector under
   it acts. A drag or a scroll that starts outside still runs, and a raw `Listener` under the
-  contact is not cancelled by the region.
+  contact is not cancelled by the region. A region does not consume unless its view says so,
+  on every platform. `ContextMenuArea` consumes, as its barrier did, and closes when a
+  scrollable above it scrolls.
 - An accessibility activation, a click or a context-menu request, is classified by render
   ancestry between its target and the region, in either direction, once per activation, at
   the one door production code and the test harness have. A region hears it as `Down`, `Up`
-  and `Tap`, so one that acts on the down and one that acts on the tap both act. Every action
-  has a class, and adding an action without one does not pass the checks; no other action is
-  classified or stopped. A stopped activation is reported as stopped to whoever asked, never
-  as run and never as a missing node, and a region's panic is not reported as the handler's.
-  A keyboard activation is not classified.
+  and `Tap`, so one that acts on the down and one that acts on the tap both act. No region
+  stops an activation: the action runs after the regions were told, unless a region's
+  callback closed the presentation. Every action has a class, and adding an action without
+  one does not pass the checks; no other action is classified. A keyboard activation is not
+  classified.
 - A region is live when the window shows it and no modal surface on the path of the down was
   drawn over it, read from the frame on screen at the down: a region marked for layout still
-  hears, and a route pushed and not yet built covers nothing. No navigator is asked and
-  nothing is read per frame.
-- A region uses the callbacks and the consume flag of its latest build.
+  hears, a region attached again is live again, and a route pushed and not yet built covers
+  nothing. No navigator is asked and nothing is read per frame.
+- A region uses the callbacks, the group and the consume flag of its latest build.
 - An action the host performs without a contact (a scroll-to-top from the status bar) is never
   reported as a pointer at an invented position.
 - A contact in a presentation with no region costs the registry no allocation, and a move
@@ -809,45 +823,65 @@ Acceptance: `a_tap_on_an_overlay_above_a_region_is_outside_it`,
 `a_tap_on_an_empty_part_of_a_region_is_inside_it`,
 `a_tap_on_a_second_field_is_outside_the_first`,
 `a_drag_that_starts_outside_reports_down_and_up_but_no_tap`,
-`a_secondary_button_outside_is_reported_with_its_button`,
+`a_secondary_button_outside_is_reported_with_its_button` (in `Down`, `Up` and `Tap`),
+`two_contacts_outside_a_region_end_with_their_own_ids` (two pointers, an activation during
+a contact),
+`a_wheel_a_pan_zoom_and_a_swipe_reach_no_region`,
+`a_region_hears_its_events_in_order_with_the_route` (the down after a `Listener` under it,
+the tap before the detector under it),
 `a_consumed_outside_tap_reaches_no_detector`,
 `a_drag_that_starts_outside_a_consuming_region_still_scrolls`,
 `a_consumed_outside_tap_cancels_no_listener`,
-`an_open_menu_absorbs_no_pointer_beneath_it` (a scroll, a hover, a secondary click),
+`an_open_menu_absorbs_no_pointer_beneath_it` (a route that does not consume: a scroll, a
+hover, a secondary click),
 `a_press_outside_a_menu_closes_it_at_release_whatever_its_length`,
+`a_popup_route_keeps_the_dismissal_set_last`,
+`escape_closes_a_route_dismissed_outside`,
+`the_dismiss_node_of_a_route_dismissed_outside_pops_it_once`,
+`a_tap_outside_two_stacked_menus_closes_both`,
+`a_context_menu_swallows_the_press_that_closes_it`,
+`a_context_menu_closes_when_an_ancestor_scrolls`,
 `a_tap_in_a_dialog_reaches_no_region_beneath_it` (the same navigator, a dialog of an
 enclosing navigator, a consuming region beneath),
 `a_menu_over_a_dialog_closes_on_a_tap_in_the_dialog`,
+`a_region_above_the_navigator_hears_a_tap_on_every_route` (a page, a dialog, a menu),
 `a_contact_that_ends_without_an_up_reports_cancel_once` (one table: a platform cancel, a
 second down on the pointer, eviction at the pointer cap, a lost capture, a window that lost
 focus, a removed device, a withdrawn surface, a route replaced at admission, a lifecycle
 pause, a closing presentation; and a close that preserves a failure, which tells no region),
+`a_close_tells_regions_as_it_tells_arena_members` (ordinary, preserving, asked for during a
+terminal, turned preserving by a held panic),
+`a_claimed_hand_off_tells_no_region`,
 `a_contact_ended_from_a_down_callback_reports_its_terminal_once`,
+`a_second_down_from_a_region_callback_leaves_the_new_contact_whole`,
+`a_cancel_caused_by_a_down_callback_arrives_after_that_callback`,
 `a_contact_held_on_its_down_reports_down_and_up_but_no_tap` (a scrollable touched while it
 moves, a double tap's bounced down),
 `a_first_click_inside_a_region_is_inside_it` (a first-click target under a region in an
 inactive window),
 `a_click_that_only_activates_its_window_reaches_no_region`,
+`a_down_refused_for_identities_or_the_cap_reaches_no_region`,
 `a_down_the_tree_could_not_answer_reaches_no_region`,
+`a_down_whose_hit_test_panicked_is_outside_no_region`,
 `a_press_on_an_embedded_view_is_inside_the_region_around_it` (a pointer and an activation),
 `pressing_a_selection_handle_is_inside_the_fields_region`,
 `tapping_the_selection_toolbar_is_inside_the_fields_region`,
 `a_rebuilt_region_uses_its_new_callback_and_consume_flag`,
-`a_contact_that_leaves_its_slop_and_returns_is_no_tap` (touch and mouse, whose slops differ),
+`a_contact_that_leaves_its_slop_and_returns_is_no_tap` (touch and mouse, whose slops differ,
+and a leave and return inside one coalesced batch of moves),
 `a_region_mounted_during_a_contact_hears_nothing_of_it` (its own group, a group the contact
-recorded, a region registered again under another group),
+recorded),
+`a_region_whose_group_changes_during_a_contact_keeps_its_answer`,
 `a_screen_reader_activation_is_classified_by_ancestry`,
 `an_activation_of_a_merged_node_above_a_region_is_inside_it`,
 `a_screen_reader_activation_is_classified_once`,
 `a_region_that_acts_on_down_closes_on_an_activation`,
-`a_consumed_outside_activation_does_not_run_its_action` (through the runtime's dispatch, the
-door the hosts and the agent use),
-`a_consumed_outside_activation_is_reported_as_consumed` (the dispatch's result, the agent's
-error code and effect, a host's recorded outcome),
-`a_panicking_region_callback_still_decides_the_activation`,
-`a_panicking_region_callback_is_not_reported_as_the_handlers`,
+`an_activation_outside_a_consuming_region_still_runs_its_action` (through the runtime's
+dispatch, the door the hosts and the agent use),
+`a_panicking_region_callback_still_runs_the_handler`,
 `a_presentation_closed_by_a_region_callback_runs_no_handler`,
-`the_harness_door_consumes_as_the_runtime_door_does`,
+`the_kit_door_tells_regions_as_the_runtime_door_does` (a region is told, a region's callback
+that closes the presentation runs no handler),
 `every_semantics_action_has_a_tap_class` (the two lists over `SemanticsAction::ALL`; the
 match of `SemanticsAction::is_activation`, which has no wildcard, is what refuses a new
 action),
@@ -858,13 +892,16 @@ action),
 `a_region_on_a_branch_that_is_not_shown_hears_no_outside_tap`,
 `a_region_under_an_offstage_parent_hears_no_outside_tap`,
 `a_region_marked_for_layout_at_the_down_still_hears`,
+`a_region_attached_again_is_live_again` (moved by a `GlobalKey`, its render object
+replaced),
 `a_down_before_a_pushed_route_is_built_is_classified_by_the_frame_on_screen`,
 `a_covered_field_hears_nothing_through_its_overlays`,
 `an_up_is_classified_against_the_path_of_its_down`,
 `a_panicking_outside_callback_leaves_the_registry_usable`; the row "consuming region, outside
-contact" that the tap ADR states, in `assert_ownership_table`; a perf scenario of a down, a
-move and an up with no region mounted, and one with a region, held by
-`flui_testing::perf::Baselines`.
+contact" that the tap ADR states, in `assert_ownership_table`;
+`a_move_allocates_nothing_for_the_regions_of_its_contact`, which a pull request runs; perf
+scenarios of a down and an up with no region mounted, with one and with a thousand, held by
+`flui_testing::perf::Baselines` and compared when `perf.yml` runs.
 
 Flutter's record:
 
@@ -873,9 +910,9 @@ Flutter's record:
 | #138190, #140271 | `onTapOutside` fires on pointer down only, so a scroll that starts outside a text field unfocuses it and closes the keyboard; the callback carries no kind | **avoid**: the event's phase. **pin**: the drag test |
 | #177992, #175606 | A tap on the status bar makes the engine inject a touch at (0, 0), which is outside every region, so drawers and menus close | **avoid**: the last bullet |
 | #136706, #139555 | A region saw only the primary button; a `MenuAnchor` opened by a right click did not close on a right click outside (#139555, closed as fixed on master) | **pin**: the secondary-button test |
-| PR #155297, #153093 | Outside taps fired for regions on other routes; the fix used a navigator observer and missed shell routes and branch switches, leaving stale regions. The widget now reads `ModalRoute.isCurrentOf` at build and drops the outside callbacks of a region whose route is not current, a region under its own popup route included | **avoid**: liveness is read from the frame on screen, per region, with the scope of a modal route on the path; no navigator is asked. **pin**: the covered-page, branch, offstage, dialog and field-under-its-popup tests |
+| PR #155297, #153093 | Outside taps fired for regions on other routes; the fix used a navigator observer and missed shell routes and branch switches, leaving stale regions. The widget now reads `ModalRoute.isCurrentOf` at build and drops the outside callbacks of a region whose route is not current, a region under its own popup route included | **avoid**: liveness is read from the frame on screen, per region, with the scope of a modal route on the path; no navigator is asked, and a region above the navigator stays live, as Flutter's does. **pin**: the covered-page, branch, offstage, dialog, region-above-the-navigator and field-under-its-popup tests |
 | #135327 | The click that closes a menu also fires the handler beneath it | **pin**: the consumed-tap test. FLUI departs where Flutter's claim also stops a scroll that starts outside: the drag test and the listener test pin the departure |
-| PR #183093, #167487 | With semantics on, a web click became a semantics action and bypassed regions; the fix hit-tests the centre of the node's rectangle, the node has no link to its region, a consuming region cannot stop the action, and a reviewer asked whether a tap can be handled twice | **avoid**: classification by ancestry at the one door, for a click and a context-menu request as there, with a typed outcome when a region stops the action. **pin**: the activation tests |
+| PR #183093, #167487 | With semantics on, a web click became a semantics action and bypassed regions; the fix hit-tests the centre of the node's rectangle, the node has no link to its region, a consuming region cannot stop the action, and a reviewer asked whether a tap can be handled twice | **avoid**: classification by ancestry at the one door, for a click and a context-menu request as there. No region stops the action, as there: nothing built here could (decision 7). **pin**: the activation tests |
 | #128317 (open) | A region around a dropdown cannot cover its menu, which is an overlay route outside the subtree | **avoid**: the group a menu route shares with its opener. **pin**: the popup and opener tests |
 | #112924 | A region around a child that claims no hit hears no inside tap on its empty areas | **pin**: the empty-part test |
 | #127597, PR #148206 | The first field's outside callback does not fire on a tap in a second field; cause unconfirmed | **pin**: the second-field test |
