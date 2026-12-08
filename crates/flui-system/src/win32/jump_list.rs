@@ -147,8 +147,7 @@ fn code(error: &windows::core::Error) -> i32 {
 
 /// `title` as a property store's value: a `VT_LPWSTR` whose string the COM
 /// allocator owns, so the value's own `Drop` (`PropVariantClear`, which frees
-/// a `VT_LPWSTR` with `CoTaskMemFree`) releases what it holds. A value that
-/// points into a Rust buffer is freed by that `Drop` and again by the buffer.
+/// a `VT_LPWSTR` with `CoTaskMemFree`) releases what it holds.
 fn title_value(title: &str) -> windows::core::Result<PROPVARIANT> {
     let title = wide(title);
     // SAFETY: `title` is a NUL-terminated buffer that outlives the call,
@@ -201,10 +200,8 @@ impl JumpListSystem for DestinationLists {
                     .DeleteList(PCWSTR::null())
                     .map_err(|error| code(&error));
             }
-            let mut slots = 0_u32;
-            let _removed: IObjectArray = list
-                .BeginList(&raw mut slots)
-                .map_err(|error| code(&error))?;
+            // The tasks are made before the list is begun, so the only exits
+            // that leave a begun list are the two below, which abort it.
             let collection: IObjectCollection =
                 CoCreateInstance(&EnumerableObjectCollection, None, CLSCTX_INPROC_SERVER)
                     .map_err(|error| code(&error))?;
@@ -217,11 +214,15 @@ impl JumpListSystem for DestinationLists {
             let tasks = collection
                 .cast::<IObjectArray>()
                 .map_err(|error| code(&error))?;
-            if let Err(error) = list.AddUserTasks(&tasks) {
+            let mut slots = 0_u32;
+            let _removed: IObjectArray = list
+                .BeginList(&raw mut slots)
+                .map_err(|error| code(&error))?;
+            let committed = list.AddUserTasks(&tasks).and_then(|()| list.CommitList());
+            if committed.is_err() {
                 let _ = list.AbortList();
-                return Err(code(&error));
             }
-            list.CommitList().map_err(|error| code(&error))
+            committed.map_err(|error| code(&error))
         }
     }
 }
@@ -302,11 +303,11 @@ mod tests {
         }
     }
 
-    /// The value a title is set from owns its string: it reads the title
+    /// The value a title is set from holds a string of its own: it reads the title
     /// after the string it was made from is dropped, and its copy reads it
     /// after the value itself is dropped.
     #[test]
-    fn a_title_value_owns_a_copy_of_its_string() {
+    fn a_title_value_outlives_the_string_it_was_made_from() {
         use windows::Win32::System::Variant::VT_LPWSTR;
 
         let read = |value: &super::PROPVARIANT| {
