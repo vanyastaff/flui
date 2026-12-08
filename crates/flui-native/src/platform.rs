@@ -572,7 +572,7 @@ impl<H: Host> HostPlatform<H> {
     /// The host's loop, for what a host offers beyond [`Platform`] (test
     /// controls, a scene registration).
     #[cfg_attr(
-        not(any(feature = "scripted", target_os = "ios", target_os = "android")),
+        not(any(test, feature = "scripted", target_os = "ios", target_os = "android")),
         expect(
             dead_code,
             reason = "outside the headless host's test controls only the UIKit scene registration \

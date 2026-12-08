@@ -46,7 +46,7 @@ pub use crate::window::headless::{
 /// once it runs, for a test that has no run and so no `OwnerPlatform`: one
 /// that turns a host's loop by hand, or hands the transport to a UI runtime
 /// it builds itself.
-#[cfg(feature = "scripted")]
+#[cfg(any(test, feature = "scripted"))]
 #[must_use]
 pub fn data_transfer<H: crate::host::Host>(
     platform: &crate::platform::HostPlatform<H>,
