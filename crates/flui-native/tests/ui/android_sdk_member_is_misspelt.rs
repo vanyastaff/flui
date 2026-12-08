@@ -11,7 +11,7 @@ mod android_sdk {
 use android_sdk::android::os::VibratorApi26;
 
 fn amplitude_control(env: &mut jni::Env<'_>, vibrator: &VibratorApi26<'_>) -> bool {
-    vibrator.has_amplitud_control(env).unwrap_or(false)
+    vibrator.has_amplitude_controls(env).unwrap_or(false)
 }
 
 fn main() {
