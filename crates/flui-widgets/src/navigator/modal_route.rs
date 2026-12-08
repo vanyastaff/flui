@@ -132,6 +132,33 @@ use crate::{
     SizedBox, Stack,
 };
 
+/// Wraps or replaces a route's barrier: given the route's primary animation
+/// and the barrier the route built (its colour, its dismissal and its
+/// semantics), returns the barrier to show.
+pub(crate) type RouteBarrierBuilder =
+    Rc<dyn Fn(&dyn BuildContext, &RouteAnimation, BoxedView) -> BoxedView>;
+
+/// The string of the [`WidgetsLocalizations`] that names a dismissible
+/// barrier's semantics node. One byte, so it packs beside the route's flags:
+/// the perf scenarios' baselines hold the route's size.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BarrierName {
+    /// `modal_barrier_dismiss_label` ("Dismiss"), Flutter 3.50.1's
+    /// `DialogRoute` default.
+    Dismiss,
+    /// `menu_dismiss_label` ("Dismiss menu"), Flutter 3.50.1's `showMenu`.
+    DismissMenu,
+}
+
+impl BarrierName {
+    fn text(self, localizations: &dyn WidgetsLocalizations) -> &'static str {
+        match self {
+            Self::Dismiss => localizations.modal_barrier_dismiss_label(),
+            Self::DismissMenu => localizations.menu_dismiss_label(),
+        }
+    }
+}
+
 /// The curve the barrier's colour fades in along (Flutter's
 /// `ModalRoute.barrierCurve` default, `Curves.ease`).
 const BARRIER_CURVE: flui_animation::Cubic = curves::EASE;
@@ -197,12 +224,15 @@ struct ModalInner {
     /// transparent one either way, and the option's tag would cost every route
     /// a word (the perf scenarios' baselines hold this struct's size).
     barrier_color: Cell<Color>,
-    /// The string of the [`WidgetsLocalizations`] that names a dismissible
-    /// barrier's semantics node, read where the barrier is built so a route
-    /// reads no localizations before then: `modal_barrier_dismiss_label`
-    /// ("Dismiss", Flutter 3.50.1's `DialogRoute` default) unless a menu sets
-    /// another. Set only before the route is pushed, as `barrier_dismissible`.
-    barrier_label: Cell<fn(&dyn WidgetsLocalizations) -> &'static str>,
+    /// The string that names a dismissible barrier's semantics node, read
+    /// where the barrier is built so a route reads no localizations before
+    /// then. Set only before the route is pushed, as `barrier_dismissible`.
+    barrier_name: Cell<BarrierName>,
+    /// Wraps the barrier the route builds, when the application gave one.
+    /// Boxed so the unset slot costs one word: the perf scenarios' baselines
+    /// hold this struct's size. Taken out in `Drop` with the other values the
+    /// application owns.
+    barrier_builder: Cell<Option<Box<RouteBarrierBuilder>>>,
 
     /// Builds the page.
     page: super::lifecycle::Terminal<RoutePageBuilder>,
@@ -287,7 +317,9 @@ impl Drop for ModalInner {
         let pop_entries = self.pop_entries.withdraw();
         let local_history = self.local_history.withdraw();
         let focus_scope = self.focus_scope.withdraw();
+        let barrier_builder = super::lifecycle::Terminal::new(self.barrier_builder.take());
         drop((
+            barrier_builder,
             page,
             transitions,
             transition,
@@ -346,7 +378,24 @@ impl ModalInner {
         if self.offstage.get() {
             return AbsorbPointer::new().absorbing(false).boxed();
         }
+        let barrier = self.default_barrier(ctx, page);
+        // The builder is cloned out of its cell before it runs, so a builder
+        // that panics leaves it in place for the next build.
+        let held = self.barrier_builder.take();
+        let builder = held.as_deref().cloned();
+        self.barrier_builder.set(held);
+        match builder {
+            Some(builder) => {
+                let animation: RouteAnimation = Rc::clone(&*self.primary) as RouteAnimation;
+                builder(ctx, &animation, barrier)
+            }
+            None => barrier,
+        }
+    }
 
+    /// The barrier the route builds from its colour and dismissal: what a
+    /// [`barrier_builder`](ModalRoute::barrier_builder) receives.
+    fn default_barrier(&self, ctx: &dyn BuildContext, page: Option<PageHandle>) -> BoxedView {
         let dismissible = self.barrier_dismissible.get();
         let mut barrier = AbsorbPointer::new().absorbing(true);
         let color = self.barrier_color.get();
@@ -438,10 +487,10 @@ impl ModalInner {
     /// The route's barrier string of the [`WidgetsLocalizations`] at `ctx`
     /// ("Dismiss" unless a menu set another).
     fn barrier_label_at(&self, ctx: &dyn BuildContext) -> Rc<str> {
-        let pick = self.barrier_label.get();
+        let name = self.barrier_name.get();
         Rc::from(BoxedWidgetsLocalizations::maybe_of(ctx).map_or_else(
-            || pick(&DefaultWidgetsLocalizations),
-            |boxed| pick(&**boxed),
+            || name.text(&DefaultWidgetsLocalizations),
+            |boxed| name.text(&**boxed),
         ))
     }
 
@@ -910,7 +959,8 @@ impl<T: 'static> ModalRoute<T> {
             barrier_dismissible: Cell::new(false),
             back_gesture_enabled: Cell::new(false),
             barrier_color: Cell::new(Color::TRANSPARENT),
-            barrier_label: Cell::new(<dyn WidgetsLocalizations>::modal_barrier_dismiss_label),
+            barrier_name: Cell::new(BarrierName::Dismiss),
+            barrier_builder: Cell::new(None),
             page: super::lifecycle::Terminal::new(page),
             transitions: super::lifecycle::Terminal::new(RefCell::new(
                 default_transitions_builder(),
@@ -1154,14 +1204,23 @@ impl<T: 'static> ModalRoute<T> {
         self
     }
 
-    /// Name a dismissible barrier by a string of the [`WidgetsLocalizations`]
-    /// in scope where the barrier is built, in place of "Dismiss".
+    /// Name a dismissible barrier by another string of the
+    /// [`WidgetsLocalizations`] in scope where the barrier is built, in place
+    /// of "Dismiss".
     #[must_use]
-    pub(crate) fn localized_barrier_label(
-        self,
-        label: fn(&dyn WidgetsLocalizations) -> &'static str,
-    ) -> Self {
-        self.inner.barrier_label.set(label);
+    pub(crate) fn barrier_name(self, name: BarrierName) -> Self {
+        self.inner.barrier_name.set(name);
+        self
+    }
+
+    /// Wrap or replace the barrier: `builder` gets the route's primary
+    /// animation and the barrier the route built, which carries its colour,
+    /// its dismissal and its semantics, and returns the barrier to show. It
+    /// is not called while the route is offstage, whose barrier lets pointers
+    /// through.
+    #[must_use]
+    pub(crate) fn barrier_builder(self, builder: RouteBarrierBuilder) -> Self {
+        self.inner.barrier_builder.set(Some(Box::new(builder)));
         self
     }
 

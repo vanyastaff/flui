@@ -61,6 +61,7 @@
 //! | `RenderSliverConstrainedCrossAxis` | `harness_sliver_constrained_cross_axis_*`, `harness_a_sliver_proxy_*`, `harness_a_childless_sliver_proxy_*` | yes | yes | yes | — | updates, pass-through |
 //! | `RenderSliverClipRect` | `harness_sliver_clip_*`, `harness_a_sliver_proxy_*`, `harness_a_childless_sliver_proxy_*` | yes | yes | yes | yes | clip at the pinned edge, pass-through |
 //! | `RenderSliverClipRRect` | `harness_sliver_clip_*`, `harness_a_sliver_proxy_*`, `harness_a_childless_sliver_proxy_*` | yes | yes | yes | yes | shape under an overlap, pass-through |
+//! | `RenderDecoratedSliver` | `harness_decorated_sliver_*`, `harness_a_sliver_proxy_*`, `harness_a_childless_sliver_proxy_*` | yes | yes | yes | yes | whole scroll extent, pass-through |
 //! | `RenderIndexedSemantics` | `harness_indexed_semantics_*` | yes | — | — | yes | semantics |
 //! | `RenderMergeSemantics` | `harness_merge_semantics_*` | yes | — | — | yes | semantics |
 //! | `RenderExcludeSemantics` | `harness_exclude_semantics_*` | yes | — | — | yes | semantics |
@@ -121,6 +122,7 @@
 //! | `RenderSliverFloatingPinnedPersistentHeader` | `harness_sliver_persistent_header_floating_pinned_*` | yes | — | — | — | state machine |
 //! | `RenderPinnedHeaderSliver` | `harness_pinned_header_*`, `harness_child_sized_header_*`, `harness_a_header_frame_*`, group rows | yes | yes | yes | no | header frame, groups |
 //! | `RenderSliverResizingHeader` | `harness_resizing_header_*`, `harness_child_sized_header_*`, `harness_pinned_header_taller_than_the_viewport_stays_finite`, group rows | yes | yes | yes | yes | prototypes, header frame, shown record, groups |
+//! | `RenderSliverFloatingHeader` | `harness_floating_header_*`, `harness_child_sized_header_*` | yes | yes | no | yes | floating state, snap, header frame |
 //!
 //! [`catalog_covers_every_render_object_name`] guards the catalog: every type
 //! of `RENDER_OBJECT_TYPES` must appear, as a whole identifier in code (not in
@@ -176,12 +178,16 @@ mod predictions;
 mod shown;
 #[path = "harness/sliver_clip.rs"]
 mod sliver_clip;
+#[path = "harness/sliver_decorated.rs"]
+mod sliver_decorated;
 #[path = "harness/sliver_geometry.rs"]
 mod sliver_geometry;
 #[path = "harness/sliver_layout_builder.rs"]
 mod sliver_layout_builder;
 #[path = "harness/sliver_pass_through.rs"]
 mod sliver_pass_through;
+#[path = "harness/sliver_testing.rs"]
+mod sliver_testing;
 #[path = "harness/varied_extent.rs"]
 mod varied_extent;
 #[path = "harness/wrap_overflow.rs"]
@@ -305,6 +311,7 @@ const RENDER_OBJECT_TYPES: &[&str] = &[
     "RenderSliverConstrainedCrossAxis",
     "RenderSliverClipRect",
     "RenderSliverClipRRect",
+    "RenderDecoratedSliver",
     "RenderIndexedSemantics",
     "RenderMergeSemantics",
     "RenderExcludeSemantics",
@@ -365,6 +372,7 @@ const RENDER_OBJECT_TYPES: &[&str] = &[
     "RenderSliverFloatingPinnedPersistentHeader",
     "RenderPinnedHeaderSliver",
     "RenderSliverResizingHeader",
+    "RenderSliverFloatingHeader",
 ];
 
 fn loose(max: f64) -> BoxConstraints {
@@ -13255,6 +13263,75 @@ fn harness_swapping_the_snap_controller_moves_the_layout_listener() {
     }
 }
 
+/// A floating persistent header shown whole, or hidden at its maximum
+/// extent, starts no snap when a settle points at the edge it is at; one
+/// partly shown snaps.
+fn harness_floating_persistent_header_settled_at_its_edge_starts_no_snap() {
+    use ScrollDirection::{Forward, Reverse};
+    type Scrolls = &'static [(f64, ScrollDirection)];
+    macro_rules! check {
+        ($header:ty) => {{
+            let cases: [(&str, Scrolls, ScrollDirection, bool); 3] = [
+                ("shown whole", &[], Forward, false),
+                (
+                    "hidden at its maximum extent",
+                    &[(120.0, Reverse)],
+                    Reverse,
+                    false,
+                ),
+                (
+                    "partly shown",
+                    &[(300.0, Reverse), (280.0, Forward)],
+                    Forward,
+                    true,
+                ),
+            ];
+            for (case, scrolls, direction, snaps) in cases {
+                let driver = VsyncDriver::new();
+                let controller = AnimationController::builder(Duration::from_millis(100))
+                    .build_on(Some(driver.vsync()));
+                let header = <$header>::new(40.0, 120.0, Some(controller.controller().clone()))
+                    .with_snap_configuration(FloatingHeaderSnapConfiguration::new(
+                        SharedCurve::new(curves::LINEAR),
+                        Duration::from_millis(100),
+                    ));
+                let mut run = RenderTester::mount(viewport_multi_with_scroll(
+                    0.0,
+                    [
+                        sliver_node(header)
+                            .label("header")
+                            .child(box_node(RenderColoredBox::red(300.0, 1000.0))),
+                        filler_sliver(),
+                    ],
+                ))
+                .with_size(Size::new(300.0, 400.0))
+                .run_layout();
+                let (header_id, vp_id) = (run.id("header"), run.id("viewport"));
+                for &(pixels, scroll) in scrolls {
+                    run.update::<RenderViewport<ScrollPosition>>(vp_id, |vp| {
+                        let _ = vp.set_offset(scrolled(pixels, scroll));
+                    });
+                    run.relayout();
+                }
+                run.update::<$header>(header_id, |header| {
+                    header.apply_snap_command(SnapCommand {
+                        epoch: 1,
+                        action: SnapAction::Settle(direction),
+                    });
+                });
+                assert_eq!(
+                    controller.controller().is_animating(),
+                    snaps,
+                    "{}, {case}: a snap starts only off the edge",
+                    stringify!($header)
+                );
+            }
+        }};
+    }
+    check!(RenderSliverFloatingPersistentHeader);
+    check!(RenderSliverFloatingPinnedPersistentHeader);
+}
+
 fn harness_sliver_persistent_header_floating_reveals_on_reverse_scroll_and_pointer_scroll_start_direction_permits_reveal()
  {
     let header: RenderSliverFloatingPersistentHeader =
@@ -13535,9 +13612,11 @@ const FAMILY_FILES: &[(&str, &str)] = family_files![
     predictions,
     shown,
     sliver_clip,
+    sliver_decorated,
     sliver_geometry,
     sliver_layout_builder,
     sliver_pass_through,
+    sliver_testing,
     varied_extent,
     wrap_overflow
 ];
@@ -16403,6 +16482,18 @@ fn family_child_sized_header() {
                 "a_pinned_header_in_a_cross_axis_group_sits_below_a_preceding_pinned_sliver",
                 child_sized_header::harness_a_pinned_header_in_a_cross_axis_group_sits_below_a_preceding_pinned_sliver,
             ),
+            (
+                "floating_header_returns_by_the_distance_scrolled_back",
+                child_sized_header::harness_floating_header_returns_by_the_distance_scrolled_back,
+            ),
+            (
+                "floating_header_returns_under_a_preceding_pinned_sliver",
+                child_sized_header::harness_floating_header_returns_under_a_preceding_pinned_sliver,
+            ),
+            (
+                "floating_header_snaps_open_when_released_past_half",
+                child_sized_header::harness_floating_header_snaps_open_when_released_past_half,
+            ),
         ],
     );
 }
@@ -16467,12 +16558,57 @@ fn family_sliver_clip() {
                 sliver_clip::harness_sliver_clip_rejects_a_hit_outside_the_clip,
             ),
             (
+                "sliver_clip_follows_the_constraints_over_a_degraded_child",
+                sliver_clip::harness_sliver_clip_follows_the_constraints_over_a_degraded_child,
+            ),
+            (
                 "sliver_clip_of_an_unbounded_child_is_finite",
                 sliver_clip::harness_sliver_clip_of_an_unbounded_child_is_finite,
             ),
             (
                 "sliver_clip_under_a_narrowed_cross_axis_takes_the_narrow_extent",
                 sliver_clip::harness_sliver_clip_under_a_narrowed_cross_axis_takes_the_narrow_extent,
+            ),
+        ],
+    );
+}
+
+#[test]
+fn family_sliver_decorated() {
+    run_family(
+        "sliver_decorated",
+        &[
+            (
+                "decorated_sliver_covers_its_whole_scroll_extent",
+                sliver_decorated::harness_decorated_sliver_covers_its_whole_scroll_extent,
+            ),
+            (
+                "decorated_sliver_over_an_unbounded_list_is_finite",
+                sliver_decorated::harness_decorated_sliver_over_an_unbounded_list_is_finite,
+            ),
+            (
+                "decorated_sliver_paints_nothing_when_its_child_is_invisible",
+                sliver_decorated::harness_decorated_sliver_paints_nothing_when_its_child_is_invisible,
+            ),
+            (
+                "decorated_sliver_rounds_its_real_ends_not_the_visible_slice",
+                sliver_decorated::harness_decorated_sliver_rounds_its_real_ends_not_the_visible_slice,
+            ),
+            (
+                "decorated_sliver_around_a_pinned_child_follows_it",
+                sliver_decorated::harness_decorated_sliver_around_a_pinned_child_follows_it,
+            ),
+            (
+                "decorated_sliver_paints_where_its_position_says",
+                sliver_decorated::harness_decorated_sliver_paints_where_its_position_says,
+            ),
+            (
+                "decorated_sliver_covers_what_a_failing_child_paints",
+                sliver_decorated::harness_decorated_sliver_covers_what_a_failing_child_paints,
+            ),
+            (
+                "decorated_sliver_follows_the_constraints_over_a_degraded_child",
+                sliver_decorated::harness_decorated_sliver_follows_the_constraints_over_a_degraded_child,
             ),
         ],
     );
@@ -16889,6 +17025,7 @@ fn family_viewport() {
 fn family_persistent_header() {
     run_family("persistent_header", &[
         ("swapping_the_snap_controller_moves_the_layout_listener", harness_swapping_the_snap_controller_moves_the_layout_listener),
+        ("floating_persistent_header_settled_at_its_edge_starts_no_snap", harness_floating_persistent_header_settled_at_its_edge_starts_no_snap),
         ("sliver_persistent_header_scrolling_shrinks_then_scrolls_off", harness_sliver_persistent_header_scrolling_shrinks_then_scrolls_off),
         ("sliver_persistent_header_scrolling_stretch_trigger_runs_once_per_crossing", harness_sliver_persistent_header_scrolling_stretch_trigger_runs_once_per_crossing),
         ("sliver_persistent_header_pinned_stays_at_zero_and_reports_max_scroll_obstruction_extent", harness_sliver_persistent_header_pinned_stays_at_zero_and_reports_max_scroll_obstruction_extent),

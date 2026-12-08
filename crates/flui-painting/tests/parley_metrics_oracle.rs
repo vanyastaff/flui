@@ -1,5 +1,5 @@
 //! Parley's paragraph metrics and painted runs on the bundled Roboto
-//! (ADR-0092 §8 gate 8).
+//! (ADR-0416 §4).
 //!
 //! `TextPainter` measures on Parley and paints the runs of the same layout.
 //! `parley_metrics_round_to_todays_baseline` lays a painter out with Roboto
@@ -188,7 +188,7 @@ fn assert_paints_lines(text: &str, lines: usize) {
 }
 
 /// A trailing newline ends a line and starts an empty one: Parley's reading,
-/// which the owner chose (ADR-0092 §10 step 4).
+/// which the owner chose (ADR-0416 §1).
 fn a_trailing_newline_is_a_line() {
     assert_paints_lines("A\n", 2);
 }

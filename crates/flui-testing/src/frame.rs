@@ -38,6 +38,7 @@ use std::any::{Any, type_name};
 use std::panic::Location;
 
 use flui_foundation::RenderId;
+use flui_foundation::geometry::Matrix4;
 use flui_protocol::locator::Match;
 use flui_rendering::pipeline::{PipelineCell, PipelineOwner};
 use flui_rendering::testing::frame as reads;
@@ -57,7 +58,8 @@ pub use crate::seam::{Divergence, Divergences, Seam};
 /// pumps while it lives, so every read through it reads the same frame.
 ///
 /// The reads of the whole frame ([`only`](Self::only), [`render_all`](Self::render_all),
-/// [`read_all`](Self::read_all), [`layers`](Self::layers), [`draw_list`](Self::draw_list),
+/// [`read_all`](Self::read_all), [`layers`](Self::layers), [`transforms`](Self::transforms),
+/// [`draw_list`](Self::draw_list),
 /// [`report`](Self::report), [`capture`](Self::capture), [`element_count`](Self::element_count),
 /// [`render_object_count`](Self::render_object_count))
 /// exist on both depths; the reads at an element a [`Find`] names ([`geometry`](Self::geometry),
@@ -161,6 +163,18 @@ where
                 .host()
                 .and_then(|host| host.sink().layer_tree()),
         )
+    }
+
+    /// The matrix of every transform layer of the scene the window presented last, depth first,
+    /// each in its parent layer's space: what a transform painted, where a render object's own
+    /// field is what it was asked to paint. Empty when no scene was presented.
+    #[must_use]
+    pub fn transforms(&self) -> Vec<Matrix4> {
+        self.tester
+            .connection()
+            .host()
+            .and_then(|host| host.sink().layer_tree())
+            .map_or_default(flui_rendering::testing::inspect::transform_matrices)
     }
 
     /// Every draw command of the scene the window presented last, in paint order, each placed in

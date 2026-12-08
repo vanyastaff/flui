@@ -365,8 +365,14 @@ pub(crate) mod ime {
     /// The edit that took `mirror`'s shown value to the element's `now`, as
     /// an edit of the store, after which `mirror` shows the edited store
     /// ([`FieldValue::replace`]); `None` when the value did not change.
-    pub(crate) fn field_change(mirror: &mut FieldValue, now: &[u16]) -> Option<FieldChange> {
-        let change = crate::text::ime::diff(mirror.shown(), now)?;
+    /// `caret` is the element's collapsed caret in `now`, which places an
+    /// edit inside a run of equal units ([`diff`](crate::text::ime::diff)).
+    pub(crate) fn field_change(
+        mirror: &mut FieldValue,
+        now: &[u16],
+        caret: Option<usize>,
+    ) -> Option<FieldChange> {
+        let change = crate::text::ime::diff(mirror.shown(), now, caret)?;
         let inserted = &now[change.start..change.new_end];
         let (from, to) = mirror.replace(change.start, change.old_end, inserted);
         Some(FieldChange {
@@ -682,6 +688,19 @@ mod input {
             };
             let backward = direction.ok().flatten().as_deref() == Some("backward");
             shown.selection(offset(start), offset(end), backward)
+        }
+
+        /// The element's caret in the units it shows, `None` when it selects
+        /// a range or reports nothing.
+        fn caret(&self) -> Option<usize> {
+            let (start, end) = match self {
+                Self::Area(area) => (area.selection_start(), area.selection_end()),
+                Self::Line(line) => (line.selection_start(), line.selection_end()),
+            };
+            let (start, end) = (start.ok().flatten()?, end.ok().flatten()?);
+            (start == end)
+                .then(|| usize::try_from(start).ok())
+                .flatten()
         }
 
         /// Select the store's `selection` in the element showing `shown`,
@@ -1718,7 +1737,7 @@ mod input {
                 return;
             };
             let now: Vec<u16> = element.value().encode_utf16().collect();
-            let change = field_change(&mut mirror.borrow_mut(), &now);
+            let change = field_change(&mut mirror.borrow_mut(), &now, element.caret());
             // An edit whose store the browser would show otherwise (a line
             // feed typed after a lone carriage return) is shown again, the
             // caret after what it inserted.

@@ -3,6 +3,7 @@
 //! This module provides platform-agnostic entry points that delegate
 //! to platform-specific implementations via flui-native.
 
+use flui_foundation::panic::catch;
 use std::rc::Rc;
 
 use flui_view::View;
@@ -200,17 +201,10 @@ pub(super) fn opened_window(
 /// panic logged. For cleanup that drops what user code captured, on every
 /// target (ADR-0287).
 pub(crate) fn discard_contained(body: impl FnOnce()) {
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "ADR-0287: a capture or callback panic is contained; cleanup panics too"
-    )]
-    if let Err(payload) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(body)) {
-        flui_foundation::panic::discard_payload(payload);
-        if let Err(payload) = std::panic::catch_unwind(|| {
+    if catch(body).is_err() {
+        drop(catch(|| {
             tracing::error!("contained application callback or capture cleanup panic");
-        }) {
-            flui_foundation::panic::discard_payload(payload);
-        }
+        }));
     }
 }
 

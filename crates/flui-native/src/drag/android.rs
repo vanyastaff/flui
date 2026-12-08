@@ -1155,7 +1155,10 @@ use std::{
 };
 
 #[cfg(target_os = "android")]
-use flui_foundation::{DataTransferId, panic::FirstPanic};
+use flui_foundation::{
+    DataTransferId,
+    panic::{FirstPanic, catch},
+};
 #[cfg(target_os = "android")]
 use flui_platform::{
     Unsupported, UnsupportedReason,
@@ -1665,19 +1668,14 @@ fn serve(
     provider: &mut flui_platform::transfer::drag::OsDragProvider,
     index: RepresentationIndex,
 ) -> Option<TransferPayload> {
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "ADR-0287: a drag provider's panic fails the transfer instead of crossing the JNI"
-    )]
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| provider(index).ok())).unwrap_or_else(
-        |payload| {
-            flui_foundation::panic::discard_payload(payload);
-            contain_owner_callback(|| {
-                tracing::error!(target: "flui_native::android", "a drag's provider panicked");
-            });
-            None
-        },
-    )
+    catch(|| provider(index).ok()).unwrap_or_else(|failure| {
+        // Discarded, contained, before the diagnostic (ADR-0281).
+        drop(failure);
+        contain_owner_callback(|| {
+            tracing::error!(target: "flui_native::android", "a drag's provider panicked");
+        });
+        None
+    })
 }
 
 #[cfg(target_os = "android")]

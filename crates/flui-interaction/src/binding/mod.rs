@@ -156,7 +156,7 @@ use crate::events::{
 };
 use crate::{
     close::{CloseMode, ClosePanic, CloseTombstone},
-    containment::{FirstPanic, caught, try_run},
+    containment::{FirstPanic, catch, caught},
     gesture::settings::{GestureProfiles, GestureSettings, GestureSettingsSource},
     gesture::{
         ContestCancel,
@@ -616,7 +616,10 @@ impl GestureBinding {
                 first.resume();
                 value
             }
-            None => crate::containment::raise(first),
+            None => first
+                .into_caught()
+                .expect("BUG: a dispatch that returned nothing holds its panic")
+                .raise(),
         }
     }
 
@@ -1671,7 +1674,7 @@ impl GestureBinding {
                     let hit_test_fn = hit_test_fn
                         .take()
                         .expect("BUG: a Down hit-tests its position once");
-                    match try_run(|| hit_test_fn(position)) {
+                    match catch(|| hit_test_fn(position)) {
                         Ok(result) => result,
                         Err(panic) => {
                             keep_first(first_panic, panic, "pointer Down hit test");
@@ -1681,7 +1684,10 @@ impl GestureBinding {
                                 lifecycle,
                                 "pointer Down arena close after failed hit test",
                             );
-                            crate::containment::raise(std::mem::take(first_panic));
+                            std::mem::take(first_panic)
+                                .into_caught()
+                                .expect("BUG: the hit test's panic is held")
+                                .raise();
                         }
                     }
                 };
@@ -2515,7 +2521,7 @@ impl GestureBinding {
             let replaced = self
                 .moves
                 .insert(key, PendingMoveState::queued(generation, pending));
-            let mut first_panic = match try_run(|| match prior.pending.as_ref() {
+            let mut first_panic = match catch(|| match prior.pending.as_ref() {
                 Some(PendingMove::Contact { event, sequence })
                     if self.contacts.is_current(pointer_id, *sequence) =>
                 {
@@ -2526,7 +2532,8 @@ impl GestureBinding {
                 }
                 _ => FirstPanic::new(),
             }) {
-                Ok(failure) | Err(failure) => failure,
+                Ok(failure) => failure,
+                Err(panic) => FirstPanic::from(panic),
             };
             let retired = caught(|| drop(prior));
             keep_first(
@@ -2716,7 +2723,7 @@ impl GestureBinding {
         let Some(token) = token else {
             return FirstPanic::new();
         };
-        match try_run(|| active_dispatch_handle().and_then(|handle| handle.release_route(token))) {
+        match catch(|| active_dispatch_handle().and_then(|handle| handle.release_route(token))) {
             Ok(Ok(())) => FirstPanic::new(),
             Ok(Err(error)) => {
                 tracing::debug!(
@@ -2725,7 +2732,7 @@ impl GestureBinding {
                 );
                 FirstPanic::new()
             }
-            Err(panic) => panic,
+            Err(panic) => FirstPanic::from(panic),
         }
     }
 

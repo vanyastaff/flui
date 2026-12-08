@@ -487,7 +487,7 @@ the contract crate `flui-protocol`: the launch variables and the shortest token
   by on Windows as on Unix. The WebSocket is
   `tungstenite`'s handshake and framing over a loopback `TcpStream`, no TLS.
   Safari is refused ([The driver agent cannot reach a page in Safari](../../docs/gaps.md#the-driver-agent-cannot-reach-a-page-in-safari)).
-- **Serve.** `flui mcp` speaks MCP over stdio (hand-written JSON-RPC: six
+- **Serve.** `flui mcp` speaks MCP over stdio (hand-written JSON-RPC: seven
   tools, no SDK, so the CLI's graph does not grow) and forwards each call as
   one protocol method, its parameters checked against the method's parameter
   type before anything is sent. It connects on the first call and reconnects
@@ -544,6 +544,18 @@ the contract crate `flui-protocol`: the launch variables and the shortest token
   against a stand-in agent: a recording the app ends, one Ctrl-C stops, one cut
   off, one refused, and one holding the native layer, whose streams are
   written with the devices their rows read (Unix).
+
+### `flui create` writes the agent files; `flui analyze` lints skills
+
+`flui create` writes `AGENTS.md`, `CLAUDE.md`, the skills under `src/templates/skills/`
+(compiled in) and an application's `.mcp.json`. `skills.rs` lints any `SKILL.md` against the
+Agent Skills format, and `flui analyze` runs it over the skill directories at the root of the
+workspace `cargo locate-project --workspace` names, before clippy. Its YAML front matter is
+read by `serde-saphyr` with the `deserialize` feature alone: a parser with input budgets
+(aliases, depth, size), where a hand-written reader would accept a subset of YAML that agents
+do not. The walk does not follow a link to a directory, so a cycle ends; a link target is
+checked with its links followed, so a skill that links through one out of its directory is
+caught.
 
 ### Native iOS selection and launch
 
@@ -622,17 +634,37 @@ re-execute the test binary as a worker.
 
 ### A web build writes its page; a project's own page is a named template
 
-`flui build web` writes `index.html`, `flui.js` and `flui.css` on every build
-(`build::web_page`, ADR-0255 decision 16). The page holds no inline script or
-style, so it runs under `script-src 'self'; style-src 'self'`: it links the
-stylesheet and loads `flui.js`, which imports and starts the module
-`wasm-bindgen` wrote. It names `[web] base_href` as its `<base href>`, a
-checked `BaseHref` (absolute, plain segments, no escape: it cannot name
-another site), states `[web] description` and `[web] theme_color` escaped for
-their context, and asks for `viewport-fit=cover`, which the host's safe area
-needs. The manifest a build writes for a project that keeps none and the one
-`flui platform add web` scaffolds come from one renderer
-(`web_page::manifest`), which writes JSON through `serde_json`.
+`flui build web` writes `index.html` on every build (`build::web_page`,
+ADR-0255 decision 16). The page holds no inline script or style, so it runs
+under `script-src 'self'; style-src 'self'`: it links `flui.css` and loads
+`flui.js`, which imports and starts the module `wasm-bindgen` wrote. It names
+`[web] base_href` as its `<base href>`, a checked `BaseHref` (absolute, plain
+segments, no escape: it cannot name another site), states `[web] description`
+and `[web] theme_color` escaped for their context, and asks for
+`viewport-fit=cover`, which the host's safe area needs. The manifest a build
+writes for a project that keeps none and the one `flui platform add web`
+scaffolds come from one renderer (`web_page::manifest`), which writes JSON
+through `serde_json`.
+
+The page's code is one bundle, `pkg/<hash>/` (`build::web_bundle`):
+`wasm-bindgen` writes `app.js`, `app_bg.wasm` and its snippets into
+`pkg/.staging`, which starts empty, the build adds `flui.js` and `flui.css`,
+and the directory is renamed to the first 16 hex digits of a SHA-256 over
+every file's relative path and bytes, each prefixed by its length. A bundle
+of that name already there is kept only when it hashes the same. The page is
+written after the rename, and the earlier bundles and a leftover staging are
+removed last, once every file of the build is written, so a build that fails
+leaves the page it replaced and that page's bundle whole. Only entries whose
+names the build makes are removed; other files in `pkg/` stay. The code a
+page loads so has names its content decides and may be cached for good, and
+`index.html` is the file to revalidate. The manifest, the icons and the
+assets keep their own names (ADR-0384 §3: the runtime asks for an asset by
+key). One hash names the directory rather than each file, so the files keep
+the names `wasm-bindgen` gave them and reach each other by relative URL:
+nothing generated is rewritten, unlike Flutter's per-file hashing, which
+rewrites each script's `sourceMappingURL` and cannot rename a `.wasm`'s map.
+Two builds into one output directory at once are not supported: each
+removes the other's staging and bundles.
 
 A project's page is never overridden in silence. An `index.html` in a
 project's web platform directory that `[web] page` does not name stops the

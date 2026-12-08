@@ -3,6 +3,7 @@
 //! Native callbacks carry only a binding. A driver is leased out before any
 //! frame work, and its return does not depend on the app's TLS still existing.
 
+use flui_foundation::panic::catch;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 #[cfg(any(all(test, not(target_os = "android")), target_arch = "wasm32"))]
@@ -226,15 +227,9 @@ impl FrameDriver {
         // What the registry's finished writes resolved wakes here too, each
         // waker contained and reported against this frame's presentation.
         for waker in settle_flush_registry() {
-            #[expect(
-                clippy::disallowed_methods,
-                reason = "ADR-0287: a settle waker's panic is reported against the frame, not lost"
-            )]
-            if let Err(payload) =
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| waker.wake()))
-            {
-                runtime.report_contained_panic(record.binding.0, payload.as_ref());
-                flui_foundation::panic::discard_payload(payload);
+            if let Err(payload) = catch(|| waker.wake()) {
+                runtime.report_contained_panic(record.binding.0, payload.payload());
+                drop(payload);
             }
         }
         match self {

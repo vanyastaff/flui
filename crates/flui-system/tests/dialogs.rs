@@ -3,6 +3,7 @@
 //! caller, answers only the request can have, and requests refused at the
 //! seam.
 
+use flui_foundation::panic::catch;
 use std::cell::RefCell;
 use std::ffi::OsStr;
 use std::rc::Rc;
@@ -1045,13 +1046,9 @@ fn a_backend_that_panics_while_showing_leaves_the_window_free() {
     let (mut host, handle) = acquire::<FileDialogCapability>(&PanickingPlugin(backend.clone()));
     let handle = handle.expect("the plugin provides dialogs");
 
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "ADR-0287: the test catches the backend's panic to show what the handle left behind"
-    )]
-    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let unwound = catch(|| {
         drop(handle.open(OpenRequest::files()));
-    }));
+    });
     assert!(unwound.is_err(), "the backend's panic reaches the caller");
     assert_eq!(
         backend.kept.borrow().len(),

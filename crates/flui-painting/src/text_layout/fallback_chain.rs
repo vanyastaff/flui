@@ -1,5 +1,5 @@
 //! The fallback order a host-fed collection walks past a style's family
-//! (ADR-0092 §7).
+//! (ADR-0416 §7).
 //!
 //! Parley tries the collection's fallback families for the item's script,
 //! then the Han fallback (fontique's `Query::set_fallbacks`), and adds the

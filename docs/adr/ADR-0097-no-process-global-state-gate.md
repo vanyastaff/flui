@@ -26,7 +26,7 @@
   [ADR-0050](ADR-0050-global-key-identity-and-frame-reservations.md),
   [ADR-0078](ADR-0078-rules-live-in-types-and-lints.md),
   [ADR-0091](ADR-0091-one-owner-thread-isolated-realms-raster-thread.md),
-  [ADR-0092](ADR-0092-per-realm-text-over-parley.md),
+  [ADR-0416](ADR-0416-text-shapes-per-ui-runtime-over-parley-and-crosses-the-display-list-as-neutral-runs.md),
   [ADR-0311](ADR-0311-development-reload-is-a-hook-the-application-installs.md) (the exit of the
   dlopen path's entries),
   [ADR-0094](ADR-0094-hot-reload-through-subsecond.md) (the rejected Subsecond record)

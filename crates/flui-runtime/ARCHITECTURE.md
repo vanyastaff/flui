@@ -308,7 +308,7 @@ host.
   pins this.
 - **A failed presentation segment is contained to that presentation.**
   `draw_frame_entered` runs each presentation's segment under its own
-  `catch_unwind` (ADR-0048); a panic or structured pipeline error is
+  `flui_foundation::panic::catch` (ADR-0048); a panic or structured pipeline error is
   reported through `frame_failure` and re-dirties only that presentation,
   and siblings still frame (pinned by
   `an_escaped_segment_panic_is_contained_to_its_own_presentation_and_the_sibling_still_frames`).
@@ -413,13 +413,13 @@ host.
 - **A UI runtime owns one text context over the app's font collection.**
   `UiRuntime::try_new` takes the app's `FontCollection` (the host's shared engine
   services hold it), and `RuntimeServices::construct` builds the UI runtime's one
-  `TextContext` over it (ADR-0092 §3), behind a `TextContextHandle`. A
+  `TextContext` over it (ADR-0416 §3), behind a `TextContextHandle`. A
   presentation builds none: `PresentationState::new`, the one place a
   presentation's pipeline gets its capabilities, builds that pipeline from the
   UI runtime's handle (`RuntimeCapabilities::text`, a required field; `PipelineOwner`
   has no constructor without one), so every presentation's
   layout, intrinsic and dry queries measure through the UI runtime's one context
-  (ADR-0092 §10 step 3). No static holds one, and the context drops with the
+  (ADR-0416 §3). No static holds one, and the context drops with the
   UI runtime and its presentations. Pinned by `ui_runtime::tests::text_context`,
   among them `two_ui_runtimes_measure_text_through_their_own_contexts` and
   `every_presentation_pipeline_holds_the_ui_runtimes_text_context`.

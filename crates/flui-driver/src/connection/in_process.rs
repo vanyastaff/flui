@@ -20,6 +20,7 @@
 //! - a panic outside a frame (in the root's construction, in the agent's service) ends the app
 //!   the same way, naming the panic.
 
+use flui_foundation::panic::catch;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
@@ -251,24 +252,16 @@ impl Drop for InProcess {
 /// The app's thread: host `launch`'s view, serve its agent, and run what the driver asks until
 /// the driver leaves or the app ends.
 fn run_app(launch: HeadlessLaunch, token: &str, inbox: &Receiver<ToApp>, outbox: &Sender<FromApp>) {
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "ADR-0287: a panic out of the headless host is the app crashing, reported to the \
-                  driver as its process gone"
-    )]
-    let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        serve(launch, token, inbox, outbox)
-    }));
+    let ran = catch(|| serve(launch, token, inbox, outbox));
     let ended = match ran {
         Ok(Ok(())) => return,
         Ok(Err(why)) => why,
         Err(payload) => {
             let why = format!(
                 "the headless app panicked: {}",
-                flui_foundation::panic::payload_text(payload.as_ref())
-                    .unwrap_or("a payload that is not text")
+                payload.text().unwrap_or("a payload that is not text")
             );
-            flui_foundation::panic::discard_payload(payload);
+            drop(payload);
             why
         }
     };
@@ -359,17 +352,9 @@ fn serve(
 /// raises out of its pump, is dropped, as a runner logs it and goes on: the panic hook has
 /// printed it, and the next frame runs.
 fn frame(host: &mut HeadlessHost, dt: Duration) {
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "ADR-0287: a frame failure the runtime contained is raised by the headless host \
-                  for tests; the headless app drops it and serves on, as a runner does"
-    )]
-    let pumped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    drop(catch(|| {
         let _ = host.pump(dt);
     }));
-    if let Err(payload) = pumped {
-        flui_foundation::panic::discard_payload(payload);
-    }
 }
 
 /// Send every line the conversation has; whether the driver is still there to take them.

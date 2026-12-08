@@ -1,5 +1,5 @@
 //! The app's font registration door, and the notice every UI runtime gets when
-//! the app's fonts change (ADR-0092 §2, §7).
+//! the app's fonts change (ADR-0416 §2, §7).
 //!
 //! A face registered here goes into the app's one `FontCollection`, which
 //! every UI runtime measures, paints and places carets with. The host's faces

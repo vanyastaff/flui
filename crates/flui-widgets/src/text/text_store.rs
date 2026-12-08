@@ -3,7 +3,7 @@
 //!
 //! The store is built over the field's existing state — the
 //! [`TextEditingController`] and the laid-out `RenderEditable` — until the
-//! per-UI runtime editing state of ADR-0092 replaces them behind the same trait.
+//! editing state over the Parley layout that ADR-0090 names replaces them behind the same trait.
 //! The controller's UTF-8 offsets are converted at this boundary with
 //! `flui_platform::text::store::utf16`, and nowhere else.
 //!
@@ -47,9 +47,10 @@
 //! `TS_E_NOLAYOUT`. An obscured field answers through the mask: one mask
 //! character per source grapheme cluster.
 
+use flui_foundation::panic::catch;
 use std::cell::{Cell, RefCell};
 use std::ops::Range;
-use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
+use std::panic::resume_unwind;
 use std::rc::Rc;
 
 use flui_foundation::geometry::{Bounds, Point};
@@ -541,12 +542,10 @@ impl EditableTextStore {
                     calls,
                     &mut |calls| {
                         *self.publication.borrow_mut() = Publication::Idle;
-                        #[expect(clippy::disallowed_methods, reason = "ADR-0287: a notification flush runs contained so publication state resets")]
-                        let prepared =
-                            catch_unwind(AssertUnwindSafe(|| self.flush_notifications(calls)));
+                        let prepared = catch(|| self.flush_notifications(calls));
                         *self.publication.borrow_mut() = Publication::Settling;
                         if let Err(payload) = prepared {
-                            calls.keep(payload);
+                            calls.keep(payload.into_payload());
                         }
                     },
                     &mut |grant| self.open(grant),
@@ -555,15 +554,11 @@ impl EditableTextStore {
                     },
                 );
             };
-            #[expect(
-                clippy::disallowed_methods,
-                reason = "ADR-0287: an observer's publish_change runs contained so settling completes"
-            )]
-            let result = catch_unwind(AssertUnwindSafe(|| {
+            let result = catch(|| {
                 observer.publish_change(change, &mut publish, calls);
-            }));
+            });
             if let Err(payload) = result {
-                calls.keep(payload);
+                calls.keep(payload.into_payload());
             }
             publish(calls);
             *self.publication.borrow_mut() = Publication::Idle;

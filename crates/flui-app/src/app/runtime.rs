@@ -49,10 +49,10 @@ use flui_runtime::execution::{ExecutionServices, HostExecutors};
 /// [`SharedEngineServices::resolve`] — never re-resolved on every access, and
 /// never reached ambiently from inside `UiRuntime`.
 ///
-/// Owns the app's one [`FontCollection`] (ADR-0092 §2), which every UI runtime builds its own
+/// Owns the app's one [`FontCollection`] (ADR-0416 §2), which every UI runtime builds its own
 /// `TextContext` from. The collection holds the bundled faces from the
 /// start; the host's are added off the owner thread by the feed it was
-/// built with ([`FontCollection::with_host_feed`], ADR-0092 §7), so text
+/// built with ([`FontCollection::with_host_feed`], ADR-0416 §7), so text
 /// measures, paints and places its carets in the host's faces wherever the
 /// bundled ones lack a family once that feed lands. "Per owner thread" is per app while
 /// ADR-0091 fixes one owner thread per process. Semantics state belongs
@@ -369,11 +369,12 @@ pub(crate) struct AppRuntime {
     /// presentation's subscribers hold their blocks on, and the windows that
     /// refused it, kept until the session end is cancelled or happens.
     pub(super) session_end: Rc<flui_runtime::owner_turn::SessionEnd>,
-    /// The writes a phone's session end left in flight, which hold the
-    /// process in the background until they end or their window does: set by
-    /// a waiting thread when they end, and released to the platform on the
-    /// owner's next turn. A later session end replaces it, so an earlier
-    /// trip's writes never release a later trip's hold.
+    /// What a phone's session end left unstored holds the process in the
+    /// background until a thread of its own has stored it or its window
+    /// passed: set by that thread when it ends, however it ends, and
+    /// released to the platform on the owner's next turn. A later session
+    /// end replaces it, so an earlier trip's writes never release a later
+    /// trip's hold.
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) background_writes: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     /// Whether this thread hosts a loop: set when the first UI runtime is
@@ -1754,8 +1755,8 @@ mod font_collection_tests {
     use super::*;
 
     /// Every UI runtime builds its `TextContext` over the app's one collection
-    /// (ADR-0092 §2), and the host's faces are fed into it once, off the
-    /// owner thread (ADR-0092 §7): repeated service and collection requests
+    /// (ADR-0416 §2), and the host's faces are fed into it once, off the
+    /// owner thread (ADR-0416 §7): repeated service and collection requests
     /// hand out clones of the same collection, the runtime launches one
     /// feed for it, and that collection is host-fed once the feed runs. The
     /// wake the feed is launched with is the runtime's own: calling it asks

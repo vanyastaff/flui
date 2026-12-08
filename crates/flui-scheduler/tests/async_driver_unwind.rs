@@ -317,8 +317,45 @@ fn hook_retirement() {
         1,
         "a hook offered to a retired store is refused at once"
     );
+
+    // A refused hook whose capture panics hands that panic to the caller.
+    let refused_drops = Arc::new(AtomicUsize::new(0));
+    let refused = DropBomb {
+        drops: Arc::clone(&refused_drops),
+        armed: true,
+    };
+    let offered = catch_unwind(AssertUnwindSafe(|| {
+        driver.set_request_frame(move || {
+            let _capture = &refused;
+        });
+    }));
+    let payload = offered.expect_err("the refused hook's destructor panic reaches the caller");
+    assert_eq!(
+        flui_foundation::panic::payload_text(&*payload),
+        Some("future destructor")
+    );
+    assert_eq!(refused_drops.load(Ordering::Relaxed), 1);
+
     drop(frame);
     assert_eq!(drops.load(Ordering::Relaxed), 1);
+
+    // A driver whose store is gone refuses the same way.
+    let dead_drops = Arc::new(AtomicUsize::new(0));
+    let dead = DropBomb {
+        drops: Arc::clone(&dead_drops),
+        armed: true,
+    };
+    let offered = catch_unwind(AssertUnwindSafe(|| {
+        driver.set_request_frame(move || {
+            let _capture = &dead;
+        });
+    }));
+    let payload = offered.expect_err("a dead driver hands the destructor panic back");
+    assert_eq!(
+        flui_foundation::panic::payload_text(&*payload),
+        Some("future destructor")
+    );
+    assert_eq!(dead_drops.load(Ordering::Relaxed), 1);
 }
 
 struct ReenterOnDrop(Option<Box<dyn FnOnce()>>);

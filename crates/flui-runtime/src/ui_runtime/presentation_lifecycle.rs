@@ -1,5 +1,6 @@
 //! Presentation observations and UI runtime scheduler aggregation.
-use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
+use flui_foundation::panic::catch;
+use std::panic::resume_unwind;
 
 use flui_foundation::PresentationId;
 use flui_foundation::panic::FirstPanic;
@@ -347,19 +348,15 @@ impl UiRuntime {
         let mut closes = SettledCloses::default();
         for (id, settled) in settled {
             for waker in settled.wake {
-                #[expect(
-                    clippy::disallowed_methods,
-                    reason = "ADR-0287: a settled close's waker runs contained so the others are woken"
-                )]
-                if let Err(payload) = catch_unwind(AssertUnwindSafe(|| waker.wake())) {
+                if let Err(payload) = catch(|| waker.wake()) {
                     self.report_contained_panic(
                         flui_foundation::PresentationAddress {
                             ui_runtime_id: self.id,
                             presentation_id: id,
                         },
-                        payload.as_ref(),
+                        payload.payload(),
                     );
-                    flui_foundation::panic::discard_payload(payload);
+                    drop(payload);
                 }
             }
             closes.due.extend(settled.close.map(|reason| (id, reason)));
@@ -889,7 +886,7 @@ mod tests {
     fn lifecycle_subscription_direct_drop_preserves_outer_unwind_and_invalidates_handle() {
         let retained = Rc::new(RefCell::new(None));
         let output = Rc::clone(&retained);
-        let outer = catch_unwind(AssertUnwindSafe(move || {
+        let outer = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
             let ui_runtime = UiRuntime::for_test();
             let source = ui_runtime
                 .presentations
@@ -1106,7 +1103,7 @@ mod tests {
         let _hears = handles[1]
             .subscribe_notices(move |_| seen.set(true))
             .expect("open presentation");
-        let failure = catch_unwind(AssertUnwindSafe(|| {
+        let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             ui_runtime.deliver_host_notice(&HostNotice::Wake);
         }))
         .expect_err("the first panic resumes after delivery");
@@ -1246,7 +1243,7 @@ mod tests {
             .subscribe(move |state| heard_by_subscriber.borrow_mut().push(state))
             .expect("lifecycle subscription while open");
 
-        let closed = catch_unwind(AssertUnwindSafe(|| {
+        let closed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             ui_runtime.close_presentation_entered(id)
         }));
         let payload = closed.expect_err("the close resumes the commit's failure");

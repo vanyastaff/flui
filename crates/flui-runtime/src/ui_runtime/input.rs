@@ -5,7 +5,7 @@ use super::presentation_lifecycle::HostLifecycle;
 use crate::epoch::FrameCommitState;
 use crate::presentation::PresentationState;
 use crate::renderer_binding::ViewHitTest;
-use flui_foundation::panic::FirstPanic;
+use flui_foundation::panic::{FirstPanic, catch};
 use flui_foundation::{InputSequenceId, PresentationId};
 use flui_interaction::{events::PointerEvent, ids::InputSurface};
 use flui_platform::input::keyboard::KeyState;
@@ -13,7 +13,7 @@ use flui_platform::input::pointer::{ButtonChange, PointerButton};
 use flui_platform::{DragDropEvent, EventTime, FrameRequest, PlatformInput};
 use flui_scheduler::AppLifecycleState;
 use std::cell::Cell;
-use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
+use std::panic::resume_unwind;
 
 /// Runtime-level arbitration of which presentation currently owns OS keyboard
 /// focus. One [`FocusManager`](flui_interaction::focus::FocusManager) exists per presentation
@@ -367,13 +367,8 @@ impl UiRuntime {
         }
         let keyboard = matches!(input, PlatformInput::Keyboard(_));
         let recorded = input.clone();
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "ADR-0287: platform input applies contained so the recording is finished"
-        )]
-        let applied = catch_unwind(AssertUnwindSafe(|| {
-            self.apply_platform_input(presentation_id, target, input, true, origin)
-        }));
+        let applied =
+            catch(|| self.apply_platform_input(presentation_id, target, input, true, origin));
         let (outcome, sequence) = match &applied {
             // Its row waits for the dispatch; the rows of input the hold
             // discarded go out now.
@@ -394,7 +389,7 @@ impl UiRuntime {
             outcome,
             sequence,
         );
-        applied.map_or_else(|payload| resume_unwind(payload), |applied| applied.handled)
+        applied.map_or_else(|caught| caught.raise(), |applied| applied.handled)
     }
 
     /// Where `input`, stamped for `presentation_id` and reported by `surface`
@@ -999,13 +994,7 @@ impl UiRuntime {
         if !self.begin_recorded_input() {
             return self.apply_accessibility(presentation_id, request).handled;
         }
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "ADR-0287: accessibility actions run contained so the recording is finished"
-        )]
-        let applied = catch_unwind(AssertUnwindSafe(|| {
-            self.apply_accessibility(presentation_id, request)
-        }));
+        let applied = catch(|| self.apply_accessibility(presentation_id, request));
         // A request no handler ran for is recorded as unhandled, as a key is,
         // so a replay tells a dropped action from one that ran.
         let (outcome, sequence) = match &applied {
@@ -1022,7 +1011,7 @@ impl UiRuntime {
             outcome,
             sequence,
         );
-        applied.map_or_else(|payload| resume_unwind(payload), |applied| applied.handled)
+        applied.map_or_else(|caught| caught.raise(), |applied| applied.handled)
     }
 
     /// Move the assistive technology's cursor in `presentation_id`, as its
@@ -1035,11 +1024,7 @@ impl UiRuntime {
         node: Option<accesskit::NodeId>,
     ) -> bool {
         let recording = self.begin_recorded_input();
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "ADR-0287: accessibility focus runs contained so the recording is finished"
-        )]
-        let applied = catch_unwind(AssertUnwindSafe(|| {
+        let applied = catch(|| {
             let Some(presentation) = self.presentations.get(presentation_id) else {
                 tracing::trace!(
                     stamped_presentation_id = presentation_id.as_u64(),
@@ -1055,7 +1040,7 @@ impl UiRuntime {
                 .with_mut(|pipeline| pipeline.move_assistive_focus(node));
             change.invoke();
             true
-        }));
+        });
         if recording {
             let outcome = match &applied {
                 Ok(false) => crate::owner::InputOutcome::Unhandled,
@@ -1069,7 +1054,7 @@ impl UiRuntime {
                 None,
             );
         }
-        applied.unwrap_or_else(|payload| resume_unwind(payload))
+        applied.unwrap_or_else(|caught| caught.raise())
     }
 
     fn apply_accessibility(
@@ -1158,11 +1143,7 @@ impl UiRuntime {
     /// the frame's row and a replay applies them before rendering it too. A
     /// drain failure is resumed after the frame's row is recorded.
     pub fn note_frame_request(&self, presentation_id: PresentationId, request: FrameRequest) {
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "ADR-0287: queued commands drain contained so the frame request is recorded"
-        )]
-        let drained = catch_unwind(AssertUnwindSafe(|| self.drain_commands())).err();
+        let drained = catch(|| self.drain_commands()).err();
         let recording = self.begin_recorded_input();
         let mut request = request;
         // A report names the frame it describes: one of another presentation (an incarnation
@@ -1194,8 +1175,8 @@ impl UiRuntime {
                 crate::owner::InputOutcome::Handled,
             );
         }
-        if let Some(payload) = drained {
-            resume_unwind(payload);
+        if let Some(caught) = drained {
+            caught.raise();
         }
         if let Some(foreign) = foreign {
             // Last, with the presentation let go and the drain's failure resumed: a subscriber

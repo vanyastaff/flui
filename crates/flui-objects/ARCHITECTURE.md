@@ -431,15 +431,20 @@ rules through a real baseline-positioning parent.
 
 ### Floating-header snap subscriptions follow the attached controller
 
-Both floating-header modes retain their current invalidation handle while
-attached. Replacing or withdrawing a snap controller removes the outgoing
-value subscription and installs the replacement outside controller borrows.
-Detach withdraws the invalidation handle before removing the current listener;
-the widget continues to own cancellation and controller retirement.
-`harness_swapping_the_snap_controller_moves_the_layout_listener` tests initial
-absence, replacement, withdrawal and detach through complete render frames
-for both floating and floating-pinned headers. The frame's layout telemetry
-distinguishes callbacks from an outgoing controller from the new controller.
+The floating state (`sliver/floating_header_state.rs`: the effective scroll offset, the snap
+animation and its controller subscription) is one private type that the two floating persistent
+headers and `RenderSliverFloatingHeader` each hold. It retains the current invalidation handle
+while attached, and detach withdraws the handle before removing the current listener; the
+widget continues to own cancellation and controller retirement. A floating persistent header
+can have its snap controller replaced or withdrawn: the outgoing value subscription is removed
+and the replacement installed outside controller borrows.
+`harness_swapping_the_snap_controller_moves_the_layout_listener` tests initial absence,
+replacement, withdrawal and detach through complete render frames for both floating and
+floating-pinned headers; the frame's layout telemetry distinguishes callbacks from an outgoing
+controller from the new controller. `RenderSliverFloatingHeader` takes its controller once, in
+`new`, and has no setter for it: `harness_floating_header_snaps_open_when_released_past_half`
+tests that an attached one asks for layout when its controller moves, that a removed one asks
+for none, and that one without a controller never snaps.
 
 ### Hidden layout retention does not imply accessibility retention
 
@@ -792,7 +797,7 @@ real element tree and checks preserved render IDs and child state.
 `compute_dry_layout` and `compute_dry_baseline`. The context is the UI runtime's
 `TextContext`, lent by the pipeline (flui-rendering's "Layout and paint contexts lend the
 UI runtime's text context"), so a paragraph measures with its own UI runtime's fonts
-rather than an ambient collection (ADR-0092 §10 step 3; flui-painting mapping decision 14), and
+rather than an ambient collection (ADR-0416 §3; flui-painting mapping decision 14), and
 paints the runs of the layout that measured (step 4). Every
 `harness_*` test for both objects runs through the lent context. flui-runtime's
 `two_ui_runtimes_measure_text_through_their_own_contexts` shows the loan reaches a
@@ -1048,6 +1053,25 @@ A wake that panics fails that layout; its delivery, and a change written with no
 installed, stay owed to the next write. The rows of `harness/child_sized_header.rs` and the
 shared row `harness_resizing_header_hits_and_publishes_a_child_only_where_it_paints` pin it.
 
+`RenderSliverFloatingHeader` measures its child as the pinned header does and writes a minimum
+of zero and the child's extent. Where it is drawn is the effective scroll offset of the floating
+state the persistent floating headers keep too, hiding at the child's extent. It paints from
+the overlap a preceding pinned sliver leaves, so it returns below that sliver (in Flutter #129869
+a floating header ignores the overlap and stays hidden under the pinned one), with its
+child's trailing part showing; the negative overlap of a scroll view pulled past its start is
+no paint origin, so a header at its own place moves with the content
+(`a_floating_header_moves_with_the_content_pulled_past_the_start`; the pinned and persistent
+headers keep the viewport's edge there). It reports no scroll obstruction, since it is not pinned.
+A settle snaps a partly shown header open when more than half shows and to its hidden
+place otherwise, where the persistent floating headers snap by the direction of the scroll that
+ended; a header still at its own place does not snap. The layout after a settle decides it
+(`FloatingHeaderState::owe_settle`, which a stop drops): the update path can deliver the settle
+before the layout of the scroll's last steps, and the decision reads where the header shows once
+they are in. A child whose extent changes while the header snaps hidden moves the snap's end to
+where the header now hides (`FloatingHeaderState::retarget_hiding_snap`). Both are rows of
+`harness_floating_header_snaps_open_when_released_past_half`. Its layout extent is what is left of it
+past the real scroll offset (`FloatingHeaderSnapMode::Overlay`) or its paint extent (`Scroll`).
+
 ### A sliver clip is one answer, written when layout commits
 
 `RenderSliverClip<S>` (`RenderSliverClipRect`, `RenderSliverClipRRect`) passes layout through
@@ -1070,7 +1094,9 @@ names all three, and the clip runs the shared row under a pinned header
 (`harness_sliver_clip_hits_and_publishes_a_child_only_where_it_paints`). A layout that returns
 an error leaves the record empty; a child replaced by the walk's stand-in is clipped over the
 stand-in geometry, an empty shape in the pass that fails, and shown as the pipeline serves it
-once poisoned ([gaps](../../docs/gaps.md#a-lazy-sliver-whose-childs-layout-fails-is-hit-and-published-before-it-is-painted)).
+once poisoned ([gaps](../../docs/gaps.md#a-lazy-sliver-whose-childs-layout-fails-is-hit-and-published-before-it-is-painted)),
+over the serving pass's constraints, so after a scroll the shape and the content the served child
+paints part ([gaps](../../docs/gaps.md#a-sliver-clip-or-decoration-over-a-served-sliver-child-is-placed-by-the-serving-pass)).
 A shape that is not finite (a corner radius, or a cross axis a parent hands on unbounded) leaves
 the record without a shape: the child is not shown while the behaviour clips, and shown whole at
 `Clip::None`, which reads no shape. The reported clip is the moved shape's bounding rectangle,
@@ -1080,6 +1106,30 @@ does not snap: two clipped slivers meeting inside a device row leave a seam unti
 snaps edges ([gaps](../../docs/gaps.md#adjacent-slivers-at-a-fractional-scroll-offset-leave-a-seam)).
 The rows of `harness/sliver_clip.rs` and the pass-through rows of `harness/sliver_pass_through.rs`
 pin it.
+
+### A decorated sliver covers its maximum paint rectangle
+
+`RenderDecoratedSliver` passes layout through to its child and keeps one value from the pass:
+the rectangle its `BoxDecoration` covers, the sliver's maximum paint rectangle
+(`sliver/max_paint_rect.rs`), emptied when a layout starts and written once the child's geometry
+is in hand. The rectangle starts at minus the scroll offset and runs the maximum paint extent, so
+rounded corners, a border and a gradient's ends lie at the sliver's real start and end in every
+axis direction, not at the visible slice (flutter/flutter#107498), and a child that pins part of
+itself keeps that part inside it, overscrolled or reversed (flutter/flutter#179801). A layout
+that returns an error leaves no rectangle; a child the walk replaces with its stand-in reports
+zero geometry in the pass that fails, which is not painted, and the geometry it last committed
+once poisoned, which the rectangle covers over the serving pass's constraints, so after a scroll
+the decoration and the content part ([gaps](../../docs/gaps.md#a-sliver-clip-or-decoration-over-a-served-sliver-child-is-placed-by-the-serving-pass)). A rectangle
+that is not finite (a cross axis a parent hands on unbounded) is not kept, and the child is
+painted without the decoration. The geometry is the child's, so a child that is not visible
+paints no decoration: the pipeline paints no invisible sliver. Hits and semantics are the
+child's: unlike `RenderDecoratedBox`, the decoration takes no hit of its own, as in Flutter. A
+shadow is cut by the viewport's clip while the content overflows, and the object adds no clip.
+`BoxDecoration::paint` keeps no state, so Flutter's `BoxPainter`, disposed when the decoration
+changes, and its `ImageConfiguration` have no counterpart, and the background is anti-aliased
+(`RenderDecoratedBox`'s switch exists for `ColoredBox`, which has no sliver form).
+`DecorationPosition` is a module of its own (`decoration_position.rs`), since `proxy` imports
+`sliver`. The rows of `harness/sliver_decorated.rs` and the pass-through rows pin it.
 
 ### Editable text scrolls its content within the allocated viewport
 

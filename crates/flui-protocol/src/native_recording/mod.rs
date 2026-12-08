@@ -318,7 +318,7 @@ pub enum Line {
 )]
 #[non_exhaustive]
 #[cfg_attr(
-    target_arch = "wasm32",
+    target_pointer_width = "32",
     expect(
         clippy::large_enum_variant,
         reason = "with 4-byte pointers the window-state row outweighs the others past the lint's \

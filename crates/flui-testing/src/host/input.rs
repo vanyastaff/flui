@@ -3,7 +3,7 @@
 #[cfg(doc)]
 use flui_platform::WindowId;
 
-use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
+use flui_foundation::panic::{FirstPanic, catch};
 use std::rc::Rc;
 
 use std::time::Duration;
@@ -56,35 +56,28 @@ impl HeadlessHost {
             return;
         }
         self.ui_runtime().enter(|ui_runtime| {
-            #[expect(
-                clippy::disallowed_methods,
-                reason = "ADR-0287: the kit keeps the input panic so the flush still runs"
-            )]
-            let delivered = catch_unwind(AssertUnwindSafe(|| {
+            // The input's panic is held so the flush still runs; the first
+            // of the two resumes once both are done.
+            let mut first = FirstPanic::new();
+            let _: Option<()> = first.contain(|| {
                 ui_runtime.handle_input_on(presentation, surface, input);
-            }));
-            #[expect(
-                clippy::disallowed_methods,
-                reason = "ADR-0287: the kit keeps the flush panic so later input steps still run"
-            )]
-            let flushed = catch_unwind(AssertUnwindSafe(|| {
+            });
+            let flushed = catch(|| {
                 if !ui_runtime.gestures().is_resampling_enabled() {
                     ui_runtime.gestures().flush_pending_moves();
                 }
                 ui_runtime.gestures().drain_deferred_arena_resolutions();
-            }));
-            match (delivered, flushed) {
-                (Err(first), Err(later)) => {
+            });
+            if let Err(later) = flushed {
+                if first.is_held() {
                     tracing::error!(
                         "flushing queued pointer moves panicked after the input dispatch \
                          panicked; only the first panic is resumed"
                     );
-                    flui_foundation::panic::discard_payload(later);
-                    resume_unwind(first);
                 }
-                (Err(payload), Ok(())) | (Ok(()), Err(payload)) => resume_unwind(payload),
-                (Ok(()), Ok(())) => {}
+                first.absorb(FirstPanic::from(later));
             }
+            first.resume();
         });
         // The dispatch is over: the OS drag sessions it decided on start here,
         // as a host's outermost callback starts them (ADR-0211 §7).

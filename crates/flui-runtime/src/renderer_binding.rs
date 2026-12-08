@@ -17,6 +17,7 @@
 //! `RenderingBinding` directly only when working with the rendering
 //! layer without widgets.
 
+use flui_foundation::panic::catch;
 use std::cell::Cell;
 
 use flui_foundation::geometry::Offset;
@@ -342,18 +343,12 @@ impl RenderingBinding {
         // A render object's panic surfaces only after the walk completed the
         // path without it (`PipelineOwner::hit_test`); it is caught here so
         // the caller can deliver to that path first.
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "ADR-0287: a render object's panic is held until the hit path is delivered"
-        )]
-        let walk = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            self.root_pipeline_owner.try_with_layout(walk)
-        }));
+        let walk = catch(|| self.root_pipeline_owner.try_with_layout(walk));
         match walk {
             Ok(Some(_hit)) => ViewHitTest::Answered { panic: None },
             Ok(None) => ViewHitTest::TreeBusy,
             Err(payload) => ViewHitTest::Answered {
-                panic: Some(payload),
+                panic: Some(payload.into_payload()),
             },
         }
     }

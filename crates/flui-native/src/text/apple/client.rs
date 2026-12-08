@@ -31,7 +31,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 
 use flui_foundation::geometry::{Bounds, Point};
-use flui_foundation::panic::FirstPanic;
+use flui_foundation::panic::{FirstPanic, catch};
 use flui_platform::text::store::utf16::{Utf16Offset, Utf16Range};
 use flui_platform::text::store::{
     Composition, CompositionEnd, LockGrant, LockTiming, OwnerCalls, PointMode, Selection,
@@ -454,14 +454,8 @@ impl TextClient {
         }
         // Keep the caller's ledger through every Did callback. Catch only to
         // restore this stack frame if publication itself unexpectedly unwinds.
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "ADR-0287: a publication panic still restores this frame's call ledger"
-        )]
-        if let Err(payload) =
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| publish(calls)))
-        {
-            calls.keep(payload);
+        if let Err(payload) = catch(|| publish(calls)) {
+            calls.keep(payload.into_payload());
         }
         let retired = self.publication.replace(previous);
         drop(retired);

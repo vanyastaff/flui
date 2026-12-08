@@ -326,12 +326,12 @@ pub struct UiRuntime {
     /// What every presentation closes and persists through, installed like
     /// [`Self::capabilities`].
     close: crate::runtime_services::CloseServices,
-    /// The UI runtime's owner-thread text service (ADR-0092 §3): a `TextContext`
+    /// The UI runtime's owner-thread text service (ADR-0416 §3): a `TextContext`
     /// over the app's font collection, built in
     /// [`RuntimeServices::construct`](crate::runtime_services::RuntimeServices::construct).
     /// One per UI runtime, never per presentation: each presentation's pipeline
     /// holds a clone of this handle and lends the context to its layout,
-    /// intrinsic and dry queries (ADR-0092 §10 step 3). It drops with the
+    /// intrinsic and dry queries (ADR-0416 §3). It drops with the
     /// UI runtime and its presentations.
     text: flui_rendering::TextContextHandle,
     /// Test-only injectable clock, stored as the f64 bits in a u64 atomic

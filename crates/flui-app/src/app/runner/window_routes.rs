@@ -30,6 +30,7 @@
 //! Each route is called with no borrow of the routes held, so it may set
 //! another route, close the window or open one.
 
+use flui_foundation::panic::catch;
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::rc::{Rc, Weak};
@@ -76,11 +77,7 @@ impl<A, R> Slot<A, R> {
     /// panicked. The panic resumes to the window, which contains it.
     fn call(&self, argument: A) -> Option<R> {
         let mut route = self.0.borrow_mut().take()?;
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "ADR-0287: a route's panic is held until the displaced route is settled"
-        )]
-        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| route(argument)));
+        let outcome = catch(|| route(argument));
         let displaced = {
             let mut slot = self.0.borrow_mut();
             if slot.is_none() {
@@ -98,16 +95,8 @@ impl<A, R> Slot<A, R> {
             Err(payload) => {
                 // Destroyed under containment; the route's failure stays the
                 // one resumed (ADR-0281 §3).
-                #[expect(
-                    clippy::disallowed_methods,
-                    reason = "ADR-0287: a displaced route's drop runs contained; the route's failure stays"
-                )]
-                if let Err(later) =
-                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(displaced)))
-                {
-                    flui_foundation::panic::discard_payload(later);
-                }
-                std::panic::resume_unwind(payload)
+                flui_foundation::panic::drop_contained(displaced);
+                payload.raise()
             }
         }
     }
@@ -337,26 +326,22 @@ impl WindowHandler for WindowRoutes {
         // A frame is the one method whose failure is not terminal: the
         // platform counts it as a frame that ran, and the next one is asked
         // for as any frame is (ADR-0258 §4).
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "ADR-0287: a frame's panic is contained: the platform counts it as run (ADR-0258)"
-        )]
-        let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let ran = catch(|| {
             if let Some(outcome) = self.frame_requested.call(request) {
                 return outcome;
             }
             // Answered with one frame once the route is set; nothing ran now.
             self.held.borrow_mut().frame = Some(request);
             FrameOutcome::Declined
-        }));
+        });
         ran.unwrap_or_else(|payload| {
             super::terminal::contain_diagnostic(|| {
                 tracing::error!(
-                    panic = flui_foundation::panic::payload_text(payload.as_ref()),
+                    panic = payload.text(),
                     "a window's frame failed; the platform asks for it again"
                 );
             });
-            flui_foundation::panic::discard_payload(payload);
+            drop(payload);
             FrameOutcome::Failed
         })
     }

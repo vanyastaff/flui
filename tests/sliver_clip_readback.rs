@@ -1,11 +1,12 @@
-//! Pixels at the edge between two adjacent clipped slivers.
+//! Pixels at the edge between two adjacent clipped or decorated slivers.
 //!
 //! A vertical viewport 16 by 16 over a blue backdrop holds two slivers of one red box each, each
 //! clipped by a sliver clip, the first ending at the edge they share and the second long enough
 //! to fill the rest. With one logical pixel to a device pixel, every row of the middle column is
 //! red where the two clips meet without a seam; a row that blends in the backdrop is a seam. The
 //! two boxes at `Clip::None` are the control: a seam they show too is the edges of their fill,
-//! not of the clips.
+//! not of the clips. Two decorated slivers, each painting red over a box that paints nothing, meet
+//! the same way: a seam between them is the gap flutter/flutter#166822 records.
 //!
 //! Scrolled by a whole pixel, the edge lies on a row boundary and no row may blend: a clip off
 //! by a pixel, or an anti-aliased clip edge where none is due, shows there. Scrolled by half a
@@ -18,8 +19,9 @@
 use flui_engine::HeadlessRenderer;
 use flui_foundation::geometry::{RRect, Rect, Size};
 use flui_objects::{
-    RenderColoredBox, RenderDecoratedBox, RenderSliverClip, RenderSliverClipRRect,
-    RenderSliverClipRect, RenderSliverToBoxAdapter, RenderViewport, SliverClipGeometry,
+    RenderColoredBox, RenderDecoratedBox, RenderDecoratedSliver, RenderSizedBox, RenderSliverClip,
+    RenderSliverClipRRect, RenderSliverClipRect, RenderSliverToBoxAdapter, RenderViewport,
+    SliverClipGeometry,
 };
 use flui_painting::paint::Clip;
 use flui_painting::styling::{BoxDecoration, Color};
@@ -67,12 +69,24 @@ fn clipped<S: SliverClipGeometry>(clip: Clip, extent: f64) -> TreeNode {
     )
 }
 
+/// A decorated sliver painting red over a box `extent` long that paints nothing: the red is the
+/// decoration's alone.
+fn decorated(extent: f64) -> TreeNode {
+    let red = Color::rgba(RED[0], RED[1], RED[2], RED[3]);
+    sliver_node(RenderDecoratedSliver::new(BoxDecoration::with_color(red))).child(
+        sliver_node(RenderSliverToBoxAdapter::new()).child(box_node(RenderSizedBox::new(
+            Some(f64::from(SIDE)),
+            Some(extent),
+        ))),
+    )
+}
+
 /// The middle column's pixels, top to bottom, of the backdrop under a viewport scrolled to
-/// `edge` around two adjacent slivers each clipped by a clip of shape `S` at `clip`.
-fn middle_column<S: SliverClipGeometry>(
+/// `edge` around two adjacent slivers `sliver` builds, each from its extent.
+fn middle_column(
     renderer: &HeadlessRenderer,
     edge: Edge,
-    clip: Clip,
+    sliver: impl Fn(f64) -> TreeNode,
 ) -> Vec<[u8; 4]> {
     let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
     let backdrop = Color::rgba(BACKDROP[0], BACKDROP[1], BACKDROP[2], BACKDROP[3]);
@@ -84,8 +98,8 @@ fn middle_column<S: SliverClipGeometry>(
                 AxisDirection::LeftToRight,
                 ScrollPosition::fixed(edge.offset),
             ))
-            .child(clipped::<S>(clip, edge.first))
-            .child(clipped::<S>(clip, 2.0 * f64::from(SIDE))),
+            .child(sliver(edge.first))
+            .child(sliver(2.0 * f64::from(SIDE))),
         ),
     );
     owner.set_root_id(Some(root));
@@ -110,22 +124,34 @@ fn middle_column<S: SliverClipGeometry>(
 /// A case's read of the middle column on a renderer at an edge.
 type ReadColumn = fn(&HeadlessRenderer, Edge) -> Vec<[u8; 4]>;
 
-/// The cases: both boxes at `Clip::None`, the control, then each shape at each edge treatment.
-const CASES: [(&str, ReadColumn); 5] = [
+/// The cases: both boxes at `Clip::None`, the control, then each shape at each edge treatment,
+/// then two decorated slivers whose decorations meet at the edge (flutter/flutter#166822).
+const CASES: [(&str, ReadColumn); 6] = [
     ("RenderSliverClipRect at Clip::None", |renderer, edge| {
-        middle_column::<Rect>(renderer, edge, Clip::None)
+        middle_column(renderer, edge, |extent| clipped::<Rect>(Clip::None, extent))
     }),
     ("RenderSliverClipRect at HardEdge", |renderer, edge| {
-        middle_column::<Rect>(renderer, edge, Clip::HardEdge)
+        middle_column(renderer, edge, |extent| {
+            clipped::<Rect>(Clip::HardEdge, extent)
+        })
     }),
     ("RenderSliverClipRect at AntiAlias", |renderer, edge| {
-        middle_column::<Rect>(renderer, edge, Clip::AntiAlias)
+        middle_column(renderer, edge, |extent| {
+            clipped::<Rect>(Clip::AntiAlias, extent)
+        })
     }),
     ("RenderSliverClipRRect at HardEdge", |renderer, edge| {
-        middle_column::<RRect>(renderer, edge, Clip::HardEdge)
+        middle_column(renderer, edge, |extent| {
+            clipped::<RRect>(Clip::HardEdge, extent)
+        })
     }),
     ("RenderSliverClipRRect at AntiAlias", |renderer, edge| {
-        middle_column::<RRect>(renderer, edge, Clip::AntiAlias)
+        middle_column(renderer, edge, |extent| {
+            clipped::<RRect>(Clip::AntiAlias, extent)
+        })
+    }),
+    ("RenderDecoratedSliver", |renderer, edge| {
+        middle_column(renderer, edge, decorated)
     }),
 ];
 
@@ -164,20 +190,20 @@ fn seams(edge: Edge) -> Vec<String> {
 }
 
 /// Two clipped slivers that meet at 8.0, scrolled by a whole pixel, cover every row: the rows on
-/// either side of the edge are red, for both shapes at a hard and an anti-aliased edge and for
-/// the boxes alone.
+/// either side of the edge are red, for both shapes at a hard and an anti-aliased edge, for the
+/// boxes alone and for two decorated slivers.
 fn adjacent_clipped_slivers_leave_no_seam_at_a_whole_pixel_offset() {
     let seams = seams(WHOLE);
     assert!(
         seams.is_empty(),
-        "a seam between the clipped slivers:\n{}",
+        "a seam between the slivers:\n{}",
         seams.join("\n")
     );
 }
 
 /// Two clipped slivers that meet at 7.75 cover every row between them: the row the edge
 /// crosses is red, as are the rows on either side, for both shapes at a hard and an
-/// anti-aliased edge and for the boxes alone.
+/// anti-aliased edge, for the boxes alone and for two decorated slivers.
 ///
 /// The row fails until the engine snaps content and clip edges (ADR-0098 §6; the entry
 /// "Adjacent slivers at a fractional scroll offset leave a seam" in `docs/gaps.md`): on
@@ -187,7 +213,7 @@ fn adjacent_clipped_slivers_leave_no_seam_at_a_fractional_offset() {
     let seams = seams(FRACTIONAL);
     assert!(
         seams.is_empty(),
-        "a seam between the clipped slivers:\n{}",
+        "a seam between the slivers:\n{}",
         seams.join("\n")
     );
 }
