@@ -1,110 +1,224 @@
-//! What a varied-extent list's answers owe its viewport.
+//! What the changes of a lazy sliver's rows owe its viewport.
 //!
-//! [`AnswerSettlement`] is the one owner of the state a change of answers leaves between
-//! layouts: whether answers are stale, whether a layout has shown the list at all, where the
-//! viewport stood when a change of answers began, and a correction returned for one that the
-//! viewport has not been seen to apply. Every transition is a method of it, so the order of a
-//! refusal, a panic, a jump, a count change and a stopped viewport pass is decided here once.
+//! [`AnswerSettlement`] is the one owner of the state a change leaves between layouts: whether
+//! answers are stale, whether a layout has shown the rows at all, and the point of the rows the
+//! viewport showed when a change began. Every transition is a method of it, so the order of a
+//! refusal, a panic, a scroll, an edit and a viewport pass that reads a stand-in is decided here
+//! once, for a varied-extent list and a tree sliver alike.
+//!
+//! A scroll offset is a place in the rows as the last layout laid them out. A layout therefore
+//! finds the row at its offset before it changes anything ([`begin`](AnswerSettlement::begin)),
+//! applies what changed since (answers asked again, rows inserted or removed, a block revealed
+//! further), and returns how far that row moved as its scroll offset correction. The move does
+//! not depend on where the viewport stands, so a layout whose offset also moved (a drag, a
+//! fling, a sliver above that changed its extent) returns it like any other.
 //!
 //! # The rules
 //!
 //! - **Nothing shown, nothing owed.** Until a layout has walked the band and returned, the
 //!   offsets the index holds have put nothing on screen, so the answers a layout stores move
-//!   nothing the viewport shows and owe no correction. A list mounted at an offset lands
-//!   exactly there, after a first layout that failed part-way too.
-//! - **A change is measured from where it began.** A change of answers (stale answers forgotten
-//!   and asked again, or the items an eager count holds no answer for asked) records, before
-//!   the first answer moves, the point of the list the viewport showed at that layout's scroll
-//!   offset: the leading edge of the first visible item, the list's end when the viewport is
-//!   scrolled past it, or nothing at the list's start. The change ends once every item the
-//!   eager limit covers is answered; its correction is how far the answers moved that point. A
-//!   change that fails part-way keeps what it recorded, and the next layout at the same scroll
-//!   offset finishes it and returns the whole correction. A layout at another offset was moved
-//!   there by a scroll, which shows what its new offset holds and owes nothing.
-//! - **A correction is owed until it is applied.** The correction a finished change owes is
-//!   returned alone, as the geometry of a pass that positions nothing, since the viewport lays
-//!   the list out again at once at the corrected offset. A layout at that corrected offset, or at
-//!   any offset but the one that returned it, settles it. A layout at the same offset is one the
-//!   viewport ran without applying it (a pass it stopped over a failed descendant), so that
-//!   layout walks the band and returns the correction again on its geometry, and so does every
-//!   later one at that offset until the viewport moves. The correction a walk's own answers
-//!   move the first visible item by is owed in the same way, at that walk's offset, whether
-//!   the walk returned it on its geometry or did not return (a refused answer, a panic, a
-//!   failure after it): a layout at another offset drops it.
-//! - **The estimate of an answered list is the mean of its answers.** A pass that leaves every
-//!   item answered sets the estimate, which then moves no offset, to the mean of every answer, for
-//!   the items a larger count adds.
+//!   nothing the viewport shows and the settlement owes no correction. Rows asked before the
+//!   walk and mounted at an offset land exactly there, after a first layout that failed
+//!   part-way too. A list's first walk still returns what its own answers moved the first item
+//!   it shows.
+//! - **A change is measured from the row the layout's offset names.** The point is taken on the
+//!   rows as they were last laid out: the leading edge of the first row visible at the offset,
+//!   the rows' end when the viewport is scrolled past them, or nothing at their start. An edit
+//!   moves the recorded row with its index. The correction is how far the rows as laid out now
+//!   moved that point.
+//! - **A removed row leaves its place to the viewport's leading edge.** When an edit removes
+//!   the recorded row, or the rows shrink below it, nothing of it is left to stand a distance
+//!   into: the viewport's leading edge lands on the leading edge of the row now at the edit, or
+//!   on the rows' end when no row follows.
+//! - **A returned correction is applied.** A correction is returned once, alone when it is owed
+//!   before the walk (the viewport lays the rows out again at the corrected offset) and on the
+//!   walk's geometry otherwise, and the point is dropped with it. The viewport applies every
+//!   correction it is handed and keeps it whatever becomes of its pass
+//!   (`ViewportCore::keep_corrections`, ADR-0054), so nothing is owed after a return.
+//! - **A layout that does not return keeps its point.** A refused answer, a failure after the
+//!   walk and a panic leave the point where [`begin`](AnswerSettlement::begin) put it, before
+//!   the first change. The next layout whose offset names the same row (the same offset, or
+//!   another at which that row was the first visible as it lay, which a reveal moves away from
+//!   where the row starts) takes no new point: it measures everything that moved the kept one
+//!   and returns the whole correction.
+//! - **An offset that names another row after a failure starts over.** The failed layout
+//!   changed the rows and laid nothing out, so where that other row lay is not known. The
+//!   layout takes its point once it has applied what changed since, and measures its own walk.
+//! - **The estimate of answered rows is the mean of their answers.** A pass that leaves every
+//!   row answered sets the estimate, which then moves no offset, to the mean of every answer, for
+//!   the rows a larger count adds.
 
-use super::item_extent::{
-    EAGER_EXTENT_LIMIT, ItemExtentDelegate, ItemExtentDimensions, asked_extent,
-};
-use super::virtualized_band::{
-    AuthoredExtents, estimate_at_the_mean_of_every_answer, stored_extent,
-};
+use super::item_extent::{EAGER_EXTENT_LIMIT, ExtentAnswers, ItemExtentDimensions};
+use super::pinned::PinnedAnswers;
+use super::virtualized_band::{AuthoredExtents, estimate_at_the_mean_of_every_answer, point};
 
-use flui_rendering::virtualization::{ScrollWindow, Virtualizer};
+use flui_rendering::virtualization::Virtualizer;
 
-/// The point of the list the viewport showed when a change of answers began.
+/// Where a sliver's rows lie as it lays them out: at the offset index's offsets for a list,
+/// moved by the blocks that reveal or hide them for a tree.
+pub(super) trait LaidRows {
+    /// How many rows there are.
+    fn len(&self) -> usize;
+
+    /// Where row `row` starts, in logical pixels from the sliver's start.
+    fn start(&self, row: usize) -> f64;
+
+    /// Where the rows end.
+    fn total(&self) -> f64;
+
+    /// The first row whose visible part ends past `position`, a place inside `0..total`.
+    fn row_at(&self, position: f64) -> usize;
+
+    /// The offsets at which `row` is the first row visible, `from..to`: from where the visible
+    /// part of the row before it ends to where its own does.
+    fn shown_first(&self, row: usize) -> (f64, f64);
+}
+
+/// A list's rows lie where its offset index puts them.
+impl LaidRows for Virtualizer {
+    fn len(&self) -> usize {
+        Virtualizer::len(self)
+    }
+
+    fn start(&self, row: usize) -> f64 {
+        self.offset_of(row)
+    }
+
+    fn total(&self) -> f64 {
+        self.total_extent().value()
+    }
+
+    fn row_at(&self, position: f64) -> usize {
+        self.query(&point(position)).first
+    }
+
+    fn shown_first(&self, row: usize) -> (f64, f64) {
+        let to = if row + 1 < Virtualizer::len(self) {
+            self.offset_of(row + 1)
+        } else {
+            self.total_extent().value()
+        };
+        (self.offset_of(row), to)
+    }
+}
+
+/// The point of the rows the viewport showed when a change began.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Shown {
-    /// The viewport's leading edge at or above the list's start: no answer moves it.
+    /// The viewport's leading edge at or above the rows' start: no change moves it.
     Start,
-    /// The leading edge of the first item visible, at `offset` in the list.
-    Item { index: usize, offset: f64 },
-    /// The viewport scrolled past the list's end, `total` long: every answer moves it.
+    /// The leading edge of `row`, the first row visible, which lay at `at`. The offsets in
+    /// `from..to` showed it first ([`LaidRows::shown_first`]).
+    Row {
+        row: usize,
+        at: f64,
+        from: f64,
+        to: f64,
+    },
+    /// The first row visible, which the offsets in `from..to` showed first, left with an edit,
+    /// and `row` is the row now in its place: the viewport's leading edge lands on that row's
+    /// leading edge, or on the rows' end when the edit took every row from there on.
+    Replaced { row: usize, from: f64, to: f64 },
+    /// The viewport scrolled past the rows' end, which lay at `total`: every change moves it.
     PastEnd { total: f64 },
 }
 
 impl Shown {
-    /// The point `virtualizer` shows at scroll offset `offset`.
-    fn at(virtualizer: &Virtualizer, offset: f64) -> Self {
-        if offset <= 0.0 {
+    /// The point `rows` show at scroll offset `offset`.
+    fn at(rows: &impl LaidRows, offset: f64) -> Self {
+        // An offset that is not a number names no row either.
+        if offset.is_nan() || offset <= 0.0 {
             return Self::Start;
         }
-        let total = virtualizer.total_extent().value();
+        let total = rows.total();
         if offset >= total {
             return Self::PastEnd { total };
         }
-        let window = ScrollWindow {
-            offset,
-            main_extent: 0.0,
-            cache_before: 0.0,
-            cache_after: 0.0,
-        };
-        let index = virtualizer.query(&window).first;
-        Self::Item {
-            index,
-            offset: virtualizer.offset_of(index),
+        let row = rows.row_at(offset).min(rows.len().saturating_sub(1));
+        let (from, to) = rows.shown_first(row);
+        Self::Row {
+            row,
+            at: rows.start(row),
+            from,
+            to,
         }
     }
 
-    /// How far the answers `virtualizer` holds now moved this point.
-    fn shift(self, virtualizer: &Virtualizer) -> f64 {
+    /// How far `rows`, as laid out now, moved this point for a layout at scroll offset
+    /// `offset`.
+    fn shift(self, rows: &impl LaidRows, offset: f64) -> f64 {
         match self {
             Self::Start => 0.0,
-            Self::Item { index, offset } if index < virtualizer.len() => {
-                virtualizer.offset_of(index) - offset
+            Self::Row { row, at, .. } if row < rows.len() => rows.start(row) - at,
+            Self::Replaced { row, .. } if row < rows.len() => rows.start(row) - offset,
+            // No row is left where the point was: the viewport's leading edge lands on the
+            // rows' end, however far into the row it stood.
+            Self::Row { .. } | Self::Replaced { .. } => rows.total() - offset,
+            Self::PastEnd { total } => rows.total() - total,
+        }
+    }
+
+    /// The same point after `removed` rows left at row `at` and `inserted` took their place. A
+    /// `removed` past the rows removes every row from `at` on, and no sum of the edit's numbers
+    /// is taken, so none overflows.
+    fn edited(self, at: usize, removed: usize, inserted: usize) -> Self {
+        let Some(row) = self.row().filter(|&row| row >= at) else {
+            return self;
+        };
+        if row - at >= removed {
+            return self.on((row - removed).saturating_add(inserted));
+        }
+        match self {
+            Self::Row { from, to, .. } | Self::Replaced { from, to, .. } => {
+                Self::Replaced { row: at, from, to }
             }
-            // A count that shrank below the item since: its leading edge is the list's end.
-            Self::Item { offset, .. } => virtualizer.total_extent().value() - offset,
-            Self::PastEnd { total } => virtualizer.total_extent().value() - total,
+            unmoved @ (Self::Start | Self::PastEnd { .. }) => unmoved,
+        }
+    }
+
+    /// The row this point is measured on, when it is one.
+    fn row(self) -> Option<usize> {
+        match self {
+            Self::Row { row, .. } | Self::Replaced { row, .. } => Some(row),
+            Self::Start | Self::PastEnd { .. } => None,
+        }
+    }
+
+    /// The same point measured on `row`, the index its row has now.
+    fn on(self, row: usize) -> Self {
+        match self {
+            Self::Row { at, from, to, .. } => Self::Row { row, at, from, to },
+            Self::Replaced { from, to, .. } => Self::Replaced { row, from, to },
+            unmoved @ (Self::Start | Self::PastEnd { .. }) => unmoved,
+        }
+    }
+
+    /// Whether a layout at `offset` showed this point's row first as the rows lay: at or above
+    /// the rows' start, at an offset that showed the row first, or past the rows' end.
+    fn spans(self, offset: f64) -> bool {
+        match self {
+            Self::Start => offset.is_nan() || offset <= 0.0,
+            Self::Row { from, to, .. } | Self::Replaced { from, to, .. } => {
+                from <= offset && offset < to
+            }
+            Self::PastEnd { total } => offset >= total,
         }
     }
 }
 
-/// Where a list's answers stand against what its viewport shows.
+/// Where a sliver's rows stand against what its viewport shows.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Phase {
-    /// No layout has shown the list.
+    /// No layout has shown the rows.
     Unshown,
-    /// A layout showed the list, and every change of answers since is settled.
+    /// A layout showed the rows, and every change since is settled.
     Settled,
-    /// A change of answers began in a layout at scroll offset `at`, where the viewport showed
-    /// `shown`; `carried` is a correction owed for an earlier change that the viewport had not
-    /// applied when this one began.
-    Changing { at: f64, shown: Shown, carried: f64 },
-    /// `owed` was returned by the layout at scroll offset `at` and is not yet seen applied.
-    Owing { at: f64, owed: f64 },
+    /// A layout took `shown` before it changed anything, and none has returned since; the
+    /// latest of them ran at `offset`.
+    Changing { shown: Shown, offset: f64 },
+    /// A layout failed, and the next one ran at an offset that names another row than the one
+    /// kept: the point is taken once that layout has applied what changed.
+    Unmeasured,
 }
 
 /// What one layout does before it walks the band.
@@ -112,30 +226,28 @@ enum Phase {
 pub(super) enum Settled {
     /// Return this correction alone, positioning nothing.
     Alone(f64),
-    /// Walk the band, and add this correction, owed by an earlier layout, to its geometry.
-    Walk { owed: f64 },
+    /// Walk the band.
+    Walk,
 }
 
-/// What a varied-extent list's answers owe its viewport (see the module documentation).
+/// What the changes of a lazy sliver's rows owe its viewport (see the module documentation).
 #[derive(Debug)]
 pub(super) struct AnswerSettlement {
     phase: Phase,
     /// The stored answers belong to a delegate or dimensions since replaced: the next layout
-    /// forgets them, at its own scroll offset.
+    /// forgets them.
     stale: bool,
-    /// The answers for pinned rows outside the band that the index holds none for, by index:
-    /// kept beside the index, since a pin moves no offset (ADR-0265 §2), and forgotten with
-    /// the index's answers and when the row is no longer pinned outside the band.
-    pinned: Vec<(usize, f64)>,
+    /// The answers for pinned rows outside the band that the index holds none for.
+    pinned: PinnedAnswers,
 }
 
 impl AnswerSettlement {
-    /// A list no layout has shown, holding no stale answer.
+    /// Rows no layout has shown, holding no stale answer.
     pub(super) fn new() -> Self {
         Self {
             phase: Phase::Unshown,
             stale: false,
-            pinned: Vec::new(),
+            pinned: PinnedAnswers::default(),
         }
     }
 
@@ -148,41 +260,30 @@ impl AnswerSettlement {
     pub(super) fn ask_pinned(
         &mut self,
         virtualizer: &Virtualizer,
-        delegate: &dyn ItemExtentDelegate,
+        delegate: &dyn ExtentAnswers,
         dimensions: &ItemExtentDimensions,
         outside_band: impl Iterator<Item = usize>,
     ) -> flui_rendering::RenderResult<()> {
-        let mut kept = 0;
-        for index in outside_band {
-            if index >= virtualizer.len() || virtualizer.is_measured(index) {
-                continue;
-            }
-            let answer = match self.pinned.iter().position(|&(held, _)| held == index) {
-                Some(at) => self.pinned.remove(at).1,
-                None => asked_extent(delegate, index, dimensions)?,
-            };
-            self.pinned.insert(kept, (index, answer));
-            kept += 1;
-        }
-        self.pinned.truncate(kept);
-        Ok(())
+        self.pinned
+            .ask(virtualizer, delegate, dimensions, outside_band)
     }
 
     /// The answers [`ask_pinned`](Self::ask_pinned) holds, by index, for a layout to store
     /// rather than ask again.
     pub(super) fn held(&self) -> &[(usize, f64)] {
-        &self.pinned
+        self.pinned.held()
     }
 
     /// The extent a pinned row outside the band is laid out at: its stored answer, the answer
     /// [`ask_pinned`](Self::ask_pinned) holds for it, or its estimate past the count.
     pub(super) fn pinned_extent(&self, virtualizer: &Virtualizer, index: usize) -> f64 {
-        if !virtualizer.is_measured(index)
-            && let Some(&(_, answer)) = self.pinned.iter().find(|&&(held, _)| held == index)
-        {
-            return answer;
-        }
-        stored_extent(virtualizer, index)
+        self.pinned.extent(virtualizer, index)
+    }
+
+    /// Forgets the answers held for pinned rows: they are held by index, and the rows under
+    /// those indices changed.
+    pub(super) fn forget_pinned(&mut self) {
+        self.pinned.clear();
     }
 
     /// Marks the stored answers stale: the next layout forgets them and asks again.
@@ -190,119 +291,135 @@ impl AnswerSettlement {
         self.stale = true;
     }
 
-    /// Readies the answers for one layout of the band at `window`, whose count the
-    /// `virtualizer` already holds: forgets stale answers, asks every item an eager count holds
-    /// no answer for, and returns what the layout does with the correction that owes.
+    /// Takes the point `rows` show at scroll offset `offset`, before this layout changes
+    /// anything: `rows` are the rows as the last layout laid them out. Rows no layout has shown
+    /// have no point. A point an earlier layout took and did not return from is kept while
+    /// `offset` shows its row first, and is given up otherwise, for [`settle`](Self::settle) to
+    /// take another on the rows this layout readies.
+    pub(super) fn begin(&mut self, rows: &impl LaidRows, offset: f64) {
+        self.phase = match self.phase {
+            Phase::Settled => Phase::Changing {
+                shown: Shown::at(rows, offset),
+                offset,
+            },
+            Phase::Changing {
+                shown,
+                offset: taken_at,
+            } => {
+                if offset == taken_at || shown.spans(offset) {
+                    Phase::Changing { shown, offset }
+                } else {
+                    Phase::Unmeasured
+                }
+            }
+            kept @ (Phase::Unshown | Phase::Unmeasured) => kept,
+        };
+    }
+
+    /// Moves the recorded row with an edit of the rows: `removed` rows left at row `at`, and
+    /// `inserted` took their place.
+    pub(super) fn edit(&mut self, at: usize, removed: usize, inserted: usize) {
+        if let Phase::Changing { shown, offset } = self.phase {
+            self.phase = Phase::Changing {
+                shown: shown.edited(at, removed, inserted),
+                offset,
+            };
+        }
+    }
+
+    /// The row the point is measured on, when it is one: an index into the rows as the edits
+    /// so far left them, their length when the edits took every row from the point on.
+    pub(super) fn shown_row(&self) -> Option<usize> {
+        match self.phase {
+            Phase::Changing { shown, .. } => shown.row(),
+            _ => None,
+        }
+    }
+
+    /// Moves the recorded row to `row` of rows that replaced the ones it was taken on, or
+    /// forgets it when the new rows hold it nowhere (`None`): nothing of the old rows is then
+    /// kept in place, and the layout shows what its offset holds.
+    pub(super) fn follow(&mut self, row: Option<usize>) {
+        if let Phase::Changing { shown, offset } = self.phase
+            && shown.row().is_some()
+        {
+            self.phase = match row {
+                Some(row) => Phase::Changing {
+                    shown: shown.on(row),
+                    offset,
+                },
+                None => Phase::Settled,
+            };
+        }
+    }
+
+    /// Readies the answers `virtualizer` holds for its count: forgets stale ones, and asks every
+    /// item an eager count holds no answer for.
     ///
     /// # Errors
     ///
     /// An answer that is not finite or is negative, as `asked_extent` refuses it. The answers
-    /// asked before it stay stored, and the change stays open for the next layout.
-    pub(super) fn prepare(
+    /// asked before it stay stored, and the point stays for the next layout.
+    pub(super) fn ask(
         &mut self,
         virtualizer: &mut Virtualizer,
-        delegate: &dyn ItemExtentDelegate,
+        delegate: &dyn ExtentAnswers,
         dimensions: ItemExtentDimensions,
-        window: &ScrollWindow,
-    ) -> flui_rendering::RenderResult<Settled> {
-        let offset = window.offset;
-        let carried = match self.phase {
-            Phase::Owing { at, owed } if at == offset => owed,
-            Phase::Owing { .. } => {
-                self.phase = Phase::Settled;
-                0.0
-            }
-            _ => 0.0,
-        };
+    ) -> flui_rendering::RenderResult<()> {
         if std::mem::take(&mut self.stale) {
-            self.begin(virtualizer, offset);
             virtualizer.invalidate_from(0);
             self.pinned.clear();
         }
         let count = virtualizer.len();
         if count <= EAGER_EXTENT_LIMIT && virtualizer.measured_count() < count {
-            self.begin(virtualizer, offset);
-            let authored = AuthoredExtents::new(delegate, dimensions, &self.pinned);
+            let authored = AuthoredExtents::new(delegate, dimensions, self.pinned.held());
             for index in 0..count {
                 authored.answer(virtualizer, index)?;
             }
             estimate_at_the_mean_of_every_answer(virtualizer);
         }
-        if let Phase::Changing { at, shown, carried } = self.phase {
-            let owed = if at == offset {
-                carried + shown.shift(virtualizer)
-            } else {
-                0.0
+        Ok(())
+    }
+
+    /// What a layout at `offset` over `rows`, as it readied them, does before it walks: return
+    /// alone what the changes since [`begin`](Self::begin) moved the point, or walk when they
+    /// moved nothing. A layout that follows a failed one at an offset the kept point does not
+    /// span takes its point here, on `rows`, and walks.
+    pub(super) fn settle(&mut self, rows: &impl LaidRows, offset: f64) -> Settled {
+        if self.phase == Phase::Unmeasured {
+            self.phase = Phase::Changing {
+                shown: Shown::at(rows, offset),
+                offset,
             };
-            if moves(offset, owed) {
-                self.phase = Phase::Owing { at: offset, owed };
-                return Ok(Settled::Alone(owed));
-            }
-            self.phase = Phase::Settled;
-            return Ok(Settled::Walk { owed: 0.0 });
+            return Settled::Walk;
         }
-        Ok(Settled::Walk { owed: carried })
-    }
-
-    /// Owes `correction`, how far the answers a walk at scroll offset `at` stored moved the
-    /// first visible item, beside what is owed at `at` already: called once the walk returned
-    /// or failed, since no viewport is seen to apply it until a layout at another offset. A
-    /// list no layout has shown owes nothing.
-    pub(super) fn owe_walk(&mut self, at: f64, correction: f64) {
-        let owed = match self.phase {
-            // A list no layout has shown owes nothing (no test reaches a non-zero correction
-            // here); a walk runs only once its layout settled any change, so none is open.
-            Phase::Unshown | Phase::Changing { .. } => return,
-            Phase::Owing { at: owing_at, owed } if owing_at == at => owed + correction,
-            Phase::Settled | Phase::Owing { .. } => correction,
-        };
-        self.phase = if moves(at, owed) {
-            Phase::Owing { at, owed }
-        } else {
-            Phase::Settled
-        };
-    }
-
-    /// The correction returned at the last offset a layout ran at and not yet seen applied.
-    pub(super) fn owed(&self) -> f64 {
-        match self.phase {
-            Phase::Owing { owed, .. } => owed,
-            Phase::Changing { carried, .. } => carried,
-            Phase::Unshown | Phase::Settled => 0.0,
+        let moved = self.moved(rows);
+        if moved == 0.0 {
+            return Settled::Walk;
         }
+        self.phase = Phase::Settled;
+        Settled::Alone(moved)
     }
 
-    /// Records that a layout walked the band and returned: the list is shown from now on.
-    pub(super) fn walked(&mut self) {
-        if self.phase == Phase::Unshown {
-            self.phase = Phase::Settled;
-        }
-    }
-
-    /// Opens a change of answers in the layout at scroll offset `offset`, before the first
-    /// answer moves; a change already open keeps the point it recorded.
-    fn begin(&mut self, virtualizer: &Virtualizer, offset: f64) {
-        self.phase = match self.phase {
-            Phase::Unshown => Phase::Unshown,
-            Phase::Settled => Phase::Changing {
-                at: offset,
-                shown: Shown::at(virtualizer, offset),
-                carried: 0.0,
-            },
-            // The viewport has not applied `owed`, so it stands at `offset` in the coordinates
-            // before that change, which are `offset + owed` in the index's.
-            Phase::Owing { owed, .. } => Phase::Changing {
-                at: offset,
-                shown: Shown::at(virtualizer, offset + owed),
-                carried: owed,
-            },
-            changing @ Phase::Changing { .. } => changing,
+    /// How far `rows`, as laid out now, moved the point since it was taken; zero without a
+    /// point, and for a move that is not finite, which no offset can be corrected by.
+    pub(super) fn moved(&self, rows: &impl LaidRows) -> f64 {
+        let Phase::Changing { shown, offset } = self.phase else {
+            return 0.0;
         };
+        let moved = shown.shift(rows, offset);
+        if moved.is_finite() { moved } else { 0.0 }
     }
-}
 
-/// Whether a correction of `owed` moves a scroll offset of `offset`: one lost to rounding would
-/// be returned again by every layout at the same offset.
-fn moves(offset: f64, owed: f64) -> bool {
-    owed != 0.0 && offset + owed != offset
+    /// Whether a layout has walked the band and returned, so the offsets the index holds have
+    /// put rows on screen.
+    pub(super) fn has_shown(&self) -> bool {
+        self.phase != Phase::Unshown
+    }
+
+    /// Records that a layout walked the band and is returning what its walk moved: the rows are
+    /// shown from now on, and the point is dropped.
+    pub(super) fn close(&mut self) {
+        self.phase = Phase::Settled;
+    }
 }

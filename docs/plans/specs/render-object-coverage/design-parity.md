@@ -377,7 +377,7 @@ and `gapless_playback`, and none for colour, blend mode, opacity, inversion or f
   reaches that the index has not been told, the source asks the delegate, validates the
   answer (finite, not negative; otherwise the layout fails with a contract violation, which
   names no index:
-  [gaps](../../../gaps.md#a-varied-extent-lists-refusal-does-not-name-the-index-in-its-error))
+  [gaps](../../../gaps.md#a-lazy-slivers-refusal-of-an-authored-extent-does-not-name-the-index-in-its-error))
   and stores it. The child is laid out tight on the main axis at the stored extent, read back
   with `extent_of`, never recovered from two offsets and never replaced by the child's own
   size. An item whose answer is zero takes no room, so the walk neither builds it nor counts
@@ -392,14 +392,15 @@ and `gapless_playback`, and none for colour, blend mode, opacity, inversion or f
   answered sets it to the mean of every answer, for the items a larger count adds. Each
   answer the walk asks is charged to the item visible at the scroll offset of the layout that
   asks. A change of answers (an invalidation, or the eager pass after a count change) is
-  owned by the list's answer settlement (`answer_settlement.rs`): before the first answer
-  moves it records the point the viewport shows (the first visible item's leading edge, the
-  list's end when the viewport is past it, nothing at the list's start or before a layout has
-  shown the list), and the correction is how far the answers moved that point, owed until a
-  layout at another offset shows it applied. A change that a refusal, a panic or a stopped
-  viewport pass interrupts keeps what it recorded, and a jump made in the frame of an
-  invalidation lands where it was aimed. The correction a walk's own answers make, returned or
-  left by a walk that did not return, is owed by the settlement at that walk's offset only.
+  owned by the list's answer settlement (`answer_settlement.rs`), which the tree shares. A
+  layout takes its point at its own scroll offset, on the rows as the last layout laid them
+  out, before the first answer moves (the first visible item's leading edge, the list's end
+  when the viewport is past it, nothing at the list's start or before a layout has shown the
+  list), and the correction is how far the answers moved that point: returned once, alone
+  before the walk or on the walk's geometry, and kept by the viewport whatever becomes of
+  its pass. A layout that a refusal or a panic stops keeps its point, and the next layout
+  measures from it while its offset names the same row; a jump made in the frame of a
+  change keeps the row the jump's offset names (ADR-0417).
 - **Pinned rows.** A pinned row outside the band whose answer the index does not hold is
   asked once and laid out at that answer, kept beside the index since a pin moves no offset
   (ADR-0265 §2); a band that reaches the row later stores the held answer without asking.
@@ -502,6 +503,9 @@ gets wrong.
       /// The edits after `since`, oldest first; `None` when `since` is of another roster or
       /// the log no longer reaches it.
       fn edits_since(&self, since: RosterRevision) -> Option<Vec<RosterEdit>>;
+      /// The row of this revision that holds what `row` of `earlier` held, for a reset;
+      /// `None`, the default, keeps nothing in place.
+      fn row_of(&self, earlier: &dyn TreeRowDelegate, row: usize) -> Option<usize> { None }
   }
   ```
 
@@ -514,26 +518,34 @@ gets wrong.
   holds `RosterEdit { at, removed, inserted }` *(proposed)*, one per expand or per collapse
   that ended.
 - **Every writer of the index** ([design.md](design.md), "One owner, every writer").
-  1. `update(config)`. Edits since the applied revision are applied as
-     `Virtualizer::splice`, in order, so several toggles in one build are several splices;
-     the first is passed the anchor the last layout saw and each later one the anchor the
-     splice before it returned. The returned corrections sum into a pending splice
-     correction, kept apart from the walk's accumulator: the next layout returns it as the
-     scroll offset correction of a pass that does nothing else, before its walk queries,
-     and the viewport lays out again at the corrected offset, so the row at the top of the
-     window stays where it is. `None` is a reset: `set_count(len)` and
-     `invalidate_from(0)`. Afterwards the index's length must equal the snapshot's `len()`;
-     a mismatch is a reset with a diagnostic, never an index used at the wrong length.
+  1. A layout's first step. `update(config)` only replaces the revision the object holds;
+     the next layout asks it for the edits since the revision the index applied and applies
+     them as `Virtualizer::splice`, in order, so several toggles in one build are several
+     splices and the index between two layouts holds the rows as the last one laid them out.
+     The correction is the settlement's (W8): the layout takes the row its scroll offset
+     names on the rows and reveal fractions of the last layout, each splice moves that row
+     with its index, and the layout returns how far the rows as laid out now moved it, as
+     the scroll offset correction of a pass that does nothing else
+     ([ADR-0417](../../../adr/ADR-0417-a-structural-edit-is-corrected-by-the-measured-move-of-the-shown-row.md),
+     which supersedes ADR-0051 decision 1's sum of the splices' corrections and, for a sliver
+     whose rows its offset index does not place, its in-pass accumulator, since both are in
+     the index's coordinates and wrong by what the blocks above hide while a reveal runs).
+     The viewport lays out
+     again at the corrected offset, so the row at the top of the window stays where it is.
+     `None` is a reset: `set_count(len)` and `invalidate_from(0)`, after which the revision's
+     `row_of` says where the recorded row went, so a new roster and a log outrun by its edits
+     keep the top row by its node. Afterwards the index's length must equal the snapshot's
+     `len()`; a mismatch is a reset with a diagnostic, never an index used at the wrong length.
   2. The authored source, in the walk: `set_measured` for a row not yet asked, and the
      re-store of the first visible row that hands over the anchor.
   3. A change of dimensions when `depends_on_dimensions` is true: `invalidate_from(0)`.
   4. The walk's `set_count` at the start of a pass. The tree passes its snapshot's `len()`,
-     which `update` has already made the index's length, so it changes nothing.
+     which the layout's first step has already made the index's length, so it changes nothing.
   5. The lazy element's `set_item_count`, its clamp included. The tree ignores it: the
      count's one source is the snapshot, which the same build produced.
-  6. The walk's truncation on `ChildLayout::NoChild`. The tree's row builder is total over
-     the snapshot it was built with, so the answer is a defect: the band ends there for the
-     pass with a diagnostic, and the next pass starts again from `len()`.
+  6. The walk's truncation on `ChildLayout::NoChild`. The tree requests a row that has no
+     child (`request_child_build`), which answers `Scheduled` or `Unwired` and never
+     `NoChild`, so this writer never runs for the tree.
   7. The adaptive default estimate, which moves only rows not yet asked.
 - **What the render object is given.** Its `Config` holds:
   - `Rc<dyn TreeRowDelegate>` *(proposed)*, above. The lazy family's parent data type is
@@ -585,8 +597,12 @@ gets wrong.
 - **Semantics.** The widget wraps each row in a `Semantics` carrying level, position, set size
   and expanded state; the render object adds none.
 - **Widget.** `TreeSliver` *(proposed)* with a node source (children on demand), a controller
-  for expand and collapse, a row builder and the indentation. Keyboard traversal follows the
-  focusable list (ADR-0265).
+  for expand and collapse, a row builder and the indentation. A controller drives one tree
+  at a time and is handed over when a tree replaces another in one build. A row of an
+  animating block takes no focus, since the reveal may hide it whole. The block's clock is
+  an `AnimationController` of normal behaviour, which the motion clock settles at its first
+  sample under reduced motion, the seam the implicit animations use. Keyboard traversal
+  follows the focusable list (ADR-0265).
 - **Departures from Flutter to record in "Mapping decisions":** a row is laid out in the
   extent left after its indent (Flutter lays it out at the full extent and shifts it, so it
   overflows the trailing edge by its indent); all four axis directions; children on demand;
@@ -597,10 +613,12 @@ gets wrong.
   Rejected.
 - **Alternative: `invalidate_from(i)` on a toggle.** [design.md](design.md), "The offset
   index". Rejected.
-- **Alternative: the lazy family's `Placement`** (the slide the animated list uses). It moves
-  paint only: the scroll extent would jump at the toggle while rows slide. A row that enters
-  the band appears at its place, so revealed rows need a displacement each, and a row that
-  leaves the roster has nothing left to slide. Rejected.
+- **Alternative: a reveal at paint time,** by the lazy family's `Placement` (the slide the
+  animated list uses) or a displacement of the tree's own. The index would hold every row at
+  its final extent, so a splice's own correction would be exact. It moves paint only: the
+  scroll extent and every sliver after the tree would jump at the toggle while rows slide,
+  and paint, hit testing and semantics would each apply the displacement to the rows after
+  the block. Rejected; ADR-0417 weighs it as its option 5.
 - **Alternative: Flutter's `activeAnimations` map inside the render object.** Two owners of the
   expansion state, and the orders of events of R6's table. Rejected.
 - **Alternative: a column of nested lists.** Not lazy across nodes. Rejected.
