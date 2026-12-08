@@ -625,6 +625,24 @@ fn a_mac_build_off_a_mac_signs_nothing_and_says_so() {
         !stderr.contains("declares the associated domains"),
         "no signing plan is resolved: {stderr}"
     );
+
+    // With `--json` no plan event is emitted either. This host compiles no
+    // macOS executable, so `build.done` carries no artifact here; the
+    // `binary` artifact reported `unsigned` is held by
+    // `an_unbundled_mac_build_says_it_signs_nothing`.
+    let json = flui()
+        .current_dir(project.path())
+        .env("CARGO_NET_OFFLINE", "true")
+        .args(["build", "macos", "--json"])
+        .output()
+        .expect("run flui build macos --json");
+    let events = ndjson_events(&json.stdout);
+    let names: Vec<&str> = events
+        .iter()
+        .filter_map(|event| event["event"].as_str())
+        .collect();
+    assert_eq!(names.first(), Some(&"build.start"), "{events:?}");
+    assert!(!names.contains(&"build.plan"), "{events:?}");
 }
 
 /// `flui build ios --dry-run` prints how the bundle would be signed: the

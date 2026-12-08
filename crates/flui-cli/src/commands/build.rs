@@ -666,6 +666,34 @@ fn unbundled_signing_remark(
     })
 }
 
+/// The artifact of a `flui build macos` that delivered `path` (`size_bytes`):
+/// the `.app` a Mac staged, signed as `staged` says, or else the bare
+/// executable another host copies or `--universal` fuses (`universal`),
+/// which `--json` reports `unsigned` when `config` asks for signing
+/// ([`unbundled_signing_remark`]).
+fn macos_artifact(
+    path: PathBuf,
+    size_bytes: u64,
+    staged: Option<apple_signing::Signature>,
+    config: Option<&crate::config::FluiConfig>,
+    universal: bool,
+) -> Artifact {
+    if let Some(signing) = staged {
+        return Artifact::new("app-bundle", path, size_bytes)
+            .signed(ArtifactSigning::Apple(signing));
+    }
+    let artifact = Artifact::new("binary", path, size_bytes);
+    let artifact = if universal {
+        artifact.with_label("universal binary (not bundled)")
+    } else {
+        artifact
+    };
+    match unbundled_signing_remark(config, universal) {
+        Some(_) => artifact.signed(ArtifactSigning::Apple(apple_signing::Signature::Unsigned)),
+        None => artifact,
+    }
+}
+
 /// What `--dry-run` prints of `planned`, the bundle in `output_dir`: the
 /// `build.plan` event in `--json`, its lines on stdout otherwise.
 fn show_plan(planned: &BundlePlan, output_dir: &Path) -> CliResult<()> {
@@ -901,7 +929,8 @@ fn build_specific_platform(
         && let Some(remark) = unbundled_signing_remark(config.as_ref(), false)
     {
         ui::remark(remark)?;
-        Some(apple_signing::Signature::Unsigned)
+        // No bundle is staged: `macos_artifact` reports the executable unsigned.
+        None
     } else {
         None
     };
@@ -933,17 +962,22 @@ fn build_specific_platform(
         target_triple
     ));
 
-    // Only a Mac host stages the bundle; another copies the bare executable.
-    let kind = if target == BuildTarget::Macos && cfg!(target_os = "macos") {
-        "app-bundle"
+    let artifact = if target == BuildTarget::Macos {
+        macos_artifact(
+            final_artifacts.app_binary,
+            final_artifacts.size_bytes,
+            signing,
+            config.as_ref(),
+            false,
+        )
     } else {
-        "binary"
+        Artifact::new(
+            "binary",
+            final_artifacts.app_binary,
+            final_artifacts.size_bytes,
+        )
     };
-    let artifact = Artifact::new(kind, final_artifacts.app_binary, final_artifacts.size_bytes);
-    Ok(vec![match signing {
-        Some(signing) => artifact.signed(ArtifactSigning::Apple(signing)),
-        None => artifact,
-    }])
+    Ok(vec![artifact])
 }
 
 /// Build one macOS executable carrying both `arm64` and `x86_64` slices.
@@ -967,8 +1001,7 @@ fn build_macos_universal(
         "This fuses both architecture slices into one executable with `lipo`; \
          the result is not an .app bundle, unlike a plain `flui build macos`.",
     )?;
-    let signing = unbundled_signing_remark(config.as_ref(), true);
-    if let Some(remark) = signing {
+    if let Some(remark) = unbundled_signing_remark(config.as_ref(), true) {
         ui::remark(remark)?;
     }
 
@@ -1071,13 +1104,14 @@ fn build_macos_universal(
 
     spinner.stop(format!("{} Universal binary built", style("✓").green()));
 
-    let artifact =
-        Artifact::new("binary", fused, size_bytes).with_label("universal binary (not bundled)");
     // A project that asks for signing reads in `--json` that this one is not.
-    Ok(vec![match signing {
-        Some(_) => artifact.signed(ArtifactSigning::Apple(apple_signing::Signature::Unsigned)),
-        None => artifact,
-    }])
+    Ok(vec![macos_artifact(
+        fused,
+        size_bytes,
+        None,
+        config.as_ref(),
+        true,
+    )])
 }
 
 #[cfg(test)]
@@ -1171,6 +1205,45 @@ mod tests {
                 assert_eq!(super::unbundled_signing_remark(config, universal), None);
             }
         }
+
+        // The `--json` artifact: a bare executable is a `binary`, reported
+        // `unsigned` when the project asks for signing (a universal one is
+        // labelled so), and the `.app` a Mac
+        // staged is an `app-bundle` signed as its plan says. Linux compiles
+        // no macOS executable, so this is the artifact `build.done` carries
+        // there only in this test.
+        let artifact = |staged, config, universal| {
+            let artifact = super::macos_artifact("dist/notes".into(), 7, staged, config, universal);
+            let json = artifact.to_json();
+            (
+                json["kind"].as_str().map(str::to_owned),
+                json.get("signing")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_owned),
+                artifact.display_kind(),
+            )
+        };
+        let owned = |text: &str| Some(text.to_owned());
+        assert_eq!(
+            artifact(None, Some(&signing), false),
+            (owned("binary"), owned("unsigned"), "binary")
+        );
+        assert_eq!(
+            artifact(None, Some(&signing), true),
+            (
+                owned("binary"),
+                owned("unsigned"),
+                "universal binary (not bundled)"
+            )
+        );
+        assert_eq!(
+            artifact(None, Some(&team_only), false),
+            (owned("binary"), None, "binary")
+        );
+        assert_eq!(
+            artifact(Some(Signature::AdHoc), Some(&signing), false),
+            (owned("app-bundle"), owned("ad-hoc"), "app-bundle")
+        );
     }
 
     /// A `--json` result says how an APK was signed, so a CI job sees a
