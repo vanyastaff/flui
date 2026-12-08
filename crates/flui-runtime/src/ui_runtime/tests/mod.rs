@@ -581,3 +581,21 @@ mod build_overlay;
 // at its next frame (ADR-0416 §2).
 // ========================================================================
 mod font_registration;
+
+// ========================================================================
+// A value the runtime refuses or retires is destroyed under containment, so a
+// destructor that panics cannot replace the failure being reported.
+// ========================================================================
+mod discarded_values;
+
+#[test]
+fn discarded_value_containment_matrix() {
+    crate::table_test::run_table(
+        "discarded_value_containment_matrix",
+        &[
+            ("discarded_values::a_refused_command_with_a_panicking_destructor_keeps_the_wake_failure", discarded_values::a_refused_command_with_a_panicking_destructor_keeps_the_wake_failure as fn()),
+            ("discarded_values::a_signal_write_with_a_panicking_destructor_keeps_its_first_failure", discarded_values::a_signal_write_with_a_panicking_destructor_keeps_its_first_failure as fn()),
+            ("discarded_values::a_failed_frame_failure_handler_is_retired_and_reported", discarded_values::a_failed_frame_failure_handler_is_retired_and_reported as fn()),
+        ],
+    );
+}
