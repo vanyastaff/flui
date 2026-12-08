@@ -758,7 +758,7 @@ that wires what it adds.
    - `pub use cosmic_text::fontdb::Family` goes: once `ResolvedFont` is gone, no public
      signature names it, so FLUI needs no family type of its own to replace it.
    - Not in this step: the bidi base direction, which `RangedBuilder::set_base_direction` sets
-     since Parley 0.13 (mapping decision 12), and the host scan off the owner thread (step 6,
+     in the Parley FLUI pins, 0.13 (mapping decision 12), and the host scan off the owner thread (step 6,
      which rewrites discovery). The `system` feature question is settled: `fontique/system`
      reaches `windows`, which tier S forbids, and needs fontconfig headers on Linux, so it is
      not used.
