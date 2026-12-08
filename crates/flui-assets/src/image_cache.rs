@@ -121,7 +121,8 @@ impl ImageCache {
     /// The cache keeps one entry per source: its largest decode, with the
     /// source's size, and while that decode is below the source, the encoded
     /// bytes it was decoded from (ADR-0422 §4). An entry that covers the
-    /// request is returned at once and made most recently used. A request
+    /// request is returned at once and made most recently used; one that
+    /// does not keeps its place in the eviction order. A request
     /// for a source already loading joins that load: the decode runs once,
     /// after the source's size is read, at the per-axis largest size of the
     /// requests joined by then, and a request that joins after the decode

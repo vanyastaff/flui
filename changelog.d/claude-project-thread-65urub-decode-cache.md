@@ -17,5 +17,6 @@
   larger one decodes again from the kept bytes, or reads the source again once they were
   dropped, with at most one such load in flight per source. A failed upgrade answers its error
   and leaves the entry in place. An `ImageRequest` whose size function panics fails its own load
-  alone with `Panicked`, in `load`, and `get` answers `None` for it. `get` makes an entry most
-  recently used only when it covers the request. `flui-widgets` requests the full source.
+  alone with `Panicked`, in `load`, and `get` answers `None` for it. `get` and `load` make an
+  entry most recently used only when it covers the request. `flui-widgets` requests the full
+  source.

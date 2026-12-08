@@ -701,12 +701,16 @@ impl DecodedImages {
         let mut needed: Option<((u32, u32), (u32, u32))> = None;
         loop {
             let mut state = self.state.lock();
-            let upgrade = match state.entries.get(&source.key) {
+            // Peeked: only an entry that covers the request is made most
+            // recently used.
+            let upgrade = match state.entries.peek(&source.key) {
                 None => None,
                 Some(entry) => match needed {
                     Some((source_size, size)) if source_size == entry.decoded.source_size => {
                         if entry.decoded.covers(size) {
-                            return Admission::Cached(entry.decoded.clone());
+                            let kept = entry.decoded.clone();
+                            state.entries.promote(&source.key);
+                            return Admission::Cached(kept);
                         }
                         Some(Upgrade {
                             floor: Some((source_size, pixel_size(&entry.decoded))),

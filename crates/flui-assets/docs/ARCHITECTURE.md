@@ -91,7 +91,7 @@ none, since its key holds its bytes already, and the key's bytes are charged onc
 
 - **A hit.** A request whose size, asked of the entry's source size on the requesting thread
   outside the lock, the entry covers on both axes answers at once, reads nothing and makes the
-  entry most recently used; `get` for a request the entry does not cover leaves its place.
+  entry most recently used; a `get` or a `load` the entry does not cover leaves its place.
 - **One load per source.** Every request for a source joins its one load in flight. The decode
   asks each joined request still waiting for its size once the source has decoded, on the
   compute lane and outside the lock, and keeps the per-axis largest; a subscriber that left takes

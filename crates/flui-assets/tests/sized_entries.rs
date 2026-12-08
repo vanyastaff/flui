@@ -938,36 +938,49 @@ fn a_request_panicking_against_the_entry_is_contained() {
     assert!(fixture.keeps(&fixture.source), "the entry stays");
 }
 
-/// A `get` the entry covers makes it the most recently used, and one it does
-/// not cover leaves its place in the eviction order: the entry probed and
-/// missed is still the first evicted, the one probed and served is not.
+/// A `get` or a `load` the entry covers makes it the most recently used, and
+/// one it does not cover leaves its place in the eviction order: the entry
+/// probed and missed is still the first evicted, the one probed and served
+/// is not. The `load` it misses starts an upgrade, dropped before it runs.
 ///
 /// Red-check: make the entry most recently used before checking that it
-/// covers the request (the other entry is evicted instead), or leave a
-/// covered entry's place (it is evicted).
-fn a_get_moves_only_the_entry_it_is_served() {
+/// covers the request, in `get` or in `load` (the other entry is evicted
+/// instead), or leave a covered entry's place (it is evicted).
+fn a_hit_moves_only_the_entry_it_serves() {
     let encoded = png(SOURCE.0, SOURCE.1).len();
     let entry_bytes = 100 * 75 * 4 + encoded;
-    // The probe, and whether the probed entry outlasts the other.
-    for (probe, covered) in [(sized(200, 150), false), (sized(100, 75), true)] {
+    // The probe, whether it loads or gets, and whether the probed entry
+    // outlasts the other.
+    for (probe, loads, covered) in [
+        (sized(200, 150), false, false),
+        (sized(100, 75), false, true),
+        (sized(200, 150), true, false),
+        (sized(100, 75), true, true),
+    ] {
         let fixture = Fixture::budgeted(ImageCacheConfig::default().budget(2 * entry_bytes));
         let (first, second, third) = (
             fixture.source.clone(),
             fixture.other("second.png"),
             fixture.other("third.png"),
         );
+        let case = format!("a probe covered: {covered}, by a load: {loads}");
         fixture.settle_of(&first, &sized(100, 75));
         fixture.settle_of(&second, &sized(100, 75));
-        assert_eq!(
-            fixture.cache.get(&first, &probe).is_some(),
-            covered,
-            "{probe:?}"
-        );
+        let served = if loads {
+            let mut load = fixture.load_of(&first, &probe);
+            let served = poll(&mut load).is_ready();
+            // A miss started an upgrade: dropped, it is cancelled unrun.
+            drop(load);
+            served
+        } else {
+            fixture.cache.get(&first, &probe).is_some()
+        };
+        assert_eq!(served, covered, "{case}");
         fixture.settle_of(&third, &sized(100, 75));
         // The entry not evicted is probed last: a probe it covers moves it.
-        assert_eq!(fixture.keeps(&second), !covered, "{probe:?}");
-        assert_eq!(fixture.keeps(&first), covered, "{probe:?}");
-        assert!(fixture.keeps(&third));
+        assert_eq!(fixture.keeps(&second), !covered, "{case}");
+        assert_eq!(fixture.keeps(&first), covered, "{case}");
+        assert!(fixture.keeps(&third), "{case}");
     }
 }
 
@@ -1010,8 +1023,8 @@ fn image_requests_share_one_entry_per_source() {
             a_request_panicking_against_the_entry_is_contained,
         ),
         (
-            "a get and the eviction order",
-            a_get_moves_only_the_entry_it_is_served,
+            "a hit and the eviction order",
+            a_hit_moves_only_the_entry_it_serves,
         ),
         (
             "pressure during an upgrade",
