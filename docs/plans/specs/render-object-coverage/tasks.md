@@ -3107,9 +3107,11 @@ Built: `GeometryObserver`, `ObservedGeometry` and `GeometryObserverState` in the
 owns the watch and the listener's `Subscription` in one `Option`, dropped with the state; the
 listener holds a `Weak` to the record that keeps the latest callback, and delivers through
 `commit` and `WriterSource::write`, so the callback receives an `EventContext` and writes
-signals. The observer keeps no copy of the last geometry: the pipeline owner's comparison of
-each watch with each applied scene is the one source of "changed". The crate's `ARCHITECTURE.md`
-states the shape ("An observer is a watch on a leader it places"), and the gallery page
+signals. The pipeline owner's comparison of each watch with each applied scene decides when a
+delivery is queued; the record also keeps the geometry its last report carried, and a delivery
+that finds that geometry again runs nothing, since a delivery a panic put off reads the watch a
+frame later. The crate's `ARCHITECTURE.md` states both ("An observer is a watch on a leader it
+places", "An observer keeps the geometry it last reported"), and the gallery page
 `examples/gallery/src/pages/widgets/layout/geometry_observer.rs` shows a scrolled row and a
 scaled box reporting.
 
@@ -3122,11 +3124,15 @@ Decisions the spec left open, taken here:
   device pixels beside a size in logical pixels"), untested because `Tester` cannot change a
   window's scale factor.
 - The first frame that paints the child reports, unlike Flutter's `SizeChangedLayoutNotifier`,
-  which skips the first size. A child that is not painted (offstage, a hidden presentation) is
-  not reported and the last report stands; shown again, it reports even at the place it left.
+  which skips the first size. A child taken offstage is not reported while it is out, and
+  painted again it reports even at the place it left. A hidden window draws no frame and keeps
+  its scene, so the last report stands and the window's return reports only what changed
+  meanwhile.
 - A callback that panics stops that frame's post-frame lane: the reports queued after it run in
-  the next frame, which the lane asks for, and the change it panicked on is not delivered again.
-  R19 asks only for containment and later reports, and the lane's behaviour is `flui-rendering`'s.
+  the next frame, which the lane asks for, with that frame's geometry, and the change it
+  panicked on is not delivered again. Carrying the geometry with the queued delivery was
+  rejected: the frame that moves the child back queues nothing while a delivery waits, so the
+  callback would end on a geometry the child left, and it needs the frozen `leader_watch.rs`.
 - No `dispose` hook: the watch and the subscription drop with the state. A `dispose` that
   cleared the field was a hand mutation no test could catch (below), since the state's drop
   follows it in the same unmount.
@@ -3134,15 +3140,16 @@ Decisions the spec left open, taken here:
   nothing. No `Tester` window reaches that branch.
 - The perf scenario holds each window with `Baselines::hold_measured`, not `hold_scaling`: the
   leader of each observer is a layer the spinner's composited-layer update copies, so the heap
-  grows faster than the observers. The scene work equals that of plain rows. `docs/gaps.md`
-  records the cost and its sources, measured with DHAT ("A composited-layer update copies every
-  observer's leader in its boundary"), which closes on `hold_scaling`
-  at an empty heap.
+  grows faster than the observers (12 486 bytes a frame at 100 rows, 113 310 at 300). A DHAT
+  run of the same frames split the cost by site. `docs/gaps.md` records it with its sources
+  ("A composited-layer update copies every observer's leader in its boundary"), which closes
+  on `hold_scaling` at an empty heap. The scene work equals that of plain rows.
 - Pitfalls checked (design-beyond W19): Compose's `onGloballyPositioned` runs when the position
-  "may have changed", and its newer `registerOnGlobalLayoutListener` throttles and debounces;
-  the observer reports a change alone. flutter/flutter#95974 and #96959 (a leader that moves to
-  another render object within a frame), seen as search results only, are pinned by the
-  global-key move of `a_geometry_observer_reports_where_its_moved_or_shown_subtree_lands`.
+  "may have changed", and its newer `onLayoutRectChanged` (`registerOnLayoutRectChanged` on a
+  node) takes a throttle and a debounce; the observer reports a change alone.
+  flutter/flutter#95974 and #96959 (a leader that moves to another render object within a
+  frame), seen as search results only, are pinned by the global-key move of
+  `a_geometry_observer_reports_where_its_moved_or_shown_subtree_lands`.
 
 Tests: the module `crates/flui-widgets/tests/geometry_observer.rs` of `widgets_it`:
 `a_geometry_observer_reports_a_size_change_once`,
@@ -3155,41 +3162,59 @@ it at full motion, five frames or more that each apply a scene),
 `an_observer_that_changes_nothing_requests_no_frame` (one frame after a resize for a quiet
 callback, two for one that writes a signal),
 `an_observer_callback_that_resizes_its_subtree_settles` (reports 60, 20, 40, 60 over three
-frames, then none), `a_panicking_observer_leaves_the_others_reporting`,
-`an_observer_that_panicked_reports_its_next_change`, `a_disposed_observer_runs_no_callback`
-(removed in the frame that would have moved it, its captures released) and
-`a_geometry_observer_reports_where_its_moved_or_shown_subtree_lands` (a global-key move and an
-offstage round trip). `perf_observers_under_a_spinner_report_nothing_while_nothing_moves`
+frames, then none), `a_panicking_observer_leaves_the_others_reporting` (the second observer's
+report absent from the panicking frame and present after one more pump),
+`an_observer_that_panicked_reports_its_next_change`,
+`a_deferred_report_of_a_child_moved_back_runs_nothing` (the put-off report finds the child back
+where it was last reported), `a_disposed_observer_runs_no_callback` (removed in the frame that
+would have moved it, its captures released),
+`a_geometry_observer_reports_where_its_moved_or_shown_subtree_lands` (a global-key move that
+creates the holder's state once, and an offstage round trip),
+`an_observer_under_a_transform_reports_its_laid_out_size` (a scale by 1.5 reports the laid-out
+size and the moved corner; a perspective that puts the corner behind the eye reports no corner)
+and `a_hidden_window_shown_again_reports_only_what_changed`.
+`perf_observers_under_a_spinner_report_nothing_while_nothing_moves`
 (`crates/flui-widgets/tests/perf.rs`, baselines `spinner_over_100_observed_rows.toml` and
 `spinner_over_300_observed_rows.toml`): 30 spinner frames over 100 and 300 observed rows, each
-observer reports once, the scene counters equal those over plain rows, and plain rows ask the
-heap for nothing. The tests RC44 names are left to RC44.
+observer reports once before the measured window and none inside it, the scene counters equal
+those over plain rows, and plain rows ask the heap for nothing. The tests RC44 names are left to
+RC44.
 
-Checks: `cargo fmt --all`; `cargo clippy --locked -p flui-widgets -p flui-gallery --all-targets
--- -D warnings` and `cargo clippy --locked -p flui --no-default-features --test facade_it -- -D
-warnings`: clean. `cargo test --locked --no-fail-fast -p flui-widgets`: 35 unit, 2 `image`, 1
-`nested_scroll_ui`, 31 perf, 1 routable, 320 `widgets_it` and 75 and 3 doc tests passed.
-`cargo test --locked -p flui-gallery`: 22 passed, `every_catalog_export_is_shown_or_classified`
-and `every_page_opens_at_its_route_and_settles` among them. `cargo test --locked -p flui
---no-default-features --test facade_it`: 13 passed, 4 ignored.
-`tools/prose-check.sh` against the merge base prints nothing. Heli, nextest and cargo-gamma are
-not installed in this session, so the mutations were made by hand.
+Owed before the merge: the `instructions` line of the two new baselines, which main's
+`perf-gates` checks for a `hold_measured` window and blesses on its runner alone
+(`docs/testing.md`). The full lane on the branch (`gh workflow run CI --ref
+claude/render-coverage-rc37`) was refused to this session (HTTP 403 on the dispatch); its
+`perf-instructions` artifact's two files are committed once it runs.
 
-Mutations, each run against the module's eleven tests: the corner left in device pixels, and
-its `y` alone left so, caught by the scroll test; the callback never called and the report
-never made, caught by all eleven; the rebuilt view's child kept and its callback kept, caught
-by `a_rebuilt_observer_calls_its_new_callback`; the leader created under a fresh link and
-`update_render_object` never setting the link, applied together, caught by all eleven.
-Equivalent: each of those two alone, since the element runs `update_render_object` after
+Checks: `cargo fmt --all`; `cargo clippy --locked --all-targets -p flui-widgets -p
+flui-gallery -- -D warnings`: clean. `cargo test --locked --no-fail-fast -p flui-widgets -p
+flui-gallery`: 35 unit, 3 `image`, 3 `image_async`, 4 `image_network`, 1 `nested_scroll_ui`, 31
+perf, 1 routable, 323 `widgets_it`, 75 and 3 doc tests, and 22 `gallery_it` passed,
+`every_catalog_export_is_shown_or_classified` and `every_page_opens_at_its_route_and_settles`
+among them. `tools/prose-check.sh` against the merge base prints nothing. Heli, nextest and
+cargo-gamma are not installed in this session, so the mutations were made by hand.
+
+Mutations, made by hand: the corner left in device pixels, and its `y` alone left so, caught
+by the scroll test; the callback never called and the report never made, caught by every test
+of the module; the rebuilt view's child kept and its callback kept, caught by
+`a_rebuilt_observer_calls_its_new_callback`; the leader created under a fresh link and
+`update_render_object` never setting the link, applied together, caught by every test of the
+module; the kept geometry never compared, caught by
+`a_deferred_report_of_a_child_moved_back_runs_nothing`; the kept geometry not cleared when a
+report finds the leader out of the scene, caught by the offstage round trip of
+`a_geometry_observer_reports_where_its_moved_or_shown_subtree_lands`; a `None` corner reported
+as the window's origin, caught by `an_observer_under_a_transform_reports_its_laid_out_size`.
+Equivalent: the link lines each alone, since the element runs `update_render_object` after
 `create_render_object` on the first build, so either line alone places the leader under the
-observer's link; and the `None` branch of `report` made to deliver, which `LeaderGeometry`'s
-`#[non_exhaustive]` keeps from compiling and the offstage case pins. A `dispose` that cleared
-the watch survived and was removed. The no-pipeline branch is not reachable from `Tester`.
+observer's link. A `dispose` that cleared the watch survived and was removed. The no-pipeline
+branch is not reachable from `Tester`. A singular scale does not reach a `None` corner: the
+child under it is not painted, so it is not reported, as the field's documentation says.
 
 Files outside the task's list: `crates/flui-widgets/src/lib.rs` (the module, exports and
 prelude), `crates/flui-widgets/tests/main.rs` (the module), `crates/flui-widgets/tests/perf.rs`
 and `tests/perf/baseline.rs` with the two baselines, `crates/flui-widgets/ARCHITECTURE.md`, the
-gallery page and `examples/gallery/coverage.toml` (`GeometryObserverState` and
-`ObservedGeometry` under `support`), `changelog.d/render-coverage-rc37.md`, `docs/gaps.md` (two
-entries, and the notification transport entry's "Who it hurts"), and R19, W19 and the
-"Unverified" leader bullet of this spec.
+gallery page, its place in `examples/gallery/src/pages/widgets/layout/mod.rs` and
+`examples/gallery/coverage.toml` (`GeometryObserverState` and `ObservedGeometry` under
+`support`), `changelog.d/render-coverage-rc37.md`, `docs/gaps.md` (two entries, the first naming
+the stale record of `crates/flui-rendering/ARCHITECTURE.md`, and the notification transport
+entry's "Who it hurts"), and R19, W19 and the "Unverified" leader bullet of this spec.
