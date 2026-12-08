@@ -498,6 +498,29 @@ fn a_source_in_memory_is_charged_its_bytes_once() {
     );
 }
 
+/// An upgrade that fails answers its error and leaves the entry in place,
+/// still served to every request it covers.
+///
+/// Red-check: remove the source's entry when its load fails (the covered
+/// request misses).
+fn a_failed_upgrade_keeps_the_entry() {
+    let fixture = Fixture::new();
+    fixture.settle(&sized(100, 75));
+    // The kept bytes go, so the upgrade reads the rewritten source.
+    fixture.cache.reclaim(MemoryPressureLevel::Moderate);
+    *fixture.assets.bytes.lock() = b"not an image".to_vec();
+    let mut upgrade = fixture.load(&ImageRequest::full());
+    fixture.lanes.run_until_idle();
+    let Poll::Ready(Err(error)) = poll(&mut upgrade) else {
+        panic!("the upgrade has not failed");
+    };
+    assert!(
+        matches!(error.kind(), ImageLoadErrorKind::Decode(_)),
+        "{error}"
+    );
+    assert!(fixture.keeps(&fixture.source), "the entry stays");
+}
+
 /// An upgrade whose source now answers another size keeps the entry and
 /// answers it: the image decoded first shows until it is evicted.
 ///
@@ -662,5 +685,6 @@ fn image_requests_share_one_entry_per_source() {
             "a source in memory",
             a_source_in_memory_is_charged_its_bytes_once,
         ),
+        ("a failed upgrade", a_failed_upgrade_keeps_the_entry),
     ]);
 }

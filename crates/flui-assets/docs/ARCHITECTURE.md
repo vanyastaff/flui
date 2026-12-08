@@ -109,9 +109,9 @@ none, since its key holds its bytes already, and the key's bytes are charged onc
 `image_requests_share_one_entry_per_source` pins the kept size and the source size, the joined
 decode, the hit, the upgrade from kept bytes and after pressure, pressure during an upgrade, the
 one upgrade in flight with a request joined during it before and after its size was chosen, a
-request that left before the size was chosen, an upgrade of another source size, the budget
-counting the kept bytes, pressure taking every entry's bytes off the total, a source in memory
-charged once, and a `get` miss leaving the eviction order.
+request that left before the size was chosen, a failed upgrade, an upgrade of another source
+size, the budget counting the kept bytes, pressure taking every entry's bytes off the total, a
+source in memory charged once, and a `get` miss leaving the eviction order.
 
 ## Decoded images are kept, shared and cancelled by their cache
 
