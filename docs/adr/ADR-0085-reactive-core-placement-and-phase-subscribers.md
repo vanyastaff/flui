@@ -1,6 +1,6 @@
 # ADR-0085: The reactive graph is UI runtime-owned and stays in `flui-view`; reads go through a `ReadScope` contract in `flui-foundation`
 
-- **Status:** Implemented (2026-12-08)
+- **Status:** Accepted (2026-11-03)
 - **Date:** 2026-09-25
 - **Revised:** 2026-09-26 (prototype of the read contract; see Context. Then §2 and §5 shipped,
   with the drivers, `RebuildSink`, `ScopeRef::detached` and `SignalError::NoGraph` moved to §6
