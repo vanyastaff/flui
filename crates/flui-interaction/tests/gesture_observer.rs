@@ -6,7 +6,6 @@ use flui_interaction::gesture::GestureContest;
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
-    sync::Arc,
     time::Duration,
 };
 
@@ -539,7 +538,7 @@ fn a_cancelled_contact_reports_its_reason_after_dispatch() {
 
 fn a_deadline_resolution_is_observed_before_its_verdicts() {
     let log = Log::default();
-    let clock = Arc::new(ManualClock::new());
+    let clock = Rc::new(ManualClock::new());
     let arena = GestureArena::with_clock(clock.clone());
     let (a, b) = (Member::new("a", &log), Member::new("b", &log));
     let p = pointer(2);
@@ -860,7 +859,7 @@ fn a_failing_clock_loses_no_committed_verdict() {
             self.now
         }
     }
-    let clock = Arc::new(Clock {
+    let clock = Rc::new(Clock {
         now: web_time::Instant::now(),
         armed: AtomicBool::new(false),
     });
@@ -926,7 +925,7 @@ fn a_clock_failure_before_a_member_failure_is_the_one_raised() {
         ("a claim on a closed contest", false, "observed claimed a"),
     ];
     for (name, eager, decided) in cases {
-        let clock = Arc::new(Clock {
+        let clock = Rc::new(Clock {
             now: web_time::Instant::now(),
             armed: AtomicBool::new(false),
         });

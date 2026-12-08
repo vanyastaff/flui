@@ -372,7 +372,7 @@ pub struct GestureBinding {
     /// Frame-paced clock that produces `(now, next)` pairs for the
     /// resamplers. Only consulted when `resampling_enabled` is true.
     sampling_clock: Cell<SamplingClock>,
-    clock: std::sync::Arc<dyn MonotonicClock>,
+    clock: Rc<dyn MonotonicClock>,
 
     /// Routes pointer events to registered handlers.
     pointer_router: PointerRouter,
@@ -419,13 +419,13 @@ impl GestureBinding {
     pub fn new() -> Self {
         Self::with_settings_and_clock(
             GestureSettings::default(),
-            std::sync::Arc::new(flui_foundation::SystemClock),
+            Rc::new(flui_foundation::SystemClock),
         )
     }
 
     /// Create with specific settings: one profile, or one per pointer kind.
     pub fn with_settings(settings: impl Into<GestureProfiles>) -> Self {
-        Self::with_settings_and_clock(settings, std::sync::Arc::new(flui_foundation::SystemClock))
+        Self::with_settings_and_clock(settings, Rc::new(flui_foundation::SystemClock))
     }
 
     /// Create against an explicit monotonic clock.
@@ -433,7 +433,7 @@ impl GestureBinding {
     /// This is the canonical constructor for deterministic runtimes such as
     /// a headless host's UI runtime: the binding, its arena, and every recognizer deadline
     /// observe the same clock instead of a test harness owning a second arena.
-    pub fn with_clock(clock: std::sync::Arc<dyn MonotonicClock>) -> Self {
+    pub fn with_clock(clock: Rc<dyn MonotonicClock>) -> Self {
         Self::with_settings_and_clock(GestureSettings::default(), clock)
     }
 
@@ -442,11 +442,11 @@ impl GestureBinding {
     /// (ADR-0212).
     pub fn with_settings_and_clock(
         settings: impl Into<GestureProfiles>,
-        clock: std::sync::Arc<dyn MonotonicClock>,
+        clock: Rc<dyn MonotonicClock>,
     ) -> Self {
         let default_profiles = GestureSettingsSource::new(settings);
         let sequences = Rc::new(IdMint::new());
-        let arena = GestureArena::binding_driven(std::sync::Arc::clone(&clock))
+        let arena = GestureArena::binding_driven(Rc::clone(&clock))
             .with_settings(default_profiles.provider());
         arena.share_sequence_mint(Rc::clone(&sequences));
         Self {
@@ -459,7 +459,7 @@ impl GestureBinding {
             touchpad_swipes: touchpad_swipes::TouchpadSwipes::default(),
             resampling_enabled: Cell::new(false),
             sampling_clock: Cell::new(SamplingClock::default()),
-            clock: std::sync::Arc::clone(&clock),
+            clock: Rc::clone(&clock),
             pointer_router: PointerRouter::new(),
             mouse_tracker: MouseTracker::new(),
             arena: ArenaDriver::new(arena),
@@ -1473,7 +1473,7 @@ impl GestureBinding {
 
     /// The clock this binding's deadlines read, shared with the haptics queue
     /// so both run on one timeline.
-    pub(crate) fn clock(&self) -> &std::sync::Arc<dyn MonotonicClock> {
+    pub(crate) fn clock(&self) -> &Rc<dyn MonotonicClock> {
         &self.clock
     }
 

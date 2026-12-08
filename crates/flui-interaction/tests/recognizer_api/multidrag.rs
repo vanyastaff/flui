@@ -23,7 +23,6 @@ use std::{
 fn first_multidrag_update_reports_observed_transformed_coordinates() {
     use flui_foundation::MonotonicClock;
     use flui_platform::EventTime;
-    use std::sync::Arc;
     use std::time::Duration;
 
     struct Rival;
@@ -41,7 +40,7 @@ fn first_multidrag_update_reports_observed_transformed_coordinates() {
     }
 
     let clock = flui_foundation::ManualClock::new();
-    let arena = GestureArena::binding_driven(Arc::new(clock.clone()));
+    let arena = GestureArena::binding_driven(Rc::new(clock.clone()));
     let starts = Rc::new(RefCell::new(Vec::new()));
     let updates = Rc::new(RefCell::new(Vec::new()));
     let (observed_starts, observed_updates) = (starts.clone(), updates.clone());

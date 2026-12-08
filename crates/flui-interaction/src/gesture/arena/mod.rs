@@ -65,7 +65,6 @@ use std::{
     cell::{Cell, RefCell},
     collections::{BTreeMap, VecDeque},
     rc::{Rc, Weak},
-    sync::Arc,
 };
 
 use flui_platform::EventTime;
@@ -937,7 +936,7 @@ struct ArenaShared {
     /// The time source deadline-driven recognizers read `now()` from. Defaults
     /// to the OS clock; a headless frame driver injects a `ManualClock` so a
     /// deadline (e.g. long-press) elapses deterministically without sleeping.
-    clock: Arc<dyn MonotonicClock>,
+    clock: Rc<dyn MonotonicClock>,
     /// Who owns the close/sweep lifecycle. Immutable per arena (like the clock);
     /// recognizers read it to decide whether finishing tracking should self-sweep.
     sweep_model: SweepModel,
@@ -1565,7 +1564,7 @@ impl GestureArena {
     /// Create a new gesture arena driven by the real OS clock.
     #[inline]
     pub fn new() -> Self {
-        Self::with_clock(Arc::new(SystemClock))
+        Self::with_clock(Rc::new(SystemClock))
     }
 
     /// Create a gesture arena with an explicit time source.
@@ -1574,12 +1573,12 @@ impl GestureArena {
     /// passes a [`ManualClock`](flui_foundation::ManualClock) it advances per frame
     /// so deadline-driven recognizers resolve deterministically with no sleep.
     #[inline]
-    pub fn with_clock(clock: Arc<dyn MonotonicClock>) -> Self {
+    pub fn with_clock(clock: Rc<dyn MonotonicClock>) -> Self {
         Self::assemble(clock, SweepModel::SelfDriven, VecDeque::new())
     }
 
     fn assemble(
-        clock: Arc<dyn MonotonicClock>,
+        clock: Rc<dyn MonotonicClock>,
         sweep_model: SweepModel,
         deferred: VecDeque<DeferredResolution>,
     ) -> Self {
@@ -1599,7 +1598,7 @@ impl GestureArena {
                 contacts: ContactLedger::default(),
                 owner_closed: Cell::new(false),
                 close_mode: CloseTombstone::default(),
-                observers: Rc::new(ObserverHub::with_clock(Arc::clone(&clock))),
+                observers: Rc::new(ObserverHub::with_clock(Rc::clone(&clock))),
                 clock,
                 sweep_model,
                 frames: frame::PointerFrames::default(),
@@ -1662,7 +1661,7 @@ impl GestureArena {
     /// an event by its reusable pointer ID after callbacks. This is the arena a
     /// `GestureBinding` hands down to a subtree.
     #[inline]
-    pub fn binding_driven(clock: Arc<dyn MonotonicClock>) -> Self {
+    pub fn binding_driven(clock: Rc<dyn MonotonicClock>) -> Self {
         Self::assemble(clock, SweepModel::BindingDriven, VecDeque::new())
     }
 
@@ -1676,7 +1675,7 @@ impl GestureArena {
     #[inline]
     pub fn with_capacity(capacity: usize) -> Self {
         Self::assemble(
-            Arc::new(SystemClock),
+            Rc::new(SystemClock),
             SweepModel::SelfDriven,
             VecDeque::with_capacity(capacity),
         )
