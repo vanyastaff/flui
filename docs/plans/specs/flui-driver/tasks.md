@@ -1702,7 +1702,7 @@ graph LR
   10. **The schema.** Whatever the record adds to a closed union of the wire (a handle kind, a
       kind of held state) is a break (ADR-0342): it is weighed there, with ADR-0403's 0.35 if
       it can be, or as a second break if not. (second read 17)
-  That record is [ADR-0421](../../../adr/ADR-0421-a-windows-runtime-owns-every-hold-a-development-client-leaves.md), Proposed: a window's runtime owns every hold a client leaves, under the client's lease, which opens and ends by a command of the owner's inbox; a row states what it leaves and what authority it needs, and `repeats` is the one rule for a request sent again; a request the client stops waiting for is withdrawn; a reference names the run that minted it; `session.holds` says what is held; `flui mcp` reads as an observer and keeps no record of holds, and `flui drive` keeps a hold only in a `flui drive session`. Its §11 answers each question by its number here, and its §12 states the rewrite of R28, R28a, R29, R29a, R30 and this card that its acceptance brings, with every record, test and code user of the forms it removes.
+  That record is [ADR-0421](../../../adr/ADR-0421-a-windows-runtime-owns-every-hold-a-development-client-leaves.md), Accepted: a window's runtime owns every hold a client leaves, under the client's lease, which opens and ends by a command of the owner's inbox; a row states what it leaves and what authority it needs, and `repeats` is the one rule for a request sent again; a request the client stops waiting for is withdrawn; a handle carries a short tag of the run that minted it, and the hello names the tag and the run's epoch; `session.holds` says what is held; `flui mcp` reads as an observer and keeps no record of holds, and `flui drive` keeps a hold only in a `flui drive session`. Its §11 answers each question by its number here, and its §12 states the rewrite of R28, R28a, R29, R29a, R30 and this card that the change building it makes, with every record, test and code user of the forms it removes.
 - **Tracked from ADR-0403's last read.** Each is owed by the change that builds the part it
   names, and is not decided in ADR-0403:
   1. A Restart reload and the agent's service: which service outlives the composition, and
@@ -1713,7 +1713,7 @@ graph LR
      and `app.config`. (third read 5)
   3. `recording.start`, `perf.start` and `events.subscribe` are read-only rows that leave
      state: a start that timed out is answered retry `soon` and a retry starts a second. With
-     question 2 of "Open design", which ADR-0421 §4 answers; until it is accepted the rows keep their effect. (third read 7)
+     question 2 of "Open design", which ADR-0421 §4 answers; the rows keep their effect until the change that builds that section. (third read 7)
   4. The audits have no bound: `AuditParams` gains a `max_findings` and `AuditReport` an
      `omitted`, or the reads are shown to be bounded another way. With the audit tasks.
      (third read 13)
