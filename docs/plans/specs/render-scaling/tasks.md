@@ -353,7 +353,7 @@ is accepted before designing further») остаётся: эти работы в
 ### RS20. Тёплый кадр без аллокаций, Early-Z, сжатые инстансы (#3493)
 
 - **Слито:** `DrawOp` ≤ 64 Б и `RecordedOp` ≤ 72 Б (`const`-проверки в
-  `crates/flui-painting/src/display_list/mod.rs`, размер операции ADR-0306 §5); `ClipTable` на
+  `crates/flui-painting/src/display_list.rs`, размер операции ADR-0306 §5); `ClipTable` на
   сегмент (инстансы ядра UI в 2–2,25 раза меньше); одно кольцо uniform с выравниванием 256 Б;
   проход Early-Z с инстансами 32–52 Б; закэшированные sampler и layout у фильтров; offscreen
   `OpacityLayer` и `AdvancedShape` по `bounds ∩ attachment`.

@@ -418,7 +418,7 @@ The cheapest tasks are RC2, RC6, RC7 and RC33, then RC4 and RC34; RC5 and RC37 a
   code and the document disagree with it, which is why the freeze admits the change
   ("Decisions for the owner", 12 and 13). If the owner declines 13, `extent_of` is dropped
   here and RC8 keeps its resident band's answers itself.
-- **Frozen-crate files:** `crates/flui-rendering/src/virtualization/mod.rs`, `sumtree.rs`.
+- **Frozen-crate files:** `crates/flui-rendering/src/virtualization.rs`, `virtualization/sumtree.rs`.
 - **Owns:** those and their tests (`src/virtualization/tests.rs`, and the new
   `tests/virtualizer.rs` with its line in `tests/main.rs`); the other statements of the rule
   the splice changes: `crates/flui-rendering/benches/virtualizer.rs`,

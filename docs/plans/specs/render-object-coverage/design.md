@@ -826,7 +826,7 @@ so a different answer can be given per item.
     and a different concept (if that reads badly the new one is `PopupPlacement`).
 12. **Is `Virtualizer::splice` a defect fix the freeze admits?** Recommended: yes. ADR-0003
     decided "`O(log n)` insert/delete", the module documentation of
-    `crates/flui-rendering/src/virtualization/mod.rs` said a mid-list insert or delete went
+    `crates/flui-rendering/src/virtualization.rs` said a mid-list insert or delete went
     through `set_count`, and `set_count` appends or truncates only: code and a document that
     disagreed with an accepted ADR. The fix is RC42 and it blocks the tree (W9). Alternative: the
     tree waits for the freeze to lift. There is no ungated form: without the splice a toggle
