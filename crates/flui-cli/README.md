@@ -538,7 +538,7 @@ Every refusal is made before cargo compiles. Signing runs `codesign` and
 `security`, so it needs a Mac; elsewhere an iOS build naming an identity is
 refused, and `flui build macos`, which stages no bundle off a Mac, copies the
 bare executable and says it is not signed, as `--universal` does on any host.
-The `--json` artifact's `signing` is `signed`, `ad-hoc` or `unsigned`.
+The bundle's `signing` in the `--json` result is `signed`, `ad-hoc` or `unsigned`.
 
 `--dry-run` resolves the same plan and prints it: the profile file read before
 the compile, `security cms -D` over a temporary copy of the bytes read and,

@@ -206,8 +206,8 @@ following them and refuses one that leaves it
 before the compile, refused for any other target
 (`a_dry_run_lists_the_commands_for_the_bundle_as_staged`,
 `a_dry_run_prints_the_signing_plan_and_builds_nothing`,
-`a_dry_run_is_refused_where_no_bundle_is_signed`). The `--json` artifact's `signing` is
-`signed`, `ad-hoc` or `unsigned` (`the_json_result_says_how_a_package_was_signed`), and
+`a_dry_run_is_refused_where_no_bundle_is_signed`). The `--json` result's `signing` is `signed`,
+`ad-hoc` or `unsigned` for an Apple bundle (`the_json_result_says_how_a_package_was_signed`), and
 `flui doctor --domains` reads the domains of the member the build selects, taking the build's own
 `--package` and `--example` (`commands::build::UnitSelection`), and every member's, joined under
 a warning, when nothing is named and no one binary is selectable
