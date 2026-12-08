@@ -1151,7 +1151,7 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 
 > **Environments:** all · **Who it hurts:** A reader trusting a type's guard (privacy, sealing, an auto trait, a refused borrow) as the compiler rung of ADR-0303 · **Parity:** none (test infrastructure)
 
-- A `compile_fail` doctest passes on any error, a typo or a moved path included, and stable rustdoc does not check the code after `compile_fail,` (issue #1269). `flui-foundation`'s guards are trybuild cases with exact diagnostics (`crates/flui-foundation/tests/ui/`, `docs/testing.md` "Test Conventions"); moving them found one that never reached its guard, `FrameCallbackId::zip(1)`, which failed because `zip` is `Iterator`'s. Every other crate still holds its guards as doctests: `rg -n 'compile_fail' crates packages src --type rust -g '!**/tests/**'` lists them.
+- A `compile_fail` doctest passes on any error, a typo or a moved path included, and stable rustdoc does not check the code after `compile_fail,` (issue #1269). A crate's guards move to trybuild cases with exact diagnostics (`docs/testing.md` "Test Conventions"); moving them has found cases that never reached their guard (`FrameCallbackId::zip(1)` failed because `zip` is `Iterator`'s; a window that omits `reveal_after_first_frame` named two paths wrong). `rg -n 'compile_fail' crates packages src --type rust -g '!**/tests/**'` lists the doctests left.
 - The entry closes when that search finds none, and a step of CI's `checks` job refuses a new one.
 
 ### Only Win32 says when the user places a window, and not for every placement
