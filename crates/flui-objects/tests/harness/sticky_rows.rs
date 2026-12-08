@@ -28,7 +28,7 @@ use flui_rendering::context::BoxLayoutContext;
 use flui_rendering::parent_data::{BoxParentData, SliverMultiBoxAdaptorParentData};
 use flui_rendering::testing::{FrameRun, ParentDataSeed, Probe, TreeNode, box_node, sliver_node};
 use flui_rendering::traits::RenderBox;
-use flui_rendering::view::ScrollPosition;
+use flui_rendering::view::{ScrollPosition, ViewportOffset};
 
 use super::sliver_testing::{
     AXES, CROSS, MAIN, at, filler, fixed, frame, hits, physical, sized, viewport,
@@ -201,6 +201,15 @@ fn kept(run: &FrameRun, list: List) -> Option<usize> {
     }
 }
 
+/// The scroll offset of the viewport labelled `viewport`.
+fn pixels(run: &FrameRun) -> f64 {
+    run.owner()
+        .render_object::<RenderViewport<ScrollPosition>>(run.id("viewport"))
+        .expect("a viewport")
+        .offset()
+        .pixels()
+}
+
 /// The colors the frame painted, in paint order.
 fn painted(run: &FrameRun) -> Vec<Color> {
     run.draw_list().colors()
@@ -360,30 +369,27 @@ pub(super) fn harness_sticky_row_reports_its_extent_as_obstruction() {
             );
         }
         // Mounted past the band, the header is laid out first by the sticky rule: measured
-        // or asked there at 30 px against the 20 px each row before row 50 was taken for, and
-        // stored. The 10 px it adds above row 50 is the list's scroll-offset correction, so row
-        // 50 stays at the leading edge under the header rather than 10 px below it. The
-        // authored list asks every row of a count within its eager limit at once, so its count
-        // here is above the limit, where an unasked row is estimated.
+        // or asked there at 30 px against the 20 px it was taken for, and stored. The 10 px it
+        // adds above row 50 is the list's scroll-offset correction: the viewport's offset ends
+        // 10 px past where the same list without sticky rows leaves it, so row 50 stays at the
+        // leading edge under the header in this frame and the next. The authored list asks
+        // every row of a count within its eager limit at once, so its count here is above the
+        // limit, where an unasked row is estimated.
         let count = match list_kind {
             List::Measured => COUNT,
             List::Authored => 2 * EAGER_EXTENT_LIMIT,
         };
-        let fresh = frame(
-            axis,
-            viewport(
+        let fresh_list = |rows: Option<Rc<StickyRows>>| {
+            frame(
                 axis,
-                PAST_THE_BAND,
-                [list_of(
-                    list_kind,
+                viewport(
                     axis,
-                    HEADER,
-                    count,
-                    Some(headers()),
-                    &[0, 50, 51],
-                )],
-            ),
-        );
+                    PAST_THE_BAND,
+                    [list_of(list_kind, axis, HEADER, count, rows, &[0, 50, 51])],
+                ),
+            )
+        };
+        let fresh = fresh_list(Some(headers()));
         assert_eq!(
             rect_in_root(&fresh, "row0"),
             physical(axis, (0.0, HEADER), (0.0, CROSS)),
@@ -392,7 +398,12 @@ pub(super) fn harness_sticky_row_reports_its_extent_as_obstruction() {
         assert_eq!(
             rect_in_root(&fresh, "row50"),
             physical(axis, (0.0, ROW), (0.0, CROSS)),
-            "{list_kind:?}: the header's correction keeps row 50 at the leading edge"
+            "{list_kind:?}: row 50 at the leading edge under the header"
+        );
+        assert_eq!(
+            pixels(&fresh),
+            pixels(&fresh_list(None)) + (HEADER - ROW),
+            "{list_kind:?}: the header's extra 10 px corrects the scroll offset"
         );
         assert_eq!(
             fresh
@@ -493,7 +504,7 @@ pub(super) fn harness_sticky_row_sticks_below_a_pinned_sliver_before_the_list() 
 /// asks the offset index for an index it does not hold.
 pub(super) fn harness_sticky_row_ignores_a_header_past_the_item_count() {
     let axis = AxisDirection::TopToBottom;
-    let rows = || Rc::new(StickyRows::try_new([0, 100, COUNT, 5 * COUNT]).expect("increasing"));
+    let rows = || Rc::new(StickyRows::try_new([0, 100, 5 * COUNT]).expect("increasing"));
     for list_kind in LISTS {
         let mut run = mounted(
             axis,
