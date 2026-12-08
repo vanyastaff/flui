@@ -49,6 +49,7 @@ re-checked:
 | `TIME_DILATION` | flui-scheduler's `config.rs:43`, written at `:94` | `static AtomicU64` holding configuration |
 | `AssetRegistry::global` | `crates/flui-assets/src/registry/mod.rs:83-90` | `static LazyLock<AssetRegistry>` behind a `pub fn` |
 | `APP_RUNTIME` | `crates/flui-app/src/app/runner/host.rs:25-47` | `thread_local!` host of every UI runtime |
+| `POLLING_PENDING_WINDOWS`, `PENDING_SECONDARY_WINDOW_OPENS`, `PENDING_SECONDARY_WINDOW_COMPLETIONS` | `crates/flui-app/src/app/runner/secondary_window.rs:453-471` | `thread_local!` queues beside the host cell |
 | `REGISTRY_STACK` | `crates/flui-view/src/key/registry.rs` | `thread_local!`, `ManuallyDrop` for a hot-reload cdylib |
 | `LOCAL_LANES`, `ACTIVE_LANES` | `crates/flui-interaction/src/pointer/interaction_lane.rs` | `thread_local!` lane registries |
 
@@ -131,8 +132,8 @@ findings like any other: `TIME_DILATION` is configuration, not an identifier.
   loop's module under `crates/flui-native/src/owner/` (ADR-0151 §10; a group's own module,
   `owner/apple.rs`, is no platform's). The entry is declared
   with class `trampoline`, and the gate fails if a crate other than `flui-app` and
-  `flui-native`, or a second cell in the host or in one platform, claims it. The secondary-window queues
-  beside `APP_RUNTIME` are not trampolines; they fold into it or into a UI runtime.
+  `flui-native`, or a second cell in the host or in one platform, claims it. The secondary-window queue
+  is a field of `APP_RUNTIME`, not a cell of its own (`SecondaryWindowQueue`).
 - **Everything else** is an allowlist entry with a reason and either an `exit`, the ADR whose
   change removes it (`FONT_SYSTEM` → ADR-0092;
   `REGISTRY_STACK`'s `ManuallyDrop` form → ADR-0311, while the package loads code;

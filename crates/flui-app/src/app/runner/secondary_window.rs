@@ -333,7 +333,8 @@ type SecondaryWindowInstall = Box<
 ))]
 impl PendingCompletion {
     /// Moves the completion one stage on; a publication still settling goes back
-    /// to `queue`, the drain's own.
+    /// to `queue`, the drain's own, which is the one queue `AppRuntime` holds
+    /// (a `Bare` completion reaches it through `finish_open_secondary_window`).
     fn advance(
         self,
         queue: &SecondaryWindowQueue,
