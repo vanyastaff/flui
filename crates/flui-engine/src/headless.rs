@@ -424,13 +424,15 @@ impl HeadlessRenderer {
             fail_after_begin: false,
             panic_after_record: false,
             fail_after_record: false,
-            fail_submit: false,
             last_plan: None,
             last_ir: None,
             keep_ir: false,
             lineage: crate::record::cache::DrawnLineages::new(),
             timer,
             epoch: flui_foundation::FrameEpoch::ZERO,
+            reports: crate::frame::painter_reports::PainterReports::default(),
+            report: crate::frame::protocol::RasterCounters::default(),
+            present_again: false,
         })
     }
 }
@@ -627,9 +629,6 @@ pub(crate) struct RetainedCapture {
     /// When set, the next frame fails once its content is recorded, before
     /// it is submitted, and the flag clears itself.
     fail_after_record: bool,
-    /// When set, the next frame's submission is refused once its content is
-    /// encoded, and the flag clears itself.
-    fail_submit: bool,
     last_plan: Option<crate::frame::damage::FramePlan>,
     /// The IR the last frame that recorded content recorded.
     last_ir: Option<Vec<u8>>,
@@ -642,6 +641,14 @@ pub(crate) struct RetainedCapture {
     /// device writes timestamps; each frame takes the next epoch.
     timer: Option<crate::device::timer::FrameGpuTimer>,
     epoch: flui_foundation::FrameEpoch,
+    /// The capture's painter work and what its reports counted, as a
+    /// `GpuContext` keeps them for its painter.
+    reports: crate::frame::painter_reports::PainterReports,
+    /// The last frame's report ([`Self::counters`]).
+    report: crate::frame::protocol::RasterCounters,
+    /// When set, the next frame presents twice
+    /// ([`Self::present_again_next_frame`]) and the flag clears itself.
+    present_again: bool,
 }
 
 #[cfg(test)]
@@ -714,12 +721,6 @@ impl RetainedCapture {
     /// it is submitted.
     pub(crate) fn fail_next_frame_after_record(&mut self) {
         self.fail_after_record = true;
-    }
-
-    /// Makes the next frame's submission fail once its content is encoded,
-    /// as a refused submission does.
-    pub(crate) fn fail_next_submit(&mut self) {
-        self.fail_submit = true;
     }
 
     /// The oldest GPU frame time read back and not taken yet (ADR-0388).
@@ -857,7 +858,7 @@ impl RetainedCapture {
     }
 
     /// Renders `scene` as a window slot renders a lent scene: a frame no
-    /// damage producer accounted for.
+    /// damage producer accounted for, which no report carries.
     ///
     /// # Errors
     /// The frame's failure.
@@ -866,13 +867,10 @@ impl RetainedCapture {
         scene: &flui_layer::Scene,
     ) -> Result<crate::executor::PresentOutcome, Error> {
         self.frame.begin_unmanaged();
-        let result = self.render_with_fonts(
-            scene,
-            crate::frame::protocol::FontSource::Ordinary,
-            false,
-            crate::frame::protocol::TallyReport::NextFrame,
-        );
+        let result =
+            self.render_with_fonts(scene, crate::frame::protocol::FontSource::Ordinary, false);
         self.frame.end_unmanaged();
+        self.show_lent_frame();
         result
     }
 
@@ -888,9 +886,9 @@ impl RetainedCapture {
             scene,
             crate::frame::protocol::FontSource::Plugin,
             reset_fonts,
-            crate::frame::protocol::TallyReport::NextFrame,
         );
         self.frame.end_unmanaged();
+        self.show_lent_frame();
         result
     }
 
@@ -900,27 +898,51 @@ impl RetainedCapture {
         scene: &flui_layer::Scene,
         reset_fonts: bool,
     ) -> Result<crate::executor::PresentOutcome, Error> {
-        self.render_with_fonts(
+        let rendered = self.render_with_fonts(
             scene,
             crate::frame::protocol::FontSource::Plugin,
             reset_fonts,
-            crate::frame::protocol::TallyReport::ThisFrame,
-        )
+        );
+        self.report_frame(rendered.is_ok());
+        rendered
     }
 
-    /// Renders `scene` with the fonts of `source` (`reset_fonts` drops the
-    /// ones an earlier plugin scene registered), its painter's tallies going
-    /// to `report`.
+    /// Opens a frame and renders `scene` with the fonts of `source`
+    /// (`reset_fonts` drops the ones an earlier plugin scene registered).
     fn render_with_fonts(
         &mut self,
         scene: &flui_layer::Scene,
         source: crate::frame::protocol::FontSource,
         reset_fonts: bool,
-        report: crate::frame::protocol::TallyReport,
     ) -> Result<crate::executor::PresentOutcome, Error> {
+        self.frame.begin_frame();
         self.frame
             .select_font_source(&mut self.painter, source, reset_fonts);
-        self.render_frame_inner(scene, report)
+        self.render_frame_inner(scene)
+    }
+
+    /// The report of the frame just run, as `GpuContext::draw_window` makes
+    /// a window frame's: a frame of which a pass committed reports the
+    /// painter's work since the previous report, any other nothing.
+    fn report_frame(&mut self, rendered: bool) {
+        self.report = match self.frame.counters() {
+            Some(recorded) if rendered => self.reports.report(&mut self.painter, recorded),
+            _ => crate::frame::protocol::RasterCounters::default(),
+        };
+    }
+
+    /// A lent scene has no report: [`Self::counters`] shows what its walk,
+    /// recording and encoding did, and the painter's work it did is in the
+    /// next report.
+    fn show_lent_frame(&mut self) {
+        self.report = self.frame.counters().unwrap_or_default();
+    }
+
+    /// Makes the next frame present twice, as a window slot presents a frame
+    /// again after a suboptimal present: the surface is reconfigured and the
+    /// same scene drawn in full, as a second pass of the same frame.
+    pub(crate) fn present_again_next_frame(&mut self) {
+        self.present_again = true;
     }
 }
 
@@ -933,7 +955,6 @@ struct CaptureFrame<'a> {
     fail: &'a mut bool,
     panic: &'a mut bool,
     fail_recorded: &'a mut bool,
-    fail_submit: &'a mut bool,
     /// The IR the frame recorded, read before it is replayed.
     ir: Option<&'a mut Option<Vec<u8>>>,
 }
@@ -995,16 +1016,9 @@ impl crate::frame::protocol::FrameSteps for CaptureFrame<'_> {
         encoder: crate::frame::encoder::FrameEncoder,
         permits: crate::device::domain::SubmissionPermits,
     ) -> Result<()> {
-        if std::mem::take(self.fail_submit) {
-            return Err(Error::Timeout);
-        }
         self.painter
             .submit_frame_encoder(encoder, permits)
             .map(|_| ())
-    }
-
-    fn painter(&mut self) -> &mut crate::painter::FramePainter {
-        self.painter
     }
 
     fn unwound(&mut self) {
@@ -1021,7 +1035,6 @@ impl RetainedCapture {
     fn render_frame_inner(
         &mut self,
         scene: &flui_layer::Scene,
-        report: crate::frame::protocol::TallyReport,
     ) -> Result<crate::executor::PresentOutcome, Error> {
         use crate::executor::PresentOutcome;
         use crate::frame::damage::FramePlan;
@@ -1044,7 +1057,6 @@ impl RetainedCapture {
             fail: &mut self.fail_after_begin,
             panic: &mut self.panic_after_record,
             fail_recorded: &mut self.fail_after_record,
-            fail_submit: &mut self.fail_submit,
             ir: self.keep_ir.then_some(&mut self.last_ir),
         };
         self.epoch = self.epoch.next();
@@ -1060,13 +1072,19 @@ impl RetainedCapture {
             },
             &mut steps,
             self.timer.as_mut().map(|timer| (timer, epoch)),
-            report,
         );
         if let Some(timer) = self.timer.as_mut() {
             timer.collect();
         }
         ran?;
         self.frame.presented();
+        // As a window slot after a suboptimal present: the reconfigure owes
+        // a full repaint, and the same scene is drawn again as a second pass
+        // of this frame.
+        if std::mem::take(&mut self.present_again) {
+            self.frame.surface_changed();
+            return self.render_frame_inner(scene);
+        }
         Ok(PresentOutcome::Presented)
     }
 }
@@ -1079,12 +1097,10 @@ impl RetainedCapture {
         &mut self,
         scene: &flui_layer::Scene,
     ) -> Result<crate::executor::PresentOutcome, Error> {
-        self.render_with_fonts(
-            scene,
-            crate::frame::protocol::FontSource::Ordinary,
-            false,
-            crate::frame::protocol::TallyReport::ThisFrame,
-        )
+        let rendered =
+            self.render_with_fonts(scene, crate::frame::protocol::FontSource::Ordinary, false);
+        self.report_frame(rendered.is_ok());
+        rendered
     }
 
     pub(crate) fn resize(&mut self, _width: u32, _height: u32) {
@@ -1103,9 +1119,12 @@ impl RetainedCapture {
         self.frame.apply_damage(damage);
     }
 
-    /// What the last frame's walk and recording did.
+    /// The last frame's report: what its passes' walk, recording and
+    /// encoding did, with the painter's work since the previous report; zero
+    /// for a skipped or failed frame. After a lent scene, what its walk,
+    /// recording and encoding did alone.
     pub(crate) fn counters(&self) -> crate::frame::protocol::RasterCounters {
-        self.frame.counters()
+        self.report
     }
 
     pub(crate) fn mark_full_repaint(&mut self) {

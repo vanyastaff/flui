@@ -251,8 +251,9 @@ impl WindowSlot {
         self.shown
     }
 
-    /// Counters recorded by the last frame run on this slot.
-    pub(crate) fn counters(&self) -> crate::frame::protocol::RasterCounters {
+    /// What the passes of the slot's last frame that committed did, summed;
+    /// `None` when none of its passes committed.
+    pub(crate) fn counters(&self) -> Option<crate::frame::protocol::RasterCounters> {
         self.frame.counters()
     }
 
@@ -378,6 +379,7 @@ impl WindowSlot {
         frame: FrameStamp,
         timer: Option<&mut crate::device::timer::FrameGpuTimer>,
     ) -> Result<PresentOutcome> {
+        self.frame.begin_frame();
         self.frame.apply_damage(damage);
         self.frame
             .select_font_source(painter, FontSource::Ordinary, false);
@@ -401,6 +403,7 @@ impl WindowSlot {
     ) -> Result<PresentOutcome> {
         self.frame
             .select_font_source(painter, FontSource::Plugin, font_reset.should_reset());
+        self.frame.begin_frame();
         self.frame.begin_unmanaged();
         let presented = self.present(gpu, painter, offscreen, scene, None, None);
         self.frame.end_unmanaged();
@@ -465,11 +468,6 @@ impl WindowSlot {
             },
             &mut steps,
             timer.zip(frame.map(|frame| frame.epoch)),
-            // A scene lent outside the frames has no report: the painter's
-            // tallies it takes wait for the slot's next frame.
-            frame.map_or(crate::frame::protocol::TallyReport::NextFrame, |_| {
-                crate::frame::protocol::TallyReport::ThisFrame
-            }),
         )?;
         let SwapchainFrame {
             painter, offscreen, ..
@@ -494,7 +492,8 @@ impl WindowSlot {
         self.frame.presented();
         match reconfigure_after_suboptimal_present(&mut Acquire { slot: self, gpu }) {
             // The configure owes a repaint nothing else asks for: present the
-            // same scene again, at most once (the episode is answered).
+            // same scene again, at most once (the episode is answered). The
+            // second pass is the same frame's: its counters add to this one's.
             Ok(true) => return self.present(gpu, painter, offscreen, scene, frame, None),
             Ok(false) => {}
             Err(error) => {

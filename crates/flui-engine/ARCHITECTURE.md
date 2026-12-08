@@ -197,7 +197,10 @@ or `try_record_sibling` (a discarded sibling hands back only its failure), and
 the painter's isolated surface returns its budget when it closes, so the frame
 has one cap. Admission precedes growth; the first failure stays latched until
 a new frame. It excludes allocator slack, `DrawItem` container metadata, Lyon
-output, caches, image decoding and separate painters. `DeviceDomain` separately
+output, caches, image decoding and separate painters, and the replay copy of a
+supersampled path (`RecordingBudget::replaying`, which charges nothing): the
+path is charged once, when it is recorded, and its replay holds only the
+vertices and indices that recording charged. `DeviceDomain` separately
 admits the listed prepared GPU payloads and retains submission charges until
 callbacks. Neither quota is a whole-process memory or physical VRAM limit.
 
@@ -287,8 +290,21 @@ bytes more per entry; a cache an epoch, a reclaim, a lineage drop or an
 eviction empties lets go of the room of all three
 (`a_cache_emptied_lets_its_room_go`).
 A `Full(DamageOff)` frame, a window's or an offscreen slot's, does not read the
-cache; evictions are counted until a submitted frame reports them, and bytes by
-the capacity a recording holds, which a capture allocates to its length.
+cache. Bytes are counted by the capacity a recording holds, which a capture
+allocates to its length.
+
+The cache's evictions and the pipelines compiled on the frame path are the
+work of the painter every slot of a context shares, so one record per context
+holds them (`PainterReports`, `frame/painter_reports.rs`): totals that only
+grow, and the totals the previous committed report counted. A frame of any
+slot that commits reports the difference, with the cache's bytes and the
+atlases' occupancy as they are then; a frame that fails or unwinds and a scene
+lent outside the frames report nothing, so their work is in the next committed
+report. A painter an unwound frame tears down hands its counts over first, and
+a device rebuild starts the record again. A frame's own counts (the walk, the
+recording, the GPU work) are the sum of its passes: a re-present after a
+suboptimal present is a second pass of the same frame
+(`FrameProtocol::begin_frame`).
 
 The Scene IR remains GPU-free and names logical `TextureId`s. At engine lowering,
 an external draw captures an immutable allocation lease: view, validated

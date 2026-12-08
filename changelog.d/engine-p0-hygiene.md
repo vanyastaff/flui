@@ -5,7 +5,10 @@
   region passes, recording-cache hits, evictions and bytes, pipelines built on the frame path,
   glyph and texture atlas occupancy, the frame's inbox wait and raster CPU time, and the render
   passes, binds, draws, texture copies and clip masks it encoded. Summing two adds each count and
-  keeps the higher of each level.
+  keeps the higher of each level. The pipelines built and the recordings evicted are the GPU
+  context's work since its previous committed report, from any window: a frame that fails or a
+  scene drawn outside a frame adds to the next report, and a frame presented again after a
+  suboptimal present reports both passes.
 - **`flui-runtime`**: `FrameSettlement::counters` carries the raster counters a queued frame
   settled with, `FrameSink::take_raster_counters` hands over those of a frame the sink presented
   inline, and `UiRuntime::latest_frame_snapshot` reads a presentation's newest recorded frame. The
@@ -53,3 +56,6 @@
 - **`flui-engine`**: a path drawn as a supersampled tile is charged to the frame's recording
   budget once, when it is recorded. Its replay charged its vertices and indices again, so a frame
   recorded within the budget could fail with `PreparedResourceLimit` when it was drawn.
+- **`flui-engine`**: a critical memory reclaim, and the reclaim when every window is hidden, hand
+  the filter transients and clip masks an unwound frame left back to the layer texture pool before
+  they trim it, so the pool keeps none of them as idle textures.

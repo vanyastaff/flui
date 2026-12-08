@@ -2636,20 +2636,60 @@ fn executor_frames_carry_queue_wait_and_raster_time_with_the_profiler_off() {
     assert!(counters.raster_cpu_us > 0, "{counters:?}");
 }
 
-/// A frame that compiles a pipeline and then fails or unwinds reports
-/// nothing, and its build is not reported by the next frame of another slot
-/// that shares the painter's pipelines: on the panic's path and on the
-/// error's.
-///
-/// Red-check: drop the `FrameTallies::discard_failed_frame` call from the
-/// unwound path of `GpuContext::render_slot` and the panic case's other slot
-/// reports the build; drop it from the `Err` arm and the error case's does.
-#[test]
-fn a_failed_frames_pipeline_builds_are_not_reported_by_another_slots_frame() {
+/// A quad drawn with a fragment program no frame drew before, whose
+/// pipeline the frame that first draws it compiles.
+#[cfg(not(target_arch = "wasm32"))]
+fn fragment_scene() -> Scene {
     use flui_painting::paint::{FragmentProgram, Shader};
 
-    use crate::executor::FrameOutcome;
+    let program = FragmentProgram::try_new(
+        "compiled_on_the_frame_path",
+        "fn flui_fragment(_fc: vec2<f32>, _uv: vec2<f32>) -> vec4<f32> {
+            return vec4<f32>(0.0, 1.0, 0.0, 1.0);
+        }",
+        0,
+    )
+    .expect("a constant colour is a valid fragment program");
+    let mut canvas = Canvas::new();
+    canvas.draw_rect(
+        Rect::from_xywh(0.0, 0.0, 16.0, 16.0),
+        &Paint::fill(Color::WHITE).with_shader(Shader::fragment(program.shader())),
+    );
+    let mut builder = SceneBuilder::new();
+    builder.add_picture(canvas.finish());
+    builder.build()
+}
 
+/// Send `slot` a frame of `scene`, turn the executor and answer what the
+/// frame settled as.
+#[cfg(not(target_arch = "wasm32"))]
+fn draw_settled(
+    executor: &mut RasterExecutor<GpuContext>,
+    sender: &crate::executor::RasterSender,
+    (slot, address, generation): (SlotId, PresentationAddress, SurfaceGeneration),
+    scene: Scene,
+) -> crate::executor::FrameOutcome {
+    sender
+        .send(frame(slot, address, generation, scene))
+        .expect("the frame is accepted");
+    let _ = executor.step();
+    let mut settled = Vec::new();
+    sender.drain_outcomes(slot, &mut settled);
+    assert_eq!(settled.len(), 1, "the frame settles once");
+    settled.remove(0)
+}
+
+/// The pipelines a frame compiled before it failed or unwound are reported
+/// by the next committed report of the context, here another slot's that
+/// shares the painter, once: on the panic's path and on the error's. The
+/// failed frame settles as a retry and reports nothing.
+///
+/// Red-check: drop the painter's pipeline count when a frame fails (on the
+/// `Err` arm of `GpuContext::render_slot`, or before `keep_pipelines` on its
+/// unwound path) and the other slot's report counts no build.
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn a_failed_frames_pipeline_builds_reach_the_next_report_of_another_slot() {
     #[derive(Clone, Copy, Debug)]
     enum Fault {
         Panic,
@@ -2666,100 +2706,172 @@ fn a_failed_frames_pipeline_builds_are_not_reported_by_another_slots_frame() {
             || {},
             || {},
         );
-        let address = PresentationAddress {
-            ui_runtime_id: UiRuntimeId::new(1),
-            presentation_id: PresentationId::new(1),
-        };
-        let attach = |slot: SlotId| {
-            let receipt = sender
-                .send(RasterCommand::Attach {
-                    slot,
-                    address,
-                    target: SlotTarget::Offscreen {
-                        size: DeviceSize::new(32, 16),
-                        format: wgpu::TextureFormat::Rgba8Unorm,
-                    },
-                    config: SlotConfig::new(),
-                })
-                .expect("the attach is accepted");
-            let SendOutcome::Configured(generation) = receipt else {
-                panic!("an attach of a positive size configures the slot: {receipt:?}");
-            };
-            generation
-        };
-        let failing = sender.mint_slot().expect("a slot id is left");
-        let reporting = sender.mint_slot().expect("a slot id is left");
-        let failing_generation = attach(failing);
-        let reporting_generation = attach(reporting);
-        let draw = |executor: &mut RasterExecutor<GpuContext>,
-                    slot: SlotId,
-                    generation: SurfaceGeneration,
-                    scene: Scene| {
-            sender
-                .send(frame(slot, address, generation, scene))
-                .expect("the frame is accepted");
-            let _ = executor.step();
-            let mut settled: Vec<FrameOutcome> = Vec::new();
-            sender.drain_outcomes(slot, &mut settled);
-            assert_eq!(settled.len(), 1, "{fault:?}: the frame settles once");
-            settled.remove(0)
-        };
-        let program = FragmentProgram::try_new(
-            "compiled_on_the_frame_path",
-            "fn flui_fragment(_fc: vec2<f32>, _uv: vec2<f32>) -> vec4<f32> {
-                return vec4<f32>(0.0, 1.0, 0.0, 1.0);
-            }",
-            0,
-        )
-        .expect("a constant colour is a valid fragment program");
-        let fragment_scene = {
-            let mut canvas = Canvas::new();
-            canvas.draw_rect(
-                Rect::from_xywh(0.0, 0.0, 16.0, 16.0),
-                &Paint::fill(Color::WHITE).with_shader(Shader::fragment(program.shader())),
-            );
-            let mut builder = SceneBuilder::new();
-            builder.add_picture(canvas.finish());
-            builder.build()
-        };
-
-        let warm = draw(
-            &mut executor,
-            reporting,
-            reporting_generation,
-            square_and_glyph(),
+        let failing = attach_rgba(&sender);
+        let reporting = attach_rgba(&sender);
+        for _ in 0..2 {
+            let warm = draw_settled(&mut executor, &sender, reporting, square_and_glyph());
+            assert_eq!(warm.status, FrameStatus::Presented, "{fault:?}");
+        }
+        let warm = draw_settled(&mut executor, &sender, reporting, square_and_glyph());
+        assert_eq!(
+            warm.counters.map(|counters| counters.pipeline_builds),
+            Some(0),
+            "{fault:?}: a frame of a scene drawn before compiles nothing"
         );
-        assert_eq!(warm.status, FrameStatus::Presented, "{fault:?}");
 
         match fault {
             Fault::Panic => executor.backend_mut().panic_in_next_frame(),
             Fault::Error => executor.backend_mut().fail_next_frame(),
         }
-        let failed = draw(&mut executor, failing, failing_generation, fragment_scene);
-        assert_ne!(failed.status, FrameStatus::Presented, "{fault:?}");
+        let failed = draw_settled(&mut executor, &sender, failing, fragment_scene());
+        assert_eq!(failed.status, FrameStatus::Retry, "{fault:?}");
         assert!(
             failed.counters.is_none(),
             "{fault:?}: a failed frame reports no counters"
         );
-        if let Some(crate::executor::SlotFailure::Panicked(payload)) = sender.take_failure(failing)
+        if let Some(crate::executor::SlotFailure::Panicked(payload)) =
+            sender.take_failure(failing.0)
         {
             flui_foundation::panic::discard_payload(payload);
         }
 
-        let next = draw(
-            &mut executor,
-            reporting,
-            reporting_generation,
-            square_and_glyph(),
-        );
+        let next = draw_settled(&mut executor, &sender, reporting, square_and_glyph());
         assert_eq!(next.status, FrameStatus::Presented, "{fault:?}");
-        let counters = next
+        let builds = next
             .counters
-            .expect("a presented offscreen frame reports counters");
+            .expect("a presented offscreen frame reports counters")
+            .pipeline_builds;
+        assert!(
+            builds >= 1,
+            "{fault:?}: the next report carries the failed frame's build"
+        );
+        let again = draw_settled(&mut executor, &sender, reporting, square_and_glyph());
         assert_eq!(
-            counters.pipeline_builds, 0,
-            "{fault:?}: the other slot's frame compiled nothing: the failed frame's build is not \
-             its own"
+            again.counters.map(|counters| counters.pipeline_builds),
+            Some(0),
+            "{fault:?}: a build is reported once"
         );
     }
+}
+
+/// The recordings a painter's cache evicted are reported when a frame that
+/// unwinds tears that painter down with its cache: a failed frame of a slot
+/// that drew another owner evicted the recordings of the first, and the
+/// next report, after another slot's frame panicked, carries them.
+///
+/// Red-check: drop the `gather` in `GpuContext::keep_pipelines` and the
+/// eviction goes with the torn cache.
+#[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
+#[test]
+fn a_torn_painters_evictions_reach_the_next_report() {
+    let Some(context) = context_or_skip() else {
+        return;
+    };
+    let (mut executor, sender) = RasterExecutor::new(
+        context,
+        std::rc::Rc::new(flui_foundation::SystemClock),
+        || {},
+        || {},
+    );
+    let reporting = attach_rgba(&sender);
+    let panicking = attach_rgba(&sender);
+    let kept = one_chunk_scene();
+    for _ in 0..2 {
+        let drawn = draw_settled(
+            &mut executor,
+            &sender,
+            reporting,
+            flui_layer::Scene::from_version(kept.version().clone()),
+        );
+        assert_eq!(drawn.status, FrameStatus::Presented);
+    }
+    assert_eq!(
+        executor.backend_mut().kept_recordings(),
+        Some(1),
+        "the chunk's recording is kept"
+    );
+
+    // A frame of another owner drops the first owner's recording, then fails.
+    executor.backend_mut().fail_next_frame();
+    let failed = draw_settled(&mut executor, &sender, reporting, square_and_glyph());
+    assert_eq!(failed.status, FrameStatus::Retry);
+    assert_eq!(executor.backend_mut().kept_recordings(), Some(0));
+
+    // Another slot's frame unwinds, and the painter is torn down.
+    executor.backend_mut().panic_in_next_frame();
+    let unwound = draw_settled(&mut executor, &sender, panicking, square_and_glyph());
+    assert_eq!(unwound.status, FrameStatus::Retry);
+    if let Some(crate::executor::SlotFailure::Panicked(payload)) = sender.take_failure(panicking.0)
+    {
+        flui_foundation::panic::discard_payload(payload);
+    }
+
+    let next = draw_settled(&mut executor, &sender, reporting, square_and_glyph());
+    assert_eq!(next.status, FrameStatus::Presented);
+    assert_eq!(
+        next.counters
+            .map(|counters| counters.recording_cache_evictions),
+        Some(1),
+        "the eviction the torn cache counted is reported"
+    );
+}
+
+/// A device rebuild starts the painter's work from nothing: the new
+/// device's first report counts what its own frame did and none of the lost
+/// device's work, though a frame of the lost device compiled a pipeline no
+/// report carried.
+///
+/// Red-check: keep `GpuContext::painter_reports` across `install` and the
+/// first report on the new device carries the lost device's build.
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn a_rebuilt_devices_first_report_counts_none_of_the_lost_devices_work() {
+    let Some(context) = context_or_skip() else {
+        return;
+    };
+    let (mut executor, sender) = RasterExecutor::new(
+        context,
+        std::rc::Rc::new(flui_foundation::SystemClock),
+        || {},
+        || {},
+    );
+    let reporting = attach_rgba(&sender);
+    let panicking = attach_rgba(&sender);
+    let first = draw_settled(&mut executor, &sender, reporting, square_and_glyph());
+    assert_eq!(first.status, FrameStatus::Presented);
+    let first_builds = first
+        .counters
+        .expect("a presented offscreen frame reports counters")
+        .pipeline_builds;
+
+    // A frame that compiles and unwinds: its build is gathered when its
+    // painter is torn down, and no report carries it.
+    executor.backend_mut().panic_in_next_frame();
+    let unwound = draw_settled(&mut executor, &sender, panicking, fragment_scene());
+    assert_eq!(unwound.status, FrameStatus::Retry);
+    if let Some(crate::executor::SlotFailure::Panicked(payload)) = sender.take_failure(panicking.0)
+    {
+        flui_foundation::panic::discard_payload(payload);
+    }
+
+    executor.backend().lose_device();
+    let _ = executor.step();
+    executor.backend_mut().await_device_request();
+    let _ = executor.step();
+    let generation = sender
+        .slot_status(reporting.0)
+        .expect("the owner holds the slot")
+        .required_generation;
+    let rebuilt = draw_settled(
+        &mut executor,
+        &sender,
+        (reporting.0, reporting.1, generation),
+        square_and_glyph(),
+    );
+    assert_eq!(rebuilt.status, FrameStatus::Presented);
+    assert_eq!(
+        rebuilt.counters.map(|counters| counters.pipeline_builds),
+        Some(first_builds),
+        "the new device's first frame reports what the first frame of a device compiles"
+    );
 }

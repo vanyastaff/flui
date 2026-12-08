@@ -132,15 +132,19 @@ pub struct RasterCounters {
     /// them (ADR-0304 §9); a chunk counts here or in [`Self::chunks_recorded`],
     /// never both.
     pub recording_cache_hits: u64,
-    /// The recordings that left the painter's cache over the frame: evicted
-    /// over its budget, replaced, dropped with their node or chunk slot, or
-    /// dropped with a resource epoch.
+    /// The recordings that left the painter's cache (evicted over its budget,
+    /// replaced, dropped with their node or chunk slot, or dropped with a
+    /// resource epoch): context-wide work since the previous committed report
+    /// on this GPU context, from any window. A frame that fails or a scene
+    /// drawn outside a frame adds to the next report.
     pub recording_cache_evictions: u64,
     /// The bytes the cache held once the frame's recording settled: a level,
     /// not a count, so adding two counts keeps the larger.
     pub recording_cache_bytes: u64,
-    /// Render pipelines compiled synchronously during this frame (`0` on
-    /// AOT-warmed frames).
+    /// Render pipelines compiled synchronously on the frame path (`0` when
+    /// every pipeline was warmed ahead): context-wide work since the previous
+    /// committed report on this GPU context, from any window. A frame that
+    /// fails or a scene drawn outside a frame adds to the next report.
     pub pipeline_builds: u32,
     /// Peak page occupancy of the glyph atlas at frame end, in permille
     /// (`0..=1000`).

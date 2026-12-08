@@ -1,5 +1,7 @@
 //! Bounds requested `DrawSegment` arena capacity and live element count only.
-//! Allocator slack, `DrawItem` metadata, caches, and tessellator output are excluded.
+//! Allocator slack, `DrawItem` metadata, caches, and tessellator output are excluded,
+//! and so is the replay copy of a supersampled path ([`RecordingBudget::replaying`]):
+//! the path was charged when it was recorded.
 
 use crate::record::command_ir::RecordError;
 

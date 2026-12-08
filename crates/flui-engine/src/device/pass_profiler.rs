@@ -451,7 +451,8 @@ mod tests {
     /// The ring harvests its slots oldest submission first, so the newest
     /// frame's records are the ones left, and a disarm drops the records not
     /// taken. Runs on a device with timestamp queries, where the ring is
-    /// built; without them it is skipped with the reason printed.
+    /// built; without them it is skipped, or fails where the run demands a
+    /// GPU (`try_timestamp_device_and_queue`).
     ///
     /// Red-check: harvest the slots in index order (drop the sort in
     /// `TimestampQueries::collect_ready`, or the `slot.submission` stamp in

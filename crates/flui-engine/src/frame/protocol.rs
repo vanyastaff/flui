@@ -142,9 +142,6 @@ pub(crate) trait FrameSteps {
         permits: crate::device::domain::SubmissionPermits,
     ) -> Result<()>;
 
-    /// The painter the frame records with.
-    fn painter(&mut self) -> &mut crate::painter::FramePainter;
-
     /// Drops the recordings the painter keeps for later frames, as a raster
     /// panic does (ADR-0304 §10): called while the frame unwinds.
     fn unwound(&mut self);
@@ -161,131 +158,7 @@ impl<S: FrameSteps> Drop for FrameCleanup<'_, S> {
         if std::thread::panicking() {
             self.0.unwound();
         }
-        // A frame that failed or unwound reports nothing; a committed frame
-        // took its tallies already.
-        FrameTallies::discard_failed_frame(self.0.painter());
         self.0.finish();
-    }
-}
-
-/// What a painter tallied since a frame last took them: the recordings its
-/// cache evicted and the bytes it holds, the pipelines compiled on the frame
-/// path, and the atlases' occupancy.
-#[derive(Debug, Clone, Copy)]
-struct PainterTallies {
-    recording_cache_evictions: u64,
-    recording_cache_bytes: u64,
-    pipeline_builds: u32,
-    glyph_atlas_occupancy_permille: u16,
-    texture_atlas_occupancy_permille: u16,
-}
-
-impl PainterTallies {
-    fn take(painter: &mut crate::painter::FramePainter) -> Self {
-        let (recording_cache_evictions, recording_cache_bytes) =
-            painter.take_recording_cache_counts();
-        let (glyph_atlas_occupancy_permille, texture_atlas_occupancy_permille) =
-            painter.atlas_occupancies_permille();
-        Self {
-            recording_cache_evictions,
-            recording_cache_bytes,
-            pipeline_builds: painter.take_pipeline_builds(),
-            glyph_atlas_occupancy_permille,
-            texture_atlas_occupancy_permille,
-        }
-    }
-
-    /// These tallies followed by `later`: the evictions and the builds add,
-    /// and the bytes held and the occupancies are `later`'s.
-    fn then(self, later: Self) -> Self {
-        Self {
-            recording_cache_evictions: self
-                .recording_cache_evictions
-                .saturating_add(later.recording_cache_evictions),
-            pipeline_builds: self.pipeline_builds.saturating_add(later.pipeline_builds),
-            ..later
-        }
-    }
-
-    /// `counters` with these tallies in; the pipeline builds the walk counted
-    /// are added to.
-    fn into_counters(self, mut counters: RasterCounters) -> RasterCounters {
-        counters.recording_cache_evictions = self.recording_cache_evictions;
-        counters.recording_cache_bytes = self.recording_cache_bytes;
-        counters.pipeline_builds = counters
-            .pipeline_builds
-            .saturating_add(self.pipeline_builds);
-        counters.glyph_atlas_occupancy_permille = self.glyph_atlas_occupancy_permille;
-        counters.texture_atlas_occupancy_permille = self.texture_atlas_occupancy_permille;
-        counters
-    }
-}
-
-/// Which report carries the painter's tallies a committed frame takes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum TallyReport {
-    /// The frame's own: it settles with a report.
-    ThisFrame,
-    /// The presentation's next frame that reports: this frame has no report
-    /// of its own (a scene lent outside the presentation's frames,
-    /// [`FrameProtocol::begin_unmanaged`]).
-    NextFrame,
-}
-
-/// The one place a frame takes its painter's tallies, and the tallies of a
-/// presentation's committed frames that no report carried yet.
-///
-/// Every frame that commits takes them through [`Self::commit`]. The
-/// pipelines a frame compiled are its own work: a frame that fails or unwinds
-/// drops their count ([`Self::discard_failed_frame`]), so the next frame,
-/// which may draw another presentation with the same painter, does not report
-/// them. The cache's evictions are the cache's, and stay counted until a
-/// frame takes them. A frame that commits with no report of its own
-/// ([`TallyReport::NextFrame`]) leaves what it took here, and the
-/// presentation's next frame that reports adds it to its own.
-#[derive(Debug, Default)]
-pub(crate) struct FrameTallies {
-    held: Option<PainterTallies>,
-}
-
-impl FrameTallies {
-    /// Takes `painter`'s tallies for a frame that committed, with `recorded`
-    /// what its walk and recording did: the counters its report carries,
-    /// with what earlier frames left here, or for a frame whose tallies go
-    /// to the next report, `recorded` alone.
-    pub(crate) fn commit(
-        &mut self,
-        painter: &mut crate::painter::FramePainter,
-        recorded: RasterCounters,
-        report: TallyReport,
-    ) -> RasterCounters {
-        let taken = PainterTallies::take(painter);
-        let tallies = match self.held.take() {
-            Some(held) => held.then(taken),
-            None => taken,
-        };
-        match report {
-            TallyReport::ThisFrame => tallies.into_counters(recorded),
-            TallyReport::NextFrame => {
-                self.held = Some(tallies);
-                recorded
-            }
-        }
-    }
-
-    /// [`Self::commit`] for a presentation every frame of which reports (an
-    /// offscreen slot): nothing is ever held for it.
-    pub(crate) fn commit_reported(
-        painter: &mut crate::painter::FramePainter,
-        recorded: RasterCounters,
-    ) -> RasterCounters {
-        Self::default().commit(painter, recorded, TallyReport::ThisFrame)
-    }
-
-    /// Drops what only the frame that ran reports: the pipelines it built. A
-    /// frame that committed took them already, so this finds none.
-    pub(crate) fn discard_failed_frame(painter: &crate::painter::FramePainter) {
-        let _built = painter.take_pipeline_builds();
     }
 }
 
@@ -336,12 +209,10 @@ pub(crate) struct FrameProtocol {
     /// Whether damage applied since the last frame that ran was switched off
     /// (`Full(DamageOff)`): that frame records every chunk.
     damage_off: bool,
-    /// What the last frame [`Self::run`] was handed did: zero after a skipped
-    /// frame or one that failed.
-    counters: RasterCounters,
-    /// The painter's tallies this presentation's committed frames took and
-    /// no report carried yet.
-    tallies: FrameTallies,
+    /// What the passes of the frame [`Self::begin_frame`] opened did, summed
+    /// over each pass that committed (a re-present after a suboptimal
+    /// present is a second pass of the same frame); `None` while none has.
+    counters: Option<RasterCounters>,
     /// The commands of every chunk of the last version a region was planned
     /// over, summed once per version: what bounds the gain of redrawing a
     /// region under its box ([`crate::frame::region_cost::shape`]).
@@ -363,8 +234,7 @@ impl FrameProtocol {
             force_full_next_frame: false,
             font_source: FontSource::Ordinary,
             damage_off: false,
-            counters: RasterCounters::default(),
-            tallies: FrameTallies::default(),
+            counters: None,
             version_commands: None,
         }
     }
@@ -455,10 +325,6 @@ impl FrameProtocol {
 
     /// The plan for the next frame, applying a pending promotion to full.
     pub(crate) fn plan(&mut self, intermediate_required: bool) -> FramePlan {
-        // Every frame plans first, so a skipped or failed frame counts nothing;
-        // a plan asked for anything else (a slot asking whether it owes a
-        // frame) clears the count too.
-        self.counters = RasterCounters::default();
         if std::mem::take(&mut self.force_full_next_frame) {
             self.damage.mark_full_repaint();
             tracing::trace!("promoting this frame to a full repaint");
@@ -549,7 +415,7 @@ impl FrameProtocol {
 
     /// Runs `plan` (not [`FramePlan::Skip`]) against `target`, timing the
     /// frame on the GPU under its epoch when `timer` is given (ADR-0388).
-    /// A frame that commits takes the painter's tallies for `report`.
+    /// A pass that commits adds what it did to [`Self::counters`].
     ///
     /// - [`FramePlan::Direct`] renders into the surface; the retained target
     ///   does not see the frame and stops being valid.
@@ -571,7 +437,6 @@ impl FrameProtocol {
             &mut crate::device::timer::FrameGpuTimer,
             flui_foundation::FrameEpoch,
         )>,
-        report: TallyReport,
     ) -> Result<()> {
         // A failure or unwind leaves damage owed and forces a deliberate full
         // retry; the previous committed allocation itself remains untouched.
@@ -621,7 +486,7 @@ impl FrameProtocol {
             Some(candidate) => (candidate.view(), candidate.texture()),
             None => (target.view, target.texture),
         };
-        let recorded = steps.0.content(
+        let mut recorded = steps.0.content(
             view,
             texture,
             retained.is_some(),
@@ -657,32 +522,35 @@ impl FrameProtocol {
         // The frame committed: the full retry armed when it began is withdrawn.
         self.force_full_next_frame = false;
         self.damage_off = false;
-        self.counters = self.tallies.commit(steps.0.painter(), recorded, report);
-        self.counters.gpu = gpu;
+        recorded.gpu = gpu;
         tracing::trace!(
-            nodes_entered = self.counters.nodes_entered,
-            cull_tests = self.counters.cull_tests,
-            chunks_recorded = self.counters.chunks_recorded,
-            region_passes = self.counters.region_passes,
-            recording_cache_hits = self.counters.recording_cache_hits,
-            recording_cache_evictions = self.counters.recording_cache_evictions,
-            recording_cache_bytes = self.counters.recording_cache_bytes,
-            pipeline_builds = self.counters.pipeline_builds,
-            glyph_atlas_permille = self.counters.glyph_atlas_occupancy_permille,
-            texture_atlas_permille = self.counters.texture_atlas_occupancy_permille,
-            render_passes = self.counters.gpu.render_passes,
-            pipeline_binds = self.counters.gpu.pipeline_binds,
-            bind_group_binds = self.counters.gpu.bind_group_binds,
-            draws = self.counters.gpu.draws,
-            texture_copies = self.counters.gpu.texture_copies,
+            nodes_entered = recorded.nodes_entered,
+            cull_tests = recorded.cull_tests,
+            chunks_recorded = recorded.chunks_recorded,
+            region_passes = recorded.region_passes,
+            recording_cache_hits = recorded.recording_cache_hits,
+            render_passes = recorded.gpu.render_passes,
+            pipeline_binds = recorded.gpu.pipeline_binds,
+            bind_group_binds = recorded.gpu.bind_group_binds,
+            draws = recorded.gpu.draws,
+            texture_copies = recorded.gpu.texture_copies,
             "frame submitted"
         );
+        *self.counters.get_or_insert_default() += recorded;
         Ok(())
     }
 
-    /// What the last frame run did; zero after a skipped frame or one that
-    /// failed.
-    pub(crate) fn counters(&self) -> RasterCounters {
+    /// Opens a frame of the presentation: its counters start from none.
+    /// Called once per frame, before its first pass, so the passes of one
+    /// frame add up.
+    pub(crate) fn begin_frame(&mut self) {
+        self.counters = None;
+    }
+
+    /// What the committed passes of the frame [`Self::begin_frame`] opened
+    /// did, summed; `None` when none committed (a skipped frame, one that
+    /// failed).
+    pub(crate) fn counters(&self) -> Option<RasterCounters> {
         self.counters
     }
 
@@ -700,8 +568,9 @@ impl FrameProtocol {
 
     /// Opens a frame that no damage producer accounted for (a scene
     /// lent to a window slot outside its frames, `RasterExecutor::render_immediate`):
-    /// it renders in full. Nothing reports it, so it runs with
-    /// [`TallyReport::NextFrame`].
+    /// it renders in full. No report carries it: the painter's work it did is
+    /// in the next committed report of the context
+    /// ([`PainterReports`](crate::frame::painter_reports::PainterReports)).
     pub(crate) fn begin_unmanaged(&mut self) {
         self.damage.mark_full_repaint();
     }

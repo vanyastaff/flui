@@ -539,8 +539,9 @@ impl RecordingCache {
     }
 
     /// How many recordings left the cache since this was last asked, which
-    /// starts the count again, and the bytes it holds now. Asked once a frame
-    /// is submitted, so a frame that fails leaves its evictions to the next.
+    /// starts the count again, and the bytes it holds now: gathered by the
+    /// context's `PainterReports` before a report and before the painter is
+    /// torn down.
     pub(crate) fn take_counts(&mut self) -> (u64, u64) {
         let evictions = std::mem::take(&mut self.evictions);
         (evictions, u64::try_from(self.bytes).unwrap_or(u64::MAX))

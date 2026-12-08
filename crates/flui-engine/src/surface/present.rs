@@ -462,10 +462,6 @@ impl crate::frame::protocol::FrameSteps for SwapchainFrame<'_> {
             .map(|_| ())
     }
 
-    fn painter(&mut self) -> &mut crate::painter::FramePainter {
-        self.painter
-    }
-
     fn unwound(&mut self) {
         self.painter.drop_recordings();
     }

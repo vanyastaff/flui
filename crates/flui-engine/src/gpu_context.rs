@@ -35,7 +35,7 @@ use crate::{
     error::{Error, Result},
     executor::PresentOutcome,
     executor::{DeviceRequestId, DeviceWaker, RasterBackend, SlotConfig, SlotId, SlotTarget},
-    frame::protocol::FrameTallies,
+    frame::painter_reports::PainterReports,
     layers::dispatcher::LayerDispatcher,
     painter::FramePainter,
     pipelines::PipelineDevice,
@@ -261,8 +261,12 @@ pub struct GpuContext {
     /// When set, the next torn painter's drop panics.
     #[cfg(test)]
     panic_in_next_cleanup: bool,
-    /// Unread frame tallies keyed by the slot that rendered them.
+    /// Unread frame reports keyed by the slot that rendered them.
     unread_counters: FxHashMap<SlotId, crate::frame::protocol::RasterCounters>,
+    /// The painter's work on this device and what the committed reports of
+    /// every slot counted of it: one record, so a frame of any slot reports
+    /// the work since the previous one.
+    painter_reports: PainterReports,
     /// Whether per-pass `RenderGraph` timestamp profiling is armed.
     pass_profiling: bool,
     /// How many of the next device rebuilds fail.
@@ -432,6 +436,7 @@ impl GpuContext {
             #[cfg(test)]
             panic_in_next_cleanup: false,
             unread_counters: FxHashMap::default(),
+            painter_reports: PainterReports::default(),
             pass_profiling: false,
             #[cfg(test)]
             panic_in_next_setup: false,
@@ -622,6 +627,9 @@ impl GpuContext {
         // the times they had not read back.
         self.gpu_timers.clear();
         self.unread_counters.clear();
+        // The lost device's painter work goes with its painter: the new
+        // device's first report counts none of it.
+        self.painter_reports = PainterReports::default();
         for kept in self.textures.values_mut() {
             kept.leave_device();
         }
@@ -1076,6 +1084,7 @@ impl GpuContext {
         let fault = self.injected_fault();
         let domain = &self.domain;
         let timers = &mut self.gpu_timers;
+        let painter_reports = &mut self.painter_reports;
         let mut caught = FirstPanic::new();
         let drawn = caught.contain(|| {
             let mut timer =
@@ -1124,16 +1133,6 @@ impl GpuContext {
                 counters.gpu = gpu;
                 Ok::<_, Error>(counters)
             })();
-            // A frame that commits reports the painter's tallies; one that fails
-            // drops the pipelines it built, so the next frame, which may be
-            // another slot's, does not report them.
-            let drawn = match drawn {
-                Ok(counters) => Ok(FrameTallies::commit_reported(&mut painter, counters)),
-                Err(error) => {
-                    FrameTallies::discard_failed_frame(&painter);
-                    Err(error)
-                }
-            };
             // Earlier frames the GPU has finished are read back once this
             // one is submitted, whose poll ran their readbacks' callbacks.
             if let Some((timer, _)) = timer {
@@ -1143,14 +1142,14 @@ impl GpuContext {
             // does, with its encoder discarded, as the window path's frame
             // protocol closes its own: the painter is whole for the next one.
             painter.finish_frame();
-            drawn
+            // A frame that commits reports the painter's work since the
+            // previous report, its close included; one that fails reports
+            // nothing, and its work is in the next report of any slot.
+            drawn.map(|counters| painter_reports.report(&mut painter, counters))
         });
         self.take_back_textures(slot, &mut painter, own_textures);
         drop(submission_scope);
         let Some(drawn) = drawn else {
-            // A frame that unwound reports nothing, and drops the pipelines it
-            // built.
-            FrameTallies::discard_failed_frame(&painter);
             self.keep_pipelines(painter, &mut caught);
             if wrote {
                 let _flushed = caught.contain(|| self.flush_texture_writes());
@@ -1249,6 +1248,7 @@ impl GpuContext {
             domain,
             slots,
             gpu_timers,
+            painter_reports,
             ..
         } = self;
         let Some(ContextSlot::Window(window)) = slots.get_mut(slot) else {
@@ -1274,11 +1274,19 @@ impl GpuContext {
                     if let Some(timer) = timer {
                         timer.collect();
                     }
-                    rendered.map(|outcome| (outcome, Some(window.counters())))
+                    // A frame of which a pass committed reports the painter's
+                    // work since the previous report; a skipped one reports
+                    // only that it drew nothing, and one that failed nothing.
+                    rendered.map(|outcome| {
+                        let report = window.counters().map_or_else(
+                            crate::frame::protocol::RasterCounters::default,
+                            |recorded| painter_reports.report(&mut painter, recorded),
+                        );
+                        (outcome, Some(report))
+                    })
                 }
-                // A lent scene has no report of its own: the window's frame
-                // protocol holds the painter's tallies it took for the slot's
-                // next frame (`TallyReport::NextFrame`).
+                // A lent scene has no report of its own: the painter's work it
+                // did is in the context's next committed report.
                 WindowDraw::Immediate { font_reset } => window
                     .render_immediate(&gpu, &mut painter, &mut blit, scene, font_reset)
                     .map(|outcome| (outcome, None)),
@@ -1316,7 +1324,10 @@ impl GpuContext {
     /// The drop runs under `caught`, which holds the frame's panic: a cached
     /// value's destructor is not ours, and one that panics costs the library
     /// too, while the frame's panic stays the one the slot's record gets.
-    fn keep_pipelines(&mut self, painter: FramePainter, caught: &mut FirstPanic) {
+    fn keep_pipelines(&mut self, mut painter: FramePainter, caught: &mut FirstPanic) {
+        // The recording cache goes with the painter: what it and the library
+        // counted reaches the next report first.
+        let _bytes = self.painter_reports.gather(&mut painter);
         #[cfg(test)]
         let cleanup_panics = std::mem::take(&mut self.panic_in_next_cleanup);
         self.pipelines = caught.contain(|| {

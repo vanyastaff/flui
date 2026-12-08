@@ -422,11 +422,13 @@ impl FramePainter {
     /// free.
     pub(crate) fn reclaim(&mut self, level: MemoryPressureLevel) {
         self.resources.texture_cache_mut().reclaim(level);
-        self.resources.layer_texture_pool_mut().reclaim(level);
         self.resources.uniform_pool_mut().reclaim(level);
+        // The filter transients and the frame's clip masks go back to the
+        // layer texture pool first, so the pool's trim reaches them too.
         self.resources.reclaim_auxiliary(level);
         self.replay
             .reclaim(level, self.resources.layer_texture_pool_mut());
+        self.resources.layer_texture_pool_mut().reclaim(level);
         self.batcher.path_cache.reclaim(level);
         if level == MemoryPressureLevel::Moderate {
             self.resources
@@ -452,19 +454,21 @@ impl FramePainter {
     /// slots become hidden, while preserving warm `GlyphAtlas`, `PipelineLibrary`
     /// and `RecordingCache` state for instant un-minimize.
     pub(crate) fn reclaim_transient_pools(&mut self) {
-        self.resources
-            .layer_texture_pool_mut()
-            .reclaim(MemoryPressureLevel::Critical);
         self.resources.buffer_pool_mut().evict_over_budget(0);
         self.resources
             .uniform_pool_mut()
             .reclaim(MemoryPressureLevel::Critical);
+        // The filter transients and the frame's clip masks go back to the
+        // layer texture pool before it is emptied.
         self.resources
             .reclaim_auxiliary(MemoryPressureLevel::Moderate);
         self.replay.reclaim(
             MemoryPressureLevel::Critical,
             self.resources.layer_texture_pool_mut(),
         );
+        self.resources
+            .layer_texture_pool_mut()
+            .reclaim(MemoryPressureLevel::Critical);
         self.state.clear_clip_pool();
         self.batcher.pool.clear();
         self.batcher.spatial_dedup.clear();
@@ -1206,7 +1210,8 @@ impl FramePainter {
         self.recording_cache.settle();
     }
 
-    /// Take the count of fallback pipelines compiled since the previous frame.
+    /// Take the count of the pipelines compiled on the frame path, for any
+    /// format this painter drew with, since this was last asked.
     #[cfg_attr(
         not(feature = "testing"),
         expect(
@@ -1216,7 +1221,7 @@ impl FramePainter {
     )]
     #[must_use]
     pub fn take_pipeline_builds(&self) -> u32 {
-        self.pipelines.current().take_pipeline_builds()
+        self.pipelines.take_pipeline_builds()
     }
 
     /// Validate and pre-compile `program` into this painter's AOT pipeline set.
@@ -1288,8 +1293,8 @@ impl FramePainter {
         self.recording_cache.set_budget(budget);
     }
 
-    /// How many kept recordings left the cache since the last call and the
-    /// bytes it holds, for the counters of a submitted frame.
+    /// How many kept recordings left the cache since this was last asked,
+    /// and the bytes it holds now.
     pub(crate) fn take_recording_cache_counts(&mut self) -> (u64, u64) {
         self.recording_cache.take_counts()
     }
