@@ -40,6 +40,9 @@ mod backend_conformance;
 mod clipboard;
 #[path = "contract.rs"]
 mod contract;
+#[path = "deferred_window_open.rs"]
+#[cfg(not(target_arch = "wasm32"))]
+mod deferred_window_open;
 #[path = "displays.rs"]
 mod displays;
 #[path = "file_store.rs"]

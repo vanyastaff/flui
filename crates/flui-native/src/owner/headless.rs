@@ -427,6 +427,16 @@ pub(crate) struct HeadlessState {
     drag_source: WindowDragSource,
 }
 
+impl Drop for HeadlessState {
+    /// A request nobody resolved drops its handler here, application code, under the owner's
+    /// containment as a resolved window's handler is (ADR-0281).
+    fn drop(&mut self) {
+        for open in self.pending_opens.drain(..) {
+            super::panic_boundary::contain_owner_callback(|| drop(open));
+        }
+    }
+}
+
 /// What makes a window's drag source from the system and the presses the
 /// window holds ([`HeadlessHost::drag_source`]).
 type WindowDragSource = fn(&HeadlessState, Arc<HeldPresses>) -> Option<Rc<dyn PlatformDragSource>>;
