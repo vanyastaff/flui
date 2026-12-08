@@ -292,6 +292,62 @@ fn one_upgrade_in_flight_and_the_late_request_upgrades_after_it() {
     );
 }
 
+/// Memory pressure during an upgrade from the kept bytes is not undone
+/// when the upgrade settles: the upgraded entry keeps no bytes, and a still
+/// larger request reads the source again.
+///
+/// Red-check: keep the upgrade's bytes whatever pressure came after its
+/// admission (the full request decodes them, and the source is read once).
+fn pressure_during_an_upgrade_keeps_its_bytes_out() {
+    let fixture = Fixture::new();
+    fixture.settle(&sized(100, 75));
+    let mut upgrade = fixture.load(&sized(200, 150));
+    fixture.cache.reclaim(MemoryPressureLevel::Moderate);
+    fixture.lanes.run_until_idle();
+    assert_eq!(pixels(&answered(&mut upgrade)), (200, 150));
+    assert_eq!(fixture.reads(), 1, "the upgrade decoded the bytes it held");
+    let full = fixture.settle(&ImageRequest::full());
+    assert_eq!(pixels(&full), SOURCE);
+    assert_eq!(fixture.reads(), 2, "the bytes left with the pressure");
+}
+
+/// Moderate pressure drops the kept bytes of every entry, and the budget's
+/// total drops with them: a third entry then fits beside the two whose bytes
+/// went, where with their bytes it would evict the first.
+///
+/// Red-check: drop the bytes of one entry only, or leave the total charged
+/// for the bytes dropped (the first entry is evicted).
+fn pressure_drops_every_entrys_bytes_from_the_total() {
+    let encoded = png(SOURCE.0, SOURCE.1).len();
+    let pixel_bytes = 100 * 75 * 4;
+    assert!(
+        encoded > pixel_bytes,
+        "the case needs bytes larger than the pixels"
+    );
+    let fixture =
+        Fixture::budgeted(ImageCacheConfig::default().budget(2 * (pixel_bytes + encoded)));
+    let (first, second, third) = (
+        fixture.source.clone(),
+        fixture.other("second.png"),
+        fixture.other("third.png"),
+    );
+    fixture.settle_of(&first, &sized(100, 75));
+    fixture.settle_of(&second, &sized(100, 75));
+    fixture.cache.reclaim(MemoryPressureLevel::Moderate);
+    assert!(
+        fixture.keeps(&first) && fixture.keeps(&second),
+        "two entries without bytes stay within half the budget"
+    );
+    // Three entries with their bytes would pass the budget; two without and
+    // one with fit it.
+    fixture.settle_of(&third, &sized(100, 75));
+    assert!(
+        fixture.keeps(&first),
+        "the first entry fits beside the rest"
+    );
+    assert!(fixture.keeps(&second) && fixture.keeps(&third));
+}
+
 /// An upgrade whose source now answers another size keeps the entry and
 /// answers it: the image decoded first shows until it is evicted.
 ///
@@ -428,5 +484,13 @@ fn image_requests_share_one_entry_per_source() {
             a_get_whose_request_panics_answers_none,
         ),
         ("a get miss", a_get_miss_keeps_the_eviction_order),
+        (
+            "pressure during an upgrade",
+            pressure_during_an_upgrade_keeps_its_bytes_out,
+        ),
+        (
+            "pressure drops every entry's bytes",
+            pressure_drops_every_entrys_bytes_from_the_total,
+        ),
     ]);
 }

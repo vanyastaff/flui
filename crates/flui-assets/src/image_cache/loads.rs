@@ -426,6 +426,9 @@ struct Pending {
     /// Whether the decode has read the waiters' requests to choose its
     /// size: a request joined after it is answered by admitting it again.
     sized: bool,
+    /// The cache's [`State::pressure_epoch`] when the load was admitted: a
+    /// load that settles after memory pressure keeps no encoded bytes.
+    pressure_epoch: u64,
 }
 
 /// One subscriber's ends of its channels.
@@ -481,6 +484,11 @@ struct State {
     pending: std::collections::HashMap<SourceKey, Pending>,
     /// The admission order the next started load takes.
     next_order: AdmissionOrder,
+    /// Memory pressure events so far. A load notes it at admission, and one
+    /// that settles after it moved keeps no encoded bytes: an upgrade holds
+    /// a share of the bytes pressure took from its entry, and would put them
+    /// back.
+    pressure_epoch: u64,
 }
 
 impl State {
@@ -579,6 +587,7 @@ impl DecodedImages {
                 bytes: 0,
                 pending: std::collections::HashMap::new(),
                 next_order: 0,
+                pressure_epoch: 0,
             }),
             budget,
             loads: Arc::new(OrderedSlots::new(
@@ -720,6 +729,7 @@ impl DecodedImages {
             cancelled: AtomicBool::new(false),
             order,
         });
+        let pressure_epoch = state.pressure_epoch;
         state.pending.insert(
             source.key.clone(),
             Pending {
@@ -729,6 +739,7 @@ impl DecodedImages {
                 cancel: None,
                 parked: None,
                 sized: false,
+                pressure_epoch,
             },
         );
         let completion = Completion {
@@ -984,8 +995,11 @@ impl DecodedImages {
                 .pending
                 .remove(&source.key)
                 .expect("BUG: the pending entry was present under the same lock");
+            let keeps_bytes = pending.pressure_epoch == state.pressure_epoch;
             let answer = outcome.map(|outcome| {
-                outcome.map(|decoded| self.keep(&mut state, &source.key, decoded, &mut retired))
+                outcome.map(|decoded| {
+                    self.keep(&mut state, &source.key, decoded, keeps_bytes, &mut retired)
+                })
             });
             (pending, answer)
         };
@@ -1027,11 +1041,14 @@ impl DecodedImages {
     /// Keeps `decoded` as the entry under `key` within the budget, and
     /// returns what answers the load: the entry kept in its place when it
     /// answers another source size or holds more pixels, else the decode.
+    /// `keeps_bytes` is false for a load admitted before memory pressure,
+    /// whose entry then keeps no encoded bytes.
     fn keep(
         &self,
         state: &mut State,
         key: &SourceKey,
         decoded: Decoded,
+        keeps_bytes: bool,
         retired: &mut Vec<Entry>,
     ) -> DecodedImage {
         let Decoded { image, encoded } = decoded;
@@ -1047,7 +1064,7 @@ impl DecodedImages {
         let in_memory = matches!(key, SourceKey::Memory(_));
         let mut entry = Entry {
             decoded: image.clone(),
-            encoded: (below_source && !in_memory).then_some(encoded),
+            encoded: (keeps_bytes && below_source && !in_memory).then_some(encoded),
         };
         let mut size = charged(key, &entry);
         if size > self.budget {
@@ -1092,13 +1109,17 @@ impl DecodedImages {
 
     /// Gives back what the entries keep: the encoded bytes of every entry
     /// first, then entries by recency down to half the budget under moderate
-    /// pressure, and all of them under critical pressure. Loads in flight are
-    /// left alone.
+    /// pressure, and all of them under critical pressure. Loads in flight
+    /// run on, and keep no encoded bytes when they settle.
     pub(crate) fn reclaim(&self, level: MemoryPressureLevel) {
         let mut retired = Vec::new();
         let mut encoded = Vec::new();
         {
             let mut state = self.state.lock();
+            state.pressure_epoch = state
+                .pressure_epoch
+                .checked_add(1)
+                .expect("BUG: a cache was reclaimed 2^64 times");
             state.drop_encoded(&mut encoded);
             let limit = match level {
                 MemoryPressureLevel::Moderate => self.budget / 2,
