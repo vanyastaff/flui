@@ -66,12 +66,12 @@ holds it for each crate as soon as that crate moves.
 1. State two threads share is a `flui_foundation::sync::CrossThreadMutex<T: ?Sized + Send>`,
    waited on with a `CrossThreadCondvar`. Both are `#[repr(transparent)]` over
    `parking_lot::Mutex` and `parking_lot::Condvar`, with `#[inline]` methods: `new`, `lock`,
-   `try_lock` and `Default`; `CrossThreadMutexGuard::map` narrows a guard to a field
-   (`MappedCrossThreadMutexGuard`); `wait_until` takes the guard and returns
+   `try_lock`, `get_mut` and `Default`; `CrossThreadMutexGuard::map` narrows a guard to a field
+   (`MappedCrossThreadMutexGuard`); `wait_until` and `wait_while_until` take the guard and return
    `WaitEnd::{Woken, TimedOut}`, and `notify_all` says how many it woke. `T: Send`
    is the least a crossing needs, so `CrossThreadMutex<Rc<_>>` does not compile. `const`
    assertions in `sync.rs` state the sizes equal to `parking_lot`'s. A method no site calls yet
-   (`get_mut`, `into_inner`, an untimed `wait`, `wait_for`, `notify_one`) comes with its first
+   (`into_inner`, an untimed `wait`, `wait_for`, `notify_one`) comes with its first
    caller.
 2. A site uses it only for one of ADR-0323 §2's crossings: the cross-thread half of a waker (a
    `RebuildHandle`'s inbox), a host pool's queue, a handle's shared state, a callback the
@@ -80,7 +80,7 @@ holds it for each crate as soon as that crate moves.
 3. `deny.toml` bans `parking_lot` with `flui-foundation`, `wgpu-core`, `wgpu-hal` and the FLUI
    crates not yet moved as its `wrappers`. A crate that moves leaves the list in that change, so
    a raw lock cannot come back to it through a new dependency on `parking_lot`. A read-write or
-   re-entrant shape, or `Condvar::wait_while`, gets its `CrossThread*` form with the first crate
+   re-entrant shape gets its `CrossThread*` form with the first crate
    that needs it, in the change that moves that crate.
 4. When `flui-foundation` is the only FLUI crate left in the `wrappers`, the root `clippy.toml`'s
    `disallowed-types` lists std's `Mutex`, `RwLock` and `Condvar`, which `deny.toml` cannot ban.

@@ -169,7 +169,6 @@ deny = [
         # Not moved yet.
         "flui-animation",
         "flui-app",
-        "flui-assets",
         "flui-cli",
         "flui-cupertino",
         "flui-desktop-mcp",

@@ -1928,7 +1928,6 @@ dependencies = [
  "flui-platform",
  "image",
  "lru",
- "parking_lot",
  "thiserror 2.0.21",
  "tokio",
 ]
