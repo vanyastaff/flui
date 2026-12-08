@@ -16,7 +16,7 @@
   and the engine narrows once, after composing);
   [ADR-0304](ADR-0304-the-scene-is-retained-and-damage-is-the-footprint-of-its-patch.md) (a retained
   chunk holds one render object's list, and its recording cache keys on the composed placement);
-  [ADR-0092](ADR-0092-per-realm-text-over-parley.md) §4 (the paragraph payload, unchanged);
+  [ADR-0416](ADR-0416-text-shapes-per-ui-runtime-over-parley-and-crosses-the-display-list-as-neutral-runs.md) §4 (the paragraph payload, unchanged);
   [ADR-0115](ADR-0115-image-source-affine-paint-boundary.md) (the image-region op, whose placement is
   a payload beside it);
   [ADR-0149](ADR-0149-interpolation-contracts.md) §1 (an interpolation carries NaN into geometry);
@@ -157,7 +157,7 @@ lists as not built, so every region of a kept chunk holds the entry scissor alon
 splice replaces.
 
 `Paragraph` keeps `offset: Offset<f64>`. Glyph positions stay `f32` relative to the paragraph's
-origin, the shaper's widening point (ADR-0098 §2, ADR-0092 §4), and the engine composes that
+origin, the shaper's widening point (ADR-0098 §2, ADR-0416 §4), and the engine composes that
 origin in `f64` before narrowing (`text.rs:67-83`). Image source rectangles stay texel coordinates
 in `f64`; stroke widths, dash intervals and shader coordinates stay in `Paint`, in the op's local
 space.

@@ -1,4 +1,4 @@
-//! The raster side of text (ADR-0092 §5): the key that names one glyph
+//! The raster side of text (ADR-0416 §5): the key that names one glyph
 //! bitmap, the registry that keeps the faces keys name alive, the rasterizer
 //! that draws them, and what an atlas reads off a paragraph.
 //!
@@ -239,7 +239,7 @@ fn glyph_byte_len(width: u32, height: u32, content: GlyphContent) -> Option<usiz
         .checked_mul(usize::try_from(content.bytes_per_texel()).ok()?)
 }
 
-/// Turns a glyph key into the bitmap an atlas uploads (ADR-0067, ADR-0092 §5).
+/// Turns a glyph key into the bitmap an atlas uploads (ADR-0067, ADR-0416 §5).
 ///
 /// The engine's atlas hashes `Key`, and on a miss asks for the bitmap. A
 /// rasterizer is owned by whoever owns the atlas and is taken by `&mut`, so

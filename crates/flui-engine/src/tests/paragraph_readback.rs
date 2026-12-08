@@ -29,7 +29,7 @@ fn sample(pixels: &[u8], x: u32, y: u32) -> [u8; 4] {
 /// appears in the text path's source or the manifest. Every glyph a recorder
 /// hands it comes from a `ShapedParagraph` built from the layout that
 /// measured it, placed through `ShapedRun::placed_glyphs` and rasterised
-/// through flui-painting's `FontRasterizer` (ADR-0065, ADR-0067, ADR-0092
+/// through flui-painting's `FontRasterizer` (ADR-0065, ADR-0067, ADR-0416
 /// §4-§5), so no text-context, font collection or paragraph-spec name
 /// appears either.
 fn the_engine_does_not_shape() {

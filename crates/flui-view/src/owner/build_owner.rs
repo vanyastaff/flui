@@ -160,7 +160,7 @@ pub struct BuildOwner {
     /// The UI runtime's tree-observer slot (ADR-0040). `None` = observation off
     /// (one branch per emission site). `pub(crate)` for the
     /// [`ElementOwner`](super::ElementOwner) split-borrow.
-    pub(crate) tree_observer: Option<Arc<dyn flui_foundation::observe::TreeObserver>>,
+    pub(crate) tree_observer: Option<Rc<dyn flui_foundation::observe::TreeObserver>>,
 
     /// Lifecycle-hook panics caught and contained by a per-child
     /// containment seam this frame, waiting to be drained by
@@ -668,7 +668,7 @@ impl Drop for BuildOwner {
     ///
     /// Then ends the installed tree observer's stream with `detached()`,
     /// once: an observer already cleared or replaced was told then. It is
-    /// called through its own `Arc`, with nothing of this owner borrowed,
+    /// called through its own `Rc`, with nothing of this owner borrowed,
     /// and the slot keeps the observer until the fields drop, so its
     /// destructor runs in field order. During an unwind `detached()` is not
     /// called; the observer is still destroyed with the slot (ADR-0281).
@@ -679,7 +679,7 @@ impl Drop for BuildOwner {
         if !std::thread::panicking()
             && let Some(observer) = self.tree_observer.as_ref()
         {
-            notify_detached(Arc::clone(observer));
+            notify_detached(Rc::clone(observer));
         }
     }
 }
@@ -696,7 +696,7 @@ impl std::fmt::Debug for BuildOwner {
 /// `detached()` runs third-party observer code from UI runtime setup/teardown —
 /// the same containment that guards event emission applies here: a panic is
 /// caught and logged, never unwound through the owner.
-fn notify_detached(observer: Arc<dyn flui_foundation::observe::TreeObserver>) {
+fn notify_detached(observer: Rc<dyn flui_foundation::observe::TreeObserver>) {
     let mut caught = FirstPanic::new();
     if caught.contain(|| observer.detached()).is_none() {
         // Each collector destroys its payload under containment.

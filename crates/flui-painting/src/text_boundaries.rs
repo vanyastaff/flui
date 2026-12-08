@@ -1,5 +1,5 @@
 //! Grapheme and word boundaries over ICU4X, the segmenters Parley marks its
-//! clusters with (ADR-0092 §6; `ARCHITECTURE.md`, mapping decision 15).
+//! clusters with (ADR-0416 §6; `ARCHITECTURE.md`, mapping decision 15).
 //!
 //! Hit-testing and carets snap to these boundaries, and an editor that steps
 //! its caret through them moves the way the painted text is clustered:

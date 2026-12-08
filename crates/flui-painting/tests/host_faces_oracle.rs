@@ -1,4 +1,4 @@
-//! Measurement against paint on the host's own faces (ADR-0092 §7).
+//! Measurement against paint on the host's own faces (ADR-0416 §7).
 //!
 //! The collection is the one the app builds, fed from a scan of the host's
 //! fonts (`FontCollection::with_host_fonts`); the painter measures, paints

@@ -787,8 +787,8 @@ impl UnstoredWrites {
     /// the writes in flight, then write each value still owed, failed ones
     /// again, in passes 100 ms apart and doubling. Passes stop once every
     /// value is stored, once no value left could be stored by trying again
-    /// (every failure is a conflict, a refusal or a limit:
-    /// [`may_store_later`]), or once the next pause would reach `deadline`.
+    /// (every failure is a conflict, a refusal or a limit), or once the next
+    /// pause would reach `deadline`.
     /// Name every value whose bytes are not stored then: still writing, owed,
     /// or failed. Empty when everything published is stored. The writes run
     /// the storages' own code ([`Storage::publish`]); a panic there unwinds

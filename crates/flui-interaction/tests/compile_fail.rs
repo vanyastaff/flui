@@ -7,6 +7,8 @@ fn trybuild_ui() {
     cases.compile_fail("tests/compile_fail/recognizer_stays_on_its_thread.rs");
     cases.compile_fail("tests/compile_fail/builder_stays_on_its_thread.rs");
     cases.compile_fail("tests/compile_fail/recognizer_set_stays_on_its_thread.rs");
+    // ADR-0323 §5: the resampler's queue is owner-thread state.
+    cases.compile_fail("tests/compile_fail/a_resampler_stays_on_its_thread.rs");
     cases.compile_fail("tests/compile_fail/focus_identity_cannot_be_minted.rs");
     cases.compile_fail("tests/compile_fail/recognizer_details_are_non_exhaustive.rs");
     cases.compile_fail("tests/compile_fail/remaining_recognizer_details_are_non_exhaustive.rs");

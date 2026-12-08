@@ -1610,14 +1610,14 @@ Raw text-store/IME scalar selection remains exact under ADR-0090.
 
 ### Word and grapheme movement use ICU4X (UAX #29), not dictionary segmentation
 
-**Rule:** one Unicode source (ADR-0092 §6): graphemes and words are segmented
+**Rule:** one Unicode source (ADR-0416 §6): graphemes and words are segmented
 by ICU4X, the data Parley shapes with, and no second segmenter is a dependency.
 
 **Choice:** the controller's grapheme steps (arrow keys, Backspace, Delete,
 the selection setters' snap) and keyboard word jumps walk the boundaries in
 `flui_painting::text_boundaries`: ICU4X's grapheme segmenter and its word
 segmenter for non-complex scripts, the data Parley already brings and clusters
-the painted text by (ADR-0092 §6). The obscuring mask and the text store's
+the painted text by (ADR-0416 §6). The obscuring mask and the text store's
 obscured ranges count the same clusters. Double-tap word selection
 (`TextPainter::word_boundary`; flui-painting's `ARCHITECTURE.md`, "Carets,
 selection and hit-testing read the layout that measured") picks
@@ -1645,7 +1645,7 @@ segments per character/script-run rather than per linguistic word).
 **Why no dictionary.** The dictionary and LSTM data — both the
 Thai/Lao/Khmer/Myanmar lexicons and `cjdict` — are the expensive part,
 megabytes of data, not an algorithm, and Parley's `complex-scripts` feature,
-which would bring them, stays off (ADR-0092 gate 4). Every script with
+which would bring them, stays off (ADR-0416 §6). Every script with
 UAX #29-recognized boundaries (Latin, Cyrillic, Greek, Arabic, Hebrew,
 Hangul, and more) already works without it.
 

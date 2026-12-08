@@ -99,7 +99,7 @@ mod text_layout;
 mod text_painter;
 pub mod typography;
 
-// Paragraph shaping on Parley (ADR-0092): the runtime builds the app's
+// Paragraph shaping on Parley (ADR-0416): the runtime builds the app's
 // `FontCollection`, each ui_runtime owns a `TextContext` over it, and
 // `TextPainter` measures on it and paints the same layout's runs.
 pub mod parley_text;

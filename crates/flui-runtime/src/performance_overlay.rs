@@ -2,7 +2,7 @@
 //! its debug overlay is on (`UiRuntime::set_performance_overlay`).
 //!
 //! The readout is recorded here, its labels shaped through the UI runtime's
-//! [`TextContext`] so the raster side only replays them (ADR-0092), and the
+//! [`TextContext`] so the raster side only replays them (ADR-0416 §4), and the
 //! presentation publishes it as a node of its own: a clip to [`BOUNDS`] over
 //! one chunk of the recording, under the device-pixel-ratio scale when there
 //! is one (`presentation_scene`). Nothing here measures: the presentation

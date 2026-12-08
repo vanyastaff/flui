@@ -1,5 +1,5 @@
 //! `FontRasterizer` on Parley-shaped glyphs against what cosmic-text's scaler
-//! drew (ADR-0092 §10 step 1).
+//! drew (ADR-0416 §5).
 //!
 //! Parley shapes each sample on a test-local `FontContext` with no host
 //! discovery, over one face the repository vendors, so the run is the same on

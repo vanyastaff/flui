@@ -49,6 +49,7 @@ mod close;
 mod frame_demand;
 mod frame_failure;
 mod input;
+mod lost_content;
 mod motion;
 mod segment;
 
@@ -157,7 +158,7 @@ pub(crate) struct RuntimeCapabilities<'a> {
     /// [`FrameClock`] read the same source as the UI runtime's frame clock.
     pub(crate) clock: &'a ClockSource,
     /// The UI runtime's text context, installed on the presentation's pipeline so
-    /// its layout measures text through the UI runtime (ADR-0092 §10 step 3).
+    /// its layout measures text through the UI runtime (ADR-0416 §3).
     pub(crate) text: flui_rendering::TextContextHandle,
     /// The UI runtime's drag sessions, which this presentation's widgets reach
     /// through `LifecycleContext::drag_and_drop`.
@@ -627,6 +628,9 @@ pub struct PresentationState {
     /// owed instant came, serves the frame it owes and no attempt has taken
     /// it yet (ADR-0389).
     owed_frame_served: Cell<bool>,
+    /// Whether the window lost what it showed and which frame repairs it
+    /// ([`LostContent`](lost_content::LostContent)).
+    lost_content: Cell<lost_content::LostContent>,
     /// What the window system does with the window's last frame while it
     /// keeps the window off the screen, as the host named it.
     occluded_surface: flui_platform::OccludedSurface,

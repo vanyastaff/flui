@@ -25,9 +25,9 @@
 //! `FLUI_PERF_INSTRUCTIONS=callgrind`, and each window's instructions are held
 //! to the `instructions` line of its file (ADR-0396 §3). A `perf_scaling_`
 //! scenario runs the same change on a small and a large tree and holds both
-//! with `Baselines::hold_scaling`, which asserts that the two cost the same:
-//! equal allocations, and instructions within a tolerance when they are
-//! counted. A frame whose cost grows with nodes it does not touch fails there,
+//! with `Baselines::hold_scaling`, which asserts that the two did and cost the
+//! same: equal work counters, equal allocations, and instructions within a
+//! tolerance when they are counted. A frame whose cost grows with nodes it does not touch fails there,
 //! though no counter of its work moves.
 //!
 //! The plateau tests at the end hold the heap level instead of a frame's cost: an
@@ -517,22 +517,23 @@ impl StatelessView for ButtonColumn {
     }
 }
 
-/// Mounts [`ButtonColumn`] on a headless host, settles it, and returns the
-/// cost of [`SCALING_FRAMES`] label changes, each to one of two strings in
-/// turn. With `warm`, the label first toggles between them for as many
+/// Mounts [`ButtonColumn`] in a scenario tester, settles it, and returns what
+/// [`SCALING_FRAMES`] label changes, each to one of two strings in turn, did
+/// and cost. With `warm`, the label first toggles between them for as many
 /// frames, so the text context has kept both laid out and the measured
 /// changes share those layouts; without, the measured changes include each
 /// string's first and second layout.
-fn label_change_cost(buttons: usize, warm: bool) -> Cost {
+fn label_change_cost(buttons: usize, warm: bool) -> (FrameReport, Cost) {
     let label = SharedSignal::new(String::from("label 0"));
-    let mut host = HeadlessHost::new(HeadlessWindow::new(WIDTH as u32, HEIGHT as u32));
-    host.attach(&ButtonColumn {
-        label: label.clone(),
-        buttons,
-    })
-    .expect("a fresh host takes a root");
+    let mut t = Tester::mount_unobserved(
+        ButtonColumn {
+            label: label.clone(),
+            buttons,
+        },
+        TestWindow::default(),
+    );
     for _ in 0..3 {
-        let _ = host.pump(FRAME);
+        t.pump();
     }
     let texts: Vec<String> = (0..SCALING_FRAMES)
         .map(|frame| format!("label {}", frame % 2 + 1))
@@ -540,31 +541,37 @@ fn label_change_cost(buttons: usize, warm: bool) -> Cost {
     if warm {
         for text in &texts {
             label.set(text.clone());
-            let _ = host.pump(FRAME);
+            t.pump();
         }
     }
-    let ((), cost) = measure(|| {
+    let measured = t.measure(|t| {
         for text in texts {
             label.set(text);
-            let _ = host.pump(FRAME);
+            t.pump();
         }
     });
-    cost
+    t.finish();
+    let work = measured
+        .report()
+        .expect("the tester's window has a host at both ends")
+        .clone();
+    (work, measured.cost())
 }
 
-/// A label change costs the same over 500 rows as over 5 000: equal heap
-/// counts, and equal instructions within a tolerance when `perf-gates`
-/// counts them (`Baselines::hold_scaling`). A frame that clears a table the
-/// mount grew, or walks the tree to collect something only a few nodes
-/// report, fails the second while every counter of its work stays put.
+/// A label change does and costs the same over 500 rows as over 5 000: equal
+/// work counters, equal heap counts, and equal instructions within a
+/// tolerance when `perf-gates` counts them (`Baselines::hold_scaling`). A
+/// frame that clears a table the mount grew, or walks the tree to collect
+/// something only a few nodes report, fails the last while every counter of
+/// its work stays put.
 #[test]
 fn perf_scaling_a_label_change_costs_the_same_on_any_tree_size() {
     let [small_rows, large_rows] = SCALING_ROWS;
-    let small = label_change_cost(small_rows, false);
-    let large = label_change_cost(large_rows, false);
+    let (small_work, small) = label_change_cost(small_rows, false);
+    let (large_work, large) = label_change_cost(large_rows, false);
     let _baseline = baseline::baselines().hold_scaling(
-        ("label_change_small", &small),
-        ("label_change_large", &large),
+        ("label_change_small", &small_work.counters(), &small),
+        ("label_change_large", &large_work.counters(), &large),
     );
 }
 
@@ -576,8 +583,9 @@ fn perf_scaling_a_label_change_costs_the_same_on_any_tree_size() {
 #[test]
 fn perf_a_label_toggling_between_kept_strings_shares_their_layouts() {
     let [buttons, _] = SCALING_ROWS;
-    let cost = label_change_cost(buttons, true);
-    let _baseline = baseline::baselines().hold_measured("label_change_kept", &[], &cost);
+    let (work, cost) = label_change_cost(buttons, true);
+    let _baseline =
+        baseline::baselines().hold_measured("label_change_kept", &work.counters(), &cost);
 }
 
 /// The buttons [`RebuiltButtons`] rebuilds on each frame of its scenario.
@@ -1743,8 +1751,8 @@ fn hover_row(t: &mut Tester<Headless<Unobserved>>, row: usize) {
 /// Mounts a hover list of `rows` rows, puts the mouse over its second and
 /// third rows, and returns the cost of [`HOVER_MOVES`] moves, each to the next
 /// row, with how many rows those moves rebuilt and how many rows the frame
-/// after them paints hovered.
-fn hover_cost(rows: usize) -> (u64, usize, Cost) {
+/// after them paints hovered, and the window's report of their work.
+fn hover_cost(rows: usize) -> (u64, usize, FrameReport, Cost) {
     let (position, _writer) = ScrollPosition::with_writer(0.0);
     let mut t = Tester::mount_unobserved(HoverList { rows, position }, TestWindow::default());
     for row in [1, 2] {
@@ -1767,7 +1775,11 @@ fn hover_cost(rows: usize) -> (u64, usize, Cost) {
         )
         .count();
     t.finish();
-    (rebuilt, shown_hovered, measured.cost())
+    let work = measured
+        .report()
+        .expect("the tester's window has a host at both ends")
+        .clone();
+    (rebuilt, shown_hovered, work, measured.cost())
 }
 
 /// The mouse moves down a lazy list one row at a time: each move rebuilds the
@@ -1781,11 +1793,11 @@ fn hover_cost(rows: usize) -> (u64, usize, Cost) {
 #[test]
 fn perf_scaling_hovering_down_a_list_rebuilds_the_two_rows_it_crosses() {
     let [short, long] = HOVER_ROWS;
-    let (short_rebuilt, short_shown, short_cost) = hover_cost(short);
-    let (long_rebuilt, long_shown, long_cost) = hover_cost(long);
+    let (short_rebuilt, short_shown, short_work, short_cost) = hover_cost(short);
+    let (long_rebuilt, long_shown, long_work, long_cost) = hover_cost(long);
     let _baseline = baseline::baselines().hold_scaling(
-        ("hover_300_rows", &short_cost),
-        ("hover_3000_rows", &long_cost),
+        ("hover_300_rows", &short_work.counters(), &short_cost),
+        ("hover_3000_rows", &long_work.counters(), &long_cost),
     );
     let moves = u64::try_from(HOVER_MOVES).expect("BUG: a handful of moves fits u64");
     assert_eq!(
@@ -1977,25 +1989,10 @@ fn perf_scaling_a_spinner_costs_the_same_on_any_screen_size() {
     let (small, small_cost) = spinner_cost(small_rows, None);
     let (large, large_cost) = spinner_cost(large_rows, None);
     let _baseline = baseline::baselines().hold_scaling(
-        ("spinner_over_100_rows", &small_cost),
-        ("spinner_over_1000_rows", &large_cost),
+        ("spinner_over_100_rows", &small.counters(), &small_cost),
+        ("spinner_over_1000_rows", &large.counters(), &large_cost),
     );
 
-    for name in [
-        "elements_rebuilt",
-        "nodes_laid_out",
-        "nodes_painted",
-        "scene_ops",
-        "scene_nodes_visited",
-        "damage_rects",
-        "damage_full",
-    ] {
-        assert_eq!(
-            counter(&small, name),
-            counter(&large, name),
-            "{name}: {small:#?} over {small_rows} rows, {large:#?} over {large_rows}"
-        );
-    }
     assert_eq!(counter(&large, "elements_rebuilt"), 0, "{large:#?}");
     assert_eq!(counter(&large, "nodes_laid_out"), 0, "{large:#?}");
     assert_eq!(counter(&large, "damage_full"), 0, "{large:#?}");

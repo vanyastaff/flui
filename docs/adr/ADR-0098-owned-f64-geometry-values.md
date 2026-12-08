@@ -17,7 +17,7 @@
   for the `xtask api-closure` gate only (the Closure list): the rule stands and its reader confirms
   it.
 - **Related:** [ADR-0089](ADR-0089-upstream-types-in-stable-signatures.md) (kept as is: this
-  record needs no exception to it), [ADR-0092](ADR-0092-per-realm-text-over-parley.md),
+  record needs no exception to it), [ADR-0416](ADR-0416-text-shapes-per-ui-runtime-over-parley-and-crosses-the-display-list-as-neutral-runs.md),
   [ADR-0081](ADR-0081-workspace-tiers-and-reach-facts.md),
   [ADR-0087](ADR-0087-raster-contract-and-cpu-backend.md),
   [ADR-0088](ADR-0088-official-packages-sdk-and-facade.md)

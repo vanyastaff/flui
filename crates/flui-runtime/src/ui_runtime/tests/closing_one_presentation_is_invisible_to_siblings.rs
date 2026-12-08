@@ -1900,11 +1900,11 @@ pub(crate) fn run_teardown_child(kind: &str) -> bool {
 
 /// Counts the `detached()` calls it receives.
 #[derive(Default)]
-struct DetachCounter(AtomicUsize);
+struct DetachCounter(std::cell::Cell<usize>);
 
 impl flui_foundation::observe::TreeObserver for DetachCounter {
     fn detached(&self) {
-        self.0.fetch_add(1, Ordering::SeqCst);
+        self.0.set(self.0.get() + 1);
     }
 }
 
@@ -1922,13 +1922,12 @@ fn a_close_that_holds_a_failure_detaches_once() {
     ui_runtime
         .attach_root_widget_to_for_test(b, &SizedBox::square(30.0))
         .expect("B mounts");
-    let observer = Arc::new(DetachCounter::default());
+    let observer = std::rc::Rc::new(DetachCounter::default());
     ui_runtime
         .presentation_widgets_for_test(a)
         .with_build_owner_mut(|owner| {
-            owner.set_tree_observer(
-                Arc::clone(&observer) as Arc<dyn flui_foundation::observe::TreeObserver>
-            );
+            owner.set_tree_observer(std::rc::Rc::clone(&observer)
+                as std::rc::Rc<dyn flui_foundation::observe::TreeObserver>);
         });
     let held: Box<dyn std::any::Any + Send> = Box::new("presentation retirement failed");
     let mut held_failure = flui_foundation::panic::FirstPanic::new();
@@ -1943,12 +1942,12 @@ fn a_close_that_holds_a_failure_detaches_once() {
     );
     flui_foundation::panic::discard_payload(payload);
     assert_eq!(
-        observer.0.load(Ordering::SeqCst),
+        observer.0.get(),
         1,
         "the destroyed owner ends the stream once"
     );
     assert_eq!(
-        Arc::strong_count(&observer),
+        std::rc::Rc::strong_count(&observer),
         1,
         "the destroyed owner released its observer"
     );
