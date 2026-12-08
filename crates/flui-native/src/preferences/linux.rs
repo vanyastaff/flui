@@ -15,12 +15,12 @@ use std::{
     time::Duration,
 };
 
+use flui_foundation::sync::CrossThreadMutex;
 use flui_platform::{
     Brightness, HourCycle, MotionPreference, PreferenceParts, ScrollBarVisibility, SrgbColor,
     SystemPreferences,
 };
 use futures_util::StreamExt;
-use parking_lot::Mutex;
 use zbus::{OwnedVariant, Proxy};
 
 use crate::{
@@ -90,7 +90,7 @@ struct Observation {
 /// The portal's observation and the task that keeps it, which a Linux host's loop
 /// starts as it runs.
 pub(crate) struct PreferenceSource {
-    observation: Arc<Mutex<Observation>>,
+    observation: Arc<CrossThreadMutex<Observation>>,
     task: tokio::task::JoinHandle<()>,
 }
 
@@ -134,7 +134,7 @@ impl PreferenceSource {
             None => SystemPreferences::default(),
         }
         .with_regional(regional);
-        let observation = Arc::new(Mutex::new(Observation {
+        let observation = Arc::new(CrossThreadMutex::new(Observation {
             active: true,
             accepted,
             appearance: Brightness::Light,
@@ -163,7 +163,7 @@ impl Drop for PreferenceSource {
 
 /// Commit an accepted value, then wake the owner if `accept` changed anything.
 fn publish(
-    observation: &Mutex<Observation>,
+    observation: &CrossThreadMutex<Observation>,
     signal: &Weak<OwnerSignal>,
     accept: impl FnOnce(&mut Observation) -> bool,
 ) {
@@ -182,7 +182,11 @@ fn publish(
 /// is not an observation, and is reported once the observation is unlocked:
 /// a `tracing` subscriber is the application's code, which may sample the
 /// preferences as it hears the report.
-fn accept_text_scale(observation: &Mutex<Observation>, signal: &Weak<OwnerSignal>, scale: f64) {
+fn accept_text_scale(
+    observation: &CrossThreadMutex<Observation>,
+    signal: &Weak<OwnerSignal>,
+    scale: f64,
+) {
     let mut refusal = None;
     publish(observation, signal, |observation| {
         match observation.accepted.clone().with_text_scale(scale) {
@@ -207,7 +211,7 @@ fn accept_text_scale(observation: &Mutex<Observation>, signal: &Weak<OwnerSignal
 /// answer or a connection ends. With no bus for that long the watch ends:
 /// the observation stays what the environment and any earlier read gave.
 async fn observe(
-    observation: Arc<Mutex<Observation>>,
+    observation: Arc<CrossThreadMutex<Observation>>,
     signal: Weak<OwnerSignal>,
     ready: Option<mpsc::SyncSender<()>>,
 ) {
@@ -223,7 +227,7 @@ async fn observe(
 
 /// [`observe`] over the connections `connect` makes, retried on `schedule`.
 async fn observe_through<F>(
-    observation: &Mutex<Observation>,
+    observation: &CrossThreadMutex<Observation>,
     signal: &Weak<OwnerSignal>,
     mut ready: Option<mpsc::SyncSender<()>>,
     mut connect: impl FnMut() -> F,
@@ -268,7 +272,7 @@ async fn session_connection() -> zbus::Result<zbus::Connection> {
 /// subscribe to it (`Err`); `answered` is set once a refresh read a value.
 async fn observe_connection(
     connection: &zbus::Connection,
-    observation: &Mutex<Observation>,
+    observation: &CrossThreadMutex<Observation>,
     signal: &Weak<OwnerSignal>,
     ready: &mut Option<mpsc::SyncSender<()>>,
     answered: &mut bool,
@@ -454,7 +458,7 @@ enum MissingKey {
 /// Parts taken from an accepted snapshot pass its checks again; a text scale
 /// the snapshot refuses goes through `accept_text_scale`, which reports it.
 fn publish_parts(
-    observation: &Mutex<Observation>,
+    observation: &CrossThreadMutex<Observation>,
     signal: &Weak<OwnerSignal>,
     edit: impl FnOnce(&mut PreferenceParts),
 ) {
@@ -475,7 +479,7 @@ fn publish_parts(
 /// lacks clears that field under [`MissingKey::Withdraws`] and keeps it
 /// otherwise; a failed read keeps it, for a retry to settle.
 fn take_key<T: Copy>(
-    observation: &Mutex<Observation>,
+    observation: &CrossThreadMutex<Observation>,
     signal: &Weak<OwnerSignal>,
     read: &zbus::Result<Option<T>>,
     missing: MissingKey,
@@ -493,7 +497,7 @@ fn take_key<T: Copy>(
 /// so one failing read neither discards nor delays the other.
 async fn refresh(
     proxy: &Proxy<'_>,
-    observation: &Mutex<Observation>,
+    observation: &CrossThreadMutex<Observation>,
     signal: &Weak<OwnerSignal>,
     missing: MissingKey,
 ) -> Refreshed {
@@ -730,7 +734,7 @@ mod tests {
     /// observation was locked: a subscriber that sampled the preferences then
     /// would wait on that lock for good.
     struct LockedAtDiagnostic {
-        observation: Arc<Mutex<Observation>>,
+        observation: Arc<CrossThreadMutex<Observation>>,
         events: Arc<AtomicUsize>,
         locked: Arc<AtomicUsize>,
     }
@@ -777,7 +781,7 @@ mod tests {
             .enable_time()
             .build()
             .expect("a test runtime");
-        let observation = Mutex::new(Observation {
+        let observation = CrossThreadMutex::new(Observation {
             active: true,
             accepted: SystemPreferences::default(),
             appearance: Brightness::Light,
@@ -931,13 +935,15 @@ mod tests {
     #[test]
     fn a_missing_key_withdraws_its_field_only_after_the_portal_changed_hands() {
         let blue = SrgbColor::try_new(0.21, 0.52, 0.89, 1.0).expect("in range");
-        let observation = Mutex::new(Observation {
+        let observation = CrossThreadMutex::new(Observation {
             active: true,
             accepted: SystemPreferences::default(),
             appearance: Brightness::Light,
             environment_hour_cycle: Some(HourCycle::H23),
         });
-        let accent = |observation: &Mutex<Observation>| observation.lock().accepted.accent_color();
+        let accent = |observation: &CrossThreadMutex<Observation>| {
+            observation.lock().accepted.accent_color()
+        };
         let set_accent = |parts: &mut PreferenceParts, accent: Option<PortalAccent>| {
             parts.accent_color = accent.and_then(PortalAccent::color);
         };
@@ -1002,7 +1008,7 @@ mod tests {
     /// unlocked, and leaves what was accepted before as it was.
     #[test]
     fn a_refused_text_scale_is_reported_with_the_observation_unlocked() {
-        let observation = Arc::new(Mutex::new(Observation {
+        let observation = Arc::new(CrossThreadMutex::new(Observation {
             active: true,
             accepted: SystemPreferences::default(),
             appearance: Brightness::Light,

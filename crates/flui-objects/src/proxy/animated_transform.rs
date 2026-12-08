@@ -65,6 +65,7 @@ use flui_rendering::{
 };
 
 use crate::TranslationFraction;
+use crate::layout::matrix_collapses;
 use crate::subscription::RenderSubscription;
 
 /// The motion a [`RenderAnimatedTransform`] follows.
@@ -236,9 +237,8 @@ fn classify(kind: Kind, sample: (f64, f64), size: Size) -> Class {
 }
 
 fn classify_matrix(m: &Matrix4) -> Class {
-    let determinant = m.determinant();
     let (ox, oy) = m.transform_point(0.0, 0.0);
-    if determinant == 0.0 || !determinant.is_finite() || !ox.is_finite() || !oy.is_finite() {
+    if matrix_collapses(m) || !ox.is_finite() || !oy.is_finite() {
         Class::Degenerate
     } else if m.is_identity() {
         Class::Identity

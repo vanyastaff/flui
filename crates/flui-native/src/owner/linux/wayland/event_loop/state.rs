@@ -71,7 +71,7 @@ pub(crate) struct WaylandState {
     /// The clipboard, offered the same globals.
     pub(crate) clipboard: Rc<dyn WaylandClipboard>,
     /// The seats' data devices, which the clipboard and drag share.
-    pub(super) devices: DataDevices,
+    pub(crate) devices: DataDevices,
     /// The globals the loop binds for itself, while it starts: each is
     /// bound as the compositor first announces it, and the loop takes
     /// them once the registry was read. `None` from then on, when a

@@ -396,7 +396,7 @@ where
             ended.arm(move || {
                 let _ = quit.request_quit();
             });
-            install_owner_platform(owner)?;
+            install_owner_platform(owner);
             with_owner_platform(|owner| {
                 owner.on_wake(Box::new(|| {
                     // Each step contained on its own, so a panic in one
@@ -410,9 +410,9 @@ where
                     first.contain(super::host::route_owed_opened_urls);
                     first.contain(super::host::release_finished_background_writes);
                     first.resume();
-                }))
+                }));
             })
-            .expect("BUG: Android owner was just installed")?;
+            .expect("BUG: Android owner was just installed");
             super::host::install_configured_executors(&config);
             super::host::install_host_storage(&config);
             // `?` converts `bootstrap_android`'s `anyhow::Error` into the

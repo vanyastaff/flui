@@ -214,10 +214,10 @@ mod native_windows {
     use super::{extent, physical_of, scale_of};
     use crate::Opened;
     use flui_foundation::geometry::Size;
+    use flui_foundation::sync::CrossThreadMutex;
     use flui_native::{HostWindow, OwnerPlatform, Platform, WindowsPlatform};
     use flui_platform::{DispatchEventResult, WindowFrame, WindowOptions};
     use flui_testing::window_commands::AdmitAndApply as _;
-    use parking_lot::Mutex;
     use std::{
         cell::RefCell,
         marker::PhantomData,
@@ -567,7 +567,7 @@ mod native_windows {
                 .collect::<Vec<_>>()
         };
         assert_eq!(ids(&first), ids(&second), "resampling changed a monitor id");
-        let distinct: std::collections::HashSet<_> = ids(&first).into_iter().collect();
+        let distinct: rustc_hash::FxHashSet<_> = ids(&first).into_iter().collect();
         assert_eq!(
             distinct.len(),
             first.displays().len(),
@@ -1025,16 +1025,14 @@ mod native_windows {
                         .size(extent(160.0, 120.0)),
                 );
                 let initial = web_time::Instant::now() + Duration::from_millis(80);
-                let state = Arc::new(Mutex::new((Some(initial), 0_usize)));
+                let state = Arc::new(CrossThreadMutex::new((Some(initial), 0_usize)));
                 let wake_state = Arc::clone(&state);
-                owner
-                    .on_wake(Box::new(move || {
-                        let mut state = wake_state.lock();
-                        if state.1 == 1 {
-                            *state = (Some(initial), 2);
-                        }
-                    }))
-                    .expect("native owner wake registration");
+                owner.on_wake(Box::new(move || {
+                    let mut state = wake_state.lock();
+                    if state.1 == 1 {
+                        *state = (Some(initial), 2);
+                    }
+                }));
                 let callback_state = Arc::clone(&state);
                 let callback_proxy = owner.proxy();
                 let weak = Rc::downgrade(&window);
@@ -1284,7 +1282,7 @@ mod native_windows {
         // reach its frame callback by another route or stay stranded until
         // input. A watchdog quits a stranded loop so the row fails instead of
         // hanging.
-        let serviced = Arc::new(Mutex::new(None::<bool>));
+        let serviced = Arc::new(CrossThreadMutex::new(None::<bool>));
         let result = Arc::clone(&serviced);
         Box::new(WindowsPlatform::try_new().expect("native Windows platform"))
             .run(crate::app::with_log(move |log, owner| {
@@ -1307,7 +1305,7 @@ mod native_windows {
                     let _ = watchdog.request_quit();
                 });
                 let due = web_time::Instant::now() + Duration::from_millis(60);
-                let pending = Arc::new(Mutex::new(Some(due)));
+                let pending = Arc::new(CrossThreadMutex::new(Some(due)));
                 let callback_pending = Arc::clone(&pending);
                 let proxy = owner.proxy();
                 let raw_hwnd = hwnd.0 as isize;
@@ -1348,7 +1346,7 @@ mod native_windows {
         let returned_early = Arc::clone(&early);
         let counts = Arc::new([AtomicUsize::new(0), AtomicUsize::new(0)]);
         let pending = Arc::new(AtomicUsize::new(if mode == "close" { 1 } else { 2 }));
-        let deadlines = Arc::new(Mutex::new([None::<web_time::Instant>; 2]));
+        let deadlines = Arc::new(CrossThreadMutex::new([None::<web_time::Instant>; 2]));
         let queried = Arc::new(AtomicUsize::new(0));
         let first_closed = Arc::new(AtomicUsize::new(0));
         let returned_counts = Arc::clone(&counts);
@@ -1729,7 +1727,7 @@ mod native_windows {
         let platform = WindowsPlatform::try_new().expect("native Windows platform");
         let window = open(&platform, true);
         let hwnd = hwnd_of(&window);
-        let typed = Arc::new(Mutex::new(Vec::<String>::new()));
+        let typed = Arc::new(CrossThreadMutex::new(Vec::<String>::new()));
         let typed_observations = Arc::clone(&typed);
         window.handler.react_to_input(move |event| {
             if matches!(event, flui_platform::PlatformInput::Capabilities(_)) {
@@ -1907,7 +1905,7 @@ mod native_windows {
         let platform = WindowsPlatform::try_new().expect("native Windows platform");
         let window = open(&platform, true);
         let hwnd = hwnd_of(&window);
-        let keys = Arc::new(Mutex::new(Vec::<String>::new()));
+        let keys = Arc::new(CrossThreadMutex::new(Vec::<String>::new()));
         let observed = Arc::clone(&keys);
         window.handler.react_to_input(move |event| {
             if let Some(keyboard) = event.as_keyboard() {
@@ -1995,7 +1993,7 @@ mod native_windows {
         let platform = WindowsPlatform::try_new().expect("native Windows platform");
         let window = open_shown(&platform);
         let hwnd = hwnd_of(&window);
-        let keys = Arc::new(Mutex::new(Vec::<(
+        let keys = Arc::new(CrossThreadMutex::new(Vec::<(
             flui_platform::input::keyboard::KeyState,
             flui_platform::input::keyboard::Key,
         )>::new()));
@@ -2304,7 +2302,7 @@ mod native_windows {
         window.handler.react_to_close(move || {
             close_observations.fetch_add(1, Ordering::SeqCst);
         });
-        let typed = Arc::new(Mutex::new(Vec::<String>::new()));
+        let typed = Arc::new(CrossThreadMutex::new(Vec::<String>::new()));
         let typed_observations = Arc::clone(&typed);
         window.handler.react_to_input(move |event| {
             if matches!(event, flui_platform::PlatformInput::Capabilities(_)) {
@@ -2439,7 +2437,7 @@ mod native_windows {
         let hwnd = hwnd_of(&window);
         let keydowns = Arc::new(AtomicUsize::new(0));
         let keydown_observations = Arc::clone(&keydowns);
-        let pumped = Arc::new(Mutex::new(Vec::new()));
+        let pumped = Arc::new(CrossThreadMutex::new(Vec::new()));
         let pumped_observations = Arc::clone(&pumped);
         // The input callback must be `Send`; carry the handle as an address.
         let pumped_window = hwnd.0 as usize;
@@ -2587,7 +2585,7 @@ mod native_windows {
         let hwnd = hwnd_of(&window);
         let weak = Rc::downgrade(&window);
         let displays = platform.display_snapshot().expect("display snapshot");
-        let observations = Arc::new(Mutex::new(Vec::new()));
+        let observations = Arc::new(CrossThreadMutex::new(Vec::new()));
         let callback_observations = Arc::clone(&observations);
         window.handler.react_to_state_change(move || {
             let window = weak.upgrade().expect("live moved window");
@@ -2656,7 +2654,7 @@ mod native_windows {
         let platform = WindowsPlatform::try_new().expect("native Windows platform");
         let window = open(&platform, true);
         let hwnd = hwnd_of(&window);
-        let observed = Arc::new(Mutex::new(Vec::new()));
+        let observed = Arc::new(CrossThreadMutex::new(Vec::new()));
         let keys = observed.clone();
         window.handler.react_to_input(move |event| {
             if matches!(event, flui_platform::PlatformInput::Capabilities(_)) {
@@ -2709,7 +2707,7 @@ mod native_windows {
 
     /// Records the `window_id` of every `native_window_destroyed` event on
     /// the `flui.platform` target.
-    struct DestroyedWindows(Arc<Mutex<Vec<u64>>>);
+    struct DestroyedWindows(Arc<CrossThreadMutex<Vec<u64>>>);
 
     impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for DestroyedWindows {
         fn on_event(
@@ -2756,7 +2754,7 @@ mod native_windows {
         let platform = WindowsPlatform::try_new().expect("native Windows platform");
         let window = open(&platform, true);
         let sibling = open(&platform, true);
-        let destroyed = Arc::new(Mutex::new(Vec::new()));
+        let destroyed = Arc::new(CrossThreadMutex::new(Vec::new()));
         let subscriber =
             tracing_subscriber::registry().with(DestroyedWindows(Arc::clone(&destroyed)));
         tracing::subscriber::with_default(subscriber, || {
@@ -2773,8 +2771,8 @@ mod native_windows {
     /// Records how many destructions were traced when it is dropped — the
     /// stand-in for the renderer surface a frame or resize callback owns.
     struct SurfaceRelease {
-        destroyed: Arc<Mutex<Vec<u64>>>,
-        traced_before_release: Arc<Mutex<Option<usize>>>,
+        destroyed: Arc<CrossThreadMutex<Vec<u64>>>,
+        traced_before_release: Arc<CrossThreadMutex<Option<usize>>>,
     }
 
     impl Drop for SurfaceRelease {
@@ -2794,8 +2792,8 @@ mod native_windows {
         let platform = WindowsPlatform::try_new().expect("native Windows platform");
         let window = open(&platform, false);
         let hwnd = hwnd_of(&window);
-        let destroyed = Arc::new(Mutex::new(Vec::new()));
-        let traced_before_release = Arc::new(Mutex::new(None));
+        let destroyed = Arc::new(CrossThreadMutex::new(Vec::new()));
+        let traced_before_release = Arc::new(CrossThreadMutex::new(None));
         let surface = SurfaceRelease {
             destroyed: Arc::clone(&destroyed),
             traced_before_release: Arc::clone(&traced_before_release),
@@ -2816,7 +2814,7 @@ mod native_windows {
                 }
             }
         }
-        let replacement_release = Arc::new(Mutex::new(None));
+        let replacement_release = Arc::new(CrossThreadMutex::new(None));
         let install = InstallDuringRetirement {
             handler: Rc::downgrade(&window.handler),
             probe: Some(SurfaceRelease {
@@ -2983,7 +2981,7 @@ mod native_windows {
         let window = open(&platform, false);
         let hwnd = hwnd_of(&window);
         let weak = Rc::downgrade(&window);
-        let observations = Arc::new(Mutex::new(Vec::new()));
+        let observations = Arc::new(CrossThreadMutex::new(Vec::new()));
         let callback_observations = Arc::clone(&observations);
         window.handler.react_to_state_change(move || {
             let Some(metrics) = weak.upgrade().and_then(|window| window.state().metrics) else {
@@ -3059,7 +3057,7 @@ mod native_windows {
         let platform = WindowsPlatform::try_new().expect("native Windows platform");
         let window = open(&platform, true);
         let weak = Rc::downgrade(&window);
-        let observations = Arc::new(Mutex::new(Vec::new()));
+        let observations = Arc::new(CrossThreadMutex::new(Vec::new()));
         let callback_observations = Arc::clone(&observations);
         window.handler.react_to_state_change(move || {
             let Some(metrics) = weak.upgrade().and_then(|window| window.state().metrics) else {
@@ -3125,8 +3123,8 @@ mod native_windows {
     /// Every pointer event `window` delivers, in order.
     fn record_pointer(
         window: &Opened,
-    ) -> Arc<Mutex<Vec<flui_platform::input::pointer::PointerEvent>>> {
-        let events = Arc::new(Mutex::new(Vec::new()));
+    ) -> Arc<CrossThreadMutex<Vec<flui_platform::input::pointer::PointerEvent>>> {
+        let events = Arc::new(CrossThreadMutex::new(Vec::new()));
         let recorded = Arc::clone(&events);
         window.handler.react_to_input(move |input| {
             if matches!(input, flui_platform::PlatformInput::Capabilities(_)) {
@@ -3141,7 +3139,7 @@ mod native_windows {
     }
 
     fn kinds(
-        events: &Mutex<Vec<flui_platform::input::pointer::PointerEvent>>,
+        events: &CrossThreadMutex<Vec<flui_platform::input::pointer::PointerEvent>>,
     ) -> Vec<&'static str> {
         use flui_platform::input::pointer::PointerEvent;
         events
@@ -3367,9 +3365,9 @@ mod native_windows {
                 return;
             }
         };
-        let events = Arc::new(Mutex::new(Vec::new()));
+        let events = Arc::new(CrossThreadMutex::new(Vec::new()));
         // Every timed delivery in order: a touch reading's time, or a key's.
-        let timeline = Arc::new(Mutex::new(Vec::new()));
+        let timeline = Arc::new(CrossThreadMutex::new(Vec::new()));
         let (recorded, timed) = (Arc::clone(&events), Arc::clone(&timeline));
         window.handler.react_to_input(move |input| {
             match &input {
@@ -4041,7 +4039,7 @@ mod native_windows {
             }
         };
         // Each delivery's touch events: a frame's, or a lone event's.
-        let deliveries = Arc::new(Mutex::new(Vec::<Vec<PointerEvent>>::new()));
+        let deliveries = Arc::new(CrossThreadMutex::new(Vec::<Vec<PointerEvent>>::new()));
         let recorded = Arc::clone(&deliveries);
         window.handler.react_to_input(move |input| {
             let events = match input {
@@ -4967,7 +4965,7 @@ mod native_windows {
             pump_pointer_thread();
             std::thread::sleep(Duration::from_millis(2));
         }
-        let hovers = Arc::new(Mutex::new(Vec::new()));
+        let hovers = Arc::new(CrossThreadMutex::new(Vec::new()));
         let observed = Arc::clone(&hovers);
         let weak = Rc::downgrade(&window);
         let hovered = std::cell::Cell::new(window.state().hovered);
@@ -5480,7 +5478,7 @@ mod native_windows {
         let window = open(&platform, false);
         let hwnd = hwnd_of(&window);
         pump_translated(hwnd);
-        let times = Arc::new(Mutex::new(Vec::new()));
+        let times = Arc::new(CrossThreadMutex::new(Vec::new()));
         let recorded = Arc::clone(&times);
         window.handler.react_to_input(move |input| {
             let time = match &input {
@@ -5618,8 +5616,8 @@ mod native_windows {
 
     fn exit_policy_veto_holds_until_a_reevaluation_allows_exit() {
         let platform = WindowsPlatform::try_new().expect("native Windows platform");
-        let answers = Arc::new(Mutex::new(Vec::new()));
-        let releaser = Arc::new(Mutex::new(None));
+        let answers = Arc::new(CrossThreadMutex::new(Vec::new()));
+        let releaser = Arc::new(CrossThreadMutex::new(None));
         run_loop(platform, {
             let answers = Arc::clone(&answers);
             let releaser = Arc::clone(&releaser);
@@ -5747,8 +5745,8 @@ mod native_windows {
 /// it runs only in an AppKit-run-loop-pumping macOS process.
 #[cfg(target_os = "macos")]
 mod native_appkit {
+    use flui_foundation::sync::CrossThreadMutex;
     use flui_testing::window_commands::AdmitAndApply as _;
-    use parking_lot::Mutex;
     use std::sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -5800,7 +5798,7 @@ mod native_appkit {
             panic!("an AppKit window handle");
         };
         let view = handle.ns_view.as_ptr().cast::<AnyObject>() as usize;
-        let log = Arc::new(Mutex::new(Vec::new()));
+        let log = Arc::new(CrossThreadMutex::new(Vec::new()));
         let nested = Arc::new(AtomicBool::new(false));
         let (sink, inside) = (Arc::clone(&log), Arc::clone(&nested));
         window.handler.react_to_input(move |input| {

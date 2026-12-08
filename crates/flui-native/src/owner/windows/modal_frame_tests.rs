@@ -100,9 +100,7 @@ fn a_due_turn_deadline_wakes_the_owner_from_a_modal_loop() {
     );
     signal.start().expect("the owner starts");
     let slot = Rc::new(OwnerTurnSlot::default());
-    signal
-        .register_in(&slot, Box::new(|| {}))
-        .expect("the owner takes a turn callback");
+    signal.register_in(&slot, Box::new(|| {}));
     wakes.store(0, Ordering::SeqCst);
 
     let _ = modal.deliver();

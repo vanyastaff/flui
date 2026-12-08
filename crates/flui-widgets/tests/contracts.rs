@@ -883,6 +883,8 @@ fn selection_menu() {
             ("selection_menu::a_caret_long_press_shows_the_toolbar_over_the_caret", crate::selection_menu::a_caret_long_press_shows_the_toolbar_over_the_caret),
             ("selection_menu::an_assistive_click_on_the_toolbar_takes_it_away", crate::selection_menu::an_assistive_click_on_the_toolbar_takes_it_away),
             ("selection_menu::the_toolbar_follows_a_scroll", crate::selection_menu::the_toolbar_follows_a_scroll),
+            ("selection_menu::the_toolbar_centres_over_the_selection_and_keeps_clear_of_the_safe_area", crate::selection_menu::the_toolbar_centres_over_the_selection_and_keeps_clear_of_the_safe_area),
+            ("selection_menu::the_toolbar_goes_back_over_the_selection_once_it_has_room_to_spare", crate::selection_menu::the_toolbar_goes_back_over_the_selection_once_it_has_room_to_spare),
             ("selection_menu::a_rebuilt_field_refreshes_its_shown_toolbar", crate::selection_menu::a_rebuilt_field_refreshes_its_shown_toolbar),
             ("selection_menu::a_toolbar_wider_than_the_window_moves_its_last_commands_behind_more", crate::selection_menu::a_toolbar_wider_than_the_window_moves_its_last_commands_behind_more),
             ("selection_menu::the_toolbar_reads_in_the_field_s_direction", crate::selection_menu::the_toolbar_reads_in_the_field_s_direction),
@@ -2168,6 +2170,18 @@ fn context_menu_area() {
             (
                 "context_menu_area::the_menu_opens_where_the_pointer_points",
                 crate::context_menu_area::the_menu_opens_where_the_pointer_points as fn(),
+            ),
+            (
+                "context_menu_area::the_menu_keeps_clear_of_the_safe_area_and_overlaps_on_the_roomier_side",
+                crate::context_menu_area::the_menu_keeps_clear_of_the_safe_area_and_overlaps_on_the_roomier_side,
+            ),
+            (
+                "context_menu_area::the_menu_keeps_its_side_until_its_preferred_side_has_room_to_spare",
+                crate::context_menu_area::the_menu_keeps_its_side_until_its_preferred_side_has_room_to_spare,
+            ),
+            (
+                "context_menu_area::the_menu_keeps_its_side_across_the_rebuilds_a_keyboard_causes",
+                crate::context_menu_area::the_menu_keeps_its_side_across_the_rebuilds_a_keyboard_causes,
             ),
             (
                 "context_menu_area::the_menu_opens_below_the_row_for_assistive_technology",

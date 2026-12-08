@@ -10,7 +10,7 @@
 
 #![forbid(unsafe_code)]
 
-use parking_lot::{Condvar, Mutex, MutexGuard};
+use flui_foundation::sync::{CrossThreadCondvar, CrossThreadMutex, CrossThreadMutexGuard};
 
 /// How an operation the request's thread started ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -26,9 +26,9 @@ pub(super) enum Outcome {
 
 /// One request's gate over its handle (an address, closed by `close`).
 pub(super) struct Gate {
-    state: Mutex<State>,
+    state: CrossThreadMutex<State>,
     /// Signalled when the callback completes an operation and on an abort.
-    changed: Condvar,
+    changed: CrossThreadCondvar,
     close: fn(usize),
 }
 
@@ -53,7 +53,7 @@ enum Step {
 impl Gate {
     pub(super) fn new(handle: usize, close: fn(usize)) -> Self {
         Self {
-            state: Mutex::new(State {
+            state: CrossThreadMutex::new(State {
                 handle,
                 aborted: false,
                 closed: false,
@@ -61,12 +61,12 @@ impl Gate {
                 step: Step::Idle,
                 secure_failure: 0,
             }),
-            changed: Condvar::new(),
+            changed: CrossThreadCondvar::new(),
             close,
         }
     }
 
-    fn lock(&self) -> MutexGuard<'_, State> {
+    fn lock(&self) -> CrossThreadMutexGuard<'_, State> {
         self.state.lock()
     }
 

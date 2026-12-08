@@ -15,6 +15,7 @@ use crate::Opened;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use flui_foundation::geometry::{DevicePixelRatio, Point, Size};
+use flui_foundation::sync::CrossThreadMutex;
 use flui_native::testing::{
     DisplaySpec, HeadlessHostWindow, HeadlessPlatform, HeadlessWindowPolicy,
 };
@@ -808,8 +809,8 @@ fn opening_options_are_reflected_in_the_first_snapshot() {
 
 /// Record the snapshot read inside every `state_changed` of `window`'s handler
 /// from here on.
-fn listen(window: &Opened) -> Arc<parking_lot::Mutex<Vec<WindowState>>> {
-    let heard = Arc::new(parking_lot::Mutex::new(Vec::new()));
+fn listen(window: &Opened) -> Arc<CrossThreadMutex<Vec<WindowState>>> {
+    let heard = Arc::new(CrossThreadMutex::new(Vec::new()));
     let state = Rc::downgrade(&window.window);
     let log = Arc::clone(&heard);
     window.handler.react_to_state_change(move || {

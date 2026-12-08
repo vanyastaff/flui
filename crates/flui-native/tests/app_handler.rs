@@ -353,17 +353,15 @@ fn a_turn_deadline_gives_the_owner_a_turn_with_no_window() {
             let _ = stop.request_quit();
         });
         let quit = owner.proxy();
-        owner
-            .on_wake(Box::new(move || {
-                let now = web_time::Instant::now();
-                seen.borrow_mut().push(now);
-                // Only the deadline's turn ends the run: a turn the loop
-                // gives for another reason before it does not.
-                if quit_at.get().is_some_and(|due| now >= *due) {
-                    let _ = quit.request_quit();
-                }
-            }))
-            .expect("the owner takes a wake callback");
+        owner.on_wake(Box::new(move || {
+            let now = web_time::Instant::now();
+            seen.borrow_mut().push(now);
+            // Only the deadline's turn ends the run: a turn the loop
+            // gives for another reason before it does not.
+            if quit_at.get().is_some_and(|due| now >= *due) {
+                let _ = quit.request_quit();
+            }
+        }));
         Ok(())
     });
     Box::new(flui_native::WindowsPlatform::try_new().expect("native Windows platform"))
@@ -422,17 +420,15 @@ fn a_turn_deadline_asks_no_window_for_a_frame() {
             .open_window(WindowOptions::default().visible(false), opened)?
             .try_ready()?;
         let quit = owner.proxy();
-        owner
-            .on_wake(Box::new(move || {
-                if quit_at
-                    .get()
-                    .is_some_and(|due| web_time::Instant::now() >= *due)
-                {
-                    seen.set(true);
-                    let _ = quit.request_quit();
-                }
-            }))
-            .expect("the owner takes a wake callback");
+        owner.on_wake(Box::new(move || {
+            if quit_at
+                .get()
+                .is_some_and(|due| web_time::Instant::now() >= *due)
+            {
+                seen.set(true);
+                let _ = quit.request_quit();
+            }
+        }));
         Ok(())
     });
     Box::new(flui_native::WindowsPlatform::try_new().expect("native Windows platform"))
@@ -459,9 +455,7 @@ fn a_past_turn_deadline_gives_one_turn() {
     let owner = run_keeping_owner(Box::new(platform), &log);
     let turns = Rc::new(Cell::new(0_usize));
     let seen = Rc::clone(&turns);
-    owner
-        .on_wake(Box::new(move || seen.set(seen.get() + 1)))
-        .expect("the owner takes a wake callback");
+    owner.on_wake(Box::new(move || seen.set(seen.get() + 1)));
     for _ in 0..100 {
         driver.drive_at(web_time::Instant::now());
     }
@@ -488,9 +482,7 @@ fn a_past_turn_deadline_does_not_spin_the_win32_loop() {
             std::thread::sleep(std::time::Duration::from_millis(500));
             let _ = stop.request_quit();
         });
-        owner
-            .on_wake(Box::new(move || seen.set(seen.get() + 1)))
-            .expect("the owner takes a wake callback");
+        owner.on_wake(Box::new(move || seen.set(seen.get() + 1)));
         Ok(())
     });
     Box::new(flui_native::WindowsPlatform::try_new().expect("native Windows platform"))

@@ -76,7 +76,7 @@ pub struct WebWindow {
     /// Its text input is the editor over the canvas and the field it serves.
     facets: RefCell<Option<WindowFacets>>,
     /// The platform's display state, which names the screen this window is on.
-    displays: Arc<dyn HostDisplays>,
+    displays: Rc<dyn HostDisplays>,
     /// How any thread asks for a frame: set when the loop opens the window.
     redraw: std::cell::OnceCell<Arc<crate::owner::web::FrameRequests>>,
     /// The published window state (ADR-0237).
@@ -95,7 +95,7 @@ pub(crate) struct StatePublisher {
     slots: HostSlots,
     state: Rc<RefCell<WebWindowState>>,
     delivery: Rc<WindowDelivery>,
-    displays: Arc<dyn HostDisplays>,
+    displays: Rc<dyn HostDisplays>,
 }
 
 impl StatePublisher {
@@ -480,7 +480,7 @@ impl WebWindow {
         title: &str,
         width: f64,
         height: f64,
-        displays: Arc<dyn HostDisplays>,
+        displays: Rc<dyn HostDisplays>,
         delivery: WindowDelivery,
     ) -> Result<Self, OpenWindowError> {
         fn backend(message: impl Into<String>) -> OpenWindowError {
@@ -593,7 +593,7 @@ impl WebWindow {
             slots: self.slots.clone(),
             state: Rc::clone(&self.state),
             delivery: Rc::clone(&self.delivery),
-            displays: Arc::clone(&self.displays),
+            displays: Rc::clone(&self.displays),
         }
     }
 
@@ -1396,7 +1396,7 @@ impl host::Window<WebLoop> for WebWindow {
             &options.title,
             content.width(),
             content.height(),
-            Arc::clone(&owner.displays),
+            Rc::clone(&owner.displays),
             WindowDelivery::new(handler, owner.input.availability()),
         )?;
         let _ = window.redraw.set(Arc::new(owner.frame_requests()));
