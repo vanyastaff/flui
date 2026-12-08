@@ -1,0 +1,11 @@
+error[E0597]: `gap` does not live long enough
+  --> tests/ui/seam_record_refuses_a_shorter_lived_object.rs:18:24
+   |
+17 |         let gap = Gap;
+   |             --- binding `gap` declared here
+18 |         record.node(0, &gap, Kept::kind());
+   |                        ^^^^ borrowed value does not live long enough
+19 |     }
+   |     - `gap` dropped here while still borrowed
+20 |     record.finish();
+   |     ------ borrow later used here

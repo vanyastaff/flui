@@ -1,0 +1,11 @@
+error[E0599]: no associated function or constant named `new` found for struct `ListenerId` in the current scope
+ --> tests/ui/listener_id_is_minted.rs:5:47
+  |
+5 |     let forged = flui_foundation::ListenerId::new(1);
+  |                                               ^^^ associated function or constant not found in `ListenerId`
+  |
+help: there is a method `ne` with a similar name
+  |
+5 -     let forged = flui_foundation::ListenerId::new(1);
+5 +     let forged = flui_foundation::ListenerId::ne(1);
+  |

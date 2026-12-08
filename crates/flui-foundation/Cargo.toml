@@ -60,6 +60,8 @@ dhat = { workspace = true, optional = true }
 
 [dev-dependencies]
 serde_json = { workspace = true }
+# Exact diagnostics for the guards `tests/compiler_guards.rs` holds.
+trybuild = { workspace = true }
 flui-foundation = { path = ".", features = ["testing"] }
 
 # Executing wasm32 tests: compiling and linking for wasm32 shows nothing about
@@ -84,6 +86,11 @@ proptest = { workspace = true }
 [[test]]
 name = "foundation_it"
 path = "tests/main.rs"
+
+# The compiler guards, each pinned by its exact diagnostic (trybuild).
+[[test]]
+name = "compiler_guards"
+path = "tests/compiler_guards.rs"
 
 [[test]]
 name = "wasm32"

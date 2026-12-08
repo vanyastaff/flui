@@ -42,7 +42,7 @@ macro_rules! unit_value {
             /// `value`, or `None` unless it is finite and in `0.0..=1.0`.
             /// Negative zero is admitted as zero.
             #[must_use]
-            pub const fn new(value: f32) -> Option<Self> {
+            pub const fn try_new(value: f32) -> Option<Self> {
                 // NaN fails both comparisons and an infinity fails one.
                 if value >= 0.0 && value <= 1.0 {
                     Some(Self(value + 0.0))
@@ -62,7 +62,7 @@ macro_rules! unit_value {
             type Error = UnitRangeError;
 
             fn try_from(value: f32) -> Result<Self, Self::Error> {
-                Self::new(value).ok_or(UnitRangeError { value })
+                Self::try_new(value).ok_or(UnitRangeError { value })
             }
         }
     };
@@ -283,8 +283,8 @@ impl HapticPatternBuilder {
         self.push(|| {
             Ok(HapticEvent::Transient {
                 at,
-                intensity: unit(intensity, Intensity::new)?,
-                sharpness: unit(sharpness, Sharpness::new)?,
+                intensity: unit(intensity, Intensity::try_new)?,
+                sharpness: unit(sharpness, Sharpness::try_new)?,
             })
         })
     }
@@ -303,8 +303,8 @@ impl HapticPatternBuilder {
                 .map(|(offset, intensity, sharpness)| {
                     Ok(ControlPoint {
                         offset,
-                        intensity: unit(intensity, Intensity::new)?,
-                        sharpness: unit(sharpness, Sharpness::new)?,
+                        intensity: unit(intensity, Intensity::try_new)?,
+                        sharpness: unit(sharpness, Sharpness::try_new)?,
                     })
                 })
                 .collect::<Result<Box<[_]>, _>>()?;
