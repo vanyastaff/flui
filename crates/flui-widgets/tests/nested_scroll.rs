@@ -4025,7 +4025,7 @@ pub(crate) fn shared_connection_hears_a_sequence_once() {
         laid.replay(&press(device, at(150.0, 100.0)));
         settle(&mut laid);
         let unique = |ids: &[InputSequenceId]| {
-            let mut seen = std::collections::HashSet::new();
+            let mut seen = rustc_hash::FxHashSet::default();
             ids.iter().all(|id| seen.insert(*id))
         };
         let started = top.started();

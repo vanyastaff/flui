@@ -85,8 +85,6 @@
 // `[workspace.lints]` supplies the baseline; this crate already holds the
 // stricter missing-docs bar.
 #![deny(missing_docs)]
-// Hash tables keyed by ids the process mints are FxHash (clippy.toml `disallowed-types`).
-#![warn(clippy::disallowed_types)]
 
 // Each public item has one path: the crate root. The modules are private, so
 // a name never has a second spelling through its module.

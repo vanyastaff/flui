@@ -4,8 +4,8 @@
 //! system (its preferences and displays) and a window's published snapshots,
 //! replayed on the headless host.
 
+use rustc_hash::FxHashMap;
 use std::cell::RefCell;
-use std::collections::HashMap;
 use std::rc::Rc;
 
 #[cfg(all(debug_assertions, feature = "native-capture"))]
@@ -87,14 +87,14 @@ impl ReplayTarget for HostEventsTarget {
 /// served, replayed on a store of the target's own per recorded store.
 pub(crate) struct WindowTarget {
     window: HeadlessHostWindow,
-    pub(super) stores: HashMap<RecordedStore, Rc<InMemoryTextStore>>,
+    pub(super) stores: FxHashMap<RecordedStore, Rc<InMemoryTextStore>>,
 }
 
 impl WindowTarget {
     pub(crate) fn new(window: HeadlessHostWindow) -> Self {
         Self {
             window,
-            stores: HashMap::new(),
+            stores: FxHashMap::default(),
         }
     }
 }
@@ -169,7 +169,7 @@ impl Sources {
 #[derive(Default)]
 pub(crate) struct Labels {
     registry: DisplayRegistry,
-    ids: RefCell<HashMap<DisplayId, u64>>,
+    ids: RefCell<FxHashMap<DisplayId, u64>>,
 }
 
 impl Labels {
@@ -1799,7 +1799,7 @@ fn captured_streams_replay_to_what_the_session_delivered() {
                 )
         })
         .map(|id| (id.get(), id))
-        .collect::<HashMap<_, _>>();
+        .collect::<FxHashMap<_, _>>();
     assert_eq!(
         recorded_states(&states, |label| issued.get(&label).copied()),
         session
