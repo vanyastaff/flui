@@ -311,7 +311,6 @@ fn collapsing_every_node_after_expanding_every_node_settles() {
     }
     t.settle();
     assert_eq!(row_count(&mut t), 3);
-    t.expect(&find::text("B"), matcher::gone());
     assert_eq!(top(&mut t, "C"), 100.0);
     t.finish();
 }

@@ -3234,10 +3234,10 @@ and a removed row's), `a_controller_drives_the_first_tree_that_holds_it`,
 `cargo fmt --all`, `cargo clippy --locked -p flui-objects -p flui-view -p flui-widgets -p
 flui-gallery --all-targets -- -D warnings` and `cargo clippy --locked -p flui
 --no-default-features --test facade_it -- -D warnings`: clean. `cargo test --locked
---no-fail-fast`, one crate at a time: `flui-objects` 16 unit, 64 harness (1 ignored), 20 and 2
+--no-fail-fast` over the four crates: `flui-objects` 16 unit, 64 harness (1 ignored), 20 and 2
 doc tests passed; `flui-view` 40 unit, 1 `error_view_recovery`, 8 perf, 114 `view_it` and 25
-and 16 doc tests passed; `flui-widgets` 35 unit, 2 `image`, 1 nested-scroll, 30 perf, 1
-routable, 305 `widgets_it` and 75 and 3 doc tests passed; `flui-gallery` 22 `gallery_it`
+and 16 doc tests passed; `flui-widgets` 35 unit, 3 `image`, 3 `image_async`, 4
+`image_network`, 1 nested-scroll, 30 perf, 1 routable, 330 `widgets_it` and 75 and 3 doc tests passed; `flui-gallery` 22 `gallery_it`
 passed. `tools/prose-check.sh` over the merge base prints nothing. Heli, nextest and
 cargo-gamma were not installed, so plain cargo ran and the changed lines were mutated by hand.
 
