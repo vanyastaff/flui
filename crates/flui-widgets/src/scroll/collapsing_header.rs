@@ -28,7 +28,7 @@ use std::time::Duration;
 
 use flui_animation::{Animation, AnimationController, DrivenController};
 use flui_foundation::InputSequenceId;
-use flui_foundation::geometry::{Rect, Vec2};
+use flui_foundation::geometry::{DevicePixelRatio, Rect, Vec2};
 use flui_foundation::{ChangeNotifier, Listenable};
 use flui_interaction::focus::FocusNode;
 use flui_painting::Alignment;
@@ -291,7 +291,7 @@ impl HeaderModel {
         (extents.expanded - self.offset.get()).clamp(extents.collapsed, extents.expanded)
     }
 
-    fn device_pixel_ratio(&self) -> f64 {
+    fn device_pixel_ratio(&self) -> DevicePixelRatio {
         presentation_device_pixel_ratio(self.pipeline.borrow().as_ref())
     }
 

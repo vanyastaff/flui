@@ -74,7 +74,7 @@ mod source;
 use std::rc::Rc;
 
 use flui_foundation::InputSequenceId;
-use flui_foundation::geometry::{Point, Vec2};
+use flui_foundation::geometry::{DevicePixelRatio, Point, Vec2};
 use flui_interaction::gesture::Velocity;
 use flui_platform::input::pointer::{DeviceId, PointerKind};
 use flui_view::prelude::StatefulView;
@@ -219,7 +219,7 @@ pub struct ScrollStep {
     pub focal_point: Point,
     /// The presentation's device pixel ratio at the sequence's latest user
     /// input: a fling or a settle keeps its release's.
-    pub device_pixel_ratio: f64,
+    pub device_pixel_ratio: DevicePixelRatio,
 }
 
 #[cfg(any(test, feature = "testing"))]
@@ -240,7 +240,7 @@ impl ScrollStep {
             contact: false,
             available,
             focal_point: Point::new(0.0, 0.0),
-            device_pixel_ratio: 1.0,
+            device_pixel_ratio: DevicePixelRatio::ONE,
         }
     }
 }
@@ -257,7 +257,7 @@ impl FlingStep {
             device,
             available,
             focal_point: Point::new(0.0, 0.0),
-            device_pixel_ratio: 1.0,
+            device_pixel_ratio: DevicePixelRatio::ONE,
         }
     }
 }
@@ -281,7 +281,7 @@ pub struct FlingStep {
     pub focal_point: Point,
     /// The presentation's device pixel ratio at the release, which every
     /// boundary probe and simulation of the fling reads.
-    pub device_pixel_ratio: f64,
+    pub device_pixel_ratio: DevicePixelRatio,
 }
 
 /// A participant in the nested scroll channel (ADR-0209 §1).

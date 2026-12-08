@@ -3,13 +3,67 @@
 //! [`MotionValue`] separates value representation from motion and ownership.
 //! [`crate::AnimatedValue`] applies curves or springs to these components.
 
-use flui_foundation::geometry::{EdgeInsets, Offset, Rect, Size};
+use flui_foundation::geometry::{DevicePixelRatio, EdgeInsets, Offset, Rect, Size};
 use flui_painting::Alignment;
 use flui_painting::styling::{Color, PremultipliedOklab};
+
+use crate::simulation::{SimulationError, SpeedLimit, Tolerance};
 
 mod sealed {
     pub trait Vector {}
     impl<const N: usize> Vector for [f64; N] {}
+}
+
+/// The device pixels a length in logical pixels comes to rest within: half
+/// of one, so the last frame of a spring changes at most the rounding of a
+/// device pixel (ADR-0415 §2).
+pub const REST_DEVICE_PIXELS: f64 = 0.5;
+
+/// The distance a component of a value in its own units, a fraction, an
+/// alignment or an Oklab channel, rests within (ADR-0415 §2).
+const REST_UNITS: f64 = 0.001;
+
+/// How close to its target a spring component must come to rest.
+///
+/// A [`MotionValue`] states one per component. A length resolves against the
+/// device pixel ratio of the presentation the value moves on, at admission
+/// and again when that ratio changes; any other component keeps its fixed
+/// distance.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum RestDistance {
+    /// A length in logical pixels resting within this many device pixels of
+    /// the target.
+    DevicePixels(f64),
+    /// A fixed distance in the component's own units (a fraction, an Oklab
+    /// channel).
+    Units(f64),
+}
+
+impl RestDistance {
+    /// The tolerance this distance comes to at `ratio`, with a
+    /// [`SpeedLimit::Derived`] speed.
+    ///
+    /// A `Units` distance must be finite and positive. A `DevicePixels`
+    /// distance must also resolve to a finite, positive distance in logical
+    /// pixels at [`DevicePixelRatio::MIN`] and at [`DevicePixelRatio::MAX`],
+    /// so no later ratio resolves it to infinity or to zero.
+    pub(crate) fn tolerance(self, ratio: DevicePixelRatio) -> Result<Tolerance, SimulationError> {
+        match self {
+            Self::Units(distance) => Tolerance::try_new(distance, SpeedLimit::Derived),
+            Self::DevicePixels(device) => {
+                Tolerance::try_new(device, SpeedLimit::Derived)?;
+                if !DevicePixelRatio::MIN.to_logical(device).is_finite() {
+                    return Err(SimulationError::Overflow);
+                }
+                Tolerance::try_new(
+                    DevicePixelRatio::MAX.to_logical(device),
+                    SpeedLimit::Derived,
+                )?;
+                Tolerance::try_new(ratio.to_logical(device), SpeedLimit::Derived)
+            }
+        }
+    }
 }
 
 /// A fixed array of scalar components. Sealed so sample publication cannot
@@ -17,6 +71,10 @@ mod sealed {
 pub trait AnimationVector:
     sealed::Vector + AsRef<[f64]> + AsMut<[f64]> + Copy + PartialEq + 'static
 {
+    /// The same fixed width holding one `E` per component (`[E; N]` for
+    /// `[f64; N]`).
+    type Each<E: Copy + 'static>: AsRef<[E]> + Copy;
+
     /// Number of scalar components, used to compose nested fixed-width values.
     const COMPONENTS: usize;
 
@@ -25,6 +83,8 @@ pub trait AnimationVector:
 }
 
 impl<const N: usize> AnimationVector for [f64; N] {
+    type Each<E: Copy + 'static> = [E; N];
+
     const COMPONENTS: usize = N;
 
     const ZERO: Self = [0.0; N];
@@ -38,7 +98,9 @@ impl<const N: usize> AnimationVector for [f64; N] {
 /// Derived vectors concatenate fields in declaration order, including nested
 /// structs; interpolation preserves each field's `Lerp` contract. Deriving
 /// requires concrete component widths, since stable Rust cannot sum
-/// generic-dependent widths in an array length.
+/// generic-dependent widths in an array length. A derived field whose written
+/// type is `f64` states its unit with `#[motion(length)]` or
+/// `#[motion(fraction)]`.
 /// Conversions run outside state borrows.
 pub trait MotionValue: Clone {
     /// The scalar-component representation, e.g. `[f64; 4]` for a colour.
@@ -52,22 +114,31 @@ pub trait MotionValue: Clone {
     /// Rebuild from scalar components.
     fn from_vector(v: Self::Vector) -> Self;
 
-    /// Positive finite rest distances in each component's own units.
+    /// How close to its target each component of a spring comes to rest, with
+    /// the unit of each distance.
     ///
-    /// Spring admission validates these distances before replacing a run.
-    /// Speed limits follow the spring's natural rate; curve motion ignores
-    /// these thresholds. Derived values concatenate their fields' thresholds.
-    /// Geometry uses 0.01 logical pixels; normalized scalar, alignment and
-    /// premultiplied Oklab components use 0.001. Custom converters must choose
-    /// distances appropriate for their representation rather than transform a
-    /// value through `to_vector` (nonlinear conversion does not preserve errors).
-    fn rest_thresholds() -> Self::Vector;
+    /// A component that is a length in logical pixels states
+    /// [`RestDistance::DevicePixels`]`(`[`REST_DEVICE_PIXELS`]`)`: it rests
+    /// within half a device pixel of the presentation the value moves on, and
+    /// a spring re-plans its rest when that presentation's ratio changes. Any
+    /// other component states [`RestDistance::Units`] in its own units: a
+    /// fraction, an alignment and a premultiplied Oklab channel use `0.001`.
+    /// A derived value concatenates its fields' distances.
+    ///
+    /// Spring admission calls this once, outside state borrows, and refuses a
+    /// `Units` distance that is not finite and positive, or a `DevicePixels`
+    /// distance that is not finite and positive at the ratio of 1, overflows
+    /// at [`DevicePixelRatio::MIN`] or resolves to zero at
+    /// [`DevicePixelRatio::MAX`]. A sample or a ratio change calls no
+    /// converter. Curve motion ignores rest distances. A custom converter
+    /// chooses distances for its representation rather than transform a value
+    /// through `to_vector` (a nonlinear conversion does not preserve errors).
+    fn rest_distances() -> <Self::Vector as AnimationVector>::Each<RestDistance>;
 }
-
 impl MotionValue for f64 {
     type Vector = [f64; 1];
-    fn rest_thresholds() -> Self::Vector {
-        [0.001]
+    fn rest_distances() -> <Self::Vector as AnimationVector>::Each<RestDistance> {
+        [RestDistance::Units(REST_UNITS)]
     }
     #[inline]
     fn to_vector(&self) -> Self::Vector {
@@ -81,8 +152,8 @@ impl MotionValue for f64 {
 
 impl MotionValue for Offset<f64> {
     type Vector = [f64; 2];
-    fn rest_thresholds() -> Self::Vector {
-        [0.01; 2]
+    fn rest_distances() -> <Self::Vector as AnimationVector>::Each<RestDistance> {
+        [RestDistance::DevicePixels(REST_DEVICE_PIXELS); 2]
     }
     #[inline]
     fn to_vector(&self) -> Self::Vector {
@@ -96,8 +167,8 @@ impl MotionValue for Offset<f64> {
 
 impl MotionValue for Size<f64> {
     type Vector = [f64; 2];
-    fn rest_thresholds() -> Self::Vector {
-        [0.01; 2]
+    fn rest_distances() -> <Self::Vector as AnimationVector>::Each<RestDistance> {
+        [RestDistance::DevicePixels(REST_DEVICE_PIXELS); 2]
     }
     #[inline]
     fn to_vector(&self) -> Self::Vector {
@@ -115,8 +186,8 @@ impl MotionValue for Size<f64> {
 impl MotionValue for Rect<f64> {
     type Vector = [f64; 4];
 
-    fn rest_thresholds() -> Self::Vector {
-        [0.01; 4]
+    fn rest_distances() -> <Self::Vector as AnimationVector>::Each<RestDistance> {
+        [RestDistance::DevicePixels(REST_DEVICE_PIXELS); 4]
     }
 
     #[inline]
@@ -132,8 +203,8 @@ impl MotionValue for Rect<f64> {
 
 impl MotionValue for EdgeInsets {
     type Vector = [f64; 4];
-    fn rest_thresholds() -> Self::Vector {
-        [0.01; 4]
+    fn rest_distances() -> <Self::Vector as AnimationVector>::Each<RestDistance> {
+        [RestDistance::DevicePixels(REST_DEVICE_PIXELS); 4]
     }
     fn to_vector(&self) -> Self::Vector {
         [self.top, self.right, self.bottom, self.left]
@@ -145,8 +216,8 @@ impl MotionValue for EdgeInsets {
 
 impl MotionValue for Alignment {
     type Vector = [f64; 2];
-    fn rest_thresholds() -> Self::Vector {
-        [0.001; 2]
+    fn rest_distances() -> <Self::Vector as AnimationVector>::Each<RestDistance> {
+        [RestDistance::Units(REST_UNITS); 2]
     }
     fn to_vector(&self) -> Self::Vector {
         [self.x, self.y]
@@ -161,8 +232,8 @@ impl MotionValue for Alignment {
 /// velocity, and a fade to transparent keeps the opaque end's hue.
 impl MotionValue for Color {
     type Vector = [f64; 4];
-    fn rest_thresholds() -> Self::Vector {
-        [0.001; 4]
+    fn rest_distances() -> <Self::Vector as AnimationVector>::Each<RestDistance> {
+        [RestDistance::Units(REST_UNITS); 4]
     }
     #[inline]
     fn to_vector(&self) -> Self::Vector {

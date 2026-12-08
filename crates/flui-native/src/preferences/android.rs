@@ -31,12 +31,18 @@ mod configuration {
         HourCycle, Locale, MotionPreference, NumberingSystem, RegionalFormats,
         TextWeightPreference, Weekday,
     };
-    use jni::{
-        JValue, jni_sig, jni_str,
-        objects::{JObject, JString},
-    };
+    use jni::objects::JObject;
 
     use super::text_weight;
+    use crate::android_sdk::android::app::UiModeManagerApi34;
+    use crate::android_sdk::android::content::Context;
+    use crate::android_sdk::android::content::res::{
+        Configuration, ConfigurationApi24, ConfigurationApi31, Resources,
+    };
+    use crate::android_sdk::android::provider::{SettingsGlobal, SettingsSecure, SettingsSystem};
+    use crate::android_sdk::android::text::format::DateFormat;
+    use crate::android_sdk::android::view::ViewConfiguration;
+    use crate::android_sdk::java::util::{Calendar, Locale as JavaLocale};
     use crate::error::PlatformError;
     use crate::owner::android::ActivityPreferences;
     use crate::owner::android::activity::with_activity;
@@ -144,82 +150,17 @@ mod configuration {
 
     fn read(app: &AndroidApp, scope: ReadScope) -> Result<Reading, PreferenceQueryError> {
         with_activity(app, |env, activity| {
-            let resources = env
-                .call_method(
-                    activity,
-                    jni_str!("getResources"),
-                    jni_sig!("()Landroid/content/res/Resources;"),
-                    &[],
-                )?
-                .l()?;
-            let metrics = env
-                .call_method(
-                    &resources,
-                    jni_str!("getDisplayMetrics"),
-                    jni_sig!("()Landroid/util/DisplayMetrics;"),
-                    &[],
-                )?
-                .l()?;
-            let density = f64::from(
-                env.get_field(&metrics, jni_str!("density"), jni_sig!("F"))?
-                    .f()?,
-            );
-            let config = env
-                .call_static_method(
-                    jni_str!("android/view/ViewConfiguration"),
-                    jni_str!("get"),
-                    jni_sig!("(Landroid/content/Context;)Landroid/view/ViewConfiguration;"),
-                    &[JValue::Object(activity)],
-                )?
-                .l()?;
-            let touch_slop = env
-                .call_method(
-                    &config,
-                    jni_str!("getScaledTouchSlop"),
-                    jni_sig!("()I"),
-                    &[],
-                )?
-                .i()?;
-            let double_tap_slop = env
-                .call_method(
-                    &config,
-                    jni_str!("getScaledDoubleTapSlop"),
-                    jni_sig!("()I"),
-                    &[],
-                )?
-                .i()?;
-            let min_fling = env
-                .call_method(
-                    &config,
-                    jni_str!("getScaledMinimumFlingVelocity"),
-                    jni_sig!("()I"),
-                    &[],
-                )?
-                .i()?;
-            let max_fling = env
-                .call_method(
-                    &config,
-                    jni_str!("getScaledMaximumFlingVelocity"),
-                    jni_sig!("()I"),
-                    &[],
-                )?
-                .i()?;
-            let double_tap = env
-                .call_static_method(
-                    jni_str!("android/view/ViewConfiguration"),
-                    jni_str!("getDoubleTapTimeout"),
-                    jni_sig!("()I"),
-                    &[],
-                )?
-                .i()?;
-            let long_press = env
-                .call_static_method(
-                    jni_str!("android/view/ViewConfiguration"),
-                    jni_str!("getLongPressTimeout"),
-                    jni_sig!("()I"),
-                    &[],
-                )?
-                .i()?;
+            let context = env.as_cast::<Context<'_>>(activity)?;
+            let resources = context.get_resources(env)?;
+            let metrics = resources.get_display_metrics(env)?;
+            let density = f64::from(metrics.density(env)?);
+            let config = ViewConfiguration::get(env, &context)?;
+            let touch_slop = config.get_scaled_touch_slop(env)?;
+            let double_tap_slop = config.get_scaled_double_tap_slop(env)?;
+            let min_fling = config.get_scaled_minimum_fling_velocity(env)?;
+            let max_fling = config.get_scaled_maximum_fling_velocity(env)?;
+            let double_tap = ViewConfiguration::get_double_tap_timeout(env)?;
+            let long_press = ViewConfiguration::get_long_press_timeout(env)?;
             let long_press = match scope {
                 ReadScope::Geometry => long_press,
                 ReadScope::Preferences(_) => long_press_timeout(env, activity, long_press)?,
@@ -228,77 +169,25 @@ mod configuration {
                 ReadScope::Geometry => None,
                 ReadScope::Preferences(api) => {
                     text_weight::observe(api.since::<TextWeight>(), || {
-                        let configuration = env
-                            .call_method(
-                                &resources,
-                                jni_str!("getConfiguration"),
-                                jni_sig!("()Landroid/content/res/Configuration;"),
-                                &[],
-                            )?
-                            .l()?;
-                        env.get_field(
-                            &configuration,
-                            jni_str!("fontWeightAdjustment"),
-                            jni_sig!("I"),
-                        )?
-                        .i()
+                        let configuration = resources.get_configuration(env)?;
+                        env.as_cast::<ConfigurationApi31<'_>>(&configuration)?
+                            .font_weight_adjustment(env)
                     })?
                 }
             };
             let duration_scale_and_haptics = match scope {
                 ReadScope::Geometry => None,
                 ReadScope::Preferences(_) => {
-                    let resolver = env
-                        .call_method(
-                            activity,
-                            jni_str!("getContentResolver"),
-                            jni_sig!("()Landroid/content/ContentResolver;"),
-                            &[],
-                        )?
-                        .l()?;
+                    let resolver = context.get_content_resolver(env)?;
                     // `Settings.System.HAPTIC_FEEDBACK_ENABLED`: the user's
                     // "touch feedback" switch, 1 when on. Absent reads as on,
                     // the platform default.
-                    let haptics_setting = env
-                        .get_static_field(
-                            jni_str!("android/provider/Settings$System"),
-                            jni_str!("HAPTIC_FEEDBACK_ENABLED"),
-                            jni_sig!("Ljava/lang/String;"),
-                        )?
-                        .l()?;
-                    let haptics = env
-                        .call_static_method(
-                            jni_str!("android/provider/Settings$System"),
-                            jni_str!("getInt"),
-                            jni_sig!("(Landroid/content/ContentResolver;Ljava/lang/String;I)I"),
-                            &[
-                                JValue::Object(&resolver),
-                                JValue::Object(&haptics_setting),
-                                JValue::Int(1),
-                            ],
-                        )?
-                        .i()?
-                        != 0;
-                    let setting = env
-                        .get_static_field(
-                            jni_str!("android/provider/Settings$Global"),
-                            jni_str!("ANIMATOR_DURATION_SCALE"),
-                            jni_sig!("Ljava/lang/String;"),
-                        )?
-                        .l()?;
-                    let duration_scale = f64::from(
-                        env.call_static_method(
-                            jni_str!("android/provider/Settings$Global"),
-                            jni_str!("getFloat"),
-                            jni_sig!("(Landroid/content/ContentResolver;Ljava/lang/String;F)F"),
-                            &[
-                                JValue::Object(&resolver),
-                                JValue::Object(&setting),
-                                JValue::Float(1.0),
-                            ],
-                        )?
-                        .f()?,
-                    );
+                    let haptics_setting = SettingsSystem::HAPTIC_FEEDBACK_ENABLED(env)?;
+                    let haptics =
+                        SettingsSystem::get_int(env, &resolver, &haptics_setting, 1)? != 0;
+                    let setting = SettingsGlobal::ANIMATOR_DURATION_SCALE(env)?;
+                    let duration_scale =
+                        f64::from(SettingsGlobal::get_float(env, &resolver, &setting, 1.0)?);
                     Some((duration_scale, haptics))
                 }
             };
@@ -370,53 +259,24 @@ mod configuration {
     /// its `LocaleList` from API 24, its one `locale` below.
     fn language_tags(
         env: &mut jni::Env<'_>,
-        resources: &JObject<'_>,
+        resources: &Resources<'_>,
         api: AndroidApi,
     ) -> jni::errors::Result<String> {
-        let configuration = env
-            .call_method(
-                resources,
-                jni_str!("getConfiguration"),
-                jni_sig!("()Landroid/content/res/Configuration;"),
-                &[],
-            )?
-            .l()?;
+        let configuration = resources.get_configuration(env)?;
         let tags = if api.since::<LocaleList>().is_some() {
             let locales = env
-                .call_method(
-                    &configuration,
-                    jni_str!("getLocales"),
-                    jni_sig!("()Landroid/os/LocaleList;"),
-                    &[],
-                )?
-                .l()?;
-            env.call_method(
-                &locales,
-                jni_str!("toLanguageTags"),
-                jni_sig!("()Ljava/lang/String;"),
-                &[],
-            )?
-            .l()?
+                .as_cast::<ConfigurationApi24<'_>>(&configuration)?
+                .get_locales(env)?;
+            locales.to_language_tags(env)?
         } else {
             let locale = env
-                .get_field(
-                    &configuration,
-                    jni_str!("locale"),
-                    jni_sig!("Ljava/util/Locale;"),
-                )?
-                .l()?;
+                .as_cast::<Configuration<'_>>(&configuration)?
+                .locale(env)?;
             if locale.is_null() {
                 return Ok(String::new());
             }
-            env.call_method(
-                &locale,
-                jni_str!("toLanguageTag"),
-                jni_sig!("()Ljava/lang/String;"),
-                &[],
-            )?
-            .l()?
+            locale.to_language_tag(env)?
         };
-        let tags = env.cast_local::<JString<'_>>(tags)?;
         if tags.is_null() {
             return Ok(String::new());
         }
@@ -431,33 +291,20 @@ mod configuration {
         activity: &JObject<'_>,
         api: AndroidApi,
     ) -> jni::errors::Result<Option<bool>> {
-        let resolver = env
-            .call_method(
-                activity,
-                jni_str!("getContentResolver"),
-                jni_sig!("()Landroid/content/ContentResolver;"),
-                &[],
-            )?
-            .l()?;
+        let context = env.as_cast::<Context<'_>>(activity)?;
+        let resolver = context.get_content_resolver(env)?;
         let high_text =
             secure_int(env, &resolver, "high_text_contrast_enabled", 0)?.map(|value| value != 0);
         let level = match api.since::<SystemContrast>() {
             Some(_) => {
                 let service = env.new_string("uimode")?;
-                let modes = env
-                    .call_method(
-                        activity,
-                        jni_str!("getSystemService"),
-                        jni_sig!("(Ljava/lang/String;)Ljava/lang/Object;"),
-                        &[JValue::Object(&service)],
-                    )?
-                    .l()?;
+                let modes = context.get_system_service(env, &service)?;
                 if modes.is_null() {
                     None
                 } else {
                     Some(
-                        env.call_method(&modes, jni_str!("getContrast"), jni_sig!("()F"), &[])?
-                            .f()?,
+                        env.as_cast::<UiModeManagerApi34<'_>>(&modes)?
+                            .get_contrast(env)?,
                     )
                 }
             }
@@ -476,36 +323,15 @@ mod configuration {
         activity: &JObject<'_>,
     ) -> jni::errors::Result<RegionalFormats> {
         let mut formats = RegionalFormats::default();
-        let locale = env
-            .call_static_method(
-                jni_str!("java/util/Locale"),
-                jni_str!("getDefault"),
-                jni_sig!("()Ljava/util/Locale;"),
-                &[],
-            )?
-            .l()?;
+        let locale = JavaLocale::get_default(env)?;
         let keyword = unicode_keyword(env, &locale, "fw")?
             .as_deref()
             .and_then(Weekday::from_unicode_value);
         let first_weekday = if keyword.is_some() {
             keyword
         } else {
-            let calendar = env
-                .call_static_method(
-                    jni_str!("java/util/Calendar"),
-                    jni_str!("getInstance"),
-                    jni_sig!("()Ljava/util/Calendar;"),
-                    &[],
-                )?
-                .l()?;
-            let day = env
-                .call_method(
-                    &calendar,
-                    jni_str!("getFirstDayOfWeek"),
-                    jni_sig!("()I"),
-                    &[],
-                )?
-                .i()?;
+            let calendar = Calendar::get_instance(env)?;
+            let day = calendar.get_first_day_of_week(env)?;
             usize::try_from(day)
                 .ok()
                 .and_then(regional::sunday_first_weekday)
@@ -513,14 +339,8 @@ mod configuration {
         if let Some(day) = first_weekday {
             formats = formats.with_first_weekday(day);
         }
-        let twenty_four = env
-            .call_static_method(
-                jni_str!("android/text/format/DateFormat"),
-                jni_str!("is24HourFormat"),
-                jni_sig!("(Landroid/content/Context;)Z"),
-                &[JValue::Object(activity)],
-            )?
-            .z()?;
+        let context = env.as_cast::<Context<'_>>(activity)?;
+        let twenty_four = DateFormat::is24hour_format(env, &context)?;
         formats = formats.with_hour_cycle(if twenty_four {
             HourCycle::H23
         } else {
@@ -537,19 +357,11 @@ mod configuration {
     /// The value `locale` carries for the Unicode extension key `key`, if any.
     fn unicode_keyword(
         env: &mut jni::Env<'_>,
-        locale: &JObject<'_>,
+        locale: &JavaLocale<'_>,
         key: &str,
     ) -> jni::errors::Result<Option<String>> {
         let key = env.new_string(key)?;
-        let value = env
-            .call_method(
-                locale,
-                jni_str!("getUnicodeLocaleType"),
-                jni_sig!("(Ljava/lang/String;)Ljava/lang/String;"),
-                &[JValue::Object(&key)],
-            )?
-            .l()?;
-        let value = env.cast_local::<JString<'_>>(value)?;
+        let value = locale.get_unicode_locale_type(env, &key)?;
         if value.is_null() {
             return Ok(None);
         }
@@ -565,13 +377,8 @@ mod configuration {
         fallback: i32,
     ) -> jni::errors::Result<i32> {
         let resolver = env
-            .call_method(
-                activity,
-                jni_str!("getContentResolver"),
-                jni_sig!("()Landroid/content/ContentResolver;"),
-                &[],
-            )?
-            .l()?;
+            .as_cast::<Context<'_>>(activity)?
+            .get_content_resolver(env)?;
         Ok(secure_int(env, &resolver, "long_press_timeout", fallback)?.unwrap_or(fallback))
     }
 
@@ -585,17 +392,8 @@ mod configuration {
         default: i32,
     ) -> jni::errors::Result<Option<i32>> {
         let key = env.new_string(key)?;
-        match env.call_static_method(
-            jni_str!("android/provider/Settings$Secure"),
-            jni_str!("getInt"),
-            jni_sig!("(Landroid/content/ContentResolver;Ljava/lang/String;I)I"),
-            &[
-                JValue::Object(resolver),
-                JValue::Object(&key),
-                JValue::Int(default),
-            ],
-        ) {
-            Ok(value) => value.i().map(Some),
+        match SettingsSecure::get_int(env, resolver, &key, default) {
+            Ok(value) => Ok(Some(value)),
             Err(jni::errors::Error::JavaException) => {
                 env.exception_clear();
                 Ok(None)
@@ -606,25 +404,9 @@ mod configuration {
 
     pub(crate) fn pixel_ratio(app: &AndroidApp) -> Result<DevicePixelRatio, PreferenceQueryError> {
         let density = with_activity(app, |env, activity| {
-            let resources = env
-                .call_method(
-                    activity,
-                    jni_str!("getResources"),
-                    jni_sig!("()Landroid/content/res/Resources;"),
-                    &[],
-                )?
-                .l()?;
-            let metrics = env
-                .call_method(
-                    &resources,
-                    jni_str!("getDisplayMetrics"),
-                    jni_sig!("()Landroid/util/DisplayMetrics;"),
-                    &[],
-                )?
-                .l()?;
-            env.get_field(&metrics, jni_str!("density"), jni_sig!("F"))?
-                .f()
-                .map(f64::from)
+            let resources = env.as_cast::<Context<'_>>(activity)?.get_resources(env)?;
+            let metrics = resources.get_display_metrics(env)?;
+            metrics.density(env).map(f64::from)
         })?;
         DevicePixelRatio::try_new(density)
             .ok_or_else(|| flui_platform::InvalidPreference::PixelRatio.into())
@@ -639,24 +421,10 @@ mod configuration {
         const NIGHT_MASK: i32 = 0x30;
         const NIGHT_YES: i32 = 0x20;
         let ui_mode = with_activity(app, |env, activity| {
-            let resources = env
-                .call_method(
-                    activity,
-                    jni_str!("getResources"),
-                    jni_sig!("()Landroid/content/res/Resources;"),
-                    &[],
-                )?
-                .l()?;
-            let configuration = env
-                .call_method(
-                    &resources,
-                    jni_str!("getConfiguration"),
-                    jni_sig!("()Landroid/content/res/Configuration;"),
-                    &[],
-                )?
-                .l()?;
-            env.get_field(&configuration, jni_str!("uiMode"), jni_sig!("I"))?
-                .i()
+            let resources = env.as_cast::<Context<'_>>(activity)?.get_resources(env)?;
+            let configuration = resources.get_configuration(env)?;
+            env.as_cast::<Configuration<'_>>(&configuration)?
+                .ui_mode(env)
         })?;
         Ok(ui_mode & NIGHT_MASK == NIGHT_YES)
     }

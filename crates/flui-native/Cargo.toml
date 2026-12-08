@@ -754,6 +754,9 @@ flui-platform = { workspace = true, features = ["testing"] }
 tracing-subscriber = { workspace = true }
 # Exact diagnostics for owner capabilities and retired public names.
 trybuild = { workspace = true }
+# The generated Android SDK bindings compiled on every host, so a misspelt member fails
+# `compiler_guards` on Linux CI (`tests/ui/android_sdk_member_is_misspelt.rs`).
+jni.workspace = true
 # The native recordings read straight into `flui-protocol`'s schema, as a
 # reader without this crate reads them, and the browser fixtures' JSON. A
 # replay reproduces the delivered floats only if every number reads back to

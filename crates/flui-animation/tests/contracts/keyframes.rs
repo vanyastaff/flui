@@ -385,8 +385,8 @@ impl Lerp for Volatile {
 
 impl MotionValue for Volatile {
     type Vector = [f64; 1];
-    fn rest_thresholds() -> Self::Vector {
-        [0.001]
+    fn rest_distances() -> [flui_animation::RestDistance; 1] {
+        [flui_animation::RestDistance::Units(0.001)]
     }
     fn to_vector(&self) -> [f64; 1] {
         [self.0]

@@ -54,7 +54,7 @@ impl PipelineOwner {
                     .clone()
                     .unwrap_or_else(no_op_semantics_update_callback);
                 let mut owner = flui_semantics::SemanticsOwner::new(callback);
-                owner.set_device_pixel_ratio(self.device_pixel_ratio.get());
+                owner.set_device_pixel_ratio(self.device_pixel_ratio().get());
                 owner.set_route_change_sink(self.semantics_route_change_sink.clone());
                 if let Some(announcements) = self.semantics_regions.existing_announcements() {
                     owner.set_announcements(announcements.clone());
@@ -249,7 +249,7 @@ impl PipelineOwner {
             }) {
                 owner.clear();
             }
-            owner.set_device_pixel_ratio(self.device_pixel_ratio.get());
+            owner.set_device_pixel_ratio(self.device_pixel_ratio().get());
         }
         // A tree assembled elsewhere has no containment known here, so the
         // next pass assembles it whole.

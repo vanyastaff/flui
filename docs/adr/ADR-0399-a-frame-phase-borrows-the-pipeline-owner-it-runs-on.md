@@ -170,7 +170,7 @@ is the one call each pass makes.
   `a_pipeline_frame_that_unwinds_keeps_its_tree_for_the_retry` holds ADR-0048.
 - The `needs_drop` assertion in `crates/flui-rendering/src/pipeline/owner/pass.rs` fails to compile
   the day a pass gains a destructor, so forgetting a pass stays the same as dropping it.
-- The instruction counts `perf-gates` keeps on `main` (ADR-0396 §3) fall by the copies the
+- The instruction counts `perf.yml`'s `perf-gates` keeps (ADR-0396 §3) fall by the copies the
   context table names.
 
 ## Pros and cons of the options
