@@ -719,7 +719,8 @@ pub(crate) use crate::app::runner::discard_contained as contain;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use flui_native::Platform;
+    use crate::app::runner::RunRaising as _;
+
     use flui_native::testing::HeadlessPlatform;
     use std::{cell::RefCell, rc::Rc};
 
@@ -727,7 +728,7 @@ mod tests {
         let saved = Rc::new(RefCell::new(None));
         let returned = Rc::clone(&saved);
         Box::new(HeadlessPlatform::new())
-            .run(crate::app::runner::app_handler(move |owner| {
+            .run_raising(crate::app::runner::app_handler(move |owner| {
                 returned.replace(Some(owner));
                 Ok(())
             }))
