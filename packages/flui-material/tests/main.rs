@@ -1083,6 +1083,10 @@ fn linear_progress_switches_to_determinate() {
             progress_indicator::switching_to_a_value_stops_the_bars,
         ),
         (
+            "progress_indicator::a value turned indeterminate starts the bars",
+            progress_indicator::a_value_turned_indeterminate_starts_the_bars,
+        ),
+        (
             "progress_indicator::values outside the range are clamped",
             progress_indicator::values_outside_the_range_are_clamped,
         ),

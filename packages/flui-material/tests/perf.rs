@@ -55,6 +55,7 @@ const SCENARIOS: &[&str] = &[
     "elevated_button_over_text",
     "filter_chip_over_text",
     "ink_well_over_text",
+    "linear_progress_alone",
     "list_tile_over_text",
     "navigation_bar_alone",
     "radio_alone",
@@ -187,30 +188,36 @@ fn perf_radio_alone() {
     });
 }
 
-/// A determinate `LinearProgressIndicator` holds no animation: no controller,
-/// curves or bar tracks until it first turns indeterminate, so a table that
-/// shows one per row pays for its semantics and its painter alone.
+/// What a determinate `LinearProgressIndicator` costs in place of an empty
+/// box, under a theme: its state, its `Semantics` and its `CustomPaint`, and
+/// no animation, since its controller, curves and bar tracks are made only
+/// once it turns indeterminate. Its file holds the allocations and bytes.
 #[test]
-fn perf_a_determinate_linear_progress_indicator_holds_no_animation() {
-    let cost = control_alone_under(
-        |column| Theme::new(ThemeData::light(), column).boxed(),
-        |row| {
-            LinearProgressIndicator::new()
-                .value(Some((row % 10) as f64 / 10.0))
-                .boxed()
-        },
+fn perf_linear_progress_alone() {
+    let (cost, _baseline) = held_to_baseline(
+        "linear_progress_alone",
+        control_alone_under(
+            |column| Theme::new(ThemeData::light(), column).boxed(),
+            |row| {
+                LinearProgressIndicator::new()
+                    .value(Some((row % 10) as f64 / 10.0))
+                    .boxed()
+            },
+        ),
+    );
+    // The indicator's own element, its `Semantics` and its `CustomPaint`,
+    // less the box's one.
+    assert!(
+        cost.elements <= 2,
+        "an indicator adds {} elements",
+        cost.elements
     );
     assert!(
-        cost.allocations <= DETERMINATE_PROGRESS_ALLOCATIONS,
-        "a determinate indicator allocates {} times",
-        cost.allocations
+        cost.render_nodes <= 1,
+        "an indicator adds {} render nodes",
+        cost.render_nodes
     );
 }
-
-/// What a determinate `LinearProgressIndicator` allocates as it mounts, in
-/// place of an empty box: its state, its semantics and its painter. Its
-/// controller and curves took 17 more while it made them unconditionally.
-const DETERMINATE_PROGRESS_ALLOCATIONS: u64 = 16;
 
 /// What a pressable `Chip` adds to the `Text` it labels, under a theme: its
 /// composition (the chip, its border painter, `Material`, the well, padding,

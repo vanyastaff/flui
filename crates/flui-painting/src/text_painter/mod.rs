@@ -101,25 +101,26 @@ pub struct TextPainter {
     /// Ellipsis string for overflow.
     pub(super) ellipsis: Option<String>,
 
-    /// Cached layout result, or the one an invalidation left for its buffers.
+    /// Cached layout result, or the buffers of the one an invalidation dropped.
     pub(super) layout_cache: LayoutSlot,
 }
 
-/// A painter's one cached layout and whether it is still current.
+/// A painter's one layout slot: the cached layout, or the buffers of the one
+/// an invalidation dropped.
 ///
-/// An invalidation leaves the layout in place as stale rather than moving
-/// its buffers aside: the next layout hands them to the shaping to build
-/// into, so a painter whose text changes reshapes without reallocating them,
-/// and a painter holds room for one layout, not two.
+/// An invalidation keeps only the dropped layout's buffers, in the same slot:
+/// the next layout hands them to the shaping to build into, so a painter
+/// whose text changes reshapes without reallocating them, and a painter holds
+/// room for one layout, not two.
 #[derive(Debug, Default)]
 pub(super) enum LayoutSlot {
-    /// Never laid out, or its stale buffers were handed on.
+    /// Never laid out, or the dropped layout's buffers were handed on.
     #[default]
     Empty,
     /// The layout every query reads.
     Current(TextLayoutCache),
-    /// Invalidated: no query reads it; its buffers wait for the next layout.
-    Stale(TextLayoutCache),
+    /// Invalidated: the dropped layout, kept for its buffers; no query reads it.
+    Stale(ParagraphLayout),
 }
 
 impl LayoutSlot {
@@ -139,22 +140,23 @@ impl LayoutSlot {
         }
     }
 
-    /// Makes the current layout stale.
+    /// Drops the current layout and keeps its buffers; the rest of the cache
+    /// (its paragraph, decor and answers) goes now.
     fn invalidate(&mut self) {
         if let Self::Current(_) = self
             && let Self::Current(cache) = std::mem::take(self)
         {
-            *self = Self::Stale(cache);
+            *self = Self::Stale(cache.layout);
         }
     }
 
-    /// The stale layout's buffers, leaving the slot empty; a current layout
-    /// stays, so a layout that fails keeps answering from it.
+    /// The buffers an invalidation kept, leaving the slot empty; `None` when
+    /// the slot holds none.
     pub(super) fn take_stale(&mut self) -> Option<ParagraphLayout> {
         if let Self::Stale(_) = self
-            && let Self::Stale(cache) = std::mem::take(self)
+            && let Self::Stale(layout) = std::mem::take(self)
         {
-            return Some(cache.layout);
+            return Some(layout);
         }
         None
     }

@@ -1002,7 +1002,8 @@ read from a profiled run of the same scenarios. Built with flui-testing's
 stack of every allocation through `flui_testing::heap::sites::SiteProfiler`
 and prints, after the scenario's name, the twenty lines of FLUI code that
 allocated most in it (the first frame below the allocator, the standard
-library and dependencies):
+library and dependencies), then the twenty that still hold most bytes when the
+window ends, which is where a scenario's `live_bytes` stays:
 
 ```bash
 cargo nextest run -p flui --features material,serde,flui-testing/dhat --test perf --no-capture -E 'test(perf_settings_closes_to_home)'

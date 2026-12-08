@@ -6,7 +6,9 @@
 //! `dh_view.html`, for whole stacks and lifetimes), reads it back, resolves its addresses
 //! again in this process for whole symbols and paths, and sums the allocations per site: the
 //! first frame of a stack that is neither the allocator, the standard library nor a
-//! dependency, which is the line of FLUI code that asked.
+//! dependency, which is the line of FLUI code that asked. Each site also sums what its
+//! allocations still hold when the profile is written, which is where a stretch's live
+//! bytes stay.
 //!
 //! Without the feature [`SiteProfiler::start`] answers `None`, so a test calls it
 //! unconditionally and a run turns the feature on from the command line:
@@ -543,6 +545,57 @@ mod tests {
             everything.iter().map(|site| site.blocks).sum::<u64>(),
             13,
             "an empty `within` keeps every stack"
+        );
+    }
+
+    fn site(location: &str, blocks: u64, live_bytes: u64) -> AllocationSite {
+        AllocationSite {
+            function: format!("f_{location}"),
+            location: location.to_owned(),
+            blocks,
+            bytes: blocks * 8,
+            live_blocks: u64::from(live_bytes > 0),
+            live_bytes,
+        }
+    }
+
+    /// The summary lists the sites by allocations, then the sites still holding bytes by
+    /// those bytes, most first, leaving out a site that holds none; a profile with nothing
+    /// live prints no second list.
+    #[test]
+    fn the_summary_lists_the_sites_holding_most_bytes_after_those_allocating_most() {
+        let sites = AllocationSites {
+            sites: vec![
+                site("a.rs:1", 9, 16),
+                site("b.rs:2", 5, 0),
+                site("c.rs:3", 1, 400),
+            ],
+            profile: PathBuf::from("p.json"),
+        };
+        let text = sites.to_string();
+        let (by_allocations, by_live) = text
+            .split_once("2 allocations, 416 bytes still live, most bytes first:\n")
+            .unwrap_or_else(|| panic!("a second list, after its totals:\n{text}"));
+        let order = |list: &str| -> Vec<String> {
+            list.lines()
+                .filter(|line| line.starts_with(' '))
+                .filter_map(|line| line.split_whitespace().nth(3).map(str::to_owned))
+                .collect()
+        };
+        assert_eq!(
+            order(by_allocations),
+            ["a.rs:1", "b.rs:2", "c.rs:3"],
+            "{text}"
+        );
+        assert_eq!(order(by_live), ["c.rs:3", "a.rs:1"], "{text}");
+
+        let nothing_live = AllocationSites {
+            sites: vec![site("b.rs:2", 5, 0)],
+            profile: PathBuf::from("p.json"),
+        };
+        assert!(
+            !nothing_live.to_string().contains("still live"),
+            "{nothing_live}"
         );
     }
 }
