@@ -251,13 +251,17 @@ impl OwnerPlatform {
         self.launch.as_ref()?.take()
     }
 
-    /// Install the loop's owner-turn callback. Worker proxies send only wake signals.
+    /// Install the loop's owner-turn callback, which replaces and drops the
+    /// one before it. Worker proxies send only wake signals.
     ///
     /// Delivery is deferred, coalesced and independent of visible windows.
-    /// # Errors
-    /// Returns unsupported on backends without this transport, or owner-gone after quit.
-    pub fn on_wake(&self, callback: Box<dyn FnMut()>) -> Result<(), WakeRegistrationError> {
-        self.hooks.on_wake(callback)
+    /// Every host has owner turns. Once the loop stops accepting owner work
+    /// (after a quit, or once its owner is gone) no turn comes, so the
+    /// callback is dropped here, with its drop contained, and never runs:
+    /// the same answer the loop gives a callback installed before the quit
+    /// (ADR-0327 §1).
+    pub fn on_wake(&self, callback: Box<dyn FnMut()>) {
+        self.hooks.on_wake(callback);
     }
 
     /// The host's plain-text clipboard, owner-local: the application's
@@ -744,18 +748,6 @@ impl PlatformProxy {
 
 assert_impl_all!(PlatformProxy: Clone, Send, Sync);
 
-/// Failure to install a loop-owned wake callback.
-#[derive(Debug, thiserror::Error)]
-#[non_exhaustive]
-pub enum WakeRegistrationError {
-    /// This backend does not implement owner turns.
-    #[error("owner wake callbacks are unsupported on this backend")]
-    Unsupported,
-    /// The loop has stopped accepting owner work.
-    #[error("event-loop owner is gone")]
-    OwnerGone,
-}
-
 /// Failure to enqueue a cross-thread request through [`PlatformProxy`].
 ///
 /// Exhaustive: a deliberately closed cross-thread vocabulary (ADR-0027 §4,
@@ -992,10 +984,9 @@ pub enum WaitError {
 /// Backend-specific window-open dispatch behind [`OwnerPlatform`], kept
 /// `pub(crate)` alongside [`OwnerPlatform`]'s own private fields.
 pub(crate) trait OwnerHooks {
-    fn on_wake(&self, callback: Box<dyn FnMut()>) -> Result<(), WakeRegistrationError> {
-        panic_boundary::contain_owner_callback(|| drop(callback));
-        Err(WakeRegistrationError::Unsupported)
-    }
+    /// Installs the loop's owner-turn callback, or drops it, contained, when
+    /// the loop no longer accepts owner work: see [`OwnerPlatform::on_wake`].
+    fn on_wake(&self, callback: Box<dyn FnMut()>);
 
     /// Creates or enqueues a window from the owner thread. Backends with an
     /// owner lane may enqueue when called outside `on_ready`; every
@@ -1050,12 +1041,13 @@ impl DirectOwnerHooks {
 }
 
 impl OwnerHooks for DirectOwnerHooks {
-    fn on_wake(&self, callback: Box<dyn FnMut()>) -> Result<(), WakeRegistrationError> {
+    fn on_wake(&self, callback: Box<dyn FnMut()>) {
+        // The loop dropped its turn slot as it ended: no turn comes.
         let Some(turn) = self.turn.upgrade() else {
             panic_boundary::contain_owner_callback(|| drop(callback));
-            return Err(WakeRegistrationError::OwnerGone);
+            return;
         };
-        self.signal.register_in(&turn, callback)
+        self.signal.register_in(&turn, callback);
     }
 
     fn open_owner_window(

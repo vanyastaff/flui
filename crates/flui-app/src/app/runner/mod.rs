@@ -829,7 +829,7 @@ mod tests {
             let _clear_guard = OwnerHostClearGuard::arm();
             let platform = headless_platform();
             let _ = platform.run(crate::app::runner::app_handler(|owner| {
-                install_owner_platform(owner).expect("install owner wake transport");
+                install_owner_platform(owner);
                 panic!("exercise on_ready panic cleanup");
             }));
         }));
@@ -894,7 +894,7 @@ mod tests {
         let _clear_guard = OwnerHostClearGuard::arm();
         Box::new(platform)
             .run_raising(crate::app::runner::app_handler(|owner| {
-                install_owner_platform(owner).expect("install owner wake transport");
+                install_owner_platform(owner);
                 let window = with_owner_platform(|owner| {
                     owner.open_routed(flui_platform::WindowOptions::default())
                 })

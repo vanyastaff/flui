@@ -1262,20 +1262,15 @@ fn work_from_another_thread_reaches_a_resting_drag_loop() {
     // The platform is not run: its owner takes turns once started, as a run
     // starts it.
     let _ = platform.owner().owner_control.signal.start();
-    platform
-        .owner()
-        .owner_control
-        .signal
-        .register_in(
-            &platform
-                .owner()
-                .owner_control
-                .shares("the owner's turns")
-                .expect("the owner's state")
-                .turn,
-            Box::new(move || turned.set(turned.get() + 1)),
-        )
-        .expect("the owner takes a turn callback");
+    platform.owner().owner_control.signal.register_in(
+        &platform
+            .owner()
+            .owner_control
+            .shares("the owner's turns")
+            .expect("the owner's state")
+            .turn,
+        Box::new(move || turned.set(turned.get() + 1)),
+    );
     let redraw = second.host.redraw_requester();
     let signal = Arc::clone(&platform.owner().owner_control.signal);
     let release = Arc::new(AtomicBool::new(false));

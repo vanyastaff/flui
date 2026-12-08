@@ -509,7 +509,7 @@ pub mod linux {
                         eprintln!("owner observed neither {before:?} nor {after:?}: {current:?}");
                         proxy.request_quit().expect("stop failed observation");
                     }
-                }))?;
+                }));
                 start.send(owner.proxy()).expect("start live change");
                 Ok(())
             }))
@@ -673,7 +673,7 @@ pub mod linux {
                         witness.store(true, Ordering::SeqCst);
                         proxy.request_quit().expect("late backend owner quit");
                     }
-                }))?;
+                }));
                 Ok(())
             }))
             .expect("owner loop");
@@ -1068,7 +1068,7 @@ pub mod linux {
                                 return;
                             }
                         };
-                    }))?;
+                    }));
                 } else {
                     if late_proxy {
                         late_send

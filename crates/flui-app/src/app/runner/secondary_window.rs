@@ -1331,7 +1331,7 @@ mod tests {
                 let flui_native::WindowOpen::Ready(window) = window else {
                     panic!("headless ready window")
                 };
-                super::super::host::install_owner_platform(owner).expect("install owner");
+                super::super::host::install_owner_platform(owner);
                 let outer = super::super::owner_dispatch::install_platform_ui_runtime(
                     UiRuntime::for_test(),
                     &crate::app::window_test_support::headless_test_window(),
@@ -1568,7 +1568,7 @@ mod tests {
         let _clear = super::super::host::OwnerHostClearGuard::arm();
         Box::new(HeadlessPlatform::new())
             .run_raising(crate::app::runner::app_handler(|owner| {
-                super::super::host::install_owner_platform(owner).expect("owner");
+                super::super::host::install_owner_platform(owner);
                 let closed = Arc::new(AtomicUsize::new(0));
                 let mut requests = Vec::new();
                 for _ in 0..2 {
@@ -1660,7 +1660,7 @@ mod tests {
         let called = Rc::clone(&calls);
         Box::new(platform)
             .run_raising(crate::app::runner::app_handler(move |owner| {
-                super::super::host::install_owner_platform(owner).expect("owner");
+                super::super::host::install_owner_platform(owner);
                 for first in [true, false] {
                     let window = with_owner_platform(|owner| {
                         owner.open_routed(flui_platform::WindowOptions::default())
@@ -1756,7 +1756,7 @@ mod tests {
             let _clear = super::super::host::OwnerHostClearGuard::arm();
             Box::new(HeadlessPlatform::new())
                 .run_raising(crate::app::runner::app_handler(move |owner| {
-                    super::super::host::install_owner_platform(owner).expect("owner");
+                    super::super::host::install_owner_platform(owner);
                     let window = with_owner_platform(|owner| {
                         owner.open_routed(flui_platform::WindowOptions::default())
                     })
@@ -1846,7 +1846,7 @@ mod tests {
             let _clear = super::super::host::OwnerHostClearGuard::arm();
             Box::new(HeadlessPlatform::new())
                 .run_raising(crate::app::runner::app_handler(move |owner| {
-                    super::super::host::install_owner_platform(owner).expect("owner");
+                    super::super::host::install_owner_platform(owner);
                     let outer = super::super::owner_dispatch::install_platform_ui_runtime(
                         UiRuntime::for_test(),
                         &crate::app::window_test_support::headless_test_window(),

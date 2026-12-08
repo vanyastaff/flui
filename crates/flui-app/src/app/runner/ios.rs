@@ -250,9 +250,9 @@ where
     let result = Box::new(platform).run(crate::app::runner::opening_app_handler(
         opening,
         move |owner| {
-            install_owner_platform(owner)?;
+            install_owner_platform(owner);
             with_owner_platform(|owner| owner.on_wake(Box::new(drive_owner)))
-                .expect("BUG: owner installed above")?;
+                .expect("BUG: owner installed above");
             super::host::route_quit(stop_process);
             APP_RUNTIME.with(|slot| {
                 let mut runtime = slot.borrow_mut();
