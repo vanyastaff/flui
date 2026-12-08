@@ -1702,7 +1702,7 @@ graph LR
   10. **The schema.** Whatever the record adds to a closed union of the wire (a handle kind, a
       kind of held state) is a break (ADR-0342): it is weighed there, with ADR-0403's 0.35 if
       it can be, or as a second break if not. (second read 17)
-  That record is [ADR-0419](../../../adr/ADR-0419-a-windows-runtime-owns-every-hold-a-development-client-leaves.md), Proposed: its §11 answers each question by its number here.
+  That record is [ADR-0419](../../../adr/ADR-0419-a-windows-runtime-owns-every-hold-a-development-client-leaves.md), Proposed: its §11 answers each question by its number here, and its §12 states the rewrite of R28, R28a, R29, R30 and this card's Done-when that its acceptance brings, with every record, test and code user of the forms it removes. Its design read confirmed 18 findings, which the record answers; its next design read is owed before it is accepted.
 - **Tracked from ADR-0403's last read.** Each is owed by the change that builds the part it
   names, and is not decided in ADR-0403:
   1. A Restart reload and the agent's service: which service outlives the composition, and
@@ -1713,7 +1713,7 @@ graph LR
      and `app.config`. (third read 5)
   3. `recording.start`, `perf.start` and `events.subscribe` are read-only rows that leave
      state: a start that timed out is answered retry `soon` and a retry starts a second. With
-     question 2 of "Open design"; until then the rows keep their effect. (third read 7)
+     question 2 of "Open design", which ADR-0419 §4 answers; until it is accepted the rows keep their effect. (third read 7)
   4. The audits have no bound: `AuditParams` gains a `max_findings` and `AuditReport` an
      `omitted`, or the reads are shown to be bounded another way. With the audit tasks.
      (third read 13)
