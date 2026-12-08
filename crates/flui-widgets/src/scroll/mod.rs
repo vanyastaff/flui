@@ -154,6 +154,7 @@ pub use sliver_resizing_header::SliverResizingHeader;
 pub use sliver_to_box_adapter::SliverToBoxAdapter;
 pub use sliver_varied_extent_list::{
     EAGER_EXTENT_LIMIT, ItemExtentDelegate, ItemExtentDimensions, SliverVariedExtentList,
+    StickyRows, StickyRowsError,
 };
 pub use sliver_visibility::SliverVisibility;
 pub use tree_sliver::{

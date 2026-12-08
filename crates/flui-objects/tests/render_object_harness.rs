@@ -95,8 +95,8 @@
 //! | `RenderSliverFillRemainingWithScrollable` | `harness_sliver_fill_remaining_with_scrollable_*` | yes | — | — | yes | — |
 //! | `RenderSliverIgnorePointer` | `harness_sliver_ignore_pointer_*`, `harness_a_sliver_proxy_*`, `harness_a_childless_sliver_proxy_*` | yes | yes | — | yes | pass-through |
 //! | `RenderSliverSubtreeAnchor` | `harness_sliver_subtree_anchor_*`, `harness_a_sliver_proxy_*`, `harness_a_childless_sliver_proxy_*` | yes | yes | — | — | attach identity, pass-through |
-//! | `RenderSliverList` | `harness_sliver_list_*` | yes | yes | yes | yes | shown record |
-//! | `RenderSliverVariedExtentList` | `harness_varied_extent_list_*`, `harness_lazy_slivers_*`, `harness_a_lazy_sliver_*` | yes | yes | yes | yes | authored extents, shown record |
+//! | `RenderSliverList` | `harness_sliver_list_*`, `harness_sticky_row_*` | yes | yes | yes | yes | shown record, sticky rows |
+//! | `RenderSliverVariedExtentList` | `harness_varied_extent_list_*`, `harness_lazy_slivers_*`, `harness_a_lazy_sliver_*`, `harness_sticky_row_*` | yes | yes | yes | yes | authored extents, shown record, sticky rows |
 //! | `RenderTreeSliver` | `harness_tree_sliver_*`, `harness_lazy_slivers_*`, `harness_a_lazy_sliver_*` | yes | yes | yes | yes | authored extents, reveals, roster edits, shown record |
 //! | `RenderSliverMainAxisGroup` | `harness_sliver_main_axis_group_*` | yes | — | — | yes | — |
 //! | `RenderSliverCrossAxisGroup` | `harness_sliver_cross_axis_group_*` | yes | yes | yes | — | axes, tracks |
@@ -189,6 +189,8 @@ mod sliver_layout_builder;
 mod sliver_pass_through;
 #[path = "harness/sliver_testing.rs"]
 mod sliver_testing;
+#[path = "harness/sticky_rows.rs"]
+mod sticky_rows;
 #[path = "harness/tree_sliver.rs"]
 mod tree_sliver;
 #[path = "harness/varied_extent.rs"]
@@ -13745,6 +13747,7 @@ const FAMILY_FILES: &[(&str, &str)] = family_files![
     sliver_layout_builder,
     sliver_pass_through,
     sliver_testing,
+    sticky_rows,
     tree_sliver,
     varied_extent,
     wrap_overflow
@@ -16930,6 +16933,54 @@ fn family_varied_extent() {
     );
 }
 
+#[test]
+fn family_sticky_rows() {
+    run_family(
+        "sticky_rows",
+        &[
+            (
+                "sticky_row_stays_at_the_leading_edge_within_its_section",
+                sticky_rows::harness_sticky_row_stays_at_the_leading_edge_within_its_section,
+            ),
+            (
+                "sticky_row_is_pushed_off_by_the_next_header",
+                sticky_rows::harness_sticky_row_is_pushed_off_by_the_next_header,
+            ),
+            (
+                "sticky_row_is_hit_before_the_row_it_covers",
+                sticky_rows::harness_sticky_row_is_hit_before_the_row_it_covers,
+            ),
+            (
+                "sticky_row_reports_its_extent_as_obstruction",
+                sticky_rows::harness_sticky_row_reports_its_extent_as_obstruction,
+            ),
+            (
+                "sticky_row_works_in_all_four_axis_directions",
+                sticky_rows::harness_sticky_row_works_in_all_four_axis_directions,
+            ),
+            (
+                "sticky_row_sticks_below_a_pinned_sliver_before_the_list",
+                sticky_rows::harness_sticky_row_sticks_below_a_pinned_sliver_before_the_list,
+            ),
+            (
+                "sticky_row_sticks_nothing_in_a_list_the_viewport_has_not_reached",
+                sticky_rows::harness_sticky_row_sticks_nothing_in_a_list_the_viewport_has_not_reached,
+            ),
+            (
+                "sticky_row_ignores_a_header_past_the_item_count",
+                sticky_rows::harness_sticky_row_ignores_a_header_past_the_item_count,
+            ),
+            (
+                "the_list_without_sticky_rows_paints_and_hits_as_before",
+                sticky_rows::harness_the_list_without_sticky_rows_paints_and_hits_as_before,
+            ),
+            (
+                "a_stuck_header_that_is_also_pinned_is_shown_at_the_sticky_offset",
+                sticky_rows::harness_a_stuck_header_that_is_also_pinned_is_shown_at_the_sticky_offset,
+            ),
+        ],
+    );
+}
 #[test]
 fn family_tree_sliver() {
     run_family(
