@@ -11,7 +11,7 @@
 //! tree of 500 rows and on one of 5 000, and holds both windows with
 //! `Baselines::hold_scaling`: every pipeline counter equal on both trees and
 //! held in both files, equal heap counts, and instructions within 5% when
-//! CI's `perf-gates` job counts them (ADR-0396 §3). A phase whose cost grows
+//! `perf.yml`'s `perf-gates` job counts them (ADR-0396 §3). A phase whose cost grows
 //! with rows it does not touch fails there, though the counters of its work
 //! stay put. The first-frame scenario holds the cost of inserting, laying out,
 //! painting and composing a tree of 1 000 rows.

@@ -30,8 +30,8 @@
   generators are tests of the crates that own their output, and `tools/xtask` is deleted.
 - **Superseded-by:** [ADR-0396](ADR-0396-a-perf-scenario-is-one-workload-every-instrument-measures-and-its-costs-are-a-file-beside-it.md)
   for §7 only for the perf scenarios' counts and the `perf_scaling_` instructions: one holder in
-  `flui_testing::perf` holds every perf target's files, CI's `test` job checks them on every pull
-  request, and `perf-gates` keeps the callgrind step until the kit counts instructions; the
+  `flui_testing::perf` holds every perf target's files, `perf.yml`'s `perf-counts` job checks them
+  on request, and its `perf-gates` job keeps the callgrind step until the kit counts instructions; the
   `size` and `deps` comparisons stand.
 - **Related:** [ADR-0371](ADR-0371-before-the-first-release-no-xtask-gate-holds-a-rule-about-the-sources.md),
   [ADR-0375](ADR-0375-before-the-first-release-a-pull-request-runs-a-fixed-gate-and-no-api-contract-gate.md)
@@ -71,7 +71,7 @@ a task runner would be a second tool to install for what a step already says.
 ### §1. A workflow step calls the tool
 
 CI's `clippy`, `test`, `test-nested`, `test-trybuild`, `doc`, `deps`, `feature-matrix`,
-`wasm-check`, `cross-typecheck`, `perf-gates` and `size` jobs, `advisories.yml` and the `desktop`
+`wasm-check`, `cross-typecheck`, `size` jobs, `advisories.yml` and the `desktop`
 legs of `nightly-platforms.yml` call `cargo nextest`, `cargo test`, `cargo build`, `cargo clippy`,
 `cargo hack`, `cargo doc`, `cargo deny`, `cargo tree` and `valgrind` with their arguments in the
 step. A value two steps share (the test features) is a
@@ -207,7 +207,7 @@ a rule loses when it leaves the Rust that tested it:
   blesses nothing; a panic in the teardown of what the body mounted comes after the write.
   Unset, the scenarios run
   as before on every host and feature set. With a mode set, each scenario also writes its counts
-  to `FLUI_PERF_OUT`. `perf-gates` sets `check` and runs `-p flui-widgets` alone, with its
+  to `FLUI_PERF_OUT`. `perf.yml`'s `perf-gates` sets `check` and runs `-p flui-widgets` alone, with its
   default features, where the files are blessed, then compares the records with the directory: a
   file with no record (a scenario that stopped running or reaching `hold`, or a mode variable
   the step misspelled) fails, and a record that moved is printed, so a cost that fell is seen and
@@ -369,18 +369,19 @@ generator is too much logic for shell), or the owning crate's tests (chosen): th
   `a_check_fails_on_a_difference_that_fails_and_on_a_missing_file`,
   `a_bless_writes_the_file_only_when_the_test_ends_without_a_panic`,
   `only_a_run_with_a_mode_records_its_counts`,
-  `every_baseline_file_is_a_scenario`), and `perf-gates` holds the files, and requires a record
-  for each, on every main run.
+  `every_baseline_file_is_a_scenario`), and `perf.yml`'s `perf-counts` holds the files, and requires
+  a record for each, on request.
 - `cross-typecheck` runs its six legs on every main run. Its scope (`--workspace`, `--all-targets`
   with the two feature sets, `--lib --bins` with default features, the six triples) is read in the
   diff of a change to the job, against §6.
 - A pull request that changes the steps of a job only main runs (`wasm-check`,
-  `cross-typecheck`, `perf-gates` and `size` among them) runs
+  `cross-typecheck` and `size` among them) runs
   that job on its branch at the head that merges: `gh workflow run CI --ref <branch>` takes the
   full lane, and the pull request's body links the run. AGENTS.md "Before each push" item 14 asks
   the author for it; the readers of "Before a merge" read git, not the body, so the author holds
   it. A pull request that changes `fuzz.yml`, `.cargo/fuzz.toml`, a target or its seeds runs
-  `gh workflow run Fuzz --ref <branch>` at the head that merges the same way (§8).
+  `gh workflow run Fuzz --ref <branch>` the same way (§8), and one that changes `perf.yml`, the
+  perf holder or a baseline file runs `gh workflow run Perf --ref <branch>` at the head that merges.
 
 ## Pros and cons of the options
 

@@ -24,7 +24,7 @@
 //! scenario cannot reach, so it fails a URL nobody scripted with
 //! [`HttpError::Connect`](crate::http::HttpError::Connect) naming it and,
 //! attached to a scenario (`ScriptedHttp::report_to`), reports it into the
-//! scenario's ledger; and `flui_testing::storage::MemoryStorage` is a store,
+//! scenario's ledger; and [`MemoryStorage`] is a store,
 //! not a script, behind the `Send + Sync` storage contract, with nothing a
 //! request could be unexpected against.
 
@@ -47,6 +47,10 @@ pub use launcher::{LaunchRequest, ScriptedLauncher};
 pub mod mock_window;
 
 pub use mock_window::{MockWindow, WindowCall};
+
+mod storage;
+
+pub use storage::{CommitBarrier, CopyHold, MemoryStorage, ReadHold, RunId, WriteHold};
 
 use raw_window_handle::{
     DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, WindowHandle,

@@ -1,0 +1,190 @@
+name: Perf
+
+# The perf scenarios' baseline files (ADR-0396), held only when someone asks:
+# a manual run from the Actions tab or `gh workflow run Perf --ref <branch>`.
+# No pull request and no push to main runs them, and no merge waits on them.
+#   perf-counts  each scenario's work and heap lines at opt-level 0, with the
+#                `test` job's features, then a failure for a file no scenario
+#                held
+#   perf-gates   each measured window's `instructions` line in release under
+#                callgrind, and the blessed files as an artifact on a miss
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+  # The values ci.yml sets, so the build and its cache keys match the `test`
+  # job's (ci.yml says why each is set).
+  RUSTUP_HOME: ${{ github.workspace }}/../flui-rustup
+  CARGO_BUILD_WARNINGS: deny
+  RUSTDOCFLAGS: -D warnings
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_PROFILE_TEST_DEBUG: line-tables-only
+
+jobs:
+  # ─────────────────────────────────────────────────────────────────────────
+  # perf-counts: the scenarios at the opt-level and features the files'
+  # work and heap lines are blessed with (`flui_testing::perf::BLESS_COMMAND`).
+  # Each records into FLUI_PERF_OUT; the step after fails on a baseline file
+  # with no record, a scenario that no longer runs or no longer holds.
+  # ─────────────────────────────────────────────────────────────────────────
+  perf-counts:
+    name: perf-counts
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    env:
+      CARGO_PROFILE_DEV_OPT_LEVEL: 0
+      TEST_FEATURES: flui/material,flui/cupertino,flui/native,flui/serde
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install pinned Rust
+        uses: ./.github/actions/rust-toolchain
+
+      # Restores the `test` job's entry, saved on main; this workflow saves none.
+      - name: Cache cargo registry + target
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-bin: false
+          shared-key: workspace-tests-v2
+          save-if: false
+
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        with:
+          tool: cargo-nextest@0.9
+
+      - name: cargo nextest run (the perf binaries, counts against their files)
+        env:
+          FLUI_PERF_BASELINE: check
+          FLUI_PERF_OUT: ${{ runner.temp }}/perf-records
+        run: >-
+          cargo nextest run --workspace --exclude flui-native --locked --no-fail-fast
+          --features "$TEST_FEATURES" --test perf
+
+      # A record that differs from its file in a cost that fell passed the
+      # step above; its diff is printed so a bless follows.
+      - name: Every perf baseline file was held, and what moved
+        if: ${{ !cancelled() }}
+        env:
+          RECORDS: ${{ runner.temp }}/perf-records
+        run: |
+          set -euo pipefail
+          counts() { grep -v '^#' "$1" | sed '/^$/d'; }
+          failed=0
+          for file in perf/baseline/*.toml crates/*/perf/baseline/*.toml packages/*/perf/baseline/*.toml; do
+            record="$RECORDS/$(basename "$file")"
+            if [ ! -f "$record" ]; then
+              echo "::error::no scenario reached its baseline hold for $file in this run: it stopped running, failed before holding, or the mode variable is unset"
+              failed=1
+            elif ! diff -u --label "$file" --label "this run" <(counts "$file") <(counts "$record"); then
+              echo "::notice::$(basename "$file" .toml) moved: the step above judged it (a cost that fell passes there and is lowered by a bless)"
+            fi
+          done
+          exit "$failed"
+
+  # ─────────────────────────────────────────────────────────────────────────
+  # perf-gates — what each perf scenario's measured window costs in
+  # instructions (ADR-0396 §3). The perf targets run in release with
+  # FLUI_PERF_INSTRUCTIONS=callgrind: each hold runs its test again under
+  # callgrind, collecting only inside its window, and checks the
+  # `instructions` line of its baseline file, which may rise 3%; a
+  # `perf_scaling_` scenario also fails when its large tree costs more than 5%
+  # over its small one. The files' other lines are perf-counts', at
+  # opt-level 0, and this run leaves them alone. Instructions are blessed only
+  # here, since callgrind's counts follow the host: on a miss the next step
+  # blesses them, prints the diff and uploads the files.
+  # ─────────────────────────────────────────────────────────────────────────
+  perf-gates:
+    name: perf-gates
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    env:
+      FLUI_PERF_INSTRUCTIONS: callgrind
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install pinned Rust
+        uses: ./.github/actions/rust-toolchain
+
+      - name: Cache cargo registry + target
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-bin: false
+          cache-on-failure: true
+          shared-key: workspace-perf-release-v1
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Install valgrind
+        uses: ./.github/actions/apt-install
+        with:
+          packages: valgrind
+
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        with:
+          tool: cargo-nextest@0.9
+
+      # The features of perf-counts' run, so the windows build the same
+      # tree as the files' other lines describe. The dashboard's messages
+      # resized at 3 000 cards are left out and their file holds no
+      # `instructions` (docs/testing.md, beside `perf-gates`). The log, without
+      # colour, names the tests that failed for the next step.
+      - name: cargo nextest run --release --test perf (instructions, under callgrind)
+        id: instructions
+        run: |
+          set -euo pipefail
+          cargo nextest run --locked --release --no-fail-fast --color never \
+            --workspace --exclude flui-native \
+            --features flui/material,flui/cupertino,flui/native,flui/serde --test perf \
+            -E 'not test(=dashboard_linear::perf_dashboard_messages_resize_with_3000_messages)' \
+            2>&1 | tee "$RUNNER_TEMP/perf-instructions.log"
+        env:
+          FLUI_PERF_BASELINE: check
+
+      # Only the tests that failed run again, in `bless` mode: a bless writes a
+      # file when its test's body ends, so both trees of a scaling pair are
+      # written and a test whose budget broke writes nothing.
+      - name: Bless the instructions that moved
+        if: failure() && steps.instructions.outcome == 'failure'
+        run: |
+          set -euo pipefail
+          filter=$(awk '/^ *(FAIL|TIMEOUT|SIG[A-Z]+) \[/ { sub(/^[^)]*\) /, ""); print "(binary_id(" $1 ") & test(=" $2 "))" }' \
+            "$RUNNER_TEMP/perf-instructions.log" | sort -u | paste -sd '|' | sed 's/|/ | /g')
+          if [ -z "$filter" ]; then
+            echo "::error::the run failed before any test failed; nothing to bless"
+            exit 1
+          fi
+          echo "blessing: $filter"
+          FLUI_PERF_BASELINE=bless cargo nextest run --locked --release --no-fail-fast \
+            --workspace --exclude flui-native \
+            --features flui/material,flui/cupertino,flui/native,flui/serde --test perf -E "$filter"
+          git diff -- 'perf/baseline/*.toml' 'crates/*/perf/baseline/*.toml' 'packages/*/perf/baseline/*.toml'
+          echo "::error::the instructions above moved; a change that was meant takes the files of the perf-instructions artifact"
+
+      - name: Upload the blessed baseline files
+        if: failure() && steps.instructions.outcome == 'failure'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: perf-instructions
+          path: |
+            perf/baseline/*.toml
+            crates/*/perf/baseline/*.toml
+            packages/*/perf/baseline/*.toml
+          if-no-files-found: error
+          retention-days: 14
+

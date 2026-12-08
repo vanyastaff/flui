@@ -341,13 +341,17 @@ Every row's ranges overlap across the three builds, and main's own range spans u
 cost is established either way. The direction is not neutral, though: all four build-path rows
 have a higher median on the whole change than on main (+20%, +15%, +8% and +31%, in table
 order) while the idle control is flat, so the data is consistent with a small per-build cost.
-The setting row is the one to re-measure on a quiet host, and the follow-up stays open until
-that run: make `begin_element_build` and `release_element` skip their map lookups when the graph's
-`element_reads` and `owned_by_element` maps are both empty (the build guard is still set), so
-a build in a tree that reads no signal pays a branch rather than a hash lookup. The rebuild counts of all five
-scenarios are identical in the three builds. `signals_rebuilds` itself (main with
-`--features signals` against the change, three runs each) prints identical count tables; its
-timings moved up to 3.6x between runs of the same binary, so they are not reported.
+The rebuild counts of all five scenarios are identical in the three builds. `signals_rebuilds`
+itself (main with `--features signals` against the change, three runs each) prints identical
+count tables; its timings moved up to 3.6x between runs of the same binary, so they are not
+reported.
+
+A build in a tree that reads no signal pays a branch rather than a hash: `HashMap::get` returns
+early on an empty table, and `forget_element_reads` and `release_element` check
+`element_reads` and `owned_by_element` for emptiness before their removals, which hash even on an
+empty table. Counted by callgrind on `flui-view`'s `perf` scenarios in release (local host, not
+the `perf-gates` runner), the check takes 23 068 of 13 080 901 instructions off
+`perf_mounting_1000_rows` and moves the others by 0.04% at most.
 
 ### 6. The graph stays in `flui-view`; there is no `flui-reactive` crate
 

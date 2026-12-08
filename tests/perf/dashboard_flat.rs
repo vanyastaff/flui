@@ -1,7 +1,7 @@
 //! The dashboard's flat interactions: steps whose work should not grow with the
 //! orders the table holds. Each runs on a fresh mount at 300, 1 000 and 3 000
 //! orders in the 1280×800 window and holds the window's work counters, heap
-//! counts and, in `perf-gates`, instructions to one file per size.
+//! counts and, in `perf.yml`'s `perf-gates`, instructions to one file per size.
 //!
 //! Before the window the mouse rests over the middle of the table's visible
 //! rows, where a user's mouse lies, so every frame re-checks the hover of a
@@ -11,7 +11,7 @@
 //!
 //! Each scenario asserts what the step did, and the rows whose hover it
 //! changes where that count is fixed. The rest of its work, `elements_rebuilt`
-//! among it, is held exactly by its file, which CI's `test` job compares: an
+//! among it, is held exactly by its file, which `perf.yml`'s `perf-counts` job compares: an
 //! equal row is skipped when the table rebuilds (ADR-0412), so no bound on
 //! rebuilt elements would tell a rebuild of the table from the step's own work.
 
