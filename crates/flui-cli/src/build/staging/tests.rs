@@ -1,11 +1,12 @@
 use std::fs;
 use std::path::Path;
+#[cfg(unix)]
 use std::time::{Duration, Instant};
 
-use super::{
-    CancelToken, PREVIOUS_OUTPUT, Publication, ToolRunner, check_destination, scratch_of,
-    tree_bytes,
-};
+use super::{CancelToken, PREVIOUS_OUTPUT, Publication, scratch_of};
+#[cfg(unix)]
+use super::{ToolRunner, check_destination, tree_bytes};
+#[cfg(unix)]
 use crate::build::error::BuildError;
 
 /// The names under `dir`, sorted, but `keep`.

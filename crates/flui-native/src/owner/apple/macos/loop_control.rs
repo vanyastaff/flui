@@ -37,6 +37,7 @@ use crate::{
     owner::panic_boundary::{AfterPanic, ContainedIvars, contain_os_entry, os_entry},
     owner::signal::OwnerTurnSlot,
     owner::wake_deadline::TurnDeadline,
+    window::apple::macos::MacOSWindow,
 };
 
 /// Whether finishing a session end also answers a waiting
