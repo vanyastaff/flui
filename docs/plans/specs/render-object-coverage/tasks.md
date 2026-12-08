@@ -3133,9 +3133,10 @@ Decisions the spec left open, taken here:
 - An element with no pipeline or no post-frame lane logs a `tracing` warning and reports
   nothing. No `Tester` window reaches that branch.
 - The perf scenario holds each window with `Baselines::hold_measured`, not `hold_scaling`: the
-  frozen watch pass allocates per live watch on every applied scene, so the heap grows with the
-  observers. The scene work equals that of plain rows. `docs/gaps.md` records the cost ("A leader
-  watch costs every applied scene a pass over every live watch"), which closes on `hold_scaling`
+  leader of each observer is a layer the spinner's composited-layer update copies, so the heap
+  grows faster than the observers. The scene work equals that of plain rows. `docs/gaps.md`
+  records the cost and its sources, measured with DHAT ("A composited-layer update copies every
+  observer's leader in its boundary"), which closes on `hold_scaling`
   at an empty heap.
 - Pitfalls checked (design-beyond W19): Compose's `onGloballyPositioned` runs when the position
   "may have changed", and its newer `registerOnGlobalLayoutListener` throttles and debounces;

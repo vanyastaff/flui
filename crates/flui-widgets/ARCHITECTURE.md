@@ -458,12 +458,35 @@ latest callback, and runs it through `commit`. The report divides the watch's or
 which is in the scene root's device pixels, by the pipeline's device pixel ratio.
 
 **Why:** the pipeline owner already compares every live watch with each applied scene
-and queues one post-frame delivery for a leader that changed, so the observer adds no
-comparison of its own and keeps no copy of the last geometry: the watch is the one
-owner of what changed. A loop that re-registers a post-frame callback and compares
-would run once per observer on every frame of any animation.
+and queues one post-frame delivery for a leader that changed, so the observer asks for
+no frame and runs no comparison per frame of its own. A loop of post-frame callbacks
+that each observer re-registers and that reads the presented placement would cost about
+as much (once per observer on each frame, where the pass runs once per watch on each
+applied scene), but each observer would carry its own rules for a panic, a disposal and a
+rebuilt callback, which the owner's pass holds once for every watch. What the pass and the
+leaders cost is in `docs/gaps.md` ("A composited-layer update copies every observer's leader
+in its boundary").
 **Test:** `a_geometry_observer_reports_a_size_change_once`,
 `an_observer_whose_subtree_does_not_move_runs_nothing_in_a_frame`.
+
+### An observer keeps the geometry it last reported
+
+**Choice:** the record a report reads (`Observation`) keeps the `LeaderGeometry` its last
+report carried, `None` before the first and after a report that found the leader out of
+the scene. A delivery reads the watch when it runs and reports nothing when the value
+equals the kept one; the kept value is set before the callback runs, so a change the
+callback panicked on is not delivered again.
+
+**Why:** the watch compares each applied scene with the one before it, not with what a
+listener heard. A delivery that a panic in the post-frame lane puts off to the next frame
+runs after that frame's comparison, which may have moved the leader back: it would report
+the geometry the callback already had, and the change that queued it is gone. Carrying
+the geometry with the queued delivery would report that stale value instead, and the
+frame that moved the leader back queues nothing more while a delivery waits, so the
+callback would end on the wrong geometry; it would also need a change to the frozen
+`leader_watch.rs`. The watch's comparison stays the one source of when a delivery is
+queued; the kept value decides only whether a queued delivery still carries news.
+**Test:** `a_deferred_report_of_a_child_moved_back_runs_nothing`.
 
 ## Controls
 
