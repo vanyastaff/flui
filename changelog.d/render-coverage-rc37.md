@@ -5,6 +5,7 @@
   each frame that changed either, from the post-frame lane, so the callback may write signals. A
   frame that neither resized nor moved the child runs no callback and asks for no frame; a
   rebuilt observer reports to its latest callback, a disposed one to none, and a callback that
-  panics is contained and the observer reports its next change, never a geometry its callback
-  already heard. A child taken offstage is not reported until it is painted again, and a window
-  shown again after it was hidden reports only what changed meanwhile.
+  panics is contained and the observer reports its next change; a report the panic put off
+  runs nothing when the child is back where it was last reported. A child taken offstage is not
+  reported until it is painted again, and a window shown again after it was hidden reports only
+  what changed meanwhile.

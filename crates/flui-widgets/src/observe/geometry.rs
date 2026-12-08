@@ -56,9 +56,9 @@ impl ObservedGeometry {
 /// frame did, so a callback that writes only when the geometry it receives
 /// calls for it settles. A frame that moves the child reports once, and a
 /// later frame that moves it back reports again. A report carries the
-/// geometry of the last frame painted when it runs, and never the geometry
-/// the callback heard last: a report put off to a later frame (by a panic,
-/// below) that finds the child back where it was last reported runs nothing.
+/// geometry of the last frame painted when it runs: a report put off to a
+/// later frame (by a panic, below) that finds the child back where it was
+/// last reported runs nothing.
 ///
 /// The observer does not lay out, paint or hit-test anything of its own: it
 /// places a leader around the child, a compositing layer the scene records
