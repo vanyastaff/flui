@@ -35,7 +35,8 @@ use std::fmt;
 
 use flui_foundation::Single;
 use flui_foundation::geometry::{Offset, Point, RRect, Rect, Size};
-use flui_painting::BoxShape;
+use flui_foundation::panic::FirstPanic;
+use flui_painting::{BoxShape, PaintValue};
 use flui_painting::{Canvas, paint::Paint};
 use flui_painting::{
     paint::{Clip, Path},
@@ -48,10 +49,12 @@ use flui_rendering::{
     RenderUpdateImpact,
     context::{BoxHitTestContext, PaintContext},
     parent_data::BoxParentData,
+    pipeline::LocalRenderInvalidationHandle,
     traits::RenderBox,
 };
 
 use super::clip::ClipSourceToken;
+use crate::paint_value::SubscribedPaintValue;
 
 // =============================================================================
 // PhysicalClipShape — shape-level operations (RRect, Path)
@@ -291,18 +294,29 @@ impl PhysicalClipSource for PathClip {
 /// Pick the ergonomic alias:
 /// * [`RenderPhysicalModel`] — `BoxShape` + `BorderRadius` clip source.
 /// * [`RenderPhysicalShape`] — owner-lane [`PathClipTarget`] clip source.
-#[derive(Debug, Clone)]
+///
+/// The elevation, the fill color and the shadow color are each a
+/// [`PaintValue`]: fixed, or read at paint from a cell its owner writes. A
+/// live value is subscribed while the object is attached and marks it for
+/// paint, not layout, when its cell notifies (ADR-0423 §3).
+// Not `Clone`: it holds the subscriptions of its live values and the
+// self-dirty handle of its node, which a clone would not own.
+#[derive(Debug)]
 pub struct RenderPhysicalClip<C: PhysicalClipSource> {
     /// The per-variant clip-shape source.
     clip_source: C,
-    /// Shadow elevation, finite and non-negative (`shadow_elevation`). `0.0`
-    /// means no shadow is cast.
-    elevation: f64,
+    /// Shadow elevation; read through `shadow_elevation`, so a live value
+    /// that is negative or not finite paints as `0.0`, no shadow.
+    elevation: SubscribedPaintValue<f64>,
     /// The fill color painted behind (or, under `AntiAliasWithSaveLayer`,
     /// inside) the clip.
-    color: Color,
-    /// The drop-shadow color, used only when `elevation != 0.0`.
-    shadow_color: Color,
+    color: SubscribedPaintValue<Color>,
+    /// The drop-shadow color, used only when the elevation is not zero.
+    shadow_color: SubscribedPaintValue<Color>,
+    /// Self-dirty handle, held between [`RenderBox::attach`] and
+    /// [`RenderBox::detach`] so a live value's cell can mark this node
+    /// needing paint (ADR-0013). `None` while detached.
+    render_invalidation_handle: Option<LocalRenderInvalidationHandle>,
     /// The clip behavior. Defaults to `Clip::None` — see module doc.
     clip_behavior: Clip,
     /// Whether a child is attached (tracked for hit testing, mirroring
@@ -317,7 +331,7 @@ pub type RenderPhysicalModel = RenderPhysicalClip<RectangleClip>;
 /// Arbitrary-path-target variant.
 pub type RenderPhysicalShape = RenderPhysicalClip<PathClip>;
 
-/// The elevation a physical model stores for a requested `elevation`: the
+/// The elevation a physical model paints for a requested `elevation`: the
 /// value itself when it is finite and positive, else `0.0` (no shadow).
 /// `+∞` maps to `0.0` too: no finite blur stands for it, and a shadow that
 /// covers the whole canvas is never what a caller meant.
@@ -329,91 +343,105 @@ fn shadow_elevation(elevation: f64) -> f64 {
     }
 }
 
+/// A fixed elevation stored as [`shadow_elevation`] paints it, so two
+/// requests that paint alike compare equal; a live one is left to be
+/// normalized where it is read.
+fn fixed_elevation_normalized(elevation: PaintValue<f64>) -> PaintValue<f64> {
+    match elevation {
+        PaintValue::Fixed(value) => PaintValue::Fixed(shadow_elevation(value)),
+        live @ PaintValue::Live(_) => live,
+    }
+}
+
 impl<C: PhysicalClipSource> RenderPhysicalClip<C> {
     /// Shared field baseline: `elevation = 0.0`, `shadow_color` = opaque
     /// black, `clip_behavior = Clip::None`.
-    fn with_clip_source(clip_source: C, color: Color) -> Self {
+    fn with_clip_source(clip_source: C, color: PaintValue<Color>) -> Self {
         Self {
             clip_source,
-            elevation: 0.0,
-            color,
-            shadow_color: Color::BLACK,
+            elevation: SubscribedPaintValue::new(PaintValue::Fixed(0.0)),
+            color: SubscribedPaintValue::new(color),
+            shadow_color: SubscribedPaintValue::new(PaintValue::Fixed(Color::BLACK)),
+            render_invalidation_handle: None,
             clip_behavior: Clip::None,
             has_child: false,
         }
     }
 
-    /// The current elevation: finite and non-negative. Zero means no shadow
-    /// is cast.
+    /// The elevation to paint now: finite and non-negative. Zero means no
+    /// shadow is cast.
     #[inline]
     pub fn elevation(&self) -> f64 {
-        self.elevation
+        shadow_elevation(self.elevation.get())
     }
 
     /// Builder: sets the elevation, normalized as
     /// [`set_elevation`](Self::set_elevation) normalizes it.
     #[must_use]
-    pub fn with_elevation(mut self, elevation: f64) -> Self {
-        self.elevation = shadow_elevation(elevation);
+    pub fn with_elevation(mut self, elevation: impl Into<PaintValue<f64>>) -> Self {
+        self.elevation
+            .set_detached(fixed_elevation_normalized(elevation.into()));
         self
     }
 
-    /// Replaces the elevation and reports paint when it changed.
+    /// Replaces the elevation and reports paint when it paints from another
+    /// source: another fixed value or another cell.
     ///
-    /// A negative, NaN or infinite elevation is stored as `0.0`, so the
-    /// model casts no shadow rather than handing the canvas a blur it cannot
-    /// draw; every widget that builds a physical model gets this rule here.
-    pub fn set_elevation(&mut self, elevation: f64) -> RenderUpdateImpact {
-        let elevation = shadow_elevation(elevation);
-        if self.elevation == elevation {
-            return RenderUpdateImpact::NONE;
-        }
-        self.elevation = elevation;
-        RenderUpdateImpact::PAINT
+    /// A negative, NaN or infinite elevation paints as `0.0`, so the model
+    /// casts no shadow rather than handing the canvas a blur it cannot draw.
+    /// A fixed value is stored normalized; a live one is normalized each time
+    /// it is read, whoever wrote its cell.
+    pub fn set_elevation(&mut self, elevation: impl Into<PaintValue<f64>>) -> RenderUpdateImpact {
+        self.elevation.replace(
+            fixed_elevation_normalized(elevation.into()),
+            self.render_invalidation_handle.as_ref(),
+        )
     }
 
-    /// The current fill color.
+    /// The fill color to paint now.
     #[inline]
     pub fn color(&self) -> Color {
-        self.color
+        self.color.get()
     }
 
     /// Builder: sets the fill color.
     #[must_use]
-    pub fn with_color(mut self, color: Color) -> Self {
-        self.color = color;
+    pub fn with_color(mut self, color: impl Into<PaintValue<Color>>) -> Self {
+        self.color.set_detached(color.into());
         self
     }
 
-    /// Replaces the fill color and returns the exact pipeline impact.
-    pub fn set_color(&mut self, color: Color) -> RenderUpdateImpact {
-        if self.color == color {
-            return RenderUpdateImpact::NONE;
-        }
-        self.color = color;
-        RenderUpdateImpact::PAINT
+    /// Replaces the fill color and reports paint when it paints from another
+    /// source: another fixed color or another cell. The same cell, compared
+    /// by its `Rc`, changes nothing.
+    pub fn set_color(&mut self, color: impl Into<PaintValue<Color>>) -> RenderUpdateImpact {
+        self.color
+            .replace(color.into(), self.render_invalidation_handle.as_ref())
     }
 
-    /// The current shadow color.
+    /// The shadow color to paint now.
     #[inline]
     pub fn shadow_color(&self) -> Color {
-        self.shadow_color
+        self.shadow_color.get()
     }
 
     /// Builder: sets the shadow color.
     #[must_use]
-    pub fn with_shadow_color(mut self, shadow_color: Color) -> Self {
-        self.shadow_color = shadow_color;
+    pub fn with_shadow_color(mut self, shadow_color: impl Into<PaintValue<Color>>) -> Self {
+        self.shadow_color.set_detached(shadow_color.into());
         self
     }
 
-    /// Replaces the shadow color and returns the exact pipeline impact.
-    pub fn set_shadow_color(&mut self, shadow_color: Color) -> RenderUpdateImpact {
-        if self.shadow_color == shadow_color {
-            return RenderUpdateImpact::NONE;
-        }
-        self.shadow_color = shadow_color;
-        RenderUpdateImpact::PAINT
+    /// Replaces the shadow color, as [`set_color`](Self::set_color) replaces
+    /// the fill color.
+    pub fn set_shadow_color(
+        &mut self,
+        shadow_color: impl Into<PaintValue<Color>>,
+    ) -> RenderUpdateImpact {
+        self.shadow_color.replace(
+            shadow_color.into(),
+            self.render_invalidation_handle.as_ref(),
+        )
     }
 
     /// The current clip behavior.
@@ -443,13 +471,13 @@ impl RenderPhysicalClip<RectangleClip> {
     /// Creates a `RenderPhysicalModel`: `shape = BoxShape::Rectangle`,
     /// `border_radius = None`, `elevation = 0.0`, `shadow_color` = opaque
     /// black, `clip_behavior = Clip::None`.
-    pub fn new(color: Color) -> Self {
+    pub fn new(color: impl Into<PaintValue<Color>>) -> Self {
         Self::with_clip_source(
             RectangleClip {
                 shape: BoxShape::Rectangle,
                 border_radius: None,
             },
-            color,
+            color.into(),
         )
     }
 
@@ -507,14 +535,14 @@ impl RenderPhysicalClip<PathClip> {
     /// Bounds-dependent path factories are registered in the owner runtime and
     /// connected with [`with_path_clip_target`](Self::with_path_clip_target);
     /// this render object never stores executable clipper callbacks.
-    pub fn new(color: Color) -> Self {
+    pub fn new(color: impl Into<PaintValue<Color>>) -> Self {
         Self::with_clip_source(
             PathClip {
                 target: None,
                 source_token: None,
                 configuration: None,
             },
-            color,
+            color.into(),
         )
     }
 
@@ -601,10 +629,10 @@ impl<C: PhysicalClipSource> flui_foundation::inspect::Inspect for RenderPhysical
     }
 
     fn inspect(&self, out: &mut flui_foundation::inspect::Fields<'_>) {
-        out.field("elevation", &self.elevation)
+        out.field("elevation", &self.elevation())
             .unit(flui_foundation::inspect::Unit::LogicalPx);
-        out.field("color", &self.color);
-        out.field("shadow_color", &self.shadow_color);
+        out.field("color", &self.color());
+        out.field("shadow_color", &self.shadow_color());
         out.field("clip_behavior", &self.clip_behavior);
         self.clip_source.inspect_extra(out);
     }
@@ -617,6 +645,27 @@ impl<C: PhysicalClipSource> RenderBox for RenderPhysicalClip<C> {
     flui_rendering::forward_single_child_box_layout!();
 
     flui_rendering::forward_single_child_box_queries!();
+
+    /// Subscribes each live value to this node's self-dirty handle.
+    fn attach(&mut self, handle: LocalRenderInvalidationHandle) {
+        self.render_invalidation_handle = Some(handle);
+        let handle = self.render_invalidation_handle.as_ref();
+        let mut failure = FirstPanic::new();
+        self.color.attach(handle, &mut failure);
+        self.shadow_color.attach(handle, &mut failure);
+        self.elevation.attach(handle, &mut failure);
+        failure.resume();
+    }
+
+    /// Withdraws every live value's subscription and drops the handle.
+    fn detach(&mut self) {
+        self.render_invalidation_handle = None;
+        let mut failure = FirstPanic::new();
+        self.color.close(&mut failure);
+        self.shadow_color.close(&mut failure);
+        self.elevation.close(&mut failure);
+        failure.resume();
+    }
 
     fn describe_approximate_paint_clip(&self, _child_slot: usize, size: Size) -> Option<Rect<f64>> {
         if self.clip_behavior == Clip::None {
@@ -641,9 +690,10 @@ impl<C: PhysicalClipSource> RenderBox for RenderPhysicalClip<C> {
         let size = ctx.size();
         let shape = self.clip_source.compute_clip(size);
 
-        if self.elevation != 0.0 {
+        let elevation = self.elevation();
+        if elevation != 0.0 {
             ctx.canvas()
-                .draw_shadow(&shape.shadow_path(), self.shadow_color, self.elevation);
+                .draw_shadow(&shape.shadow_path(), self.shadow_color(), elevation);
         }
 
         // The `uses_save_layer` fork controls WHERE the fill is drawn, not
@@ -652,7 +702,7 @@ impl<C: PhysicalClipSource> RenderBox for RenderPhysicalClip<C> {
         // fills INSIDE the clip scope via `draw_paint` (avoids double
         // anti-aliasing the same edge). Exactly one fill happens either way.
         let uses_save_layer = self.clip_behavior == Clip::AntiAliasWithSaveLayer;
-        let fill_paint = Paint::fill(self.color);
+        let fill_paint = Paint::fill(self.color());
         if !uses_save_layer {
             shape.fill(ctx.canvas(), &fill_paint);
         }
