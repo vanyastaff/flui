@@ -101,7 +101,7 @@ The clipboard is not on this transport (§6).
 within one table, so each platform instance owns one `OfferTable` (the core host's, `pub(crate)`
 in `flui-native`'s drag model, ADR-0151 §7), inside its one `DragTransport`, and every
 `DataTransferId` the application can observe is minted there and redeemable at
-`Platform::data_transfer()`. A request for an id the table no longer holds is
+`OwnerPlatform::data_transfer()`. A request for an id the table no longer holds is
 `TransferError::StaleOffer`.
 
 - A platform that delivers one OS offer at a time retires a window's live offer when the next
@@ -264,7 +264,7 @@ Until then no type of §7 exists; `docs/gaps.md` lists the section.
   limit, which every host can answer and which refuses size before copying.
 - Bad, because rich clipboard formats stay absent until a widget needs them.
 - Neutral, because `DataTransferSource` and `NullDataTransferSource` are renamed
-  `DragTransport` and `NullDragTransport`; `Platform::data_transfer()` and the
+  `DragTransport` and `NullDragTransport`; `OwnerPlatform::data_transfer()` and the
   `flui_platform::transfer::data` module keep their names, since the vocabulary is shared.
 
 ### Confirmation

@@ -21,7 +21,7 @@
 //!
 //! Each platform instance mints [`DataTransferId`]s in one table inside its
 //! one [`DragTransport`], so every id the app can observe is redeemable
-//! at `Platform::data_transfer()` and a stale id fails the generation check
+//! at `OwnerPlatform::data_transfer()` and a stale id fails the generation check
 //! instead of aliasing a later offer. The table is the host's.
 
 use std::sync::Arc;
