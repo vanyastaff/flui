@@ -7,7 +7,6 @@ use flui_animation::{
     ValueRange, Vsync, curves,
 };
 use flui_foundation::Listenable;
-use parking_lot::Mutex;
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -443,14 +442,16 @@ fn animate_to_curved_eases_through_the_given_curve() {
 fn a_zero_duration_run_cancels_the_displaced_run_after_its_own_status_is_observable() {
     let (_owner, c) = controller(100);
     let first = c.forward().unwrap();
-    let order = Arc::new(Mutex::new(Vec::new()));
-    let observed = Arc::clone(&order);
-    let _subscription = c.listen_status(Rc::new(move |_| observed.lock().push("new_run_status")));
-    let observed = Arc::clone(&order);
-    first.when_complete_or_cancel(move |_| observed.lock().push("displaced_run_canceled"));
+    let order = Rc::new(RefCell::new(Vec::new()));
+    let observed = Rc::clone(&order);
+    let _subscription = c.listen_status(Rc::new(move |_| {
+        observed.borrow_mut().push("new_run_status");
+    }));
+    let observed = Rc::clone(&order);
+    first.when_complete_or_cancel(move |_| observed.borrow_mut().push("displaced_run_canceled"));
     c.animate_to(1.0, Some(Duration::ZERO)).unwrap();
     assert_eq!(
-        order.lock().as_slice(),
+        order.borrow_mut().as_slice(),
         &["new_run_status", "displaced_run_canceled"]
     );
 }
@@ -490,15 +491,15 @@ fn completion_callback_can_read_and_write_its_controller() {
     let (_owner, c) = controller(100);
     let source = c.clone();
     let future = c.forward().unwrap();
-    let observed = Arc::new(Mutex::new(None));
-    let delivered = Arc::clone(&observed);
+    let observed = Rc::new(RefCell::new(None));
+    let delivered = Rc::clone(&observed);
     future.when_complete_or_cancel(move |outcome| {
         assert_eq!(source.value(), 1.0);
         source.set_value(0.5).expect("no build is running");
-        *delivered.lock() = Some(outcome);
+        *delivered.borrow_mut() = Some(outcome);
     });
     c.tick_at(Duration::from_millis(100));
-    assert_eq!(*observed.lock(), Some(Ok(())));
+    assert_eq!(*observed.borrow_mut(), Some(Ok(())));
     assert_eq!(
         c.value(),
         0.5,
@@ -509,9 +510,9 @@ fn completion_callback_can_read_and_write_its_controller() {
 fn a_panicking_status_listener_leaves_the_finished_run_ok() {
     let (_owner, c) = controller(100);
     let future = c.forward().unwrap();
-    let seen = Arc::new(Mutex::new(None));
-    let observed = Arc::clone(&seen);
-    future.when_complete_or_cancel(move |outcome| *observed.lock() = Some(outcome));
+    let seen = Rc::new(RefCell::new(None));
+    let observed = Rc::clone(&seen);
+    future.when_complete_or_cancel(move |outcome| *observed.borrow_mut() = Some(outcome));
     let _subscription = c.listen_status(Rc::new(|status| {
         assert!(
             status != AnimationStatus::ForwardSettled,
@@ -523,7 +524,7 @@ fn a_panicking_status_listener_leaves_the_finished_run_ok() {
     }));
     assert!(result.is_err());
     assert_eq!(
-        *seen.lock(),
+        *seen.borrow_mut(),
         Some(Ok(())),
         "actual continuation delivery survives listener failure"
     );

@@ -1864,7 +1864,6 @@ dependencies = [
  "flui-painting",
  "flui-platform",
  "flui-testing",
- "parking_lot",
  "proptest",
  "serde",
  "serde_json",
