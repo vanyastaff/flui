@@ -332,8 +332,9 @@ enum Commands {
         #[arg(long)]
         package: Option<String>,
 
-        /// iOS and macOS: print how the bundle would be signed (its entitlements
-        /// and every codesign and security command) and compile nothing
+        /// iOS and macOS: print how the bundle would be signed (its entitlements,
+        /// the commands for the bundle as staged and where its nested code is
+        /// looked for) and compile nothing
         #[arg(long)]
         dry_run: bool,
     },

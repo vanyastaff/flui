@@ -26,9 +26,10 @@ pub(crate) struct BuildOptions {
     pub(crate) example: Option<String>,
     /// Build a named workspace package's binary.
     pub(crate) package: Option<String>,
-    /// iOS and macOS: resolve how the bundle is signed and print it, its
-    /// entitlements and every command signing runs; compile, stage and
-    /// sign nothing.
+    /// iOS and macOS: resolve how the bundle is signed and print it: its
+    /// entitlements, the commands for the bundle as staged, and where the
+    /// nested code they sign first is looked for; compile, stage and sign
+    /// nothing.
     pub(crate) dry_run: bool,
 }
 
