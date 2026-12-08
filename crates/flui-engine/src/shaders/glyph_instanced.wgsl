@@ -14,7 +14,7 @@
 // rotated or anisotropic CTM the quad is resampled and bilinear is what
 // keeps it from shimmering. The per-instance SDF clip is the
 // same `clipAlpha` every other instanced primitive evaluates, prepended
-// from `common/clip.wgsl`.
+// from `include/clip.wgsl`.
 
 struct VertexInput {
     @location(0) position: vec2<f32>,  // Unit quad corner [0, 1]

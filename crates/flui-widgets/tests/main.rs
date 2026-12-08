@@ -84,6 +84,8 @@ mod composition;
 mod controller_labels;
 #[path = "custom_multi_child_layout.rs"]
 mod custom_multi_child_layout;
+#[path = "decorated_sliver.rs"]
+mod decorated_sliver;
 #[expect(
     deprecated,
     reason = "ADR-0400: moves to Tester with its lay_out harness"
@@ -275,6 +277,8 @@ mod signals_legal_shapes;
 mod single_child_layout;
 #[path = "sliver_clip.rs"]
 mod sliver_clip;
+#[path = "sliver_floating_header.rs"]
+mod sliver_floating_header;
 #[path = "sliver_fractional_padding.rs"]
 mod sliver_fractional_padding;
 #[path = "sliver_layout_builder.rs"]

@@ -59,7 +59,7 @@ update и repaint `paint/rotated_box_turn_change/inline` по criterion не х�
 | G3 | `idle_frame_retained_scene`: кадр без изменений сцены, но с запрошенным кадром, ничего не публикует; `texture_frame`: кадр, в котором ждут одни обновления текстур, публикует удержанную версию с ними и без damage сцены (ADR-0304 §8) | `scene_ops = 0`, `chunks_recorded = 0`, аллокаций в `flui-layer` 0; без кадров текстур — ноль отправок; с ними — одна отправка, `builds_run = 0`, `nodes_painted = 0` |
 | G4 | `scroll_one_row_under_fixed_clip`: прокрутка на целое число пикселей | `chunks_recorded` равно числу вошедших строк, `recording_cache_hits` равно числу оставшихся |
 | G5 | `two_windows_one_context`: два offscreen-слота | 1 instance, 1 device, 1 атлас, 0 повторных сборок пайплайна |
-| G6 | `not_shown_retry`: повтор после `PresentDisposition::NotShown` | `nodes_painted = 0`, `chunks_recorded = 0` |
+| G6 | `not_shown_retry`: повтор после `PresentOutcome::NotShown` | `nodes_painted = 0`, `chunks_recorded = 0` |
 | G7 | размер команды | `size_of::<DrawOp>() <= 112` и `size_of::<RecordedOp>() <= 120` (`const`-проверки ADR-0306 §3) |
 
 `chunks_recorded`, `region_passes` и `recording_cache_hits` — счётчики движка (`RasterCounters`, design.md,

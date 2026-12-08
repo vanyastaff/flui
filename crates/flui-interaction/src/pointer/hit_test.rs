@@ -18,7 +18,7 @@ use flui_platform::input::pointer::{
 };
 
 use crate::{
-    containment::{FirstPanic, caught, try_run},
+    containment::{FirstPanic, catch, caught},
     events::{Cursor, CursorIcon, PointerEvent},
     pointer::MouseTrackerAnnotation,
     pointer::interaction_lane::{
@@ -300,7 +300,7 @@ pub struct HitTestEntry {
     pub pointer_target: Option<PointerTarget>,
     /// Opaque payload this render object attaches to anything that hits it.
     ///
-    /// The mechanism `RenderMetaData` uses to make a widget findable from a
+    /// The mechanism `RenderMetadata` uses to make a widget findable from a
     /// hit-test path without the searcher knowing anything about it — how
     /// `DragTarget` is discovered by a drag that has moved over it, since a
     /// drag cannot ask the element tree "who is under this point".
@@ -798,7 +798,7 @@ impl HitTestResult {
         let delivery = handle.invoke_pointer_route(token, event);
         // Mandatory cleanup precedes any resumed panic: the ephemeral route is
         // released whether or not a target panicked.
-        let release = try_run(|| handle.release_route(token));
+        let release = catch(|| handle.release_route(token));
         let mut first_panic = match delivery {
             Ok(panic) => panic,
             Err(error) => {

@@ -1,4 +1,4 @@
-import package::blend_helpers::{hard_light, lum, set_lum, sat, set_sat};
+import package::blend_math::{hard_light, lum, set_lum, sat, set_sat};
 
 struct ImageSourceFilter {
     matrix: mat4x4<f32>,

@@ -269,13 +269,45 @@ pub(crate) fn client_bytes_are_answered_or_refused_in_whole_lines(
     }
 }
 
-/// The id `line` asks under, read as the session reads a line: as a request of the protocol,
-/// whose reader skips a field it does not know without reading it (so bytes there that are no
-/// UTF-8 do not spoil the request), or, where the line is no request, as JSON with an `id`.
+/// The id `line` asks under: a request's, or, where the line is no request, the `id` of a JSON
+/// object, read without the protocol's own reader of a refused line so that the property can
+/// catch a refusal of that reader. A field other than the id is skipped unread, as the session's
+/// readers skip a field they do not know, so bytes there that are no UTF-8 spoil nothing. An
+/// array, a repeated `id` or one that is neither a number nor a string names no request.
 fn asked_id(line: &[u8]) -> Option<RequestId> {
     if let Ok(request) = serde_json::from_slice::<Request<Value>>(line) {
         return Some(request.id);
     }
-    let value = serde_json::from_slice::<Value>(line).ok()?;
-    serde_json::from_value::<RequestId>(value.get("id")?.clone()).ok()
+    serde_json::from_slice::<ObjectId>(line).ok()?.0
+}
+
+/// The `id` of a JSON object.
+struct ObjectId(Option<RequestId>);
+
+impl<'de> serde::Deserialize<'de> for ObjectId {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_map(ObjectId(None))
+    }
+}
+
+impl<'de> serde::de::Visitor<'de> for ObjectId {
+    type Value = ObjectId;
+
+    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("a JSON object")
+    }
+
+    fn visit_map<A: serde::de::MapAccess<'de>>(mut self, mut map: A) -> Result<Self, A::Error> {
+        while let Some(key) = map.next_key::<std::borrow::Cow<'de, str>>()? {
+            if key == "id" {
+                if self.0.is_some() {
+                    return Err(serde::de::Error::duplicate_field("id"));
+                }
+                self.0 = Some(map.next_value()?);
+            } else {
+                map.next_value::<serde::de::IgnoredAny>()?;
+            }
+        }
+        Ok(self)
+    }
 }

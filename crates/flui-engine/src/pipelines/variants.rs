@@ -141,8 +141,8 @@ pub(crate) fn blend_state_for(mode: BlendMode) -> wgpu::BlendState {
         BlendMode::DstIn => same(BlendFactor::Zero, BlendFactor::SrcAlpha),
         BlendMode::SrcOut => same(BlendFactor::OneMinusDstAlpha, BlendFactor::Zero),
         BlendMode::DstOut => same(BlendFactor::Zero, BlendFactor::OneMinusSrcAlpha),
-        BlendMode::SrcATop => same(BlendFactor::DstAlpha, BlendFactor::OneMinusSrcAlpha),
-        BlendMode::DstATop => same(BlendFactor::OneMinusDstAlpha, BlendFactor::SrcAlpha),
+        BlendMode::SrcAtop => same(BlendFactor::DstAlpha, BlendFactor::OneMinusSrcAlpha),
+        BlendMode::DstAtop => same(BlendFactor::OneMinusDstAlpha, BlendFactor::SrcAlpha),
         BlendMode::Xor => same(BlendFactor::OneMinusDstAlpha, BlendFactor::OneMinusSrcAlpha),
         // Plus / Lighter: additive.
         BlendMode::Plus => same(BlendFactor::One, BlendFactor::One),
@@ -212,7 +212,7 @@ pub(crate) fn blend_state_for(mode: BlendMode) -> wgpu::BlendState {
 /// | `k`   | destination factor | class       | modes                                     |
 /// |-------|--------------------|-------------|-------------------------------------------|
 /// | `0.0` | `Zero`             | `Replacing` | `Clear`, `Src`, `SrcIn`, `SrcOut`, `Modulate` |
-/// | `1.0` | `SrcAlpha`         | `Masking`   | `DstIn`, `DstATop`                        |
+/// | `1.0` | `SrcAlpha`         | `Masking`   | `DstIn`, `DstAtop`                        |
 ///
 /// Note `DstOut` is in neither list: it is the erase-by-alpha mode one would
 /// expect to break alongside `Clear`, and its `(Zero, OneMinusSrcAlpha)` pair
@@ -290,7 +290,7 @@ pub(crate) fn coverage_blend_state_for(mode: BlendMode) -> wgpu::BlendState {
 /// | Dst       | 0 + 1·dst = dst                   | ✓         |
 /// | DstOver   | 0 + 1·dst = dst                   | ✓         |
 /// | DstOut    | 0 + (1-0)·dst = dst               | ✓         |
-/// | SrcATop   | 0 + (1-0)·dst = dst               | ✓         |
+/// | SrcAtop   | 0 + (1-0)·dst = dst               | ✓         |
 /// | Xor       | 0 + (1-0)·dst = dst               | ✓         |
 /// | Plus      | 0 + 1·dst = dst                   | ✓         |
 /// | Clear     | 0 + 0·dst = 0                     | ✗ (kills dst) |
@@ -298,10 +298,10 @@ pub(crate) fn coverage_blend_state_for(mode: BlendMode) -> wgpu::BlendState {
 /// | SrcIn     | dst_a·0 + 0·dst = 0               | ✗         |
 /// | DstIn     | 0 + src_a(=0)·dst = 0             | ✗         |
 /// | SrcOut    | (1-dst_a)·0 + 0·dst = 0           | ✗         |
-/// | DstATop   | (1-dst_a)·0 + src_a(=0)·dst = 0   | ✗         |
+/// | DstAtop   | (1-dst_a)·0 + src_a(=0)·dst = 0   | ✗         |
 /// | Modulate  | dst·0 + 0·dst = 0                 | ✗         |
 ///
-/// (The `DstIn` and `DstATop` rows vanish only *because* `src_a = 0` here:
+/// (The `DstIn` and `DstAtop` rows vanish only *because* `src_a = 0` here:
 /// their destination factor is `SrcAlpha`, not the constant `Zero`.) The
 /// tile-safe rows are the `Absorbing` and `Saturating` classes of
 /// [`BlendMode::coverage_class`]; the rest are `Replacing` and `Masking`.
@@ -323,7 +323,7 @@ pub(crate) fn coverage_blend_state_for(mode: BlendMode) -> wgpu::BlendState {
 /// The `Replacing` and `Masking` modes are neither tile-safe nor advanced:
 /// they destroy the destination where the SSAA tile is transparent.
 ///
-///   Clear, Src, SrcIn, DstIn, SrcOut, DstATop, Modulate
+///   Clear, Src, SrcIn, DstIn, SrcOut, DstAtop, Modulate
 ///
 /// These modes KEEP the existing tessellated (aliased) render path for fills.
 /// This is an explicit, justified exception: routing them through the SSAA tile
@@ -874,10 +874,10 @@ mod blend_logic {
     /// name it cannot find with `PipelineConstantError::NotFound` and pipeline
     /// creation fails. What no error catches is the other direction — a
     /// pipeline that needs the constant passing none, leaving the shader on its
-    /// `0.0` default and every `DstIn`/`DstATop` fringe subtly wrong.
+    /// `0.0` default and every `DstIn`/`DstAtop` fringe subtly wrong.
     ///
     /// One declaration serves every assembly — they all end in the same
-    /// `common/fragment_second_source.wgsl` — so checking the shape's checks
+    /// `include/fragment_second_source.wgsl`, so checking the shape's checks
     /// the gradients' too.
     #[test]
     fn override_constant_names_match_their_shaders() {

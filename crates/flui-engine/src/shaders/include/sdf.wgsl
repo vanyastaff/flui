@@ -1,0 +1,78 @@
+// Shared analytic 2D signed-distance fields, outward normals, and L2 screen-space AA.
+//
+// Prepended to both `include/clip.wgsl` and `include/clip_unclipped.wgsl` in `shaders.rs`
+// so every shape, clip, and shadow pipeline evaluates one canonical definition.
+
+const CLIP_KIND_MASK: u32 = 3u;
+const CLIP_HARD_BIT: u32 = 4u;
+
+const RECT_FLAG_ALIASED: u32 = 1u;
+const RECT_FLAG_SUPERELLIPSE: u32 = 2u;
+
+fn sdRoundedBox(p: vec2<f32>, b: vec2<f32>, r: vec4<f32>) -> f32 {
+    let r2 = select(vec2<f32>(r.x, r.w), vec2<f32>(r.y, r.z), p.x > 0.0);
+    let r3 = select(r2.x, r2.y, p.y > 0.0);
+    let q = abs(p) - b + vec2<f32>(r3);
+    return min(max(q.x, q.y), 0.0) + length(max(q, vec2<f32>(0.0))) - r3;
+}
+
+/// Rounded superellipse SDF (`n = 4` squircle) with per-corner radii.
+///
+/// Paired with `flui_painting::paint::Path::from_rsuperellipse` and pinned across
+/// the boundary by `rsuperellipse_readback` and `clip_layer_readback`. Factoring
+/// `m = max(outer.x, outer.y)` before raising to the fourth power prevents `f32`
+/// overflow when `r3` is tiny (`<= 1e-10`) on straight edges.
+fn sdRoundedSuperellipse(p: vec2<f32>, b: vec2<f32>, r: vec4<f32>) -> f32 {
+    let r2 = select(vec2<f32>(r.x, r.w), vec2<f32>(r.y, r.z), p.x > 0.0);
+    let r3 = select(r2.x, r2.y, p.y > 0.0);
+    let q = abs(p) - b + vec2<f32>(r3);
+
+    var distance = min(max(q.x, q.y), 0.0) + length(max(q, vec2<f32>(0.0)));
+    if (q.x < 0.0 && q.y < 0.0) {
+        distance = max(q.x, q.y) - r3;
+    } else if (r3 > 0.0) {
+        let outer = max(q, vec2<f32>(0.0));
+        let m = max(outer.x, outer.y);
+        if (m > 0.0) {
+            let u = outer / m;
+            let u2 = u * u;
+            let norm4 = sqrt(sqrt(u2.x * u2.x + u2.y * u2.y));
+            let u3 = u * u2;
+            let grad_len = max(length(u3) / max(norm4 * norm4 * norm4, 1e-20), 1e-6);
+            distance = (m * norm4 - r3) / grad_len;
+        } else {
+            distance = -r3;
+        }
+    }
+    return distance;
+}
+
+fn sdRoundedBoxNormal(p: vec2<f32>, b: vec2<f32>, r: vec4<f32>) -> vec2<f32> {
+    let r2 = select(vec2<f32>(r.x, r.w), vec2<f32>(r.y, r.z), p.x > 0.0);
+    let r3 = select(r2.x, r2.y, p.y > 0.0);
+    let q = abs(p) - b + vec2<f32>(r3);
+    let outer = max(q, vec2<f32>(0.0));
+    let side = select(vec2<f32>(0.0, 1.0), vec2<f32>(1.0, 0.0), q.x > q.y);
+    let unsigned = select(side, outer / max(length(outer), 1e-20), max(q.x, q.y) > 0.0);
+    return unsigned * select(vec2<f32>(-1.0), vec2<f32>(1.0), p >= vec2<f32>(0.0));
+}
+
+fn sdRoundedSuperellipseNormal(p: vec2<f32>, b: vec2<f32>, r: vec4<f32>) -> vec2<f32> {
+    let r2 = select(vec2<f32>(r.x, r.w), vec2<f32>(r.y, r.z), p.x > 0.0);
+    let r3 = select(r2.x, r2.y, p.y > 0.0);
+    let q = abs(p) - b + vec2<f32>(r3);
+    let outer = max(q, vec2<f32>(0.0));
+    let u = outer / max(max(outer.x, outer.y), 1e-20);
+    let u3 = u * u * u;
+    let grad = select(outer, u3, r3 > 0.0);
+    let corner = grad / max(length(grad), 1e-20);
+    let side = select(vec2<f32>(0.0, 1.0), vec2<f32>(1.0, 0.0), q.x > q.y);
+    let unsigned = select(side, corner, max(q.x, q.y) > 0.0);
+    return unsigned * select(vec2<f32>(-1.0), vec2<f32>(1.0), p >= vec2<f32>(0.0));
+}
+
+fn sdfToAlpha(dist: f32, p: vec2<f32>, normal: vec2<f32>) -> f32 {
+    let slope = vec2<f32>(dot(normal, dpdx(p)), dot(normal, dpdy(p)));
+    let edge_width = max(length(slope) * 0.5, 1e-6);
+    return 1.0 - smoothstep(-edge_width, edge_width, dist);
+}

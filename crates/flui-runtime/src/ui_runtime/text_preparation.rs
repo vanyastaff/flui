@@ -8,7 +8,8 @@ use flui_foundation::IdMint;
 use flui_foundation::geometry::DevicePixelRatio;
 use flui_foundation::{PresentationId, TextSizeRequest};
 use flui_painting::{
-    RetiredTextSizingCohort, TextPreparationPending, TextSizing, TextSizingCohort, TextSizingSource,
+    RetiredTextSizingCohort, TextPreparationPendingError, TextSizing, TextSizingCohort,
+    TextSizingSource,
 };
 use flui_rendering::{LayoutPremise, constraints::BoxConstraints, pipeline::PipelineOwner};
 use flui_view::__runtime::BuildPremise;
@@ -106,7 +107,7 @@ pub(crate) struct SavedTextSegment {
     cohort: TextSizingCohort,
     layout: LayoutPremise,
     build: BuildPremise,
-    frontier: Option<TextPreparationPending>,
+    frontier: Option<TextPreparationPendingError>,
     wait: Wait,
     serviced: bool,
     service_attempts: u8,
@@ -380,7 +381,10 @@ pub(crate) fn admit(
     true
 }
 
-pub(crate) fn pending(presentation: &PresentationState, frontier: TextPreparationPending) -> bool {
+pub(crate) fn pending(
+    presentation: &PresentationState,
+    frontier: TextPreparationPendingError,
+) -> bool {
     let registered =
         presentation.text_preparation.borrow().installed.as_ref() == Some(&frontier.policy_source);
     let layout = presentation.pipeline().with(PipelineOwner::layout_premise);

@@ -65,12 +65,12 @@ pub enum BlendMode {
     /// Composite the source over the destination, but only where they overlap.
     ///
     /// This corresponds to the "src-atop" Porter-Duff operator.
-    SrcATop,
+    SrcAtop,
 
     /// Composite the destination over the source, but only where they overlap.
     ///
     /// This corresponds to the "dst-atop" Porter-Duff operator.
-    DstATop,
+    DstAtop,
 
     /// Apply a bitwise XOR operator when compositing the source and
     /// destination.
@@ -187,7 +187,7 @@ pub enum BlendMode {
 pub enum CoverageClass {
     /// The destination factor is `One` or `1 - srcAlpha`: a transparent
     /// source keeps the destination, and folding coverage is exact.
-    /// `Dst`, `SrcOver`, `DstOver`, `DstOut`, `SrcATop`, `Xor`.
+    /// `Dst`, `SrcOver`, `DstOver`, `DstOut`, `SrcAtop`, `Xor`.
     Absorbing,
     /// `Plus`: a transparent source keeps the destination, but the sum
     /// saturates, so coverage folded in before the clamp differs from
@@ -198,7 +198,7 @@ pub enum CoverageClass {
     /// `Clear`, `Src`, `SrcIn`, `SrcOut`, `Modulate`.
     Replacing,
     /// The destination factor is `srcAlpha`: a transparent source clears the
-    /// destination, and folding coverage is wrong. `DstIn`, `DstATop`.
+    /// destination, and folding coverage is wrong. `DstIn`, `DstAtop`.
     Masking,
     /// The fifteen separable and non-separable modes, `Screen` through
     /// `Luminosity`: composited source-over with a blend function of the
@@ -218,7 +218,7 @@ impl BlendMode {
             | BlendMode::SrcOver
             | BlendMode::DstOver
             | BlendMode::DstOut
-            | BlendMode::SrcATop
+            | BlendMode::SrcAtop
             | BlendMode::Xor => CoverageClass::Absorbing,
             BlendMode::Plus => CoverageClass::Saturating,
             BlendMode::Clear
@@ -226,7 +226,7 @@ impl BlendMode {
             | BlendMode::SrcIn
             | BlendMode::SrcOut
             | BlendMode::Modulate => CoverageClass::Replacing,
-            BlendMode::DstIn | BlendMode::DstATop => CoverageClass::Masking,
+            BlendMode::DstIn | BlendMode::DstAtop => CoverageClass::Masking,
             BlendMode::Screen
             | BlendMode::Overlay
             | BlendMode::Darken
@@ -264,7 +264,7 @@ impl BlendMode {
     /// as it was.
     ///
     /// The `Replacing` and `Masking` classes (`Clear`, `Src`, `SrcIn`,
-    /// `SrcOut`, `Modulate`, `DstIn`, `DstATop`) change pixels the source
+    /// `SrcOut`, `Modulate`, `DstIn`, `DstAtop`) change pixels the source
     /// never covers; every other mode, the advanced ones included, reduces to
     /// the destination there. A layer composited with a mode for which this is
     /// `false` changes every pixel of its composite area, not only the ones its

@@ -104,8 +104,8 @@ pub(crate) fn mode_to_u32(mode: BlendMode) -> u32 {
         BlendMode::DstIn => 21,
         BlendMode::SrcOut => 22,
         BlendMode::DstOut => 23,
-        BlendMode::SrcATop => 24,
-        BlendMode::DstATop => 25,
+        BlendMode::SrcAtop => 24,
+        BlendMode::DstAtop => 25,
         BlendMode::Xor => 26,
         BlendMode::Plus => 27,
         BlendMode::Modulate => 28,
@@ -167,7 +167,7 @@ impl AdvancedBlendPipeline {
             immediate_size: 0,
         });
 
-        // `build.rs` resolved the shader's `blend_helpers` import with WESL, so
+        // `build.rs` resolved the shader's `blend_math` import with WESL, so
         // this is plain WGSL; a broken import fails the build, not this call.
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Advanced Blend Shader"),

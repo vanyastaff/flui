@@ -250,6 +250,10 @@ fn scalar_range(
 
 /// The span an edit replaces: AppKit's `replacementRange:` when it gives
 /// one, else the composition, else the selection.
+///
+/// AppKit counts UTF-16 units and may name half of a surrogate pair, which
+/// the store refuses: the named range is widened to the whole scalars it
+/// touches, so the edit takes the pair instead of being dropped.
 fn edit_target(session: &dyn TextStoreRead, replacement: Option<Utf16Range>) -> Utf16Range {
     let len = session.document_len();
     replacement.map_or_else(
@@ -259,8 +263,38 @@ fn edit_target(session: &dyn TextStoreRead, replacement: Option<Utf16Range>) -> 
                 |composition| composition.range,
             )
         },
-        |range| clamped(range, len),
+        |range| whole_scalars(session, clamped(range, len)),
     )
+}
+
+/// `range` with each end that splits a surrogate pair moved outward to the
+/// pair's edge; a collapsed range inside a pair moves before it, so an
+/// insertion never replaces the pair. A protected field answers too: the
+/// store checks offsets before it refuses the text.
+fn whole_scalars(session: &dyn TextStoreRead, range: Utf16Range) -> Utf16Range {
+    use flui_platform::text::store::utf16::OffsetError;
+
+    let splits = |at: Utf16Offset| {
+        matches!(
+            session.text(Utf16Range::collapsed(at)),
+            Err(TextStoreError::Offset(OffsetError::SplitsSurrogatePair(_)))
+        )
+    };
+    let (start, end) = (range.start(), range.end());
+    if range.is_empty() && splits(start) {
+        return Utf16Range::collapsed(Utf16Offset::new(start.get() - 1));
+    }
+    let start = if splits(start) {
+        Utf16Offset::new(start.get() - 1)
+    } else {
+        start
+    };
+    let end = if splits(end) {
+        Utf16Offset::new(end.get() + 1)
+    } else {
+        end
+    };
+    Utf16Range::try_new(start, end).expect("BUG: widening both ends keeps them ordered")
 }
 
 /// The span a query is about when AppKit names none: the composition, else

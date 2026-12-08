@@ -77,9 +77,12 @@ impl DevAgentHook for Windows {
 }
 
 /// The answer the next frame's drain gives.
-#[expect(
-    clippy::result_large_err,
-    reason = "the error object is the answer under test"
+#[cfg_attr(
+    target_pointer_width = "64",
+    expect(
+        clippy::result_large_err,
+        reason = "the error object is the answer under test"
+    )
 )]
 fn answer<T>(host: &mut HeadlessHost, mut answer: AgentAnswer<T>) -> Result<T, ErrorObject> {
     let _ = host.pump(Duration::ZERO);
@@ -88,9 +91,12 @@ fn answer<T>(host: &mut HeadlessHost, mut answer: AgentAnswer<T>) -> Result<T, E
         .expect("the drain answers every call it serves")
 }
 
-#[expect(
-    clippy::result_large_err,
-    reason = "the error object is the answer under test"
+#[cfg_attr(
+    target_pointer_width = "64",
+    expect(
+        clippy::result_large_err,
+        reason = "the error object is the answer under test"
+    )
 )]
 fn act(
     host: &mut HeadlessHost,

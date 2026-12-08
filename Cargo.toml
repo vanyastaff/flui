@@ -702,7 +702,7 @@ unnecessary_unwrap = "warn"
 # pedantic `match_same_arms` objects, so put
 # `#[expect(clippy::match_same_arms, reason = "...")]` on the `_` arm. An enum
 # its consumer turns into a decision can be closed instead (as
-# `PresentDisposition` and the raster seam's outcome enums are, for ADR-0068
+# `PresentOutcome` and the raster seam's outcome enums are, for ADR-0068
 # §2's reason), so its match needs no `_`. A foreign enum's site takes
 # `#[expect(..., reason = "...")]`.
 # A public enum is `#[non_exhaustive]` unless its closure is a decision, which
@@ -1026,6 +1026,13 @@ required-features = ["material", "serde"]
 [[example]]
 name = "acceptance_app"
 path = "examples/acceptance_app.rs"
+required-features = ["material", "serde"]
+
+# The dashboard page with the geometry of the gui-bench harness, and its command line
+# (`--scenario app|list --rows N`), for the harness's runs under fakeland.
+[[example]]
+name = "gui_bench"
+path = "examples/gui_bench.rs"
 required-features = ["material", "serde"]
 
 # The same application with the fault its argument names (ADR-0258 §4), for

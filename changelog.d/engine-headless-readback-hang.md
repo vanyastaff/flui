@@ -1,6 +1,6 @@
 ### Added
 
-- `EngineError::ReadbackTimedOut`: `HeadlessRenderer::render_layer_tree` waits at most 60 s for its pixel readback and reports a stalled GPU as this (fatal) error instead of blocking forever.
+- `flui_engine::Error::ReadbackTimedOut`: `HeadlessRenderer::render_layer_tree` waits at most 60 s for its pixel readback and reports a stalled GPU as this (fatal) error instead of blocking forever.
 
 ### Fixed
 

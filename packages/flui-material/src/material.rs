@@ -3,7 +3,7 @@
 //! # Wraps the existing render object — no new paint code
 //!
 //! `Material` is a thin configuration object over
-//! [`flui_sdk::rendering::objects::RenderPhysicalShape`] (`RenderPhysicalModelBase<PathClip>`,
+//! [`flui_sdk::rendering::objects::RenderPhysicalShape`] (`RenderPhysicalClip<PathClip>`,
 //! `crates/flui-objects/src/proxy/physical_model.rs`) — the render object
 //! that already implements clip + `Canvas::draw_shadow` + fill. This mirrors
 //! Flutter directly: `Material.build` constructs a `PhysicalModel` or

@@ -32,13 +32,13 @@ use super::RenderSliverPadding;
 /// A padding fraction must be finite and nonnegative.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[error("a sliver padding fraction must be finite and nonnegative")]
-pub struct InvalidSliverPaddingFraction;
+pub struct SliverPaddingFractionError;
 
-fn validate_fraction(fraction: f64) -> Result<f64, InvalidSliverPaddingFraction> {
+fn validate_fraction(fraction: f64) -> Result<f64, SliverPaddingFractionError> {
     if fraction.is_finite() && fraction >= 0.0 {
         Ok(fraction)
     } else {
-        Err(InvalidSliverPaddingFraction)
+        Err(SliverPaddingFractionError)
     }
 }
 
@@ -60,7 +60,7 @@ impl RenderSliverFractionalPadding {
     /// # Errors
     ///
     /// A fraction that is negative or not finite.
-    pub fn try_new(fraction: f64) -> Result<Self, InvalidSliverPaddingFraction> {
+    pub fn try_new(fraction: f64) -> Result<Self, SliverPaddingFractionError> {
         Ok(Self {
             fraction: validate_fraction(fraction)?,
         })
@@ -81,7 +81,7 @@ impl RenderSliverFractionalPadding {
     pub fn set_fraction(
         &mut self,
         fraction: f64,
-    ) -> Result<RenderUpdateImpact, InvalidSliverPaddingFraction> {
+    ) -> Result<RenderUpdateImpact, SliverPaddingFractionError> {
         let fraction = validate_fraction(fraction)?;
         if self.fraction == fraction {
             return Ok(RenderUpdateImpact::NONE);

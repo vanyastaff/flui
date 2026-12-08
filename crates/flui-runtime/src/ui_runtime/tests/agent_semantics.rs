@@ -102,9 +102,12 @@ pub(super) fn frame(ui_runtime: &UiRuntime, sink: &mut ScriptedSink) {
 /// the UI runtime first: the drain enters it itself, so an act still reaches a
 /// handler that lives in the UI runtime's interaction lane. Takes the answer the
 /// drain produced.
-#[expect(
-    clippy::result_large_err,
-    reason = "the protocol's error object is the answer under test"
+#[cfg_attr(
+    target_pointer_width = "64",
+    expect(
+        clippy::result_large_err,
+        reason = "the protocol's error object is the answer under test"
+    )
 )]
 pub(super) fn answer<T>(
     ui_runtime: &UiRuntime,

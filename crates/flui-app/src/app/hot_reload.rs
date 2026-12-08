@@ -31,7 +31,7 @@
 //! continues, and the UI runtime is untouched.
 
 #[cfg(not(target_arch = "wasm32"))]
-use std::panic::{AssertUnwindSafe, catch_unwind};
+use flui_foundation::panic::catch;
 use std::{fmt, sync::Arc};
 
 #[cfg(all(not(target_os = "android"), not(target_arch = "wasm32")))]
@@ -207,15 +207,10 @@ impl DevReload {
         let Some(mut hook) = self.0.lock().hook.take() else {
             return Lent::Absent;
         };
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "ADR-0287: a dev hook's panic disables it; the lent slot is never lost"
-        )]
-        match catch_unwind(AssertUnwindSafe(|| call(hook.as_mut()))) {
+        match catch(|| call(hook.as_mut())) {
             Ok(value) => {
                 let owed = std::mem::take(&mut self.0.lock().detach_owed);
-                if owed && let Err(payload) = catch_unwind(AssertUnwindSafe(|| hook.detach())) {
-                    flui_foundation::panic::discard_payload(payload);
+                if owed && catch(|| hook.detach()).is_err() {
                     disable("detach", hook);
                     return Lent::Returned(value);
                 }
@@ -223,7 +218,7 @@ impl DevReload {
                 Lent::Returned(value)
             }
             Err(payload) => {
-                flui_foundation::panic::discard_payload(payload);
+                drop(payload);
                 disable(what, hook);
                 Lent::Panicked
             }
@@ -295,13 +290,7 @@ fn disable(what: &'static str, hook: Box<dyn DevReloadHook>) {
 /// but is not compiled for Android.)
 #[cfg(not(target_arch = "wasm32"))]
 fn contain(body: impl FnOnce()) {
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "ADR-0287: a hook-reload body's panic is discarded so the caller proceeds"
-    )]
-    if let Err(payload) = catch_unwind(AssertUnwindSafe(body)) {
-        flui_foundation::panic::discard_payload(payload);
-    }
+    drop(catch(body));
 }
 
 /// The desktop and iOS driver: the configuration's hook, if any; `Default`
@@ -842,10 +831,10 @@ impl ScenePlugin {
                 } else {
                     flui_engine::executor::FontReset::Keep
                 };
-                raster.render_lent(scene, font_reset)
+                raster.render_immediate(scene, font_reset)
             };
             // SAFETY: `render` lends the scene to the raster executor's
-            // `render_lent`, which traverses it synchronously and keeps no
+            // `render_immediate`, which traverses it synchronously and keeps no
             // reference past the call. It ignores AnnotatedRegion payloads;
             // cached images are concrete Arc<Vec<u8>> data, and first font
             // admission copies source bytes into the host registry's

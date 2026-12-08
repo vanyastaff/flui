@@ -26,7 +26,7 @@ const _: () = assert!(size_of::<Option<FontWeight>>() == size_of::<u16>());
 /// A font weight outside the CSS range of 1 to 1000.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[error("font weight {0} is outside 1..=1000")]
-pub struct InvalidFontWeight(pub u16);
+pub struct FontWeightError(pub u16);
 
 impl FontWeight {
     /// Thin (100).
@@ -64,12 +64,12 @@ impl FontWeight {
     ///
     /// # Errors
     ///
-    /// [`InvalidFontWeight`] when `value` is 0 or above 1000.
-    pub const fn try_new(value: u16) -> Result<Self, InvalidFontWeight> {
+    /// [`FontWeightError`] when `value` is 0 or above 1000.
+    pub const fn try_new(value: u16) -> Result<Self, FontWeightError> {
         if value >= Self::MIN.value() && value <= Self::MAX.value() {
             Ok(Self::in_range(value))
         } else {
-            Err(InvalidFontWeight(value))
+            Err(FontWeightError(value))
         }
     }
 
@@ -112,7 +112,7 @@ impl Default for FontWeight {
 }
 
 impl TryFrom<u16> for FontWeight {
-    type Error = InvalidFontWeight;
+    type Error = FontWeightError;
 
     fn try_from(value: u16) -> Result<Self, Self::Error> {
         Self::try_new(value)

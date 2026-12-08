@@ -40,7 +40,7 @@ const EVICTION_THRESHOLD: u64 = 120;
     not(feature = "testing"),
     expect(
         unreachable_pub,
-        reason = "the crate root re-exports it only under `testing`, for the benches"
+        reason = "`flui_engine::testing` re-exports it only under `testing`, for the benches"
     )
 )]
 pub struct PathCache<S = RandomState> {
@@ -74,7 +74,7 @@ impl<S> std::fmt::Debug for PathCache<S> {
     not(feature = "testing"),
     expect(
         unreachable_pub,
-        reason = "the crate root re-exports it only under `testing`, for the benches"
+        reason = "`flui_engine::testing` re-exports it only under `testing`, for the benches"
     )
 )]
 pub struct TessellationKey<'a> {
@@ -134,7 +134,7 @@ impl PathCache {
         not(feature = "testing"),
         expect(
             unreachable_pub,
-            reason = "the crate root re-exports it only under `testing`, for the benches"
+            reason = "`flui_engine::testing` re-exports it only under `testing`, for the benches"
         )
     )]
     pub fn new(max_entries: usize) -> Self {
@@ -149,7 +149,7 @@ impl<S: BuildHasher> PathCache<S> {
         not(feature = "testing"),
         expect(
             unreachable_pub,
-            reason = "the crate root re-exports it only under `testing`, for the benches"
+            reason = "`flui_engine::testing` re-exports it only under `testing`, for the benches"
         )
     )]
     pub fn with_hasher(max_entries: usize, hasher: S) -> Self {
@@ -174,7 +174,7 @@ impl<S: BuildHasher> PathCache<S> {
         not(feature = "testing"),
         expect(
             unreachable_pub,
-            reason = "the crate root re-exports it only under `testing`, for the benches"
+            reason = "`flui_engine::testing` re-exports it only under `testing`, for the benches"
         )
     )]
     pub fn key<'a>(&self, path: &'a Path, paint: &Paint, max_scale: f32) -> TessellationKey<'a> {
@@ -211,7 +211,7 @@ impl<S: BuildHasher> PathCache<S> {
         not(feature = "testing"),
         expect(
             unreachable_pub,
-            reason = "the crate root re-exports it only under `testing`, for the benches"
+            reason = "`flui_engine::testing` re-exports it only under `testing`, for the benches"
         )
     )]
     pub fn get(&mut self, key: &TessellationKey<'_>) -> Option<(&[[f32; 2]], &[u32])> {
@@ -230,7 +230,7 @@ impl<S: BuildHasher> PathCache<S> {
         not(feature = "testing"),
         expect(
             unreachable_pub,
-            reason = "the crate root re-exports it only under `testing`, for the benches"
+            reason = "`flui_engine::testing` re-exports it only under `testing`, for the benches"
         )
     )]
     pub fn insert(
@@ -279,7 +279,7 @@ impl<S: BuildHasher> PathCache<S> {
         not(feature = "testing"),
         expect(
             unreachable_pub,
-            reason = "the crate root re-exports it only under `testing`, for the benches"
+            reason = "`flui_engine::testing` re-exports it only under `testing`, for the benches"
         )
     )]
     pub fn advance_frame(&mut self) {

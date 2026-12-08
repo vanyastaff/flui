@@ -68,9 +68,9 @@ The following are deleted, together with their operator impls and compile-fail s
 - the `Length`/`DefiniteLength`/`AbsoluteLength` family, `ScaleFactor`, `Radians`;
 - `px()` and `device_px()`.
 
-The `Unit`, `NumericUnit` and `FloatUnit` traits stay: they are the bound on a geometry type's
-scalar (`crates/flui-foundation/src/geometry/traits.rs:22`, `:39`, `:51`), and §5 makes `Unit`
-the sealed set of spaces.
+The `CoordinateSpace`, `NumericUnit` and `FloatUnit` traits stay: they are the bound on a
+geometry type's scalar (`crates/flui-foundation/src/geometry/traits.rs:137`, `:156`, `:168`), and
+§5 makes `CoordinateSpace` the sealed set of spaces.
 
 A logical length is a plain number: `10.0` is ten logical pixels, as in Flutter, SwiftUI, egui
 and Xilem. A newtype survives only where it enforces an invariant beyond "is a length", and its

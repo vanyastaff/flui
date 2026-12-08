@@ -95,10 +95,10 @@ impl PipelineOwner {
                 self.layout_batch(&dirty_nodes, &mut next, paint_queued)
             }));
 
-            // exit_phase clears debug_doing_layout AND drains
+            // exit_phase clears is_laying_out AND drains
             // mid_layout_marks back into `dirty` so the outer while
             // condition picks up marks routed to the side queue
-            // during this iteration's `debug_doing_layout = true`
+            // during this iteration's `is_laying_out = true`
             // window.
             let _ = self.scheduler.exit_phase(PhaseKind::Layout);
             match pass {
@@ -506,15 +506,14 @@ impl PipelineOwner {
     ///   the failure tips the child over its layout-poison budget, in
     ///   which case the failed child (and its direct layout parent) have
     ///   the flag cleared by the poison bookkeeping below and the child
-    ///   is skipped in later walks.  The `LayoutChildCallback`
-    ///   signature is `Fn(_) -> Size`, not `Fn(_) -> Result<Size, _>`,
-    ///   so callback failures can't propagate as typed `Err` through
-    ///   the parent's `perform_layout` body; instead they reach this
-    ///   method through the arena's failure sink as
-    ///   `(parent, failed, kind)` triples, which is what the poison
-    ///   counters consume.  Surfacing the typed error
-    ///   to the outer caller requires widening `LayoutChildCallback`
-    ///   to `Result`; deferred to Core.1.
+    ///   is skipped in later walks.  The child layout callback returns
+    ///   a `RenderResult`, but the walk's `settle` answers a descendant
+    ///   failure with an `Ok` stand-in (`Size::ZERO`) and records it in
+    ///   the arena's failure sink as a `(parent, failed, kind)` triple,
+    ///   which is what the poison counters consume.  A recoverable error
+    ///   (`RenderError::is_recoverable_layout_error`: busy or pending
+    ///   text, a text layout error, a changed viewport offset) reaches
+    ///   the parent's `perform_layout` as `Err`.
     /// - **Stale tree state** (id not in tree → `NodeNotFound`; id is
     ///   present but wrong protocol → `ProtocolMismatch`).
     ///

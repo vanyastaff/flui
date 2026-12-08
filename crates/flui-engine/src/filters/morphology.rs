@@ -17,7 +17,7 @@
 //! ## Premultiplied-direct invariant
 //!
 //! max/min operates directly on premultiplied RGBA — NO unpremultiply step.
-//! The CPU oracle in `morphology_filter_tests.rs` follows the same contract.
+//! The CPU oracle in `src/tests/morphology_filter.rs` follows the same contract.
 //!
 //! ## Decal semantics
 //!

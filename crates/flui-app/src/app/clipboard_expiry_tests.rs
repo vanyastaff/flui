@@ -2,6 +2,7 @@
 //! system's answers (which entry it still holds, a clear it could not do) are
 //! the test's inputs, and a manual clock stands in for the loop's.
 
+use flui_foundation::panic::catch;
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::rc::Rc;
@@ -332,13 +333,9 @@ fn a_panicking_clear_costs_no_other_clear() {
     let second = run.write(expiring(30)).expect("an expiring write");
     run.host.panics_at.set(Some(first));
     run.clock.advance(secs(30));
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "ADR-0287: the test catches the host's panic to assert what was asked"
-    )]
-    let turn = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let turn = catch(|| {
         run.expiries.serve();
-    }));
+    });
     assert!(turn.is_err(), "the host's panic reaches the turn");
     run.owner.turn();
     assert_eq!(

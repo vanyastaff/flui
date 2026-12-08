@@ -755,7 +755,7 @@ cannot strand a sibling — and what an index-based one owes back in return for
 not scanning.
 
 **Owned future failure boundary:** both lazy and eager polling borrow the
-future into `catch_unwind`, keeping its ownership outside the closure. On
+future into `FirstPanic::contain`, keeping its ownership outside the closure. On
 poll failure the future is destroyed under containment, its waker is
 cancelled, and the original payload resumes. `PumpGuard` removes the
 empty slot and restores unreached siblings. A token dropped during an existing

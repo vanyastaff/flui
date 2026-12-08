@@ -1,22 +1,17 @@
 //! [`SliverPersistentHeader`] — a sliver whose child is rebuilt as the header
 //! collapses, pinnable and floatable.
 
-use std::cell::Cell;
 use std::rc::Rc;
 
 use flui_animation::{AnimationController, DrivenController};
-use flui_foundation::Subscription;
-use flui_objects::{SnapAction, SnapCommand};
-use flui_rendering::view::{ScrollDirection, ScrollPosition};
-use flui_view::BuildContextExt as _;
 use flui_view::element::{
     FloatingPersistentHeaderView, FloatingPinnedPersistentHeaderView, PinnedPersistentHeaderView,
     ScrollingPersistentHeaderView, SharedHeaderDelegate, SliverPersistentHeaderDelegate,
 };
 use flui_view::prelude::{StatefulView, StatelessView, ViewState};
-use flui_view::{BuildContext, IntoView, LifecycleContext, RebuildHandle, ViewExt};
+use flui_view::{BuildContext, IntoView, LifecycleContext, ViewExt};
 
-use crate::scroll::scroll_position_scope::ScrollPositionScope;
+use super::snap_trigger::SnapTrigger;
 use flui_view::environment::VsyncScope;
 
 /// A sliver that keeps a header of delegate-controlled extent at the leading
@@ -119,26 +114,10 @@ impl StatelessView for SliverPersistentHeader {
 // ---------------------------------------------------------------------------
 
 /// Hosts a floating header's snap machinery: the animation controller (built
-/// here, where the ambient [`VsyncScope`] lives) and the scroll-activity
-/// trigger.
-///
-/// # How a snap fires
-///
-/// The enclosing [`Scrollable`](super::Scrollable) publishes its shared
-/// [`ScrollPosition`] via [`ScrollPositionScope`], and marks scroll activity
-/// on it at every gesture edge. This host subscribes an activity listener in
-/// `init_state`; the listener remembers the last non-idle user direction
-/// and, when scrolling ENDS, stamps a fresh epoch onto a
-/// [`SnapCommand`] and schedules a rebuild through the ADR-0018
-/// [`RebuildHandle`]. The rebuilt view carries the command to
-/// `update_render_object`, which the floating render object applies
-/// epoch-idempotently — the mutation rides the canonical update path, never
-/// a listener reaching into the render tree.
-///
-/// The listener only ever runs on the UI owner thread (every activity
-/// transition originates from gesture callbacks or the fling controller's
-/// vsync-driven status listener), but it deliberately touches nothing except
-/// the shared pending-command slot and the rebuild handle.
+/// here, where the ambient [`VsyncScope`] lives) and the [`SnapTrigger`] that
+/// follows the enclosing scrollable's activity and stamps the command each
+/// rebuild carries to `update_render_object`, which the floating render
+/// object applies once per epoch.
 #[derive(Clone, StatefulView)]
 struct FloatingHeaderHost {
     delegate: SharedHeaderDelegate,
@@ -153,37 +132,15 @@ impl std::fmt::Debug for FloatingHeaderHost {
     }
 }
 
-/// Owner-local scroll edges and their latest command. The listener commits
-/// this copy before scheduling a rebuild, so a reentrant wake sees the command.
-#[derive(Clone, Copy, Default)]
-struct SnapTriggerSlot {
-    /// The last non-idle direction observed while scrolling — what the
-    /// scroll that just ended was doing. Captured here because ending the
-    /// scroll resets the position's own direction to `Idle` before
-    /// listeners run.
-    last_direction: Option<ScrollDirection>,
-    /// Whether the previous notification observed an active scroll — what
-    /// turns a level (`is_scrolling`) into the two edges (started/ended).
-    was_scrolling: bool,
-    /// Monotone stamp for [`SnapCommand`]s issued by this host.
-    epoch: u64,
-    /// The command the next build will carry, `None` until the first
-    /// scroll edge.
-    pending: Option<SnapCommand>,
-}
-
 struct FloatingHeaderHostState {
-    snap_controller: Option<DrivenController>,
-    position: Option<ScrollPosition>,
-    activity_listener: Option<Subscription>,
-    slot: Rc<Cell<SnapTriggerSlot>>,
+    snap: DrivenController,
+    trigger: SnapTrigger,
 }
 
 impl std::fmt::Debug for FloatingHeaderHostState {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("FloatingHeaderHostState")
-            .field("has_controller", &self.snap_controller.is_some())
-            .field("subscribed", &self.activity_listener.is_some())
+            .field("snap_bound", &self.snap.is_bound())
             .finish_non_exhaustive()
     }
 }
@@ -191,91 +148,32 @@ impl std::fmt::Debug for FloatingHeaderHostState {
 impl StatefulView for FloatingHeaderHost {
     type State = FloatingHeaderHostState;
 
-    fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
-        FloatingHeaderHostState {
-            snap_controller: None,
-            position: None,
-            activity_listener: None,
-            slot: Rc::new(Cell::new(SnapTriggerSlot::default())),
-        }
-    }
-}
-
-impl FloatingHeaderHostState {
-    /// (Re)subscribe the activity listener to `position`, detaching from any
-    /// previous one first — the swap path a controller replacement takes.
-    fn subscribe_to(&mut self, position: Option<ScrollPosition>, ctx: &dyn LifecycleContext) {
-        drop(self.activity_listener.take());
-        let Some(position) = position else {
-            return;
-        };
-        let rebuild: RebuildHandle = ctx.rebuild_handle();
-        let slot = Rc::clone(&self.slot);
-        let observed_position = position.clone();
-        let subscription = position.add_activity_listener(Rc::new(move || {
-            let mut trigger = slot.get();
-            let changed = trigger.on_activity(
-                observed_position.is_scrolling(),
-                observed_position.user_scroll_direction(),
-            );
-            slot.set(trigger);
-            if changed {
-                rebuild.schedule(flui_view::RebuildReason::AnimationTick);
-            }
-        }));
-        self.position = Some(position);
-        self.activity_listener = Some(subscription);
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
+        // The controller is built where the vsync lives. Its duration is a
+        // placeholder: `maybe_start_snap_animation` applies the snap
+        // configuration's own duration on every start.
+        let snap = AnimationController::builder(std::time::Duration::from_millis(200))
+            .debug_label("SliverPersistentHeader.snap")
+            .build_on(VsyncScope::maybe_of(ctx).as_ref());
+        let mut trigger = SnapTrigger::new();
+        trigger.follow(ctx);
+        FloatingHeaderHostState { snap, trigger }
     }
 }
 
 impl ViewState<FloatingHeaderHost> for FloatingHeaderHostState {
-    fn init_state(&mut self, ctx: &dyn LifecycleContext) {
-        // Everything below is lifecycle-only capability acquisition
-        // (ADR-0018 / ADR-0021 discipline): the handles are taken HERE and
-        // used later, from the listener.
-        // The controller: built where the vsync lives. Duration is a
-        // placeholder — `maybe_start_snap_animation` re-applies the snap
-        // configuration's own duration on every start.
-        let controller = AnimationController::builder(std::time::Duration::from_millis(200))
-            .debug_label("SliverPersistentHeader.snap")
-            .build_on(VsyncScope::maybe_of(ctx).as_ref());
-        self.snap_controller = Some(controller);
-
-        // The trigger: subscribe to the enclosing scrollable's activity.
-        // `depend_on` (not `get`): a controller swap on the enclosing
-        // Scrollable republishes the scope, and this dependency is what
-        // routes that into `did_change_dependencies` so the listener can
-        // follow the position. No scope (a header outside any Scrollable,
-        // or in a purely programmatic scroll view) simply means no snap
-        // trigger — the header still floats; it just never settles by
-        // animation.
-        let position = ctx.depend_on::<ScrollPositionScope, _>(|scope| scope.position().clone());
-        self.subscribe_to(position, ctx);
-    }
-
+    /// Moves the controller to the subtree's frame registry (a no-op on the
+    /// same one) and the trigger to the enclosing scrollable's position.
     fn did_change_dependencies(&mut self, ctx: &dyn LifecycleContext) {
-        if let Some(controller) = self.snap_controller.as_mut()
-            && let Err(error) = controller.rebind(VsyncScope::maybe_of(ctx).as_ref())
-        {
+        if let Err(error) = self.snap.rebind(VsyncScope::maybe_of(ctx).as_ref()) {
             tracing::error!(%error, "FloatingHeader lost its frame registry");
         }
-        let position = ctx.depend_on::<ScrollPositionScope, _>(|scope| scope.position().clone());
-        let unchanged = match (&self.position, &position) {
-            (Some(current), Some(new)) => current.ptr_eq(new),
-            (None, None) => true,
-            _ => false,
-        };
-        if !unchanged {
-            self.subscribe_to(position, ctx);
-        }
+        self.trigger.follow(ctx);
     }
 
     fn build(&self, view: &FloatingHeaderHost, _ctx: &dyn BuildContext) -> impl IntoView {
-        let command = self.slot.get().pending;
-        let controller = self
-            .snap_controller
-            .as_ref()
-            .map(|owner| owner.controller().clone());
+        let command = self.trigger.pending();
+        let controller = Some(self.snap.controller().clone());
         if view.pinned {
             FloatingPinnedPersistentHeaderView::new(Rc::clone(&view.delegate))
                 .snap_controller(controller)
@@ -290,48 +188,14 @@ impl ViewState<FloatingHeaderHost> for FloatingHeaderHostState {
     }
 
     fn dispose(&mut self) {
-        drop(self.activity_listener.take());
-        self.position.take();
-        self.snap_controller.take();
-    }
-}
-
-impl SnapTriggerSlot {
-    fn on_activity(&mut self, is_scrolling: bool, direction: ScrollDirection) -> bool {
-        let was_scrolling = std::mem::replace(&mut self.was_scrolling, is_scrolling);
-        let action = if is_scrolling {
-            if direction != ScrollDirection::Idle {
-                self.last_direction = Some(direction);
-            }
-            if was_scrolling {
-                // Mid-scroll direction change: nothing edge-shaped to do.
-                return false;
-            }
-            // A NEW scroll began: an in-flight snap must yield to the
-            // finger immediately (on the rising edge of "is scrolling").
-            SnapAction::Stop
-        } else {
-            // Scrolling just ended: the position's own direction is already
-            // reset, so the captured one is the scroll that ended. No captured
-            // direction (a programmatic jump) ⇒ no snap: snapping keys on user
-            // gestures only.
-            let Some(direction) = self.last_direction.take() else {
-                return false;
-            };
-            SnapAction::Settle(direction)
-        };
-        let Some(epoch) = self.epoch.checked_add(1) else {
-            return false;
-        };
-        self.epoch = epoch;
-        self.pending = Some(SnapCommand { epoch, action });
-        true
+        self.trigger.dispose();
+        self.snap.dispose();
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{ScrollDirection, SnapAction, SnapCommand, SnapTriggerSlot};
+    use super::SnapTrigger;
 
     // The renderer discards the snap future. This private lifecycle seam
     // complements the mounted gesture/unmount case without exposing it publicly.
@@ -355,10 +219,8 @@ mod tests {
         let observer = owner.controller().clone();
         let mut run = observer.forward_from(0.0).expect("snap starts");
         let mut state = super::FloatingHeaderHostState {
-            snap_controller: Some(owner),
-            position: None,
-            activity_listener: None,
-            slot: Rc::new(Cell::new(SnapTriggerSlot::default())),
+            snap: owner,
+            trigger: SnapTrigger::new(),
         };
         let mut clock = MotionClock::new();
         driver.tick_all(&clock.frame(Duration::ZERO));
@@ -394,25 +256,5 @@ mod tests {
         driver.tick_all(&clock.frame(Duration::from_secs(1)));
         assert_eq!(calls.get(), 1, "retirement delivers cancellation once");
         assert!(!observer.is_animating());
-    }
-
-    // The private seed reaches the otherwise unreachable identity boundary.
-    #[test]
-    fn exhausted_snap_epochs_never_reissue_a_command() {
-        let mut slot = SnapTriggerSlot {
-            epoch: u64::MAX - 1,
-            ..SnapTriggerSlot::default()
-        };
-        assert!(slot.on_activity(true, ScrollDirection::Forward));
-        let final_command = Some(SnapCommand {
-            epoch: u64::MAX,
-            action: SnapAction::Stop,
-        });
-        assert_eq!(slot.pending, final_command);
-        for direction in [ScrollDirection::Forward, ScrollDirection::Reverse] {
-            assert!(!slot.on_activity(false, ScrollDirection::Idle));
-            assert!(!slot.on_activity(true, direction));
-            assert_eq!(slot.pending, final_command);
-        }
     }
 }
