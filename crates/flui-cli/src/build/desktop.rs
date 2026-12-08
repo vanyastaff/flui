@@ -286,6 +286,22 @@ impl DesktopBuilder {
         std::fs::write(contents.join("Info.plist"), plist)?;
         // The bundle's resources, where `NSBundle` finds them (ADR-0384 §3).
         crate::build::assets::stage(&assets, &resources_dir)?;
+        if let Some(plan) = &ctx.apple_signing {
+            let scratch = tempfile::tempdir()?;
+            let signed = plan.sign(
+                &app_dir,
+                &bundle.identifier,
+                &declarations,
+                scratch.path(),
+                &mut crate::build::apple_signing::run_tool,
+            );
+            if let Err(error) = signed {
+                // A bundle left unsigned at the output would pass for the
+                // signed one the build was asked for.
+                let _ = std::fs::remove_dir_all(&app_dir);
+                return Err(error);
+            }
+        }
 
         let size_bytes = calculate_dir_size(&app_dir)?;
         crate::ui::debug(format!("macOS .app bundle staged at {}", app_dir.display()));

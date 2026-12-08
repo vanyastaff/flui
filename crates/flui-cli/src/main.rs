@@ -331,6 +331,11 @@ enum Commands {
         /// Build a named workspace package's binary.
         #[arg(long)]
         package: Option<String>,
+
+        /// iOS and macOS: print how the bundle would be signed (its entitlements
+        /// and every codesign and security command) and compile nothing
+        #[arg(long)]
+        dry_run: bool,
     },
 
     /// Run tests
@@ -931,8 +936,19 @@ fn main() {
             package,
             library,
             simulator,
+            dry_run,
         } => commands::build::execute(
-            platform, release, output, universal, example, package, library, simulator,
+            platform,
+            commands::build::BuildOptions {
+                release,
+                universal,
+                library,
+                simulator,
+                example,
+                package,
+                dry_run,
+            },
+            output,
         ),
 
         Commands::Test {

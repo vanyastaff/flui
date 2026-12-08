@@ -44,7 +44,10 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 pub(crate) use identity::{SigningIdentity, TeamId};
-pub(crate) use plan::{BundlePlatform, Description, Mode, Plan, Planned, Request, plan_bundle};
+pub(crate) use plan::{BundlePlatform, Mode, Plan, Planned, plan_bundle};
+// The bundle is staged, and so signed by this runner, only on a Mac host.
+#[cfg(target_os = "macos")]
+pub(crate) use plan::run_tool;
 
 /// `[signing.apple]` in `flui.toml`.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]

@@ -1,5 +1,6 @@
 //! Native library delivery without a consumer Xcode project.
 use crate::build::app_version::PackageNumbers;
+use crate::build::apple_signing::{BundlePlatform, Plan};
 use crate::build::error::{BuildError, BuildResult};
 use crate::build::{BuildArtifacts, BuilderContext, FinalArtifacts, Platform};
 use crate::declarations::{Build, Declarations, Selection};
@@ -503,6 +504,7 @@ pub(crate) async fn package_application(
     // Refused before any tool runs: a project whose assets no bundle can carry.
     let assets = crate::build::assets::of_project(&ctx.workspace_root)?;
     let built = artifacts.package.clone();
+    let signing = ctx.apple_signing.clone();
     let cancel = Arc::new(AtomicU8::new(RUNNING));
     let _guard = CancelOnDrop(Arc::clone(&cancel));
     tokio::task::spawn_blocking(move || {
@@ -594,6 +596,22 @@ pub(crate) async fn package_application(
         )?;
         // The bundle's root is its resources on iOS (ADR-0384 §3).
         crate::build::assets::stage(&assets, &staged)?;
+        // Signed in the scratch, so a bundle whose signing fails is never
+        // published.
+        let platform = if platform == "IOS" {
+            BundlePlatform::Ios
+        } else {
+            BundlePlatform::IosSimulator
+        };
+        let plan = signing.unwrap_or_else(|| Plan::unconfigured(platform));
+        let scratch = work.path().to_path_buf();
+        plan.sign(
+            &staged,
+            &bundle.identifier,
+            &declarations,
+            &scratch,
+            &mut |program, args| work.command(program, args),
+        )?;
         let size_bytes = size(&staged)?;
         commit(&mut work, &staged, &parent.join(filename))?;
         Ok(FinalArtifacts {

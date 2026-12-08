@@ -552,7 +552,10 @@ mod tests {
             Some("Apple Development: Jane Doe (ABCDE12345)")
         );
         assert_eq!(
-            apple.team.as_ref().map(|team| team.as_str()),
+            apple
+                .team
+                .as_ref()
+                .map(crate::build::apple_signing::TeamId::as_str),
             Some("ABCDE12345")
         );
         assert_eq!(

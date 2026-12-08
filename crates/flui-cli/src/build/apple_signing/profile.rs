@@ -122,14 +122,13 @@ impl ProvisioningProfile {
         let strings = |key: &str| -> Vec<String> {
             top.get(key)
                 .and_then(plist::Value::as_array)
-                .map(|items| {
+                .map_or_else(Vec::new, |items| {
                     items
                         .iter()
                         .filter_map(plist::Value::as_string)
                         .map(str::to_owned)
                         .collect::<Vec<String>>()
                 })
-                .unwrap_or_default()
         };
         let platforms = strings("Platform");
         let teams = strings("TeamIdentifier");
@@ -284,7 +283,18 @@ mod tests {
     use crate::declarations::Declarations;
 
     /// 2026-01-01T00:00:00Z.
-    const NOW: Duration = Duration::from_secs(1_767_225_600);
+    const NOW: Duration = Duration::from_hours(490_896);
+
+    /// One row of the profile table: its label, the decoded profile, the
+    /// signing team, the declarations, and the copied `get-task-allow` or
+    /// the refusal.
+    type Case<'a> = (
+        &'a str,
+        String,
+        &'a str,
+        &'a Declarations,
+        Result<Option<bool>, Refusal>,
+    );
 
     fn ios_profile(app_id: &str, expires: &str, entitlements: &str) -> String {
         profile_plist(ApplePlatform::Ios, app_id, expires, entitlements)
@@ -341,13 +351,7 @@ mod tests {
         let future = "2027-01-01T00:00:00Z";
         let none = Declarations::default();
         let domains = with_domains();
-        let cases: [(
-            &str,
-            String,
-            &str,
-            &Declarations,
-            Result<Option<bool>, Refusal>,
-        ); 9] = [
+        let cases: [Case<'_>; 9] = [
             (
                 "the exact App ID",
                 ios_profile(exact, future, ""),

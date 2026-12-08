@@ -24,6 +24,10 @@ const MAX_PROFILE_BYTES: u64 = 1024 * 1024;
 /// How long `security` and `codesign` may run.
 const TOOL_TIMEOUT: Duration = Duration::from_secs(300);
 
+/// Runs a tool with its arguments: its standard output, or the tool's own
+/// output as the error when it fails.
+pub(crate) type Runner<'a> = dyn FnMut(&str, &[OsString]) -> BuildResult<Vec<u8>> + 'a;
+
 /// The bundle a plan signs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum BundlePlatform {
@@ -100,7 +104,7 @@ enum Signature {
     AdHoc,
     Certificate {
         identity: SigningIdentity,
-        profile: Option<Profile>,
+        profile: Option<Box<Profile>>,
     },
 }
 
@@ -270,11 +274,11 @@ impl Plan {
             platform,
             signature: Signature::Certificate {
                 identity,
-                profile: Some(Profile {
+                profile: Some(Box::new(Profile {
                     team,
                     source,
                     decoded,
-                }),
+                })),
             },
         };
         plan.check_profile(request.bundle_identifier, request.declarations, request.now)?;
@@ -402,7 +406,7 @@ impl Plan {
         let (identity, profile) = match &self.signature {
             Signature::Unsigned => return Vec::new(),
             Signature::AdHoc => (&SigningIdentity::AdHoc, None),
-            Signature::Certificate { identity, profile } => (identity, profile.as_ref()),
+            Signature::Certificate { identity, profile } => (identity, profile.as_deref()),
         };
         let mut steps = Vec::new();
         if let Some(profile) = profile {
@@ -451,12 +455,13 @@ impl Plan {
         bundle_identifier: &str,
         declarations: &Declarations,
         scratch: &Path,
-        run: &mut dyn FnMut(&str, &[OsString]) -> BuildResult<Vec<u8>>,
+        run: &mut Runner<'_>,
     ) -> BuildResult<()> {
         if let Signature::Certificate {
-            profile: Some(Profile { decoded: None, .. }),
+            profile: Some(profile),
             ..
         } = &self.signature
+            && profile.decoded.is_none()
         {
             return Err(Error::NeedsMacos.into());
         }
@@ -548,9 +553,12 @@ impl Description {
         );
         let mut list = |title: &str, lines: &[String]| {
             if !lines.is_empty() {
-                text.push_str(&format!("{title}:\n"));
+                text.push_str(title);
+                text.push_str(":\n");
                 for line in lines {
-                    text.push_str(&format!("  {line}\n"));
+                    text.push_str("  ");
+                    text.push_str(line);
+                    text.push('\n');
                 }
             }
         };
@@ -558,7 +566,9 @@ impl Description {
         list("Once the bundle is staged", &self.after_staging);
         list("Notes", &self.notes);
         if let (Some(file), Some(plist)) = (&self.entitlements_file, &self.entitlements) {
-            text.push_str(&format!("{file}:\n{plist}"));
+            text.push_str(file);
+            text.push_str(":\n");
+            text.push_str(plist);
         }
         text
     }

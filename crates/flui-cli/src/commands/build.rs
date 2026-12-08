@@ -1,5 +1,6 @@
 use crate::BuildTarget;
-use crate::build::platform::BuildUnit as CargoBuildUnit;
+use crate::build::apple_signing::{self, BundlePlatform, Planned};
+use crate::build::platform::{BuildUnit as CargoBuildUnit, BuilderContext};
 use crate::build::{
     AndroidBuilder, AppBundle, BuilderContextBuilder, DesktopBuilder, IosBuilder, Platform,
     Profile, WebBuilder,
@@ -25,6 +26,10 @@ pub(crate) struct BuildOptions {
     pub(crate) example: Option<String>,
     /// Build a named workspace package's binary.
     pub(crate) package: Option<String>,
+    /// iOS and macOS: resolve how the bundle is signed and print it, its
+    /// entitlements and every command signing runs; compile, stage and
+    /// sign nothing.
+    pub(crate) dry_run: bool,
 }
 
 impl BuildOptions {
@@ -59,6 +64,25 @@ impl BuildOptions {
     }
 }
 
+/// How a package artifact is signed: its `signing` in the `--json` result,
+/// one value per state (`debug-key`, `application-key` for an APK; `signed`,
+/// `ad-hoc`, `unsigned` for an Apple bundle).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(untagged)]
+enum ArtifactSigning {
+    Apk(crate::build::android_signing::PackageSigning),
+    Apple(apple_signing::BundleSigning),
+}
+
+impl std::fmt::Display for ArtifactSigning {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Apk(signing) => signing.fmt(formatter),
+            Self::Apple(signing) => signing.fmt(formatter),
+        }
+    }
+}
+
 /// One artifact a build produced: reported in human output (path + size) and
 /// in the `build.done` JSON event.
 struct Artifact {
@@ -76,9 +100,10 @@ struct Artifact {
     path: PathBuf,
     /// Size on disk (the sum of contained files for a bundle/directory).
     size_bytes: u64,
-    /// How a package that is signed was signed: the APK's key, which a CI
-    /// job reads from `--json` before it ships a release.
-    signing: Option<crate::build::android_signing::PackageSigning>,
+    /// How a package is signed (the APK's key, or whether the Apple bundle
+    /// is signed, signed ad hoc or unsigned), which a CI job reads from
+    /// `--json` before it ships a release.
+    signing: Option<ArtifactSigning>,
 }
 
 impl Artifact {
@@ -93,7 +118,7 @@ impl Artifact {
     }
 
     /// The artifact, signed as `signing` says.
-    fn signed(mut self, signing: crate::build::android_signing::PackageSigning) -> Self {
+    fn signed(mut self, signing: ArtifactSigning) -> Self {
         self.signing = Some(signing);
         self
     }
@@ -151,46 +176,52 @@ fn human_size(bytes: u64) -> String {
 ///
 /// A project with a `flui.toml` also gets its `.cargo/config.toml` brought in
 /// line with the application identifier there, before anything compiles.
-fn ensure_flui_project(root: &Path) -> CliResult<()> {
-    if root.join("Cargo.toml").is_file() {
-        let manifest = root.join("flui.toml");
-        if manifest.is_file() {
-            let config = crate::config::FluiConfig::load_from(&manifest)?;
-            crate::config::sync_app_id_env(root, &config)?;
-        }
-        Ok(())
-    } else {
-        Err(CliError::NotFluiProject {
+fn ensure_flui_project(root: &Path) -> CliResult<Option<crate::config::FluiConfig>> {
+    let config = read_flui_project(root)?;
+    if let Some(config) = &config {
+        crate::config::sync_app_id_env(root, config)?;
+    }
+    Ok(config)
+}
+
+/// The project in `root`: its `flui.toml`, read and checked, `None` without
+/// one; refused when `root` holds no `Cargo.toml`. Writes nothing, so a dry
+/// run reads the project through it.
+fn read_flui_project(root: &Path) -> CliResult<Option<crate::config::FluiConfig>> {
+    if !root.join("Cargo.toml").is_file() {
+        return Err(CliError::NotFluiProject {
             reason: "Cargo.toml not found".into(),
-        })
+        });
+    }
+    let manifest = root.join("flui.toml");
+    if manifest.is_file() {
+        Ok(Some(crate::config::FluiConfig::load_from(&manifest)?))
+    } else {
+        Ok(None)
     }
 }
 
-/// Execute the build command.
+/// The project in `root` as `options` builds it: read alone in a dry run,
+/// its cargo configuration brought in line otherwise.
+fn project_of(root: &Path, options: &BuildOptions) -> CliResult<Option<crate::config::FluiConfig>> {
+    if options.dry_run {
+        read_flui_project(root)
+    } else {
+        ensure_flui_project(root)
+    }
+}
+
+/// Execute the build command with the selectors and switches `options`
+/// collects from the command line.
 ///
 /// # Errors
 ///
 /// Returns an error if the build fails for the target platform.
-#[expect(clippy::too_many_arguments, reason = "mirrors clap argument structure")]
 pub(crate) fn execute(
     target: BuildTarget,
-    release: bool,
+    options: BuildOptions,
     output: Option<PathBuf>,
-    universal: bool,
-    example: Option<String>,
-    package: Option<String>,
-    library: bool,
-    simulator: Option<String>,
 ) -> CliResult<()> {
-    let options = BuildOptions {
-        release,
-        universal,
-        library,
-        simulator,
-        example,
-        package,
-    };
-
     validate_options(target, &options)?;
     run(target, options, output)
 }
@@ -216,6 +247,19 @@ fn validate_options(target: BuildTarget, options: &BuildOptions) -> CliResult<()
     if options.simulator.is_some() && target != BuildTarget::Ios {
         return Err(CliError::Usage(
             "--simulator is an iOS-only option; pass it with `flui build ios --simulator <UDID>`"
+                .into(),
+        ));
+    }
+    if options.dry_run && !matches!(target, BuildTarget::Ios | BuildTarget::Macos) {
+        return Err(CliError::Usage(format!(
+            "--dry-run shows how an iOS or macOS bundle is signed; `flui build {target}` signs \
+             none, so pass it with `flui build ios --dry-run` or `flui build macos --dry-run`"
+        )));
+    }
+    if options.dry_run && (options.library || options.universal) {
+        return Err(CliError::Usage(
+            "--dry-run shows how an application bundle is signed; --lib and --universal build \
+             none"
                 .into(),
         ));
     }
@@ -269,6 +313,20 @@ fn run(target: BuildTarget, options: BuildOptions, output: Option<PathBuf>) -> C
     let seconds = started.elapsed().as_secs_f64();
 
     match result {
+        Ok(_) if options.dry_run => {
+            ui::emit(
+                "build.done",
+                &serde_json::json!({
+                    "ok": true,
+                    "platform": target.to_string(),
+                    "dry_run": true,
+                    "artifacts": [],
+                    "seconds": seconds,
+                }),
+            );
+            ui::outro("Dry run: nothing was compiled, staged or signed")?;
+            Ok(())
+        }
         Ok(artifacts) => {
             ui::emit(
                 "build.done",
@@ -419,16 +477,13 @@ fn build_android(options: &BuildOptions, output: Option<&PathBuf>) -> CliResult<
 
     Ok(vec![
         Artifact::new("apk", package.apk.app_binary, package.apk.size_bytes)
-            .signed(package.signing),
+            .signed(ArtifactSigning::Apk(package.signing)),
     ])
 }
 
 fn build_ios(options: &BuildOptions, output: Option<&PathBuf>) -> CliResult<Vec<Artifact>> {
     let workspace_root = std::env::current_dir()?;
-    ensure_flui_project(&workspace_root)?;
-
-    let spinner = ui::spinner();
-    spinner.start("Building iOS Rust target...");
+    let config = project_of(&workspace_root, options)?;
 
     let profile = if options.release {
         Profile::Release
@@ -451,6 +506,7 @@ fn build_ios(options: &BuildOptions, output: Option<&PathBuf>) -> CliResult<Vec<
     } else {
         vec!["aarch64-apple-ios".to_string()]
     };
+    let application_triple = targets.first().cloned();
 
     let ios_builder = IosBuilder::new();
 
@@ -469,8 +525,31 @@ fn build_ios(options: &BuildOptions, output: Option<&PathBuf>) -> CliResult<Vec<
     if let Some(out) = output {
         builder = builder.output_dir(out.clone());
     }
-    let ctx = builder.build();
+    let mut ctx = builder.build();
 
+    // Every refusal the project or the host decides of the bundle's
+    // signature is made here, before the application compiles.
+    let signing = match (&application_triple, options.library) {
+        (Some(triple), false) => {
+            let planned = apple_plan(
+                &ctx,
+                BundlePlatform::of_ios_triple(triple),
+                triple,
+                config.as_ref(),
+                options,
+            )?;
+            if options.dry_run {
+                show_plan(&planned, &ctx.output_dir)?;
+                return Ok(Vec::new());
+            }
+            let signing = planned.plan.signing();
+            ctx.apple_signing = Some(planned.plan);
+            Some(signing)
+        }
+        _ => None,
+    };
+
+    let spinner = ui::spinner();
     ui::emit("build.phase", &serde_json::json!({ "name": "validate" }));
     spinner.start("Validating iOS environment...");
     IosBuilder::validate_environment(&ctx.workspace_root)
@@ -494,16 +573,65 @@ fn build_ios(options: &BuildOptions, output: Option<&PathBuf>) -> CliResult<Vec<
     }
     spinner.stop(format!("{} iOS build finished", style("✓").green()));
 
-    let kind = if options.library {
-        "xcframework"
-    } else {
-        "app-bundle"
-    };
-    Ok(vec![Artifact::new(
-        kind,
+    if options.library {
+        return Ok(vec![Artifact::new(
+            "xcframework",
+            final_artifacts.app_binary,
+            final_artifacts.size_bytes,
+        )]);
+    }
+    let artifact = Artifact::new(
+        "app-bundle",
         final_artifacts.app_binary,
         final_artifacts.size_bytes,
-    )])
+    );
+    Ok(vec![match signing {
+        Some(signing) => artifact.signed(ArtifactSigning::Apple(signing)),
+        None => artifact,
+    }])
+}
+
+/// How the bundle `ctx` builds for `triple` on `platform` is signed, as the
+/// project's `[signing.apple]` in `config` asks: every refusal the project or
+/// the host decides of it, made before anything compiles. Says so when the
+/// bundle is not signed with a certificate.
+fn apple_plan(
+    ctx: &BuilderContext,
+    platform: BundlePlatform,
+    triple: &str,
+    config: Option<&crate::config::FluiConfig>,
+    options: &BuildOptions,
+) -> CliResult<Planned> {
+    let settings = config.and_then(|config| config.signing.apple.as_ref());
+    let mode = if options.dry_run {
+        apple_signing::Mode::DryRun
+    } else {
+        apple_signing::Mode::Build
+    };
+    let planned = block_on(apple_signing::plan_bundle(
+        ctx, platform, triple, settings, mode,
+    ))?;
+    if !options.dry_run
+        && let Some(remark) = planned.plan.remark(&planned.declarations)
+    {
+        ui::remark(remark)?;
+    }
+    Ok(planned)
+}
+
+/// What `--dry-run` prints of `planned`, the bundle in `output_dir`: the
+/// `build.plan` event in `--json`, its lines on stdout otherwise.
+fn show_plan(planned: &Planned, output_dir: &Path) -> CliResult<()> {
+    use std::io::Write as _;
+
+    let description = planned.describe(output_dir);
+    ui::emit("build.plan", &description);
+    if !ui::is_json() {
+        std::io::stdout()
+            .write_all(description.to_text().as_bytes())
+            .context("failed to print the signing plan")?;
+    }
+    Ok(())
 }
 
 fn build_web(options: &BuildOptions, output: Option<&PathBuf>) -> CliResult<Vec<Artifact>> {
@@ -677,13 +805,40 @@ fn build_specific_platform(
 
     // See the matching comment in `build_desktop`: bundle-metadata parse
     // errors must still take priority over a missing `Cargo.toml`.
-    ensure_flui_project(&workspace_root)?;
+    let config = project_of(&workspace_root, options)?;
 
     if let Some(out) = output {
         builder = builder.output_dir(out.clone());
     }
 
-    let ctx = builder.build();
+    let mut ctx = builder.build();
+
+    // A Mac host stages a `.app`, signed as `[signing.apple]` asks; on any
+    // other host only a refusal of that table is decided here, before the
+    // application compiles.
+    let names_apple_signing = config
+        .as_ref()
+        .is_some_and(|config| config.signing.apple.is_some());
+    let signing = if target == BuildTarget::Macos
+        && (cfg!(target_os = "macos") || options.dry_run || names_apple_signing)
+    {
+        let planned = apple_plan(
+            &ctx,
+            BundlePlatform::Macos,
+            target_triple,
+            config.as_ref(),
+            options,
+        )?;
+        if options.dry_run {
+            show_plan(&planned, &ctx.output_dir)?;
+            return Ok(Vec::new());
+        }
+        let signing = planned.plan.signing();
+        ctx.apple_signing = Some(planned.plan);
+        cfg!(target_os = "macos").then_some(signing)
+    } else {
+        None
+    };
 
     std::fs::create_dir_all(&ctx.output_dir)?;
 
@@ -717,11 +872,11 @@ fn build_specific_platform(
     } else {
         "binary"
     };
-    Ok(vec![Artifact::new(
-        kind,
-        final_artifacts.app_binary,
-        final_artifacts.size_bytes,
-    )])
+    let artifact = Artifact::new(kind, final_artifacts.app_binary, final_artifacts.size_bytes);
+    Ok(vec![match signing {
+        Some(signing) => artifact.signed(ArtifactSigning::Apple(signing)),
+        None => artifact,
+    }])
 }
 
 /// Build one macOS executable carrying both `arm64` and `x86_64` slices.
@@ -852,20 +1007,76 @@ fn build_macos_universal(
 
 #[cfg(test)]
 mod tests {
-    use super::Artifact;
+    use super::{Artifact, ArtifactSigning, BuildOptions, validate_options};
+    use crate::BuildTarget;
     use crate::build::android_signing::PackageSigning;
+    use crate::build::apple_signing::BundleSigning;
+    use crate::error::CliError;
+
+    /// `--dry-run` is refused, naming the flag, for every platform but iOS
+    /// and macOS, and for a build that stages no bundle, before any build
+    /// work.
+    #[test]
+    fn a_dry_run_is_refused_where_no_bundle_is_signed() {
+        let dry_run = BuildOptions {
+            dry_run: true,
+            ..BuildOptions::default()
+        };
+        assert!(validate_options(BuildTarget::Ios, &dry_run).is_ok());
+        assert!(validate_options(BuildTarget::Macos, &dry_run).is_ok());
+        let refused = |target, options: &BuildOptions| {
+            matches!(
+                validate_options(target, options),
+                Err(CliError::Usage(message)) if message.contains("--dry-run")
+            )
+        };
+        for target in [
+            BuildTarget::Android,
+            BuildTarget::Web,
+            BuildTarget::Windows,
+            BuildTarget::Linux,
+            BuildTarget::Desktop,
+        ] {
+            assert!(refused(target, &dry_run), "{target}");
+        }
+        let library = BuildOptions {
+            library: true,
+            ..dry_run.clone()
+        };
+        let universal = BuildOptions {
+            universal: true,
+            ..dry_run
+        };
+        assert!(refused(BuildTarget::Ios, &library));
+        assert!(refused(BuildTarget::Macos, &universal));
+    }
 
     /// A `--json` result says how an APK was signed, so a CI job sees a
-    /// release signed with the debug key; an artifact that is not signed
+    /// release signed with the debug key, and whether an Apple bundle is
+    /// signed, signed ad hoc or unsigned; an artifact that is not a package
     /// carries no `signing` field.
     #[test]
-    fn the_json_result_says_how_an_apk_was_signed() {
-        let apk =
-            Artifact::new("apk", "notes-release.apk".into(), 1).signed(PackageSigning::DebugKey);
+    fn the_json_result_says_how_a_package_was_signed() {
+        let apk = Artifact::new("apk", "notes-release.apk".into(), 1)
+            .signed(ArtifactSigning::Apk(PackageSigning::DebugKey));
         assert_eq!(apk.to_json()["signing"], "debug-key");
         let keyed = Artifact::new("apk", "notes-release.apk".into(), 1)
-            .signed(PackageSigning::ApplicationKey);
+            .signed(ArtifactSigning::Apk(PackageSigning::ApplicationKey));
         assert_eq!(keyed.to_json()["signing"], "application-key");
+        for (signing, json, shown) in [
+            (
+                BundleSigning::Signed,
+                "signed",
+                "signed with the application's certificate",
+            ),
+            (BundleSigning::AdHoc, "ad-hoc", "signed ad hoc"),
+            (BundleSigning::Unsigned, "unsigned", "unsigned"),
+        ] {
+            let bundle = Artifact::new("app-bundle", "Notes.app".into(), 1)
+                .signed(ArtifactSigning::Apple(signing));
+            assert_eq!(bundle.to_json()["signing"], json);
+            assert_eq!(ArtifactSigning::Apple(signing).to_string(), shown);
+        }
         assert!(
             Artifact::new("wasm", "app.wasm".into(), 1)
                 .to_json()

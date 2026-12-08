@@ -234,10 +234,9 @@ mod tests {
     fn the_nested_code_is_found_in_frameworks() {
         let dir = tempfile::tempdir().expect("temp dir");
         let bundle = dir.path().join("Notes.app");
-        assert!(
-            nested_code(&bundle, ApplePlatform::Ios)
-                .expect("no Frameworks")
-                .is_empty()
+        assert_eq!(
+            nested_code(&bundle, ApplePlatform::Ios).expect("no Frameworks"),
+            Vec::<std::path::PathBuf>::new()
         );
         let frameworks = bundle.join("Frameworks");
         std::fs::create_dir_all(frameworks.join("Core.framework")).expect("a framework");

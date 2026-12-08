@@ -9,8 +9,20 @@ use crate::build::apple_signing::{BundleSigning, Error, Settings, SigningIdentit
 use crate::declarations::Declarations;
 
 /// 2026-01-01T00:00:00Z.
-const NOW: Duration = Duration::from_secs(1_767_225_600);
+const NOW: Duration = Duration::from_hours(490_896);
 const CERTIFICATE: &str = "Apple Development: Jane Doe (ABCDE12345)";
+
+/// One row of the resolution table: its label, the host, the bundle, the
+/// table, the declarations, the mode, and how it is signed or refused.
+type Case<'a> = (
+    &'a str,
+    Host,
+    BundlePlatform,
+    Settings,
+    &'a Declarations,
+    Mode,
+    Result<BundleSigning, Error>,
+);
 
 fn settings(identity: Option<&str>, team: Option<&str>, ios: bool, macos: bool) -> Settings {
     Settings {
@@ -96,19 +108,10 @@ fn every_refusal_is_made_before_the_compile() {
     let none = Declarations::default();
     let with_domains = domains();
     let signed = ios_profile(ASSOCIATED_DOMAINS_ANY);
-    let mac = Host::mac(signed.clone());
     let device = BundlePlatform::Ios;
     let full = settings(Some(CERTIFICATE), Some("ABCDE12345"), true, true);
     let profile = PathBuf::from("/project/signing/notes.mobileprovision");
-    let cases: Vec<(
-        &str,
-        Host,
-        BundlePlatform,
-        Settings,
-        &Declarations,
-        Mode,
-        Result<BundleSigning, Error>,
-    )> = vec![
+    let cases: Vec<Case<'_>> = vec![
         (
             "no signing",
             Host::linux(),
@@ -235,7 +238,7 @@ fn every_refusal_is_made_before_the_compile() {
             &with_domains,
             Mode::Build,
             Err(Error::Profile {
-                path: profile.clone(),
+                path: profile,
                 refusal: super::super::profile::Refusal::MissingEntitlement {
                     key: "com.apple.developer.associated-domains",
                 },
@@ -310,9 +313,9 @@ fn every_refusal_is_made_before_the_compile() {
         ),
         (
             "a Mac profile for iOS",
-            Host::mac(signed.clone()),
+            Host::mac(signed),
             BundlePlatform::Macos,
-            full.clone(),
+            full,
             &none,
             Mode::Build,
             Err(Error::Profile {
