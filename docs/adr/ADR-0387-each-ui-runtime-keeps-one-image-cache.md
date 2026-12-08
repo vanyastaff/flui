@@ -51,7 +51,7 @@ Option 1.
    name `image-cache`) lives beside the cache it hands out (ADR-0152 §1).
    `ImageCacheCapability::per_runtime` is the built-in provider: it keeps one cache per UI
    runtime, made with `ImageCacheConfig::default()` at the runtime's first acquisition, so a
-   runtime that shows no asset or network image keeps none. The UI runtime's built-ins
+   runtime that shows no keyed image keeps none. The UI runtime's built-ins
    (`flui_runtime::capability::BuiltIns`) register it in every window system with
    `flui-runtime`'s `images` feature, which `flui-app` and the headless host of `flui-testing`
    forward from their own, so a test acquires the cache exactly when a run does; the facade's
@@ -69,11 +69,13 @@ Option 1.
    `ImageCacheCapability` beside `BackgroundCapability` and `HttpCapability` and hands it to its
    provider in `ImageServices` (`image_cache()`, `with_image_cache`), and `AssetBundleCapability`
    for an asset image (ADR-0384 §6). `AssetImage::new(key)` and
-   `NetworkImage::new(url)` take no cache. Without one, a load answers
+   `NetworkImage::new(url)` take no cache. Without one, an asset or network load answers
    `ImageProviderError::ImageCacheUnavailable { image }` and reads nothing, as a network image
-   without a client answers `HttpUnavailable`.
+   without a client answers `HttpUnavailable`. A `MemoryImage` or `FileImage` without one decodes
+   through a cache of its own with a budget of zero: it still shows, and only the sharing is lost.
 4. **A built-in key is its source.** `ImageCacheKey` for `AssetImage` is the asset key as written
-   and for `NetworkImage` the URL. The cache, the bundle and the client an `Image` acquired do not
+   and for `NetworkImage` the URL, for `MemoryImage` its bytes' content and for `FileImage` the
+   path. The cache, the bundle and the client an `Image` acquired do not
    change while it is mounted, so the key need not name them (ADR-0280 §6, ADR-0384 §6).
 
 ```rust
@@ -108,8 +110,9 @@ impl ImageServices {
 
 - An application turns on `images` and writes `Image::asset(key)`; a network image also needs
   `http`. It registers nothing for memory pressure.
-- `MemoryImage` and `FileImage` still decode per widget: they take no cache, so two widgets
-  with equal bytes decode twice.
+- `MemoryImage` and `FileImage` load through the same cache, keyed by their encoded bytes or their
+  path, so two widgets of equal bytes or one path share one decode
+  (`memory_and_file_images_share_their_runtimes_cache`).
 - A custom `ImageProvider` reaches the runtime's cache through `ImageServices::image_cache`.
 
 ### Confirmation

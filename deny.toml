@@ -173,7 +173,6 @@ deny = [
         "flui-desktop-mcp",
         "flui-devtools",
         "flui-engine",
-        "flui-interaction",
         "flui-layer",
         "flui-material",
         "flui-native",

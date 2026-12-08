@@ -1113,25 +1113,12 @@ jobs:
       # flui-widgets defaults to `default = []`, so the workspace-default run
       # above never compiles the Image widget's decode paths or its own
       # file-decode test, exactly the gap that once let the Image
-      # verification tests go CI-dead. `asset-images` adds the flui-assets
-      # bridge (`AssetImage`/`NetworkImage`, `image::decode_cache`), whose
-      # tests compile only under it. flui-assets has no features of its own:
-      # its suite runs in `test`.
-      #
-      # One run with both features on: they are additive, so each test a
-      # separate run would select still compiles, and one feature resolution
-      # builds the shared crates once.
-      - name: cargo nextest run (flui-widgets images and asset-images)
-        run: >
-          cargo nextest run -p flui-widgets --locked --no-fail-fast
-          --features images,asset-images
-
-      # The one configuration the run above does not cover: `images` without
-      # `asset-images`, which a consumer decoding only `Image::memory` and
-      # `Image::file` builds (no `flui-assets`, no `AssetImage`). Test names
-      # are not the configuration they run under, so this run stays.
-      - name: cargo nextest run (flui-widgets images only, Image tests)
-        run: cargo nextest run -p flui-widgets --locked --no-fail-fast --features images --test image
+      # verification tests go CI-dead. `images` adds the flui-assets bridge
+      # (`MemoryImage`, `FileImage`, `AssetImage`, `NetworkImage`), whose tests
+      # compile only under it. flui-assets has no features of its own: its
+      # suite runs in `test`.
+      - name: cargo nextest run (flui-widgets images)
+        run: cargo nextest run -p flui-widgets --locked --no-fail-fast --features images
 
       # flui-testing's `dhat` feature forwards its counting allocator to DHAT's and resolves a
       # profile's stacks; `heap_sites` is the target that installs both, built only with it.

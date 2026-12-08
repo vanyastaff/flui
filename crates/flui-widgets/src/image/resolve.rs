@@ -177,15 +177,15 @@ impl ImageResolver {
                 "Image: no HTTP client; a network image fails to load"
             ),
         }
-        #[cfg(feature = "asset-images")]
+        #[cfg(feature = "images")]
         match ctx.capability::<flui_assets::ImageCacheCapability>() {
             Ok(cache) => services = services.with_image_cache(cache),
             Err(unsupported) => tracing::debug!(
                 %unsupported,
-                "Image: no image cache; an asset or network image fails to load"
+                "Image: no image cache; an asset or network image fails to load, and a memory or file image decodes again for each request"
             ),
         }
-        #[cfg(feature = "asset-images")]
+        #[cfg(feature = "images")]
         match ctx.capability::<flui_platform::assets::AssetBundleCapability>() {
             Ok(bundle) => services = services.with_asset_bundle(bundle),
             Err(unsupported) => tracing::debug!(

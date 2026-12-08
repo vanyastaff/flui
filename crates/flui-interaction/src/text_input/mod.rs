@@ -1602,7 +1602,6 @@ impl std::fmt::Debug for TextInputHandle {
 mod tests {
 
     use crate::testing::InMemoryTextStore;
-    use parking_lot::Mutex;
 
     use super::*;
 
@@ -1618,28 +1617,28 @@ mod tests {
 
     #[derive(Default)]
     struct RecordingTextInput {
-        calls: Mutex<Vec<PlatformCall>>,
+        calls: RefCell<Vec<PlatformCall>>,
     }
 
     impl RecordingTextInput {
         fn calls(&self) -> Vec<PlatformCall> {
-            self.calls.lock().clone()
+            self.calls.borrow().clone()
         }
     }
 
     impl PlatformTextInput for RecordingTextInput {
         fn set_ime_allowed(&self, allowed: bool) {
-            self.calls.lock().push(PlatformCall::Allowed(allowed));
+            self.calls.borrow_mut().push(PlatformCall::Allowed(allowed));
         }
 
         fn set_ime_cursor_area(&self, area: Bounds<f64>) {
-            self.calls.lock().push(PlatformCall::CursorArea(area));
+            self.calls.borrow_mut().push(PlatformCall::CursorArea(area));
         }
 
         fn set_field_status(&self, _status: flui_platform::text::store::TextStoreStatus) {}
 
         fn discard_composition(&self) {
-            self.calls.lock().push(PlatformCall::Discard);
+            self.calls.borrow_mut().push(PlatformCall::Discard);
         }
     }
 

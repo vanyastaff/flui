@@ -125,7 +125,7 @@ impl Drop for FanOut {
 
 #[cfg(test)]
 mod tests {
-    use parking_lot::Mutex;
+    use flui_foundation::sync::CrossThreadMutex as Mutex;
     use std::cell::Cell;
     use std::sync::{
         Arc,
