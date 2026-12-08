@@ -749,6 +749,10 @@ impl OpenWindows for X11Windows {
 }
 
 impl LoopWindows for X11Windows {
+    fn peers(&self) -> &Rc<PeerWindows> {
+        &self.peers
+    }
+
     fn event(&self, event: &Event) {
         self.route(event);
     }

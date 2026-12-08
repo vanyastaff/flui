@@ -404,13 +404,10 @@ mod x11 {
             // loop, so the events selected on a peer's window are what every
             // feature asked of it.
             let peers = PeerWindows::new(connection);
-            let windows_peers = Rc::clone(&peers);
             let class = AppClass::current(app_id);
             Self::try_from_parts(
-                |positions| X11Windows::new(positions, windows_peers, atoms, class),
-                |windows| {
-                    X11Loop::try_new::<X11>(peers, Rc::clone(windows) as _, executor, instance)
-                },
+                |positions| X11Windows::new(positions, peers, atoms, class),
+                |windows| X11Loop::try_new::<X11>(Rc::clone(windows) as _, executor, instance),
             )
         }
     }

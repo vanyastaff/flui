@@ -712,6 +712,10 @@ pub(crate) trait LoopWindows: OpenWindows {
     /// [`read_stale`](Self::read_stale) does, once a turn.
     fn event(&self, event: &Event);
 
+    /// The table of peers' windows the windows hear through: the loop and
+    /// the drag take theirs from it, so every feature selects into one table.
+    fn peers(&self) -> &Rc<PeerWindows>;
+
     /// Each window an event of this turn, or [`refresh`](Self::refresh),
     /// marked, or whose wait for a mode change passed
     /// ([`mode_deadline`](Self::mode_deadline)), reads itself again, once,
@@ -817,9 +821,10 @@ impl std::fmt::Debug for X11Loop {
 }
 
 impl X11Loop {
-    /// The loop of host `H` over the connection of `peers`, whose windows are
-    /// `windows`, the window feature's, and whose features hear peers'
-    /// windows through `peers`, the table the windows share. The calling
+    /// The loop of host `H` whose windows are `windows`, the window
+    /// feature's: it and its drag hear peers' windows through the table the
+    /// windows hear through ([`LoopWindows::peers`]), and talk to the server
+    /// on that table's connection. The calling
     /// thread owns it: the platform's windows belong to it and it alone runs
     /// the loop. `instance`, when this process is its application's one
     /// instance, hands the loop the launches later processes forward.
@@ -827,11 +832,11 @@ impl X11Loop {
     /// # Errors
     /// [`PlatformError::Init`] when the doorbell cannot be made.
     pub(crate) fn try_new<H: X11Host>(
-        peers: Rc<PeerWindows>,
         windows: Rc<dyn LoopWindows>,
         executor: NativeExecutor,
         instance: Option<FirstInstance>,
     ) -> Result<Self, PlatformError> {
+        let peers = Rc::clone(windows.peers());
         let connection = Arc::clone(peers.connection());
         let doorbell = Doorbell::try_new()?;
         let rung = doorbell.clone();
@@ -1895,6 +1900,10 @@ mod tests {
             return;
         };
         let peers = &platform.owner().peers;
+        assert!(
+            std::rc::Rc::ptr_eq(peers, platform.owner().windows.peers()),
+            "the loop and its drag hear peers through the windows' table"
+        );
         let connection = peers.connection();
         let (peer, _) = RustConnection::connect(None).expect("a second connection");
         let window = peer.generate_id().expect("an id");
