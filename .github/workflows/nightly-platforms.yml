@@ -458,16 +458,14 @@ jobs:
           RUST_LOG: wgpu_hal=warn,wgpu_core=warn
           RUST_BACKTRACE: "1"
         run: |
-          head=$(git rev-parse HEAD)
-          for rev in 84ecb23ef 6be1730cb "$head"; do
+          for rev in 84ecb23ef 6be1730cb HEAD; do
             echo "::group::$rev"
-            git checkout -q --force "$rev" -- crates Cargo.toml Cargo.lock
-            cargo test -p flui-engine --features testing --lib --locked \
-              tests::version_readback::scroll_one_row_under_fixed_clip -- --nocapture --test-threads 1 \
+            git worktree add -q --detach "../at-$rev" "$rev"
+            (cd "../at-$rev" && cargo test -p flui-engine --features testing --lib --locked \
+              tests::version_readback::scroll_one_row_under_fixed_clip -- --nocapture --test-threads 1) \
               && echo "RESULT $rev: pass" || echo "RESULT $rev: FAIL"
             echo "::endgroup::"
           done
-          git checkout -q --force "$head" -- crates Cargo.toml Cargo.lock
 
   report:
     name: report
