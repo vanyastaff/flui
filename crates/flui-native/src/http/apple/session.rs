@@ -10,7 +10,7 @@
     reason = "subclassing `NSObject` and handing the subclass to the session has no safe wrapper"
 )]
 
-use parking_lot::{Mutex, MutexGuard};
+use flui_foundation::sync::{CrossThreadMutex, CrossThreadMutexGuard};
 use rustc_hash::FxHashMap;
 use std::sync::Arc;
 
@@ -205,10 +205,10 @@ impl Abort for Cancel {
 
 /// The tasks a session's delegate routes events to, by task identifier.
 #[derive(Default)]
-struct Tasks(Mutex<FxHashMap<usize, Arc<Transfer>>>);
+struct Tasks(CrossThreadMutex<FxHashMap<usize, Arc<Transfer>>>);
 
 impl Tasks {
-    fn lock(&self) -> MutexGuard<'_, FxHashMap<usize, Arc<Transfer>>> {
+    fn lock(&self) -> CrossThreadMutexGuard<'_, FxHashMap<usize, Arc<Transfer>>> {
         self.0.lock()
     }
 

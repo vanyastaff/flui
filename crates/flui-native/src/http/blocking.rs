@@ -13,7 +13,7 @@
 //! The stack is a [`Stack`]: Android's `HttpURLConnection` on the device, a
 //! scripted one in the tests beside this file.
 
-use parking_lot::{Condvar, Mutex, MutexGuard};
+use flui_foundation::sync::{CrossThreadCondvar, CrossThreadMutex, CrossThreadMutexGuard};
 use std::cmp::{Ordering, Reverse};
 use std::collections::{BinaryHeap, VecDeque};
 use std::future::Future;
@@ -214,9 +214,9 @@ enum Stop {
 /// What the request's thread and its reader share.
 #[derive(Default)]
 struct Exchange {
-    state: Mutex<State>,
+    state: CrossThreadMutex<State>,
     /// Signalled when the reader makes room, and when the exchange stops.
-    room: Condvar,
+    room: CrossThreadCondvar,
 }
 
 #[derive(Default)]
@@ -233,7 +233,7 @@ struct State {
 }
 
 impl Exchange {
-    fn lock(&self) -> MutexGuard<'_, State> {
+    fn lock(&self) -> CrossThreadMutexGuard<'_, State> {
         self.state.lock()
     }
 
@@ -387,8 +387,8 @@ impl Drop for Chunks {
 /// request and leaves once the client is gone and no deadline is left.
 #[derive(Default)]
 struct Watchdog {
-    state: Mutex<Watch>,
-    changed: Condvar,
+    state: CrossThreadMutex<Watch>,
+    changed: CrossThreadCondvar,
 }
 
 #[derive(Default)]
@@ -428,7 +428,7 @@ impl Ord for Due {
 }
 
 impl Watchdog {
-    fn lock(&self) -> MutexGuard<'_, Watch> {
+    fn lock(&self) -> CrossThreadMutexGuard<'_, Watch> {
         self.state.lock()
     }
 
@@ -501,9 +501,7 @@ impl Watchdog {
             let next = watch.due.peek().map(|Reverse(due)| due.at);
             match next {
                 Some(at) => {
-                    let _timed_out = self
-                        .changed
-                        .wait_for(&mut watch, at.saturating_duration_since(now));
+                    let _woken_or_due = self.changed.wait_until(&mut watch, at);
                 }
                 None if watch.closed => {
                     watch.running = false;
