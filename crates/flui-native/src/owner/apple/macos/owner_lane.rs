@@ -30,6 +30,8 @@
 //! `#[cfg(test)]`) is created once and kept in a static. A queue created per
 //! call would break the identity comparison.
 
+use flui_foundation::panic::{CaughtPanic, catch};
+
 use crate::owner::panic_boundary::{AfterPanic, os_entry};
 
 /// The production owner lane: the dispatch queue bound to the AppKit main
@@ -154,14 +156,13 @@ pub(crate) fn exec_on_owner<R: Send>(
         owner.exec_sync(move || {
             os_entry("the owner lane", (), AfterPanic::Abort, move || {
                 let _guard = OnOwnerQueueGuard::new(owner);
-                #[expect(clippy::disallowed_methods, reason = "ADR-0287: the closure's panic is replayed on the caller after exec_sync returns")]
-                let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
+                let ran = catch(f);
                 *slot = Some(ran);
             });
         });
         match result.expect("BUG: exec_sync returns after its closure ran") {
             Ok(value) => value,
-            Err(payload) => std::panic::resume_unwind(payload),
+            Err(failure) => failure.raise(),
         }
     }
 }
@@ -241,39 +242,29 @@ pub(crate) fn exec_after_on_owner(
 
 /// Cleanup is best effort if a user destructor panics. Isolate each resource
 /// group so remaining windows and the quit notification still get their turn.
-/// Forget only panic payloads: dropping an arbitrary payload can itself panic
-/// while bootstrap is already unwinding. This exceptional leak prevents abort.
+/// A step's panic payload is discarded under containment (ADR-0281), so a
+/// payload whose destructor panics does not end the cleanup either.
 ///
 /// Answers whether `body` ran to its end, for a step whose failure changes
 /// what the next one may do.
 pub(crate) fn run_cleanup_guarded(body: impl FnOnce()) -> bool {
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "ADR-0287: each cleanup step runs contained so the remaining steps still run"
-    )]
-    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(body)) {
+    match catch(body) {
         Ok(()) => true,
-        Err(payload) => {
-            report_contained_panic(payload);
+        Err(failure) => {
+            report_contained_panic(failure);
             false
         }
     }
 }
 
-pub(super) fn report_contained_panic(payload: Box<dyn std::any::Any + Send>) {
+pub(super) fn report_contained_panic(failure: CaughtPanic) {
     // Diagnostics must not introduce a second unwind if an installed subscriber
     // also panics during teardown; both payloads are destroyed under
     // containment (ADR-0281).
-    flui_foundation::panic::discard_payload(payload);
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "ADR-0287: a diagnostic subscriber's panic is discarded during teardown"
-    )]
-    if let Err(payload) = std::panic::catch_unwind(|| {
+    drop(failure);
+    drop(catch(|| {
         tracing::error!("contained panic in AppKit lifecycle callback or cleanup");
-    }) {
-        flui_foundation::panic::discard_payload(payload);
-    }
+    }));
 }
 
 #[cfg(test)]
