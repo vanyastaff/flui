@@ -2249,7 +2249,6 @@ dependencies = [
  "android_log-sys",
  "flui-foundation",
  "flui-log",
- "parking_lot",
  "thiserror 2.0.21",
  "tracing",
  "tracing-forest",
