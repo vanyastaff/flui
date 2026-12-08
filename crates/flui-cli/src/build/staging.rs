@@ -68,7 +68,7 @@ pub(crate) struct CancelToken(Arc<AtomicU8>);
 
 impl CancelToken {
     /// Cancel the build, unless its publication has begun.
-    pub(crate) fn cancel(&self) {
+    fn cancel(&self) {
         let _ = self
             .0
             .compare_exchange(RUNNING, CANCELLED, Ordering::AcqRel, Ordering::Acquire);
@@ -570,7 +570,7 @@ fn recover_ended_builds(
 /// # Errors
 ///
 /// The output is a link or not a directory, or cannot be inspected.
-pub(crate) fn check_destination(path: &Path) -> BuildResult<()> {
+fn check_destination(path: &Path) -> BuildResult<()> {
     match fs::symlink_metadata(path) {
         Ok(meta) if meta.file_type().is_symlink() => Err(invalid(format!(
             "the output {} must not be a symbolic link",
