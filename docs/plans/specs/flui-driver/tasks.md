@@ -1702,6 +1702,7 @@ graph LR
   10. **The schema.** Whatever the record adds to a closed union of the wire (a handle kind, a
       kind of held state) is a break (ADR-0342): it is weighed there, with ADR-0403's 0.35 if
       it can be, or as a second break if not. (second read 17)
+  That record is [ADR-0419](../../../adr/ADR-0419-a-windows-runtime-owns-every-hold-a-development-client-leaves.md), Proposed: its §11 answers each question by its number here.
 - **Tracked from ADR-0403's last read.** Each is owed by the change that builds the part it
   names, and is not decided in ADR-0403:
   1. A Restart reload and the agent's service: which service outlives the composition, and
