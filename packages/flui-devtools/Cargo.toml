@@ -74,13 +74,7 @@ profiling = [
 serde = []
 
 # Event timeline with Chrome-trace and JSON export.
-timeline = [
-    "dep:flui-sdk",
-    "dep:web-time",
-    "serde",
-    "dep:serde",
-    "dep:serde_json",
-]
+timeline = ["dep:flui-sdk", "dep:web-time", "serde", "dep:serde", "dep:serde_json"]
 
 # Counting/logging tree observer over the ADR-0040 observation seam, which
 # it reaches as `flui_sdk::foundation::observe`: its surface has no access
