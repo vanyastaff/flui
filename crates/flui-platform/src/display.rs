@@ -767,12 +767,7 @@ impl Eq for Headroom {}
 /// has none to carry: its headroom is [`Headroom::SDR`] by its variant, and a
 /// colour that says otherwise cannot be written.
 ///
-/// ```compile_fail,E0061
-/// use flui_platform::{ColorGamut, DisplayColor, Headroom};
-///
-/// // A standard-range display takes no headroom.
-/// let _ = DisplayColor::Standard(ColorGamut::Srgb, Ok(Headroom::try_new(4.0).unwrap()));
-/// ```
+/// `tests/compile_fail/standard_range_display_takes_no_headroom.rs` pins the diagnostic (`tests/compile_fail.rs`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum DisplayColor {

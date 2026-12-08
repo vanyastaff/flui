@@ -1402,8 +1402,8 @@ trait depends on `flui-platform` instead.
   no notion apart from focus (AppKit's key window, the
   canvas focus, the scene and the Activity), so their activation is their
   focus. `window_facts_arrive_only_in_the_snapshot` pins one revision and
-  one notification per fact; a `compile_fail` doctest on `PlatformWindow`
-  pins that the getters are gone.
+  one notification per fact; `flui-platform`'s
+  `tests/compile_fail/a_window_fact_is_read_from_the_snapshot.rs` pins that the getters are gone.
   Every backend keeps its last snapshot in a `window::state::WindowStateCell`
   (built like `DisplaySource`): an OS event marks the cell stale, the next read
   samples the OS with no lock held, and a sample equal to the published one

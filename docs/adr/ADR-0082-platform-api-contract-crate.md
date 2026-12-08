@@ -352,8 +352,9 @@ by the `flui_platform` crate doctest, which implements `PlatformTextInput` and
   `objc2-ui-kit`, `android-activity` and `ndk` forbidden for tier K, and a reach fact for
   `flui-platform` itself: its tier C set forbids the OS crates and winit, and its own
   `reach-forbid` entry (ADR-0081 §2) adds `tokio` and `accesskit`;
-- the doctests on `PlatformWindow`: one implements it with no `flui-native` in scope, and its
-  `compile_fail` twin, identical but for an `accessibility` method, is rejected with E0407;
+- `PlatformWindow`'s doctest implements it with no `flui-native` in scope, and its twin
+  `tests/compile_fail/a_window_supplies_no_accessibility_bridge.rs`, identical but for an
+  `accessibility` method, is rejected with E0407;
 - `flui-native`'s `host_window` tests (a headless `open_window` result keeps its bridge and
   upcasts to the same window; its surface target is a raw-handle source).
 

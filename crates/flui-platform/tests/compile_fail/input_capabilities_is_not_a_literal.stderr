@@ -1,0 +1,46 @@
+error: cannot construct `InputCapabilities` with struct literal syntax due to private fields
+  --> tests/compile_fail/input_capabilities_is_not_a_literal.rs:8:18
+   |
+ 8 |     let forged = InputCapabilities {
+   |                  ^^^^^^^^^^^^^^^^^
+ 9 |         pen: Availability::Native,
+   |         ------------------------- private field
+10 |         precise_scroll: Availability::Native,
+   |         ------------------------------------ private field
+11 |         trackpad_gestures: Availability::Native,
+   |         --------------------------------------- private field
+12 |         touchpad_hold: Availability::Native,
+   |         ----------------------------------- private field
+13 |         touchpad_swipe: Availability::Native,
+   |         ------------------------------------ private field
+14 |         system_gesture_exclusion: Availability::Native,
+   |         ---------------------------------------------- private field
+15 |         window_move: Availability::Native,
+   |         --------------------------------- private field
+16 |         window_resize: Availability::Native,
+   |         ----------------------------------- private field
+17 |         caption_buttons: Availability::Native,
+   |         ------------------------------------- private field
+18 |         outgoing_drag: Availability::Native,
+   |         ----------------------------------- private field
+19 |         present: PointerKindSet::PEN,
+   |         ---------------------------- private field
+   |
+   = note: ...and other private field `first_click` that was not provided
+help: consider using the `Default` trait
+   |
+ 8 -     let forged = InputCapabilities {
+ 9 -         pen: Availability::Native,
+10 -         precise_scroll: Availability::Native,
+11 -         trackpad_gestures: Availability::Native,
+12 -         touchpad_hold: Availability::Native,
+13 -         touchpad_swipe: Availability::Native,
+14 -         system_gesture_exclusion: Availability::Native,
+15 -         window_move: Availability::Native,
+16 -         window_resize: Availability::Native,
+17 -         caption_buttons: Availability::Native,
+18 -         outgoing_drag: Availability::Native,
+19 -         present: PointerKindSet::PEN,
+20 -     };
+ 8 +     let forged = <InputCapabilities as std::default::Default>::default();
+   |
