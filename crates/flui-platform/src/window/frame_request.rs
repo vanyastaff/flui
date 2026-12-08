@@ -28,6 +28,8 @@ use crate::{EventTime, RefreshPeriod};
 /// assert_eq!(request.vsync, vsync);
 /// assert_eq!(request.target_present, Some(shown));
 /// assert_eq!(FrameRequest::new(vsync).target_present, None);
+/// assert!(!FrameRequest::new(vsync).content_lost);
+/// assert!(FrameRequest::new(vsync).content_lost().content_lost);
 ///
 /// let address = PresentationAddress {
 ///     ui_runtime_id: UiRuntimeId::new(1),
@@ -50,6 +52,14 @@ pub struct FrameRequest {
     /// ([`WindowCapabilities::reports_presentation`](crate::WindowCapabilities::reports_presentation))
     /// never fills it.
     pub presented: Option<FramePresented>,
+    /// Whether the platform discarded what the window showed since the window's last frame: an
+    /// X11 `Expose` of a window no compositing manager redirects (the server keeps no copy of a
+    /// window's pixels, so a window mapped, or uncovered by another, shows what lay there
+    /// before). The UI runtime publishes its retained scene with full damage, so the raster side
+    /// draws and presents the whole window though nothing in the tree changed, and so does every
+    /// later frame until one is shown. No layer is painted or recorded again. A platform whose
+    /// compositor keeps the window's last frame never sets it.
+    pub content_lost: bool,
 }
 
 impl FrameRequest {
@@ -60,6 +70,7 @@ impl FrameRequest {
             vsync,
             target_present: None,
             presented: None,
+            content_lost: false,
         }
     }
 
@@ -74,6 +85,14 @@ impl FrameRequest {
     #[must_use]
     pub const fn presented(mut self, presented: FramePresented) -> Self {
         self.presented = Some(presented);
+        self
+    }
+
+    /// The same request, asking for a frame that draws the whole window because the platform
+    /// discarded what it showed.
+    #[must_use]
+    pub const fn content_lost(mut self) -> Self {
+        self.content_lost = true;
         self
     }
 }
