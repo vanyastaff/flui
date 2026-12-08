@@ -11,13 +11,13 @@ use flui_protocol::error::ErrorCode;
 use flui_protocol::geometry::LogicalRect;
 use flui_protocol::input::{
     Direction, DragParams, GestureOptions, LongPressParams, PointerButton, PressKeysParams,
-    ScrollIntoViewParams, ScrollUntilParams, SwipeParams, TapParams, TypeTextParams,
+    ScrollIntoViewParams, ScrollUntilVisibleParams, SwipeParams, TapParams, TypeTextParams,
 };
 use flui_protocol::locator::{LocateParams, Locator, Match, STRICT_CANDIDATES, resolve_strict};
 use flui_protocol::method::{
-    AuditA11y, ElementActionability, ElementDragTo, ElementFling, ElementLongPress,
-    ElementPressKeys, ElementScrollIntoView, ElementScrollUntil, ElementTap, ElementTypeText,
-    SemanticsAct, SemanticsLocate, SemanticsRead, WindowMethod,
+    AuditAccessibility, ElementActionability, ElementDragTo, ElementFling, ElementLocate,
+    ElementLongPress, ElementPerformAction, ElementPressKeys, ElementScrollIntoView,
+    ElementScrollUntilVisible, ElementTap, ElementTypeText, WindowMethod, WindowSnapshot,
 };
 use flui_protocol::tree::{Node, ReadParams, Tree, WindowId, outline};
 use flui_protocol::verdict::Verdict;
@@ -515,7 +515,7 @@ impl<C: Connection> Tester<C> {
         let step = self.step("snapshot", Location::caller());
         let _running = self.report.guard(step.verb, step.caller);
         self.connection
-            .call::<SemanticsRead>(ReadParams::new(self.window))
+            .call::<WindowSnapshot>(ReadParams::new(self.window))
             .map_err(|error| self.call_error(&step, None, error))
             .map(|tree| self.returned(&step, tree))
     }
@@ -717,9 +717,9 @@ impl<C: Connection> Tester<C> {
     ) -> Result<(), TestError> {
         let step = self.step("scroll_until_visible", Location::caller());
         let mut params =
-            ScrollUntilParams::new(scrollable.locator().clone(), find.locator().clone());
+            ScrollUntilVisibleParams::new(scrollable.locator().clone(), find.locator().clone());
         params.options = self.take_options();
-        self.act::<ElementScrollUntil>(&step, find.locator(), params)
+        self.act::<ElementScrollUntilVisible>(&step, find.locator(), params)
             .map(|()| self.returned(&step, ()))
     }
 
@@ -755,7 +755,7 @@ impl<C: Connection> Tester<C> {
     ) -> Result<(), TestError> {
         let step = self.step("semantics_action", Location::caller());
         let params = ActParams::new(find.locator().clone(), action);
-        self.act::<SemanticsAct>(&step, find.locator(), params)
+        self.act::<ElementPerformAction>(&step, find.locator(), params)
             .map(|()| self.returned(&step, ()))
     }
 
@@ -781,11 +781,11 @@ impl<C: Connection> Tester<C> {
     pub fn try_set_value(&mut self, find: &Find<One>, value: &str) -> Result<(), TestError> {
         let step = self.step("set_value", Location::caller());
         let params = ActParams::set_value(find.locator().clone(), value);
-        self.act::<SemanticsAct>(&step, find.locator(), params)
+        self.act::<ElementPerformAction>(&step, find.locator(), params)
             .map(|()| self.returned(&step, ()))
     }
 
-    /// Audit the frame the window last presented by `rules`, the protocol's `audit.a11y`
+    /// Audit the frame the window last presented by `rules`, the protocol's `audit.accessibility`
     /// (ADR-0400 §5): an element with no name, a target under the minimum size, text under the
     /// contrast its size needs, each judged by the rule the window itself runs. The report says
     /// which rules ran. The counterparts are Flutter 3.50.1's `meetsGuideline` and XCUITest's
@@ -825,7 +825,7 @@ impl<C: Connection> Tester<C> {
         params.rules = rules.to_vec();
         let report = self
             .connection
-            .call::<AuditA11y>(params)
+            .call::<AuditAccessibility>(params)
             .map_err(|error| self.call_error(&step, None, error))?;
         if report.verdict == Verdict::Pass {
             return Ok(self.returned(&step, report));
@@ -1119,7 +1119,7 @@ impl<C: Connection> Tester<C> {
         let mut params = LocateParams::new(locator.clone());
         params.max_matches = max_matches;
         self.connection
-            .call::<SemanticsLocate>(params)
+            .call::<ElementLocate>(params)
             .map_err(|error| self.call_error(step, Some(locator), error))
     }
 
@@ -1127,7 +1127,7 @@ impl<C: Connection> Tester<C> {
     /// [`STRICT_CANDIDATES`] an ambiguity names and counts the rest.
     pub(crate) fn resolve(&mut self, step: &Step, find: &Find<One>) -> Result<Match, TestError> {
         let matches = self.locate(step, find.locator(), Some(STRICT_CANDIDATES))?;
-        match resolve_strict(matches.matches.iter(), matches.truncated) {
+        match resolve_strict(matches.matches.iter(), matches.omitted) {
             Ok(Some(found)) => Ok(found.clone()),
             Ok(None) => Err(self.not_found(step, find.locator())),
             Err(ambiguity) => Err(TestError::Ambiguous {
@@ -1141,7 +1141,7 @@ impl<C: Connection> Tester<C> {
     fn not_found(&mut self, step: &Step, find: &Locator) -> TestError {
         let tree = self
             .connection
-            .call::<SemanticsRead>(ReadParams::new(self.window))
+            .call::<WindowSnapshot>(ReadParams::new(self.window))
             .ok();
         let nearest = tree.map_or_else(Vec::new, |tree| nearest(find, &tree));
         TestError::NotFound {
@@ -1159,10 +1159,10 @@ impl<C: Connection> Tester<C> {
                 (ErrorCode::Ambiguous, Some(find)) => {
                     let matched = self
                         .connection
-                        .call::<SemanticsLocate>(LocateParams::new(find.clone()))
+                        .call::<ElementLocate>(LocateParams::new(find.clone()))
                         .map_or(0, |matches| {
                             matches.matches.len().saturating_add(
-                                usize::try_from(matches.truncated).unwrap_or(usize::MAX),
+                                usize::try_from(matches.omitted).unwrap_or(usize::MAX),
                             )
                         });
                     TestError::Ambiguous {

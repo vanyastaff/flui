@@ -237,14 +237,14 @@ impl Service {
         registry::wake_all(self.shared.registry.insert(window));
     }
 
-    /// Stream `event`, what the application's process did with a version of the code
-    /// (ADR-0393 §5), to every subscription that selects `reload` and was made before now, and
-    /// wake the conversations. It names no window. A stopped service lets it go.
+    /// Stream `event`, what the application's process did with a version of the code (ADR-0393 §5),
+    /// to every subscription that selects `app.reloaded` and was made before now, and wake the
+    /// conversations. It names no window. A stopped service lets it go.
     pub fn code_reloaded(&self, event: ReloadEvent) {
         if self.shared.is_stopped() {
             return;
         }
-        self.shared.process_events.push(Event::Reload(event));
+        self.shared.process_events.push(Event::AppReloaded(event));
         registry::wake_all(self.shared.registry.watchers());
     }
 

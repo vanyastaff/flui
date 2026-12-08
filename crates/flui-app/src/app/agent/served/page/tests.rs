@@ -196,8 +196,8 @@ fn a_page_conversation_answers_its_script_and_ends_when_the_script_closes_it() {
     let welcome = connection.greet(&mut host);
     assert_eq!(welcome["hello"]["app"]["target"], "web", "{welcome}");
     let woken = connection.wakes.count();
-    connection.send(&json!({ "id": 1, "method": "windows.list", "params": {} }));
-    connection.send(&json!({ "id": 2, "method": "windows.list", "params": {} }));
+    connection.send(&json!({ "id": 1, "method": "window.list", "params": {} }));
+    connection.send(&json!({ "id": 2, "method": "window.list", "params": {} }));
     assert!(
         connection.wakes.count() > woken,
         "a line the script sends wakes the task"
@@ -238,7 +238,7 @@ fn a_page_conversation_ends_when_its_script_stops_listening_or_no_timer_keeps_it
     let mut deaf = Connection::accept(&service);
     deaf.greet(&mut host);
     deaf.script.deaf.set(true);
-    deaf.send(&json!({ "id": 1, "method": "windows.list", "params": {} }));
+    deaf.send(&json!({ "id": 1, "method": "window.list", "params": {} }));
     let cap = Instant::now() + CAP;
     while !deaf.poll() {
         assert!(Instant::now() < cap, "the conversation outlived its script");
@@ -342,7 +342,7 @@ fn a_stopped_service_ends_its_page_conversations_without_the_driver_going() {
 
 /// A page journals its backend as a native host does (ADR-0390): its hello lists the `native`
 /// layer, and a recording of the input and native layers carries each stream's lines to the
-/// script as `record_native` events, the stream's header naming the `web` backend and its setup
+/// script as `recording.native_line` events, the stream's header naming the `web` backend and its setup
 /// first, then each row as it is journaled.
 #[cfg(native_journal)]
 #[test]
@@ -374,18 +374,20 @@ fn a_page_conversation_carries_the_native_layer_of_a_recording() {
         "{welcome}"
     );
     connection.send(&json!({
-        "id": 1, "method": "record.start", "params": { "layers": ["input", "native"] }
+        "id": 1, "method": "recording.start", "params": { "layers": ["input", "native"] }
     }));
     let started = connection.line_where(&mut host, |line| line["id"] == 1, "the start's answer");
     assert_eq!(started["result"]["recording"], 1, "{started}");
     let native_row = |kind: &'static str| {
         move |line: &Value| {
-            line["event"] == "record_native" && line["params"]["line"]["row"]["row"] == kind
+            line["event"] == "recording.native_line" && line["params"]["line"]["row"]["row"] == kind
         }
     };
     let header = connection.line_where(
         &mut host,
-        |line| line["event"] == "record_native" && line["params"]["line"]["header"].is_object(),
+        |line| {
+            line["event"] == "recording.native_line" && line["params"]["line"]["header"].is_object()
+        },
         "the stream's header",
     );
     assert_eq!(

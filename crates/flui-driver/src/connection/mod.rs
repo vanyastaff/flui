@@ -194,7 +194,7 @@ impl Events {
 
 #[cfg(test)]
 mod tests {
-    use flui_protocol::method::{BuildReport, Method as _, MethodEffect};
+    use flui_protocol::method::{Method as _, MethodEffect, OverlayShowBuildStatus};
 
     use super::*;
 
@@ -204,7 +204,7 @@ mod tests {
     fn a_timed_out_call_is_resent_only_when_it_leaves_the_app_as_it_was() {
         for effect in MethodEffect::ALL.iter().copied() {
             let call = Call {
-                method: BuildReport::NAME,
+                method: OverlayShowBuildStatus::NAME,
                 effect,
                 params: Value::Null,
                 budget: Duration::from_millis(5),

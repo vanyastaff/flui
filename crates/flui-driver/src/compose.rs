@@ -35,7 +35,7 @@ use flui_protocol::input::gestures::{self, Aim as Landing, Defaults};
 use flui_protocol::input::{
     ActionSequence, DragParams, GestureOptions, InputKind, InputParams, InputPath, InputPolicy,
     InputSource, Journal, JournalParams, LongPressParams, PinchParams, PointerButton,
-    PointerDevice, PressKeysParams, ScrollIntoViewParams, ScrollUntilParams, SwipeParams,
+    PointerDevice, PressKeysParams, ScrollIntoViewParams, ScrollUntilVisibleParams, SwipeParams,
     TapParams, TypeTextParams,
 };
 use flui_protocol::locator::{LocateParams, Locator, Matches, Pick, Target};
@@ -66,7 +66,7 @@ const COMPOSED: &[&str] = &[
     method::ElementSwipe::NAME,
     method::ElementTap::NAME,
     method::ElementTypeText::NAME,
-    method::InputPerform::NAME,
+    method::InputPerformActions::NAME,
     method::SessionCapabilities::NAME,
 ];
 
@@ -76,9 +76,9 @@ pub(crate) fn composes(name: &str) -> bool {
 }
 
 /// Whether the driver decides the input path of the agent's method `name` before the agent hears
-/// of it: every gesture it composes, and `element.scroll_until`, which only the agent plays.
+/// of it: every gesture it composes, and `element.scroll_until_visible`, which only the agent plays.
 pub(crate) fn decides_path(name: &str) -> bool {
-    composes(name) || name == method::ElementScrollUntil::NAME
+    composes(name) || name == method::ElementScrollUntilVisible::NAME
 }
 
 /// The input paths a gesture has a form on.
@@ -108,7 +108,7 @@ impl Forms {
     };
 
     /// Synthetic input the app's agent plays a step at a frame, reading the tree between steps,
-    /// which no lane sends: `element.scroll_until`.
+    /// which no lane sends: `element.scroll_until_visible`.
     const AGENT_INPUT: Self = Self {
         synthetic: true,
         semantic: false,
@@ -121,7 +121,7 @@ impl Forms {
 enum Player {
     /// The app's agent, which serves the gesture whole and has both paths of its own.
     Agent,
-    /// The driver, through the agent's `input.inject` and `semantics.act`, when it serves them.
+    /// The driver, through the agent's `input.inject` and `element.perform_action`, when it serves them.
     Driver,
 }
 
@@ -152,7 +152,7 @@ gesture_params!(
     SwipeParams,
     PinchParams,
     ScrollIntoViewParams,
-    ScrollUntilParams,
+    ScrollUntilVisibleParams,
     TypeTextParams,
     PressKeysParams,
 );
@@ -216,7 +216,9 @@ fn is_point(target: &Target) -> bool {
 /// Run the driver's method `name` with `params`.
 pub(crate) fn call(driver: &mut Driver, name: &'static str, params: Value) -> Result<Value> {
     match name {
-        method::ElementScrollUntil::NAME => run(name, params, |p| scroll_until(driver, p)),
+        method::ElementScrollUntilVisible::NAME => {
+            run(name, params, |p| scroll_until_visible(driver, p))
+        }
         method::ElementTap::NAME => run(name, params, |p| tap(driver, p)),
         method::ElementDoubleTap::NAME => run(name, params, |p| double_tap(driver, p)),
         method::ElementLongPress::NAME => run(name, params, |p| long_press(driver, p)),
@@ -227,21 +229,29 @@ pub(crate) fn call(driver: &mut Driver, name: &'static str, params: Value) -> Re
         method::ElementScrollIntoView::NAME => run(name, params, |p| scroll_into_view(driver, p)),
         method::ElementTypeText::NAME => run(name, params, |p| type_text(driver, p)),
         method::ElementPressKeys::NAME => run(name, params, |p| press_keys(driver, p)),
-        method::InputPerform::NAME => run(name, params, |p| perform(driver, p)),
+        method::InputPerformActions::NAME => run(name, params, |p| perform(driver, p)),
         method::SessionCapabilities::NAME => {
             run(name, params, |_: Empty| Ok(driver.capabilities()))
         }
-        method::SessionLaunch::NAME | method::SessionAttach::NAME | method::SessionClose::NAME => {
-            Err(Error::invalid_argument(format!(
-                "`{name}` begins or ends a session, which the front end holds: its Rust form is \
+        name if begins_or_ends_session(name) => Err(Error::invalid_argument(format!(
+            "`{name}` begins or ends a session, which the front end holds: its Rust form is \
                  `Driver::launch`, `Driver::attach` or `Driver::close`"
-            )))
-        }
+        ))),
         _ => Err(Error::not_supported(
             name,
             format!("this version of the driver does not compose `{name}`"),
         )),
     }
+}
+
+/// Whether `name` is a method that begins or ends the session itself (`app.launch`,
+/// `session.attach`, `session.close`): the front end holds it, so [`call`] refuses it and a
+/// replay or a generated test leaves it out.
+#[must_use]
+pub(crate) fn begins_or_ends_session(name: &str) -> bool {
+    name == method::AppLaunch::NAME
+        || name == method::SessionAttach::NAME
+        || name == method::SessionClose::NAME
 }
 
 /// Read `params`, run `body`, write its output.
@@ -291,15 +301,15 @@ fn resolve_locator(
 ) -> Result<ElementRef> {
     let mut waited = false;
     // A strict pick needs only the candidates it names reported: the rest it counts from
-    // `truncated`, so a locator matching thousands answers `ambiguous`, not a reply past the line.
+    // `omitted`, so a locator matching thousands answers `ambiguous`, not a reply past the line.
     let mut params = LocateParams::new(locator.clone());
     if locator.pick == Pick::Strict {
         params.max_matches = Some(flui_protocol::locator::STRICT_CANDIDATES);
     }
     loop {
-        let found = driver.agent::<method::SemanticsLocate>(params.clone(), Duration::ZERO)?;
+        let found = driver.agent::<method::ElementLocate>(params.clone(), Duration::ZERO)?;
         let Matches {
-            matches, truncated, ..
+            matches, omitted, ..
         } = found;
         match matches.as_slice() {
             [] if !waited => {
@@ -317,7 +327,7 @@ fn resolve_locator(
             [] => return Err(not_found(locator)),
             [first, ..] if locator.pick != Pick::Strict => return Ok(first.element),
             reported => {
-                return match flui_protocol::locator::resolve_strict(reported.iter(), truncated) {
+                return match flui_protocol::locator::resolve_strict(reported.iter(), omitted) {
                     Ok(Some(only)) => Ok(only.element),
                     Ok(None) => Err(not_found(locator)),
                     Err(ambiguity) => Err(Error::Ambiguous {
@@ -474,7 +484,7 @@ fn choose_path(
     let by_agent = player == Player::Agent;
     let available = |path: InputPath| match path {
         InputPath::Semantic => {
-            forms.semantic && (by_agent || driver.serves(method::SemanticsAct::NAME))
+            forms.semantic && (by_agent || driver.serves(method::ElementPerformAction::NAME))
         }
         InputPath::Synthetic => {
             forms.synthetic && (by_agent || driver.serves(method::InputInject::NAME))
@@ -526,7 +536,7 @@ fn act(
     )?;
     let mut outcome = match (path, semantic, aim.element) {
         (InputPath::Semantic, Some(action), Some(element)) => driver
-            .agent::<method::SemanticsAct>(
+            .agent::<method::ElementPerformAction>(
                 ActParams::new(element, action).snapshot(options.snapshot),
                 Duration::ZERO,
             )?,
@@ -816,7 +826,7 @@ pub(crate) fn scroll_into_view(
     choose_path(driver, params.options.via, forms, Player::Driver)?;
     let timeout = timeout_of(driver, &params.options);
     let element = resolve(driver, &params.target, timeout)?;
-    let mut outcome = driver.agent::<method::SemanticsAct>(
+    let mut outcome = driver.agent::<method::ElementPerformAction>(
         ActParams::new(element, ActionName::ScrollIntoView).snapshot(params.options.snapshot),
         Duration::ZERO,
     )?;
@@ -883,17 +893,20 @@ pub(crate) fn press_keys(driver: &mut Driver, params: PressKeysParams) -> Result
     act(driver, aim, &params.options, sequence, None)
 }
 
-/// `element.scroll_until`: played by the app's agent alone, a step at a frame, so it takes the path
+/// `element.scroll_until_visible`: played by the app's agent alone, a step at a frame, so it takes the path
 /// [`choose_path`] chooses among the synthetic one it has; the driver composes none of it.
-pub(crate) fn scroll_until(driver: &mut Driver, params: ScrollUntilParams) -> Result<ActOutcome> {
-    let name = method::ElementScrollUntil::NAME;
-    answered_by_agent::<method::ElementScrollUntil>(driver, &params, Forms::AGENT_INPUT)?
+pub(crate) fn scroll_until_visible(
+    driver: &mut Driver,
+    params: ScrollUntilVisibleParams,
+) -> Result<ActOutcome> {
+    let name = method::ElementScrollUntilVisible::NAME;
+    answered_by_agent::<method::ElementScrollUntilVisible>(driver, &params, Forms::AGENT_INPUT)?
         .ok_or_else(|| {
             Error::not_supported(name, format!("the app's agent does not serve `{name}`"))
         })
 }
 
-/// `input.perform`: an action sequence by the path the policy chooses; an action sequence has no
+/// `input.perform_actions`: an action sequence by the path the policy chooses; an action sequence has no
 /// semantic form.
 pub(crate) fn perform(driver: &mut Driver, params: InputParams) -> Result<ActOutcome> {
     match choose_path(driver, params.via, Forms::input(false), Player::Driver)? {

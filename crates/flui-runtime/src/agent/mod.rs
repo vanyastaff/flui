@@ -22,9 +22,9 @@
 //! ```text
 //! → {"hello":{"token":"…","protocol":"0.24","client":"flui-driver/0.1.0"}}
 //! ← {"hello":{"protocol":"0.24","app":{…},"capabilities":{…}}}
-//! → {"id":7,"method":"semantics.locate","params":{…}}
+//! → {"id":7,"method":"element.locate","params":{…}}
 //! ← {"id":7,"result":{…}}  |  {"id":7,"error":{"code":…,"message":…,"retry":…}}
-//! ← {"event":"frame","params":{…}}   (after events.subscribe)
+//! ← {"event":"window.frame","params":{…}}   (after events.subscribe)
 //! ```
 //!
 //! A wrong token, a first line that is not a hello, or no hello within the handshake timeout
@@ -40,10 +40,10 @@
 //!
 //! Events of the conversation's subscriptions are written between answers, a bounded number at a
 //! time; a stream that is not read keeps its own events, and counts the ones it has no room for.
-//! A `reload` event is the application's, not a window's ([`Service::code_reloaded`]): the service
-//! keeps the latest in one bounded log, and a subscription that selects `reload` with no window
-//! reads each one pushed after it was made, with a `gap` for those the log let go before it read
-//! them.
+//! An `app.reloaded` event is the application's, not a window's ([`Service::code_reloaded`]): the
+//! service keeps the latest in one bounded log, and a subscription that selects `app.reloaded`
+//! with no window reads each one pushed after it was made, with an `events.gap` for those the log
+//! let go before it read them.
 //!
 //! What the service traces carries the method, window and element ids, error codes and timings,
 //! never a label, a value or a request line. Every trace is contained: a subscriber is user code.
@@ -56,7 +56,7 @@
 //! (`"role":"observer"`) reads, subscribes and annotates beside the driver: it may call a method
 //! whose effect is `read_only` or `annotates`, and a call of any other effect is answered
 //! `not_driver`; its hello lists only the methods it may call. An annotating method
-//! (`build.report`) changes only what the development tools draw over a window, and the window
+//! (`overlay.show_build_status`) changes only what the development tools draw over a window, and the window
 //! serves it from that drawing alone, so an observer that calls one reaches nothing of the app.
 //!
 //! When the driver's conversation ends (its client closed it, broke it, or it was closed for a

@@ -1,14 +1,14 @@
-//! `record.start` and `record.stop` (ADR-0288 §11): a driver records what a window's UI runtime
+//! `recording.start` and `recording.stop` (ADR-0288 §11): a driver records what a window's UI runtime
 //! applies, and is sent each line as an event on the connection that started it.
 //!
 //! A recording covers the UI runtime that hosts the window it was started on, every window that
 //! runtime hosts: its gesture decisions and preference revisions are the runtime's, and a replay
 //! needs them in order with the input. Its layers are the input recording (ADR-0215 §1) and,
 //! where the backend journals it, the native one (§4). [`Recording::header`] is the input
-//! recording's first line and each `record` event's row one line after it, so a driver writes a
+//! recording's first line and each `recording.row` event's row one line after it, so a driver writes a
 //! file a replay reads with no other call. Each native stream is a native recording of its own,
-//! sent as `record_native` events: its header first, then its rows. A recording ends with its
-//! input `end` row: at `record.stop`, when the window it was started on closes, or when its
+//! sent as `recording.native_line` events: its header first, then its rows. A recording ends with its
+//! input `end` row: at `recording.stop`, when the window it was started on closes, or when its
 //! runtime goes. The connection that started it going ends it too, with no row sent.
 
 use crate::input_recording::{Header, Row};
@@ -36,7 +36,7 @@ vocabulary! {
     }
 }
 
-/// `record.start`: record the UI runtime of a window.
+/// `recording.start`: record the UI runtime of a window.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
@@ -78,7 +78,7 @@ impl RecordParams {
     }
 }
 
-/// A recording a connection started: its number, which `record.stop` and its `record` events
+/// A recording a connection started: its number, which `recording.stop` and its `recording.row` events
 /// name, and its first line.
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -100,7 +100,7 @@ impl Recording {
     }
 }
 
-/// `record.stop`: end a recording.
+/// `recording.stop`: end a recording.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
@@ -211,7 +211,7 @@ impl RecordEvent {
     }
 }
 
-/// `record_native`: one line of a native stream of a recording that holds the native layer,
+/// `recording.native_line`: one line of a native stream of a recording that holds the native layer,
 /// sent unasked to the connection that started it.
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]

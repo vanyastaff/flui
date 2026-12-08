@@ -660,7 +660,7 @@ the contract crate `flui-protocol`: the launch variables and the shortest token
   refuses leaves its connection ended when the page's end follows in the same
   events, and closes it otherwise; closing a connection the page already ended
   does nothing there. `flui mcp` does not change. The relay and
-  `flui run`'s own endpoint (`agent::supervisor`, `run.reload`) poll their
+  `flui run`'s own endpoint (`agent::supervisor`, `app.reload`) poll their
   clients through `flui_protocol::endpoint::PolledStream` (`agent::listener::polled`),
   the one rule the app's agent and the driver read and write a local endpoint
   by on Windows as on Unix. The WebSocket is
@@ -678,17 +678,17 @@ the contract crate `flui-protocol`: the launch variables and the shortest token
   call without `window` is resolved only when the app has exactly one.
 - **Record.** `flui record` (`agent::record`) connects in the `observer` role
   (ADR-0288 §8), so it records beside the driver `flui mcp` is, and asks
-  `record.start` for the input layer (§11). The answer's header and every row
-  of the `record` events then go to the file as the input recording's JSON
+  `recording.start` for the input layer (§11). The answer's header and every row
+  of the `recording.row` events then go to the file as the input recording's JSON
   Lines, each line flushed as it is written, so a recording cut off keeps
   what arrived. The connection hands events to whoever waits on it
   (`Connection::next_event`, `request_seeing`); a request alone passes them
   over. Ctrl-C (the flag `flui run` listens with) or the app's own `end` row
-  ends the loop, and `record.stop` then answers what the recording came to,
+  ends the loop, and `recording.stop` then answers what the recording came to,
   the rows admitted before the stop and the `end` row arriving ahead of the
   answer. A recording whose `end` row never came fails the command. With
   `--native <dir>` it asks for the native layer too, and each stream's
-  `record_native` lines go to `flui_driver::trace::native::NativeFiles` (the writer a
+  `recording.native_line` lines go to `flui_driver::trace::native::NativeFiles` (the writer a
   driver's trace shares): the rows to a part file
   as they arrive, flushed line by line, and at the end `<n>.jsonl`, its header
   naming every device the rows read (a stream's header names none, its

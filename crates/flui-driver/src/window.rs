@@ -85,7 +85,7 @@ impl<'d> Window<'d> {
     /// When the app cannot answer.
     pub fn read_with(&mut self, query: ReadQuery) -> Result<Tree> {
         self.driver
-            .agent::<method::SemanticsRead>(ReadParams::new(self.id).query(query), Duration::ZERO)
+            .agent::<method::WindowSnapshot>(ReadParams::new(self.id).query(query), Duration::ZERO)
     }
 
     /// The window's size, scale, position and focus.
@@ -282,18 +282,18 @@ impl<'d> Window<'d> {
     ///
     /// # Errors
     ///
-    /// As `input.perform`.
+    /// As `input.perform_actions`.
     pub fn perform(&mut self, actions: ActionSequence) -> Result<ActOutcome> {
         let params = InputParams::new(self.id, actions);
         self.driver
-            .command(method::InputPerform::NAME, params, compose::perform)
+            .command(method::InputPerformActions::NAME, params, compose::perform)
     }
 
     /// Perform `actions` by `policy`'s input path.
     ///
     /// # Errors
     ///
-    /// As `input.perform`.
+    /// As `input.perform_actions`.
     pub fn perform_via(
         &mut self,
         actions: ActionSequence,
@@ -302,7 +302,7 @@ impl<'d> Window<'d> {
         let mut params = InputParams::new(self.id, actions);
         params.via = Some(policy);
         self.driver
-            .command(method::InputPerform::NAME, params, compose::perform)
+            .command(method::InputPerformActions::NAME, params, compose::perform)
     }
 
     /// Tap at `at`, in the window's logical surface coordinates: the explicit last resort.
@@ -326,7 +326,7 @@ impl<'d> Window<'d> {
     /// When the app cannot answer.
     pub fn release_input(&mut self) -> Result<Released> {
         self.driver
-            .agent::<method::InputRelease>(WindowParams::new(self.id), Duration::ZERO)
+            .agent::<method::InputReleaseActions>(WindowParams::new(self.id), Duration::ZERO)
     }
 
     /// The input the window's journal still holds.
@@ -556,10 +556,8 @@ impl<'a> ElementLocator<'a> {
     ///
     /// When the app cannot answer.
     pub fn matches(&mut self) -> Result<Matches> {
-        self.driver.agent::<method::SemanticsLocate>(
-            LocateParams::new(self.locator.clone()),
-            Duration::ZERO,
-        )
+        self.driver
+            .agent::<method::ElementLocate>(LocateParams::new(self.locator.clone()), Duration::ZERO)
     }
 
     /// The one element it matches now: strictly, unless it picks one.

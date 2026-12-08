@@ -1,8 +1,11 @@
 //! Events an agent streams after `events.subscribe`, as `{"event": <name>, "params": {…}}`
 //! (ADR-0238 §2).
 //!
-//! Each subscriber's queue is bounded: one that overflows gets a `gap` saying how many events
-//! it missed, never a silently shortened stream.
+//! An event is named as a method is, `group.name` (ADR-0403 §5): the group is the one whose read
+//! returns the state the event reports.
+//!
+//! Each subscriber's queue is bounded: one that overflows gets an `events.gap` saying how many
+//! events it missed, never a silently shortened stream.
 
 use crate::input::JournalEntry;
 use crate::log::LogEntryAdded;
@@ -19,30 +22,44 @@ vocabulary! {
         serde(rename_all = "snake_case")
     )]
     #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
-    pub enum EventKind {
+    pub enum EventName {
         /// A frame presented, or was skipped.
-        Frame => "frame",
-        /// Input was delivered: one journal entry.
-        Input => "input",
-        /// The semantics tree was published at a new revision.
-        Semantics => "semantics",
-        /// A window opened or closed.
-        Window => "window",
-        /// An announcement was spoken to assistive technology.
-        Announcement => "announcement",
+        #[cfg_attr(feature = "serde", serde(rename = "window.frame"))]
+        WindowFrame => "window.frame",
+        /// A window opened.
+        #[cfg_attr(feature = "serde", serde(rename = "window.opened"))]
+        WindowOpened => "window.opened",
+        /// A window closed.
+        #[cfg_attr(feature = "serde", serde(rename = "window.closed"))]
+        WindowClosed => "window.closed",
+        /// The tree `window.snapshot` reads was published at a new revision.
+        #[cfg_attr(feature = "serde", serde(rename = "window.snapshot_changed"))]
+        WindowSnapshotChanged => "window.snapshot_changed",
+        /// An announcement joined the journal `window.announcements` reads.
+        #[cfg_attr(feature = "serde", serde(rename = "window.announcement_added"))]
+        WindowAnnouncementAdded => "window.announcement_added",
+        /// An entry joined the journal `window.log` reads: a panic in a view or a callback, or a
+        /// dropped frame.
+        #[cfg_attr(feature = "serde", serde(rename = "window.log_entry_added"))]
+        WindowLogEntryAdded => "window.log_entry_added",
+        /// An entry joined the journal `input.journal` reads: one delivered input.
+        #[cfg_attr(feature = "serde", serde(rename = "input.entry_added"))]
+        InputEntryAdded => "input.entry_added",
         /// The subscriber's queue overflowed. Sent unasked.
-        Gap => "gap",
-        /// One line of a recording, of its input or native layer. Sent unasked to the connection that started it
-        /// (`record.start`): a subscription that selects it selects nothing.
-        Record => "record",
+        #[cfg_attr(feature = "serde", serde(rename = "events.gap"))]
+        EventsGap => "events.gap",
+        /// One row of a recording, of its input layer. Sent unasked to the connection that
+        /// started it (`recording.start`): a subscription that selects it selects nothing.
+        #[cfg_attr(feature = "serde", serde(rename = "recording.row"))]
+        RecordingRow => "recording.row",
+        /// One line of a recording's native layer. Sent as its rows are, under the same rule.
+        #[cfg_attr(feature = "serde", serde(rename = "recording.native_line"))]
+        RecordingNativeLine => "recording.native_line",
         /// The process applied a version of the code, or failed to (ADR-0393 §5). The
         /// application's, not a window's: a filter that names a window selects none, and a
         /// wait, which watches one window, never sees one.
-        Reload => "reload",
-        /// An entry joined a window's log journal (`window.log`): a panic in a view or a
-        /// callback, or a dropped frame.
-        #[cfg_attr(feature = "serde", serde(rename = "window.log_entry_added"))]
-        WindowLogEntryAdded => "window.log_entry_added",
+        #[cfg_attr(feature = "serde", serde(rename = "app.reloaded"))]
+        AppReloaded => "app.reloaded",
     }
 }
 
@@ -52,8 +69,8 @@ vocabulary! {
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[non_exhaustive]
 pub struct EventFilter {
-    /// The kind of event.
-    pub kind: EventKind,
+    /// The event.
+    pub event: EventName,
     /// Only this window's; every window's when absent.
     #[cfg_attr(
         feature = "serde",
@@ -63,10 +80,13 @@ pub struct EventFilter {
 }
 
 impl EventFilter {
-    /// Events of `kind` from every window.
+    /// `event` from every window.
     #[must_use]
-    pub const fn new(kind: EventKind) -> Self {
-        Self { kind, window: None }
+    pub const fn new(event: EventName) -> Self {
+        Self {
+            event,
+            window: None,
+        }
     }
 }
 
@@ -98,7 +118,7 @@ impl Subscription {
     }
 }
 
-/// `frame`: a frame presented, or was skipped.
+/// `window.frame`: a frame presented, or was skipped.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
@@ -131,7 +151,7 @@ impl FrameEvent {
     }
 }
 
-/// `input`: one delivered input.
+/// `input.entry_added`: one delivered input.
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
@@ -151,7 +171,7 @@ impl InputEvent {
     }
 }
 
-/// `semantics`: the tree was published at a new revision.
+/// `window.snapshot_changed`: the tree was published at a new revision.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
@@ -171,7 +191,7 @@ impl SemanticsEvent {
     }
 }
 
-/// `window`: a window opened or closed.
+/// `window.opened` and `window.closed`: a window opened or closed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
@@ -179,19 +199,17 @@ impl SemanticsEvent {
 pub struct WindowEvent {
     /// The window.
     pub window: WindowId,
-    /// Whether it opened; it closed otherwise.
-    pub opened: bool,
 }
 
 impl WindowEvent {
-    /// `window` opened (`opened`) or closed.
+    /// `window` opened or closed, as the event's name says.
     #[must_use]
-    pub const fn new(window: WindowId, opened: bool) -> Self {
-        Self { window, opened }
+    pub const fn new(window: WindowId) -> Self {
+        Self { window }
     }
 }
 
-/// `gap`: the subscriber's queue overflowed.
+/// `events.gap`: the subscriber's queue overflowed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
@@ -209,58 +227,72 @@ impl GapEvent {
     }
 }
 
-/// One event line: `{"event": "frame", "params": {…}}`.
+/// One event line: `{"event": "window.frame", "params": {…}}`.
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(
     feature = "serde",
     derive(serde::Serialize, serde::Deserialize),
-    serde(tag = "event", content = "params", rename_all = "snake_case")
+    serde(tag = "event", content = "params")
 )]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[non_exhaustive]
 pub enum Event {
     /// A frame presented, or was skipped.
-    Frame(FrameEvent),
-    /// Input was delivered.
-    Input(InputEvent),
+    #[cfg_attr(feature = "serde", serde(rename = "window.frame"))]
+    WindowFrame(FrameEvent),
+    /// A window opened.
+    #[cfg_attr(feature = "serde", serde(rename = "window.opened"))]
+    WindowOpened(WindowEvent),
+    /// A window closed.
+    #[cfg_attr(feature = "serde", serde(rename = "window.closed"))]
+    WindowClosed(WindowEvent),
     /// The tree was published.
-    Semantics(SemanticsEvent),
-    /// A window opened or closed.
-    Window(WindowEvent),
+    #[cfg_attr(feature = "serde", serde(rename = "window.snapshot_changed"))]
+    WindowSnapshotChanged(SemanticsEvent),
     /// An announcement was spoken.
-    Announcement(AnnouncementEvent),
-    /// The queue overflowed.
-    Gap(GapEvent),
-    /// A recording's row, boxed: a row is larger than every other event.
-    Record(Box<RecordEvent>),
-    /// A line of a recording's native stream, boxed as a row is.
-    RecordNative(Box<RecordNativeEvent>),
-    /// The process applied a version of the code, or failed to.
-    Reload(ReloadEvent),
+    #[cfg_attr(feature = "serde", serde(rename = "window.announcement_added"))]
+    WindowAnnouncementAdded(AnnouncementEvent),
     /// An entry joined the window's log journal.
     #[cfg_attr(feature = "serde", serde(rename = "window.log_entry_added"))]
     WindowLogEntryAdded(LogEntryAdded),
+    /// Input was delivered.
+    #[cfg_attr(feature = "serde", serde(rename = "input.entry_added"))]
+    InputEntryAdded(InputEvent),
+    /// The queue overflowed.
+    #[cfg_attr(feature = "serde", serde(rename = "events.gap"))]
+    EventsGap(GapEvent),
+    /// A recording's row, boxed: a row is larger than every other event.
+    #[cfg_attr(feature = "serde", serde(rename = "recording.row"))]
+    RecordingRow(Box<RecordEvent>),
+    /// A line of a recording's native stream, boxed as a row is.
+    #[cfg_attr(feature = "serde", serde(rename = "recording.native_line"))]
+    RecordingNativeLine(Box<RecordNativeEvent>),
+    /// The process applied a version of the code, or failed to.
+    #[cfg_attr(feature = "serde", serde(rename = "app.reloaded"))]
+    AppReloaded(ReloadEvent),
 }
 
 impl Event {
-    /// Which kind of event this is.
+    /// Which event this is.
     #[must_use]
-    pub const fn kind(&self) -> EventKind {
+    pub const fn name(&self) -> EventName {
         match self {
-            Self::Frame(_) => EventKind::Frame,
-            Self::Input(_) => EventKind::Input,
-            Self::Semantics(_) => EventKind::Semantics,
-            Self::Window(_) => EventKind::Window,
-            Self::Announcement(_) => EventKind::Announcement,
-            Self::Gap(_) => EventKind::Gap,
-            Self::Record(_) | Self::RecordNative(_) => EventKind::Record,
-            Self::Reload(_) => EventKind::Reload,
-            Self::WindowLogEntryAdded(_) => EventKind::WindowLogEntryAdded,
+            Self::WindowFrame(_) => EventName::WindowFrame,
+            Self::WindowOpened(_) => EventName::WindowOpened,
+            Self::WindowClosed(_) => EventName::WindowClosed,
+            Self::WindowSnapshotChanged(_) => EventName::WindowSnapshotChanged,
+            Self::WindowAnnouncementAdded(_) => EventName::WindowAnnouncementAdded,
+            Self::WindowLogEntryAdded(_) => EventName::WindowLogEntryAdded,
+            Self::InputEntryAdded(_) => EventName::InputEntryAdded,
+            Self::EventsGap(_) => EventName::EventsGap,
+            Self::RecordingRow(_) => EventName::RecordingRow,
+            Self::RecordingNativeLine(_) => EventName::RecordingNativeLine,
+            Self::AppReloaded(_) => EventName::AppReloaded,
         }
     }
 }
 
-/// `reload`: what the process did with a version of the code (ADR-0393 §5). It names no
+/// `app.reloaded`: what the process did with a version of the code (ADR-0393 §5). It names no
 /// window: the outcome is the application's.
 ///
 /// `{"version": {"layout": 1, "revision": 2}, "outcome": {"kind": "reassembled"}}`.
@@ -334,7 +366,7 @@ impl Announcement {
     }
 }
 
-/// `semantics.announcements`: the announcements after `since`.
+/// `window.announcements`: the announcements after `since`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
@@ -382,7 +414,7 @@ impl AnnouncementsParams {
     }
 }
 
-/// What `semantics.announcements` answers.
+/// What `window.announcements` answers.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
@@ -406,7 +438,7 @@ impl AnnouncementJournal {
     }
 }
 
-/// `announcement`: the window spoke an announcement.
+/// `window.announcement_added`: the window spoke an announcement.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]

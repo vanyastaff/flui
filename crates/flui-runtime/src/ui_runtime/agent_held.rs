@@ -59,7 +59,7 @@ pub(crate) struct HeldAct {
 pub(super) enum Holding {
     /// A gesture, for its target to turn actionable.
     Gesture(GestureAct),
-    /// `element.scroll_until`, for its element to show under the scrollable.
+    /// `element.scroll_until_visible`, for its element to show under the scrollable.
     Scroll(ScrollSearch),
 }
 

@@ -1,4 +1,4 @@
-//! The build banner a development tool reports (`build.report`) is a node of its own after the
+//! The build banner a development tool reports (`overlay.show_build_status`) is a node of its own after the
 //! frame node and the performance overlay: published when it changes, on a frame the pipeline
 //! paints nothing in, kept while it holds still, and never between the application and its
 //! input.
@@ -11,11 +11,11 @@ use flui_interaction::events::{PointerKind, make_down_event, make_move_event, ma
 use flui_interaction::pointer::HitTestBehavior;
 use flui_layer::{Chunk, Entry, Layer, SceneNodeId, SceneVersion};
 use flui_painting::{DrawOp, FontCollection};
-use flui_protocol::build::{
-    BuildReportParams, BuildState, Diagnostic, MAX_DIAGNOSTICS, SourceLocation,
-};
 use flui_protocol::error::ErrorCode;
 use flui_protocol::method;
+use flui_protocol::overlay::{
+    BuildState, BuildStatusParams, Diagnostic, MAX_DIAGNOSTICS, SourceLocation,
+};
 use flui_view::dev_agent::AgentWindow;
 use flui_widgets::Listener;
 
@@ -81,7 +81,7 @@ fn report(
     state: BuildState,
 ) -> Result<(), ErrorCode> {
     let mut answer = window
-        .call::<method::BuildReport>(BuildReportParams::new(window.id(), state))
+        .call::<method::OverlayShowBuildStatus>(BuildStatusParams::new(window.id(), state))
         .expect("the inbox has room");
     let _report = ui_runtime.drain_commands();
     answer

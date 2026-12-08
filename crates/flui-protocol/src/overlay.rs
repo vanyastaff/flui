@@ -1,5 +1,5 @@
 //! What a development tool tells a window about the build that will replace the running code
-//! (`build.report`, ADR-0395).
+//! (`overlay.show_build_status`, ADR-0395).
 //!
 //! `flui run` reports each rebuild of the application to every window of the running build: that
 //! one started, that it succeeded, or that it failed and with which diagnostics. A window draws
@@ -13,19 +13,19 @@ use crate::tree::WindowId;
 /// out ([`Diagnostics::omitted`]).
 pub const MAX_DIAGNOSTICS: usize = 8;
 
-/// `build.report`: what one window shows of the application's build.
+/// `overlay.show_build_status`: what one window shows of the application's build.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[non_exhaustive]
-pub struct BuildReportParams {
+pub struct BuildStatusParams {
     /// The window.
     pub window: WindowId,
     /// The build's state.
     pub state: BuildState,
 }
 
-impl BuildReportParams {
+impl BuildStatusParams {
     /// `state`, shown in `window`.
     #[must_use]
     pub const fn new(window: WindowId, state: BuildState) -> Self {

@@ -14,5 +14,6 @@ mod method_table;
 mod native_recording_bounds;
 mod text_match;
 mod tree_revision;
+mod wire_conventions;
 mod wire_schema;
 mod wire_spelling;

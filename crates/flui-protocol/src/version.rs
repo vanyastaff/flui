@@ -80,7 +80,7 @@ impl ProtocolVersion {
 }
 
 /// The schema this build of the crate speaks.
-pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion::new(0, 41);
+pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion::new(0, 42);
 
 /// A published version that is not additive to the one before it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -247,7 +247,7 @@ pub const BREAKING: &[Break] = &[
     Break {
         version: ProtocolVersion::new(0, 36),
         adr: "ADR-0393",
-        // The app reports what its process did with each build as the `reload` event: `EventKind`
+        // The app reports what its process did with each build as the `reload` event: `EventName`
         // and `Event` gain a value an older client has no fallback for, and would refuse a
         // subscription's line or a filter naming it whole.
         renamed: &[],
@@ -257,12 +257,73 @@ pub const BREAKING: &[Break] = &[
     Break {
         version: ProtocolVersion::new(0, 41),
         adr: "ADR-0403",
-        // A window's log reaches its agent as the `window.log_entry_added` event: `EventKind` and
+        // A window's log reaches its agent as the `window.log_entry_added` event: `EventName` and
         // `Event` gain a value an older client has no fallback for, and would refuse a
         // subscription's line or a filter naming it whole.
         renamed: &[],
         removed: &[],
         required: &[],
+    },
+    Break {
+        version: ProtocolVersion::new(0, 42),
+        adr: "ADR-0403",
+        // Every method is named `group.member` in a closed table of groups, and every event is
+        // named as a method is: 20 methods and 9 events respelled, the types that carried the
+        // old names republished under the new ones, `EventFilter`'s `kind` named `event`, a
+        // window's `opened` flag split into two events, and the count of matches a locator left
+        // out named `omitted`. An app speaking 0.42 refuses older clients, which would call
+        // names it no longer serves.
+        renamed: &[
+            ("audit.a11y", "audit.accessibility"),
+            ("build.report", "overlay.show_build_status"),
+            ("capture.presented", "window.screenshot"),
+            ("capture.rendered", "window.rendered_screenshot"),
+            ("element.scroll_until", "element.scroll_until_visible"),
+            ("input.perform", "input.perform_actions"),
+            ("input.release", "input.release_actions"),
+            ("inspect.layers", "inspect.layer_tree"),
+            ("inspect.render", "inspect.render_tree"),
+            ("inspect.widgets", "inspect.widget_tree"),
+            ("motion.set", "clock.set"),
+            ("record.start", "recording.start"),
+            ("record.stop", "recording.stop"),
+            ("run.reload", "app.reload"),
+            ("semantics.act", "element.perform_action"),
+            ("semantics.announcements", "window.announcements"),
+            ("semantics.locate", "element.locate"),
+            ("semantics.read", "window.snapshot"),
+            ("session.launch", "app.launch"),
+            ("windows.list", "window.list"),
+        ],
+        removed: &[
+            // Definitions and top-level types published under the names their types had.
+            "/$defs/MotionParams",
+            "/$defs/MotionRequest",
+            "/$defs/MotionState",
+            "/MotionRequest",
+            "/MotionState",
+            "/$defs/BuildReportParams",
+            "/$defs/CaptureParams",
+            "/$defs/CaptureMeta",
+            "/$defs/WindowList",
+            "/$defs/EventKind",
+            "/$defs/ScrollUntilParams",
+            // The nine event names of ADR-0403 §5, each a variant of `Event` tagged by `event`.
+            "/$defs/Event/oneOf/event=frame",
+            "/$defs/Event/oneOf/event=input",
+            "/$defs/Event/oneOf/event=semantics",
+            "/$defs/Event/oneOf/event=window",
+            "/$defs/Event/oneOf/event=announcement",
+            "/$defs/Event/oneOf/event=gap",
+            "/$defs/Event/oneOf/event=record",
+            "/$defs/Event/oneOf/event=record_native",
+            "/$defs/Event/oneOf/event=reload",
+            // Fields.
+            "/$defs/EventFilter/properties/kind",
+            "/$defs/WindowEvent/properties/opened",
+            "/$defs/Matches/properties/truncated",
+        ],
+        required: &["/$defs/EventFilter/required/event"],
     },
 ];
 
@@ -347,8 +408,8 @@ mod tests {
 
     #[test]
     fn a_version_is_spelled_major_dot_minor_and_parses_back() {
-        assert_eq!(PROTOCOL_VERSION.to_string(), "0.41");
-        assert_eq!("0.41".parse(), Ok(PROTOCOL_VERSION));
+        assert_eq!(PROTOCOL_VERSION.to_string(), "0.42");
+        assert_eq!("0.42".parse(), Ok(PROTOCOL_VERSION));
         assert_eq!("0.1".parse(), Ok(ProtocolVersion::new(0, 1)));
         assert_eq!("12.30".parse(), Ok(ProtocolVersion::new(12, 30)));
         for refused in ["", "1", "0.01", "+0.1", "0.1.2", "0.x", " 0.1", "00.1"] {
@@ -370,10 +431,10 @@ mod tests {
     fn a_version_serializes_as_its_string() {
         assert_eq!(
             serde_json::to_value(PROTOCOL_VERSION).ok(),
-            Some(serde_json::json!("0.41"))
+            Some(serde_json::json!("0.42"))
         );
         assert_eq!(
-            serde_json::from_value::<ProtocolVersion>(serde_json::json!("0.41")).ok(),
+            serde_json::from_value::<ProtocolVersion>(serde_json::json!("0.42")).ok(),
             Some(PROTOCOL_VERSION)
         );
         assert!(serde_json::from_value::<ProtocolVersion>(serde_json::json!(0.1)).is_err());

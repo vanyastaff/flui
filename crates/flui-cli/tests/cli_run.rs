@@ -346,7 +346,7 @@ fn a_restart_replaces_the_running_build_only_with_one_that_succeeded() {
     }
 
     /// The agent the app serves at the endpoint `flui run` hands it, as far as `flui run`'s
-    /// build reports need: the hello, one window, and each `build.report` printed as
+    /// build reports need: the hello, one window, and each `overlay.show_build_status` printed as
     /// `REPORT <state>`.
     const AGENT: &str = r#"
 fn serve_agent() {
@@ -371,7 +371,7 @@ fn serve_agent() {
                     .unwrap_or("0")
                     .trim()
                     .to_owned();
-                let result = if line.contains("\"windows.list\"") {
+                let result = if line.contains("\"window.list\"") {
                     "{\"windows\":[\"w1\"]}"
                 } else {
                     if let Some(state) = ["failed", "succeeded", "building"]

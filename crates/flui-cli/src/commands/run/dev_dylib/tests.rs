@@ -556,7 +556,7 @@ fn the_unit_check_names_each_way_two_builds_disagree() {
 /// failure of either kind is read as the other.
 #[test]
 fn a_dylib_no_application_edit_fixes_leaves_the_static_build() {
-    use flui_protocol::build::{Diagnostic, Diagnostics};
+    use flui_protocol::overlay::{Diagnostic, Diagnostics};
 
     assert!(super::within_export_budget(10, 10).is_ok());
     let over = super::within_export_budget(11, 10).expect_err("one export past the budget");

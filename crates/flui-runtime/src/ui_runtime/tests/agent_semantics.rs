@@ -135,7 +135,7 @@ pub(super) fn act_params(
 
 pub(super) fn read(ui_runtime: &UiRuntime, window: &AgentWindow) -> Tree {
     let reply = window
-        .call::<method::SemanticsRead>(ReadParams::new(window.id()))
+        .call::<method::WindowSnapshot>(ReadParams::new(window.id()))
         .expect("the inbox has room");
     answer(ui_runtime, reply).expect("the committed tree reads")
 }
@@ -222,7 +222,7 @@ fn an_agent_tap_reaches_the_widgets_handler_and_writes_its_signal() {
     let button = find(&read(&ui_runtime, &window), "Increment").id;
 
     let reply = window
-        .call::<method::SemanticsAct>(act_params(&window, button, ActionName::Invoke))
+        .call::<method::ElementPerformAction>(act_params(&window, button, ActionName::Invoke))
         .expect("the inbox has room");
     let outcome = answer(&ui_runtime, reply).expect("the tap runs");
     assert_eq!(outcome.effect.kind, EffectKind::Ran);
@@ -270,7 +270,7 @@ fn a_read_before_the_first_semantics_frame_is_busy_and_that_frame_was_requested(
     ui_runtime.presentations.primary().mark_redraw_pending();
 
     let early = window
-        .call::<method::SemanticsRead>(ReadParams::new(window.id()))
+        .call::<method::WindowSnapshot>(ReadParams::new(window.id()))
         .expect("the inbox has room");
     let error = answer(&ui_runtime, early).expect_err("no tree is committed yet");
     assert_eq!((error.code, error.retry), (ErrorCode::Busy, Retry::Soon));
@@ -306,7 +306,7 @@ fn dropping_the_last_agent_stops_semantics_collection() {
     );
 
     let unanswered = clone
-        .call::<method::SemanticsRead>(ReadParams::new(clone.id()))
+        .call::<method::WindowSnapshot>(ReadParams::new(clone.id()))
         .expect("the inbox has room");
     drop(clone);
     ui_runtime.request_redraw();
@@ -330,7 +330,7 @@ fn an_action_on_a_node_that_left_the_tree_is_gone_not_retargeted() {
     let button = find(&read(&ui_runtime, &window), "Increment").id;
 
     let first = window
-        .call::<method::SemanticsAct>(act_params(&window, button, ActionName::Invoke))
+        .call::<method::ElementPerformAction>(act_params(&window, button, ActionName::Invoke))
         .expect("the inbox has room");
     let outcome = answer(&ui_runtime, first).expect("the tap runs");
     assert_eq!(outcome.effect.kind, EffectKind::Ran);
@@ -339,7 +339,7 @@ fn an_action_on_a_node_that_left_the_tree_is_gone_not_retargeted() {
     find(&read(&ui_runtime, &window), "Done");
 
     let again = window
-        .call::<method::SemanticsAct>(act_params(&window, button, ActionName::Invoke))
+        .call::<method::ElementPerformAction>(act_params(&window, button, ActionName::Invoke))
         .expect("the inbox has room");
     let again = answer(&ui_runtime, again).expect_err("the button left the tree");
     assert_eq!(
@@ -359,7 +359,7 @@ fn an_action_on_a_node_that_left_the_tree_is_gone_not_retargeted() {
 
     let never = ElementId::from_u64(u64::MAX).expect("non-zero");
     let unknown = window
-        .call::<method::SemanticsAct>(act_params(&window, never, ActionName::Invoke))
+        .call::<method::ElementPerformAction>(act_params(&window, never, ActionName::Invoke))
         .expect("the inbox has room");
     assert_eq!(
         answer(&ui_runtime, unknown).map_err(|e| e.code),
@@ -369,14 +369,14 @@ fn an_action_on_a_node_that_left_the_tree_is_gone_not_retargeted() {
 
     // A read scoped to either handle answers as an action on it does.
     let scoped_gone = window
-        .call::<method::SemanticsRead>(read_params(&window, ReadQuery::new().root(button)))
+        .call::<method::WindowSnapshot>(read_params(&window, ReadQuery::new().root(button)))
         .expect("the inbox has room");
     assert_eq!(
         answer(&ui_runtime, scoped_gone).map_err(|e| e.code),
         Err(ErrorCode::Gone)
     );
     let scoped_unknown = window
-        .call::<method::SemanticsRead>(read_params(&window, ReadQuery::new().root(never)))
+        .call::<method::WindowSnapshot>(read_params(&window, ReadQuery::new().root(never)))
         .expect("the inbox has room");
     assert_eq!(
         answer(&ui_runtime, scoped_unknown).map_err(|e| e.code),
@@ -472,7 +472,7 @@ fn a_panic_while_resolving_is_not_reported_as_the_handlers() {
     let button = find(&read(&ui_runtime, &window), "Press").id;
 
     let mut act = window
-        .call::<method::SemanticsAct>(act_params(&window, button, ActionName::Invoke))
+        .call::<method::ElementPerformAction>(act_params(&window, button, ActionName::Invoke))
         .expect("the inbox has room");
     let pipeline = ui_runtime.pipeline_for_test();
     let unwound = catch_unwind(AssertUnwindSafe(|| {
@@ -510,7 +510,7 @@ fn an_agent_for_a_closed_presentation_answers_gone() {
     assert!(window.is_open());
     // A request admitted before the presentation closes, still in the inbox.
     let mut queued = window
-        .call::<method::SemanticsRead>(ReadParams::new(window.id()))
+        .call::<method::WindowSnapshot>(ReadParams::new(window.id()))
         .expect("the inbox has room");
     assert!(ui_runtime.close_presentation_entered(second));
     assert!(ui_runtime.dev_agent_window(second).is_none());
@@ -519,7 +519,7 @@ fn an_agent_for_a_closed_presentation_answers_gone() {
         "the development agent went with its presentation"
     );
     let fault = window
-        .call::<method::SemanticsRead>(ReadParams::new(window.id()))
+        .call::<method::WindowSnapshot>(ReadParams::new(window.id()))
         .expect_err("a closed window answers at once");
     assert_eq!(
         (fault.code, fault.kind),
@@ -528,7 +528,7 @@ fn an_agent_for_a_closed_presentation_answers_gone() {
     assert!(!window.is_open());
     let element = ElementId::from_u64(1).expect("non-zero");
     let fault = window
-        .call::<method::SemanticsAct>(act_params(&window, element, ActionName::Invoke))
+        .call::<method::ElementPerformAction>(act_params(&window, element, ActionName::Invoke))
         .expect_err("an action on a closed window answers at once");
     assert_eq!(fault.code, ErrorCode::Gone);
 
@@ -558,13 +558,13 @@ fn a_full_inbox_answers_busy() {
         .dev_agent_window(ui_runtime.presentation_id())
         .expect("the ui_runtime hosts its primary presentation");
     let _first = window
-        .call::<method::SemanticsRead>(ReadParams::new(window.id()))
+        .call::<method::WindowSnapshot>(ReadParams::new(window.id()))
         .expect("first fits");
     let _second = window
-        .call::<method::SemanticsRead>(ReadParams::new(window.id()))
+        .call::<method::WindowSnapshot>(ReadParams::new(window.id()))
         .expect("second fits");
     let full = window
-        .call::<method::SemanticsRead>(ReadParams::new(window.id()))
+        .call::<method::WindowSnapshot>(ReadParams::new(window.id()))
         .expect_err("the inbox is full");
     assert_eq!((full.code, full.retry), (ErrorCode::Busy, Retry::Soon));
     assert!(
@@ -597,10 +597,10 @@ fn a_panicking_handler_fails_its_act_reply_first_and_the_queued_read_is_served_n
     assert_eq!(button, element(render_id));
 
     let mut act = window
-        .call::<method::SemanticsAct>(act_params(&window, button, ActionName::Invoke))
+        .call::<method::ElementPerformAction>(act_params(&window, button, ActionName::Invoke))
         .expect("the inbox has room");
     let mut queued = window
-        .call::<method::SemanticsRead>(ReadParams::new(window.id()))
+        .call::<method::WindowSnapshot>(ReadParams::new(window.id()))
         .expect("the inbox has room");
     let wakes_before = wakes.load(Ordering::Relaxed);
 
@@ -647,12 +647,12 @@ fn a_dropped_reply_receiver_does_not_fail_the_drain() {
         .expect("the ui_runtime hosts its primary presentation");
     drop(
         window
-            .call::<method::SemanticsRead>(ReadParams::new(window.id()))
+            .call::<method::WindowSnapshot>(ReadParams::new(window.id()))
             .expect("the inbox has room"),
     );
     drop(
         window
-            .call::<method::SemanticsAct>(act_params(
+            .call::<method::ElementPerformAction>(act_params(
                 &window,
                 element(render_id),
                 ActionName::Invoke,
@@ -682,12 +682,12 @@ fn agent_traces_carry_no_label_or_value() {
     let target = element(render_id);
     drop(
         window
-            .call::<method::SemanticsRead>(ReadParams::new(window.id()))
+            .call::<method::WindowSnapshot>(ReadParams::new(window.id()))
             .expect("the inbox has room"),
     );
     drop(
         window
-            .call::<method::SemanticsAct>(ActParams::set_value(
+            .call::<method::ElementPerformAction>(ActParams::set_value(
                 ElementRef::new(window.id(), target),
                 VALUE,
             ))
@@ -695,7 +695,7 @@ fn agent_traces_carry_no_label_or_value() {
     );
     drop(
         window
-            .call::<method::SemanticsAct>(act_params(&window, target, ActionName::Toggle))
+            .call::<method::ElementPerformAction>(act_params(&window, target, ActionName::Toggle))
             .expect("the inbox has room"),
     );
 

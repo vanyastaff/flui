@@ -21,7 +21,7 @@ use std::cell::OnceCell;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use flui_protocol::build::{BuildState, Diagnostics};
+use flui_protocol::overlay::{BuildState, Diagnostics};
 use flui_protocol::reload::{ReloadReason, ReloadTier, Reloaded};
 
 use super::dev_dylib::image_compile::{Recorded, Replayed};

@@ -22,7 +22,7 @@ use serde_json::json;
 #[test]
 fn a_driver_moves_to_the_thread_that_runs_it() {
     let agent = ScriptedAgent::start(
-        &[method::WindowsList::NAME],
+        &[method::WindowList::NAME],
         Box::new(|_, _| Reply::Result(json!({ "windows": ["w1"] }))),
     )
     .expect("the stand-in binds its endpoint");
@@ -40,9 +40,9 @@ fn a_driver_moves_to_the_thread_that_runs_it() {
 #[test]
 fn an_app_that_closes_mid_call_answers_its_process_gone_then_and_after() {
     let agent = ScriptedAgent::start(
-        &[method::WindowsList::NAME, method::SemanticsRead::NAME],
+        &[method::WindowList::NAME, method::WindowSnapshot::NAME],
         Box::new(|name, _| match name {
-            "windows.list" => Reply::Result(json!({ "windows": ["w1"] })),
+            "window.list" => Reply::Result(json!({ "windows": ["w1"] })),
             _ => Reply::Close,
         }),
     )
@@ -83,10 +83,10 @@ fn an_app_that_closes_mid_call_answers_its_process_gone_then_and_after() {
         .expect("the stand-in served its connection");
 }
 
-/// A stand-in that answers `windows.list` with one window.
+/// A stand-in that answers `window.list` with one window.
 fn one_window_agent() -> ScriptedAgent {
     ScriptedAgent::start(
-        &[method::WindowsList::NAME],
+        &[method::WindowList::NAME],
         Box::new(|_, _| Reply::Result(json!({ "windows": ["w1"] }))),
     )
     .expect("the stand-in binds its endpoint")
@@ -132,7 +132,7 @@ fn a_driver_that_goes_closes_its_connection_on_every_exit() {
 #[test]
 fn a_connection_the_app_closed_between_calls_answers_gone_at_once() {
     let agent = ScriptedAgent::start(
-        &[method::WindowsList::NAME],
+        &[method::WindowList::NAME],
         Box::new(|_, _| Reply::ResultThenClose(json!({ "windows": ["w1"] }))),
     )
     .expect("the stand-in binds its endpoint");
@@ -174,7 +174,7 @@ fn a_connection_the_app_closed_between_calls_answers_gone_at_once() {
 /// A frame event numbered `frame`, a short line.
 fn frame_event(frame: u64) -> serde_json::Value {
     json!({
-        "event": "frame",
+        "event": "window.frame",
         "params": { "window": "w1", "frame": frame, "presented": true },
     })
 }
@@ -183,7 +183,7 @@ fn frame_event(frame: u64) -> serde_json::Value {
 /// buffers.
 fn padded_frame(frame: u64) -> serde_json::Value {
     json!({
-        "event": "frame",
+        "event": "window.frame",
         "params": { "window": "w1", "frame": frame, "presented": true, "padding": "x".repeat(16 << 10) },
     })
 }
@@ -193,7 +193,7 @@ fn frames(events: &[Event]) -> Vec<u64> {
     events
         .iter()
         .filter_map(|event| match event {
-            Event::Frame(frame) => Some(frame.frame),
+            Event::WindowFrame(frame) => Some(frame.frame),
             _ => None,
         })
         .collect()
@@ -203,7 +203,7 @@ fn frames(events: &[Event]) -> Vec<u64> {
 fn a_caller_that_stops_reading_stops_the_connection_reading_and_loses_nothing() {
     const SENT: u64 = 256;
     let agent = ScriptedAgent::start(
-        &[method::WindowsList::NAME],
+        &[method::WindowList::NAME],
         Box::new(|_, _| Reply::ResultThenLines {
             result: json!({ "windows": ["w1"] }),
             lines: (1..=SENT).map(padded_frame).collect(),
@@ -250,7 +250,7 @@ fn a_caller_that_stops_reading_stops_the_connection_reading_and_loses_nothing() 
 #[test]
 fn lines_the_app_sent_before_it_closed_still_reach_the_caller_after_a_failed_send() {
     let agent = ScriptedAgent::start(
-        &[method::WindowsList::NAME],
+        &[method::WindowList::NAME],
         Box::new(|_, _| Reply::ResultThenLines {
             result: json!({ "windows": ["w1"] }),
             lines: vec![padded_frame(7)],
@@ -292,7 +292,7 @@ fn lines_waiting_for_the_caller_still_reach_it_when_a_write_to_the_app_fails() {
     // buffer takes the rest, so it reaches its stop.
     const SENT: u64 = 20;
     let agent = ScriptedAgent::start(
-        &[method::WindowsList::NAME, method::InputInject::NAME],
+        &[method::WindowList::NAME, method::InputInject::NAME],
         Box::new(|_, _| Reply::ResultThenLines {
             result: json!({ "windows": ["w1"] }),
             lines: (1..=SENT).map(frame_event).collect(),
@@ -329,9 +329,9 @@ fn lines_waiting_for_the_caller_still_reach_it_when_a_write_to_the_app_fails() {
 
 #[test]
 fn an_unfinished_last_line_is_named_when_the_app_closes() {
-    let unfinished = br#"{"event":"frame""#;
+    let unfinished = br#"{"event": "window.frame""#;
     let agent = ScriptedAgent::start(
-        &[method::WindowsList::NAME],
+        &[method::WindowList::NAME],
         Box::new(move |_, _| Reply::ResultThenBytes {
             result: json!({ "windows": ["w1"] }),
             bytes: unfinished.to_vec(),
@@ -370,7 +370,7 @@ fn an_element_that_turns_actionable_on_the_last_frame_is_acted_on() {
     let read = Arc::clone(&readings);
     let agent = ScriptedAgent::start(
         &[
-            method::WindowsList::NAME,
+            method::WindowList::NAME,
             method::ElementActionability::NAME,
             method::WaitUntil::NAME,
             method::InputInject::NAME,
@@ -436,7 +436,7 @@ fn a_composed_gesture_waits_no_longer_than_a_day_whatever_its_timeout() {
     let log = Arc::clone(&asked);
     let agent = ScriptedAgent::start(
         &[
-            method::WindowsList::NAME,
+            method::WindowList::NAME,
             method::ElementActionability::NAME,
             method::WaitUntil::NAME,
         ],
@@ -491,7 +491,7 @@ fn a_composed_gesture_waits_no_longer_than_a_day_whatever_its_timeout() {
 fn actionability_is_waited_for_by_the_clock_on_a_window_that_draws_nothing() {
     let agent = ScriptedAgent::start(
         &[
-            method::WindowsList::NAME,
+            method::WindowList::NAME,
             method::ElementActionability::NAME,
             method::WaitUntil::NAME,
             method::InputInject::NAME,
@@ -552,7 +552,7 @@ fn os_input_whose_effect_cannot_be_read_back_may_have_run() {
     let reads = Arc::clone(&journal_reads);
     let agent = ScriptedAgent::start(
         &[
-            method::WindowsList::NAME,
+            method::WindowList::NAME,
             method::WindowPlacement::NAME,
             method::InputJournal::NAME,
         ],

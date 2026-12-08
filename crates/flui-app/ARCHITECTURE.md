@@ -190,7 +190,7 @@ the dispatch layer moves there too.
   served loop keeps it, attaches its `NativeLines` to each UI runtime it hands
   the agent, and the hello lists `native`
   (`the_hello_lists_the_native_layer_only_when_the_loop_journals`); a page's
-  conversation carries the `record_native` lines to its script like any other
+  conversation carries the `recording.native_line` lines to its script like any other
   (`a_page_conversation_carries_the_native_layer_of_a_recording`).
   In a page the transport is `flui-native`'s page export: the global the launch
   names takes `connect(onLine)`, each connection's conversation is a task of

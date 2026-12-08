@@ -5,7 +5,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use flui_protocol::capture::CaptureSource;
+use flui_protocol::window::CaptureSource;
 
 use super::{Capture, DeviceRect, Image, MASK_COLOR, Tolerance, codec, metric};
 use crate::error::{Error, Result};

@@ -121,9 +121,9 @@ An older reader still reads every new code as `platform` (ADR-0095 versioning ru
 
 ### The method table
 
-The names, groups and tiers below are ADR-0403's. The code keeps the names it had
-until the changes `docs/gaps.md` lists for ADR-0403 land; a type or a test this spec cites as
-evidence is spelled as the code spells it.
+The names, groups and tiers below are ADR-0403's, built in protocol 0.42. The names of `flui mcp`'s
+seven hand-written tools and the reads of ADR-0403 §6 are not built (`docs/gaps.md`); a type or a
+test this spec cites as evidence is spelled as the code spells it.
 
 ```rust
 // flui-protocol::method
@@ -232,8 +232,9 @@ pub struct WaitOutcome { pub end: WaitEnd, pub frames: u64, pub observation: Obs
 pub struct InspectNode { pub id: InspectId, pub type_name: String, pub properties: Vec<Property>,
                          pub rect: Option<Rect>, pub links: Links, pub children: Vec<InspectNode>,
                          pub omitted_children: u32 }
-pub struct CaptureMeta { pub source: CaptureSource, pub size: (u32, u32), pub scale: f64,
-                         pub frame: Option<u64>, pub region: Option<Rect>, pub blob: BlobRef }
+pub struct Screenshot { pub source: CaptureSource, pub width: u32, pub height: u32,
+                        pub scale: f64, pub frame: Option<u64>,
+                        pub region: Option<LogicalRect>, pub blob: BlobRef }
 ```
 
 `Node` gains `identifier` (schema 0.5). `Tree` stays ADR-0080's. `outline` stays the agent-facing

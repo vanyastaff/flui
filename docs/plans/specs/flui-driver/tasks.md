@@ -42,8 +42,8 @@
 
 - **Names:** the methods, tiers and tools here are spelled as
   [ADR-0403](../../../adr/ADR-0403-a-protocol-method-is-named-for-its-subject-or-its-instrument.md)
-  decides them. The code keeps the names it had until the changes `docs/gaps.md` lists for that
-  record land, so a test or a type cited as evidence below is spelled as the code spells it.
+  decides them. The code spells the methods, the events and the tiers so since protocol 0.42; the
+  seven hand-written `flui mcp` tool names and the reads of its §6 are not built (`docs/gaps.md`).
 
 ## Execution rules
 
@@ -142,9 +142,9 @@ graph LR
   - `METHODS` has 40 methods, 13 of them `Core`. The rest of the design's table joins with the
     task that brings its types: the OS lanes (`os.*`, `os.perform_actions`, `os.screenshot`), baselines,
     recording and traces, layout, the other audits, reports, devices and exploration.
-  - Every tier but `core` is a `--caps` group. `session` was added for session control beyond
+  - Every tier but `core` is a `--caps` group. `control` holds session control beyond
     the core (attach, capabilities, window placement, frame and settle waits, the animation
-    clock). ADR-0403 §3 renames that tier `control`; R28a and the front-end list name it so.
+    clock; ADR-0403 §3); R28a and the front-end list name it so.
   - The table reaches consumers through `for_each_method!` with concrete types, so no serde or
     schemars bound sits in a signature (ADR-0089 §2).
   - The ADR-0095 endpoint in `flui-devtools` still answers `windows`, `read`, `act` and `motion`
@@ -157,9 +157,9 @@ graph LR
       listed in `version::BREAKING`;
     - `wire_schema::the_additivity_check_refuses_a_removed_field_a_respelled_name_and_a_new_required_one`,
       now also for a removed method, a listed rename and a new definition;
-    - `method_table::every_method_is_named_group_dot_verb_once_and_listed_in_order`,
+    - `method_table::every_method_is_named_group_dot_member_once_and_listed_in_order`,
       `the_core_set_is_the_thirteen_tools_mcp_lists_by_default`,
-      `the_ops_protocol_0_5_renamed_are_methods_now`;
+      `every_respelled_method_is_a_method_under_its_latest_name`;
     - `wire_spelling::every_vocabulary_enum_is_spelled_as_it_is_named` and one round-trip table
       per group (locator, element ref, targets, input, outcomes, waits, events, captures, perf,
       audits, errors, hello).
@@ -1700,7 +1700,7 @@ graph LR
      them: the runtime, which owns the bound, or the service, which knows the role? (first
      read 5; second read 26)
   10. **The schema.** Whatever the record adds to a closed union of the wire (a handle kind, a
-      kind of held state) is a break (ADR-0342): it is weighed there, with ADR-0403's 0.35 if
+      kind of held state) is a break (ADR-0342): it is weighed there, with ADR-0403's 0.42 if
       it can be, or as a second break if not. (second read 17)
   That record is [ADR-0421](../../../adr/ADR-0421-a-windows-runtime-owns-every-hold-a-development-client-leaves.md), Accepted: a window's runtime owns every hold a client leaves, under the client's lease, which opens and ends by a command of the owner's inbox; a row states what it leaves and what authority it needs, and `repeats` is the one rule for a request sent again; a request the client stops waiting for is withdrawn; a handle carries a short tag of the run that minted it, and the hello names the tag and the run's epoch; `session.holds` says what is held; `flui mcp` reads as an observer and keeps no record of holds, and `flui drive` keeps a hold only in a `flui drive session`. Its §11 answers each question by its number here, and its §12 states the rewrite of R28, R28a, R29, R29a, R30 and this card that the change building it makes, with every record, test and code user of the forms it removes.
 - **Tracked from ADR-0403's last read.** Each is owed by the change that builds the part it

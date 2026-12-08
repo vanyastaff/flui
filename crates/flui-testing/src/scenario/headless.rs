@@ -11,7 +11,7 @@ use flui_protocol::client::{CallError, ClockReading, Connection, EndChecks, Perf
 use flui_protocol::error::{ErrorCode, ErrorObject};
 use flui_protocol::input::{ActionSequence, InputParams};
 use flui_protocol::method::{
-    Addressed, AuditA11y, InputInject, InputRelease, WaitUntil, WindowMethod,
+    Addressed, AuditAccessibility, InputInject, InputReleaseActions, WaitUntil, WindowMethod,
 };
 use flui_protocol::report::{Check, Outcome, UnpassedCheck};
 use flui_protocol::session::WindowParams;
@@ -202,7 +202,7 @@ impl Headless<Observed> {
     fn unanswered(&mut self, may_have_run: bool) -> CallError {
         let released = match (&self.attached.lease, self.host.as_mut()) {
             (Some(lease), Some(host)) => lease
-                .call::<InputRelease>(WindowParams::new(self.window))
+                .call::<InputReleaseActions>(WindowParams::new(self.window))
                 .ok()
                 .and_then(|mut release| {
                     host.owner_turn();
@@ -492,7 +492,7 @@ fn naming<'a>(mut check: Check, causes: impl Iterator<Item = &'a UnsettledCause>
     check
 }
 
-/// `audit.a11y` of the window's settled frame by `rules`: each finding fails the audit, and a
+/// `audit.accessibility` of the window's settled frame by `rules`: each finding fails the audit, and a
 /// rule that cannot run is cannot-verify, never a pass.
 fn audit(
     connection: &mut Headless<Observed>,
@@ -501,7 +501,7 @@ fn audit(
 ) {
     let mut params = flui_protocol::audit::AuditParams::new(connection.window);
     params.rules = rules.to_vec();
-    match connection.call::<AuditA11y>(params) {
+    match connection.call::<AuditAccessibility>(params) {
         Ok(report) => {
             if !report.findings.is_empty() {
                 let mut check = Check::new(

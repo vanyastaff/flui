@@ -1679,7 +1679,7 @@ impl LaidOut {
     }
 
     /// A typed snapshot of the last submitted scene, read in place from its retained version as
-    /// the agent's `inspect.layers` reads it: a boundary keeps its id across frames that leave it
+    /// the agent's `inspect.layer_tree` reads it: a boundary keeps its id across frames that leave it
     /// alone.
     ///
     /// # Errors

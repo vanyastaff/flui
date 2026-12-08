@@ -230,7 +230,7 @@ mod tests {
     use flui_foundation::PresentationAddress;
     use flui_foundation::testing::CountingWaker;
     use flui_foundation::{TreeContext, TreeError};
-    use flui_protocol::events::{Event, EventFilter, EventKind};
+    use flui_protocol::events::{Event, EventFilter, EventName};
     use flui_protocol::log::{LogEntryKind, LogJournal, LogParams};
     use flui_rendering::error::RenderError;
 
@@ -530,7 +530,7 @@ mod tests {
             .dev_agent_window(address.presentation_id)
             .expect("the window is open");
         let mut subscribed = window
-            .subscribe(vec![EventFilter::new(EventKind::WindowLogEntryAdded)])
+            .subscribe(vec![EventFilter::new(EventName::WindowLogEntryAdded)])
             .expect("the inbox has room");
         let _report = ui_runtime.drain_commands();
         let mut events = subscribed

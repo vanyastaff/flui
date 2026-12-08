@@ -1,5 +1,5 @@
 //! The run endpoint: `flui run --agent` serving the methods the protocol's table marks
-//! `ServedBy::Supervisor` (`run.reload`, ADR-0401) at an endpoint of its own, beside the app's.
+//! `ServedBy::Supervisor` (`app.reload`, ADR-0401) at an endpoint of its own, beside the app's.
 //!
 //! The app cannot rebuild itself, and a reload may replace its process, which ends every
 //! connection to it; so a client asks the run, at the endpoint the session file names as `run`.
@@ -26,7 +26,7 @@ use flui_protocol::envelope::{Greeting, Request, RequestId, ServerLine, Unread};
 use flui_protocol::error::{ErrorCode, ErrorObject, Retry};
 use flui_protocol::framing::{LineReader, MAX_LINE};
 use flui_protocol::launch::same_token;
-use flui_protocol::method::{Method as _, RunReload};
+use flui_protocol::method::{AppReload, Method as _};
 use flui_protocol::reload::{ReloadParams, ReloadReport, ReloadTier};
 use flui_protocol::session::{Capabilities, ClientRole, HelloReply};
 use flui_protocol::version::PROTOCOL_VERSION;
@@ -360,8 +360,8 @@ impl Client {
             return;
         }
         let mut capabilities = Capabilities::default();
-        if hello.role.may_call(RunReload::EFFECT) {
-            capabilities.methods = vec![RunReload::NAME.to_owned()];
+        if hello.role.may_call(AppReload::EFFECT) {
+            capabilities.methods = vec![AppReload::NAME.to_owned()];
         }
         self.send(&ServerLine::hello(
             HelloReply::new(PROTOCOL_VERSION).capabilities(capabilities),
@@ -387,17 +387,17 @@ impl Client {
         role: ClientRole,
         handed: &SyncSender<ReloadRequest>,
     ) -> Option<ErrorObject> {
-        if request.method != RunReload::NAME {
+        if request.method != AppReload::NAME {
             return Some(ErrorObject::new(
                 ErrorCode::NotSupported,
                 format!(
                     "the run endpoint serves `{}` alone; the app's endpoint serves `{}`",
-                    RunReload::NAME,
+                    AppReload::NAME,
                     request.method
                 ),
             ));
         }
-        if !role.may_call(RunReload::EFFECT) {
+        if !role.may_call(AppReload::EFFECT) {
             return Some(ErrorObject::new(
                 ErrorCode::NotDriver,
                 "a reload replaces the app; connect as a driver",
@@ -420,7 +420,7 @@ impl Client {
                 Err(error) => {
                     return Some(ErrorObject::new(
                         ErrorCode::InvalidArgument,
-                        format!("{}: {error}", RunReload::NAME),
+                        format!("{}: {error}", AppReload::NAME),
                     ));
                 }
             }
@@ -475,8 +475,8 @@ mod tests {
     use std::io::{BufRead as _, BufReader, Write as _};
     use std::time::Duration;
 
-    use flui_protocol::build::Diagnostics;
     use flui_protocol::endpoint::PolledStream;
+    use flui_protocol::overlay::Diagnostics;
     use flui_protocol::reload::{ReloadReport, ReloadTier, Reloaded};
     use flui_protocol::session::ClientRole;
     use interprocess::local_socket::Stream;
@@ -533,7 +533,7 @@ mod tests {
         let client = std::thread::spawn(move || {
             let mut connection = Connection::connect(&credentials, ClientRole::Driver, WAIT)
                 .expect("the hello is answered");
-            connection.request("run.reload", json!({ "at_least": "restart" }), WAIT)
+            connection.request("app.reload", json!({ "at_least": "restart" }), WAIT)
         });
         let request = taken(&endpoint);
         assert_eq!(request.at_least(), Some(ReloadTier::Restart));
@@ -551,7 +551,7 @@ mod tests {
         let client = std::thread::spawn(move || {
             let mut connection =
                 Connection::connect(&asked, ClientRole::Driver, WAIT).expect("hello");
-            connection.request("run.reload", json!({}), WAIT)
+            connection.request("app.reload", json!({}), WAIT)
         });
         drop(taken(&endpoint));
         let outcome = client.join().expect("the client");
@@ -567,7 +567,7 @@ mod tests {
             r#"{{"hello":{{"token":"{TOKEN}","protocol":"{protocol}"}}}}"#
         )
         .unwrap();
-        writeln!(writer, r#"{{"id":1,"method":"run.reload"}}"#).unwrap();
+        writeln!(writer, r#"{{"id":1,"method":"app.reload"}}"#).unwrap();
         drop(endpoint);
         let mut lines = BufReader::new(&stream).lines();
         let hello: Value = serde_json::from_str(&lines.next().unwrap().unwrap()).unwrap();
@@ -585,14 +585,14 @@ mod tests {
         let (endpoint, credentials) = serving();
         let mut observer =
             Connection::connect(&credentials, ClientRole::Observer, WAIT).expect("hello");
-        let outcome = observer.request("run.reload", json!({}), WAIT);
+        let outcome = observer.request("app.reload", json!({}), WAIT);
         assert_eq!(code(&outcome), Some("not_driver"), "{outcome:?}");
 
         let mut driver =
             Connection::connect(&credentials, ClientRole::Driver, WAIT).expect("hello");
-        let outcome = driver.request("windows.list", json!({}), WAIT);
+        let outcome = driver.request("window.list", json!({}), WAIT);
         assert_eq!(code(&outcome), Some("not_supported"), "{outcome:?}");
-        let outcome = driver.request("run.reload", json!({ "at_least": "hot" }), WAIT);
+        let outcome = driver.request("app.reload", json!({ "at_least": "hot" }), WAIT);
         assert_eq!(code(&outcome), Some("invalid_argument"), "{outcome:?}");
 
         let mut stranger = credentials;
@@ -678,11 +678,11 @@ mod tests {
         let hello: Value = serde_json::from_str(&lines.next().unwrap().unwrap()).unwrap();
         assert_eq!(
             hello["hello"]["capabilities"]["methods"],
-            json!(["run.reload"])
+            json!(["app.reload"])
         );
-        writeln!(writer, r#"{{"id":1,"method":"run.reload"}}"#).unwrap();
+        writeln!(writer, r#"{{"id":1,"method":"app.reload"}}"#).unwrap();
         let first = taken(&endpoint);
-        writeln!(writer, r#"{{"id":2,"method":"run.reload"}}"#).unwrap();
+        writeln!(writer, r#"{{"id":2,"method":"app.reload"}}"#).unwrap();
         let busy: Value = serde_json::from_str(&lines.next().unwrap().unwrap()).unwrap();
         assert_eq!(busy["id"], 2);
         assert_eq!(busy["error"]["code"], "busy", "{busy}");
@@ -744,12 +744,12 @@ mod tests {
         let (_driver, hello) = greeted(&endpoint, "driver");
         assert_eq!(
             hello["hello"]["capabilities"]["methods"],
-            json!(["run.reload"])
+            json!(["app.reload"])
         );
         let (_second, hello) = greeted(&endpoint, "driver");
         assert_eq!(
             hello["hello"]["capabilities"]["methods"],
-            json!(["run.reload"])
+            json!(["app.reload"])
         );
         let (_observer, hello) = greeted(&endpoint, "observer");
         assert!(
@@ -771,7 +771,7 @@ mod tests {
         let answered = read_line(&stream);
         assert_eq!(answered["id"], 7, "{answered}");
         assert_eq!(answered["error"]["code"], "invalid_argument", "{answered}");
-        writeln!(writer, r#"{{"method":"run.reload"}}"#).unwrap();
+        writeln!(writer, r#"{{"method":"app.reload"}}"#).unwrap();
         let refused = read_line(&stream);
         assert!(refused["id"].is_null(), "{refused}");
         assert_eq!(refused["error"]["code"], "invalid_argument", "{refused}");
@@ -862,11 +862,11 @@ mod tests {
         for id in 0..super::MAX_CLIENTS {
             let (stream, _) = greeted(&endpoint, "driver");
             let mut writer = &stream;
-            writeln!(writer, r#"{{"id":{id},"method":"run.reload"}}"#).unwrap();
+            writeln!(writer, r#"{{"id":{id},"method":"app.reload"}}"#).unwrap();
         }
         let (stream, _) = greeted(&endpoint, "driver");
         let mut writer = &stream;
-        writeln!(writer, r#"{{"id":"past","method":"run.reload"}}"#).unwrap();
+        writeln!(writer, r#"{{"id":"past","method":"app.reload"}}"#).unwrap();
         let busy = read_line(&stream);
         assert_eq!(busy["id"], "past", "{busy}");
         assert_eq!(busy["error"]["code"], "busy", "{busy}");

@@ -623,7 +623,7 @@ mod tests {
             assert!(Instant::now() < deadline, "the reader sees the end");
             std::thread::sleep(Duration::from_millis(5));
         }
-        let outcome = connection.request("semantics.act", json!({}), Duration::ZERO);
+        let outcome = connection.request("element.perform_action", json!({}), Duration::ZERO);
         assert!(matches!(outcome, Err(Failure::Unsent(_))), "{outcome:?}");
     }
 }

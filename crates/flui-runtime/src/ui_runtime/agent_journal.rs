@@ -1,10 +1,10 @@
-//! The input a window was delivered, as an agent reads it (`input.journal`, the `input` event;
+//! The input a window was delivered, as an agent reads it (`input.journal`, the `input.entry_added` event;
 //! ADR-0288 §9).
 //!
 //! Once an agent has been handed the window ([`UiRuntime::dev_agent_window`]), every input the
 //! window takes is journaled where it is routed, the platform's and the agent's alike, the
 //! agent's marked `injected`. Each entry takes the next sequence number, from 1, and goes out to
-//! the window's subscribers as an `input` event before the app handles it, so a handler that
+//! the window's subscribers as an `input.entry_added` event before the app handles it, so a handler that
 //! panics does not keep its input out of the journal. The journal holds the last
 //! [`JOURNAL_ENTRIES`] and counts, for a reader, the ones it no longer holds.
 //!
@@ -187,7 +187,7 @@ impl UiRuntime {
         };
         let window = super::agent::window_of(state.id());
         for entry in entries {
-            state.emit_agent_event(Event::Input(InputEvent::new(window, entry)));
+            state.emit_agent_event(Event::InputEntryAdded(InputEvent::new(window, entry)));
         }
     }
 }

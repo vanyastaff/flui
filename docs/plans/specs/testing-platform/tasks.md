@@ -7,8 +7,7 @@
 - **Имена:** методы и глаголы `Tester` здесь записаны так, как их решает
   [ADR-0403](../../../adr/ADR-0403-a-protocol-method-is-named-for-its-subject-or-its-instrument.md)
   (`element.scroll_until_visible`, `audit.accessibility`, `Tester::snapshot`, `type_text`); `settle`
-  и `wait_settled` остаются за ADR-0400. Код носит прежние имена, пока не сделаны изменения,
-  перечисленные для ADR-0403 в `docs/gaps.md`.
+  и `wait_settled` остаются за ADR-0400. Код носит эти имена с протокола 0.42.
 
 ## Правила исполнения
 
@@ -82,7 +81,7 @@
   транспорта драйвера переименован в `Transport` и остался под ним: протокольный `Connection`
   обобщён по методу и не может быть объектом, а транспорту нужны hello, события и методы не окна.
   Ожидание кончается полем `end: WaitEnd` (`satisfied`, `unsatisfied`, `idle`) вместо
-  `satisfied: bool`. `site` причины несёт `build::SourceLocation`, а не новый тип. Имена:
+  `satisfied: bool`. `site` причины несёт `overlay::SourceLocation`, а не новый тип. Имена:
   `report::UnpassedCheck` (не прошедшая проверка: провал или нельзя проверить; построители,
   которые понадобятся `Tester`, добавит TP3), `client::ClockReading` (номер кадра пока не
   заполняет никто), `input::TimedInput`. `plan` ограничивает проигранный план (шаг на каждое
@@ -200,7 +199,7 @@
     (`Windows`), и стоков `Shown` и `Discard`: стоку хватает `ScriptedSink` (чтение 4, № 19).
   - Остаётся: миг, когда истекает чтение, которое должно действие (срок, время проигрыша и
     `STEP`), не закреплён тестом ни на одном из трёх мест (ввод, семантическое действие, найденный
-    `scroll_until`): тест на скрытое окно проверяет только верхнюю границу (чтение 4, № 9).
+    `scroll_until_visible`): тест на скрытое окно проверяет только верхнюю границу (чтение 4, № 9).
   - Остаётся: сумма времени проигрыша в `Script::then` не закреплена: ни один тест не обрезает
     сценарий из фокусирующего тапа и клавиш или текста (чтение 4, № 10).
   - Остаётся: аренда держит `Contact` на каждое имя источника указателя всю жизнь и ищет его
@@ -336,7 +335,7 @@
   состояние выбора, какой бы ни была его роль (как `SemanticsFlag.isSelected` Flutter 3.50.1);
   `ActionName::ShowContextMenu` (`show_context_menu`) агент в процессе перечисляет у узла с
   действием AccessKit `ShowContextMenu` (его даёт долгое нажатие) и выполняет через
-  `semantics.act`. `Tester::secondary_tap` нажимает вторичной кнопкой (как `tap` с
+  `element.perform_action`. `Tester::secondary_tap` нажимает вторичной кнопкой (как `tap` с
   `kSecondaryButton` у Flutter 3.50.1): правый щелчок указателем, у которого нет семантической
   формы. `show_context_menu` — отдельный запрос вспомогательной технологии, и виджет сам решает,
   к чему его привязать (`GestureDetector` — к долгому нажатию), поэтому политика, требующая
@@ -367,13 +366,13 @@
   (рисование, долгое нажатие с удержанием, перетаскивание), кроме теста
   `presentation_lifecycle_subscription_runs_through_the_facade` (закрытие окна).
   `tests/fixtures/acceptance_app/testing.rs` не перешёл: ему нужны перезапуск, управление окном,
-  `inspect_widgets` и ввод через метод ввода. `settle` и `freeze_at` у `Unobserved` ждут по
+  `inspect_widget_tree` и ввод через метод ввода. `settle` и `freeze_at` у `Unobserved` ждут по
   собственному списку причин хоста, как и его конец.
   Пилот на `flui-cupertino`: все 60 тестов крейта, которые монтировали харнесс виджетов,
   перешли. Последний, `each_item_is_one_node_its_click_reaches_on_tap`, ждал не чтения, а
   исправления: элемент `CupertinoTabBar` не нёс роли, а AccessKit не даёт действия узлу с
   состоянием выбора вне роли элемента выбора, так что щёлкнуть элемент не могли ни программа
-  чтения с экрана, ни `semantics.act`. Теперь ряд элементов — список вкладок, элемент — вкладка
+  чтения с экрана, ни `element.perform_action`. Теперь ряд элементов – список вкладок, элемент – вкладка
   (как назначение `NavigationBar` material во Flutter 3.50.1), и `select` (щелчок AccessKit)
   доходит до `on_tap`. Восемь тестов, которые держали собственный реестр кадров (`Vsync` в
   `VsyncScope`), читают то же через окно: бегущий контроллер — причина `Ticker` в
@@ -391,7 +390,7 @@
   `Frame::layers`; удержанный контакт — последовательность, собранная руками и отданная
   `perform`: аренда ввода агента держит касание между шагами, и следующая последовательность
   того же указателя его поднимает, уводит или отменяет; бесконтактная активация — `invoke`
-  через `semantics.act`. Чтения, держит ли реестр незапущенный контроллер, у тестера нет:
+  через `element.perform_action`. Чтения, держит ли реестр незапущенный контроллер, у тестера нет:
   приложение его не видит, и тест активации проверяет, что ни одна причина `Ticker` не
   появилась.
   Два теста акцента `theme.rs` (`an_unset_primary_follows_the_system_accent` и
@@ -598,7 +597,7 @@
   -D warnings` чист.
 - **Доказательства перехода теста элемента `CupertinoTabBar`:**
   `each_item_is_one_node_its_click_reaches_on_tap` на `Tester`: у каждого элемента — узел роли
-  `tab` в узле `tab_list` без детей, `selected` у текущего, `select` через `semantics.act` с
+  `tab` в узле `tab_list` без детей, `selected` у текущего, `select` через `element.perform_action` с
   `on_tap` доходит до `on_tap(0)`, без него отказан `action_unsupported`, а узел не отключён.
   Ручные поломки: описание элемента с `SemanticsRole::None` вместо `Tab` — тест падает на роли
   (`with on_tap: Home`); ряд с `SemanticsRole::None` вместо `TabList` — тест падает: ничто не
@@ -704,7 +703,7 @@
   `Wheel`), 10 в 9 файлах → 0, среди них `tests/common/contact.rs` у `flui-widgets` с его 17
   пользователями и свои удержанные контакты в пяти файлах `flui-material` и одном
   `flui-cupertino`, теперь на `HeldPointer` и `Gesture`; вызовы
-  `connection_mut().call::<SemanticsAct>` вне контракта самого метода в `flui-runtime`, 10 в
+  `connection_mut().call::<ElementPerformAction>` вне контракта самого метода в `flui-runtime`, 10 в
   8 файлах → 0, теперь `Tester::semantics_action`. Счётчик использований из правил: 2492 в
   204 файлах на `main` (`d13674b`) → 2330 в 204. Прогоны (`cargo nextest run --locked`): `-p flui-driver -p
   flui-runtime -p flui-protocol -p flui-testing -p flui-material -p flui-cupertino -p

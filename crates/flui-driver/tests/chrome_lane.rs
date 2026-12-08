@@ -12,13 +12,13 @@ use base64::Engine as _;
 use flui_driver::coordinates::DevicePoint;
 use flui_driver::lane::chrome::{PAGE_ROOM, actions, ime, keys, screenshot};
 use flui_driver::protocol::act::EffectKind;
-use flui_driver::protocol::capture::CaptureSource;
 use flui_driver::protocol::geometry::LogicalPoint;
 use flui_driver::protocol::input::{
     ActionSequence, ImeAction, InputSource, KeyAction, PointerAction, PointerButton, PointerDevice,
 };
 use flui_driver::protocol::method::{self, Method};
 use flui_driver::protocol::tree::WindowId;
+use flui_driver::protocol::window::CaptureSource;
 use flui_driver::steps::OsEvent;
 use flui_driver::testing::{BrowserReply, Reply, Script, ScriptedBrowser};
 use flui_driver::{Driver, Error, InputPath, InputPolicy, Isolation};
@@ -314,7 +314,7 @@ fn page_agent() -> Script {
 }
 
 const METHODS: [&str; 3] = [
-    method::WindowsList::NAME,
+    method::WindowList::NAME,
     method::WindowPlacement::NAME,
     method::InputJournal::NAME,
 ];
@@ -727,7 +727,7 @@ fn an_answer_is_matched_by_its_id_and_a_message_past_the_bound_ends_the_session(
 #[test]
 fn a_page_that_sends_more_lines_than_the_driver_reads_breaks_its_connection() {
     let flood: Vec<Value> = (0..=PAGE_ROOM)
-        .map(|frame| json!({ "event": "frame", "params": { "window": WINDOW, "frame": frame, "presented": true } }))
+        .map(|frame| json!({ "event": "window.frame", "params": { "window": WINDOW, "frame": frame, "presented": true } }))
         .collect();
     let mut first = true;
     let browser = ScriptedBrowser::start(
@@ -1248,7 +1248,8 @@ fn a_trace_of_a_page_session_names_the_chrome_lane_and_holds_its_input() {
     assert_eq!(header.fidelity.positions, Positions::Exact);
     let rows = std::fs::read_to_string(dir.join("trace.jsonl")).expect("the trace's rows");
     assert!(
-        rows.lines().any(|row| row.contains("input.perform")),
+        rows.lines()
+            .any(|row| row.contains("input.perform_actions")),
         "the OS input is a command of the trace: {rows}"
     );
 }
@@ -1270,7 +1271,7 @@ fn a_trace_of_a_page_session_holds_the_pages_native_layer() {
     let parsed = |text: &str| serde_json::from_str::<Value>(text).expect("a JSON line");
     let native = |stream: u64, line: &str| {
         json!({
-            "event": "record_native",
+            "event": "recording.native_line",
             "params": { "recording": 1, "window": WINDOW, "stream": stream, "line": parsed(line) },
         })
     };
@@ -1306,7 +1307,7 @@ fn a_trace_of_a_page_session_holds_the_pages_native_layer() {
     capabilities.methods = METHODS
         .iter()
         .copied()
-        .chain([method::RecordStart::NAME, method::RecordStop::NAME])
+        .chain([method::RecordingStart::NAME, method::RecordingStop::NAME])
         .map(str::to_owned)
         .collect();
     capabilities.record = vec![RecordLayer::Input, RecordLayer::Native];
@@ -1315,7 +1316,7 @@ fn a_trace_of_a_page_session_holds_the_pages_native_layer() {
     let browser = ScriptedBrowser::start_with(
         capabilities,
         Box::new(move |name, params| match name {
-            "record.start" => {
+            "recording.start" => {
                 asked_native = params["layers"] == json!(["input", "native"]);
                 Reply::ResultThenLines {
                     result: json!({
@@ -1328,9 +1329,9 @@ fn a_trace_of_a_page_session_holds_the_pages_native_layer() {
             }
             // The page's agent sends the recording's `end` row before it answers the stop, as
             // every agent does (ADR-0288 §11).
-            "record.stop" => Reply::LinesThenResult {
+            "recording.stop" => Reply::LinesThenResult {
                 lines: vec![json!({
-                    "event": "record",
+                    "event": "recording.row",
                     "params": { "recording": 1, "window": WINDOW, "row": { "end": { "lost_rows": 0 } } },
                 })],
                 result: json!({ "rows": 1, "lost_rows": 0, "native_lost_rows": 0, "complete": asked_native }),
@@ -1359,7 +1360,7 @@ fn a_trace_of_a_page_session_holds_the_pages_native_layer() {
         .expect("the trace finishes");
     assert!(
         summary.recording.is_some_and(|stopped| stopped.complete),
-        "record.start asked the page for the input and native layers"
+        "recording.start asked the page for the input and native layers"
     );
     assert_eq!(summary.native.len(), 4, "{:?}", summary.native);
 

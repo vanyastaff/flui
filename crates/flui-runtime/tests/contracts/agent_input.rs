@@ -17,10 +17,10 @@ use flui_interaction::events::{
 use flui_interaction::pointer::HitTestBehavior;
 use flui_interaction::testing::input::KeyEventBuilder;
 use flui_platform::PlatformInput;
-use flui_protocol::method::{self, InputInject, InputRelease};
+use flui_protocol::method::{self, InputInject, InputReleaseActions};
 use flui_protocol::{
     act::ActOutcome, act::EffectKind, act::EffectUnit, act::JournalSpan, error::ErrorCode,
-    error::ErrorObject, events::Event, events::EventFilter, events::EventKind,
+    error::ErrorObject, events::Event, events::EventFilter, events::EventName,
     geometry::LogicalPoint, input::ActionSequence, input::DeviceClass, input::InputKind,
     input::InputParams, input::InputPath, input::InputPolicy, input::InputSource, input::Journal,
     input::JournalEntry, input::JournalParams, input::KeyAction, input::PointerAction,
@@ -132,7 +132,7 @@ fn inject(lease: &InputLease, sources: Vec<InputSource>) -> AgentAnswer<ActOutco
 
 fn release(lease: &InputLease) -> AgentAnswer<Released> {
     lease
-        .call::<InputRelease>(WindowParams::new(lease.window()))
+        .call::<InputReleaseActions>(WindowParams::new(lease.window()))
         .expect("the inbox has room")
 }
 
@@ -202,7 +202,7 @@ fn a_pause_holds_the_injection_for_its_duration() {
     );
 }
 
-/// What a lease leaves held stays down until it is released: `input.release` lets it go, says
+/// What a lease leaves held stays down until it is released: `input.release_actions` lets it go, says
 /// what it let go, and a second release lets go nothing.
 #[test]
 fn held_input_stays_down_until_the_lease_releases_it() {
@@ -253,7 +253,7 @@ fn held_input_stays_down_until_the_lease_releases_it() {
 }
 
 /// A trackpad gesture an injection leaves begun stays under way in the agent's device: the
-/// next injection goes on with it, its pinch reported as the scale so far, and `input.release`
+/// next injection goes on with it, its pinch reported as the scale so far, and `input.release_actions`
 /// of the lease that began it takes it back with a cancel, counts it in `gestures`, and leaves
 /// nothing for a
 /// second release.
@@ -403,7 +403,7 @@ fn input_the_window_cannot_play_as_asked_is_refused_whole() {
         .expect_err("asked without a lease");
     assert_eq!(refused.code, ErrorCode::InvalidArgument, "{refused:?}");
     let mut unleased = window
-        .call::<InputRelease>(WindowParams::new(window.id()))
+        .call::<InputReleaseActions>(WindowParams::new(window.id()))
         .expect("the inbox has room");
     let refused = answered(&mut host, &mut unleased, 2)
         .0
@@ -1485,12 +1485,12 @@ fn a_virtual_pointer_is_delivered_as_no_physical_device() {
     );
 }
 
-/// Each entry goes out to a subscriber as an `input` event as the journal takes it.
+/// Each entry goes out to a subscriber as an `input.entry_added` event as the journal takes it.
 #[test]
 fn each_journal_entry_goes_out_as_an_input_event() {
     let (mut host, _agent, window, _seen) = shown();
     let mut subscribed = window
-        .subscribe(vec![EventFilter::new(EventKind::Input)])
+        .subscribe(vec![EventFilter::new(EventName::InputEntryAdded)])
         .expect("the inbox has room");
     let mut events = answered(&mut host, &mut subscribed, 2)
         .0
@@ -1506,7 +1506,7 @@ fn each_journal_entry_goes_out_as_an_input_event() {
 
     let streamed: Vec<JournalEntry> = std::iter::from_fn(|| events.try_next())
         .map(|event| match event {
-            Event::Input(input) => {
+            Event::InputEntryAdded(input) => {
                 assert_eq!(input.window, window.id());
                 input.entry
             }
@@ -1788,7 +1788,7 @@ fn a_queued_release_asks_for_the_frame_that_plays_it() {
     assert!(!owes_a_frame(&rig), "a still window owes no frame");
     let mut released = rig
         .lease
-        .call::<InputRelease>(WindowParams::new(rig.window.id()))
+        .call::<InputReleaseActions>(WindowParams::new(rig.window.id()))
         .expect("the inbox has room");
     rig.runtime.pump_background();
     assert!(owes_a_frame(&rig), "the queued release asks for its frame");

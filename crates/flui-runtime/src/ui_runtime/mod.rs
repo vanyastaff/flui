@@ -297,7 +297,7 @@ pub struct UiRuntime {
     input_taps: crate::InputTaps,
     /// The arena observers a recording keeps, and what they reported.
     decision_recorder: recording::DecisionRecorder,
-    /// The recordings agents asked of this runtime (`record.start`), each a tap beside the
+    /// The recordings agents asked of this runtime (`recording.start`), each a tap beside the
     /// application's.
     agent_recordings: agent_record::AgentRecordings,
     /// The development agent's owner side, once [`Self::dev_agent_window`] vended a window here:

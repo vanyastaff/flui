@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use flui_protocol::client::{CallError, ClockReading, Connection, EndChecks};
 use flui_protocol::input::ActionSequence;
-use flui_protocol::method::SemanticsRead;
+use flui_protocol::method::WindowSnapshot;
 use flui_protocol::report::UnpassedCheck;
 use flui_protocol::tree::{ReadParams, WindowId};
 use flui_protocol::wait::{Condition, WaitOutcome};
@@ -92,7 +92,7 @@ impl<C: Connection> sealed::Ends for C {
     }
 
     fn outline(&mut self, window: WindowId) -> String {
-        match self.call::<SemanticsRead>(ReadParams::new(window)) {
+        match self.call::<WindowSnapshot>(ReadParams::new(window)) {
             Ok(tree) => super::tester::excerpt(&tree),
             Err(error) => format!("(the semantics tree could not be read: {error})"),
         }

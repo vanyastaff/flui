@@ -1,5 +1,5 @@
 //! Describing elements instead of holding them (ADR-0238 §4): the [`Locator`] a caller writes,
-//! what [`semantics.locate`](crate::method::SemanticsLocate) answers, and the [`Target`] an
+//! what [`element.locate`](crate::method::ElementLocate) answers, and the [`Target`] an
 //! action takes.
 //!
 //! A locator is re-resolved at every use, in the app, over the published semantics tree. It
@@ -424,7 +424,7 @@ impl From<Locator> for Target {
     }
 }
 
-/// `semantics.locate`: the elements a locator matches now.
+/// `element.locate`: the elements a locator matches now.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
@@ -435,7 +435,7 @@ pub struct LocateParams {
     /// Strictness bites where one element is needed: an action through the locator answers
     /// `ambiguous` when a strict locator has several.
     pub locator: Locator,
-    /// Matches to report at most; the rest are counted in `truncated`.
+    /// Matches to report at most; the rest are counted in `omitted`.
     #[cfg_attr(
         feature = "serde",
         serde(default, skip_serializing_if = "Option::is_none")
@@ -480,7 +480,7 @@ impl Match {
     }
 }
 
-/// What `semantics.locate` answers: the matches in tree order, window by window.
+/// What `element.locate` answers: the matches in tree order, window by window.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
@@ -493,7 +493,7 @@ pub struct Matches {
         feature = "serde",
         serde(default, skip_serializing_if = "crate::skip::is_default")
     )]
-    pub truncated: u32,
+    pub omitted: u32,
 }
 
 impl Matches {
@@ -502,7 +502,7 @@ impl Matches {
     pub fn new(matches: Vec<Match>) -> Self {
         Self {
             matches,
-            truncated: 0,
+            omitted: 0,
         }
     }
 }
@@ -510,7 +510,7 @@ impl Matches {
 /// How many candidates a strict locator that matches several elements names (ADR-0238 §3), and so
 /// the most matches a resolver needs reported ([`LocateParams::max_matches`]) to tell one match
 /// from several and name them: [`resolve_strict`] counts the rest from
-/// [`Matches::truncated`].
+/// [`Matches::omitted`].
 pub const STRICT_CANDIDATES: u32 = 10;
 
 /// A strict locator matched more than one element: it is refused, never resolved to the first.

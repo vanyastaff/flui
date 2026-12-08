@@ -1083,7 +1083,7 @@ method's `Serve` impl, in `agent_serve.rs` or a module beside it (`agent_audit.r
 which answers now or parks the reply and answers later.
 `run_window_method` does what every method shares: the presentation lookup, panic containment,
 the record of issued handles and the conversion of an `AgentError` to the protocol's
-`ErrorObject` with its handle. A row whose effect is `Annotates` (`build.report`) takes another
+`ErrorObject` with its handle. A row whose effect is `Annotates` (`overlay.show_build_status`) takes another
 route: the dispatch sends it to its `Annotate` impl through `run_annotation`, whose handler is
 handed the presentation's `BuildBanner` and its parameters and nothing else (no `ServeContext`,
 runtime or presentation), under the same lookup, containment and error conversion, and the frame
@@ -1106,10 +1106,10 @@ reported per render slot, so it is bounded by the slots the presentation has use
 many elements came and went. Element handles are render identities, scoped to the one
 presentation; a server that spans windows keeps its own table over them (ADR-0095 §3).
 
-**Locate and actionability.** `semantics.locate` and `element.actionability` are served like
-`semantics.read`. A locate resolves the locator over the committed tree
+**Locate and actionability.** `element.locate` and `element.actionability` are served like
+`window.snapshot`. A locate resolves the locator over the committed tree
 (`SemanticsOwner::locate_wire`) and records the handles it reports like a read. A
-`semantics.act` whose target is a locator resolves it in the same owner turn that runs the
+`element.perform_action` whose target is a locator resolves it in the same owner turn that runs the
 action, so the element acted on is the one the locator matched on the tree the action starts on:
 no match is `not_found` (retry when it appears), and a strict pick that matches several is
 `ambiguous` with the outlines of up to 10 candidates. An actionability job runs three steps, none inside another's borrow: the semantics owner
@@ -1133,7 +1133,7 @@ outright before `stable` (`ActionabilityRead::compared`). Pinned by
 (`a_last_attempt_on_a_turn_without_a_frame_names_the_check_that_failed`,
 `stability_answered_while_idle_does_not_pass_an_act_once_work_is_pending`).
 
-**Act and read.** `semantics.act` with a `snapshot` takes the committed tree
+**Act and read.** `element.perform_action` with a `snapshot` takes the committed tree
 as the before-snapshot (`SemanticsOwner::snapshot_wire`), serves the action as one without it, parks
 the reply on the presentation (`agent_reads`, at most 256) and requests a redraw. The reply
 completes in `drive_frame`, right after the frame the effect landed in (before the commit anchor), by diffing
@@ -1152,7 +1152,7 @@ Pinned by
 `tests/contracts/agent_gestures.rs`
 (`an_act_whose_window_stops_drawing_after_its_input_played_is_answered_by_its_deadline`).
 
-**Injected input.** `input.inject` and `input.release` reach the owner through an input lease
+**Injected input.** `input.inject` and `input.release_actions` reach the owner through an input lease
 (`AgentWindow::input_lease`; the call carries its `LeaseId`) and are refused `invalid_argument`
 without one (ADR-0288 §9). The sequence is planned once with `flui_protocol::input::plan`, the
 one planner the driver's OS lane plays too, whose bounds and refusals are the protocol's, and
@@ -1225,7 +1225,7 @@ answers its queued input `gone`. Pinned by `tests/contracts/agent_input.rs`, `ag
 `input_lowering.rs`.
 
 **Gestures.** The agent answers every `element.*` gesture on the synthetic and semantic paths
-(ADR-0400 §2; `agent_gesture.rs`, `agent_scroll.rs` for `scroll_until`), and refuses the `os`
+(ADR-0400 §2; `agent_gesture.rs`, `agent_scroll.rs` for `scroll_until_visible`), and refuses the `os`
 path, which the driver composes with its lane; every gesture asks `takes_semantic_path` before it
 is held, `scroll_into_view` (a semantics action alone) included, so a path a call requires and the
 gesture has no form on is refused `not_supported`. A gesture is a held act (`agent_held.rs`): the
@@ -1263,7 +1263,7 @@ then has its play time past the deadline (`Script::plays_within`, the bound the 
 ADR-0288 §4), and still running then, because its window stopped drawing, stops where it is and
 answers `timeout` with the ticks played. An act's input is a gesture whole: when it stops before its
 last tick, its deadline passed or a tick failed, what it pressed and still holds is let go at once
-as `input.release` lets go (the contacts it put down cancelled, its keys up, the latest first), a
+as `input.release_actions` lets go (the contacts it put down cancelled, its keys up, the latest first), a
 button it pressed on a contact the lease already held down released with the contact left down,
 and what the lease held before it started stays held, button by button (`Held::let_go_since`),
 but for the scroll or trackpad gesture under way when a contact is cancelled, taken back ahead of
@@ -1276,7 +1276,7 @@ it leaves held, stopped or not, stays with its lease. Pinned by `tests/contracts
 (`an_act_stopped_mid_play_lets_go_of_what_it_pressed`).
 An attempt resolves a locator again in the application (none holds on, several under a strict
 pick answer `ambiguous`, counting every match and naming the first ten, by
-`flui_protocol::locator::resolve_strict`, the rule `scroll_until` and the driver follow too),
+`flui_protocol::locator::resolve_strict`, the rule `scroll_until_visible` and the driver follow too),
 reads the element's actionability as `element.actionability` does (the
 same `actionability`, its stability included), and performs once every check passes, or only
 attached under `force`: the sequence `flui_protocol::input::gestures` composes from that frame's
@@ -1304,7 +1304,7 @@ so nothing it would send goes out after its answer; an act nobody awaits is drop
 lease an act injects through being let go answers it `gone`, as does the presentation closing; a
 panic in app code an attempt reaches (a hit-test, a semantics handler) answers the act once, with
 the step that failed, before it continues
-(`app_code_that_panics_in_a_held_acts_attempt_answers_the_act_once`). `scroll_until` turns the wheel at the scrollable's visible centre a viewport at a time,
+(`app_code_that_panics_in_a_held_acts_attempt_answers_the_act_once`). `scroll_until_visible` turns the wheel at the scrollable's visible centre a viewport at a time,
 each step an injection whose answer the next attempt waits for, until the locator resolves under
 the scrollable to an element that shows, or the scrollable's descendants and their bounds are
 unchanged after a step (`ScrollEnded`, `not_found`), so a scrollable that does not move ends the
@@ -1323,7 +1323,7 @@ agent's alike, the agent's marked `injected`, on the presentation the input is r
 on the active one). `journal_and_route` notes the entries just before `route_platform_input`,
 after the input survived the lifecycle and press-commit drops, so held pointer input is journaled
 once, when it is taken, and a handler that panics does not keep its input out. Each entry takes
-the next sequence number, from 1, and is emitted as an `input` event at once. The journal keeps
+the next sequence number, from 1, and is emitted as an `input.entry_added` event at once. The journal keeps
 the last 4096 entries; `input.journal` reads the ones after `since` and counts in `dropped` those
 it no longer holds. Input that is not a step a driver plays (enter, leave, a revision, a device
 change, drag-and-drop, capabilities, an input method turning on or off) is routed without an
@@ -1370,7 +1370,7 @@ lines in both forms, so a recording that joins later begins each stream with the
 the live recordings want, so a form nobody wants is not made. Native lines share the
 recording's queue but take at most 768 of its places: past that a line is counted against its
 stream, and that stream's next line, or the recording's end, is preceded by a `gap` line, so a
-flooding backend never costs the input a row. The rows reach the connection as `record_native`
+flooding backend never costs the input a row. The rows reach the connection as `recording.native_line`
 events, counted apart as `native_lost_rows`.
 
 **Waits.** `wait.until`, `wait.settled` (`Condition::Settled`) and `wait.frames`
@@ -1441,26 +1441,27 @@ registry that knows it runs does not expose where its controller was made.
 **Events.** `AgentWindow::subscribe` (`UiCommand::AgentSubscribe`) registers a subscriber on the
 presentation (`agent_events`, an `EventHub`) and answers with an `EventStream`; dropping the
 stream ends the subscription (the hub sees that it holds the queue's last `Arc`). After each
-frame `drive_frame` ran, the presentation emits what the frame left: a `frame` event per frame
-presented or dropped since the last report, and a `semantics` event when the tree's revision
-changed. Closing emits a last `window { opened: false }` and ends every stream. Each emission
-also notes the event's kind on the waits parked on the window, which is what a `Condition::Event`
+frame `drive_frame` ran, the presentation emits what the frame left: a `window.frame` event per frame
+presented or dropped since the last report, and a `window.snapshot_changed` event when the tree's revision
+changed. Closing emits a last `window.closed` and ends every stream. Each emission
+also notes the event's name on the waits parked on the window, which is what a `Condition::Event`
 reads, so a wait and a subscription see one stream. A window with nothing to draw presents no
 frame and emits nothing. Each subscriber's queue holds 256 events: one that falls behind has the
-overflow counted, and the next event that fits is preceded by `gap { missed }`; a stream that
+overflow counted, and the next event that fits is preceded by `events.gap { missed }`; a stream that
 ends owing a gap queues it past the bound, so a stream never ends shorter than it says. A
 presentation admits 64 live subscriptions and refuses the next with `TooManySubscriptions`
 (`busy`, retry `soon`); a subscription with no filter is `invalid_argument`. Only events after
-the registration are delivered, never a replay. `input` comes from the input journal (above);
-`announcement` is accepted as a filter and not emitted yet (it comes from the announcement fan-out);
-`frame.time_us` is not filled yet. Pinned by `src/ui_runtime/tests/agent_events.rs`. `reload` is
+the registration are delivered, never a replay. `input.entry_added` comes from the input journal (above);
+`window.opened` and `window.announcement_added` are accepted as filters and not emitted yet (the
+second comes from the announcement fan-out);
+`time_us` of a `window.frame` is not filled yet. Pinned by `src/ui_runtime/tests/agent_events.rs`. `app.reloaded` is
 no window's: a window's subscriber never selects it, and the agent service streams it from one
 bounded log of the application's events, which `Service::code_reloaded` feeds and each
-subscription that selects `reload` naming no window reads from where it subscribed, with a
-`gap { missed }` for what the log let go before it read it (`src/agent/process_events.rs`;
+subscription that selects `app.reloaded` naming no window reads from where it subscribed, with an
+`events.gap { missed }` for what the log let go before it read it (`src/agent/process_events.rs`;
 `tests/contracts/agent_service.rs`).
 
-**Inspect.** `inspect.widgets` and `inspect.render` answer at the owner with the typed
+**Inspect.** `inspect.widget_tree` and `inspect.render_tree` answer at the owner with the typed
 snapshot a tree describes itself with (`flui_foundation::inspect`): `inspect_elements` for
 widgets, `inspect_render` for render objects. The snapshot becomes the protocol's owned
 `InspectNode` tree in `agent_inspect.rs` (the protocol crate has no foundation edge), with an
@@ -1469,7 +1470,7 @@ caller asks. Ids on the wire are the tree's own handles (`v3.2`, `r12`); a `root
 `NodeRef` (`p3/v3.2`), which must name this presentation: a reference to another or a closed
 window is `UnknownPresentation` (`unknown_handle`, kind window) and is never looked up here, and
 a handle of another tree is `invalid_argument`. A root that left its tree is `NodeGone`
-(`gone`); a tree a frame holds is `TreeBusy` (`busy`, retry `soon`). `inspect.layers` is read from
+(`gone`); a tree a frame holds is `TreeBusy` (`busy`, retry `soon`). `inspect.layer_tree` is read from
 the next scene the window shows: the sink takes the scene a frame paints and the window keeps no
 copy, so the read parks on the presentation (at most 16, then `TreeBusy` with the reason),
 the root render object is marked for paint and a frame is requested. The frame reads the scene before
@@ -1482,7 +1483,7 @@ object or view that panics while the tree is read (`kind`, `inspect`) answers
 `InspectPanicked` (`platform`) first and then continues on the owner thread, as an action does;
 pinned by `a_render_object_that_panics_while_read_answers_platform_before_the_owner_resumes`.
 
-**Audit.** `audit.a11y` answers at the owner's turn (`agent_audit.rs`) and writes no rule of its
+**Audit.** `audit.accessibility` answers at the owner's turn (`agent_audit.rs`) and writes no rule of its
 own: `unnamed` and `target_size` are `flui-semantics`' `SemanticsOwner::audit_unnamed` and
 `audit_target_size` over the committed tree, `text_contrast` is `flui-rendering`'s
 `PipelineOwner::audit_text_contrast` over the version the presentation's scene last applied
@@ -1684,7 +1685,7 @@ banner (the text context lent, the lineage out of content versions) publishes no
 banner is tried again on the next frame the presentation draws, which nothing asks for on its
 behalf; the context is free at scene assembly, so a real frame meets neither case.
 
-The banner (`build_overlay`) is the presentation's `BuildBanner`, which `build.report` alone
+The banner (`build_overlay`) is the presentation's `BuildBanner`, which `overlay.show_build_status` alone
 writes: a chip in the top-right corner while a build runs, and while one failed a panel along the
 bottom with the error count ("see the terminal" when the failure carries no diagnostic) and one
 line per diagnostic cut to the panel's width, laid out from the surface's logical size and kept

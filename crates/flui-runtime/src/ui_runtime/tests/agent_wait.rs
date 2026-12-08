@@ -67,7 +67,7 @@ fn a_wait_is_satisfied_at_the_frame_its_condition_first_holds() {
 
     let button = find(&read(&ui_runtime, &window), "Increment").id;
     let tap = window
-        .call::<method::SemanticsAct>(act_params(&window, button, ActionName::Invoke))
+        .call::<method::ElementPerformAction>(act_params(&window, button, ActionName::Invoke))
         .expect("the inbox has room");
     let _report = ui_runtime.drain_commands();
     drop(tap);

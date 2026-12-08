@@ -6,16 +6,16 @@
 //!
 //! | Tool | Method | Does |
 //! |---|---|---|
-//! | `flui_windows` | `windows.list` | lists the windows that have content |
-//! | `flui_read` | `semantics.read` | reads a window's semantics tree |
-//! | `flui_locate` | `semantics.locate` | finds the elements a locator matches |
-//! | `flui_act` | `semantics.act` | performs an advertised action on an element |
+//! | `flui_windows` | `window.list` | lists the windows that have content |
+//! | `flui_read` | `window.snapshot` | reads a window's semantics tree |
+//! | `flui_locate` | `element.locate` | finds the elements a locator matches |
+//! | `flui_act` | `element.perform_action` | performs an advertised action on an element |
 //! | `flui_wait` | `wait.until` | holds out until a condition holds or its timeout passes |
-//! | `flui_motion` | `motion.set` | reads, pauses or steps the animation clock |
+//! | `flui_motion` | `clock.set` | reads, pauses or steps the animation clock |
 //! | `window_log` | `window.log` | reads a window's log: the failures it contained, panics in views and callbacks, dropped frames |
-//! | `flui_reload` | `run.reload` | rebuilds the app and applies the build, through the `flui run` that started it |
+//! | `flui_reload` | `app.reload` | rebuilds the app and applies the build, through the `flui run` that started it |
 //!
-//! `run.reload` is the run's, not the app's (ADR-0401): it goes to the run endpoint the session
+//! `app.reload` is the run's, not the app's (ADR-0401): it goes to the run endpoint the session
 //! file names, over a connection of its own, which outlives the process a restart replaces.
 //!
 //! A tool that takes a `window` may leave it out when the app has exactly one.
@@ -36,8 +36,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use flui_protocol::method::{
-    Addressed, Method, MotionSet, RunReload, SemanticsAct, SemanticsLocate, SemanticsRead,
-    ServedBy, WaitUntil, WindowLog, WindowsList,
+    Addressed, AppReload, ClockSet, ElementLocate, ElementPerformAction, Method, ServedBy,
+    WaitUntil, WindowList, WindowLog, WindowSnapshot,
 };
 use flui_protocol::session::ClientRole;
 use serde::Serialize;
@@ -57,7 +57,7 @@ const CONNECT_WAIT: Duration = Duration::from_secs(10);
 
 /// How long a reload may take before its call times out: a build of a workspace whose
 /// dependencies changed can take minutes. One that times out may have run, and is not sent
-/// again (`run.reload` is destructive).
+/// again (`app.reload` is destructive).
 const RELOAD_WAIT: Duration = Duration::from_secs(600);
 
 const INSTRUCTIONS: &str = "\
@@ -188,7 +188,7 @@ fn tools() -> Value {
                 "properties": {
                     "window": window,
                     "locator": locator,
-                    "max_matches": { "type": "integer", "minimum": 1, "description": "Matches to report at most; the reply says when it truncated." }
+                    "max_matches": { "type": "integer", "minimum": 1, "description": "Matches to report at most; the reply says of how many it left out." }
                 },
                 "required": ["locator"],
                 "additionalProperties": false
@@ -285,17 +285,17 @@ fn call_tool(params: &Value, agent: &mut impl Agent) -> Result<Value, (i32, Stri
         return Err((-32602, "arguments must be an object".into()));
     };
     let outcome = match name {
-        "flui_windows" => send::<WindowsList>(agent, json!({})),
+        "flui_windows" => send::<WindowList>(agent, json!({})),
         "flui_read" => window_of(args, agent).and_then(|window| {
             let query = picked(args, &["root", "max_depth", "max_nodes"]);
-            send::<SemanticsRead>(agent, json!({ "window": window, "query": query }))
+            send::<WindowSnapshot>(agent, json!({ "window": window, "query": query }))
         }),
         "flui_locate" => locator_in_window(args, agent).and_then(|locator| {
             let mut params = json!({ "locator": locator });
             if let Some(max) = args.get("max_matches") {
                 params["max_matches"] = max.clone();
             }
-            send::<SemanticsLocate>(agent, params)
+            send::<ElementLocate>(agent, params)
         }),
         "flui_act" => window_of(args, agent).and_then(|window| {
             let element = required_str(args, "element")?;
@@ -311,7 +311,7 @@ fn call_tool(params: &Value, agent: &mut impl Agent) -> Result<Value, (i32, Stri
             if let Some(value) = args.get("value") {
                 params["value"] = value.clone();
             }
-            send::<SemanticsAct>(agent, params)
+            send::<ElementPerformAction>(agent, params)
         }),
         "flui_wait" => window_of(args, agent).and_then(|window| {
             let mut params = picked(args, &["condition", "timeout_ms"]);
@@ -320,7 +320,7 @@ fn call_tool(params: &Value, agent: &mut impl Agent) -> Result<Value, (i32, Stri
         }),
         "flui_motion" => window_of(args, agent).and_then(|window| {
             let request = picked(args, &["rate", "step_ms"]);
-            send::<MotionSet>(agent, json!({ "window": window, "request": request }))
+            send::<ClockSet>(agent, json!({ "window": window, "request": request }))
         }),
         "window_log" => window_of(args, agent).and_then(|window| {
             let mut params = picked(args, &["since", "max_entries"]);
@@ -329,7 +329,7 @@ fn call_tool(params: &Value, agent: &mut impl Agent) -> Result<Value, (i32, Stri
         }),
         "flui_reload" => {
             let params = picked(args, &["at_least"]);
-            checked_send::<RunReload>(agent, params, |_| RELOAD_WAIT)
+            checked_send::<AppReload>(agent, params, |_| RELOAD_WAIT)
         }
         other => return Err((-32602, format!("unknown tool: {other}"))),
     };
@@ -409,7 +409,7 @@ fn window_of(
             .map(str::to_owned)
             .ok_or_else(|| invalid("`window` must be a string handle"));
     }
-    let listed = send::<WindowsList>(agent, json!({}))?;
+    let listed = send::<WindowList>(agent, json!({}))?;
     let windows: Vec<&str> = listed
         .get("windows")
         .and_then(Value::as_array)
@@ -622,16 +622,19 @@ mod tests {
 
     /// A call that reached the app before its connection broke goes again on a new connection
     /// only when its method leaves the app as it was: an annotation does, an act does not.
-    /// Fails if `build.report` is not resent or an act is.
+    /// Fails if `overlay.show_build_status` is not resent or an act is.
     #[cfg(unix)]
     #[test]
     fn a_call_whose_connection_broke_goes_again_only_when_it_leaves_the_app_as_it_was() {
-        let (outcome, asked) = call_through_a_broken_connection("build.report");
+        let (outcome, asked) = call_through_a_broken_connection("overlay.show_build_status");
         assert!(
             outcome.is_ok(),
             "the annotation is answered on the new connection: {outcome:?}"
         );
-        assert_eq!(asked, ["build.report", "build.report"]);
+        assert_eq!(
+            asked,
+            ["overlay.show_build_status", "overlay.show_build_status"]
+        );
 
         let (outcome, asked) = call_through_a_broken_connection("element.tap");
         assert!(
@@ -655,7 +658,10 @@ mod tests {
                 row.effect
             );
         }
-        assert!(resendable("build.report"), "an annotation goes again");
+        assert!(
+            resendable("overlay.show_build_status"),
+            "an annotation goes again"
+        );
         assert!(!resendable("element.tap"), "an act does not");
         assert!(
             !resendable("no.such_method"),
@@ -677,7 +683,7 @@ mod tests {
         assert_eq!(
             agent.asked,
             [
-                ("windows.list".to_owned(), json!({})),
+                ("window.list".to_owned(), json!({})),
                 (
                     "window.log".to_owned(),
                     json!({ "window": "w1", "since": 4, "max_entries": 10 })
@@ -712,7 +718,7 @@ mod tests {
         assert_eq!(
             agent.asked,
             [(
-                "run.reload".to_owned(),
+                "app.reload".to_owned(),
                 json!({ "at_least": "process_restart" })
             )]
         );
@@ -763,7 +769,7 @@ mod tests {
             }
         });
         let mut live = Live::new(Some(session.clone()));
-        let outcome = live.call("run.reload", json!({}), Duration::from_secs(10));
+        let outcome = live.call("app.reload", json!({}), Duration::from_secs(10));
         drop(run.join().expect("the run"));
         assert_eq!(
             outcome.expect("the run answered"),
@@ -773,7 +779,7 @@ mod tests {
         credentials.run = None;
         std::fs::write(&session, serde_json::to_vec(&credentials).expect("json"))
             .expect("the session file");
-        let outcome = Live::new(Some(session)).call("run.reload", json!({}), Duration::ZERO);
+        let outcome = Live::new(Some(session)).call("app.reload", json!({}), Duration::ZERO);
         assert!(
             matches!(&outcome, Err(Failure::Wire(error)) if error["code"] == "not_supported"),
             "{outcome:?}"
@@ -808,7 +814,7 @@ mod tests {
                 return Err(Failure::Wire(error.clone()));
             }
             Ok(match method {
-                "windows.list" => json!({ "windows": self.windows }),
+                "window.list" => json!({ "windows": self.windows }),
                 _ => json!({ "ok": method }),
             })
         }
@@ -908,7 +914,7 @@ mod tests {
         assert_eq!(
             agent.asked,
             [(
-                "semantics.read".to_owned(),
+                "window.snapshot".to_owned(),
                 json!({ "window": "w3", "query": { "root": "e4", "max_depth": 2, "max_nodes": 50 } })
             )]
         );
@@ -925,7 +931,7 @@ mod tests {
         assert_eq!(
             agent.asked,
             [(
-                "semantics.act".to_owned(),
+                "element.perform_action".to_owned(),
                 json!({ "target": { "element": "w3/e9" }, "action": "set_value", "value": "hi" })
             )]
         );
@@ -953,18 +959,18 @@ mod tests {
         assert_eq!(
             agent.asked,
             [
-                ("windows.list".to_owned(), json!({})),
+                ("window.list".to_owned(), json!({})),
                 (
-                    "semantics.locate".to_owned(),
+                    "element.locate".to_owned(),
                     json!({ "locator": { "window": "w3", "role": "button", "name": name },
                             "max_matches": 2 })
                 ),
                 (
-                    "semantics.locate".to_owned(),
+                    "element.locate".to_owned(),
                     json!({ "locator": { "window": "w5", "role": "button" } })
                 ),
                 (
-                    "semantics.locate".to_owned(),
+                    "element.locate".to_owned(),
                     json!({ "locator": { "window": "w2", "role": "button" } })
                 ),
             ]

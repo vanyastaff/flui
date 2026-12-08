@@ -33,7 +33,7 @@ use crate::serve::DevServer;
 use crate::ui;
 use crate::watch::SourceWatcher;
 use console::style;
-use flui_protocol::build::Diagnostics;
+use flui_protocol::overlay::Diagnostics;
 use flui_protocol::reload::{
     KeptBody, ReloadReason, ReloadReport, ReloadTier, Reloaded, ViewsBehind,
 };
@@ -153,7 +153,7 @@ pub(crate) struct RunOptions {
     /// `--agent`: serve the app to an AI agent.
     pub(crate) agent: bool,
     /// `--no-build-overlay` turns this off: a debug run on this desktop shows
-    /// each rebuild over the running app's windows (`build.report`).
+    /// each rebuild over the running app's windows (`overlay.show_build_status`).
     pub(crate) build_overlay: bool,
     /// `--register-associations`: a development build on this desktop
     /// registers its URL schemes and file types with Windows as a release
@@ -258,7 +258,7 @@ fn run_session(
 }
 
 /// The session a hot-reload run starts its app with, and the reporter that shows its builds
-/// over the app's windows (`build.report`, ADR-0395), unless `--no-build-overlay`.
+/// over the app's windows (`overlay.show_build_status`, ADR-0395), unless `--no-build-overlay`.
 ///
 /// The overlay reaches the app through its agent, so a run without `--agent` opens a session of
 /// its own, unlisted: `flui mcp` keeps finding the session a `flui run --agent` wrote. A run that
@@ -286,7 +286,7 @@ fn overlay_session(
     })
 }
 
-/// The thread that shows the run's builds in the app `session` reaches (`build.report`), or
+/// The thread that shows the run's builds in the app `session` reaches (`overlay.show_build_status`), or
 /// none, with a warning, when it cannot start: the run goes on without the overlay.
 fn start_build_reporter(session: &Session) -> CliResult<Option<BuildReporter>> {
     match BuildReporter::start(session.credentials().clone()) {
@@ -298,7 +298,7 @@ fn start_build_reporter(session: &Session) -> CliResult<Option<BuildReporter>> {
     }
 }
 
-/// The run endpoint where `flui mcp` asks this run for reloads (`run.reload`, ADR-0401), named
+/// The run endpoint where `flui mcp` asks this run for reloads (`app.reload`, ADR-0401), named
 /// as `run` in `session`'s file; none, with a warning, when it cannot start: the run goes on
 /// without it.
 fn serve_reloads(session: &mut Session) -> CliResult<Option<RunEndpoint>> {
@@ -906,7 +906,7 @@ impl HotKey {
 enum LoopEvent {
     Changed(Vec<PathBuf>),
     Key(HotKey),
-    /// A client of the run endpoint asked for a reload (`run.reload`).
+    /// A client of the run endpoint asked for a reload (`app.reload`).
     Asked(ReloadRequest),
     Interrupted,
     ChildExited(ExitStatus),
@@ -985,7 +985,7 @@ fn reported_path(path: &Path) -> String {
 /// strategy still leaves the child where the loop's cleanup can stop it.
 ///
 /// Each step that builds answers what it came to, which the loop reports
-/// (`run.reload`) and answers a client that asked for it with.
+/// (`app.reload`) and answers a client that asked for it with.
 trait ReloadStrategy {
     /// Paths to watch (`recursive` flag per path).
     fn watch_paths(&self) -> Vec<(PathBuf, bool)>;
@@ -1143,7 +1143,7 @@ fn drive(
     }
 }
 
-/// Reports what a reload `started` at came to (`run.reload`), and prints its outcome, reason and
+/// Reports what a reload `started` at came to (`app.reload`), and prints its outcome, reason and
 /// time (ADR-0393 §5): the report a client that asked for the reload is answered with.
 fn report_reload(reload: Reload, cause: &Cause<'_>, started: Instant) -> ReloadReport {
     let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
@@ -2283,7 +2283,7 @@ impl ReloadStrategy for AndroidSession {
 
 /// Whether `flui run` hears what the running app did with each image build (ADR-0393 §5).
 enum Outcomes {
-    /// The running app's `reload` events, from its start.
+    /// The running app's `app.reloaded` events, from its start.
     Watching(OutcomeWatch),
     /// No app runs yet, the run has no session, or the app's agent did not answer: its builds
     /// are taken as handed.

@@ -44,7 +44,7 @@ impl Client {
             window: Value::Null,
             next_id: 0,
         };
-        let listed = client.call(host, waker, "windows.list", json!({}));
+        let listed = client.call(host, waker, "window.list", json!({}));
         client.window = listed["result"]["windows"][0].clone();
         assert!(client.window.is_string(), "a window is listed: {listed}");
         client
@@ -105,7 +105,7 @@ impl Client {
 fn present(driver: &mut Client, host: &mut HeadlessHost, waker: &Waker, count: usize) {
     for _ in 0..count {
         let params = ActParams::new(Target::Locator(Locator::named("Go")), ActionName::Invoke);
-        let pressed = driver.call(host, waker, "semantics.act", json!(params));
+        let pressed = driver.call(host, waker, "element.perform_action", json!(params));
         assert!(pressed.get("result").is_some(), "{pressed}");
         let _ = host.pump(Duration::from_millis(16));
     }

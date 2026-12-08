@@ -1,17 +1,18 @@
-//! The method table (ADR-0238 §1, R28a): one row per method, each named `group.verb`, sorted,
-//! in exactly one tier, with at most 13 in the core set MCP lists by default.
+//! The method table (ADR-0238 §1, ADR-0403 §1): one row per method, each named `group.member`
+//! with its group in the closed table, sorted, in exactly one tier, with at most 13 in the core
+//! set MCP lists by default.
 
 use std::collections::BTreeSet;
 
-use flui_protocol::method::{self, MAX_CORE};
+use flui_protocol::method::{self, GROUPS, GroupKind, MAX_CORE};
 use flui_protocol::version::BREAKING;
 use flui_protocol::{
-    method::METHODS, method::Method, method::MethodEffect, method::MethodRow,
-    method::SemanticsRead, method::ServedBy, method::Tier, version::ProtocolVersion,
+    method::METHODS, method::Method, method::MethodEffect, method::MethodRow, method::ServedBy,
+    method::Tier, method::WindowSnapshot,
 };
 
 #[test]
-fn every_method_is_named_group_dot_verb_once_and_listed_in_order() {
+fn every_method_is_named_group_dot_member_once_and_listed_in_order() {
     let lower_snake = |part: &str| {
         !part.is_empty()
             && part.starts_with(|c: char| c.is_ascii_lowercase())
@@ -20,17 +21,29 @@ fn every_method_is_named_group_dot_verb_once_and_listed_in_order() {
                 .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
     };
     for row in METHODS {
-        let (group, verb) = row
+        let (group, member) = row
             .name
             .split_once('.')
-            .unwrap_or_else(|| panic!("`{}` is not `group.verb`", row.name));
+            .unwrap_or_else(|| panic!("`{}` is not `group.member`", row.name));
         assert!(
-            lower_snake(group) && lower_snake(verb),
-            "`{}` is not `group.verb` in lower snake case",
+            lower_snake(group) && lower_snake(member),
+            "`{}` is not `group.member` in lower snake case",
             row.name
         );
-        assert_eq!((row.group(), row.verb()), (group, verb));
-        assert_eq!(row.tool_name(), format!("{group}_{verb}"));
+        assert!(
+            !group.contains('_'),
+            "`{}`: a group is one word with no underscore",
+            row.name
+        );
+        assert_eq!(row.name.matches('.').count(), 1, "`{}`", row.name);
+        assert_eq!((row.group(), row.member()), (group, member));
+        assert_eq!(row.tool_name(), format!("{group}_{member}"));
+        assert_eq!(
+            row.tool_name().split_once('_'),
+            Some((group, member)),
+            "`{}`: the tool name splits back into its method at the first underscore",
+            row.name
+        );
     }
     let names: Vec<&str> = METHODS.iter().map(|row| row.name).collect();
     let mut sorted = names.clone();
@@ -48,6 +61,94 @@ fn every_method_is_named_group_dot_verb_once_and_listed_in_order() {
     );
 }
 
+/// The kind of a group says what its rows may be (ADR-0403 §1): an examination's rows share one
+/// output type and no other row has it, an annotating row is the overlay's alone, and a lane's
+/// row is a lane group's alone.
+#[test]
+fn every_row_fits_the_kind_of_its_group() {
+    macro_rules! outputs {
+        ($($(#[$meta:meta])* $ty:ident = $name:literal, $served:ident $(($scope:ident))?,
+            $effect:ident, $tier:ident, $params:ty => $output:ty;)+) => {
+            [$(($name, std::any::type_name::<$output>())),+]
+        };
+    }
+    let outputs: &[(&str, &str)] = &flui_protocol::for_each_method!(outputs);
+    assert_eq!(outputs.len(), METHODS.len());
+
+    let group_names: Vec<&str> = GROUPS.iter().map(|(name, _)| *name).collect();
+    let mut sorted = group_names.clone();
+    sorted.sort_unstable();
+    sorted.dedup();
+    assert_eq!(group_names, sorted, "GROUPS is sorted with no group twice");
+    for (group, _) in GROUPS {
+        assert!(
+            METHODS.iter().any(|row| row.group() == *group),
+            "`{group}` has no row: a group joins the table with its first row"
+        );
+    }
+    for row in METHODS {
+        assert!(
+            method::group_kind(row.group()).is_some(),
+            "`{}`: `{}` is not a group of GROUPS",
+            row.name,
+            row.group()
+        );
+    }
+
+    for (group, kind) in GROUPS {
+        let rows: Vec<&MethodRow> = METHODS.iter().filter(|row| row.group() == *group).collect();
+        let output_of = |row: &MethodRow| {
+            outputs
+                .iter()
+                .find(|(name, _)| *name == row.name)
+                .expect("every row has an output")
+                .1
+        };
+        match kind {
+            GroupKind::Examination => {
+                let shared = output_of(rows[0]);
+                for row in &rows {
+                    assert_eq!(
+                        output_of(row),
+                        shared,
+                        "`{}`: an examination's rows share one output type",
+                        row.name
+                    );
+                }
+                for row in METHODS.iter().filter(|row| output_of(row) == shared) {
+                    assert_eq!(
+                        row.group(),
+                        *group,
+                        "`{}` has `{group}`'s output type, so it is `{group}`'s",
+                        row.name
+                    );
+                }
+            }
+            GroupKind::Lane => {
+                for row in &rows {
+                    assert_eq!(row.served_by, ServedBy::Lane, "`{}`", row.name);
+                }
+            }
+            GroupKind::Subject | GroupKind::Instrument => {}
+            _ => unreachable!("a new kind states its rule here"),
+        }
+    }
+    for row in METHODS {
+        assert_eq!(
+            row.effect == MethodEffect::Annotates,
+            row.group() == "overlay",
+            "`{}`: an annotating row is in `overlay`, and `overlay` holds no other",
+            row.name
+        );
+        assert_eq!(
+            row.served_by == ServedBy::Lane,
+            method::group_kind(row.group()) == Some(GroupKind::Lane),
+            "`{}`: a lane's row is in a lane group, and a lane group holds no other",
+            row.name
+        );
+    }
+}
+
 #[test]
 fn the_core_set_is_the_thirteen_tools_mcp_lists_by_default() {
     let core: Vec<&str> = METHODS
@@ -63,19 +164,19 @@ fn the_core_set_is_the_thirteen_tools_mcp_lists_by_default() {
     assert_eq!(
         core,
         [
+            "app.launch",
             "audit.screen",
-            "capture.presented",
+            "element.locate",
+            "element.perform_action",
             "element.press_keys",
             "element.scroll_into_view",
             "element.tap",
             "element.type_text",
-            "semantics.act",
-            "semantics.locate",
-            "semantics.read",
             "session.close",
-            "session.launch",
             "wait.until",
-            "windows.list",
+            "window.list",
+            "window.screenshot",
+            "window.snapshot",
         ],
     );
     // Each row has one tier by construction; every tier but the core is a `--caps` group a
@@ -91,11 +192,11 @@ fn the_core_set_is_the_thirteen_tools_mcp_lists_by_default() {
 
 #[test]
 fn a_methods_row_is_what_its_type_declares() {
-    let row = method::find("semantics.read").expect("semantics.read is a method");
-    assert_eq!(row.name, SemanticsRead::NAME);
-    assert_eq!(row.served_by, SemanticsRead::SERVED_BY);
-    assert_eq!(row.effect, SemanticsRead::EFFECT);
-    assert_eq!(row.tier, SemanticsRead::TIER);
+    let row = method::find("window.snapshot").expect("window.snapshot is a method");
+    assert_eq!(row.name, WindowSnapshot::NAME);
+    assert_eq!(row.served_by, WindowSnapshot::SERVED_BY);
+    assert_eq!(row.effect, WindowSnapshot::EFFECT);
+    assert_eq!(row.tier, WindowSnapshot::TIER);
     assert_eq!(
         (row.served_by, row.effect, row.tier),
         (ServedBy::Agent, MethodEffect::ReadOnly, Tier::Core)
@@ -103,50 +204,81 @@ fn a_methods_row_is_what_its_type_declares() {
     assert!(method::find("semantics.write").is_none());
 }
 
+/// The rows that change the app are exactly this list, so a read declared to act, or an act
+/// declared to read, is a line of the diff (ADR-0403 Confirmation).
 #[test]
-fn what_ends_the_app_is_destructive_and_reads_never_act() {
+fn only_these_rows_change_the_app() {
+    let changing: Vec<&str> = METHODS
+        .iter()
+        .filter(|row| row.effect.changes_app())
+        .map(|row| row.name)
+        .collect();
+    assert_eq!(
+        changing,
+        [
+            "app.launch",
+            "app.reload",
+            "clock.set",
+            "element.double_tap",
+            "element.drag_to",
+            "element.fling",
+            "element.long_press",
+            "element.perform_action",
+            "element.pinch",
+            "element.press_keys",
+            "element.scroll_into_view",
+            "element.scroll_until_visible",
+            "element.swipe",
+            "element.tap",
+            "element.type_text",
+            "input.inject",
+            "input.perform_actions",
+            "input.release_actions",
+            "session.attach",
+            "session.close",
+        ]
+    );
     let destructive: Vec<&str> = METHODS
         .iter()
         .filter(|row| row.effect == MethodEffect::Destructive)
         .map(|row| row.name)
         .collect();
     // A reload may replace the process, losing its state, as closing the session ends it.
-    assert_eq!(destructive, ["run.reload", "session.close"]);
-    for row in METHODS {
-        let reads = [
-            "read",
-            "locate",
-            "list",
-            "journal",
-            "placement",
-            "capabilities",
-        ]
-        .contains(&row.verb())
-            || ["inspect", "capture", "audit", "wait"].contains(&row.group());
-        if reads {
-            assert_eq!(
-                row.effect,
-                MethodEffect::ReadOnly,
-                "{} only reads",
-                row.name
-            );
-        }
-    }
+    assert_eq!(destructive, ["app.reload", "session.close"]);
 }
 
+/// A name `BREAKING` respelled is a method under the last name its chain of respellings reaches,
+/// and under no earlier one.
 #[test]
-fn the_ops_protocol_0_5_renamed_are_methods_now() {
-    let break_0_5 = BREAKING
-        .iter()
-        .find(|change| change.version == ProtocolVersion::new(0, 5))
-        .expect("0.5 is listed in BREAKING");
-    assert_eq!(break_0_5.adr, "ADR-0238");
-    for (old, new) in break_0_5.renamed {
-        assert!(
-            method::find(new).is_some(),
-            "`{old}` became `{new}`, a method"
-        );
-        assert!(method::find(old).is_none(), "`{old}` is no method");
+fn every_respelled_method_is_a_method_under_its_latest_name() {
+    for change in BREAKING {
+        for (old, new) in change.renamed {
+            let mut latest = *new;
+            while let Some((_, next)) = BREAKING
+                .iter()
+                .filter(|later| later.version > change.version)
+                .flat_map(|later| later.renamed)
+                .find(|(from, _)| *from == latest)
+            {
+                latest = next;
+            }
+            assert!(
+                method::find(latest).is_some(),
+                "`{old}` became `{new}` in {}, and its chain ends at `{latest}`, which is no method",
+                change.version
+            );
+            assert!(
+                method::find(old).is_none(),
+                "`{old}` is no method: {} respelled it",
+                change.version
+            );
+            if latest != *new {
+                assert!(
+                    method::find(new).is_none(),
+                    "`{new}` is no method: a later version respelled it as `{latest}`"
+                );
+            }
+        }
     }
 }
 
@@ -161,9 +293,9 @@ fn every_method_the_agent_serves_is_a_window_method_but_the_apps_own() {
     let apps_own = [
         "events.subscribe",
         "events.unsubscribe",
-        "record.start",
-        "record.stop",
-        "windows.list",
+        "recording.start",
+        "recording.stop",
+        "window.list",
     ];
     let expected: Vec<&str> = METHODS
         .iter()
@@ -327,13 +459,17 @@ fn every_gesture_is_a_window_method_held_for_its_act_timeout_and_its_play() {
 
     use flui_protocol::{
         input::DragParams, input::GestureOptions, input::LongPressParams, input::PressKeysParams,
-        input::ScrollUntilParams, input::TapParams, locator::Locator, locator::Target,
+        input::ScrollUntilVisibleParams, input::TapParams, locator::Locator, locator::Target,
         method::Addressed, tree::ElementId, tree::ElementRef, tree::WindowId,
     };
 
     let gestures: Vec<&str> = METHODS
         .iter()
-        .filter(|row| row.group() == "element" && row.effect == MethodEffect::Acts)
+        .filter(|row| {
+            row.group() == "element"
+                && row.effect == MethodEffect::Acts
+                && row.name != "element.perform_action"
+        })
         .map(|row| row.name)
         .collect();
     assert_eq!(
@@ -346,7 +482,7 @@ fn every_gesture_is_a_window_method_held_for_its_act_timeout_and_its_play() {
             "element.pinch",
             "element.press_keys",
             "element.scroll_into_view",
-            "element.scroll_until",
+            "element.scroll_until_visible",
             "element.swipe",
             "element.tap",
             "element.type_text",
@@ -364,15 +500,15 @@ fn every_gesture_is_a_window_method_held_for_its_act_timeout_and_its_play() {
     assert_eq!(
         driver_composed,
         [
+            "app.launch",
             "audit.screen",
-            "input.perform",
+            "input.perform_actions",
             "perf.expect",
             "session.attach",
             "session.capabilities",
             "session.close",
-            "session.launch",
         ],
-        "what only the driver composes: the `os` path of a gesture is `input.perform`'s"
+        "what only the driver composes: the `os` path of a gesture is `input.perform_actions`'s"
     );
 
     let window = WindowId::from_u64(3).expect("non-zero");
@@ -403,7 +539,7 @@ fn every_gesture_is_a_window_method_held_for_its_act_timeout_and_its_play() {
     );
     tap.options.timeout_ms = None;
     assert_eq!(tap.options.named_timeout_ms(), None);
-    let until = ScrollUntilParams::new(
+    let until = ScrollUntilVisibleParams::new(
         Target::Locator(Locator::identifier("inbox")),
         Locator::root(),
     );
@@ -453,7 +589,7 @@ fn each_gesture_holds_for_its_timeout_and_the_input_its_parameters_play() {
     use flui_protocol::input::{
         ActionSequence, Direction, DragParams, InputSource, LongPressParams, PinchParams,
         PointerAction, PointerButton, PointerDevice, PressKeysParams, ScrollIntoViewParams,
-        ScrollUntilParams, SwipeParams, TypeTextParams,
+        ScrollUntilVisibleParams, SwipeParams, TypeTextParams,
     };
     use flui_protocol::method::Addressed;
 
@@ -624,7 +760,7 @@ fn each_gesture_holds_for_its_timeout_and_the_input_its_parameters_play() {
         (
             "a scroll until",
             holds!(
-                ScrollUntilParams,
+                ScrollUntilVisibleParams,
                 serde_json::json!({
                     "target": target, "until": { "root": true }, "timeout_ms": 1_000,
                 })

@@ -645,7 +645,7 @@ pub struct PresentationState {
     /// clock's frame history, which is kept either way.
     performance_overlay: Cell<bool>,
     /// The build a development tool reported last, drawn over the scene
-    /// (`build.report`): the one state of the presentation an annotating
+    /// (`overlay.show_build_status`): the one state of the presentation an annotating
     /// agent method reaches. Owner thread only.
     pub(crate) build_banner: crate::build_overlay::BuildBanner,
     /// This presentation's own wake-only redraw mark (ADR-0043 §3's pump

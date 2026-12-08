@@ -315,7 +315,7 @@ fn a_recorded_span_is_a_records_line_the_trend_reads() {
     let mut peer = Peer::accept(&listener);
     assert!(peer.hello.contains("\"observer\""), "{}", peer.hello);
     let (id, method, _) = peer.request();
-    assert_eq!(method, "windows.list");
+    assert_eq!(method, "window.list");
     peer.answer(&id, &json!({ "windows": ["w1"] }));
     let (id, method, params) = peer.request();
     assert_eq!(
@@ -425,12 +425,12 @@ fn a_refusal_at_each_request_fails_the_recorder_with_its_reason() {
     // command says.
     let cases: [(&str, Result<Value, &str>, &str); 5] = [
         (
-            "windows.list",
+            "window.list",
             Err("no window yet"),
             "the app did not list its windows: no window yet",
         ),
         (
-            "windows.list",
+            "window.list",
             Ok(json!({ "nope": 1 })),
             "the app's window list did not parse",
         ),
@@ -459,7 +459,7 @@ fn a_refusal_at_each_request_fails_the_recorder_with_its_reason() {
             .expect("spawn flui perf record");
         let mut peer = Peer::accept(&listener);
         for (method, normal) in [
-            ("windows.list", json!({ "windows": ["w1"] })),
+            ("window.list", json!({ "windows": ["w1"] })),
             ("perf.start", json!({})),
             ("perf.stop", report.clone()),
         ] {

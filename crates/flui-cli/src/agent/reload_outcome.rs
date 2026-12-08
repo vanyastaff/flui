@@ -1,8 +1,9 @@
-//! What the running app did with a build `flui run` handed it (ADR-0393 §5): the agent's `reload`
-//! event, read over an observer's subscription.
+//! What the running app did with a build `flui run` handed it (ADR-0393 §5): the agent's
+//! `app.reloaded` event, read over an observer's subscription.
 //!
 //! An [`OutcomeWatch`] starts as its app does: a thread of its own connects to the app's agent as
-//! an observer, retrying while the app starts, subscribes to `reload` and hands each event over.
+//! an observer, retrying while the app starts, subscribes to `app.reloaded` and hands each event
+//! over.
 //! A subscription receives only the outcomes reported after it was made, so the run waits for it
 //! ([`OutcomeWatch::subscribed`]) before it publishes a build, and then waits, up to
 //! [`OUTCOME_DEADLINE`], for the outcome of the build it published or of a later one: a build the
@@ -16,7 +17,7 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use flui_protocol::events::{Event, EventFilter, EventKind, ReloadEvent};
+use flui_protocol::events::{Event, EventFilter, EventName, ReloadEvent};
 use flui_protocol::method::{EventsSubscribe, Method as _};
 use flui_protocol::reload::{ProcessOutcome, ReloadTier, Reloaded, RestartFailureKind};
 use flui_protocol::session::ClientRole;
@@ -39,14 +40,14 @@ const STOP_POLL: Duration = Duration::from_millis(500);
 enum Message {
     /// The subscription stands: every outcome reported from now on follows.
     Subscribed,
-    /// One `reload` event.
+    /// One `app.reloaded` event.
     Outcome(ReloadEvent),
     /// The watch ended: the app could not be reached or refused the subscription, or the
     /// conversation broke.
     Ended(String),
 }
 
-/// One app's `reload` events, from a thread that subscribed to them; see the module docs.
+/// One app's `app.reloaded` events, from a thread that subscribed to them; see the module docs.
 pub(crate) struct OutcomeWatch {
     messages: mpsc::Receiver<Message>,
     subscribed: bool,
@@ -139,7 +140,7 @@ enum Received {
     Outcome(ReloadEvent),
 }
 
-/// The watch's thread: connect, subscribe, then hand over each `reload` event until the watch is
+/// The watch's thread: connect, subscribe, then hand over each `app.reloaded` event until the watch is
 /// dropped or the conversation breaks.
 fn watch(credentials: &Credentials, sender: &mpsc::Sender<Message>, stop: &AtomicBool) {
     let ended = |why: String| {
@@ -155,7 +156,7 @@ fn watch(credentials: &Credentials, sender: &mpsc::Sender<Message>, stop: &Atomi
     }
     while !stop.load(Ordering::SeqCst) {
         match connection.next_event(Instant::now() + STOP_POLL) {
-            Ok(Some(Event::Reload(event))) => {
+            Ok(Some(Event::AppReloaded(event))) => {
                 if sender.send(Message::Outcome(event)).is_err() {
                     return;
                 }
@@ -168,10 +169,10 @@ fn watch(credentials: &Credentials, sender: &mpsc::Sender<Message>, stop: &Atomi
 }
 
 /// A connection to the app as an observer, so the driver's seat stays free, subscribed to its
-/// `reload` events.
+/// `app.reloaded` events.
 fn subscribe(credentials: &Credentials) -> Result<Connection, String> {
     let mut connection = Connection::connect(credentials, ClientRole::Observer, CONNECT_WAIT)?;
-    let params = serde_json::json!({ "events": [EventFilter::new(EventKind::Reload)] });
+    let params = serde_json::json!({ "events": [EventFilter::new(EventName::AppReloaded)] });
     connection
         .request(EventsSubscribe::NAME, params, Duration::ZERO)
         .map_err(|failure| match failure {

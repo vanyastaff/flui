@@ -1,4 +1,4 @@
-//! `audit.a11y` as the agent serves it (ADR-0238 §10, ADR-0400 §5): the rules asked for run
+//! `audit.accessibility` as the agent serves it (ADR-0238 §10, ADR-0400 §5): the rules asked for run
 //! over the window's committed tree and last frame, a planted violation is found on its
 //! element, and a rule the agent cannot run keeps the report from `pass`.
 
@@ -63,7 +63,7 @@ fn audit(ui_runtime: &UiRuntime, window: &AgentWindow, rules: &[AuditRule]) -> A
     let mut params = AuditParams::new(window.id());
     params.rules = rules.to_vec();
     let reply = window
-        .call::<method::AuditA11y>(params)
+        .call::<method::AuditAccessibility>(params)
         .expect("the inbox has room");
     answer(ui_runtime, reply).expect("the audit is served")
 }

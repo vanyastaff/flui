@@ -9,18 +9,18 @@ use std::fmt::Debug;
 use flui_protocol::method::{MethodEffect, ServedBy, Tier};
 use flui_protocol::{
     act::ActOutcome, act::ActParams, act::Actionability, act::ActionabilityCheck, act::EffectKind,
-    act::EffectUnit, audit::AuditReport, audit::AuditRule, capture::CaptureSource,
-    capture::Screenshot, error::ErrorCode, error::ErrorObject, error::HandleKind, events::Event,
-    events::EventKind, input::DeviceClass, input::Direction, input::InputKind, input::InputParams,
-    input::InputPath, input::Journal, input::PointerButton, input::PointerDevice,
-    input::PressKeysParams, input::ScrollUnit, input::ScrollUntilParams, input::SwipeParams,
-    input::TapParams, locator::LocateParams, locator::Locator, locator::Matches, locator::Target,
-    locator::TextMatch, perf::FramePhase, perf::PerfExpectParams, perf::PerfReport,
-    session::ClientRole, session::Hello, session::Isolation, session::Placement, session::Platform,
-    snapshot::ChangedField, snapshot::Snapshot, tree::ElementRef, verdict::Verdict,
-    version::ProtocolVersion, wait::ClearedBy, wait::Condition, wait::SettleScope,
-    wait::UnsettledReason, wait::WaitEnd, wait::WaitOutcome, wait::WaitParams, wire::ActionName,
-    wire::Role,
+    act::EffectUnit, audit::AuditReport, audit::AuditRule, error::ErrorCode, error::ErrorObject,
+    error::HandleKind, events::Event, events::EventName, input::DeviceClass, input::Direction,
+    input::InputKind, input::InputParams, input::InputPath, input::Journal, input::PointerButton,
+    input::PointerDevice, input::PressKeysParams, input::ScrollUnit,
+    input::ScrollUntilVisibleParams, input::SwipeParams, input::TapParams, locator::LocateParams,
+    locator::Locator, locator::Matches, locator::Target, locator::TextMatch, perf::FramePhase,
+    perf::PerfExpectParams, perf::PerfReport, session::ClientRole, session::Hello,
+    session::Isolation, session::Placement, session::Platform, snapshot::ChangedField,
+    snapshot::Snapshot, tree::ElementRef, verdict::Verdict, version::ProtocolVersion,
+    wait::ClearedBy, wait::Condition, wait::SettleScope, wait::UnsettledReason, wait::WaitEnd,
+    wait::WaitOutcome, wait::WaitParams, window::CaptureSource, window::Screenshot,
+    wire::ActionName, wire::Role,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -67,7 +67,7 @@ fn every_vocabulary_enum_is_spelled_as_it_is_named() {
     spelled_as_named(EffectKind::ALL, EffectKind::name);
     spelled_as_named(EffectUnit::ALL, EffectUnit::name);
     spelled_as_named(ErrorCode::ALL, ErrorCode::name);
-    spelled_as_named(EventKind::ALL, EventKind::name);
+    spelled_as_named(EventName::ALL, EventName::name);
     spelled_as_named(FramePhase::ALL, FramePhase::name);
     spelled_as_named(HandleKind::ALL, HandleKind::name);
     spelled_as_named(InputKind::ALL, InputKind::name);
@@ -207,7 +207,7 @@ fn targets_and_acts_name_what_they_aim_at() {
             "revision": 7,
             "node": {"id": "e12", "role": "button", "native_role": "Button", "identifier": "save"},
         }],
-        "truncated": 3,
+        "omitted": 3,
     }));
 }
 
@@ -363,7 +363,7 @@ fn waits_take_conditions_and_answer_the_last_observation() {
             {"matches": {"locator": {"root": true},
                          "expect": {"description": {"match": "contains", "text": "Inbox"}}}},
             {"any": ["settled", {"frames": 3}]},
-            {"event": {"kind": "semantics", "window": "w3"}},
+            {"event": {"event": "window.snapshot_changed", "window": "w3"}},
         ]},
         "timeout_ms": 2000,
         "max_frames": 120,
@@ -428,14 +428,14 @@ fn a_placement_names_its_platform_and_safe_area() {
 
 #[test]
 fn scroll_until_names_the_scrollable_and_what_it_scrolls_to() {
-    let params: ScrollUntilParams = round_trips(json!({
+    let params: ScrollUntilVisibleParams = round_trips(json!({
         "target": {"locator": {"identifier": "inbox"}},
         "until": {"name": {"match": "exact", "text": "Message 40"}},
         "direction": "down",
         "timeout_ms": 8000,
     }));
     assert_eq!(params.options.effective_timeout_ms(), 8_000);
-    round_trips::<ScrollUntilParams>(json!({
+    round_trips::<ScrollUntilVisibleParams>(json!({
         "target": {"element": "w3/e4"},
         "until": {"root": true, "role": "button"},
     }));
@@ -444,13 +444,15 @@ fn scroll_until_names_the_scrollable_and_what_it_scrolls_to() {
 #[test]
 fn events_are_named_with_their_params() {
     let frame: Event = round_trips(json!({
-        "event": "frame",
+        "event": "window.frame",
         "params": {"window": "w3", "frame": 120, "presented": true, "time_us": 2_000_000},
     }));
-    assert_eq!(frame.kind(), EventKind::Frame);
-    round_trips::<Event>(json!({"event": "gap", "params": {"missed": 12}}));
-    round_trips::<Event>(json!({"event": "semantics", "params": {"window": "w3", "revision": 9}}));
-    round_trips::<Event>(json!({"event": "window", "params": {"window": "w4", "opened": true}}));
+    assert_eq!(frame.name(), EventName::WindowFrame);
+    round_trips::<Event>(json!({"event": "events.gap", "params": {"missed": 12}}));
+    round_trips::<Event>(
+        json!({"event": "window.snapshot_changed", "params": {"window": "w3", "revision": 9}}),
+    );
+    round_trips::<Event>(json!({"event": "window.opened", "params": {"window": "w4"}}));
 }
 
 #[test]
@@ -640,7 +642,7 @@ fn a_reload_report_spells_its_reason_and_reads_a_newer_one() {
     }
 }
 
-/// What the process did with a build is the `reload` event: it names the version and the outcome
+/// What the process did with a build is the `app.reloaded` event: it names the version and the outcome
 /// by `kind`, no window, leaves out an empty list of settings a restart left unapplied, and reads
 /// an outcome a newer schema added as `Unknown`, keeping the version.
 #[test]
@@ -651,7 +653,7 @@ fn a_reload_event_names_its_version_and_outcome_and_reads_a_newer_outcome() {
     };
 
     let reassembled = round_trips::<Event>(json!({
-        "event": "reload",
+        "event": "app.reloaded",
         "params": {
             "version": { "layout": 1, "revision": 2 },
             "outcome": { "kind": "reassembled" }
@@ -659,15 +661,15 @@ fn a_reload_event_names_its_version_and_outcome_and_reads_a_newer_outcome() {
     }));
     assert_eq!(
         reassembled,
-        Event::Reload(ReloadEvent::new(
+        Event::AppReloaded(ReloadEvent::new(
             CodeVersion::try_new(1, 2).expect("1 and 2 are not zero"),
             ProcessOutcome::reassembled(ViewsBehind::new())
         ))
     );
-    assert_eq!(reassembled.kind(), EventKind::Reload);
+    assert_eq!(reassembled.name(), EventName::AppReloaded);
     assert_eq!(
-        serde_json::to_value(EventKind::Reload).expect("a kind serializes"),
-        json!("reload")
+        serde_json::to_value(EventName::AppReloaded).expect("a kind serializes"),
+        json!("app.reloaded")
     );
     for outcome in [
         json!({ "kind": "restarted" }),
@@ -694,7 +696,7 @@ fn a_reload_event_names_its_version_and_outcome_and_reads_a_newer_outcome() {
         }
     );
     let newer: Event = serde_json::from_value(json!({
-        "event": "reload",
+        "event": "app.reloaded",
         "params": {
             "version": { "layout": 3, "revision": 9 },
             "outcome": { "kind": "a_later_outcome", "detail": 1 }
@@ -703,7 +705,7 @@ fn a_reload_event_names_its_version_and_outcome_and_reads_a_newer_outcome() {
     .expect("a newer outcome reads");
     assert_eq!(
         newer,
-        Event::Reload(ReloadEvent::new(
+        Event::AppReloaded(ReloadEvent::new(
             CodeVersion::try_new(3, 9).expect("3 and 9 are not zero"),
             ProcessOutcome::Unknown
         ))
@@ -857,4 +859,62 @@ fn a_reassembles_kept_bodies_are_named_up_to_their_bound() {
         refused.to_string().contains("more than 16 kept bodies"),
         "{refused}"
     );
+}
+
+/// An event serializes with the tag its `EventName` names, for each variant a JSON line builds
+/// without a payload of its own (`every_event_name_has_a_variant_tagged_with_it` holds the
+/// names of the rest).
+#[test]
+fn an_event_is_tagged_with_the_name_it_reports() {
+    for line in [
+        json!({"event": "window.frame", "params": {"window": "w3", "frame": 1, "presented": true}}),
+        json!({"event": "window.opened", "params": {"window": "w4"}}),
+        json!({"event": "window.closed", "params": {"window": "w4"}}),
+        json!({"event": "window.snapshot_changed", "params": {"window": "w3", "revision": 9}}),
+        json!({"event": "events.gap", "params": {"missed": 2}}),
+        json!({
+            "event": "app.reloaded",
+            "params": {
+                "version": {"layout": 1, "revision": 2},
+                "outcome": {"kind": "reassembled"},
+            },
+        }),
+    ] {
+        let event: Event = round_trips(line.clone());
+        assert_eq!(
+            serde_json::to_value(event.name()).ok().as_ref(),
+            line.get("event"),
+            "{line}"
+        );
+    }
+}
+
+/// An event filter names its event `event`: the `kind` of an older client is refused, never
+/// read as the event.
+#[test]
+fn an_event_filter_that_spells_its_event_kind_is_refused() {
+    use flui_protocol::events::{EventFilter, SubscribeParams};
+
+    round_trips::<EventFilter>(json!({"event": "window.frame", "window": "w3"}));
+    assert!(serde_json::from_value::<EventFilter>(json!({"kind": "window.frame"})).is_err());
+    assert!(
+        serde_json::from_value::<SubscribeParams>(json!({"events": [{"kind": "frame"}]})).is_err()
+    );
+}
+
+/// The count of matches a locator left out is `omitted`. A `truncated` flag from an app of an
+/// older protocol is an unknown field: it is ignored, and no `omitted` is made of it, since a
+/// wire of another version is refused when the session begins (ADR-0403 §1).
+#[test]
+fn matches_read_no_truncated_flag_as_omitted() {
+    let old: Matches = serde_json::from_value(json!({"matches": [], "truncated": true}))
+        .expect("an unknown field is skipped");
+    assert_eq!(old.omitted, 0);
+    assert_eq!(
+        serde_json::to_value(&old).ok(),
+        Some(json!({"matches": []})),
+        "the flag is not written back"
+    );
+    let now: Matches = round_trips(json!({"matches": [], "omitted": 3}));
+    assert_eq!(now.omitted, 3);
 }

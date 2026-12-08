@@ -7,7 +7,7 @@
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[non_exhaustive]
-pub struct MotionRequest {
+pub struct ClockRequest {
     /// Animation seconds per raw second. Zero pauses.
     #[cfg_attr(
         feature = "serde",
@@ -22,7 +22,7 @@ pub struct MotionRequest {
     pub step_ms: Option<u64>,
 }
 
-impl MotionRequest {
+impl ClockRequest {
     /// A request that reads the current state without changing it.
     #[must_use]
     pub const fn new() -> Self {
@@ -52,14 +52,14 @@ impl MotionRequest {
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[non_exhaustive]
-pub struct MotionState {
+pub struct ClockState {
     /// Animation seconds per raw second.
     pub rate: f64,
     /// Monotonic animation time from the clock's origin, in milliseconds.
     pub time_ms: f64,
 }
 
-impl MotionState {
+impl ClockState {
     /// Build a reply from the owner's accepted clock state.
     #[must_use]
     pub const fn new(rate: f64, time_ms: f64) -> Self {
@@ -67,23 +67,23 @@ impl MotionState {
     }
 }
 
-/// `motion.set`: change, step or read one window's animation clock.
+/// `clock.set`: change, step or read one window's animation clock.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[non_exhaustive]
-pub struct MotionParams {
+pub struct ClockParams {
     /// The window.
     pub window: crate::tree::WindowId,
     /// The change; a request with neither field reads the state.
     #[cfg_attr(feature = "serde", serde(default))]
-    pub request: MotionRequest,
+    pub request: ClockRequest,
 }
 
-impl MotionParams {
+impl ClockParams {
     /// `request` for `window`.
     #[must_use]
-    pub const fn new(window: crate::tree::WindowId, request: MotionRequest) -> Self {
+    pub const fn new(window: crate::tree::WindowId, request: ClockRequest) -> Self {
         Self { window, request }
     }
 }

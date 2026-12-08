@@ -1500,7 +1500,7 @@ drive an interaction through it, and assert the result, using only `flui::…`, 
 consumer of the published crate has. It is `flui`'s own `tests/`, not `flui-testing`'s, for that
 reason. Every step runs on `flui::testing::scenario::Tester`; the render-tree reads of steps 2
 and 5, in its `render_tree` module, are `Tester::frame`'s typed reads, which exist in process
-only; over a connection the agent's `inspect.render` lists the same tree.
+only; over a connection the agent's `inspect.render_tree` lists the same tree.
 
 The tree is a Material counter (`Center` → `Column` → prompt `Text` / count `Text` /
 `ElevatedButton`, a `Signal` created in `create_state`), the CLI `counter` template's shape with
@@ -1509,13 +1509,13 @@ Material in place of its `RawButton`.
 | Step | What it does | API |
 |------|--------------|-----|
 | 1. Mount | Mount the tree as `run_app` does | `scenario::Tester::mount` |
-| 2. Inspect structure | Read the render tree, check a known node is there | `Tester::frame` and `Frame::render_all::<RenderPhysicalShape>`, the agent's `inspect.render` |
+| 2. Inspect structure | Read the render tree, check a known node is there | `Tester::frame` and `Frame::render_all::<RenderPhysicalShape>`, the agent's `inspect.render_tree` |
 | 3. Inspect semantics | Find the button by role and label | `Tester::read(&find::button("Increment"))` |
 | 4. Drive | Tap it through the window's input path, after the actionability checks | `Tester::tap` |
 | 5. Assert | The shown count advanced | `Tester::expect(&find::text("1"), exists())`, and the text each `RenderParagraph` lays out through `Frame::read` |
 
 Steps 1, 3 and 4 are the driver's own path: `Tester` asks the window's development agent
-(`semantics.locate`, `element.actionability`, `input.inject` through the input lease), so a
+(`element.locate`, `element.actionability`, `input.inject` through the input lease), so a
 scenario written against it runs unchanged where the driver supplies the target. The tree carries
 no explicit `Semantics` node: `RenderParagraph` publishes its text as a label, and every button
 `ButtonStyleButtonCore` composes is one container node of the button role, enabled when it has

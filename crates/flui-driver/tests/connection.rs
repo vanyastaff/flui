@@ -18,7 +18,7 @@ use flui_driver::protocol::input::{
 };
 use flui_driver::protocol::locator::{Locator, Target, TextMatch};
 use flui_driver::protocol::method::{
-    self, ElementActionability, ElementTap, Method, SemanticsLocate, WindowPlacement,
+    self, ElementActionability, ElementLocate, ElementTap, Method, WindowPlacement,
 };
 use flui_driver::protocol::report::{CheckFailure, Outcome};
 use flui_driver::protocol::session::WindowParams;
@@ -50,7 +50,7 @@ fn a_typed_call_answers_its_method_s_output() {
         .expect("the window's placement");
     assert!(placement.scale > 0.0, "{placement:?}");
 
-    let found = Connection::call::<SemanticsLocate>(
+    let found = Connection::call::<ElementLocate>(
         &mut driver,
         LocateParams::new(Locator::identifier("increment").in_window(window)),
     )
@@ -88,7 +88,7 @@ fn a_performed_sequence_says_its_path_and_the_clock_is_virtual_in_process() {
     let probe = Probe::default();
     let mut driver = Driver::launch(counter(&probe)).expect("the headless app starts");
     let window = driver.windows().expect("the windows")[0];
-    let button = Connection::call::<SemanticsLocate>(
+    let button = Connection::call::<ElementLocate>(
         &mut driver,
         LocateParams::new(Locator::identifier("increment").in_window(window)),
     )
@@ -267,17 +267,17 @@ fn a_device_s_end_names_what_it_cannot_check() {
 type Asked = Arc<CrossThreadMutex<Vec<(String, Option<String>)>>>;
 
 /// A scripted agent that lists `w1`, `w2`, `w3` the first time it is asked and `w3`, `w2` after,
-/// as though `w1` closed and `w3` came forward, answers `semantics.locate` with `locate` and
-/// `input.release` with `release`.
+/// as though `w1` closed and `w3` came forward, answers `element.locate` with `locate` and
+/// `input.release_actions` with `release`.
 fn scripted_windows(locate: Reply, release: Reply) -> (ScriptedAgent, Asked) {
     let asked = Asked::default();
     let log = Arc::clone(&asked);
     let mut listed = 0_u32;
     let agent = ScriptedAgent::start(
         &[
-            method::WindowsList::NAME,
-            method::SemanticsLocate::NAME,
-            method::InputRelease::NAME,
+            method::WindowList::NAME,
+            method::ElementLocate::NAME,
+            method::InputReleaseActions::NAME,
         ],
         Box::new(move |name, params| {
             let window = params
@@ -287,7 +287,7 @@ fn scripted_windows(locate: Reply, release: Reply) -> (ScriptedAgent, Asked) {
                 .map(str::to_owned);
             log.lock().push((name.to_owned(), window));
             match name {
-                "windows.list" => {
+                "window.list" => {
                     listed += 1;
                     let windows: &[&str] = if listed == 1 {
                         &["w1", "w2", "w3"]
@@ -296,7 +296,7 @@ fn scripted_windows(locate: Reply, release: Reply) -> (ScriptedAgent, Asked) {
                     };
                     Reply::Result(json!({ "windows": windows }))
                 }
-                "semantics.locate" => locate.clone(),
+                "element.locate" => locate.clone(),
                 _ => release.clone(),
             }
         }),
@@ -348,11 +348,11 @@ fn the_connection_keeps_the_window_it_was_first_used_on() {
         assert_eq!(failures, [], "the release passed");
     }
     assert_eq!(
-        asked_of(&asked, method::InputRelease::NAME),
+        asked_of(&asked, method::InputReleaseActions::NAME),
         ["w1", "w1"],
         "the app listing `w3` first later does not move the connection: {asked:?}"
     );
-    assert_eq!(asked_of(&asked, method::WindowsList::NAME).len(), 1);
+    assert_eq!(asked_of(&asked, method::WindowList::NAME).len(), 1);
 }
 
 #[test]
@@ -369,7 +369,7 @@ fn an_unanswered_call_releases_the_connection_s_window() {
         );
         // A locator that names no window, which the agent alone would refuse in an app of
         // several windows.
-        let unanswered = Connection::call::<SemanticsLocate>(
+        let unanswered = Connection::call::<ElementLocate>(
             &mut driver,
             LocateParams::new(Locator::identifier("increment")),
         );
@@ -382,12 +382,12 @@ fn an_unanswered_call_releases_the_connection_s_window() {
             "a read the agent left unanswered ran nothing"
         );
         assert_eq!(
-            asked_of(&asked, method::SemanticsLocate::NAME),
+            asked_of(&asked, method::ElementLocate::NAME),
             ["w1"],
             "a call that names no window is sent to the connection's"
         );
         assert_eq!(
-            asked_of(&asked, method::InputRelease::NAME),
+            asked_of(&asked, method::InputReleaseActions::NAME),
             ["w1", "w1"],
             "the end and the unanswered call release the connection's window"
         );
@@ -400,7 +400,7 @@ fn a_call_that_names_another_window_is_refused_before_it_is_sent() {
     let mut driver = attach(&agent);
     assert_eq!(driver.finish(&EndChecks::none()), []);
     let w2 = driver.windows().expect("the windows")[1];
-    let refused = Connection::call::<SemanticsLocate>(
+    let refused = Connection::call::<ElementLocate>(
         &mut driver,
         LocateParams::new(Locator::identifier("increment").in_window(w2)),
     );
@@ -413,12 +413,12 @@ fn a_call_that_names_another_window_is_refused_before_it_is_sent() {
         "{error:?}"
     );
     assert_eq!(
-        asked_of(&asked, method::SemanticsLocate::NAME),
+        asked_of(&asked, method::ElementLocate::NAME),
         Vec::<String>::new(),
         "nothing reached the agent"
     );
     assert_eq!(
-        asked_of(&asked, method::InputRelease::NAME),
+        asked_of(&asked, method::InputReleaseActions::NAME),
         ["w1"],
         "only the end released"
     );
@@ -435,7 +435,7 @@ fn a_closed_connection_window_is_gone_and_never_replaced() {
         [],
         "a closed window holds no input: its release is a release"
     );
-    let gone = Connection::call::<SemanticsLocate>(
+    let gone = Connection::call::<ElementLocate>(
         &mut driver,
         LocateParams::new(Locator::identifier("increment")),
     );
@@ -448,10 +448,13 @@ fn a_closed_connection_window_is_gone_and_never_replaced() {
         "{error:?}"
     );
     assert_eq!(driver.finish(&EndChecks::none()), []);
-    assert_eq!(asked_of(&asked, method::SemanticsLocate::NAME), ["w1"]);
-    assert_eq!(asked_of(&asked, method::InputRelease::NAME), ["w1", "w1"]);
+    assert_eq!(asked_of(&asked, method::ElementLocate::NAME), ["w1"]);
     assert_eq!(
-        asked_of(&asked, method::WindowsList::NAME).len(),
+        asked_of(&asked, method::InputReleaseActions::NAME),
+        ["w1", "w1"]
+    );
+    assert_eq!(
+        asked_of(&asked, method::WindowList::NAME).len(),
         1,
         "the connection is not moved to another window"
     );
@@ -724,9 +727,9 @@ fn a_call_the_agent_answers_past_the_connection_s_budget_is_unanswered() {
     let log = Arc::clone(&asked);
     let agent = ScriptedAgent::start(
         &[
-            method::WindowsList::NAME,
-            method::SemanticsLocate::NAME,
-            method::InputRelease::NAME,
+            method::WindowList::NAME,
+            method::ElementLocate::NAME,
+            method::InputReleaseActions::NAME,
         ],
         Box::new(move |name, params| {
             let window = params
@@ -736,8 +739,8 @@ fn a_call_the_agent_answers_past_the_connection_s_budget_is_unanswered() {
                 .map(str::to_owned);
             log.lock().push((name.to_owned(), window));
             match name {
-                "windows.list" => Reply::Result(json!({ "windows": ["w1"] })),
-                "semantics.locate" => {
+                "window.list" => Reply::Result(json!({ "windows": ["w1"] })),
+                "element.locate" => {
                     // Past the 15 s an attached driver waits for an agent's answer.
                     std::thread::sleep(Duration::from_millis(15_500));
                     Reply::Result(json!({ "elements": [] }))
@@ -748,7 +751,7 @@ fn a_call_the_agent_answers_past_the_connection_s_budget_is_unanswered() {
     )
     .expect("the stand-in binds its endpoint");
     let mut driver = attach(&agent);
-    let unanswered = Connection::call::<SemanticsLocate>(
+    let unanswered = Connection::call::<ElementLocate>(
         &mut driver,
         LocateParams::new(Locator::identifier("increment")),
     );
@@ -760,5 +763,5 @@ fn a_call_the_agent_answers_past_the_connection_s_budget_is_unanswered() {
         }),
         "the connection's own deadline is the agent's silence, not a host tool's"
     );
-    assert_eq!(asked_of(&asked, method::InputRelease::NAME), ["w1"]);
+    assert_eq!(asked_of(&asked, method::InputReleaseActions::NAME), ["w1"]);
 }
