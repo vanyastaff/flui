@@ -155,6 +155,9 @@ mod tab_bar_view;
 #[path = "tabs.rs"]
 mod tabs;
 
+#[path = "selection_handles.rs"]
+mod selection_handles;
+
 #[path = "text_field.rs"]
 mod text_field;
 
@@ -540,6 +543,14 @@ fn text_input_contracts() {
         (
             "input_decorator::a standalone decorator keeps its label and hint readable",
             input_decorator::a_standalone_decorator_keeps_its_label_and_hint_readable,
+        ),
+        (
+            "selection_handles::a selection shows material drops pointing at its ends",
+            selection_handles::a_selection_shows_material_drops_pointing_at_its_ends,
+        ),
+        (
+            "selection_handles::a caret shows a material drop pointing up",
+            selection_handles::a_caret_shows_a_material_drop_pointing_up,
         ),
         (
             "text_field::tapping the decorated area focuses the field and reaches the decorator",

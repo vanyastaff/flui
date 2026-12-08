@@ -9,8 +9,11 @@ use std::rc::Rc;
 
 use flui_sdk::view::prelude::*;
 use flui_sdk::view::{BoxedView, FieldMask, InheritedData, InheritedView, impl_inherited_view};
-use flui_sdk::widgets::{DefaultFocusRingStyle, DefaultSelectionStyle, InheritedTheme};
+use flui_sdk::widgets::{
+    DefaultFocusRingStyle, DefaultSelectionControls, DefaultSelectionStyle, InheritedTheme,
+};
 
+use crate::selection_handles::MaterialHandles;
 use crate::theme_data::ThemeData;
 
 /// Provides [`ThemeData`] to its subtree via FLUI's inherited-data mechanism.
@@ -40,8 +43,10 @@ pub struct Theme {
 impl Theme {
     /// Wrap `child` in a `Theme` that provides `data` to all descendants,
     /// `data.focus_ring` to their focus rings as the inherited
-    /// [`DefaultFocusRingStyle`], and `data.selection` to selection areas and
-    /// text fields as the inherited [`DefaultSelectionStyle`].
+    /// [`DefaultFocusRingStyle`], `data.selection` to selection areas and
+    /// text fields as the inherited [`DefaultSelectionStyle`], and touch handles
+    /// in `data.color_scheme.primary` to both through a
+    /// [`DefaultSelectionControls`].
     ///
     /// `data` is a `ThemeData` or an `Rc<ThemeData>` already shared, such as
     /// one [`Theme::of`] returned.
@@ -49,11 +54,15 @@ impl Theme {
     pub fn new(data: impl Into<Rc<ThemeData>>, child: impl IntoView) -> Self {
         let data: Rc<ThemeData> = data.into();
         let (focus_ring, selection) = (data.focus_ring, data.selection);
+        let handles = MaterialHandles::new(data.color_scheme.primary);
         Self {
             data,
             child: DefaultFocusRingStyle::new(
                 focus_ring,
-                DefaultSelectionStyle::new(selection, child),
+                DefaultSelectionStyle::new(
+                    selection,
+                    DefaultSelectionControls::new(child).handles(handles),
+                ),
             )
             .boxed(),
         }
