@@ -1155,7 +1155,10 @@ The constitution requires `///` doc comments on every public item and `//!` over
   sealing guard, a missing auto trait, a borrow the API refuses) is a file under the crate's
   `tests/ui/` with the exact `.stderr` trybuild compares, run by its `compiler_guards` target in
   the `trybuild` test group. A `compile_fail` doctest passes on any error, a typo or a moved path
-  included: stable rustdoc does not check the code after `compile_fail,` (issue #1269).
+  included: stable rustdoc does not check the code after `compile_fail,` (issue #1269), so a step
+  of CI's `checks` job refuses one outside `tests/`. Where a trybuild case cannot run (a file
+  Linux does not compile), the doctest stays beside a twin that compiles and differs only in the
+  refused line, and the step names the file.
 - **Property-based tests** use [`proptest`](https://docs.rs/proptest) for layout algorithms and geometric operations.
 - **No mocking frameworks.** Use trait-based test doubles. The headless host is the canonical test surface for platform-dependent code; its type (`HeadlessPlatform`), its window, its doubles (`FakeTextInput`, `FakeAccessibility`) and its `Headless*` controls are named at `flui_native::testing`, which `flui-native`'s `scripted` feature compiles and a crate whose tests drive it turns on in its dev-dependency.
 - **One window double.** A test that needs a window and not a host builds `flui_platform::testing::MockWindow` (the kit does not re-export it): standalone or over a host's window, with builders for what the test sets, recordings for what it reads back, an observer for code it runs at each call, and values it keeps that drop with the window. No test implements `PlatformWindow` itself; a test that needs something the double lacks adds a builder to it.
