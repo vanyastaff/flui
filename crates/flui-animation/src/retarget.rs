@@ -31,7 +31,10 @@
 
 use std::time::Duration;
 
+use flui_foundation::geometry::DevicePixelRatio;
+
 use crate::curve::{Curve, SharedCurve};
+use crate::motion_value::RestDistance;
 use crate::simulation::{
     Simulation, SimulationError, SimulationParameter, SpringDescription, SpringSimulation,
     Tolerance,
@@ -418,18 +421,6 @@ impl Segment {
         Ok(())
     }
 
-    /// This spring's motion resting within `tolerance`, or `None` for rest
-    /// and curves, which have no rest distance.
-    fn with_tolerance(
-        &self,
-        tolerance: Tolerance,
-    ) -> Result<Option<SpringSimulation>, SimulationError> {
-        match self {
-            Self::Spring { simulation, .. } => simulation.with_tolerance(tolerance).map(Some),
-            Self::Rest(_) | Self::Curve(_) => Ok(None),
-        }
-    }
-
     /// A curve segment's target and the eased fraction it had travelled after
     /// `t` seconds; `None` for rest and springs, which a reversal cannot shorten.
     pub(crate) fn eased_progress(&self, t: f64) -> Option<(f64, f64)> {
@@ -575,85 +566,72 @@ impl Segment {
     }
 }
 
+/// The spring simulations and rests a re-plan builds before it writes any:
+/// one entry per spring component, in component order. Its capacity is the
+/// value's component count, reserved at admission, so a re-plan on the frame
+/// path allocates nothing.
+pub(crate) type ReplannedRests = Vec<(SpringSimulation, Option<SpringRest>)>;
+
 /// Re-plans the rest of one value's spring components at `now` seconds after
-/// their seam, each resting within the tolerance `tolerance` gives for its
-/// index (ADR-0415 §4).
+/// their seam, each resting within its `distances` entry resolved at `ratio`
+/// (ADR-0415 §4).
 ///
 /// The analytic spring each component follows is kept, so every sample before
-/// `now` is unchanged. The rest time is searched again, and the components
-/// share the latest new rest start, no earlier than `now`, with the shortest
-/// permitted Hermite duration at it, so both joins stay C¹. Components already
-/// inside their Hermite segment keep it, and so does a value without springs.
-/// On an error nothing changes: every new rest is built before the first is
-/// written. Calls no user code and allocates nothing.
+/// `now` is unchanged. The rest time is searched once per component, and the
+/// components share the latest new rest start, no earlier than `now`, with
+/// the shortest permitted Hermite duration at it, so both joins stay C¹. A
+/// value at or past its rest start keeps its Hermite segment, and so does a value
+/// without springs. On an error nothing changes: every new rest is built in
+/// `replanned` before the first is written. Calls no user code, and allocates
+/// nothing while `replanned` holds one entry per component.
 pub(crate) fn replan_rest(
     components: &mut [Segment],
+    distances: &[RestDistance],
+    ratio: DevicePixelRatio,
     now: f64,
-    tolerance: impl Fn(usize) -> Result<Tolerance, SimulationError>,
+    replanned: &mut ReplannedRests,
 ) -> Result<(), SimulationError> {
-    if let Some((start, duration)) = shared_rest(components, now, &tolerance)? {
-        commit_rest(components, start, duration, &tolerance);
-    }
-    Ok(())
-}
-
-/// The shared start and duration [`replan_rest`] writes, or `None` when the
-/// value keeps its plan; every rest it would write is built here first.
-fn shared_rest(
-    components: &[Segment],
-    now: f64,
-    tolerance: &impl Fn(usize) -> Result<Tolerance, SimulationError>,
-) -> Result<Option<(f64, f64)>, SimulationError> {
     // Every spring component of one value shares its rest start.
     match components.iter().find_map(Segment::rest_start) {
         Some(start) if now < start => {}
-        _ => return Ok(None),
+        _ => return Ok(()),
     }
+    replanned.clear();
     let mut start = now;
-    for (index, component) in components.iter().enumerate() {
-        if let Some(simulation) = component.with_tolerance(tolerance(index)?)? {
+    for (component, distance) in components.iter().zip(distances) {
+        if let Segment::Spring { simulation, .. } = component {
+            let simulation = simulation.with_tolerance(distance.tolerance(ratio)?)?;
             start = start.max(simulation.rest_transition().0);
+            replanned.push((simulation, None));
         }
     }
-    let mut duration = f64::INFINITY;
-    for (index, component) in components.iter().enumerate() {
-        if let Some(simulation) = component.with_tolerance(tolerance(index)?)? {
-            duration = duration.min(simulation.rest_duration_at(start));
-        }
+    let duration = replanned
+        .iter()
+        .map(|(simulation, _)| simulation.rest_duration_at(start))
+        .fold(f64::INFINITY, f64::min);
+    for ((simulation, rest), (x0, v0, target)) in
+        replanned
+            .iter_mut()
+            .zip(components.iter().filter_map(|component| match component {
+                Segment::Spring { x0, v0, rest, .. } => Some((*x0, *v0, rest.target)),
+                Segment::Rest(_) | Segment::Curve(_) => None,
+            }))
+    {
+        *rest = Some(SpringRest::at(simulation, x0, v0, target, start, duration)?);
     }
-    for (index, component) in components.iter().enumerate() {
-        if let (Segment::Spring { x0, v0, rest, .. }, Some(simulation)) =
-            (component, component.with_tolerance(tolerance(index)?)?)
-        {
-            SpringRest::at(&simulation, *x0, *v0, rest.target, start, duration)?;
-        }
+    let springs = components
+        .iter_mut()
+        .filter_map(|component| match component {
+            Segment::Spring {
+                simulation, rest, ..
+            } => Some((simulation, rest)),
+            Segment::Rest(_) | Segment::Curve(_) => None,
+        });
+    for ((simulation, rest), (replanned, replanned_rest)) in springs.zip(replanned.drain(..)) {
+        *rest = replanned_rest.expect("BUG: every spring's rest was built before the first write");
+        *simulation = replanned;
     }
-    Ok(Some((start, duration)))
-}
-
-/// Writes the rests [`shared_rest`] built from the same inputs.
-fn commit_rest(
-    components: &mut [Segment],
-    start: f64,
-    duration: f64,
-    tolerance: &impl Fn(usize) -> Result<Tolerance, SimulationError>,
-) {
-    for (index, component) in components.iter_mut().enumerate() {
-        if let Segment::Spring {
-            simulation,
-            x0,
-            v0,
-            rest,
-        } = component
-        {
-            let replanned = tolerance(index)
-                .and_then(|tolerance| simulation.with_tolerance(tolerance))
-                .expect("BUG: shared_rest built this simulation from the same inputs");
-            *rest = SpringRest::at(&replanned, *x0, *v0, rest.target, start, duration)
-                .expect("BUG: shared_rest built this rest from the same inputs");
-            *simulation = replanned;
-        }
-    }
+    Ok(())
 }
 
 /// Negative or NaN time reads as the seam.

@@ -364,7 +364,8 @@ components (`AnimationVector`, sealed to `[f64; N]`, so user code cannot run ins
 component states `Units(d)` in its own units (ADR-0415 §2). `Offset`, `Size`, `Rect` and
 `EdgeInsets` are lengths; `f64`, `Alignment` and premultiplied Oklab `Color` rest within
 `Units(0.001)`. Admission refuses a `Units` distance that is not finite and positive and a
-`DevicePixels` distance that is not, or that overflows at `DevicePixelRatio::MIN`, as
+`DevicePixels` distance that is not, that overflows at `DevicePixelRatio::MIN` or that resolves
+to zero at `DevicePixelRatio::MAX`, as
 `ComponentSimulation`. `#[derive(MotionValue)]` concatenates field vectors and distances in
 declaration order and rejects empty structs; a field written `f64` states its unit with
 `#[motion(length)]` or `#[motion(fraction)]`, and widths must be concrete. Interpolation is the

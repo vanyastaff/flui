@@ -23,7 +23,7 @@ use crate::animation::{Retirement, StatusObserver, Terminal};
 use flui_foundation::geometry::DevicePixelRatio;
 
 use crate::motion_value::{AnimationVector, MotionValue, RestDistance};
-use crate::retarget::{CurveLength, Reversal, Segment, eased_progress};
+use crate::retarget::{CurveLength, ReplannedRests, Reversal, Segment, eased_progress};
 use crate::simulation::Simulation;
 use crate::{
     Animation, AnimationController, AnimationError, AnimationRunFuture, AnimationStatus,
@@ -69,7 +69,7 @@ struct ExactValues<T> {
 
 struct ComponentRun<V: AnimationVector> {
     /// Borrowed mutably only to re-plan the rest, which calls no user code;
-    /// a sample holds a shared borrow while a curve runs.
+    /// a sample holds a shared borrow while it evaluates the segments.
     segments: RefCell<SmallVec<[Segment; 4]>>,
     /// `None` for curve motion, which ignores rest distances.
     rest: Option<RestPlan<V>>,
@@ -80,17 +80,19 @@ struct ComponentRun<V: AnimationVector> {
 
 /// What a spring run re-plans its rest from when the device pixel ratio of
 /// its registry changes (ADR-0415 §4): the distances its converter stated at
-/// admission and the ratio the current plan resolved them at.
+/// admission, the ratio the current plan resolved them at, and room for the
+/// rests a re-plan builds before it writes them.
 struct RestPlan<V: AnimationVector> {
     distances: V::Each<RestDistance>,
     ratio: Cell<DevicePixelRatio>,
+    /// Capacity for one entry per component, reserved at admission.
+    replanned: RefCell<ReplannedRests>,
 }
 
 impl<V: AnimationVector> ComponentRun<V> {
     /// Re-plan the rest at `time` when `ratio` differs from the one the plan
     /// was made for. A failed re-plan keeps the plan, which still ends at the
-    /// exact target; a re-entrant sample that finds the segments borrowed
-    /// leaves the change to the next tick.
+    /// exact target, and is not retried at the same ratio.
     fn follow_ratio(&self, time: f64, ratio: DevicePixelRatio) {
         let Some(plan) = &self.rest else {
             return;
@@ -98,20 +100,26 @@ impl<V: AnimationVector> ComponentRun<V> {
         if plan.ratio.get() == ratio {
             return;
         }
-        let Ok(mut segments) = self.segments.try_borrow_mut() else {
-            return;
-        };
         plan.ratio.set(ratio);
-        let distances = AsRef::<[RestDistance]>::as_ref(&plan.distances);
-        let replanned = crate::retarget::replan_rest(&mut segments, time, |component| {
-            distances
-                .get(component)
-                .copied()
-                // One distance per component, by `Each`.
-                .ok_or(crate::SimulationError::Overflow)?
-                .tolerance(ratio)
-        });
-        drop(segments);
+        let replanned = {
+            // A spring run holds only spring and rest segments, whose samples
+            // call no user code, so nothing re-enters this run while a sample
+            // borrows its segments.
+            let mut segments = self.segments.try_borrow_mut().expect(
+                "BUG: a spring run's samples call no user code, so no sample holds its segments",
+            );
+            let mut scratch = plan
+                .replanned
+                .try_borrow_mut()
+                .expect("BUG: only a re-plan borrows its rests, and a re-plan calls no user code");
+            crate::retarget::replan_rest(
+                &mut segments,
+                plan.distances.as_ref(),
+                ratio,
+                time,
+                &mut scratch,
+            )
+        };
         // A subscriber is user code: the event follows the release.
         if let Err(error) = replanned {
             tracing::debug!(%error, "a spring kept its rest plan after a device pixel ratio change");
@@ -615,6 +623,7 @@ impl<T: MotionValue + 'static> AnimatedValue<T> {
         let rest = matches!(segment_motion.get(), MotionSpec::Spring(_)).then(|| RestPlan {
             distances: T::rest_distances(),
             ratio: Cell::new(self.driven.controller().device_pixel_ratio()),
+            replanned: RefCell::new(Vec::with_capacity(T::Vector::COMPONENTS)),
         });
         // Empty for curve motion, which ignores rest distances.
         let distances: &[RestDistance] = rest

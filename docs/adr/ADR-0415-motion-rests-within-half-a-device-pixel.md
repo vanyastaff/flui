@@ -156,8 +156,9 @@ The derive reads the written type, so a type alias of `f64` is not seen as one a
 for the fourth. A manual converter states each component's unit itself.
 
 Admission validates every distance: a `Units(d)` must be finite and positive, a `DevicePixels(n)`
-finite, positive and finite again once resolved at the smallest ratio the type admits
-(`n * 32`), so no ratio change can resolve it to infinity. A refusal is
+finite, positive, finite again once resolved at the smallest ratio the type admits (`n * 32`) and
+positive once resolved at the largest (`n / 32`), so no ratio change can resolve it to infinity or
+to zero. A refusal is
 `AnimationError::ComponentSimulation { component, source }` (ADR-0198), and nothing of the run is
 replaced.
 
@@ -259,7 +260,7 @@ its rest needs its own decision, and `docs/gaps.md` keeps it.
   - `a_ratio_change_re_plans_a_running_spring`: rising (1 to 3) and falling (3 to 1) mid-run,
     each rests within `0.5 / new ratio` with no jump in value or velocity at the re-plan; a change
     inside the Hermite segment keeps it; a mixed-unit struct keeps one shared rest start;
-  - `a_device_pixel_distance_that_overflows_at_the_smallest_ratio_is_refused`;
+  - `a_device_pixel_distance_that_does_not_resolve_at_every_ratio_is_refused`;
   - `a_vsync_reads_the_ratio_of_its_presentation`: attached, muted, detached and closed
     registries, and a driver root under another registry, answer as §3 lists.
 - A test of `flui-runtime`, `the_pipeline_and_the_vsync_share_the_presentation_ratio`: after

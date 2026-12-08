@@ -45,8 +45,9 @@ impl RestDistance {
     /// [`SpeedLimit::Derived`] speed.
     ///
     /// A `Units` distance must be finite and positive. A `DevicePixels`
-    /// distance must also stay finite in logical pixels at
-    /// [`DevicePixelRatio::MIN`], so no later ratio resolves it to infinity.
+    /// distance must also resolve to a finite, positive distance in logical
+    /// pixels at [`DevicePixelRatio::MIN`] and at [`DevicePixelRatio::MAX`],
+    /// so no later ratio resolves it to infinity or to zero.
     pub(crate) fn tolerance(self, ratio: DevicePixelRatio) -> Result<Tolerance, SimulationError> {
         match self {
             Self::Units(distance) => Tolerance::try_new(distance, SpeedLimit::Derived),
@@ -55,6 +56,10 @@ impl RestDistance {
                 if !DevicePixelRatio::MIN.to_logical(device).is_finite() {
                     return Err(SimulationError::Overflow);
                 }
+                Tolerance::try_new(
+                    DevicePixelRatio::MAX.to_logical(device),
+                    SpeedLimit::Derived,
+                )?;
                 Tolerance::try_new(ratio.to_logical(device), SpeedLimit::Derived)
             }
         }
@@ -122,8 +127,9 @@ pub trait MotionValue: Clone {
     ///
     /// Spring admission calls this once, outside state borrows, and refuses a
     /// `Units` distance that is not finite and positive, or a `DevicePixels`
-    /// distance that is not finite and positive or overflows at
-    /// [`DevicePixelRatio::MIN`]. A sample or a ratio change calls no
+    /// distance that is not finite and positive at the ratio of 1, overflows
+    /// at [`DevicePixelRatio::MIN`] or resolves to zero at
+    /// [`DevicePixelRatio::MAX`]. A sample or a ratio change calls no
     /// converter. Curve motion ignores rest distances. A custom converter
     /// chooses distances for its representation rather than transform a value
     /// through `to_vector` (a nonlinear conversion does not preserve errors).
