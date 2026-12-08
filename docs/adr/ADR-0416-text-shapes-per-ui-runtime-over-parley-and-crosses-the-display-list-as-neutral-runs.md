@@ -194,7 +194,9 @@ lands and by a development restart, never while measuring, shaping or painting (
 fontique's own lock is outside that check: in shared mode a registration writes under fontique's
 mutex and bumps a version, and each clone deep-copies the data at its next query only when the
 version moved, one atomic load otherwise (`sync_shared`). A path source takes the shared source
-cache's lock on a local miss. A frame with no registration behind it takes no lock.
+cache's lock on a local miss: its first load in a context, and its next load after `reclaim`
+pruned the source cache. A frame takes no lock only when no registration moved the version and
+every path source it shapes with hits the context's local source cache.
 
 ### §4. Shaped runs cross the display list in FLUI's own type
 
@@ -267,10 +269,14 @@ built, since it reaches `windows`, which tier S forbids).
   script, FLUI's table for it, the host's common list, FLUI's common list, then the sans-serif
   generic's family, each face once (ADR-0271). The emoji generic is the host's emoji faces, then
   `fallback_tables::emoji`, then that common list (ADR-0270). A face with colour glyph tables
-  enters only the emoji generic. A character no listed family covers is `.notdef`.
-- **One set of generics.** With `bundled-fonts` every generic is Roboto and a feed rebinds none;
-  without it an unbound generic takes the scan's pick of a family that sets Latin text, and
-  `system-ui` names sans-serif's.
+  that the host's answer names in a script or common list moves to the emoji generic; FLUI's
+  common table is not filtered, so the colour emoji face it names (`Noto Color Emoji`,
+  `Segoe UI Emoji`, `Apple Color Emoji`) is in every script's list when the collection holds it.
+  A character no listed family covers is `.notdef`.
+- **One set of generics.** The six generics a style names (sans-serif, serif, monospace, cursive,
+  fantasy, `system-ui`) are Roboto with `bundled-fonts`, and a feed rebinds none of them; without
+  it an unbound one takes the scan's pick of a family that sets Latin text, and `system-ui` names
+  sans-serif's. The emoji generic is not among them: the feed writes it (above).
 - **No host copy of a held family, and no host icon face.** A feed adds no face of a family the
   collection holds when it starts, and none of the two icon families, embedded or not (ADR-0397 §2).
 
@@ -365,8 +371,8 @@ separating from recording.
   `a_host_never_supplies_an_icon_family_flui_embeds` (`src/text_layout/context.rs`);
   `fallback_chain`'s `platform_tables_match_the_recorded_lists`, `a_platform_chain_picks_han_by_locale`,
   `the_host_answer_precedes_the_tables`, `the_emoji_generic_starts_with_the_colour_faces`,
-  `a_colour_face_in_a_text_list_moves_to_the_emoji_generic` (a face with colour glyph tables
-  enters only the emoji generic) and `the_sans_serif_family_ends_every_script_fallback`;
+  `a_colour_face_in_a_text_list_moves_to_the_emoji_generic` (a face with colour glyph tables in
+  the host's answer moves to the emoji generic) and `the_sans_serif_family_ends_every_script_fallback`;
   `host_feed_contract`
   (`tests/font_registration.rs`); `measured_width_equals_painted_width_on_host_faces` and
   `every_family_the_host_scan_finds_resolves_in_the_collection` (`tests/host_faces_oracle.rs`);

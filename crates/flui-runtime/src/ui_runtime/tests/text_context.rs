@@ -239,7 +239,7 @@ fn paragraph_blob_ids(list: &flui_painting::DisplayList) -> std::collections::BT
 }
 
 /// The performance overlay's labels are shaped at scene assembly through the
-/// UI runtime's own text context (ADR-0416 §4): the readout's runs name only faces
+/// UI runtime's own text context (ADR-0416 §3): the readout's runs name only faces
 /// of the UI runtime's collection. Fails if the overlay is shaped over a
 /// collection of its own, or carries no shaped labels for the engine to
 /// shape instead.

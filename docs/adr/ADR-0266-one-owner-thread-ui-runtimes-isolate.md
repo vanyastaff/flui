@@ -76,7 +76,8 @@ A UI runtime is a unit of isolation for:
   sibling's wake never redraws them);
 - teardown: closing its last presentation ends it and nothing else;
 - failure: a panic in its owner turn is contained there (ADR-0258);
-- text and fonts state (ADR-0416).
+- text state: its own text context and shape cache (ADR-0416 §3); the font collection is the
+  app's, shared by every UI runtime, so a registration reaches them all (ADR-0416 §2).
 
 It is not a unit of frame time. A long synchronous callback, build or layout in one runtime
 delays every other runtime's next frame, because they share the owner thread.

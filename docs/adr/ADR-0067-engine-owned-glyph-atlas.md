@@ -12,7 +12,7 @@ wire are gone.*
 - **Amended by:** [ADR-0092](ADR-0092-per-realm-text-over-parley.md) (`GlyphKey` names a font
   blob and face, and the atlas rasterizes through `FontRasterizer` behind `GlyphRasterizer`)
 - **Date:** 2026-09-18
-- **Amended:** 2026-10-11: original cosmic-text surfaces are identified as historical; [ADR-0416](ADR-0416-text-shapes-per-ui-runtime-over-parley-and-crosses-the-display-list-as-neutral-runs.md) §4 and §5, which superseded ADR-0092, own current neutral runs and font identity.
+- **Amended:** 2026-10-11 — original cosmic-text surfaces are identified as historical; ADR-0092 owns current neutral runs and font identity.
 - **Amended:** 2026-11-03 — by
   [ADR-0305](ADR-0305-one-gpu-context-serves-every-surface-through-a-raster-executor.md) §1: one
   atlas per `GpuContext` serves every window, and the frame a slot is stamped with is a queue
