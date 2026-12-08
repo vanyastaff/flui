@@ -106,6 +106,9 @@
     clippy::cast_sign_loss,
     clippy::clone_on_ref_ptr
 )]
+// Ids and fingerprints the process mints hash with `rustc_hash`; a table keyed
+// by values an application supplies says so at its site.
+#![warn(clippy::disallowed_types)]
 
 // Core animation modules
 // Derive expansions use the same absolute owner path in library and integration targets.
