@@ -537,7 +537,10 @@ hands its provider in `ImageServices` (ADR-0387). The cache keeps the decoded
 images within a byte budget and the loads in flight (ADR-0250; `flui-assets`'
 `ARCHITECTURE.md`): it coalesces loads and cancels one when its last waiter is
 dropped, so every `AssetImage`, `NetworkImage`, `MemoryImage` and `FileImage` of
-one source in one runtime shares a decode, another runtime keeps its own, and the
+one source in one runtime shares the one decode the cache keeps for every request
+it covers. A request it does not cover (a larger box, or `full_resolution()`)
+starts an upgrade, a decode at the larger size that replaces the entry, and
+requests made meanwhile join it. Another runtime keeps its own, and the
 runtime trims its cache under memory pressure. Eviction cannot invalidate a pixel
 handle held by an already displayed image. `Image` probes `ImageProvider::cached`
 before it starts a load, so an image the provider already holds renders in the
@@ -600,7 +603,11 @@ the source changes or the widget mounts again. A generation keeps `REFUSED_KEPT`
 apart (`image::resolve`), none covering another, and past that folds them into their per-axis
 maximum, so failures at sizes that do not cover each other are not asked again in turn. A panic
 in `cached`, `decode_job`, `resolve_async` or its future is caught with
-`flui_foundation::panic::catch`, recorded, and raised again; a panic in `cache_key` is not
+`flui_foundation::panic::catch`, recorded, and raised again. The future that ends is destroyed
+under the same `FirstPanic` as its last poll: a destructor that panics after an answer fails the
+load in its place, and one that panics after a panicking poll leaves the poll's panic the one
+raised. A future that panics as a source change cancels it has its panic raised once the new
+source has started. A panic in `cache_key` is not
 contained and unwinds through `init_state` or `did_update_view`, where an update keeps the old
 provider. A provider answers the request it is given: `resolve_async`, `cached` and `decode_job`
 take the `ImageRequest` and answer a `DecodedImage`, whose `source_size` is what the render
@@ -614,6 +621,7 @@ object lays out by and a nine-slice's centre is measured in (§6, §8).
 `failures_at_sizes_that_do_not_cover_each_other_are_each_asked_once`,
 `a_provider_that_panics_is_not_asked_again`,
 `a_provider_whose_cached_panics_loads_nothing_of_that_source`,
+`a_cancelled_load_that_panics_as_it_drops_still_starts_the_new_source`,
 `a_first_load_in_flight_is_kept_while_its_box_changes`,
 `an_answer_smaller_than_the_pixels_shown_does_not_replace_them`,
 `a_gapless_source_change_shows_the_new_sources_first_answer`,

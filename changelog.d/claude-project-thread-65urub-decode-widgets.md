@@ -4,9 +4,13 @@
   first layout it asks for the rectangle its fit draws at the device pixel ratio, rounded up to a
   step of `2^(-1/4)` of the source, and asks again only when the box grows past that step or the
   ratio changes. `BoxFit::None`, a nine-slice and the new `Image::full_resolution()` decode the
-  whole source. A smaller answer never replaces larger pixels; a failed upgrade, or a provider
-  that panics, keeps the pixels shown and is not asked again until the source changes. Where the
-  context has no post-frame queue, the whole source loads as the image mounts (ADR-0422).
+  whole source. A smaller answer never replaces larger pixels. A load that fails, or whose
+  provider panics, leaves the pixels shown: a first load, before anything of the source shows,
+  stops every later request for that source; an upgrade refuses the size it asked, so a size
+  that one covers is not asked again and a larger one still is (past four refused sizes that do
+  not cover each other, their per-axis maximum is refused). Both hold until the source changes or
+  the image mounts again. Where the context has no post-frame queue, the whole source loads as
+  the image mounts (ADR-0422).
 - **`flui-objects`**: `DisplayDemand`, a record an owner hands `RenderImage::set_display_demand`
   to read the folded constraints its layout received and be woken when they change, and
   `RenderImage::box_size`, the box a layout takes for a source size under folded constraints.
