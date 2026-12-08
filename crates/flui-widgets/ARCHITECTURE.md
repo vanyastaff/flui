@@ -2227,7 +2227,8 @@ case, round nothing. The latch is per axis of the leaf's plane (`LatchFrame` car
 and back); `held_above` and `leaf_holds` read it by the leaf's own axes. A plane that cannot be crossed
 offers its participant nothing, and a runner whose plane has no way back takes its step alone.
 Every step names its focal point (the contact, the wheel's pointer, else the middle of the
-leaf, set by `ScrollSequence::aim`) and the pixel ratio of the sequence's latest user input; a
+leaf, set by `ScrollSequence::aim`) and the presentation's `DevicePixelRatio` at the sequence's latest
+user input, read from its pipeline cell, which no frame holds (ADR-0415 §5); a
 run keeps its release's. Rows: `steps_carry_the_focal_point_and_the_device_pixel_ratio` and
 `each_participant_is_offered_the_step_in_its_own_plane`.
 
