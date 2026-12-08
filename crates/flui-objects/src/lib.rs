@@ -13,7 +13,7 @@
 //! Objects are grouped into six domain families:
 //!
 //! - `layout` — sizing, padding, alignment, baseline, aspect ratio, flex, wrap, overflow bar,
-//!   first that fits, flow, list body, stack, indexed stack, theater, table, transform,
+//!   first that fits, flow, list body, stack, indexed stack, theater, table, grid, transform,
 //!   fractional translation, fitted box, intrinsics, overflow and limits, rotation, custom layout
 //!   delegates, layout builder, container, toolbar items
 //! - `proxy` — paint-effect and annotation proxies (opacity, clips, decoration, color, custom
@@ -58,9 +58,10 @@ mod text;
 
 // --- flat re-exports (layout) ---
 pub use layout::{
-    AlignMotion, AnimatedSizeState, CrossAxisAlignment, FitAxes, FlexDirection, MainAxisAlignment,
-    MainAxisSize, OverflowBarAlignment, OverflowBoxFit, PositionedSpec, StackFit, TrackSize,
-    TranslationFraction, VerticalDirection, WrapAlignment, WrapCrossAlignment,
+    AlignMotion, AnimatedSizeState, CrossAxisAlignment, FitAxes, FlexDirection, GridParentData,
+    MAX_GRID_TRACKS, MainAxisAlignment, MainAxisSize, OverflowBarAlignment, OverflowBoxFit,
+    PositionedSpec, StackFit, TrackSize, TranslationFraction, VerticalDirection, WrapAlignment,
+    WrapCrossAlignment,
 };
 pub use layout::{
     AspectRatioFactor, BuildDuringLayoutCell, FractionFactor, HeaderShrink, HeaderShrinkCell,
@@ -69,11 +70,12 @@ pub use layout::{
     RenderConstrainedOverflowBox, RenderConstraintsTransformBox, RenderContainer,
     RenderCustomMultiChildLayoutBox, RenderCustomSingleChildLayoutBox, RenderFirstThatFits,
     RenderFittedBox, RenderFlex, RenderFlow, RenderFractionalTranslation,
-    RenderFractionallySizedBox, RenderIndexedStack, RenderIntrinsicHeight, RenderIntrinsicWidth,
-    RenderLayoutBuilder, RenderLimitedBox, RenderListBody, RenderOverflowBar, RenderPadding,
-    RenderRotatedBox, RenderSizedBox, RenderSizedOverflowBox, RenderStack, RenderTable,
-    RenderTheater, RenderToolbarItems, RenderTransform, RenderWrap, SizeMotion, SizeMotionHandle,
-    SliverBuildInput, SliverConstraintsCell, SliverLayoutDimensions, ToolbarItemsSplit, WrapSplit,
+    RenderFractionallySizedBox, RenderGrid, RenderIndexedStack, RenderIntrinsicHeight,
+    RenderIntrinsicWidth, RenderLayoutBuilder, RenderLimitedBox, RenderListBody, RenderOverflowBar,
+    RenderPadding, RenderRotatedBox, RenderSizedBox, RenderSizedOverflowBox, RenderStack,
+    RenderTable, RenderTheater, RenderToolbarItems, RenderTransform, RenderWrap, SizeMotion,
+    SizeMotionHandle, SliverBuildInput, SliverConstraintsCell, SliverLayoutDimensions,
+    ToolbarItemsSplit, WrapSplit,
 };
 
 // --- flat re-exports (shared by proxy and sliver) ---

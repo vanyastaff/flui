@@ -336,6 +336,7 @@ impl RenderTable {
         let column_count = self.column_count;
         tracks::resolve(
             (0..column_count).map(|x| self.column_width_for(x)),
+            0.0,
             min_width_constraint,
             max_width_constraint,
             |x, kind| widest_cell(x, column_count, row_count, kind, &mut cell_width),
@@ -353,6 +354,7 @@ impl RenderTable {
         let column_count = self.column_count;
         tracks::intrinsic_extent(
             (0..column_count).map(|x| self.column_width_for(x)),
+            0.0,
             kind,
             |x, kind| widest_cell(x, column_count, row_count, kind, &mut cell_width),
         )
