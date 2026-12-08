@@ -62,7 +62,7 @@ pub(crate) mod sample {
         const SINCE: u64 = 26;
     }
 
-    /// `Display.getHighestHdrSdrRatio` (API 35): how far above SDR white the
+    /// `Display.getHighestHdrSdrRatio` (API 36): how far above SDR white the
     /// display can go, which `getHdrSdrRatio` reports only while HDR content
     /// is on screen.
     #[derive(Debug, Clone, Copy)]
@@ -70,7 +70,7 @@ pub(crate) mod sample {
 
     impl Gate for HighestHdrSdrRatio {
         type Version = AndroidApi;
-        const SINCE: u64 = 35;
+        const SINCE: u64 = 36;
     }
 
     /// What one `Display` reports of its colour.
@@ -80,7 +80,7 @@ pub(crate) mod sample {
         pub(crate) wide_gamut: bool,
         /// `Display.isHdr`.
         pub(crate) hdr: bool,
-        /// `Display.getHighestHdrSdrRatio`; `None` below API 35.
+        /// `Display.getHighestHdrSdrRatio`; `None` below API 36.
         pub(crate) highest_hdr_sdr_ratio: Option<f32>,
     }
 
@@ -89,7 +89,7 @@ pub(crate) mod sample {
     /// A display without a report answers why. A wide-gamut display shows
     /// Display P3, Android's wide colour space. An HDR display is high range;
     /// its headroom is the highest HDR/SDR ratio when that is a finite multiple
-    /// over white, and absent otherwise (below API 35, or a ratio that is not
+    /// over white, and absent otherwise (below API 36, or a ratio that is not
     /// one).
     pub(crate) fn display_color(
         report: Result<ColorReport, CapabilityAbsence>,
@@ -411,7 +411,8 @@ pub(crate) mod sample {
                 (25, false, false),
                 (26, true, false),
                 (34, true, false),
-                (35, true, true),
+                (35, true, false),
+                (36, true, true),
             ] {
                 let api = AndroidApi::from_level(level);
                 assert_eq!(
