@@ -860,3 +860,61 @@ fn a_reassembles_kept_bodies_are_named_up_to_their_bound() {
         "{refused}"
     );
 }
+
+/// An event serializes with the tag its `EventName` names, for each variant a JSON line builds
+/// without a payload of its own (`every_event_name_has_a_variant_tagged_with_it` holds the
+/// names of the rest).
+#[test]
+fn an_event_is_tagged_with_the_name_it_reports() {
+    for line in [
+        json!({"event": "window.frame", "params": {"window": "w3", "frame": 1, "presented": true}}),
+        json!({"event": "window.opened", "params": {"window": "w4"}}),
+        json!({"event": "window.closed", "params": {"window": "w4"}}),
+        json!({"event": "window.snapshot_changed", "params": {"window": "w3", "revision": 9}}),
+        json!({"event": "events.gap", "params": {"missed": 2}}),
+        json!({
+            "event": "app.reloaded",
+            "params": {
+                "version": {"layout": 1, "revision": 2},
+                "outcome": {"kind": "reassembled"},
+            },
+        }),
+    ] {
+        let event: Event = round_trips(line.clone());
+        assert_eq!(
+            serde_json::to_value(event.name()).ok().as_ref(),
+            line.get("event"),
+            "{line}"
+        );
+    }
+}
+
+/// An event filter names its event `event`: the `kind` of an older client is refused, never
+/// read as the event.
+#[test]
+fn an_event_filter_that_spells_its_event_kind_is_refused() {
+    use flui_protocol::events::{EventFilter, SubscribeParams};
+
+    round_trips::<EventFilter>(json!({"event": "window.frame", "window": "w3"}));
+    assert!(serde_json::from_value::<EventFilter>(json!({"kind": "window.frame"})).is_err());
+    assert!(
+        serde_json::from_value::<SubscribeParams>(json!({"events": [{"kind": "frame"}]})).is_err()
+    );
+}
+
+/// The count of matches a locator left out is `omitted`. A `truncated` flag from an app of an
+/// older protocol is an unknown field: it is ignored, and no `omitted` is made of it, since a
+/// wire of another version is refused when the session begins (ADR-0403 §1).
+#[test]
+fn matches_read_no_truncated_flag_as_omitted() {
+    let old: Matches = serde_json::from_value(json!({"matches": [], "truncated": true}))
+        .expect("an unknown field is skipped");
+    assert_eq!(old.omitted, 0);
+    assert_eq!(
+        serde_json::to_value(&old).ok(),
+        Some(json!({"matches": []})),
+        "the flag is not written back"
+    );
+    let now: Matches = round_trips(json!({"matches": [], "omitted": 3}));
+    assert_eq!(now.omitted, 3);
+}

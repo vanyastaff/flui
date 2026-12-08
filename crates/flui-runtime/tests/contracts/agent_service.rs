@@ -1511,10 +1511,86 @@ fn a_subscription_that_names_no_event_is_refused() {
     );
 }
 
-/// An `app.reloaded` event is the application's: it wakes every conversation, reaches each subscription
-/// that selects `reload` naming no window, and only with the events pushed after the
-/// subscription was made. A subscription to another kind, or to `reload` naming a window, gets
-/// none.
+/// A method under a name the protocol dropped (ADR-0403 §1) is no method: the app serves no
+/// alias, so a client of the old wire reads "no such method" for each of the twenty.
+#[test]
+fn a_method_under_a_dropped_name_is_refused_as_no_such_method() {
+    const DROPPED: [&str; 20] = [
+        "audit.a11y",
+        "build.report",
+        "capture.presented",
+        "capture.rendered",
+        "element.scroll_until",
+        "input.perform",
+        "input.release",
+        "inspect.layers",
+        "inspect.render",
+        "inspect.widgets",
+        "motion.set",
+        "record.start",
+        "record.stop",
+        "run.reload",
+        "semantics.act",
+        "semantics.announcements",
+        "semantics.locate",
+        "semantics.read",
+        "session.launch",
+        "windows.list",
+    ];
+    let service = service(Limits::default(), None);
+    let waker = CountingWaker::new().shared().waker();
+    let now = Instant::now();
+    let mut session = greeted(&service, now, &waker);
+    for (id, name) in (1_u64..).zip(DROPPED) {
+        session.receive(
+            &line(&json!({ "id": id, "method": name, "params": {} })),
+            now,
+        );
+        session.poll(now, &waker);
+        let answered = transmitted(&mut session);
+        assert_eq!(answered.len(), 1, "{name}: {answered:?}");
+        assert_eq!(answered[0]["id"], id, "{name}: {answered:?}");
+        assert_eq!(
+            answered[0]["error"]["code"], "invalid_argument",
+            "{name}: {answered:?}"
+        );
+        assert_eq!(
+            answered[0]["error"]["message"], "no such method",
+            "{name}: {answered:?}"
+        );
+    }
+}
+
+/// An `events.subscribe` filter that spells the event `kind`, as before ADR-0403 §5, is refused
+/// `invalid_argument` and starts no subscription.
+#[test]
+fn a_subscription_filter_that_names_its_event_kind_is_refused() {
+    let service = service(Limits::default(), None);
+    let waker = CountingWaker::new().shared().waker();
+    let now = Instant::now();
+    let mut session = greeted(&service, now, &waker);
+    session.receive(
+        &line(&json!({
+            "id": 1,
+            "method": "events.subscribe",
+            "params": { "events": [{ "kind": "window.frame" }] },
+        })),
+        now,
+    );
+    session.poll(now, &waker);
+    let answered = transmitted(&mut session);
+    assert_eq!(answered.len(), 1, "{answered:?}");
+    assert_eq!(
+        answered[0]["error"]["code"], "invalid_argument",
+        "{answered:?}"
+    );
+    assert!(answered[0].get("result").is_none(), "{answered:?}");
+}
+
+/// An `app.reloaded` event is the application's: it wakes every conversation, reaches each
+/// subscription that selects `app.reloaded` naming no window, and only with the events pushed
+/// after the subscription was made. A subscription to another kind, or to `app.reloaded` naming a
+/// window, gets none.
 #[test]
 fn a_reload_reaches_each_subscription_that_selects_it_after_it_subscribed() {
     let service = service(Limits::default(), None);
