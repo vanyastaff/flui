@@ -1788,6 +1788,7 @@ fn nested_scroll_channel() {
         &[
             ("nested_scroll::list_in_pager_shares_deltas_by_axis", crate::nested_scroll::list_in_pager_shares_deltas_by_axis as fn()),
             ("nested_scroll::steps_carry_the_focal_point_and_the_device_pixel_ratio", crate::nested_scroll::steps_carry_the_focal_point_and_the_device_pixel_ratio),
+            ("nested_scroll::a_user_step_reads_the_ratio_the_window_moved_to", crate::nested_scroll::a_user_step_reads_the_ratio_the_window_moved_to),
             ("nested_scroll::each_participant_is_offered_the_step_in_its_own_plane", crate::nested_scroll::each_participant_is_offered_the_step_in_its_own_plane),
             ("nested_scroll::edge_at_start_latches_ancestor_on_every_preset", crate::nested_scroll::edge_at_start_latches_ancestor_on_every_preset),
             ("nested_scroll::mid_drag_transfer_relatches_only_at_edge_within_the_sequence", crate::nested_scroll::mid_drag_transfer_relatches_only_at_edge_within_the_sequence),

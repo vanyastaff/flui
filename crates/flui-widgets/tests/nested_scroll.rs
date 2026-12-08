@@ -39,6 +39,7 @@ use flui_protocol::geometry::LogicalPoint;
 use flui_protocol::input::{ActionSequence, ScrollPhase};
 use flui_protocol::wire::ActionName;
 use flui_testing::fixture::Constrain;
+use flui_testing::host::{HeadlessHost, HeadlessWindow};
 use flui_testing::replay::{
     MouseScript, PenScript, PointerScript, ScriptStep, TouchScript, TrackpadScript,
 };
@@ -738,6 +739,54 @@ pub(crate) fn steps_carry_the_focal_point_and_the_device_pixel_ratio() {
     );
     assert_eq!(jump[0].device_pixel_ratio, TWO);
     t.finish();
+}
+
+/// A step of user input reads the presentation's ratio again (ADR-0415 §3):
+/// the window moves from a ratio-2 monitor to a ratio-3 one between two
+/// notches of one wheel sequence, and the second notch's steps carry 3. A
+/// host case: the scenario tester cannot move its window to another monitor.
+pub(crate) fn a_user_step_reads_the_ratio_the_window_moved_to() {
+    let three = DevicePixelRatio::try_new(3.0).expect("a ratio in range");
+    let (controller, probe) = (ScrollController::new(), Probe::new());
+    let view = NestedScroll::new(probe.connection(), list(&controller));
+    let mut host = HeadlessHost::new(HeadlessWindow::new(300, 300).with_scale_factor(TWO));
+    host.attach(&view).expect("the only root");
+    let _ = host.pump(Duration::from_millis(16));
+    let notch = MouseScript::new("notch")
+        .move_to(at(150.0, 150.0))
+        .wheel(1.0)
+        .build()
+        .expect("a hovering mouse");
+
+    host.run_script(&notch);
+    // A notch eases over frames, and each frame offers its step.
+    for _ in 0..10 {
+        let _ = host.pump(SAMPLE);
+    }
+    let sequence = probe.started();
+    assert_eq!(sequence.len(), 1, "the notch starts a sequence");
+    let first = probe.steps();
+    assert!(
+        !first.is_empty() && first.iter().all(|step| step.device_pixel_ratio == TWO),
+        "the first notch moves at the window's ratio: {first:?}"
+    );
+
+    probe.take();
+    host.set_scale_factor(host.primary_window(), three);
+    let _ = host.pump(Duration::ZERO);
+    host.run_script(&notch);
+    for _ in 0..10 {
+        let _ = host.pump(SAMPLE);
+    }
+    assert_eq!(probe.started(), Vec::new(), "the second notch continues it");
+    let second = probe.steps();
+    assert!(
+        !second.is_empty()
+            && second
+                .iter()
+                .all(|step| step.sequence == sequence[0] && step.device_pixel_ratio == three),
+        "the second notch moves at the ratio the window moved to: {second:?}"
+    );
 }
 
 /// Each participant is offered a step in its own plane (ADR-0209 §1): above
