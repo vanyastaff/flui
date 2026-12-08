@@ -14,15 +14,15 @@ use flui_semantics::{
     Announcements, SemanticsAnchor, SemanticsConfiguration, SemanticsIdentitySource, SemanticsNode,
     SemanticsOwner, SemanticsRelation, SemanticsRole, TreeUpdate, Urgency,
 };
-use parking_lot::Mutex;
+use std::cell::RefCell;
 
 /// An owner whose tree is a window (node 1), with what it delivered and the
 /// route changes its sink was told.
 struct Routes {
     owner: SemanticsOwner,
     ids: Vec<(usize, SemanticsId)>,
-    updates: Arc<Mutex<Vec<TreeUpdate>>>,
-    told: Arc<Mutex<Vec<RouteChange>>>,
+    updates: Rc<RefCell<Vec<TreeUpdate>>>,
+    told: Rc<RefCell<Vec<RouteChange>>>,
     /// Makes the next deliveries panic, as a failing adapter does.
     failing: Arc<AtomicBool>,
     announcements: Announcements,
@@ -31,20 +31,21 @@ struct Routes {
 impl Routes {
     /// With a sink when `native`; announcing the routes when not.
     fn new(native: bool) -> Self {
-        let updates: Arc<Mutex<Vec<TreeUpdate>>> = Arc::default();
+        let updates: Rc<RefCell<Vec<TreeUpdate>>> = Rc::default();
         let failing = Arc::new(AtomicBool::new(false));
-        let (sink, fail) = (Arc::clone(&updates), Arc::clone(&failing));
+        let (sink, fail) = (Rc::clone(&updates), Arc::clone(&failing));
         let mut owner = SemanticsOwner::new(Rc::new(move |update: &TreeUpdate| {
             assert!(
                 !fail.load(Ordering::SeqCst),
                 "the adapter rejects the update"
             );
-            sink.lock().push(update.clone());
+            sink.borrow_mut().push(update.clone());
         }));
-        let told: Arc<Mutex<Vec<RouteChange>>> = Arc::default();
+        let told: Rc<RefCell<Vec<RouteChange>>> = Rc::default();
         if native {
-            let told = Arc::clone(&told);
-            owner.set_route_change_sink(Some(Rc::new(move |change| told.lock().push(change))));
+            let told = Rc::clone(&told);
+            owner
+                .set_route_change_sink(Some(Rc::new(move |change| told.borrow_mut().push(change))));
         }
         let ids = SemanticsIdentitySource::default()
             .allocate(2)
@@ -116,7 +117,7 @@ impl Routes {
     /// render index of their route, name and kind.
     fn told(&self) -> Vec<(u64, Option<String>, RouteChangeKind)> {
         self.told
-            .lock()
+            .borrow_mut()
             .drain(..)
             .map(|change| {
                 (
@@ -143,7 +144,7 @@ impl Routes {
     fn announced(&self) -> Option<String> {
         let polite = accesskit::NodeId(self.announcements.node_id(Urgency::Polite).as_u64());
         self.updates
-            .lock()
+            .borrow()
             .last()?
             .nodes
             .iter()
@@ -297,10 +298,10 @@ fn without_a_sink_a_named_route_is_announced() {
     routes.owner.flush();
     assert_eq!(routes.announced().as_deref(), Some("Settings"));
 
-    let before = routes.updates.lock().len();
+    let before = routes.updates.borrow().len();
     routes.page(4, None);
     routes.owner.flush();
-    let updates = routes.updates.lock();
+    let updates = routes.updates.borrow();
     assert!(
         updates[before..].iter().all(|update| update
             .nodes
@@ -316,10 +317,10 @@ fn without_a_sink_a_named_route_is_announced() {
     let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| routes.owner.flush()));
     assert!(failed.is_err(), "the delivery failed");
     routes.failing.store(false, Ordering::SeqCst);
-    let before = routes.updates.lock().len();
+    let before = routes.updates.borrow().len();
     routes.drop_node(5);
     routes.owner.flush();
-    let updates = routes.updates.lock();
+    let updates = routes.updates.borrow();
     assert!(
         updates[before..].iter().all(|update| update
             .nodes
@@ -336,13 +337,13 @@ fn without_a_sink_a_named_route_is_announced() {
 #[test]
 fn a_failed_sink_or_delivery_loses_no_change_and_speaks_once() {
     let mut routes = Routes::new(false);
-    let calls = Arc::new(Mutex::new(Vec::new()));
-    let log = Arc::clone(&calls);
+    let calls = Rc::new(RefCell::new(Vec::new()));
+    let log = Rc::clone(&calls);
     routes
         .owner
         .set_route_change_sink(Some(Rc::new(move |change: RouteChange| {
-            log.lock().push(change.name().map(str::to_owned));
-            let calls = log.lock().len();
+            log.borrow_mut().push(change.name().map(str::to_owned));
+            let calls = log.borrow().len();
             assert!(
                 calls != 1,
                 "the first delivery fails; containment settles it"
@@ -353,7 +354,7 @@ fn a_failed_sink_or_delivery_loses_no_change_and_speaks_once() {
 
     routes.page(3, Some("Settings"));
     routes.owner.flush();
-    assert_eq!(*calls.lock(), [Some("Settings".to_owned())]);
+    assert_eq!(*calls.borrow(), [Some("Settings".to_owned())]);
     assert_ne!(
         routes.announced(),
         Some("Settings".to_owned()),
@@ -364,12 +365,12 @@ fn a_failed_sink_or_delivery_loses_no_change_and_speaks_once() {
     routes.page(4, Some("Account"));
     let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| routes.owner.flush()));
     assert!(failed.is_err(), "the delivery failed");
-    assert_eq!(calls.lock().len(), 1, "an undelivered route is not told");
+    assert_eq!(calls.borrow().len(), 1, "an undelivered route is not told");
 
     routes.failing.store(false, Ordering::SeqCst);
     routes.owner.flush();
     assert_eq!(
-        *calls.lock(),
+        *calls.borrow(),
         [Some("Settings".to_owned()), Some("Account".to_owned())]
     );
 }
@@ -382,11 +383,11 @@ fn a_new_adapter_hears_changes_from_the_route_it_was_handed() {
     routes.page(2, Some("Home"));
     routes.owner.flush();
     routes.page(3, Some("Settings"));
-    let updates = Arc::clone(&routes.updates);
+    let updates = Rc::clone(&routes.updates);
     routes
         .owner
         .set_callback(Rc::new(move |update: &TreeUpdate| {
-            updates.lock().push(update.clone());
+            updates.borrow_mut().push(update.clone());
         }));
     assert_eq!(routes.told(), [], "the tree handed over raises nothing");
 

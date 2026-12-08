@@ -10,7 +10,7 @@ use flui_semantics::{
     AnnounceError, Announcements, Announcer, SemanticsIdentitySource, SemanticsNode,
     SemanticsOwner, TreeUpdate, Urgency,
 };
-use parking_lot::Mutex;
+use std::cell::RefCell;
 
 fn root() -> SemanticsNode {
     let mut node = SemanticsNode::new().with_source_render_id(RenderId::new_gen(
@@ -40,17 +40,21 @@ fn quiet_announcer(announcements: &Announcements) -> Announcer {
 /// the updates it delivers and a switch that makes the next deliveries panic.
 fn owner_with(
     announcements: &Announcements,
-) -> (SemanticsOwner, Arc<Mutex<Vec<TreeUpdate>>>, Arc<AtomicBool>) {
-    let received: Arc<Mutex<Vec<TreeUpdate>>> = Arc::default();
+) -> (
+    SemanticsOwner,
+    Rc<RefCell<Vec<TreeUpdate>>>,
+    Arc<AtomicBool>,
+) {
+    let received: Rc<RefCell<Vec<TreeUpdate>>> = Rc::default();
     let failing = Arc::new(AtomicBool::new(false));
-    let sink = Arc::clone(&received);
+    let sink = Rc::clone(&received);
     let fail = Arc::clone(&failing);
     let mut owner = SemanticsOwner::new(Rc::new(move |update: &TreeUpdate| {
         assert!(
             !fail.load(Ordering::SeqCst),
             "the adapter rejects the update"
         );
-        sink.lock().push(update.clone());
+        sink.borrow_mut().push(update.clone());
     }));
     let root = owner.insert(root());
     owner.set_root(Some(root));
@@ -61,13 +65,13 @@ fn owner_with(
 
 /// The value the last delivered update gave the node of `urgency`.
 fn delivered_value(
-    received: &Mutex<Vec<TreeUpdate>>,
+    received: &RefCell<Vec<TreeUpdate>>,
     announcements: &Announcements,
     urgency: Urgency,
 ) -> Option<String> {
     let id = accesskit::NodeId(announcements.node_id(urgency).as_u64());
     received
-        .lock()
+        .borrow()
         .last()?
         .nodes
         .iter()
@@ -86,7 +90,7 @@ fn announcements_reach_the_live_region_value() {
     let polite = accesskit::NodeId(announcements.node_id(Urgency::Polite).as_u64());
     let assertive = accesskit::NodeId(announcements.node_id(Urgency::Assertive).as_u64());
     {
-        let first = &received.lock()[0];
+        let first = &received.borrow()[0];
         let root_id = first.tree.as_ref().expect("a full update").root;
         let (_, root) = first
             .nodes
@@ -124,7 +128,7 @@ fn announcements_reach_the_live_region_value() {
         Some("Message sent")
     );
     assert_eq!(
-        received.lock().last().expect("an update").nodes.len(),
+        received.borrow().last().expect("an update").nodes.len(),
         1,
         "only the polite node changed"
     );
