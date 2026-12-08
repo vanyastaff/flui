@@ -304,6 +304,7 @@ pub use scroll::{
 };
 pub use scroll::{
     EAGER_EXTENT_LIMIT, ItemExtentDelegate, ItemExtentDimensions, SliverVariedExtentList,
+    StickyRows, StickyRowsError,
 };
 pub use scroll::{
     FloatingHeaderSnapConfiguration, FloatingHeaderSnapMode, HeaderFrame, HeaderFrameState,

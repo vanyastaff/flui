@@ -97,6 +97,9 @@ pub struct ListView {
     /// Slides moved items into their new places (a reorderable list's
     /// rows); only the lazy variant honours it.
     placement: Option<flui_objects::Placement>,
+    /// The headers of the list's sections, when their rows stick; only the lazy variants
+    /// honour it.
+    sticky_rows: Option<Rc<flui_objects::StickyRows>>,
 }
 
 impl ListView {
@@ -121,6 +124,7 @@ impl ListView {
             semantics_label: None,
             empty_label: None,
             placement: None,
+            sticky_rows: None,
         }
     }
 
@@ -156,6 +160,7 @@ impl ListView {
             semantics_label: None,
             empty_label: None,
             placement: None,
+            sticky_rows: None,
         }
     }
 
@@ -188,6 +193,22 @@ impl ListView {
     #[must_use]
     pub fn repaint_boundaries(mut self, add: bool) -> Self {
         self.add_repaint_boundaries = add;
+        self
+    }
+
+    /// Stick the header of the section at the leading edge: `rows` names the indices that head
+    /// a section, and the header of the first visible item is painted at the leading edge over
+    /// the items until the next header pushes it off. The header stays built while the list's
+    /// window has left it, is read before its section's items, and its extent is the list's
+    /// scroll obstruction: a focusable [`ListView::varied_extent`] list reaches a row below the
+    /// stuck header, not behind it. One level pins.
+    ///
+    /// Only the lazy lists ([`ListView::builder`], [`ListView::varied_extent`]) honour it; a
+    /// [`ListView::new`] list's fixed-extent rows do not stick.
+    #[must_use]
+    pub fn sticky_rows(mut self, rows: impl Into<Rc<flui_objects::StickyRows>>) -> Self {
+        let rows: Rc<flui_objects::StickyRows> = rows.into();
+        self.sticky_rows = Some(rows);
         self
     }
 
@@ -301,7 +322,8 @@ impl fmt::Debug for ListView {
             .field("focusable", &self.focusable)
             .field("semantics_label", &self.semantics_label)
             .field("empty_label", &self.empty_label)
-            .field("placement", &self.placement);
+            .field("placement", &self.placement)
+            .field("sticky_rows", &self.sticky_rows);
         if self.builder_source.is_some() {
             s.field("item_extent_estimate", &self.item_extent_estimate);
             s.field("builder_source", &self.builder_source);
@@ -414,26 +436,30 @@ impl ListView {
                     wrapped
                 }
             };
-            match &self.item_extents {
-                Some(extents) => {
-                    let sliver = self.configured(
-                        flui_view::element::SliverVariedExtentList::new(
-                            delegate.item_count,
-                            Rc::clone(extents),
-                            builder,
-                        ),
-                        delegate,
-                    );
-                    if self.focusable {
-                        RowOffsetsSliver::new(sliver).boxed()
-                    } else {
-                        sliver
-                    }
+            if let Some(extents) = &self.item_extents {
+                let sliver = flui_view::element::SliverVariedExtentList::new(
+                    delegate.item_count,
+                    Rc::clone(extents),
+                    builder,
+                );
+                let sliver = match &self.sticky_rows {
+                    Some(rows) => sliver.sticky_rows(Rc::clone(rows)),
+                    None => sliver,
+                };
+                let sliver = self.configured(sliver, delegate);
+                if self.focusable {
+                    RowOffsetsSliver::new(sliver).boxed()
+                } else {
+                    sliver
                 }
-                None => self.configured(
-                    SliverList::new(delegate.item_count, self.item_extent_estimate, builder),
-                    delegate,
-                ),
+            } else {
+                let sliver =
+                    SliverList::new(delegate.item_count, self.item_extent_estimate, builder);
+                let sliver = match &self.sticky_rows {
+                    Some(rows) => sliver.sticky_rows(Rc::clone(rows)),
+                    None => sliver,
+                };
+                self.configured(sliver, delegate)
             }
         } else {
             // Static children go through the same lazy path as a builder:

@@ -291,17 +291,18 @@ impl ListFocusController {
             .then_some((reach, controller))
     }
 
-    /// The scroll offset that brings row `index` to the leading edge: the
-    /// row's offset in the anchored varied-extent sliver's index past the
-    /// slivers before it, or `extent_estimate` a row when the list anchors no
-    /// such sliver or it is not laid out.
+    /// The scroll offset that brings row `index` to the leading edge, below
+    /// its section's stuck header when the rows stick: the offset the anchored
+    /// varied-extent sliver reveals it at, past the slivers before it, or
+    /// `extent_estimate` a row when the list anchors no such sliver or it is
+    /// not laid out.
     fn row_offset(&self, reach: &Reach, index: usize) -> f64 {
         let indexed = self.inner.laid_out.read(|owner, anchor_id| {
             let (constraints, _) = owner.sliver_layout(anchor_id)?;
             let list_id = *owner.render_tree().children(anchor_id).first()?;
             let offset = owner
                 .render_object::<RenderSliverVariedExtentList>(list_id)?
-                .item_offset(index)?;
+                .reveal_offset(index)?;
             Some(constraints.preceding_scroll_extent + offset)
         });
         indexed.unwrap_or(reach.extent_estimate * index as f64)

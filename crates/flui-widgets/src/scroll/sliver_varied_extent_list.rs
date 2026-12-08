@@ -8,7 +8,9 @@ use flui_view::element::ItemCount;
 use flui_view::prelude::StatelessView;
 use flui_view::{BoxedView, BuildContext, IntoView};
 
-pub use flui_objects::{EAGER_EXTENT_LIMIT, ItemExtentDelegate, ItemExtentDimensions};
+pub use flui_objects::{
+    EAGER_EXTENT_LIMIT, ItemExtentDelegate, ItemExtentDimensions, StickyRows, StickyRowsError,
+};
 
 /// A sliver that places its box children along the scroll axis, each laid out at exactly the
 /// extent its [`ItemExtentDelegate`] answers for its index, whatever size the child would take.
@@ -31,6 +33,8 @@ pub struct SliverVariedExtentList {
     builder: Rc<dyn Fn(usize) -> Option<BoxedView>>,
     /// The list's accessible name.
     semantics_label: Option<std::sync::Arc<str>>,
+    /// The headers of the list's sections, when their rows stick.
+    sticky_rows: Option<Rc<StickyRows>>,
 }
 
 impl SliverVariedExtentList {
@@ -51,6 +55,7 @@ impl SliverVariedExtentList {
             delegate: Rc::new(delegate),
             builder: Rc::new(builder),
             semantics_label: None,
+            sticky_rows: None,
         }
     }
 
@@ -61,6 +66,18 @@ impl SliverVariedExtentList {
         self
     }
 
+    /// Stick the header of the section at the leading edge: `rows` names the indices that head
+    /// a section ([`StickyRows`]), and the header of the first visible child is painted at the
+    /// leading edge over the children until the next header pushes it off. The header stays
+    /// built while the list's window has left it, is read before its section's children, and
+    /// its extent is the list's scroll obstruction. One level pins.
+    #[must_use]
+    pub fn sticky_rows(mut self, rows: impl Into<Rc<StickyRows>>) -> Self {
+        let rows: Rc<StickyRows> = rows.into();
+        self.sticky_rows = Some(rows);
+        self
+    }
+
     /// The lazy adaptor this list mounts.
     fn adaptor(&self) -> flui_view::element::SliverVariedExtentList {
         let adaptor = flui_view::element::SliverVariedExtentList::new(
@@ -68,6 +85,10 @@ impl SliverVariedExtentList {
             Rc::clone(&self.delegate),
             Rc::clone(&self.builder),
         );
+        let adaptor = match &self.sticky_rows {
+            Some(rows) => adaptor.sticky_rows(Rc::clone(rows)),
+            None => adaptor,
+        };
         match &self.semantics_label {
             Some(label) => adaptor.semantics_label(std::sync::Arc::clone(label)),
             None => adaptor,
@@ -81,6 +102,7 @@ impl fmt::Debug for SliverVariedExtentList {
             .field("item_count", &self.item_count)
             .field("delegate", &self.delegate)
             .field("semantics_label", &self.semantics_label)
+            .field("sticky_rows", &self.sticky_rows)
             .finish_non_exhaustive()
     }
 }
