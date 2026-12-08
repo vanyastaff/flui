@@ -255,7 +255,7 @@ pub struct AndroidLoop {
     pub(crate) input: Box<dyn ActivityInput>,
     pub(crate) owner_signal: Arc<OwnerSignal>,
     /// The application's wake callback between owner turns.
-    turn: Rc<crate::owner::signal::OwnerTurnSlot>,
+    pub(crate) turn: Rc<crate::owner::signal::OwnerTurnSlot>,
     /// When the loop reads preferences, scroll factors and insets on its own;
     /// every other read follows a notice (ADR-0378).
     loop_reads: Cell<LoopReads>,

@@ -695,7 +695,7 @@ impl WebLoop {
             js_sys::futures::spawn_local(async move {
                 if weak.upgrade().is_none() {
                     return;
-                };
+                }
                 let owner = PageLoop::of(&weak);
                 let window = owner
                     .as_ref()
