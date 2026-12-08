@@ -17,11 +17,11 @@ use std::sync::Arc;
 
 use crate::common::boxes_under_fixture;
 use flui_foundation::geometry::Size;
+use flui_foundation::sync::CrossThreadMutex;
 use flui_objects::RenderLayoutBuilder;
 use flui_rendering::constraints::BoxConstraints;
 use flui_testing::fixture::Constrain;
 use flui_testing::scenario::Tester;
-use parking_lot::Mutex;
 
 // Exercise the public prelude import path: if `LayoutBuilder` were not exported
 // from `flui_widgets::prelude`, this file would not compile.
@@ -32,7 +32,7 @@ use flui_widgets::{ConstrainedBox, CustomMultiChildLayout, LayoutId, Padding, Si
 
 /// A builder that records the constraints it was handed.
 fn recorder(
-    log: Arc<Mutex<Vec<BoxConstraints>>>,
+    log: Arc<CrossThreadMutex<Vec<BoxConstraints>>>,
 ) -> impl Fn(&dyn BuildContext, BoxConstraints) -> SizedBox + Send + Sync + 'static {
     move |_ctx, constraints| {
         log.lock().push(constraints);
@@ -47,7 +47,7 @@ fn recorder(
 /// discriminates: under tight constraints the child would be stretched to fill
 /// and the assertion would hold for the wrong reason.
 pub(crate) fn layout_builder_constraint_change_rebuilds_in_the_same_frame() {
-    let log = Arc::new(Mutex::new(Vec::new()));
+    let log = Arc::new(CrossThreadMutex::new(Vec::new()));
 
     let bounds = |w: f64, h: f64| BoxConstraints::new(0.0, w, 0.0, h);
 

@@ -70,7 +70,7 @@ struct Controlled {
 /// A handle the test uses to settle one controlled load.
 #[derive(Clone, Default)]
 struct Completer {
-    state: Arc<parking_lot::Mutex<Controlled>>,
+    state: Arc<flui_foundation::sync::CrossThreadMutex<Controlled>>,
 }
 
 impl Completer {
@@ -96,7 +96,7 @@ impl Completer {
 }
 
 struct ControlledFuture {
-    state: Arc<parking_lot::Mutex<Controlled>>,
+    state: Arc<flui_foundation::sync::CrossThreadMutex<Controlled>>,
 }
 
 impl Future for ControlledFuture {
@@ -126,7 +126,7 @@ impl Drop for ControlledFuture {
 #[derive(Debug)]
 struct ControlledProvider {
     key: flui_widgets::ImageCacheKey,
-    state: Arc<parking_lot::Mutex<Controlled>>,
+    state: Arc<flui_foundation::sync::CrossThreadMutex<Controlled>>,
 }
 
 impl std::fmt::Debug for Controlled {
