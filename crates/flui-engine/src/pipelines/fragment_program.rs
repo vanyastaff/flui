@@ -398,7 +398,7 @@ impl FragmentProgramPipelines {
     }
 
     /// How many pipelines of an application's programs this cache holds.
-    #[cfg(test)]
+    #[cfg(all(test, feature = "testing"))]
     pub(crate) fn program_pipelines(&self) -> usize {
         self.fragment_pipelines.len()
     }

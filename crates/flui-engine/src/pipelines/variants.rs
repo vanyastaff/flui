@@ -601,7 +601,9 @@ impl PipelineVariants {
         };
 
         // Pre-warm opaque and SrcOver 1x tessellated shape variants from the
-        // pre-compiled ShaderModules; rarer Porter-Duff modes specialize on first use.
+        // pre-compiled ShaderModules. The context's worker builds the other
+        // Porter-Duff modes (ADR-0419 §2); a painter that no worker served
+        // builds one on the frame that first draws with it.
         let opaque_key = PipelineKey::opaque();
         let opaque_pipeline = variants.create_pipeline(gpu, opaque_key);
         variants.cache.insert(opaque_key, opaque_pipeline);
@@ -941,6 +943,20 @@ mod blend_logic {
             "no `{declaration}` in the second-source shape shader"
         );
         crate::pipelines::set::premultiplied_source_override_matches_the_shader();
+    }
+
+    /// The modes a warm-up builds each keyed cache for are the modes
+    /// `blend_state_for` has a state of its own for: every mode but the
+    /// advanced ones, in declaration order. A Porter-Duff mode added to
+    /// `BlendMode` and left out of the list would be built on a frame.
+    #[test]
+    fn the_keyed_modes_are_every_mode_with_a_fixed_function_state() {
+        let fixed_function: Vec<BlendMode> = flui_painting::testing::EVERY_BLEND_MODE
+            .iter()
+            .copied()
+            .filter(BlendMode::is_porter_duff)
+            .collect();
+        assert_eq!(PORTER_DUFF_MODES.as_slice(), fixed_function.as_slice());
     }
 
     /// Every mode's class names the destination factor `blend_state_for`

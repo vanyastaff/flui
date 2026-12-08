@@ -1260,7 +1260,7 @@ mod warmup_readback_tests {
     use flui_layer::LayerTree;
 
     /// A headless renderer starts its capture format's pipelines on a worker
-    /// when it is made, and its first capture takes them (ADR-0305 §1).
+    /// when it is made, and its first capture takes them (ADR-0419 §2).
     ///
     /// Red-check: drop the `warm_pipelines` call from `HeadlessRenderer::over`
     /// and no warm-up is under way before the first capture.
