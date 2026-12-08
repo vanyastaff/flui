@@ -33,8 +33,19 @@ A failed load answers `ImageLoadError`: its source and a kind. An asset or a fil
 `Http` or `HttpStatus`; bytes that do not decode `Decode`; lanes shutting down `LanesRefused`;
 a panic in the read, the request, the decode or an `ImageRequest` asked for its size `Panicked`;
 and a load the lanes kept dropping
-unfinished `Abandoned`. Every waiter of one load gets the same kind with its own source, and no
-failure is kept, so a later request loads again.
+unfinished `Abandoned`. Every waiter of one load gets the same kind with its own source, except
+that an `ImageRequest` that panics fails its own waiter alone, and no failure is kept, so a later
+request loads again.
+
+The decode asks each joined `ImageRequest` for its size under containment of its own. One that
+panics answers `Panicked` with its own message and is left out of the size, and the requests
+joined beside it get the decode; when every one panicked the decode stops there, the first
+payload is raised into the decode's containment and the later ones are discarded, and each waiter
+still answers its own panic. A request joined after the size was chosen never ran, so it is
+admitted again however the load ended. `get` asks the request contained too, and answers `None`
+for one that panics. `a panicking request`, `every request panicking`, `a late request after the
+panics` and `a get whose request panics` (in `image_requests_share_one_entry_per_source`) pin
+this.
 
 Each poll of the read or the request runs inside `FirstPanic::contain`, and so does the decode,
 so a panicking client or decoder fails only its load: it unwinds through neither the lane nor
@@ -72,34 +83,42 @@ A load is asked with an `ImageRequest`: the size to keep as a function of the so
 which is known only once the source has decoded (ADR-0422 §3, §4). The cache keeps one entry
 per source, never one per size: the source's largest decode as a `DecodedImage` (the pixels and
 the source's size) and, while that decode is below the source, the encoded bytes it was decoded
-from. Those bytes count against the budget beside the pixels and are the first thing memory
-pressure takes; a source in memory keeps none, since its key holds its bytes already.
+from. Those bytes count against the budget beside the pixels and go first: an entry whose
+pixels fit but whose bytes do not is kept without them, and memory pressure takes them from every
+entry before it evicts one. A load admitted before a reclaim keeps no bytes when it settles, since
+an upgrade holds a share of the bytes the reclaim took from its entry. A source in memory keeps
+none, since its key holds its bytes already, and the key's bytes are charged once per entry.
 
 - **A hit.** A request whose size, asked of the entry's source size on the requesting thread
-  outside the lock, the entry covers on both axes answers at once and reads nothing.
+  outside the lock, the entry covers on both axes answers at once, reads nothing and makes the
+  entry most recently used; `get` for a request the entry does not cover leaves its place.
 - **One load per source.** Every request for a source joins its one load in flight. The decode
-  asks each joined request for its size once the source has decoded, on the compute lane and
-  outside the lock, and keeps the per-axis largest; a request joined after that is admitted
-  again once the load settles, and is served by the entry or starts the next load.
+  asks each joined request still waiting for its size once the source has decoded, on the
+  compute lane and outside the lock, and keeps the per-axis largest; a subscriber that left takes
+  its request out first. A request joined after that is admitted again once the load settles,
+  and is served by the entry or starts the next load.
 - **An upgrade.** A request larger than the entry starts a load that decodes the kept bytes,
-  with no read, or reads the source again once pressure dropped them. It keeps at least the
-  entry's size on each axis, so every request the entry covered stays covered. Since a source has
-  one load in flight, it has at most one upgrade.
+  with no read, or reads the source again once pressure or the budget dropped them. It keeps at
+  least the entry's size on each axis, so every request the entry covered stays covered. Since a
+  source has one load in flight, it has at most one upgrade. An upgrade that fails answers its
+  error to its waiters and leaves the entry in place, still served to every request it covers.
 - **Another source size.** An upgrade whose source now answers another size (a file rewritten, a
   URL that answers another image) keeps the entry and answers it, as an entry keyed by its path
   or URL already does until it is evicted.
 
 `image_requests_share_one_entry_per_source` pins the kept size and the source size, the joined
-decode, the hit, the upgrade from kept bytes and after pressure, the one upgrade in flight with
-a request joined during it before and after its size was chosen, an upgrade of another source
-size, and the budget counting the kept bytes.
+decode, the hit, the upgrade from kept bytes and after pressure, pressure during an upgrade, the
+one upgrade in flight with a request joined during it before and after its size was chosen, a
+request that left before the size was chosen, an upgrade of another source size, the budget
+counting the kept bytes, pressure taking every entry's bytes off the total, a source in memory
+charged once, and a `get` miss leaving the eviction order.
 
 ## Decoded images are kept, shared and cancelled by their cache
 
 Each cache keeps the decoded images of its loads in its own LRU, one entry per source, bounded by
-the bytes each entry holds (its pixels and the encoded bytes it keeps)
-(`ImageCacheConfig::budget`; 256 MiB, 64 MiB on Android, iOS and the web); an
-entry larger than the budget is handed to its waiters and not kept.
+the bytes each entry holds (its pixels, the encoded bytes it keeps, and a memory source's key
+bytes) (`ImageCacheConfig::budget`; 256 MiB, 64 MiB on Android, iOS and the web); an entry
+whose pixels and key bytes alone pass the budget is handed to its waiters and not kept.
 `get` is the synchronous probe a frame makes before it starts a load: it answers the entry when
 the entry covers the request.
 There is no process-wide image cache, so equal sources in two caches are two
@@ -180,7 +199,8 @@ through the same lock.
 
 Under memory pressure the cache first drops the encoded bytes every entry keeps, then trims
 entries to half the budget
-(moderate) or drops them all (critical); loads in flight are left alone.
+(moderate) or drops them all (critical); loads in flight run on, and settle without the encoded
+bytes they decoded.
 
 `asset_images_share_their_runtimes_cache_until_memory_pressure` (in `flui-widgets`) pins one
 cache per UI runtime and the runtime trimming it.

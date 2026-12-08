@@ -15,9 +15,13 @@
 //! read once the source has decoded ([`DecodedImages::decode_size`]), and an
 //! upgrade at least the entry's size. A waiter that joins after the decode
 //! read the requests is `late`: the load answers it with
-//! [`Delivery::Readmit`], and it is admitted again. Every request runs
-//! outside the lock: at admission on the requesting thread, in the decode on
-//! the compute lane.
+//! [`Delivery::Readmit`], and it is admitted again. A subscriber that leaves
+//! takes its waiter out, so its request no longer sizes the decode. Every
+//! request runs outside the lock and under containment of its own: at
+//! admission on the requesting thread, in the decode on the compute lane,
+//! where one that panics fails its own waiter and is left out of the size.
+//! A load notes the cache's memory pressure epoch at admission, and one that
+//! settles after a reclaim keeps no encoded bytes.
 //!
 //! # The cache owns a load, a subscriber only waits for it
 //!
@@ -555,8 +559,11 @@ impl State {
 /// flight.
 pub(crate) struct DecodedImages {
     state: CrossThreadMutex<State>,
-    /// The most pixel bytes `entries` holds; an image larger than this is
-    /// handed to its waiters and not kept.
+    /// The most bytes `entries` is charged ([`charged`]): pixels, the
+    /// encoded bytes an entry keeps, and those a memory source's key keeps
+    /// alive. An entry whose kept bytes do not fit is kept without them; one
+    /// whose pixels and key bytes alone do not fit is handed to its waiters
+    /// and not kept.
     budget: usize,
     /// One slot per load allowed past admission at once, held from before its
     /// read until its decode returns, so encoded bytes waiting to decode are
@@ -1223,16 +1230,13 @@ impl DecodedImages {
         let mut sized_by_one = requests.is_empty();
         for (id, request) in &requests {
             let mut caught = FirstPanic::new();
-            match caught.contain(|| request.decode_size(source_size)) {
-                Some((width, height)) => {
-                    size = (size.0.max(width), size.1.max(height));
-                    sized_by_one = true;
-                }
-                None => {
-                    let message = caught.held().and_then(payload_text).map(Arc::<str>::from);
-                    failed.push((*id, ImageLoadErrorKind::Panicked { message }));
-                    first.absorb(caught);
-                }
+            if let Some((width, height)) = caught.contain(|| request.decode_size(source_size)) {
+                size = (size.0.max(width), size.1.max(height));
+                sized_by_one = true;
+            } else {
+                let message = caught.held().and_then(payload_text).map(Arc::<str>::from);
+                failed.push((*id, ImageLoadErrorKind::Panicked { message }));
+                first.absorb(caught);
             }
         }
         if !failed.is_empty() {

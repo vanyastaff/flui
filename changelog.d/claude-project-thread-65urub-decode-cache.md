@@ -10,7 +10,12 @@
   `ImageCache::get(source, request)` take an `ImageRequest` and answer a `DecodedImage` (the
   pixels and the source's size) instead of an `Image`. The cache keeps one entry per source: its
   largest decode and, while that decode is below the source, the encoded bytes, which count
-  against the budget and go first under memory pressure. Requests joined to one load decode once
-  at their per-axis largest size; a request the entry covers answers at once; a larger one
-  decodes again from the kept bytes, or reads the source again once pressure dropped them, with
-  at most one such load in flight per source. `flui-widgets` requests the full source.
+  against the budget and go first: an entry whose pixels fit but whose bytes do not is kept
+  without them, memory pressure takes them from every entry before it evicts one, and a load in
+  flight during pressure settles without them. Requests joined to one load decode once at the
+  per-axis largest size of those still waiting; a request the entry covers answers at once; a
+  larger one decodes again from the kept bytes, or reads the source again once they were
+  dropped, with at most one such load in flight per source. A failed upgrade answers its error
+  and leaves the entry in place. An `ImageRequest` whose size function panics fails its own load
+  alone with `Panicked`, in `load`, and `get` answers `None` for it. `get` makes an entry most
+  recently used only when it covers the request. `flui-widgets` requests the full source.

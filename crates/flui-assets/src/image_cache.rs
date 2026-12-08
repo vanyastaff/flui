@@ -46,12 +46,16 @@ impl Default for ImageCacheConfig {
 
 impl ImageCacheConfig {
     /// Keep at most `bytes` of decoded pixels (`width * height * 4` per
-    /// image), and of the encoded bytes a source in memory keeps alive while
+    /// image), of the encoded bytes an entry keeps to decode a larger size
+    /// from, and of the encoded bytes a source in memory keeps alive while
     /// its image is kept.
     ///
-    /// The least recently used images go first once the total passes it; an
-    /// image larger than it is handed to its waiters and not kept, and `0`
-    /// keeps none. Loads in flight are still shared. The default is 256 MiB,
+    /// The least recently used images go first once the total passes it.
+    /// The kept encoded bytes go before the pixels: an entry whose pixels fit
+    /// but whose bytes do not is kept without them, and memory pressure
+    /// takes them from every entry before it evicts one. An image larger than
+    /// the budget is handed to its waiters and not kept, and `0` keeps none.
+    /// Loads in flight are still shared. The default is 256 MiB,
     /// and 64 MiB on Android, iOS and the web, where the system ends a process
     /// for its footprint long before it runs out of address space.
     #[must_use]
@@ -134,7 +138,18 @@ impl ImageCache {
     /// request the entry covered stays covered. A source has at most one load
     /// in flight, so at most one upgrade. An upgrade whose source answers
     /// another size than the entry's (a file rewritten, a URL that answers
-    /// another image) keeps the entry and answers it.
+    /// another image) keeps the entry and answers it. An upgrade that fails
+    /// answers its error to the requests waiting on it and leaves the entry
+    /// in place, still served to every request it covers.
+    ///
+    /// `request` is asked for its size on the compute lane, under
+    /// containment of its own: one that panics fails this load alone with
+    /// [`ImageLoadErrorKind::Panicked`](crate::ImageLoadErrorKind::Panicked),
+    /// is left out of the decode's size, and the requests joined to it get
+    /// the decode. Only when every joined request panicked does the decode
+    /// not run, each answering its own panic. A request that joined after
+    /// the decode chose its size is asked again once the load settles,
+    /// however it ended.
     ///
     /// The entry is kept within [`ImageCacheConfig::budget`]; failures are
     /// not kept, so a later request retries.
@@ -158,8 +173,8 @@ impl ImageCache {
     /// whose [`kind`](crate::ImageLoadError::kind) says why: the file is
     /// missing, not a regular file, too large or unreadable; the request
     /// failed or answered a status other than 2xx; the bytes did not decode;
-    /// the lanes are shutting down; the load, or `request` asked for its
-    /// size, panicked; or the lanes kept dropping it unfinished.
+    /// the lanes are shutting down; the load panicked, or `request` did when
+    /// asked for its size; or the lanes kept dropping it unfinished.
     pub fn load(
         &self,
         source: &ImageSource,
@@ -188,7 +203,7 @@ impl ImageCache {
 /// entries keep, then entries by recency: moderate pressure trims them to
 /// half of [`ImageCacheConfig::budget`], critical pressure drops them all.
 /// Images already given out keep their pixels, and loads in flight finish
-/// into the cache.
+/// into the cache without the encoded bytes they decoded.
 impl ReclaimMemory for ImageCache {
     fn reclaim(&self, level: MemoryPressureLevel) {
         self.images.reclaim(level);
