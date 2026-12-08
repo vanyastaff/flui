@@ -247,6 +247,9 @@ impl SourceData {
         let replaced = lease.borrow_mut().replace(provider);
         debug_assert!(replaced.is_none(), "BUG: the provider slot was refilled");
         crate::owner::panic_boundary::contain_owner_callback(|| drop(replaced));
+        // Should the object have been released while its provider ran, this
+        // is the provider's last owner.
+        crate::owner::panic_boundary::contain_owner_callback(|| drop(lease));
         let payload = match served {
             Ok(payload) => payload,
             Err(error) => {
@@ -354,6 +357,10 @@ impl IEnumFORMATETC_Impl for FormatList_Impl {
                     (take == 0 || !out.is_null()).then_some(start + take)
                 });
             let Ok(start) = claimed.map(|next| next.min(len)) else {
+                // SAFETY: OLE passes a writable count, or null.
+                if let Some(fetched) = unsafe { fetched.as_mut() } {
+                    *fetched = 0;
+                }
                 return E_POINTER;
             };
             let take = wanted.min(len - start);
@@ -533,10 +540,11 @@ impl IDropTarget_Impl for WindowDropTarget_Impl {
         effect: *mut DROPEFFECT,
     ) -> windows_core::Result<()> {
         com_method(|| {
-            let state = self.state.get()?;
             let effect = effect_slot(effect)?;
             let allowed = actions_of(effect.0);
+            // Zeroed before anything can refuse the call.
             *effect = DROPEFFECT_NONE;
+            let state = self.state.get()?;
             // A drag entering without the last one having left.
             state.leave();
             let Some(object) = data.cloned() else {
@@ -573,10 +581,11 @@ impl IDropTarget_Impl for WindowDropTarget_Impl {
         effect: *mut DROPEFFECT,
     ) -> windows_core::Result<()> {
         com_method(|| {
-            let state = self.state.get()?;
             let effect = effect_slot(effect)?;
             let allowed = actions_of(effect.0);
+            // Zeroed before anything can refuse the call.
             *effect = DROPEFFECT_NONE;
+            let state = self.state.get()?;
             let Some((id, _)) = state.over.get() else {
                 return Ok(());
             };
@@ -617,10 +626,11 @@ impl IDropTarget_Impl for WindowDropTarget_Impl {
         effect: *mut DROPEFFECT,
     ) -> windows_core::Result<()> {
         com_method(|| {
-            let state = self.state.get()?;
             let effect = effect_slot(effect)?;
             let allowed = actions_of(effect.0);
+            // Zeroed before anything can refuse the call.
             *effect = DROPEFFECT_NONE;
+            let state = self.state.get()?;
             let Some((id, _)) = state.over.get() else {
                 return Ok(());
             };

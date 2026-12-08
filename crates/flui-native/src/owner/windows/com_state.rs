@@ -1,4 +1,4 @@
-//! The owner-thread state of a COM object the host implements.
+//! The owner-thread state of a COM object the host implements (ADR-0419).
 //!
 //! COM hands an object's interface to whoever asks for it, and the last
 //! `Release` may come from any thread, so an object is `Send + Sync` whatever
@@ -7,12 +7,14 @@
 //! apartment from calling or releasing on its own thread. A [`ComState`] is
 //! what such an object holds of the owner thread's `Rc`, `Cell` and `RefCell`
 //! state: a key any thread may carry, whose value stays in the owner thread's
-//! table ([`OwnerSlot`]). A method reaches the state on the owner thread and
-//! answers `RPC_E_WRONG_THREAD` anywhere else, and an object released on
-//! another thread leaves its state for the owner thread to drop.
+//! table ([`OwnerSlot`]). A method that asks for the state gets it on the
+//! owner thread and `RPC_E_WRONG_THREAD` anywhere else. An object released on
+//! another thread runs no destructor there: its state stays in the owner's
+//! table until that thread next makes or reads a slot, and is leaked if it
+//! never does.
 //!
-//! This is the one place `OwnerSlot` is for: a host's own structures are
-//! `!Send` and hold their state directly (ADR-0327 §5).
+//! The host's own structures are `!Send` and hold their state directly
+//! (ADR-0327 §1); a COM object cannot, since its type has to cross.
 
 use std::rc::Rc;
 
@@ -28,8 +30,10 @@ impl<T: 'static> ComState<T> {
     /// `state`, held for the calling thread.
     pub(crate) fn new(state: Rc<T>) -> Self {
         let slot = OwnerSlot::new();
-        if slot.replace(state).is_err() {
+        if let Err(state) = slot.replace(state) {
             tracing::error!("a COM object holds no state: owner slots are exhausted");
+            // The state may hold user code; this may be inside a COM entry.
+            crate::owner::panic_boundary::contain_owner_callback(|| drop(state));
         }
         Self(slot)
     }
@@ -42,6 +46,35 @@ impl<T: 'static> ComState<T> {
     /// the process ran out of slot keys.
     pub(crate) fn get(&self) -> windows_core::Result<Rc<T>> {
         self.0.cloned().ok_or_else(|| RPC_E_WRONG_THREAD.into())
+    }
+}
+
+/// Test support for the COM objects built on a [`ComState`].
+#[cfg(test)]
+pub(crate) mod testing {
+    use windows_core::Interface;
+
+    /// Run `call` with `object` on a thread that was handed its raw pointer,
+    /// as a client that skips COM's marshaling calls it.
+    pub(crate) fn on_another_thread<I, R>(object: &I, call: impl FnOnce(&I) -> R + Send) -> R
+    where
+        I: Interface,
+        R: Send,
+    {
+        let raw = object.as_raw().expose_provenance();
+        std::thread::scope(|scope| {
+            scope
+                .spawn(move || {
+                    let raw = std::ptr::with_exposed_provenance_mut::<std::ffi::c_void>(raw);
+                    // SAFETY: the caller's reference keeps the object alive
+                    // until the scope joins, and an object the host implements
+                    // is `Send + Sync`.
+                    let object = unsafe { I::from_raw_borrowed(&raw) }.expect("a live object");
+                    call(object)
+                })
+                .join()
+                .expect("the foreign thread ran")
+        })
     }
 }
 

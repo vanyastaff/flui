@@ -3249,17 +3249,24 @@ posts a window makes to itself, the surface target, the pacer of a modal loop.
   (`a_window_that_outlives_its_platform_revokes_its_drop_target_inside_com`).
   A drag source holds none: its `DoDragDrop` runs from the owner window, which
   lives no longer than the loop that holds its own `Rc`. The COM objects the
-  host implements are the exception to `!Send`: COM may call one, and release
-  it for the last time, on any thread, so each `#[implement]` type is
-  `Send + Sync` (a static assertion beside each). What one holds of the owner
-  thread's state (the drop target's cells, the data object's provider, the
-  text store's document) is a `ComState` (`owner/windows/com_state.rs`), a key
-  into the owner thread's table: a method on another thread answers
-  `RPC_E_WRONG_THREAD`, and state released there is dropped by its owner
+  host implements are the exception to `!Send` (ADR-0419): COM may call one,
+  and release it for the last time, on any thread, so every `#[implement]`
+  type of the crate's sources is `Send + Sync`, with a static assertion beside
+  it. What one holds of the owner thread's state (the drop target's cells, the
+  data object's provider, the text store's document) is a `ComState`
+  (`owner/windows/com_state.rs`), a key into the owner thread's table. A
+  method that asks for that state on another thread answers
+  `RPC_E_WRONG_THREAD` and changes nothing
   (`a_com_objects_state_answers_its_own_thread_and_refuses_another`,
-  `state_released_on_another_thread_is_dropped_by_its_owner`). Plain data is
-  held thread-safe instead: the format enumerator's `Arc` and atomic index,
-  the viewport handler's channel sender.
+  `a_drag_object_called_on_another_thread_is_refused`, the text services'
+  "called on another thread" case); a method that needs none (the data
+  object's format questions, its identity) answers any thread. State released
+  on another thread runs no destructor there: the owner drops it the next time
+  it makes or reads a slot, and leaks it if it never does
+  (`state_released_on_another_thread_is_dropped_by_its_owner`). Plain data is
+  held thread-safe instead: the format enumerator's `Arc` and atomic index
+  (`a_format_list_hands_each_format_out_once`), the viewport handler's channel
+  sender (`a_handler_callback_queues_its_reading`).
 - **Refusal.** A registration on a window that is gone, or on a handle the OS
   recycled for another window, is refused, and the callback is dropped right
   there. Whether a handle still names its wrapper's window is
@@ -5862,7 +5869,7 @@ viewport and sends it its messages, and the in-crate rows
 `the_window_pumps_paces_and_pauses_its_viewport` and
 `destroying_the_window_cancels_what_is_open_before_it_closes` drive a real
 window's pump, frame request, pacing timer, nested delivery, size-and-move
-pause and teardown with readings appended to the viewport's own queue. No
+pause and teardown with readings sent into the viewport's own channel. No
 precision touchpad has driven a manipulation: that run is
 `docs/platform-parity.md`'s condition for ✅.
 

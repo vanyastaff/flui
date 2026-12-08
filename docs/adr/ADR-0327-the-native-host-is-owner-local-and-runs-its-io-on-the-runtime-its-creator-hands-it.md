@@ -17,6 +17,9 @@
   for the `xtask send-impls` gate only (Confirmation): the rule stands and its reader confirms it.
   [ADR-0375](ADR-0375-before-the-first-release-a-pull-request-runs-a-fixed-gate-and-no-api-contract-gate.md)
   for the `send-positions` list only (Confirmation): the rule stands and its reader confirms it.
+  [ADR-0419](ADR-0419-a-com-object-of-the-win32-host-is-send-and-sync-and-keeps-owner-state-in-a-slot-of-its-thread.md)
+  for the deletion of `OwnerSlot` in §1 and §5 step 7 only: `OwnerCell` and `OwnerMap` are
+  deleted, and `OwnerSlot` stays for `ComState` and `OwnerWeak`.
 - **Related:** [ADR-0323](ADR-0323-a-value-stays-on-the-owner-thread-unless-its-signature-names-what-crosses.md)
   §1, §2 and §4 (the rule this record applies to `flui-native`, and the five capability traits
   of `flui-platform` whose bounds wait on it), [ADR-0047](ADR-0047-unified-execution-services.md)
@@ -85,16 +88,9 @@ pub fn on_wake(&self, turn: Box<dyn FnMut()>); // OwnerPlatform
 
 `OpenWindows`, `Window::Shared`, `OwnerHooks` and each host's loop follow. `exit_reevaluation`
 is a `Cell<bool>`. The `unsafe impl Send/Sync` of `MacOSLoop` and `WebLoop` are deleted.
-`OwnerCell` and `OwnerMap` are deleted with their last user, and `OwnerSlot` leaves every host
-structure: a callback registered on a window is reached only through an `Rc` window, which only
-the owner holds, so the refusal becomes a compile error. `OwnerSlot` stays as the store behind
-`ComState` (`owner/windows/com_state.rs`), the owner-thread state of a COM object the host
-implements. COM may call such an object, and release it for the last time, on any thread, so the
-object is `Send + Sync` and no type can keep its state on the owner thread: there the run-time
-refusal is the rule, a method called on another thread answers `RPC_E_WRONG_THREAD`, and state
-released on another thread is dropped by its owner. A COM object whose state is plain data holds
-it in a thread-safe form instead (the format enumerator's `Arc` and atomic index, the viewport
-handler's channel sender). `data_transfer`, `data_store` and `release_session_end` move to `OwnerPlatform`,
+`OwnerSlot`, `OwnerCell` and `OwnerMap` are deleted with their last user: a callback registered on
+a window is reached only through an `Rc` window, which only the owner holds, so the refusal becomes
+a compile error. `data_transfer`, `data_store` and `release_session_end` move to `OwnerPlatform`,
 where every caller already is.
 
 One owner thread runs one loop (ADR-0266 §1), and its registries are its own `Rc`s.
@@ -204,7 +200,7 @@ documentation and type-checked:
    never reach it. With the last of them `run_shared` takes `Rc<Self>`, the loop runs as an `Rc`
    and the callbacks of `on_keyboard_layout_change` lose `Send`;
 6. `flui-platform`'s five traits lose `Send + Sync` (ADR-0323 §4) and `WindowFacets` holds `Rc`;
-7. `OwnerCell` and `OwnerMap` are deleted, and `OwnerSlot` keeps one user, `ComState`.
+7. `OwnerSlot`, `OwnerCell` and `OwnerMap` are deleted.
 
 ### Consequences
 
@@ -221,11 +217,6 @@ documentation and type-checked:
 - `static_assertions::assert_not_impl_any!(HostPlatform<…>: Send, Sync)` and the trybuild cases
   `platform_is_not_send` and `window_is_not_send`, which replaces
   `an_input_callback_registered_off_the_owner_thread_is_refused`.
-- `static_assertions::assert_impl_all!(…: Send, Sync)` on each `#[implement]` type of the Win32
-  host (`drag/windows/com.rs`, `text/windows/tsf/document.rs`,
-  `input/windows/direct_manipulation.rs`), and for `ComState`
-  `a_com_objects_state_answers_its_own_thread_and_refuses_another` and
-  `state_released_on_another_thread_is_dropped_by_its_owner`.
 - `ui_pass` fixtures: a loop callback holding `Rc<Cell<_>>`, and an `impl PlatformHaptics`
   holding `Rc<Cell<u32>>` installed on a headless window.
 - `the_host_runs_its_io_on_the_runtime_it_is_handed`: an X11 host started with a lent runtime

@@ -143,8 +143,9 @@ mod handler {
 
     /// Sends what the viewport reports to its owner; runs no other code.
     /// A reading is plain data and the sender is `Send + Sync`, so a call COM
-    /// makes on another thread queues its reading like any other. The handler is not
-    /// agile: COM marshals another apartment's calls back to its own.
+    /// makes on another thread queues its reading like any other. The handler
+    /// claims no agility all the same: only the viewport calls it, from the
+    /// `Update` its window's thread runs, and that order is the readings'.
     #[implement(IDirectManipulationViewportEventHandler, Agile = false)]
     pub(in super::super) struct Handler {
         readings: ReadingSender,

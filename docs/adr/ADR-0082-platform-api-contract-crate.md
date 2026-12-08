@@ -10,7 +10,9 @@
   (winit as the Linux host), and for §4 step 2 jointly with
   [ADR-0254](ADR-0254-window-contract.md) (callbacks lose `Send`); ADR-0254 alone for the other
   step of §4 (the registrations become handler methods) and for the raw-handle impls on
-  `dyn PlatformWindow` and `dyn HostWindow` in §3. The remaining sections are
+  `dyn PlatformWindow` and `dyn HostWindow` in §3;
+  [ADR-0419](ADR-0419-a-com-object-of-the-win32-host-is-send-and-sync-and-keeps-owner-state-in-a-slot-of-its-thread.md)
+  for one clause of §4's second change only ("and `OwnerSlot` is deleted"). The remaining sections are
   unchanged.
   Also [ADR-0327](ADR-0327-the-native-host-is-owner-local-and-runs-its-io-on-the-runtime-its-creator-hands-it.md) for §4 only (an owner-only callback is kept sound by the compiler, not by `OwnerSlot`'s refusal).
   Also [ADR-0375](ADR-0375-before-the-first-release-a-pull-request-runs-a-fixed-gate-and-no-api-contract-gate.md)
@@ -271,8 +273,7 @@ owner-only for this callback, `PlatformWindow::on_input` takes `Box<dyn FnMut(Pl
 DispatchEventResult>` without `Send` (ADR-0207 §8); the refusal, not a registrar type, is what
 keeps that sound while the window is `Send`, and the other `on_*` callbacks keep `+ Send` until their
 slots move the same way. Once the window is owner-local (ADR-0327 §1), a callback is reached only
-through an `Rc` window, the compiler refuses the off-owner registration, and no window holds an `OwnerSlot` (ADR-0327 §1
-keeps it for the state of COM objects alone).
+through an `Rc` window, the compiler refuses the off-owner registration, and `OwnerSlot` is deleted.
 `an_input_callback_registered_off_the_owner_thread_is_refused` and the `ui_pass` fixture
 `input_callback_captures_rc` pin it. Only the headless and Win32 paths ran on the implementing
 host; AppKit, UIKit, Android and web are type-checked (UIKit not even that without `clang`).
