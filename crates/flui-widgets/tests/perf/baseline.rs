@@ -36,7 +36,9 @@ const SCENARIOS: &[&str] = &[
     "slide_transition_tick",
     "sort_3000_equal_rows",
     "spinner_over_1000_rows",
+    "spinner_over_100_observed_rows",
     "spinner_over_100_rows",
+    "spinner_over_300_observed_rows",
     "texture_frame",
     "varied_extent_list_eager_layout",
 ];

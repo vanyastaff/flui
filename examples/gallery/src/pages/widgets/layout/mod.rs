@@ -15,6 +15,7 @@ mod fitted_box;
 mod flow;
 mod fractional_translation;
 mod fractionally_sized_box;
+mod geometry_observer;
 mod ignore_baseline;
 mod intrinsic_height;
 mod intrinsic_width;
@@ -49,6 +50,7 @@ const PAGES: &[&Page] = &[
     &custom_single_child_layout::PAGE,
     &first_that_fits::PAGE,
     &fitted_box::PAGE,
+    &geometry_observer::PAGE,
     &flow::PAGE,
     &fractional_translation::PAGE,
     &fractionally_sized_box::PAGE,

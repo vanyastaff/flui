@@ -71,9 +71,9 @@ use flui_testing::widgets::SharedSignal;
 use flui_testing::widgets::{LaidOut, lay_out, tight};
 use flui_widgets::prelude::*;
 use flui_widgets::{
-    ColoredBox, Column, Expanded, MouseRegion, RawButton, RepaintBoundary, ScrollController,
-    ScrollListener, ScrollView, SingleChildScrollView, SizedBox, SliverList, Text, Texture,
-    Viewport,
+    ColoredBox, Column, Expanded, GeometryObserver, MouseRegion, RawButton, RepaintBoundary,
+    ScrollController, ScrollListener, ScrollView, SingleChildScrollView, SizedBox, SliverList,
+    Text, Texture, Viewport,
 };
 
 #[path = "perf/baseline.rs"]
@@ -1882,11 +1882,13 @@ impl ViewState<LoadingSlot> for LoadingSlotState {
 
 /// A spinner over `rows` labelled rows in one eager column, none of them
 /// under a boundary of its own: the screen an application shows while one
-/// part of it loads.
+/// part of it loads. With `heard`, each row is under a `GeometryObserver`
+/// that counts its reports there.
 #[derive(Clone, StatelessView)]
 struct SpinnerScreen {
     loading: SharedSignal<bool>,
     rows: usize,
+    heard: Option<std::rc::Rc<std::cell::Cell<usize>>>,
 }
 
 impl StatelessView for SpinnerScreen {
@@ -1894,12 +1896,21 @@ impl StatelessView for SpinnerScreen {
         let rows: Vec<BoxedView> = (0..self.rows)
             .map(|row| {
                 let shade = (row % 200) as u8;
-                SizedBox::new(WIDTH, ROW_HEIGHT)
-                    .child(
-                        ColoredBox::new(Color::rgb(shade, 80, 120))
-                            .child(Text::new(format!("row {row}"))),
-                    )
-                    .boxed()
+                let label = SizedBox::new(WIDTH, ROW_HEIGHT).child(
+                    ColoredBox::new(Color::rgb(shade, 80, 120))
+                        .child(Text::new(format!("row {row}"))),
+                );
+                match &self.heard {
+                    Some(heard) => {
+                        let heard = std::rc::Rc::clone(heard);
+                        GeometryObserver::new(
+                            move |_ctx, _geometry| heard.set(heard.get() + 1),
+                            label,
+                        )
+                        .boxed()
+                    }
+                    None => label.boxed(),
+                }
             })
             .collect();
         Column::new(vec![
@@ -1915,12 +1926,16 @@ impl StatelessView for SpinnerScreen {
 /// What [`SPINNER_FRAMES`] frames of the spinner over `rows` rows did, summed,
 /// and the cost of their window. The frames before the window let the mount's
 /// work and the first ticks' buffers settle.
-fn spinner_cost(rows: usize) -> (FrameReport, Cost) {
+fn spinner_cost(
+    rows: usize,
+    heard: Option<std::rc::Rc<std::cell::Cell<usize>>>,
+) -> (FrameReport, Cost) {
     let loading = SharedSignal::new(true);
     let mut t = Tester::mount_unobserved(
         SpinnerScreen {
             loading: loading.clone(),
             rows,
+            heard,
         },
         TestWindow::default(),
     );
@@ -1949,8 +1964,8 @@ fn spinner_cost(rows: usize) -> (FrameReport, Cost) {
 #[test]
 fn perf_scaling_a_spinner_costs_the_same_on_any_screen_size() {
     let [small_rows, large_rows] = SPINNER_ROWS;
-    let (small, small_cost) = spinner_cost(small_rows);
-    let (large, large_cost) = spinner_cost(large_rows);
+    let (small, small_cost) = spinner_cost(small_rows, None);
+    let (large, large_cost) = spinner_cost(large_rows, None);
     let _baseline = baseline::baselines().hold_scaling(
         ("spinner_over_100_rows", &small_cost),
         ("spinner_over_1000_rows", &large_cost),
@@ -1990,6 +2005,63 @@ fn perf_scaling_a_spinner_costs_the_same_on_any_screen_size() {
         large_cost.heap(),
         HeapCounts::default(),
         "a steady spinner frame allocates nothing"
+    );
+}
+
+/// Observed rows below the spinner in [`SpinnerScreen`]: a few hundred
+/// observers, and a third of that.
+const OBSERVED_ROWS: [usize; 2] = [100, 300];
+
+/// A spinner turning over rows that each sit under a `GeometryObserver`
+/// builds, lays out, paints and patches what it does over plain rows: no row
+/// moves, so no observer reports, and the leader each one places around its
+/// row is a layer of the retained scene that the spinner's tick leaves alone.
+/// The observers reported once each, after the first frame, and never in the
+/// measured frames.
+///
+/// The pipeline still compares every live leader watch against each applied
+/// scene, so a steady frame's heap use grows with the observers: each count
+/// is held in its file, and the entry "A leader watch costs every applied
+/// scene a pass over every live watch" of `docs/gaps.md` records it. Once
+/// that comparison is free, both windows are held by `hold_scaling` with an
+/// empty heap.
+#[test]
+fn perf_observers_under_a_spinner_report_nothing_while_nothing_moves() {
+    let [small_rows, large_rows] = OBSERVED_ROWS;
+    let small_heard = std::rc::Rc::new(std::cell::Cell::new(0));
+    let large_heard = std::rc::Rc::new(std::cell::Cell::new(0));
+    let (small, small_cost) = spinner_cost(small_rows, Some(std::rc::Rc::clone(&small_heard)));
+    let (large, large_cost) = spinner_cost(large_rows, Some(std::rc::Rc::clone(&large_heard)));
+    let (plain, plain_cost) = spinner_cost(small_rows, None);
+    let baselines = baseline::baselines();
+    let _small_held = baselines.hold_measured("spinner_over_100_observed_rows", &[], &small_cost);
+    let _large_held = baselines.hold_measured("spinner_over_300_observed_rows", &[], &large_cost);
+
+    assert_eq!(
+        (small_heard.get(), large_heard.get()),
+        (small_rows, large_rows),
+        "each observer reported its first frame alone"
+    );
+    for name in [
+        "elements_rebuilt",
+        "nodes_laid_out",
+        "nodes_painted",
+        "scene_ops",
+        "scene_nodes_visited",
+        "damage_rects",
+        "damage_full",
+    ] {
+        assert_eq!(
+            (counter(&small, name), counter(&large, name)),
+            (counter(&plain, name), counter(&plain, name)),
+            "{name}: {small:#?} over {small_rows} observed rows, {large:#?} over \
+             {large_rows}, {plain:#?} over {small_rows} plain rows"
+        );
+    }
+    assert_eq!(
+        plain_cost.heap(),
+        HeapCounts::default(),
+        "premise: a steady spinner frame over plain rows allocates nothing"
     );
 }
 
