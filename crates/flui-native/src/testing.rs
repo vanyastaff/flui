@@ -41,6 +41,19 @@ pub use crate::window::headless::{
     UnknownDisplay,
 };
 
+/// The drag-and-drop transport `platform` answers
+/// [`OwnerPlatform::data_transfer`](crate::OwnerPlatform::data_transfer) with
+/// once it runs, for a test that has no run and so no `OwnerPlatform`: one
+/// that turns a host's loop by hand, or hands the transport to a UI runtime
+/// it builds itself.
+#[cfg(feature = "scripted")]
+#[must_use]
+pub fn data_transfer<H: crate::host::Host>(
+    platform: &crate::platform::HostPlatform<H>,
+) -> std::rc::Rc<dyn flui_platform::transfer::data::DragTransport> {
+    <H::Drag as crate::host::Drag<H::Loop>>::data_transfer(platform.owner())
+}
+
 // The submodules are the heavy half: the Wayland server and the native
 // recording codec come with the `testing` feature, which this crate's own
 // tests turn on through its dev-dependency.

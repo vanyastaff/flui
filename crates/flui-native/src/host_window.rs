@@ -36,12 +36,14 @@ use flui_semantics::platform::PlatformAccessibility;
 mod sealed {
     use std::marker::PhantomData;
 
-    /// Proof that a call runs on the platform's owner thread: minted only by
-    /// [`OwnerPlatform::text_store_host`](crate::OwnerPlatform::text_store_host),
-    /// which only that thread can hold, and itself neither `Send` nor
-    /// `Sync`. Public in a private module, so no other crate can name or
-    /// build one, and the method that takes it cannot be called outside
-    /// this crate.
+    /// Proof that a call runs on the platform's owner thread: minted inside
+    /// this crate where that thread is proven, by
+    /// [`OwnerPlatform`](crate::OwnerPlatform) (which only that thread can
+    /// hold) for a window's text-store host and for the host's drag
+    /// transport, data store and session-end release, and itself neither
+    /// `Send` nor `Sync`. Public in a private module, so no other crate can
+    /// name or build one, and a method that takes it cannot be called
+    /// outside this crate.
     ///
     /// It proves the owner thread, not the window's thread: a backend
     /// whose windows belong to the thread that created them (Win32) checks

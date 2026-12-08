@@ -42,7 +42,6 @@ struct Desktop {
 fn desktop(accept: Option<TransferActions>) -> Desktop {
     let platform = HeadlessPlatform::new().with_os_drag(OsDragStart::OnLeavingWindow);
     let dnd = platform.drag_and_drop();
-    let transfer = platform.data_transfer();
     let saved = Rc::new(RefCell::new(None));
     let installed = Rc::clone(&saved);
     Box::new(platform)
@@ -52,6 +51,7 @@ fn desktop(accept: Option<TransferActions>) -> Desktop {
         }))
         .expect("headless owner");
     let owner: flui_native::OwnerPlatform = saved.borrow_mut().take().expect("started owner");
+    let transfer = owner.data_transfer();
     let handler = flui_testing::window_handler::RecordingWindowHandler::new();
     let window = owner
         .open_window(WindowOptions::default(), handler.clone())

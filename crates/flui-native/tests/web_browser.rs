@@ -598,7 +598,7 @@ impl CanvasWindow {
             Rc::clone(&accept),
             Rc::clone(&on_press),
         );
-        let transfer = platform.data_transfer();
+        let transfer = flui_native::testing::data_transfer(&platform);
         handler.react_to_input(move |input| {
             let hovered = match &input {
                 PlatformInput::DragDrop(DragDropEvent::Entered { offer, .. }) => Some(offer.id()),
@@ -1165,7 +1165,7 @@ async fn an_html_drag_over_the_canvas_is_offered_and_dropped() {
     assert_eq!(*allowed, TransferActions::COPY | TransferActions::MOVE);
     assert_eq!(*action, TransferActions::COPY);
     assert_eq!(offer.id(), *id);
-    let transfer = window.platform.data_transfer();
+    let transfer = flui_native::testing::data_transfer(&window.platform);
     let TransferPayload::Text(text) = transfer
         .request(*id, text_index(offer), TransferLimits::default())
         .await
@@ -1241,11 +1241,11 @@ async fn a_declined_drag_is_refused_and_its_leave_retires_the_offer() {
         panic!("enter, move, exit: {events:?}");
     };
     assert_eq!(offer.id(), *id);
-    let request =
-        window
-            .platform
-            .data_transfer()
-            .request(*id, text_index(offer), TransferLimits::default());
+    let request = flui_native::testing::data_transfer(&window.platform).request(
+        *id,
+        text_index(offer),
+        TransferLimits::default(),
+    );
     assert!(matches!(request.await, Err(TransferError::StaleOffer(_))));
 }
 

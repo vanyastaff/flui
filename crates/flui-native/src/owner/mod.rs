@@ -275,10 +275,14 @@ impl OwnerPlatform {
         self.platform.primary_selection()
     }
 
-    /// Tell the platform the application released the session end it asked to
-    /// wait for. See [`Platform::release_session_end`].
+    /// Tell the platform the application is done holding a session end it
+    /// answered [`SessionEndAnswer::Block`](flui_platform::SessionEndAnswer::Block)
+    /// to, so the session may go on: the last
+    /// [`SessionEndBlock`](flui_platform::SessionEndBlock) was released. A
+    /// host that holds the session open (Windows' `ShutdownBlockReason`) lets
+    /// go here; one that answered synchronously has nothing to undo.
     pub fn release_session_end(&self) {
-        self.platform.release_session_end();
+        self.platform.release_session_end(OwnerThreadToken::new());
     }
 
     /// What the platform does for the application when the user's session
@@ -392,20 +396,39 @@ impl OwnerPlatform {
         self.platform.page_origin()
     }
 
-    /// Where the application `app` keeps its data, as
-    /// [`Platform::data_store`] says: `None` only
-    /// on an Android Activity that reports no internal data path; a desktop
-    /// host whose platform names no data folder answers a store that refuses
-    /// each call.
+    /// Where the application `app` keeps its data on this platform.
+    ///
+    /// Every host but Android and headless answers with a store under the
+    /// current user's data directories, its container's for a sandboxed
+    /// process ([`DataStore::of_process`](crate::storage::DataStore::of_process)):
+    /// they are found at the store's first call, on the thread the host runs
+    /// it on, never the owner thread, and a platform that names none refuses
+    /// each call (`StorageError::Inaccessible`), so such a host never answers
+    /// `None`. Android answers with its process's own folders, and `None` only
+    /// when the Activity reports no internal data path; headless keeps the
+    /// values in memory unless a test gives it a root
+    /// (`HeadlessPlatform::with_data_root`, with `scripted`).
     #[must_use]
     pub fn data_store(&self, app: &flui_platform::AppDataDir) -> Option<crate::storage::DataStore> {
-        self.platform.data_store(app)
+        self.platform.data_store(OwnerThreadToken::new(), app)
     }
 
-    /// The drag-and-drop transport (ADR-0312 §4).
+    /// The drag-and-drop transport (ADR-0312 §4): clones of the one
+    /// transport the platform holds, whose offer table every window of the
+    /// platform shares. A host without drag and drop answers
+    /// [`NullDragTransport`](flui_platform::transfer::data::NullDragTransport).
+    ///
+    /// Reached only here: the host's own method takes a token no other
+    /// crate can build, so a `dyn Platform` does not answer it.
+    ///
+    /// ```compile_fail,E0277
+    /// fn transfer(platform: &dyn flui_native::Platform) {
+    ///     let _ = platform.data_transfer(Default::default());
+    /// }
+    /// ```
     #[must_use]
     pub fn data_transfer(&self) -> Rc<dyn DragTransport> {
-        self.platform.data_transfer()
+        self.platform.data_transfer(OwnerThreadToken::new())
     }
 
     /// The live window a deferred open built ([`PendingWindow`]), resolved on

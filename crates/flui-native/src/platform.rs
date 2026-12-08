@@ -19,7 +19,7 @@ use crate::host::{
     Preferences as _, PrimarySelection as _, Storage as _, Window as _, WindowPositions,
     WindowRefOf,
 };
-use crate::host_window::HostWindow;
+use crate::host_window::{HostWindow, OwnerThreadToken};
 use crate::owner::{OpenWindowError, OwnerPlatform};
 use crate::storage::DataStore;
 
@@ -197,15 +197,42 @@ impl ExitAnswer {
 }
 
 mod sealed {
+    use std::rc::Rc;
+
+    use flui_platform::AppDataDir;
+    use flui_platform::transfer::data::DragTransport;
+
+    use crate::host_window::OwnerThreadToken;
+    use crate::storage::DataStore;
+
     /// The seal of [`Platform`](super::Platform): public in a private module,
     /// so only this crate can implement it, and implemented for
     /// [`HostPlatform`](super::HostPlatform) alone.
+    ///
+    /// It also carries what only [`OwnerPlatform`](crate::OwnerPlatform)
+    /// reaches of the host (ADR-0327 §1). A method of a supertrait is callable
+    /// on a `dyn Platform` from any crate, so each takes an
+    /// `OwnerThreadToken`, which no other crate can name or build.
     #[diagnostic::on_unimplemented(
         message = "`{Self}` cannot implement `Platform`: the trait is sealed",
         label = "not the platform of a host in `flui-native`",
         note = "`HostPlatform<H>` over a host's table is the one implementation of `Platform`; a new platform is a host table in `flui-native` (ADR-0151 §5, §10)"
     )]
-    pub trait Sealed {}
+    pub trait Sealed {
+        /// [`OwnerPlatform::data_transfer`](crate::OwnerPlatform::data_transfer).
+        /// Returns clones of ONE transport per platform instance: the
+        /// transport owns connection-like state (the offer table) behind an
+        /// `Rc`, never reconstructed per call, since two independently minted
+        /// tables would split the id space and let cross-table ids pass each
+        /// other's generation checks (ADR-0312 §2).
+        fn data_transfer(&self, owner: OwnerThreadToken) -> Rc<dyn DragTransport>;
+
+        /// [`OwnerPlatform::release_session_end`](crate::OwnerPlatform::release_session_end).
+        fn release_session_end(&self, owner: OwnerThreadToken);
+
+        /// [`OwnerPlatform::data_store`](crate::OwnerPlatform::data_store).
+        fn data_store(&self, owner: OwnerThreadToken, app: &AppDataDir) -> Option<DataStore>;
+    }
 }
 
 /// Core platform abstraction trait
@@ -387,17 +414,6 @@ pub trait Platform: sealed::Sealed + 'static {
     /// selection provider builds its handles over it (ADR-0152).
     fn primary_selection(&self) -> Option<std::rc::Rc<dyn crate::NativePrimarySelection>>;
 
-    /// The drag-and-drop transport (ADR-0312 §4). Contract: returns clones
-    /// of ONE transport per platform instance; the transport owns
-    /// connection-like state (the offer table), which lives behind an `Rc`
-    /// the platform clones out, never reconstructed per call (two
-    /// independently minted tables would split the id space and let
-    /// cross-table ids pass each other's generation checks, ADR-0312 §2).
-    /// Backends without a drag transport return
-    /// [`flui_platform::transfer::data::NullDragTransport`] (inert,
-    /// honest, not fake success).
-    fn data_transfer(&self) -> Rc<dyn DragTransport>;
-
     // ==================== App Activation ====================
 
     /// Activate the application (bring to front).
@@ -413,14 +429,6 @@ pub trait Platform: sealed::Sealed + 'static {
     /// UIKit and Android decide which application is in front; the Web has
     /// no way to.
     fn activate(&self, ignoring_other_apps: bool);
-
-    /// Tell the platform the application is done holding a session end it
-    /// answered [`SessionEndAnswer::Block`] to, so the session may go on: the
-    /// last [`SessionEndBlock`](flui_platform::SessionEndBlock) was
-    /// released. A backend that holds the session open (Windows'
-    /// `ShutdownBlockReason`) lets go here; one that answered synchronously has
-    /// nothing to undo.
-    fn release_session_end(&self);
 
     /// What this platform does for the application when the user's session
     /// ends: whether it holds the session for a [`SessionEndAnswer::Block`],
@@ -488,20 +496,6 @@ pub trait Platform: sealed::Sealed + 'static {
     /// scheme, host and port) on the web, whose own address is how a page
     /// is opened; `None` on every other platform.
     fn page_origin(&self) -> Option<String>;
-
-    /// Where the application `app` keeps its data on this platform.
-    ///
-    /// Every host but Android and headless answers with a store under the
-    /// current user's data directories, its container's for a sandboxed
-    /// process ([`crate::storage::DataStore::of_process`]): they are found at
-    /// the store's first call, on the thread the host runs it on, never the
-    /// owner thread, and a platform that names
-    /// none refuses each call (`StorageError::Inaccessible`), so such a host
-    /// never answers `None`. Android answers with its process's own folders,
-    /// and `None` only when the Activity reports no internal data path;
-    /// headless keeps the values in memory unless a test gives it a root
-    /// (`HeadlessPlatform::with_data_root`, with `scripted`).
-    fn data_store(&self, app: &flui_platform::AppDataDir) -> Option<crate::storage::DataStore>;
 }
 
 /// The platform of host `H`: every [`Platform`] method answered by the
@@ -623,7 +617,19 @@ where
     }
 }
 
-impl<H: Host> sealed::Sealed for HostPlatform<H> {}
+impl<H: Host> sealed::Sealed for HostPlatform<H> {
+    fn data_transfer(&self, _: OwnerThreadToken) -> Rc<dyn DragTransport> {
+        H::Drag::data_transfer(&self.owner)
+    }
+
+    fn release_session_end(&self, _: OwnerThreadToken) {
+        H::Lifecycle::release_session_end(&self.owner);
+    }
+
+    fn data_store(&self, _: OwnerThreadToken, app: &AppDataDir) -> Option<DataStore> {
+        H::Storage::data_store(&self.owner, app)
+    }
+}
 
 impl<H: Host> Platform for HostPlatform<H> {
     fn run(self: Box<Self>, handler: Rc<dyn AppHandler>) -> Result<(), PlatformError> {
@@ -680,16 +686,8 @@ impl<H: Host> Platform for HostPlatform<H> {
         H::PrimarySelection::primary_selection(&self.owner)
     }
 
-    fn data_transfer(&self) -> Rc<dyn DragTransport> {
-        H::Drag::data_transfer(&self.owner)
-    }
-
     fn activate(&self, ignoring_other_apps: bool) {
         H::Lifecycle::activate(&self.owner, ignoring_other_apps);
-    }
-
-    fn release_session_end(&self) {
-        H::Lifecycle::release_session_end(&self.owner);
     }
 
     fn session_end_support(&self) -> flui_platform::SessionEndSupport {
@@ -725,9 +723,5 @@ impl<H: Host> Platform for HostPlatform<H> {
 
     fn page_origin(&self) -> Option<String> {
         self.owner.page_origin()
-    }
-
-    fn data_store(&self, app: &AppDataDir) -> Option<DataStore> {
-        H::Storage::data_store(&self.owner, app)
     }
 }
