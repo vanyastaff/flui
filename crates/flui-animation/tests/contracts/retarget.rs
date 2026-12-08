@@ -85,8 +85,6 @@ fn spring(omega: f64, zeta: f64) -> SpringDescription {
         .expect("admitted reference spring")
 }
 
-/// The right derivative of `value()` at the current instant, from probes `h`
-/// and `2h` ahead: `(−3x(0) + 4x(h) − x(2h)) / 2h`.
 /// The value's components now and after `h/2`, `h` and `2h` of further frames,
 /// read from one fork that advances through the three times in order.
 struct ForwardSamples {
@@ -115,6 +113,9 @@ fn forward_samples<T: flui_animation::MotionValue + 'static>(
     }
 }
 
+/// The right derivative of `component` at the sampled instant,
+/// `(−3x(0) + 4x(h) − x(2h)) / 2h`, over the probes at `h/2` and `h` when
+/// `fine`, else at `h` and `2h`.
 fn right_derivative(samples: &ForwardSamples, component: usize, fine: bool) -> f64 {
     let h = PROBE_STEP;
     let x0 = samples.now[component];
