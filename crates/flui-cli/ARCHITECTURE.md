@@ -111,6 +111,53 @@ argument, since `adb shell` joins them for the device's shell; the package is an
 library is the one `cargo ndk -o` copied for the scene crate
 (`the_scene_plugin_is_copied_into_the_application_on_the_named_device`).
 
+### An Apple bundle's signature is planned before the compile
+
+`build/apple_signing/` signs the iOS and macOS bundles as `[signing.apple]` asks (`identity`,
+`team`, `ios_profile`, `macos_profile`, `deny_unknown_fields`). `identity.rs` holds the two values
+`codesign` and the profile checks read, `SigningIdentity` (`-`, a SHA-1 hash or a common name that
+cannot be read as a flag) and `TeamId`, refused when the file loads with the key named
+(`an_identity_is_ad_hoc_a_hash_or_a_common_name`, `a_team_id_is_ten_capitals_and_digits`,
+`the_apple_signing_table_is_checked_when_it_loads`).
+
+Invariant: every refusal the project or the host decides is made before cargo compiles.
+`Plan::resolve` (`plan.rs`) takes the table, the declarations, the host's ability to sign and the
+decoder of a profile as inputs, so `every_refusal_is_made_before_the_compile` states each case
+headless: a profile without an identity or a team, an ad hoc device build, a device certificate
+without `ios_profile`, a Mac certificate without `macos_profile` while the application declares
+associated domains, a missing or oversized profile file, a host without `codesign`, and what the
+decoded profile does not allow. `flui build` resolves the plan right after reading `flui.toml` and
+before validating the toolchain (`an_apple_signing_refusal_is_made_before_the_compile` holds that
+no `target` directory exists after each refusal). A Simulator bundle is always signed ad hoc with
+no entitlement, and a device or Mac bundle without an identity is unsigned with one remark.
+
+The pure parts run on any host. `entitlements.rs` renders the plist through the writer of the
+bundles' `Info.plist` (XML, LF, no byte-order mark, keys in byte order): the App ID under the
+profile's prefix, the team, the profile's own `get-task-allow` and `applinks:<domain>` per
+declared domain (`the_ios_entitlements_match_their_golden`,
+`the_macos_entitlements_take_the_macos_keys`). `profile.rs` reads the plist `security cms -D`
+prints and checks, in the order a person fixes them, the platform, the team, the App ID (a
+trailing `*` matches a prefix), the expiry and each claimed entitlement against the allowlist,
+naming the Associated Domains capability when that is the one missing
+(`a_profile_signs_only_the_bundle_it_allows`, `a_profile_states_its_platform_and_its_debugging`).
+`codesign.rs` builds each argument list: the nested frameworks first, `--entitlements` only on the
+bundle, `--options runtime` and `--timestamp` for a Mac certificate, never `--deep`, then
+`--verify --strict --verbose=2` (`a_device_bundle_is_signed_with_its_entitlements`,
+`a_simulator_bundle_is_signed_ad_hoc`, `a_mac_bundle_takes_the_runtime_and_a_timestamp`,
+`the_signature_is_verified_strictly`).
+
+`Plan::sign` runs once the bundle is staged and before it is published: the profile is checked
+again, copied in before any signature seals the bundle, and each command runs through the
+packager's runner (`signing_copies_the_profile_and_signs_inside_out`). The iOS packager signs in
+its scratch directory, so a failed signature publishes nothing; the macOS stager removes the
+`.app` it staged. `--dry-run` prints `Plan::describe` and returns before the compile, refused for
+any other target (`a_dry_run_lists_the_entitlements_and_every_command`,
+`a_dry_run_prints_the_signing_plan_and_builds_nothing`,
+`a_dry_run_is_refused_where_no_bundle_is_signed`). The `--json` artifact's `signing` is
+`signed`, `ad-hoc` or `unsigned` (`the_json_result_says_how_a_package_was_signed`), and
+`flui doctor --domains` compares the `apple-app-site-association` app IDs with `[signing.apple]
+team` when it is set (`an_apple_association_names_the_team_flui_toml_signs_with`).
+
 ### Manifests declare what the linked crates declare
 
 A crate states what it needs from the application's manifests in

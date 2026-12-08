@@ -293,8 +293,10 @@ each entry (`flui build -v` names them).
   the Android targets, `https://<domain>/.well-known/assetlinks.json` must answer 200 as
   `application/json` without a redirect with a `delegate_permission/common.handle_all_urls`
   statement for the package and its SHA-256 certificate fingerprints (`project.assetlinks`). A
-  file over 128 KiB, Apple's bound, is refused. The team and the fingerprints are not compared with
-  the signing identity, which the CLI does not hold; a passing check carries a note saying so.
+  file over 128 KiB, Apple's bound, is refused. When `flui.toml` names `[signing.apple] team`, the
+  Apple file must name the bundle under that team; without it the team is not compared, and the
+  fingerprints never are, since the CLI does not read the release key's certificate. A passing
+  check carries a note naming what was not compared.
   The fetch is `ureq` over rustls with the platform's verifier, the client a Linux host's HTTP
   capability runs (ADR-0280), `https` only and no redirect, behind a trait the tests answer, so
   they run without a network.
