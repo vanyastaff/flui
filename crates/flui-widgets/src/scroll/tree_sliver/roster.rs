@@ -8,6 +8,7 @@
 //!
 //! [`TreeSliver`]: super::TreeSliver
 
+use std::any::Any;
 use std::cell::OnceCell;
 #[expect(
     clippy::disallowed_types,
@@ -25,7 +26,8 @@ use flui_foundation::IdMint;
 use flui_objects::{ItemExtentDimensions, RosterEdit, RosterId, RosterRevision, TreeRowDelegate};
 
 /// How many of a roster's latest edits its log keeps. A render object that applied a revision
-/// older than the log reaches resets its offset index and asks every row again.
+/// older than the log reaches resets its offset index and asks every row again, and finds the
+/// row at the top of the viewport by its node ([`TreeRowDelegate::row_of`]).
 pub(super) const EDIT_LOG_LIMIT: usize = 64;
 
 /// The extent of each row of a [`TreeSliver`](super::TreeSliver), in logical pixels: one for
@@ -33,7 +35,8 @@ pub(super) const EDIT_LOG_LIMIT: usize = 64;
 ///
 /// A rule is compared by value for a fixed extent and by the identity of its function
 /// otherwise; a [`TreeSliver`](super::TreeSliver) given another rule starts a new roster, and
-/// every row is asked again. Keep one rule across rebuilds by cloning it.
+/// every row is asked again, with the row at the top of the viewport kept there. Keep one rule
+/// across rebuilds by cloning it.
 pub struct TreeRowExtent<N> {
     rule: ExtentRule<N>,
 }
@@ -109,8 +112,8 @@ impl<N> TreeRowExtent<N> {
     }
 }
 
-/// One visible row: its node, how deep it lies, its place among its siblings and how many they
-/// are, and whether its node has children to show.
+/// One visible row: its node, how deep it lies, its place among its siblings, and whether its
+/// node has children to show.
 #[derive(Clone, Debug)]
 pub(super) struct Row<N> {
     pub(super) node: N,
@@ -278,7 +281,7 @@ impl<N> fmt::Debug for RosterRevisionRows<N> {
     }
 }
 
-impl<N: 'static> TreeRowDelegate for RosterRevisionRows<N> {
+impl<N: Clone + Eq + Hash + fmt::Debug + 'static> TreeRowDelegate for RosterRevisionRows<N> {
     fn len(&self) -> usize {
         self.rows.len()
     }
@@ -310,6 +313,22 @@ impl<N: 'static> TreeRowDelegate for RosterRevisionRows<N> {
         }
         let next = since.edit().checked_add(1)?;
         let first = self.log.iter().position(|&(number, _)| number == next)?;
-        Some(self.log.iter().skip(first).map(|&(_, edit)| edit).collect())
+        let edits = self
+            .log
+            .iter()
+            .skip(first)
+            .map(|&(_, edit)| edit)
+            .collect::<Vec<RosterEdit>>();
+        Some(edits)
+    }
+
+    /// The row of this revision that holds the node of `row` of `earlier`, another revision
+    /// of a tree of the same node type: the row the render object keeps in place across a
+    /// roster it cannot edit into this one.
+    ///
+    /// Complexity: `O(n)` for the first row asked of a revision, which builds its node index.
+    fn row_of(&self, earlier: &dyn TreeRowDelegate, row: usize) -> Option<usize> {
+        let earlier = (earlier as &dyn Any).downcast_ref::<Self>()?;
+        self.index_of(&earlier.row(row)?.node)
     }
 }
