@@ -140,7 +140,7 @@ struct Slot {
 }
 
 struct State {
-    clock: Arc<dyn MonotonicClock>,
+    clock: Rc<dyn MonotonicClock>,
     dispatched: DispatchedInputCell,
     actuator: Actuator,
     request_frame: Box<dyn Fn()>,
@@ -629,7 +629,7 @@ impl HapticsHost {
     ) -> HapticsHostBuilder {
         HapticsHostBuilder {
             state: State {
-                clock: Arc::clone(binding.clock()),
+                clock: Rc::clone(binding.clock()),
                 dispatched: binding.dispatched_input_cell(),
                 actuator: Box::new(actuator),
                 request_frame: Box::new(|| {}),

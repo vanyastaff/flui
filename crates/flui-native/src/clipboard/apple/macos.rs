@@ -143,7 +143,7 @@ impl MacOSClipboard {
         // captured from the calling thread (a `Retained<NSPasteboard>` is not
         // `Send`, which is what keeps the routing honest). Routing itself (the
         // direct in-lane path, the `isMainThread` shortcut for main-lane
-        // instances, and the catch_unwind-shielded `exec_sync` for everything
+        // instances, and the `catch`-shielded `exec_sync` for everything
         // else) is the shared `owner_lane` machinery's job.
         crate::owner::apple::macos::exec_on_owner(self.owner, self.owner_is_main, || {
             objc2::rc::autoreleasepool(|_pool| f(&resolve(name)))

@@ -664,11 +664,11 @@ struct Notebook {
     opened: Rc<std::cell::RefCell<Opened>>,
     /// A write hold each state of the tree takes on this storage and drops
     /// with the state.
-    state_hold: Option<flui_testing::storage::MemoryStorage>,
+    state_hold: Option<flui_platform::testing::MemoryStorage>,
     /// The storage whose note the state reads as it is disposed, and where it
     /// records whether the note was stored by then.
     stored_at_dispose: Option<(
-        flui_testing::storage::MemoryStorage,
+        flui_platform::testing::MemoryStorage,
         Rc<std::cell::Cell<Option<bool>>>,
     )>,
 }
@@ -680,7 +680,7 @@ struct NotebookState(
         dead_code,
         reason = "held for its drop: the state releases it as it is disposed"
     )]
-    Option<flui_testing::storage::WriteHold>,
+    Option<flui_platform::testing::WriteHold>,
 );
 
 impl StatefulView for Notebook {
@@ -691,7 +691,7 @@ impl StatefulView for Notebook {
             self.clone(),
             self.state_hold
                 .as_ref()
-                .map(flui_testing::storage::MemoryStorage::hold_writes),
+                .map(flui_platform::testing::MemoryStorage::hold_writes),
         )
     }
 }
@@ -945,7 +945,7 @@ fn a_quit_whose_consultation_panics_still_lets_the_turn_write() {
 
     let panics = Rc::new(std::cell::Cell::new(true));
     let panicking = Rc::clone(&panics);
-    let storage = flui_testing::storage::MemoryStorage::new();
+    let storage = flui_platform::testing::MemoryStorage::new();
     let (view, opened) = notebook(false);
     let saved = Rc::clone(&opened);
     let mut t = Tester::mount_in(
@@ -1332,7 +1332,7 @@ fn a_relaunch_after_a_kill_loses_what_the_run_had_not_written() {
 /// release stores it, so each case did hold a write.
 #[test]
 fn a_relaunch_after_a_kill_loses_a_write_the_storage_held() {
-    type Hold = fn(&flui_testing::storage::MemoryStorage) -> Box<dyn FnOnce()>;
+    type Hold = fn(&flui_platform::testing::MemoryStorage) -> Box<dyn FnOnce()>;
     let holds: [(&str, Hold); 2] = [
         ("unstarted", |storage| {
             let hold = storage.hold_writes();
@@ -1474,7 +1474,7 @@ fn a_runs_value_does_not_replace_the_tests_held_write() {
 #[test]
 fn a_relaunch_after_a_kill_loses_a_write_its_own_state_held() {
     for kill in [false, true] {
-        let storage = flui_testing::storage::MemoryStorage::new();
+        let storage = flui_platform::testing::MemoryStorage::new();
         let (mut view, opened) = notebook(false);
         view.state_hold = Some(storage.clone());
         let mut t = Tester::mount_in(view, TestWindow::default().storage(storage.clone()));
@@ -1629,7 +1629,7 @@ fn a_session_end_writes_what_the_window_publishes_as_it_detaches() {
 #[test]
 fn a_page_ends_its_session_with_the_notice_alone() {
     for in_browser in [false, true] {
-        let storage = flui_testing::storage::MemoryStorage::new();
+        let storage = flui_platform::testing::MemoryStorage::new();
         let (view, opened) = notebook(false);
         let mut window = TestWindow::default().storage(storage.clone());
         if in_browser {
@@ -1682,7 +1682,7 @@ fn a_page_ends_its_session_with_the_notice_alone() {
 /// the state is disposed before the note is stored.
 #[test]
 fn a_session_end_writes_before_the_runtime_is_torn_down() {
-    let storage = flui_testing::storage::MemoryStorage::new();
+    let storage = flui_platform::testing::MemoryStorage::new();
     let stored = Rc::new(std::cell::Cell::new(None));
     let (mut view, opened) = notebook_saving(false, Some("draft"), false);
     view.stored_at_dispose = Some((storage.clone(), Rc::clone(&stored)));

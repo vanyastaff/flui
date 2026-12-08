@@ -5,7 +5,6 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::sync::Arc;
 use std::time::Duration;
 
 use flui_foundation::ManualClock;
@@ -123,7 +122,7 @@ fn recording() -> Vec<(Duration, Recorded)> {
 /// a worker result would remove it.
 fn replay(recording: &[(Duration, Recorded)], unmount_drag_at: Option<Duration>) -> Vec<String> {
     let clock = ManualClock::new();
-    let binding = GestureBinding::with_clock(Arc::new(clock.clone()));
+    let binding = GestureBinding::with_clock(Rc::new(clock.clone()));
     binding
         .set_resampling_enabled(true)
         .expect("no contact is active yet");
@@ -236,7 +235,7 @@ fn replaying_a_recording_twice_gives_identical_arena_decisions() {
 #[test]
 fn deadlines_fire_on_event_time_without_wall_clock_reads() {
     let clock = ManualClock::new();
-    let binding = GestureBinding::with_clock(Arc::new(clock.clone()));
+    let binding = GestureBinding::with_clock(Rc::new(clock.clone()));
     let fired = Rc::new(RefCell::new(None));
     let seen = Rc::clone(&fired);
     let arena = binding.arena().clone();

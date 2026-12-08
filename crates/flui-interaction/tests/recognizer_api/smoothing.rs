@@ -6,7 +6,6 @@ use flui_interaction::gesture::GestureContest;
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
-    sync::Arc,
 };
 
 use flui_foundation::ManualClock;
@@ -92,7 +91,7 @@ struct DragRig {
 
 impl DragRig {
     fn new(smoothing: Option<OneEuroTuning>) -> Self {
-        let arena = GestureArena::binding_driven(Arc::new(ManualClock::new()));
+        let arena = GestureArena::binding_driven(Rc::new(ManualClock::new()));
         let step = Rc::new(Cell::new(0));
         let log: Rc<RefCell<DragLog>> = Rc::default();
         let (start_step, start_log, update_log, end_log) = (
@@ -267,7 +266,7 @@ type FramedFocal = Vec<(usize, Offset<f64>)>;
 /// Two fingers panning together with the same vertical jitter, moved at one
 /// timestamp per frame. Returns the start step and the published focal points.
 fn scale_trace(smoothing: Option<OneEuroTuning>) -> (Option<usize>, Vec<Offset<f64>>) {
-    let arena = GestureArena::binding_driven(Arc::new(ManualClock::new()));
+    let arena = GestureArena::binding_driven(Rc::new(ManualClock::new()));
     let step = Rc::new(Cell::new(0));
     let start = Rc::new(Cell::new(None));
     // The focal point each frame last published.
@@ -360,7 +359,7 @@ type FramedFocalDelta = Vec<(usize, Offset<f64>, Offset<f64>)>;
 /// lands mid-gesture, and the frames after it publish the new centroid.
 /// Returns each frame's last `(focal point, focal delta)`.
 fn scale_rebaseline_trace(smoothing: Option<OneEuroTuning>) -> FramedFocalDelta {
-    let arena = GestureArena::binding_driven(Arc::new(ManualClock::new()));
+    let arena = GestureArena::binding_driven(Rc::new(ManualClock::new()));
     let step = Rc::new(Cell::new(0));
     let log: Rc<RefCell<FramedFocalDelta>> = Rc::default();
     let (frame, published) = (Rc::clone(&step), Rc::clone(&log));
@@ -535,7 +534,7 @@ fn contact_trace(
     trace: &[Offset<f64>],
 ) -> ContactLog {
     let clock = ManualClock::new();
-    let arena = GestureArena::binding_driven(Arc::new(clock.clone()));
+    let arena = GestureArena::binding_driven(Rc::new(clock.clone()));
     let step = Rc::new(Cell::new(0));
     let log: Rc<RefCell<ContactLog>> = Rc::default();
     let recognizer = contact_recognizer(contact, &arena, smoothing, &step, &log);

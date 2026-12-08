@@ -3,6 +3,14 @@
 //! (6 s cycle, sweep 0.1 → 0.87 → 0.1 of the circle, a linear 1080° turn plus
 //! four 90° steps of 300 ms every 1.5 s), the controller's registration over
 //! the indicator's life, and the static frame without ticks.
+//!
+//! A row mounts the indicator on the scenario tester, whose first frame anchors the repeating
+//! run at virtual time zero, and reads the arc from the frame's draw list. The rows that read
+//! the animation registry they own stay on the old host: an owner counted or withdrawn on
+//! unmount, a registry swapped mid-run or across a `TickerMode`, the session ended under a
+//! run. So do the rows that need what the tester does not give: a tree with no clock above it
+//! (the tester's runtime installs one above every root), ten hours of clock (the tester moves
+//! it in frames), the content version of a recorded scene, a render object's repaint source.
 
 use flui_animation::__runtime::VsyncDriver;
 use flui_view::LifecycleContext;
@@ -10,11 +18,16 @@ use std::f64::consts::{FRAC_PI_2, TAU};
 use std::time::Duration;
 
 use flui_animation::Vsync;
+use flui_foundation::geometry::Size;
 use flui_layer::Layer;
 use flui_painting::DrawOp;
+use flui_protocol::geometry::LogicalPoint;
+use flui_protocol::wire::Role as WireRole;
 use flui_testing::a11y::Role;
+use flui_testing::fixture::Constrain;
+use flui_testing::scenario::{HeldPointer, Tester, find};
 use flui_view::environment::VsyncScope;
-use flui_view::{SignalWriteExt, ViewExt};
+use flui_view::{IntoView, SignalWriteExt, ViewExt};
 use flui_widgets::{
     ActivityIndicator, Alternative, Center, ControlSpec, GestureAlternatives, RefreshController,
     RefreshIndicator, RefreshIntent, Row, ScrollController, ScrollView, SingleChildScrollView,
@@ -51,6 +64,40 @@ fn only_arc(laid: &LaidOut) -> (f64, f64) {
     let arcs = arcs(laid);
     assert_eq!(arcs.len(), 1, "one indicator paints one arc: {arcs:?}");
     arcs[0]
+}
+
+/// `view` laid out under loose 200 × 200 constraints at the window's top-left corner.
+fn shown(view: impl IntoView) -> Tester {
+    Tester::mount(Constrain::loose(Size::new(200.0, 200.0)).child(view))
+}
+
+/// One indicator, its run anchored by the first frame.
+fn spinning() -> Tester {
+    shown(Center::new().child(ActivityIndicator::new()))
+}
+
+/// Every arc the window presented last, as `(start, sweep)` in radians.
+fn drawn_arcs(t: &mut Tester) -> Vec<(f64, f64)> {
+    t.frame()
+        .draw_list()
+        .iter()
+        .filter_map(|command| match command.op {
+            DrawOp::Arc {
+                start_angle,
+                sweep_angle,
+                ..
+            } => Some((start_angle, sweep_angle)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn the_arc(t: &mut Tester) -> (f64, f64) {
+    let arcs = drawn_arcs(t);
+    let [arc] = arcs.as_slice() else {
+        panic!("one indicator paints one arc: {arcs:?}");
+    };
+    *arc
 }
 
 /// The arc's rotation in degrees at `t` into a cycle, from the published
@@ -93,13 +140,12 @@ fn indicator(vsync: &Vsync) -> LaidOut {
 }
 
 fn arc_at_published_times() {
-    let vsync = Vsync::new();
-    let mut laid = indicator(&vsync);
+    let mut t = spinning();
     let mut now = 0;
     for at in [0, 300, 1500, 1800, 3000, 4800, 6000] {
-        laid.pump_for(ms(at - now));
+        t.pump_for(ms(at - now));
         now = at;
-        let (start, sweep) = only_arc(&laid);
+        let (start, sweep) = the_arc(&mut t);
         // 6 s is the next cycle's first frame.
         let expected = if at == 6000 {
             0.0
@@ -118,12 +164,11 @@ fn arc_at_published_times() {
 }
 
 fn sweep_grows_then_shrinks() {
-    let vsync = Vsync::new();
-    let mut laid = indicator(&vsync);
-    let mut sweeps = vec![only_arc(&laid).1];
+    let mut t = spinning();
+    let mut sweeps = vec![the_arc(&mut t).1];
     for _ in 0..12 {
-        laid.pump_for(ms(500));
-        sweeps.push(only_arc(&laid).1);
+        t.pump_for(ms(500));
+        sweeps.push(the_arc(&mut t).1);
     }
     assert!((sweeps[0] - 0.1 * TAU).abs() < 1e-9, "starts at 10 %");
     assert!(sweeps[..=6].windows(2).all(|w| w[0] < w[1]), "{sweeps:?}");
@@ -160,13 +205,17 @@ fn registry_migration_preserves_the_painted_phase() {
 }
 
 fn zero_dt() {
-    let vsync = Vsync::new();
-    let mut laid = indicator(&vsync);
-    laid.pump_for(ms(700));
-    let before = only_arc(&laid);
-    laid.pump_for(Duration::ZERO);
-    laid.pump_for(Duration::ZERO);
-    assert_eq!(only_arc(&laid), before, "no time, no motion");
+    let mut t = spinning();
+    t.pump_for(ms(700));
+    let before = the_arc(&mut t);
+    // A root replacement runs a frame on the same clock.
+    for _ in 0..2 {
+        t.replace_root(
+            Constrain::loose(Size::new(200.0, 200.0))
+                .child(Center::new().child(ActivityIndicator::new())),
+        );
+    }
+    assert_eq!(the_arc(&mut t), before, "no time, no motion");
 }
 
 fn indicator_ticks_preserve_surrounding_paint_content() {
@@ -236,15 +285,13 @@ fn ten_hours() {
 }
 
 fn announced_as_a_loading_spinner() {
-    let vsync = Vsync::new();
-    let mut laid = indicator(&vsync);
-    laid.enable_semantics();
-    laid.tick();
-    let tree = laid.a11y_tree().expect("semantics enabled");
-    let node = tree
-        .find_by_label("Loading")
-        .expect("the indicator's label");
-    assert_eq!(node.role(), Role::ProgressIndicator);
+    let mut t = spinning();
+    let node = t.read(&find::role(WireRole::ProgressIndicator));
+    assert_eq!(
+        node.name.as_deref(),
+        Some("Loading"),
+        "the indicator's label"
+    );
 }
 
 fn reduced_motion_keeps_visible_loading_without_continuation() {
@@ -471,27 +518,19 @@ fn activity_indicator_arc_follows_keyframes() {
 
 #[test]
 fn indicator_paused_paints_static_frame() {
-    let first_frame = |laid: &LaidOut| {
-        let (start, sweep) = only_arc(laid);
+    let first_frame = |(start, sweep): (f64, f64)| {
         assert_angle(start, 0.0, "first frame");
         assert!((sweep - 0.1 * TAU).abs() < 1e-9);
     };
     // No VsyncScope: nothing ticks the controller.
     let mut laid = lay_out(Center::new().child(ActivityIndicator::new()), loose(200.0));
     laid.pump_for(ms(900));
-    first_frame(&laid);
+    first_frame(only_arc(&laid));
     // A disabled TickerMode mutes the registry the indicator joined.
-    let vsync = Vsync::new();
-    let mut laid = lay_out_animated(
-        VsyncScope::new(
-            vsync.clone(),
-            TickerMode::new(Center::new().child(ActivityIndicator::new())).enabled(false),
-        ),
-        loose(200.0),
-        vsync,
-    );
-    laid.pump_for(ms(900));
-    first_frame(&laid);
+    let mut t =
+        shown(TickerMode::new(Center::new().child(ActivityIndicator::new())).enabled(false));
+    t.pump_for(ms(900));
+    first_frame(the_arc(&mut t));
 }
 
 fn two_indicators(count: usize) -> Row {
@@ -845,48 +884,39 @@ fn refresh_style_builds_the_indicator_from_the_phase() {
         let refresh = RefreshController::new();
         let phases = Rc::new(RefCell::new(Vec::new()));
         let seen = Rc::clone(&phases);
-        let vsync = Vsync::new();
-        let mut laid = lay_out_animated(
-            VsyncScope::new(
-                vsync.clone(),
-                RefreshIndicatorStyle::new(
-                    move |phase| {
-                        seen.borrow_mut().push(phase);
-                        match phase {
-                            RefreshIndicatorPhase::Refreshing => {
-                                Some(ActivityIndicator::new().color(STYLED).boxed())
-                            }
-                            _ => None,
+        let mut t = Tester::mount(
+            Constrain::tight(Size::new(300.0, 300.0)).child(RefreshIndicatorStyle::new(
+                move |phase| {
+                    seen.borrow_mut().push(phase);
+                    match phase {
+                        RefreshIndicatorPhase::Refreshing => {
+                            Some(ActivityIndicator::new().color(STYLED).boxed())
                         }
-                    },
-                    RefreshIndicator::new(
-                        GestureAlternatives::try_new(Alternative::VisibleControl(
-                            ControlSpec::new(
-                                RefreshIntent::command("Refresh"),
-                                SizedBox::new(24.0, 24.0),
-                            ),
-                        ))
-                        .expect("one labelled command"),
-                        SingleChildScrollView::new()
-                            .controller(ScrollController::new())
-                            .child(SizedBox::new(300.0, 5000.0)),
-                    )
-                    .controller(refresh.clone())
-                    .threshold_px(threshold)
-                    .on_refresh(|_ctx| std::future::pending::<()>()),
-                ),
-            ),
-            tight(300.0, 300.0),
-            vsync,
+                        _ => None,
+                    }
+                },
+                RefreshIndicator::new(
+                    GestureAlternatives::try_new(Alternative::VisibleControl(ControlSpec::new(
+                        RefreshIntent::command("Refresh"),
+                        SizedBox::new(24.0, 24.0),
+                    )))
+                    .expect("one labelled command"),
+                    SingleChildScrollView::new()
+                        .controller(ScrollController::new())
+                        .child(SizedBox::new(300.0, 5000.0)),
+                )
+                .controller(refresh.clone())
+                .threshold_px(threshold)
+                .on_refresh(|_ctx| std::future::pending::<()>()),
+            )),
         );
-        laid.pump_for(Duration::ZERO);
         assert!(phases.borrow().is_empty(), "no phase while idle");
 
-        laid.dispatch_pointer_down(150.0, 40.0);
+        let finger = HeldPointer::touch();
+        finger.press(&mut t, LogicalPoint::new(150.0, 40.0));
         let mut pulls = Vec::new();
         for y in [80.0, 110.0] {
-            laid.dispatch_pointer_move(150.0, y);
-            laid.pump();
+            finger.move_to(&mut t, LogicalPoint::new(150.0, y));
             pulls.push(refresh.pull_distance_px());
         }
         let pulled: Vec<RefreshIndicatorPhase> = pulls
@@ -903,23 +933,30 @@ fn refresh_style_builds_the_indicator_from_the_phase() {
             "the builder sees each pull's share"
         );
 
-        laid.dispatch_pointer_move(150.0, 200.0);
-        laid.dispatch_pointer_up(150.0, 200.0);
-        laid.pump();
+        finger.move_to(&mut t, LogicalPoint::new(150.0, 200.0));
+        finger.release(&mut t);
         assert_eq!(refresh.is_refreshing(), refreshes);
-        laid.pump_for(Duration::ZERO);
+        t.pump();
         if refreshes {
             assert_eq!(
                 phases.borrow().last(),
                 Some(&RefreshIndicatorPhase::Refreshing)
             );
-            assert_eq!(arcs(&laid).len(), 1, "the style's spinner, not the default");
-            let styled = laid.draw_ops().into_iter().any(
-                |command| matches!(command.op, DrawOp::Arc { paint, .. } if paint.color == STYLED),
+            assert_eq!(
+                drawn_arcs(&mut t).len(),
+                1,
+                "the style's spinner, not the default"
+            );
+            let styled = t.frame().draw_list().iter().any(
+                |command| matches!(&command.op, DrawOp::Arc { paint, .. } if paint.color == STYLED),
             );
             assert!(styled, "the style's spinner is drawn");
         } else {
-            assert_eq!(arcs(&laid), Vec::<(f64, f64)>::new(), "nothing refreshes");
+            assert_eq!(
+                drawn_arcs(&mut t),
+                Vec::<(f64, f64)>::new(),
+                "nothing refreshes"
+            );
         }
     }
     crate::common::cases::run_cases(

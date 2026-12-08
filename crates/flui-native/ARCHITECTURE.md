@@ -624,7 +624,9 @@ trait depends on `flui-platform` instead.
   (`drag::windows::crossing`, what crosses OLE; `drag::android::clip`, what a
   clip offers, holds and answers; `drag::web::mapping`, how `DataTransfer`
   types and effects map); the file is compiled under `cfg(any(<os>, test))`
-  and its OS side under `cfg(<os>)`, so every host tests that module. A child
+  and its OS side under `cfg(<os>)`, so every host tests that module (the Windows
+  file also under the `testing` feature, whose `testing::foreign_bytes` hands
+  each parser of foreign bytes to its fuzz target). A child
   file is a module's tests, the mechanism of one OS object
   (`drag::windows::com`, OLE's COM objects), or a split past 3 000 lines. A
   position a platform does not have is `Absent`: drag on macOS and
@@ -5966,6 +5968,24 @@ desktop that takes input, ADR-0355 §4), and
 `a_delivery_sets_the_timer_for_what_is_due_and_nothing_else` the pace. Not run: a drag to
 or from another process (Explorer, a browser), a held mouse button, pen or
 touch, and a whole `flui-app` with two runtimes.
+
+### Calls into the Android SDK go through generated bindings
+
+`android_sdk/` holds `jni`'s `bind_java_type!` declarations for the SDK members the host calls,
+generated from `android.jar` by `jbindgen` and checked in (ADR-0377 §5): a misspelt class, method
+or descriptor is a name those modules do not declare, so it does not compile, and
+`compiler_guards` builds `android/os.rs` on Linux to show it
+(`tests/ui/android_sdk_member_is_misspelt.rs`; the other generated files build only in the Android
+type-check). `android_sdk/members.txt` lists the members, one
+DEX signature a line, and `tools/android-sdk-bindings.sh <platform-dir>` writes the modules from
+the SDK platform of `platform-support.toml`'s `target-sdk`; `--check` compares them with what
+that platform generates. A binding type holds the members of one class that need one API level,
+named `…Api<N>` above the floor (`VibratorApi26`, `VibratorApi33`): `jni` looks up every method of
+a binding when the binding is first used, so one binding holding a newer member would fail as a
+whole on an older device, where each type fails alone, with an error, as the hand-written
+call of its member did. `haptics::android` and `clipboard::android` call the SDK through them; the
+other Android files still write descriptors by hand
+([gaps](../../docs/gaps.md#jni-calls-are-hand-written-signature-strings)).
 
 ### Android's Java side is `FluiActivity`, its queue and `FluiView`, in the APK
 

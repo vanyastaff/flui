@@ -23,10 +23,10 @@ fn terminal_generation(tree: &mut ElementTree, id: ElementId) -> ElementId {
     id
 }
 
-struct UnmountCounter(std::sync::atomic::AtomicUsize);
+struct UnmountCounter(std::cell::Cell<usize>);
 impl flui_foundation::observe::TreeObserver for UnmountCounter {
     fn element_unmounted(&self, _: &flui_foundation::observe::ElementUnmounted) {
-        self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.0.set(self.0.get() + 1);
     }
 }
 
@@ -101,7 +101,7 @@ fn exhausted_generation_refuses_removal(mode: u8) {
 fn exhausted_subtree_refuses_before_teardown(target: usize, mode: SubtreeRemoval) {
     let mut tree = ElementTree::new();
     let mut owner = BuildOwner::new();
-    let observer = std::sync::Arc::new(UnmountCounter(std::sync::atomic::AtomicUsize::new(0)));
+    let observer = std::rc::Rc::new(UnmountCounter(std::cell::Cell::new(0)));
     owner.set_tree_observer(observer.clone());
     let view = TestView {
         name: "subtree".into(),
@@ -158,7 +158,7 @@ fn exhausted_subtree_refuses_before_teardown(target: usize, mode: SubtreeRemoval
                 .contains("exhausted its generations")
         );
         assert_eq!(
-            observer.0.load(std::sync::atomic::Ordering::Relaxed),
+            observer.0.get(),
             0,
             "no teardown observation may precede admission"
         );
@@ -176,7 +176,7 @@ fn exhausted_subtree_refuses_before_teardown(target: usize, mode: SubtreeRemoval
         SubtreeRemoval::Finalize,
     );
     assert!(!tree.contains(healthy));
-    assert_eq!(observer.0.load(std::sync::atomic::Ordering::Relaxed), 1);
+    assert_eq!(observer.0.get(), 1);
     let replacement = tree.insert(&view.boxed(), parent, 1, &mut owner.element_owner_mut());
     assert_ne!(healthy, replacement);
     assert!(!tree.contains(healthy));

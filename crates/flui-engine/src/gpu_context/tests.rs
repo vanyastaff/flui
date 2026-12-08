@@ -2109,7 +2109,7 @@ fn a_device_rebuild_drops_a_warm_up_under_way() {
 /// cache key; `None` off Vulkan, where no device has a pipeline cache.
 #[cfg(not(target_arch = "wasm32"))]
 fn cached_context_or_skip(
-    storage: &flui_testing::storage::MemoryStorage,
+    storage: &flui_platform::testing::MemoryStorage,
 ) -> Option<(GpuContext, String)> {
     let mut context = context_or_skip()?;
     let Some(key) = wgpu::util::pipeline_cache_key(&context.adapter.get_info()) else {
@@ -2146,9 +2146,9 @@ fn cached_context_or_skip(
 fn a_corrupt_stored_pipeline_cache_is_emptied_and_the_context_starts_cold() {
     use crate::pipelines::store::{PIPELINE_CACHE, encode};
 
-    let storage = flui_testing::storage::MemoryStorage::new();
+    let storage = flui_platform::testing::MemoryStorage::new();
     // A payload wgpu's own header check accepts: data a cache returned.
-    let Some((probe, key)) = cached_context_or_skip(&flui_testing::storage::MemoryStorage::new())
+    let Some((probe, key)) = cached_context_or_skip(&flui_platform::testing::MemoryStorage::new())
     else {
         return;
     };
@@ -2199,7 +2199,7 @@ fn a_corrupt_stored_pipeline_cache_is_emptied_and_the_context_starts_cold() {
 fn a_finished_warm_up_saves_the_pipeline_cache_for_this_adapter() {
     use crate::pipelines::store::{PIPELINE_CACHE, decode};
 
-    let storage = flui_testing::storage::MemoryStorage::new();
+    let storage = flui_platform::testing::MemoryStorage::new();
     let Some((context, key)) = cached_context_or_skip(&storage) else {
         return;
     };
@@ -2242,7 +2242,7 @@ fn a_finished_warm_up_saves_the_pipeline_cache_for_this_adapter() {
 #[test]
 #[cfg(not(target_arch = "wasm32"))]
 fn a_saved_pipeline_cache_seeds_the_next_context() {
-    let storage = flui_testing::storage::MemoryStorage::new();
+    let storage = flui_platform::testing::MemoryStorage::new();
     let Some((first, _)) = cached_context_or_skip(&storage) else {
         return;
     };
@@ -2279,7 +2279,7 @@ fn a_saved_pipeline_cache_seeds_the_next_context() {
 #[test]
 #[cfg(not(target_arch = "wasm32"))]
 fn a_device_rebuild_restarts_the_pipeline_cache_cold() {
-    let storage = flui_testing::storage::MemoryStorage::new();
+    let storage = flui_platform::testing::MemoryStorage::new();
     let Some((mut first, _)) = cached_context_or_skip(&storage) else {
         return;
     };

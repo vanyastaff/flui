@@ -59,7 +59,7 @@ Upstream types reach public paths today in four ways, each checked in this tree:
   `SemanticsRole` has 33 variants including `None` (`crates/flui-semantics/src/role.rs:32`),
   `SemanticsAction` 24 (`crates/flui-semantics/src/action.rs:23`), and neither is
   `#[non_exhaustive]`.
-- **GPU and native.** `pub use ::wgpu` (`crates/flui-engine/src/lib.rs:229`);
+- **GPU and native.** `pub use ::wgpu` (`crates/flui-engine/src/lib.rs:152`);
   `pub use android_activity` (`crates/flui-app/src/lib.rs:116`, re-exported again by the facade at
   `src/lib.rs:157`).
 - **Raw handles.** `PlatformWindow` already exposes only the borrowed
@@ -148,13 +148,16 @@ Interop that must name an upstream type lives in a versioned module of the Evolv
 ([ADR-0088](ADR-0088-official-packages-sdk-and-facade.md)), named for the upstream major it pins,
 and never in a Stable crate:
 
-- Now: `flui_sdk::gpu` behind a feature named for the pinned wgpu major (`wgpu-30` for the
-  workspace's `wgpu = "30.0"`, `Cargo.toml:224`). Its consumer is external GPU content. `pub use
-  ::wgpu` leaves every path reachable from a Stable crate.
-- Later, each only in the PR that adds its first consumer and additively in a minor release: an
-  accesskit role/property hook (`flui_sdk::a11y::accesskit_NNN`) and a ui-events module. The
-  accesskit hook runs last, may fill only properties the owning semantics model left empty, and
-  cannot change node identity or tree structure.
+- Each module lands only in the PR that adds its first consumer, additively in a minor release:
+  an accesskit role/property hook (`flui_sdk::a11y::accesskit_NNN`), a ui-events module, and
+  `flui_sdk::gpu`. The accesskit hook runs last, may fill only properties the owning semantics
+  model left empty, and cannot change node identity or tree structure.
+- `flui_sdk::gpu` is behind a feature named for the pinned wgpu major (`wgpu-30` for the
+  workspace's `wgpu = "30.0"`). Its consumer is a FLUI API through which an application shows
+  external GPU content, and the pull request that adds it also settles
+  `flui-sdk`'s reach, since ADR-0081 forbids its tier K to reach `wgpu` and `flui-engine`
+  ([#3584](https://github.com/vanyastaff/flui/issues/3584)). Until then `pub use ::wgpu` stays
+  in the internal `flui-engine`, which no Stable crate re-exports.
 - `android_activity` moves to an Evolving `native` module. The `flui-testing` accesskit
   re-exports move to an internal or Evolving path; Stable test helpers assert on `SemanticsRole`
   and `SemanticsAction`.
@@ -190,8 +193,8 @@ cross a thread.
   consumer.
 - **Ship the escape modules up front.** Not chosen by default: it publishes Evolving surface no
   code uses. Whether to ship them early is an open owner question
-  ([open questions](https://github.com/vanyastaff/flui/blob/083b0f75da003030e908d107825e9f4db4e54437/design/open-questions.md)); the default is on demand, with
-  `flui_sdk::gpu` the only one now.
+  ([open questions](https://github.com/vanyastaff/flui/blob/083b0f75da003030e908d107825e9f4db4e54437/design/open-questions.md)); the default is on demand, for
+  `flui_sdk::gpu` too.
 - **Pin the outbound mapping with an exhaustive match.** Rejected: `#[non_exhaustive]` forces a
   `_` arm in any other crate, and the pin evaporates.
 
@@ -211,8 +214,8 @@ cross a thread.
   semver checks together.
 - Migration order: the `#[non_exhaustive]` + `ALL` test and the exhaustive inbound matches first;
   the generated input types when `flui-platform` is extracted
-  ([ADR-0082](ADR-0082-platform-api-contract-crate.md)); moving `pub use ::wgpu` and
-  `android_activity` with the `flui-sdk` work; `api-closure` in `checks` before H3.
+  ([ADR-0082](ADR-0082-platform-api-contract-crate.md)); moving
+  `android_activity` with the `flui-sdk` work, and `pub use ::wgpu` with its consumer (§5); `api-closure` in `checks` before H3.
 
 ## Verification
 

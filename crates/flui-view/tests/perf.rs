@@ -13,7 +13,7 @@
 //! a tree of 500 rows and on one of 5 000, and holds both windows with
 //! `Baselines::hold_scaling`: the window's work counters equal on both
 //! trees and held in both files, equal heap counts, and instructions within
-//! 5% when CI's `perf-gates` job counts them (ADR-0396 §3). A build whose
+//! 5% when `perf.yml`'s `perf-gates` job counts them (ADR-0396 §3). A build whose
 //! cost grows with elements it does not touch fails there, though its counts
 //! of elements rebuilt stay put. The mount scenario holds the cost of replacing a leaf with a
 //! tree of 1 000 rows.
@@ -38,6 +38,7 @@ use std::time::{Duration, Instant};
 
 use flui_foundation::testing::CountingWaker;
 use flui_objects::{RenderFlex, RenderSizedBox};
+use flui_platform::testing::MemoryStorage;
 use flui_platform::{Storage, StorageName, WriteMode};
 use flui_rendering::RenderUpdateImpact;
 use flui_rendering::protocol::BoxProtocol;
@@ -45,7 +46,6 @@ use flui_testing::FrameReport;
 use flui_testing::heap::{CountingAllocator, HeapCounts};
 use flui_testing::perf::{Baselines, Cost, Held};
 use flui_testing::scenario::{Headless, TestWindow, Tester, Unobserved};
-use flui_testing::storage::MemoryStorage;
 use flui_testing::widgets::SharedSignal;
 use flui_view::__runtime::{FlushHost, OwnerNotify};
 use flui_view::element::ElementKind;

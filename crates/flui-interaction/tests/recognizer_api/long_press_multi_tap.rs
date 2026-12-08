@@ -4,7 +4,6 @@ use std::{
     cell::{Cell, RefCell},
     panic::{AssertUnwindSafe, catch_unwind},
     rc::{Rc, Weak},
-    sync::Arc,
     time::Duration,
 };
 
@@ -81,7 +80,7 @@ fn press_move(raw: u64, readings: &[(u64, f64)], predictions: &[(u64, f64)]) -> 
 fn long_press_payloads_preserve_spaces_history_and_terminal_time() {
     for release_time in [530_000_000, 600_000_000] {
         let clock = ManualClock::new();
-        let arena = GestureArena::with_clock(Arc::new(clock.clone()));
+        let arena = GestureArena::with_clock(Rc::new(clock.clone()));
         let updates = Rc::new(RefCell::new(Vec::new()));
         let ends = Rc::new(RefCell::new(Vec::new()));
         let update_log = Rc::clone(&updates);
@@ -149,7 +148,7 @@ fn long_press_payloads_preserve_spaces_history_and_terminal_time() {
 
 fn long_press_overflow_and_callback_failure_allow_fresh_terminal_delivery() {
     let clock = ManualClock::new();
-    let arena = GestureArena::with_clock(Arc::new(clock.clone()));
+    let arena = GestureArena::with_clock(Rc::new(clock.clone()));
     let updates = Rc::new(Cell::new(0));
     let cancellations = Rc::new(Cell::new(0));
     let ends = Rc::new(Cell::new(0));
@@ -233,7 +232,7 @@ fn long_press_clock_failure_preserves_first_failure_and_replacement() {
         }
     }
     for replace in [false, true] {
-        let clock = Arc::new(Clock {
+        let clock = Rc::new(Clock {
             now: web_time::Instant::now(),
             armed: AtomicBool::new(false),
             replace,
@@ -415,7 +414,7 @@ fn next_multi_tap_after_a_callback_panic() {
 
 fn incomplete_multi_tap_times_out_on_the_owner_frame() {
     let clock = ManualClock::new();
-    let arena = GestureArena::with_clock(Arc::new(clock.clone()));
+    let arena = GestureArena::with_clock(Rc::new(clock.clone()));
     let cancellations = Rc::new(Cell::new(0));
     let callback_cancellations = Rc::clone(&cancellations);
     let recognizer = MultiTapGestureRecognizer::builder(
@@ -481,7 +480,7 @@ fn a_press_released_past_its_timeout_before_the_poll_is_a_long_press() {
     let rows: [(u64, &[&str]); 2] = [(600, &["long press", "up"]), (400, &[])];
     for (held, heard) in rows {
         let clock = ManualClock::new();
-        let arena = GestureArena::binding_driven(Arc::new(clock.clone()));
+        let arena = GestureArena::binding_driven(Rc::new(clock.clone()));
         let log = Rc::new(RefCell::new(Vec::new()));
         let (pressed, released) = (Rc::clone(&log), Rc::clone(&log));
         let recognizer = LongPressGestureRecognizer::builder(arena.clone())
@@ -507,7 +506,7 @@ fn a_press_released_past_its_timeout_before_the_poll_is_a_long_press() {
 /// contest that recognizes.
 fn an_early_release_in_a_standalone_arena_ends_its_contest() {
     let clock = ManualClock::new();
-    let arena = GestureArena::with_clock(Arc::new(clock.clone()));
+    let arena = GestureArena::with_clock(Rc::new(clock.clone()));
     let pressed = Rc::new(Cell::new(0));
     let p = Rc::clone(&pressed);
     let recognizer = LongPressGestureRecognizer::builder(arena.clone())
@@ -567,7 +566,7 @@ fn a_failing_withdrawal_still_ends_the_standalone_contest() {
         fn reject_gesture(&self, _: GestureContest) {}
     }
     let clock = ManualClock::new();
-    let arena = GestureArena::with_clock(Arc::new(clock.clone()));
+    let arena = GestureArena::with_clock(Rc::new(clock.clone()));
     let pressed = Rc::new(Cell::new(0));
     let p = Rc::clone(&pressed);
     let recognizer = LongPressGestureRecognizer::builder(arena.clone())
@@ -620,7 +619,7 @@ fn multi_tap_needs_its_contacts_down_together() {
     ];
     for (script, expected) in rows {
         let clock = ManualClock::new();
-        let arena = GestureArena::binding_driven(Arc::new(clock.clone()));
+        let arena = GestureArena::binding_driven(Rc::new(clock.clone()));
         let (taps, cancels) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
         let (t, c) = (Rc::clone(&taps), Rc::clone(&cancels));
         let recognizer = MultiTapGestureRecognizer::builder(

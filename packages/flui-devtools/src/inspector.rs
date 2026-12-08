@@ -6,6 +6,7 @@
 //! for its observer, and it tallies mounts, moves, rebuilds (with per-cause
 //! counts), and unmounts as the tree mutates. No locks in the public surface.
 
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use flui_sdk::foundation::RebuildReason;
@@ -15,18 +16,22 @@ use flui_sdk::foundation::observe::{
 
 /// Counting/logging [`TreeObserver`].
 ///
-/// The runtime's owner thread counts, and the application reads a
-/// [`snapshot`](Self::snapshot) from any thread that holds the counters: the
-/// development hook's factory is `Send + Sync`, so counters it captures to
-/// hand out are shared across threads, and the seam holds its observer in an
-/// `Arc`. Interior state is therefore private atomics; nothing here exposes a
-/// lock.
+/// A handle to one set of counters: a clone shares them. The runtime's owner
+/// thread counts through the clone it installs, and the application reads a
+/// [`snapshot`](Self::snapshot) from any thread through another clone. The
+/// development hook's factory is `Send + Sync` and hands each runtime
+/// `Rc::new(counters.clone())`, since the seam holds its observer in an `Rc`
+/// (ADR-0323 §1) and the counters are the part that crosses. Interior state is
+/// therefore private atomics; nothing here exposes a lock.
 /// Counter updates use `Relaxed` (bare tallies; the observation contract
 /// serializes emissions per UI runtime), while the end-of-stream flag is
 /// Release/Acquire so a snapshot that observes the stream end also
 /// observes every count that preceded it.
+#[derive(Debug, Clone, Default)]
+pub struct InspectorCounters(Arc<Counts>);
+
 #[derive(Debug, Default)]
-pub struct InspectorCounters {
+struct Counts {
     mounts: AtomicU64,
     unmounts: AtomicU64,
     rebuilds: AtomicU64,
@@ -36,9 +41,7 @@ pub struct InspectorCounters {
 }
 
 impl InspectorCounters {
-    /// Plain constructor — callers wrap in `Arc` themselves
-    /// (`Arc::new(InspectorCounters::new())`), consistent with the
-    /// `Default` derive rather than competing with it.
+    /// Fresh counters at zero, the same as `Default`.
     #[must_use]
     pub fn new() -> Self {
         Self::default()
@@ -57,16 +60,16 @@ impl InspectorCounters {
         // also observes every count the emitting thread made before the
         // stream ended. Counters themselves stay Relaxed — mid-stream
         // snapshots promise per-counter monotonicity only.
-        let detached = self.detached.load(Ordering::Acquire);
+        let detached = self.0.detached.load(Ordering::Acquire);
         let mut per_reason = [0u64; RebuildReason::COUNT];
-        for (slot, counter) in per_reason.iter_mut().zip(&self.per_reason) {
+        for (slot, counter) in per_reason.iter_mut().zip(&self.0.per_reason) {
             *slot = counter.load(Ordering::Relaxed);
         }
         InspectorSnapshot {
-            mounts: self.mounts.load(Ordering::Relaxed),
-            unmounts: self.unmounts.load(Ordering::Relaxed),
-            rebuilds: self.rebuilds.load(Ordering::Relaxed),
-            moves: self.moves.load(Ordering::Relaxed),
+            mounts: self.0.mounts.load(Ordering::Relaxed),
+            unmounts: self.0.unmounts.load(Ordering::Relaxed),
+            rebuilds: self.0.rebuilds.load(Ordering::Relaxed),
+            moves: self.0.moves.load(Ordering::Relaxed),
             per_reason,
             detached,
         }
@@ -75,19 +78,19 @@ impl InspectorCounters {
 
 impl TreeObserver for InspectorCounters {
     fn element_mounted(&self, event: &ElementMounted) {
-        self.mounts.fetch_add(1, Ordering::Relaxed);
+        self.0.mounts.fetch_add(1, Ordering::Relaxed);
         tracing::debug!(element = ?event.element, parent = ?event.parent, slot = event.slot, "inspector: mounted");
     }
 
     fn element_moved(&self, event: &ElementMoved) {
-        self.moves.fetch_add(1, Ordering::Relaxed);
+        self.0.moves.fetch_add(1, Ordering::Relaxed);
         tracing::debug!(element = ?event.element, parent = ?event.parent, slot = event.slot, "inspector: moved");
     }
 
     fn element_rebuilt(&self, event: &ElementRebuilt) {
-        self.rebuilds.fetch_add(1, Ordering::Relaxed);
+        self.0.rebuilds.fetch_add(1, Ordering::Relaxed);
         for reason in event.reasons.iter() {
-            if let Some(counter) = self.per_reason.get(reason as u8 as usize) {
+            if let Some(counter) = self.0.per_reason.get(reason as u8 as usize) {
                 counter.fetch_add(1, Ordering::Relaxed);
             }
         }
@@ -95,14 +98,14 @@ impl TreeObserver for InspectorCounters {
     }
 
     fn element_unmounted(&self, event: &ElementUnmounted) {
-        self.unmounts.fetch_add(1, Ordering::Relaxed);
+        self.0.unmounts.fetch_add(1, Ordering::Relaxed);
         tracing::debug!(element = ?event.element, "inspector: unmounted");
     }
 
     fn detached(&self) {
         // Release pairs with the Acquire in `snapshot()`: a reader that
         // sees the final flag sees every count that preceded it.
-        self.detached.store(true, Ordering::Release);
+        self.0.detached.store(true, Ordering::Release);
         tracing::debug!("inspector: stream detached");
     }
 }

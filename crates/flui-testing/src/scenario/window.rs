@@ -6,7 +6,7 @@ use flui_platform::{InvalidInsets, TargetPlatform, WindowInsets};
 use flui_runtime::owner_turn::CloseRequestHandler;
 
 use crate::host::{AppRegistrations, HeadlessWindow};
-use crate::storage::MemoryStorage;
+use flui_platform::testing::MemoryStorage;
 
 /// Two device pixels per logical pixel, checked when it is compiled.
 const TWO: DevicePixelRatio = match DevicePixelRatio::try_new(2.0) {
