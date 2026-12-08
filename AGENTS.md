@@ -277,7 +277,7 @@ and the readers of "Before a merge" look for a change that breaks one:
   cell the view shares (`Rc<RefCell<_>>`, `Rc<Cell<_>>`), shows stale content. Such a view is
   marked `#[view(always_rebuild)]` or reads the value through a signal (ADR-0412).
 - No process-global state: a `static` or `thread_local!` outside tests is immutable data, a
-  private ID counter, or granted by ADR-0097; one an ADR is to remove is debt with its bullet in
+  private ID counter, or granted by ADR-0097 (or ADR-0419 §3, for `OWNER_VALUES`); one an ADR is to remove is debt with its bullet in
   `docs/gaps.md`.
 - A UI runtime path (the drain, a frame, an owner turn, input, settlement, a close, the
   runtime's drop) reaches the development agent only through `ui_runtime::agent_side::AgentSide`,

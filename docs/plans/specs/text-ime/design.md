@@ -97,7 +97,7 @@ ADR-0081. Ломающее изменение `TextInputOwner::new` → фраг
 `TextServices` — `ITfThreadMgr`, `TfClientId`, пустой `ITfDocumentMgr`,
 `RefCell<Option<Document>>`, `entry_depth: Cell<u32>`, очередь операций хоста,
 `poisonings: Cell<u8>`. `Document` — `ITfDocumentMgr`, `ITfContext`, cookie, COM-объект
-`TsfStore` (`#[implement(ITextStoreACP, ITfContextOwnerCompositionSink)]`) с `Rc<DocumentState>`
+`TsfStore` (`#[implement(ITextStoreACP, ITfContextOwnerCompositionSink)]`) с `ComState<DocumentState>` (ADR-0419)
 (store `Rc<dyn TextStore>`, sink и маска, слот сессии, `closed`, `notifying`). Хост —
 `Rc<Win32TextStoreHost>` со `Weak<TextServices>`.
 
