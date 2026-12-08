@@ -2339,7 +2339,6 @@ dependencies = [
  "objc2-metal 0.3.2",
  "objc2-quartz-core 0.3.2",
  "objc2-ui-kit 0.3.2",
- "parking_lot",
  "proptest",
  "raw-window-handle",
  "roxmltree 0.21.2",
