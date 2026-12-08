@@ -369,11 +369,18 @@ impl FaultyFixture {
 
 impl TextStoreFixture for FaultyFixture {
     fn application_editor(&self) -> Rc<dyn Fn(&str)> {
-        let inner = Rc::clone(&self.store.inner);
+        let store = Rc::clone(&self.store);
         Rc::new(move |text| {
+            let inner = &store.inner;
             let whole = Utf16Range::try_new(Utf16Offset::ZERO, utf16::utf16_len(&inner.text()))
                 .expect("zero precedes every document length");
-            inner.app_replace(whole, text);
+            if store.fault == Fault::NeverPublishesAppEdits {
+                inner.set_observer(None);
+                inner.app_replace(whole, text);
+                inner.set_observer(store.observer.borrow().clone());
+            } else {
+                inner.app_replace(whole, text);
+            }
         })
     }
     fn store(&mut self) -> Rc<dyn TextStore> {

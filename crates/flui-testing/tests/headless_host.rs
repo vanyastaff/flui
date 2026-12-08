@@ -1442,13 +1442,14 @@ impl flui_interaction::gesture::GestureArenaMember for VerdictMember {
 }
 
 /// One dispatch whose handler (`on_pointer_down`) and whose deferred arena
-/// verdict panic as the row says: the first panic of the two is the one the
-/// dispatch raises, and a verdict's panic alone is raised too.
+/// verdict panic as the row says: the host's `contain` and `resume` raise
+/// what the runtime raised, a verdict's panic alone included.
 ///
 /// The UI runtime drains deferred verdicts itself, after a handler panic
-/// included, so these rows do not tell the host's own flush from none.
+/// included, and decides row (true, true) by its own fold; the host's flush
+/// finds nothing here and is pinned by the contact-move tests below.
 #[test]
-fn a_dispatch_raises_the_first_of_its_handler_and_verdict_panics() {
+fn a_dispatch_resumes_the_runtimes_raise_of_its_handler_and_verdict_panics() {
     use flui_foundation::geometry::Offset;
     use flui_interaction::{events::PointerKind, ids::PointerId, testing::input::pointer_down};
     use flui_platform::PlatformInput;
@@ -1495,4 +1496,96 @@ fn a_dispatch_raises_the_first_of_its_handler_and_verdict_panics() {
             "the flush delivers the verdict, handler {handler_panics}, flush {flush_panics}"
         );
     }
+}
+
+/// One contact `Move` dispatch under the given resampling policy, on a window
+/// whose `on_pointer_move` handler panics when `handler_panics`, and whose
+/// deferred arena verdict panics when `verdict_panics`.
+///
+/// Returns the raised panic text, the number of move deliveries and of accepted verdicts.
+fn dispatch_contact_move(
+    policy: flui_runtime::presentation::PointerResampling,
+    handler_panics: bool,
+    verdict_panics: bool,
+) -> (Option<String>, usize, usize) {
+    use flui_foundation::geometry::Offset;
+    use flui_interaction::{
+        events::PointerKind,
+        ids::PointerId,
+        testing::input::{pointer_down, pointer_move},
+    };
+    use flui_platform::PlatformInput;
+
+    let mut host = HeadlessHost::new(HeadlessWindow::new(40, 40));
+    let moves = Rc::new(Cell::new(0));
+    let counted = Rc::clone(&moves);
+    host.attach(
+        &flui_widgets::Listener::new()
+            .behavior(flui_interaction::pointer::HitTestBehavior::Opaque)
+            .on_pointer_move(move |_, _| {
+                counted.set(counted.get() + 1);
+                assert!(!handler_panics, "move handler");
+            })
+            .child(flui_widgets::SizedBox::new(40.0, 40.0)),
+    )
+    .expect("a fresh host has no root yet");
+    let _ = host.pump_next_frame();
+    host.set_pointer_resampling(host.primary_window(), policy)
+        .expect("no contact holds the policy");
+    let at = Offset::new(4.0, 6.0);
+    host.dispatch(PlatformInput::Pointer(
+        pointer_down(at, PointerKind::Touch).expect("finite down"),
+    ));
+    let accepted = Rc::new(Cell::new(0));
+    let member = Rc::new(VerdictMember {
+        accepted: Rc::clone(&accepted),
+        panics: verdict_panics,
+    });
+    let pointer = PointerId::new(std::num::NonZeroU64::new(901).expect("nonzero"));
+    let _entry = host.arena().add(pointer, &member);
+    host.arena().close(pointer);
+
+    let moved = pointer_move(at, PointerKind::Touch).expect("finite move");
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        host.dispatch(PlatformInput::Pointer(moved));
+    }));
+    let text = result.err().map(|payload| panic_text(&*payload));
+    (text, moves.get(), accepted.get())
+}
+
+/// The host's own flush after a dispatch: the runtime coalesces a contact move
+/// and only the host's `flush_pending_moves` delivers it, so the panic of the
+/// delivered handler is raised by the dispatch that queued it.
+#[test]
+fn a_dispatch_flushes_its_queued_move_and_raises_the_handler_panic() {
+    use flui_runtime::presentation::PointerResampling::Disabled;
+
+    assert_eq!(dispatch_contact_move(Disabled, false, false), (None, 1, 1));
+    assert_eq!(
+        dispatch_contact_move(Disabled, false, true),
+        (Some("flush verdict".into()), 1, 1)
+    );
+    assert_eq!(
+        dispatch_contact_move(Disabled, true, true),
+        (Some("flush verdict".into()), 1, 1),
+        "the runtime raises the verdict before the host flushes the move; the host keeps that first panic and drops the handler's"
+    );
+    assert_eq!(
+        dispatch_contact_move(Disabled, true, false),
+        (Some("move handler".into()), 1, 1),
+        "the move handler's panic is raised by the dispatch and the verdict is still delivered"
+    );
+}
+
+/// Under frame-aligned resampling the dispatch leaves the move queued: the
+/// handler and the arena verdict wait for the frame.
+#[test]
+fn a_resampled_dispatch_leaves_its_move_queued() {
+    use flui_runtime::presentation::PointerResampling::FrameAligned;
+
+    assert_eq!(
+        dispatch_contact_move(FrameAligned, true, false),
+        (None, 0, 1),
+        "the handler is not reached, the verdict still drains"
+    );
 }
