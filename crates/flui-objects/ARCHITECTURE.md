@@ -1010,9 +1010,11 @@ else of the tree.
   since (an edit, a reveal's tick, an answer). The rule is
   [ADR-0417](../../docs/adr/ADR-0417-a-structural-edit-is-corrected-by-the-measured-move-of-the-shown-row.md),
   which supersedes ADR-0051 decision 1's sum of the corrections `splice`
-  returns: a splice's correction is in the index's coordinates and is wrong by
-  what the blocks above hide while a reveal runs, so the object discards it and
-  the walk's own index-space correction alike. Over a whole reveal the two agree.
+  returns and, for a sliver whose rows its offset index does not place, its
+  in-pass accumulator: both are in the index's coordinates and wrong by what the
+  blocks above hide while a reveal runs, so the object discards a splice's
+  correction and the walk's own index-space correction alike. Over a whole
+  reveal the two agree.
 - **Rows are set in by depth.** `TreeIndentation` (`try_new` refuses a width that
   is not finite or is negative; `STANDARD` is 10, `NONE` is 0) gives each row
   `depth * per_level` of the cross axis, never more than the cross extent. When

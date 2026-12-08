@@ -2,7 +2,7 @@
 
 - **Status:** Accepted (2026-12-08)
 - **Date:** 2026-12-08
-- **Supersedes:** [ADR-0051](ADR-0051-anchor-stationary-scroll-correction.md) (decision 1, the structural-edit clause)
+- **Supersedes:** [ADR-0051](ADR-0051-anchor-stationary-scroll-correction.md) (decision 1: the structural-edit clause, and the accumulator for a sliver whose rows its offset index does not place)
 - **Related:** [ADR-0003](ADR-0003-virtualization-core-and-reentrant-build.md) (the offset index
   and `Virtualizer::splice`), [ADR-0017](ADR-0017-build-during-layout-callback-seam.md) (the
   in-frame fixpoint that re-runs the layout a correction asks for),
@@ -139,11 +139,13 @@ Today `RenderTreeSliver` is the only sliver that splices. A second one takes the
 measurement, and the owner then moves down to the shared sliver code beside
 `virtualized_band.rs`.
 
-The tree measures its walk's own moves the same way and discards the walk's accumulated
-correction, which is in the index's coordinates for the reason above. ADR-0051's in-pass
-accumulator remains the rule of the slivers whose rows lie at their index's offsets
-(`RenderSliverList`, `RenderSliverVariedExtentList`), where its sum is the measured move.
-ADR-0051's other parts stand: the anchor stays pixel-stationary in either scroll direction
+A sliver whose rows its offset index does not place (the tree, whose reveals move them) also
+takes its pass's own correction this way: it measures what the walk's answers moved the shown
+row and discards the walk's accumulated correction, which is in the index's coordinates for the
+reason above. This record therefore also supersedes ADR-0051 decision 1's in-pass accumulator
+for such a sliver. The accumulator remains the rule of the slivers whose rows lie at their
+index's offsets (`RenderSliverList`, `RenderSliverVariedExtentList`), where its sum is the
+measured move. ADR-0051's other parts stand: the anchor stays pixel-stationary in either scroll direction
 (decision 2) and its oracle case stays replaced (decision 3).
 
 ### Consequences
@@ -253,7 +255,8 @@ correction its base class returns is for leading children that are no longer pre
 
 ## More information
 
-- ADR-0051 decision 1 is superseded for the structural-edit clause only; its record keeps its
+- ADR-0051 decision 1 is superseded for its structural-edit clause, and for its accumulator
+  only where a sliver's rows do not lie at its offset index's offsets; its record keeps its
   text (`docs/adr/README.md`, "Rules").
 - The code: `crates/flui-objects/src/sliver/sliver_tree/anchor.rs` (the owner) and `mod.rs`
   (`splice`, `reset`, `lay_out`); the rule as the crate states it is in

@@ -520,8 +520,9 @@ gets wrong.
      does nothing else and before its walk queries, is `TreeAnchor`'s: the move of the shown
      row measured on the rows as laid out since the layout that recorded it
      ([ADR-0417](../../../adr/ADR-0417-a-structural-edit-is-corrected-by-the-measured-move-of-the-shown-row.md),
-     which supersedes ADR-0051 decision 1's sum of the splices' corrections, since those are
-     in the index's coordinates and wrong by what the blocks above hide while a reveal runs).
+     which supersedes ADR-0051 decision 1's sum of the splices' corrections and, for a sliver
+     whose rows its offset index does not place, its in-pass accumulator, since both are in
+     the index's coordinates and wrong by what the blocks above hide while a reveal runs).
      The viewport lays out
      again at the corrected offset, so the row at the top of the window stays where it is.
      `None` is a reset: `set_count(len)` and

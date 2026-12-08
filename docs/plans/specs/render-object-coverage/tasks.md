@@ -502,7 +502,8 @@ The cheapest tasks are RC2, RC6, RC7 and RC33, then RC4 and RC34; RC5 and RC37 a
   walk queries (design-parity.md, W9, writer 1), is the first consumer of `splice`; it returns
   the move of the shown row measured on the rows as laid out, not the sum of the splices'
   corrections, the rule of [ADR-0417](../../../adr/ADR-0417-a-structural-edit-is-corrected-by-the-measured-move-of-the-shown-row.md),
-  which supersedes ADR-0051 decision 1's structural-edit clause; the decision's bullet in
+  which supersedes ADR-0051 decision 1: its structural-edit clause, and its accumulator for a
+  sliver whose rows its offset index does not place; the decision's bullet in
   `docs/gaps.md` becomes ADR-0417's, the two `flui-rendering` records it leaves stale.
 - **Owns:** `crates/flui-objects/src/sliver/sliver_tree/` (new), that bullet of `docs/gaps.md`,
   ADR-0417 and the `Superseded-by:` line of ADR-0051,
@@ -3147,7 +3148,8 @@ reveals in one model".
 No frozen crate changed. Recorded in `docs/gaps.md`: ADR-0051 decision 1's bullet becomes
 ADR-0417's, since the tree returns the correction measured on the rows as laid out, the rule
 [ADR-0417](../../../adr/ADR-0417-a-structural-edit-is-corrected-by-the-measured-move-of-the-shown-row.md)
-states in place of the decision's structural-edit clause, and `crates/flui-rendering/ARCHITECTURE.md`
+states in place of the decision's structural-edit clause and, for a sliver whose rows its
+offset index does not place, its accumulator, and `crates/flui-rendering/ARCHITECTURE.md`
 and the `Virtualizer::splice` doc still teach the superseded clause; the refusal of an authored extent names no index in its error, for
 the tree as for the varied-extent list
 ([gaps](../../../gaps.md#a-lazy-slivers-refusal-of-an-authored-extent-does-not-name-the-index-in-its-error)); a tree sliver
@@ -3167,7 +3169,8 @@ the answers of a walk that failed part-way), and a walk that fails records what 
 moved before it returns the failure; the splice's own correction and the walk's index-space correction are
 discarded, since both are in the index's coordinates and wrong by what the blocks above hide
 while a reveal runs: ADR-0417 states the rule and supersedes ADR-0051 decision 1's
-structural-edit clause, and design-parity.md (W9, writer 1) and `docs/gaps.md` link it. The first step's question is settled: the lazy element re-slots a keyed row whose
+structural-edit clause, and its accumulator for a sliver whose rows its offset index does not
+place, and design-parity.md (W9, writer 1) and `docs/gaps.md` link it. The first step's question is settled: the lazy element re-slots a keyed row whose
 index moved, so a row keeps its state when rows are inserted above it
 (`a_row_keeps_its_state_when_rows_are_inserted_above_it`). A reveal's tick marks layout only;
 `set_reveals` marks layout and semantics. Past `MAX_TREE_REVEALS` (32) the render object shows
