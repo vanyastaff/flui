@@ -117,7 +117,7 @@ use std::task::{Context, Poll, Wake, Waker};
 
 use flui_foundation::IdMint;
 use flui_foundation::panic::FirstPanic;
-use parking_lot::Mutex;
+use flui_foundation::sync::CrossThreadMutex;
 
 /// A future the driver polls on the owner thread.
 ///
@@ -188,8 +188,8 @@ struct Task {
 struct WakeShared {
     /// Ids whose waker fired since the last drain, in wake-arrival order.
     /// Sorted and deduplicated once per pump, outside the lock.
-    ready: Mutex<Vec<AsyncTaskId>>,
-    request_frame: Mutex<Option<RequestFrame>>,
+    ready: CrossThreadMutex<Vec<AsyncTaskId>>,
+    request_frame: CrossThreadMutex<Option<RequestFrame>>,
     wake_delivery: crate::wake_delivery::WakeDelivery,
 }
 
@@ -267,8 +267,8 @@ impl TaskStore {
             execution_failure: RefCell::new(None),
             deadlines: Rc::default(),
             shared: Arc::new(WakeShared {
-                ready: Mutex::new(Vec::new()),
-                request_frame: Mutex::new(None),
+                ready: CrossThreadMutex::new(Vec::new()),
+                request_frame: CrossThreadMutex::new(None),
                 wake_delivery: crate::wake_delivery::WakeDelivery::default(),
             }),
         }
@@ -1040,6 +1040,8 @@ mod tests {
     use crate::{OwnerFrame, UpdateScheduler};
     use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::sync::atomic::AtomicUsize;
+    // Owner-only: the future is polled and read on the test thread.
+    use parking_lot::Mutex;
 
     /// A future that reports `Pending` until `ready` flips, recording polls.
     struct Controlled {

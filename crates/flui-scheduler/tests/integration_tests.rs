@@ -49,7 +49,7 @@ fn a_post_frame_callback_runs_once_after_the_pipeline() {
 /// scheduler starts with.
 #[test]
 fn frame_span_carries_the_display_period() {
-    use parking_lot::Mutex;
+    use flui_foundation::sync::CrossThreadMutex;
     use std::time::Duration;
 
     use tracing::field::{Field, Visit};
@@ -66,7 +66,7 @@ fn frame_span_carries_the_display_period() {
         fn record_debug(&mut self, _: &Field, _: &dyn std::fmt::Debug) {}
     }
     /// Collects every `period_us` value recorded on any span.
-    struct Periods(Arc<Mutex<Vec<u64>>>);
+    struct Periods(Arc<CrossThreadMutex<Vec<u64>>>);
     impl tracing::Subscriber for Periods {
         fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
             true
@@ -87,7 +87,7 @@ fn frame_span_carries_the_display_period() {
         fn exit(&self, _: &Id) {}
     }
 
-    let seen = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::new(CrossThreadMutex::new(Vec::new()));
     flui_testing::log_capture::disarm_interest_cache();
     tracing::subscriber::with_default(Periods(Arc::clone(&seen)), || {
         let scheduler = UpdateScheduler::new();

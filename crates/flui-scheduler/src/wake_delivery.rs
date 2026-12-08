@@ -1,7 +1,7 @@
 //! Durable delivery of coalesced frame demand without holding a lock over a hook.
 
-use parking_lot::Mutex;
-use std::collections::HashMap;
+use flui_foundation::sync::CrossThreadMutex;
+use rustc_hash::FxHashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
 use std::thread::ThreadId;
@@ -12,7 +12,7 @@ use flui_foundation::panic::FirstPanic;
 struct State {
     pending: bool,
     token: Option<Arc<()>>,
-    active: HashMap<ThreadId, bool>,
+    active: FxHashMap<ThreadId, bool>,
     failure_signal: Option<Weak<FailureSignal>>,
 }
 
@@ -32,7 +32,7 @@ impl FailureSignal {
 
 #[derive(Default)]
 pub(crate) struct WakeDelivery {
-    state: Mutex<State>,
+    state: CrossThreadMutex<State>,
 }
 
 impl WakeDelivery {

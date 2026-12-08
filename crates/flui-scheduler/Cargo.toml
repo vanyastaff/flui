@@ -33,6 +33,9 @@ bitflags = { workspace = true }
 # Thread-safe synchronization
 parking_lot.workspace = true
 
+# FxHash for the tables keyed by ids the process mints (`ThreadId`)
+rustc-hash = { workspace = true }
+
 # Error derive
 thiserror.workspace = true
 

@@ -2554,6 +2554,7 @@ dependencies = [
  "flui-foundation",
  "flui-testing",
  "parking_lot",
+ "rustc-hash 2.1.3",
  "serde",
  "static_assertions",
  "thiserror 2.0.21",

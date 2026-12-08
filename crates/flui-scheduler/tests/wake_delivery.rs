@@ -1,4 +1,5 @@
 //! Frame demand survives failed delivery and overlapping hook invocations.
+use flui_foundation::sync::CrossThreadMutex;
 use flui_scheduler::{AsyncDriver, OwnerFrame, UpdateScheduler};
 use parking_lot::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -42,7 +43,7 @@ fn wake_in_flight_releases_owner_storage() {
     pump_owner();
     let (entered_tx, entered_rx) = mpsc::channel();
     let (release_tx, release_rx) = mpsc::channel();
-    let release_rx = Mutex::new(release_rx);
+    let release_rx = CrossThreadMutex::new(release_rx);
     scheduler.set_on_frame_scheduled(Some(Arc::new(move || {
         entered_tx.send(()).expect("owner observes the hook");
         release_rx
@@ -119,7 +120,7 @@ fn older_success_cannot_acknowledge_a_newer_failed_request() {
     let hook_calls = Arc::clone(&calls);
     let (entered_tx, entered_rx) = mpsc::channel();
     let (release_tx, release_rx) = mpsc::channel();
-    let release_rx = Mutex::new(release_rx);
+    let release_rx = CrossThreadMutex::new(release_rx);
     scheduler.set_on_frame_scheduled(Some(Arc::new(move || {
         match hook_calls.fetch_add(1, Ordering::Relaxed) {
             0 => {
@@ -286,7 +287,7 @@ fn driver_older_success_cannot_erase_newer_failed_wake() {
     let hook_calls = Arc::clone(&calls);
     let (entered_tx, entered_rx) = mpsc::channel();
     let (release_tx, release_rx) = mpsc::channel();
-    let release_rx = Mutex::new(release_rx);
+    let release_rx = CrossThreadMutex::new(release_rx);
     driver.set_request_frame(move || match hook_calls.fetch_add(1, Ordering::Relaxed) {
         0 => {
             entered_tx.send(()).expect("entered receiver");

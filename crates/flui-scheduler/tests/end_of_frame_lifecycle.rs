@@ -32,7 +32,7 @@ use flui_scheduler::UpdateScheduler;
 //     unconditionally and with no gate, so a task awaiting under the
 //     in-crate driver is green against this bug and proves nothing.
 // ─────────────────────────────────────────────────────────────────────────
-use parking_lot::Mutex;
+use flui_foundation::sync::CrossThreadMutex;
 
 use flui_scheduler::__runtime::DriveFrame as _;
 use flui_scheduler::{FrameCompletionFuture, FrameOutcome};
@@ -52,9 +52,9 @@ fn counting_wake_hook(scheduler: &UpdateScheduler) -> Arc<AtomicUsize> {
 /// the waking call returns.
 fn registering_waker(
     scheduler: &UpdateScheduler,
-) -> (Waker, Arc<Mutex<Vec<FrameCompletionFuture>>>) {
+) -> (Waker, Arc<CrossThreadMutex<Vec<FrameCompletionFuture>>>) {
     let probe = crate::owner_callbacks::owner_probe(scheduler);
-    let registered = Arc::new(Mutex::new(Vec::new()));
+    let registered = Arc::new(CrossThreadMutex::new(Vec::new()));
     let sink = Arc::clone(&registered);
     let waker = flui_foundation::testing::CountingWaker::calling(move || {
         let fresh = probe.upgrade().expect("live owner").end_of_frame();

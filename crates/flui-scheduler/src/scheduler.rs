@@ -48,6 +48,7 @@ use std::{
 
 use flui_foundation::IdMint;
 use flui_foundation::panic::FirstPanic;
+use flui_foundation::sync::CrossThreadMutex;
 use parking_lot::Mutex;
 use web_time::{Duration, Instant};
 
@@ -399,8 +400,9 @@ const COMPACTION_SLACK: usize = 8;
 /// nested, and neither held across ANY [`Waker`] operation (`clone`,
 /// `wake`, or drop) or across `request_frame_if_enabled()`.** Every one of
 /// those is a vtable call into caller code that may re-enter this
-/// scheduler, and both mutexes are non-reentrant `parking_lot` locks: a
-/// re-entry under either one hangs rather than returning.
+/// scheduler: a re-entry under `completion_waiters`, a `RefCell`, panics,
+/// and one under the non-reentrant `parking_lot` lock of
+/// [`FrameCompletionState`] hangs rather than returning.
 ///
 /// `clone` belongs in that list beside `wake` and drop even though it looks
 /// inert, because `RawWakerVTable::clone` is as arbitrary as the other two.
@@ -507,10 +509,10 @@ impl FrameCompletionRegistry {
 
         // Reset BEFORE the retain, not after. `retain` moves every
         // surviving entry, so the old cursor indexes nothing meaningful
-        // once it runs -- and `parking_lot` does not poison, so if anything
+        // once it runs -- and a `RefCell` borrow does not poison, so if anything
         // in that closure ever unwound (`Weak::strong_count` cannot today,
         // but a `tracing` call added there with a panicking subscriber
-        // could), the next lock would find a partially-retained vec behind
+        // could), the next borrow would find a partially-retained vec behind
         // a stale cursor pointing at LIVE entries. That silently skips a
         // live waiter and hangs its `end_of_frame` future, from a site neither
         // guarded path touches. Zero is unconditionally a valid cursor, so
@@ -658,7 +660,7 @@ struct WakeShared {
     owner_thread: std::thread::ThreadId,
     frame_scheduled: AtomicBool,
     wake_delivery: crate::wake_delivery::WakeDelivery,
-    on_frame_scheduled: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+    on_frame_scheduled: CrossThreadMutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     closed: AtomicBool,
     /// Set when the frame's own thread asked for a visual update during
     /// [`SchedulerPhase::Frame`], where the request is not delivered (see
@@ -876,7 +878,7 @@ impl UpdateScheduler {
                 owner_thread: std::thread::current().id(),
                 frame_scheduled: AtomicBool::new(false),
                 wake_delivery: crate::wake_delivery::WakeDelivery::default(),
-                on_frame_scheduled: Mutex::new(None),
+                on_frame_scheduled: CrossThreadMutex::new(None),
                 closed: AtomicBool::new(false),
                 late_visual_update: AtomicBool::new(false),
             }),
@@ -1578,8 +1580,8 @@ impl UpdateScheduler {
             // `has_live_waiter` reads only the vec already under this
             // guard, and is amortized O(1) rather than O(len): it retires
             // the tombstones it walks past instead of re-walking them on
-            // every registration. The cost matters because this runs under
-            // the registry mutex, so it blocks registration AND completion.
+            // every registration. The cost matters because every registration
+            // pays it.
             //
             // What this buys is the ISSUANCE half of the invariant: after a
             // drain the vec is empty, so the first push demands, and every
@@ -1600,7 +1602,7 @@ impl UpdateScheduler {
         };
         // The guard is released HERE, before the demand. The hook
         // `request_frame_if_enabled` can reach must find every scheduler
-        // mutex free, `completion_waiters` included.
+        // lock and borrow free, `completion_waiters` included.
         if needs_demand {
             self.request_frame_if_enabled();
         }
