@@ -543,13 +543,12 @@ impl ObserverHub {
     fn request_wake(&self) {
         let window = self.wake.borrow().as_ref().and_then(Weak::upgrade);
         if let Some(window) = window {
+            // The wake may release the window's other owners, so this
+            // reference can be the last: its drop is contained too. Both
+            // failures are the window's, and `woke` discards them.
             let mut woke = FirstPanic::new();
-            if woke.contain(|| window.request_redraw()).is_some() {
-                drop(window);
-            } else {
-                // The wake's panic stays the one discarded with `woke`.
-                woke.retire(window);
-            }
+            let _: Option<()> = woke.contain(|| window.request_redraw());
+            woke.retire(window);
         }
     }
 }

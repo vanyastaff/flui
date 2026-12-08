@@ -205,6 +205,10 @@ fn gesture_observer_delivery_contract() {
             "a_window_failing_its_wake_and_its_drop_keeps_the_first_failure_and_delivers_next_frame",
             a_window_failing_its_wake_and_its_drop_keeps_the_first_failure_and_delivers_next_frame,
         ),
+        (
+            "a_window_dropped_by_its_successful_wake_contains_its_drop_failure",
+            a_window_dropped_by_its_successful_wake_contains_its_drop_failure,
+        ),
     ]);
 }
 
@@ -1107,6 +1111,38 @@ fn a_window_failing_its_wake_and_its_drop_keeps_the_first_failure_and_delivers_n
         "the drop's later failure is discarded at once; the wake's, kept first, when the wake returns"
     );
     assert_eq!(logged(&log), ["observed joined a", "observed closed"]);
+    binding.arena().poll_deadlines();
+    assert_eq!(
+        logged(&log),
+        [
+            "observed joined a",
+            "observed closed",
+            "observed joined spawned",
+            "observed closed"
+        ],
+        "the observer still delivers on the next frame"
+    );
+}
+
+fn a_window_dropped_by_its_successful_wake_contains_its_drop_failure() {
+    let log = Log::default();
+    let discarded = Arc::new(parking_lot::Mutex::new(Vec::new()));
+    let window: Rc<dyn flui_platform::PlatformWindow> =
+        Rc::new(wake_window().keeping(FailingWindowDrop(Arc::clone(&discarded))));
+    let a = Member::new("a", &log);
+    let (binding, _observer) = reentrant_wake_fixture(&window, &a, &log);
+    // The wake returns, having released the only other owner: the window
+    // drops with the observer's reference, after the wake.
+    let owner = Rc::new(RefCell::new(Some(window)));
+    let released = Rc::clone(&owner);
+    ON_REDRAW.with(|action| {
+        *action.borrow_mut() = Some(Box::new(move || drop(released.borrow_mut().take())));
+    });
+    // The drop's failure does not unwind into the arena operation.
+    let _entry = binding.arena().add(pointer(1), &a);
+    binding.arena().close(pointer(1));
+    assert!(owner.borrow().is_none(), "the wake ran");
+    assert_eq!(*discarded.lock(), ["window drop failure"]);
     binding.arena().poll_deadlines();
     assert_eq!(
         logged(&log),
