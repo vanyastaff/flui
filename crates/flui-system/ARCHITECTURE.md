@@ -499,9 +499,13 @@ the launcher and the share sheet (`FluiDocuments`) and the message box (`FluiCal
 library reads `FluiCallback.PROTOCOL` before it binds anything, and an APK without the classes,
 with another protocol, or whose manifest declares no `FluiDocuments`, refuses those three with
 `NotDeclared`; the file dialogs, the user's folders and the system information call Android's
-classes alone and work without them. No compiler checks the names and signatures the JNI calls
-spell: they were read against the platform's `android.jar` (typed bindings are the direction,
-[`docs/gaps.md`](../../docs/gaps.md#jni-calls-are-hand-written-signature-strings)).
+classes alone and work without them. The calls into Android's own classes go through the typed
+bindings of `android_sdk/` (generated from `android.jar` by `tools/android-sdk-bindings.sh` from
+`android_sdk/members.txt`, ADR-0377 §5; the crate has a set of its own because it does not depend
+on `flui-native`), so a misspelt SDK class, method or descriptor does not compile. The names and
+signatures of the crate's own classes (`FluiCallback`, `FluiDocuments`) are spelled by hand and no
+compiler checks them
+([`docs/gaps.md`](../../docs/gaps.md#jni-calls-are-hand-written-signature-strings)).
 
 Threads:
 

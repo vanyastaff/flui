@@ -5991,8 +5991,8 @@ classes (`FluiView`, `FluiHost`, `FluiActivity`), which are not in `android.jar`
 calls only `FluiView` and the class of a `String` array. `accessibility::android` still writes
 the SDK calls of its window-state event (`AccessibilityEvent`, `View.getParent`,
 `ViewParent.requestSendAccessibilityEvent`) by hand: it runs on jni 0.21, the version
-`accesskit_android` is built on, and the generated bindings are jni 0.22. `flui-system`'s Android
-providers still write SDK descriptors by hand
+`accesskit_android` is built on, and the generated bindings are jni 0.22. `flui-system` generates
+its own set (`crates/flui-system/src/android_sdk/`) with the same script
 ([gaps](../../docs/gaps.md#jni-calls-are-hand-written-signature-strings)).
 
 ### Android's Java side is `FluiActivity`, its queue and `FluiView`, in the APK

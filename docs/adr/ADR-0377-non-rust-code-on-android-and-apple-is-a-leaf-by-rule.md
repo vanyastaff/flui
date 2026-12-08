@@ -150,8 +150,10 @@ one DEX signature a line, and `tools/android-sdk-bindings.sh` generates only tho
 platform of `platform-support.toml`'s `target-sdk`. `bind_java_type!` looks up every method of a
 binding on its first use, so a binding is one class's members of one API level (the level
 `data/api-versions.xml` gives), named `…Api<N>` above the floor: a newer member never fails the
-older members beside it. The migration of the remaining hand-written calls is open work
-([`docs/gaps.md`](../gaps.md#jni-calls-are-hand-written-signature-strings)); new code in a crate
+older members beside it. `flui-native` and `flui-system` each generate a set of their own
+(`tools/android-sdk-bindings.sh` runs both), since neither depends on the other; what stays
+hand-written is the calls into FLUI's own Java classes, which are not in `android.jar`
+([`docs/gaps.md`](../gaps.md#jni-calls-are-hand-written-signature-strings)). New code in a crate
 that has `android_sdk/` calls the SDK through it.
 
 ### §6. Work for Java's main thread goes through the host
@@ -202,7 +204,8 @@ that thread by itself.
   generated bindings do not declare fails to compile on Linux) beside
   `tests/ui_pass/android_sdk_members_resolve.rs`; `tools/android-sdk-bindings.sh --check`, run by hand
   for now (no CI job yet: [`docs/gaps.md`](../gaps.md#jni-calls-are-hand-written-signature-strings)), compares
-  the checked-in bindings with what the platform generates.
+  the checked-in bindings of both crates (`flui-native` and `flui-system`, whose set the compiler
+  checks through the Android type-check alone) with what the platform generates.
 - The leaf rule of §1 itself (no Java for a call or a listener, no Swift outside a capability
   crate's `ios/`) is read by the reviewer of each change (ADR-0371).
 
