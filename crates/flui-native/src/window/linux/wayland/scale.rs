@@ -24,7 +24,7 @@
 #![forbid(unsafe_code)]
 
 use flui_foundation::geometry::{
-    Bounds, DevicePixelRatio, Point, Size, WindowMetrics, device_size,
+    Bounds, DevicePixelRatio, DeviceSize, Point, Size, WindowMetrics, device_size,
 };
 use flui_platform::MAX_SURFACE_EXTENT;
 
@@ -33,9 +33,15 @@ use crate::host::ScreenBounds;
 use crate::owner::linux::wayland::outputs::OnOutputs;
 
 /// The scale a surface's buffer is drawn at: the scale the compositor
-/// named, up to [`Self::MAX`].
+/// named, up to [`Self::MAX`]. Where it named a fraction that this scale
+/// still is, the numerator is kept, so that [`metrics`] sizes the buffer as
+/// `wp_fractional_scale_v1` does, in integers.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct BufferScale(DevicePixelRatio);
+pub(crate) struct BufferScale {
+    ratio: DevicePixelRatio,
+    /// The numerator over 120 the compositor named, where `ratio` is it.
+    per_120: Option<u32>,
+}
 
 impl BufferScale {
     /// The largest scale a buffer is drawn at: screens are driven at one
@@ -43,7 +49,7 @@ impl BufferScale {
     /// pixel more, and only costs memory and fill.
     pub(crate) const MAX: f64 = 8.0;
     /// One device pixel per logical pixel.
-    pub(crate) const ONE: Self = Self(DevicePixelRatio::ONE);
+    pub(crate) const ONE: Self = Self::whole(DevicePixelRatio::ONE);
 
     /// The scale a buffer is drawn at where the compositor names `told`,
     /// lowered to [`Self::MAX`] past it.
@@ -51,31 +57,53 @@ impl BufferScale {
         if told.get() > Self::MAX {
             Self::LARGEST
         } else {
-            Self(told)
+            Self::whole(told)
+        }
+    }
+
+    /// The scale a buffer is drawn at where the compositor names the
+    /// fraction `told`, lowered to [`Self::MAX`] past it.
+    pub(crate) fn of_fraction(told: FractionalScale) -> Self {
+        if told.ratio.get() > Self::MAX {
+            Self::LARGEST
+        } else {
+            Self {
+                ratio: told.ratio,
+                per_120: Some(told.per_120),
+            }
+        }
+    }
+
+    /// `ratio` with no fraction the compositor named.
+    const fn whole(ratio: DevicePixelRatio) -> Self {
+        Self {
+            ratio,
+            per_120: None,
         }
     }
 
     /// [`Self::MAX`] as a buffer scale.
-    const LARGEST: Self = Self(match DevicePixelRatio::try_new(Self::MAX) {
+    const LARGEST: Self = Self::whole(match DevicePixelRatio::try_new(Self::MAX) {
         Some(ratio) => ratio,
         None => panic!("BUG: the largest buffer scale is a ratio a screen can have"),
     });
 
     /// Device pixels per logical pixel.
     pub(crate) const fn get(self) -> f64 {
-        self.0.get()
+        self.ratio.get()
     }
 
     /// The scale as a device pixel ratio.
     pub(crate) const fn ratio(self) -> DevicePixelRatio {
-        self.0
+        self.ratio
     }
 
     /// This scale, lowered where `content` logical pixels drawn at it would
     /// pass [`MAX_SURFACE_EXTENT`] device pixels on a side, so they fit, but
     /// never below [`DevicePixelRatio::MIN`]: a content too long to fit at it
     /// does not fit at all, and [`metrics`] publishes none; this scale where
-    /// the content is no size.
+    /// the content is no size. A lowered scale is no fraction the compositor
+    /// named.
     pub(crate) fn fitted(self, content: Size<f64>) -> Self {
         let longest = content.width.max(content.height);
         if !(longest.is_finite() && longest > 0.0) {
@@ -85,8 +113,16 @@ impl BufferScale {
         if self.get() <= fits {
             return self;
         }
-        DevicePixelRatio::try_new(fits.max(DevicePixelRatio::MIN.get())).map_or(self, Self)
+        DevicePixelRatio::try_new(fits.max(DevicePixelRatio::MIN.get())).map_or(self, Self::whole)
     }
+}
+
+/// A scale `wp_fractional_scale_v1.preferred_scale` named: a numerator over
+/// 120, and the ratio a screen can have that it is.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct FractionalScale {
+    per_120: u32,
+    ratio: DevicePixelRatio,
 }
 
 /// The metrics of a window whose content is `content` logical pixels
@@ -97,7 +133,10 @@ impl BufferScale {
 /// nothing drawn until a configure gives a size a surface can have. A side
 /// that the scale would round below one device pixel (a window far longer
 /// than it is wide, lowered to fit) is drawn one pixel across, so the
-/// window still draws.
+/// window still draws. At a fraction the compositor named, a content of
+/// whole logical pixels is sized as the protocol sizes a buffer:
+/// `logical × numerator / 120` rounded half away from zero, in integers,
+/// where the product in `f64` can fall a hair short of the half.
 pub(crate) fn metrics(content: Size<f64>, scale: BufferScale) -> Option<WindowMetrics> {
     let least = 1.0 / scale.get();
     let side = |logical: f64| {
@@ -108,10 +147,31 @@ pub(crate) fn metrics(content: Size<f64>, scale: BufferScale) -> Option<WindowMe
         }
     };
     let content = Size::new(side(content.width), side(content.height));
-    let metrics = WindowMetrics::from_logical(content, scale.ratio()).ok()?;
+    let fraction = scale.per_120.and_then(|per_120| {
+        let width = fraction_extent(content.width, per_120)?;
+        let height = fraction_extent(content.height, per_120)?;
+        WindowMetrics::try_new(DeviceSize::new(width, height), scale.ratio()).ok()
+    });
+    let metrics = match fraction {
+        Some(metrics) => metrics,
+        None => WindowMetrics::from_logical(content, scale.ratio()).ok()?,
+    };
     let physical = metrics.physical();
     let fits = |side: i32| u32::try_from(side).is_ok_and(|side| side <= MAX_SURFACE_EXTENT);
     (fits(physical.width) && fits(physical.height)).then_some(metrics)
+}
+
+/// `logical` surface pixels in buffer pixels at `per_120` over 120, rounded
+/// half away from zero as `wp_fractional_scale_v1` asks. `None` for a side
+/// that is not a whole number of pixels from one to `i32::MAX`, or whose
+/// buffer side `i32` does not hold.
+fn fraction_extent(logical: f64, per_120: u32) -> Option<i32> {
+    if !((1.0..=f64::from(i32::MAX)).contains(&logical) && logical.fract() == 0.0) {
+        return None;
+    }
+    // A side below 2^31 times a numerator below 2^32 is below 2^63.
+    let product = (logical as u64) * u64::from(per_120);
+    i32::try_from((product + 60) / 120).ok()
 }
 
 /// One scale the compositor tells a window after it opens, kept by the hosts'
@@ -162,12 +222,19 @@ impl<T: Copy> ToldScale<T> {
     }
 }
 
+impl ToldScale<u32> {
+    /// The fraction held, as `wp_fractional_scale_v1` named it.
+    pub(crate) fn fractional(&self) -> Option<FractionalScale> {
+        self.held
+            .map(|(per_120, ratio)| FractionalScale { per_120, ratio })
+    }
+}
 /// What the compositor said of the scale a surface is drawn at, each a ratio
 /// a screen can have by its type, and the outputs the surface is on.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub(crate) struct ScaleTold {
     /// `wp_fractional_scale_v1.preferred_scale`.
-    pub(crate) fractional: Option<DevicePixelRatio>,
+    pub(crate) fractional: Option<FractionalScale>,
     /// `wl_surface.preferred_buffer_scale`.
     pub(crate) preferred: Option<DevicePixelRatio>,
     /// The outputs the surface is on, whose densest scale is the fallback.
@@ -184,9 +251,9 @@ pub(crate) fn buffer_scale(viewported: bool, told: ScaleTold, drawn: Size<f64>) 
         return BufferScale::ONE;
     }
     told.fractional
-        .or(told.preferred)
-        .or(told.outputs.densest)
-        .map_or(BufferScale::ONE, BufferScale::of)
+        .map(BufferScale::of_fraction)
+        .or_else(|| told.preferred.or(told.outputs.densest).map(BufferScale::of))
+        .unwrap_or(BufferScale::ONE)
         .fitted(drawn)
 }
 
@@ -227,7 +294,7 @@ mod tests {
             let _ = held_preferred.tell(factor, f64::from(factor), "test");
         }
         ScaleTold {
-            fractional: held_fractional.ratio(),
+            fractional: held_fractional.fractional(),
             preferred: held_preferred.ratio(),
             outputs: OnOutputs {
                 first: None,
@@ -398,6 +465,15 @@ mod tests {
                 180,
                 (400.0, 300.0),
                 Some((600, 450, 1.5)),
+            ),
+            (
+                // 50 × 138 / 120 is 57.5, which the protocol rounds half away
+                // from zero; 50 × (138 / 120.0) is a hair under it in f64.
+                "a buffer sized from the numerator, half rounded up",
+                true,
+                138,
+                (50.0, 20.0),
+                Some((58, 23, 1.15)),
             ),
             (
                 "the widest content at the largest scale",
