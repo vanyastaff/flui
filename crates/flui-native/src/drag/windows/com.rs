@@ -248,7 +248,8 @@ impl SourceData {
         debug_assert!(replaced.is_none(), "BUG: the provider slot was refilled");
         crate::owner::panic_boundary::contain_owner_callback(|| drop(replaced));
         // Should the object have been released while its provider ran, this
-        // is the provider's last owner.
+        // is the provider's last owner. No test releases an object inside its
+        // own `GetData`, which a caller of COM may not do.
         crate::owner::panic_boundary::contain_owner_callback(|| drop(lease));
         let payload = match served {
             Ok(payload) => payload,

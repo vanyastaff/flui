@@ -31,9 +31,11 @@ impl<T: 'static> ComState<T> {
     pub(crate) fn new(state: Rc<T>) -> Self {
         let slot = OwnerSlot::new();
         if let Err(state) = slot.replace(state) {
-            tracing::error!("a COM object holds no state: owner slots are exhausted");
-            // The state may hold user code; this may be inside a COM entry.
+            // The state may hold user code, and this may be inside a COM entry:
+            // dropped first, so a subscriber that panics below takes nothing
+            // with it.
             crate::owner::panic_boundary::contain_owner_callback(|| drop(state));
+            tracing::error!("a COM object holds no state: owner slots are exhausted");
         }
         Self(slot)
     }

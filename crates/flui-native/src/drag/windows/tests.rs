@@ -95,7 +95,7 @@ mod scripted {
 
     /// The decision is the case's own closure, which may hold `Rc` state, so
     /// the object reaches it on its thread only.
-    #[implement(IDropSource)]
+    #[implement(IDropSource, Agile = false)]
     pub(super) struct Scripted(pub(super) ComState<Box<dyn Fn() -> HRESULT>>);
 
     static_assertions::assert_impl_all!(Scripted: Send, Sync);
@@ -1884,8 +1884,8 @@ fn the_drag_objects_are_bound_to_their_apartment() {
 fn a_drag_object_called_on_another_thread_is_refused() {
     use crate::drag::windows::crossing::NativeFormat;
     use crate::owner::windows::com_state::testing::on_another_thread;
-    use windows::Win32::Foundation::RPC_E_WRONG_THREAD;
-    use windows::Win32::System::Com::{DVASPECT_CONTENT, FORMATETC, TYMED_HGLOBAL};
+    use windows::Win32::Foundation::{RPC_E_WRONG_THREAD, S_OK};
+    use windows::Win32::System::Com::{DATADIR_GET, DVASPECT_CONTENT, FORMATETC, TYMED_HGLOBAL};
     use windows::Win32::System::Ole::CF_UNICODETEXT;
 
     let platform = WindowsPlatform::try_new().expect("platform");
@@ -1907,6 +1907,31 @@ fn a_drag_object_called_on_another_thread_is_refused() {
             .map_err(|refused| refused.code())
     });
     assert_eq!(fetched, Err(RPC_E_WRONG_THREAD));
+
+    // What needs none of the owner's state answers the other thread.
+    let (known, first) = on_another_thread(&data, |data| {
+        let text = FORMATETC {
+            cfFormat: CF_UNICODETEXT.0,
+            ptd: std::ptr::null_mut(),
+            dwAspect: DVASPECT_CONTENT.0,
+            lindex: -1,
+            tymed: TYMED_HGLOBAL.0 as u32,
+        };
+        // SAFETY: the call shapes of `QueryGetData`, `EnumFormatEtc` and
+        // `Next`, with a live format, room for one entry and a live count.
+        unsafe {
+            let known = data.QueryGetData(&raw const text);
+            let list = data
+                .EnumFormatEtc(DATADIR_GET.0 as u32)
+                .expect("its formats");
+            let mut entry = [FORMATETC::default()];
+            let mut fetched = 0_u32;
+            let next = list.Next(&mut entry, Some(&raw mut fetched));
+            (known, (next, fetched))
+        }
+    });
+    assert_eq!(known, S_OK, "a format question needs no owner state");
+    assert_eq!(first, (S_OK, 1), "nor does the format list");
     assert!(
         super::fetch(
             &data,
@@ -1932,6 +1957,36 @@ fn a_drag_object_called_on_another_thread_is_refused() {
     });
     assert_eq!(entered, Err(RPC_E_WRONG_THREAD));
     assert_eq!(effect, DROPEFFECT_NONE.0, "a refused drag is answered none");
+    let (over, effect) = on_another_thread(&target.ole, |target| {
+        let mut effect = BOTH;
+        // SAFETY: as for `DragEnter` above.
+        let over = unsafe {
+            target.DragOver(
+                MODIFIERKEYS_FLAGS(MK_LBUTTON.0),
+                POINTL { x: 0, y: 0 },
+                &raw mut effect,
+            )
+        };
+        (over.map_err(|refused| refused.code()), effect.0)
+    });
+    assert_eq!((over, effect), (Err(RPC_E_WRONG_THREAD), DROPEFFECT_NONE.0));
+    let (dropped, effect) = on_another_thread(&target.ole, |target| {
+        let mut effect = BOTH;
+        // SAFETY: as for `DragEnter` above.
+        let dropped = unsafe {
+            target.Drop(
+                None::<&IDataObject>,
+                MODIFIERKEYS_FLAGS(MK_LBUTTON.0),
+                POINTL { x: 0, y: 0 },
+                &raw mut effect,
+            )
+        };
+        (dropped.map_err(|refused| refused.code()), effect.0)
+    });
+    assert_eq!(
+        (dropped, effect),
+        (Err(RPC_E_WRONG_THREAD), DROPEFFECT_NONE.0)
+    );
     let left = on_another_thread(&target.ole, |target| {
         // SAFETY: a plain COM call.
         unsafe { target.DragLeave() }.map_err(|refused| refused.code())

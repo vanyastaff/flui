@@ -3,19 +3,19 @@
 - **Status:** Accepted (2026-12-08)
 - **Date:** 2026-12-08
 - **Supersedes:** [ADR-0327](ADR-0327-the-native-host-is-owner-local-and-runs-its-io-on-the-runtime-its-creator-hands-it.md)
-  §1 and §5 step 7 only (that `OwnerSlot` is deleted with `OwnerCell` and `OwnerMap`: the two
-  are deleted and `OwnerSlot` stays for the users §3 names);
+  §1 and §5 step 7 only (that `OwnerSlot` is deleted with `OwnerCell` and `OwnerMap`: it stays
+  for the users §3 names);
   [ADR-0082](ADR-0082-platform-api-contract-crate.md) §4 only (its last clause, "and `OwnerSlot`
-  is deleted")
+  is deleted"); [ADR-0097](ADR-0097-no-process-global-state-gate.md) §2 only (its list of
+  permanent global state gains one named entry, the owner-thread value table `OWNER_VALUES`)
 - **Related:** [ADR-0323](ADR-0323-a-value-stays-on-the-owner-thread-unless-its-signature-names-what-crosses.md)
   §1, §3 and §5 (owner-local shapes, the ban on wrappers that assert `Send`, a lock only where
   two threads meet), [ADR-0287](ADR-0287-owner-state-is-committed-before-user-code-runs.md)
   and [ADR-0281](ADR-0281-a-destructor-that-panics-during-an-unwind-aborts-as-in-std.md) (user code
   dropped under containment), [ADR-0151](ADR-0151-platform-layer-boundary-and-names.md) §16
-  (every COM method is an `os_entry`), [ADR-0097](ADR-0097-no-process-global-state-gate.md) (thread-local
-  state)
-- **Sources:** `microsoft/windows-rs` 0.101.0, `crates/libs/implement/src/lib.rs:36-38` as
-  published in `windows-implement-0.101.0`
+  (every COM method is an `os_entry`)
+- **Sources:** `microsoft/windows-rs@ac9f713` (tag `101`), the `#[implement]` documentation as
+  published in `windows-implement-0.101.0` (`src/lib.rs:36-38`)
 
 ## Context and problem statement
 
@@ -24,7 +24,7 @@ source's data object, format enumerator and drop source and a window's drop targ
 (`drag/windows/com.rs`), the TSF text store (`text/windows/tsf/document.rs`) and input scope
 (`tsf/input_scope.rs`), the DirectManipulation viewport handler
 (`input/windows/direct_manipulation.rs`) and the font fallback's analysis source
-(`fonts/windows.rs`). Four of them held the window thread's state directly:
+(`fonts/windows.rs`). Five of them held the window thread's state directly:
 
 | Object | Owner-thread state it held | Why that state cannot cross |
 |---|---|---|
@@ -32,13 +32,14 @@ source's data object, format enumerator and drop source and a window's drop targ
 | `WindowDropTarget` | `Cell`s beside the window's delivery and transfer | the cells are read and written by every drag event |
 | `TsfStore` | `Rc<DocumentState>` | the application's text store behind `Rc<RefCell<_>>` |
 | `Handler` | `Rc<RefCell<Vec<ViewportReading>>>` | a queue the window's pump drains |
+| `FormatList` | `Rc<[u16]>` and a `Cell<usize>` index | plain data, in a shape only one thread may touch |
 
 Nothing proved that only the window's thread called them. Withholding `IAgileObject` makes COM
 marshal a call that arrives through a marshaled interface, and nothing more: a client in the
 multithreaded apartment that holds the raw pointer calls and releases on its own thread.
 windows-rs 0.101 states this as a bound: "Implementations must be `'static + Send + Sync`:
 interfaces can outlive their creator, COM calls may overlap, and another thread may release the
-final reference. `Agile = false` does not enforce thread affinity in the MTA." With 0.62 the four
+final reference. `Agile = false` does not enforce thread affinity in the MTA." With 0.62 the five
 objects compiled and were unsound for such a client; with 0.101 they do not compile.
 
 ADR-0327 §1 decided that `OwnerSlot`, the key into an owner thread's table, is deleted once
@@ -66,6 +67,7 @@ its type has to be `Send + Sync`?
 4. Thread-safe state throughout: `Arc<Mutex<_>>` for everything an object holds.
 5. The object posts a foreign call to its owner thread and waits for the answer.
 6. Hand-written vtables in place of `#[implement]`.
+7. Agile objects: `IAgileObject` and the free-threaded marshaler on every object.
 
 ## Decision
 
@@ -75,10 +77,9 @@ Chosen option: 1. It is the one option where no destructor can run on the wrong 
 ### §1. Every COM object the host implements is `Send + Sync`
 
 Each `#[implement]` type in `flui-native`'s sources carries
-`static_assertions::assert_impl_all!(T: Send, Sync)` beside it; a test object is held to the
-same bound by `#[implement]` itself once the dependency is 0.101. None claims `IAgileObject`
-unless every method answers any thread
-without owner state.
+`static_assertions::assert_impl_all!(T: Send, Sync)` beside it, the objects of its tests
+included. An object that holds a `ComState` withholds `IAgileObject` (`Agile = false`), so COM
+marshals another apartment's call to the owner instead of handing it a call that is refused.
 
 ### §2. Owner-thread state is a `ComState`; plain data is thread-safe
 
@@ -93,11 +94,11 @@ impl<T: 'static> ComState<T> {
 
 What crosses a thread is the slot's key, a `u64`, which is `Send + Sync` by its type. The value
 never leaves the table of the thread that made it. A method that needs the state asks for it
-first and returns `RPC_E_WRONG_THREAD` on any other thread, before it touches that state or
-changes anything; an out-parameter with a defined failure value (a drop effect, a
-fetched count) is written before the refusal. A method that needs no owner state (a data
+first and returns `RPC_E_WRONG_THREAD` on any other thread, before it reaches that state. The
+drop target answers `DROPEFFECT_NONE` before it can refuse; any other out-parameter is left as
+the caller passed it, as on every failed `HRESULT`. A method that needs no owner state (a data
 object's format questions and its identity format, the drop source, the format enumerator, the
-viewport handler) answers any thread.
+viewport handler, the text store's stubs) answers any thread.
 
 State that is plain data is held in a thread-safe form and takes no slot: the format
 enumerator's `Arc<[u16]>` with an `AtomicUsize` index, claimed in one `try_update` so two
@@ -111,24 +112,25 @@ there. Here the bound is COM's, the value stays where it was made, the refusal i
 the caller reads, and there is no `unsafe impl`. `ComState` is `pub(crate)` and has no use
 outside an `#[implement]` type.
 
-### §3. `OwnerSlot` stays, for two users
+### §3. `OwnerSlot` is not deleted
 
-`OwnerCell` and `OwnerMap` are deleted with their last user, as ADR-0327 decided. `OwnerSlot`
-and its thread-local table `OWNER_VALUES` stay in `owner/slot.rs` for:
+`OwnerCell` and `OwnerMap` go with their last user, as ADR-0327 decided. `OwnerSlot` and its
+thread-local table `OWNER_VALUES` stay in `owner/slot.rs`, and two users are meant to keep them:
 
 - `ComState`, on the Win32 host;
 - `OwnerWeak`, the weak reference to an owner-thread value that a `Send` handle or a queued
-  request carries back to its owner (`OpenedWindow`, a queued close), which ADR-0327 §2's
-  handles already rely on.
+  request carries back to its owner (`OpenedWindow`, a queued close).
 
-Every other holder (the shared backends' callback slots, the delivery's handler and hook slots,
-the signal's platform slot, `OleTransfer`'s owner) leaves as its structure becomes owner-local
-under ADR-0327 §5; `docs/gaps.md` lists them while they remain. A new structure of a host holds
-its state directly and takes no slot.
+Every other holder at this record's date (callback, handler, hook and journal slots of the
+delivery, the signal's platform slot, `OleTransfer`'s owner, the headless, Android and web
+hosts' slots) is transitional: it leaves as its structure becomes owner-local under ADR-0327
+§5, and `docs/gaps.md` carries it until then, a holder ADR-0327 names no step for included. A
+new structure of a host holds its state directly and takes no slot.
 
 `OWNER_VALUES` is a thread's table of its own values, reached only by that thread and only
-through a slot's key. It is granted here as the storage of §2 and of `OwnerWeak`; no other
-`thread_local!` follows from it.
+through a slot's key. ADR-0097 §2 lists the permanent classes of global state and none fits a
+per-thread value table, so this record adds the one entry by name: `OWNER_VALUES` is permanent
+as the storage of `ComState` and `OwnerWeak`. No other `thread_local!` follows from it.
 
 ### §4. A release on another thread runs no destructor there
 
@@ -138,13 +140,16 @@ Win32 host: the next COM call that asks for state, the next object made, a windo
 delivery while the delivery holds slots). A value still in the table when the thread exits is
 leaked, since its destructor could reach thread-locals already destroyed. So a foreign last
 release delays the state's destructor to the owner's next slot use and never moves it, and an
-owner that never uses a slot again leaks that state. No wake is sent for it: a client that
+owner that never uses a slot again leaks that state. No wake is sent for it. A client that
 releases through a marshaled interface releases on the owner thread, where the slot's drop runs
-the destructor at once.
+the destructor at once; the delayed case needs a client that was handed a raw pointer across
+apartments, and a wake for it would give every slot table a `Doorbell` to serve a caller that
+already broke COM's rule. `CoDisconnectObject` does not help either: it cuts marshaled proxies,
+not a raw pointer.
 
 ### Consequences
 
-- Good, because the four objects no longer read `Cell` and `Rc` state from a thread the type
+- Good, because the five objects no longer read `Cell` and `Rc` state from a thread the type
   system never saw, and windows-rs 0.101's bound is met without `unsafe`.
 - Good, because a provider's captures and a text store are dropped on their own thread, under
   containment, on every path: release on the owner, release elsewhere, release while the
@@ -152,7 +157,8 @@ the destructor at once.
 - Good, because the same sources compile against windows-rs 0.62 and 0.101.
 - Bad, because the refusal is a run-time check, the lower rung of ADR-0303, at the one seam
   where the compiler cannot name the caller's thread.
-- Bad, because each stateful COM call pays one table lookup and an `Rc` clone.
+- Bad, because each stateful COM call pays one table lookup, an `Rc` clone and an uncontended
+  lock of the orphan list.
 - Bad, because state released by a misbehaving client on another thread waits for the owner's
   next slot use, and leaks if there is none.
 - Neutral, because `OwnerSlot` keeps existing; ADR-0327's removal of it from host structures
@@ -161,17 +167,22 @@ the destructor at once.
 ### Confirmation
 
 - The compiler: `assert_impl_all!(…: Send, Sync)` beside `SourceData`, `FormatList`,
-  `DropSource`, `WindowDropTarget`, `TsfStore`, `SingleScope`, `Handler` and `Sample`, and no
-  `unsafe impl Send` or `Sync` in the crate's Windows sources.
+  `DropSource`, `WindowDropTarget`, `TsfStore`, `SingleScope`, `Handler` and `Sample` and beside
+  each `#[implement]` type of the crate's tests, with no `unsafe impl Send` or `Sync` on any of
+  them.
+- `a_value_whose_slot_dropped_elsewhere_is_dropped_at_the_owners_next_use` (`owner/slot.rs`, on
+  every host) for §4's bound; the leak at thread exit has no test.
 - `a_com_objects_state_answers_its_own_thread_and_refuses_another` and
   `state_released_on_another_thread_is_dropped_by_its_owner` (`owner/windows/com_state.rs`).
-- `a_drag_object_called_on_another_thread_is_refused` (the data object's `GetData`, the drop
-  target's `DragEnter` and `DragLeave`, called through the raw pointer on another thread) and
-  the text services' "called on another thread" case,
-  `a_document_called_on_another_thread_is_refused`.
+- `a_drag_object_called_on_another_thread_is_refused`, through the raw pointer on another
+  thread: the data object refuses `GetData` and answers `QueryGetData`, `EnumFormatEtc` and the
+  enumerator's `Next`; the drop target refuses `DragEnter`, `DragOver`, `Drop` and `DragLeave`
+  with no effect. The text services' "called on another thread" case,
+  `a_document_called_on_another_thread_is_refused`, does the same for the text store.
 - `a_format_list_hands_each_format_out_once` for the enumerator's `Next`, `Skip`, `Reset` and
-  `Clone`, and `a_handler_callback_queues_its_reading` for the handler's channel, from the
-  window's thread and from another.
+  `Clone`; that two threads never claim one format rests on `try_update` and has no test.
+  `a_handler_callback_queues_its_reading` for the handler's channel, from the window's thread
+  and from another.
 - These tests are Windows-only and run in the nightly Windows job, not on a pull request
   (ADR-0375); a change to these files is run on Windows before it merges or names the run it
   still owes.
@@ -223,6 +234,12 @@ the destructor at once.
 - Good, because nothing requires `Send + Sync` of a type the crate lays out itself.
 - Bad, because it hides the defect: the state is still reachable from any thread, now behind
   an `unsafe` body for every vtable method and a hand-written reference count.
+
+### 7. Agile objects with the free-threaded marshaler
+
+- Good, because no apartment pays for marshaling.
+- Bad, because it is the opposite promise: an agile object tells COM that every apartment may
+  call it directly, which is true of none of the objects that hold owner state.
 
 ## More information
 

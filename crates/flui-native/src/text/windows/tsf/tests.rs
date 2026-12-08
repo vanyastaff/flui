@@ -368,7 +368,7 @@ mod edit_session {
 
     /// A TSF edit session that starts a composition over the last `length`
     /// characters of its context, as a text service does when it composes.
-    #[implement(ITfEditSession)]
+    #[implement(ITfEditSession, Agile = false)]
     pub(in super::super) struct StartsComposition(pub(in super::super) ComState<Composing>);
 
     /// What a [`StartsComposition`] works on, and the composition it started.
@@ -412,7 +412,7 @@ mod edit_session {
     /// A TSF edit session that takes the range over the first `length`
     /// characters of its context, as a text service does before it asks to
     /// reconvert them.
-    #[implement(ITfEditSession)]
+    #[implement(ITfEditSession, Agile = false)]
     pub(in super::super) struct TakesRange(pub(in super::super) ComState<Taking>);
 
     static_assertions::assert_impl_all!(StartsComposition: Send, Sync);

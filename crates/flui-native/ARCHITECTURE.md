@@ -3256,7 +3256,7 @@ posts a window makes to itself, the surface target, the pacer of a modal loop.
   data object's provider, the text store's document) is a `ComState`
   (`owner/windows/com_state.rs`), a key into the owner thread's table. A
   method that asks for that state on another thread answers
-  `RPC_E_WRONG_THREAD` and changes nothing
+  `RPC_E_WRONG_THREAD` and reaches none of it
   (`a_com_objects_state_answers_its_own_thread_and_refuses_another`,
   `a_drag_object_called_on_another_thread_is_refused`, the text services'
   "called on another thread" case); a method that needs none (the data

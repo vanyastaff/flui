@@ -12,7 +12,7 @@
   step of §4 (the registrations become handler methods) and for the raw-handle impls on
   `dyn PlatformWindow` and `dyn HostWindow` in §3;
   [ADR-0419](ADR-0419-a-com-object-of-the-win32-host-is-send-and-sync-and-keeps-owner-state-in-a-slot-of-its-thread.md)
-  for one clause of §4's second change only ("and `OwnerSlot` is deleted"). The remaining sections are
+  for one clause of §4 step 2 only ("and `OwnerSlot` is deleted"). The remaining sections are
   unchanged.
   Also [ADR-0327](ADR-0327-the-native-host-is-owner-local-and-runs-its-io-on-the-runtime-its-creator-hands-it.md) for §4 only (an owner-only callback is kept sound by the compiler, not by `OwnerSlot`'s refusal).
   Also [ADR-0375](ADR-0375-before-the-first-release-a-pull-request-runs-a-fixed-gate-and-no-api-contract-gate.md)
