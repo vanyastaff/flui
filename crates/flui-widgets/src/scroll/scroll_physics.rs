@@ -20,9 +20,10 @@
 use std::rc::Rc;
 
 use flui_animation::{
-    BouncingScrollSimulation, BoundedFrictionSimulation, FrictionSimulation, Simulation,
-    SimulationBounds, SpringDescription, SpringSimulation, Tolerance,
+    BouncingScrollSimulation, BoundedFrictionSimulation, FrictionSimulation, REST_DEVICE_PIXELS,
+    Simulation, SimulationBounds, SpringDescription, SpringSimulation, Tolerance,
 };
+use flui_foundation::geometry::DevicePixelRatio;
 use flui_rendering::view::ScrollPosition;
 
 // ---------------------------------------------------------------------------
@@ -52,14 +53,15 @@ pub struct ScrollMetrics {
     /// The viewport's length along the scroll axis.
     pub viewport_dimension: f64,
     /// Device pixels per logical pixel where the scroll is presented. A
-    /// ballistic simulation rests within half a device pixel. `1.0` unless
-    /// the caller knows the presentation's ratio
+    /// ballistic simulation rests within half a device pixel at it
+    /// (ADR-0415 §5). [`DevicePixelRatio::ONE`] unless the caller knows the
+    /// presentation's ratio
     /// ([`with_device_pixel_ratio`](Self::with_device_pixel_ratio)).
-    pub device_pixel_ratio: f64,
+    pub device_pixel_ratio: DevicePixelRatio,
 }
 
 impl ScrollMetrics {
-    /// Builds a metrics snapshot at a device pixel ratio of `1.0` from its
+    /// Builds a metrics snapshot at a device pixel ratio of one from its
     /// four extent fields — for a test
     /// fixture or a caller assembling metrics from values that don't come
     /// from a live [`ScrollPosition`] (e.g. a hypothetical "what if" probe).
@@ -83,7 +85,7 @@ impl ScrollMetrics {
             min_scroll_extent,
             max_scroll_extent,
             viewport_dimension,
-            device_pixel_ratio: 1.0,
+            device_pixel_ratio: DevicePixelRatio::ONE,
         }
     }
 
@@ -93,23 +95,25 @@ impl ScrollMetrics {
     /// # Examples
     ///
     /// ```
+    /// use flui_foundation::geometry::DevicePixelRatio;
     /// use flui_widgets::ScrollMetrics;
     ///
-    /// let metrics = ScrollMetrics::new(0.0, 0.0, 500.0, 300.0).with_device_pixel_ratio(2.0);
-    /// assert_eq!(metrics.device_pixel_ratio, 2.0);
+    /// let two = DevicePixelRatio::try_new(2.0).expect("a ratio in range");
+    /// let metrics = ScrollMetrics::new(0.0, 0.0, 500.0, 300.0).with_device_pixel_ratio(two);
+    /// assert_eq!(metrics.device_pixel_ratio, two);
     /// ```
     #[must_use]
-    pub fn with_device_pixel_ratio(self, device_pixel_ratio: f64) -> Self {
+    pub fn with_device_pixel_ratio(self, device_pixel_ratio: DevicePixelRatio) -> Self {
         Self {
             device_pixel_ratio,
             ..self
         }
     }
 
-    /// The rest tolerance for a ballistic run under these metrics (ADR-0155): half a
-    /// device pixel. `None` for a ratio that is not finite and positive.
-    pub(crate) fn ballistic_tolerance(&self) -> Option<Tolerance> {
-        Tolerance::for_device_pixel_ratio(self.device_pixel_ratio).ok()
+    /// The rest tolerance for a ballistic run under these metrics: half a
+    /// device pixel at their ratio (ADR-0415 §5).
+    pub(crate) fn ballistic_tolerance(&self) -> Tolerance {
+        Tolerance::for_device_pixel_ratio(self.device_pixel_ratio)
     }
 
     /// How far off a target, in logical pixels, still counts as on it:
@@ -208,20 +212,17 @@ impl ScrollMetrics {
 
 /// How far short of a scroll range's maximum extent, in logical pixels, still
 /// counts as at it for a pager's end of range ([`ScrollMetrics::at_the_end`]):
-/// half a logical pixel on every display, the [`rest_slop`] at a ratio of 1,
-/// which is what a [`ScrollMetrics`] read from a position carries.
+/// half a logical pixel on every display. It is not a rest distance: a
+/// position carries no device pixel ratio, so the page controller and the snap
+/// agree on a fixed length, and a window moved to another monitor does not
+/// move the end of the range.
 pub(crate) const END_SLOP: f64 = 0.5;
 
-/// Half a device pixel at `device_pixel_ratio`, in logical pixels: the slop a
-/// ballistic run rests within (ADR-0155), so whatever came to rest a hair off
-/// a target counts as on it. Half a logical pixel for a ratio that is not
-/// finite and positive.
-pub(crate) fn rest_slop(device_pixel_ratio: f64) -> f64 {
-    if device_pixel_ratio.is_finite() && device_pixel_ratio > 0.0 {
-        0.5 / device_pixel_ratio
-    } else {
-        0.5
-    }
+/// Half a device pixel at `device_pixel_ratio`, in logical pixels: the
+/// distance a ballistic run rests within (ADR-0415 §5), so whatever came to
+/// rest a hair off a target counts as on it.
+pub(crate) fn rest_slop(device_pixel_ratio: DevicePixelRatio) -> f64 {
+    device_pixel_ratio.to_logical(REST_DEVICE_PIXELS)
 }
 
 impl From<&ScrollPosition> for ScrollMetrics {
@@ -236,7 +237,7 @@ impl From<&ScrollPosition> for ScrollMetrics {
             min_scroll_extent: snapshot.min_scroll_extent,
             max_scroll_extent: snapshot.max_scroll_extent,
             viewport_dimension: snapshot.viewport_dimension,
-            device_pixel_ratio: 1.0,
+            device_pixel_ratio: DevicePixelRatio::ONE,
         }
     }
 }
@@ -419,9 +420,9 @@ impl ScrollPhysics for ClampingScrollPhysics {
         metrics: &ScrollMetrics,
         velocity_px_per_sec: f64,
     ) -> Option<Box<dyn Simulation>> {
-        // Unordered extents or an invalid ratio: no run.
+        // Unordered extents: no run.
         let bounds = metrics.bounds()?;
-        let tolerance = metrics.ballistic_tolerance()?;
+        let tolerance = metrics.ballistic_tolerance();
         // Past an edge: back to it at any velocity, critically damped.
         if let Some(edge) = metrics.edge_past() {
             let spring = SpringDescription::with_damping_ratio(1.0, 500.0, 1.0)
@@ -464,7 +465,7 @@ impl ScrollPhysics for ClampingScrollPhysics {
             self.fling_drag_coefficient,
             metrics.pixels,
             velocity_px_per_sec,
-            metrics.ballistic_tolerance()?,
+            metrics.ballistic_tolerance(),
         )
         .ok()?;
         let edge = if velocity_px_per_sec > 0.0 {
@@ -633,7 +634,7 @@ impl ScrollPhysics for BouncingScrollPhysics {
         velocity_px_per_sec: f64,
     ) -> Option<Box<dyn Simulation>> {
         let bounds = metrics.bounds()?;
-        let tolerance = metrics.ballistic_tolerance()?;
+        let tolerance = metrics.ballistic_tolerance();
         // If the position is past an edge, spring back regardless of velocity.
         if let Some(edge) = metrics.edge_past() {
             let spring = SpringSimulation::try_new(

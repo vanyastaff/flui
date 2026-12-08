@@ -83,8 +83,8 @@ impl Lerp for TranslationFraction {
 /// normalized animated scalar.
 impl flui_animation::MotionValue for TranslationFraction {
     type Vector = [f64; 2];
-    fn rest_thresholds() -> Self::Vector {
-        [0.001; 2]
+    fn rest_distances() -> [flui_animation::RestDistance; 2] {
+        [flui_animation::RestDistance::Units(0.001); 2]
     }
     #[inline]
     fn to_vector(&self) -> Self::Vector {

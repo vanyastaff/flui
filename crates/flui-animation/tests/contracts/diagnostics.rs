@@ -1412,8 +1412,8 @@ struct Hooked {
 
 impl MotionValue for Hooked {
     type Vector = [f64; 1];
-    fn rest_thresholds() -> Self::Vector {
-        [0.001]
+    fn rest_distances() -> [flui_animation::RestDistance; 1] {
+        [flui_animation::RestDistance::Units(0.001)]
     }
     fn to_vector(&self) -> Self::Vector {
         (self.hook)();
@@ -1429,12 +1429,12 @@ impl MotionValue for Hooked {
 
 /// A value whose spring motion has no valid rest distance.
 #[derive(Clone)]
-struct NegativeThreshold(f64);
+struct NegativeDistance(f64);
 
-impl MotionValue for NegativeThreshold {
+impl MotionValue for NegativeDistance {
     type Vector = [f64; 1];
-    fn rest_thresholds() -> Self::Vector {
-        [-1.0]
+    fn rest_distances() -> [flui_animation::RestDistance; 1] {
+        [flui_animation::RestDistance::Units(-1.0)]
     }
     fn to_vector(&self) -> Self::Vector {
         [self.0]
@@ -1458,11 +1458,11 @@ fn a_non_finite_initial_value_is_refused() {
 }
 
 fn an_invalid_rest_distance_is_refused() {
-    let mut value = AnimatedValue::try_new(NegativeThreshold(0.0), linear(), None).expect("value");
+    let mut value = AnimatedValue::try_new(NegativeDistance(0.0), linear(), None).expect("value");
     let spring =
         MotionSpec::Spring(SpringDescription::with_damping_ratio(1.0, 100.0, 1.0).expect("spring"));
     refuses("AnimatedValue::retarget", "component_simulation", || {
-        assert!(value.retarget(NegativeThreshold(1.0), spring).is_err());
+        assert!(value.retarget(NegativeDistance(1.0), spring).is_err());
     });
 }
 

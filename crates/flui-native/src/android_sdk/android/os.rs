@@ -14,6 +14,13 @@ bind_java_type! {
 }
 
 bind_java_type! {
+    pub LocaleListApi24 => "android.os.LocaleList",
+    methods {
+        fn to_language_tags() -> JString,
+    },
+}
+
+bind_java_type! {
     pub PersistableBundle => "android.os.PersistableBundle",
     type_map = {
         crate::android_sdk::android::os::BaseBundle => "android.os.BaseBundle",
