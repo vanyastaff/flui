@@ -1,4 +1,4 @@
-//! `NetworkImage` end-to-end tests (`asset-images` feature), fetched with a
+//! `NetworkImage` end-to-end tests (`images` feature), fetched with a
 //! scripted HTTP client: no test reaches the network.
 #![allow(
     clippy::disallowed_methods,

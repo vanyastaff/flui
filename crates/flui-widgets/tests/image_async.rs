@@ -1,4 +1,4 @@
-//! Async dispatch tests for the `Image` widget's image loads (`asset-images`
+//! Async dispatch tests for the `Image` widget's image loads (`images`
 //! feature): a retired provider's late completion cannot replace the current
 //! image, and unmounting the widget cancels its in-flight load.
 #![allow(
