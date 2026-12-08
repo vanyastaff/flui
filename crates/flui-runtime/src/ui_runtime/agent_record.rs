@@ -29,6 +29,7 @@ use flui_protocol::{
 use flui_scheduler::ClockSource;
 use flui_view::__runtime::{RecordSource, Reply, WakeSlot};
 use flui_view::dev_agent::AgentRecording;
+use smallvec::SmallVec;
 
 use super::agent::{AgentError, window_of};
 use super::{UiCommandSender, UiRuntime};
@@ -276,6 +277,15 @@ struct NativeReader {
     privacy: Privacy,
 }
 
+/// The queues of the layer's recordings, upgraded under the fan-out's lock and dropped after it.
+#[derive(Default)]
+struct Upgraded {
+    /// The recordings still running, with the form each wants.
+    live: SmallVec<[(Arc<RecordQueue>, Privacy); 2]>,
+    /// The recordings that ended, let go of by the fan-out.
+    ended: Vec<Arc<RecordQueue>>,
+}
+
 /// What a recording that starts later is given of one stream: its header, the setup lines kept,
 /// in both forms, and how many the bound let go.
 #[derive(Default)]
@@ -305,16 +315,16 @@ impl NativeLines {
     /// no other.
     #[must_use]
     pub fn wants(&self) -> NativeForms {
-        let mut fan_out = self.0.lock();
-        fan_out.prune();
-        let mut forms = NativeForms::default();
-        for reader in &fan_out.readers {
-            match reader.privacy {
-                Privacy::KeepText => forms.kept = true,
-                Privacy::Redact => forms.redacted = true,
+        self.with_readers(|_, readers| {
+            let mut forms = NativeForms::default();
+            for (_, privacy) in &readers.live {
+                match privacy {
+                    Privacy::KeepText => forms.kept = true,
+                    Privacy::Redact => forms.redacted = true,
+                }
             }
-        }
-        forms
+            forms
+        })
     }
 
     /// The next line of native `stream`, in the forms made. A header or a `setup` line comes in
@@ -326,26 +336,22 @@ impl NativeLines {
         kept: Option<&native_recording::Line>,
         redacted: Option<&native_recording::Line>,
     ) {
-        let woken = {
-            let mut fan_out = self.0.lock();
-            fan_out.prune();
+        let woken = self.with_readers(|fan_out, readers| {
             if setup && let (Some(kept), Some(redacted)) = (kept, redacted) {
                 fan_out.keep(stream, kept, redacted);
             }
-            let mut woken = Vec::new();
-            for reader in &fan_out.readers {
-                let line = match reader.privacy {
+            let mut woken: SmallVec<[Arc<RecordQueue>; 2]> = SmallVec::new();
+            for (queue, privacy) in &readers.live {
+                let line = match privacy {
                     Privacy::KeepText => kept,
                     Privacy::Redact => redacted,
                 };
-                if let (Some(queue), Some(line)) = (reader.queue.upgrade(), line)
-                    && queue.push_native(stream, line.clone())
-                {
-                    woken.push(queue);
+                if line.is_some_and(|line| queue.push_native(stream, line.clone())) {
+                    woken.push(Arc::clone(queue));
                 }
             }
             woken
-        };
+        });
         // Woken with the fan-out let go: a waker is the reader's code.
         for queue in woken {
             queue.wake.wake();
@@ -355,58 +361,76 @@ impl NativeLines {
     /// A row of native `stream` the backend could not put in the format was lost: each
     /// recording of the layer has a gap there.
     pub fn lost(&self, stream: u32) {
-        let mut fan_out = self.0.lock();
-        fan_out.prune();
-        for reader in &fan_out.readers {
-            if let Some(queue) = reader.queue.upgrade() {
+        self.with_readers(|_, readers| {
+            for (queue, _) in &readers.live {
                 queue.lose_native(stream);
             }
-        }
+        });
+    }
+
+    /// Runs `work` on the fan-out and its readers' queues, upgraded under its lock, and drops
+    /// the queues after the lock is let go: one may be a queue's last reference, whose drop
+    /// drops the reader's waker, the reader's code.
+    fn with_readers<R>(&self, work: impl FnOnce(&mut NativeFanOut, &Upgraded) -> R) -> R {
+        let mut fan_out = self.0.lock();
+        let readers = fan_out.upgrade();
+        let result = work(&mut fan_out, &readers);
+        drop(fan_out);
+        drop(readers);
+        result
     }
 
     /// Adds `queue` to the readers, after queuing it every stream's prefix.
     fn join(&self, queue: &Arc<RecordQueue>, privacy: Privacy) {
-        let mut fan_out = self.0.lock();
-        fan_out.prune();
-        for (&stream, prefix) in &fan_out.streams {
-            let Some(header) = &prefix.header else {
-                continue;
-            };
-            // The stream's rows began before this recording: its header says
-            // so, so a reader tells a late join from a malformed recording.
-            let mut header = header.of(privacy).clone();
-            if let native_recording::Line::Header(header) = &mut header {
-                header.joined_late = true;
+        self.with_readers(|fan_out, _| {
+            for (&stream, prefix) in &fan_out.streams {
+                let Some(header) = &prefix.header else {
+                    continue;
+                };
+                // The stream's rows began before this recording: its header says
+                // so, so a reader tells a late join from a malformed recording.
+                let mut header = header.of(privacy).clone();
+                if let native_recording::Line::Header(header) = &mut header {
+                    header.joined_late = true;
+                }
+                let _ = queue.push_native(stream, header);
+                if prefix.dropped > 0 {
+                    let _ = queue.push_native(
+                        stream,
+                        native_recording::Line::Gap {
+                            rows: prefix.dropped,
+                        },
+                    );
+                }
+                for line in &prefix.setup {
+                    let _ = queue.push_native(stream, line.of(privacy).clone());
+                }
             }
-            let _ = queue.push_native(stream, header);
-            if prefix.dropped > 0 {
-                let _ = queue.push_native(
-                    stream,
-                    native_recording::Line::Gap {
-                        rows: prefix.dropped,
-                    },
-                );
-            }
-            for line in &prefix.setup {
-                let _ = queue.push_native(stream, line.of(privacy).clone());
-            }
-        }
-        fan_out.readers.push(NativeReader {
-            queue: Arc::downgrade(queue),
-            privacy,
+            fan_out.readers.push(NativeReader {
+                queue: Arc::downgrade(queue),
+                privacy,
+            });
         });
     }
 }
 
 impl NativeFanOut {
-    /// Lets go of the readers whose recording ended.
-    fn prune(&mut self) {
-        self.readers.retain(|reader| {
-            reader
-                .queue
-                .upgrade()
-                .is_some_and(|queue| !queue.is_ended())
+    /// Lets go of the readers whose recording ended, and upgrades the rest, for
+    /// [`NativeLines::with_readers`] to drop after the lock.
+    fn upgrade(&mut self) -> Upgraded {
+        let mut upgraded = Upgraded::default();
+        self.readers.retain(|reader| match reader.queue.upgrade() {
+            Some(queue) if !queue.is_ended() => {
+                upgraded.live.push((queue, reader.privacy));
+                true
+            }
+            Some(queue) => {
+                upgraded.ended.push(queue);
+                false
+            }
+            None => false,
         });
+        upgraded
     }
 
     /// Keeps a header or setup line of `stream` for a recording that starts later.
@@ -734,5 +758,64 @@ impl UiRuntime {
     /// `not_supported`. Attaching again replaces the fan-out for later recordings.
     pub fn attach_native_journal(&self, lines: &NativeLines) {
         self.native_lines.replace(Some(lines.clone()));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::task::{Wake, Waker};
+
+    use crate::recording_wire::Privacy;
+
+    use super::{NativeLines, RecordQueue};
+
+    /// A reader's waker that records, when it is dropped, whether the fan-out's lock was free.
+    struct LockFreeAtDrop {
+        lines: NativeLines,
+        free: Arc<AtomicBool>,
+    }
+
+    #[expect(
+        clippy::manual_noop_waker,
+        reason = "the waker is a type of its own for its drop, which `Waker::noop` has none of"
+    )]
+    impl Wake for LockFreeAtDrop {
+        fn wake(self: Arc<Self>) {}
+    }
+
+    impl Drop for LockFreeAtDrop {
+        fn drop(&mut self) {
+            let free = self.lines.0.try_lock().is_some();
+            self.free.store(free, Ordering::SeqCst);
+        }
+    }
+
+    /// A recording's queue whose other references go while the fan-out holds it upgraded (the
+    /// reader and the owner let go on their threads while the journal writes a row): the queue
+    /// drops with the reader's waker after the fan-out's lock is let go.
+    #[test]
+    fn a_queue_let_go_while_upgraded_drops_its_waker_with_the_fan_out_unlocked() {
+        let lines = NativeLines::default();
+        let free = Arc::new(AtomicBool::new(false));
+        let queue = Arc::new(RecordQueue::default());
+        queue.wake.register(&Waker::from(Arc::new(LockFreeAtDrop {
+            lines: lines.clone(),
+            free: Arc::clone(&free),
+        })));
+        lines.join(&queue, Privacy::Redact);
+
+        let mut held = Some(queue);
+        lines.with_readers(|_, readers| {
+            assert_eq!(readers.live.len(), 1, "the recording is upgraded");
+            drop(held.take());
+        });
+
+        assert!(held.is_none());
+        assert!(
+            free.load(Ordering::SeqCst),
+            "the reader's waker dropped while the fan-out was locked"
+        );
     }
 }
