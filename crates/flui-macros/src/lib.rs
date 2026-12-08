@@ -249,25 +249,33 @@ pub fn derive_inspect(input: TokenStream) -> TokenStream {
 ///
 /// Each field must implement `MotionValue`, with a concrete vector width.
 /// Nested values are flattened in declaration order, with their rest
-/// thresholds. A width that depends on a type, const or lifetime parameter
-/// cannot be summed in an array length on stable Rust, so such a type is
-/// refused. The struct must be `Clone`. Interpolation, for a tween or a
-/// keyframe track, is [`macro@Lerp`]'s.
+/// distances. A field whose written type is `f64` states its unit with one
+/// helper attribute: `#[motion(length)]` for a length in logical pixels, which
+/// rests within half a device pixel of the presentation the value moves on,
+/// or `#[motion(fraction)]` for a value in its own units, which rests within
+/// `0.001`. A missing, unknown or doubled key, or a key on a field of another
+/// type, is refused naming the field. The derive reads the written type, so an
+/// alias of `f64` takes `f64`'s `0.001` unmarked. A width that depends on a
+/// type, const or lifetime parameter cannot be summed in an array length on
+/// stable Rust, so such a type is refused. The struct must be `Clone`.
+/// Interpolation, for a tween or a keyframe track, is [`macro@Lerp`]'s.
 ///
 /// # Example
 ///
 /// ```rust,ignore
 /// use flui_animation::MotionValue;
-/// use flui_foundation::geometry::Lerp;
+/// use flui_foundation::geometry::{Lerp, Offset};
 ///
 /// #[derive(Clone, Lerp, MotionValue)]
-/// struct Translation {
-///     x: f64,
-///     y: f64,
-///     z: f64,
+/// struct Card {
+///     position: Offset<f64>,
+///     #[motion(length)]
+///     width: f64,
+///     #[motion(fraction)]
+///     opacity: f64,
 /// }
 /// ```
-#[proc_macro_derive(MotionValue)]
+#[proc_macro_derive(MotionValue, attributes(motion))]
 pub fn derive_motion_value(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
     derive::motion_value::expand(&input)

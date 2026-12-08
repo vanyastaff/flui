@@ -15,13 +15,16 @@ use flui_painting::styling::Color;
 
 #[derive(Clone, Lerp, MotionValue)]
 struct Translation {
+    #[motion(length)]
     x: f64,
+    #[motion(length)]
     y: f64,
+    #[motion(length)]
     z: f64,
 }
 
 #[derive(Clone, Lerp, MotionValue)]
-struct Pair(f64, f64);
+struct Pair(#[motion(fraction)] f64, #[motion(fraction)] f64);
 
 #[derive(Clone, Lerp, MotionValue)]
 struct Appearance {
@@ -30,7 +33,7 @@ struct Appearance {
 }
 
 #[derive(Clone, Lerp, MotionValue)]
-struct NestedAppearance(Appearance, f64);
+struct NestedAppearance(Appearance, #[motion(fraction)] f64);
 
 // The derive is written in a `macro_rules!` body and the fields and their types
 // come from its caller: two hygiene contexts, which the generated `self` bridges.
@@ -38,7 +41,7 @@ macro_rules! converter {
     ($name:ident { $($field:ident : $ty:ident),* }) => {
         #[derive(Clone, Lerp, MotionValue)]
         struct $name {
-            $($field: $ty),*
+            $(#[motion(fraction)] $field: $ty),*
         }
     };
 }
@@ -250,7 +253,7 @@ fn derived_type_is_a_keyframe_value() {
 /// A step value: it interpolates by holding its start until the end, its own
 /// rule, and still derives its motion vector.
 #[derive(Clone, Debug, PartialEq, MotionValue)]
-struct Step(f64);
+struct Step(#[motion(fraction)] f64);
 
 impl Lerp for Step {
     fn lerp_to(&self, other: &Self, t: f64) -> Self {

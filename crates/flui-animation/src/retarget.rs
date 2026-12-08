@@ -8,12 +8,15 @@
 //! value and velocity (C⁰ and C¹) however often it is interrupted.
 //!
 //! - A **spring** segment is the damped spring from `(x0, v0)` toward the
-//!   target until its physical rest threshold. A cubic Hermite transition
-//!   then carries that position and velocity to the exact target at rest.
-//!   Its duration is at most one inverse natural frequency, shortened when
-//!   needed to keep the inherited displacement within the position tolerance.
-//!   No sample snaps: both joins are C¹, and the finite completion time is
-//!   independent of the frame that observes it.
+//!   target until its rest start, the first moment after which it stays
+//!   within its rest distance and speed. A cubic Hermite transition carries that
+//!   position and velocity to the exact target at rest. Its duration is at
+//!   most one inverse natural frequency, shortened when needed to keep the
+//!   inherited displacement within the distance. No sample snaps: both joins
+//!   are C¹, and for a constant device pixel ratio the finite completion time
+//!   is independent of the frame that observes it. A ratio change before the
+//!   transition re-plans its start from the tick that reads it
+//!   ([`replan_rest`], ADR-0415 §4).
 //! - A **curve** segment follows `x0 + Δ·c(τ)` over the duration, `τ = t / D`,
 //!   bent by two Hermite terms, `r·D·τ(1 − τ)²` with `r = v0 − Δ·c'(0) / D`
 //!   and `a·τ²(1 − τ)` with `a = Δ·c'(1)`. Both are zero at both ends; the
@@ -415,6 +418,18 @@ impl Segment {
         Ok(())
     }
 
+    /// This spring's motion resting within `tolerance`, or `None` for rest
+    /// and curves, which have no rest distance.
+    fn with_tolerance(
+        &self,
+        tolerance: Tolerance,
+    ) -> Result<Option<SpringSimulation>, SimulationError> {
+        match self {
+            Self::Spring { simulation, .. } => simulation.with_tolerance(tolerance).map(Some),
+            Self::Rest(_) | Self::Curve(_) => Ok(None),
+        }
+    }
+
     /// A curve segment's target and the eased fraction it had travelled after
     /// `t` seconds; `None` for rest and springs, which a reversal cannot shorten.
     pub(crate) fn eased_progress(&self, t: f64) -> Option<(f64, f64)> {
@@ -556,6 +571,87 @@ impl Segment {
             Self::Rest(_) => true,
             Self::Spring { rest, .. } => t >= rest.end,
             Self::Curve(curve) => t >= curve.duration,
+        }
+    }
+}
+
+/// Re-plans the rest of one value's spring components at `now` seconds after
+/// their seam, each resting within the tolerance `tolerance` gives for its
+/// index (ADR-0415 §4).
+///
+/// The analytic spring each component follows is kept, so every sample before
+/// `now` is unchanged. The rest time is searched again, and the components
+/// share the latest new rest start, no earlier than `now`, with the shortest
+/// permitted Hermite duration at it, so both joins stay C¹. Components already
+/// inside their Hermite segment keep it, and so does a value without springs.
+/// On an error nothing changes: every new rest is built before the first is
+/// written. Calls no user code and allocates nothing.
+pub(crate) fn replan_rest(
+    components: &mut [Segment],
+    now: f64,
+    tolerance: impl Fn(usize) -> Result<Tolerance, SimulationError>,
+) -> Result<(), SimulationError> {
+    if let Some((start, duration)) = shared_rest(components, now, &tolerance)? {
+        commit_rest(components, start, duration, &tolerance);
+    }
+    Ok(())
+}
+
+/// The shared start and duration [`replan_rest`] writes, or `None` when the
+/// value keeps its plan; every rest it would write is built here first.
+fn shared_rest(
+    components: &[Segment],
+    now: f64,
+    tolerance: &impl Fn(usize) -> Result<Tolerance, SimulationError>,
+) -> Result<Option<(f64, f64)>, SimulationError> {
+    // Every spring component of one value shares its rest start.
+    match components.iter().find_map(Segment::rest_start) {
+        Some(start) if now < start => {}
+        _ => return Ok(None),
+    }
+    let mut start = now;
+    for (index, component) in components.iter().enumerate() {
+        if let Some(simulation) = component.with_tolerance(tolerance(index)?)? {
+            start = start.max(simulation.rest_transition().0);
+        }
+    }
+    let mut duration = f64::INFINITY;
+    for (index, component) in components.iter().enumerate() {
+        if let Some(simulation) = component.with_tolerance(tolerance(index)?)? {
+            duration = duration.min(simulation.rest_duration_at(start));
+        }
+    }
+    for (index, component) in components.iter().enumerate() {
+        if let (Segment::Spring { x0, v0, rest, .. }, Some(simulation)) =
+            (component, component.with_tolerance(tolerance(index)?)?)
+        {
+            SpringRest::at(&simulation, *x0, *v0, rest.target, start, duration)?;
+        }
+    }
+    Ok(Some((start, duration)))
+}
+
+/// Writes the rests [`shared_rest`] built from the same inputs.
+fn commit_rest(
+    components: &mut [Segment],
+    start: f64,
+    duration: f64,
+    tolerance: &impl Fn(usize) -> Result<Tolerance, SimulationError>,
+) {
+    for (index, component) in components.iter_mut().enumerate() {
+        if let Segment::Spring {
+            simulation,
+            x0,
+            v0,
+            rest,
+        } = component
+        {
+            let replanned = tolerance(index)
+                .and_then(|tolerance| simulation.with_tolerance(tolerance))
+                .expect("BUG: shared_rest built this simulation from the same inputs");
+            *rest = SpringRest::at(&replanned, *x0, *v0, rest.target, start, duration)
+                .expect("BUG: shared_rest built this rest from the same inputs");
+            *simulation = replanned;
         }
     }
 }

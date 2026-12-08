@@ -22,6 +22,7 @@
 //! second run's own start instead of snapping to its target on the first frame.
 
 use flui_foundation::BuildPhase;
+use flui_foundation::geometry::DevicePixelRatio;
 use flui_foundation::panic::{FailureClass, RecoveryScope};
 use std::collections::BTreeMap;
 use std::hash::{Hash, Hasher};
@@ -78,6 +79,11 @@ impl VsyncRegistration {
         self.owner
             .upgrade()
             .is_some_and(|inner| Vsync { inner }.is_building())
+    }
+
+    /// The registry this admission belongs to, while it lives.
+    pub(crate) fn registry(&self) -> Option<Vsync> {
+        self.owner.upgrade().map(|inner| Vsync { inner })
     }
 
     pub(crate) fn owner_is_alive(&self) -> bool {
@@ -275,6 +281,9 @@ struct VsyncInner {
     /// The build phase of the presentation this registry ticks for, set on
     /// the root; nested registries read their root's.
     build_phase: Option<BuildPhase>,
+    /// The device pixel ratio of the presentation this registry ticks for,
+    /// set by its [`VsyncDriver`]; a registry without one reads its parent's.
+    device_pixel_ratio: Option<DevicePixelRatio>,
     request_frame: Option<Rc<dyn Fn()>>,
     next_id: u64,
     closed: bool,
@@ -582,6 +591,41 @@ impl Vsync {
     /// See [`VsyncDriver::set_build_phase`].
     pub(crate) fn set_build_phase(&self, phase: Option<BuildPhase>) {
         self.inner.borrow_mut().build_phase = phase;
+    }
+
+    /// See [`VsyncDriver::set_device_pixel_ratio`].
+    pub(crate) fn set_device_pixel_ratio(&self, ratio: DevicePixelRatio) {
+        self.inner.borrow_mut().device_pixel_ratio = Some(ratio);
+    }
+
+    /// The device pixel ratio of the presentation this registry ticks for
+    /// (ADR-0415 §3): the ratio its own [`VsyncDriver`] set; else its
+    /// parent's, while it is attached to that parent, muted or not (a mute
+    /// stops ticks, not the display); else [`DevicePixelRatio::ONE`], for a
+    /// registry never attached, detached or closed.
+    ///
+    /// A spring whose components are lengths rests within half a device pixel
+    /// at this ratio, and re-plans its rest at the first tick that reads a new
+    /// one.
+    #[must_use]
+    pub fn device_pixel_ratio(&self) -> DevicePixelRatio {
+        let mut registry = Rc::clone(&self.inner);
+        loop {
+            let parent = {
+                let inner = registry.borrow();
+                if inner.closed {
+                    return DevicePixelRatio::ONE;
+                }
+                if let Some(ratio) = inner.device_pixel_ratio {
+                    return ratio;
+                }
+                inner.parent.as_ref().and_then(|seat| seat.owner.upgrade())
+            };
+            let Some(parent) = parent else {
+                return DevicePixelRatio::ONE;
+            };
+            registry = parent;
+        }
     }
 
     /// Whether the presentation this registry ticks for is building: the

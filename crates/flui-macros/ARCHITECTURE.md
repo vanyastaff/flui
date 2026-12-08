@@ -13,12 +13,21 @@ scalar array; no type names, memory layout assumptions or heap buffers determine
 the representation. `#[derive(Lerp)]`, a separate derive, delegates to each field, preserving geometry
 extrapolation and premultiplied color interpolation, and returns exact authored
 endpoints. The shared scalar `Lerp` handles representable extreme differences.
-The derive also concatenates `rest_thresholds` in that same field order, retaining
-each representation's units ([ADR-0186](../../docs/adr/ADR-0186-typed-animation-rest-thresholds.md)).
-Thresholds are not converted through `to_vector`: a nonlinear value converter
-need not preserve distances. The nested spring case in
+The derive also concatenates `rest_distances` in that same field order, each
+`RestDistance` keeping the unit its field's converter states
+([ADR-0415](../../docs/adr/ADR-0415-motion-rests-within-half-a-device-pixel.md) §2).
+Distances are not converted through `to_vector`: a nonlinear value converter
+need not preserve distances. An `f64` cannot tell a length from a fraction, so a
+field whose written type is `f64` names its unit with one helper attribute:
+`#[motion(length)]` writes `DevicePixels(REST_DEVICE_PIXELS)`, and
+`#[motion(fraction)]` takes `f64`'s own `Units(0.001)`. A missing key, an unknown
+key, both keys, or a key on a field of another type is refused naming the field,
+and `#[motion]` on the type or elsewhere in the item is refused where it stands.
+The derive reads the written type: `f64`, `core::primitive::f64` and
+`std::primitive::f64` need the attribute, while an alias of `f64` is a path it
+cannot resolve and takes `f64`'s distance unmarked. The nested spring case in
 `motion_value_derive_contract` observes nested geometry retaining its own
-completion timing rather than adopting the scalar field's threshold.
+completion timing rather than adopting the scalar field's distance.
 
 Empty structs are refused because they have no motion components. A field that
 references a type or const parameter is refused at its type: stable Rust

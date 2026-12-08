@@ -20,7 +20,9 @@ use flui_foundation::{Listenable, ListenerCallback};
 use smallvec::SmallVec;
 
 use crate::animation::{Retirement, StatusObserver, Terminal};
-use crate::motion_value::{AnimationVector, MotionValue};
+use flui_foundation::geometry::DevicePixelRatio;
+
+use crate::motion_value::{AnimationVector, MotionValue, RestDistance};
 use crate::retarget::{CurveLength, Reversal, Segment, eased_progress};
 use crate::simulation::Simulation;
 use crate::{
@@ -36,7 +38,8 @@ mod sealed {
 /// commit. Staging invokes curves outside controller borrows; publication and
 /// settlement only move Copy arrays.
 pub(crate) trait ValueMotion: sealed::GeneratedMotion + Simulation {
-    fn stage_sample(&self, time: f64, current: &dyn Fn() -> bool) -> bool;
+    /// Stage the sample at `time`, run seconds, on a registry at `ratio`.
+    fn stage_sample(&self, time: f64, ratio: DevicePixelRatio, current: &dyn Fn() -> bool) -> bool;
     fn commit_sample(&self, elapsed: Duration);
     fn settle(&self);
 }
@@ -65,10 +68,55 @@ struct ExactValues<T> {
 }
 
 struct ComponentRun<V: AnimationVector> {
-    segments: SmallVec<[Segment; 4]>,
+    /// Borrowed mutably only to re-plan the rest, which calls no user code;
+    /// a sample holds a shared borrow while a curve runs.
+    segments: RefCell<SmallVec<[Segment; 4]>>,
+    /// `None` for curve motion, which ignores rest distances.
+    rest: Option<RestPlan<V>>,
     goal: V,
     published: Rc<Cell<Sample<V>>>,
     staged: Cell<Sample<V>>,
+}
+
+/// What a spring run re-plans its rest from when the device pixel ratio of
+/// its registry changes (ADR-0415 §4): the distances its converter stated at
+/// admission and the ratio the current plan resolved them at.
+struct RestPlan<V: AnimationVector> {
+    distances: V::Each<RestDistance>,
+    ratio: Cell<DevicePixelRatio>,
+}
+
+impl<V: AnimationVector> ComponentRun<V> {
+    /// Re-plan the rest at `time` when `ratio` differs from the one the plan
+    /// was made for. A failed re-plan keeps the plan, which still ends at the
+    /// exact target; a re-entrant sample that finds the segments borrowed
+    /// leaves the change to the next tick.
+    fn follow_ratio(&self, time: f64, ratio: DevicePixelRatio) {
+        let Some(plan) = &self.rest else {
+            return;
+        };
+        if plan.ratio.get() == ratio {
+            return;
+        }
+        let Ok(mut segments) = self.segments.try_borrow_mut() else {
+            return;
+        };
+        plan.ratio.set(ratio);
+        let distances = AsRef::<[RestDistance]>::as_ref(&plan.distances);
+        let replanned = crate::retarget::replan_rest(&mut segments, time, |component| {
+            distances
+                .get(component)
+                .copied()
+                // One distance per component, by `Each`.
+                .ok_or(crate::SimulationError::Overflow)?
+                .tolerance(ratio)
+        });
+        drop(segments);
+        // A subscriber is user code: the event follows the release.
+        if let Err(error) = replanned {
+            tracing::debug!(%error, "a spring kept its rest plan after a device pixel ratio change");
+        }
+    }
 }
 
 impl<V: AnimationVector> Simulation for ComponentRun<V> {
@@ -88,7 +136,9 @@ impl<V: AnimationVector> Simulation for ComponentRun<V> {
 impl<V: AnimationVector> sealed::GeneratedMotion for ComponentRun<V> {}
 
 impl<V: AnimationVector> ValueMotion for ComponentRun<V> {
-    fn stage_sample(&self, time: f64, current: &dyn Fn() -> bool) -> bool {
+    fn stage_sample(&self, time: f64, ratio: DevicePixelRatio, current: &dyn Fn() -> bool) -> bool {
+        self.follow_ratio(time, ratio);
+        let segments = self.segments.borrow();
         let mut next = self.published.get();
         next.done = true;
         for ((position, velocity), segment) in next
@@ -96,7 +146,7 @@ impl<V: AnimationVector> ValueMotion for ComponentRun<V> {
             .as_mut()
             .iter_mut()
             .zip(next.velocity.as_mut())
-            .zip(&self.segments)
+            .zip(segments.iter())
         {
             *position = segment.x(time);
             if !current() {
@@ -560,46 +610,43 @@ impl<T: MotionValue + 'static> AnimatedValue<T> {
             CurveLength::Scaled(reversal.shortening()),
             CurveLength::Remaining,
         );
-        let thresholds = if matches!(segment_motion.get(), MotionSpec::Spring(_)) {
-            T::rest_thresholds()
-        } else {
-            T::Vector::ZERO
-        };
+        // The converter runs once per spring admission, outside state borrows;
+        // its distances resolve at the ratio of the registry the run ticks on.
+        let rest = matches!(segment_motion.get(), MotionSpec::Spring(_)).then(|| RestPlan {
+            distances: T::rest_distances(),
+            ratio: Cell::new(self.driven.controller().device_pixel_ratio()),
+        });
+        // Empty for curve motion, which ignores rest distances.
+        let distances: &[RestDistance] = rest
+            .as_ref()
+            .map_or(&[], |plan| AsRef::<[RestDistance]>::as_ref(&plan.distances));
+        let ratio = rest
+            .as_ref()
+            .map_or(DevicePixelRatio::ONE, |plan| plan.ratio.get());
         let mut components = sample
             .value
             .as_ref()
             .iter()
             .zip(velocity.as_ref())
             .zip(goal.as_ref())
-            .zip(thresholds.as_ref())
             .enumerate()
-            .map(
-                |(component, (((&position, &velocity), &target), &threshold))| {
-                    let tolerance = if matches!(segment_motion.get(), MotionSpec::Spring(_)) {
-                        crate::simulation::Tolerance::try_new(
-                            threshold,
-                            crate::simulation::SpeedLimit::Derived,
-                        )
-                        .map_err(|error| {
-                            AnimationError::ComponentSimulation {
-                                component,
-                                source: error,
-                            }
-                        })?
-                    } else {
-                        crate::simulation::Tolerance::DEFAULT
-                    };
-                    Segment::start(
-                        position,
-                        velocity,
-                        target,
-                        &segment_motion,
-                        length,
-                        tolerance,
-                    )
-                    .map_err(|source| AnimationError::ComponentSimulation { component, source })
-                },
-            )
+            .map(|(component, ((&position, &velocity), &target))| {
+                let tolerance = match distances.get(component) {
+                    Some(distance) => distance.tolerance(ratio).map_err(|source| {
+                        AnimationError::ComponentSimulation { component, source }
+                    })?,
+                    None => crate::simulation::Tolerance::DEFAULT,
+                };
+                Segment::start(
+                    position,
+                    velocity,
+                    target,
+                    &segment_motion,
+                    length,
+                    tolerance,
+                )
+                .map_err(|source| AnimationError::ComponentSimulation { component, source })
+            })
             .collect::<Result<SmallVec<[Segment; 4]>, _>>()?;
         if let Some(start) = components
             .iter()
@@ -640,7 +687,8 @@ impl<T: MotionValue + 'static> AnimatedValue<T> {
             },
         };
         let run = Terminal::new(Rc::new(ComponentRun {
-            segments: components,
+            segments: RefCell::new(components),
+            rest,
             goal,
             published: Rc::clone(&self.published),
             staged: Cell::new(prepared),

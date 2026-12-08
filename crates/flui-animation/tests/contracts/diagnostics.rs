@@ -1412,8 +1412,8 @@ struct Hooked {
 
 impl MotionValue for Hooked {
     type Vector = [f64; 1];
-    fn rest_thresholds() -> Self::Vector {
-        [0.001]
+    fn rest_distances() -> [flui_animation::RestDistance; 1] {
+        [flui_animation::RestDistance::Units(0.001)]
     }
     fn to_vector(&self) -> Self::Vector {
         (self.hook)();
@@ -1433,8 +1433,8 @@ struct NegativeThreshold(f64);
 
 impl MotionValue for NegativeThreshold {
     type Vector = [f64; 1];
-    fn rest_thresholds() -> Self::Vector {
-        [-1.0]
+    fn rest_distances() -> [flui_animation::RestDistance; 1] {
+        [flui_animation::RestDistance::Units(-1.0)]
     }
     fn to_vector(&self) -> Self::Vector {
         [self.0]
