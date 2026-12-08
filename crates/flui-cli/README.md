@@ -422,7 +422,7 @@ sign the bundle with the certificate `flui.toml` names:
 
 ```toml
 [signing.apple]
-identity = "Apple Development: Jane Doe (ABCDE12345)"  # its SHA-1 hash, or "-" for ad hoc
+identity = "Apple Development: Jane Doe (XYZ9876543)"  # its SHA-1 hash, or "-" for ad hoc
 team = "ABCDE12345"
 ios_profile = "signing/Notes_Development.mobileprovision"     # relative to flui.toml
 macos_profile = "signing/Notes_Development.provisionprofile"
@@ -441,12 +441,18 @@ bundle identifier), `com.apple.developer.team-identifier`, the profile's own
 `applinks:<domain>` entry per declared associated domain. Before anything
 compiles, the profile file is read once (a file over 1 MiB is refused), those
 bytes are decoded with `security cms -D` and checked: its platform, its team,
-the certificate when `identity` is a SHA-1 hash (it must be one of the
-profile's `DeveloperCertificates`), its App ID (a wildcard such as
-`ABCDE12345.com.example.*` covers the bundle), its expiry, and every
-entitlement the bundle claims, a missing one named (an App ID without the
-Associated Domains capability is the usual case). An `identity` common name
-ending in a Team ID in parentheses must name `team`.
+the certificate (it must be one of the profile's `DeveloperCertificates`), its
+App ID (a wildcard such as `ABCDE12345.com.example.*` covers the bundle), its
+expiry, and every entitlement the bundle claims, a missing one named (an App
+ID without the Associated Domains capability is the usual case). An
+`identity` given by its common name is first found in the keychain as
+`codesign` finds it, by `security find-identity -v -p codesigning`: the one
+valid signing identity whose common name contains it, an exact match before
+a partial one; none or several are refused. The common name of a certificate
+issued to the team (`Apple Distribution`, `iPhone Distribution`, `Developer
+ID Application`) ends with the Team ID in parentheses, which must be `team`;
+an `Apple Development` or `iPhone Developer` name ends with the person's Team
+Member ID instead, so its parentheses are not compared.
 
 The bundle is staged and signed in a scratch directory beside its output and
 moved there only once its signature is verified, so a failed signature leaves
@@ -481,15 +487,18 @@ bare executable and says it is not signed, as `--universal` does on any host.
 The `--json` artifact's `signing` is `signed`, `ad-hoc` or `unsigned`.
 
 `--dry-run` resolves the same plan and prints it: the profile file read before
-the compile and `security cms -D` over a temporary copy of the bytes read, the
+the compile, `security cms -D` over a temporary copy of the bytes read and,
+for a common name, `security find-identity`, the
 places nested code is looked for with the command each item found there is
 signed with, then those bytes written into the bundle and the commands that
 sign and verify it, shown at the path it is published at, the notes, and the
 entitlements plist, which the build writes in its scratch directory. It
 compiles, stages and signs nothing. With `--json` it emits `build.start`, one
 `build.plan` event carrying that plan, and `build.done` with `"dry_run": true`
-and no artifact. Off a Mac the profile is not decoded, so the entitlements
-show the team as the App ID prefix and leave out `get-task-allow`. Reading
+and no artifact. Off a Mac the profile is not decoded and a common name is
+not looked up, so the entitlements show the team as the App ID prefix and
+leave out `get-task-allow`, and a note says the certificate is checked on a
+Mac. Reading
 what the application declares runs `cargo metadata`, which writes
 `Cargo.lock` when the project has none. `--dry-run` is refused for every
 other target and with `--lib` or `--universal`.

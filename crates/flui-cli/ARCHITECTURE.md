@@ -119,12 +119,24 @@ library is the one `cargo ndk -o` copied for the scene crate
 cannot be read as a flag) and `TeamId`, refused when the file loads with the key named
 (`an_identity_is_ad_hoc_a_hash_or_a_common_name`, `a_team_id_is_ten_capitals_and_digits`,
 `an_identity_names_its_hash_or_its_team`, `the_apple_signing_table_is_checked_when_it_loads`).
+Only the common name of a certificate the Developer website issues to the team (`Apple
+Distribution`, `iPhone Distribution`, `Developer ID Application`) ends with the Team ID; a
+development certificate's parentheses hold the Team Member ID of the person it was issued to, so
+`Identity::named_team` reads no team from it (Apple's "Code Signing Identifiers Explained",
+<https://developer.apple.com/forums/thread/811970>). A common name is resolved to the certificate
+`codesign` signs with by `certificate_named` over what `security find-identity -v -p codesigning`
+lists, by codesign(1)'s rule: contained in the common name, case-sensitive, an exact match before
+a partial one, several refused (`the_keychain_identities_are_read_from_find_identity`,
+`a_common_name_selects_one_certificate_as_codesign_does`).
 
 Invariant: every refusal the project or the host decides is made before cargo compiles.
 `Plan::resolve` (`plan.rs`) takes the table, the declarations, the host's ability to sign, the
-reader of the profile file and its decoder as inputs, so `every_refusal_is_made_before_the_compile`
-states each case headless: a profile without an identity or a team, a common name naming another
-team, an ad hoc device build, a device certificate without `ios_profile`, a Mac certificate without
+reader of the profile file, its decoder, the keychain's identities and the clock as inputs, so
+`every_refusal_is_made_before_the_compile`
+states each case headless: a profile without an identity or a team, a team certificate's common
+name naming another team (and a development one whose parentheses differ, accepted), a common name
+the keychain holds no certificate or several under, a keychain that cannot be listed, a
+certificate found by its common name that the profile does not list, an ad hoc device build, a device certificate without `ios_profile`, a Mac certificate without
 `macos_profile` while the application declares associated domains, a missing, unreadable or
 oversized profile file (one byte past 1 MiB), a profile path holding a directory or a FIFO, found
 before anything is opened so a FIFO never blocks the build (`a_profile_is_read_to_one_byte_past_its_bound`), a
@@ -142,7 +154,8 @@ names when the profile's is not the team among it.
 The profile is read once: the bytes `security cms -D` decodes and `profile.rs` checks are the
 ones the bundle embeds. `profile.rs` reads the plist and refuses one missing a key or of another
 shape (`a_profile_missing_a_key_or_of_another_shape_is_malformed`), then checks, in the order a
-person fixes them, the platform, the team, the certificate an identity names by its SHA-1 against
+person fixes them, the platform, the team, the SHA-1 of the certificate that signs (the one
+`identity` names, or the one its common name selects in the keychain) against
 `DeveloperCertificates`, the App ID (a trailing `*` matches a prefix), the expiry and each claimed
 entitlement against the allowlist, naming the Associated Domains capability when that is the one
 missing (`a_profile_signs_only_the_bundle_it_allows`,

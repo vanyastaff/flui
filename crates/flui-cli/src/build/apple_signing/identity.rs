@@ -39,7 +39,7 @@ pub(crate) enum ValueError {
 
 /// The certificate `codesign --sign` takes: one in the keychain, named by
 /// its SHA-1 hash or its common name (`Apple Development: Jane Doe
-/// (ABCDE12345)`), or `-`, an ad hoc signature, which names no certificate
+/// (XYZ9876543)`), or `-`, an ad hoc signature, which names no certificate
 /// and no team. The keychain holds the key, so no password is named.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
@@ -131,6 +131,11 @@ impl Identity {
 /// TN3161, "For code signing certificates, Apple places the developer's
 /// Team ID into the subject's Organization Unit (OU) field",
 /// <https://developer.apple.com/documentation/technotes/tn3161-inside-code-signing-certificates>).
+/// "Development certificates belong to individuals", "Distribution
+/// certificates belong to the team" ("Certificate types",
+/// <https://developer.apple.com/help/account/reference/certificate-types>).
+/// A team kind left out of this list (Mac App Distribution) is only not
+/// compared.
 const TEAM_CERTIFICATE_KINDS: &[&str] = &[
     "Apple Distribution",
     "iPhone Distribution",

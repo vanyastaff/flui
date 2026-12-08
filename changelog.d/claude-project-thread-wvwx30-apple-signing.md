@@ -7,7 +7,8 @@
   so a universal link can open it
   ([ADR-0307](/docs/adr/ADR-0307-platform-declarations-are-crate-metadata.md)). The profile is
   read once and those bytes are decoded with `security cms -D`, checked for their platform, team,
-  certificate (an `identity` given by its SHA-1 must be among the profile's
+  certificate (the one `identity` names by its SHA-1, or the one `security find-identity` finds
+  under its common name as `codesign` does, must be among the profile's
   `DeveloperCertificates`), App ID, expiry and every claimed entitlement before anything compiles,
   and embedded in the bundle. The bundle is staged and signed in a scratch directory and published
   only once `codesign --verify --deep --strict` passes; nested code in Apple's code locations is

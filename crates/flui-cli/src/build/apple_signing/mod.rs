@@ -4,7 +4,7 @@
 //!
 //! ```toml
 //! [signing.apple]
-//! identity = "Apple Development: Jane Doe (ABCDE12345)"  # or its SHA-1 hash, or "-" for ad hoc
+//! identity = "Apple Development: Jane Doe (XYZ9876543)"  # or its SHA-1 hash, or "-" for ad hoc
 //! team = "ABCDE12345"
 //! ios_profile = "signing/Notes_Development.mobileprovision"     # relative to flui.toml
 //! macos_profile = "signing/Notes_Development.provisionprofile"
@@ -26,10 +26,11 @@
 //! - A build without an identity is not signed, and says so.
 //!
 //! [`Plan::resolve`] makes every refusal the project or the host decides
-//! before cargo runs: the keys, the team a certificate's common name names,
-//! the profile file, read once and bounded in size, and on macOS those bytes
-//! decoded by `security cms -D` and checked against the identity and what
-//! the bundle claims ([`profile`]). [`Plan::sign`] runs after the bundle is
+//! before cargo runs: the keys, the team a team certificate's common name
+//! names, the profile file, read once and bounded in size, and on macOS
+//! those bytes decoded by `security cms -D` and checked against the
+//! certificate that signs (a common name found in the keychain as
+//! `codesign` finds it) and what the bundle claims ([`profile`]). [`Plan::sign`] runs after the bundle is
 //! staged in its scratch directory and before it is published: the same
 //! bytes written into the bundle, then `codesign` on each nested item and on
 //! the bundle, then `codesign --verify` ([`codesign`]).
