@@ -3,7 +3,7 @@
 #[cfg(doc)]
 use flui_platform::WindowId;
 
-use flui_foundation::panic::{FirstPanic, catch};
+use flui_foundation::panic::FirstPanic;
 use std::rc::Rc;
 
 use std::time::Duration;
@@ -56,27 +56,30 @@ impl HeadlessHost {
             return;
         }
         self.ui_runtime().enter(|ui_runtime| {
-            // The input's panic is held so the flush still runs; the first
-            // of the two resumes once both are done.
+            // Each step is contained on its own, so a panic in one still runs
+            // the next: a move handler the flush runs can queue an arena
+            // verdict and panic, and the drain still delivers that verdict.
+            // The first panic resumes once all three are done.
             let mut first = FirstPanic::new();
             let _: Option<()> = first.contain(|| {
                 ui_runtime.handle_input_on(presentation, surface, input);
             });
-            let flushed = catch(|| {
+            let mut later = FirstPanic::new();
+            let _: Option<()> = later.contain(|| {
                 if !ui_runtime.gestures().is_resampling_enabled() {
                     ui_runtime.gestures().flush_pending_moves();
                 }
+            });
+            let _: Option<()> = later.contain(|| {
                 ui_runtime.gestures().drain_deferred_arena_resolutions();
             });
-            if let Err(later) = flushed {
-                if first.is_held() {
-                    tracing::error!(
-                        "flushing queued pointer moves panicked after the input dispatch \
-                         panicked; only the first panic is resumed"
-                    );
-                }
-                first.absorb(FirstPanic::from(later));
+            if first.is_held() && later.is_held() {
+                tracing::error!(
+                    "flushing queued pointer moves or draining arena verdicts panicked after \
+                     the input dispatch panicked; only the first panic is resumed"
+                );
             }
+            first.absorb(later);
             first.resume();
         });
         // The dispatch is over: the OS drag sessions it decided on start here,

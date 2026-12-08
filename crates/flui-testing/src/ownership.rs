@@ -50,16 +50,26 @@ use crate::{
     widgets::{LaidOut, lay_out, tight},
 };
 
-/// Run every row of the ownership table for a touch and a mouse contact.
+/// Run every row of the ownership table for a touch and a mouse contact, and
+/// return how many contacts ran: twice the table's row count.
 ///
 /// # Panics
 ///
 /// With the name and device of every row whose contact went to an owner the
 /// table does not give it to.
-pub fn assert_ownership_table() {
+#[must_use = "a caller checks that the table ran rows"]
+pub fn assert_ownership_table() -> usize {
+    run_rows(ROWS)
+}
+
+/// Run each of `rows` for a touch and a mouse contact, then fail naming every
+/// row that panicked; returns the contacts run.
+fn run_rows(rows: &[(&str, Row)]) -> usize {
     let mut failures = Vec::new();
+    let mut ran = 0;
     for device in [PointerKind::Touch, PointerKind::Mouse] {
-        for &(name, row) in ROWS {
+        for &(name, row) in rows {
+            ran += 1;
             // A row's panic is that row's failure; its payload is destroyed
             // contained when `caught` drops.
             if let Err(caught) = catch(|| row(device)) {
@@ -73,6 +83,7 @@ pub fn assert_ownership_table() {
         "ownership table rows failed:\n{}",
         failures.join("\n")
     );
+    ran
 }
 
 type Row = fn(PointerKind);
@@ -1105,6 +1116,54 @@ fn tap_and_drag_in_pager(device: PointerKind) {
             route.run(&swipe(device, heading(degrees))),
             [owner],
             "motion at {degrees}°"
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn passes(_: PointerKind) {}
+
+    fn fails(_: PointerKind) {
+        panic!("owner mismatch marker");
+    }
+
+    #[test]
+    fn rows_that_pass_pass_the_table() {
+        assert_eq!(
+            run_rows(&[
+                ("first row", passes as Row),
+                ("second row", passes as Row),
+                ("third row", passes as Row),
+            ]),
+            6,
+            "three rows, two devices each"
+        );
+    }
+
+    #[test]
+    fn the_table_runs_each_of_its_rows_for_a_touch_and_a_mouse_contact() {
+        assert_eq!(assert_ownership_table(), 2 * ROWS.len());
+    }
+
+    #[test]
+    fn a_failing_row_fails_the_table_and_is_named_for_each_device() {
+        let raised =
+            catch(|| run_rows(&[("passing row", passes as Row), ("bad row", fails as Row)]))
+                .expect_err("a failing row fails the table");
+        let text = raised.text().unwrap_or_default().to_owned();
+        for device in ["Touch", "Mouse"] {
+            assert!(
+                text.contains(&format!("bad row ({device}): "))
+                    && text.contains("owner mismatch marker"),
+                "the failing row is named with its device and message: {text}"
+            );
+        }
+        assert!(
+            !text.contains("passing row"),
+            "a passing row is not named: {text}"
         );
     }
 }

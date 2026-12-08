@@ -207,9 +207,10 @@
   preserve the first destructor failure while cancelling remaining drivers and
   retaining independent child and transition captures during unwind.
 - Use component-specific spring rest distances through
-  `MotionValue::rest_thresholds`; derived values compose their fields'
-  distances. Manual converters must implement the new method with positive finite
-  distances in their vector units. Invalid distances preserve the previous run.
+  `MotionValue::rest_distances`, each with its unit (`RestDistance`); derived
+  values compose their fields' distances. Manual converters must implement the
+  new method with positive finite distances. Invalid distances preserve the
+  previous run.
 - Cancel every presentation's animation before runtime shutdown callbacks,
   including when an earlier cancellation fails and widget owners are retained.
   Closed Vsync registries refuse registration with `VsyncRegistrationError::Closed`;

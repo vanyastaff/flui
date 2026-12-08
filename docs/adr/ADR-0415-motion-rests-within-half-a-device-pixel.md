@@ -1,6 +1,6 @@
 # ADR-0415: Motion in logical pixels rests within half a device pixel of the presentation it animates on
 
-- **Status:** Proposed (2026-12-07)
+- **Status:** Accepted (2026-12-08)
 - **Date:** 2026-12-07
 - **Supersedes:** [ADR-0155](ADR-0155-ballistic-rest-tolerance-from-device-pixel-ratio.md),
   [ADR-0186](ADR-0186-typed-animation-rest-thresholds.md) and
@@ -150,33 +150,49 @@ The derive concatenates its fields' distances in declaration order. A field whos
 
 Any other key, either key on a field whose written type is not `f64`, or both keys on one field,
 is a compile error naming the field. Fields of other types take their own converter's distances.
-The derive reads the written type, so a type alias of `f64` is not seen as one and takes `f64`'s
+The derive reads the written type, so a type alias of `f64`, or a type written as a macro that
+expands to `f64`, is not seen as one and takes `f64`'s
 `Units(0.001)`. A user's struct of an `Offset`, a `#[motion(length)]` width and a
 `#[motion(fraction)]` opacity gets half a device pixel for the first three components and 0.001
 for the fourth. A manual converter states each component's unit itself.
 
 Admission validates every distance: a `Units(d)` must be finite and positive, a `DevicePixels(n)`
-finite, positive and finite again once resolved at the smallest ratio the type admits
-(`n * 32`), so no ratio change can resolve it to infinity. A refusal is
+finite, positive, finite again once resolved at the smallest ratio the type admits (`n * 32`) and
+positive once resolved at the largest (`n / 32`), so no ratio change can resolve it to infinity or
+to zero. A refusal is
 `AnimationError::ComponentSimulation { component, source }` (ADR-0198), and nothing of the run is
 replaced.
 
 ### §3 The ratio comes from the presentation
 
-- The ratio is stored once per presentation, in its `PipelineCell` beside the owner's `RefCell`
-  (as `layout_available` is), so `PipelineCell::device_pixel_ratio()` and the same read on a
-  `WeakPipelineCell` borrow nothing a frame holds.
-- The runtime writes it in one function, `UiRuntime::set_presentation_device_pixel_ratio`, which
-  replaces `set_pipeline_device_pixel_ratio_for`. It stores the ratio in the pipeline cell and in
-  the presentation's `VsyncDriver` (`VsyncDriver::set_device_pixel_ratio`). Assembly calls it once
-  both exist, with the window's ratio or `DevicePixelRatio::ONE` when the window reports none; the
-  metrics dispatch calls it in the step that resizes the surface, so a panicking resize leaves both
-  at the old ratio.
+- The ratio is stored once per presentation, in one `Rc<Cell<DevicePixelRatio>>` that the
+  `PipelineOwner`, its `PipelineCell` and the presentation's `VsyncDriver` share. The owner and
+  the cell share it as they share the leader watches, so `PipelineCell::device_pixel_ratio()` and
+  the same read on a `WeakPipelineCell` borrow nothing a frame holds, and
+  `PipelineOwner::device_pixel_ratio` reads the same value. An owner replaced through
+  `PipelineCell::with_mut` takes the cell's store at its current value. Assembly hands the store
+  to the driver (`PipelineCell::shared_device_pixel_ratio`, doc-hidden, into
+  `VsyncDriver::share_device_pixel_ratio`) once both exist, so the registry reads every later
+  write.
+- The owner writes it: `PipelineOwner::set_device_pixel_ratio` stores the ratio and republishes
+  semantics at it, and every writer of the owner's ratio reaches the vsync. The runtime calls it
+  through `PresentationState::set_device_pixel_ratio`: at assembly, with the window's ratio or
+  `DevicePixelRatio::ONE` when the window reports none, and from the metrics dispatch through
+  `UiRuntime::set_presentation_device_pixel_ratio`, which replaces
+  `set_pipeline_device_pixel_ratio_for`, in the step that resizes the surface and after the
+  resize, so a panicking resize leaves the old ratio. `VsyncDriver::set_device_pixel_ratio`
+  writes whatever store the driver holds, its own until assembly shares the pipeline's; only a
+  registry with no pipeline (a test of `flui-animation`) calls it.
+- `MediaQueryData::device_pixel_ratio` is the media query's published copy, a value handed to
+  widgets: assembly starts it at the ratio it writes to the owner, and the metrics dispatch
+  refreshes it beside the owner's. The physics do not read it.
 - `Vsync::device_pixel_ratio() -> DevicePixelRatio` (public) answers, in this order:
-  - the ratio its own driver set (every driver sets one at assembly);
+  - `DevicePixelRatio::ONE` when the registry, or the attached ancestor it would read from, is
+    closed, whatever its driver set, since nothing ticks on it;
+  - else the ratio of its own driver's store (every driver has one from its start);
   - else its parent's, while it is attached to that parent, whether or not either is muted (a mute
     stops ticks, not the display);
-  - else `DevicePixelRatio::ONE` (a registry never attached, detached or closed).
+  - else `DevicePixelRatio::ONE` (a registry never attached, or detached).
 - A driver's root attached under another registry (ADR-0382 §3) answers its own presentation's
   ratio.
 - An `AnimatedValue` reads its `Vsync`'s ratio at admission. One built on no `Vsync` settles at
@@ -185,13 +201,14 @@ replaced.
 ### §4 A ratio change re-plans a spring run
 
 At each tick a spring run compares its `Vsync`'s ratio with the one it was planned for. When they
-differ and the run has not entered its Hermite segment, the run re-plans its rest from the
-`RestDistance`s it holds: it resolves them, searches the rest time again and synchronises the
-shared start, with the new start no earlier than the current tick, so the motion before it is the
-analytic spring the run already follows and the C¹ joins hold. No converter is called and nothing
-is allocated. If the re-plan fails (an arithmetic overflow the admission bounds of §2 do not rule
-out), the run keeps the plan it has, which still ends at the exact target. A run inside its Hermite
-segment keeps that segment.
+differ and the tick is before the run's rest start, the run re-plans its rest from the
+`RestDistance`s it holds: it resolves them, searches each component's rest time once and
+synchronises the shared start, with the new start no earlier than the current tick, so the motion
+before it is the analytic spring the run already follows and the C¹ joins hold. No converter is
+called and nothing is allocated: admission reserves room for the rests a re-plan builds. If the
+re-plan fails (an arithmetic overflow the admission bounds of §2 do not rule out), the run keeps
+the plan it has, which still ends at the exact target. A run at or past its rest start, inside its
+Hermite segment, keeps that segment.
 
 **Changed:** for a run that sees a ratio change, the rest time depends on the tick that first
 observes the new ratio. That is the only case where rest depends on frame partitions.
@@ -234,9 +251,8 @@ its rest needs its own decision, and `docs/gaps.md` keeps it.
 - Good, because every scroll reader sees the presentation's ratio, including during a frame.
 - Bad, because every manual `MotionValue` and every derived one with an `f64` field breaks
   (allowed before 1.0).
-- Bad, because a type alias of `f64` in a derived struct escapes the derive's check.
-- Bad, because the ratio is held in two places, the pipeline cell and the `VsyncDriver`, written
-  by one function.
+- Bad, because a type alias of `f64`, or a type macro expanding to it, in a derived struct escapes
+  the derive's check.
 - Bad, because a fling released before a ratio change keeps its old tolerance to the end.
 
 ### Confirmation
@@ -244,8 +260,10 @@ its rest needs its own decision, and `docs/gaps.md` keeps it.
 - The compiler: `rest_distances` is the only method, its return type has one `RestDistance` per
   component, and `DevicePixelRatio` cannot be built outside `1/32..=32`
   (`crates/flui-painting/tests/compile_fail/device_pixel_ratio_literal.rs`).
-- Trybuild cases of `flui-macros`: an unmarked `f64` field, an unknown key, `length` on a `Color`
-  field and both keys on one field each fail with the field's name.
+- The trybuild cases `crates/flui-sdk/tests/ui/motion_field_unit.rs`: an unmarked `f64` field, an
+  unknown key, `length` on a `Color` field and both keys on one field each fail with the field's
+  name; `flui-macros`' unit test `a_field_written_f64_states_one_unit` adds a key with a value
+  (`length = 2.0`), an empty list and a doubled attribute, each naming the field.
 - Tests of `flui-animation`:
   - `library_converters_state_their_rest_units`: each of `Offset`, `Size`, `Rect`, `EdgeInsets`
     returns `DevicePixels(0.5)` for every component, and each of `f64`, `Alignment`, `Color`
@@ -255,28 +273,46 @@ its rest needs its own decision, and `docs/gaps.md` keeps it.
   - `an_offset_spring_rests_within_half_a_device_pixel`: at ratios 1 and 3 an `Offset` spring
     enters its rest transition within `0.5 / ratio` and not before; it rests sooner at 1 than at
     3, and both sooner than at 0.01 logical pixels;
+  - `a_spring_reads_the_ratio_of_its_vsync_at_admission`: at a ratio of 3 a move within half a
+    logical pixel but beyond `0.5 / 3` does not rest at once, and a change between admission and
+    the first tick re-plans a run that has not reached its rest start;
   - `a_ratio_change_re_plans_a_running_spring`: rising (1 to 3) and falling (3 to 1) mid-run,
     each rests within `0.5 / new ratio` with no jump in value or velocity at the re-plan; a change
-    inside the Hermite segment keeps it; a mixed-unit struct keeps one shared rest start;
-  - `a_device_pixel_distance_that_overflows_at_the_smallest_ratio_is_refused`;
+    inside the Hermite segment keeps it; a mixed-unit struct keeps one shared rest start, and a
+    value whose fraction comes before its length re-plans each component against its own
+    distance;
+  - `a_device_pixel_distance_that_does_not_resolve_at_every_ratio_is_refused`: a distance that
+    overflows at the smallest ratio or resolves to zero at the largest;
   - `a_vsync_reads_the_ratio_of_its_presentation`: attached, muted, detached and closed
-    registries, and a driver root under another registry, answer as §3 lists.
-- A test of `flui-runtime`, `the_pipeline_and_the_vsync_share_the_presentation_ratio`: after
-  assembly at ratio 2 and with no reported ratio, after a metrics change to 3, and after a metrics
-  change whose surface resize panics.
+    registries, and a driver root under another registry, answer as §3 lists;
+  - `a_driver_reads_the_ratio_from_the_cell_it_shares`: a driver that shares a store answers its
+    value, a write to the store reaches an attached registry, and the driver writes that store;
+  - `tick_allocation`'s `a_steady_state_frame_allocates_nothing`: a seven-component spring
+    re-plans on the frame path with no allocation.
+- A test of `flui-rendering`, `a_replaced_owner_keeps_the_cells_ratio`: an owner replaced through
+  `with_mut` on a cell at ratio 3 reads 3, its semantics publish at 3, and a later write reaches
+  the cell and the store.
+- Tests of `flui-runtime`: `the_pipeline_and_the_vsync_share_the_presentation_ratio`, where the
+  pipeline, the registry and the media query agree with no reported ratio, after assembly at
+  ratio 2 through `PresentationFactory::assemble`, after a metrics change to 3, and after a
+  metrics change whose surface resize panics; and
+  `a_presentation_reads_the_ratio_of_the_pipeline_it_is_given`, where a presentation assembled
+  around a pipeline at 3 reads 3 from its registry and its media query, and a later write to the
+  owner reaches the registry.
 - Tests of `flui-widgets`:
-  - an `AnimatedContainer` width animation on a presentation at ratio 3 rests within `0.5 / 3`
-    with no widget passing the ratio;
+  - `an_animated_width_rests_within_half_a_device_pixel_of_its_presentation`: an
+    `AnimatedContainer` width animation on a presentation at ratio 3 rests within `0.5 / 3`, at a
+    time the rests at ratios 1 and 2 fall outside, with no widget passing the ratio;
   - `scroll_fling_rest_scales_with_device_pixel_ratio` asserts the rest distance through
-    `Tolerance::for_device_pixel_ratio(DevicePixelRatio)`, and a fling released while a frame
-    holds the pipeline rests within `0.5 / ratio`;
-  - a `ScrollNotification` on a ratio-3 presentation carries 3.
-- The change that builds §1 to §5 rewrites the documents that state the old rule
-  (`crates/flui-animation/docs/ARCHITECTURE.md`, `crates/flui-animation/docs/GUIDE.md`, the docs
-  and doctests of `MotionValue` and `Tolerance` in `crates/flui-animation/src/motion_value.rs` and
-  `simulation.rs`, `crates/flui-macros/README.md`, `crates/flui-macros/ARCHITECTURE.md`,
-  `crates/flui-runtime/ARCHITECTURE.md`, the `docs/gaps.md` entry "Two rest distances for logical
-  pixels"), and sets `Superseded-by: ADR-0415` on ADR-0155, ADR-0186 and ADR-0200.
+    `Tolerance::for_device_pixel_ratio(DevicePixelRatio)`, and
+    `a_fling_released_while_a_frame_holds_the_pipeline_rests_within_half_a_device_pixel` reads the
+    ratio while a frame holds the pipeline;
+  - `a_notification_carries_the_presentation_s_device_pixel_ratio`: a `ScrollNotification` on a
+    ratio-3 presentation carries 3.
+- ADR-0155, ADR-0186 and ADR-0200 carry `Superseded-by: ADR-0415`, and the documents that stated
+  their rules (`crates/flui-animation/docs/ARCHITECTURE.md`, `crates/flui-animation/docs/GUIDE.md`,
+  the docs and doctests of `MotionValue` and `Tolerance`, `crates/flui-macros/README.md`,
+  `crates/flui-macros/ARCHITECTURE.md`, `crates/flui-runtime/ARCHITECTURE.md`) state this one.
 
 ## Pros and cons of the options
 

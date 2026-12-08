@@ -39,6 +39,7 @@ use flui_protocol::geometry::LogicalPoint;
 use flui_protocol::input::{ActionSequence, ScrollPhase};
 use flui_protocol::wire::ActionName;
 use flui_testing::fixture::Constrain;
+use flui_testing::host::{HeadlessHost, HeadlessWindow};
 use flui_testing::replay::{
     MouseScript, PenScript, PointerScript, ScriptStep, TouchScript, TrackpadScript,
 };
@@ -56,6 +57,12 @@ use flui_widgets::{
 
 use crate::common::{LaidOut, lay_out_animated, tight};
 use flui_testing::scenario::HeldPointer;
+
+/// A presentation at two device pixels per logical pixel.
+const TWO: DevicePixelRatio = match DevicePixelRatio::try_new(2.0) {
+    Some(ratio) => ratio,
+    None => panic!("2 is a ratio in range"),
+};
 
 pub(crate) mod caught;
 pub(crate) mod requests;
@@ -680,7 +687,7 @@ pub(crate) fn steps_carry_the_focal_point_and_the_device_pixel_ratio() {
     for step in &contact {
         assert_eq!(step.focal_point.x, 150.0, "{step:?}");
         assert!((160.0..=250.0).contains(&step.focal_point.y), "{step:?}");
-        assert_eq!(step.device_pixel_ratio, 2.0, "{step:?}");
+        assert_eq!(step.device_pixel_ratio, TWO, "{step:?}");
     }
     let lifted = contact.last().expect("a last drag step").focal_point;
     assert_eq!(
@@ -692,7 +699,7 @@ pub(crate) fn steps_carry_the_focal_point_and_the_device_pixel_ratio() {
     assert!(!run.is_empty(), "the fling ran");
     assert!(
         run.iter()
-            .all(|step| step.focal_point == lifted && step.device_pixel_ratio == 2.0),
+            .all(|step| step.focal_point == lifted && step.device_pixel_ratio == TWO),
         "the fling keeps the release's point and ratio: {run:?}"
     );
     let released = probe
@@ -704,7 +711,7 @@ pub(crate) fn steps_carry_the_focal_point_and_the_device_pixel_ratio() {
         })
         .expect("the contact was released");
     assert_eq!(released.focal_point, lifted);
-    assert_eq!(released.device_pixel_ratio, 2.0);
+    assert_eq!(released.device_pixel_ratio, TWO);
 
     controller.jump_to(0.0).expect("no build is running");
     t.pump();
@@ -730,8 +737,56 @@ pub(crate) fn steps_carry_the_focal_point_and_the_device_pixel_ratio() {
         Point::new(150.0, 150.0),
         "a step without a position points at the middle of the leaf"
     );
-    assert_eq!(jump[0].device_pixel_ratio, 2.0);
+    assert_eq!(jump[0].device_pixel_ratio, TWO);
     t.finish();
+}
+
+/// A step of user input reads the presentation's ratio again (ADR-0415 §3):
+/// the window moves from a ratio-2 monitor to a ratio-3 one between two
+/// notches of one wheel sequence, and the second notch's steps carry 3. A
+/// host case: the scenario tester cannot move its window to another monitor.
+pub(crate) fn a_user_step_reads_the_ratio_the_window_moved_to() {
+    let three = DevicePixelRatio::try_new(3.0).expect("a ratio in range");
+    let (controller, probe) = (ScrollController::new(), Probe::new());
+    let view = NestedScroll::new(probe.connection(), list(&controller));
+    let mut host = HeadlessHost::new(HeadlessWindow::new(300, 300).with_scale_factor(TWO));
+    host.attach(&view).expect("the only root");
+    let _ = host.pump(Duration::from_millis(16));
+    let notch = MouseScript::new("notch")
+        .move_to(at(150.0, 150.0))
+        .wheel(1.0)
+        .build()
+        .expect("a hovering mouse");
+
+    host.run_script(&notch);
+    // A notch eases over frames, and each frame offers its step.
+    for _ in 0..10 {
+        let _ = host.pump(SAMPLE);
+    }
+    let sequence = probe.started();
+    assert_eq!(sequence.len(), 1, "the notch starts a sequence");
+    let first = probe.steps();
+    assert!(
+        !first.is_empty() && first.iter().all(|step| step.device_pixel_ratio == TWO),
+        "the first notch moves at the window's ratio: {first:?}"
+    );
+
+    probe.take();
+    host.set_scale_factor(host.primary_window(), three);
+    let _ = host.pump(Duration::ZERO);
+    host.run_script(&notch);
+    for _ in 0..10 {
+        let _ = host.pump(SAMPLE);
+    }
+    assert_eq!(probe.started(), Vec::new(), "the second notch continues it");
+    let second = probe.steps();
+    assert!(
+        !second.is_empty()
+            && second
+                .iter()
+                .all(|step| step.sequence == sequence[0] && step.device_pixel_ratio == three),
+        "the second notch moves at the ratio the window moved to: {second:?}"
+    );
 }
 
 /// Each participant is offered a step in its own plane (ADR-0209 §1): above
@@ -3233,7 +3288,7 @@ pub(crate) fn snap_policy_targets() {
 
     // The targets themselves, at device pixel ratio 2 (a quarter-pixel slop).
     let metrics =
-        |pixels: f64| ScrollMetrics::new(pixels, 0.0, 900.0, 300.0).with_device_pixel_ratio(2.0);
+        |pixels: f64| ScrollMetrics::new(pixels, 0.0, 900.0, 300.0).with_device_pixel_ratio(TWO);
     let pages = PageSnap::new(ViewportFraction::FULL);
     let stops = AnchorSnap::try_new([400.0, 0.0, 120.0, 120.0]).expect("finite anchors");
     assert_eq!(
@@ -3307,7 +3362,7 @@ pub(crate) fn snap_policy_targets() {
     // quarter of one.
     let narrow = PageSnap::new(ViewportFraction::try_new(0.6).expect("a positive share"));
     let short_range =
-        |pixels: f64| ScrollMetrics::new(pixels, 0.0, 420.0, 300.0).with_device_pixel_ratio(2.0);
+        |pixels: f64| ScrollMetrics::new(pixels, 0.0, 420.0, 300.0).with_device_pixel_ratio(TWO);
     for (case, pixels, velocity, target) in [
         ("at rest at the end, it stays", 420.0, 0.0, 420.0),
         ("and a hair short of it", 419.8, 0.0, 420.0),
@@ -3341,7 +3396,7 @@ pub(crate) fn snap_policy_targets() {
         ("at half a pixel", 0.5, 0.0),
         ("past half a pixel, it stays", 0.6, 0.6),
     ] {
-        let metrics = ScrollMetrics::new(range, 0.0, range, 300.0).with_device_pixel_ratio(2.0);
+        let metrics = ScrollMetrics::new(range, 0.0, range, 300.0).with_device_pixel_ratio(TWO);
         assert_eq!(
             narrow.target(&metrics, 0.0),
             target,

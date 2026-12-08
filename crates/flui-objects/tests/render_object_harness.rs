@@ -4596,6 +4596,40 @@ fn harness_animated_transform_tick_dirty_marking() {
     );
 }
 
+/// A translation fraction rests within 0.001 of its target, a unitless
+/// distance that no display ratio scales: a critically damped spring at
+/// `ω = 10` from 0 to 1 stays within it from about 920 ms, so its run
+/// completes a rest transition (`1/ω`) later on a ratio-3 presentation too.
+#[test]
+fn a_translation_fraction_rests_within_a_thousandth() {
+    let driver = VsyncDriver::new();
+    driver.set_device_pixel_ratio(
+        flui_foundation::geometry::DevicePixelRatio::try_new(3.0).expect("a ratio in range"),
+    );
+    let mut clock = MotionClock::new();
+    let spring = flui_animation::SpringDescription::with_damping_ratio(1.0, 100.0, 1.0)
+        .expect("admitted spring");
+    let mut value = flui_animation::AnimatedValue::try_new(
+        TranslationFraction::ZERO,
+        MotionSpec::Spring(spring),
+        Some(driver.vsync()),
+    )
+    .expect("finite value");
+    let run = value
+        .animate_to(TranslationFraction::new(1.0, 0.0))
+        .expect("admitted spring");
+    let complete = (0..=3_000_u64)
+        .find(|&millis| {
+            driver.tick_all(&clock.frame(Duration::from_millis(millis)));
+            run.is_complete()
+        })
+        .expect("the spring completes within three seconds");
+    assert!(
+        (1_000..=1_050).contains(&complete),
+        "the run completes {complete} ms after admission"
+    );
+}
+
 /// A pixel translation moves the child by its offset in logical pixels,
 /// whatever the child's size, and hit-testing follows it; a moving one
 /// patches its layer like any other.

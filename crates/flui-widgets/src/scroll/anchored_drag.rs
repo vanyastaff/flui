@@ -30,7 +30,7 @@ use flui_animation::{
 };
 use flui_foundation::InputSequenceId;
 use flui_foundation::TextDirection;
-use flui_foundation::geometry::{Axis, Offset, Vec2};
+use flui_foundation::geometry::{Axis, DevicePixelRatio, Offset, Vec2};
 use flui_foundation::panic::FirstPanic;
 use flui_foundation::{ChangeNotifier, Listenable, ListenerObserver, Subscription};
 use flui_interaction::haptics::HapticsHandle;
@@ -772,7 +772,7 @@ struct Ancestor {
 }
 
 impl Ancestor {
-    fn device_pixel_ratio(&self) -> f64 {
+    fn device_pixel_ratio(&self) -> DevicePixelRatio {
         presentation_device_pixel_ratio(self.pipeline.borrow().as_ref())
     }
 

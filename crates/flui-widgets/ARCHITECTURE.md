@@ -45,7 +45,7 @@ that owns each name. The layers, bottom to top:
 
 1. `support`, `localization`, `widget_state`, `anchored_box`
 2. `layout`, `paint`, `clip`, `semantics`, `stack`, `wrap`, `physical_model`,
-   `container`, `value_listenable_builder`, `async_builders`
+   `container`, `value_listenable_builder`, `async_builders`, `observe`
 3. `flex`, `image`, `transitions`, `overlay`, `magnifier`
 4. `animated`
 5. `motion`
@@ -446,6 +446,54 @@ even when the new delegate declines a configuration-driven semantics rebuild.
 `custom_painter_regions_follow_semantics_only_updates_and_layout_size` observes
 label-only replacement and resized region bounds through the adapter-facing
 accessibility tree, retaining the host/key identity (ADR-0223).
+
+### An observer is a watch on a leader it places
+
+**Choice:** `GeometryObserver` (`observe/`) wraps its child in a leader of its own
+(`RenderLeaderLayer` under a `LayerLink` minted with the state) and takes a
+`LeaderWatch` on that link in `create_state`. The state owns the watch and the
+listener's `Subscription` in one `Option`, `None` without a pipeline or a post-frame
+lane, and is dropped with the state; the listener holds a `Weak` to the record that keeps the
+latest callback, and runs it through `commit`. The report divides the watch's origin,
+which is in the scene root's device pixels, by the pipeline's device pixel ratio.
+
+**Why:** the pipeline owner already compares every live watch with each applied scene
+and queues one post-frame delivery for a leader that changed, so the observer asks for
+no frame and runs no comparison per frame of its own. A loop of post-frame callbacks
+that each observer re-registers and that reads the presented placement would cost about
+as much (once per observer on each frame, where the pass runs once per watch on each
+applied scene), and it would add a registration to each frame that each observer must keep
+and drop with its state. The pass holds when a delivery is queued, the re-queue after a
+listener's panic and the pruning of dead watches; each observer holds its latest callback
+and the geometry it last reported (next section). What the pass and the
+leaders cost is in `docs/gaps.md` ("A composited-layer update copies every observer's leader
+in its boundary").
+**Test:** `a_geometry_observer_reports_a_size_change_once`,
+`an_observer_whose_subtree_does_not_move_runs_nothing_in_a_frame`.
+
+### An observer keeps the geometry it last reported
+
+**Choice:** the record a report reads (`Observation`) keeps the `ObservedGeometry` its last
+report carried, in logical pixels, `None` before the first and after a report that found the
+leader out of the scene. A delivery reads the watch when it runs, converts it with the
+pipeline's scale at that moment and reports nothing when the logical value equals the kept
+one, so the delivery a change of scale factor queues for a stationary child runs no
+callback; the kept value is set before the callback runs, so a change the callback
+panicked on is not delivered again. An offstage round trip that a deferred delivery
+spans is coalesced by the watch and not reported (`docs/gaps.md`, "A leader watch
+coalesces an offstage round trip that a deferred delivery spans").
+
+**Why:** the watch compares each applied scene with the one before it, not with what a
+listener heard. A delivery that a panic in the post-frame lane puts off to the next frame
+runs after that frame's comparison, which may have moved the leader back: it would report
+the geometry the callback already had, and the change that queued it is gone. Carrying
+the geometry with the queued delivery would report that stale value instead, and the
+frame that moved the leader back queues nothing more while a delivery waits, so the
+callback would end on the wrong geometry; it would also change the watch in
+`flui-rendering`, which compares with the previous scene and not with what a listener
+heard. The watch's comparison stays the one source of when a delivery is
+queued; the kept value decides only whether a queued delivery still carries news.
+**Test:** `a_deferred_report_of_a_child_moved_back_runs_nothing`.
 
 ## Controls
 
@@ -2227,7 +2275,8 @@ case, round nothing. The latch is per axis of the leaf's plane (`LatchFrame` car
 and back); `held_above` and `leaf_holds` read it by the leaf's own axes. A plane that cannot be crossed
 offers its participant nothing, and a runner whose plane has no way back takes its step alone.
 Every step names its focal point (the contact, the wheel's pointer, else the middle of the
-leaf, set by `ScrollSequence::aim`) and the pixel ratio of the sequence's latest user input; a
+leaf, set by `ScrollSequence::aim`) and the presentation's `DevicePixelRatio` at the sequence's latest
+user input, read from its pipeline cell, which no frame holds (ADR-0415 §5); a
 run keeps its release's. Rows: `steps_carry_the_focal_point_and_the_device_pixel_ratio` and
 `each_participant_is_offered_the_step_in_its_own_plane`.
 

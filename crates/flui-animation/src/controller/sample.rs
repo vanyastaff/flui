@@ -93,8 +93,9 @@ impl AnimationController {
                         return;
                     }
                     if let SimulationRun::Value(source) = simulation
-                        && !source
-                            .stage_sample(cycle, &|| self.inner.borrow().matches_sample(&identity))
+                        && !source.stage_sample(cycle, self.device_pixel_ratio(), &|| {
+                            self.inner.borrow().matches_sample(&identity)
+                        })
                     {
                         return;
                     }
