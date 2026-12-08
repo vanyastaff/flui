@@ -1454,7 +1454,7 @@ fn value_is_redeemed_only_in_source_runtime() {
         let (asked, index, completer) = b
             .source
             .requests
-            .lock()
+            .borrow_mut()
             .pop()
             .expect("the text was requested");
         assert_eq!((asked, index), (id, RepresentationIndex(0)));
@@ -1985,7 +1985,7 @@ fn a_withdrawal_that_fails_still_withdraws_the_other_answers() {
         let withdrawals = |id: DataTransferId| {
             f.source
                 .feedback
-                .lock()
+                .borrow_mut()
                 .iter()
                 .filter(|(answered, feedback)| *answered == id && feedback.accept.is_none())
                 .count()
@@ -2022,7 +2022,7 @@ fn a_withdrawal_that_fails_in_a_tick_is_told_again() {
         let withdrawals = || {
             f.source
                 .feedback
-                .lock()
+                .borrow_mut()
                 .iter()
                 .filter(|(answered, feedback)| *answered == id && feedback.accept.is_none())
                 .count()
@@ -2079,7 +2079,7 @@ fn a_move_the_os_never_heard_keeps_the_withdrawal_owed() {
         let withdrawals = || {
             f.source
                 .feedback
-                .lock()
+                .borrow_mut()
                 .iter()
                 .filter(|(answered, feedback)| *answered == id && feedback.accept.is_none())
                 .count()
@@ -2956,7 +2956,7 @@ fn the_last_fetch_resolved_off_thread_wakes_the_owner() {
         let (_, index, completer) = f
             .source
             .requests
-            .lock()
+            .borrow_mut()
             .pop()
             .expect("the receiver's request reached the source");
         assert_eq!(index, RepresentationIndex(0));
@@ -3236,7 +3236,7 @@ fn fetched_from_the_os(max_bytes: u64) -> Result<TransferPayload, TransferError>
         let (_, _, completer) = f
             .source
             .requests
-            .lock()
+            .borrow_mut()
             .pop()
             .expect("the request reached the OS side");
         completer.complete(Ok(TransferPayload::Text("hello".into())));
