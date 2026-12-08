@@ -37,7 +37,6 @@ use crate::{
     owner::panic_boundary::{AfterPanic, ContainedIvars, contain_os_entry, os_entry},
     owner::signal::OwnerTurnSlot,
     owner::wake_deadline::TurnDeadline,
-    window::apple::macos::MacOSWindow,
 };
 
 /// Whether finishing a session end also answers a waiting
@@ -512,9 +511,10 @@ impl LoopControl {
         self.close_signal(main);
         let owner = self.owner(main);
         // No queued cleanup: these resources must be released while main is alive.
-        let windows: Vec<Rc<MacOSWindow>> = owner.windows.borrow().values().cloned().collect();
+        let windows: Vec<Rc<dyn crate::HostWindow>> =
+            owner.windows.borrow().values().cloned().collect();
         for window in &windows {
-            cleanup_step(|| window.delivery().clear());
+            cleanup_step(|| crate::host_window::delivery_of(window.as_ref()).clear());
         }
         for window in &windows {
             cleanup_step(|| {
@@ -527,7 +527,7 @@ impl LoopControl {
                 }
             });
         }
-        let remaining: Vec<Rc<MacOSWindow>> = owner
+        let remaining: Vec<Rc<dyn crate::HostWindow>> = owner
             .windows
             .borrow_mut()
             .drain()
