@@ -609,12 +609,23 @@ elapsed is near `Duration::MAX` or a delay exceeds the period.
 
 A custom value can combine geometry, color and nested values into one owned motion. Derive
 `MotionValue` for a nonempty `Clone` struct whose fields implement `MotionValue`; the derive
-writes the field vectors concatenated in declaration order. Interpolation is the separate
-`#[derive(Lerp)]` of `flui_foundation::geometry`, which delegates to each field, so a color
-keeps its premultiplied Oklab behavior rather than becoming four independent channel tweens.
+writes the field vectors concatenated in declaration order, with each field's rest distances.
+Interpolation is the separate `#[derive(Lerp)]` of `flui_foundation::geometry`, which delegates
+to each field, so a color keeps its premultiplied Oklab behavior rather than becoming four
+independent channel tweens.
+
+A spring component rests within a distance its converter states with its unit
+(`RestDistance`). Geometry (`Offset`, `Size`, `Rect`, `EdgeInsets`) is a length and rests within
+half a device pixel (`REST_DEVICE_PIXELS`) at the ratio its `Vsync` reads
+(`Vsync::device_pixel_ratio`), and a run in flight re-plans its rest when that ratio changes;
+`f64`, `Alignment` and `Color` rest within `0.001` of their own units. No presentation sets its
+ratio on its `VsyncDriver` yet, so an application's springs rest at a ratio of 1
+([gaps](../../../docs/gaps.md#two-rest-distances-for-logical-pixels)). An `f64` field cannot tell
+a width from an opacity, so the derive asks: `#[motion(length)]` or `#[motion(fraction)]` on
+every field written `f64`.
 
 ```rust
-use flui_animation::MotionValue;
+use flui_animation::{MotionValue, RestDistance};
 use flui_foundation::geometry::{Lerp, Offset};
 use flui_painting::styling::Color;
 
@@ -625,7 +636,7 @@ struct Appearance {
 }
 
 #[derive(Clone, Lerp, MotionValue)]
-struct CardMotion(Appearance, f64);
+struct CardMotion(Appearance, #[motion(fraction)] f64);
 
 let start = CardMotion(Appearance {
     position: Offset::ZERO,
@@ -641,6 +652,8 @@ let [red, _, blue, alpha] = midpoint.0.color.to_rgba_f32_array();
 assert!(red >= 254.0 / 255.0 && blue <= 1.0 / 255.0);
 assert_eq!(alpha, 0.5);
 assert_eq!(midpoint.1, 0.5);
+assert_eq!(CardMotion::rest_distances()[..2], [RestDistance::DevicePixels(0.5); 2]);
+assert_eq!(CardMotion::rest_distances()[6], RestDistance::Units(0.001));
 ```
 
 Pass such a value to `AnimatedValue` to share registration, admission, time and retargeting

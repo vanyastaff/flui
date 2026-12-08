@@ -703,7 +703,7 @@ impl SpringSimulation {
             representable(fast * x0)?;
             representable(fast * v0)?;
         }
-        let mut simulation = Self {
+        Self {
             start,
             end,
             x0,
@@ -717,15 +717,25 @@ impl SpringSimulation {
             roots,
             rest_secs: 0.0,
             tolerance,
-        };
-        let rest_secs = representable(simulation.settle_time(tolerance))?;
+        }
+        .with_tolerance(tolerance)
+    }
+
+    /// The same motion resting within `tolerance`: the trajectory is
+    /// unchanged and only the rest time is searched again, so a run can
+    /// re-plan its rest without a new start.
+    pub(crate) fn with_tolerance(&self, tolerance: Tolerance) -> Result<Self, SimulationError> {
+        let rest_secs = representable(self.settle_time(tolerance))?;
         // The propagator is evaluated only before rest, so a finite phase
         // there keeps `sin_cos` finite.
-        if let Roots::Oscillating { damped_omega } = roots {
+        if let Roots::Oscillating { damped_omega } = self.roots {
             representable(damped_omega * rest_secs)?;
         }
-        simulation.rest_secs = rest_secs;
-        Ok(simulation)
+        Ok(Self {
+            rest_secs,
+            tolerance,
+            ..self.clone()
+        })
     }
 
     /// The spring's motion regime.
