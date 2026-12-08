@@ -147,6 +147,44 @@ fn a_subscription_names_at_least_one_event() {
     assert_eq!(error.code, ErrorCode::InvalidArgument);
 }
 
+/// A frame and its tree reach a subscription under the names of ADR-0403 §5; the close is held
+/// by `a_closing_window_ends_every_stream_after_a_last_window_event`.
+#[test]
+fn each_emitted_event_arrives_under_its_name() {
+    let (ui_runtime, window, mut sink) = shown();
+    let mut stream = subscribe(
+        &ui_runtime,
+        &window,
+        &[EventName::WindowFrame, EventName::WindowSnapshotChanged],
+    )
+    .expect("the window admits it");
+    tap(&ui_runtime, &window);
+    frame(&ui_runtime, &mut sink);
+    let events = drain(&mut stream);
+    assert_eq!(
+        names(&events),
+        [EventName::WindowFrame, EventName::WindowSnapshotChanged]
+    );
+    let spelled: Vec<&str> = events.iter().map(|event| event.name().name()).collect();
+    assert_eq!(spelled, ["window.frame", "window.snapshot_changed"]);
+}
+
+/// `window.opened` and `window.announcement_added` are in the vocabulary and nothing emits them
+/// yet: a subscription that names them is admitted and hears nothing.
+#[test]
+fn a_filter_for_an_event_nothing_emits_is_accepted_and_selects_nothing() {
+    let (ui_runtime, window, mut sink) = shown();
+    let mut stream = subscribe(
+        &ui_runtime,
+        &window,
+        &[EventName::WindowOpened, EventName::WindowAnnouncementAdded],
+    )
+    .expect("a filter for an event nothing emits is admitted");
+    tap(&ui_runtime, &window);
+    frame(&ui_runtime, &mut sink);
+    assert!(drain(&mut stream).is_empty());
+}
+
 #[test]
 fn a_reader_that_falls_behind_is_told_how_many_events_it_missed() {
     let (ui_runtime, window, mut sink) = shown();
