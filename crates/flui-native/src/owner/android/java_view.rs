@@ -351,8 +351,9 @@ pub(crate) struct JavaView {
     /// every system answer go through on the Java main thread. A lock, though
     /// that one thread alone touches it: the bridge is an `Arc` the owner
     /// thread shares, so its fields are `Sync`; binding a value to the Java
-    /// main thread alone would take an `unsafe impl Send`/`Sync`, which
-    /// ADR-0323 §3 refuses. Never contended, and no JNI call runs under it.
+    /// main thread alone would take a new `unsafe impl Send`/`Sync`, which
+    /// the send-impls gate of ADR-0323 §3 fails. Never contended, and no JNI
+    /// call runs under it.
     capture: CrossThreadMutex<CaptureOwner<ActivityWindowId>>,
 }
 

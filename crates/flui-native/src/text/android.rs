@@ -949,6 +949,8 @@ mod input {
     pub struct ViewInputMethod {
         /// The view's mirror, which each report is diffed against and each
         /// window's field installs its snapshots in, on the Java main thread.
+        /// A lock, though that thread alone touches it: the view's input
+        /// method is shared with the `Send` closures posted to that thread.
         mirror: Arc<flui_foundation::sync::CrossThreadMutex<Mirror>>,
         /// The owner's half of the mirror, which every window's field
         /// publishes through and replays against ([`Ledger`]).

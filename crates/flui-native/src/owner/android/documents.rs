@@ -360,17 +360,17 @@ pub(crate) struct Withdrawn<S> {
 }
 
 /// The queue of jobs between the owner and the workers that open them.
-pub(crate) struct Opener<S: CancelSignal> {
+pub(crate) struct Opener<S: Send + Sync> {
     shared: CrossThreadMutex<Shared<S>>,
 }
 
-impl<S: CancelSignal> std::fmt::Debug for Opener<S> {
+impl<S: Send + Sync> std::fmt::Debug for Opener<S> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Opener").finish_non_exhaustive()
     }
 }
 
-impl<S: CancelSignal> Default for Opener<S> {
+impl<S: Send + Sync> Default for Opener<S> {
     fn default() -> Self {
         Self {
             shared: CrossThreadMutex::new(Shared {
@@ -522,13 +522,13 @@ pub(crate) type Spawn<S> = Box<dyn Fn(Arc<Opener<S>>) -> std::io::Result<()>>;
 
 /// The owner's documents: the intents waiting for them and the workers that
 /// open them. Owner thread.
-pub(crate) struct Documents<S: CancelSignal> {
+pub(crate) struct Documents<S: Send + Sync> {
     openings: Openings,
     opener: Arc<Opener<S>>,
     spawn: Spawn<S>,
 }
 
-impl<S: CancelSignal> std::fmt::Debug for Documents<S> {
+impl<S: Send + Sync> std::fmt::Debug for Documents<S> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Documents").finish_non_exhaustive()
     }

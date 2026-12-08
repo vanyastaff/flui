@@ -1079,7 +1079,8 @@ struct AndroidSurface {
     /// A counted reference to the native window the target last handed out,
     /// so the pointer in that handle stays valid, whatever the glue does
     /// with its own reference, until the target drops or hands out the
-    /// window that replaced it.
+    /// window that replaced it. Only the looper thread locks it (`native_window`
+    /// answers no other), and a lock because `SurfaceTarget` is `Send + Sync`.
     kept: CrossThreadMutex<Option<android_activity::ndk::native_window::NativeWindow>>,
     retirement: crate::owner::window_delivery::Retirement,
 }

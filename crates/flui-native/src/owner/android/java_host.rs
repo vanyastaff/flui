@@ -358,6 +358,9 @@ mod queue {
     pub(crate) struct HostQueue {
         app: AndroidApp,
         inbox: Arc<Inbox>,
+        /// Whether the Java side holds the queue. Only the Java main thread
+        /// changes it, but the queue is an `Arc` the `Send` closures of
+        /// `main_thread::run` carry, so its fields are `Sync`.
         binding: CrossThreadMutex<Binding>,
     }
 
