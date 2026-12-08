@@ -2475,7 +2475,6 @@ impl Dispatch<ZwpTabletSeatV2, SeatData> for WaylandState {
                 // dropped until it goes.
                 tracing::debug!("a Wayland tablet tool past {MAX_TOOLS} on its seat was refused");
                 id.destroy();
-                return;
             }
         }
     }
