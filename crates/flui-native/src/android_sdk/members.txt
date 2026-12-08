@@ -2,6 +2,7 @@
 # for a method or constructor, `Lpkg/Class;->NAME:type` for a field). `tools/android-sdk-bindings.sh`
 # generates the bindings beside this file from it; a member missing from `android.jar` stops it.
 Landroid/R$attr;->listPreferredItemHeight:I
+Landroid/app/Activity;->getIntent()Landroid/content/Intent;
 Landroid/app/Activity;->getWindow()Landroid/view/Window;
 Landroid/app/Activity;->getWindowManager()Landroid/view/WindowManager;
 Landroid/app/UiModeManager;->getContrast()F
@@ -18,11 +19,14 @@ Landroid/content/ClipboardManager;->getPrimaryClipDescription()Landroid/content/
 Landroid/content/ClipboardManager;->setPrimaryClip(Landroid/content/ClipData;)V
 Landroid/content/Context;->DISPLAY_SERVICE:Ljava/lang/String;
 Landroid/content/Context;->checkSelfPermission(Ljava/lang/String;)I
+Landroid/content/Context;->getClassLoader()Ljava/lang/ClassLoader;
 Landroid/content/Context;->getContentResolver()Landroid/content/ContentResolver;
 Landroid/content/Context;->getDisplay()Landroid/view/Display;
 Landroid/content/Context;->getResources()Landroid/content/res/Resources;
 Landroid/content/Context;->getSystemService(Ljava/lang/String;)Ljava/lang/Object;
 Landroid/content/Context;->getTheme()Landroid/content/res/Resources$Theme;
+Landroid/content/Intent;-><init>()V
+Landroid/content/Intent;->getStringExtra(Ljava/lang/String;)Ljava/lang/String;
 Landroid/content/res/Configuration;->fontWeightAdjustment:I
 Landroid/content/res/Configuration;->getLocales()Landroid/os/LocaleList;
 Landroid/content/res/Configuration;->locale:Ljava/util/Locale;
@@ -42,6 +46,8 @@ Landroid/media/AudioAttributes$Builder;->setUsage(I)Landroid/media/AudioAttribut
 Landroid/os/BaseBundle;->getLong(Ljava/lang/String;J)J
 Landroid/os/BaseBundle;->putBoolean(Ljava/lang/String;Z)V
 Landroid/os/BaseBundle;->putLong(Ljava/lang/String;J)V
+Landroid/os/CancellationSignal;-><init>()V
+Landroid/os/CancellationSignal;->cancel()V
 Landroid/os/LocaleList;->toLanguageTags()Ljava/lang/String;
 Landroid/os/PersistableBundle;-><init>()V
 Landroid/os/VibrationAttributes;->createForUsage(I)Landroid/os/VibrationAttributes;
@@ -107,6 +113,8 @@ Landroid/view/ViewConfiguration;->getScaledMaximumFlingVelocity()I
 Landroid/view/ViewConfiguration;->getScaledMinimumFlingVelocity()I
 Landroid/view/ViewConfiguration;->getScaledTouchSlop()I
 Landroid/view/ViewConfiguration;->getScaledVerticalScrollFactor()F
+Landroid/view/ViewGroup;->getChildAt(I)Landroid/view/View;
+Landroid/view/ViewGroup;->getChildCount()I
 Landroid/view/Window;->getDecorView()Landroid/view/View;
 Landroid/view/Window;->getInsetsController()Landroid/view/WindowInsetsController;
 Landroid/view/Window;->setColorMode(I)V
@@ -124,6 +132,24 @@ Landroid/view/WindowInsets;->getSystemWindowInsetBottom()I
 Landroid/view/WindowInsetsController;->setSystemBarsAppearance(II)V
 Landroid/view/WindowManager;->getDefaultDisplay()Landroid/view/Display;
 Landroid/view/WindowManager;->isCrossWindowBlurEnabled()Z
+Ljava/io/Closeable;->close()V
+Ljava/io/InputStream;->read([B)I
+Ljava/io/OutputStream;->write([B)V
+Ljava/net/HttpURLConnection;->disconnect()V
+Ljava/net/HttpURLConnection;->getErrorStream()Ljava/io/InputStream;
+Ljava/net/HttpURLConnection;->getResponseCode()I
+Ljava/net/HttpURLConnection;->setFixedLengthStreamingMode(J)V
+Ljava/net/HttpURLConnection;->setRequestMethod(Ljava/lang/String;)V
+Ljava/net/URL;-><init>(Ljava/lang/String;)V
+Ljava/net/URL;->openConnection()Ljava/net/URLConnection;
+Ljava/net/URLConnection;->addRequestProperty(Ljava/lang/String;Ljava/lang/String;)V
+Ljava/net/URLConnection;->getHeaderField(I)Ljava/lang/String;
+Ljava/net/URLConnection;->getHeaderFieldKey(I)Ljava/lang/String;
+Ljava/net/URLConnection;->getInputStream()Ljava/io/InputStream;
+Ljava/net/URLConnection;->getOutputStream()Ljava/io/OutputStream;
+Ljava/net/URLConnection;->setConnectTimeout(I)V
+Ljava/net/URLConnection;->setDoOutput(Z)V
+Ljava/net/URLConnection;->setReadTimeout(I)V
 Ljava/util/ArrayList;-><init>(I)V
 Ljava/util/Calendar;->getFirstDayOfWeek()I
 Ljava/util/Calendar;->getInstance()Ljava/util/Calendar;

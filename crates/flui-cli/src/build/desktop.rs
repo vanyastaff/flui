@@ -1,10 +1,14 @@
-// Only the macOS bundle staging below takes a `Path`; on other hosts the
-// import would be unused and trip `-D warnings`.
-#[cfg(target_os = "macos")]
-use std::path::Path;
+// Only the macOS bundle staging below takes these; on other hosts the
+// imports would be unused and trip `-D warnings`.
+#[cfg(any(target_os = "macos", test))]
+use std::path::{Path, PathBuf};
 
+#[cfg(any(target_os = "macos", test))]
+use crate::build::apple_signing::Plan;
 use crate::build::error::{BuildError, BuildResult};
 use crate::build::platform::{BuildArtifacts, BuilderContext, FinalArtifacts};
+#[cfg(any(target_os = "macos", test))]
+use crate::build::staging::{Publication, StagedTool, tree_bytes};
 use crate::build::util::cargo;
 use crate::declarations::{Build, Declarations, Selection};
 
@@ -258,7 +262,7 @@ impl DesktopBuilder {
             _ => format!("{}-apple-darwin", std::env::consts::ARCH),
         };
         // Everything the plist states is decided, and every refusal made,
-        // before an earlier bundle is removed: a refused build leaves it.
+        // before anything is staged: a refused build leaves the output as it is.
         let declarations = Self::declarations(ctx, artifacts, &triple)?;
         crate::build::apple_opening::warn_about_types_only_a_linked_crate_declares(&declarations);
         let numbers = bundle.package_numbers(artifacts.package.as_ref(), ctx.profile)?;
@@ -271,45 +275,106 @@ impl DesktopBuilder {
             declarations: &declarations,
         });
 
-        let app_dir = ctx.output_dir.join(format!("{}.app", bundle.name));
-        let contents = app_dir.join("Contents");
-        let macos_dir = contents.join("MacOS");
-        let resources_dir = contents.join("Resources");
-
-        match std::fs::symlink_metadata(&app_dir) {
-            Ok(metadata) if metadata.file_type().is_symlink() => {
-                return Err(BuildError::invalid_config(
-                    "bundle output",
-                    "Refusing to replace a symbolic link at the application bundle path",
-                ));
-            }
-            Ok(_) => std::fs::remove_dir_all(&app_dir)?,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error.into()),
-        }
-        std::fs::create_dir_all(&macos_dir)?;
-        std::fs::create_dir_all(&resources_dir)?;
-
-        let staged_exe = macos_dir.join(exe_name.as_ref());
-        std::fs::copy(executable, &staged_exe)?;
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mut perms = std::fs::metadata(&staged_exe)?.permissions();
-            perms.set_mode(0o755);
-            std::fs::set_permissions(&staged_exe, perms)?;
-        }
-        std::fs::write(contents.join("Info.plist"), plist)?;
-        // The bundle's resources, where `NSBundle` finds them (ADR-0384 §3).
-        crate::build::assets::stage(&assets, &resources_dir)?;
-
-        let size_bytes = calculate_dir_size(&app_dir)?;
-        crate::ui::debug(format!("macOS .app bundle staged at {}", app_dir.display()));
+        let parts = MacosBundleParts {
+            output_dir: &ctx.output_dir,
+            name: &bundle.name,
+            executable,
+            executable_name: &exe_name,
+            info_plist: &plist,
+            assets: &assets,
+        };
+        let signing = ctx
+            .apple_signing
+            .as_ref()
+            .map(|plan| (plan, bundle.identifier.as_str(), &declarations));
+        let (app_dir, size_bytes) = publish_macos_bundle(&parts, signing, &mut Publication::run)?;
+        crate::ui::debug(format!(
+            "macOS .app bundle published at {}",
+            app_dir.display()
+        ));
 
         Ok(FinalArtifacts {
             app_binary: app_dir,
             size_bytes,
         })
     }
+}
+
+/// What a macOS bundle is staged from.
+#[cfg(any(target_os = "macos", test))]
+struct MacosBundleParts<'a> {
+    /// The directory the bundle is published in.
+    output_dir: &'a Path,
+    /// The bundle's name: it is published as `<name>.app`.
+    name: &'a str,
+    /// The executable cargo built.
+    executable: &'a Path,
+    /// Its file name in `Contents/MacOS`, which `CFBundleExecutable` states.
+    executable_name: &'a str,
+    /// The bundle's `Info.plist`.
+    info_plist: &'a str,
+    /// The application's assets, staged in `Contents/Resources`.
+    assets: &'a [crate::build::assets::PackagedAsset],
+}
+
+/// Stage the bundle `parts` describes in a scratch directory beside its
+/// output, sign it there when `signing` gives the plan, the bundle
+/// identifier and the declarations, running each tool through `tool`, and
+/// publish it by rename only once `codesign --verify` passes: a failed or
+/// interrupted signature leaves the earlier bundle at the output, or none.
+/// Gives the published bundle and its size.
+///
+/// # Errors
+///
+/// The output is a link or a file; a file cannot be staged; the signature
+/// fails; the rename fails.
+#[cfg(any(target_os = "macos", test))]
+fn publish_macos_bundle(
+    parts: &MacosBundleParts<'_>,
+    signing: Option<(&Plan, &str, &Declarations)>,
+    tool: &mut StagedTool<'_>,
+) -> BuildResult<(PathBuf, u64)> {
+    let file_name = format!("{}.app", parts.name);
+    std::fs::create_dir_all(parts.output_dir)?;
+    let parent = parts.output_dir.canonicalize()?;
+    // No cancellation token: this runs on the build command's own thread,
+    // not under a future a waiter can drop, and Ctrl-C sends SIGINT to the
+    // terminal's foreground process group, which ends `flui` and the tool it
+    // runs together. What a build ended that way leaves, the next build of
+    // this bundle puts back or removes (`Publication::begin`).
+    let mut staging = Publication::begin(&parent, &file_name, None)?;
+    let staged = staging.path().join(&file_name);
+    let contents = staged.join("Contents");
+    let macos_dir = contents.join("MacOS");
+    let resources_dir = contents.join("Resources");
+    std::fs::create_dir_all(&macos_dir)?;
+    std::fs::create_dir_all(&resources_dir)?;
+    let staged_exe = macos_dir.join(parts.executable_name);
+    std::fs::copy(parts.executable, &staged_exe)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut perms = std::fs::metadata(&staged_exe)?.permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&staged_exe, perms)?;
+    }
+    std::fs::write(contents.join("Info.plist"), parts.info_plist)?;
+    // The bundle's resources, where `NSBundle` finds them (ADR-0384 §3).
+    crate::build::assets::stage(parts.assets, &resources_dir)?;
+    if let Some((plan, identifier, declarations)) = signing {
+        let scratch = staging.path().to_path_buf();
+        plan.sign(
+            &staged,
+            identifier,
+            declarations,
+            &scratch,
+            &mut |program, args| tool(&mut staging, program, args),
+        )?;
+    }
+    let size_bytes = tree_bytes(&staged)?;
+    let published = parent.join(&file_name);
+    staging.publish(&staged)?;
+    Ok((published, size_bytes))
 }
 
 /// What a macOS bundle's `Info.plist` states.
@@ -399,29 +464,12 @@ fn validate_bundle_name(name: &str) -> BuildResult<()> {
     Ok(())
 }
 
-/// Total size of every file under `dir`, recursively.
-///
-/// Used to report a staged macOS `.app`'s on-disk size to the caller; gated
-/// with its only caller, [`DesktopBuilder::stage_macos_app`], so a non-macOS
-/// build does not carry it as dead code.
-#[cfg(target_os = "macos")]
-fn calculate_dir_size(dir: &Path) -> BuildResult<u64> {
-    let mut total = 0u64;
-    for entry in std::fs::read_dir(dir)? {
-        let path = entry?.path();
-        if path.is_dir() {
-            total += calculate_dir_size(&path)?;
-        } else {
-            total += std::fs::metadata(&path)?.len();
-        }
-    }
-    Ok(total)
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{MacosBundleFacts, macos_info_plist};
+    use super::{MacosBundleFacts, MacosBundleParts, macos_info_plist, publish_macos_bundle};
     use crate::build::app_version::{AppVersion, BuildNumber};
+    use crate::build::apple_signing::{BundlePlatform, Plan};
+    use crate::build::error::BuildError;
     use crate::build::platform::{AppBundle, Profile};
     use crate::declarations::Declarations;
     use crate::types::DisplayName;
@@ -484,5 +532,87 @@ mod tests {
             assert_eq!(value_of(key).as_deref(), Some(expected), "{key}");
         }
         insta::assert_snapshot!("macos_info_plist", plist);
+    }
+
+    /// The macOS bundle is staged and signed in a scratch directory beside
+    /// its output and published there by rename once its signature is
+    /// verified: a signature that fails leaves the earlier bundle whole and
+    /// no scratch behind, and one that passes replaces it. The signing runs
+    /// only on a Mac; this holds the staging and the publication on any
+    /// host, with the tools answered by the test.
+    #[test]
+    fn a_mac_bundle_is_published_only_once_signed() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let output = dir.path().join("out");
+        let earlier = output.join("Notes.app");
+        std::fs::create_dir_all(&earlier).expect("an earlier bundle");
+        std::fs::write(earlier.join("sentinel"), b"earlier").expect("sentinel");
+        let executable = dir.path().join("notes");
+        std::fs::write(&executable, b"a Mach-O").expect("executable");
+        let parts = MacosBundleParts {
+            output_dir: &output,
+            name: "Notes",
+            executable: &executable,
+            executable_name: "notes",
+            info_plist: "<plist/>",
+            assets: &[],
+        };
+        let plan = Plan::unconfigured(BundlePlatform::IosSimulator);
+        let declarations = Declarations::default();
+        let signing = Some((&plan, "com.example.notes", &declarations));
+        let leftovers = || {
+            std::fs::read_dir(&output)
+                .expect("output")
+                .map(|entry| entry.expect("entry").file_name())
+                .filter(|name| name != "Notes.app")
+                .collect::<Vec<_>>()
+        };
+
+        let mut signed_paths = Vec::new();
+        let refused = publish_macos_bundle(&parts, signing, &mut |_, _, args| {
+            signed_paths.push(args.last().cloned().expect("a path"));
+            Err(BuildError::Other(
+                "codesign: the signature failed".to_owned(),
+            ))
+        });
+        assert!(refused.is_err(), "{refused:?}");
+        assert_eq!(
+            std::fs::read(earlier.join("sentinel")).expect("the earlier bundle"),
+            b"earlier"
+        );
+        assert!(!earlier.join("Contents").exists());
+        assert_eq!(leftovers(), Vec::<std::ffi::OsString>::new());
+        let staged = std::path::Path::new(&signed_paths[0]);
+        assert_ne!(
+            staged.parent(),
+            Some(output.canonicalize().expect("output").as_path())
+        );
+        assert!(
+            staged
+                .parent()
+                .and_then(|scratch| scratch.file_name())
+                .is_some_and(|name| name.to_string_lossy().starts_with(".flui-stage-")),
+            "signed in the scratch: {}",
+            staged.display()
+        );
+
+        let mut ran = 0;
+        let (published, size_bytes) = publish_macos_bundle(&parts, signing, &mut |_, _, _| {
+            ran += 1;
+            Ok(Vec::new())
+        })
+        .expect("published");
+        assert_eq!(ran, 2, "the signature and its verification");
+        assert_eq!(
+            published,
+            output.canonicalize().expect("output").join("Notes.app")
+        );
+        assert!(!published.join("sentinel").exists());
+        assert_eq!(
+            std::fs::read(published.join("Contents/MacOS/notes")).expect("executable"),
+            b"a Mach-O"
+        );
+        assert_eq!(size_bytes, 8 + 8);
+        assert_eq!(leftovers(), Vec::<std::ffi::OsString>::new());
     }
 }

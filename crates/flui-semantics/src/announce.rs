@@ -14,7 +14,7 @@
 //! or a frame request that does not lead to a frame, leaves it for the next
 //! one.
 
-use parking_lot::{Mutex, MutexGuard};
+use flui_foundation::sync::{CrossThreadMutex, CrossThreadMutexGuard};
 use std::collections::VecDeque;
 use std::sync::{Arc, Weak};
 
@@ -156,7 +156,10 @@ pub(crate) struct PreparedAnnouncements {
 /// ([`SemanticsOwner::set_announcements`](crate::SemanticsOwner::set_announcements)).
 #[derive(Debug, Clone)]
 pub struct Announcements {
-    queue: Arc<Mutex<Queue>>,
+    /// Locked because an [`Announcer`] is a `handle` (ADR-0323 §2): it
+    /// queues from whichever thread holds it, while the owner thread
+    /// prepares and commits.
+    queue: Arc<CrossThreadMutex<Queue>>,
     polite: AccessibilityNodeId,
     assertive: AccessibilityNodeId,
 }
@@ -273,18 +276,18 @@ impl Announcements {
         self.lock().journal.read(since, max_entries)
     }
 
-    fn lock(&self) -> MutexGuard<'_, Queue> {
+    fn lock(&self) -> CrossThreadMutexGuard<'_, Queue> {
         lock(&self.queue)
     }
 }
 
 /// The queue's lock. No user code runs under it.
-fn lock(queue: &Mutex<Queue>) -> MutexGuard<'_, Queue> {
+fn lock(queue: &CrossThreadMutex<Queue>) -> CrossThreadMutexGuard<'_, Queue> {
     queue.lock()
 }
 
 /// Queues `message`; returns whether anyone listens.
-fn enqueue(queue: &Mutex<Queue>, message: &str, urgency: Urgency) -> bool {
+fn enqueue(queue: &CrossThreadMutex<Queue>, message: &str, urgency: Urgency) -> bool {
     let mut queue = lock(queue);
     if !queue.listening || message.is_empty() {
         return queue.listening;
@@ -303,9 +306,16 @@ fn enqueue(queue: &Mutex<Queue>, message: &str, urgency: Urgency) -> bool {
 /// "Message sent".
 #[derive(Clone)]
 pub struct Announcer {
-    queue: Weak<Mutex<Queue>>,
+    queue: Weak<CrossThreadMutex<Queue>>,
     request_frame: Arc<dyn Fn() + Send + Sync>,
 }
+
+// A completion on another thread announces through a clone: the queue's lock
+// exists for that, so the handle staying `Send + Sync` is held here.
+const _: fn() = || {
+    fn assert_send_sync<T: Send + Sync>() {}
+    assert_send_sync::<Announcer>();
+};
 
 /// Why an announcement was refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]

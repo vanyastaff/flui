@@ -198,6 +198,13 @@ jobs:
         if: ${{ !cancelled() && matrix.os == 'windows-latest' }}
         run: cargo nextest run -p test-desktop --locked --no-fail-fast
 
+      # flui-system's Win32 providers (`src/win32/`: the jump list, the dialogs,
+      # the launcher, the taskbar), whose `cfg(windows)` code and tests no Linux job
+      # compiles. `testing` adds the scripted providers its tests register.
+      - name: cargo nextest run -p flui-system
+        if: ${{ !cancelled() && matrix.os == 'windows-latest' }}
+        run: cargo nextest run -p flui-system --locked --features testing --no-fail-fast
+
       # The reader of an image's code ranges, whose Mach-O and PE parts no
       # Linux job compiles to run (ADR-0394 §2).
       - name: cargo nextest run -p flui-hot-reload (code ranges)
