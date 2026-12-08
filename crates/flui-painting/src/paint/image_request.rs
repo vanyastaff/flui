@@ -55,12 +55,6 @@ impl ImageRequest {
         }
     }
 
-    /// Whether the request keeps the source whatever its size.
-    #[must_use]
-    pub fn is_full(&self) -> bool {
-        self.size_for.is_none()
-    }
-
     /// The size in pixels kept of a source of `source` pixels, each axis in
     /// `1..=source` (`1` for an axis of zero).
     #[must_use]
