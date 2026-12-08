@@ -567,7 +567,7 @@ mod native_windows {
                 .collect::<Vec<_>>()
         };
         assert_eq!(ids(&first), ids(&second), "resampling changed a monitor id");
-        let distinct: std::collections::HashSet<_> = ids(&first).into_iter().collect();
+        let distinct: rustc_hash::FxHashSet<_> = ids(&first).into_iter().collect();
         assert_eq!(
             distinct.len(),
             first.displays().len(),

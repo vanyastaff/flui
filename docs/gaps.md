@@ -1112,13 +1112,6 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 - `flui_painting::scene3d` holds the scene values (`Scene3d`, `CardScene3d`, `SurfacePicture`), `Canvas::draw_scene3d` and `draw_card_scene3d` record them as `DrawOp::Spatial`, and `flui-engine` draws them through its `RenderGraph` (ADR-0414; `scene3d_readback`, `card_scene_readback`), but only tests and benches call the two canvas methods: no render object records a scene and no widget builds one.
 - The entry closes when a render object records a scene in its paint and a widget hands it one, with a scenario of the widget; or when the module and its `DrawOp` arm are deleted by an ADR that supersedes ADR-0414 §1 and §2.
 
-### Most crates still hash ids with SipHash
-
-> **Environments:** all · **Who it hurts:** Every frame that looks up an id in a std `HashMap` · **Parity:** none (performance)
-
-- `flui-view`, `flui-widgets`, `flui-rendering`, `flui-layer`, `flui-painting`, `flui-engine`, `flui-assets`, `flui-interaction`, `flui-semantics`, `flui-runtime`, `flui-app`, `flui-testing`, `flui-native`, `flui-material`, `flui-devtools`, `flui-foundation`, `flui-scheduler`, `flui-driver`, `flui-animation`, `flui-log`, `flui-platform`, `flui-objects` and `flui-system` hold `#![warn(clippy::disallowed_types)]` at their roots (`clippy.toml`, `disallowed-types`), so an id or fingerprint they hash goes through `rustc_hash`. Every other crate still builds std `HashMap`/`HashSet` with a random SipHash seed, which costs time on every lookup and gives a run-to-run iteration order: `rg -w 'HashMap|HashSet' crates packages --type rust` lists them, `flui-desktop-mcp` the most.
-- A crate leaves this entry when it opts into the lint at its root; a table whose keys come from outside the process keeps SipHash under `#[expect(clippy::disallowed_types, reason = "…")]`. The entry closes when the workspace default in `Cargo.toml` turns from `allow` to the lint's own level and the root attributes go.
-
 ### Crates still lock with raw `parking_lot` types
 
 > **Environments:** all · **Who it hurts:** A reader checking that a lock guards state two threads share (ADR-0323 §5) · **Parity:** none (code rule)
