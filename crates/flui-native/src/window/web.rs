@@ -22,7 +22,6 @@ use std::{
 };
 
 use flui_foundation::geometry::Size;
-use parking_lot::Mutex;
 use wasm_bindgen::{JsCast, prelude::*};
 
 use crate::{
@@ -67,7 +66,7 @@ pub struct WebWindow {
     root: RefCell<Option<PageRoot>>,
     /// The hosts after the canvas, which the root keeps.
     slots: HostSlots,
-    state: Arc<Mutex<WebWindowState>>,
+    state: Rc<RefCell<WebWindowState>>,
     delivery: Rc<WindowDelivery>,
     registration: RefCell<Option<Registration>>,
     retire_frame_slot: RefCell<Option<Box<dyn FnOnce()>>>,
@@ -94,7 +93,7 @@ pub(crate) struct StatePublisher {
     cell: Arc<WindowStateCell>,
     canvas: web_sys::HtmlCanvasElement,
     slots: HostSlots,
-    state: Arc<Mutex<WebWindowState>>,
+    state: Rc<RefCell<WebWindowState>>,
     delivery: Rc<WindowDelivery>,
     displays: Arc<dyn HostDisplays>,
 }
@@ -138,12 +137,12 @@ impl StatePublisher {
 fn sample_state(
     canvas: &web_sys::HtmlCanvasElement,
     slots: &HostSlots,
-    state: &Mutex<WebWindowState>,
+    state: &RefCell<WebWindowState>,
     display: Option<flui_platform::DisplayId>,
     hovered: bool,
 ) -> Sample {
     let (title, size, focused, hidden, execution, metrics) = {
-        let state = state.lock();
+        let state = state.borrow();
         (
             state.title.clone(),
             Size::new(state.width, state.height),
@@ -566,7 +565,7 @@ impl WebWindow {
             execution: WindowExecutionState::Running,
         };
 
-        let state = Arc::new(Mutex::new(state));
+        let state = Rc::new(RefCell::new(state));
         let initial = sample_state(&canvas, &slots, &state, displays.current_display(), false);
         Ok(Self {
             id,
@@ -592,7 +591,7 @@ impl WebWindow {
             cell: Arc::clone(&self.snapshot),
             canvas: self.canvas.clone(),
             slots: self.slots.clone(),
-            state: Arc::clone(&self.state),
+            state: Rc::clone(&self.state),
             delivery: Rc::clone(&self.delivery),
             displays: Arc::clone(&self.displays),
         }
@@ -608,7 +607,7 @@ impl WebWindow {
     fn layout_sync(&self) -> LayoutSync {
         LayoutSync {
             canvas: self.canvas.clone(),
-            state: Arc::clone(&self.state),
+            state: Rc::clone(&self.state),
             delivery: Rc::clone(&self.delivery),
             publisher: self.publisher(),
             observed: Cell::new(None),
@@ -638,8 +637,8 @@ impl WebWindow {
             .expect("BUG: newly opened window owns its registration");
         let drag = Rc::clone(transfer).register(&self.canvas, &self.delivery, &mut registration)?;
         let pixel_ratio = {
-            let state = Arc::clone(&self.state);
-            Rc::new(move || state.lock().scale_factor)
+            let state = Rc::clone(&self.state);
+            Rc::new(move || state.borrow().scale_factor)
         };
         let keys = input.register(
             &self.canvas,
@@ -977,8 +976,8 @@ impl WebWindow {
         FocusSync {
             canvas: self.canvas.clone(),
             editor,
-            state: Arc::clone(&self.state),
-            observed: Cell::new(self.state.lock().focused),
+            state: Rc::clone(&self.state),
+            observed: Cell::new(self.state.borrow().focused),
             publisher: self.publisher(),
         }
     }
@@ -987,7 +986,7 @@ impl WebWindow {
     /// set the window's execution state.
     fn execution_sync(&self) -> ExecutionSync {
         ExecutionSync {
-            state: Arc::clone(&self.state),
+            state: Rc::clone(&self.state),
             delivery: Rc::clone(&self.delivery),
         }
     }
@@ -998,8 +997,8 @@ impl WebWindow {
                 .canvas
                 .owner_document()
                 .expect("BUG: window construction verified the canvas document"),
-            state: Arc::clone(&self.state),
-            observed: Cell::new(self.state.lock().hidden),
+            state: Rc::clone(&self.state),
+            observed: Cell::new(self.state.borrow().hidden),
             accepting,
             publisher: self.publisher(),
         }
@@ -1056,7 +1055,7 @@ impl Drop for WebWindow {
 pub(crate) struct FocusSync {
     canvas: web_sys::HtmlCanvasElement,
     editor: EditorSlot,
-    state: Arc<Mutex<WebWindowState>>,
+    state: Rc<RefCell<WebWindowState>>,
     observed: Cell<bool>,
     publisher: StatePublisher,
 }
@@ -1094,7 +1093,7 @@ impl FocusSync {
             release_pointer_lock(&self.canvas);
         }
         // Committed where the snapshot reads it, then published.
-        self.state.lock().focused = focused;
+        self.state.borrow_mut().focused = focused;
         self.publisher.cell.invalidate();
         self.publisher.publish();
     }
@@ -1102,7 +1101,7 @@ impl FocusSync {
 
 pub(crate) struct VisibilitySync {
     pub(crate) document: web_sys::Document,
-    state: Arc<Mutex<WebWindowState>>,
+    state: Rc<RefCell<WebWindowState>>,
     observed: Cell<bool>,
     accepting: Rc<Cell<bool>>,
     publisher: StatePublisher,
@@ -1120,7 +1119,7 @@ impl VisibilitySync {
             release_pointer_lock(&self.publisher.canvas);
         }
         // Committed where the snapshot reads it, then published.
-        self.state.lock().hidden = hidden;
+        self.state.borrow_mut().hidden = hidden;
         self.publisher.cell.invalidate();
         self.publisher.publish();
     }
@@ -1129,17 +1128,17 @@ impl VisibilitySync {
 /// Records what the Page Lifecycle API says about the page and reports each
 /// change once; see [`WebWindow::execution_sync`].
 pub(crate) struct ExecutionSync {
-    state: Arc<Mutex<WebWindowState>>,
+    state: Rc<RefCell<WebWindowState>>,
     delivery: Rc<WindowDelivery>,
 }
 
 impl ExecutionSync {
     /// The page is frozen (`Suspended`) or runs again (`Running`). The state
-    /// lock is released before the snapshot is published, which runs embedder
+    /// borrow ends before the snapshot is published, which runs embedder
     /// callbacks.
     pub(crate) fn set(&self, next: WindowExecutionState) {
         {
-            let mut state = self.state.lock();
+            let mut state = self.state.borrow_mut();
             if state.execution == next {
                 return;
             }
@@ -1152,7 +1151,7 @@ impl ExecutionSync {
 /// See [`WebWindow::layout_sync`].
 pub(crate) struct LayoutSync {
     canvas: web_sys::HtmlCanvasElement,
-    state: Arc<Mutex<WebWindowState>>,
+    state: Rc<RefCell<WebWindowState>>,
     delivery: Rc<WindowDelivery>,
     publisher: StatePublisher,
     /// The device-pixel size the `ResizeObserver` last reported, with the
@@ -1211,7 +1210,7 @@ impl LayoutSync {
     /// [`WebWindow::layout_sync`]. The backing store is the observed device
     /// size while it holds ([`ObservedSize::holds`]), and the estimate
     /// otherwise: a `resize` event can run before the observer reports the
-    /// new box. The state lock is released before the dispatch, which runs
+    /// new box. The state borrow ends before the dispatch, which runs
     /// embedder callbacks.
     pub(crate) fn sync(&self) {
         let Some((width, height, reported_scale)) = layout_size(&self.canvas) else {
@@ -1221,7 +1220,7 @@ impl LayoutSync {
         // the state is let go.
         let (scale_factor, refused) = self
             .state
-            .lock()
+            .borrow_mut()
             .scale_streak
             .read(reported_scale, "devicePixelRatio");
         if let Some(refused) = refused {
@@ -1236,7 +1235,7 @@ impl LayoutSync {
                 |observed| observed.device,
             );
         let changed = {
-            let mut state = self.state.lock();
+            let mut state = self.state.borrow_mut();
             let changed = state.width != width
                 || state.height != height
                 || state.scale_factor != scale_factor
@@ -1537,7 +1536,7 @@ impl PlatformWindow for WebWindow {
                 return Ok(());
             }
             WindowCommand::SetTitle(title) => {
-                self.state.lock().title.clone_from(&title);
+                self.state.borrow_mut().title.clone_from(&title);
                 if let Some(document) = web_sys::window().and_then(|w| w.document()) {
                     document.set_title(&title);
                 }
@@ -1566,7 +1565,7 @@ impl PlatformWindow for WebWindow {
             // canvas out afterwards: there is no point to put back.
             WindowCommand::SetCursorGrab(CursorGrab::Locked) => {
                 let (focused, hidden) = {
-                    let state = self.state.lock();
+                    let state = self.state.borrow();
                     (state.focused, state.hidden)
                 };
                 let asked = if focused && !hidden && !holds_pointer_lock(&self.canvas) {
