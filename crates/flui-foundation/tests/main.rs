@@ -4,6 +4,9 @@
     clippy::disallowed_methods,
     reason = "test code catches a panic to assert on it (ADR-0303 §5)"
 )]
+#[path = "cross_thread_lock.rs"]
+mod cross_thread_lock;
+
 #[path = "notifier.rs"]
 mod notifier;
 

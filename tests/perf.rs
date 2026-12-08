@@ -46,13 +46,13 @@ use flui::geometry::Rect;
 use flui::painting::typography::InlineSpan;
 use flui::rendering::objects::{RenderEditable, RenderParagraph};
 use flui::widgets::SizedBox;
+use flui_platform::testing::MemoryStorage;
 use flui_protocol::geometry::LogicalPoint;
 use flui_testing::heap::CountingAllocator;
 use flui_testing::heap::sites::SiteProfiler;
 use flui_testing::perf::{Baselines, MEASURED_STEPS, Measured};
 use flui_testing::scenario::gesture::{Gesture, Pointer, tap_at};
 use flui_testing::scenario::{Headless, TestWindow, Tester, Unobserved, WindowSpec};
-use flui_testing::storage::MemoryStorage;
 
 use crate::app::{AcceptanceApp, Faults};
 

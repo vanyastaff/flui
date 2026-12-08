@@ -1425,3 +1425,188 @@ fn the_tree_follows_the_platform_its_window_names() {
         );
     }
 }
+
+/// An arena member that counts its accepted verdict and may panic in it.
+struct VerdictMember {
+    accepted: Rc<Cell<usize>>,
+    panics: bool,
+}
+
+impl flui_interaction::gesture::GestureArenaMember for VerdictMember {
+    fn accept_gesture(&self, _: flui_interaction::gesture::GestureContest) {
+        self.accepted.set(self.accepted.get() + 1);
+        assert!(!self.panics, "flush verdict");
+    }
+
+    fn reject_gesture(&self, _: flui_interaction::gesture::GestureContest) {}
+}
+
+/// One dispatch whose handler (`on_pointer_down`) and whose deferred arena
+/// verdict panic as the row says: the host's `contain` and `resume` raise
+/// what the runtime raised, a verdict's panic alone included.
+///
+/// The UI runtime drains deferred verdicts itself, after a handler panic
+/// included, and decides row (true, true) by its own fold; the host's flush
+/// finds nothing here and is pinned by the contact-move tests below.
+#[test]
+fn a_dispatch_resumes_the_runtimes_raise_of_its_handler_and_verdict_panics() {
+    use flui_foundation::geometry::Offset;
+    use flui_interaction::{events::PointerKind, ids::PointerId, testing::input::pointer_down};
+    use flui_platform::PlatformInput;
+
+    for (handler_panics, flush_panics, raised) in [
+        (false, false, None),
+        (true, false, Some("handler down")),
+        (false, true, Some("flush verdict")),
+        (true, true, Some("handler down")),
+    ] {
+        let mut host = HeadlessHost::new(HeadlessWindow::new(40, 40));
+        host.attach(
+            &flui_widgets::Listener::new()
+                .behavior(flui_interaction::pointer::HitTestBehavior::Opaque)
+                .on_pointer_down(move |_, _| assert!(!handler_panics, "handler down"))
+                .child(flui_widgets::SizedBox::new(40.0, 40.0)),
+        )
+        .expect("a fresh host has no root yet");
+        let _ = host.pump_next_frame();
+        let accepted = Rc::new(Cell::new(0));
+        let member = Rc::new(VerdictMember {
+            accepted: Rc::clone(&accepted),
+            panics: flush_panics,
+        });
+        let pointer = PointerId::new(std::num::NonZeroU64::new(900).expect("nonzero"));
+        let _entry = host.arena().add(pointer, &member);
+        host.arena().close(pointer);
+        assert_eq!(accepted.get(), 0, "the lone verdict waits for the flush");
+
+        let down = pointer_down(Offset::new(4.0, 6.0), PointerKind::Touch).expect("finite down");
+        let result = catch_unwind(AssertUnwindSafe(|| {
+            host.dispatch(PlatformInput::Pointer(down));
+        }));
+
+        let text = result.err().map(|payload| panic_text(&*payload));
+        assert_eq!(
+            text.as_deref(),
+            raised,
+            "handler {handler_panics}, flush {flush_panics}"
+        );
+        assert_eq!(
+            accepted.get(),
+            1,
+            "the flush delivers the verdict, handler {handler_panics}, flush {flush_panics}"
+        );
+    }
+}
+
+/// One contact `Move` dispatch under the given resampling policy, on a window
+/// whose `on_pointer_move` handler panics when `handler_panics`, and whose
+/// deferred arena verdict panics when `verdict_panics`.
+///
+/// Returns the raised panic text, the number of move deliveries and of accepted verdicts.
+fn dispatch_contact_move(
+    policy: flui_runtime::presentation::PointerResampling,
+    handler_panics: bool,
+    verdict_panics: bool,
+) -> (Option<String>, usize, usize) {
+    use flui_foundation::geometry::Offset;
+    use flui_interaction::{
+        events::PointerKind,
+        ids::PointerId,
+        testing::input::{pointer_down, pointer_move},
+    };
+    use flui_platform::PlatformInput;
+
+    let mut host = HeadlessHost::new(HeadlessWindow::new(40, 40));
+    let moves = Rc::new(Cell::new(0));
+    let counted = Rc::clone(&moves);
+    host.attach(
+        &flui_widgets::Listener::new()
+            .behavior(flui_interaction::pointer::HitTestBehavior::Opaque)
+            .on_pointer_move(move |_, _| {
+                counted.set(counted.get() + 1);
+                assert!(!handler_panics, "move handler");
+            })
+            .child(flui_widgets::SizedBox::new(40.0, 40.0)),
+    )
+    .expect("a fresh host has no root yet");
+    let _ = host.pump_next_frame();
+    host.set_pointer_resampling(host.primary_window(), policy)
+        .expect("no contact holds the policy");
+    let at = Offset::new(4.0, 6.0);
+    host.dispatch(PlatformInput::Pointer(
+        pointer_down(at, PointerKind::Touch).expect("finite down"),
+    ));
+    let accepted = Rc::new(Cell::new(0));
+    let member = Rc::new(VerdictMember {
+        accepted: Rc::clone(&accepted),
+        panics: verdict_panics,
+    });
+    let pointer = PointerId::new(std::num::NonZeroU64::new(901).expect("nonzero"));
+    let _entry = host.arena().add(pointer, &member);
+    host.arena().close(pointer);
+
+    let moved = pointer_move(at, PointerKind::Touch).expect("finite move");
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        host.dispatch(PlatformInput::Pointer(moved));
+    }));
+    let text = result.err().map(|payload| panic_text(&*payload));
+    (text, moves.get(), accepted.get())
+}
+
+/// The host's own flush after a dispatch: the runtime coalesces a contact move
+/// and only the host's `flush_pending_moves` delivers it, so the panic of the
+/// delivered handler is raised by the dispatch that queued it.
+#[test]
+fn a_dispatch_flushes_its_queued_move_and_raises_the_handler_panic() {
+    use flui_runtime::presentation::PointerResampling::Disabled;
+
+    assert_eq!(dispatch_contact_move(Disabled, false, false), (None, 1, 1));
+    assert_eq!(
+        dispatch_contact_move(Disabled, false, true),
+        (Some("flush verdict".into()), 1, 1)
+    );
+    assert_eq!(
+        dispatch_contact_move(Disabled, true, true),
+        (Some("flush verdict".into()), 1, 1),
+        "the runtime raises the verdict before the host flushes the move; the host keeps that first panic and drops the handler's"
+    );
+    assert_eq!(
+        dispatch_contact_move(Disabled, true, false),
+        (Some("move handler".into()), 1, 1),
+        "the move handler's panic is raised by the dispatch and the verdict is still delivered"
+    );
+}
+
+/// Under frame-aligned resampling the dispatch leaves the move queued: the
+/// handler and the arena verdict wait for the frame.
+#[test]
+fn a_resampled_dispatch_leaves_its_move_queued() {
+    use flui_runtime::presentation::PointerResampling::FrameAligned;
+
+    assert_eq!(
+        dispatch_contact_move(FrameAligned, true, false),
+        (None, 0, 1),
+        "the handler is not reached, the verdict still drains"
+    );
+}
+
+/// A host with no view has no render root, and a surface embeds only at a
+/// live node of the window's tree.
+#[test]
+fn a_surface_embeds_only_at_a_live_node_of_the_windows_tree() {
+    use flui_runtime::ui_runtime::EmbedSurfaceError;
+
+    let mut host = HeadlessHost::new(HeadlessWindow::new(100, 100));
+    assert_eq!(host.render_root(), None, "no view is attached");
+    host.attach(&flui_widgets::SizedBox::new(10.0, 10.0))
+        .expect("a fresh host has no root");
+    let _ = host.pump(Duration::ZERO);
+    let root = host.render_root().expect("the attached view is mounted");
+    host.embed_surface(root)
+        .expect("the window's root is a box of its tree");
+    let gone = flui_foundation::RenderId::new(1_000_000);
+    assert_eq!(
+        host.embed_surface(gone),
+        Err(EmbedSurfaceError::UnknownRoot(gone))
+    );
+}

@@ -69,7 +69,7 @@ use flui_view::dev_agent::{AgentAnswer, AgentWindow, InputLease};
 use flui_view::{CloseReason, View};
 
 use crate::host::{HeadlessDevAgent, HeadlessHost, KitStorage};
-use crate::storage::{MemoryStorage, RunId};
+use flui_platform::testing::{MemoryStorage, RunId};
 
 /// One frame at 60 Hz: what [`Tester::pump`] advances and what an action or
 /// an expectation waits per frame the application asks for.

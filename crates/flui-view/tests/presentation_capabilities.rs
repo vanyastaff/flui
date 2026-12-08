@@ -8,10 +8,10 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use flui_objects::RenderSizedBox;
+use flui_platform::testing::MemoryStorage;
 use flui_platform::{Unsupported, UnsupportedReason};
 use flui_rendering::RenderUpdateImpact;
 use flui_rendering::protocol::BoxProtocol;
-use flui_testing::storage::MemoryStorage;
 use flui_view::__runtime::{BuildOwner, CapabilitySource, ElementTree, PresentationCapabilities};
 use flui_view::RebuildReason;
 use flui_view::persist::{StorageCapability, StorageHandle};

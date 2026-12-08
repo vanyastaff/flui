@@ -113,7 +113,7 @@ and edits its row.
 | An owner changes its state, then runs code it does not own | `flui_foundation::panic::commit` / `commit_into` and `Outbox` (ADR-0287) | calling the listener, waker or `Drop` with the borrow or guard still held |
 | Keep the first of several caught panics and resume it after cleanup | `FirstPanic`; a payload nobody resumes goes to `discard_payload` (ADR-0281); a delivery a seam lends (`RecoveryScope` through a notifier, `commit_into`) keeps `PanicRecovery` (ADR-0287 §3) | a crate-local first-failure fold, `PanicRecovery` as a local fold that lends its scope to no seam, retaining or `mem::forget`ting a payload |
 | State only the owner thread touches | `Rc` with `Cell`/`RefCell`; a re-entry that finds it busy gets a typed outcome (ADR-0323 §1) | `Arc<Mutex<_>>`, atomics, `try_lock` as a re-entrancy detector, `Send + Sync` on a callback that never leaves the thread |
-| State two threads share | `parking_lot::Mutex` (`RwLock`, `ReentrantMutex` where that is the shape) and `parking_lot::Condvar`; `lock()` returns the guard, and no lock poisons (ADR-0408) | `std::sync::Mutex`, `RwLock` or `Condvar`, a `lock().expect(…)` that fails every call after a contained panic, `unwrap_or_else(PoisonError::into_inner)` |
+| State two threads share | `flui_foundation::sync::CrossThreadMutex` and `CrossThreadCondvar`, only for a crossing ADR-0323 §2 names; `lock()` returns the guard, and no lock poisons (ADR-0418); a read-write or re-entrant lock stays `parking_lot`'s `RwLock` or `ReentrantMutex` until its `CrossThread*` form lands | a raw `parking_lot::Mutex` or `Condvar` ([gaps](docs/gaps.md#crates-still-lock-with-raw-parking_lot-types)); `std::sync::Mutex`, `RwLock` or `Condvar`, a `lock().expect(…)` that fails every call after a contained panic, `unwrap_or_else(PoisonError::into_inner)` |
 | A list of listeners | `Notifier<Arg>`, `ChangeNotifier`; a listener's owned handle is a `Subscription` from its channel's `listen` or `subscribe` | a hand-rolled `Vec` of callbacks guarded by a `notifying: bool` |
 | A hash table keyed by ids or fingerprints the process mints | `rustc_hash::FxHashMap`/`FxHashSet`; a per-frame set over tree ids is `flui_foundation::SlotSet`/`SlotIndex`; a crate holds it with `#![warn(clippy::disallowed_types)]` ([gaps](docs/gaps.md#most-crates-still-hash-ids-with-siphash)) | std `HashMap`/`HashSet` with its SipHash seed; a table keyed by values an application or its content supplies (view-key hashes, authored sizes, font names and paths) keeps std with `#[expect(clippy::disallowed_types, reason = "…")]` |
 | A new identity | `IdMint<I>` and `IdExhausted` (`flui_foundation::sequence`), its `AtomicIdMint` where two threads mint one id domain, or a generational key whose slot generations `GenSlots` carries (ADR-0313) | `wrapping_add`, a `pub` integer field, an ID derived from an OS handle or pointer |
@@ -194,13 +194,14 @@ conversation:
   the rest.
 - Commits are `area: what changed`. On a pull request `ci.yml` runs one fixed gate, `clippy` and
   `test` on Linux (ADR-0375): main checks wasm32, type-checks the Windows, macOS, iOS and Android
-  backends and runs the nested, compile-fail and feature-gated suites, the sizes, perf and miri,
+  backends and runs the nested, compile-fail and feature-gated suites, the sizes and miri,
   and Windows, macOS, the iOS Simulator and an Android emulator run nightly on main
   (`nightly-platforms.yml`). So a change to a native backend, a shader or a trybuild case is run
   locally before the PR, and a change that can move a size (the changes
   [testing](docs/testing.md) lists beside the `size` job) or that changes the steps of a job only
   main runs ("Before each push" item 14) is run on its branch with
-  `gh workflow run CI --ref <branch>`. A red
+  `gh workflow run CI --ref <branch>`. The perf scenarios run in `perf.yml` on request only, and a change
+  that moves a perf count runs `gh workflow run Perf --ref <branch>`. A red
   `main` is fixed forward within the hour or reverted.
 - No process markers (`Cycle N`, `PR #NNN review`, `Phase B`, slice labels) in code or docs.
   Archival roots are exempt (`docs/plans`). That root holds the live specs, and their task IDs
@@ -253,7 +254,7 @@ are checked by `cargo heli nextest run` of the crates that own them.
 | A line a change adds to Markdown or a Rust comment holds no long dash and no word of the prose stop-list, and an added, copied or renamed-into file path outside `docs/plans/` holds no process marker | `tools/prose-check.sh`, a step of CI's `checks` job |
 | A value crosses a thread because the compiler proves it may: `send_wrapper`-style crates are banned | `deny.toml` (ADR-0323 §3) |
 | User code runs through `flui_foundation::panic` (`commit`, `FirstPanic`, `catch`) and an OS entry through `os_entry`: `std::panic::catch_unwind` is a disallowed method, and a site that still catches by hand carries `#[expect(clippy::disallowed_methods, reason = "ADR-0287: …")]` on its statement or function (ADR-0303 §6) | clippy (`disallowed-methods`) |
-| State two threads share is locked with `parking_lot`, which does not poison: a std `Mutex`, `RwLock` or `Condvar` guard is a disallowed method (ADR-0408) | clippy (`disallowed-methods`) |
+| No lock poisons: a std `Mutex`, `RwLock` or `Condvar` guard is a disallowed method (ADR-0408) | clippy (`disallowed-methods`) |
 
 ### Rules a reader holds
 

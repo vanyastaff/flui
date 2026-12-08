@@ -720,6 +720,15 @@ impl MouseTracker {
         });
     }
 
+    /// Every source on `surface` leaves it: each exits every region it
+    /// hovered there and is forgotten, as [`dispatch_source_left`](Self::dispatch_source_left)
+    /// forgets one. An embedded surface that stops showing the subtree its
+    /// sources hovered ends their hover this way; the refresh after a frame
+    /// then probes none of them, and their next motion enters afresh.
+    pub(crate) fn dispatch_surface_left(&self, surface: InputSurface) {
+        self.remove_sources(|(on, _)| *on == surface);
+    }
+
     fn remove_sources(&self, leaving: impl Fn(&TrackedSource) -> bool) {
         let (works, retired) = {
             let mut inner = self.inner.borrow_mut();
@@ -1024,13 +1033,14 @@ impl MouseTracker {
     /// Hover callbacks are intentionally not emitted here because no pointer
     /// motion occurred; only structural enter/exit/cursor changes are valid.
     ///
-    /// `hit_test_fn` answers in window coordinates for a device of the given
-    /// kind (an expanded hit area follows its minimum target), so only window
-    /// hover is refreshed; an embedded surface's sources keep their state
-    /// until their next motion on that surface.
+    /// `hit_test_fn` answers for a device on the given surface, at a position
+    /// in that surface's coordinates, of the given kind (an expanded hit area
+    /// follows its minimum target): the window's tree for
+    /// [`InputSurface::Window`], the tree an embedded surface shows for its
+    /// devices. Every surface's devices inside the window are refreshed.
     pub fn update_all_devices<F>(&self, hit_test_fn: F)
     where
-        F: Fn(Offset<f64>, crate::events::PointerKind) -> HitTestResult,
+        F: Fn(InputSurface, Offset<f64>, crate::events::PointerKind) -> HitTestResult,
     {
         let device_positions: SmallVec<[Probe; 2]> = self.inner
                 .borrow()
@@ -1039,9 +1049,7 @@ impl MouseTracker {
                 // A device swept by a window-leave is not re-hit-tested at its
                 // stale in-window position — that would re-enter the regions the
                 // sweep just exited. Its next real motion re-primes it.
-                .filter(|((surface, _), state)| {
-                    *surface == InputSurface::Window && state.inside_window
-                })
+                .filter(|(_, state)| state.inside_window)
                 .map(|(id, state)| {
                     let observation = Rc::clone(&state.observation);
                     (*id, state.pointer, state.last_position, observation)
@@ -1050,8 +1058,8 @@ impl MouseTracker {
 
         let mut failure = crate::close::ClosePanic::new();
         for (device_id, pointer, position, observation) in device_positions {
-            let Some(resolution) =
-                failure.invoke(|| Self::resolve_motion(&hit_test_fn(position, pointer.kind)))
+            let Some(resolution) = failure
+                .invoke(|| Self::resolve_motion(&hit_test_fn(device_id.0, position, pointer.kind)))
             else {
                 continue;
             };
