@@ -281,6 +281,10 @@ pub(crate) struct PipelineSet {
     filtered_image_isolation: Option<(wgpu::BindGroupLayout, wgpu::RenderPipeline)>,
     /// Bind group layout for per-segment SDF clip tables (`@group(2) @binding(0)`).
     pub(crate) clip_table_bind_group_layout: wgpu::BindGroupLayout,
+    /// The empty bind group a clipped rect or circle binds at group 1, so
+    /// that its layout has no hole before the clip table (see where the
+    /// clipped shape layout is created).
+    pub(crate) shape_group_one: wgpu::BindGroup,
     pub(crate) image_filter_layout: wgpu::BindGroupLayout,
     filtered_texture_layout: Option<wgpu::PipelineLayout>,
     filtered_texture_composite_cache: FxHashMap<BlendMode, wgpu::RenderPipeline>,
@@ -741,6 +745,7 @@ impl PipelineSet {
             ssaa_tile_composite_layout: _,
             ssaa_tile_surface_format: _,
             clip_table_bind_group_layout: _,
+            shape_group_one: _,
             image_filter_layout: _,
             driver_cache: _,
         } = other;
@@ -825,20 +830,39 @@ impl PipelineSet {
         // ── Shared instanced pipeline layout (rect / circle / arc) ────────────
         //
         // Unclipped instanced shape pipelines bind viewport at group 0 only;
-        // clipped instanced rect/circle pipelines also bind the per-segment
-        // clip table at group 2.
+        // clipped instanced rect/circle pipelines also bind an empty group 1
+        // and the per-segment clip table at group 2.
         let instanced_shape_layout =
             device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("Instanced Shape Pipeline Layout"),
                 bind_group_layouts: &[Some(shape_cache.viewport_bind_group_layout())],
                 immediate_size: 0,
             });
+        // Group 1 of the clipped shape layout is an empty group, not a hole.
+        // wgpu-core 30 rebinds the groups after a layout change only when a
+        // group's layout changes to another layout, not when it changes to
+        // none (`BoundBindGroupLayouts::update_expectations`), and it drops a
+        // repeated `set_bind_group` of the same group. On D3D12 a group's root
+        // parameters are numbered after those of the groups before it, so after
+        // a glyph run (`[viewport, glyph_atlas, clip_table]`) a hole left the
+        // clip table's root parameter pointing at the glyph atlas's descriptor
+        // table, and WARP removed the device on the next clipped rect.
+        let shape_group_one_layout =
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("Clipped Shape Group One (empty)"),
+                entries: &[],
+            });
+        let shape_group_one = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Clipped Shape Group One (empty)"),
+            layout: &shape_group_one_layout,
+            entries: &[],
+        });
         let instanced_shape_clipped_layout =
             device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("Instanced Shape Clipped Pipeline Layout"),
                 bind_group_layouts: &[
                     Some(shape_cache.viewport_bind_group_layout()),
-                    None,
+                    Some(&shape_group_one_layout),
                     Some(&clip_table_bind_group_layout),
                 ],
                 immediate_size: 0,
@@ -1214,6 +1238,7 @@ impl PipelineSet {
             image_isolation,
             filtered_image_isolation,
             clip_table_bind_group_layout,
+            shape_group_one,
             image_filter_layout,
             filtered_texture_layout,
             filtered_texture_composite_cache,

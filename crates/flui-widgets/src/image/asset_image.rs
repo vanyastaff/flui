@@ -98,21 +98,19 @@ impl ImageProvider for AssetImage {
         services: &ImageServices,
     ) -> Pin<Box<dyn Future<Output = Result<PixelImage, ImageProviderError>> + Send + 'static>>
     {
-        let Some(cache) = services.image_cache() else {
+        // The cache is asked for before the bundle, so a host missing both
+        // answers that it keeps no cache.
+        if services.image_cache().is_none() {
             let image = self.written.to_string();
             return Box::pin(
                 async move { Err(ImageProviderError::ImageCacheUnavailable { image }) },
             );
-        };
+        }
         let source = match self.source(services) {
             Ok(source) => source,
             Err(error) => return Box::pin(async move { Err(error) }),
         };
-        let load = cache.load(&source, &services.load_services());
-        Box::pin(async move {
-            load.await
-                .map_err(|error| ImageProviderError::from_load_error(&error))
-        })
+        services.load(&source)
     }
 
     /// The cache's decoded image for this key; `None` without a cache, a

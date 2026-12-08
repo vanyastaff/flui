@@ -72,6 +72,9 @@ pub(crate) mod parity;
     any(test, feature = "testing")
 ))]
 pub mod wayland;
+// What a desktop portal provider asks a Linux window, whichever host made it.
+#[cfg(all(target_os = "linux", any(test, feature = "testing")))]
+pub mod portal;
 // A server alone, so it needs only the `testing` feature. Its own `//!` is its
 // doc: an outer doc here would resolve that one's links in this scope.
 #[cfg(all(target_os = "linux", feature = "testing"))]

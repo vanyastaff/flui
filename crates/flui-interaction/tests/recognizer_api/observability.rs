@@ -1,6 +1,6 @@
 //! Stable tracing event kinds observed through public recognizer dispatch.
 
-use parking_lot::Mutex;
+use flui_foundation::sync::CrossThreadMutex as Mutex;
 use std::{fmt, rc::Rc, sync::Arc};
 
 use flui_foundation::geometry::Offset;

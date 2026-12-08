@@ -39,7 +39,8 @@ http = ["flui-native/http"]
 # `flui-engine` owns it; no other target builds anything for it.
 webgl2 = ["flui-engine/webgl2"]
 
-# The image cache each UI runtime keeps for `Image::asset` and `Image::network`
+# The image cache each UI runtime keeps for the keyed images (`Image::asset`,
+# `Image::network`, `Image::memory`, `Image::file`)
 # (`flui_assets::ImageCacheCapability`, ADR-0387), which the runtime's built-ins
 # register and the runtime trims under memory pressure. The facade's `images`
 # turns it on with the widgets' loaders. Without it a widget acquiring the cache
