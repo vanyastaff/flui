@@ -5,6 +5,13 @@
 use jni::bind_java_type;
 
 bind_java_type! {
+    pub ArrayList => "java.util.ArrayList",
+    constructors {
+        fn new(arg0: jint),
+    },
+}
+
+bind_java_type! {
     pub Calendar => "java.util.Calendar",
     type_map = {
         crate::android_sdk::java::util::Calendar => "java.util.Calendar",
@@ -12,6 +19,13 @@ bind_java_type! {
     methods {
         fn get_first_day_of_week() -> jint,
         static fn get_instance() -> crate::android_sdk::java::util::Calendar,
+    },
+}
+
+bind_java_type! {
+    pub Collection => "java.util.Collection",
+    methods {
+        fn add(arg0: JObject) -> jboolean,
     },
 }
 

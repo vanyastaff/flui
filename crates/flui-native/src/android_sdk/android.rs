@@ -4,6 +4,7 @@
 
 pub mod app;
 pub mod content;
+pub mod graphics;
 pub mod hardware;
 pub mod media;
 pub mod os;

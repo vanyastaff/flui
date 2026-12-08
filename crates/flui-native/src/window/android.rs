@@ -1196,8 +1196,15 @@ mod insets {
     use android_activity::AndroidApp;
     use flui_foundation::geometry::Size;
     use flui_platform::WindowInsets;
+    use jni::Env;
     use jni::objects::JObject;
-    use jni::{Env, JValue, jni_sig, jni_str};
+
+    use crate::android_sdk::android::app::Activity;
+    use crate::android_sdk::android::graphics::InsetsApi29;
+    use crate::android_sdk::android::view::{
+        View, Window, WindowInsetsApi28, WindowInsetsApi29, WindowInsetsApi30,
+        WindowInsetsTypeApi30,
+    };
 
     use crate::version::gate::android::{
         AndroidApi, DisplayCutout, InsetsByType, SystemGestureInsets,
@@ -1253,98 +1260,57 @@ mod insets {
     /// regions are read from API 29.
     pub(super) fn sample(app: &AndroidApp, api: AndroidApi) -> Option<Sample> {
         crate::owner::android::activity::with_activity(app, |env, activity| {
-            let window = env
-                .call_method(
-                    activity,
-                    jni_str!("getWindow"),
-                    jni_sig!("()Landroid/view/Window;"),
-                    &[],
-                )?
-                .l()?;
-            let decor = env
-                .call_method(
-                    &window,
-                    jni_str!("getDecorView"),
-                    jni_sig!("()Landroid/view/View;"),
-                    &[],
-                )?
-                .l()?;
-            let insets = env
-                .call_method(
-                    &decor,
-                    jni_str!("getRootWindowInsets"),
-                    jni_sig!("()Landroid/view/WindowInsets;"),
-                    &[],
-                )?
-                .l()?;
+            let window = env.as_cast::<Activity<'_>>(activity)?.get_window(env)?;
+            let decor = env.as_cast::<Window<'_>>(&window)?.get_decor_view(env)?;
+            let view = env.as_cast::<View<'_>>(&decor)?;
+            let insets = view.get_root_window_insets(env)?;
             if insets.is_null() {
                 return Ok(None);
             }
-            let width = env
-                .call_method(&decor, jni_str!("getWidth"), jni_sig!("()I"), &[])?
-                .i()?;
-            let height = env
-                .call_method(&decor, jni_str!("getHeight"), jni_sig!("()I"), &[])?
-                .i()?;
-            let mut safe_area = [0; 4];
+            let width = view.get_width(env)?;
+            let height = view.get_height(env)?;
+            let mut safe_area: [i32; 4];
             let mut keyboard = [0; 4];
             if api.since::<InsetsByType>().is_some() {
-                let bars = insets_type(env, jni_str!("systemBars"))?;
-                let cutout = insets_type(env, jni_str!("displayCutout"))?;
+                let bars = WindowInsetsTypeApi30::system_bars(env)?;
+                let cutout = WindowInsetsTypeApi30::display_cutout(env)?;
                 safe_area = insets_of_type(env, &insets, bars | cutout)?;
-                let ime = insets_type(env, jni_str!("ime"))?;
+                let ime = WindowInsetsTypeApi30::ime(env)?;
                 keyboard = insets_of_type(env, &insets, ime)?;
             } else {
-                for (edge, name) in safe_area.iter_mut().zip([
-                    jni_str!("getStableInsetTop"),
-                    jni_str!("getStableInsetRight"),
-                    jni_str!("getStableInsetBottom"),
-                    jni_str!("getStableInsetLeft"),
-                ]) {
-                    *edge = env.call_method(&insets, name, jni_sig!("()I"), &[])?.i()?;
-                }
-                let system_bottom = env
-                    .call_method(
-                        &insets,
-                        jni_str!("getSystemWindowInsetBottom"),
-                        jni_sig!("()I"),
-                        &[],
-                    )?
-                    .i()?;
+                let stable =
+                    env.as_cast::<crate::android_sdk::android::view::WindowInsets<'_>>(&insets)?;
+                safe_area = [
+                    stable.get_stable_inset_top(env)?,
+                    stable.get_stable_inset_right(env)?,
+                    stable.get_stable_inset_bottom(env)?,
+                    stable.get_stable_inset_left(env)?,
+                ];
+                let system_bottom = stable.get_system_window_inset_bottom(env)?;
                 if system_bottom > safe_area[2] {
                     keyboard[2] = system_bottom;
                 }
             }
             if api.since::<DisplayCutout>().is_some() && api.since::<InsetsByType>().is_none() {
                 let cutout = env
-                    .call_method(
-                        &insets,
-                        jni_str!("getDisplayCutout"),
-                        jni_sig!("()Landroid/view/DisplayCutout;"),
-                        &[],
-                    )?
-                    .l()?;
+                    .as_cast::<WindowInsetsApi28<'_>>(&insets)?
+                    .get_display_cutout(env)?;
                 if !cutout.is_null() {
-                    for (edge, name) in safe_area.iter_mut().zip([
-                        jni_str!("getSafeInsetTop"),
-                        jni_str!("getSafeInsetRight"),
-                        jni_str!("getSafeInsetBottom"),
-                        jni_str!("getSafeInsetLeft"),
-                    ]) {
-                        *edge =
-                            (*edge).max(env.call_method(&cutout, name, jni_sig!("()I"), &[])?.i()?);
+                    let safe_insets = [
+                        cutout.get_safe_inset_top(env)?,
+                        cutout.get_safe_inset_right(env)?,
+                        cutout.get_safe_inset_bottom(env)?,
+                        cutout.get_safe_inset_left(env)?,
+                    ];
+                    for (edge, inset) in safe_area.iter_mut().zip(safe_insets) {
+                        *edge = (*edge).max(inset);
                     }
                 }
             }
             let system_gestures = if api.since::<SystemGestureInsets>().is_some() {
                 let gestures = env
-                    .call_method(
-                        &insets,
-                        jni_str!("getSystemGestureInsets"),
-                        jni_sig!("()Landroid/graphics/Insets;"),
-                        &[],
-                    )?
-                    .l()?;
+                    .as_cast::<WindowInsetsApi29<'_>>(&insets)?
+                    .get_system_gesture_insets(env)?;
                 edges_of(env, &gestures)?
             } else {
                 [0; 4]
@@ -1360,17 +1326,6 @@ mod insets {
         .flatten()
     }
 
-    /// The `WindowInsets.Type` mask its static method `name` answers (API 30).
-    fn insets_type(env: &mut Env<'_>, name: &jni::strings::JNIStr) -> jni::errors::Result<i32> {
-        env.call_static_method(
-            jni_str!("android/view/WindowInsets$Type"),
-            name,
-            jni_sig!("()I"),
-            &[],
-        )?
-        .i()
-    }
-
     /// The edges `insets` gives the types in `mask` (API 30).
     fn insets_of_type(
         env: &mut Env<'_>,
@@ -1378,28 +1333,19 @@ mod insets {
         mask: i32,
     ) -> jni::errors::Result<Edges> {
         let edges = env
-            .call_method(
-                insets,
-                jni_str!("getInsets"),
-                jni_sig!("(I)Landroid/graphics/Insets;"),
-                &[JValue::Int(mask)],
-            )?
-            .l()?;
+            .as_cast::<WindowInsetsApi30<'_>>(insets)?
+            .get_insets(env, mask)?;
         edges_of(env, &edges)
     }
 
     /// The fields of an `android.graphics.Insets`, as top, right, bottom, left.
-    fn edges_of(env: &mut Env<'_>, insets: &JObject<'_>) -> jni::errors::Result<Edges> {
-        let mut edges = [0; 4];
-        for (edge, name) in edges.iter_mut().zip([
-            jni_str!("top"),
-            jni_str!("right"),
-            jni_str!("bottom"),
-            jni_str!("left"),
-        ]) {
-            *edge = env.get_field(insets, name, jni_sig!("I"))?.i()?;
-        }
-        Ok(edges)
+    fn edges_of(env: &mut Env<'_>, insets: &InsetsApi29<'_>) -> jni::errors::Result<Edges> {
+        Ok([
+            insets.top(env)?,
+            insets.right(env)?,
+            insets.bottom(env)?,
+            insets.left(env)?,
+        ])
     }
 }
 
@@ -1408,7 +1354,9 @@ mod color_mode {
     //! API 26+).
 
     use android_activity::AndroidApp;
-    use jni::{JValue, jni_sig, jni_str};
+
+    use crate::android_sdk::android::app::Activity;
+    use crate::android_sdk::android::view::WindowApi26;
 
     /// Set the window's colour mode to the `ActivityInfo.COLOR_MODE_*` value
     /// `mode`. Must run on Android's Java main thread, which owns the window's
@@ -1418,20 +1366,9 @@ mod color_mode {
         mode: i32,
     ) -> Result<(), flui_platform::PreferenceQueryError> {
         crate::owner::android::activity::with_activity(app, |env, activity| {
-            let window = env
-                .call_method(
-                    activity,
-                    jni_str!("getWindow"),
-                    jni_sig!("()Landroid/view/Window;"),
-                    &[],
-                )?
-                .l()?;
-            env.call_method(
-                &window,
-                jni_str!("setColorMode"),
-                jni_sig!("(I)V"),
-                &[JValue::Int(mode)],
-            )?;
+            let window = env.as_cast::<Activity<'_>>(activity)?.get_window(env)?;
+            env.as_cast::<WindowApi26<'_>>(&window)?
+                .set_color_mode(env, mode)?;
             Ok(())
         })
     }
@@ -1442,7 +1379,9 @@ mod unbuffered_input {
     //! (`View.requestUnbufferedDispatch(int)`, API 30+).
 
     use android_activity::AndroidApp;
-    use jni::{JValue, jni_sig, jni_str};
+
+    use crate::android_sdk::android::app::Activity;
+    use crate::android_sdk::android::view::{ViewApi30, Window};
 
     /// Ask the decor view to take the `InputDevice.SOURCE_CLASS_*` mask
     /// `sources` as soon as the system has it, or to return to per-frame
@@ -1454,28 +1393,10 @@ mod unbuffered_input {
         sources: i32,
     ) -> Result<(), flui_platform::PreferenceQueryError> {
         crate::owner::android::activity::with_activity(app, |env, activity| {
-            let window = env
-                .call_method(
-                    activity,
-                    jni_str!("getWindow"),
-                    jni_sig!("()Landroid/view/Window;"),
-                    &[],
-                )?
-                .l()?;
-            let decor = env
-                .call_method(
-                    &window,
-                    jni_str!("getDecorView"),
-                    jni_sig!("()Landroid/view/View;"),
-                    &[],
-                )?
-                .l()?;
-            env.call_method(
-                &decor,
-                jni_str!("requestUnbufferedDispatch"),
-                jni_sig!("(I)V"),
-                &[JValue::Int(sources)],
-            )?;
+            let window = env.as_cast::<Activity<'_>>(activity)?.get_window(env)?;
+            let decor = env.as_cast::<Window<'_>>(&window)?.get_decor_view(env)?;
+            env.as_cast::<ViewApi30<'_>>(&decor)?
+                .request_unbuffered_dispatch(env, sources)?;
             Ok(())
         })
     }
@@ -1486,7 +1407,12 @@ mod gesture_exclusion {
     //! (`View.setSystemGestureExclusionRects`, API 29+).
 
     use android_activity::AndroidApp;
-    use jni::{JValue, jni_sig, jni_str};
+    use jni::objects::JList;
+
+    use crate::android_sdk::android::app::Activity;
+    use crate::android_sdk::android::graphics::Rect;
+    use crate::android_sdk::android::view::{ViewApi29, Window};
+    use crate::android_sdk::java::util::{ArrayList, Collection};
 
     /// Replaces the decor view's exclusion rectangles with `rects` (`[left, top, right,
     /// bottom]` in the view's pixels). Must run on Android's Java main thread, which owns
@@ -1496,52 +1422,17 @@ mod gesture_exclusion {
         rects: &[[i32; 4]],
     ) -> Result<(), flui_platform::PreferenceQueryError> {
         crate::owner::android::activity::with_activity(app, |env, activity| {
-            let window = env
-                .call_method(
-                    activity,
-                    jni_str!("getWindow"),
-                    jni_sig!("()Landroid/view/Window;"),
-                    &[],
-                )?
-                .l()?;
-            let decor = env
-                .call_method(
-                    &window,
-                    jni_str!("getDecorView"),
-                    jni_sig!("()Landroid/view/View;"),
-                    &[],
-                )?
-                .l()?;
+            let window = env.as_cast::<Activity<'_>>(activity)?.get_window(env)?;
+            let decor = env.as_cast::<Window<'_>>(&window)?.get_decor_view(env)?;
             let capacity = i32::try_from(rects.len()).unwrap_or(i32::MAX);
-            let list = env.new_object(
-                jni_str!("java/util/ArrayList"),
-                jni_sig!("(I)V"),
-                &[JValue::Int(capacity)],
-            )?;
+            let list = ArrayList::new(env, capacity)?;
             for &[left, top, right, bottom] in rects {
-                let rect = env.new_object(
-                    jni_str!("android/graphics/Rect"),
-                    jni_sig!("(IIII)V"),
-                    &[
-                        JValue::Int(left),
-                        JValue::Int(top),
-                        JValue::Int(right),
-                        JValue::Int(bottom),
-                    ],
-                )?;
-                env.call_method(
-                    &list,
-                    jni_str!("add"),
-                    jni_sig!("(Ljava/lang/Object;)Z"),
-                    &[JValue::Object(&rect)],
-                )?;
+                let rect = Rect::new(env, left, top, right, bottom)?;
+                env.as_cast::<Collection<'_>>(&list)?.add(env, &rect)?;
             }
-            env.call_method(
-                &decor,
-                jni_str!("setSystemGestureExclusionRects"),
-                jni_sig!("(Ljava/util/List;)V"),
-                &[JValue::Object(&list)],
-            )?;
+            let list = env.as_cast::<JList<'_>>(&list)?;
+            env.as_cast::<ViewApi29<'_>>(&decor)?
+                .set_system_gesture_exclusion_rects(env, &list)?;
             Ok(())
         })
     }
@@ -1557,8 +1448,9 @@ pub(crate) mod system_chrome {
     //! `SYSTEM_UI_FLAG_LIGHT_STATUS_BAR` visibility flag, which the floor (API 23)
     //! has. View calls run on the Java main thread, in submission order.
 
+    use crate::android_sdk::android::app::Activity;
+    use crate::android_sdk::android::view::{View, Window, WindowApi30};
     use android_activity::AndroidApp;
-    use jni::{JValue, jni_sig, jni_str};
 
     use flui_platform::{PlatformSystemChrome, SystemUiOverlayStyle};
 
@@ -1619,68 +1511,34 @@ pub(crate) mod system_chrome {
         dark_icons: bool,
     ) -> Result<(), flui_platform::PreferenceQueryError> {
         crate::owner::android::activity::with_activity(app, |env, activity| {
-            let window = env
-                .call_method(
-                    activity,
-                    jni_str!("getWindow"),
-                    jni_sig!("()Landroid/view/Window;"),
-                    &[],
-                )?
-                .l()?;
+            let window = env.as_cast::<Activity<'_>>(activity)?.get_window(env)?;
             if api.since::<InsetsController>().is_some() {
                 let controller = env
-                    .call_method(
-                        &window,
-                        jni_str!("getInsetsController"),
-                        jni_sig!("()Landroid/view/WindowInsetsController;"),
-                        &[],
-                    )?
-                    .l()?;
+                    .as_cast::<WindowApi30<'_>>(&window)?
+                    .get_insets_controller(env)?;
                 if !controller.is_null() {
                     let appearance = if dark_icons {
                         APPEARANCE_LIGHT_STATUS_BARS
                     } else {
                         0
                     };
-                    env.call_method(
-                        &controller,
-                        jni_str!("setSystemBarsAppearance"),
-                        jni_sig!("(II)V"),
-                        &[
-                            JValue::Int(appearance),
-                            JValue::Int(APPEARANCE_LIGHT_STATUS_BARS),
-                        ],
+                    controller.set_system_bars_appearance(
+                        env,
+                        appearance,
+                        APPEARANCE_LIGHT_STATUS_BARS,
                     )?;
                     return Ok(());
                 }
             }
-            let decor = env
-                .call_method(
-                    &window,
-                    jni_str!("getDecorView"),
-                    jni_sig!("()Landroid/view/View;"),
-                    &[],
-                )?
-                .l()?;
-            let flags = env
-                .call_method(
-                    &decor,
-                    jni_str!("getSystemUiVisibility"),
-                    jni_sig!("()I"),
-                    &[],
-                )?
-                .i()?;
+            let decor = env.as_cast::<Window<'_>>(&window)?.get_decor_view(env)?;
+            let decor = env.as_cast::<View<'_>>(&decor)?;
+            let flags = decor.get_system_ui_visibility(env)?;
             let flags = if dark_icons {
                 flags | SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
             } else {
                 flags & !SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
             };
-            env.call_method(
-                &decor,
-                jni_str!("setSystemUiVisibility"),
-                jni_sig!("(I)V"),
-                &[JValue::Int(flags)],
-            )?;
+            decor.set_system_ui_visibility(env, flags)?;
             Ok(())
         })
     }
