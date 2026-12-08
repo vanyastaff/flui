@@ -52,7 +52,7 @@ pub use crate::element::render_object_element::RenderTreeRootElement;
 pub use crate::element::root::{RootElement, RootElementImpl};
 pub use crate::flush_registry::{
     FlushChanged, FlushHost, FlushPublisher, FlushRegistry, FlushReport, FlushState, FlushWrite,
-    FlushWriter, SESSION_END_BUDGET, WritesInFlight,
+    FlushWriter, SESSION_END_BUDGET, UnstoredWrites,
 };
 pub use crate::lifecycle::{CloseDelivery, LifecycleCloseWindow, LifecycleSource};
 pub use crate::navigation::url_owner::{UrlOwnerRegistration, UrlOwnerSlot};
