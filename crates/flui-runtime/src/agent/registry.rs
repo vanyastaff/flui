@@ -148,7 +148,9 @@ mod tests {
     use flui_view::__runtime::{AgentPort, LeaseId, WindowCall};
     use flui_view::dev_agent::{AgentAnswer, AgentEvents, AgentRecording};
 
-    use super::Registry;
+    use flui_view::dev_agent::AgentWindow;
+
+    use super::{Lookup, Registry};
 
     /// A closed window's port whose only strong reference outside the registry's asking is
     /// let go in that asking, so the asking's upgrade is the last; its drop records whether the
@@ -213,6 +215,73 @@ mod tests {
         assert!(
             lock_free_at_drop.load(Ordering::SeqCst),
             "the port's last reference dropped while the registry was locked"
+        );
+    }
+
+    /// A port that answers its window's asking by handing over a new window under the same id
+    /// (the host handing the window over again), then reports the old one closed.
+    struct HandedOverAgain {
+        registry: Arc<Registry>,
+        replacement: CrossThreadMutex<Option<AgentWindow>>,
+        open: bool,
+    }
+
+    impl AgentPort for HandedOverAgain {
+        fn is_open(&self) -> bool {
+            let replacement = self.replacement.lock().take();
+            if let Some(window) = replacement {
+                drop(self.registry.insert(window));
+            }
+            self.open
+        }
+
+        fn call(&self, _: WindowCall) -> Result<(), ErrorObject> {
+            unreachable!("the registry makes no call")
+        }
+
+        fn subscribe(&self, _: Vec<EventFilter>) -> Result<AgentAnswer<AgentEvents>, ErrorObject> {
+            unreachable!("the registry makes no call")
+        }
+
+        fn lease(&self) -> Result<LeaseId, ErrorObject> {
+            unreachable!("the registry makes no call")
+        }
+
+        fn release(&self, _: LeaseId) {}
+
+        fn record(&self, _: RecordParams) -> Result<AgentAnswer<AgentRecording>, ErrorObject> {
+            unreachable!("the registry makes no call")
+        }
+    }
+
+    #[test]
+    fn a_window_handed_over_again_while_listed_stays_open() {
+        let registry = Arc::new(Registry::default());
+        let id = WindowId::from_u64(9).expect("non-zero");
+        let open_port: Arc<dyn AgentPort> = Arc::new(HandedOverAgain {
+            registry: Arc::clone(&registry),
+            replacement: CrossThreadMutex::new(None),
+            open: true,
+        });
+        let replacement =
+            flui_view::__runtime::agent_window(id, Arc::downgrade(&open_port), Arc::new(()));
+        let closing_port: Arc<dyn AgentPort> = Arc::new(HandedOverAgain {
+            registry: Arc::clone(&registry),
+            replacement: CrossThreadMutex::new(Some(replacement)),
+            open: false,
+        });
+        let first =
+            flui_view::__runtime::agent_window(id, Arc::downgrade(&closing_port), Arc::new(()));
+        drop(registry.insert(first));
+
+        assert_eq!(
+            registry.list(),
+            [id],
+            "the window handed over again is listed"
+        );
+        assert!(
+            matches!(registry.lookup(id), Lookup::Open(_)),
+            "the window handed over again is open"
         );
     }
 }

@@ -280,8 +280,8 @@ struct NativeReader {
 /// The queues of the layer's recordings, upgraded under the fan-out's lock and dropped after it.
 #[derive(Default)]
 struct Upgraded {
-    /// The recordings still running, with the form each wants.
-    live: SmallVec<[(Arc<RecordQueue>, Privacy); 2]>,
+    /// The recordings still running, with the form each wants; inline up to one runtime's bound.
+    live: SmallVec<[(Arc<RecordQueue>, Privacy); MAX_RECORDINGS]>,
     /// The recordings that ended, let go of by the fan-out.
     ended: Vec<Arc<RecordQueue>>,
 }
@@ -340,7 +340,7 @@ impl NativeLines {
             if setup && let (Some(kept), Some(redacted)) = (kept, redacted) {
                 fan_out.keep(stream, kept, redacted);
             }
-            let mut woken: SmallVec<[Arc<RecordQueue>; 2]> = SmallVec::new();
+            let mut woken: SmallVec<[Arc<RecordQueue>; MAX_RECORDINGS]> = SmallVec::new();
             for (queue, privacy) in &readers.live {
                 let line = match privacy {
                     Privacy::KeepText => kept,
@@ -372,8 +372,10 @@ impl NativeLines {
     /// the queues after the lock is let go: one may be a queue's last reference, whose drop
     /// drops the reader's waker, the reader's code.
     fn with_readers<R>(&self, work: impl FnOnce(&mut NativeFanOut, &Upgraded) -> R) -> R {
+        // Declared before the guard, so the queues drop after it on an unwind too.
+        let readers;
         let mut fan_out = self.0.lock();
-        let readers = fan_out.upgrade();
+        readers = fan_out.upgrade();
         let result = work(&mut fan_out, &readers);
         drop(fan_out);
         drop(readers);
