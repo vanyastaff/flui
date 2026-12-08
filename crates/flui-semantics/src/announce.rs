@@ -10,7 +10,8 @@
 //! holds.
 //!
 //! An accepted message is queued before the frame is requested, and leaves
-//! the queue only once an update carrying it is delivered: a failed delivery,
+//! the queue once an update carrying it is delivered, or when the full queue
+//! drops it for a later one ([`Announcer::MAX_PENDING`]): a failed delivery,
 //! or a frame request that does not lead to a frame, leaves it for the next
 //! one.
 
@@ -44,14 +45,16 @@ struct Channel {
 
 impl Channel {
     /// Accepts `message`, dropping the oldest pending one when the channel
-    /// is full: a screen reader speaks the latest, and a later announcement
-    /// interrupts an earlier one on iOS and under UIA's most-recent modes.
-    fn push(&mut self, message: &str) {
-        if self.pending.len() == Announcer::MAX_PENDING {
+    /// is full ([`Announcer::MAX_PENDING`]); `true` when one was dropped.
+    fn push(&mut self, message: &str) -> bool {
+        let full = self.pending.len() == Announcer::MAX_PENDING;
+        if full {
             self.pending.pop_front();
         }
+        // A `u64` taken one per accepted message does not reach its end.
         self.pending.push_back((self.next_seq, Arc::from(message)));
-        self.next_seq = self.next_seq.saturating_add(1);
+        self.next_seq += 1;
+        full
     }
 
     /// The value the node shows once the pending messages, and `extra` after
@@ -254,11 +257,16 @@ impl Announcements {
     }
 
     /// The values the next publication carries, with `transient` spoken
-    /// politely after the queued messages by this publication only. Nothing
+    /// politely after the queued messages by this publication only, unless it
+    /// is longer than [`Announcer::MAX_MESSAGE_BYTES`]. Nothing
     /// leaves the queue until [`Self::commit`].
     pub(crate) fn prepare(&self, transient: Option<&str>) -> PreparedAnnouncements {
         let queue = self.lock();
-        let transient = transient.filter(|message| queue.listening && !message.is_empty());
+        // The bound `Announcer::announce` refuses past holds here too, so a
+        // route name an application wrote is not spoken past it.
+        let transient = transient.filter(|message| {
+            queue.listening && !message.is_empty() && message.len() <= Announcer::MAX_MESSAGE_BYTES
+        });
         PreparedAnnouncements {
             polite: queue
                 .polite
@@ -334,14 +342,23 @@ fn lock(queue: &CrossThreadMutex<Queue>) -> CrossThreadMutexGuard<'_, Queue> {
     queue.lock()
 }
 
-/// Queues `message`; returns whether anyone listens.
-fn enqueue(queue: &CrossThreadMutex<Queue>, message: &str, urgency: Urgency) -> bool {
+/// What [`enqueue`] did with a message.
+enum Enqueued {
+    /// No one listens, so nothing was queued and no frame is owed.
+    NotListening,
+    /// Queued, or empty and not spoken; `dropped` when the full queue let
+    /// its oldest message go to make room.
+    Queued { dropped: bool },
+}
+
+/// Queues `message`.
+fn enqueue(queue: &CrossThreadMutex<Queue>, message: &str, urgency: Urgency) -> Enqueued {
     let mut queue = lock(queue);
-    if !queue.listening || message.is_empty() {
-        return queue.listening;
+    if !queue.listening {
+        return Enqueued::NotListening;
     }
-    queue.channel(urgency).push(message);
-    true
+    let dropped = !message.is_empty() && queue.channel(urgency).push(message);
+    Enqueued::Queued { dropped }
 }
 
 /// Speaks a message to the user through assistive technology, without a
@@ -373,12 +390,14 @@ pub enum AnnounceError {
     #[error("the presentation that would announce has closed")]
     PresentationClosed,
     /// The message is longer than [`Announcer::MAX_MESSAGE_BYTES`].
-    #[error("an announcement of {bytes} bytes is longer than the {max} an announcer accepts")]
+    #[error(
+        "an announcement of {bytes} bytes is longer than the {max} an announcer accepts",
+        max = Announcer::MAX_MESSAGE_BYTES
+    )]
+    #[non_exhaustive]
     MessageTooLong {
         /// The message's length in bytes.
         bytes: usize,
-        /// [`Announcer::MAX_MESSAGE_BYTES`].
-        max: usize,
     },
 }
 
@@ -389,8 +408,9 @@ impl Announcer {
     pub const MAX_MESSAGE_BYTES: usize = 4096;
 
     /// How many messages of one urgency wait for a frame. Past it the oldest
-    /// is dropped: a later announcement interrupts an earlier one on iOS and
-    /// under UIA's most-recent modes, so the latest is the one to keep.
+    /// is dropped, with a `debug` event: the waiting messages are spoken as
+    /// one value when the next frame publishes them, and the latest are the
+    /// ones still current then.
     pub const MAX_PENDING: usize = 16;
 
     /// Queues `message` for the next frame and requests that frame.
@@ -418,15 +438,24 @@ impl Announcer {
         if message.len() > Self::MAX_MESSAGE_BYTES {
             return Err(AnnounceError::MessageTooLong {
                 bytes: message.len(),
-                max: Self::MAX_MESSAGE_BYTES,
             });
         }
         // Queued first, so a frame that runs before the request returns
         // still finds the message.
-        if enqueue(&queue, message, urgency) {
-            drop(queue);
-            (self.request_frame)();
+        let Enqueued::Queued { dropped } = enqueue(&queue, message, urgency) else {
+            return Ok(());
+        };
+        drop(queue);
+        // After the lock is let go: a subscriber is the application's code.
+        if dropped {
+            tracing::debug!(
+                target: "flui_semantics::announce",
+                ?urgency,
+                max_pending = Self::MAX_PENDING,
+                "the announcement queue was full; its oldest message was dropped"
+            );
         }
+        (self.request_frame)();
         Ok(())
     }
 }

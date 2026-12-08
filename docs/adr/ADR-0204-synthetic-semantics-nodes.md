@@ -70,9 +70,9 @@ an index that is never reused).
    (`LifecycleContext::announcer`); `Announcer::announce(message, urgency)` is the only way to
    speak, and the owner writes each message to the matching node's value, which is what every
    adapter reacts to. An accepted message is queued before the presentation is asked for a frame, and stays
-   queued until a frame publishes it, so an idle presentation still speaks; the queue is bounded
-   (`Announcer::MAX_PENDING` per urgency, the oldest dropped past it, and a message longer than
-   `Announcer::MAX_MESSAGE_BYTES` refused); messages within one frame are coalesced, and a repeated message alternates an
+   queued until a frame publishes it or the full queue (`Announcer::MAX_PENDING` per urgency) drops
+   it for a later one, so an idle presentation still speaks; a message longer than
+   `Announcer::MAX_MESSAGE_BYTES` is refused; messages within one frame are coalesced, and a repeated message alternates an
    invisible separator so the adapter sees a change. Declarative live regions remain the primary
    mechanism. UI Automation notifications (`UiaRaiseNotificationEvent`, what Chromium maps
    `ariaNotify` to) are not reachable through AccessKit 0.25; that is a recorded limit, not a

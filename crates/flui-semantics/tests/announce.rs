@@ -421,7 +421,7 @@ fn a_root_that_clips_its_content_keeps_both_announcers() {
     drop(received);
 }
 
-/// The messages of one urgency the journal read in order.
+/// Every message the journal holds, both urgencies, in the order delivered.
 fn journaled(owner: &SemanticsOwner) -> Vec<String> {
     use flui_protocol::{events::AnnouncementsParams, tree::WindowId};
 
@@ -479,17 +479,15 @@ fn a_message_longer_than_the_bound_is_refused() {
         counted.fetch_add(1, Ordering::SeqCst);
     }));
     let max = Announcer::MAX_MESSAGE_BYTES;
-    // One byte short of the bound, then a two-byte character: 1 char over
-    // the bound in bytes, under it in chars.
+    // `max` characters, one of them two bytes long: past the bound in bytes
+    // though not in characters.
     let long = format!("{}é", "a".repeat(max - 1));
     assert_eq!(long.len(), max + 1);
-    assert_eq!(
+    assert_eq!(long.chars().count(), max);
+    assert!(matches!(
         announcer.announce(&long, Urgency::Polite),
-        Err(AnnounceError::MessageTooLong {
-            bytes: max + 1,
-            max,
-        })
-    );
+        Err(AnnounceError::MessageTooLong { bytes, .. }) if bytes == max + 1
+    ));
     assert_eq!(requests.load(Ordering::SeqCst), 0, "no frame for a refusal");
     assert!(!owner.needs_flush(), "a refused message is not queued");
 
@@ -504,57 +502,69 @@ fn a_message_longer_than_the_bound_is_refused() {
     );
 }
 
-/// The adapter is the application's code and may announce while the update
-/// it was handed is out. Messages it accepts stay queued for the next update
-/// even when they push the delivered ones out of the full queue, and the
-/// delivered ones are journaled once, as spoken.
+/// The adapter that receives an update may announce while that update is
+/// out. What it accepts stays queued for the next update, however much of
+/// the delivered batch the full queue dropped meanwhile (some of it, all of
+/// it, or all of it and one later message), and the delivered messages are
+/// journaled once, as spoken.
 #[test]
 fn messages_accepted_during_a_delivery_outlive_its_commit() {
-    let announcements = announcements();
-    let announcer = quiet_announcer(&announcements);
-    let during = Rc::new(RefCell::new(None::<Announcer>));
-    let received: Rc<RefCell<Vec<TreeUpdate>>> = Rc::default();
-    let sink = Rc::clone(&received);
-    let hook = Rc::clone(&during);
-    let mut owner = SemanticsOwner::new(Rc::new(move |update: &TreeUpdate| {
-        sink.borrow_mut().push(update.clone());
-        if let Some(announcer) = hook.borrow_mut().take() {
-            for index in 0..Announcer::MAX_PENDING {
-                announcer
-                    .announce(format!("Later {index}"), Urgency::Polite)
-                    .expect("accepted during the delivery");
+    for (delivered, during) in [(10_usize, 10_usize), (3, 16), (3, 17)] {
+        let announcements = announcements();
+        let announcer = quiet_announcer(&announcements);
+        let hook = Rc::new(RefCell::new(None::<Announcer>));
+        let received: Rc<RefCell<Vec<TreeUpdate>>> = Rc::default();
+        let sink = Rc::clone(&received);
+        let armed = Rc::clone(&hook);
+        let mut owner = SemanticsOwner::new(Rc::new(move |update: &TreeUpdate| {
+            sink.borrow_mut().push(update.clone());
+            if let Some(announcer) = armed.borrow_mut().take() {
+                for index in 0..during {
+                    announcer
+                        .announce(format!("Later {index}"), Urgency::Polite)
+                        .expect("accepted during the delivery");
+                }
             }
+        }));
+        let root = owner.insert(root());
+        owner.set_root(Some(root));
+        owner.set_announcements(announcements.clone());
+        owner.flush();
+
+        let first: Vec<String> = (0..delivered)
+            .map(|index| format!("First {index}"))
+            .collect();
+        for message in &first {
+            announcer
+                .announce(message, Urgency::Polite)
+                .expect("accepted");
         }
-    }));
-    let root = owner.insert(root());
-    owner.set_root(Some(root));
-    owner.set_announcements(announcements.clone());
-    owner.flush();
+        *hook.borrow_mut() = Some(quiet_announcer(&announcements));
+        owner.flush();
+        assert_eq!(
+            delivered_value(&received, &announcements, Urgency::Polite),
+            Some(first.join("\n")),
+            "{delivered} delivered, {during} during"
+        );
+        assert_eq!(
+            journaled(&owner),
+            first,
+            "{delivered} delivered, {during} during"
+        );
+        assert!(
+            owner.needs_flush(),
+            "the messages accepted during the delivery wait ({delivered}, {during})"
+        );
 
-    for index in 0..3 {
-        announcer
-            .announce(format!("First {index}"), Urgency::Polite)
-            .expect("accepted");
+        owner.flush();
+        let later: Vec<String> = (during.saturating_sub(Announcer::MAX_PENDING)..during)
+            .map(|index| format!("Later {index}"))
+            .collect();
+        assert_eq!(
+            delivered_value(&received, &announcements, Urgency::Polite),
+            Some(later.join("\n")),
+            "{delivered} delivered, {during} during"
+        );
+        assert_eq!(journaled(&owner).len(), delivered + later.len());
     }
-    *during.borrow_mut() = Some(quiet_announcer(&announcements));
-    owner.flush();
-    assert_eq!(
-        delivered_value(&received, &announcements, Urgency::Polite).as_deref(),
-        Some("First 0\nFirst 1\nFirst 2")
-    );
-    assert_eq!(journaled(&owner), ["First 0", "First 1", "First 2"]);
-    assert!(
-        owner.needs_flush(),
-        "the messages accepted during the delivery wait"
-    );
-
-    owner.flush();
-    let later: Vec<String> = (0..Announcer::MAX_PENDING)
-        .map(|index| format!("Later {index}"))
-        .collect();
-    assert_eq!(
-        delivered_value(&received, &announcements, Urgency::Polite).as_deref(),
-        Some(later.join("\n").as_str())
-    );
-    assert_eq!(journaled(&owner).len(), 3 + Announcer::MAX_PENDING);
 }
