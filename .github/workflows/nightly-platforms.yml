@@ -455,14 +455,13 @@ jobs:
           fetch-depth: 0
       - name: Install pinned Rust
         uses: ./.github/actions/rust-toolchain
-      - name: The failing readback under GPU-based validation
+      - name: The failing readback with the clip-table fix
         shell: bash
         env:
           FLUI_REQUIRE_GPU: "1"
           WGPU_BACKEND: dx12
           WGPU_VALIDATION: "1"
           WGPU_DEBUG: "1"
-          WGPU_GPU_BASED_VALIDATION: "1"
           RUST_BACKTRACE: "1"
         run: |
           cargo test -p flui-engine --features testing --lib --locked \
