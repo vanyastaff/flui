@@ -6,8 +6,9 @@
 //! The contract rows run in the ordinary suite.
 
 use flui_animation::__runtime::VsyncDriver;
-use parking_lot::Mutex;
+use std::cell::RefCell;
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -25,7 +26,7 @@ fn controller() -> AnimationController {
 
 /// `is_animating` as answered by the controller and by each wrapper over it.
 fn is_animating_everywhere(controller: &AnimationController) -> Vec<(&'static str, bool)> {
-    let source: std::rc::Rc<dyn Animation<f64>> = std::rc::Rc::new(controller.clone());
+    let source: Rc<dyn Animation<f64>> = std::rc::Rc::new(controller.clone());
     vec![
         ("controller", controller.is_animating()),
         (
@@ -234,11 +235,11 @@ impl Curve for Constant {
 
 fn curved_run_never_publishes_a_non_finite_value() {
     let controller = controller();
-    let published = Arc::new(Mutex::new(Vec::new()));
-    let sink = Arc::clone(&published);
+    let published = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&published);
     let reader = controller.clone();
     let _listening = controller.listen(std::rc::Rc::new(move || {
-        sink.lock().push(reader.value());
+        sink.borrow_mut().push(reader.value());
     }));
     let _run = controller
         .animate_to_curved(1.0, Some(Duration::from_secs(1)), NanInTheMiddle)
@@ -255,7 +256,7 @@ fn curved_run_never_publishes_a_non_finite_value() {
     controller.tick_at(std::time::Duration::from_secs_f64(1.0));
     assert_eq!(controller.value(), 1.0, "the run still lands on its target");
     assert_eq!(controller.status(), AnimationStatus::ForwardSettled);
-    let published = published.lock().clone();
+    let published = published.borrow_mut().clone();
     assert!(
         published.iter().all(|value| value.is_finite()),
         "value listeners never read a non-finite value: {published:?}"
@@ -333,10 +334,10 @@ fn disposed_controller_ignores_set_value() {
         AnimationController::builder(Duration::from_secs(1)).build_on(Some(&Vsync::new()));
     let controller = owner.controller().clone();
     controller.set_value(0.3).expect("no build is running");
-    let notified = Arc::new(Mutex::new(0_usize));
-    let sink = Arc::clone(&notified);
+    let notified = Rc::new(RefCell::new(0_usize));
+    let sink = Rc::clone(&notified);
     let _listening = controller.listen(std::rc::Rc::new(move || {
-        *sink.lock() += 1;
+        *sink.borrow_mut() += 1;
     }));
     owner.dispose();
 
@@ -350,7 +351,7 @@ fn disposed_controller_ignores_set_value() {
         0.3,
         "set_value after dispose leaves the value"
     );
-    assert_eq!(*notified.lock(), 0);
+    assert_eq!(*notified.borrow_mut(), 0);
 }
 
 fn disposed_controller_drops_a_late_status_listener() {
@@ -450,11 +451,11 @@ fn backwards_frame_time_resumes_the_run() {
 fn repeated_frame_time_announces_completion_once() {
     let (driver, owner) = registered_run();
     let controller = owner.controller();
-    let statuses = Arc::new(Mutex::new(Vec::new()));
-    let sink = Arc::clone(&statuses);
+    let statuses = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&statuses);
     controller
         .listen_status(std::rc::Rc::new(move |status| {
-            sink.lock().push(status);
+            sink.borrow_mut().push(status);
         }))
         .forget();
     driver.tick_all(
@@ -469,7 +470,7 @@ fn repeated_frame_time_announces_completion_once() {
     driver.tick_all(
         &flui_animation::MotionClock::new().frame(std::time::Duration::from_secs_f64(2.0)),
     );
-    assert_eq!(*statuses.lock(), [AnimationStatus::ForwardSettled]);
+    assert_eq!(*statuses.borrow_mut(), [AnimationStatus::ForwardSettled]);
 }
 
 fn explicit_finish_completes_the_original_finite_run() {
