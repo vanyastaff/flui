@@ -143,15 +143,14 @@ fn test_device_and_queue() -> Option<(Arc<wgpu::Device>, Arc<wgpu::Queue>)> {
     crate::tests::support::try_test_device_and_queue("Compositing Readback Test Device")
 }
 
-/// Helper: GPU-copy the first four bytes of a texture into a host Vec.
-/// Returns `None` when no GPU is available in this environment.
+/// GPU-copies the texel at `(x, y)` of an RGBA8 texture to the host.
 fn readback_rgba_pixel(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     texture: &wgpu::Texture,
     x: u32,
     y: u32,
-) -> Option<[u8; 4]> {
+) -> [u8; 4] {
     // 256-byte-aligned staging buffer (wgpu requirement: bytes_per_row % 256 == 0)
     // For a single texel readback we only need 4 bytes of payload, but the
     // buffer must be at least 256 bytes to satisfy `MAP_READ` alignment.
@@ -184,29 +183,16 @@ fn readback_rgba_pixel(
             depth_or_array_layers: 1,
         },
     );
-    queue.submit(std::iter::once(encoder.finish()));
+    let copied = queue.submit(std::iter::once(encoder.finish()));
 
-    // Map synchronously: submit, poll-wait, then read.
-    staging_buffer
-        .slice(..)
-        .map_async(wgpu::MapMode::Read, |_| {});
-    device
-        .poll(wgpu::PollType::Wait {
-            submission_index: None,
-            timeout: None,
-        })
-        .ok()?;
-
-    // The `?`s above return `None` for "no usable device", which is what
-    // this helper's callers read. A map that fails AFTER the poll-wait
-    // succeeded is not that — it is a broken invariant, and folding it into
-    // the same `None` would report a real failure as an absent GPU.
+    crate::headless::map_for_read(device, staging_buffer.slice(..), copied).unwrap_or_else(
+        |error| panic!("the test readback could not map its staging buffer: {error}"),
+    );
     let mapped = staging_buffer
         .slice(..4)
         .get_mapped_range()
-        .expect("staging buffer must be mapped: the poll above waited for the map to complete");
-    let bytes: [u8; 4] = mapped[..4].try_into().ok()?;
-    Some(bytes)
+        .expect("staging buffer must be mapped: map_for_read answered Ok for this slice");
+    [mapped[0], mapped[1], mapped[2], mapped[3]]
 }
 
 // =========================================================================
@@ -364,8 +350,7 @@ fn follower_gpu_renders_at_resolved_position_across_repaint_boundaries() {
 
     // Resolved leader-relative position: branch_a (60,0) + leader local
     // (5,5) = (65,5). Sample a couple pixels inset to dodge edge AA.
-    let resolved_pixel = readback_rgba_pixel(&device, &queue, &render_texture, 67, 7)
-        .expect("resolved-position readback must succeed");
+    let resolved_pixel = readback_rgba_pixel(&device, &queue, &render_texture, 67, 7);
     assert!(
         resolved_pixel[0] > 200 && resolved_pixel[1] < 50,
         "follower content must render at the LEADER's resolved position \
@@ -376,8 +361,7 @@ fn follower_gpu_renders_at_resolved_position_across_repaint_boundaries() {
     // (0,90) + local (0,0). Must stay untouched white background,
     // proving the content actually MOVED to the leader's position rather
     // than painting at (or in addition to) its natural slot.
-    let natural_pixel = readback_rgba_pixel(&device, &queue, &render_texture, 2, 92)
-        .expect("natural-position readback must succeed");
+    let natural_pixel = readback_rgba_pixel(&device, &queue, &render_texture, 2, 92);
     assert!(
         natural_pixel[1] > 200,
         "follower must NOT render at its own natural (pre-resolution) \
@@ -472,8 +456,7 @@ fn shader_mask_layer_root_gpu_pixel_readback_reflects_mask() {
         .expect("painter.render must succeed on a GPU-enabled host");
     queue.submit(std::iter::once(encoder.finish()));
 
-    let pixel = readback_rgba_pixel(&device, &queue, &render_texture, 32, 32)
-        .expect("center readback must succeed");
+    let pixel = readback_rgba_pixel(&device, &queue, &render_texture, 32, 32);
     // SrcOver combines the coloured shader with the opaque red child;
     // the result is opaque before it reaches the white parent.
     let alpha = 128.0_f64 / 255.0;
