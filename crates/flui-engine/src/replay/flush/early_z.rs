@@ -68,6 +68,9 @@ impl super::GpuReplay {
         view: &wgpu::TextureView,
         initial_load: wgpu::LoadOp<wgpu::Color>,
     ) -> crate::error::Result<bool> {
+        if std::env::var_os("FLUI_DIAG_NO_EARLY_Z").is_some() {
+            return Ok(false);
+        }
         if segment.rect_batch.is_empty()
             || !segment.clip_table.is_unclipped_only()
             || (segment.rect_batch.len() < 4 && segment.runs.len() < 2)
