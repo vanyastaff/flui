@@ -356,7 +356,7 @@ struct FeedState {
 impl FeedState {
     /// Hands `event` to the oldest caller still waiting, past those whose
     /// completion was dropped, and queues it when none is. Sent under the
-    /// lock, so events reach callers in the order they were sent; the
+    /// lock, so callers are picked in the order events were sent; the
     /// returned [`Resolved`] settles once dropped after the lock.
     fn hand_on(&mut self, mut event: ShortcutEvent) -> Option<Resolved> {
         while let Some(waiting) = self.waiting.pop_front() {
