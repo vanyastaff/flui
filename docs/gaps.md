@@ -714,8 +714,24 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 > **Environments:** all · **Who it hurts:** Apps with a mouse resting over a large tree (a table, a dense dashboard): every frame, a frame with nothing to do included, pays a hit test whose cost grows with the rows under the pointer · **Parity:** [Quality bar](platform-parity.md#quality-bar)
 
 - After every committed frame `UiRuntime::refresh_hover_of` (`crates/flui-runtime/src/ui_runtime/frame.rs`, and `settlement.rs` for a settled frame) hit-tests each stationary pointer against the tree again, though a frame that built, laid out and painted nothing cannot have moved what lies under it.
-- The `dashboard_idle_{300,1000,3000}` files of `perf/baseline/` (`tests/perf/dashboard_startup.rs`) hold it as `hit_test_nodes_visited`: about the order rows plus 39, since the hit test also walks the table's `Column` child by child. The same files hold `builds_run`, `nodes_laid_out`, `nodes_painted` and `scene_ops` at zero, which the scenarios assert.
+- The `dashboard_idle_{300,1000,3000}` files of `perf/baseline/` (`tests/perf/dashboard_startup.rs`) hold it as `hit_test_nodes_visited`: about the order rows plus 39, since the hit test also walks the table's `Column` child by child ([A pointer's hit test walks every row of a table](#a-pointers-hit-test-walks-every-row-of-a-table)). The same files hold `builds_run`, `nodes_laid_out`, `nodes_painted` and `scene_ops` at zero, which the scenarios assert.
 - The entry closes when such a frame visits no hit-test node at any size, asserted by those scenarios beside their other zeros.
+
+### A pointer's hit test walks every row of a table
+
+> **Environments:** all · **Who it hurts:** Apps with a long `Column` of rows (a table, a feed built in full) under a mouse: every pointer event, and the check of a resting pointer after each frame, costs time in proportion to the rows · **Parity:** [Quality bar](platform-parity.md#quality-bar)
+
+- `RenderFlex::hit_test` (`crates/flui-objects/src/layout/flex.rs`) tries its children one by one from the last until one is hit, so a pointer over an upper row of the dashboard's table visits nearly every row: one node per row for each hit test. Interactions that should cost the same at any table size cost one more node per row and hit test, and [A frame that changes nothing hit-tests a resting pointer again](#a-frame-that-changes-nothing-hit-tests-a-resting-pointer-again) multiplies that by the window's frames.
+- Seven of the dashboard's flat interactions grow by it, each held as `hit_test_nodes_visited` by its files `perf/baseline/dashboard_<interaction>_{300,1000,3000}.toml` (`tests/perf/dashboard_flat.rs`), from 300 to 3 000 rows: `hover_row` 676 → 6 076, `click_compare` 6 150 → 54 750, `click_menu` 960 → 6 360, `key_type` 668 → 6 068, `scroll_wheel` 32 363 → 291 563, `scroll_screen` 31 024 → 290 224, `live_tick` 6 441 → 57 741. Their other work counters are equal at the three sizes. The linear interactions of `tests/perf/dashboard_linear.rs` carry the same growth beside the work they are expected to do.
+- The entry closes when a pointer's hit test over a table visits a number of nodes that does not grow with its rows (children searched by their offsets, as a lazy list's viewport does), and a `perf_scaling_` scenario holds those seven interactions with `Baselines::hold_scaling`.
+
+### A flat interaction of the dashboard costs more with more rows and no more counted work
+
+> **Environments:** all · **Who it hurts:** Apps with a large tree: a hover on a navigation item, which builds, lays out and paints the same at any size, costs more as the tree grows · **Parity:** [Quality bar](platform-parity.md#quality-bar)
+
+- `hover_nav` (`perf/baseline/dashboard_hover_nav_{300,1000,3000}.toml`, `tests/perf/dashboard_flat.rs`) holds every work counter equal at 300, 1 000 and 3 000 rows, but its `instructions` grow 2 848 139 → 3 485 842 → 5 655 152, and at 3 000 rows its window asks the heap 6 more times (`allocations` 413 → 419) for 4.8 MB more (`allocated_bytes` 190 630 → 5 007 526), with equal heap at 300 and 1 000.
+- All eight flat interactions show the heap step: at 3 000 rows each window asks 3 to 51 more times for 2.4 to 47 MB more than at 300 (their files beside `hover_nav`'s, `hover_row`, `click_compare`, `click_menu`, `key_type`, `scroll_wheel`, `scroll_screen`, `live_tick`). The instructions of `click_compare` and `key_type` grow by 1 960 and 4 500 per extra hit-test node, against 650 for `hover_row`, so they carry work no counter names. Where the bytes and instructions go is not traced yet.
+- The entry closes when `hover_nav` holds `Baselines::hold_scaling` (equal heap, instructions within 5%) in a `perf_scaling_` scenario.
 
 ### An order row of the dashboard keeps nearly three times its share of the heap
 
