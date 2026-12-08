@@ -32,8 +32,16 @@
 //! contract, is stated once: in `docs/gaps.md` ("The OS shell services") and
 //! the System services rows of `crates/flui-native/platform-parity.toml`.
 
+// Ids and fingerprints the process mints hash with `rustc_hash`; a table keyed
+// by values from outside the process says so at its site (the portal's D-Bus
+// dictionaries at their one alias, `portal::Vardict`).
+#![warn(clippy::disallowed_types)]
+
 #[cfg(any(target_os = "android", test))]
 mod android;
+// The typed Android SDK bindings `tools/android-sdk-bindings.sh` generates (ADR-0377 §5).
+#[cfg(target_os = "android")]
+mod android_sdk;
 #[cfg(any(target_os = "macos", target_os = "ios", test))]
 mod apple;
 pub mod autostart;

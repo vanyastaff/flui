@@ -58,8 +58,8 @@ impl RenderMouseRegion {
 
     /// The mouse-region target advertised for enter/hover/exit delivery.
     #[must_use]
-    pub const fn mouse_region_target(&self) -> Option<MouseRegionTarget> {
-        self.mouse_target
+    pub fn mouse_region_target(&self) -> Option<MouseRegionTarget> {
+        self.mouse_target.clone()
     }
 
     /// Sets the owner-local mouse-region target.
@@ -242,7 +242,7 @@ impl RenderBox for RenderMouseRegion {
         id: flui_foundation::RenderId,
     ) -> Option<MouseTrackerAnnotation> {
         self.valid_for_mouse_tracker
-            .then_some(self.mouse_target)
+            .then(|| self.mouse_target.clone())
             .flatten()
             .map(|target| MouseTrackerAnnotation::new(id, target))
     }

@@ -192,16 +192,14 @@ pub(crate) fn presentation_window(
 pub(super) fn opened_window(
     opened: flui_native::OpenedWindow,
 ) -> Result<Rc<dyn flui_native::HostWindow>, flui_native::OpenWindowError> {
-    match opened.window() {
-        flui_native::OpenedWindowReach::Open(window) => Ok(window),
-        flui_native::OpenedWindowReach::Closed => Err(flui_native::OpenWindowError::Backend {
+    match host::with_owner_platform(|owner| owner.opened_window(&opened)) {
+        Some(Some(window)) => Ok(window),
+        Some(None) => Err(flui_native::OpenWindowError::Backend {
             message: "the window closed before it was installed".to_owned(),
         }),
-        flui_native::OpenedWindowReach::OtherThread => {
-            Err(flui_native::OpenWindowError::Unavailable {
-                message: "a deferred window is installed on the thread that owns it".to_owned(),
-            })
-        }
+        None => Err(flui_native::OpenWindowError::Unavailable {
+            message: "a deferred window is installed on the thread that owns it".to_owned(),
+        }),
     }
 }
 

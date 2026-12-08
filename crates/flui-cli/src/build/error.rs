@@ -160,6 +160,10 @@ pub(crate) enum BuildError {
         apk: PathBuf,
     },
 
+    /// An Apple bundle cannot be signed as `flui.toml` asks
+    #[error("signing the Apple bundle: {0}")]
+    AppleSigning(#[from] crate::build::apple_signing::Error),
+
     /// I/O error occurred
     #[error("I/O error")]
     Io(#[from] std::io::Error),

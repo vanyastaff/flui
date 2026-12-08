@@ -209,17 +209,14 @@ impl X11Drag {
         let window = source_window.xid;
         let open = self
             .state
-            .lock()
+            .borrow()
             .windows
             .get(&window)
             .is_some_and(|target| target.window.id == source_window.id);
         if !open {
             return Err(refused(UnsupportedReason::Unavailable));
         }
-        let busy = self
-            .session
-            .with(|session| session.is_some())
-            .ok_or_else(|| refused(UnsupportedReason::Unavailable))?;
+        let busy = self.session.borrow().is_some();
         // One session at a time; and a session no button holds would never
         // hear its release.
         let (button, root) = (!busy)
@@ -315,10 +312,10 @@ impl X11Drag {
             phase: Phase::Dragging,
             incr: IncrWrites::default(),
         };
-        self.session.with(|slot| *slot = Some(session));
+        *self.session.borrow_mut() = Some(session);
         // The press the window's input holds gets no release now: the loop
         // has the input end it, as the compositor's leave does on Wayland.
-        self.taken.with(|taken| taken.push(window));
+        self.taken.borrow_mut().push(window);
         self.flush();
         // The pointer may already be over a target: it hears the session
         // there, before any movement, so a release in place can drop.
@@ -406,13 +403,16 @@ impl X11Drag {
     #[cfg(test)]
     pub(super) fn session_visit(&self) -> Option<xproto::Window> {
         self.session
-            .with(|session| session.as_ref()?.over.as_ref().map(|over| over.visit))
-            .flatten()
+            .borrow()
+            .as_ref()?
+            .over
+            .as_ref()
+            .map(|over| over.visit)
     }
 
     /// The windows whose press a session took since the last call.
     pub(super) fn taken_pointers(&self) -> Vec<xproto::Window> {
-        self.taken.with(std::mem::take).unwrap_or_default()
+        std::mem::take(&mut *self.taken.borrow_mut())
     }
 
     /// The atom named `name`.
@@ -456,20 +456,16 @@ impl X11Drag {
             // The time a session takes the selection at, as ICCCM asks.
             self.saw(time);
         }
-        let Some((window, source, visit, button, keyboard)) = self
-            .session
-            .with(|session| {
-                session.as_ref().map(|session| {
-                    (
-                        session.window,
-                        session.source,
-                        session.over.as_ref().map(|over| over.visit),
-                        session.button,
-                        session.keyboard.is_some(),
-                    )
-                })
+        let Some((window, source, visit, button, keyboard)) =
+            self.session.borrow().as_ref().map(|session| {
+                (
+                    session.window,
+                    session.source,
+                    session.over.as_ref().map(|over| over.visit),
+                    session.button,
+                    session.keyboard.is_some(),
+                )
             })
-            .flatten()
         else {
             return false;
         };
@@ -489,12 +485,9 @@ impl X11Drag {
             Event::XinputKeyPress(key) if key.event == window => {
                 let escape = u8::try_from(key.detail).is_ok_and(|keycode| {
                     self.session
-                        .with(|session| {
-                            session
-                                .as_ref()
-                                .is_some_and(|session| session.escape.contains(&keycode))
-                        })
-                        .unwrap_or(false)
+                        .borrow()
+                        .as_ref()
+                        .is_some_and(|session| session.escape.contains(&keycode))
                 });
                 if escape {
                     self.cancel();
@@ -506,13 +499,10 @@ impl X11Drag {
             {
                 let version = self
                     .session
-                    .with(|session| {
-                        session
-                            .as_ref()
-                            .and_then(|session| session.over.as_ref())
-                            .map_or(model::VERSION, |over| over.version)
-                    })
-                    .unwrap_or(model::VERSION);
+                    .borrow()
+                    .as_ref()
+                    .and_then(|session| session.over.as_ref())
+                    .map_or(model::VERSION, |over| over.version);
                 let Some(reply) = Reply::read(
                     message.type_,
                     message.data.as_data32(),
@@ -916,17 +906,14 @@ impl X11Drag {
     /// When the session next gives up on its target, or on an `INCR`
     /// requestor.
     pub(super) fn session_deadline(&self) -> Option<Instant> {
-        self.session
-            .with(|session| {
-                let session = session.as_ref()?;
-                session
-                    .incr
-                    .deadline()
-                    .into_iter()
-                    .chain(session.phase.deadline())
-                    .min()
-            })
-            .flatten()
+        let session = self.session.borrow();
+        let session = session.as_ref()?;
+        session
+            .incr
+            .deadline()
+            .into_iter()
+            .chain(session.phase.deadline())
+            .min()
     }
 
     /// Let go of the `INCR` answers whose requestor took no chunk by `now`,
@@ -1044,15 +1031,10 @@ impl X11Drag {
         };
         self.replace_answer(request.requestor, property);
         let answered = if request.target == self.atoms.targets {
-            let atoms: Vec<xproto::Atom> = self
-                .session
-                .with(|session| {
-                    session
-                        .as_ref()
-                        .map(|session| session.types.iter().map(|(atom, _)| *atom).collect())
-                })
-                .flatten()
-                .unwrap_or_default();
+            let atoms: Vec<xproto::Atom> =
+                self.session.borrow().as_ref().map_or_default(|session| {
+                    session.types.iter().map(|(atom, _)| *atom).collect()
+                });
             let mut atoms = atoms;
             atoms.push(self.atoms.targets);
             self.connection
@@ -1097,12 +1079,9 @@ impl X11Drag {
     /// `requestor`: a client's windows share the base of their X ids.
     fn dropped_on_client_of(&self, requestor: xproto::Window) -> bool {
         self.session
-            .with(|session| {
-                session
-                    .as_ref()
-                    .is_some_and(|session| self.drop_of_client(session, requestor))
-            })
-            .unwrap_or(false)
+            .borrow()
+            .as_ref()
+            .is_some_and(|session| self.drop_of_client(session, requestor))
     }
 
     /// Whether `session` dropped on a target of the client that made
@@ -1336,12 +1315,10 @@ impl X11Drag {
 
     /// `window` is gone: the `INCR` answers written to it are let go of.
     pub(super) fn requestor_gone(&self, window: xproto::Window) {
-        self.session.with(|session| {
-            if let Some(session) = session.as_mut() {
-                // Plain bytes, dropped in the cell.
-                session.incr.retire_window(window);
-            }
-        });
+        if let Some(session) = self.session.borrow_mut().as_mut() {
+            // Plain bytes, dropped in the cell.
+            session.incr.retire_window(window);
+        }
     }
 
     /// Stop hearing `requestor`, another client's window, once no `INCR`
@@ -1365,28 +1342,23 @@ impl X11Drag {
     /// The bytes the session's provider serves for `target`, asked with no
     /// cell borrowed.
     fn provide(&self, target: xproto::Atom) -> Option<Vec<u8>> {
-        let (index, mut provider) = self
-            .session
-            .with(|session| {
-                let session = session.as_mut()?;
-                let (_, index) = session.types.iter().find(|(atom, _)| *atom == target)?;
-                Some((*index, session.provider.take()?))
-            })
-            .flatten()?;
+        let (index, mut provider) = {
+            let mut session = self.session.borrow_mut();
+            let session = session.as_mut()?;
+            let (_, index) = session.types.iter().find(|(atom, _)| *atom == target)?;
+            (*index, session.provider.take()?)
+        };
         let mut served = None;
         contain_owner_callback(|| served = Some(provider(index)));
         // The provider goes back to the session it came from, if that one
         // still runs; a later session's is its own.
-        let provider = self
-            .session
-            .with(|session| match session.as_mut() {
-                Some(session) if session.provider.is_none() => {
-                    session.provider = Some(provider);
-                    None
-                }
-                _ => Some(provider),
-            })
-            .flatten();
+        let provider = match self.session.borrow_mut().as_mut() {
+            Some(session) if session.provider.is_none() => {
+                session.provider = Some(provider);
+                None
+            }
+            _ => Some(provider),
+        };
         if let Some(provider) = provider {
             contain_owner_callback(|| drop(provider));
         }
@@ -1431,24 +1403,24 @@ impl X11Drag {
     }
 
     fn take_session(&self) -> Option<Session> {
-        self.session.with(Option::take).flatten()
+        self.session.borrow_mut().take()
     }
 
     /// Put `session` back in its cell, then emit what the step found.
     fn put_session(&self, session: Session) {
-        self.session.with(|slot| *slot = Some(session));
+        *self.session.borrow_mut() = Some(session);
         self.emit_reports();
     }
 
     /// Keep `report` for the step's end: a subscriber is the runtime's code,
     /// and hears nothing while the session is out of its cell.
     fn report(&self, report: Report) {
-        self.reports.with(|reports| reports.push(report));
+        self.reports.borrow_mut().push(report);
     }
 
     /// Emit what the steps found, the session in its cell or ended.
     fn emit_reports(&self) {
-        let reports = self.reports.with(std::mem::take).unwrap_or_default();
+        let reports = std::mem::take(&mut *self.reports.borrow_mut());
         for report in reports {
             report.emit();
         }
@@ -1456,13 +1428,12 @@ impl X11Drag {
 
     /// Note the server time of a pointer or key event.
     fn saw(&self, time: xproto::Timestamp) {
-        self.last_time
-            .store(time, std::sync::atomic::Ordering::Relaxed);
+        self.last_time.set(time);
     }
 
     /// The last server time the transfer heard, or `CurrentTime` before any.
     fn time(&self) -> xproto::Timestamp {
-        match self.last_time.load(std::sync::atomic::Ordering::Relaxed) {
+        match self.last_time.get() {
             0 => CURRENT_TIME,
             time => time,
         }
@@ -1492,12 +1463,12 @@ fn root_of(x: xinput::Fp1616, y: xinput::Fp1616) -> (i16, i16) {
 
 /// A window's drag source: its sessions run on the transfer of its loop.
 pub(crate) struct X11DragSource {
-    drag: std::sync::Arc<X11Drag>,
+    drag: std::rc::Rc<X11Drag>,
     window: WindowRef,
 }
 
 impl X11DragSource {
-    pub(super) fn new(drag: std::sync::Arc<X11Drag>, window: WindowRef) -> Self {
+    pub(super) fn new(drag: std::rc::Rc<X11Drag>, window: WindowRef) -> Self {
         Self { drag, window }
     }
 }

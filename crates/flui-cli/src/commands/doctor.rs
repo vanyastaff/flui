@@ -46,6 +46,9 @@ pub(crate) struct DoctorOptions {
     /// Fetch each associated domain's `apple-app-site-association` and
     /// `assetlinks.json` and check that they open the application.
     pub(crate) domains: bool,
+    /// The member whose domains `domains` checks: `--example` or
+    /// `--package`, as `flui build` takes them.
+    pub(crate) unit: crate::commands::build::UnitSelection,
 }
 
 /// Severity of one [`Check`].
@@ -285,6 +288,7 @@ fn run_checks(options: &DoctorOptions) -> Vec<Check> {
         fix: _,
         ref manifests,
         domains,
+        ref unit,
     } = *options;
 
     let installed_targets = rustup_installed_targets();
@@ -310,7 +314,7 @@ fn run_checks(options: &DoctorOptions) -> Vec<Check> {
     }
 
     match std::env::current_dir() {
-        Ok(dir) => checks.extend(project::project_checks(&dir, manifests, domains)),
+        Ok(dir) => checks.extend(project::project_checks(&dir, manifests, domains, unit)),
         Err(error) if !manifests.is_empty() || domains => checks.push(Check::failing(
             "project.manifest",
             "project",

@@ -1,7 +1,7 @@
 //! A portal call that answers through an `org.freedesktop.portal.Request`
 //! object, and the `file://` URIs its answers carry.
 
-use std::collections::HashMap;
+use super::Vardict;
 use std::ffi::OsString;
 use std::os::unix::ffi::OsStringExt;
 use std::path::PathBuf;
@@ -21,7 +21,7 @@ const BUS: &str = "org.freedesktop.DBus";
 /// How a request ended.
 pub(super) enum Response {
     /// Answered, with the portal's results.
-    Answered(HashMap<String, OwnedVariant>),
+    Answered(Vardict<String, OwnedVariant>),
     /// Cancelled by the user.
     Cancelled,
     /// Ended some other way, with the portal's response code (`2` for "the
@@ -131,7 +131,7 @@ where
     };
     let (code, results) = message
         .body()
-        .deserialize::<(u32, HashMap<String, OwnedVariant>)>()?;
+        .deserialize::<(u32, Vardict<String, OwnedVariant>)>()?;
     Ok(match code {
         0 => Response::Answered(results),
         1 => Response::Cancelled,

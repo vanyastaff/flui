@@ -68,6 +68,9 @@ cargo_metadata = { workspace = true }
 cargo-platform = { workspace = true }
 tempfile = { workspace = true }
 sha2 = { workspace = true }
+# `[signing.apple] identity` by its SHA-1 hash is compared with the hash of each
+# certificate a provisioning profile lists (`build/apple_signing/profile.rs`).
+sha1 = { workspace = true }
 # Reads the exports of an image `flui run` builds (`commands/run/image_session.rs`): an image
 # without the entry `#[flui::main]` writes is run by process restart.
 object = { version = "0.41", default-features = false, features = ["read", "std"] }
@@ -135,6 +138,12 @@ zip = { workspace = true }
 # `flui doctor --manifest`: reads an AndroidManifest.xml or an XML property
 # list FLUI did not write, to list what the linked crates declare and it lacks.
 roxmltree = { workspace = true }
+
+# `flui build ios|macos` signing: reads the property list `security cms -D`
+# decodes from a provisioning profile (its team, App ID, expiry date and
+# entitlements), typed dates included. No `serde` feature: the profile is
+# read as a `plist::Value`.
+plist = { version = "1.10", default-features = false }
 
 # `flui doctor --domains`: fetches each associated domain's files with the
 # client the built-in HTTP capability runs on Linux (ADR-0280), rustls with

@@ -3,13 +3,12 @@
 #[cfg(doc)]
 use super::HeadlessHost;
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::cell::{Cell, RefCell};
 
 use flui_semantics::platform::{
     AccessibilityActionListener, AccessibilityActivationListener, AssistiveFocusListener,
     PlatformAccessibility,
 };
-use parking_lot::Mutex;
 use rustc_hash::FxHashSet;
 
 /// The accessibility bridge of a [`HeadlessHost`]'s window: assistive
@@ -17,13 +16,12 @@ use rustc_hash::FxHashSet;
 /// the tree an adapter would hold, and the action listener the UI runtime
 /// registers is handed to a test that plays the adapter.
 #[derive(Default)]
-// `Mutex` and atomic fields: `PlatformAccessibility` is `Send + Sync`.
 pub(super) struct HeadlessAccessibility {
-    active: AtomicBool,
-    activation: Mutex<Option<AccessibilityActivationListener>>,
-    pub(super) action: Mutex<Option<AccessibilityActionListener>>,
-    pub(super) assistive_focus: Mutex<Option<AssistiveFocusListener>>,
-    pub(super) published: Mutex<Option<accesskit::TreeUpdate>>,
+    active: Cell<bool>,
+    activation: RefCell<Option<AccessibilityActivationListener>>,
+    pub(super) action: RefCell<Option<AccessibilityActionListener>>,
+    pub(super) assistive_focus: RefCell<Option<AssistiveFocusListener>>,
+    pub(super) published: RefCell<Option<accesskit::TreeUpdate>>,
 }
 
 impl HeadlessAccessibility {
@@ -31,8 +29,8 @@ impl HeadlessAccessibility {
     /// the presentation's semantics flag, which the next frame reconciles
     /// onto the pipeline.
     pub(super) fn attach(&self) {
-        self.active.store(true, Ordering::Relaxed);
-        let listener = self.activation.lock().clone();
+        self.active.set(true);
+        let listener = self.activation.borrow().clone();
         if let Some(listener) = listener {
             listener(true);
         }
@@ -44,8 +42,8 @@ impl HeadlessAccessibility {
     /// semantics flag, and the next frame stops collecting unless an agent
     /// still holds the tree.
     pub(super) fn detach(&self) {
-        self.active.store(false, Ordering::Relaxed);
-        let listener = self.activation.lock().clone();
+        self.active.set(false);
+        let listener = self.activation.borrow().clone();
         if let Some(listener) = listener {
             listener(false);
         }
@@ -57,7 +55,7 @@ impl PlatformAccessibility for HeadlessAccessibility {
     /// carrying tree data replaces it, any other replaces the nodes it names,
     /// adds the rest, and drops those no longer reachable from the root.
     fn publish(&self, update: accesskit::TreeUpdate) {
-        let mut published = self.published.lock();
+        let mut published = self.published.borrow_mut();
         match published.as_mut() {
             Some(tree) if update.tree.is_none() => {
                 for (id, node) in update.nodes {
@@ -90,15 +88,17 @@ impl PlatformAccessibility for HeadlessAccessibility {
     }
 
     fn is_active(&self) -> bool {
-        self.active.load(Ordering::Relaxed)
+        self.active.get()
     }
 
     fn set_activation_listener(&self, listener: AccessibilityActivationListener) {
-        *self.activation.lock() = Some(listener);
+        let displaced = self.activation.borrow_mut().replace(listener);
+        let _caught = flui_foundation::panic::catch(|| drop(displaced));
     }
 
     fn set_action_listener(&self, listener: AccessibilityActionListener) {
-        *self.action.lock() = Some(listener);
+        let displaced = self.action.borrow_mut().replace(listener);
+        let _caught = flui_foundation::panic::catch(|| drop(displaced));
     }
 
     /// A test plays the screen reader, so the cursor is reported: through
@@ -108,6 +108,7 @@ impl PlatformAccessibility for HeadlessAccessibility {
     }
 
     fn set_assistive_focus_listener(&self, listener: AssistiveFocusListener) {
-        *self.assistive_focus.lock() = Some(listener);
+        let displaced = self.assistive_focus.borrow_mut().replace(listener);
+        let _caught = flui_foundation::panic::catch(|| drop(displaced));
     }
 }

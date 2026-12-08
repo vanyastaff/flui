@@ -363,7 +363,7 @@ struct Rig {
     runtime: tokio::runtime::Runtime,
     ime: X11Ime,
     window: WindowRef,
-    text: Arc<WindowText>,
+    text: Rc<WindowText>,
     store: Rc<InMemoryTextStore>,
     heard: Heard,
     delivered: Delivered,
@@ -414,7 +414,7 @@ impl Rig {
             xid: 7,
             id: WindowId::try_from_raw(1).expect("a nonzero window id"),
         };
-        let text = Arc::new(WindowText::new());
+        let text = Rc::new(WindowText::new());
         let store = InMemoryTextStore::new("");
         let delivered = Delivered::default();
         let typist = Rc::new(ForwardedKeys {
@@ -425,7 +425,7 @@ impl Rig {
         ime.window_opened(
             window,
             WindowScale::new(flui_foundation::geometry::DevicePixelRatio::ONE),
-            Some(Arc::clone(&text) as _),
+            Some(Rc::clone(&text) as _),
             Rc::downgrade(&typist) as std::rc::Weak<dyn KeyTypist>,
         );
         text.client()

@@ -1,4 +1,5 @@
 mod answer_settlement;
+mod band_parts;
 mod carousel;
 mod child_sized_header;
 mod floating_header_state;
@@ -29,6 +30,7 @@ mod sliver_semantics;
 mod sliver_to_box_adapter;
 mod sliver_tree;
 mod sliver_varied_extent_list;
+mod sticky_rows;
 mod viewport;
 mod virtualized_band;
 
@@ -78,4 +80,5 @@ pub use sliver_tree::{
     TreeIndentationError, TreeReveal, TreeRowDelegate,
 };
 pub use sliver_varied_extent_list::RenderSliverVariedExtentList;
+pub use sticky_rows::{StickyRows, StickyRowsError};
 pub use viewport::*;

@@ -351,7 +351,7 @@ impl PresentationState {
             alive: RefCell::new(Some(alive)),
             window_id: window.id(),
             window: Rc::downgrade(&window),
-            accessibility: accessibility.as_ref().map(Arc::downgrade),
+            accessibility: accessibility.as_ref().map(Rc::downgrade),
             gestures,
             embedded_roots: RefCell::default(),
             haptics,
@@ -471,7 +471,7 @@ impl PresentationState {
 
         let renderer = RenderingBinding::new_with_pipeline(pipeline.clone());
         // This path wires no platform accessibility (see the doc above).
-        let accessibility: Option<Arc<dyn PlatformAccessibility>> = None;
+        let accessibility: Option<Rc<dyn PlatformAccessibility>> = None;
 
         let semantics = SemanticsHost::new();
 
@@ -511,7 +511,7 @@ impl PresentationState {
             alive: RefCell::new(Some(alive)),
             window_id: window.id(),
             window: Rc::downgrade(&window),
-            accessibility: accessibility.as_ref().map(Arc::downgrade),
+            accessibility: accessibility.as_ref().map(Rc::downgrade),
             gestures,
             embedded_roots: RefCell::default(),
             haptics,
@@ -589,7 +589,7 @@ impl PresentationState {
     pub(crate) fn new_for_test(
         id: PresentationId,
         pipeline: PipelineCell,
-        platform_text_input: Option<Arc<dyn PlatformTextInput>>,
+        platform_text_input: Option<Rc<dyn PlatformTextInput>>,
     ) -> Self {
         let window: Rc<dyn PlatformWindow> = test_platform_window(platform_text_input);
         Self::new_for_test_with_window(id, pipeline, window)

@@ -25,7 +25,7 @@ pub(crate) trait StaleOnWake: Send + Sync {
 
 /// A loop's system-notice channel: what a wake marks stale before the
 /// application's handler hears of it, and the way to that handler.
-pub(crate) trait NoticeChannel: Send + Sync {
+pub(crate) trait NoticeChannel {
     /// Mark `cache` stale whenever the machine wakes, for as long as it lives.
     fn mark_held_stale_on_wake(&self, cache: Weak<dyn StaleOnWake>);
 

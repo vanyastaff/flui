@@ -55,6 +55,17 @@ pub(crate) struct SurfaceOffer {
     pub(crate) working_renderable: bool,
 }
 
+/// The two formats a window slot's frame touches, which differ when the
+/// working space is converted on the way out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct SlotFormats {
+    /// The format the painter draws in: the key of its pipeline set.
+    pub(crate) working: wgpu::TextureFormat,
+    /// The swapchain texture's format: the key of the presentation
+    /// pipelines.
+    pub(crate) presented: wgpu::TextureFormat,
+}
+
 /// One window's slot.
 pub(crate) struct WindowSlot {
     lease: SurfaceLease<wgpu::Surface<'static>>,
@@ -511,12 +522,13 @@ impl WindowSlot {
         })
     }
 
-    /// The format the slot's frames will draw in once it is configured, read
-    /// from the surface's capabilities before any size is known; `None` while
-    /// it holds no surface or its colour cannot be resolved. It resolves the
-    /// colour as [`derive_surface_config`] does, without that
-    /// function's warnings, which the first configure logs once (ADR-0256 §1).
-    pub(crate) fn expected_format(&self, gpu: &SlotDevice<'_>) -> Option<wgpu::TextureFormat> {
+    /// The formats the slot's frames will draw in and present to once it is
+    /// configured, read from the surface's capabilities before any size is
+    /// known; `None` while it holds no surface or its colour cannot be
+    /// resolved. It resolves the colour as [`derive_surface_config`] does,
+    /// without that function's warnings, which the first configure logs once
+    /// (ADR-0256 §1).
+    pub(crate) fn expected_formats(&self, gpu: &SlotDevice<'_>) -> Option<SlotFormats> {
         let surface = self.lease.surface()?;
         let offer = self.offer(surface, gpu.adapter);
         let color = ResolvedSurfaceColor::resolve(
@@ -527,7 +539,10 @@ impl WindowSlot {
             offer.working_renderable,
         )
         .ok()?;
-        Some(color.working_format())
+        Some(SlotFormats {
+            working: color.working_format(),
+            presented: color.format(),
+        })
     }
 
     /// What `surface` offers on `adapter`.

@@ -1430,7 +1430,6 @@ fn queue_diagnostic_permits_inspection() {
         // waits here, on the thread that emits the event.
         static INSPECTED: RefCell<Option<PointerEventResampler>> = const { RefCell::new(None) };
     }
-
     struct InspectQueue {
         observed: Arc<AtomicUsize>,
         fail: bool,
@@ -1497,6 +1496,7 @@ fn queue_diagnostic_permits_inspection() {
             },
             || enqueue(move_to(1.0)),
         );
+        INSPECTED.with(|inspected| *inspected.borrow_mut() = None);
         assert_eq!(
             observed.load(Ordering::Relaxed),
             102,
@@ -1527,6 +1527,7 @@ fn queue_diagnostic_permits_inspection() {
                 },
             );
         }));
+        INSPECTED.with(|inspected| *inspected.borrow_mut() = None);
         assert_eq!(
             observed.load(Ordering::Relaxed),
             1,

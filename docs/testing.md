@@ -1659,7 +1659,7 @@ measurements): of those, `wasm-check` and `cross-typecheck` are the ones
 that fail alone, so a change to the web or a native backend is the one to
 check by hand before its pull request. Native application
 Windows/macOS and GPU runtime checks are local commands; no labels enable
-them in CI. `tools/test-desktop` is Windows-only and its tests run in the Windows leg of
+them in CI. `tools/test-desktop` and flui-system's Win32 providers are Windows-only, and their tests run in the Windows leg of
 `nightly-platforms.yml`. Native cache-key,
 host-lock and platform driver regressions are not covered per pull request, and this
 does not replace application or device runtime validation.

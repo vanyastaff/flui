@@ -668,7 +668,7 @@ fn accessibility_input_reaches_the_semantics_owner() {
     use flui_widgets::{Row, Semantics, SizedBox};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    let bridge = std::sync::Arc::new(RecordingBridge::default());
+    let bridge = Rc::new(RecordingBridge::default());
     let window = flui_native::headless_platform()
         .open_window(
             flui_platform::WindowOptions::default(),
@@ -677,10 +677,7 @@ fn accessibility_input_reaches_the_semantics_owner() {
         .expect("headless window");
     let wakes = std::sync::Arc::new(AtomicUsize::new(0));
     let runtime = UiRuntime::try_new(
-        PresentationWindow::new(
-            window,
-            Some(std::sync::Arc::clone(&bridge) as std::sync::Arc<_>),
-        ),
+        PresentationWindow::new(window, Some(Rc::clone(&bridge) as Rc<_>)),
         1.0,
         flui_runtime::ui_runtime::RuntimeHostServices::new(
             {
@@ -971,8 +968,8 @@ fn a_platform_entry_while_the_runtime_is_checked_out_runs_no_owner_code() {
     };
 
     let owner = OwnerHost::new();
-    let text_input: std::sync::Arc<dyn flui_platform::PlatformTextInput> =
-        std::sync::Arc::new(flui_native::testing::FakeTextInput::new());
+    let text_input: std::rc::Rc<dyn flui_platform::PlatformTextInput> =
+        std::rc::Rc::new(flui_native::testing::FakeTextInput::new());
     let mut runtime = UiRuntime::for_test_with_text_input(Some(text_input));
     let store = InMemoryTextStore::new("ab");
     let erased: Rc<dyn TextStore> = store.clone(); // the presentation holds the field's store through the erased contract.

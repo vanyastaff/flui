@@ -33,6 +33,7 @@
 //!
 //! [`ActivationHandler::request_initial_tree`]: accesskit::ActivationHandler::request_initial_tree
 
+use std::rc::Rc;
 use std::sync::Arc;
 
 use accesskit::TreeUpdate;
@@ -101,8 +102,8 @@ fn accesskit_rect(bounds: Bounds<i32>) -> accesskit::Rect {
 /// AT-SPI accessibility for one window.
 pub struct UnixAccessibility {
     shared: Arc<BridgeShared>,
-    /// The adapter needs `&mut` to publish, and the capability is shared behind
-    /// an `Arc`, so the mutability lives here rather than in the trait.
+    /// The adapter needs `&mut` to publish, and its AT-SPI D-Bus backend
+    /// stays synchronized behind a lock (`docs/gaps.md`, ADR-0327 §1).
     adapter: Mutex<Box<dyn AtSpiAdapter>>,
 }
 
@@ -170,8 +171,8 @@ impl crate::host::WindowAccessibility for UnixAccessibility {
 /// adapter needs nothing of the window itself, so one implementation serves
 /// the windows of every Linux host, whatever their reference.
 impl<W: ?Sized> crate::host::Accessibility<W> for UnixAccessibility {
-    fn for_window(_: &W) -> Arc<dyn crate::host::WindowAccessibility> {
-        Arc::new(Self::new())
+    fn for_window(_: &W) -> Rc<dyn crate::host::WindowAccessibility> {
+        Rc::new(Self::new())
     }
 }
 

@@ -41,8 +41,8 @@ impl Drop for OnDrop {
     }
 }
 
-fn owner() -> (Rc<TextInputOwner>, Arc<Platform>) {
-    let platform = Arc::new(Platform::default());
+fn owner() -> (Rc<TextInputOwner>, Rc<Platform>) {
+    let platform = Rc::new(Platform::default());
     (
         TextInputOwner::new(TextInputBackend::Push(platform.clone())),
         platform,
@@ -548,7 +548,7 @@ impl TextStore for ClosingStore {
 /// cannot destroy the backend during its unwind.
 fn store_closing_its_owner_while_gated_releases_the_platform_outside_the_unwind() {
     let released = Arc::new(parking_lot::Mutex::new(None));
-    let platform: Arc<dyn PlatformTextInput> = Arc::new(UnwindProbePlatform(Arc::clone(&released)));
+    let platform: Rc<dyn PlatformTextInput> = Rc::new(UnwindProbePlatform(Arc::clone(&released)));
     let owner = TextInputOwner::new(TextInputBackend::Push(platform));
     let handle = owner.handle();
     let store = Rc::new(ClosingStore {
@@ -622,8 +622,8 @@ impl Drop for CloseOnDropStore {
 fn retired_store_closing_its_owner_releases_the_platform_outside_the_unwind() {
     for replace in [true, false] {
         let released = Arc::new(parking_lot::Mutex::new(None));
-        let platform: Arc<dyn PlatformTextInput> =
-            Arc::new(UnwindProbePlatform(Arc::clone(&released)));
+        let platform: Rc<dyn PlatformTextInput> =
+            Rc::new(UnwindProbePlatform(Arc::clone(&released)));
         let owner = TextInputOwner::new(TextInputBackend::Push(platform));
         let handle = owner.handle();
         let store = Rc::new(CloseOnDropStore {
@@ -1177,7 +1177,7 @@ fn preserving_close_destroys_the_store_and_releases_the_platform() {
     assert_eq!(drops.load(Ordering::Relaxed), 1, "the store is destroyed");
     assert_eq!(*platform.allowed.lock(), [true, false]);
     assert_eq!(
-        Arc::strong_count(&platform),
+        Rc::strong_count(&platform),
         1,
         "the open owner no longer holds the platform"
     );

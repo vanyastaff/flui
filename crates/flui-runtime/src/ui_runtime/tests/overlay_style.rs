@@ -57,18 +57,18 @@ impl StatelessView for Styled {
 /// keeps it alive in the fixture.
 struct Fixture {
     ui_runtime: UiRuntime,
-    chrome: Arc<RecordingChrome>,
+    chrome: Rc<RecordingChrome>,
     scene: Signal<u32>,
     writer: flui_view::WriterSource,
     window: Rc<dyn flui_platform::PlatformWindow>,
 }
 
 fn styled_runtime() -> Fixture {
-    let chrome = Arc::new(RecordingChrome::default());
+    let chrome = Rc::new(RecordingChrome::default());
     let window: Rc<dyn flui_platform::PlatformWindow> = Rc::new(
         flui_platform::testing::MockWindow::new()
             .focused(true)
-            .with_system_chrome(Arc::clone(&chrome) as Arc<dyn PlatformSystemChrome>),
+            .with_system_chrome(Rc::clone(&chrome) as Rc<dyn PlatformSystemChrome>),
     );
     let ui_runtime = UiRuntime::for_test_with_window(Rc::clone(&window));
     let graph = ui_runtime

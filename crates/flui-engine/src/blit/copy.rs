@@ -80,9 +80,10 @@ impl SurfaceBlitter {
     /// The pipeline samples the intermediate texture with nearest-neighbour
     /// filtering and overwrites the surface with no blend equation.  Calling
     /// this more than once is a no-op after the first build.
-    pub(super) fn get_or_create_blit_pipeline(
+    pub(super) fn blit_pipeline(
         &mut self,
         surface_format: wgpu::TextureFormat,
+        asked: super::Asked,
     ) -> &mut BlitPipeline {
         if !self.blit_pipelines.contains_key(&surface_format) {
             tracing::debug!("Creating intermediate-blit pipeline");
@@ -158,45 +159,49 @@ impl SurfaceBlitter {
                 ],
             };
 
-            let pipeline = self
-                .device
-                .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                    label: Some("Intermediate Blit Pipeline"),
-                    layout: Some(&pipeline_layout),
-                    vertex: wgpu::VertexState {
-                        module: &shader_module,
-                        entry_point: Some("vs_main"),
-                        buffers: &[Some(vertex_buffer_layout)],
-                        compilation_options: wgpu::PipelineCompilationOptions::default(),
-                    },
-                    fragment: Some(wgpu::FragmentState {
-                        module: &shader_module,
-                        entry_point: Some("fs_main"),
-                        targets: &[Some(wgpu::ColorTargetState {
-                            format: surface_format,
-                            // No blend: every surface texel is replaced by the
-                            // intermediate.  This is intentional — any blend
-                            // equation would composite over the cleared surface
-                            // and would not be pixel-identical to a direct render.
-                            blend: None,
-                            write_mask: wgpu::ColorWrites::ALL,
-                        })],
-                        compilation_options: wgpu::PipelineCompilationOptions::default(),
-                    }),
-                    primitive: wgpu::PrimitiveState {
-                        topology: wgpu::PrimitiveTopology::TriangleList,
-                        strip_index_format: None,
-                        front_face: wgpu::FrontFace::Ccw,
-                        cull_mode: None,
-                        polygon_mode: wgpu::PolygonMode::Fill,
-                        unclipped_depth: false,
-                        conservative: false,
-                    },
-                    depth_stencil: None,
-                    multisample: wgpu::MultisampleState::default(),
-                    multiview_mask: None,
-                    cache: self.driver_cache.as_ref(),
-                });
+            let pipeline = super::creator(
+                &self.device,
+                self.driver_cache.as_ref(),
+                &self.demanded,
+                asked,
+            )
+            .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("Intermediate Blit Pipeline"),
+                layout: Some(&pipeline_layout),
+                vertex: wgpu::VertexState {
+                    module: &shader_module,
+                    entry_point: Some("vs_main"),
+                    buffers: &[Some(vertex_buffer_layout)],
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader_module,
+                    entry_point: Some("fs_main"),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: surface_format,
+                        // No blend: every surface texel is replaced by the
+                        // intermediate. Any blend
+                        // equation would composite over the cleared surface
+                        // and would not be pixel-identical to a direct render.
+                        blend: None,
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                }),
+                primitive: wgpu::PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::TriangleList,
+                    strip_index_format: None,
+                    front_face: wgpu::FrontFace::Ccw,
+                    cull_mode: None,
+                    polygon_mode: wgpu::PolygonMode::Fill,
+                    unclipped_depth: false,
+                    conservative: false,
+                },
+                depth_stencil: None,
+                multisample: wgpu::MultisampleState::default(),
+                multiview_mask: None,
+                cache: None,
+            });
 
             // Cache the sampler and vertex buffer: both are frame-invariant
             // (Nearest parameters + static fullscreen-quad geometry) so
@@ -298,7 +303,7 @@ impl SurfaceBlitter {
             ..PreparedCost::default()
         })?;
         let device = Arc::clone(&self.device);
-        let blit = self.get_or_create_blit_pipeline(surface_format);
+        let blit = self.blit_pipeline(surface_format, super::Asked::ByFrame);
         let pipeline = Arc::clone(&blit.pipeline);
         let vertex_buffer = Arc::clone(&blit.vertex_buffer);
 

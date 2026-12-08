@@ -42,7 +42,7 @@ impl PresentationState {
     /// the pipeline keeps its documented publish-nowhere placeholder.
     pub(super) fn wire_platform_accessibility(
         window: &Rc<dyn PlatformWindow>,
-        bridge: Option<&Arc<dyn PlatformAccessibility>>,
+        bridge: Option<&Rc<dyn PlatformAccessibility>>,
         pipeline: &PipelineCell,
         semantics: &SemanticsHost,
         wake: &Arc<dyn Fn() + Send + Sync>,
@@ -52,7 +52,7 @@ impl PresentationState {
             return;
         };
 
-        let publish_bridge = Arc::downgrade(bridge);
+        let publish_bridge = Rc::downgrade(bridge);
         pipeline.with_mut(|owner| {
             owner.set_semantics_update_callback(Rc::new(
                 move |update: &flui_semantics::TreeUpdate| {
@@ -66,7 +66,7 @@ impl PresentationState {
             let sink = (bridge.route_change_support()
                 == flui_semantics::platform::RouteChangeSupport::Native)
                 .then(|| {
-                    let bridge = Arc::downgrade(bridge);
+                    let bridge = Rc::downgrade(bridge);
                     Rc::new(move |change: flui_semantics::platform::RouteChange| {
                         if let Some(bridge) = bridge.upgrade() {
                             bridge.route_changed(change);

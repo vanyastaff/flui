@@ -148,9 +148,9 @@ impl Fixture {
     }
 
     fn send(&self, event: &PointerEvent) {
-        let target = self.target.expect("registered");
+        let target = self.target.clone().expect("registered");
         self.lane.enter(|| {
-            self.binding.handle_pointer_event(event, |_| {
+            self.binding.handle_pointer_event(event, move |_| {
                 let mut path = HitTestResult::new();
                 path.add(HitTestEntry::new(RenderId::new(1)).pointer_target(target));
                 path
@@ -280,15 +280,15 @@ fn an_end_settles_its_own_contest_not_a_newer_one() {
     let fixture = Fixture::new(
         false,
         Some(Box::new(move |binding: &Rc<GestureBinding>| {
-            let target = newer.borrow().expect("registered");
-            binding.handle_pointer_event(&start(1), |_| {
+            let target = newer.borrow().clone().expect("registered");
+            binding.handle_pointer_event(&start(1), move |_| {
                 let mut path = HitTestResult::new();
                 path.add(HitTestEntry::new(RenderId::new(1)).pointer_target(target));
                 path
             });
         })),
     );
-    *path.borrow_mut() = fixture.target;
+    *path.borrow_mut() = fixture.target.clone();
     fixture.send(&start(1));
     fixture.send(&swipe(1, TouchpadSwipePhase::End));
     let id = PointerId::try_from(1_u64).expect("nonzero");

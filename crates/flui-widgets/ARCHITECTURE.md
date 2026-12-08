@@ -129,13 +129,13 @@ their query signature and open the viewer's lifecycle-acquired `WriterSource`
 only for the interaction notifications. `PopScope` preserves synchronous
 navigation outcome delivery and the existing observer ordering.
 
-A widget whose render data must stay `Send + Sync` registers its owner-local state (a
+A widget that separates its render node from mutable callback captures registers its owner-local state (a
 `DropTarget`'s receiver, a `Semantics` node's action table, each with its
 `WriterSource`) in the interaction lane and stores only the lane's
 `LocalPayloadTarget` ticket; the drag session and the semantics action handler resolve it
-inside the UI runtime (ADR-0086 §3). The receiver is described under "`DropTarget`
+inside the UI runtime (ADR-0086 §3, ADR-0323 §1). The receiver is described under "`DropTarget`
 registers one `DropReceiver` for its whole life", the action table under "`Semantics`
-action handlers are owner-local `EventContext` callbacks behind one `Send + Sync` ticket
+action handlers are owner-local `EventContext` callbacks behind one lane ticket
 handler per node".
 
 Animation listeners accept owner-local captures. Each `AnimatedSize` completed
@@ -803,7 +803,7 @@ Removing the transition's hit transform makes this acceptance row fail.
 
 ## Semantics
 
-### `Semantics` action handlers are owner-local `EventContext` callbacks behind one `Send + Sync` ticket handler per node
+### `Semantics` action handlers are owner-local `EventContext` callbacks behind one lane ticket handler per node
 
 **Rule:** the lane mechanism is ADR-0086 §3; how this
 widget uses it is local to this crate, so it is recorded here rather than in an
@@ -1145,9 +1145,9 @@ receiver per build would be a new receiver to every drag over it: one leave,
 one enter, a lost spring-loading clock and a dropped acceptance on each
 rebuild, and a rebuild is exactly what its builder's `DropHover` causes.
 
-**Consequences:** the payload a hit test carries is only the ticket, so the
-render data stays `Send + Sync` while the callbacks stay owner-local and take
-`&mut EventContext` (ADR-0086 §3). `accept` is a query asked at every enter and
+**Consequences:** the payload a hit test carries is only the owner-local ticket, while the
+callbacks stay registered once in the lane and take
+`&mut EventContext` (ADR-0086 §3, ADR-0323 §1). `accept` is a query asked at every enter and
 move and takes no `EventContext`; `on_drop` and the spring-loading callback run
 inside the drag's dispatch, so a drop lands before the source's
 `on_drag_end`. Unmounting the target unregisters the ticket, which the drag

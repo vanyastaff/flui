@@ -49,9 +49,10 @@
 //! requests and runs no frames, so nothing is ever scheduled for it.
 
 use std::{
+    cell::RefCell,
     rc::Rc,
     sync::{
-        Arc, Weak,
+        Arc, OnceLock, Weak,
         atomic::{AtomicU64, Ordering},
     },
     time::Duration,
@@ -63,23 +64,16 @@ use flui_platform::input::capabilities::InputCapabilities;
 use super::owner_lane::{exec_after_on_owner, owner_queue};
 
 use crate::owner::app_delivery::AppDelivery;
+use crate::owner::apple::NativeOwner;
 use crate::owner::apple::pump_delivery::{self, FollowedDelivery};
-use crate::owner::slot::OwnerCell;
 use crate::owner::wake_deadline::{FrameCount, WakeDeadline, WakeTurn};
 
-/// The AppKit landing place for the platform's wake deadline.
+/// Cross-thread tick scheduling state of a [`WakePump`].
 ///
-/// Held as `Arc` by [`super::MacOSLoop`] and as `Weak` by each AppKit
-/// window, which arms it from `request_redraw`.
-pub(crate) struct WakePump {
-    /// The loop's delivery, whose handler [`Self::consult`] asks for its wake
-    /// deadline, with no lock held.
-    app: Arc<AppDelivery>,
-
-    /// Asks this platform's windows for a frame. Set once at construction;
-    /// never read under a lock (see [`Self::fire`]).
-    wake: Box<dyn Fn() + Send + Sync>,
-
+/// Any thread may arm it (`MacOSRedraw::request_redraw`); once bound to the
+/// AppKit main thread ([`WakePump::bind_main`]), scheduled ticks fire the
+/// owner-local [`WakePump`] on the main queue.
+pub(crate) struct PumpTicks {
     /// Supersedes stale ticks. An `arm` or a firing takes the next
     /// generation, and a tick whose generation is no longer current returns
     /// without acting.
@@ -89,18 +83,89 @@ pub(crate) struct WakePump {
     /// [`base`], or `0` when none is scheduled. Read by [`Self::arm`] to
     /// refuse to move a tick LATER — the rule that keeps a redraw burst from
     /// starving the pump (see `arm`).
-    ///
-    /// A plain atomic rather than a `Mutex<Option<Instant>>`: the value is
-    /// read on every redraw request and written on every schedule, and an
-    /// atomic keeps both off the lock-discipline surface
-    /// (no guard whose drop ordering has to be gotten right) for a value
-    /// that carries no
-    /// invariant beyond itself.
     pending_at: AtomicU64,
 
-    /// The deadline armed and the last one delivered, the thread's that made
-    /// the pump (the main thread, where every tick and owner turn runs).
-    deadline: OwnerCell<WakeDeadline>,
+    /// Bound by [`WakePump::bind_main`] on the AppKit main thread. Left unset
+    /// in unit tests, which run on worker threads and fire ticks directly.
+    on_main: OnceLock<NativeOwner<std::rc::Weak<WakePump>>>,
+}
+
+impl PumpTicks {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            generation: AtomicU64::new(0),
+            pending_at: AtomicU64::new(0),
+            on_main: OnceLock::new(),
+        })
+    }
+
+    /// Ask the pump to make the loop come back.
+    pub(crate) fn arm(self: &Arc<Self>) {
+        if self.look_soon() {
+            tracing::trace!(
+                target: "flui.pace",
+                event = "wake_pump_armed",
+                "AppKit wake pump armed"
+            );
+        }
+    }
+
+    /// Schedule a look for the next owner-queue turn, unless a tick is
+    /// queued no later than now; `true` when one was scheduled. Runs no user
+    /// code, a `tracing` event included, so a window's run may call it while
+    /// a panic unwinds.
+    fn look_soon(self: &Arc<Self>) -> bool {
+        let target = web_time::Instant::now();
+        let pending = self.pending_at.load(Ordering::Acquire);
+        if pending != 0 && base() + Duration::from_micros(pending) <= target {
+            return false;
+        }
+        self.schedule(target);
+        true
+    }
+
+    /// Schedule one tick for `target`, superseding any tick before it.
+    fn schedule(self: &Arc<Self>, target: web_time::Instant) {
+        self.pending_at
+            .store(micros_since_base(target), Ordering::Release);
+        let generation = self.generation.fetch_add(1, Ordering::AcqRel) + 1;
+        if self.on_main.get().is_none() {
+            return;
+        }
+        let delay = target.saturating_duration_since(web_time::Instant::now());
+        let ticks = Arc::clone(self);
+        exec_after_on_owner(owner_queue(), delay, move || {
+            if let Some(main) = objc2::MainThreadMarker::new()
+                && let Some(pump) = ticks
+                    .on_main
+                    .get()
+                    .and_then(|slot| slot.get(main).upgrade())
+            {
+                pump.fire(generation);
+            }
+        });
+    }
+}
+
+/// The AppKit landing place for the platform's wake deadline.
+///
+/// Held as `Rc` by [`super::MacOSLoop`]; each AppKit window's redraw requester
+/// holds a [`WeakWakePump`] to its [`PumpTicks`] and arms it from
+/// `request_redraw`.
+pub(crate) struct WakePump {
+    /// The loop's delivery, whose handler [`Self::consult`] asks for its wake
+    /// deadline, with no lock held.
+    app: Rc<AppDelivery>,
+
+    /// Asks this platform's windows for a frame. Set once at construction;
+    /// never read under a borrow (see [`Self::fire`]).
+    wake: Box<dyn Fn()>,
+
+    /// Cross-thread tick scheduling state.
+    ticks: Arc<PumpTicks>,
+
+    /// The deadline armed and the last one delivered, on the owner thread.
+    deadline: RefCell<WakeDeadline>,
 
     /// The frames this platform's windows' handlers ran, which tell a
     /// deadline a frame left due again from one nothing serviced.
@@ -133,15 +198,27 @@ impl WakePump {
     /// Build the pump. `wake` is invoked on the owner thread when a deadline
     /// has come due; it must be safe to call from there (see
     /// [`super::MacOSLoop`]'s construction site).
-    pub(crate) fn new(app: Arc<AppDelivery>, wake: Box<dyn Fn() + Send + Sync>) -> Arc<Self> {
-        Arc::new(Self {
+    pub(crate) fn new(app: Rc<AppDelivery>, wake: Box<dyn Fn()>) -> Rc<Self> {
+        Rc::new(Self {
             app,
             wake,
-            generation: AtomicU64::new(0),
-            pending_at: AtomicU64::new(0),
-            deadline: OwnerCell::new(),
+            ticks: PumpTicks::new(),
+            deadline: RefCell::new(WakeDeadline::default()),
             frames: FrameCount::default(),
         })
+    }
+
+    /// Bind the pump's scheduled GCD ticks to the AppKit main thread.
+    pub(crate) fn bind_main(self: &Rc<Self>, main: objc2::MainThreadMarker) {
+        let _ = self
+            .ticks
+            .on_main
+            .set(NativeOwner::new(Rc::downgrade(self), main));
+    }
+
+    /// Cross-thread weak handle a window's redraw requester stores.
+    pub(crate) fn downgrade_ticks(&self) -> WeakWakePump {
+        Arc::downgrade(&self.ticks)
     }
 
     /// The delivery of a window opened with `handler`, whose input devices
@@ -149,14 +226,14 @@ impl WakePump {
     /// count, and each run of its FIFO ends in a look
     /// ([`pump_delivery::window_delivery`]).
     pub(crate) fn window_delivery(
-        self: &Arc<Self>,
+        &self,
         handler: Rc<dyn WindowHandler>,
         capabilities: InputCapabilities,
     ) -> FollowedDelivery {
-        let pump = Arc::downgrade(self);
+        let ticks = Arc::downgrade(&self.ticks);
         pump_delivery::window_delivery(handler, capabilities, self.frames.counter(), move || {
-            if let Some(pump) = pump.upgrade() {
-                pump.look_soon();
+            if let Some(ticks) = ticks.upgrade() {
+                ticks.look_soon();
             }
         })
     }
@@ -164,43 +241,8 @@ impl WakePump {
     /// Ask the pump to make the loop come back. Called from `request_redraw`
     /// (and once as the run binds the application's handler), i.e. whenever a frame is
     /// about to happen.
-    pub(crate) fn arm(self: &Arc<Self>) {
-        if self.look_soon() {
-            tracing::trace!(
-                target: "flui.pace",
-                event = "wake_pump_armed",
-                "AppKit wake pump armed"
-            );
-        }
-    }
-
-    /// Schedule a look for the next owner-queue turn, unless a tick is
-    /// queued no later than now; `true` when one was scheduled. Runs no user
-    /// code, a `tracing` event included, so a window's run may call it while
-    /// a panic unwinds.
-    fn look_soon(self: &Arc<Self>) -> bool {
-        // The hook is not consulted here. The caller is inside the owner's
-        // dispatch (a runtime asking its own window for a frame, a window's
-        // run ending in a display pass), where the hook finds that runtime
-        // checked out; the look runs on the next owner-queue turn instead,
-        // once the dispatch has returned.
-        let target = web_time::Instant::now();
-
-        // Only ever move the tick EARLIER. Re-scheduling unconditionally
-        // looks harmless, but it is not: while a frame is being asked for
-        // over and over (the redraw burst a cold start produces), each
-        // request would take a new generation and cancel the tick the
-        // previous one scheduled, so no tick would ever run and the pump
-        // would be starved by exactly the traffic it exists to survive.
-        // Measured: 241 arms, 0 firings, 238 superseded — the deadline armed
-        // mid-burst was never consulted at all. Leaving an already-due tick
-        // alone is what makes the burst harmless.
-        let pending = self.pending_at.load(Ordering::Acquire);
-        if pending != 0 && base() + Duration::from_micros(pending) <= target {
-            return false;
-        }
-        self.schedule(target);
-        true
+    pub(crate) fn arm(&self) {
+        self.ticks.arm();
     }
 
     /// An owner turn ended, an idle point: look at the wake deadline once and
@@ -209,19 +251,15 @@ impl WakePump {
     /// delivered that no frame has run for since, costs no wake. A turn can
     /// leave a deadline no redraw request starts the pump for: a deadline a
     /// task sleeps until.
-    pub(crate) fn after_owner_turn(self: &Arc<Self>) {
+    pub(crate) fn after_owner_turn(&self) {
         let answer = self.consult();
         let frames = self.frames.get();
         // Armed here, taken by the tick at its instant, as the loops that
         // wait between the two do.
-        let Some(deadline) = self
-            .deadline
-            .with(|deadline| deadline.arm(answer, frames))
-            .flatten()
-        else {
+        let Some(deadline) = self.deadline.borrow_mut().arm(answer, frames) else {
             return;
         };
-        let pending = self.pending_at.load(Ordering::Acquire);
+        let pending = self.ticks.pending_at.load(Ordering::Acquire);
         if pending != 0 && base() + Duration::from_micros(pending) <= deadline {
             return;
         }
@@ -236,15 +274,8 @@ impl WakePump {
     }
 
     /// Schedule one tick for `target`, superseding any tick before it.
-    fn schedule(self: &Arc<Self>, target: web_time::Instant) {
-        self.pending_at
-            .store(micros_since_base(target), Ordering::Release);
-        let generation = self.generation.fetch_add(1, Ordering::AcqRel) + 1;
-        let delay = target.saturating_duration_since(web_time::Instant::now());
-        let pump = Arc::clone(self);
-        exec_after_on_owner(owner_queue(), delay, move || {
-            pump.fire(generation);
-        });
+    fn schedule(&self, target: web_time::Instant) {
+        self.ticks.schedule(target);
     }
 
     /// A scheduled tick: deliver the deadline if it is due, otherwise wait
@@ -253,30 +284,25 @@ impl WakePump {
     /// The tick leaves no tick queued unless it scheduled one (`TickEnd`),
     /// whether it returned or its hook or wake panicked; a newer tick
     /// scheduled meanwhile stays queued.
-    fn fire(self: &Arc<Self>, generation: u64) {
-        if self.generation.load(Ordering::Acquire) != generation {
+    fn fire(&self, generation: u64) {
+        if self.ticks.generation.load(Ordering::Acquire) != generation {
             // A later arm superseded this tick; it owns the deadline now.
             return;
         }
         let _end = TickEnd {
-            pump: self,
+            ticks: &self.ticks,
             generation,
-            pending_at: self.pending_at.load(Ordering::Acquire),
+            pending_at: self.ticks.pending_at.load(Ordering::Acquire),
         };
         self.run_tick();
     }
 
     /// What a current tick does.
-    fn run_tick(self: &Arc<Self>) {
+    fn run_tick(&self) {
         let answer = self.consult();
         let now = web_time::Instant::now();
         let frames = self.frames.get();
-        // Off the thread that made the pump, or with a cell the exhausted
-        // owner slots left empty, nothing is armed.
-        let turn = self
-            .deadline
-            .with(|deadline| deadline.turn(answer, now, frames))
-            .unwrap_or(WakeTurn::Idle);
+        let turn = self.deadline.borrow_mut().turn(answer, now, frames);
         match turn {
             // Nothing armed, so there is nothing left to come back for: the
             // next look comes with a redraw request, a window's run or an
@@ -305,7 +331,7 @@ impl WakePump {
     }
 }
 
-/// Clears [`WakePump::pending_at`] as a tick ends, by return or by unwinding,
+/// Clears [`PumpTicks::pending_at`] as a tick ends, by return or by unwinding,
 /// unless a newer tick was scheduled meanwhile (a new generation and
 /// instant), which stays. This tick has run, so it is no longer queued:
 /// leaving its expired instant behind would make every later `arm` read a
@@ -313,15 +339,15 @@ impl WakePump {
 /// the next real deadline (no-present fallback, device recovery) would never
 /// wake the loop.
 struct TickEnd<'a> {
-    pump: &'a WakePump,
+    ticks: &'a PumpTicks,
     generation: u64,
     pending_at: u64,
 }
 
 impl Drop for TickEnd<'_> {
     fn drop(&mut self) {
-        if self.pump.generation.load(Ordering::Acquire) == self.generation {
-            let _ = self.pump.pending_at.compare_exchange(
+        if self.ticks.generation.load(Ordering::Acquire) == self.generation {
+            let _ = self.ticks.pending_at.compare_exchange(
                 self.pending_at,
                 0,
                 Ordering::AcqRel,
@@ -332,7 +358,7 @@ impl Drop for TickEnd<'_> {
 }
 
 /// Weak handle a window's redraw requester stores (see `MacOSWindow::install_wake_pump`).
-pub(crate) type WeakWakePump = Weak<WakePump>;
+pub(crate) type WeakWakePump = Weak<PumpTicks>;
 
 #[cfg(test)]
 mod tests {
@@ -343,10 +369,10 @@ mod tests {
 
     /// A pump whose loop's delivery is bound to a recording handler, which
     /// answers no deadline until a test says otherwise.
-    fn silent_pump() -> (Arc<WakePump>, Rc<AppLog>, Bound) {
-        let app = Arc::new(AppDelivery::new());
+    fn silent_pump() -> (Rc<WakePump>, Rc<AppLog>, Bound) {
+        let app = Rc::new(AppDelivery::new());
         let pump = WakePump::new(
-            Arc::clone(&app),
+            Rc::clone(&app),
             Box::new(|| panic!("this pump must not request a frame")),
         );
         let handler = AppLog::new();
@@ -366,17 +392,17 @@ mod tests {
         // for its own turn. This arm's target is now, which is no earlier, so
         // the pending tick must be left alone.
         let due = micros_since_base(web_time::Instant::now());
-        pump.pending_at.store(due, Ordering::Release);
+        pump.ticks.pending_at.store(due, Ordering::Release);
         // `pending_at` is whole microseconds from the base and never 0, so
         // the tick stored can lie up to a microsecond ahead of now: an arm
         // inside that microsecond is earlier, and moves it. Let it come due.
         while base().elapsed() <= Duration::from_micros(due) {
             std::hint::spin_loop();
         }
-        let before = pump.generation.load(Ordering::Acquire);
+        let before = pump.ticks.generation.load(Ordering::Acquire);
         pump.arm();
         assert_eq!(
-            pump.generation.load(Ordering::Acquire),
+            pump.ticks.generation.load(Ordering::Acquire),
             before,
             "an arm later than the pending tick must not re-schedule it"
         );
@@ -397,7 +423,7 @@ mod tests {
             counted.fetch_add(1, Ordering::AcqRel);
             None
         });
-        let before = pump.generation.load(Ordering::Acquire);
+        let before = pump.ticks.generation.load(Ordering::Acquire);
 
         pump.arm();
 
@@ -407,12 +433,12 @@ mod tests {
             "the arm consulted the hook inside the caller's dispatch"
         );
         assert_ne!(
-            pump.generation.load(Ordering::Acquire),
+            pump.ticks.generation.load(Ordering::Acquire),
             before,
             "the arm scheduled no look"
         );
         assert_ne!(
-            pump.pending_at.load(Ordering::Acquire),
+            pump.ticks.pending_at.load(Ordering::Acquire),
             0,
             "the scheduled look does not read as queued"
         );
@@ -426,12 +452,12 @@ mod tests {
         let (pump, app, _run) = silent_pump();
         app.answer_deadline_with(|| -> Option<web_time::Instant> { None });
         pump.arm();
-        let generation = pump.generation.load(Ordering::Acquire);
+        let generation = pump.ticks.generation.load(Ordering::Acquire);
 
         pump.fire(generation);
 
         assert_eq!(
-            pump.pending_at.load(Ordering::Acquire),
+            pump.ticks.pending_at.load(Ordering::Acquire),
             0,
             "an empty look kept the chain going"
         );
@@ -448,11 +474,11 @@ mod tests {
         use flui_platform::{EventTime, FrameRequest};
         use flui_testing::window_handler::RecordingWindowHandler;
 
-        let app = Arc::new(AppDelivery::new());
+        let app = Rc::new(AppDelivery::new());
         let wakes = Arc::new(AtomicUsize::new(0));
         let woken = Arc::clone(&wakes);
         let pump = WakePump::new(
-            Arc::clone(&app),
+            Rc::clone(&app),
             Box::new(move || {
                 woken.fetch_add(1, Ordering::Relaxed);
             }),
@@ -466,7 +492,7 @@ mod tests {
         let delivery = pump
             .window_delivery(window, InputCapabilities::UNAVAILABLE)
             .into_inner();
-        let fire = || pump.fire(pump.generation.load(Ordering::Acquire));
+        let fire = || pump.fire(pump.ticks.generation.load(Ordering::Acquire));
 
         fire();
         assert_eq!(wakes.load(Ordering::Relaxed), 1, "delivered at its instant");
@@ -479,7 +505,7 @@ mod tests {
 
         delivery.dispatch_frame(FrameRequest::new(EventTime::from_nanos(1)));
         assert_ne!(
-            pump.pending_at.load(Ordering::Acquire),
+            pump.ticks.pending_at.load(Ordering::Acquire),
             0,
             "the frame's run asked for no look"
         );
@@ -499,11 +525,11 @@ mod tests {
         let (pump, app, _run) = silent_pump();
         app.answer_deadline_with(|| -> Option<web_time::Instant> { panic!("a failing wake hook") });
         // The tick being fired: a nonzero instant, whatever the base.
-        pump.pending_at.store(
+        pump.ticks.pending_at.store(
             micros_since_base(web_time::Instant::now() + Duration::from_millis(5)),
             Ordering::Release,
         );
-        let generation = pump.generation.load(Ordering::Acquire);
+        let generation = pump.ticks.generation.load(Ordering::Acquire);
 
         let fired = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             pump.fire(generation);
@@ -514,7 +540,7 @@ mod tests {
             "the hook's panic reaches the tick's boundary"
         );
         assert_eq!(
-            pump.pending_at.load(Ordering::Acquire),
+            pump.ticks.pending_at.load(Ordering::Acquire),
             0,
             "the failed tick still reads as queued"
         );
@@ -528,7 +554,7 @@ mod tests {
         use std::sync::atomic::AtomicBool;
 
         let (pump, app, _run) = silent_pump();
-        let weak = Arc::downgrade(&pump);
+        let weak = Rc::downgrade(&pump);
         let rearmed = AtomicBool::new(false);
         app.answer_deadline_with(move || -> Option<web_time::Instant> {
             if !rearmed.swap(true, Ordering::AcqRel)
@@ -538,11 +564,11 @@ mod tests {
             }
             panic!("a wake hook that re-armed, then failed")
         });
-        pump.pending_at.store(
+        pump.ticks.pending_at.store(
             micros_since_base(web_time::Instant::now() + Duration::from_millis(5)),
             Ordering::Release,
         );
-        let generation = pump.generation.load(Ordering::Acquire);
+        let generation = pump.ticks.generation.load(Ordering::Acquire);
 
         let fired = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             pump.fire(generation);
@@ -553,7 +579,7 @@ mod tests {
             "the hook's panic reaches the tick's boundary"
         );
         assert_ne!(
-            pump.pending_at.load(Ordering::Acquire),
+            pump.ticks.pending_at.load(Ordering::Acquire),
             0,
             "the newer tick the hook scheduled no longer reads as queued"
         );

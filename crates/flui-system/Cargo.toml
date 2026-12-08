@@ -15,7 +15,6 @@ autotests = false
 # A capability crate (ADR-0154 §1): the contract crate and external crates
 # only, and its own OS code. Nothing but the facade names it.
 [dependencies]
-parking_lot.workspace = true
 flui-foundation = { workspace = true }
 flui-platform = { workspace = true }
 rustc-hash = { workspace = true }

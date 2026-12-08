@@ -100,7 +100,7 @@ impl super::GpuReplay {
         {
             for run in &segment.runs {
                 let check = |mode| -> crate::error::Result<()> {
-                    if super::coverage::needs_portable(device, mode) {
+                    if crate::pipelines::variants::needs_portable(device, mode) {
                         let texture = target
                             .texture
                             .ok_or(crate::error::Error::UnsupportedCoverageBlend { mode })?;
@@ -221,8 +221,8 @@ impl super::GpuReplay {
             (GradientKind::Sweep, &segment.sweep_gradient_runs),
         ] {
             for run in runs {
-                if !super::coverage::needs_portable(device, run.blend) {
-                    pipelines.gradients.ensure(device, kind, run.blend);
+                if !crate::pipelines::variants::needs_portable(device, run.blend) {
+                    pipelines.ensure_gradient(device, kind, run.blend);
                 }
             }
         }

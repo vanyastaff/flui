@@ -264,11 +264,10 @@ impl<W: Copy + Eq> CaptureOwner<W> {
 /// A window's copy of whether the owner's `held` is its own, which its
 /// snapshot reads on the owner thread.
 ///
-/// Written and read on the owner thread alone. It is atomic only because the
-/// loop keeps its window as an `ActivityWindow`, which is `Send + Sync`: the
-/// bound is the debt `docs/gaps.md` names under ADR-0327 §1 ("Accepted ADR
-/// sections not built yet"), and owner-thread state is a `Cell` by ADR-0323
-/// §1 once it goes.
+/// Written and read on the owner thread alone. It stays atomic because
+/// [`AndroidWindow`](crate::window::android::AndroidWindow) shares its
+/// snapshot cells behind `Arc` (`docs/gaps.md`, ADR-0327 §1), and becomes a
+/// `Cell` by ADR-0323 §1 once those cells are owner-local.
 #[cfg(target_os = "android")]
 #[derive(Debug, Default)]
 pub(crate) struct CaptureMirror {

@@ -2,7 +2,7 @@
 //! completions a backend answers, the runtime-local values it keeps, and
 //! the acquisition context it is made in.
 
-use parking_lot::Mutex;
+use flui_foundation::sync::CrossThreadMutex;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -12,7 +12,7 @@ use flui_platform::capability::{
     OwnerScope, PendingCompletions, ProviderContext, RuntimeLocals, WindowRef,
 };
 
-type Jobs = Arc<Mutex<Vec<OwnerJob>>>;
+type Jobs = Arc<CrossThreadMutex<Vec<OwnerJob>>>;
 
 pub(crate) struct TestOwner {
     jobs: Jobs,

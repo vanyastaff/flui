@@ -52,8 +52,8 @@
 //! # Implementing a capability without a backend
 //!
 //! ```
-//! use parking_lot::Mutex;
-//! use std::sync::Arc;
+//! use std::cell::RefCell;
+//! use std::rc::Rc;
 //!
 //! use flui_platform::{haptics::PlatformHaptics, PlatformTextInput};
 //! use flui_platform::HapticFeedback;
@@ -61,13 +61,13 @@
 //!
 //! #[derive(Default)]
 //! struct Recorder {
-//!     ime_allowed: Mutex<Vec<bool>>,
-//!     feedback: Mutex<Vec<HapticFeedback>>,
+//!     ime_allowed: RefCell<Vec<bool>>,
+//!     feedback: RefCell<Vec<HapticFeedback>>,
 //! }
 //!
 //! impl PlatformTextInput for Recorder {
 //!     fn set_ime_allowed(&self, allowed: bool) {
-//!         self.ime_allowed.lock().push(allowed);
+//!         self.ime_allowed.borrow_mut().push(allowed);
 //!     }
 //!
 //!     fn set_ime_cursor_area(&self, _area: Bounds) {}
@@ -79,13 +79,13 @@
 //!
 //! impl PlatformHaptics for Recorder {
 //!     fn perform(&self, feedback: HapticFeedback) {
-//!         self.feedback.lock().push(feedback);
+//!         self.feedback.borrow_mut().push(feedback);
 //!     }
 //! }
 //!
-//! let recorder = Arc::new(Recorder::default());
-//! let text_input: Arc<dyn PlatformTextInput> = recorder.clone();
-//! let haptics: Arc<dyn PlatformHaptics> = recorder.clone();
+//! let recorder = Rc::new(Recorder::default());
+//! let text_input: Rc<dyn PlatformTextInput> = recorder.clone();
+//! let haptics: Rc<dyn PlatformHaptics> = recorder.clone();
 //!
 //! text_input.set_ime_allowed(true);
 //! text_input.set_ime_cursor_area(Bounds::new(
@@ -94,9 +94,9 @@
 //! ));
 //! haptics.perform(HapticFeedback::LightImpact);
 //!
-//! assert_eq!(*recorder.ime_allowed.lock(), [true]);
+//! assert_eq!(*recorder.ime_allowed.borrow(), [true]);
 //! assert_eq!(
-//!     *recorder.feedback.lock(),
+//!     *recorder.feedback.borrow(),
 //!     [HapticFeedback::LightImpact]
 //! );
 //! ```
@@ -106,6 +106,9 @@
 // A `_` arm must not absorb a variant added later; see the
 // `wildcard_enum_match_arm` entry in the workspace `Cargo.toml`.
 #![warn(clippy::wildcard_enum_match_arm)]
+// Ids and fingerprints the process mints hash with `rustc_hash`; a table keyed
+// by values an application supplies says so at its site.
+#![warn(clippy::disallowed_types)]
 
 // The contract is grouped by area (ADR-0151 §2): `window`, `input`, `text`,
 // `display`, `preferences`, `transfer`, `haptics` and `capability`, beside
@@ -131,6 +134,7 @@ pub mod capability;
 mod display;
 mod environment;
 pub mod executor;
+pub mod file;
 mod flag_set;
 pub mod haptics;
 pub mod http;

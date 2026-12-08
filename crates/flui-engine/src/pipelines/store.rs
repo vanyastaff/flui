@@ -5,11 +5,13 @@
 //! hands its data back on request. Desktop drivers keep a disk cache of their
 //! own; Android's Vulkan drivers do not, and there every launch would compile
 //! every pipeline again. [`PipelineStore::load`] seeds a context's cache with
-//! what the last run saved, and [`PipelineStore::save`] writes it back at the
-//! end of the pipeline warm-up, off the frame path. Pipelines built after
-//! that (a second format, effects and variants built on first use) are not
-//! saved: the platform stops admitting storage writes before the context
-//! retires, so a save there would be refused.
+//! what the last run saved, and [`PipelineStore::save`] writes it back from
+//! the pipeline worker, off the frame path: after each format's first set,
+//! after each hand-over of a set it grew,
+//! and when it runs out of work with something unsaved (ADR-0420 §2). A pipeline a
+//! frame builds after that is not saved before the worker's next order: the
+//! platform stops admitting storage writes before the context retires, so a
+//! save there would be refused.
 //!
 //! The value is one [`Storage`] name, [`PIPELINE_CACHE`], written with
 //! [`WriteMode::Replace`]: the platform store stages each write in a file of
@@ -162,7 +164,7 @@ fn digest(key_len: u32, key: &[u8], payload: &[u8]) -> [u8; DIGEST_BYTES] {
 
 /// A context's pipeline cache and the storage its data is saved in.
 ///
-/// Cloned into the warm-up worker, which saves once its pipelines are built;
+/// Cloned into the warm-up worker, which saves what it has built;
 /// every clone names the same cache.
 #[derive(Clone)]
 pub(crate) struct PipelineStore {

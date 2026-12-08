@@ -5,7 +5,6 @@
 use std::cell::{Cell, RefCell};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
-use std::sync::Arc;
 
 use flui_foundation::geometry::{Bounds, Point, Size};
 use flui_interaction::testing::InMemoryTextStore;
@@ -334,7 +333,7 @@ impl PlatformTextInput for Push {
 /// A push platform's composition is committed in place, and the platform is
 /// told to forget its own copy, so its input method never commits it again.
 fn push_and_storeless_backends_commit_in_place() {
-    let platform = Arc::new(Push::default());
+    let platform = Rc::new(Push::default());
     let owner = TextInputOwner::new(TextInputBackend::Push(platform.clone()));
     let handle = owner.handle();
     let store = composing_store();

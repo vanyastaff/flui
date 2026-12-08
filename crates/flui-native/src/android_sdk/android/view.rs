@@ -114,6 +114,14 @@ bind_java_type! {
 }
 
 bind_java_type! {
+    pub ViewGroup => "android.view.ViewGroup",
+    methods {
+        fn get_child_at(arg0: jint) -> "android.view.View",
+        fn get_child_count() -> jint,
+    },
+}
+
+bind_java_type! {
     pub Window => "android.view.Window",
     methods {
         fn get_decor_view() -> "android.view.View",

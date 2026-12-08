@@ -1,6 +1,6 @@
 //! Pipelines for `Shader::Image(ImageShader)` and `Shader::Fragment(FragmentShader)`.
 
-use std::{cell::Cell, num::NonZeroU64};
+use std::num::NonZeroU64;
 
 use bytemuck::{Pod, Zeroable};
 use flui_painting::paint::{BlendMode, FragmentProgram};
@@ -52,12 +52,14 @@ const MESH_VERTEX_ATTRS: &[wgpu::VertexAttribute] = &[wgpu::VertexAttribute {
     shader_location: 0,
 }];
 
+#[derive(Clone)]
 struct CachedFragmentPipeline {
     pipeline: wgpu::RenderPipeline,
     last_used: u64,
 }
 
 /// Pipelines and layouts for `Shader::Image` and `Shader::Fragment`.
+#[derive(Clone)]
 pub(crate) struct FragmentProgramPipelines {
     surface_format: wgpu::TextureFormat,
     pub(crate) image_shader_layout: wgpu::BindGroupLayout,
@@ -71,7 +73,6 @@ pub(crate) struct FragmentProgramPipelines {
     host_pipe_layout: wgpu::PipelineLayout,
     fragment_pipelines: FxHashMap<(u64, BlendMode, bool), CachedFragmentPipeline>,
     access_serial: u64,
-    mid_frame_builds: Cell<u32>,
 }
 
 impl FragmentProgramPipelines {
@@ -205,12 +206,7 @@ impl FragmentProgramPipelines {
             host_pipe_layout,
             fragment_pipelines: FxHashMap::default(),
             access_serial: 0,
-            mid_frame_builds: Cell::new(0),
         }
-    }
-
-    pub(crate) fn take_mid_frame_builds(&self) -> u32 {
-        self.mid_frame_builds.replace(0)
     }
 
     fn build_pipeline(
@@ -227,35 +223,34 @@ impl FragmentProgramPipelines {
             step_mode: wgpu::VertexStepMode::Vertex,
             attributes: MESH_VERTEX_ATTRS,
         })];
-        gpu.device()
-            .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some(label),
-                layout: Some(layout),
-                vertex: wgpu::VertexState {
-                    module,
-                    entry_point: Some(if is_mesh { "vs_mesh" } else { "vs_main" }),
-                    buffers: if is_mesh { &mesh_buffer_layout } else { &[] },
-                    compilation_options: wgpu::PipelineCompilationOptions::default(),
-                },
-                fragment: Some(wgpu::FragmentState {
-                    module,
-                    entry_point: Some("fs_main"),
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format,
-                        blend: Some(blend_state_for(mode)),
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
-                    compilation_options: wgpu::PipelineCompilationOptions::default(),
-                }),
-                primitive: wgpu::PrimitiveState {
-                    topology: wgpu::PrimitiveTopology::TriangleList,
-                    ..Default::default()
-                },
-                depth_stencil: None,
-                multisample: wgpu::MultisampleState::default(),
-                multiview_mask: None,
-                cache: gpu.cache(),
-            })
+        gpu.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some(label),
+            layout: Some(layout),
+            vertex: wgpu::VertexState {
+                module,
+                entry_point: Some(if is_mesh { "vs_mesh" } else { "vs_main" }),
+                buffers: if is_mesh { &mesh_buffer_layout } else { &[] },
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module,
+                entry_point: Some("fs_main"),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: Some(blend_state_for(mode)),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                ..Default::default()
+            },
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        })
     }
 
     pub(crate) fn get_or_build_image_shader(
@@ -267,11 +262,9 @@ impl FragmentProgramPipelines {
         let format = self.surface_format;
         let layout = &self.image_shader_pipe_layout;
         let module = &self.image_shader_module;
-        let builds = &self.mid_frame_builds;
         self.image_shader_pipelines
             .entry((mode, is_mesh))
             .or_insert_with(|| {
-                builds.set(builds.get().saturating_add(1));
                 Self::build_pipeline(
                     gpu,
                     "FLUI ImageShader Pipeline",
@@ -352,8 +345,6 @@ impl FragmentProgramPipelines {
                 mode,
                 is_mesh,
             );
-            self.mid_frame_builds
-                .set(self.mid_frame_builds.get().saturating_add(1));
             self.fragment_pipelines.insert(
                 key,
                 CachedFragmentPipeline {
@@ -374,11 +365,48 @@ impl FragmentProgramPipelines {
     pub(crate) fn reclaim(&mut self) {
         self.fragment_pipelines.clear();
     }
+
+    /// Takes the image-shader pipelines `other` built that this cache has
+    /// not, `other` being a clone of this cache a warm-up built further
+    /// (ADR-0420 §2).
+    ///
+    /// The pipelines of an application's programs are not taken: this cache
+    /// evicts and reclaims them, and a clone made before that still holds the
+    /// ones it let go.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn absorb(&mut self, other: Self) {
+        // Every field is named, so a cache added here is absorbed or does
+        // not compile.
+        let Self {
+            image_shader_pipelines,
+            // An application's programs: this cache's own to evict.
+            fragment_pipelines: _,
+            access_serial: _,
+            // What `new` built, the same objects in both.
+            surface_format: _,
+            image_shader_layout: _,
+            image_shader_pipe_layout: _,
+            image_shader_module: _,
+            linear_sampler: _,
+            nearest_sampler: _,
+            host_layout: _,
+            host_pipe_layout: _,
+        } = other;
+        for (key, pipeline) in image_shader_pipelines {
+            self.image_shader_pipelines.entry(key).or_insert(pipeline);
+        }
+    }
+
+    /// How many pipelines of an application's programs this cache holds.
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) fn program_pipelines(&self) -> usize {
+        self.fragment_pipelines.len()
+    }
 }
 
 #[cfg(all(test, feature = "testing"))]
 mod tests {
-    use std::sync::Arc;
+    use std::{cell::Cell, sync::Arc};
 
     use flui_painting::paint::{BlendMode, FragmentProgram};
 
@@ -396,6 +424,9 @@ mod tests {
             set.viewport_bind_group_layout(),
             &set.clip_table_bind_group_layout,
         );
+        // From here the cache is asked as a frame asks it.
+        let builds = Cell::new(0);
+        let gpu = PipelineDevice::on_frame(&device, None, &builds);
 
         let programs: Vec<FragmentProgram> = (0..=MAX_FRAGMENT_PIPELINES)
             .map(|i| {
@@ -417,16 +448,13 @@ mod tests {
                 .ensure_fragment_program(gpu, p, BlendMode::SrcOver, false)
                 .unwrap();
         }
-        assert_eq!(
-            cache.take_mid_frame_builds() as usize,
-            MAX_FRAGMENT_PIPELINES
-        );
+        assert_eq!(builds.replace(0) as usize, MAX_FRAGMENT_PIPELINES);
 
         // Touch program 0 so program 1 becomes LRU.
         cache
             .ensure_fragment_program(gpu, &programs[0], BlendMode::SrcOver, false)
             .unwrap();
-        assert_eq!(cache.take_mid_frame_builds(), 0);
+        assert_eq!(builds.replace(0), 0);
 
         // Insert 129th program: only program 1 should be evicted, not the whole cache!
         cache
@@ -437,7 +465,7 @@ mod tests {
                 false,
             )
             .unwrap();
-        assert_eq!(cache.take_mid_frame_builds(), 1);
+        assert_eq!(builds.replace(0), 1);
         assert_eq!(cache.fragment_pipelines.len(), MAX_FRAGMENT_PIPELINES);
 
         // Program 0 and program 2..128 must still hit without rebuilding!
@@ -447,7 +475,7 @@ mod tests {
         cache
             .ensure_fragment_program(gpu, &programs[2], BlendMode::SrcOver, false)
             .unwrap();
-        assert_eq!(cache.take_mid_frame_builds(), 0);
+        assert_eq!(builds.replace(0), 0);
         let _ = Arc::strong_count(&device);
     }
 }

@@ -235,9 +235,9 @@ pub enum PaintClip {
     },
 
     /// A path clip whose shape is a function of the node's size, resolved
-    /// through the active owner lane by the paint walk — never by the
-    /// producer. The descriptor is data: a 16-byte token plus the size the
-    /// clipper is evaluated at, so building this value on a coordinate
+    /// through the owner lane by the paint walk rather than by the
+    /// producer. The descriptor carries a weak owner-lane token plus the size
+    /// the clipper is evaluated at, so building this value on a coordinate
     /// query (`transform_to` through a `ClipPath` with a custom clipper)
     /// runs no user code and allocates nothing; the walk resolves it once,
     /// inside the paint frame, with [`resolve_path_clip`].

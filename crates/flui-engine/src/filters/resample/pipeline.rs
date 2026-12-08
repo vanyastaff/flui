@@ -31,6 +31,7 @@ const _RESAMPLE_UNIFORMS_LAYOUT_CHECK: () = {
 ///
 /// The shader writes the resampled premultiplied texel as it is: the blend
 /// state is `REPLACE`.
+#[derive(Clone)]
 pub(crate) struct ResamplePipeline {
     pub(crate) pipeline: wgpu::RenderPipeline,
     pub(crate) bind_group_layout: wgpu::BindGroupLayout,
@@ -55,7 +56,7 @@ impl ResamplePipeline {
             label: Some("Resample Shader"),
             source: wgpu::ShaderSource::Wgsl(std::borrow::Cow::Borrowed(crate::shaders::RESAMPLE)),
         });
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let pipeline = gpu.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("Resample Pipeline"),
             layout: Some(&pipeline_layout),
             vertex: wgpu::VertexState {
@@ -91,7 +92,7 @@ impl ResamplePipeline {
                 alpha_to_coverage_enabled: false,
             },
             multiview_mask: None,
-            cache: gpu.cache(),
+            cache: None,
         });
         let nearest_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("Resample Nearest Sampler"),

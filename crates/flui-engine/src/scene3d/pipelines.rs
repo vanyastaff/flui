@@ -5,6 +5,7 @@ use crate::pipelines::PipelineDevice;
 
 use super::{DEPTH_FORMAT, WBOIT_ACCUM_FORMAT, WBOIT_REVEAL_FORMAT, uniforms::GpuVertex3d};
 
+#[derive(Clone)]
 pub(super) struct PbrMsaa4Pipelines {
     pub(super) cull: wgpu::RenderPipeline,
     pub(super) twosided: wgpu::RenderPipeline,
@@ -13,6 +14,7 @@ pub(super) struct PbrMsaa4Pipelines {
 
 /// AOT-precompiled 3D PBR, shadow-map, projective 2D card, and WBOIT pipelines
 /// for a specific `surface_format`.
+#[derive(Clone)]
 pub(crate) struct Scene3dPipelines {
     pub(super) shadow_bgl: wgpu::BindGroupLayout,
     pub(super) shadow_pipeline: wgpu::RenderPipeline,
@@ -83,7 +85,7 @@ impl Scene3dPipelines {
             bind_group_layouts: &[Some(&shadow_bgl)],
             immediate_size: 0,
         });
-        let shadow_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let shadow_pipeline = gpu.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("FLUI Scene3d Shadow Pipeline"),
             layout: Some(&shadow_pl),
             vertex: wgpu::VertexState {
@@ -112,7 +114,7 @@ impl Scene3dPipelines {
             }),
             multisample: wgpu::MultisampleState::default(),
             multiview_mask: None,
-            cache: gpu.cache(),
+            cache: None,
         });
 
         // 2. Cook-Torrance PBR Pipelines (`1x` and optional `MSAA 4x`)
@@ -164,7 +166,7 @@ impl Scene3dPipelines {
         });
 
         let build_pbr = |samples: u32, cull: Option<wgpu::Face>, blend: bool| {
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            gpu.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some("FLUI Scene3d PBR Pipeline"),
                 layout: Some(&pbr_pl),
                 vertex: wgpu::VertexState {
@@ -202,7 +204,7 @@ impl Scene3dPipelines {
                     alpha_to_coverage_enabled: false,
                 },
                 multiview_mask: None,
-                cache: gpu.cache(),
+                cache: None,
             })
         };
 
@@ -240,7 +242,7 @@ impl Scene3dPipelines {
         });
 
         let build_card_opaque = |cull: Option<wgpu::Face>| {
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            gpu.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some("FLUI Projective Card Opaque Pipeline"),
                 layout: Some(&card_pl),
                 vertex: wgpu::VertexState {
@@ -274,7 +276,7 @@ impl Scene3dPipelines {
                 }),
                 multisample: wgpu::MultisampleState::default(),
                 multiview_mask: None,
-                cache: gpu.cache(),
+                cache: None,
             })
         };
 
@@ -304,7 +306,7 @@ impl Scene3dPipelines {
         };
 
         let build_card_wboit = |cull: Option<wgpu::Face>| {
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            gpu.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some("FLUI Projective Card WBOIT Pipeline"),
                 layout: Some(&card_pl),
                 vertex: wgpu::VertexState {
@@ -345,7 +347,7 @@ impl Scene3dPipelines {
                 }),
                 multisample: wgpu::MultisampleState::default(),
                 multiview_mask: None,
-                cache: gpu.cache(),
+                cache: None,
             })
         };
 
@@ -368,32 +370,31 @@ impl Scene3dPipelines {
             bind_group_layouts: &[Some(&wboit_resolve_bgl)],
             immediate_size: 0,
         });
-        let wboit_resolve_pipeline =
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some("FLUI WBOIT Resolve Pipeline"),
-                layout: Some(&wboit_res_pl),
-                vertex: wgpu::VertexState {
-                    module: &wboit_res_mod,
-                    entry_point: Some("vs_main"),
-                    buffers: &[],
-                    compilation_options: wgpu::PipelineCompilationOptions::default(),
-                },
-                fragment: Some(wgpu::FragmentState {
-                    module: &wboit_res_mod,
-                    entry_point: Some("fs_main"),
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format: color_format,
-                        blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
-                    compilation_options: wgpu::PipelineCompilationOptions::default(),
-                }),
-                primitive: wgpu::PrimitiveState::default(),
-                depth_stencil: None,
-                multisample: wgpu::MultisampleState::default(),
-                multiview_mask: None,
-                cache: gpu.cache(),
-            });
+        let wboit_resolve_pipeline = gpu.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("FLUI WBOIT Resolve Pipeline"),
+            layout: Some(&wboit_res_pl),
+            vertex: wgpu::VertexState {
+                module: &wboit_res_mod,
+                entry_point: Some("vs_main"),
+                buffers: &[],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &wboit_res_mod,
+                entry_point: Some("fs_main"),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: color_format,
+                    blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            }),
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
 
         Some(Self {
             shadow_bgl,

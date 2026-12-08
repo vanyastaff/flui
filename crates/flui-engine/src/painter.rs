@@ -319,7 +319,7 @@ impl FramePainter {
         );
 
         // ===== Resource managers =====
-        let resources = GpuResources::new(Arc::clone(&domain));
+        let resources = GpuResources::with_mipmaps(Arc::clone(&domain), library.mipmaps().clone());
         let pipelines = pipelines
             .take()
             .expect("BUG: the library was checked above and nothing took it");
@@ -403,6 +403,13 @@ impl FramePainter {
     /// on the same device; the rest of the painter is dropped.
     pub(crate) fn into_pipelines(self) -> PipelineLibrary {
         self.pipelines
+    }
+
+    /// The painter's library, to take what the context's warm-up built
+    /// ahead of the frames (ADR-0420 §2).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn pipelines_mut(&mut self) -> &mut PipelineLibrary {
+        &mut self.pipelines
     }
 
     /// How many pipeline sets this painter has built, one per target format.
@@ -1254,27 +1261,9 @@ impl FramePainter {
         &mut self,
         program: &flui_painting::paint::FragmentProgram,
     ) -> crate::error::Result<()> {
-        let gpu = self.pipelines.current().pipeline_device(&self.device);
-        // Copy the cache clone if needed without borrowing `self.pipelines` twice.
-        let cache = gpu.owned_cache();
-        let gpu = crate::pipelines::PipelineDevice::new(&self.device, cache.as_ref());
-        let Some(frag_pipes) = self
-            .pipelines
+        self.pipelines
             .current_mut()
-            .ensure_fragment_programs(&self.device)
-        else {
-            return Err(crate::error::Error::InvalidFragmentShader {
-                label: program.label().to_owned(),
-                reason: "fragment program pipelines unavailable for target format".to_owned(),
-            });
-        };
-        frag_pipes.ensure_fragment_program(
-            gpu,
-            program,
-            flui_painting::paint::BlendMode::SrcOver,
-            false,
-        )?;
-        Ok(())
+            .precompile(&self.device, program)
     }
 
     /// Drops every kept recording, as a raster panic does (ADR-0304 §10).

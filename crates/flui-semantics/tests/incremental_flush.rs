@@ -22,7 +22,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use flui_foundation::RenderId;
 use flui_semantics::{SemanticsNode, SemanticsOwner, TreeUpdate};
-use parking_lot::Mutex;
+use std::cell::RefCell;
 
 /// A render-backed node: production assembly always attaches a source
 /// render id, and it is what makes a node publishable at all. Generation 7
@@ -55,11 +55,11 @@ fn rebuild(owner: &mut SemanticsOwner, labels: &[&str]) {
 }
 
 /// An owner whose callback records every delivered update.
-fn recording_owner() -> (SemanticsOwner, Arc<Mutex<Vec<TreeUpdate>>>) {
-    let received: Arc<Mutex<Vec<TreeUpdate>>> = Arc::new(Mutex::new(Vec::new()));
-    let sink = Arc::clone(&received);
+fn recording_owner() -> (SemanticsOwner, Rc<RefCell<Vec<TreeUpdate>>>) {
+    let received: Rc<RefCell<Vec<TreeUpdate>>> = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&received);
     let owner = SemanticsOwner::new(Rc::new(move |update: &TreeUpdate| {
-        sink.lock().push(update.clone());
+        sink.borrow_mut().push(update.clone());
     }));
     (owner, received)
 }
@@ -74,7 +74,7 @@ fn a_rebuild_publishes_only_what_changed() {
     rebuild(&mut owner, &["alpha", "beta", "gamma"]);
     owner.flush();
     assert_eq!(
-        received.lock().len(),
+        received.borrow().len(),
         1,
         "the first publish is the full tree"
     );
@@ -82,7 +82,7 @@ fn a_rebuild_publishes_only_what_changed() {
     rebuild(&mut owner, &["alpha", "beta", "gamma"]);
     owner.flush();
     assert_eq!(
-        received.lock().len(),
+        received.borrow().len(),
         1,
         "an identical rebuild must not deliver a second update"
     );
@@ -90,7 +90,7 @@ fn a_rebuild_publishes_only_what_changed() {
     rebuild(&mut owner, &["alpha", "CHANGED", "gamma"]);
     owner.flush();
 
-    let updates = received.lock();
+    let updates = received.borrow();
     assert_eq!(updates.len(), 2, "the change itself must be delivered");
     let diff = &updates[1];
     assert_eq!(
@@ -148,7 +148,7 @@ fn the_published_root_scales_logical_bounds_to_physical_pixels() {
         root_transform.transform_rect_bbox(button.bounds().expect("the button has bounds"))
     };
 
-    let first = received.lock()[0].clone();
+    let first = received.borrow()[0].clone();
     let button_bounds = first
         .nodes
         .iter()
@@ -168,7 +168,7 @@ fn the_published_root_scales_logical_bounds_to_physical_pixels() {
 
     owner.set_device_pixel_ratio(2.0);
     owner.flush();
-    let updates = received.lock();
+    let updates = received.borrow();
     assert_eq!(updates.len(), 2, "a ratio change must be delivered");
     let change = &updates[1];
     assert_eq!(
@@ -201,7 +201,11 @@ fn detaching_checks_the_actual_parent_and_preserves_reparenting() {
     assert_eq!(owner.tree().parent(child), Some(first));
     assert_eq!(owner.tree().children(first), Some(&[child][..]));
     owner.flush();
-    assert_eq!(received.lock().len(), 1, "a refused detach changes nothing");
+    assert_eq!(
+        received.borrow().len(),
+        1,
+        "a refused detach changes nothing"
+    );
 
     owner.add_child(second, child);
     assert_eq!(owner.tree().parent(child), Some(second));
@@ -209,7 +213,7 @@ fn detaching_checks_the_actual_parent_and_preserves_reparenting() {
     assert_eq!(owner.tree().children(second), Some(&[child][..]));
     owner.flush();
     {
-        let updates = received.lock();
+        let updates = received.borrow();
         let moved = &updates[1];
         let first_id = owner
             .get(first)
@@ -279,15 +283,15 @@ fn assert_delivery_recovers(
     change: fn(&mut SemanticsOwner, flui_foundation::SemanticsId, flui_foundation::SemanticsId),
 ) {
     let fail_delivery = Arc::new(AtomicBool::new(false));
-    let received = Arc::new(Mutex::new(Vec::<TreeUpdate>::new()));
-    let sink = Arc::clone(&received);
+    let received = Rc::new(RefCell::new(Vec::<TreeUpdate>::new()));
+    let sink = Rc::clone(&received);
     let fail = Arc::clone(&fail_delivery);
     let mut owner = SemanticsOwner::new(Rc::new(move |update| {
         assert!(
             !fail.load(Ordering::Relaxed),
             "delivery failed before acceptance"
         );
-        sink.lock().push(update.clone());
+        sink.borrow_mut().push(update.clone());
     }));
     let root = owner.insert(node(0, "root"));
     let child = owner.insert(node(1, "original"));
@@ -312,12 +316,12 @@ fn assert_delivery_recovers(
         "the original delivery failure remains authoritative"
     );
     assert!(owner.needs_flush(), "failed delivery keeps work pending");
-    assert_eq!(received.lock().len(), 1);
+    assert_eq!(received.borrow().len(), 1);
 
     fail_delivery.store(false, Ordering::Relaxed);
     owner.flush();
     {
-        let updates = received.lock();
+        let updates = received.borrow();
         assert_eq!(updates.len(), 2, "unchanged input must retry delivery");
         let mut actual = updates[0]
             .nodes
@@ -343,7 +347,7 @@ fn assert_delivery_recovers(
     assert!(!owner.needs_flush());
     assert_eq!(owner.flush(), 0);
     assert_eq!(
-        received.lock().len(),
+        received.borrow().len(),
         2,
         "accepted retry leaves no duplicate debt"
     );
@@ -355,7 +359,7 @@ fn assert_delivery_recovers(
         .set_label("next operation");
     assert_eq!(owner.flush(), 1);
     assert_eq!(
-        received.lock().len(),
+        received.borrow().len(),
         3,
         "the next operation still progresses"
     );
@@ -395,7 +399,7 @@ struct NumericControl {
     owner: SemanticsOwner,
     id: flui_foundation::SemanticsId,
     target: flui_semantics::AccessibilityNodeId,
-    received: Arc<Mutex<Vec<f64>>>,
+    received: Rc<RefCell<Vec<f64>>>,
 }
 
 impl NumericControl {
@@ -404,8 +408,8 @@ impl NumericControl {
         let (mut owner, _) = recording_owner();
         let mut control = node(1, "numeric control");
         let target = control.accessibility_id().expect("render-backed identity");
-        let received = Arc::new(Mutex::new(Vec::new()));
-        let numeric = Arc::clone(&received);
+        let received = Rc::new(RefCell::new(Vec::new()));
+        let numeric = Rc::clone(&received);
         control
             .config_mut()
             .set_numeric_range(NumericRange::try_new(0.0, 0.0, 10.0, 1.0).expect("finite fixture"));
@@ -415,7 +419,7 @@ impl NumericControl {
                 let ActionCall::SetNumericValue(value) = call else {
                     panic!("the numeric handler received {call:?}");
                 };
-                numeric.lock().push(value);
+                numeric.borrow_mut().push(value);
             }),
         );
         let id = owner.insert(control);
@@ -474,7 +478,7 @@ fn an_exact_value_inside_the_current_range_reaches_the_handler() {
         .set(4.375)
         .expect("the current range admits an exact value off the step")
         .invoke();
-    assert_eq!(*control.received.lock(), [4.375]);
+    assert_eq!(*control.received.borrow(), [4.375]);
 }
 
 fn a_value_outside_the_current_range_is_refused() {
@@ -491,7 +495,7 @@ fn a_value_outside_the_current_range_is_refused() {
             node_id: control.target
         })
     );
-    assert_eq!(*control.received.lock(), [9.0]);
+    assert_eq!(*control.received.borrow(), [9.0]);
 }
 
 fn non_finite_or_out_of_range_values_are_refused() {
@@ -513,7 +517,7 @@ fn non_finite_or_out_of_range_values_are_refused() {
         control.resolve(ActionCall::SetValue("11".into())).err(),
         refused
     );
-    assert!(control.received.lock().is_empty());
+    assert!(control.received.borrow().is_empty());
 }
 
 /// A numeric setter is admitted only with a finite value inside the node's
@@ -553,7 +557,7 @@ struct RevealFixture {
     inner: flui_foundation::SemanticsId,
     target: flui_foundation::SemanticsId,
     identity: flui_semantics::AccessibilityNodeId,
-    calls: Arc<Mutex<Vec<&'static str>>>,
+    calls: Rc<RefCell<Vec<&'static str>>>,
     failures: [Arc<AtomicBool>; 2],
     retired: Arc<std::sync::atomic::AtomicUsize>,
 }
@@ -582,7 +586,7 @@ impl RevealFixture {
         use flui_foundation::geometry::Rect;
         use flui_semantics::{ActionCall, SemanticsAction};
         let (mut owner, _) = recording_owner();
-        let calls = Arc::new(Mutex::new(Vec::new()));
+        let calls = Rc::new(RefCell::new(Vec::new()));
         let failures = [
             Arc::new(AtomicBool::new(false)),
             Arc::new(AtomicBool::new(false)),
@@ -591,7 +595,7 @@ impl RevealFixture {
         let mut make_owner = |index, name, failure: &Arc<AtomicBool>, panic_on_drop| {
             let mut ancestor = node(index, name);
             ancestor.set_reveal_rect(Rect::new(0.0, 0.0, 200.0, 200.0));
-            let sink = Arc::clone(&calls);
+            let sink = Rc::clone(&calls);
             let failure = Arc::clone(failure);
             let capture = RevealCapture {
                 retired: Arc::clone(&retired),
@@ -607,7 +611,7 @@ impl RevealFixture {
                 Rc::new(move |call| {
                     let _capture = &capture;
                     assert!(matches!(call, ActionCall::ScrollIntoView(Some(_))));
-                    sink.lock().push(name);
+                    sink.borrow_mut().push(name);
                     assert!(!failure.load(Ordering::SeqCst), "{name} reveal failure");
                 }),
             );
@@ -686,11 +690,11 @@ fn reveal_stale_snapshot_is_refused_and_fresh_replacement_recovers() {
         }
         held.invoke();
         assert!(
-            fixture.calls.lock().is_empty(),
+            fixture.calls.borrow().is_empty(),
             "{edit}: the changed membership is stale"
         );
         fixture.resolve().invoke();
-        assert_eq!(*fixture.calls.lock(), ["inner", "outer"]);
+        assert_eq!(*fixture.calls.borrow(), ["inner", "outer"]);
     }
 }
 
@@ -704,10 +708,10 @@ fn reveal_removed_and_reparented_paths_do_not_deliver_old_geometry() {
             fixture.owner.add_child(fixture.outer, fixture.target);
         }
         held.invoke();
-        assert!(fixture.calls.lock().is_empty());
+        assert!(fixture.calls.borrow().is_empty());
         if !remove {
             fixture.resolve().invoke();
-            assert_eq!(*fixture.calls.lock(), ["outer"]);
+            assert_eq!(*fixture.calls.borrow(), ["outer"]);
         }
     }
 }
@@ -723,11 +727,14 @@ fn reveal_first_body_failure_keeps_live_outer_progress_and_recovery() {
             first.downcast_ref::<String>().map(String::as_str),
             Some("inner reveal failure")
         );
-        assert_eq!(*fixture.calls.lock(), ["inner", "outer"]);
+        assert_eq!(*fixture.calls.borrow(), ["inner", "outer"]);
         fixture.failures[0].store(false, Ordering::SeqCst);
         fixture.failures[1].store(false, Ordering::SeqCst);
         fixture.resolve().invoke();
-        assert_eq!(*fixture.calls.lock(), ["inner", "outer", "inner", "outer"]);
+        assert_eq!(
+            *fixture.calls.borrow(),
+            ["inner", "outer", "inner", "outer"]
+        );
         let retired = Arc::clone(&fixture.retired);
         drop(fixture);
         assert_eq!(
@@ -755,7 +762,7 @@ fn reveal_healthy_capture_retirement_and_failed_retirement_keep_authority() {
         Some("inner capture retirement")
     );
     assert!(
-        fixture.calls.lock().is_empty(),
+        fixture.calls.borrow().is_empty(),
         "stale geometry never invokes a callback"
     );
     assert_eq!(
@@ -836,12 +843,12 @@ fn unused_reveal_snapshot_retirement_worker(competing: bool) {
         "first failed retirement retains remaining snapshot ownership"
     );
     assert!(
-        fixture.calls.lock().is_empty(),
+        fixture.calls.borrow().is_empty(),
         "intentionally dropped snapshot never delivers callbacks"
     );
     let healthy = RevealFixture::new(false);
     healthy.resolve().invoke();
-    assert_eq!(*healthy.calls.lock(), ["inner", "outer"]);
+    assert_eq!(*healthy.calls.borrow(), ["inner", "outer"]);
     let retired = Arc::clone(&healthy.retired);
     drop(healthy);
     assert_eq!(
@@ -1044,7 +1051,7 @@ fn relations_resolve_through_anchors_across_publication() {
     owner.add_child(root, dialog);
     owner.set_root(Some(root));
     owner.flush();
-    let full = dialog_in(&received.lock()[0]).expect("the full update carries the dialog");
+    let full = dialog_in(&received.borrow()[0]).expect("the full update carries the dialog");
     assert_eq!(full.labelled_by(), &[published(1)]);
     assert!(
         full.controls().is_empty(),
@@ -1058,7 +1065,7 @@ fn relations_resolve_through_anchors_across_publication() {
     let second_title = owner.insert(titled(3, true));
     owner.add_child(root, second_title);
     owner.flush();
-    let moved = dialog_in(received.lock().last().expect("an update"))
+    let moved = dialog_in(received.borrow().last().expect("an update"))
         .expect("the unchanged dialog is republished when its target moves");
     assert_eq!(moved.labelled_by(), &[published(3)]);
 
@@ -1067,7 +1074,7 @@ fn relations_resolve_through_anchors_across_publication() {
     let unanchored = owner.insert(titled(4, false));
     owner.add_child(root, unanchored);
     owner.flush();
-    let dropped = dialog_in(received.lock().last().expect("an update"))
+    let dropped = dialog_in(received.borrow().last().expect("an update"))
         .expect("the dialog is republished when its target goes away");
     assert_eq!(dropped.labelled_by(), &[] as &[accesskit::NodeId]);
 }
@@ -1132,7 +1139,7 @@ fn every_relation_resolves_to_its_accesskit_property() {
     owner.set_root(Some(root));
     owner.flush();
 
-    let update = &received.lock()[0];
+    let update = &received.borrow()[0];
     let published_field = update
         .nodes
         .iter()
@@ -1165,7 +1172,7 @@ fn a_selection_only_annotation_reaches_the_platform() {
     let root = owner.insert(node(0, "").with_config(config));
     owner.set_root(Some(root));
     owner.flush();
-    let updates = updates.lock();
+    let updates = updates.borrow();
     assert_eq!(
         updates.len(),
         1,
@@ -1192,7 +1199,7 @@ fn an_aliased_identity_publishes_nothing_until_it_clears() {
     owner.add_child(right, second);
     owner.set_root(Some(root));
     assert_eq!(owner.flush(), 0, "an aliased tree is not published");
-    assert!(received.lock().is_empty());
+    assert!(received.borrow().is_empty());
     let aliased = owner
         .get(first)
         .and_then(SemanticsNode::accessibility_id)
@@ -1214,7 +1221,7 @@ fn an_aliased_identity_publishes_nothing_until_it_clears() {
         owner.flush() > 0,
         "the tree publishes once the alias is gone"
     );
-    let update = received.lock()[0].clone();
+    let update = received.borrow()[0].clone();
     let _ = accesskit_consumer::Tree::new(update, true);
 }
 
@@ -1236,7 +1243,7 @@ fn an_unattached_alias_does_not_withhold_the_tree() {
 
     let _late = owner.insert(node(1, "late orphan"));
     owner.flush();
-    let updates = received.lock();
+    let updates = received.borrow();
     for update in updates.iter() {
         let _ = accesskit_consumer::Tree::new(update.clone(), true);
         for (_, published) in &update.nodes {
@@ -1263,7 +1270,7 @@ fn a_cyclic_tree_is_not_published() {
         .add_child(root);
     owner.set_root(Some(root));
     assert_eq!(owner.flush(), 0, "a cyclic tree is not published");
-    assert!(received.lock().is_empty());
+    assert!(received.borrow().is_empty());
 }
 
 /// A cycle introduced after a valid publication is not diffed out to the
@@ -1283,7 +1290,7 @@ fn a_cycle_after_publication_is_not_published() {
         .expect("the child is live")
         .add_child(root);
     assert_eq!(owner.flush(), 0, "the cyclic edge is not published");
-    assert_eq!(received.lock().len(), 1);
+    assert_eq!(received.borrow().len(), 1);
 }
 
 /// A full update carries only what the root reaches: AccessKit rejects a full
@@ -1297,7 +1304,7 @@ fn a_full_update_leaves_out_unattached_nodes() {
     owner.add_child(root, child);
     owner.set_root(Some(root));
     owner.flush();
-    let update = received.lock()[0].clone();
+    let update = received.borrow()[0].clone();
     assert_eq!(update.nodes.len(), 2, "the orphan is not published");
     let _ = accesskit_consumer::Tree::new(update, true);
 }
@@ -1322,7 +1329,7 @@ fn an_unaddressable_node_leaves_out_its_subtree() {
         .config_mut()
         .set_label("renamed");
     owner.flush();
-    for update in received.lock().iter() {
+    for update in received.borrow().iter() {
         assert!(
             update
                 .nodes
@@ -1346,11 +1353,11 @@ fn an_action_under_an_unaddressable_node_is_not_found() {
     let root = owner.insert(node(0, "root"));
     let mut button = node(1, "button");
     let target = button.accessibility_id().expect("render-backed identity");
-    let calls = Arc::new(Mutex::new(0_u32));
-    let counter = Arc::clone(&calls);
+    let calls = Rc::new(RefCell::new(0_u32));
+    let counter = Rc::clone(&calls);
     button.config_mut().add_action(
         SemanticsAction::Click,
-        Rc::new(move |_| *counter.lock() += 1),
+        Rc::new(move |_| *counter.borrow_mut() += 1),
     );
     let button = owner.insert(button);
     owner.add_child(root, button);
@@ -1371,7 +1378,7 @@ fn an_action_under_an_unaddressable_node_is_not_found() {
         owner.resolve_action(request()).err(),
         Some(SemanticsActionError::NodeNotFound { node_id: target })
     );
-    assert_eq!(*calls.lock(), 1, "the stale request reached no handler");
+    assert_eq!(*calls.borrow(), 1, "the stale request reached no handler");
 }
 
 /// An unattached node that declares a relation is never published, not even
@@ -1408,7 +1415,7 @@ fn an_unattached_relation_source_stays_unpublished() {
         ))
         .as_u64(),
     );
-    for update in received.lock().iter() {
+    for update in received.borrow().iter() {
         assert!(
             update.nodes.iter().all(|(id, _)| *id != orphan_id),
             "the unattached source is never published"
@@ -1443,7 +1450,7 @@ fn a_child_under_two_parents_is_not_published() {
         .expect("live")
         .set_parent(Some(new_parent));
     assert_eq!(owner.flush(), 0, "two parents are not published");
-    assert_eq!(received.lock().len(), 1);
+    assert_eq!(received.borrow().len(), 1);
 }
 
 /// A relation never names a node the adapter does not hold: a rooted source
@@ -1470,7 +1477,7 @@ fn a_relation_to_an_unattached_target_names_nothing() {
     owner.mark_dirty(source);
     owner.flush();
 
-    for update in received.lock().iter() {
+    for update in received.borrow().iter() {
         for (_, published) in &update.nodes {
             assert!(
                 published.labelled_by().is_empty(),
@@ -1509,7 +1516,7 @@ fn an_unattached_focus_claim_does_not_steal_focus() {
         ))
         .as_u64(),
     );
-    for update in received.lock().iter() {
+    for update in received.borrow().iter() {
         assert_eq!(update.focus, field_id, "the published field keeps focus");
     }
 }
@@ -1525,11 +1532,11 @@ fn an_unattached_alias_does_not_replace_published_custom_actions() {
     let root = owner.insert(node(0, "root"));
     let mut item = node(1, "item");
     let target = item.accessibility_id().expect("render-backed identity");
-    let calls = Arc::new(Mutex::new(Vec::new()));
-    let ran = Arc::clone(&calls);
+    let calls = Rc::new(RefCell::new(Vec::new()));
+    let ran = Rc::clone(&calls);
     let archive = item
         .config_mut()
-        .add_custom_action("Archive", Rc::new(move |_| ran.lock().push("item")));
+        .add_custom_action("Archive", Rc::new(move |_| ran.borrow_mut().push("item")));
     let item = owner.insert(item);
     owner.add_child(root, item);
     owner.set_root(Some(root));
@@ -1547,7 +1554,7 @@ fn an_unattached_alias_does_not_replace_published_custom_actions() {
         ))
         .expect("the published node's action resolves")
         .invoke();
-    assert_eq!(*calls.lock(), ["item"]);
+    assert_eq!(*calls.borrow(), ["item"]);
 }
 
 /// A node named by another through `labelled_by` reads that node's text as
@@ -1563,14 +1570,14 @@ fn a_labelled_by_target_names_its_source_through_the_consumer() {
     let (_, received, _) = labelled_by_caption(SemanticsRole::TextInput, |anchor| {
         caption_node("Email", anchor)
     });
-    let field = read_source(&received.lock()[0], accesskit::Role::TextInput);
+    let field = read_source(&received.borrow()[0], accesskit::Role::TextInput);
     assert_eq!(field, (Some("Email".into()), None));
 
     let (mut paragraph, received, (caption, anchor)) =
         labelled_by_caption(SemanticsRole::Paragraph, |anchor| {
             caption_node("Email", anchor)
         });
-    let read = read_source(&received.lock()[0], accesskit::Role::Paragraph);
+    let read = read_source(&received.borrow()[0], accesskit::Role::Paragraph);
     assert_eq!(
         read,
         (None, Some("Email".into())),
@@ -1582,7 +1589,7 @@ fn a_labelled_by_target_names_its_source_through_the_consumer() {
         .replace_node(caption, caption_node("Work email", &anchor));
     paragraph.flush();
     let update = received
-        .lock()
+        .borrow()
         .last()
         .cloned()
         .expect("the change is published");
@@ -1612,7 +1619,7 @@ fn a_labelled_by_target_names_its_source_through_the_consumer() {
         password.config_mut().add_anchor(anchor.clone());
         password
     });
-    let read = read_source(&received.lock()[0], accesskit::Role::Paragraph);
+    let read = read_source(&received.borrow()[0], accesskit::Role::Paragraph);
     assert_eq!(read, (None, None), "the password stays on its own node");
 
     // A paragraph names nothing in an adapter's eyes, so a field it labels
@@ -1622,7 +1629,7 @@ fn a_labelled_by_target_names_its_source_through_the_consumer() {
         paragraph.config_mut().set_role(SemanticsRole::Paragraph);
         paragraph
     });
-    let field = read_source(&received.lock()[0], accesskit::Role::TextInput);
+    let field = read_source(&received.borrow()[0], accesskit::Role::TextInput);
     assert_eq!(
         field.0.as_deref(),
         Some("Email"),
@@ -1636,7 +1643,7 @@ fn a_labelled_by_target_names_its_source_through_the_consumer() {
         total.config_mut().set_value("42");
         total
     });
-    let read = read_source(&received.lock()[0], accesskit::Role::Paragraph);
+    let read = read_source(&received.borrow()[0], accesskit::Role::Paragraph);
     assert_eq!(read, (None, Some("Total\n42".into())));
 }
 
@@ -1655,7 +1662,7 @@ fn labelled_by_caption(
     caption: impl FnOnce(&flui_semantics::SemanticsAnchor) -> SemanticsNode,
 ) -> (
     SemanticsOwner,
-    Arc<Mutex<Vec<TreeUpdate>>>,
+    Rc<RefCell<Vec<TreeUpdate>>>,
     (
         flui_foundation::SemanticsId,
         flui_semantics::SemanticsAnchor,
@@ -1867,19 +1874,19 @@ fn a_role_change_admits_only_the_actions_both_nodes_offer() {
 /// adapter rejected: a value is admitted only inside both.
 fn a_numeric_write_is_admitted_inside_both_ranges() {
     use flui_semantics::{ActionCall, NumericRange, SemanticsAction, SemanticsActionError};
-    let received = Arc::new(Mutex::new(Vec::new()));
+    let received = Rc::new(RefCell::new(Vec::new()));
     let slider = |min, max| {
         let mut node = node(1, "Volume");
         node.config_mut()
             .set_numeric_range(NumericRange::try_new(min, min, max, 1.0).expect("finite range"));
-        let sink = Arc::clone(&received);
+        let sink = Rc::clone(&received);
         node.config_mut().add_action(
             SemanticsAction::SetNumericValue,
             Rc::new(move |call| {
                 let ActionCall::SetNumericValue(value) = call else {
                     panic!("the numeric handler received {call:?}");
                 };
-                sink.lock().push(value);
+                sink.borrow_mut().push(value);
             }),
         );
         node
@@ -1920,7 +1927,7 @@ fn a_numeric_write_is_admitted_inside_both_ranges() {
         .resolve(target, ActionCall::SetNumericValue(15.0))
         .expect("the delivered range admits 15")
         .invoke();
-    assert_eq!(*received.lock(), [7.0, 15.0]);
+    assert_eq!(*received.borrow(), [7.0, 15.0]);
 }
 
 /// A text field delivered, then turned into a numeric-only range in an update
@@ -1928,7 +1935,7 @@ fn a_numeric_write_is_admitted_inside_both_ranges() {
 /// number until the range is delivered.
 fn a_text_write_is_read_as_a_number_only_where_a_range_was_delivered() {
     use flui_semantics::{ActionCall, NumericRange, SemanticsAction, SemanticsRole};
-    let received = Arc::new(Mutex::new(Vec::new()));
+    let received = Rc::new(RefCell::new(Vec::new()));
     let mut field = node(1, "Amount");
     field.config_mut().set_role(SemanticsRole::TextInput);
     field.config_mut().set_value("draft");
@@ -1944,14 +1951,14 @@ fn a_text_write_is_read_as_a_number_only_where_a_range_was_delivered() {
     range
         .config_mut()
         .set_numeric_range(NumericRange::try_new(0.0, 0.0, 10.0, 1.0).expect("finite range"));
-    let sink = Arc::clone(&received);
+    let sink = Rc::clone(&received);
     range.config_mut().add_action(
         SemanticsAction::SetNumericValue,
         Rc::new(move |call| {
             let ActionCall::SetNumericValue(value) = call else {
                 panic!("the numeric handler received {call:?}");
             };
-            sink.lock().push(value);
+            sink.borrow_mut().push(value);
         }),
     );
     adapter.owner.tree_mut().replace_node(id, range);
@@ -1969,7 +1976,7 @@ fn a_text_write_is_read_as_a_number_only_where_a_range_was_delivered() {
         .resolve(target, ActionCall::SetValue("5".into()))
         .expect("the delivered range reads the text as a number")
         .invoke();
-    assert_eq!(*received.lock(), [5.0]);
+    assert_eq!(*received.borrow(), [5.0]);
 }
 
 /// A child added in an update the adapter rejected was offered nothing.
@@ -2104,7 +2111,7 @@ fn a_removal_the_adapter_rejected_leaves_the_child_it_holds() {
 fn a_text_write_follows_the_delivered_value_handler() {
     use flui_semantics::{ActionCall, NumericRange, SemanticsAction, SemanticsRole};
     for delivered_numeric in [false, true] {
-        let received = Arc::new(Mutex::new(Vec::<ActionCall>::new()));
+        let received = Rc::new(RefCell::new(Vec::<ActionCall>::new()));
         let range = |numeric: bool| {
             let mut node = node(1, if numeric { "Level" } else { "Volume" });
             node.config_mut().set_role(SemanticsRole::Slider);
@@ -2112,14 +2119,14 @@ fn a_text_write_follows_the_delivered_value_handler() {
                 NumericRange::try_new(0.0, 0.0, 10.0, 1.0).expect("finite range"),
             );
             node.config_mut().set_value("zero");
-            let sink = Arc::clone(&received);
+            let sink = Rc::clone(&received);
             node.config_mut().add_action(
                 if numeric {
                     SemanticsAction::SetNumericValue
                 } else {
                     SemanticsAction::SetValue
                 },
-                Rc::new(move |call| sink.lock().push(call)),
+                Rc::new(move |call| sink.borrow_mut().push(call)),
             );
             node
         };
@@ -2153,7 +2160,7 @@ fn a_text_write_follows_the_delivered_value_handler() {
         } else {
             ActionCall::SetNumericValue(5.0)
         };
-        assert_eq!(*received.lock(), [expected]);
+        assert_eq!(*received.borrow(), [expected]);
     }
 }
 
@@ -2272,17 +2279,17 @@ fn a_disabled_node_takes_no_user_action_from_the_platform() {
     let root = owner.insert(node(0, "root"));
     let mut button = node(1, "button");
     let target = button.accessibility_id().expect("render-backed identity");
-    let clicks = Arc::new(Mutex::new(0_u32));
-    let focuses = Arc::new(Mutex::new(0_u32));
-    let (click_counter, focus_counter) = (Arc::clone(&clicks), Arc::clone(&focuses));
+    let clicks = Rc::new(RefCell::new(0_u32));
+    let focuses = Rc::new(RefCell::new(0_u32));
+    let (click_counter, focus_counter) = (Rc::clone(&clicks), Rc::clone(&focuses));
     button.config_mut().set_enabled(Some(false));
     button.config_mut().add_action(
         SemanticsAction::Click,
-        Rc::new(move |_| *click_counter.lock() += 1),
+        Rc::new(move |_| *click_counter.borrow_mut() += 1),
     );
     button.config_mut().add_action(
         SemanticsAction::Focus,
-        Rc::new(move |_| *focus_counter.lock() += 1),
+        Rc::new(move |_| *focus_counter.borrow_mut() += 1),
     );
     let button = owner.insert(button);
     owner.add_child(root, button);
@@ -2299,7 +2306,7 @@ fn a_disabled_node_takes_no_user_action_from_the_platform() {
         .resolve_action(SemanticsActionRequest::new(target, ActionCall::Focus))
         .expect("a disabled node still takes focus")
         .invoke();
-    assert_eq!((*clicks.lock(), *focuses.lock()), (0, 1));
+    assert_eq!((*clicks.borrow(), *focuses.borrow()), (0, 1));
 
     owner
         .get_mut(button)
@@ -2311,7 +2318,7 @@ fn a_disabled_node_takes_no_user_action_from_the_platform() {
         .resolve_action(SemanticsActionRequest::new(target, ActionCall::Click))
         .expect("an enabled node is actionable")
         .invoke();
-    assert_eq!(*clicks.lock(), 1);
+    assert_eq!(*clicks.borrow(), 1);
 }
 
 /// A child the root lists but whose own parent link was never set is still

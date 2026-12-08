@@ -1,6 +1,7 @@
 //! A mounted widget announces through its presentation (ADR-0204 §4), and a
 //! presentation builds what assistive technology reads only while it listens.
 
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -83,7 +84,7 @@ impl flui_runtime::sink::FrameSink for Sink {
 /// as a change; an agent hears both through the announcement journal.
 #[test]
 fn an_idle_presentation_speaks_an_announcement() {
-    let bridge = Arc::new(Bridge::default());
+    let bridge = Rc::new(Bridge::default());
     let window = flui_native::headless_platform()
         .open_window(
             flui_platform::WindowOptions::default(),
@@ -92,7 +93,7 @@ fn an_idle_presentation_speaks_an_announcement() {
         .expect("headless window");
     let wakes = Arc::new(AtomicUsize::new(0));
     let mut runtime = UiRuntime::try_new(
-        PresentationWindow::new(window, Some(Arc::clone(&bridge) as Arc<_>)),
+        PresentationWindow::new(window, Some(Rc::clone(&bridge) as Rc<_>)),
         1.0,
         flui_runtime::ui_runtime::RuntimeHostServices::new(
             {
@@ -208,7 +209,7 @@ fn an_idle_presentation_speaks_an_announcement() {
 /// sent after the attach would reach an adapter holding no tree.
 #[test]
 fn semantics_stop_with_the_last_listener_and_restart_whole() {
-    let bridge = Arc::new(flui_native::testing::FakeAccessibility::new());
+    let bridge = Rc::new(flui_native::testing::FakeAccessibility::new());
     let window = flui_native::headless_platform()
         .open_window(
             flui_platform::WindowOptions::default(),
@@ -216,7 +217,7 @@ fn semantics_stop_with_the_last_listener_and_restart_whole() {
         )
         .expect("headless window");
     let mut runtime = UiRuntime::try_new(
-        PresentationWindow::new(window, Some(Arc::clone(&bridge) as Arc<_>)),
+        PresentationWindow::new(window, Some(Rc::clone(&bridge) as Rc<_>)),
         1.0,
         flui_runtime::ui_runtime::RuntimeHostServices::new(
             Arc::new(|| {}),

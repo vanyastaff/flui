@@ -87,6 +87,7 @@ const SSAA_QUAD_VERTICES: &[f32] = &[
 /// One `SsaaDownsamplePipeline` is created per `PipelineSet` (keyed to the
 /// surface format) and reused for every SSAA path in the frame.
 // wgpu handle types do not implement Debug.
+#[derive(Clone)]
 pub(crate) struct SsaaDownsamplePipeline {
     /// Render pipeline for the 4-tap box downsample.
     pub(crate) pipeline: wgpu::RenderPipeline,
@@ -157,7 +158,7 @@ impl SsaaDownsamplePipeline {
             immediate_size: 0,
         });
 
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let pipeline = gpu.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("SSAA Box Downsample Pipeline"),
             layout: Some(&pipeline_layout),
             vertex: wgpu::VertexState {
@@ -199,7 +200,7 @@ impl SsaaDownsamplePipeline {
                 alpha_to_coverage_enabled: false,
             },
             multiview_mask: None,
-            cache: gpu.cache(),
+            cache: None,
         });
 
         // Create the fullscreen quad vertex buffer ONCE — reused for every
