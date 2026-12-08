@@ -184,12 +184,12 @@ impl flui_interaction::pointer::PointerTargetHandler for ClaimsLeftHalf {
 /// A press probe asks each target's own handler about a Down, in the
 /// target's own space, outside the UI runtime's scope (a platform asks
 /// between owner turns): a closure registered as a handler only observes and
-/// claims nothing, an unregistered target claims nothing, and off the lane's
-/// owner thread the probe refuses instead of answering.
+/// claims nothing, an unregistered target claims nothing, and once the lane
+/// is gone the probe refuses instead of answering.
 ///
 /// Fails with the Down left in the root's space for a transformed entry, with
-/// the probe requiring the runtime's scope, and with an off-thread question
-/// answered as "nothing claims it".
+/// the probe requiring the runtime's scope, and with a question after the
+/// lane is dropped answered as "nothing claims it".
 #[test]
 fn a_press_probe_asks_each_targets_own_handler() {
     use flui_foundation::geometry::{Matrix4, Offset};
@@ -227,15 +227,11 @@ fn a_press_probe_asks_each_targets_own_handler() {
     );
     assert!(!claims(&hit_entry(gone), 10.0), "an unregistered target");
 
-    let elsewhere = std::thread::spawn(move || {
-        probe.claims_press_on(&hit_entry(left_half), Offset::new(10.0, 10.0), touch)
-    })
-    .join()
-    .expect("the probe does not panic off its thread");
+    drop(lane);
     assert_eq!(
-        elsewhere,
-        Err(InteractionDispatchError::WrongThread),
-        "off the owner thread the probe refuses"
+        probe.claims_press_on(&hit_entry(left_half), Offset::new(10.0, 10.0), touch),
+        Err(InteractionDispatchError::OwnerGone),
+        "once its lane is gone the probe refuses"
     );
 }
 
@@ -4773,7 +4769,11 @@ assert_not_impl_any!(InteractionLane: Send, Sync);
 assert_not_impl_any!(HitMetadata: Send, Sync);
 assert_not_impl_any!(HitTestEntry: Send, Sync);
 assert_not_impl_any!(flui_interaction::pointer::HitTestResult: Send, Sync);
-assert_impl_all!(InteractionDispatchHandle: Clone, Send, Sync);
+assert_impl_all!(InteractionDispatchHandle: Clone);
+// A capability that resolves its lane holds it by `Weak`: it cannot leave the
+// owner thread, so no run-time thread check stands behind it.
+assert_not_impl_any!(InteractionDispatchHandle: Send, Sync);
+assert_not_impl_any!(flui_interaction::pointer::PressProbe: Send, Sync);
 assert_impl_all!(PointerTarget: Copy, Send, Sync);
 assert_impl_all!(MouseRegionTarget: Copy, Send, Sync);
 assert_impl_all!(ResolvedRouteToken: Copy, Send, Sync);
@@ -4787,8 +4787,8 @@ fn lane_capability_matrix() {
             super::lane_retirement::activation_restores_exact_owner,
         ),
         (
-            "lane_mints_a_send_safe_least_privilege_handle",
-            lane_mints_a_send_safe_least_privilege_handle,
+            "lane_mints_a_least_privilege_handle",
+            lane_mints_a_least_privilege_handle,
         ),
         (
             "ui_runtime_recreation_rejects_every_old_capability",
@@ -4803,7 +4803,7 @@ fn lane_capability_matrix() {
     }
 }
 
-fn lane_mints_a_send_safe_least_privilege_handle() {
+fn lane_mints_a_least_privilege_handle() {
     let lane = InteractionLane::try_new().expect("lane identity should be available");
     let handle = lane.dispatch_handle();
     assert_eq!(format!("{handle:?}"), "InteractionDispatchHandle { .. }");
