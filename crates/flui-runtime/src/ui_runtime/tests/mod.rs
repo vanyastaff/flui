@@ -497,6 +497,7 @@ fn frame_pacing_and_pump_matrix() {
             ("presentation_text_input::a_window_with_a_text_store_host_takes_input_through_it", presentation_text_input::a_window_with_a_text_store_host_takes_input_through_it as fn()),
             ("presentation_text_input::a_grant_deferred_by_a_panicking_frame_runs_without_another_frame", presentation_text_input::a_grant_deferred_by_a_panicking_frame_runs_without_another_frame as fn()),
             ("presentation_text_input::a_failed_anchor_stays_owed_and_asks_for_a_wake", presentation_text_input::a_failed_anchor_stays_owed_and_asks_for_a_wake as fn()),
+            ("presentation_text_input::a_pump_whose_owed_anchor_and_frame_both_fail_resumes_the_anchors_failure", presentation_text_input::a_pump_whose_owed_anchor_and_frame_both_fail_resumes_the_anchors_failure as fn()),
             ("presentation_text_input::a_failure_parked_by_a_platform_grant_reaches_the_next_owner_turn", presentation_text_input::a_failure_parked_by_a_platform_grant_reaches_the_next_owner_turn as fn()),
             ("presentation_text_input::a_press_outside_the_field_commits_the_composition_before_its_handlers", presentation_text_input::a_press_outside_the_field_commits_the_composition_before_its_handlers as fn()),
             ("overlay_style::each_style_change_is_delivered_once", overlay_style::each_style_change_is_delivered_once as fn()),
@@ -596,6 +597,19 @@ fn discarded_value_containment_matrix() {
             ("discarded_values::a_refused_command_with_a_panicking_destructor_keeps_the_wake_failure", discarded_values::a_refused_command_with_a_panicking_destructor_keeps_the_wake_failure as fn()),
             ("discarded_values::a_signal_write_with_a_panicking_destructor_keeps_its_first_failure", discarded_values::a_signal_write_with_a_panicking_destructor_keeps_its_first_failure as fn()),
             ("discarded_values::a_failed_frame_failure_handler_is_retired_and_reported", discarded_values::a_failed_frame_failure_handler_is_retired_and_reported as fn()),
+        ],
+    );
+}
+
+mod withdrawal_failure_order;
+
+#[test]
+fn frame_failure_order_matrix() {
+    crate::table_test::run_table(
+        "frame_failure_order_matrix",
+        &[
+            ("withdrawal_failure_order::a_failed_withdrawal_outranks_a_scene_lost_in_the_sink", withdrawal_failure_order::a_failed_withdrawal_outranks_a_scene_lost_in_the_sink as fn()),
+            ("withdrawal_failure_order::a_failed_withdrawal_outranks_a_subscriber_failing_after_the_sink_answered", withdrawal_failure_order::a_failed_withdrawal_outranks_a_subscriber_failing_after_the_sink_answered as fn()),
         ],
     );
 }

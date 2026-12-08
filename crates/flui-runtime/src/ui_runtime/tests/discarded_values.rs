@@ -27,7 +27,7 @@ fn graph_of(ui_runtime: &UiRuntime, id: flui_foundation::PresentationId) -> Reac
         .with_build_owner(|owner| owner.signal_graph().clone())
 }
 
-fn payload_text(payload: &(dyn std::any::Any + Send)) -> String {
+pub(super) fn payload_text(payload: &(dyn std::any::Any + Send)) -> String {
     payload
         .downcast_ref::<&str>()
         .map(|text| (*text).to_owned())
@@ -100,7 +100,7 @@ impl tracing::Subscriber for CountsMessages {
 
 /// Runs `body` with `subscriber` as this thread's default, with callsite interest rebuilt so a
 /// callsite first hit by another thread without a subscriber does not hide the event.
-fn with_subscriber<R>(
+pub(super) fn with_subscriber<R>(
     subscriber: impl tracing::Subscriber + Send + Sync + 'static,
     body: impl FnOnce() -> R,
 ) -> R {
@@ -180,7 +180,7 @@ pub(crate) fn a_signal_write_with_a_panicking_destructor_keeps_its_first_failure
         sender
             .send_signal_write(target, move |_signal, _ctx| {
                 let _ = &capture;
-                assert!(false, "callback probe");
+                panic!("callback probe");
             })
             .expect("the command enqueues");
         sender
