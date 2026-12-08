@@ -31,11 +31,11 @@
 //! assert_eq!(storage.contents(&NOTES).as_deref(), Some(&b"saved"[..]));
 //! ```
 
+use flui_foundation::panic::FirstPanic;
 use std::collections::VecDeque;
 use std::fmt;
 use std::future::Future;
 use std::num::NonZeroU64;
-use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll, Waker};
@@ -170,28 +170,16 @@ impl State {
     }
 }
 
-/// Wake every waker, each under its own catch: a waker that panics leaves
-/// the rest woken, and the first panic resumes once they all are. A later
-/// panic's payload is retained, never dropped, so its destructor cannot cut
-/// the loop short.
+/// Wake every waker, each contained: a waker that panics leaves the rest
+/// woken, and the first panic resumes once they all are. A later panic's
+/// payload is destroyed contained, so its destructor cannot cut the loop
+/// short (ADR-0281).
 fn wake_all(wakers: impl IntoIterator<Item = Waker>) {
-    let mut first = None;
+    let mut first = FirstPanic::new();
     for waker in wakers {
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "ADR-0287: a waker's panic must not stop the remaining wakers"
-        )]
-        if let Err(payload) = catch_unwind(AssertUnwindSafe(|| waker.wake())) {
-            if first.is_none() {
-                first = Some(payload);
-            } else {
-                flui_foundation::panic::discard_payload(payload);
-            }
-        }
+        let _: Option<()> = first.contain(|| waker.wake());
     }
-    if let Some(payload) = first {
-        resume_unwind(payload);
-    }
+    first.resume();
 }
 
 impl MemoryStorage {
