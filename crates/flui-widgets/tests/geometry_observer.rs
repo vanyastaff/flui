@@ -31,7 +31,7 @@ fn recording(reports: &Reports) -> impl Fn(&mut EventContext<'_>, ObservedGeomet
 }
 
 /// The sizes and corners of `reports`, for an assertion on both.
-fn placements(reports: &Reports) -> Vec<(Size, Option<Point<f64>>)> {
+fn placements(reports: &Reports) -> Vec<(Size, Option<Point>)> {
     reports
         .borrow()
         .iter()
@@ -733,5 +733,21 @@ fn a_hidden_window_shown_again_reports_only_what_changed() {
         ],
         "the resize missed while hidden"
     );
+    t.finish();
+}
+
+/// A transform that scales its child to nothing paints no subtree, so no
+/// leader enters the scene and the observer reports neither a size nor a
+/// corner.
+#[test]
+fn an_observer_under_a_transform_that_scales_to_nothing_reports_nothing() {
+    let reports = Reports::default();
+    let t = Tester::mount(at_ten(Transform::scale(0.0, 0.0).child(
+        Padding::only(20.0, 0.0, 0.0, 0.0).child(GeometryObserver::new(
+            recording(&reports),
+            SizedBox::new(20.0, 20.0),
+        )),
+    )));
+    assert_eq!(placements(&reports), []);
     t.finish();
 }

@@ -137,9 +137,9 @@ single commit of a lazy sliver's shown answer, which W20 and W25 both join
   timer, which leaks into tests; a fraction that ignores occlusion read as "seen".
 - **Alternative: read `presented_placement` after every frame and compare.** Ungated, and a
   read per observer on each frame of an animation, about what the owner's pass costs each
-  watch on each applied scene; what differs is that each observer carries its own rules for a
-  panic, a disposed state and a rebuilt callback, which the owner's pass holds once for every
-  watch ([design.md](design.md), "A value a frame decided reaches a widget on a change").
+  watch on each applied scene; what differs is a registration per observer on every frame,
+  where the owner's pass queues a delivery only for a leader that changed
+  ([design.md](design.md), "A value a frame decided reaches a widget on a change").
   Rejected.
 - **Alternative: a render proxy that records its size into a cell in layout,** like
   `LayoutConstraintsCell`. Cheap for size; it cannot see a position that changes without its

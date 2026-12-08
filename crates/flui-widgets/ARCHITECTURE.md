@@ -462,8 +462,10 @@ and queues one post-frame delivery for a leader that changed, so the observer as
 no frame and runs no comparison per frame of its own. A loop of post-frame callbacks
 that each observer re-registers and that reads the presented placement would cost about
 as much (once per observer on each frame, where the pass runs once per watch on each
-applied scene), but each observer would carry its own rules for a panic, a disposal and a
-rebuilt callback, which the owner's pass holds once for every watch. What the pass and the
+applied scene), and it would add a registration to each frame that each observer must keep
+and drop with its state. The pass holds when a delivery is queued, the re-queue after a
+listener's panic and the pruning of dead watches; each observer holds its latest callback
+and the geometry it last reported (next section). What the pass and the
 leaders cost is in `docs/gaps.md` ("A composited-layer update copies every observer's leader
 in its boundary").
 **Test:** `a_geometry_observer_reports_a_size_change_once`,
@@ -483,8 +485,9 @@ runs after that frame's comparison, which may have moved the leader back: it wou
 the geometry the callback already had, and the change that queued it is gone. Carrying
 the geometry with the queued delivery would report that stale value instead, and the
 frame that moved the leader back queues nothing more while a delivery waits, so the
-callback would end on the wrong geometry; it would also need a change to the frozen
-`leader_watch.rs`. The watch's comparison stays the one source of when a delivery is
+callback would end on the wrong geometry; it would also change the watch in
+`flui-rendering`, which compares with the previous scene and not with what a listener
+heard. The watch's comparison stays the one source of when a delivery is
 queued; the kept value decides only whether a queued delivery still carries news.
 **Test:** `a_deferred_report_of_a_child_moved_back_runs_nothing`.
 

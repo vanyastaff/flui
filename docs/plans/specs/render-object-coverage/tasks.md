@@ -3121,7 +3121,7 @@ Decisions the spec left open, taken here:
   pixels, so the observer divides by the pipeline's device pixel ratio when it reports. A
   scale-factor change is therefore heard once with an unchanged `ObservedGeometry`; the
   documentation says so, and `docs/gaps.md` records it ("A leader watch reports a corner in
-  device pixels beside a size in logical pixels"), untested because `Tester` cannot change a
+  device pixels beside a size in logical pixels"), untested because a scenario `Tester` cannot change a
   window's scale factor.
 - The first frame that paints the child reports, unlike Flutter's `SizeChangedLayoutNotifier`,
   which skips the first size. A child taken offstage is not reported while it is out, and
@@ -3132,7 +3132,8 @@ Decisions the spec left open, taken here:
   the next frame, which the lane asks for, with that frame's geometry, and the change it
   panicked on is not delivered again. Carrying the geometry with the queued delivery was
   rejected: the frame that moves the child back queues nothing while a delivery waits, so the
-  callback would end on a geometry the child left, and it needs the frozen `leader_watch.rs`.
+  callback would end on a geometry the child left, and it would change the watch in
+  `flui-rendering`.
 - No `dispose` hook: the watch and the subscription drop with the state. A `dispose` that
   cleared the field was a hand mutation no test could catch (below), since the state's drop
   follows it in the same unmount.
@@ -3140,8 +3141,7 @@ Decisions the spec left open, taken here:
   nothing. No `Tester` window reaches that branch.
 - The perf scenario holds each window with `Baselines::hold_measured`, not `hold_scaling`: the
   leader of each observer is a layer the spinner's composited-layer update copies, so the heap
-  grows faster than the observers (12 486 bytes a frame at 100 rows, 113 310 at 300). A DHAT
-  run of the same frames split the cost by site. `docs/gaps.md` records it with its sources
+  grows faster than the observers (the counts are in the two baseline files). `docs/gaps.md` records the cause
   ("A composited-layer update copies every observer's leader in its boundary"), which closes
   on `hold_scaling` at an empty heap. The scene work equals that of plain rows.
 - Pitfalls checked (design-beyond W19): Compose's `onGloballyPositioned` runs when the position
@@ -3172,7 +3172,8 @@ would have moved it, its captures released),
 creates the holder's state once, and an offstage round trip),
 `an_observer_under_a_transform_reports_its_laid_out_size` (a scale by 1.5 reports the laid-out
 size and the moved corner; a perspective that puts the corner behind the eye reports no corner)
-and `a_hidden_window_shown_again_reports_only_what_changed`.
+`an_observer_under_a_transform_that_scales_to_nothing_reports_nothing` (a `Transform::scale(0.0, 0.0)`
+paints no leader, so nothing is reported) and `a_hidden_window_shown_again_reports_only_what_changed`.
 `perf_observers_under_a_spinner_report_nothing_while_nothing_moves`
 (`crates/flui-widgets/tests/perf.rs`, baselines `spinner_over_100_observed_rows.toml` and
 `spinner_over_300_observed_rows.toml`): 30 spinner frames over 100 and 300 observed rows, each

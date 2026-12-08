@@ -643,9 +643,9 @@ forms.
   builds during layout instead (ADR-0017, with ADR-0308's bound) and says so.
 - **Rejected: a loop that re-registers a post-frame callback and compares.**
   `PostFrameHandle::schedule` asks for no frame (ADR-0367), so such a loop is free while the
-  presentation is idle, and runs once per observer on every frame of any animation
-  otherwise; it also needs its own answers for a panic, a disposed state and a rebuilt
-  configuration, which the two owners above already have. A tap region does not need the
+  presentation is idle, and otherwise costs about what the owner's pass costs each watch on
+  each applied scene; it also adds a registration per observer on every frame, which the
+  owner's pass avoids by queuing a delivery only for a leader that changed. A tap region does not need the
   value over time at all: it is asked once, at the down (W12).
 
 ## Covered by a different design

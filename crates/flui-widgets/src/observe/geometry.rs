@@ -20,14 +20,14 @@ use crate::support::{ValueCallback, value_callback};
 #[non_exhaustive]
 pub struct ObservedGeometry {
     /// The child's laid-out size, in logical pixels.
-    pub size: Size<f64>,
+    pub size: Size,
     /// The child's top-left corner in the window, in logical pixels: a
     /// scroll or a transform above the observer moves it while the size
     /// stays. `None` when the transforms above the child give the corner no
     /// place in the window, as a perspective that puts it behind the eye
     /// does. A child that a transform scales to nothing is not painted, so it
     /// is not reported.
-    pub origin: Option<Point<f64>>,
+    pub origin: Option<Point>,
 }
 
 impl ObservedGeometry {
@@ -81,9 +81,11 @@ impl ObservedGeometry {
 /// for, with the geometry of that frame. The observer reports its next
 /// change; the change it panicked on is not delivered again.
 ///
-/// A change of the window's scale factor moves the child in device pixels,
-/// so it is reported once though the logical geometry is unchanged: the
-/// watch compares the corner in the device pixels of the scene's root.
+/// The watch compares the corner in the device pixels of the scene's root,
+/// so a change of the window's scale factor that moves the child's corner in
+/// device pixels is reported once, though the logical geometry is unchanged.
+/// A child whose corner is at the window's origin stays at (0, 0) in device
+/// pixels at any scale, so its size alone decides whether it is reported.
 ///
 /// The counterpart of Flutter's `SizeChangedLayoutNotifier`, which reports a
 /// size change from inside layout and never the first size, through a
