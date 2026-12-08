@@ -79,6 +79,8 @@ const SELECTION_OPACITY: f64 = 0.2;
 /// - No [`CupertinoUserInterfaceLevel`](crate::CupertinoUserInterfaceLevel)
 ///   is installed: without one a subtree is at the base level, the level
 ///   Flutter's app installs.
+/// - The cursor colour Flutter's `DefaultSelectionStyle` also carries
+///   (the primary colour): FLUI's `SelectionStyle` has no cursor colour.
 /// - `CupertinoScrollBehavior`: the app installs no `ScrollConfiguration`, so
 ///   scroll views follow `DefaultScrollBehavior`.
 /// - `HeroControllerScope` is not needed: the navigator installs a default

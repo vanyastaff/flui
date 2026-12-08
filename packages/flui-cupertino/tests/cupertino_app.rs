@@ -188,6 +188,12 @@ pub fn a_live_brightness_republish_re_resolves_the_theme() {
         seen.published_primary, SYSTEM_BLUE_DARK,
         "a live platform-brightness change must re-materialize the published theme"
     );
+    let highlight = SYSTEM_BLUE_DARK.with_opacity(0.2);
+    assert_eq!(
+        seen.selection,
+        Some(SelectionStyle::new(highlight, highlight)),
+        "the selection highlight follows the live brightness"
+    );
     t.finish();
 }
 

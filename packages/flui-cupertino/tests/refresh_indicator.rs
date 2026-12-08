@@ -117,5 +117,12 @@ pub fn a_cupertino_app_refresh_shows_the_activity_indicator() {
         "eight ticks at Flutter's alphas"
     );
     assert_eq!(indicator_sizes(&mut t), vec![Some(Size::new(28.0, 28.0))]);
+    let at_rest = tick_alphas(&mut t);
+    t.pump_for(Duration::from_millis(125));
+    assert_ne!(
+        tick_alphas(&mut t),
+        at_rest,
+        "the brightest tick moves on an eighth of a second later: it spins"
+    );
     t.finish_unchecked("the refresh never completes, so its indicator runs while mounted");
 }

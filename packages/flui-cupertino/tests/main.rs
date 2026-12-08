@@ -48,8 +48,9 @@ mod tab_scaffold;
 #[path = "theme.rs"]
 mod theme;
 
-/// `CupertinoActivityIndicator`: tick alphas on virtual time, semantics and
-/// the controller's release.
+/// `CupertinoActivityIndicator`: tick alphas on virtual time, semantics, the
+/// refresh indicator `CupertinoApp` builds from it
+/// and the controller's release.
 #[test]
 fn cupertino_activity_indicator_ticks_step() {
     common::run_cases(&[
@@ -72,6 +73,10 @@ fn cupertino_activity_indicator_ticks_step() {
         (
             "activity_indicator::inactive loading stays visible and resumes",
             activity_indicator::inactive_loading_stays_visible_and_resumes,
+        ),
+        (
+            "refresh_indicator::a cupertino app refresh shows the activity indicator",
+            refresh_indicator::a_cupertino_app_refresh_shows_the_activity_indicator,
         ),
         (
             "activity_indicator::radius and color size and tint the ticks",
@@ -247,10 +252,6 @@ fn theme_and_color_resolution() {
         (
             "cupertino_app::publishes the resolved theme to descendants",
             cupertino_app::publishes_the_resolved_theme_to_descendants,
-        ),
-        (
-            "refresh_indicator::a cupertino app refresh shows the activity indicator",
-            refresh_indicator::a_cupertino_app_refresh_shows_the_activity_indicator,
         ),
         (
             "cupertino_app::a live brightness republish re resolves the theme",
