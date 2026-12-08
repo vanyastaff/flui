@@ -171,7 +171,6 @@ deny = [
         "flui-cupertino",
         "flui-engine",
         "flui-layer",
-        "flui-material",
         "flui-native",
         "flui-painting",
         "flui-rendering",
