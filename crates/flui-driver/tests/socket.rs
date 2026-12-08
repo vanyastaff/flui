@@ -934,21 +934,46 @@ fn a_lane_worker_serves_past_job_values_that_panic_as_they_drop() {
     assert_eq!(log.releases(), 1, "the worker's release at its end ran");
 }
 
-/// A ticket dropped after its job answered destroys the answer on the caller's thread under
-/// containment: a value whose destructor panics, and a panic the job raised whose payload panics
-/// as it drops, end nothing, and the worker serves on.
+/// A value that counts its drop, then panics.
+struct CountsThenPanics(Arc<AtomicUsize>);
+
+impl Drop for CountsThenPanics {
+    fn drop(&mut self) {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        panic!("a job's value panics as it drops");
+    }
+}
+
+/// A ticket dropped after its job answered destroys the buffered answer on the caller's thread
+/// under containment: a value whose destructor panics, and a panic the job raised whose payload
+/// panics as it drops, are destroyed once each, end nothing, and the worker serves on.
 #[test]
 fn a_ticket_dropped_after_its_answer_destroys_it_quietly() {
     let (lane, _log) = ScriptedLane::new(Isolation::Xvfb);
     let worker = LaneWorker::start(lane).expect("the worker starts");
-    let answered = worker.submit(|_| PanicsOnDrop).expect("the job is queued");
+    let dropped = Arc::new(AtomicUsize::new(0));
+    let value = Arc::clone(&dropped);
+    let answered = worker
+        .submit(move |_| CountsThenPanics(value))
+        .expect("the job is queued");
+    let payload = Arc::clone(&dropped);
     let raised = worker
-        .submit(|_| -> () { std::panic::panic_any(PanicsOnDrop) })
+        .submit(move |_| -> () { std::panic::panic_any(CountsThenPanics(payload)) })
         .expect("the panicking job is queued");
     // The lane runs its jobs in order: once this one answers, both answers above are buffered.
     assert_eq!(worker.run(|_| 7).expect("the worker serves"), 7);
+    assert_eq!(
+        dropped.load(Ordering::SeqCst),
+        0,
+        "both answers wait in their tickets"
+    );
     drop(answered);
     drop(raised);
+    assert_eq!(
+        dropped.load(Ordering::SeqCst),
+        2,
+        "each answer is destroyed once"
+    );
     assert_eq!(worker.run(|_| 8).expect("the worker serves on"), 8);
 }
 

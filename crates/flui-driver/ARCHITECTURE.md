@@ -176,9 +176,11 @@ app's trees, frames and input, and this crate composes that with what only the O
   made it or may have (its answer lost). Each step of the lane's end, and the destructors of its
   device and streams (the binding's code), runs under one `FirstPanic`; a destructor has no
   caller to raise to, so the first panic is logged and destroyed. The lane worker runs every job,
-  drops every job it skips and every answer nobody receives, and retires the lane, each under
+  drops every job it skips, and retires the lane, each under
   containment, so no destructor's panic ends it before its release; its join destroys a payload
-  that ever escaped that.
+  that ever escaped that. A job's answer nobody receives (its ticket dropped before or after
+  the answer) destroys its value or panic payload under containment on whichever thread lets
+  it go last, the lane's or the caller's (`lane::Answer`).
 - **The Android lane finds the app's nodes by matching, never by guessing.** `accesskit_android`
   sets no `viewIdResourceName`, so `Lane::read_tree` is handed the app's own tree and
   `lane::android::tree` matches the dump to it: the root is the child of the decor view that fits
