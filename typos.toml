@@ -19,6 +19,8 @@ extend-exclude = [
     # descriptions (upstream prose, `Rrecorder` included): fixed upstream, not here.
     "crates/flui-platform/src/input/keyboard/named_key.rs",
     "crates/flui-platform/src/input/keyboard/code.rs",
+    # Fuzz seeds are a parser's input bytes (Latin-1 `café` cut to `caf` and a byte), not prose.
+    "crates/*/fuzz/seeds/**",
 ]
 
 [default]

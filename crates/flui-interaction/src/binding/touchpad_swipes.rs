@@ -117,6 +117,21 @@ impl TouchpadSwipes {
         closed
     }
 
+    /// Close every open swipe on `surface`, returning them oldest first.
+    pub(super) fn close_surface(&self, surface: InputSurface) -> SmallVec<[OpenSwipe; 1]> {
+        let mut open = self.open.borrow_mut();
+        let mut closed = SmallVec::new();
+        let mut index = 0;
+        while index < open.len() {
+            if open[index].surface == surface {
+                closed.push(open.remove(index));
+            } else {
+                index += 1;
+            }
+        }
+        closed
+    }
+
     /// Close every open swipe, returning them oldest first.
     pub(super) fn drain(&self) -> SmallVec<[OpenSwipe; 1]> {
         std::mem::take(&mut *self.open.borrow_mut())

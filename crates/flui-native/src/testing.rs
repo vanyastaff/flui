@@ -10,7 +10,8 @@
 //! With the `testing` feature too, the submodules: the application handlers a
 //! test runs a platform with, what a test of a host's windows needs from the
 //! host itself, such as turns of its event loop for a window fixture's `settle`,
-//! and the scenarios every host runs over its own clipboard.
+//! the scenarios every host runs over its own clipboard, and the properties of
+//! the parsers of bytes another process sends, which the fuzz targets hold.
 
 #[cfg(feature = "scripted")]
 pub use crate::accessibility::headless::FakeAccessibility;
@@ -49,6 +50,8 @@ pub mod app;
 pub mod appkit;
 #[cfg(any(test, feature = "testing"))]
 pub mod clipboard;
+#[cfg(feature = "testing")]
+pub mod foreign_bytes;
 /// The `docs/gaps.md` entry a scenario fails as, and the known-failure assertion.
 #[cfg(any(test, feature = "testing"))]
 pub mod gap;
