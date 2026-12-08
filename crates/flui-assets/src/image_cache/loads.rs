@@ -355,6 +355,14 @@ enum Encoded {
 }
 
 impl Encoded {
+    /// Bytes read from a source, their allocation shrunk to their length: the
+    /// budget charges an entry's kept bytes by length, and a source may hand
+    /// over a buffer with spare capacity.
+    fn read(mut bytes: Vec<u8>) -> Self {
+        bytes.shrink_to_fit();
+        Self::Read(Arc::new(bytes))
+    }
+
     fn as_bytes(&self) -> &[u8] {
         match self {
             Self::Read(bytes) => bytes,
@@ -1458,13 +1466,13 @@ fn fetch(source: &ImageSource) -> Fetch {
                 bundle
                     .load(&key, MAX_ENCODED_IMAGE_BYTES)
                     .await
-                    .map(|bytes| Encoded::Read(Arc::new(bytes)))
+                    .map(Encoded::read)
                     .map_err(ImageLoadErrorKind::from_asset)
             })
         }
         (SourceKey::Network { url, .. }, Reader::Http(http)) => {
             let read = fetch_over_http(Arc::clone(url), http.clone());
-            Box::pin(async move { read.await.map(|bytes| Encoded::Read(Arc::new(bytes))) })
+            Box::pin(async move { read.await.map(Encoded::read) })
         }
         (SourceKey::Memory(image), Reader::Local) => {
             Box::pin(std::future::ready(Ok(Encoded::Held(image.shared()))))
@@ -1473,7 +1481,7 @@ fn fetch(source: &ImageSource) -> Fetch {
             let read = read_bounded(path.to_path_buf(), MAX_ENCODED_IMAGE_BYTES);
             Box::pin(async move {
                 read.await
-                    .map(|bytes| Encoded::Read(Arc::new(bytes)))
+                    .map(Encoded::read)
                     .map_err(ImageLoadErrorKind::from_file)
             })
         }
@@ -1734,6 +1742,19 @@ impl Drop for Subscription {
     fn drop(&mut self) {
         self.images
             .unsubscribe(&self.source, &self.ticket, self.waiter);
+    }
+}
+
+/// The subscription and this subscriber's request are user code to drop: a
+/// waker woken as the waiter leaves, a captured value of the size function.
+/// Each drops contained, so a panic in one leaves the other dropped, and the
+/// first is raised once both are (ADR-0281).
+impl Drop for ImageLoad {
+    fn drop(&mut self) {
+        let mut first = FirstPanic::new();
+        first.retire(std::mem::replace(&mut self.state, LoadState::Unadmitted));
+        first.retire(std::mem::take(&mut self.request));
+        first.resume();
     }
 }
 
