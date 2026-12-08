@@ -341,7 +341,7 @@ separating from recording.
   and `font_collection_contract`
   (`the_runtime_launches_one_host_feed_for_every_ui_runtime`, `two_runtimes_hold_different_collections`);
   the restart rows ADR-0393 lists for §4.
-- §3: the compiler: `PipelineOwner::new`'s `compile_fail` doctests, and the trybuild fixtures
+- §3: the compiler: the trybuild fixtures `context_free_pipeline`, `default_pipeline`,
   `text_loan_across_query` and `text_loan_across_erased_layout` (`crates/flui-rendering/tests/compile_fail/`);
   clippy `disallowed-types` in `crates/flui-painting/clippy.toml`;
   `two_ui_runtimes_shape_in_parallel`; flui-runtime's `two_ui_runtimes_hold_contexts_over_the_one_collection_they_were_given`,

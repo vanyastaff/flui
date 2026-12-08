@@ -1740,7 +1740,7 @@ walk's `catch_unwind` turns it into `Poisoned`. Locked by
 `a_layout_that_panics_while_holding_the_text_context_releases_it`,
 `intrinsic_and_dry_queries_measure_through_the_pipelines_context`
 (`tests/text_context.rs`), `a_frame_that_unwinds_leaves_the_pipeline_its_owner`
-(`tests/frame_unwind.rs`, which checks the owner left in the cell keeps the context), and the `compile_fail` doctests on `PipelineOwner::new`.
+(`tests/frame_unwind.rs`, which checks the owner left in the cell keeps the context), and `tests/compile_fail/context_free_pipeline.rs` and `default_pipeline.rs` on `PipelineOwner::new`.
 
 ### A font collection change re-lays out what measured text, found by its loans, not by an opt-in mixin
 
