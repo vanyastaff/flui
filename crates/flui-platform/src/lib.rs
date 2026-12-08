@@ -52,17 +52,19 @@
 //! # Implementing a capability without a backend
 //!
 //! ```
-//! use parking_lot::Mutex;
+//! use flui_foundation::sync::CrossThreadMutex;
 //! use std::sync::Arc;
 //!
 //! use flui_platform::{haptics::PlatformHaptics, PlatformTextInput};
 //! use flui_platform::HapticFeedback;
 //! use flui_foundation::geometry::{Bounds, Point, Size};
 //!
+//! // Both contracts are `Send + Sync`, so what they record is state two
+//! // threads share (ADR-0418).
 //! #[derive(Default)]
 //! struct Recorder {
-//!     ime_allowed: Mutex<Vec<bool>>,
-//!     feedback: Mutex<Vec<HapticFeedback>>,
+//!     ime_allowed: CrossThreadMutex<Vec<bool>>,
+//!     feedback: CrossThreadMutex<Vec<HapticFeedback>>,
 //! }
 //!
 //! impl PlatformTextInput for Recorder {
@@ -106,6 +108,9 @@
 // A `_` arm must not absorb a variant added later; see the
 // `wildcard_enum_match_arm` entry in the workspace `Cargo.toml`.
 #![warn(clippy::wildcard_enum_match_arm)]
+// Ids and fingerprints the process mints hash with `rustc_hash`; a table keyed
+// by values an application supplies says so at its site.
+#![warn(clippy::disallowed_types)]
 
 // The contract is grouped by area (ADR-0151 §2): `window`, `input`, `text`,
 // `display`, `preferences`, `transfer`, `haptics` and `capability`, beside
