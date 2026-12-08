@@ -61,6 +61,9 @@ pub use capture::{MissingName, StepCapture};
 pub use clock::{Advanced, VirtualClock};
 pub use error::{Diagnosis, TestError};
 pub use find::Find;
+/// The storage a [`WindowSpec`] mounts its application over (ADR-0264 §4: the double lives with
+/// its contract, and this kit re-exports it because its API hands it out).
+pub use flui_platform::testing::MemoryStorage;
 /// The connection a scenario for every target is written over (`fn name<C: Connection>`).
 pub use flui_protocol::client::Connection;
 pub use gesture::Gesture;

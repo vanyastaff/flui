@@ -284,8 +284,6 @@ mod inspect;
 mod lifecycle_panic_containment;
 #[path = "log_capture.rs"]
 mod log_capture;
-#[path = "memory_storage.rs"]
-mod memory_storage;
 #[path = "motion_gate.rs"]
 mod motion_gate;
 #[path = "mount_bootstrap.rs"]

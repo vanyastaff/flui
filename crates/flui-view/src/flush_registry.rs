@@ -854,9 +854,9 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use flui_foundation::sync::CrossThreadMutex;
+    use flui_platform::testing::MemoryStorage;
     use flui_platform::{Storage, StorageError, StorageName, StoredVersion, WriteMode};
     use flui_scheduler::AppLifecycleState;
-    use flui_testing::storage::MemoryStorage;
 
     use super::{FlushHost, FlushState, FlushWrite};
     use crate::__runtime::LifecycleSource;

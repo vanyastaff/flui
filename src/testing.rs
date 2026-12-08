@@ -27,6 +27,7 @@
 //! The [`Tester`] and [`find`] at this module's root are the tester ADR-0400
 //! replaces, deprecated until their users move.
 
+pub use flui_platform::testing::{CommitBarrier, CopyHold, MemoryStorage, ReadHold, WriteHold};
 pub use flui_testing::drop_ledger::{DropLedger, DropSentinel};
 pub use flui_testing::find;
 pub use flui_testing::fixture;
@@ -35,7 +36,6 @@ pub use flui_testing::host::HostClock;
 pub use flui_testing::perf::Cost;
 pub use flui_testing::scenario;
 pub use flui_testing::scenarios;
-pub use flui_testing::storage::{CommitBarrier, CopyHold, MemoryStorage, ReadHold, WriteHold};
 #[expect(
     deprecated,
     reason = "ADR-0400: the old tester stays until its users move"

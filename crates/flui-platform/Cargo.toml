@@ -36,10 +36,14 @@ raw-window-handle = { workspace = true, features = ["alloc"] }
 thiserror = { workspace = true }
 # `Locale` and the other platform values serialize under the `serde` feature.
 serde = { workspace = true, optional = true }
+# `MemoryStorage`'s write slots, keyed by ids it mints, under `testing`.
+rustc-hash = { workspace = true, optional = true }
 
 [dev-dependencies]
 # Pins that the commit gate is owner-thread only.
 static_assertions = { workspace = true }
+# `MemoryStorage` in the crate's own tests, where `testing` may be off.
+rustc-hash = { workspace = true }
 serde_json = { workspace = true }
 # `CountingWaker`, the waker whose wakes a transfer or capability test counts.
 flui-foundation = { workspace = true, features = ["testing"] }
@@ -64,9 +68,9 @@ required-features = ["testing"]
 [features]
 default = []
 serde = ["dep:serde"]
-# The doubles of the contracts this crate owns, in `testing` (ADR-0243),
+# The doubles of the contracts this crate owns, in `testing` (ADR-0243, ADR-0264 §1),
 # built on the scenario primitive.
-testing = ["scripted"]
+testing = ["scripted", "dep:rustc-hash"]
 # The scenario primitive (`capability::scripted`) a capability's simulated
 # provider is built from, here because a capability crate cannot depend on
 # `flui-testing` (ADR-0154 §10).
