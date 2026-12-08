@@ -73,10 +73,10 @@ setup = 'build-hot-reload-fixture'
 # so CI checks them on Linux only), the generated projects and facade
 # consumers in `nested-cargo` (a native `cargo` with its own feature graph:
 # host-specific). Everything else selects the groups, never the filters.
-# CI's `test` job runs `-E 'not (group(nested-cargo) | group(trybuild))'`,
-# its `test-nested` job `-E 'group(nested-cargo)'` and its `test-trybuild`
-# job `-E 'group(trybuild)'`: complements by construction, so no test runs
-# twice or not at all. `test-trybuild` runs the trybuild group in three
+# CI's `test` job runs `-E 'not (group(nested-cargo) | group(trybuild) | binary(perf))'`,
+# its `test-nested` job `-E 'group(nested-cargo)'`, its `test-trybuild` job
+# `-E 'group(trybuild)'` and `perf.yml` (on request) `-E 'binary(perf)'`: complements by
+# construction, so no test runs twice or not at all. `test-trybuild` runs the trybuild group in three
 # shards, whose binaries the job's matrix in .github/workflows/ci.yml lists;
 # together they must equal the group's filter, so a suite added here goes
 # into one shard there. `test-nested` builds only the packages its filter

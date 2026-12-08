@@ -3,12 +3,13 @@
 //! `flui_testing::perf::Baselines` as `FLUI_PERF_BASELINE` says.
 //!
 //! Unset, a scenario holds only its own budget assertions, which hold on
-//! every host and with any feature set. CI's `test` job runs `check` on the
-//! work and heap counters, on Linux and with the features and opt-level of
-//! `flui_testing::perf::BLESS_COMMAND`, which is where they were blessed: the
-//! heap counters move with the allocator's platform and with the features
-//! that change what a frame builds. CI's `perf-gates` job checks and blesses
-//! the `instructions` lines, in release under callgrind.
+//! every host and with any feature set. `perf.yml`'s `perf-counts` job, run on
+//! request, runs `check` on the work and heap counters, on Linux and with the
+//! features and opt-level of `flui_testing::perf::BLESS_COMMAND`, which is
+//! where they were blessed: the heap counters move with the allocator's
+//! platform and with the features that change what a frame builds. Its
+//! `perf-gates` job checks and blesses the `instructions` lines, in release
+//! under callgrind.
 
 use flui_testing::perf::Baselines;
 

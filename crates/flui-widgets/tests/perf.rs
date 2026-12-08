@@ -21,7 +21,7 @@
 //! checks that over the list scrolls, the frames that build and drop the most;
 //! the other scenarios rely on the same code paths but are not repeated.
 //!
-//! CI's `perf-gates` job runs the target again in release with
+//! `perf.yml`'s `perf-gates` job, run on request, runs the target again in release with
 //! `FLUI_PERF_INSTRUCTIONS=callgrind`, and each window's instructions are held
 //! to the `instructions` line of its file (ADR-0396 §3). A `perf_scaling_`
 //! scenario runs the same change on a small and a large tree and holds both
@@ -560,7 +560,7 @@ fn label_change_cost(buttons: usize, warm: bool) -> (FrameReport, Cost) {
 
 /// A label change does and costs the same over 500 rows as over 5 000: equal
 /// work counters, equal heap counts, and equal instructions within a
-/// tolerance when `perf-gates` counts them (`Baselines::hold_scaling`). A
+/// tolerance when `perf.yml`'s `perf-gates` counts them (`Baselines::hold_scaling`). A
 /// frame that clears a table the mount grew, or walks the tree to collect
 /// something only a few nodes report, fails the last while every counter of
 /// its work stays put.

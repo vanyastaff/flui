@@ -1012,9 +1012,9 @@ name = "wasm_consumer"
 path = "tests/wasm_consumer.rs"
 
 # The acceptance application's counted perf scenarios (ADR-0396 §5), held to
-# `perf/baseline/` when `FLUI_PERF_BASELINE` asks: the counts by CI's `test` job,
-# `instructions` by `perf-gates`. A target of its own: it installs the kit's
-# counting global allocator.
+# `perf/baseline/` when `FLUI_PERF_BASELINE` asks: the counts by `perf.yml`'s
+# `perf-counts` job, `instructions` by its `perf-gates` job, both run on request.
+# A target of its own: it installs the kit's counting global allocator.
 [[test]]
 name = "perf"
 path = "tests/perf.rs"
