@@ -193,7 +193,7 @@ impl ImageSource {
 
     /// The image file at `path`, read on the IO lane through
     /// [`read_bounded`] within
-    /// [`MAX_ENCODED_IMAGE_BYTES`](flui_painting::paint::MAX_ENCODED_IMAGE_BYTES).
+    /// [`MAX_ENCODED_IMAGE_BYTES`].
     ///
     /// The path is kept as given: a relative one is resolved against the
     /// working directory when the file is read.

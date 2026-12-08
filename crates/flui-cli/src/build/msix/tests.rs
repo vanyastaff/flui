@@ -12,7 +12,9 @@ use super::tools::{Packager, ToolSearch};
 use super::{DeclaredPackage, Error, Identity, LAYOUT_MARKER, Logo, LogoSource, Plan, stage};
 use crate::build::app_version::AppVersionError;
 use crate::build::assets::PackagedAsset;
-use crate::build::error::{BuildError, BuildResult};
+use crate::build::error::BuildError;
+#[cfg(unix)]
+use crate::build::error::BuildResult;
 use crate::build::platform::Profile;
 use crate::config::{FluiConfig, Project};
 use crate::declarations::Declarations;

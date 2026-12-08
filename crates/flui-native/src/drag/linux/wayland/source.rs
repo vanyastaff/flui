@@ -9,7 +9,7 @@
 //! the seat's device starts the drag; the compositor then moves it, shows no
 //! icon and ends it on Escape.
 //!
-//! The source's events reach [`Sources`] through its dispatch, which records
+//! The source's events reach its `Dispatch<WlDataSource, SourceData>`, which records
 //! them, and [`SeatDrag::deliver`](super::WaylandDrag::deliver) handles them on the loop's turn,
 //! with no cell borrowed:
 //!

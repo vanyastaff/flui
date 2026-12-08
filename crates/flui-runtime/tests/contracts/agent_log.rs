@@ -81,9 +81,9 @@ impl DevAgentHook for Windows {
 }
 
 /// The answer the next frame's drain gives.
-#[expect(
+#[allow(
     clippy::result_large_err,
-    reason = "the error object is the answer under test"
+    reason = "the error object is the answer under test; the lint fires only where pointers are 64 bits wide"
 )]
 fn answer<T>(host: &mut HeadlessHost, mut answer: AgentAnswer<T>) -> Result<T, ErrorObject> {
     for _ in 0..10 {
