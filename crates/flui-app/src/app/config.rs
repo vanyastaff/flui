@@ -919,7 +919,8 @@ mod tests {
     /// configured factory, and only its own input.
     #[test]
     fn a_configured_input_tap_records_each_runtime_it_is_installed_on() {
-        let seen: Arc<CrossThreadMutex<Vec<(usize, String)>>> = Arc::new(CrossThreadMutex::new(Vec::new()));
+        let seen: Arc<CrossThreadMutex<Vec<(usize, String)>>> =
+            Arc::new(CrossThreadMutex::new(Vec::new()));
         let made = Arc::new(CrossThreadMutex::new(0_usize));
         let config = AppConfig::new().input_tap(InputTapFactory::new({
             let seen = Arc::clone(&seen);

@@ -229,16 +229,16 @@ fn a_drain_reached_from_a_reply_waker_returns_without_polling() {
     let ran_in_nested_drain = Arc::new(AtomicBool::new(false));
     let seen = Arc::clone(&ran_in_nested_drain);
     let nested_ran_seen = Arc::clone(&nested_ran);
-    let waker = std::task::Waker::from(Arc::new(RunOnWake(flui_foundation::sync::CrossThreadMutex::new(Some(
-        Box::new(move || {
+    let waker = std::task::Waker::from(Arc::new(RunOnWake(
+        flui_foundation::sync::CrossThreadMutex::new(Some(Box::new(move || {
             let completion = NESTED
                 .with(std::cell::RefCell::take)
                 .expect("BUG: the test stashed the nested completion");
             secondary_windows().push_completion(completion);
             drain_pending_secondary_window_completions(RecoveryState::Healthy);
             seen.store(nested_ran_seen.load(Ordering::SeqCst), Ordering::SeqCst);
-        }),
-    )))));
+        }))),
+    )));
     let (outer_reply, mut outer_request) = crate::app::WindowRequest::new();
     assert!(
         Pin::new(&mut outer_request)

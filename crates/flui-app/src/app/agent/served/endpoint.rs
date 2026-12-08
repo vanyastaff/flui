@@ -12,6 +12,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
+use flui_foundation::sync::CrossThreadMutex;
 use flui_protocol::events::ReloadEvent;
 use flui_protocol::session::AppDescription;
 use flui_runtime::agent::{Refused, Service, ServiceConfig};
@@ -20,7 +21,6 @@ use interprocess::local_socket::traits::Listener as _;
 use interprocess::local_socket::{
     Listener, ListenerNonblockingMode, ListenerOptions, Name, Stream,
 };
-use flui_foundation::sync::CrossThreadMutex;
 use web_time::Instant;
 
 use super::super::Disconnect;

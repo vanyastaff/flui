@@ -11,9 +11,9 @@ use flui_engine::{
 };
 use flui_foundation::geometry::DeviceSize;
 use flui_foundation::memory::MemoryPressureLevel;
+use flui_foundation::sync::CrossThreadMutex;
 use flui_layer::{DamageRegion, Scene, TextureUpdates};
 use flui_platform::{DisplayColor, WindowId};
-use flui_foundation::sync::CrossThreadMutex;
 
 /// The renderer that stands in for the GPU in one window of a headless run,
 /// as the test sees it: what the window presented, and the faults the test

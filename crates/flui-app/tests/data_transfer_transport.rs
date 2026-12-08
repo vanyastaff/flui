@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::task::{Context, Poll, Waker};
 
 use flui_foundation::DataTransferId;
+use flui_foundation::sync::CrossThreadMutex;
 use flui_platform::{
     transfer::data::DataTransferOffer, transfer::data::DragTransport, transfer::data::DropFeedback,
     transfer::data::RepresentationDescriptor, transfer::data::RepresentationIndex,
@@ -17,7 +18,6 @@ use flui_platform::{
     transfer::data::TransferPayload, transfer::data::TransferRequest,
 };
 use flui_scheduler::{OwnerFrame, UpdateScheduler};
-use flui_foundation::sync::CrossThreadMutex;
 
 // ============================================================================
 // Helpers

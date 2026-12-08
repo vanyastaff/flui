@@ -271,13 +271,13 @@ fn a_change_racing_the_sample_still_reaches_the_window() {
 fn snapshot_is_committed_before_observers_run() {
     let rig = boot();
     let win = open_window(&rig, None);
-    let seen = Arc::new(flui_foundation::sync::CrossThreadMutex::new(Vec::new()));
-    let log = Arc::clone(&seen);
+    let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let log = std::rc::Rc::clone(&seen);
     crate::app::runner::window_routes::WindowRoutes::of(&win.native).route_frame_requested(
         move |_| {
             let accepted =
                 APP_RUNTIME.with(|slot| slot.borrow().installed_host.displays().snapshot());
-            log.lock()
+            log.borrow_mut()
                 .push(accepted.map(|snapshot| snapshot.revision().get()));
             flui_platform::FrameOutcome::Produced
         },
@@ -290,7 +290,7 @@ fn snapshot_is_committed_before_observers_run() {
     refresh_displays_with(flui_native::OwnerPlatform::display_snapshot).expect("sample");
 
     assert_eq!(
-        *seen.lock(),
+        *seen.borrow(),
         [Some(before + 1)],
         "the window observer ran before the host committed the snapshot"
     );

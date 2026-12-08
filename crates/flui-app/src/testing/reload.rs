@@ -4,10 +4,10 @@
 
 use std::sync::Arc;
 
+use flui_foundation::sync::CrossThreadMutex;
 use flui_view::dev_reload::{
     CodeVersion, DevReloadHook, ReloadEvent, ReloadOutcome, ReloadWake, RestartFailure, Unapplied,
 };
-use flui_foundation::sync::CrossThreadMutex;
 
 /// A [`DevReloadHook`] a test drives: installed with
 /// [`AppConfig::dev_reload`](crate::AppConfig::dev_reload) on a

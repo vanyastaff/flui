@@ -33,9 +33,9 @@
 use std::fmt;
 use std::sync::Arc;
 
+use flui_foundation::sync::CrossThreadMutex;
 use flui_runtime::dev_agent::{AgentWindowSource, DevAgentHost};
 use flui_view::dev_agent::DevAgentHook;
-use flui_foundation::sync::CrossThreadMutex;
 
 /// One hook installed on a configuration, until a loop takes it.
 #[derive(Default)]
@@ -63,7 +63,9 @@ impl DevAgent {
             hooks: Vec::new(),
             windows: AgentWindowSource::dev_agent(),
         });
-        agents.hooks.push(Arc::new(Pending(CrossThreadMutex::new(Some(hook)))));
+        agents
+            .hooks
+            .push(Arc::new(Pending(CrossThreadMutex::new(Some(hook)))));
         agents
     }
 

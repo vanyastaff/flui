@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::{Poll, Waker};
 
+use flui_foundation::sync::CrossThreadMutex;
 use flui_native::PlatformError;
 use flui_native::page_export::{
     PageConnection, PageExport, PageExportHandler, PageLine, PageTimer,
@@ -15,7 +16,6 @@ use flui_protocol::framing::MAX_LINE;
 use flui_protocol::session::AppDescription;
 use flui_runtime::agent::{Service, ServiceConfig};
 use flui_view::dev_agent::AgentWindow;
-use flui_foundation::sync::CrossThreadMutex;
 use web_time::Instant;
 
 use super::super::super::Disconnect;

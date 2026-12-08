@@ -23,12 +23,12 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::Receiver;
 
+use flui_foundation::sync::CrossThreadMutex;
 use flui_native::OwnerPlatform;
 use flui_painting::{FallbackOrder, FontCollection, HostFaceCache, HostFontFeed};
 #[cfg(target_os = "android")]
 use flui_platform::WindowExecutionState;
 use flui_platform::{PlatformWindow, RedrawRequester};
-use flui_foundation::sync::CrossThreadMutex;
 
 #[cfg(not(target_arch = "wasm32"))]
 use super::lifecycle::{

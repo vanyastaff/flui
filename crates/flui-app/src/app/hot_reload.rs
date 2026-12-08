@@ -36,6 +36,7 @@ use std::{fmt, sync::Arc};
 
 #[cfg(all(not(target_os = "android"), not(target_arch = "wasm32")))]
 use flui_foundation::UiRuntimeId;
+use flui_foundation::sync::CrossThreadMutex;
 use flui_view::dev_reload::DevReloadHook;
 #[cfg(all(not(target_os = "android"), not(target_arch = "wasm32")))]
 use flui_view::dev_reload::ReloadWake;
@@ -47,7 +48,6 @@ use flui_view::dev_reload::ReloadWake;
 use flui_view::dev_reload::Unapplied;
 #[cfg(all(not(target_os = "android"), not(target_arch = "wasm32")))]
 use flui_view::dev_reload::{CodeVersion, ReloadOutcome, RestartFailure};
-use flui_foundation::sync::CrossThreadMutex;
 
 #[cfg(not(target_arch = "wasm32"))]
 use crate::app::AppConfig;

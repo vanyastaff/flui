@@ -1,10 +1,10 @@
 //! Closed cross-thread application commands. UI factories never enter this state.
+use flui_foundation::sync::{CrossThreadMutex, CrossThreadMutexGuard};
 use flui_foundation::{ClaimHandle, ClaimOutcome, ClaimSlot, PresentationAddress, claim_slot};
 use flui_native::PlatformProxy;
 use flui_runtime::owner_turn::{
     QuitAnswered, QuitConsultation, QuitFinished, QuitRequest, QuitVerdict,
 };
-use flui_foundation::sync::{CrossThreadMutex, CrossThreadMutexGuard};
 use std::{
     future::Future,
     pin::Pin,
@@ -372,10 +372,7 @@ impl Ingress {
 
     /// Ask the owner to show the main window for a reopen, unless one is
     /// shown and stays; whether the owner was asked.
-    fn show_for_reopen(
-        mut state: CrossThreadMutexGuard<'_, State>,
-        proxy: &PlatformProxy,
-    ) -> bool {
+    fn show_for_reopen(mut state: CrossThreadMutexGuard<'_, State>, proxy: &PlatformProxy) -> bool {
         if let Err(error) = proxy.wake() {
             drop(state);
             tracing::error!(%error, "native reopen could not notify application owner");
