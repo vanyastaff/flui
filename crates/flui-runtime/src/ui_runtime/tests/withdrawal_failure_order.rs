@@ -16,7 +16,7 @@ use flui_platform::transfer::data::{
     TransferError, TransferFormat, TransferLimits, TransferRequest,
 };
 
-use super::discarded_values::{payload_text, with_subscriber};
+use super::tracing_probes::with_subscriber;
 use super::*;
 
 /// An OS drag source whose next feedback panics once armed.
@@ -193,12 +193,21 @@ fn frame_failing_twice(later: LaterFailure) -> String {
         }))
     });
     let failure = outcome.expect_err("the frame fails");
-    // The next frame, with the OS healthy again, is not poisoned by either failure.
-    catch_unwind(AssertUnwindSafe(|| {
+    // The next frame, with the OS healthy again, is not poisoned by either failure. A scene
+    // lost in the sink is owed again; one the sink answered before the subscriber failed is not.
+    ui_runtime.wait_out_failure_retry_for_test();
+    let next = catch_unwind(AssertUnwindSafe(|| {
         ui_runtime.enter(|ui_runtime| ui_runtime.render_frame(&mut backend))
     }))
     .expect("the next frame runs without a failure");
-    payload_text(&*failure)
+    assert_eq!(
+        next,
+        matches!(later, LaterFailure::SubmitSpanOpens),
+        "the lost scene is presented by the next frame, an answered one is not owed again"
+    );
+    flui_foundation::panic::payload_text(&*failure)
+        .expect("a text payload")
+        .to_owned()
 }
 
 pub(crate) fn a_failed_withdrawal_outranks_a_scene_lost_in_the_sink() {

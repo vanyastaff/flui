@@ -588,6 +588,7 @@ mod font_registration;
 // destructor that panics cannot replace the failure being reported.
 // ========================================================================
 mod discarded_values;
+mod tracing_probes;
 
 #[test]
 fn discarded_value_containment_matrix() {
@@ -623,6 +624,7 @@ fn close_settlement_matrix() {
         &[
             ("close_settlement::a_recorded_close_is_due_once_after_its_signal", close_settlement::a_recorded_close_is_due_once_after_its_signal as fn()),
             ("close_settlement::a_panicking_close_waker_is_reported_and_loses_neither_close_nor_waiter", close_settlement::a_panicking_close_waker_is_reported_and_loses_neither_close_nor_waiter as fn()),
+            ("close_settlement::a_declined_close_is_reported_with_its_presentation_and_reason", close_settlement::a_declined_close_is_reported_with_its_presentation_and_reason as fn()),
         ],
     );
 }

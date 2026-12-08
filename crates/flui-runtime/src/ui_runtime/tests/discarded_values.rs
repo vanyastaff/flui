@@ -8,6 +8,7 @@ use std::rc::Rc;
 
 use flui_view::Reactive;
 
+use super::tracing_probes::with_subscriber;
 use super::*;
 use crate::frame_failure::{FrameFailureHandler, SegmentPhase};
 
@@ -25,14 +26,6 @@ fn graph_of(ui_runtime: &UiRuntime, id: flui_foundation::PresentationId) -> Reac
     ui_runtime
         .presentation_widgets_for_test(id)
         .with_build_owner(|owner| owner.signal_graph().clone())
-}
-
-pub(super) fn payload_text(payload: &(dyn std::any::Any + Send)) -> String {
-    payload
-        .downcast_ref::<&str>()
-        .map(|text| (*text).to_owned())
-        .or_else(|| payload.downcast_ref::<String>().cloned())
-        .expect("a text payload")
 }
 
 /// A wake that panics with `wake probe` while `failing` is set.
@@ -62,57 +55,6 @@ impl tracing::Subscriber for PanicsOnTarget {
     fn exit(&self, _: &tracing::span::Id) {}
 }
 
-/// Counts the error events whose message contains `needle`.
-struct CountsMessages {
-    needle: &'static str,
-    seen: Arc<AtomicUsize>,
-}
-
-struct MessageText(String);
-
-impl tracing::field::Visit for MessageText {
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        if field.name() == "message" {
-            self.0 = format!("{value:?}");
-        }
-    }
-}
-
-impl tracing::Subscriber for CountsMessages {
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        tracing::span::Id::from_u64(1)
-    }
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-    fn event(&self, event: &tracing::Event<'_>) {
-        let mut text = MessageText(String::new());
-        event.record(&mut text);
-        if text.0.contains(self.needle) {
-            self.seen.fetch_add(1, Ordering::SeqCst);
-        }
-    }
-    fn enter(&self, _: &tracing::span::Id) {}
-    fn exit(&self, _: &tracing::span::Id) {}
-}
-
-/// Runs `body` with `subscriber` as this thread's default, with callsite interest rebuilt so a
-/// callsite first hit by another thread without a subscriber does not hide the event.
-pub(super) fn with_subscriber<R>(
-    subscriber: impl tracing::Subscriber + Send + Sync + 'static,
-    body: impl FnOnce() -> R,
-) -> R {
-    let _second = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
-    let result = tracing::subscriber::with_default(subscriber, || {
-        tracing::callsite::rebuild_interest_cache();
-        body()
-    });
-    tracing::callsite::rebuild_interest_cache();
-    result
-}
-
 /// A full inbox refuses a command while the retried wake fails: the refused command's
 /// destructor panics, and the wake's failure is the one that resumes. The inbox keeps the
 /// accepted command and serves the next one.
@@ -136,7 +78,10 @@ pub(crate) fn a_refused_command_with_a_panicking_destructor_keeps_the_wake_failu
     }));
 
     let payload = refused.expect_err("the retried wake fails again");
-    assert_eq!(payload_text(&*payload), "wake probe");
+    assert_eq!(
+        flui_foundation::panic::payload_text(&*payload),
+        Some("wake probe")
+    );
     assert_eq!(
         drops.load(Ordering::SeqCst),
         1,
@@ -154,11 +99,11 @@ pub(crate) fn a_refused_command_with_a_panicking_destructor_keeps_the_wake_failu
     assert_eq!(signal.peek(&graph, |value| *value), Ok(5));
 }
 
-/// A stale write whose diagnostic fails, whose rearm wake fails, or whose callback fails
-/// carries a capture that panics when destroyed: the first failure resumes, the capture is
-/// destroyed once, and the FIFO tail behind the command runs at the next drain.
+/// A write whose capture panics when destroyed keeps its first failure, whether that is the
+/// stale write's diagnostic, the rearm wake after it, or the callback of a write to a live
+/// signal: the first failure resumes, the capture is destroyed once, and the FIFO tail behind
+/// the command runs at the next drain.
 pub(crate) fn a_signal_write_with_a_panicking_destructor_keeps_its_first_failure() {
-    // (case, expected payload)
     for case in ["diagnostics", "wake", "callback"] {
         let failing = Arc::new(AtomicBool::new(false));
         let mut ui_runtime = new_runtime(wake_failing_while(&failing)).expect("runtime");
@@ -206,7 +151,11 @@ pub(crate) fn a_signal_write_with_a_panicking_destructor_keeps_its_first_failure
             "wake" => "wake probe",
             _ => "callback probe",
         };
-        assert_eq!(payload_text(&*payload), expected, "{case}");
+        assert_eq!(
+            flui_foundation::panic::payload_text(&*payload),
+            Some(expected),
+            "{case}"
+        );
         assert_eq!(drops.load(Ordering::SeqCst), 1, "{case}: destroyed once");
         assert_eq!(
             tail.peek(&live, |value| *value),
@@ -259,26 +208,17 @@ fn deliver_one_failure_to(end: HandlerEnd) -> (usize, usize, bool) {
             assert!(!probe.replace(false), "frame failure probe");
         })),
     );
-    let logged = Arc::new(AtomicUsize::new(0));
     let mut backend = ScriptedSink::always_presents();
-    let presented = with_subscriber(
-        CountsMessages {
-            needle: "FrameFailureHandler delivery failed",
-            seen: Arc::clone(&logged),
-        },
-        || ui_runtime.render_frame(&mut backend),
-    );
+    let (presented, log) =
+        flui_testing::log_capture::capture(|| ui_runtime.render_frame(&mut backend));
+    let logged = log.count_containing("FrameFailureHandler delivery failed");
     assert!(!presented, "the failed frame is not presented");
     assert!(ui_runtime.wait_out_failure_retry_for_test());
     assert!(
         ui_runtime.render_frame(&mut backend),
         "the next frame presents"
     );
-    (
-        logged.load(Ordering::SeqCst),
-        drops.load(Ordering::SeqCst),
-        delivered.get() == 1,
-    )
+    (logged, drops.load(Ordering::SeqCst), delivered.get() == 1)
 }
 
 /// A frame-failure handler whose callback panics, or whose last owner's destructor panics, is

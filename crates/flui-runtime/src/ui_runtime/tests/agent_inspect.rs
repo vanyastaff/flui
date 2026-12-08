@@ -470,47 +470,6 @@ fn an_agent_job_that_panics_wakes_the_owner_for_its_queued_tail_and_stays_first(
     }
 }
 
-/// Records each event's message and fields as text.
-type EventLog = Arc<parking_lot::Mutex<Vec<(String, Vec<(&'static str, String)>)>>>;
-
-struct Events(EventLog);
-
-struct FieldText {
-    message: String,
-    fields: Vec<(&'static str, String)>,
-}
-
-impl tracing::field::Visit for FieldText {
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        if field.name() == "message" {
-            self.message = format!("{value:?}");
-        } else {
-            self.fields.push((field.name(), format!("{value:?}")));
-        }
-    }
-}
-
-impl tracing::Subscriber for Events {
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        tracing::span::Id::from_u64(1)
-    }
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-    fn event(&self, event: &tracing::Event<'_>) {
-        let mut text = FieldText {
-            message: String::new(),
-            fields: Vec::new(),
-        };
-        event.record(&mut text);
-        self.0.lock().push((text.message, text.fields));
-    }
-    fn enter(&self, _: &tracing::span::Id) {}
-    fn exit(&self, _: &tracing::span::Id) {}
-}
-
 /// An answer nobody waits for is traced by its code and element alone, never by its text: an
 /// agent that stopped waiting for a refused read leaves one event with the error's code.
 #[test]
@@ -520,28 +479,27 @@ fn an_answer_nobody_waits_for_is_traced_by_code_alone() {
     params.root = Some("r999999".to_owned());
     let asked = ask(&window, InspectTarget::Render, params).expect("the inbox has room");
     drop(asked);
-    let seen = Arc::new(parking_lot::Mutex::new(Vec::new()));
+    let (_report, log) = flui_testing::log_capture::capture(|| ui_runtime.drain_commands());
 
-    super::discarded_values::with_subscriber(Events(Arc::clone(&seen)), || {
-        let _report = ui_runtime.drain_commands();
-    });
-
-    let seen = seen.lock();
-    let traced: Vec<_> = seen
+    let traced: Vec<_> = log
+        .records()
         .iter()
-        .filter(|(message, _)| message.contains("reply nobody waits for"))
+        .filter(|record| record.message.contains("reply nobody waits for"))
         .collect();
-    assert_eq!(traced.len(), 1, "one event: {seen:?}");
-    let fields = &traced[0].1;
+    assert_eq!(traced.len(), 1, "one event: {log:?}");
+    let record = traced[0];
     assert!(
-        fields
-            .iter()
-            .any(|(name, value)| *name == "code" && value.contains("gone")),
-        "the error's code is traced: {fields:?}"
+        record
+            .field("code")
+            .is_some_and(|code| code.contains("gone")),
+        "the error's code is traced: {record:?}"
     );
     assert!(
-        fields.iter().all(|(_, value)| !value.contains("r999999")),
-        "the answer's text stays out of the log: {fields:?}"
+        record
+            .fields
+            .iter()
+            .all(|(_, value)| !value.contains("r999999")),
+        "the answer's text stays out of the log: {record:?}"
     );
 }
 

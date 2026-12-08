@@ -106,3 +106,35 @@ pub(crate) fn a_panicking_close_waker_is_reported_and_loses_neither_close_nor_wa
     assert_eq!(reports[0].0, id);
     assert_eq!(reports[0].1.as_deref(), Some("close waker failed"));
 }
+
+pub(crate) fn a_declined_close_is_reported_with_its_presentation_and_reason() {
+    let mut ui_runtime = UiRuntime::for_test();
+    let first = ui_runtime.presentation_id();
+    let second = ui_runtime.install_second_presentation_for_test();
+    assert_ne!(first, second);
+
+    let source = ui_runtime
+        .close_guard_of(second)
+        .expect("the second presentation is open");
+    let _hold = source.guard().require_decision();
+    source.record(CloseReason::User);
+    source
+        .guard()
+        .pending()
+        .expect("the close is recorded")
+        .stay_open()
+        .expect("the recording is current");
+    assert!(ui_runtime.owes_close_settle(), "the refusal signalled");
+
+    let settled = ui_runtime.settle_close_guards();
+    assert_eq!(
+        settled.declined,
+        [(second, CloseReason::User)],
+        "the refusal names the presentation that declined"
+    );
+    assert!(settled.due.is_empty(), "a declined close is not due");
+    assert!(
+        ui_runtime.settle_close_guards().declined.is_empty(),
+        "a refusal is reported once"
+    );
+}
