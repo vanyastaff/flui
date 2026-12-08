@@ -1125,24 +1125,21 @@ impl ExitWatchdog {
                 {
                     return;
                 }
-                let reached = *watched
-                    .lock();
+                let reached = *watched.lock();
                 crate::app::lifecycle::contain_lifecycle_diagnostic(|| {
                     tracing::error!(
                         after = ?reached,
                         "the exit did not end within its watchdog; ending the process"
                     );
                 });
-                #[expect(clippy::disallowed_methods, reason = "ADR-0287: the watchdog's final flush is contained before the process ends")]
                 if let Some(flush) = flush
-                    && let Err(payload) =
-                        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                            flush.flush_within(
-                                std::time::Instant::now() + std::time::Duration::from_secs(1),
-                            )
-                        }))
+                    && let Err(payload) = flui_foundation::panic::catch(|| {
+                        flush.flush_within(
+                            std::time::Instant::now() + std::time::Duration::from_secs(1),
+                        )
+                    })
                 {
-                    flui_foundation::panic::discard_payload(payload);
+                    drop(payload);
                 }
                 flui_native::end_process(EXIT_CODE_HUNG)
             });
@@ -1227,7 +1224,7 @@ pub(super) fn end_session_teardown(tear_down: bool) {
             }
         });
     });
-    if let Some(payload) = first_panic.into_payload() {
+    if let Some(payload) = first_panic.into_caught() {
         super::terminal::hold_terminal(payload, "session end");
     }
 }
@@ -1354,7 +1351,7 @@ pub(super) fn teardown_platform_ui_runtime_logged(log: &mut dyn FnMut(TeardownSt
     });
     log(TeardownStep::NativeResources);
     // Terminal (ADR-0258 §2): held for the exit's end, after the flush above.
-    if let Some(payload) = first_panic.into_payload() {
+    if let Some(payload) = first_panic.into_caught() {
         super::terminal::hold_terminal(payload, "loop exit");
     }
 }
