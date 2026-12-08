@@ -5984,8 +5984,15 @@ named `…Api<N>` above the floor (`VibratorApi26`, `VibratorApi33`): `jni` look
 a binding when the binding is first used, so one binding holding a newer member would fail as a
 whole on an older device, where each type fails alone, with an error, as the hand-written
 call of its member did. `haptics::android`, `clipboard::android`, `preferences::android`,
-`display::android`, `window::android`, `input::android`, `text::android` and `http::android` call
-the SDK through them; the other Android files still write descriptors by hand
+`display::android`, `window::android`, `input::android`, `text::android`, `http::android` and
+`owner/android/`'s `launch`, `java_host`, `java_view` and `result_bridge` call the SDK through
+them. What those files still write by hand (`jni_str!`, `jni_sig!`) goes to FLUI's own Java
+classes (`FluiView`, `FluiHost`, `FluiActivity`), which are not in `android.jar`; `drag::android`
+calls only `FluiView` and the class of a `String` array. `accessibility::android` still writes
+the SDK calls of its window-state event (`AccessibilityEvent`, `View.getParent`,
+`ViewParent.requestSendAccessibilityEvent`) by hand: it runs on jni 0.21, the version
+`accesskit_android` is built on, and the generated bindings are jni 0.22. `flui-system`'s Android
+providers still write SDK descriptors by hand
 ([gaps](../../docs/gaps.md#jni-calls-are-hand-written-signature-strings)).
 
 ### Android's Java side is `FluiActivity`, its queue and `FluiView`, in the APK
