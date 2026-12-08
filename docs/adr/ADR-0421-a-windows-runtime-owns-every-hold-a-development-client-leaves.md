@@ -959,9 +959,9 @@ keeps is in §7.
 
 ### §12. What this record replaces
 
-Each record below is superseded by this record for what is named. The change that builds this
-section adds `Superseded-by: ADR-0421` to each of them for that part, and the change that builds
-the section in parentheses moves every user listed with it.
+Each record below is superseded by this record for what is named, and carries
+`Superseded-by: ADR-0421` for that part. The change that builds the section in parentheses moves
+every user listed with it.
 
 **Records superseded.**
 
