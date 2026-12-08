@@ -185,13 +185,13 @@ Its frame driver is `HeadlessHost`, which pumps a
 - **An application's test goes through the agent.** `tester::Tester` (`src/tester.rs`,
   deprecated for `scenario::Tester` below)
   holds a `HeadlessHost`, its window's `AgentWindow` and one `InputLease`, and
-  nothing else: it finds with `semantics.locate`, checks with
+  nothing else: it finds with `element.locate`, checks with
   `element.actionability` and delivers input with `input.inject`, so it
   hit-tests and walks no tree itself and proves what the driver would. The
   one exception is `Tester::draw_commands`, which reads the scene the
   headless host received, because the agent's protocol carries no drawing;
   it locates through the agent and selects the picture layers whose render
-  object `inspect.render` lists under the element. A node an inspection cut
+  object `inspect.render_tree` lists under the element. A node an inspection cut
   is inspected a level deep and each child it did not list read from there,
   and the read starts again when a frame submits a scene between those
   reads, unless two in a row find the same render objects. It refuses a
@@ -274,7 +274,7 @@ Its frame driver is `HeadlessHost`, which pumps a
   read of one names how many it found otherwise
   (`a_typed_read_of_one_names_how_many_it_found`). `Frame::draw_commands`
   selects the scene's pictures by the painter ids of that render object's
-  subtree in the pipeline, not through `inspect.render`, so no inspection
+  subtree in the pipeline, not through `inspect.render_tree`, so no inspection
   cut bounds it
   (`draw_commands_read_the_elements_painting_and_leave_a_siblings_out`).
 - **A capture is the text of each seam of a frame.** `Frame::capture` (`src/frame/capture.rs`,
@@ -457,10 +457,10 @@ Its frame driver is `HeadlessHost`, which pumps a
   `flick`), its points a frame apart
   (`a_held_pointer_keeps_its_press_between_steps_and_reports_a_sweep_a_frame_apart`).
 - **An action by name and an audit are the protocol's.**
-  `Tester::semantics_action` and `set_value` are `semantics.act`, which the
+  `Tester::semantics_action` and `set_value` are `element.perform_action`, which the
   window answers from the actions the element's semantics published
   (`a_semantics_action_reaches_the_handler_an_element_published`), and
-  `Tester::audit` and `Settled::audit` are `audit.a11y` with the rules the
+  `Tester::audit` and `Settled::audit` are `audit.accessibility` with the rules the
   test names: the kit judges nothing itself, and a verdict other than a pass
   (a finding, or a rule that did not run) is `TestError::AuditFailed` with
   the report

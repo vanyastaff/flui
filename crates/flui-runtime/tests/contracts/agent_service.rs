@@ -14,12 +14,12 @@ use flui_interaction::testing::input::KeyEventBuilder;
 use flui_platform::PlatformInput;
 use flui_protocol::native_recording::Line as NativeLine;
 use flui_protocol::{
-    act::ActParams, build::BuildReportParams, build::BuildState, build::Diagnostic,
-    build::Diagnostics, build::MAX_DIAGNOSTICS, build::SourceLocation, events::ReloadEvent,
-    geometry::LogicalPoint, input::ActionSequence, input::InputParams, input::InputSource,
-    input::PointerAction, input::PointerButton, input::PointerDevice, locator::Locator,
-    locator::Target, reload::CodeVersion, reload::ProcessOutcome, reload::ViewsBehind,
-    session::AppDescription, tree::WindowId, wire::ActionName,
+    act::ActParams, events::ReloadEvent, geometry::LogicalPoint, input::ActionSequence,
+    input::InputParams, input::InputSource, input::PointerAction, input::PointerButton,
+    input::PointerDevice, locator::Locator, locator::Target, overlay::BuildState,
+    overlay::BuildStatusParams, overlay::Diagnostic, overlay::Diagnostics,
+    overlay::MAX_DIAGNOSTICS, overlay::SourceLocation, reload::CodeVersion, reload::ProcessOutcome,
+    reload::ViewsBehind, session::AppDescription, tree::WindowId, wire::ActionName,
 };
 use flui_runtime::agent::{Limits, Refused, Service, ServiceConfig, Session, Status};
 use flui_runtime::ui_runtime::{NativeForms, NativeLines};
@@ -39,7 +39,7 @@ fn hello(token: &str) -> Vec<u8> {
 
 fn press_go(id: u64) -> Vec<u8> {
     let params = ActParams::new(Target::Locator(Locator::named("Go")), ActionName::Invoke);
-    line(&json!({ "id": id, "method": "semantics.act", "params": params }))
+    line(&json!({ "id": id, "method": "element.perform_action", "params": params }))
 }
 
 /// Requests run in order, one at a time, each answered once the window's owner drains it: the
@@ -213,7 +213,7 @@ fn one_driver_at_a_time_and_an_observer_never_changes_the_app() {
     assert!(
         methods
             .as_array()
-            .is_some_and(|methods| methods.contains(&json!("semantics.act"))),
+            .is_some_and(|methods| methods.contains(&json!("element.perform_action"))),
         "the driver may act: {methods}"
     );
 
@@ -225,9 +225,9 @@ fn one_driver_at_a_time_and_an_observer_never_changes_the_app() {
     let methods = &welcome["hello"]["capabilities"]["methods"];
     assert!(
         methods.as_array().is_some_and(|methods| {
-            methods.contains(&json!("semantics.read"))
+            methods.contains(&json!("window.snapshot"))
                 && methods.contains(&json!("events.subscribe"))
-                && !methods.contains(&json!("semantics.act"))
+                && !methods.contains(&json!("element.perform_action"))
         }),
         "an observer is told it reads and subscribes: {methods}"
     );
@@ -280,12 +280,12 @@ fn an_observer_reports_a_build_and_is_still_refused_an_act() {
     assert!(
         methods
             .as_array()
-            .is_some_and(|methods| methods.contains(&json!("build.report"))),
+            .is_some_and(|methods| methods.contains(&json!("overlay.show_build_status"))),
         "an observer is told it may annotate: {methods}"
     );
 
     observer.receive(
-        &line(&json!({ "id": 1, "method": "windows.list", "params": {} })),
+        &line(&json!({ "id": 1, "method": "window.list", "params": {} })),
         now,
     );
     observer.poll(now, &waker);
@@ -297,9 +297,9 @@ fn an_observer_reports_a_build_and_is_still_refused_an_act() {
         "expected `;`".to_owned(),
         Some(SourceLocation::new("src/main.rs".to_owned(), 3, 7)),
     ));
-    let report = BuildReportParams::new(window, BuildState::Failed(errors));
+    let report = BuildStatusParams::new(window, BuildState::Failed(errors));
     observer.receive(
-        &line(&json!({ "id": 2, "method": "build.report", "params": report })),
+        &line(&json!({ "id": 2, "method": "overlay.show_build_status", "params": report })),
         now,
     );
     observer.poll(now, &waker);
@@ -316,9 +316,11 @@ fn an_observer_reports_a_build_and_is_still_refused_an_act() {
     // A report with more diagnostics than a window shows is refused as it is read.
     let over = vec![json!({ "message": "expected `;`", "location": null }); MAX_DIAGNOSTICS + 1];
     observer.receive(
-        &line(&json!({ "id": 10, "method": "build.report", "params": {
+        &line(
+            &json!({ "id": 10, "method": "overlay.show_build_status", "params": {
             "window": window, "state": { "failed": { "diagnostics": over, "omitted": 0 } }
-        } })),
+        } }),
+        ),
         now,
     );
     observer.poll(now, &waker);
@@ -361,16 +363,16 @@ fn a_report_past_its_deadline_may_be_sent_again() {
     let now = Instant::now();
     let (mut observer, _) = greeted_as(&service, now, &waker, Some("observer"));
     observer.receive(
-        &line(&json!({ "id": 1, "method": "windows.list", "params": {} })),
+        &line(&json!({ "id": 1, "method": "window.list", "params": {} })),
         now,
     );
     observer.poll(now, &waker);
     let listed = transmitted(&mut observer);
     let window = serde_json::from_value::<WindowId>(listed[0]["result"]["windows"][0].clone())
         .expect("the window's id");
-    let report = BuildReportParams::new(window, BuildState::Building);
+    let report = BuildStatusParams::new(window, BuildState::Building);
     observer.receive(
-        &line(&json!({ "id": 2, "method": "build.report", "params": report })),
+        &line(&json!({ "id": 2, "method": "overlay.show_build_status", "params": report })),
         now,
     );
     observer.poll(now, &waker);
@@ -512,7 +514,7 @@ fn input_a_connection_holds_is_let_go_when_it_goes() {
     let waker = CountingWaker::new().shared().waker();
     let now = Instant::now();
     let (mut session, welcome) = greeted_as(&service, now, &waker, None);
-    for method in ["input.inject", "input.release"] {
+    for method in ["input.inject", "input.release_actions"] {
         assert!(
             welcome["hello"]["capabilities"]["methods"]
                 .as_array()
@@ -522,7 +524,7 @@ fn input_a_connection_holds_is_let_go_when_it_goes() {
     }
 
     session.receive(
-        &line(&json!({ "id": 1, "method": "windows.list", "params": {} })),
+        &line(&json!({ "id": 1, "method": "window.list", "params": {} })),
         now,
     );
     session.poll(now, &waker);
@@ -623,7 +625,7 @@ fn record(
 ) -> Vec<Value> {
     let params = flui_protocol::record::RecordParams::input(window);
     session.receive(
-        &line(&json!({ "id": 1, "method": "record.start", "params": params })),
+        &line(&json!({ "id": 1, "method": "recording.start", "params": params })),
         now,
     );
     let started = exchange(session, host, now, waker);
@@ -662,7 +664,7 @@ fn keys(rows: &[&Value]) -> usize {
 }
 
 /// A recording's rows go to the connection that started it, as `record` events after the
-/// answer that carries its header, until `record.stop`: its `end` row goes out, then the answer
+/// answer that carries its header, until `recording.stop`: its `end` row goes out, then the answer
 /// says what it came to, and the runtime records nothing more for it.
 #[test]
 fn a_recording_streams_the_runtimes_rows_to_its_connection_until_it_stops() {
@@ -724,11 +726,11 @@ fn a_recording_streams_the_runtimes_rows_to_its_connection_until_it_stops() {
     );
 
     recorder.receive(
-        &line(&json!({ "id": 2, "method": "record.stop", "params": { "recording": 1 } })),
+        &line(&json!({ "id": 2, "method": "recording.stop", "params": { "recording": 1 } })),
         now,
     );
     lines.extend(exchange(&mut recorder, &mut host, now, &waker));
-    let (answer, lines) = lines.split_last().expect("record.stop answers");
+    let (answer, lines) = lines.split_last().expect("recording.stop answers");
     let rows = rows_of(lines);
     assert_eq!(
         rows.last(),
@@ -756,7 +758,7 @@ fn a_recording_streams_the_runtimes_rows_to_its_connection_until_it_stops() {
 }
 
 /// A recording ends with its `end` row when the window it was started on closes and when its
-/// runtime goes, and is held for `record.stop` to say what it came to; the connection that
+/// runtime goes, and is held for `recording.stop` to say what it came to; the connection that
 /// started it going removes its tap with no row.
 #[test]
 fn a_recording_ends_with_its_window_or_runtime_and_goes_with_its_connection() {
@@ -783,7 +785,7 @@ fn a_recording_ends_with_its_window_or_runtime_and_goes_with_its_connection() {
 
         let mut gone = greeted_as(&service, now, &waker, Some("observer")).0;
         gone.receive(
-            &line(&json!({ "id": 9, "method": "windows.list", "params": {} })),
+            &line(&json!({ "id": 9, "method": "window.list", "params": {} })),
             now,
         );
         gone.poll(now, &waker);
@@ -821,11 +823,11 @@ fn a_recording_ends_with_its_window_or_runtime_and_goes_with_its_connection() {
             }
         }
         recorder.receive(
-            &line(&json!({ "id": 2, "method": "record.stop", "params": { "recording": 1 } })),
+            &line(&json!({ "id": 2, "method": "recording.stop", "params": { "recording": 1 } })),
             now,
         );
         lines.extend(until_answered(&mut recorder, 2, now, &waker));
-        let (answer, lines) = lines.split_last().expect("record.stop answers");
+        let (answer, lines) = lines.split_last().expect("recording.stop answers");
         let rows = rows_of(lines);
         assert_eq!(keys(&rows), 1, "{ending:?}: {lines:?}");
         assert_eq!(
@@ -859,13 +861,13 @@ fn a_recording_counts_the_rows_its_reader_fell_behind_on() {
         host.dispatch(key(Code::KeyA));
     }
     recorder.receive(
-        &line(&json!({ "id": 2, "method": "record.stop", "params": { "recording": 1 } })),
+        &line(&json!({ "id": 2, "method": "recording.stop", "params": { "recording": 1 } })),
         now,
     );
     recorder.poll(now, &waker);
     let _ = host.pump(Duration::ZERO);
     lines.extend(until_answered(&mut recorder, 2, now, &waker));
-    let (answer, lines) = lines.split_last().expect("record.stop answers");
+    let (answer, lines) = lines.split_last().expect("recording.stop answers");
     let rows = rows_of(lines);
     let lost = answer["result"]["lost_rows"]
         .as_u64()
@@ -886,7 +888,7 @@ fn a_recording_counts_the_rows_its_reader_fell_behind_on() {
 }
 
 /// A connection holds as many recordings as its limit, ended ones it has not stopped included,
-/// and `record.stop` names only one of its own.
+/// and `recording.stop` names only one of its own.
 #[test]
 fn a_connection_holds_its_recordings_up_to_its_limit_and_stops_only_its_own() {
     let limits = Limits {
@@ -904,7 +906,7 @@ fn a_connection_holds_its_recordings_up_to_its_limit_and_stops_only_its_own() {
         assert_eq!(started[0]["result"]["recording"], number, "{started:?}");
     }
     recorder.receive(
-        &line(&json!({ "id": 3, "method": "record.start", "params": { "layers": ["input"] } })),
+        &line(&json!({ "id": 3, "method": "recording.start", "params": { "layers": ["input"] } })),
         now,
     );
     let refused = until_answered(&mut recorder, 3, now, &waker);
@@ -915,7 +917,7 @@ fn a_connection_holds_its_recordings_up_to_its_limit_and_stops_only_its_own() {
     );
 
     other.receive(
-        &line(&json!({ "id": 1, "method": "record.stop", "params": { "recording": 1 } })),
+        &line(&json!({ "id": 1, "method": "recording.stop", "params": { "recording": 1 } })),
         now,
     );
     let foreign = until_answered(&mut other, 1, now, &waker);
@@ -998,7 +1000,7 @@ fn record_native(
 ) -> Vec<Value> {
     let params = json!({ "layers": ["input", "native"], "keep_text": keep_text });
     session.receive(
-        &line(&json!({ "id": id, "method": "record.start", "params": params })),
+        &line(&json!({ "id": id, "method": "recording.start", "params": params })),
         now,
     );
     exchange(session, host, now, waker)
@@ -1021,7 +1023,7 @@ fn native_of(lines: &[Value]) -> Vec<(u64, &Value)> {
 /// A recording of the `native` layer is sent each stream's lines as `record_native` events in
 /// the form its privacy asks for. One that starts after a stream opened begins it with the
 /// stream's header and setup lines kept for it; a row the backend could not journal is a `gap`
-/// line of its stream before the next one, counted by `record.stop`; nobody's form is made once
+/// line of its stream before the next one, counted by `recording.stop`; nobody's form is made once
 /// no recording wants it.
 #[test]
 fn a_native_recording_begins_each_stream_with_its_setup_and_streams_its_lines() {
@@ -1156,7 +1158,7 @@ fn a_native_recording_begins_each_stream_with_its_setup_and_streams_its_lines() 
     );
 
     redacting.receive(
-        &line(&json!({ "id": 2, "method": "record.stop", "params": { "recording": 1 } })),
+        &line(&json!({ "id": 2, "method": "recording.stop", "params": { "recording": 1 } })),
         now,
     );
     let stopped = exchange(&mut redacting, &mut host, now, &waker);
@@ -1174,7 +1176,7 @@ fn a_native_recording_begins_each_stream_with_its_setup_and_streams_its_lines() 
         "{stopped:?}"
     );
     keeping.receive(
-        &line(&json!({ "id": 2, "method": "record.stop", "params": { "recording": 1 } })),
+        &line(&json!({ "id": 2, "method": "recording.stop", "params": { "recording": 1 } })),
         now,
     );
     let _ = exchange(&mut keeping, &mut host, now, &waker);
@@ -1222,13 +1224,13 @@ fn a_native_stream_that_floods_a_recording_loses_its_own_rows_not_the_input() {
         host.dispatch(key(Code::KeyA));
     }
     recorder.receive(
-        &line(&json!({ "id": 2, "method": "record.stop", "params": { "recording": 1 } })),
+        &line(&json!({ "id": 2, "method": "recording.stop", "params": { "recording": 1 } })),
         now,
     );
     recorder.poll(now, &waker);
     let _ = host.pump(Duration::ZERO);
     lines.extend(until_answered(&mut recorder, 2, now, &waker));
-    let (answer, lines) = lines.split_last().expect("record.stop answers");
+    let (answer, lines) = lines.split_last().expect("recording.stop answers");
     assert_eq!(keys(&rows_of(lines)), KEYS, "every key is kept: {answer}");
     assert_eq!(answer["result"]["lost_rows"], 0, "{answer}");
     let native = native_of(lines);
@@ -1306,7 +1308,7 @@ fn a_native_recording_is_refused_without_the_input_or_a_journal() {
         let mut recorder = greeted_as(&service, now, &waker, Some("observer")).0;
         recorder.receive(
             &line(&json!({
-                "id": 1, "method": "record.start", "params": { "layers": case.layers },
+                "id": 1, "method": "recording.start", "params": { "layers": case.layers },
             })),
             now,
         );
@@ -1335,10 +1337,10 @@ fn client_chunk() -> impl proptest::strategy::Strategy<Value = Vec<u8>> {
         any::<f64>().prop_map(|id| json!(id)),
     ];
     let method = prop_oneof![
-        Just("semantics.act".to_owned()),
+        Just("element.perform_action".to_owned()),
         Just("semantics.tree".to_owned()),
         Just("input.send".to_owned()),
-        Just("record.start".to_owned()),
+        Just("recording.start".to_owned()),
         "[a-z.]{0,16}",
     ];
     let params = prop_oneof![
@@ -1437,7 +1439,7 @@ fn a_line_that_is_no_request_is_refused_by_the_id_its_object_names() {
         ),
         (
             "a request's fields as an array",
-            b"[8,\"windows.list\",{}]\n".to_vec(),
+            b"[8,\"window.list\",{}]\n".to_vec(),
             None,
             NAMELESS,
         ),

@@ -26,12 +26,12 @@ vocabulary! {
     }
 }
 
-/// `capture.presented` and `capture.rendered`.
+/// `window.screenshot` and `window.rendered_screenshot`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[non_exhaustive]
-pub struct CaptureParams {
+pub struct ScreenshotParams {
     /// The window.
     pub window: WindowId,
     /// Only this part of it, in the window's surface; the whole surface when absent.
@@ -42,7 +42,7 @@ pub struct CaptureParams {
     pub region: Option<LogicalRect>,
 }
 
-impl CaptureParams {
+impl ScreenshotParams {
     /// The whole of `window`.
     #[must_use]
     pub const fn new(window: WindowId) -> Self {
@@ -113,4 +113,22 @@ pub struct Screenshot {
     pub region: Option<LogicalRect>,
     /// The pixels.
     pub blob: BlobRef,
+}
+
+/// What `window.list` answers.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[non_exhaustive]
+pub struct Windows {
+    /// The app's windows with content, in the order they opened.
+    pub windows: Vec<WindowId>,
+}
+
+impl Windows {
+    /// `windows`.
+    #[must_use]
+    pub fn new(windows: Vec<WindowId>) -> Self {
+        Self { windows }
+    }
 }

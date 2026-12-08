@@ -12,11 +12,11 @@ use std::path::{Path, PathBuf};
 
 use flui_protocol::version::BREAKING;
 use flui_protocol::{
-    act::ActionRequest, envelope::Greeting, envelope::Request, envelope::RequestId,
-    envelope::ServerLine, error::ErrorCode, error::ErrorObject, error::Retry, events::Event,
-    method::METHODS, method::MethodEffect, method::ServedBy, method::Tier, motion::MotionRequest,
-    motion::MotionState, session::Hello, session::HelloReply, tree::Node, tree::ReadQuery,
-    tree::Tree, version::PROTOCOL_VERSION, version::ProtocolVersion,
+    act::ActionRequest, clock::ClockRequest, clock::ClockState, envelope::Greeting,
+    envelope::Request, envelope::RequestId, envelope::ServerLine, error::ErrorCode,
+    error::ErrorObject, error::Retry, events::Event, method::METHODS, method::MethodEffect,
+    method::ServedBy, method::Tier, session::Hello, session::HelloReply, tree::Node,
+    tree::ReadQuery, tree::Tree, version::PROTOCOL_VERSION, version::ProtocolVersion,
 };
 use serde_json::Value;
 
@@ -116,8 +116,8 @@ fn current_schema() -> Value {
     serde_json::json!({
         "ActionRequest": of(schemars::schema_for!(ActionRequest)),
         "ErrorCode": of(schemars::schema_for!(ErrorCode)),
-        "MotionRequest": of(schemars::schema_for!(MotionRequest)),
-        "MotionState": of(schemars::schema_for!(MotionState)),
+        "ClockRequest": of(schemars::schema_for!(ClockRequest)),
+        "ClockState": of(schemars::schema_for!(ClockState)),
         "Node": of(schemars::schema_for!(Node)),
         "ReadQuery": of(schemars::schema_for!(ReadQuery)),
         "Retry": of(schemars::schema_for!(Retry)),
@@ -311,7 +311,7 @@ const OPEN_UNIONS: &[(&str, &str, &str)] = &[
 const PUBLISHED_UNSEEN: &[(ProtocolVersion, &str)] = &[
     (
         ProtocolVersion::new(0, 7),
-        "the `announcement` event and its `EventKind`",
+        "the `announcement` event and its `EventName`",
     ),
     (
         ProtocolVersion::new(0, 8),
@@ -544,7 +544,8 @@ fn a_removal_breaking_lists_may_go() {
 
 /// Protocol 0.4 published no method table: its operations were the agent endpoint's `op` names
 /// (ADR-0095), which no schema golden records. So 0.5's `BREAKING` entry is checked against that
-/// list here: it renames exactly those operations, each to a method of the table.
+/// list here: it renames exactly those operations. That each ends at a method of the table is
+/// `every_respelled_method_is_a_method_under_its_latest_name`'s.
 ///
 /// Fails when a rename is dropped from `BREAKING`, which the schema comparison cannot see.
 #[test]
@@ -558,12 +559,6 @@ fn protocol_0_5_renames_every_0_4_operation_into_the_method_table() {
     let mut from: Vec<&str> = renamed.iter().map(|(from, _)| *from).collect();
     from.sort_unstable();
     assert_eq!(from, OPERATIONS_0_4, "every 0.4 operation is renamed once");
-    for (from, to) in renamed {
-        assert!(
-            flui_protocol::method::find(to).is_some(),
-            "`{from}` is renamed to `{to}`, which the method table holds"
-        );
-    }
 }
 
 /// The additivity check itself, against a schema changed the ways it must
@@ -751,19 +746,19 @@ fn the_additivity_check_refuses_a_removed_field_a_respelled_name_and_a_new_requi
         .as_object_mut()
         .expect("the schema has a method table");
     let row = methods
-        .remove("windows.list")
-        .expect("windows.list is a method");
-    methods.insert("windows.enumerate".into(), row);
+        .remove("window.list")
+        .expect("window.list is a method");
+    methods.insert("window.enumerate".into(), row);
     assert_eq!(
         additivity_violations(&older, &renamed, &[], false, &open_unions()),
-        ["name removed: /methods=windows.list"],
+        ["name removed: /methods=window.list"],
         "a method renamed without a BREAKING entry is a removal"
     );
     assert!(
         additivity_violations(
             &older,
             &renamed,
-            &[("windows.list", "windows.enumerate")],
+            &[("window.list", "window.enumerate")],
             false,
             &open_unions()
         )
@@ -774,11 +769,11 @@ fn the_additivity_check_refuses_a_removed_field_a_respelled_name_and_a_new_requi
         additivity_violations(
             &older,
             &renamed,
-            &[("windows.list", "windows.all")],
+            &[("window.list", "window.all")],
             false,
             &open_unions()
         ),
-        ["name removed: /methods=windows.list"],
+        ["name removed: /methods=window.list"],
         "a rename to a method that does not exist is still a removal"
     );
 }

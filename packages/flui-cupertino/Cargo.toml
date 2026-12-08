@@ -35,7 +35,7 @@ flui-painting = { workspace = true }
 flui-testing = { workspace = true }
 # The render object types a test reads a frame through (`Tester::frame`, `Frame::only::<R>`,
 # `Frame::read::<R, T>`), and the agent protocol's vocabulary its finders, gestures and calls
-# name (`Role`, `ActionSequence`, `LogicalPoint`, `SemanticsAct`), which
+# name (`Role`, `ActionSequence`, `LogicalPoint`, `ElementPerformAction`), which
 # `flui_testing::scenario` takes without re-exporting.
 flui-objects = { workspace = true }
 flui-protocol = { workspace = true }

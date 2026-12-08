@@ -4,7 +4,7 @@
 //! ```text
 //! → {"hello":{"token":"…","protocol":"0.28","client":"flui-driver/0.1.0"}}   Greeting
 //! ← {"hello":{"protocol":"0.28","app":{…},"capabilities":{…}}}               ServerLine::Hello
-//! → {"id":7,"method":"semantics.locate","params":{…}}                       Request
+//! → {"id":7,"method":"element.locate","params":{…}}                       Request
 //! ← {"id":7,"result":{…}}                                                   ServerLine::Answered
 //! ← {"id":7,"error":{"code":…,"message":…,"retry":…}}                       ServerLine::Failed
 //! ← {"error":{…}}                    a refusal that answers no request:     ServerLine::Failed

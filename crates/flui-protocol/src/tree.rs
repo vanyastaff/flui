@@ -574,7 +574,7 @@ impl Tree {
     }
 }
 
-/// `semantics.read`: a window's semantics tree, or a subtree of it.
+/// `window.snapshot`: a window's semantics tree, or a subtree of it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]

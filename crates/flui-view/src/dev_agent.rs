@@ -408,13 +408,13 @@ impl AgentWindow {
 
     /// Ask this window `M` with `params`: the owner answers at its next
     /// drain, or later for a request the window holds (`wait.until`, an
-    /// action's reading, `inspect.layers`). What each method answers is the
+    /// action's reading, `inspect.layer_tree`). What each method answers is the
     /// protocol's, documented on its type in [`flui_protocol::method`].
     ///
     /// Element handles in the answer are this window's. A method the
     /// window does not answer in this build answers `not_supported` naming
     /// it. Synthetic input is asked through an [`InputLease`]
-    /// ([`Self::input_lease`]): `input.inject`, `input.release` and a
+    /// ([`Self::input_lease`]): `input.inject`, `input.release_actions` and a
     /// gesture that plays input (every gesture on the synthetic path, and
     /// `element.type_text` and `element.press_keys` on the semantic path too,
     /// which focus by an action and then inject) asked here answer
@@ -436,7 +436,7 @@ impl AgentWindow {
     }
 
     /// A lease on this window's synthetic input: `input.inject`,
-    /// `input.release` and the gestures that play input are asked through it
+    /// `input.release_actions` and the gestures that play input are asked through it
     /// ([`InputLease::call`]), and what it injected is released when it is
     /// dropped.
     ///
@@ -517,7 +517,7 @@ impl AgentWindow {
             return Err(ErrorObject::new(
                 ErrorCode::InvalidArgument,
                 format!(
-                    "record.start's parameters name window {named}; this is window {}",
+                    "recording.start's parameters name window {named}; this is window {}",
                     self.id
                 ),
             ));
@@ -533,7 +533,7 @@ impl AgentWindow {
 ///
 /// `input.inject` asked through the lease presses and moves the window's
 /// input as the platform's would, and what it leaves held (a contact down,
-/// a key pressed) stays the lease's: `input.release` through the lease lets
+/// a key pressed) stays the lease's: `input.release_actions` through the lease lets
 /// it go, and so does dropping the lease, at the owner's next drain, the
 /// latest first: calls asked through it before it was dropped are taken
 /// first, and the ones still queued then are answered `gone`. A scroll or
@@ -543,7 +543,7 @@ impl AgentWindow {
 /// by any lease. A connection
 /// that holds one lease per window it injects into leaves nothing held when
 /// it goes, and two connections never release each other's contacts or keys. The
-/// window asks `input.inject`, `input.release` and a gesture that plays
+/// window asks `input.inject`, `input.release_actions` and a gesture that plays
 /// input through a lease only: [`AgentWindow::call`] answers them
 /// `invalid_argument`. A gesture a lease holds out for is answered `gone`
 /// when the lease is let go. A perf span started through the lease is its
@@ -629,7 +629,7 @@ impl fmt::Debug for AgentWindow {
 mod tests {
     use std::sync::Arc;
 
-    use flui_protocol::method::{SemanticsAct, SemanticsLocate, SemanticsRead};
+    use flui_protocol::method::{ElementLocate, ElementPerformAction, WindowSnapshot};
     use flui_protocol::{locator::LocateParams, locator::Locator, tree::ReadParams, tree::Tree};
 
     use super::*;
@@ -647,7 +647,7 @@ mod tests {
         }
 
         fn call(&self, call: WindowCall) -> Result<(), ErrorObject> {
-            if let Ok((_, reply)) = call.open::<SemanticsRead>() {
+            if let Ok((_, reply)) = call.open::<WindowSnapshot>() {
                 reply.send(Ok(Tree::new(Vec::new(), false)));
             }
             Ok(())
@@ -679,14 +679,14 @@ mod tests {
         assert_eq!(Arc::strong_count(&collecting), 2, "the window holds it");
         assert!(window.is_open());
         let mut answer = window
-            .call::<SemanticsRead>(ReadParams::new(id))
+            .call::<WindowSnapshot>(ReadParams::new(id))
             .expect("the port is alive");
         assert!(matches!(answer.try_take(), Some(Ok(_))));
         assert!(answer.try_take().is_none(), "an answer is taken once");
 
         // A call the port dropped unanswered reads as the owner gone.
         let mut dropped = window
-            .call::<SemanticsLocate>(LocateParams::new(Locator::default()))
+            .call::<ElementLocate>(LocateParams::new(Locator::default()))
             .expect("the port is alive");
         let error = dropped
             .try_take()
@@ -695,7 +695,7 @@ mod tests {
         assert_eq!(error.code, ErrorCode::ShuttingDown);
 
         let elsewhere = window
-            .call::<SemanticsRead>(ReadParams::new(other))
+            .call::<WindowSnapshot>(ReadParams::new(other))
             .expect_err("the parameters name another window");
         assert_eq!(elsewhere.code, ErrorCode::InvalidArgument);
         let elsewhere = window
@@ -711,7 +711,7 @@ mod tests {
             "a closed window still holds it until dropped"
         );
         let gone = window
-            .call::<SemanticsRead>(ReadParams::new(id))
+            .call::<WindowSnapshot>(ReadParams::new(id))
             .expect_err("closed");
         assert_eq!(
             (gone.code, gone.retry, gone.kind, gone.handle.as_deref()),
@@ -776,9 +776,9 @@ mod tests {
         let first = window.input_lease().expect("the window is open");
         let second = window.input_lease().expect("the window is open");
         assert_eq!(first.window(), id);
-        drop(first.call::<SemanticsRead>(ReadParams::new(id)));
-        drop(window.call::<SemanticsRead>(ReadParams::new(id)));
-        drop(second.call::<SemanticsRead>(ReadParams::new(id)));
+        drop(first.call::<WindowSnapshot>(ReadParams::new(id)));
+        drop(window.call::<WindowSnapshot>(ReadParams::new(id)));
+        drop(second.call::<WindowSnapshot>(ReadParams::new(id)));
         let lease = |value: u64| LeaseId::new(std::num::NonZeroU64::new(value).expect("non-zero"));
         assert_eq!(
             *port.asked.lock(),
@@ -804,17 +804,19 @@ mod tests {
             WindowId::from_u64(3).expect("non-zero"),
             flui_protocol::tree::ElementId::from_u64(7).expect("non-zero"),
         );
-        let (call, _answer) = WindowCall::new::<SemanticsAct>(
+        let (call, _answer) = WindowCall::new::<ElementPerformAction>(
             flui_protocol::act::ActParams::set_value(element, VALUE),
         );
         let shown = format!("{call:?}");
-        assert!(shown.contains("semantics.act"), "{shown}");
+        assert!(shown.contains("element.perform_action"), "{shown}");
         assert!(!shown.contains(VALUE), "a value reached Debug: {shown}");
 
         let call = call
-            .open::<SemanticsRead>()
+            .open::<WindowSnapshot>()
             .expect_err("an act is not a read");
-        let (params, _reply) = call.open::<SemanticsAct>().expect("an act opens as one");
+        let (params, _reply) = call
+            .open::<ElementPerformAction>()
+            .expect("an act opens as one");
         assert_eq!(params.value.as_deref(), Some(VALUE));
     }
 }

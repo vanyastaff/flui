@@ -1,2 +1,2 @@
-1{"id":1,"method":"semantics.act","params":{"target":{"locator":{"name":{"match":"exact","text":"Go"}}},"action":"invoke"}}
-{"id":2,"method":"semantics.read","params":{"window":"$window"}}
+1{"id":1,"method":"element.perform_action","params":{"target":{"locator":{"name":{"match":"exact","text":"Go"}}},"action":"invoke"}}
+{"id":2,"method":"window.snapshot","params":{"window":"$window"}}

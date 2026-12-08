@@ -304,7 +304,7 @@ impl InspectNode {
     }
 }
 
-/// `inspect.widgets`, `inspect.render` and `inspect.layers`: a snapshot of one of a window's
+/// `inspect.widget_tree`, `inspect.render_tree` and `inspect.layer_tree`: a snapshot of one of a window's
 /// trees, or of a subtree.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]

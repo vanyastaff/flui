@@ -5,11 +5,11 @@
 
 use std::time::Duration;
 
-use flui_protocol::capture::CaptureSource;
 use flui_protocol::locator::LocateParams;
 use flui_protocol::method::{self, Method as _};
 use flui_protocol::tree::{Rect, WindowId};
 use flui_protocol::wait::Condition;
+use flui_protocol::window::CaptureSource;
 use serde::Serialize;
 
 use super::{Baselines, Capture, Comparison, DeviceRect, Mask, Tolerance};
@@ -253,7 +253,7 @@ impl Window<'_> {
 
 /// The names of the driver's pixel commands, until their rows join the protocol's table.
 mod method_name {
-    pub(super) const OS: &str = "capture.os";
+    pub(super) const OS: &str = "os.screenshot";
     pub(super) const CHECK: &str = "pixels.check";
     pub(super) const EXPECT_BASELINE: &str = "pixels.expect_baseline";
 }
@@ -286,8 +286,8 @@ impl Meta {
 /// The command a capture from `source` is.
 fn capture_method(source: CaptureSource) -> &'static str {
     match source {
-        CaptureSource::Presented => method::CapturePresented::NAME,
-        CaptureSource::Rendered => method::CaptureRendered::NAME,
+        CaptureSource::Presented => method::WindowScreenshot::NAME,
+        CaptureSource::Rendered => method::WindowRenderedScreenshot::NAME,
         _ => method_name::OS,
     }
 }
@@ -389,15 +389,15 @@ fn mask_rects(
     for mask in masks {
         match mask {
             Mask::Locator(locator) => {
-                let found = driver.agent::<method::SemanticsLocate>(
+                let found = driver.agent::<method::ElementLocate>(
                     LocateParams::new(locator.clone().in_window(id)),
                     Duration::ZERO,
                 )?;
-                if found.truncated > 0 {
+                if found.omitted > 0 {
                     return Err(Error::invalid_argument(format!(
                         "a mask's locator matches more elements than one read returns ({} left \
                          out): narrow it",
-                        found.truncated
+                        found.omitted
                     )));
                 }
                 if found.matches.is_empty() {

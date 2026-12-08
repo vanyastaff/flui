@@ -16,7 +16,7 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use flui_protocol::events::{Event, EventFilter, EventKind, ReloadEvent};
+use flui_protocol::events::{Event, EventFilter, EventName, ReloadEvent};
 use flui_protocol::method::{EventsSubscribe, Method as _};
 use flui_protocol::reload::{ProcessOutcome, ReloadTier, Reloaded, RestartFailureKind};
 use flui_protocol::session::ClientRole;
@@ -155,7 +155,7 @@ fn watch(credentials: &Credentials, sender: &mpsc::Sender<Message>, stop: &Atomi
     }
     while !stop.load(Ordering::SeqCst) {
         match connection.next_event(Instant::now() + STOP_POLL) {
-            Ok(Some(Event::Reload(event))) => {
+            Ok(Some(Event::AppReloaded(event))) => {
                 if sender.send(Message::Outcome(event)).is_err() {
                     return;
                 }
@@ -171,7 +171,7 @@ fn watch(credentials: &Credentials, sender: &mpsc::Sender<Message>, stop: &Atomi
 /// `reload` events.
 fn subscribe(credentials: &Credentials) -> Result<Connection, String> {
     let mut connection = Connection::connect(credentials, ClientRole::Observer, CONNECT_WAIT)?;
-    let params = serde_json::json!({ "events": [EventFilter::new(EventKind::Reload)] });
+    let params = serde_json::json!({ "events": [EventFilter::new(EventName::AppReloaded)] });
     connection
         .request(EventsSubscribe::NAME, params, Duration::ZERO)
         .map_err(|failure| match failure {

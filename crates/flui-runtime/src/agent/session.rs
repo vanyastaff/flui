@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use flui_protocol::framing::{LineReader, MAX_LINE};
 use flui_protocol::launch::same_token;
-use flui_protocol::method::{InputInject, Method as _, RecordStart};
+use flui_protocol::method::{InputInject, Method as _, RecordingStart};
 use flui_protocol::version::PROTOCOL_VERSION;
 use flui_protocol::{
     envelope::Greeting, envelope::Request, envelope::RequestId, envelope::ServerLine,
@@ -236,7 +236,7 @@ impl Session {
             }
         }
         if rows.ended {
-            // A `record.stop` waits for its recording's `end` row, written above: it is
+            // A `recording.stop` waits for its recording's `end` row, written above: it is
             // answered after it.
             self.run_requests(now, waker);
         }
@@ -379,7 +379,7 @@ impl Session {
         if capabilities
             .methods
             .iter()
-            .any(|method| method == RecordStart::NAME)
+            .any(|method| method == RecordingStart::NAME)
         {
             capabilities.record = vec![flui_protocol::record::RecordLayer::Input];
             if self.shared.records_native {

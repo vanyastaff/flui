@@ -33,7 +33,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use cargo_metadata::{DependencyKind, Metadata, Package, PackageId, TargetKind};
-use flui_protocol::build::Diagnostics;
+use flui_protocol::overlay::Diagnostics;
 
 use super::launch;
 use crate::build::source_paths;

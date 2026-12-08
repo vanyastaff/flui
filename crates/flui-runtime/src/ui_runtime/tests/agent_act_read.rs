@@ -38,7 +38,7 @@ fn tap_and_read(
 ) -> AgentAnswer<ActOutcome> {
     let button = find(&read(ui_runtime, window), "Increment").id;
     window
-        .call::<method::SemanticsAct>(
+        .call::<method::ElementPerformAction>(
             act_params(window, button, ActionName::Invoke).snapshot(snapshot),
         )
         .expect("the inbox has room")
@@ -135,7 +135,7 @@ fn an_action_that_dirtied_nothing_still_reads_back_after_a_frame() {
         .agent_frame_asked
         .set(false);
     let mut reply = window
-        .call::<method::SemanticsAct>(
+        .call::<method::ElementPerformAction>(
             act_params(&window, element, ActionName::Invoke).snapshot(Snapshot::Delta),
         )
         .expect("the inbox has room");
@@ -183,7 +183,7 @@ fn a_window_that_closes_first_leaves_an_outcome_that_ran_without_a_reading() {
         .expect("the ui_runtime hosts the second presentation");
     let element = flui_semantics::element_id_of(render_id);
     let mut reply = window
-        .call::<method::SemanticsAct>(
+        .call::<method::ElementPerformAction>(
             act_params(&window, element, ActionName::Invoke).snapshot(Snapshot::Delta),
         )
         .expect("the inbox has room");

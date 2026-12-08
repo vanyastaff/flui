@@ -1,5 +1,5 @@
 //! The build banner a presentation draws over its scene while a development tool reports a
-//! build of the application (`build.report`, ADR-0395): a chip in the top-right corner while
+//! build of the application (`overlay.show_build_status`, ADR-0395): a chip in the top-right corner while
 //! a build runs, a panel along the bottom with the compiler's errors when it failed.
 //!
 //! The report reaches the presentation's [`BuildBanner`] through the agent's annotate path
@@ -21,7 +21,7 @@ use std::rc::Rc;
 use flui_foundation::geometry::{Offset, RRect, Radius, Rect, Size};
 use flui_painting::styling::Color;
 use flui_painting::{Canvas, DisplayList, TextContext, TextLayoutError, paint::Paint};
-use flui_protocol::build::{BuildState, Diagnostic};
+use flui_protocol::overlay::{BuildState, Diagnostic};
 
 use crate::performance_overlay::draw_label;
 
@@ -69,7 +69,7 @@ pub(crate) struct BuildBanner {
 
 /// A build state this build of the runtime does not know, which [`BuildBanner::report`]
 /// refuses. No report holds more diagnostics than a window shows:
-/// [`Diagnostics`](flui_protocol::build::Diagnostics) holds that bound, decoded or built.
+/// [`Diagnostics`](flui_protocol::overlay::Diagnostics) holds that bound, decoded or built.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct UnknownBuildState;
 
@@ -449,7 +449,7 @@ fn fit(text: &str, budget: usize) -> String {
 #[cfg(test)]
 mod tests {
     use flui_foundation::geometry::Size;
-    use flui_protocol::build::{BuildState, Diagnostic, MAX_DIAGNOSTICS, SourceLocation};
+    use flui_protocol::overlay::{BuildState, Diagnostic, MAX_DIAGNOSTICS, SourceLocation};
 
     use super::{BuildBanner, FIELD_LIMIT, Report, fit, one_line};
     use crate::performance_overlay::BOUNDS;

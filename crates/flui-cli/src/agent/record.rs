@@ -1,13 +1,13 @@
 //! A running app's input recording, written as a recording file (ADR-0288 §11).
 //!
-//! `record.start` answers the recording's header, and each row then arrives as a `record`
+//! `recording.start` answers the recording's header, and each row then arrives as a `record`
 //! event; [`record`] writes the header and the rows as the input recording's JSON Lines
 //! (ADR-0215 §3), the format `flui-testing`'s `RecordingReader` replays. Each line is flushed
 //! as it is written, so a recording cut short keeps every row that arrived.
 //!
-//! A recording ends with its `end` row: when the caller asks it to stop (`record.stop`, whose
+//! A recording ends with its `end` row: when the caller asks it to stop (`recording.stop`, whose
 //! answer comes once the `end` row went out), or when the app ends it, because the window it
-//! was started on closed or the runtime went. Either way `record.stop` then answers what it
+//! was started on closed or the runtime went. Either way `recording.stop` then answers what it
 //! came to, since the app holds a recording that ended by itself until it is named.
 //!
 //! A recording that holds the native layer is also sent each backend stream's lines as
@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 
 use flui_protocol::events::Event;
 use flui_protocol::input_recording::Row;
-use flui_protocol::method::{Method, RecordStart, RecordStop};
+use flui_protocol::method::{Method, RecordingStart, RecordingStop};
 use flui_protocol::{
     record::RecordEvent, record::RecordNativeEvent, record::RecordParams, record::RecordStopParams,
     record::RecordSummary, record::Recording,
@@ -55,7 +55,7 @@ pub(crate) struct Recorded {
 /// Why a recording did not end with its `end` row.
 #[derive(Debug)]
 pub(crate) enum RecordFailure {
-    /// `record.start` failed; nothing was written.
+    /// `recording.start` failed; nothing was written.
     Start(Failure),
     /// The conversation broke after the header was written: what is written holds `rows`
     /// rows and no `end` row.
@@ -83,8 +83,11 @@ pub(crate) fn record(
     // The connection is this recording's alone, so every row that arrives before the answer
     // is one of its own: the rows come after the header they follow.
     let mut early = Vec::new();
-    let started: Recording = call::<RecordStart>(connection, params, |event| {
-        if matches!(event, Event::Record(_) | Event::RecordNative(_)) {
+    let started: Recording = call::<RecordingStart>(connection, params, |event| {
+        if matches!(
+            event,
+            Event::RecordingRow(_) | Event::RecordingNativeLine(_)
+        ) {
             early.push(event);
         }
     })
@@ -122,7 +125,7 @@ pub(crate) fn record(
 
     // The rows admitted before the stop, and the `end` row, come before its answer.
     let mut written = Ok(());
-    let stopped = call::<RecordStop>(connection, &RecordStopParams::new(ours), |event| {
+    let stopped = call::<RecordingStop>(connection, &RecordStopParams::new(ours), |event| {
         if written.is_ok() {
             written = file.event(&event);
         }
@@ -158,8 +161,8 @@ impl<W: Write> Written<'_, W> {
     /// Writes `event` when it is one of this recording's rows or native lines.
     fn event(&mut self, event: &Event) -> Result<(), RecordFailure> {
         match event {
-            Event::Record(event) => self.take(event),
-            Event::RecordNative(event) => self.take_native(event),
+            Event::RecordingRow(event) => self.take(event),
+            Event::RecordingNativeLine(event) => self.take_native(event),
             _ => Ok(()),
         }
     }

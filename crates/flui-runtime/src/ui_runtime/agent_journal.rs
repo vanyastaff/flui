@@ -187,7 +187,7 @@ impl UiRuntime {
         };
         let window = super::agent::window_of(state.id());
         for entry in entries {
-            state.emit_agent_event(Event::Input(InputEvent::new(window, entry)));
+            state.emit_agent_event(Event::InputEntryAdded(InputEvent::new(window, entry)));
         }
     }
 }

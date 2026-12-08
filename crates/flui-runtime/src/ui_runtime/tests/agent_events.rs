@@ -6,7 +6,7 @@ use flui_foundation::ManualClock;
 use flui_protocol::method;
 use flui_protocol::{
     error::ErrorCode, error::ErrorObject, error::Retry, events::Event, events::EventFilter,
-    events::EventKind, tree::WindowId, wait::Condition, wait::WaitEnd, wait::WaitOutcome,
+    events::EventName, tree::WindowId, wait::Condition, wait::WaitEnd, wait::WaitOutcome,
     wait::WaitParams, wire::ActionName,
 };
 use flui_view::dev_agent::{AgentAnswer, AgentEvents, AgentWindow};
@@ -46,7 +46,7 @@ fn shown() -> (UiRuntime, AgentWindow, ScriptedSink) {
 fn subscribe(
     ui_runtime: &UiRuntime,
     window: &AgentWindow,
-    kinds: &[EventKind],
+    kinds: &[EventName],
 ) -> Result<AgentEvents, ErrorObject> {
     let filters: Vec<EventFilter> = kinds.iter().copied().map(EventFilter::new).collect();
     let mut reply = window.subscribe(filters).expect("the inbox has room");
@@ -58,7 +58,7 @@ fn subscribe(
 fn tap(ui_runtime: &UiRuntime, window: &AgentWindow) {
     let button = find(&read(ui_runtime, window), "Increment").id;
     let tap = window
-        .call::<method::SemanticsAct>(act_params(window, button, ActionName::Invoke))
+        .call::<method::ElementPerformAction>(act_params(window, button, ActionName::Invoke))
         .expect("the inbox has room");
     let _report = ui_runtime.drain_commands();
     drop(tap);
@@ -68,8 +68,8 @@ fn drain(stream: &mut AgentEvents) -> Vec<Event> {
     std::iter::from_fn(|| stream.try_next()).collect()
 }
 
-fn kinds(events: &[Event]) -> Vec<EventKind> {
-    events.iter().map(Event::kind).collect()
+fn names(events: &[Event]) -> Vec<EventName> {
+    events.iter().map(Event::name).collect()
 }
 
 #[test]
@@ -78,7 +78,7 @@ fn a_subscriber_hears_a_frame_then_the_tree_it_published() {
     let mut stream = subscribe(
         &ui_runtime,
         &window,
-        &[EventKind::Frame, EventKind::Semantics],
+        &[EventName::WindowFrame, EventName::WindowSnapshotChanged],
     )
     .expect("the window admits it");
     assert!(
@@ -89,13 +89,16 @@ fn a_subscriber_hears_a_frame_then_the_tree_it_published() {
     tap(&ui_runtime, &window);
     frame(&ui_runtime, &mut sink);
     let events = drain(&mut stream);
-    assert_eq!(kinds(&events), [EventKind::Frame, EventKind::Semantics]);
-    let Event::Frame(frame_event) = &events[0] else {
+    assert_eq!(
+        names(&events),
+        [EventName::WindowFrame, EventName::WindowSnapshotChanged]
+    );
+    let Event::WindowFrame(frame_event) = &events[0] else {
         panic!("a frame event first: {events:?}");
     };
     assert_eq!(frame_event.window, window_id(&ui_runtime));
     assert!(frame_event.presented);
-    let Event::Semantics(published) = &events[1] else {
+    let Event::WindowSnapshotChanged(published) = &events[1] else {
         panic!("a semantics event second: {events:?}");
     };
     assert_eq!(published.window, window_id(&ui_runtime));
@@ -110,10 +113,10 @@ fn a_subscriber_hears_a_frame_then_the_tree_it_published() {
 #[test]
 fn a_filter_selects_the_kinds_and_the_window_it_names() {
     let (ui_runtime, window, mut sink) = shown();
-    let mut trees =
-        subscribe(&ui_runtime, &window, &[EventKind::Semantics]).expect("the window admits it");
+    let mut trees = subscribe(&ui_runtime, &window, &[EventName::WindowSnapshotChanged])
+        .expect("the window admits it");
     let mut other = {
-        let mut filter = EventFilter::new(EventKind::Frame);
+        let mut filter = EventFilter::new(EventName::WindowFrame);
         filter.window = Some(
             WindowId::from_u64(window_id(&ui_runtime).get() + 1).expect("another window number"),
         );
@@ -127,7 +130,10 @@ fn a_filter_selects_the_kinds_and_the_window_it_names() {
 
     tap(&ui_runtime, &window);
     frame(&ui_runtime, &mut sink);
-    assert_eq!(kinds(&drain(&mut trees)), [EventKind::Semantics]);
+    assert_eq!(
+        names(&drain(&mut trees)),
+        [EventName::WindowSnapshotChanged]
+    );
     assert!(
         drain(&mut other).is_empty(),
         "another window's frames do not reach this window's stream"
@@ -145,7 +151,7 @@ fn a_subscription_names_at_least_one_event() {
 fn a_reader_that_falls_behind_is_told_how_many_events_it_missed() {
     let (ui_runtime, window, mut sink) = shown();
     let mut stream =
-        subscribe(&ui_runtime, &window, &[EventKind::Frame]).expect("the window admits it");
+        subscribe(&ui_runtime, &window, &[EventName::WindowFrame]).expect("the window admits it");
     for _ in 0..300 {
         tap(&ui_runtime, &window);
         frame(&ui_runtime, &mut sink);
@@ -153,21 +159,25 @@ fn a_reader_that_falls_behind_is_told_how_many_events_it_missed() {
 
     let queued = drain(&mut stream);
     assert_eq!(queued.len(), 256, "the queue holds 256 events");
-    assert!(queued.iter().all(|event| event.kind() == EventKind::Frame));
+    assert!(
+        queued
+            .iter()
+            .all(|event| event.name() == EventName::WindowFrame)
+    );
 
     tap(&ui_runtime, &window);
     frame(&ui_runtime, &mut sink);
     let next = drain(&mut stream);
     assert_eq!(
-        kinds(&next),
-        [EventKind::Gap, EventKind::Frame],
+        names(&next),
+        [EventName::EventsGap, EventName::WindowFrame],
         "the next event that fits comes after the gap"
     );
-    let Event::Gap(gap) = &next[0] else {
+    let Event::EventsGap(gap) = &next[0] else {
         panic!("a gap first: {next:?}");
     };
     assert_eq!(gap.missed, 44, "300 frames, 256 of them queued");
-    let Event::Frame(last) = &next[1] else {
+    let Event::WindowFrame(last) = &next[1] else {
         panic!("a frame second: {next:?}");
     };
     assert_eq!(
@@ -181,11 +191,13 @@ fn a_reader_that_falls_behind_is_told_how_many_events_it_missed() {
 fn a_window_admits_a_bounded_number_of_subscriptions_and_a_dropped_stream_frees_its_place() {
     let (ui_runtime, window, _sink) = shown();
     let mut streams: Vec<_> = (0..64)
-        .map(|_| subscribe(&ui_runtime, &window, &[EventKind::Frame]).expect("within the cap"))
+        .map(|_| {
+            subscribe(&ui_runtime, &window, &[EventName::WindowFrame]).expect("within the cap")
+        })
         .collect();
 
-    let error =
-        subscribe(&ui_runtime, &window, &[EventKind::Frame]).expect_err("the 65th is past the cap");
+    let error = subscribe(&ui_runtime, &window, &[EventName::WindowFrame])
+        .expect_err("the 65th is past the cap");
     assert!(
         error.message.contains("event subscriptions"),
         "busy because the cap is reached: {}",
@@ -195,7 +207,7 @@ fn a_window_admits_a_bounded_number_of_subscriptions_and_a_dropped_stream_frees_
     assert_eq!(error.retry, Retry::Soon);
 
     drop(streams.pop());
-    let again = subscribe(&ui_runtime, &window, &[EventKind::Frame]);
+    let again = subscribe(&ui_runtime, &window, &[EventName::WindowFrame]);
     assert!(again.is_ok(), "a dropped stream frees its place: {again:?}");
 }
 
@@ -207,7 +219,7 @@ fn a_closing_window_ends_every_stream_after_a_last_window_event() {
         .dev_agent_window(second)
         .expect("the ui_runtime hosts the second presentation");
     let mut reply = window
-        .subscribe(vec![EventFilter::new(EventKind::Window)])
+        .subscribe(vec![EventFilter::new(EventName::WindowClosed)])
         .expect("the inbox has room");
     let _report = ui_runtime.drain_commands();
     let mut stream = reply
@@ -218,11 +230,15 @@ fn a_closing_window_ends_every_stream_after_a_last_window_event() {
 
     assert!(ui_runtime.close_presentation_entered(second));
     let events = drain(&mut stream);
-    assert_eq!(kinds(&events), [EventKind::Window]);
-    let Event::Window(closed) = &events[0] else {
+    assert_eq!(names(&events), [EventName::WindowClosed]);
+    let Event::WindowClosed(closed) = &events[0] else {
         panic!("a window event: {events:?}");
     };
-    assert!(!closed.opened);
+    assert_eq!(
+        closed.window,
+        window.id(),
+        "the event names the closed window"
+    );
     assert!(stream.is_finished(), "nothing follows the close");
 }
 
@@ -238,8 +254,10 @@ fn a_wait_on_an_event_is_satisfied_by_the_next_one_the_window_emits() {
         let _report = ui_runtime.drain_commands();
         reply
     };
-    let mut on_tree = wait(Condition::Event(EventFilter::new(EventKind::Semantics)));
-    let mut on_close = wait(Condition::Event(EventFilter::new(EventKind::Window)));
+    let mut on_tree = wait(Condition::Event(EventFilter::new(
+        EventName::WindowSnapshotChanged,
+    )));
+    let mut on_close = wait(Condition::Event(EventFilter::new(EventName::WindowClosed)));
     assert!(
         on_tree.try_take().is_none(),
         "the tree the first frame published came before the wait"
@@ -271,14 +289,18 @@ fn a_reader_that_fell_behind_still_sees_the_window_close() {
     let window = ui_runtime
         .dev_agent_window(second)
         .expect("the ui_runtime hosts the second presentation");
-    let mut stream = subscribe_to(&ui_runtime, &window, &[EventKind::Frame, EventKind::Window]);
+    let mut stream = subscribe_to(
+        &ui_runtime,
+        &window,
+        &[EventName::WindowFrame, EventName::WindowClosed],
+    );
     let state = ui_runtime
         .presentations
         .get(second)
         .expect("the second presentation is open");
     let second_window = WindowId::from_u64(second.as_u64()).expect("a generation");
     for number in 1..=300 {
-        state.emit_agent_event(Event::Frame(flui_protocol::events::FrameEvent::new(
+        state.emit_agent_event(Event::WindowFrame(flui_protocol::events::FrameEvent::new(
             second_window,
             number,
             true,
@@ -289,7 +311,7 @@ fn a_reader_that_fell_behind_still_sees_the_window_close() {
     let events = drain(&mut stream);
     let tail = &events[events.len() - 2..];
     assert!(
-        matches!(tail, [Event::Gap(_), Event::Window(closed)] if !closed.opened),
+        matches!(tail, [Event::EventsGap(_), Event::WindowClosed(_)]),
         "the gap, then the close: {tail:?}"
     );
     assert!(stream.is_finished());
@@ -302,7 +324,7 @@ fn a_window_that_has_published_no_tree_reports_none() {
     let window = ui_runtime
         .dev_agent_window(ui_runtime.presentation_id())
         .expect("the ui_runtime hosts its primary presentation");
-    let mut stream = subscribe_to(&ui_runtime, &window, &[EventKind::Semantics]);
+    let mut stream = subscribe_to(&ui_runtime, &window, &[EventName::WindowSnapshotChanged]);
 
     frame(&ui_runtime, &mut ScriptedSink::always_presents());
     assert!(
@@ -314,7 +336,7 @@ fn a_window_that_has_published_no_tree_reports_none() {
 #[test]
 fn a_subscription_to_semantics_keeps_the_window_collecting_them() {
     let (ui_runtime, window, mut sink) = shown();
-    let stream = subscribe_to(&ui_runtime, &window, &[EventKind::Semantics]);
+    let stream = subscribe_to(&ui_runtime, &window, &[EventName::WindowSnapshotChanged]);
     drop(window);
     let collecting = || {
         ui_runtime
@@ -338,7 +360,7 @@ fn a_subscription_to_semantics_keeps_the_window_collecting_them() {
 #[test]
 fn a_frame_that_unwound_in_a_callback_is_still_reported() {
     let (ui_runtime, window, mut sink) = shown();
-    let mut stream = subscribe_to(&ui_runtime, &window, &[EventKind::Frame]);
+    let mut stream = subscribe_to(&ui_runtime, &window, &[EventName::WindowFrame]);
     tap(&ui_runtime, &window);
     ui_runtime
         .scheduler()
@@ -350,13 +372,13 @@ fn a_frame_that_unwound_in_a_callback_is_still_reported() {
     assert!(unwound.is_err(), "the task's panic leaves the frame");
     let events = drain(&mut stream);
     assert_eq!(
-        kinds(&events),
-        [EventKind::Frame],
+        names(&events),
+        [EventName::WindowFrame],
         "the frame was presented"
     );
 }
 
-fn subscribe_to(ui_runtime: &UiRuntime, window: &AgentWindow, kinds: &[EventKind]) -> AgentEvents {
+fn subscribe_to(ui_runtime: &UiRuntime, window: &AgentWindow, kinds: &[EventName]) -> AgentEvents {
     subscribe(ui_runtime, window, kinds).expect("the window admits it")
 }
 
@@ -403,7 +425,7 @@ fn a_subscription_is_answered_before_the_platform_wake_runs() {
         .dev_agent_window(ui_runtime.presentation_id())
         .expect("the ui_runtime hosts its primary presentation");
     let mut reply = window
-        .subscribe(vec![EventFilter::new(EventKind::Semantics)])
+        .subscribe(vec![EventFilter::new(EventName::WindowSnapshotChanged)])
         .expect("the inbox has room");
     panic_on_wake.store(true, Ordering::Release);
 
@@ -487,7 +509,7 @@ fn frames_drawn_before_the_first_window_is_vended_are_not_replayed() {
         .dev_agent_window(ui_runtime.presentation_id())
         .expect("the ui_runtime hosts its primary presentation");
     let mut stream =
-        subscribe(&ui_runtime, &window, &[EventKind::Frame]).expect("the window admits it");
+        subscribe(&ui_runtime, &window, &[EventName::WindowFrame]).expect("the window admits it");
     // Vending the window asks for a frame, which builds the tree it reads; the tap then has the
     // next frame present the new count.
     frame(&ui_runtime, &mut sink);
@@ -497,7 +519,7 @@ fn frames_drawn_before_the_first_window_is_vended_are_not_replayed() {
     let heard: Vec<(u64, bool)> = drain(&mut stream)
         .iter()
         .map(|event| match event {
-            Event::Frame(frame) => (frame.frame, frame.presented),
+            Event::WindowFrame(frame) => (frame.frame, frame.presented),
             other => panic!("only frame events were asked for: {other:?}"),
         })
         .collect();
@@ -521,7 +543,7 @@ fn a_runtime_that_vended_no_window_drops_agent_commands_unanswered() {
     sender
         .send(UiCommand::AgentSubscribe {
             presentation_id,
-            filters: vec![EventFilter::new(EventKind::Frame)],
+            filters: vec![EventFilter::new(EventName::WindowFrame)],
             reply,
         })
         .expect("the inbox has room");
@@ -569,12 +591,12 @@ fn a_window_vended_again_after_collection_stopped_reports_the_rebuilt_tree() {
     let window = ui_runtime
         .dev_agent_window(ui_runtime.presentation_id())
         .expect("the ui_runtime hosts its primary presentation");
-    let mut trees =
-        subscribe(&ui_runtime, &window, &[EventKind::Semantics]).expect("the window admits it");
+    let mut trees = subscribe(&ui_runtime, &window, &[EventName::WindowSnapshotChanged])
+        .expect("the window admits it");
     frame(&ui_runtime, &mut sink);
     assert_eq!(
-        kinds(&drain(&mut trees)),
-        [EventKind::Semantics],
+        names(&drain(&mut trees)),
+        [EventName::WindowSnapshotChanged],
         "the tree collection rebuilt is a new one to the subscriber, whatever its revision"
     );
 }
@@ -602,7 +624,8 @@ impl Drop for PanicsWhenDropped {
 #[test]
 fn a_reader_whose_waker_panics_as_it_is_destroyed_leaves_the_window_serving() {
     let (ui_runtime, window, mut sink) = shown();
-    let mut stream = subscribe(&ui_runtime, &window, &[EventKind::Frame]).expect("subscribed");
+    let mut stream =
+        subscribe(&ui_runtime, &window, &[EventName::WindowFrame]).expect("subscribed");
     let waker = std::task::Waker::from(std::sync::Arc::new(PanicsWhenDropped));
     stream.register(&waker);
     drop(waker);
@@ -613,11 +636,12 @@ fn a_reader_whose_waker_panics_as_it_is_destroyed_leaves_the_window_serving() {
     }));
     assert!(framed.is_ok(), "the waker's panic stays out of the frame");
 
-    let mut next = subscribe(&ui_runtime, &window, &[EventKind::Frame]).expect("subscribed again");
+    let mut next =
+        subscribe(&ui_runtime, &window, &[EventName::WindowFrame]).expect("subscribed again");
     tap(&ui_runtime, &window);
     frame(&ui_runtime, &mut sink);
     assert!(
-        kinds(&drain(&mut next)).contains(&EventKind::Frame),
+        names(&drain(&mut next)).contains(&EventName::WindowFrame),
         "the window still reports its frames"
     );
 }

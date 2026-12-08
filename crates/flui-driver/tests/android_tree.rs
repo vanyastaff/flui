@@ -1174,13 +1174,13 @@ fn an_activation_is_refused_before_the_apps_tree_is_read() {
     let tree = serde_json::to_value(controls()).expect("a tree serializes");
     let agent = ScriptedAgent::start(
         &[
-            method::WindowsList::NAME,
+            method::WindowList::NAME,
             method::WindowPlacement::NAME,
-            method::SemanticsRead::NAME,
+            method::WindowSnapshot::NAME,
         ],
         Box::new(move |name, _| match name {
             "window.placement" => Reply::Result(placement.clone()),
-            "semantics.read" => {
+            "window.snapshot" => {
                 counted.fetch_add(1, Ordering::SeqCst);
                 Reply::Result(tree.clone())
             }
@@ -1326,13 +1326,13 @@ fn a_tree_that_moves_while_the_os_tree_is_read_is_read_again() {
         let tree = serde_json::to_value(controls()).expect("a tree serializes");
         let agent = ScriptedAgent::start(
             &[
-                method::WindowsList::NAME,
+                method::WindowList::NAME,
                 method::WindowPlacement::NAME,
-                method::SemanticsRead::NAME,
+                method::WindowSnapshot::NAME,
             ],
             Box::new(move |name, _| match name {
                 "window.placement" => Reply::Result(placement.clone()),
-                "semantics.read" => {
+                "window.snapshot" => {
                     let read = counted.fetch_add(1, Ordering::SeqCst);
                     let revision = revisions[read.min(revisions.len() - 1)];
                     let mut tree = tree.clone();
@@ -1543,13 +1543,13 @@ fn a_moving_tree_busy_names_the_lanes_last_answer() {
     let tree = serde_json::to_value(controls()).expect("a tree serializes");
     let agent = ScriptedAgent::start(
         &[
-            method::WindowsList::NAME,
+            method::WindowList::NAME,
             method::WindowPlacement::NAME,
-            method::SemanticsRead::NAME,
+            method::WindowSnapshot::NAME,
         ],
         Box::new(move |name, _| match name {
             "window.placement" => Reply::Result(placement.clone()),
-            "semantics.read" => {
+            "window.snapshot" => {
                 let read = counted.fetch_add(1, Ordering::SeqCst);
                 let mut tree = tree.clone();
                 tree["revision"] = serde_json::json!(read + 1);
@@ -1609,13 +1609,13 @@ fn a_lane_that_matches_nothing_answers_its_not_found_at_once() {
     let tree = serde_json::to_value(controls()).expect("a tree serializes");
     let agent = ScriptedAgent::start(
         &[
-            method::WindowsList::NAME,
+            method::WindowList::NAME,
             method::WindowPlacement::NAME,
-            method::SemanticsRead::NAME,
+            method::WindowSnapshot::NAME,
         ],
         Box::new(move |name, _| match name {
             "window.placement" => Reply::Result(placement.clone()),
-            "semantics.read" => {
+            "window.snapshot" => {
                 // A tree that moves on every read.
                 let read = counted.fetch_add(1, Ordering::SeqCst);
                 let mut tree = tree.clone();

@@ -22,7 +22,7 @@ fn window(id: u64) -> WindowId {
 
 #[test]
 fn a_server_line_is_read_by_its_keys_and_writes_back_the_same() {
-    let frame = Event::Frame(FrameEvent::new(window(2), 7, true));
+    let frame = Event::WindowFrame(FrameEvent::new(window(2), 7, true));
     let table: &[(&str, Value, ServerLine<Value>)] = &[
         (
             "the hello",
@@ -55,7 +55,7 @@ fn a_server_line_is_read_by_its_keys_and_writes_back_the_same() {
         ),
         (
             "an event",
-            json!({"event": "frame", "params": {"window": "w2", "frame": 7, "presented": true}}),
+            json!({"event": "window.frame", "params": {"window": "w2", "frame": 7, "presented": true}}),
             ServerLine::Event(frame),
         ),
     ];
@@ -85,8 +85,8 @@ fn a_server_line_reads_past_what_it_does_not_know_and_says_what_is_wrong() {
     );
     // The event's own fields are its params', wherever the line's other keys are.
     assert_eq!(
-        read(&json!({"note": 1, "event": "gap", "params": {"missed": 4}})),
-        Ok(ServerLine::Event(Event::Gap(GapEvent::new(4))))
+        read(&json!({"note": 1, "event": "events.gap", "params": {"missed": 4}})),
+        Ok(ServerLine::Event(Event::EventsGap(GapEvent::new(4))))
     );
 
     // Written as text: key order and repeated keys are what is under test.
@@ -99,7 +99,7 @@ fn a_server_line_reads_past_what_it_does_not_know_and_says_what_is_wrong() {
         ),
         (
             "a hello and an event",
-            r#"{"hello":{"protocol":"0.9"},"event":"gap","params":{"missed":1}}"#,
+            r#"{"hello":{"protocol":"0.9"},"event":"events.gap","params":{"missed":1}}"#,
             "names several",
         ),
         (
@@ -109,12 +109,12 @@ fn a_server_line_reads_past_what_it_does_not_know_and_says_what_is_wrong() {
         ),
         (
             "an event without params",
-            r#"{"event":"gap"}"#,
+            r#"{"event":"events.gap"}"#,
             "missing field `params`",
         ),
         (
             "params before the event's kind",
-            r#"{"params":{"missed":1},"event":"gap"}"#,
+            r#"{"params":{"missed":1},"event":"events.gap"}"#,
             "names its `event` before its `params`",
         ),
         (
@@ -153,11 +153,11 @@ fn a_client_line_round_trips() {
         Some(greeting)
     );
 
-    let request = Request::new(7_u64, "windows.list", json!({}));
+    let request = Request::new(7_u64, "window.list", json!({}));
     let written = serde_json::to_value(&request).expect("a request writes");
     assert_eq!(
         written,
-        json!({"id": 7, "method": "windows.list", "params": {}})
+        json!({"id": 7, "method": "window.list", "params": {}})
     );
     assert_eq!(
         serde_json::from_value::<Request<Value>>(written).ok(),
@@ -165,10 +165,10 @@ fn a_client_line_round_trips() {
     );
     // Absent params read as the default, a string id as text.
     assert_eq!(
-        serde_json::from_value::<Request<Value>>(json!({"id": "x", "method": "windows.list"})).ok(),
+        serde_json::from_value::<Request<Value>>(json!({"id": "x", "method": "window.list"})).ok(),
         Some(Request::new(
             RequestId::Text("x".into()),
-            "windows.list",
+            "window.list",
             Value::Null
         ))
     );
@@ -225,7 +225,7 @@ fn a_client_line_round_trips() {
     }
     // A line is an object: the fields in order as an array read as nothing, and a line that is
     // no request carries the id only an object names.
-    let array = json!([7, "windows.list", {}]);
+    let array = json!([7, "window.list", {}]);
     assert!(serde_json::from_value::<Request<Value>>(array).is_err());
     assert!(serde_json::from_value::<Unread>(json!([7])).is_err());
     assert!(serde_json::from_value::<Greeting>(json!([hello])).is_err());

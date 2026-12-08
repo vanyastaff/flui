@@ -51,7 +51,7 @@ pub(crate) struct PendingWait {
 
 impl PendingWait {
     /// The window emitted an event of `kind`; the wait sees it at its next evaluation.
-    pub(crate) fn note_event(&mut self, kind: flui_protocol::events::EventKind) {
+    pub(crate) fn note_event(&mut self, kind: flui_protocol::events::EventName) {
         self.events.insert(kind);
     }
 
@@ -350,7 +350,7 @@ fn holds_without_a_tree(condition: &Condition, facts: WaitFacts, window: WindowI
         Condition::Settled => facts.settled,
         Condition::Frames(frames) => facts.frames >= u64::from(*frames),
         Condition::Event(filter) => {
-            filter.window.is_none_or(|named| named == window) && facts.events.contains(filter.kind)
+            filter.window.is_none_or(|named| named == window) && facts.events.contains(filter.event)
         }
         Condition::All(all) => all
             .iter()

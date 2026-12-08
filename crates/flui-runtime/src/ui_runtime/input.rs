@@ -90,7 +90,7 @@ struct InputTarget {
 pub(super) enum InputOrigin {
     /// The platform: the user's input, or a host replaying it.
     Platform,
-    /// The development agent's `input.inject` or `input.release`.
+    /// The development agent's `input.inject` or `input.release_actions`.
     Agent,
 }
 

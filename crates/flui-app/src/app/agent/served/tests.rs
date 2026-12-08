@@ -369,7 +369,7 @@ impl Client {
     }
 
     fn windows(&mut self) -> Vec<String> {
-        let reply = self.call("windows.list", json!({}));
+        let reply = self.call("window.list", json!({}));
         serde_json::from_value(reply["result"]["windows"].clone()).expect("a window list")
     }
 
@@ -384,7 +384,7 @@ impl Client {
     fn read_until<T>(&mut self, window: &str, found: impl Fn(&Tree) -> Option<T>) -> T {
         let deadline = Instant::now() + RECV;
         loop {
-            let reply = self.call("semantics.read", json!({ "window": window }));
+            let reply = self.call("window.snapshot", json!({ "window": window }));
             if reply.get("error").is_some() {
                 assert_eq!(
                     reply["error"]["retry"], "soon",
@@ -426,7 +426,7 @@ impl Client {
 
     fn tap(&mut self, element: &str) -> Value {
         self.call(
-            "semantics.act",
+            "element.perform_action",
             json!({ "target": { "element": element }, "action": "invoke" }),
         )
     }
@@ -590,9 +590,9 @@ fn reads_the_counter_and_taps_it_by_element_and_by_locator() {
         assert_eq!(welcome["hello"]["app"]["pid"], 7, "{welcome}");
         let methods = welcome["hello"]["capabilities"]["methods"].clone();
         for method in [
-            "windows.list",
-            "semantics.read",
-            "semantics.act",
+            "window.list",
+            "window.snapshot",
+            "element.perform_action",
             "wait.until",
         ] {
             assert!(
@@ -617,7 +617,7 @@ fn reads_the_counter_and_taps_it_by_element_and_by_locator() {
             ActionName::Invoke,
         );
         let reply = client.call(
-            "semantics.act",
+            "element.perform_action",
             serde_json::to_value(by_locator).expect("serializes"),
         );
         assert_eq!(
@@ -631,7 +631,7 @@ fn reads_the_counter_and_taps_it_by_element_and_by_locator() {
             ActionName::Invoke,
         );
         let reply = client.call(
-            "semantics.act",
+            "element.perform_action",
             serde_json::to_value(missing).expect("serializes"),
         );
         assert_eq!(reply["error"]["code"], "not_found", "{reply}");
@@ -653,7 +653,7 @@ fn motion_round_trips() {
         let mut client = Client::hello(&at);
         let window = client.only_window();
         let paused = client.call(
-            "motion.set",
+            "clock.set",
             json!({ "window": window, "request": { "rate": 0.0 } }),
         );
         assert_eq!(paused["result"]["rate"], 0.0, "{paused}");
@@ -661,7 +661,7 @@ fn motion_round_trips() {
             .as_f64()
             .expect("animation time");
         let stepped = client.call(
-            "motion.set",
+            "clock.set",
             json!({ "window": window, "request": { "step_ms": 100 } }),
         );
         assert_eq!(stepped["result"]["rate"], 0.0, "{stepped}");
@@ -669,17 +669,17 @@ fn motion_round_trips() {
             (stepped["result"]["time_ms"].as_f64().expect("time") - start - 100.0).abs() < 1e-9
         );
         let refused = client.call(
-            "motion.set",
+            "clock.set",
             json!({ "window": window, "request": { "rate": -1.0, "step_ms": 500 } }),
         );
         assert_eq!(refused["error"]["code"], "invalid_argument", "{refused}");
-        let observed = client.call("motion.set", json!({ "window": window, "request": {} }));
+        let observed = client.call("clock.set", json!({ "window": window, "request": {} }));
         assert_eq!(
             observed["result"], stepped["result"],
             "a refused combined request changes neither field"
         );
         owner.ask(Command::CloseWindow);
-        let closed = client.call("motion.set", json!({ "window": window, "request": {} }));
+        let closed = client.call("clock.set", json!({ "window": window, "request": {} }));
         assert_eq!(closed["error"]["code"], "gone", "{closed}");
     });
 }
@@ -695,7 +695,7 @@ fn a_connection_without_the_right_hello_is_refused() {
     let at = address.address;
     owner.drive(move |_| {
         let mut no_hello = Client::connect(&at);
-        no_hello.send(&json!({ "id": 1, "method": "windows.list" }));
+        no_hello.send(&json!({ "id": 1, "method": "window.list" }));
         assert!(no_hello.closed_unread(), "a request before the hello");
 
         let mut wrong = Client::connect(&at);
@@ -793,7 +793,7 @@ fn a_client_leaving_mid_request_does_not_stall_the_next() {
         let window = leaving.only_window();
         owner.ask(Command::Pause);
         leaving
-            .send(&json!({ "id": 7, "method": "semantics.read", "params": { "window": window } }));
+            .send(&json!({ "id": 7, "method": "window.snapshot", "params": { "window": window } }));
         drop(leaving);
         owner.ask(Command::Resume);
 
@@ -822,7 +822,7 @@ fn an_unanswered_request_times_out_and_a_timed_out_act_still_runs() {
         assert_eq!(act["error"]["code"], "timeout", "{act}");
         assert_eq!(act["error"]["effect"]["kind"], "may_have_run", "{act}");
         assert_eq!(act["error"]["retry"], "never", "{act}");
-        let read = client.call("semantics.read", json!({ "window": window }));
+        let read = client.call("window.snapshot", json!({ "window": window }));
         assert_eq!(read["error"]["code"], "timeout", "{read}");
         assert_eq!(read["error"]["retry"], "soon", "{read}");
         assert_eq!(presses.load(Ordering::SeqCst), 0, "nothing ran unpumped");
@@ -855,7 +855,7 @@ fn a_full_queue_answers_busy_and_keeps_what_it_took() {
         // the second; the third has no room.
         for id in 1..=3 {
             client.send(
-                &json!({ "id": id, "method": "semantics.read", "params": { "window": window } }),
+                &json!({ "id": id, "method": "window.snapshot", "params": { "window": window } }),
             );
         }
         let busy = client.reply("a third request");
@@ -912,19 +912,19 @@ fn malformed_unknown_and_unserved_requests() {
 
         let unknown = client.call("no.such", json!({}));
         assert_eq!(unknown["error"]["code"], "invalid_argument", "{unknown}");
-        let driver_side = client.call("session.launch", json!({}));
+        let driver_side = client.call("app.launch", json!({}));
         assert_eq!(
             driver_side["error"]["code"], "not_supported",
             "{driver_side}"
         );
         assert_eq!(
-            driver_side["error"]["capability"], "session.launch",
+            driver_side["error"]["capability"], "app.launch",
             "{driver_side}"
         );
         // A capture is a renderer host's to take; this app's windows do not answer it.
-        let not_yet = client.call("capture.rendered", json!({}));
+        let not_yet = client.call("window.rendered_screenshot", json!({}));
         assert_eq!(not_yet["error"]["code"], "not_supported", "{not_yet}");
-        let malformed = client.call("semantics.read", json!({ "window": 3 }));
+        let malformed = client.call("window.snapshot", json!({ "window": 3 }));
         assert_eq!(
             malformed["error"]["code"], "invalid_argument",
             "{malformed}"
@@ -954,7 +954,7 @@ fn a_closed_window_answers_gone_and_leaves_the_list() {
         client.button(&window);
 
         owner.ask(Command::CloseWindow);
-        let reply = client.call("semantics.read", json!({ "window": window }));
+        let reply = client.call("window.snapshot", json!({ "window": window }));
         assert_eq!(reply["error"]["code"], "gone", "{reply}");
         assert_eq!(reply["error"]["kind"], "window", "{reply}");
         assert_eq!(reply["error"]["handle"], json!(window), "{reply}");
@@ -962,12 +962,12 @@ fn a_closed_window_answers_gone_and_leaves_the_list() {
             client.windows().is_empty(),
             "the list drops a closed window"
         );
-        let again = client.call("semantics.read", json!({ "window": window }));
+        let again = client.call("window.snapshot", json!({ "window": window }));
         assert_eq!(
             again["error"]["code"], "gone",
             "and still knows it: {again}"
         );
-        let never = client.call("semantics.read", json!({ "window": "w999" }));
+        let never = client.call("window.snapshot", json!({ "window": "w999" }));
         assert_eq!(never["error"]["code"], "unknown_handle", "{never}");
     });
 }
@@ -1068,7 +1068,7 @@ fn a_reload_reaches_its_subscriber_and_no_other() {
             );
             // Each call is answered at a poll that drained what the reload queued first.
             for _ in 0..2 {
-                let listed = other.call("windows.list", json!({}));
+                let listed = other.call("window.list", json!({}));
                 assert!(listed.get("result").is_some(), "{listed}");
             }
             assert_eq!(
@@ -1302,7 +1302,7 @@ fn a_client_that_stops_reading_does_not_hold_up_detach() {
         while refused_since.is_none_or(|since| since.elapsed() < Duration::from_millis(300)) {
             assert!(Instant::now() < cap, "the agent never stopped reading");
             if pending.is_empty() {
-                pending = format!("{{\"id\":{id},\"method\":\"windows.list\"}}\n").into_bytes();
+                pending = format!("{{\"id\":{id},\"method\":\"window.list\"}}\n").into_bytes();
                 id += 1;
             }
             match (&client.stream).write(&pending) {

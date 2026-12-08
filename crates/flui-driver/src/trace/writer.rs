@@ -357,8 +357,8 @@ impl TraceWriter {
         events
             .iter()
             .map(|event| match event {
-                Event::Record(record) => self.input_row(record),
-                Event::RecordNative(native) => self.native_line(native),
+                Event::RecordingRow(record) => self.input_row(record),
+                Event::RecordingNativeLine(native) => self.native_line(native),
                 other => {
                     self.event_row(other, t_ms);
                     false

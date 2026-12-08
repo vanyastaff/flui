@@ -6,7 +6,7 @@
 //! every frame without a borrow outliving the call.
 
 use flui_protocol::{
-    events::EventKind, locator::LocateParams, locator::Locator, locator::Matches, tree::Node,
+    events::EventName, locator::LocateParams, locator::Locator, locator::Matches, tree::Node,
     wait::Condition, wait::Expectation, wait::Observation,
 };
 
@@ -26,8 +26,8 @@ impl EventSet {
     pub const EMPTY: Self = Self(0);
 
     /// The bit of `kind`: its place in the vocabulary.
-    fn bit(kind: EventKind) -> u8 {
-        let place = EventKind::ALL
+    fn bit(kind: EventName) -> u8 {
+        let place = EventName::ALL
             .iter()
             .position(|known| *known == kind)
             .expect("BUG: every event kind is in the vocabulary");
@@ -35,13 +35,13 @@ impl EventSet {
     }
 
     /// Records that an event of `kind` was emitted.
-    pub fn insert(&mut self, kind: EventKind) {
+    pub fn insert(&mut self, kind: EventName) {
         self.0 |= Self::bit(kind);
     }
 
     /// Whether an event of `kind` was emitted.
     #[must_use]
-    pub fn contains(self, kind: EventKind) -> bool {
+    pub fn contains(self, kind: EventName) -> bool {
         self.0 & Self::bit(kind) != 0
     }
 }
@@ -113,7 +113,7 @@ impl SemanticsOwner {
                 .is_some_and(|matches| !matches.matches.is_empty()),
             Condition::Gone(locator) => self
                 .observe(locator, placement, seen)?
-                .is_some_and(|matches| matches.matches.is_empty() && matches.truncated == 0),
+                .is_some_and(|matches| matches.matches.is_empty() && matches.omitted == 0),
             Condition::Matches { locator, expect } => self
                 .observe(locator, placement, seen)?
                 .is_some_and(|matches| self.expectation_holds(expect, &matches, placement)),
@@ -139,7 +139,7 @@ impl SemanticsOwner {
                 filter
                     .window
                     .is_none_or(|window| window == placement.window)
-                    && facts.events.contains(filter.kind)
+                    && facts.events.contains(filter.event)
             }
             // A condition added later: nothing here can see it.
             _ => false,
@@ -158,8 +158,7 @@ impl SemanticsOwner {
             Err(WireLocateError::NoTree) => return Ok(None),
             Err(error) => return Err(error),
         };
-        let total =
-            matches.matches.len() + usize::try_from(matches.truncated).unwrap_or(usize::MAX);
+        let total = matches.matches.len() + usize::try_from(matches.omitted).unwrap_or(usize::MAX);
         seen.count = seen
             .count
             .saturating_add(u32::try_from(total).unwrap_or(u32::MAX));
@@ -181,7 +180,7 @@ impl SemanticsOwner {
     ) -> bool {
         if let Expectation::Count(count) = expect {
             let total =
-                matches.matches.len() + usize::try_from(matches.truncated).unwrap_or(usize::MAX);
+                matches.matches.len() + usize::try_from(matches.omitted).unwrap_or(usize::MAX);
             return usize::try_from(*count).is_ok_and(|count| count == total);
         }
         !matches.matches.is_empty()

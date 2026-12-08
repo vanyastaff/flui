@@ -244,7 +244,7 @@ impl Service {
         if self.shared.is_stopped() {
             return;
         }
-        self.shared.process_events.push(Event::Reload(event));
+        self.shared.process_events.push(Event::AppReloaded(event));
         registry::wake_all(self.shared.registry.watchers());
     }
 

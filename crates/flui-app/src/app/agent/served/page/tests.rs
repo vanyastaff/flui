@@ -196,8 +196,8 @@ fn a_page_conversation_answers_its_script_and_ends_when_the_script_closes_it() {
     let welcome = connection.greet(&mut host);
     assert_eq!(welcome["hello"]["app"]["target"], "web", "{welcome}");
     let woken = connection.wakes.count();
-    connection.send(&json!({ "id": 1, "method": "windows.list", "params": {} }));
-    connection.send(&json!({ "id": 2, "method": "windows.list", "params": {} }));
+    connection.send(&json!({ "id": 1, "method": "window.list", "params": {} }));
+    connection.send(&json!({ "id": 2, "method": "window.list", "params": {} }));
     assert!(
         connection.wakes.count() > woken,
         "a line the script sends wakes the task"
@@ -238,7 +238,7 @@ fn a_page_conversation_ends_when_its_script_stops_listening_or_no_timer_keeps_it
     let mut deaf = Connection::accept(&service);
     deaf.greet(&mut host);
     deaf.script.deaf.set(true);
-    deaf.send(&json!({ "id": 1, "method": "windows.list", "params": {} }));
+    deaf.send(&json!({ "id": 1, "method": "window.list", "params": {} }));
     let cap = Instant::now() + CAP;
     while !deaf.poll() {
         assert!(Instant::now() < cap, "the conversation outlived its script");
@@ -374,7 +374,7 @@ fn a_page_conversation_carries_the_native_layer_of_a_recording() {
         "{welcome}"
     );
     connection.send(&json!({
-        "id": 1, "method": "record.start", "params": { "layers": ["input", "native"] }
+        "id": 1, "method": "recording.start", "params": { "layers": ["input", "native"] }
     }));
     let started = connection.line_where(&mut host, |line| line["id"] == 1, "the start's answer");
     assert_eq!(started["result"]["recording"], 1, "{started}");

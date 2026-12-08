@@ -3,7 +3,7 @@
 //!
 //! A window method ([`WindowMethod`]) takes one route, generated from the protocol's table: its
 //! parameters name the window it asks, through the seam's one call, and the owner answers with
-//! the method's output or the protocol's error object. The app's own methods (`windows.list`,
+//! the method's output or the protocol's error object. The app's own methods (`window.list`,
 //! `events.*`) are answered here.
 //!
 //! Nothing here waits. A request [starts](start) at once and is then [polled](Running::poll)
@@ -30,16 +30,16 @@ use std::time::Duration;
 use flui_protocol::input_recording::Row;
 use flui_protocol::method::{
     Addressed, ElementDoubleTap, ElementDragTo, ElementFling, ElementLongPress, ElementPinch,
-    ElementPressKeys, ElementScrollUntil, ElementSwipe, ElementTap, ElementTypeText,
-    EventsSubscribe, EventsUnsubscribe, InputInject, InputRelease, Method, PerfStart, PerfStop,
-    RecordStart, RecordStop, WindowMethod, WindowsList,
+    ElementPressKeys, ElementScrollUntilVisible, ElementSwipe, ElementTap, ElementTypeText,
+    EventsSubscribe, EventsUnsubscribe, InputInject, InputReleaseActions, Method, PerfStart,
+    PerfStop, RecordingStart, RecordingStop, WindowList, WindowMethod,
 };
 use flui_protocol::{
     act::Effect, act::EffectKind, envelope::RequestId, error::ErrorCode, error::ErrorObject,
-    error::HandleKind, error::Retry, events::Event, events::EventFilter, events::EventKind,
+    error::HandleKind, error::Retry, events::Event, events::EventFilter, events::EventName,
     events::Subscription, method::METHODS, method::MethodRow, method::ServedBy,
     record::RecordEvent, record::RecordParams, record::RecordSummary, record::Recording,
-    session::ClientRole, session::WindowList, tree::WindowId,
+    session::ClientRole, tree::WindowId, window::Windows,
 };
 use flui_protocol::{native_recording, record::RecordNativeEvent, record::RecordRow};
 use flui_view::dev_agent::{AgentAnswer, AgentEvents, AgentRecording, AgentWindow, InputLease};
@@ -56,9 +56,9 @@ use super::service::Shared;
 const APPS_OWN: &[&str] = &[
     EventsSubscribe::NAME,
     EventsUnsubscribe::NAME,
-    RecordStart::NAME,
-    RecordStop::NAME,
-    WindowsList::NAME,
+    RecordingStart::NAME,
+    RecordingStop::NAME,
+    WindowList::NAME,
 ];
 
 /// Whether the agent answers `method`: one of the app's own, or a window method this build's
@@ -173,7 +173,7 @@ impl Running {
 ///
 /// An annotating method is answered as a read: it is still queued and runs at the owner's next
 /// drain, and a resend runs it once more, which shows what it showed. The window keeps only the
-/// last annotation it took (`build.report` replaces the report shown), and the conversation runs
+/// last annotation it took (`overlay.show_build_status` replaces the report shown), and the conversation runs
 /// its requests in order, so the resend cannot put an older report over a newer one the client
 /// sends after it.
 fn timed_out(method: &MethodRow) -> ErrorObject {
@@ -200,8 +200,8 @@ pub(super) fn start(
 ) -> Running {
     let Admitted { id, method, params } = admitted;
     let (work, holds_for) = match method.name {
-        WindowsList::NAME => done(serve::<WindowsList>(params, |_| {
-            Ok(WindowList::new(shared.registry.list()))
+        WindowList::NAME => done(serve::<WindowList>(params, |_| {
+            Ok(Windows::new(shared.registry.list()))
         })),
         EventsUnsubscribe::NAME => done(serve::<EventsUnsubscribe>(params, |params| {
             subscriptions.remove(params.subscription)
@@ -213,11 +213,11 @@ pub(super) fn start(
             ),
             Err(error) => done(Err(error)),
         },
-        RecordStart::NAME => match parse::<RecordStart>(params) {
+        RecordingStart::NAME => match parse::<RecordingStart>(params) {
             Ok(params) => (record(shared, recordings, params), Duration::ZERO),
             Err(error) => done(Err(error)),
         },
-        RecordStop::NAME => match parse::<RecordStop>(params) {
+        RecordingStop::NAME => match parse::<RecordingStop>(params) {
             Ok(params) => match recordings.stop(params.recording) {
                 Ok(()) => (Work::Stop(params.recording), Duration::ZERO),
                 Err(error) => done(Err(error)),
@@ -252,7 +252,7 @@ fn done(outcome: Result<Value, ErrorObject>) -> (Work, Duration) {
 /// `contracts/agent_perf.rs` the spans of two connections.
 const LEASED: &[&str] = &[
     InputInject::NAME,
-    InputRelease::NAME,
+    InputReleaseActions::NAME,
     PerfStart::NAME,
     PerfStop::NAME,
     ElementDoubleTap::NAME,
@@ -261,7 +261,7 @@ const LEASED: &[&str] = &[
     ElementLongPress::NAME,
     ElementPinch::NAME,
     ElementPressKeys::NAME,
-    ElementScrollUntil::NAME,
+    ElementScrollUntilVisible::NAME,
     ElementSwipe::NAME,
     ElementTap::NAME,
     ElementTypeText::NAME,
@@ -480,14 +480,14 @@ fn subscribe(shared: &Shared, subscriptions: &Subscriptions, filters: Vec<EventF
 fn selects_process(filters: &[EventFilter]) -> bool {
     filters
         .iter()
-        .any(|filter| filter.kind == EventKind::Reload && filter.window.is_none())
+        .any(|filter| filter.event == EventName::AppReloaded && filter.window.is_none())
 }
 
 /// Whether `filters` select an event a window streams: any filter but a `reload` one.
 fn selects_windows(filters: &[EventFilter]) -> bool {
     filters
         .iter()
-        .any(|filter| filter.kind != EventKind::Reload)
+        .any(|filter| filter.event != EventName::AppReloaded)
 }
 
 /// A subscription waiting for a stream of each window it asked.
@@ -709,7 +709,7 @@ impl Subscribed {
     }
 }
 
-/// Start `record.start`: ask the window `params` name (the only one when they name none) for a
+/// Start `recording.start`: ask the window `params` name (the only one when they name none) for a
 /// recording of its runtime.
 fn record(shared: &Shared, recordings: &Recordings, params: RecordParams) -> Work {
     if recordings.live.len() >= shared.limits.recordings {
@@ -760,13 +760,13 @@ impl Starting {
         };
         let header = recording.header().clone();
         let number = recordings.insert(self.window, recording);
-        Some(encode::<RecordStart>(Recording::new(number, header)))
+        Some(encode::<RecordingStart>(Recording::new(number, header)))
     }
 }
 
 /// One conversation's recordings, numbered from 1 in the order they started. Their rows go out
 /// as `record` events, to this conversation only; one that ended is held with what it came to
-/// until `record.stop` names it or the conversation ends.
+/// until `recording.stop` names it or the conversation ends.
 #[derive(Default)]
 pub(super) struct Recordings {
     next: u64,
@@ -813,7 +813,7 @@ pub(super) struct DrainedRows {
     pub(super) events: Vec<Event>,
     /// The drain stopped at its room with rows still queued.
     pub(super) held: bool,
-    /// A recording's last row was taken: a `record.stop` waiting on it can be answered.
+    /// A recording's last row was taken: a `recording.stop` waiting on it can be answered.
     pub(super) ended: bool,
 }
 
@@ -858,7 +858,7 @@ impl Recordings {
         if recorded.get().recording.is_some() {
             return None;
         }
-        Some(encode::<RecordStop>(recorded.remove().summary))
+        Some(encode::<RecordingStop>(recorded.remove().summary))
     }
 
     /// Up to `room` rows the recordings hold now, taken in turn from each and oldest first per
@@ -889,12 +889,14 @@ impl Recordings {
                 if let Some(row) = recording.try_next() {
                     recorded.count(&row);
                     drained.events.push(match row {
-                        RecordRow::Native { stream, line } => Event::RecordNative(Box::new(
+                        RecordRow::Native { stream, line } => Event::RecordingNativeLine(Box::new(
                             RecordNativeEvent::new(number, recorded.window, stream, line),
                         )),
-                        RecordRow::Input(row) => {
-                            Event::Record(Box::new(RecordEvent::new(number, recorded.window, row)))
-                        }
+                        RecordRow::Input(row) => Event::RecordingRow(Box::new(RecordEvent::new(
+                            number,
+                            recorded.window,
+                            row,
+                        ))),
                     });
                     taken = true;
                 }
@@ -948,8 +950,9 @@ impl Leases {
 mod tests {
     use flui_protocol::method::{
         ElementActionability, ElementDoubleTap, ElementDragTo, ElementFling, ElementLongPress,
-        ElementPinch, ElementPressKeys, ElementScrollIntoView, ElementScrollUntil, ElementSwipe,
-        ElementTap, ElementTypeText, InputInject, InputRelease, PerfStart, PerfStop, SemanticsAct,
+        ElementPerformAction, ElementPinch, ElementPressKeys, ElementScrollIntoView,
+        ElementScrollUntilVisible, ElementSwipe, ElementTap, ElementTypeText, InputInject,
+        InputReleaseActions, PerfStart, PerfStop,
     };
     use flui_protocol::method::{METHODS, Method, MethodEffect, ServedBy};
     use flui_protocol::session::ClientRole;
@@ -965,7 +968,7 @@ mod tests {
     fn the_dispatcher_asks_through_the_lease_what_stays_the_connections() {
         let leased = [
             InputInject::NAME,
-            InputRelease::NAME,
+            InputReleaseActions::NAME,
             PerfStart::NAME,
             PerfStop::NAME,
             ElementDoubleTap::NAME,
@@ -974,14 +977,14 @@ mod tests {
             ElementLongPress::NAME,
             ElementPinch::NAME,
             ElementPressKeys::NAME,
-            ElementScrollUntil::NAME,
+            ElementScrollUntilVisible::NAME,
             ElementSwipe::NAME,
             ElementTap::NAME,
             ElementTypeText::NAME,
         ];
         let not_leased = [
             ElementScrollIntoView::NAME,
-            SemanticsAct::NAME,
+            ElementPerformAction::NAME,
             ElementActionability::NAME,
         ];
         for name in leased {

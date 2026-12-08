@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 
 use flui_foundation::PresentationId;
 use flui_protocol::{
-    events::Event, events::EventFilter, events::EventKind, events::FrameEvent, events::GapEvent,
+    events::Event, events::EventFilter, events::EventName, events::FrameEvent, events::GapEvent,
     events::SemanticsEvent, events::WindowEvent, tree::WindowId,
 };
 use flui_view::__runtime::{EventSource, Reply, WakeSlot};
@@ -70,7 +70,9 @@ impl Queue {
         }
         if state.missed > 0 {
             let missed = std::mem::take(&mut state.missed);
-            state.events.push_back(Event::Gap(GapEvent::new(missed)));
+            state
+                .events
+                .push_back(Event::EventsGap(GapEvent::new(missed)));
             if state.events.len() >= QUEUE_EVENTS {
                 // The gap took the last place: this event is missed too, and the next gap says so.
                 state.missed = 1;
@@ -92,7 +94,9 @@ impl Queue {
         let mut state = self.state.lock();
         if state.missed > 0 {
             let missed = std::mem::take(&mut state.missed);
-            state.events.push_back(Event::Gap(GapEvent::new(missed)));
+            state
+                .events
+                .push_back(Event::EventsGap(GapEvent::new(missed)));
         }
         state.events.extend(last);
         state.ended = true;
@@ -218,10 +222,10 @@ struct Subscriber {
 
 impl Subscriber {
     fn selects(&self, window: WindowId, event: &Event) -> bool {
-        let kind = event.kind();
+        let kind = event.name();
         self.filters
             .iter()
-            .any(|filter| filter.kind == kind && filter.window.is_none_or(|w| w == window))
+            .any(|filter| filter.event == kind && filter.window.is_none_or(|w| w == window))
     }
 }
 
@@ -312,7 +316,7 @@ impl PresentationState {
     /// report is delivered, after the pass and the owner checkout.
     pub(crate) fn publish_agent_event(&self, event: &Event) -> ReaderWakes {
         for wait in self.agent_waits.borrow_mut().iter_mut() {
-            wait.note_event(event.kind());
+            wait.note_event(event.name());
         }
         let window = self.agent_window();
         self.agent_events.borrow_mut().publish(window, event)
@@ -368,7 +372,9 @@ impl PresentationState {
         ] {
             for _ in 0..count.min(QUEUE_EVENTS as u64) {
                 number += 1;
-                self.emit_agent_event(Event::Frame(FrameEvent::new(window, number, presented)));
+                self.emit_agent_event(Event::WindowFrame(FrameEvent::new(
+                    window, number, presented,
+                )));
             }
         }
         if let Some(revision) = self.published_revision() {
@@ -377,7 +383,9 @@ impl PresentationState {
                 hub.revision.replace(revision) != Some(revision)
             };
             if changed {
-                self.emit_agent_event(Event::Semantics(SemanticsEvent::new(window, revision)));
+                self.emit_agent_event(Event::WindowSnapshotChanged(SemanticsEvent::new(
+                    window, revision,
+                )));
             }
         }
     }
@@ -385,9 +393,9 @@ impl PresentationState {
     /// The window closes: its last event says so, and every stream ends after it.
     pub(crate) fn end_agent_events(&self) {
         let window = self.agent_window();
-        let closed = Event::Window(WindowEvent::new(window, false));
+        let closed = Event::WindowClosed(WindowEvent::new(window));
         for wait in self.agent_waits.borrow_mut().iter_mut() {
-            wait.note_event(closed.kind());
+            wait.note_event(closed.name());
         }
         let woken = self.agent_events.borrow_mut().end(window, &closed);
         wake_readers(woken);
@@ -425,7 +433,7 @@ impl UiRuntime {
     ) {
         let semantics = filters
             .iter()
-            .any(|filter| filter.kind == EventKind::Semantics)
+            .any(|filter| filter.event == EventName::WindowSnapshotChanged)
             .then(|| state.semantics_host().ensure_semantics());
         let wants_tree = semantics.is_some();
         // Dropped streams free their slots before the bound is checked.

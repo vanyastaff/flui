@@ -681,7 +681,7 @@ fn the_apps_own_sources_are_named_as_not_supported_until_the_app_serves_them() {
 
 fn source_method(source: CaptureSource) -> &'static str {
     match source {
-        CaptureSource::Presented => "capture.presented",
-        _ => "capture.rendered",
+        CaptureSource::Presented => "window.screenshot",
+        _ => "window.rendered_screenshot",
     }
 }

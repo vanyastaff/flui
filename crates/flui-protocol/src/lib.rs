@@ -52,9 +52,9 @@
 //! - [`native_recording`]: the schema of a native recording, the journal of a
 //!   backend's pointer registry before translation (ADR-0215 §4), which the core writes and
 //!   a reader such as the driver reads without it;
-//! - [`record`]: `record.start` and `record.stop`, a driver's recording of a window's UI runtime
+//! - [`record`]: `recording.start` and `recording.stop`, a driver's recording of a window's UI runtime
 //!   in the input recording's format, sent to it row by row as `record` events;
-//! - [`reload`]: `run.reload`, which the tool that started the app serves at its own endpoint:
+//! - [`reload`]: `app.reload`, which the tool that started the app serves at its own endpoint:
 //!   a rebuild applied at a [`ReloadTier`](reload::ReloadTier) and its [`ReloadReport`](reload::ReloadReport),
 //!   and the [`ProcessOutcome`](reload::ProcessOutcome) of each build the app loaded, which its
 //!   agent streams as the `reload` event;
@@ -82,9 +82,8 @@ mod skip;
 
 pub mod act;
 pub mod audit;
-pub mod build;
-pub mod capture;
 pub mod client;
+pub mod clock;
 pub mod endpoint;
 pub mod envelope;
 pub mod error;
@@ -98,8 +97,8 @@ pub mod launch;
 pub mod locator;
 pub mod log;
 pub mod method;
-pub mod motion;
 pub mod native_recording;
+pub mod overlay;
 pub mod perf;
 pub mod record;
 pub mod reload;
@@ -113,4 +112,5 @@ pub mod tree;
 pub mod verdict;
 pub mod version;
 pub mod wait;
+pub mod window;
 pub mod wire;

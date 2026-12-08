@@ -9,8 +9,8 @@ fn a_generated_test_taps_the_counter() -> flui_driver::Result<()> {
     let mut driver = Driver::launch(Launch::headless(|| crate::fixtures::Counter { probe: crate::fixtures::Probe::default() }))?;
     driver.main_window()?.locate(Locator::named("Increment")).tap()?;
     expect(driver.main_window()?.locate(Locator::default().name_matching(TextMatch::prefix("Count:")))).timeout(std::time::Duration::from_millis(5000)).to_have_name("Count: 1")?;
-    // not generated: capture.os (seq 6): not a method of the protocol's table yet, which a replay skips too
+    // not generated: os.screenshot (seq 6): not a method of the protocol's table yet, which a replay skips too
     let window = driver.main_window()?.id();
-    driver.call_value("input.perform", serde_json::json!({"actions": {"sources": [{"text": "\u{1}", "type": "text"}]}, "window": window}))?;
+    driver.call_value("input.perform_actions", serde_json::json!({"actions": {"sources": [{"text": "\u{1}", "type": "text"}]}, "window": window}))?;
     Ok(())
 }

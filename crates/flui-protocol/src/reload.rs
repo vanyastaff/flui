@@ -1,4 +1,4 @@
-//! What the tool that started the app does when a client asks it to reload (`run.reload`,
+//! What the tool that started the app does when a client asks it to reload (`app.reload`,
 //! ADR-0401), and what the app did with each build it loaded (the `reload` event, ADR-0393 §5).
 //!
 //! `flui run` rebuilds the application and applies the build at a tier ADR-0393 names. A
@@ -11,7 +11,7 @@
 
 use std::num::NonZeroU64;
 
-use crate::build::Diagnostics;
+use crate::overlay::Diagnostics;
 
 vocabulary! {
     /// How much of the running application a reload replaces (ADR-0393 §1), cheapest first.
@@ -33,7 +33,7 @@ vocabulary! {
     }
 }
 
-/// `run.reload`: rebuild the application and apply the build.
+/// `app.reload`: rebuild the application and apply the build.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]

@@ -1083,7 +1083,7 @@ method's `Serve` impl, in `agent_serve.rs` or a module beside it (`agent_audit.r
 which answers now or parks the reply and answers later.
 `run_window_method` does what every method shares: the presentation lookup, panic containment,
 the record of issued handles and the conversion of an `AgentError` to the protocol's
-`ErrorObject` with its handle. A row whose effect is `Annotates` (`build.report`) takes another
+`ErrorObject` with its handle. A row whose effect is `Annotates` (`overlay.show_build_status`) takes another
 route: the dispatch sends it to its `Annotate` impl through `run_annotation`, whose handler is
 handed the presentation's `BuildBanner` and its parameters and nothing else (no `ServeContext`,
 runtime or presentation), under the same lookup, containment and error conversion, and the frame
@@ -1106,10 +1106,10 @@ reported per render slot, so it is bounded by the slots the presentation has use
 many elements came and went. Element handles are render identities, scoped to the one
 presentation; a server that spans windows keeps its own table over them (ADR-0095 §3).
 
-**Locate and actionability.** `semantics.locate` and `element.actionability` are served like
-`semantics.read`. A locate resolves the locator over the committed tree
+**Locate and actionability.** `element.locate` and `element.actionability` are served like
+`window.snapshot`. A locate resolves the locator over the committed tree
 (`SemanticsOwner::locate_wire`) and records the handles it reports like a read. A
-`semantics.act` whose target is a locator resolves it in the same owner turn that runs the
+`element.perform_action` whose target is a locator resolves it in the same owner turn that runs the
 action, so the element acted on is the one the locator matched on the tree the action starts on:
 no match is `not_found` (retry when it appears), and a strict pick that matches several is
 `ambiguous` with the outlines of up to 10 candidates. An actionability job runs three steps, none inside another's borrow: the semantics owner
@@ -1133,7 +1133,7 @@ outright before `stable` (`ActionabilityRead::compared`). Pinned by
 (`a_last_attempt_on_a_turn_without_a_frame_names_the_check_that_failed`,
 `stability_answered_while_idle_does_not_pass_an_act_once_work_is_pending`).
 
-**Act and read.** `semantics.act` with a `snapshot` takes the committed tree
+**Act and read.** `element.perform_action` with a `snapshot` takes the committed tree
 as the before-snapshot (`SemanticsOwner::snapshot_wire`), serves the action as one without it, parks
 the reply on the presentation (`agent_reads`, at most 256) and requests a redraw. The reply
 completes in `drive_frame`, right after the frame the effect landed in (before the commit anchor), by diffing
@@ -1152,7 +1152,7 @@ Pinned by
 `tests/contracts/agent_gestures.rs`
 (`an_act_whose_window_stops_drawing_after_its_input_played_is_answered_by_its_deadline`).
 
-**Injected input.** `input.inject` and `input.release` reach the owner through an input lease
+**Injected input.** `input.inject` and `input.release_actions` reach the owner through an input lease
 (`AgentWindow::input_lease`; the call carries its `LeaseId`) and are refused `invalid_argument`
 without one (ADR-0288 §9). The sequence is planned once with `flui_protocol::input::plan`, the
 one planner the driver's OS lane plays too, whose bounds and refusals are the protocol's, and
@@ -1263,7 +1263,7 @@ then has its play time past the deadline (`Script::plays_within`, the bound the 
 ADR-0288 §4), and still running then, because its window stopped drawing, stops where it is and
 answers `timeout` with the ticks played. An act's input is a gesture whole: when it stops before its
 last tick, its deadline passed or a tick failed, what it pressed and still holds is let go at once
-as `input.release` lets go (the contacts it put down cancelled, its keys up, the latest first), a
+as `input.release_actions` lets go (the contacts it put down cancelled, its keys up, the latest first), a
 button it pressed on a contact the lease already held down released with the contact left down,
 and what the lease held before it started stays held, button by button (`Held::let_go_since`),
 but for the scroll or trackpad gesture under way when a contact is cancelled, taken back ahead of
@@ -1460,7 +1460,7 @@ subscription that selects `reload` naming no window reads from where it subscrib
 `gap { missed }` for what the log let go before it read it (`src/agent/process_events.rs`;
 `tests/contracts/agent_service.rs`).
 
-**Inspect.** `inspect.widgets` and `inspect.render` answer at the owner with the typed
+**Inspect.** `inspect.widget_tree` and `inspect.render_tree` answer at the owner with the typed
 snapshot a tree describes itself with (`flui_foundation::inspect`): `inspect_elements` for
 widgets, `inspect_render` for render objects. The snapshot becomes the protocol's owned
 `InspectNode` tree in `agent_inspect.rs` (the protocol crate has no foundation edge), with an
@@ -1469,7 +1469,7 @@ caller asks. Ids on the wire are the tree's own handles (`v3.2`, `r12`); a `root
 `NodeRef` (`p3/v3.2`), which must name this presentation: a reference to another or a closed
 window is `UnknownPresentation` (`unknown_handle`, kind window) and is never looked up here, and
 a handle of another tree is `invalid_argument`. A root that left its tree is `NodeGone`
-(`gone`); a tree a frame holds is `TreeBusy` (`busy`, retry `soon`). `inspect.layers` is read from
+(`gone`); a tree a frame holds is `TreeBusy` (`busy`, retry `soon`). `inspect.layer_tree` is read from
 the next scene the window shows: the sink takes the scene a frame paints and the window keeps no
 copy, so the read parks on the presentation (at most 16, then `TreeBusy` with the reason),
 the root render object is marked for paint and a frame is requested. The frame reads the scene before
@@ -1482,7 +1482,7 @@ object or view that panics while the tree is read (`kind`, `inspect`) answers
 `InspectPanicked` (`platform`) first and then continues on the owner thread, as an action does;
 pinned by `a_render_object_that_panics_while_read_answers_platform_before_the_owner_resumes`.
 
-**Audit.** `audit.a11y` answers at the owner's turn (`agent_audit.rs`) and writes no rule of its
+**Audit.** `audit.accessibility` answers at the owner's turn (`agent_audit.rs`) and writes no rule of its
 own: `unnamed` and `target_size` are `flui-semantics`' `SemanticsOwner::audit_unnamed` and
 `audit_target_size` over the committed tree, `text_contrast` is `flui-rendering`'s
 `PipelineOwner::audit_text_contrast` over the version the presentation's scene last applied
@@ -1684,7 +1684,7 @@ banner (the text context lent, the lineage out of content versions) publishes no
 banner is tried again on the next frame the presentation draws, which nothing asks for on its
 behalf; the context is free at scene assembly, so a real frame meets neither case.
 
-The banner (`build_overlay`) is the presentation's `BuildBanner`, which `build.report` alone
+The banner (`build_overlay`) is the presentation's `BuildBanner`, which `overlay.show_build_status` alone
 writes: a chip in the top-right corner while a build runs, and while one failed a panel along the
 bottom with the error count ("see the terminal" when the failure carries no diagnostic) and one
 line per diagnostic cut to the panel's width, laid out from the surface's logical size and kept

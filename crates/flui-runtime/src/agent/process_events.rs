@@ -67,7 +67,7 @@ impl ProcessEvents {
         if cursor.0 < log.first {
             let missed = log.first - cursor.0;
             cursor.0 = log.first;
-            return Some(Event::Gap(GapEvent::new(missed)));
+            return Some(Event::EventsGap(GapEvent::new(missed)));
         }
         let at = usize::try_from(cursor.0 - log.first).ok()?;
         let event = log.events.get(at)?.clone();

@@ -459,8 +459,8 @@ app's trees, frames and input, and this crate composes that with what only the O
   `finish_trace` answers it; a session that ends unfinished leaves no `end`, which readers report
   as incomplete, and so does a last line torn mid-write.
 - **The app records only while a trace holds its recording.** `start_trace` makes the trace's
-  files before it sends `record.start`, and every way out after it (a recording file that cannot
-  be made, a panic) sends `record.stop` and removes what it made, never what was there: each
+  files before it sends `recording.start`, and every way out after it (a recording file that cannot
+  be made, a panic) sends `recording.stop` and removes what it made, never what was there: each
   file is made new (`create_new`), and the directory goes only if the trace made it.
   `finish_trace` takes the trace out of the session before its own stop, so the stop is no row.
 - **One writer of native recordings.** `trace::native::NativeFiles` writes a recording's native

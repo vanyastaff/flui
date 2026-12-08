@@ -45,7 +45,7 @@ flui-testing = { workspace = true }
 # `Frame::only::<R>`, `Frame::read::<R, T>`, `Frame::read_all::<R, T>`).
 flui-objects = { workspace = true }
 # The agent protocol's vocabulary the scenario tester's finders, gestures and
-# calls name (`Role`, `Checked`, `ActionName`, `ActParams`, `SemanticsAct`,
+# calls name (`Role`, `Checked`, `ActionName`, `ActParams`, `ElementPerformAction`,
 # `GestureOptions`, the tree outline), which `flui_testing::scenario` takes
 # without re-exporting.
 flui-protocol = { workspace = true }

@@ -5,7 +5,7 @@
 //! A tester mounts a view as `run_app` does, under the UI runtime's root
 //! scopes, in a [`HeadlessHost`] on a manual clock, and reaches it only
 //! through the window's development agent ([`AgentWindow`]): it finds
-//! elements with `semantics.locate`, checks them with
+//! elements with `element.locate`, checks them with
 //! `element.actionability`, and delivers input with `input.inject` through
 //! the window's input lease, the synthetic path a driver takes. Nothing here
 //! hit-tests, walks a tree or reads a render object itself, so what a test
@@ -48,8 +48,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use flui_protocol::method::{
-    ElementActionability, ElementPressKeys, InputInject, InputRelease, InspectRender,
-    InspectWidgets, SemanticsLocate, SemanticsRead,
+    ElementActionability, ElementLocate, ElementPressKeys, InputInject, InputReleaseActions,
+    InspectRenderTree, InspectWidgetTree, WindowSnapshot,
 };
 use flui_protocol::{
     act::Actionability, act::ActionabilityCheck, act::ActionabilityParams, error::ErrorObject,
@@ -457,7 +457,7 @@ impl Tester {
         self.run_due_now();
         let call = self
             .window
-            .call::<SemanticsLocate>(LocateParams::new(locator.clone()))?;
+            .call::<ElementLocate>(LocateParams::new(locator.clone()))?;
         Ok(self.answered(call)?.matches)
     }
 
@@ -589,7 +589,7 @@ impl Tester {
         self.run_due_now();
         let call = self
             .window
-            .call::<SemanticsRead>(ReadParams::new(self.window.id()))?;
+            .call::<WindowSnapshot>(ReadParams::new(self.window.id()))?;
         self.answered(call)
     }
 
@@ -604,7 +604,7 @@ impl Tester {
         self.run_due_now();
         let call = self
             .window
-            .call::<InspectWidgets>(InspectParams::new(self.window.id()))
+            .call::<InspectWidgetTree>(InspectParams::new(self.window.id()))
             .unwrap_or_else(|error| panic!("{}", TestError::from(error)));
         self.answered(call)
             .unwrap_or_else(|error| panic!("{error}"))
@@ -621,7 +621,7 @@ impl Tester {
         self.run_due_now();
         let call = self
             .window
-            .call::<InspectRender>(InspectParams::new(self.window.id()))
+            .call::<InspectRenderTree>(InspectParams::new(self.window.id()))
             .unwrap_or_else(|error| panic!("{}", TestError::from(error)));
         self.answered(call)
             .unwrap_or_else(|error| panic!("{error}"))
@@ -755,7 +755,7 @@ impl Tester {
         Ok(painters)
     }
 
-    /// One `inspect.render` reading from `root`, `max_depth` levels deep.
+    /// One `inspect.render_tree` reading from `root`, `max_depth` levels deep.
     fn inspect_render_from(
         &mut self,
         root: flui_foundation::RenderId,
@@ -764,7 +764,7 @@ impl Tester {
         let mut params = InspectParams::new(self.window.id());
         params.root = Some(flui_foundation::inspect::Link::Render(root).to_string());
         params.max_depth = max_depth;
-        let call = self.window.call::<InspectRender>(params)?;
+        let call = self.window.call::<InspectRenderTree>(params)?;
         let reading = self.answered(call)?;
         let [node] = <[flui_protocol::inspect::InspectNode; 1]>::try_from(reading.roots)
             .expect("BUG: an inspection from one root reads one root");
@@ -1568,7 +1568,7 @@ impl Tester {
             // already failed with this error.
             if let Ok(release) = self
                 .lease
-                .call::<InputRelease>(WindowParams::new(self.lease.window()))
+                .call::<InputReleaseActions>(WindowParams::new(self.lease.window()))
             {
                 let _released = self.answered_within(release, budget);
             }
@@ -1844,7 +1844,7 @@ fn find_node(roots: &[Node], id: ElementId) -> Option<&Node> {
 }
 
 /// `node` as one outline line.
-/// The render object an `inspect.render` node names.
+/// The render object an `inspect.render_tree` node names.
 fn render_of(node: &flui_protocol::inspect::InspectNode) -> flui_foundation::RenderId {
     match node.id.parse::<flui_foundation::inspect::Link>() {
         Ok(flui_foundation::inspect::Link::Render(id)) => id,

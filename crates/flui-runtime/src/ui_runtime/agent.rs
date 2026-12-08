@@ -904,7 +904,7 @@ pub(crate) struct PendingActRead {
     reply: ReplySender<ActOutcome>,
     /// On the presentation's clock, when the act that owes it promised an answer by: a turn
     /// without a frame at or past it answers without the reading
-    /// ([`UiRuntime::expire_act_reads`]). `None` for `semantics.act`, which no act holds.
+    /// ([`UiRuntime::expire_act_reads`]). `None` for `element.perform_action`, which no act holds.
     answer_by: Option<Instant>,
 }
 
@@ -926,7 +926,7 @@ pub(super) fn placement_of(state: &PresentationState, window: WindowId) -> Place
         .with(|pipeline| Placement::new(pipeline.device_pixel_ratio(), window))
 }
 
-/// The owner half of `semantics.read`: the committed tree as wire nodes.
+/// The owner half of `window.snapshot`: the committed tree as wire nodes.
 pub(super) fn read_tree(
     state: &PresentationState,
     window: WindowId,
@@ -943,7 +943,7 @@ pub(super) fn read_tree(
     })
 }
 
-/// The owner half of `semantics.locate`: every match in the committed tree, or the ones `pick`
+/// The owner half of `element.locate`: every match in the committed tree, or the ones `pick`
 /// and `max_matches` leave.
 pub(super) fn locate(
     state: &PresentationState,
@@ -975,7 +975,7 @@ pub(super) fn resolve(
     }
     let matches = locate(state, window, &params)?;
     let found = if strict {
-        resolve_strict(matches.matches.iter(), matches.truncated).map_err(AgentError::from)?
+        resolve_strict(matches.matches.iter(), matches.omitted).map_err(AgentError::from)?
     } else {
         matches.matches.first()
     };
@@ -1108,7 +1108,7 @@ pub(super) struct ActionabilityRead {
     pub(super) compared: bool,
 }
 
-/// The owner half of `semantics.act` once its target is an element: the tree the action starts
+/// The owner half of `element.perform_action` once its target is an element: the tree the action starts
 /// on is read first (for a delta), then the action is resolved against the committed tree and
 /// its handler invoked through the path an assistive technology's action takes. A panic is the
 /// caller's to contain; `if_panics` says how far the action got.

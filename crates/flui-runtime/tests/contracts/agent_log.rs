@@ -7,9 +7,9 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use flui_protocol::events::{Event, EventFilter, EventKind};
+use flui_protocol::events::{Event, EventFilter, EventName};
 use flui_protocol::log::{LogEntryKind, LogJournal, LogParams};
-use flui_protocol::method::{self, SemanticsAct};
+use flui_protocol::method::{self, ElementPerformAction};
 use flui_protocol::{
     act::ActParams, error::ErrorObject, locator::Locator, locator::Target, wire::ActionName,
 };
@@ -98,7 +98,7 @@ fn answer<T>(host: &mut HeadlessHost, mut answer: AgentAnswer<T>) -> Result<T, E
 /// Presses the button named `name`.
 fn press(host: &mut HeadlessHost, window: &AgentWindow, name: &str) {
     let call = window
-        .call::<SemanticsAct>(ActParams::new(
+        .call::<ElementPerformAction>(ActParams::new(
             Target::Locator(Locator::named(name)),
             ActionName::Invoke,
         ))
@@ -144,7 +144,7 @@ fn shown() -> (HeadlessHost, HeadlessDevAgent, AgentWindow) {
 fn a_view_whose_build_panics_reaches_the_log_and_the_stream() {
     let (mut host, _agent, window) = shown();
     let subscribed = window
-        .subscribe(vec![EventFilter::new(EventKind::WindowLogEntryAdded)])
+        .subscribe(vec![EventFilter::new(EventName::WindowLogEntryAdded)])
         .expect("the inbox has room");
     let mut events = answer(&mut host, subscribed).expect("subscribed");
     assert_eq!(log(&mut host, &window, None, None), LogJournal::default());

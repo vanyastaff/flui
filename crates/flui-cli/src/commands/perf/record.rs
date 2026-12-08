@@ -12,8 +12,9 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use flui_protocol::perf::{PerfReport, PerfStartParams};
-use flui_protocol::session::{ClientRole, WindowList, WindowParams};
+use flui_protocol::session::{ClientRole, WindowParams};
 use flui_protocol::tree::WindowId;
+use flui_protocol::window::Windows;
 
 use super::trend::FrameTimes;
 use crate::agent::Credentials;
@@ -151,9 +152,9 @@ fn append_line(path: &Path, line: &str) -> io::Result<()> {
 /// The app's one window; an app with none or several needs `--window`.
 fn only_window(connection: &mut Connection) -> CliResult<WindowId> {
     let answer = connection
-        .request("windows.list", serde_json::json!({}), Duration::ZERO)
+        .request("window.list", serde_json::json!({}), Duration::ZERO)
         .map_err(|failure| refused("list its windows", &failure))?;
-    let list = serde_json::from_value::<WindowList>(answer).map_err(|error| {
+    let list = serde_json::from_value::<Windows>(answer).map_err(|error| {
         CliError::Missing(format!("the app's window list did not parse: {error}"))
     })?;
     match list.windows.as_slice() {

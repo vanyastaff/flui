@@ -4,9 +4,9 @@
 //! scripts link from.
 //!
 //! `flui run` reads them so the running app can show where its next build failed
-//! (`build.report`, ADR-0395), and so it starts the executable the build wrote, as `cargo run`
+//! (`overlay.show_build_status`, ADR-0395), and so it starts the executable the build wrote, as `cargo run`
 //! would, without asking cargo to check the sources again. Only the compiler's errors are kept,
-//! at most [`MAX_DIAGNOSTICS`](flui_protocol::build::MAX_DIAGNOSTICS) of them, and the rest
+//! at most [`MAX_DIAGNOSTICS`](flui_protocol::overlay::MAX_DIAGNOSTICS) of them, and the rest
 //! counted ([`Diagnostics`]). The library units are read so that `flui run` can compare the units
 //! of the development dylib with those of the application's build (ADR-0096 §4).
 
@@ -15,7 +15,7 @@ use std::path::PathBuf;
 
 use cargo_metadata::diagnostic::DiagnosticLevel;
 use cargo_metadata::{Message, TargetKind};
-use flui_protocol::build::{Diagnostic, Diagnostics, SourceLocation};
+use flui_protocol::overlay::{Diagnostic, Diagnostics, SourceLocation};
 
 /// What one build reported.
 #[derive(Debug, Default)]
@@ -158,7 +158,7 @@ pub(crate) fn compile_error(
 
 #[cfg(test)]
 mod tests {
-    use flui_protocol::build::MAX_DIAGNOSTICS;
+    use flui_protocol::overlay::MAX_DIAGNOSTICS;
 
     use super::*;
 

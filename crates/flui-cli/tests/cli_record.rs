@@ -1,8 +1,8 @@
 //! `flui record`, end to end against a stand-in agent.
 //!
 //! The stand-in binds the endpoint in the environment `flui record` reads, answers the
-//! protocol's hello, and plays one recording: `record.start`'s answer, `record` events, and
-//! `record.stop`'s. The real server's half is pinned by `flui-runtime`'s agent tests; what is
+//! protocol's hello, and plays one recording: `recording.start`'s answer, `record` events, and
+//! `recording.stop`'s. The real server's half is pinned by `flui-runtime`'s agent tests; what is
 //! pinned here is the CLI's: the role it connects in, the file it writes, and how it ends.
 #![cfg(unix)]
 
@@ -84,19 +84,19 @@ impl Peer {
     }
 }
 
-/// A recording started as `flui record` asks for one: `record.start` answered with number 7.
+/// A recording started as `flui record` asks for one: `recording.start` answered with number 7.
 fn started(peer: &mut Peer) -> Value {
     let (id, method, params) = peer.request();
-    assert_eq!(method, "record.start");
+    assert_eq!(method, "recording.start");
     let header: Value = serde_json::from_str(HEADER).expect("header");
     peer.answer(&id, &json!({ "recording": 7, "header": header }));
     params
 }
 
-/// `record.stop` of recording 7, answered with `summary` after `rows`.
+/// `recording.stop` of recording 7, answered with `summary` after `rows`.
 fn stopped(peer: &mut Peer, rows: &[Value], summary: &Value) {
     let (id, method, params) = peer.request();
-    assert_eq!(method, "record.stop");
+    assert_eq!(method, "recording.stop");
     assert_eq!(params, json!({ "recording": 7 }));
     for value in rows {
         peer.send(&row(7, value));
@@ -267,7 +267,7 @@ fn a_recording_the_app_refuses_says_why_and_writes_nothing() {
 
     let mut peer = Peer::accept(&listener);
     let (id, method, _) = peer.request();
-    assert_eq!(method, "record.start");
+    assert_eq!(method, "recording.start");
     peer.send(
         &json!({ "id": id, "error": {
             "code": "busy",

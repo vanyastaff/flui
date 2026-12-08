@@ -218,7 +218,7 @@ fn a_trace_records_commands_as_written_with_their_results() {
         .collect();
     assert_eq!(
         methods,
-        ["windows.list", "element.tap", "windows.list", "wait.until"]
+        ["window.list", "element.tap", "window.list", "wait.until"]
     );
     let tap = steps[1];
     assert_eq!(
@@ -362,7 +362,7 @@ fn evidence_is_kept_once_and_past_the_budget_becomes_a_gap() {
     let captures: Vec<_> = trace
         .steps()
         .into_iter()
-        .filter(|step| step.command.method == "capture.os")
+        .filter(|step| step.command.method == "os.screenshot")
         .collect();
     assert_eq!(captures.len(), 2);
     let names: Vec<&String> = captures
@@ -409,7 +409,7 @@ fn evidence_is_kept_once_and_past_the_budget_becomes_a_gap() {
     let capture = trace
         .steps()
         .into_iter()
-        .find(|step| step.command.method == "capture.os")
+        .find(|step| step.command.method == "os.screenshot")
         .expect("the capture");
     assert_eq!(
         capture.result.expect("an answer").evidence,
@@ -443,7 +443,7 @@ fn text_is_redacted_unless_the_session_keeps_it() {
     let read = trace
         .steps()
         .into_iter()
-        .find(|step| step.command.method == "semantics.read")
+        .find(|step| step.command.method == "window.snapshot")
         .and_then(|step| step.result)
         .and_then(|result| result.ok.clone())
         .expect("the read's tree");
@@ -673,7 +673,7 @@ fn codegen_marks_what_it_cannot_write_and_writes_the_main_window_as_the_tests_ow
     let plain = write(
         "plain",
         &[
-            command(1, "windows.list", serde_json::json!({})),
+            command(1, "window.list", serde_json::json!({})),
             ok(1, serde_json::json!({ "windows": ["w5"] })),
             command(
                 2,
@@ -686,7 +686,7 @@ fn codegen_marks_what_it_cannot_write_and_writes_the_main_window_as_the_tests_ow
             ),
             command(
                 3,
-                "build.report",
+                "overlay.show_build_status",
                 serde_json::json!({ "window": "w5", "state": "building" }),
             ),
             ok(3, serde_json::json!({})),
@@ -697,11 +697,11 @@ fn codegen_marks_what_it_cannot_write_and_writes_the_main_window_as_the_tests_ow
         "{plain}"
     );
     assert!(
-        !plain.contains("windows.list"),
+        !plain.contains("window.list"),
         "a read is left out: {plain}"
     );
     assert!(
-        !plain.contains("build.report"),
+        !plain.contains("overlay.show_build_status"),
         "an annotation, which leaves the app as it was, is left out: {plain}"
     );
     assert!(
@@ -721,11 +721,11 @@ fn codegen_marks_what_it_cannot_write_and_writes_the_main_window_as_the_tests_ow
     let marked = write(
         "marked",
         &[
-            command(1, "windows.list", serde_json::json!({})),
+            command(1, "window.list", serde_json::json!({})),
             ok(1, serde_json::json!({ "windows": ["w5"] })),
             command(
                 2,
-                "semantics.act",
+                "element.perform_action",
                 serde_json::json!({
                     "element": "w5/e3", "action": "focus", "window": "w5",
                     "notes": ["w5"], "other": "w5", "nothing": null,
@@ -741,7 +741,7 @@ fn codegen_marks_what_it_cannot_write_and_writes_the_main_window_as_the_tests_ow
             ),
             command(
                 5,
-                "input.release",
+                "input.release_actions",
                 serde_json::json!({ "note": "no window" }),
             ),
             ok(5, serde_json::json!({})),
@@ -749,8 +749,8 @@ fn codegen_marks_what_it_cannot_write_and_writes_the_main_window_as_the_tests_ow
     );
     assert!(
         marked.contains(
-            "    driver.call_value(\"input.release\", serde_json::json!({\"note\": \"no window\"}))?;"
-        ) && !marked.contains("id();\n    driver.call_value(\"input.release\""),
+            "    driver.call_value(\"input.release_actions\", serde_json::json!({\"note\": \"no window\"}))?;"
+        ) && !marked.contains("id();\n    driver.call_value(\"input.release_actions\""),
         "a command that names no window does not read one: {marked}"
     );
     assert!(
@@ -1194,10 +1194,10 @@ fn a_trace_holds_the_apps_native_recording_and_reads_it_back_without_the_core() 
 
     let mut capabilities = Capabilities::default();
     capabilities.methods = [
-        "windows.list",
+        "window.list",
         "window.placement",
-        "record.start",
-        "record.stop",
+        "recording.start",
+        "recording.stop",
     ]
     .map(str::to_owned)
     .to_vec();
@@ -1206,12 +1206,12 @@ fn a_trace_holds_the_apps_native_recording_and_reads_it_back_without_the_core() 
     let agent = ScriptedAgent::start_with(
         capabilities,
         Box::new(move |method, params| match method {
-            "windows.list" => Reply::Result(json!({ "windows": ["w1"] })),
+            "window.list" => Reply::Result(json!({ "windows": ["w1"] })),
             "window.placement" => Reply::Result(json!({
                 "window": "w1", "size": { "width": 320.0, "height": 200.0 }, "scale": 2.0,
                 "visible": true, "focused": true,
             })),
-            "record.start" => {
+            "recording.start" => {
                 asked_native = params["layers"] == json!(["input", "native"]);
                 Reply::ResultThenLines {
                     result: json!({
@@ -1230,7 +1230,7 @@ fn a_trace_holds_the_apps_native_recording_and_reads_it_back_without_the_core() 
             }
             // The app sends the recording's `end` row before it answers the stop, as the agent
             // does (ADR-0288 §11).
-            "record.stop" => Reply::LinesThenResult {
+            "recording.stop" => Reply::LinesThenResult {
                 lines: vec![input_row(json!({ "end": { "lost_rows": 0 } }))],
                 result: json!({ "rows": 1, "lost_rows": 0, "native_lost_rows": 2, "complete": asked_native }),
             },
@@ -1261,7 +1261,7 @@ fn a_trace_holds_the_apps_native_recording_and_reads_it_back_without_the_core() 
         .expect("the app's recording came to an end");
     assert!(
         stopped.complete,
-        "record.start asked for the input and native layers"
+        "recording.start asked for the input and native layers"
     );
     assert_eq!(
         (
@@ -1303,7 +1303,7 @@ fn a_trace_holds_the_apps_native_recording_and_reads_it_back_without_the_core() 
     let (events, dropped) = driver.take_events();
     assert_eq!(dropped, 0);
     assert!(
-        matches!(events.as_slice(), [flui_driver::protocol::events::Event::Gap(gap)] if gap.missed == 3),
+        matches!(events.as_slice(), [flui_driver::protocol::events::Event::EventsGap(gap)] if gap.missed == 3),
         "the recording's rows were the trace's, and every other event is still the caller's: \
          {events:?}"
     );
