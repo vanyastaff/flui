@@ -1060,13 +1060,6 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 - Driver pipeline compilation (6–10 ms a pipeline) dwarfs the parse. The first format's pipeline library is built on a worker from the slot's attach (ADR-0305 §1): with 100 ms of first build before the first frame, a cold first capture on lavapipe drops from 210–239 ms to 140–173 ms (bench `first_frame`, Mesa's cache off); what is left there is lavapipe's compilation at the first queue execution. On Vulkan the context's `wgpu::PipelineCache` is kept between runs in the application's machine-local storage (`crates/flui-engine/src/pipelines/store.rs`), for drivers without a disk cache of their own. Only what the warm-up built is saved: the runners stop admitting storage writes before the context retires, so another format's pipelines, effects and variants built on first use compile again at each launch. What the cache saves at launch has not been measured on an Android device.
 - The entry closes when wgpu lets a native build drop the WGSL front end and the engine's shaders reach it as IR generated at build time, with the binary size and first-frame time measured before and after.
 
-### The native hosts' parsers of foreign bytes have no fuzz target
-
-> **Environments:** Linux, Windows · **Who it hurts:** Applications whose process reads what another process sends: an input method's replies, clipboard and drag payloads, a compositor's arrays · **Parity:** none (robustness)
-
-- The nightly fuzz workflow runs two targets, `image_decode` and `agent_wire` ([testing.md](testing.md#fuzzing)). The parsers inside `flui-native` (the XIM codec, clipboard text, drag offer kinds, the Windows drag crossing, Wayland configure arrays) have property tests that draw their bytes at random and no coverage-guided run: they are `pub(crate)`, and a fuzz target is an example, which sees only its crate's public API.
-- The entry closes when each has a target, reached through an item the crate's `testing` feature exports.
-
 ### JNI calls are hand-written signature strings
 
 > **Environments:** Android · **Who it hurts:** Anyone who changes a JNI call: a misspelt class, method or descriptor compiles and fails only on a device · **Parity:** [Quality bar](platform-parity.md#quality-bar)
