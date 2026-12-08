@@ -5,17 +5,17 @@
 //! texture.
 
 use flui_foundation::geometry::Rect;
+use flui_foundation::sync::CrossThreadMutex;
 use flui_layer::{DamageRect, DamageRegion, TextureRegistration};
 use flui_painting::Alignment;
 use flui_painting::paint::{Image, TextureId};
 use flui_painting::styling::Color;
 use flui_view::Signal;
 use flui_widgets::{Align, ColoredBox, Offstage, Padding, Texture};
-use parking_lot::Mutex;
 
 use super::*;
 
-type Shared = Arc<Mutex<Option<TextureRegistration>>>;
+type Shared = Arc<CrossThreadMutex<Option<TextureRegistration>>>;
 
 /// Registers a texture when mounted, shares the registration with the test
 /// and shows the texture; dropping its state retires it.
@@ -242,7 +242,7 @@ struct Seen {
 /// a frame it does not present leaves them in the registry.
 fn taking_sink(
     fixture: &Fixture,
-    seen: &Arc<Mutex<Vec<Seen>>>,
+    seen: &Arc<CrossThreadMutex<Vec<Seen>>>,
     mut verdict: impl FnMut(u32) -> crate::sink::SubmitVerdict + Send + 'static,
 ) -> ScriptedSink {
     let registry = fixture
@@ -299,7 +299,7 @@ fn texture_id(fixture: &Fixture) -> TextureId {
 /// publishes nothing.
 pub(crate) fn a_fed_frame_republishes_the_held_version() {
     let fixture = mounted(Placement::Small);
-    let seen = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::new(CrossThreadMutex::new(Vec::new()));
     let mut sink = taking_sink(&fixture, &seen, |_| crate::sink::SubmitVerdict::Presented);
     fixture.ui_runtime.render_frame(&mut sink);
     fixture.ui_runtime.render_frame(&mut sink);
@@ -336,7 +336,7 @@ pub(crate) fn a_fed_frame_republishes_the_held_version() {
 /// registry for the next publication.
 pub(crate) fn a_hidden_texture_repaints_nothing() {
     let fixture = mounted(Placement::Small);
-    let seen = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::new(CrossThreadMutex::new(Vec::new()));
     let mut sink = taking_sink(&fixture, &seen, |_| crate::sink::SubmitVerdict::Presented);
     fixture.ui_runtime.render_frame(&mut sink);
     fixture
@@ -373,7 +373,7 @@ pub(crate) fn a_hidden_texture_repaints_nothing() {
 /// runner's gate still sees it, and its next frame publishes it.
 pub(crate) fn a_frame_fed_during_a_submit_is_still_owed() {
     let fixture = mounted(Placement::Small);
-    let seen = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::new(CrossThreadMutex::new(Vec::new()));
     let mut sink = {
         let registry = fixture
             .ui_runtime
@@ -424,7 +424,7 @@ pub(crate) fn a_frame_fed_during_a_submit_is_still_owed() {
 /// texture, for the frame that applies a version.
 pub(crate) fn a_refused_window_costs_no_texture_frame() {
     let fixture = mounted(Placement::Small);
-    let seen = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::new(CrossThreadMutex::new(Vec::new()));
     let mut sink = taking_sink(&fixture, &seen, |_| crate::sink::SubmitVerdict::Refused);
     fixture.ui_runtime.render_frame(&mut sink);
     for shade in 1..=3 {
@@ -453,7 +453,7 @@ pub(crate) fn a_shown_refused_version_takes_texture_frames_again() {
     use crate::sink::{FrameSettlement, SubmitVerdict};
 
     let mut fixture = mounted(Placement::Small);
-    let seen = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::new(CrossThreadMutex::new(Vec::new()));
     let mut sink = taking_sink(&fixture, &seen, |index| match index {
         1 | 2 => SubmitVerdict::Queued,
         _ => SubmitVerdict::Presented,
@@ -502,7 +502,7 @@ pub(crate) fn a_shown_refused_version_takes_texture_frames_again() {
 /// than a no-present frame every period.
 pub(crate) fn a_texture_frame_while_a_new_size_waits_owes_nothing() {
     let fixture = mounted(Placement::Gated);
-    let seen = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::new(CrossThreadMutex::new(Vec::new()));
     let mut sink = taking_sink(&fixture, &seen, |_| crate::sink::SubmitVerdict::Presented);
     fixture.ui_runtime.render_frame(&mut sink);
     assert_eq!(seen.lock().len(), 1, "the first frame is shown");
@@ -531,7 +531,7 @@ pub(crate) fn a_texture_frame_while_a_new_size_waits_owes_nothing() {
 /// Unmounting the widget that owns the registration retires its texture.
 pub(crate) fn unmounting_the_owner_retires_its_texture() {
     let fixture = mounted(Placement::Whole);
-    let seen = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::new(CrossThreadMutex::new(Vec::new()));
     let mut sink = {
         let seen = Arc::clone(&seen);
         ScriptedSink::new(move |_, publication| {
@@ -559,7 +559,7 @@ pub(crate) fn unmounting_the_owner_retires_its_texture() {
 /// the retry takes it.
 pub(crate) fn a_texture_frame_not_taken_is_published_again() {
     let fixture = mounted(Placement::Small);
-    let seen = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::new(CrossThreadMutex::new(Vec::new()));
     let mut sink = taking_sink(&fixture, &seen, |index| {
         if index == 1 {
             crate::sink::SubmitVerdict::NotShown
@@ -595,7 +595,7 @@ pub(crate) fn a_texture_frame_not_taken_is_published_again() {
 /// more.
 pub(crate) fn a_refused_submit_keeps_its_damage_owed() {
     let fixture = mounted(Placement::Small);
-    let seen = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::new(CrossThreadMutex::new(Vec::new()));
     let mut sink = {
         let seen = Arc::clone(&seen);
         ScriptedSink::new(move |index, publication| {

@@ -1,4 +1,4 @@
-use parking_lot::Mutex as StdMutex;
+use flui_foundation::sync::CrossThreadMutex;
 use std::cell::Cell;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
@@ -48,7 +48,7 @@ pub(crate) fn every_segment_phase_survives_unwind_and_retries_to_scene() {
 
     for phase in phases {
         let ui_runtime = mount();
-        let reported_phases = Arc::new(StdMutex::new(Vec::new()));
+        let reported_phases = Arc::new(CrossThreadMutex::new(Vec::new()));
         let reported_phases_for_handler = Arc::clone(&reported_phases);
         ui_runtime.set_frame_failure_handler(Some(FrameFailureHandler::new(move |report| {
             let FrameFailureKind::SegmentPanic { phase, .. } = &report.kind else {
@@ -143,7 +143,7 @@ impl tracing::Subscriber for PanicsAsPaintOpens {
 /// reaches Scene and presents.
 pub(crate) fn a_pipeline_frame_that_unwinds_keeps_its_tree_for_the_retry() {
     let ui_runtime = mount();
-    let reported_phases = Arc::new(StdMutex::new(Vec::new()));
+    let reported_phases = Arc::new(CrossThreadMutex::new(Vec::new()));
     let reported_phases_for_handler = Arc::clone(&reported_phases);
     ui_runtime.set_frame_failure_handler(Some(FrameFailureHandler::new(move |report| {
         let FrameFailureKind::SegmentPanic { phase, .. } = &report.kind else {

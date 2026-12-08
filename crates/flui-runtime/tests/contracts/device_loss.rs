@@ -40,7 +40,8 @@ impl FrameSink for Device {
 struct Lost {
     runtime: UiRuntime,
     wakes: Arc<AtomicUsize>,
-    reports: Arc<parking_lot::Mutex<Vec<(DeviceRecovery, FailureDisposition)>>>,
+    reports:
+        Arc<flui_foundation::sync::CrossThreadMutex<Vec<(DeviceRecovery, FailureDisposition)>>>,
     device: Device,
     clock: ManualClock,
 }
@@ -60,7 +61,7 @@ impl Lost {
         runtime
             .attach_root_widget(&flui_widgets::Text::new("lost"))
             .expect("mount text");
-        let reports = Arc::new(parking_lot::Mutex::new(Vec::new()));
+        let reports = Arc::new(flui_foundation::sync::CrossThreadMutex::new(Vec::new()));
         let seen = Arc::clone(&reports);
         runtime.set_frame_failure_handler(Some(FrameFailureHandler::new(move |report| {
             let FrameFailureKind::DeviceLost { recovery, .. } = report.kind else {

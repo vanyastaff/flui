@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use flui_foundation::geometry::Offset;
+use flui_foundation::sync::CrossThreadMutex;
 use flui_interaction::events::{
     Code, InputValueError, PointerEvent, PointerKind, make_down_event, make_move_event,
     make_up_event,
@@ -27,13 +28,12 @@ use flui_protocol::{
 use flui_testing::host::{HeadlessDevAgent, HeadlessHost, HeadlessWindow};
 use flui_view::dev_agent::{AgentAnswer, AgentWindow, DevAgentHook, InputLease};
 use flui_widgets::{Listener, SizedBox};
-use parking_lot::Mutex;
 
 /// What the window's listener saw, in order.
-type Seen = Arc<Mutex<Vec<&'static str>>>;
+type Seen = Arc<CrossThreadMutex<Vec<&'static str>>>;
 
 /// Keeps every window the host hands it, as a tool serving agents does.
-struct Windows(Arc<Mutex<Vec<AgentWindow>>>);
+struct Windows(Arc<CrossThreadMutex<Vec<AgentWindow>>>);
 
 impl DevAgentHook for Windows {
     fn attach(&mut self) -> bool {
@@ -50,7 +50,7 @@ fn opened<V>(view: &V) -> (HeadlessHost, HeadlessDevAgent, AgentWindow)
 where
     V: flui_view::View + Clone + 'static,
 {
-    let windows = Arc::new(Mutex::new(Vec::new()));
+    let windows = Arc::new(CrossThreadMutex::new(Vec::new()));
     let mut agent = HeadlessDevAgent::attach(Windows(Arc::clone(&windows)));
     let host = HeadlessHost::new(HeadlessWindow::new(200, 200)).with_dev_agent(&mut agent);
     host.attach(view).expect("mount");
@@ -263,8 +263,8 @@ fn held_input_stays_down_until_the_lease_releases_it() {
 fn a_trackpad_gesture_left_begun_stays_under_way_until_its_lease_releases() {
     use flui_widgets::{GestureDetector, TransformSlot};
 
-    let seen: Arc<Mutex<Vec<String>>> = Arc::default();
-    let log = |seen: &Arc<Mutex<Vec<String>>>| Arc::clone(seen);
+    let seen: Arc<CrossThreadMutex<Vec<String>>> = Arc::default();
+    let log = |seen: &Arc<CrossThreadMutex<Vec<String>>>| Arc::clone(seen);
     let (started, updated, ended, cancelled) = (log(&seen), log(&seen), log(&seen), log(&seen));
     let (mut host, _agent, window) = opened(
         &GestureDetector::new()
@@ -759,7 +759,7 @@ fn a_contact_named_again_as_another_kind_of_pointer_is_refused() {
 fn an_input_that_is_refused_takes_no_pointer_id() {
     use flui_interaction::events::PointerEventExt;
 
-    let ids: Arc<Mutex<Vec<u64>>> = Arc::default();
+    let ids: Arc<CrossThreadMutex<Vec<u64>>> = Arc::default();
     let heard = Arc::clone(&ids);
     let (mut host, _agent, window) = opened(
         &Listener::new()
@@ -815,7 +815,7 @@ fn an_input_that_is_refused_takes_no_pointer_id() {
 fn a_second_button_changes_the_buttons_of_a_pressed_pointer_and_keeps_its_place() {
     use flui_widgets::Row;
 
-    let seen: Arc<Mutex<Vec<String>>> = Arc::default();
+    let seen: Arc<CrossThreadMutex<Vec<String>>> = Arc::default();
     let listening = |name: &'static str| {
         let log = |what: &'static str| {
             let seen = Arc::clone(&seen);
@@ -892,7 +892,7 @@ fn a_release_takes_back_the_gesture_under_way_and_lets_go_the_latest_contact_fir
     use flui_protocol::input::{ScrollPhase, ScrollPrecision, ScrollUnit, WheelAction};
     use flui_widgets::Row;
 
-    let seen: Arc<Mutex<Vec<String>>> = Arc::default();
+    let seen: Arc<CrossThreadMutex<Vec<String>>> = Arc::default();
     let listening = |name: &'static str| {
         let (cancelled, scrolled) = (Arc::clone(&seen), Arc::clone(&seen));
         Listener::new()
@@ -1039,9 +1039,9 @@ fn scrolls_shown() -> (
     HeadlessHost,
     HeadlessDevAgent,
     AgentWindow,
-    Arc<Mutex<Vec<String>>>,
+    Arc<CrossThreadMutex<Vec<String>>>,
 ) {
-    let seen: Arc<Mutex<Vec<String>>> = Arc::default();
+    let seen: Arc<CrossThreadMutex<Vec<String>>> = Arc::default();
     let (cancelled, scrolled) = (Arc::clone(&seen), Arc::clone(&seen));
     let (host, agent, window) = opened(
         &Listener::new()

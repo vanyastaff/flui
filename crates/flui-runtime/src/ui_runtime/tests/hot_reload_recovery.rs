@@ -116,7 +116,7 @@ pub(crate) fn a_hot_reload_renews_every_scene_lineage() {
     let window: Rc<dyn PlatformWindow> = Rc::new(flui_platform::testing::MockWindow::new());
     let assembled = ui_runtime.assemble_presentation(Rc::clone(&window));
     let secondary = ui_runtime.install_presentation(assembled);
-    let seen = Arc::new(parking_lot::Mutex::new(Vec::new()));
+    let seen = Arc::new(flui_foundation::sync::CrossThreadMutex::new(Vec::new()));
     let mut sink = {
         let seen = Arc::clone(&seen);
         crate::testing::ScriptedSink::new(move |_, publication| {

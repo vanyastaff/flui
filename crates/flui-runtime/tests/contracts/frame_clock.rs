@@ -1,6 +1,7 @@
 //! The host-selected timestamp owns all animation samples in one pump.
 
 use flui_animation::{Animation, AnimationController, Vsync};
+use flui_foundation::sync::CrossThreadMutex;
 use flui_foundation::{Listenable, ManualClock, MonotonicClock};
 use flui_runtime::frame_failure::{
     FailureDisposition, FrameFailureDetail, FrameFailureHandler, FrameFailureKind,
@@ -10,7 +11,6 @@ use flui_runtime::pump::{FrameClockSource, SampledClock};
 use flui_runtime::sink::{FrameSink, SubmitVerdict};
 use flui_runtime::ui_runtime::{RuntimeHostServices, UiRuntime};
 use flui_view::prelude::*;
-use parking_lot::Mutex;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::{Arc, atomic::AtomicBool};
@@ -236,10 +236,10 @@ struct LateFontDiagnostic {
 #[derive(Clone, StatefulView)]
 struct ChangingProbeText {
     size: Arc<std::sync::atomic::AtomicU64>,
-    rebuild: Arc<Mutex<Option<flui_view::RebuildHandle>>>,
+    rebuild: Arc<CrossThreadMutex<Option<flui_view::RebuildHandle>>>,
 }
 
-struct ChangingProbeTextState(Arc<Mutex<Option<flui_view::RebuildHandle>>>);
+struct ChangingProbeTextState(Arc<CrossThreadMutex<Option<flui_view::RebuildHandle>>>);
 
 impl StatefulView for ChangingProbeText {
     type State = ChangingProbeTextState;
@@ -346,7 +346,7 @@ fn late_font_diagnostic_case(change_on_report: bool) {
     let sibling_mounted = Rc::new(RefCell::new(None));
     let sibling_builds = Rc::new(RefCell::new(Vec::new()));
     let size = Arc::new(AtomicU64::new(20.0_f64.to_bits()));
-    let rebuild = Arc::new(Mutex::new(None));
+    let rebuild = Arc::new(CrossThreadMutex::new(None));
     runtime
         .attach_root_widget_to(
             sibling_id,
@@ -390,7 +390,7 @@ fn late_font_diagnostic_case(change_on_report: bool) {
             .schedule(move |_| observed.set(observed.get() + 1))
             .expect("completion admitted before font diagnostic");
     }
-    let reports = Arc::new(Mutex::new(Vec::new()));
+    let reports = Arc::new(CrossThreadMutex::new(Vec::new()));
     let reported = Arc::clone(&reports);
     let registered = fonts;
     let register_once = AtomicBool::new(true);
@@ -558,7 +558,7 @@ fn background_deadline_case(unknown: bool) {
     )
     .expect("background runtime");
     runtime.set_frame_failure_detail(FrameFailureDetail::Verbatim);
-    let reports = Arc::new(Mutex::new(Vec::new()));
+    let reports = Arc::new(CrossThreadMutex::new(Vec::new()));
     let reported = Arc::clone(&reports);
     runtime.set_frame_failure_handler(Some(FrameFailureHandler::new(move |report| {
         reported.lock().push(record_failure(report));
@@ -725,7 +725,7 @@ fn delivery_case(delivery: Delivery) {
     )
     .expect("runtime");
     runtime.set_frame_failure_detail(FrameFailureDetail::Verbatim);
-    let reports = Arc::new(Mutex::new(Vec::new()));
+    let reports = Arc::new(CrossThreadMutex::new(Vec::new()));
     let reported = Arc::clone(&reports);
     runtime.set_frame_failure_handler(Some(FrameFailureHandler::new(move |report| {
         reported.lock().push(record_failure(report));
@@ -1061,7 +1061,7 @@ fn source_failure_case(failure: SourceFailure) {
     )
     .expect("runtime");
     runtime.set_frame_failure_detail(FrameFailureDetail::Verbatim);
-    let reports = Arc::new(Mutex::new(Vec::new()));
+    let reports = Arc::new(CrossThreadMutex::new(Vec::new()));
     let reported = Arc::clone(&reports);
     runtime.set_frame_failure_handler(Some(FrameFailureHandler::new(move |report| {
         reported.lock().push(record_failure(report));

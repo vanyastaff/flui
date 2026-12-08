@@ -6,8 +6,10 @@ use flui_interaction::{
 };
 use flui_platform::{PlatformTextInput, text::store::TextStore};
 
-fn close_frame_reports(ui_runtime: &UiRuntime) -> Arc<parking_lot::Mutex<Vec<String>>> {
-    let reports = Arc::new(parking_lot::Mutex::new(Vec::new()));
+fn close_frame_reports(
+    ui_runtime: &UiRuntime,
+) -> Arc<flui_foundation::sync::CrossThreadMutex<Vec<String>>> {
+    let reports = Arc::new(flui_foundation::sync::CrossThreadMutex::new(Vec::new()));
     let captured = Arc::clone(&reports);
     ui_runtime.set_frame_failure_detail(crate::frame_failure::FrameFailureDetail::Verbatim);
     ui_runtime.set_frame_failure_handler(Some(crate::frame_failure::FrameFailureHandler::new(
@@ -16,7 +18,10 @@ fn close_frame_reports(ui_runtime: &UiRuntime) -> Arc<parking_lot::Mutex<Vec<Str
     reports
 }
 
-fn assert_close_frames_healthy(reports: &parking_lot::Mutex<Vec<String>>, stage: &str) {
+fn assert_close_frames_healthy(
+    reports: &flui_foundation::sync::CrossThreadMutex<Vec<String>>,
+    stage: &str,
+) {
     let reports = reports.lock().clone();
     assert!(reports.is_empty(), "{stage} frame failures: {reports:?}");
 }
@@ -1087,7 +1092,7 @@ pub(crate) fn run_presentation_close_child(kind: &str) {
     } else {
         None
     };
-    let scenes = Arc::new(parking_lot::Mutex::new(Vec::new()));
+    let scenes = Arc::new(flui_foundation::sync::CrossThreadMutex::new(Vec::new()));
     let submitted = Arc::clone(&scenes);
     let mut sink = ScriptedSink::new(move |_, scene| {
         submitted.lock().push(layer_content(scene));

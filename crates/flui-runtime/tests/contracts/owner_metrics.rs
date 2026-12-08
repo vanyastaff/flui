@@ -2288,7 +2288,7 @@ fn gesture_values_follow_the_presentation_display() {
 /// point of `display`.
 struct MovingWindow {
     display: flui_platform::DisplayId,
-    position: parking_lot::Mutex<(
+    position: flui_foundation::sync::CrossThreadMutex<(
         flui_foundation::geometry::Point<f64>,
         flui_platform::WindowRevision,
     )>,
@@ -2334,9 +2334,9 @@ impl flui_platform::WindowControl for SharedControl {
 /// state subscribers and the recording, with the regions kept for the next.
 fn a_failed_move_keeps_its_regions_subscribers_and_row() {
     use flui_foundation::geometry::Point;
+    use flui_foundation::sync::CrossThreadMutex;
     use flui_platform::WindowRevision;
     use flui_runtime::{HostInput, InputRecord};
-    use parking_lot::Mutex;
     use std::sync::{Arc, atomic::AtomicBool};
 
     // The next input-region hand-off panics once it recorded its regions; the next state query
@@ -2379,7 +2379,7 @@ fn a_failed_move_keeps_its_regions_subscribers_and_row() {
         display: flui_platform::DisplayRegistry::new()
             .mint(&flui_platform::DisplayKey::Injected(1))
             .expect("a fresh registry has ids"),
-        position: Mutex::new((Point::new(0.0, 0.0), WindowRevision::ZERO)),
+        position: CrossThreadMutex::new((Point::new(0.0, 0.0), WindowRevision::ZERO)),
         capabilities: flui_platform::WindowCapabilities::NONE
             .publish()
             .expect("the process has publications left"),

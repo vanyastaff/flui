@@ -9,10 +9,12 @@ use flui_view::prelude::*;
 #[derive(Clone, StatefulView)]
 struct AuthoredText {
     font_size: Arc<AtomicU64>,
-    rebuild: Arc<parking_lot::Mutex<Option<flui_view::RebuildHandle>>>,
+    rebuild: Arc<flui_foundation::sync::CrossThreadMutex<Option<flui_view::RebuildHandle>>>,
 }
 
-struct AuthoredTextState(Arc<parking_lot::Mutex<Option<flui_view::RebuildHandle>>>);
+struct AuthoredTextState(
+    Arc<flui_foundation::sync::CrossThreadMutex<Option<flui_view::RebuildHandle>>>,
+);
 
 impl StatefulView for AuthoredText {
     type State = AuthoredTextState;
@@ -68,7 +70,7 @@ fn rejected_text_recovers(recovery: Recovery) {
     }));
     let failures = Arc::new(AtomicUsize::new(0));
     let font_size = Arc::new(AtomicU64::new(f64::MAX.to_bits()));
-    let rebuild = Arc::new(parking_lot::Mutex::new(None));
+    let rebuild = Arc::new(flui_foundation::sync::CrossThreadMutex::new(None));
     runtime
         .attach_root_widget(&AuthoredText {
             font_size: Arc::clone(&font_size),
@@ -189,7 +191,7 @@ fn a_competing_text_loan_waits_for_an_explicit_input_change() {
         },
     )));
     let font_size = Arc::new(AtomicU64::new(16.0_f64.to_bits()));
-    let rebuild = Arc::new(parking_lot::Mutex::new(None));
+    let rebuild = Arc::new(flui_foundation::sync::CrossThreadMutex::new(None));
     runtime
         .attach_root_widget(&AuthoredText {
             font_size: Arc::clone(&font_size),
@@ -248,12 +250,12 @@ fn a_competing_text_loan_waits_for_an_explicit_input_change() {
 struct TextFrameCompletion {
     sizing: std::rc::Rc<std::cell::RefCell<flui_painting::TextSizing>>,
     completed: Arc<AtomicUsize>,
-    rebuild: Arc<parking_lot::Mutex<Option<flui_view::RebuildHandle>>>,
+    rebuild: Arc<flui_foundation::sync::CrossThreadMutex<Option<flui_view::RebuildHandle>>>,
 }
 
 struct TextFrameCompletionState {
     completed: Arc<AtomicUsize>,
-    rebuild: Arc<parking_lot::Mutex<Option<flui_view::RebuildHandle>>>,
+    rebuild: Arc<flui_foundation::sync::CrossThreadMutex<Option<flui_view::RebuildHandle>>>,
 }
 
 impl StatefulView for TextFrameCompletion {
@@ -319,7 +321,7 @@ fn text_frame_completion_waits_for_measurement(pending: bool) {
                 flui_painting::TextSizing::fixed()
             })),
             completed: Arc::clone(&completed),
-            rebuild: Arc::new(parking_lot::Mutex::new(None)),
+            rebuild: Arc::new(flui_foundation::sync::CrossThreadMutex::new(None)),
         })
         .expect("mount text with lifecycle completion callback");
     let mut sink = Sink::default();
@@ -374,7 +376,7 @@ fn an_unregistered_capture_parks_until_its_provider_changes() {
     let sizing = std::rc::Rc::new(std::cell::RefCell::new(
         flui_painting::TextSizing::exact([]).expect("sealed unregistered capture"),
     ));
-    let rebuild = Arc::new(parking_lot::Mutex::new(None));
+    let rebuild = Arc::new(flui_foundation::sync::CrossThreadMutex::new(None));
     runtime
         .attach_root_widget(&TextFrameCompletion {
             sizing: std::rc::Rc::clone(&sizing),
@@ -1212,7 +1214,7 @@ fn animated_preparation_retains_its_tick(failing_deadline: bool) {
         )
     );
     let deadline_calls = Rc::new(Cell::new(0));
-    let reports = Arc::new(parking_lot::Mutex::new(Vec::new()));
+    let reports = Arc::new(flui_foundation::sync::CrossThreadMutex::new(Vec::new()));
     let reported = Arc::clone(&reports);
     runtime.set_frame_failure_handler(Some(flui_runtime::frame_failure::FrameFailureHandler::new(
         move |report| {
@@ -1590,7 +1592,7 @@ fn retained_deadline_failure_case(background: bool, fail_query: bool) {
         runtime.update_host_lifecycle(flui_scheduler::AppLifecycleState::Paused);
         assert!(!runtime.scheduler().frames_enabled());
     }
-    let reports = Arc::new(parking_lot::Mutex::new(Vec::new()));
+    let reports = Arc::new(flui_foundation::sync::CrossThreadMutex::new(Vec::new()));
     let reported = Arc::clone(&reports);
     runtime.set_frame_failure_handler(Some(FrameFailureHandler::new(move |report| {
         let sampling = match &report.kind {
@@ -2516,7 +2518,7 @@ fn authority_report_case(late: bool, replace: bool, retained: bool) {
         });
         paint
     });
-    let reports = Arc::new(parking_lot::Mutex::new(Vec::new()));
+    let reports = Arc::new(flui_foundation::sync::CrossThreadMutex::new(Vec::new()));
     let observed = Arc::clone(&reports);
     let changes = Arc::new(AtomicUsize::new(0));
     let accepted_changes = Arc::clone(&changes);
@@ -2686,7 +2688,7 @@ fn sampling_report_replacement_case(late_preparation: bool) {
     let mut clock = flui_foundation::ManualClock::new();
     let (mut runtime, _) = prepared_runtime(&clock);
     let size = Arc::new(AtomicU64::new(20.0_f64.to_bits()));
-    let rebuild = Arc::new(parking_lot::Mutex::new(None));
+    let rebuild = Arc::new(flui_foundation::sync::CrossThreadMutex::new(None));
     let post_frame = Rc::new(RefCell::new(None));
     runtime
         .attach_root_widget(&PreparedTextProbe {
@@ -2774,7 +2776,7 @@ fn sampling_report_replacement_case(late_preparation: bool) {
         paint
     });
     let target_id = runtime.presentation_id();
-    let reports = Arc::new(parking_lot::Mutex::new(Vec::new()));
+    let reports = Arc::new(flui_foundation::sync::CrossThreadMutex::new(Vec::new()));
     let reported = Arc::clone(&reports);
     runtime.set_frame_failure_handler(Some(FrameFailureHandler::new(move |report| {
         let sampling = match &report.kind {

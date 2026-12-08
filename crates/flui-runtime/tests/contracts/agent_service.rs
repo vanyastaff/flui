@@ -491,7 +491,7 @@ fn input_a_connection_holds_is_let_go_when_it_goes() {
     let service = service(Limits::default(), None);
     let mut agent = HeadlessDevAgent::attach(Served(service.clone()));
     let mut host = HeadlessHost::new(HeadlessWindow::new(200, 200)).with_dev_agent(&mut agent);
-    let seen = Arc::new(parking_lot::Mutex::new(Vec::new()));
+    let seen = Arc::new(flui_foundation::sync::CrossThreadMutex::new(Vec::new()));
     let log = |name: &'static str| {
         let seen = Arc::clone(&seen);
         move |_: &mut flui_view::EventContext<'_>,

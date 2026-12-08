@@ -1,4 +1,4 @@
-use parking_lot::Mutex;
+use flui_foundation::sync::CrossThreadMutex;
 use std::any::TypeId;
 use std::cell::Cell;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -42,8 +42,10 @@ enum ObservedKind {
     DeviceLost(DeviceRecovery),
 }
 
-fn install_collecting_handler(ui_runtime: &UiRuntime) -> Arc<Mutex<Vec<ObservedFailure>>> {
-    let observed = Arc::new(Mutex::new(Vec::new()));
+fn install_collecting_handler(
+    ui_runtime: &UiRuntime,
+) -> Arc<CrossThreadMutex<Vec<ObservedFailure>>> {
+    let observed = Arc::new(CrossThreadMutex::new(Vec::new()));
     let handler_observed = Arc::clone(&observed);
     ui_runtime.set_frame_failure_handler(Some(FrameFailureHandler::new(move |report| {
         let kind = match &report.kind {

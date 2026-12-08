@@ -316,7 +316,7 @@ fn a_failed_frame_is_contained_and_the_fifo_tail_runs() {
         }
     }
     let owner = OwnerHost::new();
-    let failures = std::sync::Arc::new(parking_lot::Mutex::new(Vec::new()));
+    let failures = std::sync::Arc::new(flui_foundation::sync::CrossThreadMutex::new(Vec::new()));
     let reports = std::sync::Arc::clone(&failures);
     let first_runtime = runtime();
     first_runtime.set_frame_failure_handler(Some(
@@ -412,7 +412,7 @@ fn listener_panic_reaches_the_realm_report() {
     }
 
     let owner = OwnerHost::new();
-    let reports = std::sync::Arc::new(parking_lot::Mutex::new(Vec::new()));
+    let reports = std::sync::Arc::new(flui_foundation::sync::CrossThreadMutex::new(Vec::new()));
     let seen = std::sync::Arc::clone(&reports);
     let ui_runtime = runtime();
     ui_runtime.set_frame_failure_detail(flui_runtime::frame_failure::FrameFailureDetail::Verbatim);

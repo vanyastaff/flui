@@ -2,7 +2,7 @@
 //! reaches the window's system chrome once per change, only for frames the
 //! sink accepted, and again after the native presentation detaches.
 
-use parking_lot::Mutex;
+use flui_foundation::sync::CrossThreadMutex;
 
 use flui_platform::{PlatformSystemChrome, SystemUiOverlayStyle};
 use flui_view::Signal;
@@ -13,7 +13,7 @@ use super::*;
 /// Records each style; panics instead, once, while `fail_next` is set.
 #[derive(Default)]
 struct RecordingChrome(
-    Mutex<Vec<SystemUiOverlayStyle>>,
+    CrossThreadMutex<Vec<SystemUiOverlayStyle>>,
     std::sync::atomic::AtomicBool,
 );
 

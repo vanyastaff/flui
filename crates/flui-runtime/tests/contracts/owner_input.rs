@@ -563,9 +563,9 @@ fn a_runtime_starts_in_its_window_lifecycle() {
 }
 
 fn window_observations_update_only_the_target_runtime_lifecycle() {
+    use flui_foundation::sync::CrossThreadMutex;
     use flui_runtime::owner::WindowObservation;
     use flui_scheduler::AppLifecycleState::{Hidden, Inactive, Paused, Resumed};
-    use parking_lot::Mutex;
     use std::sync::Arc;
 
     let owner = OwnerHost::new();
@@ -579,7 +579,7 @@ fn window_observations_update_only_the_target_runtime_lifecycle() {
             true,
         );
         runtime.update_host_lifecycle(Resumed);
-        let observed = Arc::new(Mutex::new(Vec::new()));
+        let observed = Arc::new(CrossThreadMutex::new(Vec::new()));
         let callback_observed = Arc::clone(&observed);
         let listening = runtime.scheduler().listen_lifecycle_state(move |state| {
             callback_observed.lock().push(state);
@@ -633,7 +633,7 @@ fn window_observations_update_only_the_target_runtime_lifecycle() {
 /// attached from the start.
 #[derive(Default)]
 struct RecordingBridge {
-    updates: parking_lot::Mutex<Vec<accesskit::TreeUpdate>>,
+    updates: flui_foundation::sync::CrossThreadMutex<Vec<accesskit::TreeUpdate>>,
 }
 
 impl flui_semantics::platform::PlatformAccessibility for RecordingBridge {

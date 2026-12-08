@@ -1,6 +1,6 @@
 //! Scheduling observations never execute an application's deadline query.
 
-use parking_lot::Mutex;
+use flui_foundation::sync::CrossThreadMutex;
 use std::cell::{Cell, RefCell};
 use std::num::NonZeroU64;
 use std::rc::{Rc, Weak};
@@ -914,7 +914,7 @@ fn registered_query_revision_case(fail_first_query: bool) {
     let now = clock.now();
     let due = now + Duration::from_secs(1);
     let (runtime, _window) = manual_runtime(clock.clone());
-    let reports = Arc::new(Mutex::new(Vec::new()));
+    let reports = Arc::new(CrossThreadMutex::new(Vec::new()));
     let collected = Arc::clone(&reports);
     runtime.set_frame_failure_handler(Some(FrameFailureHandler::new(move |report| {
         if let FrameFailureKind::SamplingPanic {
@@ -1203,7 +1203,7 @@ fn standalone_owner_drain_delivers_its_query_report_and_progresses() {
     let now = clock.now();
     let due = now + Duration::from_secs(1);
     let (runtime, _window) = manual_runtime(clock.clone());
-    let reports = Arc::new(Mutex::new(Vec::new()));
+    let reports = Arc::new(CrossThreadMutex::new(Vec::new()));
     let collected = Arc::clone(&reports);
     runtime.set_frame_failure_handler(Some(FrameFailureHandler::new(move |report| {
         if let FrameFailureKind::SamplingPanic {

@@ -1,4 +1,4 @@
-use parking_lot::Mutex as StdMutex;
+use flui_foundation::sync::CrossThreadMutex;
 
 use flui_widgets::SizedBox;
 
@@ -48,8 +48,8 @@ enum SeenKind {
     },
 }
 
-fn install_collecting_handler(ui_runtime: &UiRuntime) -> Arc<StdMutex<Vec<SeenFailure>>> {
-    let seen = Arc::new(StdMutex::new(Vec::new()));
+fn install_collecting_handler(ui_runtime: &UiRuntime) -> Arc<CrossThreadMutex<Vec<SeenFailure>>> {
+    let seen = Arc::new(CrossThreadMutex::new(Vec::new()));
     let sink = Arc::clone(&seen);
     ui_runtime.set_frame_failure_handler(Some(FrameFailureHandler::new(move |report| {
         let kind = match &report.kind {
@@ -400,7 +400,7 @@ impl flui_rendering::traits::RenderBox for PanicOnLayoutForReportBox {
 /// means exactly one delivery, of the Pipeline kind, per failure.
 pub(crate) fn a_panicking_handler_during_a_pipeline_report_is_delivered_once_not_re_reported() {
     let ui_runtime = UiRuntime::for_test();
-    let delivered = Arc::new(StdMutex::new(Vec::new()));
+    let delivered = Arc::new(CrossThreadMutex::new(Vec::new()));
     let sink = Arc::clone(&delivered);
     ui_runtime.set_frame_failure_handler(Some(FrameFailureHandler::new(move |report| {
         sink.lock().push(match &report.kind {

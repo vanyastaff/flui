@@ -10,7 +10,7 @@ use flui_runtime::ui_runtime::UiRuntime;
 use flui_semantics::{Announcer, Urgency};
 use flui_view::prelude::*;
 
-type Slot = Arc<parking_lot::Mutex<Option<Announcer>>>;
+type Slot = Arc<flui_foundation::sync::CrossThreadMutex<Option<Announcer>>>;
 
 #[derive(Clone, StatefulView)]
 struct Announcing {
@@ -41,7 +41,7 @@ impl ViewState<Announcing> for AnnouncingState {
 /// attached from the start.
 #[derive(Default)]
 struct Bridge {
-    updates: parking_lot::Mutex<Vec<accesskit::TreeUpdate>>,
+    updates: flui_foundation::sync::CrossThreadMutex<Vec<accesskit::TreeUpdate>>,
 }
 
 impl flui_semantics::platform::PlatformAccessibility for Bridge {
