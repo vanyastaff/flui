@@ -315,9 +315,12 @@ impl Drop for RetirementPermit {
     }
 }
 
+pub(crate) type SubmissionBuffers = smallvec::SmallVec<[wgpu::CommandBuffer; 2]>;
+pub(crate) type SubmissionPermits = smallvec::SmallVec<[Arc<PreparedPermit>; 4]>;
+
 #[derive(Debug)]
 struct CompletionPayload {
-    _permits: Vec<Arc<PreparedPermit>>,
+    _permits: SubmissionPermits,
     _external_leases: Vec<ExternalAllocationLease>,
     _submission: Option<SubmissionPermit>,
     _metadata: Option<Arc<PreparedPermit>>,
@@ -331,7 +334,7 @@ struct CompletionHold {
 
 impl CompletionHold {
     fn new(
-        permits: Vec<Arc<PreparedPermit>>,
+        permits: SubmissionPermits,
         submission: Option<SubmissionPermit>,
         metadata: Option<Arc<PreparedPermit>>,
         retirement: Option<RetirementPermit>,
@@ -388,7 +391,7 @@ fn submission_metadata_base() -> usize {
 fn submit_and_track<T>(
     ledger: &Arc<Ledger>,
     holds: &Mutex<Vec<Arc<CompletionHold>>>,
-    permits: Vec<Arc<PreparedPermit>>,
+    permits: SubmissionPermits,
     metadata: Option<Arc<PreparedPermit>>,
     external_leases: Vec<ExternalAllocationLease>,
     submit: impl FnOnce() -> T,
@@ -427,8 +430,8 @@ fn submit_and_track<T>(
 #[derive(Debug)]
 pub(crate) struct PreparedSubmission {
     ledger: Arc<Ledger>,
-    buffers: Vec<wgpu::CommandBuffer>,
-    permits: Vec<Arc<PreparedPermit>>,
+    buffers: SubmissionBuffers,
+    permits: SubmissionPermits,
     external_leases: Vec<ExternalAllocationLease>,
 }
 
@@ -507,18 +510,20 @@ impl DeviceDomain {
 
     pub(crate) fn prepare(
         &self,
-        buffers: Vec<wgpu::CommandBuffer>,
-        permits: Vec<Arc<PreparedPermit>>,
+        buffers: impl Into<SubmissionBuffers>,
+        permits: impl Into<SubmissionPermits>,
     ) -> Result<PreparedSubmission, DomainError> {
         self.prepare_with_external_leases(buffers, permits, Vec::new())
     }
 
     pub(crate) fn prepare_with_external_leases(
         &self,
-        buffers: Vec<wgpu::CommandBuffer>,
-        permits: Vec<Arc<PreparedPermit>>,
+        buffers: impl Into<SubmissionBuffers>,
+        permits: impl Into<SubmissionPermits>,
         external_leases: Vec<ExternalAllocationLease>,
     ) -> Result<PreparedSubmission, DomainError> {
+        let buffers: SubmissionBuffers = buffers.into();
+        let permits: SubmissionPermits = permits.into();
         if external_leases
             .iter()
             .any(|lease| !lease.is_for_domain(self))
@@ -549,14 +554,20 @@ impl DeviceDomain {
         // Progress must precede admission and stay outside submit_gate: a full
         // prior backlog must be able to retire on scheduled native retries.
         self.poll()?;
-        let cpu_bytes = prepared
-            .permits
-            .capacity()
+        let permits_heap = if prepared.permits.spilled() {
+            prepared.permits.capacity()
+        } else {
+            0
+        };
+        let buffers_heap = if prepared.buffers.spilled() {
+            prepared.buffers.capacity()
+        } else {
+            0
+        };
+        let cpu_bytes = permits_heap
             .checked_mul(std::mem::size_of::<Arc<PreparedPermit>>())
             .and_then(|bytes| {
-                prepared
-                    .buffers
-                    .capacity()
+                buffers_heap
                     .checked_mul(std::mem::size_of::<wgpu::CommandBuffer>())
                     .and_then(|buffers| bytes.checked_add(buffers))
             })
@@ -620,16 +631,17 @@ impl DeviceDomain {
     /// Conservatively retains live allocation charges through all earlier work.
     /// Used by persistent target Drop, including discarded candidates. This is
     /// accounting retirement, not a promise that driver memory is released.
-    pub(crate) fn retire_after_previous_submissions(&self, permits: Vec<Arc<PreparedPermit>>) {
+    pub(crate) fn retire_after_previous_submissions(&self, permits: impl Into<SubmissionPermits>) {
         self.retire_resources_after_previous_submissions(permits, Vec::new());
     }
 
     /// Trusted raw submissions retain captured allocations as well as charges.
     pub(crate) fn retire_resources_after_previous_submissions(
         &self,
-        permits: Vec<Arc<PreparedPermit>>,
+        permits: impl Into<SubmissionPermits>,
         external_leases: Vec<ExternalAllocationLease>,
     ) {
+        let permits: SubmissionPermits = permits.into();
         if permits.is_empty() && external_leases.is_empty() {
             return;
         }
@@ -769,7 +781,13 @@ mod tests {
         });
         let allocation = Arc::new(ledger.reserve(cost).expect("old spare allocation"));
         let retirement = ledger.retirement().expect("nonempty allocation retirement");
-        let hold = CompletionHold::new(vec![allocation], None, None, Some(retirement), Vec::new());
+        let hold = CompletionHold::new(
+            smallvec::smallvec![allocation],
+            None,
+            None,
+            Some(retirement),
+            Vec::new(),
+        );
         hold.arm();
         let frame = ledger
             .begin_frame()
@@ -936,7 +954,7 @@ mod tests {
                 submit_and_track(
                     &ledger,
                     &holds,
-                    vec![permit],
+                    smallvec::smallvec![permit],
                     None,
                     Vec::new(),
                     || (),
@@ -1008,7 +1026,7 @@ mod tests {
                 submit_and_track(
                     &ledger,
                     &holds,
-                    vec![permit],
+                    smallvec::smallvec![permit],
                     None,
                     Vec::new(),
                     || {
@@ -1186,7 +1204,7 @@ mod tests {
                 submit_and_track(
                     &domain.ledger,
                     &domain.quarantine,
-                    Vec::new(),
+                    smallvec::SmallVec::new(),
                     None,
                     vec![lease],
                     || assert!(!submit_fault, "submit fault"),

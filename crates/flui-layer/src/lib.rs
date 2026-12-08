@@ -106,6 +106,9 @@ pub use scene_snapshot::SceneSnapshot;
 pub use texture_registry::{
     TextureIdsExhaustedError, TextureRegistration, TextureRegistry, TextureUpdates,
 };
-#[cfg(feature = "testing")]
-pub use tree::{BoundaryStamp, ContentToken, leader_origin, resolve_follower_transform};
+#[cfg(any(test, feature = "testing"))]
+pub use tree::{
+    BoundaryStamp, ContentToken, StampedNode, StampedTree, leader_origin,
+    resolve_follower_transform,
+};
 pub use tree::{LayerNode, LayerTree};

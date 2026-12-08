@@ -89,6 +89,7 @@ fn a_late_frame_names_its_slowest_phase() {
             phases: FramePhaseDurations::new(ms(2), ms(3), ms(4)),
         },
         PresentOutcome::Presented,
+        None,
     );
     assert_eq!(snapshot.phase_duration(FramePhase::Paint), ms(4));
     assert_eq!(snapshot.phase_duration(FramePhase::Composite), ms(21));
@@ -135,6 +136,7 @@ fn frame_pace_ignores_idle_gaps() {
                     phases: FramePhaseDurations::default(),
                 },
                 PresentOutcome::Presented,
+                None,
             )
         })
         .collect();
@@ -179,6 +181,7 @@ fn a_frame_recorded_after_its_cut_keeps_its_id_and_its_inputs() {
         FrameEpoch::ZERO,
         times,
         PresentOutcome::Presented,
+        None,
     );
     let two = clock.record_frame(
         second,
@@ -186,6 +189,7 @@ fn a_frame_recorded_after_its_cut_keeps_its_id_and_its_inputs() {
         FrameEpoch::ZERO,
         times,
         PresentOutcome::Presented,
+        None,
     );
     assert!(
         one.frame_id < two.frame_id,
@@ -245,6 +249,7 @@ fn a_frame_recorded_out_of_order_reaches_a_consumer_past_the_later_one() {
         FrameEpoch::ZERO,
         times,
         PresentOutcome::Errored,
+        None,
     );
     let seen = clock.frames_since(None);
     assert_eq!(
@@ -258,6 +263,7 @@ fn a_frame_recorded_out_of_order_reaches_a_consumer_past_the_later_one() {
         FrameEpoch::ZERO,
         times,
         PresentOutcome::Presented,
+        None,
     );
     assert!(
         settled.frame_id < later.frame_id,
@@ -303,6 +309,7 @@ fn an_evicted_cursor_resumes_in_recording_order_and_repeats_none() {
             FrameEpoch::ZERO,
             times,
             PresentOutcome::Presented,
+            None,
         )
         .frame_id;
     let cuts = (0..=flui_scheduler::FRAME_HISTORY_CAPACITY)
@@ -316,6 +323,7 @@ fn an_evicted_cursor_resumes_in_recording_order_and_repeats_none() {
             FrameEpoch::ZERO,
             times,
             PresentOutcome::Presented,
+            None,
         );
     }
     let late = clock.record_frame(
@@ -324,6 +332,7 @@ fn an_evicted_cursor_resumes_in_recording_order_and_repeats_none() {
         FrameEpoch::ZERO,
         times,
         PresentOutcome::Presented,
+        None,
     );
 
     let pulled = clock.frames_since(Some(cursor));
@@ -367,6 +376,7 @@ fn a_gpu_time_lands_on_the_snapshot_of_the_frame_its_stamp_names() {
             FrameEpoch::from_raw(epoch),
             times,
             PresentOutcome::Presented,
+            None,
         )
     };
     let first = record(1);

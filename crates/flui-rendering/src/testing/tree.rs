@@ -19,9 +19,8 @@
 //! slivers are laid out by a Box viewport/host parent, never as a bare
 //! root.
 
-use std::collections::HashMap;
-
 use flui_foundation::RenderId;
+use rustc_hash::FxHashMap;
 
 use crate::{
     parent_data::{
@@ -182,7 +181,7 @@ impl TreeNode {
 /// reference nodes by name instead of threading raw ids around.
 #[derive(Debug, Default, Clone)]
 pub struct RenderLabelRegistry {
-    by_label: HashMap<&'static str, RenderId>,
+    by_label: FxHashMap<&'static str, RenderId>,
 }
 
 impl RenderLabelRegistry {

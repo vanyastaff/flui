@@ -82,6 +82,7 @@ fn record_presented(ui_runtime: &UiRuntime, segment: Duration, submit: Duration)
         FrameEpoch::ZERO,
         times,
         PresentOutcome::Presented,
+        None,
     );
 }
 

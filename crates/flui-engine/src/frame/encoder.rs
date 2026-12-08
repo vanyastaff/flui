@@ -14,29 +14,7 @@
 
 use std::ops::Range;
 
-/// What one frame's encoding asked of the GPU. Fixed fields, so counting
-/// allocates nothing; each count adds saturating.
-#[non_exhaustive]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub struct GpuWork {
-    /// Render passes begun: a clear, a content pass, an effect's pass, a
-    /// blit drawn as a pass.
-    pub render_passes: u64,
-    /// `set_pipeline` calls: each is a pipeline state change the driver sees,
-    /// a repeated set of the same pipeline included.
-    pub pipeline_binds: u64,
-    /// `set_bind_group` calls.
-    pub bind_group_binds: u64,
-    /// `draw` and `draw_indexed` calls.
-    pub draws: u64,
-    /// Texture-to-texture copies: a retained frame's blit to the surface, a
-    /// backdrop snapshot, a destination read.
-    pub texture_copies: u64,
-    /// Clip coverage masks resolved: each is a render pass of its own, counted
-    /// in [`Self::render_passes`] too, and a texture the draws under the clip
-    /// sample.
-    pub clip_masks: u64,
-}
+pub use flui_foundation::GpuWork;
 
 fn bump(count: &mut u64) {
     *count = count.saturating_add(1);
