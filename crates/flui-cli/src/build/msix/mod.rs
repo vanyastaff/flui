@@ -143,6 +143,30 @@ pub(crate) struct Plan {
     output_dir: PathBuf,
 }
 
+/// Whether a package an MSIX build wrote is signed, as the build reports it
+/// in its text and in its `--json` result (`signing`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum Signing {
+    /// `signtool` signed it with the key `[signing.windows]` names.
+    Signed,
+    /// It names a publisher and is left for a Windows host to sign.
+    Unsigned,
+    /// It names no publisher: an unsigned test package, which
+    /// `Add-AppxPackage -AllowUnsigned` installs.
+    TestPackage,
+}
+
+impl std::fmt::Display for Signing {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::Signed => "signed with signtool",
+            Self::Unsigned => "unsigned",
+            Self::TestPackage => "an unsigned test package",
+        })
+    }
+}
+
 /// A package an MSIX build wrote.
 #[derive(Debug, Clone)]
 pub(crate) struct Package {
@@ -150,8 +174,8 @@ pub(crate) struct Package {
     pub(crate) path: PathBuf,
     /// Its size in bytes.
     pub(crate) size_bytes: u64,
-    /// Whether `signtool` signed it.
-    pub(crate) signed: bool,
+    /// Whether it is signed.
+    pub(crate) signing: Signing,
     /// Where each logo came from.
     pub(crate) logos: Vec<(Logo, LogoSource)>,
 }
@@ -198,12 +222,6 @@ impl Plan {
         })
     }
 
-    /// The package's identity.
-    #[must_use]
-    pub(crate) fn identity(&self) -> &Identity {
-        &self.identity
-    }
-
     /// Stage the layout of `executable` under `<output>/msix/layout/`, pack
     /// it and, with a key, sign it under a temporary name in
     /// `<output>/msix/`, then move it over `<output>/<package file name>`.
@@ -245,7 +263,13 @@ impl Plan {
         Ok(Package {
             path,
             size_bytes,
-            signed: self.signing.is_some(),
+            signing: if self.signing.is_some() {
+                Signing::Signed
+            } else if self.identity.is_test_package() {
+                Signing::TestPackage
+            } else {
+                Signing::Unsigned
+            },
             logos: self
                 .logos
                 .iter()

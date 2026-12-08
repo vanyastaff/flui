@@ -7,7 +7,9 @@ use super::manifest::{Extensions, ManifestFacts, appx_manifest};
 use super::publisher::Publisher;
 use super::signing::{CERTIFICATE_PASSWORD_ENV, Signer, SigningKey, Thumbprint};
 use super::tools::{Packager, ToolSearch};
-use super::{DeclaredPackage, Error, Identity, LAYOUT_MARKER, Logo, LogoSource, Plan, stage};
+use super::{
+    DeclaredPackage, Error, Identity, LAYOUT_MARKER, Logo, LogoSource, Plan, Signing, stage,
+};
 use crate::build::app_version::AppVersionError;
 use crate::build::assets::PackagedAsset;
 use crate::build::error::{BuildError, BuildResult};
@@ -968,7 +970,7 @@ fn makemsix_on_path_packs_the_layout() {
     let expected = output.path().join("com.example.my-notes_1.4.2.0_x64.msix");
     assert_eq!(package.path, expected);
     assert_eq!(package.size_bytes, 4);
-    assert!(!package.signed);
+    assert_eq!(package.signing, Signing::TestPackage);
     let args = std::fs::read_to_string(bin.path().join("args")).expect("the arguments");
     let mut lines = args.lines();
     let content = output.path().join("msix").join("layout");
@@ -991,6 +993,24 @@ fn makemsix_on_path_packs_the_layout() {
         .map(|entry| entry.expect("an entry").file_name())
         .collect();
     assert_eq!(entries.len(), 2, "the marker and the layout: {entries:?}");
+
+    // A package that names its publisher and no key is left unsigned.
+    let published = Plan::try_new(
+        declared(
+            &project(
+                project_dir.path(),
+                "[signing.windows]\npublisher = \"CN=Example\"\n",
+            ),
+            false,
+            &|_| None,
+        ),
+        &Declarations::default(),
+        output.path(),
+        &search,
+    )
+    .expect("a plan");
+    let package = retrying_busy(|| published.package(&executable)).expect("the package");
+    assert_eq!(package.signing, Signing::Unsigned);
 }
 
 /// An executable whose name is not UTF-8 is refused before anything is
@@ -1138,7 +1158,7 @@ fn a_package_signtool_signed_is_reported_signed() {
     )
     .expect("a plan");
     let package = retrying_busy(|| plan.package(&executable)).expect("the package");
-    assert!(package.signed);
+    assert_eq!(package.signing, Signing::Signed);
     assert_eq!(
         package.path,
         output.path().join("com.example.my-notes_1.4.2.0_x64.msix")

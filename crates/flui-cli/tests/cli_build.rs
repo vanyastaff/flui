@@ -547,3 +547,40 @@ fn msix_reads_the_project_of_the_build_directory() {
             member.display()
         )));
 }
+
+/// A refusal of the package's identity reaches the user, in the text the
+/// build prints for every MSIX refusal, before the application compiles:
+/// no `build_rust` phase starts and no `target` directory is made.
+#[test]
+fn an_msix_identity_refusal_comes_before_the_compile() {
+    let project = TempDir::new().expect("empty temp dir");
+    let long_id = "com.example.an_application_name_longer_than_a_package_takes";
+    std::fs::write(
+        project.path().join("flui.toml"),
+        format!("[app]\nname = \"notes\"\nversion = \"0.1.0\"\nid = \"{long_id}\"\n"),
+    )
+    .expect("a flui.toml");
+    std::fs::write(
+        project.path().join("Cargo.toml"),
+        "[package]\nname = \"notes\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[workspace]\n",
+    )
+    .expect("a manifest");
+    std::fs::create_dir_all(project.path().join("src")).expect("the sources");
+    std::fs::write(project.path().join("src").join("main.rs"), "fn main() {}\n").expect("a main");
+    let output = flui()
+        .current_dir(project.path())
+        .args(["--json", "build", "windows", "--msix"])
+        .output()
+        .expect("flui build windows --msix");
+    assert!(!output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        format!("{stdout}{stderr}").contains(&format!(
+            "MSIX: flui.toml: [app] id `{long_id}` names no MSIX package"
+        )),
+        "{stdout}\n{stderr}"
+    );
+    assert!(!stdout.contains("build_rust"), "{stdout}");
+    assert!(!project.path().join("target").exists());
+}

@@ -63,10 +63,30 @@ impl BuildOptions {
     }
 }
 
+/// How a package artifact is signed: its `signing` in the `--json` result,
+/// one value per state (`debug-key`, `application-key` for an APK;
+/// `signed`, `unsigned`, `test-package` for an MSIX package).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(untagged)]
+enum ArtifactSigning {
+    Apk(crate::build::android_signing::PackageSigning),
+    Msix(msix::Signing),
+}
+
+impl std::fmt::Display for ArtifactSigning {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Apk(signing) => signing.fmt(formatter),
+            Self::Msix(signing) => signing.fmt(formatter),
+        }
+    }
+}
+
 /// One artifact a build produced: reported in human output (path + size) and
 /// in the `build.done` JSON event.
 struct Artifact {
-    /// `"binary"` | `"app-bundle"` | `"apk"` | `"xcframework"` | `"wasm"` | `"dir"`.
+    /// `"binary"` | `"app-bundle"` | `"apk"` | `"msix"` | `"xcframework"` | `"wasm"` |
+    /// `"dir"`.
     ///
     /// This is the stable, machine-facing tag: it never changes shape based
     /// on how the build was invoked. See `label` for the human-facing text.
@@ -80,9 +100,10 @@ struct Artifact {
     path: PathBuf,
     /// Size on disk (the sum of contained files for a bundle/directory).
     size_bytes: u64,
-    /// How a package that is signed was signed: the APK's key, which a CI
-    /// job reads from `--json` before it ships a release.
-    signing: Option<crate::build::android_signing::PackageSigning>,
+    /// How a package is signed (the APK's key, or whether the MSIX package
+    /// is signed, unsigned or a test package), which a CI job reads from
+    /// `--json` before it ships a release.
+    signing: Option<ArtifactSigning>,
 }
 
 impl Artifact {
@@ -97,7 +118,7 @@ impl Artifact {
     }
 
     /// The artifact, signed as `signing` says.
-    fn signed(mut self, signing: crate::build::android_signing::PackageSigning) -> Self {
+    fn signed(mut self, signing: ArtifactSigning) -> Self {
         self.signing = Some(signing);
         self
     }
@@ -414,7 +435,7 @@ fn build_android(options: &BuildOptions, output: Option<&PathBuf>) -> CliResult<
 
     Ok(vec![
         Artifact::new("apk", package.apk.app_binary, package.apk.size_bytes)
-            .signed(package.signing),
+            .signed(ArtifactSigning::Apk(package.signing)),
     ])
 }
 
@@ -728,14 +749,11 @@ fn build_specific_platform(
         let package = plan.package(&final_artifacts.app_binary)?;
         spinner.stop(format!("{} MSIX package built", style("✓").green()));
         ui::info(logo_sources(&package.logos))?;
-        let label = if package.signed {
-            "MSIX package (signed)"
-        } else if plan.identity().is_test_package() {
-            "MSIX test package (unsigned)"
-        } else {
-            "MSIX package (unsigned)"
-        };
-        built.push(Artifact::new("msix", package.path, package.size_bytes).with_label(label));
+        built.push(
+            Artifact::new("msix", package.path, package.size_bytes)
+                .with_label("MSIX package")
+                .signed(ArtifactSigning::Msix(package.signing)),
+        );
     }
     built.insert(
         0,
@@ -913,9 +931,10 @@ fn build_macos_universal(
 
 #[cfg(test)]
 mod tests {
-    use super::{Artifact, BuildOptions, validate_options};
+    use super::{Artifact, ArtifactSigning, BuildOptions, validate_options};
     use crate::BuildTarget;
     use crate::build::android_signing::PackageSigning;
+    use crate::build::msix;
     use crate::error::CliError;
 
     /// `--msix` is refused, naming the flag, for every platform but Windows,
@@ -944,16 +963,33 @@ mod tests {
     }
 
     /// A `--json` result says how an APK was signed, so a CI job sees a
-    /// release signed with the debug key; an artifact that is not signed
-    /// carries no `signing` field.
+    /// release signed with the debug key, and whether an MSIX package is
+    /// signed, unsigned or a test package; an artifact that is not a
+    /// package carries no `signing` field.
     #[test]
-    fn the_json_result_says_how_an_apk_was_signed() {
-        let apk =
-            Artifact::new("apk", "notes-release.apk".into(), 1).signed(PackageSigning::DebugKey);
+    fn the_json_result_says_how_a_package_was_signed() {
+        let apk = Artifact::new("apk", "notes-release.apk".into(), 1)
+            .signed(ArtifactSigning::Apk(PackageSigning::DebugKey));
         assert_eq!(apk.to_json()["signing"], "debug-key");
         let keyed = Artifact::new("apk", "notes-release.apk".into(), 1)
-            .signed(PackageSigning::ApplicationKey);
+            .signed(ArtifactSigning::Apk(PackageSigning::ApplicationKey));
         assert_eq!(keyed.to_json()["signing"], "application-key");
+        for (signing, json, shown) in [
+            (msix::Signing::Signed, "signed", "signed with signtool"),
+            (msix::Signing::Unsigned, "unsigned", "unsigned"),
+            (
+                msix::Signing::TestPackage,
+                "test-package",
+                "an unsigned test package",
+            ),
+        ] {
+            let package = Artifact::new("msix", "notes.msix".into(), 1)
+                .signed(ArtifactSigning::Msix(signing));
+            let result = package.to_json();
+            assert_eq!(result["kind"], "msix");
+            assert_eq!(result["signing"], json);
+            assert_eq!(ArtifactSigning::Msix(signing).to_string(), shown);
+        }
         assert!(
             Artifact::new("wasm", "app.wasm".into(), 1)
                 .to_json()
