@@ -178,11 +178,11 @@ impl RenderTransform {
     /// entries. Neither branch can disagree.
     ///
     /// The agreement also fails outright on non-finite matrices, which
-    /// [`matrix_owns_transform_layer`] rejects first, by their determinant.
+    /// [`matrix_owns_transform_layer`] rejects by their determinant.
     ///
-    /// With that order in place the predicate is independent of `size`
-    /// and of the pivot, which is also what lets `set_alignment`/`set_origin`
-    /// know it cannot flip under them.
+    /// So the predicate is independent of `size` and of the pivot, which is
+    /// also what lets `set_alignment`/`set_origin` know it cannot flip under
+    /// them.
     fn owns_effect_layer(&self) -> bool {
         self.has_child && matrix_owns_transform_layer(&self.transform)
     }
@@ -532,11 +532,12 @@ pub(crate) fn matrix_collapses(matrix: &Matrix4) -> bool {
 /// `RenderTransform` and `RenderContainer`, each adding its own condition for
 /// having something to paint.
 ///
-/// The collapse check comes first and is load-bearing:
-/// `Matrix4::translation(f64::INFINITY, 0.0, 0.0)` is a translation before an
-/// origin conjugation and not one after, because the products contaminate
-/// every entry; its non-finite determinant rejects it before
-/// [`Matrix4::as_translation`] is asked.
+/// Both clauses are needed: a matrix that collapses (`Matrix4::scaling(0.0,
+/// 1.0, 1.0)`) is no translation, so without the collapse check it would own
+/// a layer that `skip_paint` never paints; and a non-finite translation is a
+/// translation before an origin conjugation and not one after, so the
+/// collapse check, by its determinant, is what keeps the predicate the same
+/// on either side of the conjugation.
 pub(crate) fn matrix_owns_transform_layer(matrix: &Matrix4) -> bool {
     !matrix_collapses(matrix) && matrix.as_translation().is_none()
 }

@@ -3899,7 +3899,8 @@ fn harness_container_childless_fills_bounded_and_collapses_unbounded() {
 /// A matrix change that keeps the container's `TransformLayer` patches it;
 /// one that makes or removes the layer (none, a translation painted as an
 /// offset, a matrix that collapses or is not finite) repaints. A childless
-/// container owns the layer too, since it paints its chrome through it.
+/// container owns the layer too, since it paints its chrome through it; a
+/// childless `RenderTransform` paints nothing and owns none.
 fn harness_container_transform_change_patches_only_a_kept_layer() {
     use flui_rendering::RenderUpdateImpact;
     let turn = Matrix4::rotation_z(0.1);
@@ -3939,6 +3940,13 @@ fn harness_container_transform_change_patches_only_a_kept_layer() {
         } | RenderUpdateImpact::SEMANTICS_GEOMETRY;
         assert_eq!(impact, expected, "{case}");
     }
+    // A transform with no child paints nothing, so it owns no layer to patch.
+    let mut childless = RenderTransform::new(turn);
+    assert_eq!(
+        childless.set_transform(Matrix4::rotation_z(0.2)),
+        RenderUpdateImpact::PAINT | RenderUpdateImpact::SEMANTICS_GEOMETRY,
+        "a childless transform repaints"
+    );
 }
 
 /// A singular matrix compresses the subtree below a pixel, so nothing is
