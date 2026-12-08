@@ -584,3 +584,55 @@ fn an_msix_identity_refusal_comes_before_the_compile() {
     assert!(!stdout.contains("build_rust"), "{stdout}");
     assert!(!project.path().join("target").exists());
 }
+
+/// A project that names no `[signing.windows] publisher` is told, before
+/// the application compiles, that its package is a test package and how it
+/// installs.
+#[cfg(unix)]
+#[test]
+fn an_msix_test_package_is_announced_before_the_compile() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let project = TempDir::new().expect("empty temp dir");
+    std::fs::write(
+        project.path().join("flui.toml"),
+        "[app]\nname = \"notes\"\nversion = \"0.1.0\"\nid = \"com.example.notes\"\n",
+    )
+    .expect("a flui.toml");
+    std::fs::write(
+        project.path().join("Cargo.toml"),
+        "[package]\nname = \"notes\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[workspace]\n",
+    )
+    .expect("a manifest");
+    std::fs::create_dir_all(project.path().join("src")).expect("the sources");
+    std::fs::write(project.path().join("src").join("main.rs"), "fn main() {}\n").expect("a main");
+    // A packager on PATH, so the plan is made; the compile that follows
+    // is not this test's concern.
+    let bin = TempDir::new().expect("empty temp dir");
+    let makemsix = bin.path().join("makemsix");
+    std::fs::write(&makemsix, "#!/bin/sh\nexit 0\n").expect("a packager");
+    std::fs::set_permissions(&makemsix, std::fs::Permissions::from_mode(0o755))
+        .expect("an executable packager");
+    let path = std::env::join_paths(std::iter::once(bin.path().to_path_buf()).chain(
+        std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()),
+    ))
+    .expect("a PATH");
+    let output = flui()
+        .current_dir(project.path())
+        .env("PATH", path)
+        .args(["build", "windows", "--msix"])
+        .output()
+        .expect("flui build windows --msix");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let announced = stderr
+        .find("the MSIX package is a test package")
+        .unwrap_or_else(|| panic!("no test-package notice: {stderr}"));
+    assert!(
+        stderr.contains("Add-AppxPackage -AllowUnsigned"),
+        "{stderr}"
+    );
+    // The notice precedes the first word of the compile.
+    if let Some(compiling) = stderr.find("Building for target") {
+        assert!(announced < compiling, "{stderr}");
+    }
+}

@@ -414,17 +414,19 @@ with the Windows SDK's `makeappx` on Windows, or with `makemsix` from Microsoft'
 [msix-packaging](https://github.com/microsoft/msix-packaging) tools on another host. It reads the
 `flui.toml` of the directory it runs in and refuses, before anything compiles, whatever the project
 or the host decides: the identity, the signing key, a missing packager or `signtool`, a logo, an
-asset, a protocol or file type name. The package's files are staged under
-`<output>/msix/layout/`; `<output>/msix/` is the build's own, marked by a `.flui-msix-layout`
-file, and a directory there without it is refused and left as it is. The package is packed and
+asset, a URL scheme longer than the 2048 characters of a protocol's name. The package's files are
+staged under `<output>/msix/layout/`; `<output>/msix/` is the build's own, marked by a
+`.flui-msix-layout` file, and a directory there without it is refused and left as it is. The package is packed and
 signed under a temporary name and then moved over the final one, so a tool that fails keeps the
 earlier package. It is named by `[app] id` (`_` becomes `-`), versioned `major.minor.patch` from
 `[app] version` with `[app] build` as the fourth part (Revision) when it is at most 65535, or `.0`
 without one; as for the other packages, a release build of a pre-release needs `[app] build`. The
 Store takes only Revision 0, so a Store submission is of a release version without
-`[app] build`. The package declares the URL schemes and file types the linked crates declare,
-installs on Windows 10 1809 or later, and holds an x64 executable, the one `flui build windows`
-builds. Its logos are `platforms/windows/Assets/StoreLogo.png`, `Square150x150Logo.png` and
+`[app] build`. A release built after a pre-release that had `[app] build` needs a higher `build`:
+the release's Revision is its `build`, or 0 without one, and Windows installs only a higher
+version over a lower one. The package declares the URL schemes and file types the linked crates
+declare, installs on Windows 10 1809 or later, and holds an x64 executable, the one
+`flui build windows` builds. Its logos are `platforms/windows/Assets/StoreLogo.png`, `Square150x150Logo.png` and
 `Square44x44Logo.png` when the project has them (each a PNG of at most 1 MiB), FLUI's otherwise.
 Who publishes it, and the key that signs it:
 
@@ -445,7 +447,9 @@ digits of a certificate in the user's certificate store, signs with no password 
 SHA256`) the signature lapses when the certificate expires, and Windows then refuses to install
 the package. Only a Windows host signs (`signtool`); elsewhere a key is refused, and a package with
 a publisher but no key is left for you to sign. Without a publisher the package is a test package,
-which `Add-AppxPackage -AllowUnsigned <file>` installs, and `flui doctor` warns about it.
+which `Add-AppxPackage -AllowUnsigned <file>` installs, and `flui doctor` warns about it. The
+build's `--json` result says which it made: its `signing` is `signed`, `unsigned` or
+`test-package`.
 
 ## Checking the environment
 
@@ -468,10 +472,13 @@ what the crates the app links declare for its manifests
 as `flui build` would. `project.android-manifest` fails when
 `<project>/platforms/android/app/src/main/AndroidManifest.xml` was not written by
 `flui build`, listing what it lacks. `project.windows-identity`, for a project whose
-`target_platforms` name `windows` (in any case), runs the identity and signing checks of a release
-`flui build windows --msix` and fails with the build's own message for each it refuses; it warns
-when no `[signing.windows] publisher` is named, since the MSIX package would be a test package,
-and when the certificate's password is not set. A `flui.toml` that does not load fails it.
+`target_platforms` name `windows` (in any case), read before the rest of `flui.toml` loads, checks
+the package's identity and signing key as a release `flui build windows --msix` resolves them (not
+the packager, the logos or the assets) and fails with the text the build prints for each it
+refuses; it warns when no `[signing.windows] publisher` is named, since the MSIX package would be
+a test package, when the certificate's password is not set, and on a host other than Windows when
+a key is named, which a Windows job then signs with. A Windows project's `flui.toml` that does not
+load fails it; a project that does not target Windows gets no such check.
 `--manifest PATH`, repeatable, checks a
 manifest FLUI does not write, such as an embedding project's
 `AndroidManifest.xml` or `PrivacyInfo.xcprivacy` (XML form), against the
