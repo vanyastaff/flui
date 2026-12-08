@@ -67,6 +67,47 @@ impl ReplaySupersession {
     }
 }
 
+/// Pointers whose contact sequence a replay holds open, in the order their
+/// Downs opened them, each with the surface that Down addressed. A pointer
+/// appears once: the queue keeps one open sequence per pointer.
+#[derive(Debug, Default)]
+struct OpenPointers(Vec<(PointerId, InputSurface)>);
+
+impl OpenPointers {
+    fn contains(&self, pointer_id: PointerId) -> bool {
+        self.0.iter().any(|(open, _)| *open == pointer_id)
+    }
+
+    /// Open `pointer_id`'s sequence on `surface`; a pointer already open
+    /// keeps its place and takes the newer Down's surface.
+    fn open(&mut self, pointer_id: PointerId, surface: InputSurface) {
+        match self.0.iter_mut().find(|(open, _)| *open == pointer_id) {
+            Some(entry) => entry.1 = surface,
+            None => self.0.push((pointer_id, surface)),
+        }
+    }
+
+    fn close(&mut self, pointer_id: PointerId) {
+        self.0.retain(|(open, _)| *open != pointer_id);
+    }
+
+    fn close_surface(&mut self, surface: InputSurface) {
+        self.0.retain(|(_, on)| *on != surface);
+    }
+
+    fn retain(&mut self, mut keep: impl FnMut(PointerId) -> bool) {
+        self.0.retain(|(open, _)| keep(*open));
+    }
+
+    fn clear(&mut self) {
+        self.0.clear();
+    }
+
+    fn pointers(&self) -> impl Iterator<Item = PointerId> + '_ {
+        self.0.iter().map(|(open, _)| *open)
+    }
+}
+
 #[derive(Debug, Default)]
 struct QueueCounters {
     coalesced_events: usize,
@@ -85,8 +126,8 @@ pub(crate) struct HeldPointerQueue {
     events: VecDeque<HeldEvent>,
     replay_in_flight: bool,
     replay_reserved: usize,
-    replay_tail_open_pointers: Vec<PointerId>,
-    replay_dispatched_open_pointers: Vec<PointerId>,
+    replay_tail_open_pointers: OpenPointers,
+    replay_dispatched_open_pointers: OpenPointers,
     replay_supersessions: Vec<ReplaySupersession>,
     active_route_terminal_pointers: Vec<PointerId>,
     replay_active_route_terminal_pointers: Vec<PointerId>,
@@ -120,8 +161,8 @@ impl HeldPointerQueue {
             events: VecDeque::new(),
             replay_in_flight: false,
             replay_reserved: 0,
-            replay_tail_open_pointers: Vec::new(),
-            replay_dispatched_open_pointers: Vec::new(),
+            replay_tail_open_pointers: OpenPointers::default(),
+            replay_dispatched_open_pointers: OpenPointers::default(),
             replay_supersessions: Vec::new(),
             active_route_terminal_pointers: Vec::new(),
             replay_active_route_terminal_pointers: Vec::new(),
@@ -204,10 +245,10 @@ impl HeldPointerQueue {
             && matches!(held.event, PointerEvent::Down(_))
         {
             let replay_supersession =
-                if self.replay_in_flight && self.replay_tail_open_pointers.contains(&pointer_id) {
+                if self.replay_in_flight && self.replay_tail_open_pointers.contains(pointer_id) {
                     Some(ReplaySupersession::FinalUndispatched(pointer_id))
                 } else if self.replay_in_flight
-                    && self.replay_dispatched_open_pointers.contains(&pointer_id)
+                    && self.replay_dispatched_open_pointers.contains(pointer_id)
                 {
                     Some(ReplaySupersession::DispatchedOpen(pointer_id))
                 } else {
@@ -323,9 +364,8 @@ impl HeldPointerQueue {
             .filter_map(|held| held.event.pointer_id());
         for pointer_id in self
             .replay_tail_open_pointers
-            .iter()
-            .chain(&self.replay_dispatched_open_pointers)
-            .copied()
+            .pointers()
+            .chain(self.replay_dispatched_open_pointers.pointers())
             .chain(queued_downs)
         {
             if !candidates.contains(&pointer_id) {
@@ -358,7 +398,7 @@ impl HeldPointerQueue {
             // An epoch that began inside the detached batch is discarded
             // from it before the replay exposes another event.
             if self.replay_in_flight && queued_start.is_none() {
-                let supersession = if self.replay_tail_open_pointers.contains(&pointer_id) {
+                let supersession = if self.replay_tail_open_pointers.contains(pointer_id) {
                     ReplaySupersession::FinalUndispatched(pointer_id)
                 } else {
                     ReplaySupersession::DispatchedOpen(pointer_id)
@@ -373,10 +413,8 @@ impl HeldPointerQueue {
             }
             // The epoch is closed from here on: contact input arriving for
             // it before the next Down is refused at admission.
-            self.replay_tail_open_pointers
-                .retain(|open| *open != pointer_id);
-            self.replay_dispatched_open_pointers
-                .retain(|open| *open != pointer_id);
+            self.replay_tail_open_pointers.close(pointer_id);
+            self.replay_dispatched_open_pointers.close(pointer_id);
         }
         self.retain_recorded_active_route_terminals();
         self.counters.dropped_events = self.counters.dropped_events.saturating_add(dropped);
@@ -389,12 +427,16 @@ impl HeldPointerQueue {
     /// Drop every held event `surface` reported, open sequences and complete
     /// ones alike: the surface stopped showing the subtree whose coordinates
     /// they are in. A replay in flight discards the surface's events it has
-    /// not yet dispatched before it exposes another. Other surfaces' input
-    /// stays.
+    /// not yet dispatched before it exposes another, and the sequences its
+    /// Downs on the surface opened close, so their contact input is refused
+    /// until a fresh Down. Other surfaces' input stays.
     pub fn drop_surface(&mut self, surface: InputSurface) {
         let before = self.events.len();
         self.events.retain(|held| held.surface != surface);
         let dropped = before.saturating_sub(self.events.len());
+        // As in `drop_open_sequences`, a closed sequence admits no tail.
+        self.replay_tail_open_pointers.close_surface(surface);
+        self.replay_dispatched_open_pointers.close_surface(surface);
         self.retain_recorded_active_route_terminals();
         if self.replay_in_flight && !self.replay_dropped_surfaces.contains(&surface) {
             self.replay_dropped_surfaces.push(surface);
@@ -451,8 +493,8 @@ impl HeldPointerQueue {
     }
 
     fn has_open_epoch(&self, pointer_id: PointerId) -> bool {
-        let mut is_open = self.replay_tail_open_pointers.contains(&pointer_id)
-            || self.replay_dispatched_open_pointers.contains(&pointer_id);
+        let mut is_open = self.replay_tail_open_pointers.contains(pointer_id)
+            || self.replay_dispatched_open_pointers.contains(pointer_id);
         for event in &self.events {
             if event.pointer_id() != Some(pointer_id) {
                 continue;
@@ -964,14 +1006,12 @@ impl<'a> HeldPointerReplay<'a> {
                 };
                 match &event.event {
                     PointerEvent::Down(_) => {
-                        if !queue.replay_tail_open_pointers.contains(&pointer_id) {
-                            queue.replay_tail_open_pointers.push(pointer_id);
-                        }
-                    }
-                    PointerEvent::Up(_) | PointerEvent::Cancel(_) => {
                         queue
                             .replay_tail_open_pointers
-                            .retain(|open| *open != pointer_id);
+                            .open(pointer_id, event.surface);
+                    }
+                    PointerEvent::Up(_) | PointerEvent::Cancel(_) => {
+                        queue.replay_tail_open_pointers.close(pointer_id);
                     }
                     _ => {}
                 }
@@ -1032,11 +1072,9 @@ impl<'a> HeldPointerReplay<'a> {
         queue.replay_reserved = queue.replay_reserved.saturating_sub(removed);
         // A pointer with nothing left in the batch has no open tail in it.
         let remaining = &self.remaining;
-        queue.replay_tail_open_pointers.retain(|open| {
-            remaining
-                .iter()
-                .any(|held| held.pointer_id() == Some(*open))
-        });
+        queue
+            .replay_tail_open_pointers
+            .retain(|open| remaining.iter().any(|held| held.pointer_id() == Some(open)));
         queue.retain_replay_active_route_terminals(remaining);
         queue.counters.dropped_events = queue.counters.dropped_events.saturating_add(removed);
     }
@@ -1112,14 +1150,10 @@ impl<'a> HeldPointerReplay<'a> {
 
             let mut queue = self.queue.borrow_mut();
             if matches!(supersession, ReplaySupersession::DispatchedOpen(_)) {
-                queue
-                    .replay_dispatched_open_pointers
-                    .retain(|open| *open != pointer_id);
+                queue.replay_dispatched_open_pointers.close(pointer_id);
             }
             if clears_tail_open {
-                queue
-                    .replay_tail_open_pointers
-                    .retain(|open| *open != pointer_id);
+                queue.replay_tail_open_pointers.close(pointer_id);
             }
         }
 
@@ -1159,17 +1193,15 @@ impl Iterator for HeldPointerReplay<'_> {
                 match &event.event {
                     PointerEvent::Down(_) => {
                         if !final_open_down_remains {
-                            queue
-                                .replay_tail_open_pointers
-                                .retain(|open| *open != pointer_id);
+                            queue.replay_tail_open_pointers.close(pointer_id);
                         }
-                        if !queue.replay_dispatched_open_pointers.contains(&pointer_id) {
-                            queue.replay_dispatched_open_pointers.push(pointer_id);
-                        }
+                        queue
+                            .replay_dispatched_open_pointers
+                            .open(pointer_id, event.surface);
                     }
-                    PointerEvent::Up(_) | PointerEvent::Cancel(_) => queue
-                        .replay_dispatched_open_pointers
-                        .retain(|open| *open != pointer_id),
+                    PointerEvent::Up(_) | PointerEvent::Cancel(_) => {
+                        queue.replay_dispatched_open_pointers.close(pointer_id);
+                    }
                     _ => {}
                 }
                 if matches!(event.event, PointerEvent::Up(_) | PointerEvent::Cancel(_)) {
@@ -1284,6 +1316,10 @@ mod tests {
         let events = replay.by_ref().map(|held| held.event).collect();
         replay.complete();
         events
+    }
+
+    fn open_pointers(open: &super::OpenPointers) -> Vec<PointerId> {
+        open.pointers().collect()
     }
 
     fn queue() -> RefCell<HeldPointerQueue> {
@@ -1599,12 +1635,17 @@ mod tests {
 
     /// A replay discards a dropped surface's remaining events before exposing
     /// another, and the queue's books follow: the reserved room, the pointers
-    /// whose tail it still owes, the protected terminals and the counters.
+    /// whose tail it still owes, the protected terminals and the counters. The
+    /// surface's sequences the replay opened, dispatched or not, close at the
+    /// drop, so their contact input is refused at admission.
     fn a_replay_discards_a_dropped_surfaces_remainder_and_its_books() {
         use flui_interaction::ids::InputSurface;
 
         let queue = queue();
         let [surface] = embedded_surfaces::<1>();
+        queue
+            .borrow_mut()
+            .append_on(surface, down(pointer(8)), false);
         queue.borrow_mut().append(down(pointer(6)));
         queue.borrow_mut().append(up(pointer(6)));
         queue
@@ -1614,14 +1655,39 @@ mod tests {
         queue.borrow_mut().append_on(surface, up(pointer(7)), true);
         let mut replay = HeldPointerReplay::begin(&queue).expect("no replay is already in flight");
         assert_eq!(
-            queue.borrow().replay_tail_open_pointers,
-            [pointer(4), pointer(5)]
+            open_pointers(&queue.borrow().replay_tail_open_pointers),
+            [pointer(8), pointer(4), pointer(5)]
         );
         assert_eq!(
             queue.borrow().replay_active_route_terminal_pointers,
             [pointer(7)]
         );
+        let opened = replay.next().expect("the surface's Down");
+        assert_eq!(
+            (opened.surface, opened.pointer_id()),
+            (surface, Some(pointer(8)))
+        );
+        assert_eq!(
+            open_pointers(&queue.borrow().replay_dispatched_open_pointers),
+            [pointer(8)]
+        );
         queue.borrow_mut().drop_surface(surface);
+        assert_eq!(
+            open_pointers(&queue.borrow().replay_tail_open_pointers),
+            [pointer(5)],
+            "the surface's undispatched Down closes at the drop"
+        );
+        assert!(
+            open_pointers(&queue.borrow().replay_dispatched_open_pointers).is_empty(),
+            "the surface's dispatched Down closes at the drop"
+        );
+        queue.borrow_mut().append_on(surface, up(pointer(8)), false);
+        queue.borrow_mut().append_on(surface, up(pointer(4)), false);
+        assert!(
+            queue.borrow().events.is_empty(),
+            "the closed sequences' tails are refused at admission"
+        );
+        assert_eq!(queue.borrow().counters.dropped_events, 2);
 
         let first = replay.next().expect("the window's Down");
         assert_eq!(first.pointer_id(), Some(pointer(6)));
@@ -1631,12 +1697,15 @@ mod tests {
             2,
             "the Up of 6 and the Down of 5 are what the batch still holds"
         );
-        assert_eq!(queue_ref.replay_tail_open_pointers, [pointer(5)]);
+        assert_eq!(
+            open_pointers(&queue_ref.replay_tail_open_pointers),
+            [pointer(5)]
+        );
         assert!(
             queue_ref.replay_active_route_terminal_pointers.is_empty(),
             "the discarded Up was the protected terminal"
         );
-        assert_eq!(queue_ref.counters.dropped_events, 2);
+        assert_eq!(queue_ref.counters.dropped_events, 4);
         drop(queue_ref);
         let rest: Vec<_> = replay
             .by_ref()
