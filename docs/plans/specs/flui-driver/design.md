@@ -232,8 +232,8 @@ pub struct WaitOutcome { pub end: WaitEnd, pub frames: u64, pub observation: Obs
 pub struct InspectNode { pub id: InspectId, pub type_name: String, pub properties: Vec<Property>,
                          pub rect: Option<Rect>, pub links: Links, pub children: Vec<InspectNode>,
                          pub omitted_children: u32 }
-pub struct CaptureMeta { pub source: CaptureSource, pub size: (u32, u32), pub scale: f64,
-                         pub frame: Option<u64>, pub region: Option<Rect>, pub blob: BlobRef }
+pub struct Screenshot { pub source: CaptureSource, pub size: (u32, u32), pub scale: f64,
+                        pub frame: Option<u64>, pub region: Option<Rect>, pub blob: BlobRef }
 ```
 
 `Node` gains `identifier` (schema 0.5). `Tree` stays ADR-0080's. `outline` stays the agent-facing

@@ -1,8 +1,9 @@
-//! What the running app did with a build `flui run` handed it (ADR-0393 §5): the agent's `reload`
-//! event, read over an observer's subscription.
+//! What the running app did with a build `flui run` handed it (ADR-0393 §5): the agent's
+//! `app.reloaded` event, read over an observer's subscription.
 //!
 //! An [`OutcomeWatch`] starts as its app does: a thread of its own connects to the app's agent as
-//! an observer, retrying while the app starts, subscribes to `reload` and hands each event over.
+//! an observer, retrying while the app starts, subscribes to `app.reloaded` and hands each event
+//! over.
 //! A subscription receives only the outcomes reported after it was made, so the run waits for it
 //! ([`OutcomeWatch::subscribed`]) before it publishes a build, and then waits, up to
 //! [`OUTCOME_DEADLINE`], for the outcome of the build it published or of a later one: a build the

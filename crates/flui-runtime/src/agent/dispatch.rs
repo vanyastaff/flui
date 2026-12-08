@@ -475,15 +475,15 @@ fn subscribe(shared: &Shared, subscriptions: &Subscriptions, filters: Vec<EventF
     })
 }
 
-/// Whether `filters` select an event of the application, which no window streams: a `reload`
-/// filter that names no window.
+/// Whether `filters` select an event of the application, which no window streams: an
+/// `app.reloaded` filter that names no window.
 fn selects_process(filters: &[EventFilter]) -> bool {
     filters
         .iter()
         .any(|filter| filter.event == EventName::AppReloaded && filter.window.is_none())
 }
 
-/// Whether `filters` select an event a window streams: any filter but a `reload` one.
+/// Whether `filters` select an event a window streams: any filter but an `app.reloaded` one.
 fn selects_windows(filters: &[EventFilter]) -> bool {
     filters
         .iter()

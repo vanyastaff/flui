@@ -1,6 +1,7 @@
-//! Captures of what a window shows. The pixels never travel inside a JSON line: the result
-//! announces a [`BlobRef`], and the bytes follow as a length-prefixed frame on byte transports
-//! or a base64 string over BiDi (ADR-0238 §2).
+//! What a window answers about itself: [`Screenshot`], the capture `window.screenshot` and
+//! `window.rendered_screenshot` describe, and [`Windows`], the list `window.list` answers. The
+//! pixels never travel inside a JSON line: a capture announces a [`BlobRef`], and the bytes follow
+//! as a length-prefixed frame on byte transports or a base64 string over BiDi (ADR-0238 §2).
 
 use crate::framing::BlobId;
 use crate::geometry::LogicalRect;
