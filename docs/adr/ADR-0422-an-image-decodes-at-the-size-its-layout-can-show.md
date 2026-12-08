@@ -101,8 +101,8 @@ Option 3, with downscale c for a reduction past one half and a in premultiplied 
    `ImageRequest::decode_size(source)` runs `RenderImage::box_size`, the associated function
    `RenderImage::compute_size` itself calls, to get the box (the request is built in
    `flui-widgets`, which sees `flui-objects`, and `flui-assets` holds it as a `Send` closure, as
-   Flutter's `getTargetSize` callback), then the placement's drawn rectangle in it: a `BoxFit` scales by that fit's factors (two for `Fill`), a
-   repeat draws copies at the same scale, and `BoxFit::None` and `ImagePlacement::Sliced` (whose
+   Flutter's `getTargetSize` callback), then the placement's drawn rectangle in it: a `BoxFit`
+   scales by that fit's factors (two for `Fill`), a repeat draws copies at the same scale, and `BoxFit::None` and `ImagePlacement::Sliced` (whose
    `center` is in source pixels) need the full source. Each axis keeps the smallest step
    `source × 2^(-k/4)` (integer `k ≥ 0`, rounded up) at least as large as it is drawn, so each
    axis holds at most 19 % more than drawn (41 % of the area) for every placement, `Fill`
