@@ -870,8 +870,11 @@ list applies the cross-axis displacement too, so a landing moves on both axes.
 ### A lazy list takes its extents from the child or from a delegate
 
 The band walk of the request-strategy lists (`sliver/virtualized_band.rs`) takes
-where an item's extent comes from as a `BandExtents`, and nothing else about the
-walk differs between the two sources.
+where an item's extent comes from as a `BandExtents`. An authored source may also
+say where its rows lie when that is not where the offset index puts them
+(`BandRows`: the window of the index that covers what the constraints show, and
+how far each row is set in across the axis), which the tree sliver does; nothing
+else about the walk differs between the sources.
 
 - **Measured** (`RenderSliverList`): a resident is laid out through
   `measure_box_child` with an unbounded main axis, and `Virtualizer::set_measured`
@@ -881,8 +884,9 @@ walk differs between the two sources.
   above it fails nor jumps back when it recovers (ADR-0054). Pinned by the three
   `harness_sliver_list_*` rows in `family_recovery` and
   `harness_sliver_list_records_each_child_at_its_own_extent`.
-- **Authored** (`RenderSliverVariedExtentList`): an index the offset index holds
-  no answer for is asked of the list's `ItemExtentDelegate` (`sliver/item_extent.rs`),
+- **Authored** (`RenderSliverVariedExtentList` over its `ItemExtentDelegate`, and
+  `RenderTreeSliver` over its roster, both as `ExtentAnswers`,
+  `sliver/item_extent.rs`): an index the offset index holds no answer for is asked,
   the answer is refused unless it is finite and not negative, and it is stored
   with `set_measured`. The resident is laid out tight on the main axis at the
   stored extent, read back with `Virtualizer::extent_of`, never recovered as the
@@ -890,7 +894,7 @@ walk differs between the two sources.
   changes no extent either. A refused answer is a contract violation: the layout
   pipeline poisons the list and serves its last committed geometry, and the
   index and the answer go to a `tracing` error event
-  ([gaps](../../docs/gaps.md#a-varied-extent-lists-refusal-does-not-name-the-index-in-its-error)).
+  ([gaps](../../docs/gaps.md#a-lazy-slivers-refusal-of-an-authored-extent-does-not-name-the-index-in-its-error)).
 
 The delegate reads `ItemExtentDimensions`, the viewport's main-axis extent and
 the cross-axis extent. The scroll offset and the extent of the slivers before
@@ -934,23 +938,30 @@ The list owns its `Virtualizer`, and each writer of it has one rule:
   asked something, and a pass that leaves every item answered sets it to the
   mean of every answer, for the items a larger count adds;
 - a change of answers is owned by the list's `AnswerSettlement`
-  (`sliver/answer_settlement.rs`): an invalidation (a delegate of another type
-  or whose `should_relayout` answers true, or new dimensions while
-  `depends_on_dimensions` answers true) marks the answers stale, and the next
-  layout calls `invalidate_from(0)` at its own scroll offset; that and the
-  eager pass, which asks every item not yet answered when the count is within
-  the eager limit, record before the first answer moves the point the viewport
-  shows (the first visible item's leading edge, the list's end when the
-  viewport is past it, nothing at the list's start or before a layout has shown
-  the list). The correction is how far the answers moved that point, returned
-  alone as the geometry of a pass that does nothing else, and owed until a
-  layout at another offset shows it applied. A change that a refused answer, a
-  panicking delegate or a stopped viewport pass interrupts keeps what it
-  recorded and is finished by the next layout at the same offset, and a jump
-  made in the frame of a change shows what the jump's offset holds. The
-  correction a walk's own answers make is owed in the same way at that walk's
-  offset, whether the walk returned it or did not return (a refused answer, a
-  panic, a pinned row that refuses after it), and dropped at any other.
+  (`sliver/answer_settlement.rs`), which the tree sliver shares. An invalidation
+  (a delegate of another type or whose `should_relayout` answers true, or new
+  dimensions while `depends_on_dimensions` answers true) marks the answers stale,
+  and the next layout calls `invalidate_from(0)` and, when the count is within
+  the eager limit, asks every item not yet answered. A scroll offset is a place
+  in the rows as the last layout laid them out, so a layout takes its point at
+  its own offset on those rows before the first answer changes (`begin`): the
+  first visible item's leading edge, the list's end when the viewport is past
+  it, nothing at the list's start or before a layout has shown the list. The
+  correction is how far the answers moved that point. One known before the walk
+  is returned alone, as the geometry of a pass that does nothing else; what the
+  walk's own answers move leaves on the walk's geometry. Either is returned once
+  and the point dropped with it, since the viewport applies every correction it
+  is handed and keeps it whatever becomes of its pass
+  (`ViewportCore::keep_corrections`). A jump made in the frame of a change
+  therefore keeps the row the jump's offset names. A layout that does not return
+  (a refused answer, a panicking delegate, a pinned row that refuses after the
+  walk) keeps its point: the next layout whose offset names the same row (the
+  same offset, or another inside the row as it lay) measures everything that
+  moved it and returns the whole correction, and one whose offset names another
+  row takes a new point once it has applied what changed and measures its own
+  walk, because where that other row lay before the failed layout is not
+  recorded
+  ([ADR-0417](../../docs/adr/ADR-0417-a-structural-edit-is-corrected-by-the-measured-move-of-the-shown-row.md)).
 
 A delegate the list holds already, handed on through the shared `Rc`, is no
 change and is not asked `should_relayout`.
@@ -959,9 +970,83 @@ The rows of `tests/harness/varied_extent.rs` (`family_varied_extent`) pin both
 tables. The fixed-extent list, the grid and the carousel record no extents, so
 they keep `layout_box_child`.
 
+### A tree sliver lays out a roster's rows and keeps the shown row in place
+
+`RenderTreeSliver` (`sliver/sliver_tree/`) lays out the visible rows of a tree,
+in depth-first order, from one revision of a roster (`TreeRowDelegate`). The
+widget that owns the tree's expansion hands each revision over whole; the render
+object reads a row's extent, its depth and the revision's identity, and nothing
+else of the tree.
+
+- **The revision is the count's one source.** `set_item_count` is ignored, and a
+  row not built yet stays requested while the count stays the revision's. A
+  `RosterRevision` is a `RosterId` and an edit number: the id comes from a
+  process-wide `AtomicIdMint`, the edit numbers from the roster's own `IdMint`
+  (the first revision is number 1), so a roster replaced by another with the same
+  edit number is told apart.
+- **Edits are spliced, anything else resets.** A revision of the same roster
+  names its edits since the revision the index applied (`edits_since`), and each
+  is spliced into the offset index with `Virtualizer::splice` in order, so every
+  other row keeps its answer; the eager pass visits every row and asks those the
+  index holds no answer for, which are the rows the edits inserted (the index is
+  the one record of which rows are answered). An edit naming more removed rows
+  than run from its start removes all of them. Another roster, an edit log that
+  no longer reaches the applied revision, an edit past the rows or edits that do
+  not add up to the revision's length reset the index, which forgets every
+  answer: the eager pass asks every row again while the rows number at most
+  `EAGER_EXTENT_LIMIT`, and past that the walk asks the rows of its band and
+  estimates the rest; the revision then says where the row at the top of the viewport went
+  (`TreeRowDelegate::row_of`, which a roster answers by the row's identity and
+  whose default answers nowhere), and the settlement follows it there. Extents
+  are asked as the varied-extent list asks them
+  (`EAGER_EXTENT_LIMIT`, the same refusal of an answer that is not finite or is
+  negative, charged to `RenderTreeSliver`;
+  [gaps](../../docs/gaps.md#a-lazy-slivers-refusal-of-an-authored-extent-does-not-name-the-index-in-its-error)).
+- **A reveal moves rows without changing the index.** `set_reveals` takes up to
+  `MAX_TREE_REVEALS` (32) blocks, each a range of rows and an animation of the
+  fraction it shows; the rest are shown whole. A block's hidden extent is
+  `(1 - t)` times its rows' extent less what the blocks nested in it hide, and
+  blocks that neither nest nor stand apart are dropped. A row starts where the
+  index puts it less what the blocks at or above it hide, and the rows the
+  blocks hide are clipped at the trailing edge of the row above the block
+  (`RevealMap`, `sliver/sliver_tree/reveal.rs`). A row the clip hides whole is
+  laid out but not shown, so it takes no tap and is not published. An animation
+  tick marks layout only; `set_reveals` marks layout and semantics. The walk
+  maps the viewport's window to index coordinates through the map
+  (`BandRows::window`), so rows a block hides inside the band are still built.
+- **One owner keeps the shown row in place.** The tree shares the list's
+  `AnswerSettlement` (`sliver/answer_settlement.rs`, above) and differs only in
+  where a row lies: `RevealedRows` (`sliver/sliver_tree/reveal.rs`) states the
+  rows as the reveals place them, through the settlement's `LaidRows`. A layout
+  takes its point on the rows and the reveal fractions of the last layout,
+  splices the revision's edits (each moves the recorded row with its index, and
+  a removed row lands on the row now at the edit), samples the reveals and asks
+  its answers, and returns how far the row moved: alone before the walk, or on
+  the walk's geometry for what the walk's answers moved. Every writer of the
+  offset index is a step of a layout, so the index between two layouts holds the
+  rows as the last one laid them out. The rule is
+  [ADR-0417](../../docs/adr/ADR-0417-a-structural-edit-is-corrected-by-the-measured-move-of-the-shown-row.md),
+  which supersedes ADR-0051 decision 1's sum of the corrections `splice`
+  returns and, for a sliver whose rows its offset index does not place, its
+  in-pass accumulator: both are in the index's coordinates and wrong by what the
+  blocks above hide while a reveal runs, so the object discards a splice's
+  correction and the walk's own index-space correction alike. Over a whole
+  reveal the two agree.
+- **Rows are set in by depth.** `TreeIndentation` (`try_new` refuses a width that
+  is not finite or is negative; `STANDARD` is 10, `NONE` is 0) gives each row
+  `depth * per_level` of the cross axis, never more than the cross extent. When
+  the cross axis runs backward the inset is on the far side and the row starts
+  at the leading edge.
+
+The rows a block hides are still built while it animates
+([gaps](../../docs/gaps.md#a-tree-sliver-builds-the-rows-a-reveal-hides)). The rows
+of `tests/harness/tree_sliver.rs` (`family_tree_sliver`)
+pin these rules, and the tree sliver is one of the shown family's lazy slivers
+(`tests/harness/shown.rs`).
+
 ### Lazy slivers lay out a pinned child outside the band
 
-`RenderSliverList`, `RenderSliverVariedExtentList`, `RenderSliverFixedExtentList`,
+`RenderSliverList`, `RenderSliverVariedExtentList`, `RenderTreeSliver`, `RenderSliverFixedExtentList`,
 `RenderSliverGrid` and `RenderSliverCarousel` share `PinnedChildren`
 (`sliver/pinned.rs`). The element side hands each the logical
 indices of its pinned residents outside the retained band
@@ -969,7 +1054,9 @@ indices of its pinned residents outside the retained band
 child out under the band's child constraints, at the place the band would give
 it: the virtualizer's offset (`RenderSliverList` at the extent its index
 holds; the varied-extent list at its answer, asked once for a row the index
-holds none for and kept beside it, since a pin moves no offset),
+holds none for and kept beside it, since a pin moves no offset; the tree sliver
+where the reveals put its row, at its answer as the list takes it, with the same
+`PinnedAnswers`),
 `index × item_extent`, the tile layout's cell, or
 the carousel item's rest place on the large keyline. `PinnedChildren::lay_out`
 announces the slots it lays out on the sliver's pass and keeps none.
@@ -996,7 +1083,7 @@ committed layout, so a child is hit where it is painted in every axis and growth
 direction. The pinned child's extent feeds none of the geometry, the anchor
 correction or the measured extents, so the sliver reports the same result pinned
 or not (ADR-0265). `harness_lazy_slivers_keep_a_pinned_child_out_of_band` pins
-all five slivers under both clips; in `tests/harness/shown.rs` the five
+all six slivers under both clips; in `tests/harness/shown.rs` the six
 `harness_<sliver>_publishes_its_pinned_child_without_painting_it` rows, the
 shared row `harness_<sliver>_hits_and_publishes_a_child_only_where_it_paints`,
 `harness_a_lazy_sliver_shows_nothing_after_a_layout_that_fails`,

@@ -1133,10 +1133,19 @@ mod tests {
     #[test]
     fn rows_that_pass_pass_the_table() {
         assert_eq!(
-            run_rows(&[("passing row", passes as Row)]),
-            2,
-            "one row, two devices"
+            run_rows(&[
+                ("first row", passes as Row),
+                ("second row", passes as Row),
+                ("third row", passes as Row),
+            ]),
+            6,
+            "three rows, two devices each"
         );
+    }
+
+    #[test]
+    fn the_table_runs_each_of_its_rows_for_a_touch_and_a_mouse_contact() {
+        assert_eq!(assert_ownership_table(), 2 * ROWS.len());
     }
 
     #[test]

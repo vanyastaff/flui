@@ -123,7 +123,9 @@ pub use sliver::{
     RenderSliverClipRect, SliverClipGeometry,
 };
 pub use sliver::{
-    EAGER_EXTENT_LIMIT, ItemExtentDelegate, ItemExtentDimensions, RenderSliverVariedExtentList,
+    EAGER_EXTENT_LIMIT, ItemExtentDelegate, ItemExtentDimensions, MAX_TREE_REVEALS,
+    RenderSliverVariedExtentList, RenderTreeSliver, RosterEdit, RosterId, RosterRevision,
+    TreeIndentation, TreeIndentationError, TreeReveal, TreeRowDelegate,
 };
 pub use sliver::{
     FloatingHeaderMode, FloatingMode, FloatingPinnedMode, RenderSliverFloatingExtentHeader,

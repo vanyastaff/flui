@@ -7,7 +7,8 @@ use std::time::Duration;
 
 use flui_animation::{
     AnimatedValue, Animation, AnimationError, AnimationStatus, MotionClock, MotionSpec,
-    MotionUpdate, MotionValue, SharedCurve, SpringDescription, Vsync, VsyncUpdate, curves,
+    MotionUpdate, MotionValue, RestDistance, SharedCurve, SpringDescription, Vsync, VsyncUpdate,
+    curves,
 };
 use flui_foundation::geometry::Offset;
 
@@ -117,7 +118,7 @@ fn geometry_reaches_rest_before_normalized_components() {
         if geometry_run.is_complete() {
             assert!(
                 normalized_run.is_pending(),
-                "logical-pixel geometry must use its own rest threshold"
+                "logical-pixel geometry must use its own rest distance"
             );
             assert_eq!(geometry.value(), Offset::new(1.0, -1.0));
             assert_eq!(geometry.velocity(), [0.0, 0.0]);
@@ -131,9 +132,15 @@ fn geometry_reaches_rest_before_normalized_components() {
 }
 
 #[derive(Clone)]
-struct InvalidThreshold<const CASE: usize>(f64);
+struct InvalidDistance<const CASE: usize>(f64);
 
-impl<const CASE: usize> MotionValue for InvalidThreshold<CASE> {
+impl<const CASE: usize> InvalidDistance<CASE> {
+    /// The refused distance: cases 0 to 3 in `Units`, 4 to 7 the same values
+    /// in `DevicePixels`.
+    const VALUE: f64 = [0.0, -1.0, f64::NAN, f64::INFINITY][CASE % 4];
+}
+
+impl<const CASE: usize> MotionValue for InvalidDistance<CASE> {
     type Vector = [f64; 1];
     fn to_vector(&self) -> Self::Vector {
         [self.0]
@@ -141,14 +148,18 @@ impl<const CASE: usize> MotionValue for InvalidThreshold<CASE> {
     fn from_vector([value]: Self::Vector) -> Self {
         Self(value)
     }
-    fn rest_thresholds() -> Self::Vector {
-        [[0.0, -1.0, f64::NAN, f64::INFINITY][CASE]]
+    fn rest_distances() -> [RestDistance; 1] {
+        if CASE < 4 {
+            [RestDistance::Units(Self::VALUE)]
+        } else {
+            [RestDistance::DevicePixels(Self::VALUE)]
+        }
     }
 }
 
-/// The component-0 rest-distance refusal for threshold `CASE`: a finite
+/// The component-0 rest-distance refusal for distance `CASE`: a finite
 /// non-positive distance is out of range, NaN and infinity are not finite.
-fn threshold_refusal<const CASE: usize>(error: &AnimationError) -> bool {
+fn distance_refusal<const CASE: usize>(error: &AnimationError) -> bool {
     use flui_animation::{SimulationError, SimulationParameter};
     let AnimationError::ComponentSimulation {
         component: 0,
@@ -161,25 +172,25 @@ fn threshold_refusal<const CASE: usize>(error: &AnimationError) -> bool {
         SimulationError::OutOfRange {
             parameter: SimulationParameter::Distance,
             value,
-        } => CASE < 2 && *value == InvalidThreshold::<CASE>::rest_thresholds()[0],
+        } => CASE % 4 < 2 && *value == InvalidDistance::<CASE>::VALUE,
         SimulationError::NonFinite {
             parameter: SimulationParameter::Distance,
-        } => CASE >= 2,
+        } => CASE % 4 >= 2,
         _ => false,
     }
 }
 
-fn refused_threshold<const CASE: usize>() {
+fn refused_distance<const CASE: usize>() {
     let driver = VsyncDriver::new();
     let registry = driver.vsync().clone();
     let mut clock = MotionClock::new();
     let mut owner = AnimatedValue::try_new(
-        InvalidThreshold::<CASE>(0.0),
+        InvalidDistance::<CASE>(0.0),
         curve(curves::LINEAR),
         Some(&registry),
     )
     .unwrap();
-    let old = owner.animate_to(InvalidThreshold(1.0)).unwrap();
+    let old = owner.animate_to(InvalidDistance(1.0)).unwrap();
     let mut healthy = AnimatedValue::try_new(0.0, curve(curves::LINEAR), Some(&registry)).unwrap();
     let healthy_old = healthy.animate_to(1.0).unwrap();
     driver.tick_all(&clock.frame(Duration::ZERO));
@@ -190,22 +201,22 @@ fn refused_threshold<const CASE: usize>() {
         SpringDescription::with_damping_ratio(1.0, 100.0, 1.0).expect("admitted spring"),
     );
     let error = owner
-        .retarget(InvalidThreshold(2.0), spring)
-        .expect_err("invalid rest threshold");
-    assert!(threshold_refusal::<CASE>(&error));
+        .retarget(InvalidDistance(2.0), spring)
+        .expect_err("invalid rest distance");
+    assert!(distance_refusal::<CASE>(&error));
     assert!(old.is_pending(), "refusal cannot cancel accepted motion");
     assert_eq!((owner.value().0, owner.velocity()), seam);
     let refused = MotionUpdate::run(|update| {
         update.retarget(&mut healthy, 3.0, curve(curves::LINEAR))?;
         update.retarget(
             &mut owner,
-            InvalidThreshold(2.0),
+            InvalidDistance(2.0),
             MotionSpec::Spring(
                 SpringDescription::with_damping_ratio(1.0, 100.0, 1.0).expect("admitted spring"),
             ),
         )
     });
-    assert!(threshold_refusal::<CASE>(
+    assert!(distance_refusal::<CASE>(
         &refused.expect_err("the group refuses")
     ));
     assert!(old.is_pending() && healthy_old.is_pending());
@@ -217,12 +228,16 @@ fn refused_threshold<const CASE: usize>() {
     assert_eq!(healthy.value(), 1.0);
 }
 
-fn invalid_rest_thresholds_preserve_the_accepted_run() {
+fn invalid_rest_distances_preserve_the_accepted_run() {
     for case in [
-        refused_threshold::<0> as fn(),
-        refused_threshold::<1>,
-        refused_threshold::<2>,
-        refused_threshold::<3>,
+        refused_distance::<0> as fn(),
+        refused_distance::<1>,
+        refused_distance::<2>,
+        refused_distance::<3>,
+        refused_distance::<4>,
+        refused_distance::<5>,
+        refused_distance::<6>,
+        refused_distance::<7>,
     ] {
         case();
     }
@@ -410,8 +425,8 @@ fn immediate_motion_does_not_reconstruct_the_displaced_sample() {
             });
             Self(position)
         }
-        fn rest_thresholds() -> Self::Vector {
-            [0.001]
+        fn rest_distances() -> [flui_animation::RestDistance; 1] {
+            [flui_animation::RestDistance::Units(0.001)]
         }
     }
     for snap in [false, true] {
@@ -472,8 +487,8 @@ fn displaced_exact_endpoints_share_failure_custody() {
                 retirement: None,
             }
         }
-        fn rest_thresholds() -> Self::Vector {
-            [0.001]
+        fn rest_distances() -> [flui_animation::RestDistance; 1] {
+            [flui_animation::RestDistance::Units(0.001)]
         }
     }
     impl Drop for Value {
@@ -595,8 +610,8 @@ impl Clone for ReentrantValue {
 
 impl MotionValue for ReentrantValue {
     type Vector = [f64; 1];
-    fn rest_thresholds() -> Self::Vector {
-        [0.001]
+    fn rest_distances() -> [flui_animation::RestDistance; 1] {
+        [flui_animation::RestDistance::Units(0.001)]
     }
     fn to_vector(&self) -> Self::Vector {
         (self.vector_hook)();
@@ -920,8 +935,8 @@ fn owning_animated_value_contract() {
             retired_owner_cleanup_passes_a_stale_settlement_fence,
         ),
         (
-            "invalid rest threshold preserves run",
-            invalid_rest_thresholds_preserve_the_accepted_run,
+            "invalid rest distance preserves run",
+            invalid_rest_distances_preserve_the_accepted_run,
         ),
         (
             "type-specific spring rest",
@@ -1034,8 +1049,8 @@ fn owner_retirement_joins_every_delivery_channel() {
                 drops: None,
             }
         }
-        fn rest_thresholds() -> Self::Vector {
-            [0.001]
+        fn rest_distances() -> [flui_animation::RestDistance; 1] {
+            [flui_animation::RestDistance::Units(0.001)]
         }
     }
 
@@ -1212,8 +1227,8 @@ fn owner_retirement_keeps_its_first_destructor_failure() {
         fn from_vector(_: Self::Vector) -> Self {
             unreachable!("the resting target is never converted")
         }
-        fn rest_thresholds() -> Self::Vector {
-            [0.001]
+        fn rest_distances() -> [flui_animation::RestDistance; 1] {
+            [flui_animation::RestDistance::Units(0.001)]
         }
     }
     impl Drop for TargetCapture {

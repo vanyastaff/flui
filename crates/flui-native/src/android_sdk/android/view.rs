@@ -12,6 +12,23 @@ bind_java_type! {
 }
 
 bind_java_type! {
+    pub ViewConfiguration => "android.view.ViewConfiguration",
+    type_map = {
+        crate::android_sdk::android::content::Context => "android.content.Context",
+        crate::android_sdk::android::view::ViewConfiguration => "android.view.ViewConfiguration",
+    },
+    methods {
+        static fn get(arg0: crate::android_sdk::android::content::Context) -> crate::android_sdk::android::view::ViewConfiguration,
+        static fn get_double_tap_timeout() -> jint,
+        static fn get_long_press_timeout() -> jint,
+        fn get_scaled_double_tap_slop() -> jint,
+        fn get_scaled_maximum_fling_velocity() -> jint,
+        fn get_scaled_minimum_fling_velocity() -> jint,
+        fn get_scaled_touch_slop() -> jint,
+    },
+}
+
+bind_java_type! {
     pub Window => "android.view.Window",
     type_map = {
         crate::android_sdk::android::view::View => "android.view.View",

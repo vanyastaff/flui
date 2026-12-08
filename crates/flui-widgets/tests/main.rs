@@ -54,6 +54,8 @@ mod animated_icon;
 )]
 #[path = "animated_list.rs"]
 mod animated_list;
+#[path = "animated_rest.rs"]
+mod animated_rest;
 #[path = "animated_size.rs"]
 mod animated_size;
 #[path = "back_gesture.rs"]
@@ -322,6 +324,8 @@ mod transition_route;
 )]
 #[path = "transitions.rs"]
 mod transitions;
+#[path = "tree_sliver.rs"]
+mod tree_sliver;
 #[path = "unchanged_child.rs"]
 mod unchanged_child;
 #[path = "url_owner.rs"]

@@ -1,5 +1,7 @@
 use crate::BuildTarget;
-use crate::build::platform::BuildUnit as CargoBuildUnit;
+use crate::build::error::BuildError;
+use crate::build::msix::{self, DeclaredPackage, Logo, LogoSource, ToolSearch};
+use crate::build::platform::{BuildUnit as CargoBuildUnit, BuilderContext};
 use crate::build::{
     AndroidBuilder, AppBundle, BuilderContextBuilder, DesktopBuilder, IosBuilder, Platform,
     Profile, WebBuilder,
@@ -25,6 +27,8 @@ pub(crate) struct BuildOptions {
     pub(crate) example: Option<String>,
     /// Build a named workspace package's binary.
     pub(crate) package: Option<String>,
+    /// Windows: package the application as MSIX.
+    pub(crate) msix: bool,
 }
 
 impl BuildOptions {
@@ -59,10 +63,30 @@ impl BuildOptions {
     }
 }
 
+/// How a package artifact is signed: its `signing` in the `--json` result,
+/// one value per state (`debug-key`, `application-key` for an APK;
+/// `signed`, `unsigned`, `test-package` for an MSIX package).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(untagged)]
+enum ArtifactSigning {
+    Apk(crate::build::android_signing::PackageSigning),
+    Msix(msix::Signing),
+}
+
+impl std::fmt::Display for ArtifactSigning {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Apk(signing) => signing.fmt(formatter),
+            Self::Msix(signing) => signing.fmt(formatter),
+        }
+    }
+}
+
 /// One artifact a build produced: reported in human output (path + size) and
 /// in the `build.done` JSON event.
 struct Artifact {
-    /// `"binary"` | `"app-bundle"` | `"apk"` | `"xcframework"` | `"wasm"` | `"dir"`.
+    /// `"binary"` | `"app-bundle"` | `"apk"` | `"msix"` | `"xcframework"` | `"wasm"` |
+    /// `"dir"`.
     ///
     /// This is the stable, machine-facing tag: it never changes shape based
     /// on how the build was invoked. See `label` for the human-facing text.
@@ -76,9 +100,10 @@ struct Artifact {
     path: PathBuf,
     /// Size on disk (the sum of contained files for a bundle/directory).
     size_bytes: u64,
-    /// How a package that is signed was signed: the APK's key, which a CI
-    /// job reads from `--json` before it ships a release.
-    signing: Option<crate::build::android_signing::PackageSigning>,
+    /// How a package is signed (the APK's key, or whether the MSIX package
+    /// is signed, unsigned or a test package), which a CI job reads from
+    /// `--json` before it ships a release.
+    signing: Option<ArtifactSigning>,
 }
 
 impl Artifact {
@@ -93,7 +118,7 @@ impl Artifact {
     }
 
     /// The artifact, signed as `signing` says.
-    fn signed(mut self, signing: crate::build::android_signing::PackageSigning) -> Self {
+    fn signed(mut self, signing: ArtifactSigning) -> Self {
         self.signing = Some(signing);
         self
     }
@@ -166,31 +191,17 @@ fn ensure_flui_project(root: &Path) -> CliResult<()> {
     }
 }
 
-/// Execute the build command.
+/// Execute the build command with the selectors and switches `options`
+/// collects from the command line.
 ///
 /// # Errors
 ///
 /// Returns an error if the build fails for the target platform.
-#[expect(clippy::too_many_arguments, reason = "mirrors clap argument structure")]
 pub(crate) fn execute(
     target: BuildTarget,
-    release: bool,
+    options: BuildOptions,
     output: Option<PathBuf>,
-    universal: bool,
-    example: Option<String>,
-    package: Option<String>,
-    library: bool,
-    simulator: Option<String>,
 ) -> CliResult<()> {
-    let options = BuildOptions {
-        release,
-        universal,
-        library,
-        simulator,
-        example,
-        package,
-    };
-
     validate_options(target, &options)?;
     run(target, options, output)
 }
@@ -217,6 +228,11 @@ fn validate_options(target: BuildTarget, options: &BuildOptions) -> CliResult<()
         return Err(CliError::Usage(
             "--simulator is an iOS-only option; pass it with `flui build ios --simulator <UDID>`"
                 .into(),
+        ));
+    }
+    if options.msix && target != BuildTarget::Windows {
+        return Err(CliError::Usage(
+            "--msix is a Windows-only option; pass it with `flui build windows --msix`".into(),
         ));
     }
     if options.example.is_some() && options.package.is_some() {
@@ -419,7 +435,7 @@ fn build_android(options: &BuildOptions, output: Option<&PathBuf>) -> CliResult<
 
     Ok(vec![
         Artifact::new("apk", package.apk.app_binary, package.apk.size_bytes)
-            .signed(package.signing),
+            .signed(ArtifactSigning::Apk(package.signing)),
     ])
 }
 
@@ -685,6 +701,15 @@ fn build_specific_platform(
 
     let ctx = builder.build();
 
+    // Every refusal the project or the host decides of the package is made
+    // here, before the application compiles; a tool's own failure is all
+    // that can come after.
+    let msix = if options.msix {
+        Some(msix_plan(&ctx, target_triple)?)
+    } else {
+        None
+    };
+
     std::fs::create_dir_all(&ctx.output_dir)?;
 
     let spinner = ui::spinner();
@@ -717,11 +742,65 @@ fn build_specific_platform(
     } else {
         "binary"
     };
-    Ok(vec![Artifact::new(
-        kind,
-        final_artifacts.app_binary,
-        final_artifacts.size_bytes,
-    )])
+    let mut built = Vec::new();
+    if let Some(plan) = msix {
+        ui::emit("build.phase", &serde_json::json!({ "name": "package" }));
+        spinner.start("Packaging MSIX...");
+        let package = plan.package(&final_artifacts.app_binary)?;
+        spinner.stop(format!("{} MSIX package built", style("✓").green()));
+        ui::info(logo_sources(&package.logos))?;
+        built.push(
+            Artifact::new("msix", package.path, package.size_bytes)
+                .with_label("MSIX package")
+                .signed(ArtifactSigning::Msix(package.signing)),
+        );
+    }
+    built.insert(
+        0,
+        Artifact::new(kind, final_artifacts.app_binary, final_artifacts.size_bytes),
+    );
+    Ok(built)
+}
+
+/// The MSIX package of the project in `ctx.workspace_root`, the directory
+/// whose `flui.toml` the build syncs and whose assets it packages, for
+/// `triple`: every refusal the project or the host decides, made before
+/// anything compiles. Says so when it will be a test package.
+fn msix_plan(ctx: &BuilderContext, triple: &str) -> CliResult<msix::Plan> {
+    let root = &ctx.workspace_root;
+    let project = crate::config::project_at(root)?
+        .ok_or_else(|| BuildError::from(msix::Error::NoProject { dir: root.clone() }))?;
+    let search = ToolSearch::of_this_host();
+    let declared =
+        DeclaredPackage::try_new(&project, ctx.profile, triple, search.windows, &|name| {
+            std::env::var_os(name)
+        })
+        .map_err(BuildError::from)?;
+    let test_package = declared.identity().is_test_package();
+    let declarations = block_on(DesktopBuilder::declarations_before_build(ctx, triple))?;
+    let plan = msix::Plan::try_new(declared, &declarations, &ctx.output_dir, &search)?;
+    if test_package {
+        ui::remark(
+            "No [signing.windows] publisher in flui.toml: the MSIX package is a test package, \
+             installed with `Add-AppxPackage -AllowUnsigned`",
+        )?;
+    }
+    Ok(plan)
+}
+
+/// Which logos an MSIX package carries: the project's own or FLUI's.
+fn logo_sources(logos: &[(Logo, LogoSource)]) -> String {
+    let named: Vec<String> = logos
+        .iter()
+        .map(|(logo, source)| {
+            let from = match source {
+                LogoSource::Project => "platforms/windows/Assets",
+                LogoSource::Default => "FLUI's default",
+            };
+            format!("{} ({from})", logo.file_name())
+        })
+        .collect();
+    format!("MSIX logos: {}", named.join(", "))
 }
 
 /// Build one macOS executable carrying both `arm64` and `x86_64` slices.
@@ -852,20 +931,65 @@ fn build_macos_universal(
 
 #[cfg(test)]
 mod tests {
-    use super::Artifact;
+    use super::{Artifact, ArtifactSigning, BuildOptions, validate_options};
+    use crate::BuildTarget;
     use crate::build::android_signing::PackageSigning;
+    use crate::build::msix;
+    use crate::error::CliError;
+
+    /// `--msix` is refused, naming the flag, for every platform but Windows,
+    /// before any build work.
+    #[test]
+    fn msix_is_refused_for_any_platform_but_windows() {
+        let msix = BuildOptions {
+            msix: true,
+            ..BuildOptions::default()
+        };
+        assert!(validate_options(BuildTarget::Windows, &msix).is_ok());
+        for target in [
+            BuildTarget::Linux,
+            BuildTarget::Macos,
+            BuildTarget::Desktop,
+            BuildTarget::Android,
+            BuildTarget::Ios,
+            BuildTarget::Web,
+        ] {
+            let refused = validate_options(target, &msix);
+            assert!(
+                matches!(&refused, Err(CliError::Usage(message)) if message.contains("--msix")),
+                "{target}: {refused:?}"
+            );
+        }
+    }
 
     /// A `--json` result says how an APK was signed, so a CI job sees a
-    /// release signed with the debug key; an artifact that is not signed
-    /// carries no `signing` field.
+    /// release signed with the debug key, and whether an MSIX package is
+    /// signed, unsigned or a test package; an artifact that is not a
+    /// package carries no `signing` field.
     #[test]
-    fn the_json_result_says_how_an_apk_was_signed() {
-        let apk =
-            Artifact::new("apk", "notes-release.apk".into(), 1).signed(PackageSigning::DebugKey);
+    fn the_json_result_says_how_a_package_was_signed() {
+        let apk = Artifact::new("apk", "notes-release.apk".into(), 1)
+            .signed(ArtifactSigning::Apk(PackageSigning::DebugKey));
         assert_eq!(apk.to_json()["signing"], "debug-key");
         let keyed = Artifact::new("apk", "notes-release.apk".into(), 1)
-            .signed(PackageSigning::ApplicationKey);
+            .signed(ArtifactSigning::Apk(PackageSigning::ApplicationKey));
         assert_eq!(keyed.to_json()["signing"], "application-key");
+        for (signing, json, shown) in [
+            (msix::Signing::Signed, "signed", "signed with signtool"),
+            (msix::Signing::Unsigned, "unsigned", "unsigned"),
+            (
+                msix::Signing::TestPackage,
+                "test-package",
+                "an unsigned test package",
+            ),
+        ] {
+            let package = Artifact::new("msix", "notes.msix".into(), 1)
+                .signed(ArtifactSigning::Msix(signing));
+            let result = package.to_json();
+            assert_eq!(result["kind"], "msix");
+            assert_eq!(result["signing"], json);
+            assert_eq!(ArtifactSigning::Msix(signing).to_string(), shown);
+        }
         assert!(
             Artifact::new("wasm", "app.wasm".into(), 1)
                 .to_json()

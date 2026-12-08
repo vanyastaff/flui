@@ -135,7 +135,7 @@ in instructions over the small one.
 
 A file's lines come from two builds. `perf-counts` owns the work and heap counters, at
 opt-level 0 (`BLESS_COMMAND`); `perf-gates` owns the `instructions`
-lines, in release, since the count needs valgrind and release is the code an
+lines of the windows it runs (`docs/testing.md` names the one it leaves out), in release, since the count needs valgrind and release is the code an
 application ships. Release and opt-level 0 do different work for one frame (the optimizer removes
 allocations, and debug assertions add work), so neither run compares the other's lines, and each
 writes them back as the file has them. Instructions are blessed on the runner alone, since

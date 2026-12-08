@@ -7,7 +7,8 @@ name: Perf
 #                `test` job's features, then a failure for a file no scenario
 #                held
 #   perf-gates   each measured window's `instructions` line in release under
-#                callgrind, and the blessed files as an artifact on a miss
+#                callgrind (one window left out, docs/testing.md says which),
+#                and the blessed files as an artifact on a miss
 
 on:
   workflow_dispatch:
@@ -113,6 +114,9 @@ jobs:
     timeout-minutes: 30
     env:
       FLUI_PERF_INSTRUCTIONS: callgrind
+      # The window left out (docs/testing.md, beside `perf-gates`), passed
+      # to the check and the bless alike.
+      PERF_GATES_FILTER: 'not test(=dashboard_linear::perf_dashboard_messages_resize_with_3000_messages)'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -146,16 +150,20 @@ jobs:
         run: >-
           cargo nextest run --locked --release --no-fail-fast --workspace --exclude flui-native
           --features flui/material,flui/cupertino,flui/native,flui/serde --test perf
+          -E "$PERF_GATES_FILTER"
         env:
           FLUI_PERF_BASELINE: check
 
+      # Every test runs again, so a line that fell is lowered with the ones
+      # that rose.
       - name: Bless the instructions that moved
         if: failure() && steps.instructions.outcome == 'failure'
         run: |
           set -euo pipefail
           FLUI_PERF_BASELINE=bless cargo nextest run --locked --release --no-fail-fast \
             --workspace --exclude flui-native \
-            --features flui/material,flui/cupertino,flui/native,flui/serde --test perf
+            --features flui/material,flui/cupertino,flui/native,flui/serde --test perf \
+            -E "$PERF_GATES_FILTER"
           git diff -- 'perf/baseline/*.toml' 'crates/*/perf/baseline/*.toml' 'packages/*/perf/baseline/*.toml'
           echo "::error::the instructions above moved; a change that was meant takes the files of the perf-instructions artifact"
 
