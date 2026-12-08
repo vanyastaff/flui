@@ -686,8 +686,8 @@
   `the_agents_device_carries_one_scroll_or_trackpad_gesture_at_a_time` (открытая фаза колёсика
   без аренды даёт `LeftHeld` со счётом `gestures`, шаг другого источника `invalid_argument`,
   `Ended` и `Cancelled` закрывают жест, отмена указателя забирает жест перед собой),
-  `the_agents_device_carries_one_gesture_across_the_leases_of_a_window` (две аренды одного
-  окна: отказ второй, отмена контакта второй забирает жест первой, что считает каждый выпуск),
+  `the_agents_device_carries_one_gesture_across_the_leases_of_a_window` (два источника одной
+  аренды водителя и две аренды водителя по очереди: конец аренды забирает её жест, следующая находит устройство свободным),
   `a_gesture_under_way_outlasts_the_windows_idle_latch`,
   `a_release_takes_back_the_gesture_under_way_and_lets_go_the_latest_contact_first`,
   `an_act_cut_short_keeps_what_its_lease_held_before_it`,

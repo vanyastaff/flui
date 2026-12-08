@@ -363,6 +363,81 @@ fn dropping_the_lease_lets_go_what_it_holds_and_answers_its_queued_work() {
     assert_eq!(*seen.borrow(), ["down", "cancel", "down", "up"]);
 }
 
+/// A lease's end lets go of every hold even when the app's code panics on the way: two held
+/// contacts whose cancel handler panics both times are both cancelled, the first panic is the one
+/// the owner's turn raises, and the recordings released after the input give back their places
+/// in the runtime's count of eight, so two observers then find room for six.
+///
+/// Fails if the first panic stops the release (the second contact stays down, or the recordings
+/// keep their places and the second observer's first start is refused), or if the second panic is the
+/// one raised.
+#[test]
+fn a_panic_in_a_release_still_releases_the_rest() {
+    let cancels = Rc::new(std::cell::Cell::new(0_u32));
+    let (mut host, _agent, window) = {
+        let cancels = Rc::clone(&cancels);
+        opened(
+            &Listener::new()
+                .behavior(HitTestBehavior::Opaque)
+                .on_pointer_cancel(move |_, _| {
+                    let count = cancels.get() + 1;
+                    cancels.set(count);
+                    panic!("cancel {count}");
+                })
+                .child(SizedBox::new(200.0, 200.0)),
+        )
+    };
+    let start = |lease: &WindowLease| {
+        lease
+            .call::<method::RecordingStart>(flui_protocol::record::RecordParams::input(Some(
+                lease.window(),
+            )))
+            .expect("the inbox has room")
+    };
+    let lease = host
+        .lease(&window, ClientRole::Driver)
+        .expect("an open window leases its input");
+    let mut press = inject(
+        &lease,
+        vec![
+            pointer(vec![to(50.0, 50.0), down()]),
+            InputSource::Pointer {
+                id: "thumb".to_owned(),
+                device: PointerDevice::Touch,
+                actions: vec![to(120.0, 120.0), down()],
+            },
+        ],
+    );
+    answered(&mut host, &mut press, 10)
+        .0
+        .expect("the press plays");
+    for _ in 0..4 {
+        let mut started = start(&lease);
+        answered(&mut host, &mut started, 4)
+            .0
+            .expect("a driver holds four recordings");
+    }
+
+    lease.end();
+    let caught = flui_foundation::panic::catch(|| host.pump(Duration::from_millis(16)))
+        .expect_err("the cancel handler's panic reaches the owner's turn");
+    assert_eq!(caught.text(), Some("cancel 1"), "the first panic is kept");
+    assert_eq!(cancels.get(), 2, "the second contact is let go too");
+
+    let watchers = [(); 2].map(|_| {
+        host.lease(&window, ClientRole::Observer)
+            .expect("an observer leases the window")
+    });
+    for (watcher, starts) in watchers.iter().zip([4, 2]) {
+        for nth in 1..=starts {
+            let mut started = start(watcher);
+            answered(&mut host, &mut started, 4)
+                .0
+                .unwrap_or_else(|refused| panic!("recording {nth} finds a place: {refused:?}"));
+        }
+    }
+}
+
 /// An observer's lease holds no input and lets go of none: its release is refused `not_driver`,
 /// and its end leaves the driver's contact down (ADR-0421 §1).
 #[test]

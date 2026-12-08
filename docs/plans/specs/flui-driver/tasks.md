@@ -406,8 +406,8 @@ graph LR
     `a_wait_on_an_event_is_satisfied_by_the_next_one_the_window_emits`.
   - Dropping the gap, the subscription cap, the dropped-stream check, the end of the streams on
     close and the emission after a frame each fails a test.
-  - As built: `AgentWindow::subscribe` and the same on `SemanticsAgent`, answering an
-    `EventStream` / `AgentEvents` with `try_next`, `recv_timeout` and `is_finished`. Left for
+  - As built: a subscription is a hold of the window lease that calls `events.subscribe` (ADR-0421
+    §1), and its events are read from the lease's `LeaseStream` with `try_next`, `recv_timeout` and `is_finished`. Left for
     FD6: `input.entry_added` events (the journal). Left for the announcement fan-out: `window.announcement_added` events.
     `frame.time_us` is not filled.
 - **Evidence, inspect (2026-10-31):**
