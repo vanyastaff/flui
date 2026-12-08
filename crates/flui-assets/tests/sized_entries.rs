@@ -265,7 +265,7 @@ fn an_upgrade_decodes_from_the_kept_bytes() {
 ///
 /// Red-check: size the upgrade by its requests alone (it decodes 100x150,
 /// which does not cover the entry, so the entry answers 200x50).
-fn an_upgrade_keeps_the_entrys_size_on_the_other_axis() {
+fn an_upgrade_keeps_the_size_of_the_entry_on_the_other_axis() {
     let fixture = Fixture::new();
     fixture.settle(&sized(200, 50));
     let upgraded = fixture.settle(&sized(100, 150));
@@ -509,7 +509,7 @@ fn pressure_during_an_upgrade_keeps_its_bytes_out() {
 ///
 /// Red-check: drop the bytes of one entry only, or leave the total charged
 /// for the bytes dropped (the first entry is evicted).
-fn pressure_drops_every_entrys_bytes_from_the_total() {
+fn pressure_drops_the_bytes_of_every_entry_from_the_total() {
     let encoded = png(SOURCE.0, SOURCE.1).len();
     let pixel_bytes = 100 * 75 * 4;
     assert!(
@@ -1129,7 +1129,7 @@ fn image_requests_share_one_entry_per_source() {
         ),
         (
             "pressure drops every entry's bytes",
-            pressure_drops_every_entrys_bytes_from_the_total,
+            pressure_drops_the_bytes_of_every_entry_from_the_total,
         ),
         (
             "a request that left",
@@ -1162,7 +1162,7 @@ fn image_requests_share_one_entry_per_source() {
         ),
         (
             "an upgrade on one axis",
-            an_upgrade_keeps_the_entrys_size_on_the_other_axis,
+            an_upgrade_keeps_the_size_of_the_entry_on_the_other_axis,
         ),
         (
             "a decode of the whole source",
