@@ -64,21 +64,26 @@ naming a size, without changing its layout, and without aliasing?
 
 The downscale, for options 1 to 3:
 
-- a. `image::imageops::resize` with a triangle filter: 42 ms for 4032×3024 to 360×270.
-- b. `fast_image_resize` 5: Catmull-Rom 36 ms, super-sampling 2.3 to 3.5 ms; a new dependency.
+- a. `image::imageops::resize` with a triangle filter: 42 ms for 4032×3024 to 360×270, through
+  an `f32` buffer of four times the source's RGBA8 bytes (`vertical_sample`).
+- b. `fast_image_resize` 6.2, fixed-point SIMD convolution over `u8` with one transient buffer of
+  at most the source's size: a box or triangle filter 6 ms on an opaque source, 34 to 40 ms on a
+  translucent one, where premultiplying the source is most of it; a new dependency.
 - c. `image::imageops::thumbnail`, an average over each source block: 7.6 ms, a dependency
-  already.
+  already; it sums a block's `u8` channels in `u32`, which overflows once a block spans more
+  than 16.8 million source pixels (a 24 MP photo reduced to one pixel), panicking with overflow
+  checks and wrapping without.
 - d. A scaled JPEG decode (DCT scaling by 1/2, 1/4, 1/8), which also cuts the 95 ms decode:
   `zune-jpeg` 0.5.15, the decoder `image` 0.25 uses, has none; `jpeg-decoder`'s `Decoder::scale`
   has it, in a crate `image` left for `zune-jpeg`.
 
 Measured in a cloud container (x86-64 with AVX2), release build, after a warm-up, on a synthetic
-4032×3024 JPEG of 2.8 MB: decode 95 ms; a, b and c as above. A phone is slower by a similar
-factor for each; the ratios are what the choice rests on.
+4032×3024 JPEG of 2.8 MB: decode 95 ms; a, b and c as above (b on a 4032×3024 RGBA8 buffer). A
+phone is slower by a similar factor for each; the ratios are what the choice rests on.
 
 ## Decision
 
-Option 3, with downscale c for a reduction past one half and a in premultiplied alpha.
+Option 3, with downscale b in premultiplied alpha.
 
 1. **The render object reports, the state decides after the frame.** `Image` hands its
    `RenderImage` a `DisplayDemand`, a cell the `Image`'s state owns. After a layout whose folded
@@ -133,13 +138,16 @@ Option 3, with downscale c for a reduction past one half and a in premultiplied 
    `ImagePlacement::paint` already maps logical size to decoded pixels. A layout whose
    constraints depend on the image's intrinsics (`IntrinsicHeight` above it) lays out first with
    the empty image's and upgrades once when the source size lands.
-7. **The downscale.** `flui_painting::paint::Image::decode_at(bytes, size)` decodes in full under
-   `Image::decode`'s limits and premultiplies; a reduction to one half or less on both axes
-   averages each source block into one pixel (`image::imageops::thumbnail`, 7.6 ms above), and a
-   smaller one, where block averaging aliases, filters with a triangle (`resize`, whose support
-   widens with the ratio); it returns straight alpha. The transient full decode is the cost option
-   d or 4 would remove; it stays bounded by `MAX_DECODED_IMAGE_BYTES`, and one upgrade in flight
-   per source bounds how many a growing image holds.
+7. **The downscale.** `flui_painting::paint::Image::decode_at(bytes, size_for)` decodes in full
+   under `Image::decode`'s limits and reduces through `fast_image_resize` (option b), in
+   premultiplied alpha where the source has an alpha channel: a box filter where both axes keep
+   one half or less, and a triangle filter, whose support widens with the ratio, where either
+   keeps more, since a box there drops whole source columns; it returns straight alpha. Option b
+   takes 6 ms where c takes 7.6 and does not overflow on a large block, and needs no buffer
+   four times the source as a does. Beside the RGBA8 decode the reduction holds two buffers of at
+   most the source's size (the premultiplied copy and one filter pass). The transient full
+   decode is the cost option d or 4 would remove; it stays bounded by `MAX_DECODED_IMAGE_BYTES`,
+   and one upgrade in flight per source bounds how many a growing image holds.
 8. **Custom providers.** `ImageProvider::resolve_async`, `cached` and `decode_job` take the
    `ImageRequest` and answer `DecodedImage`, a `DecodeJob`'s steps included. A provider that cannot
    choose a size answers its full decode with `source_size` equal to its pixels, and stays
@@ -154,6 +162,8 @@ Option 3, with downscale c for a reduction past one half and a in premultiplied 
 - Good, because layout and intrinsics do not depend on the decode (flutter/flutter#136508), and
   premultiplied filtering neither aliases (flutter/flutter#193779) nor fringes.
 - Bad, because every keyed `Image` starts its first load one frame later than today.
+- Bad, because `fast_image_resize` is a new dependency of `flui-painting`, with SIMD code of its
+  own for each target.
 - Bad, because a decode briefly holds the full source and its downscaled copy at once, until
   option d or 4 lands.
 - Bad, because an entry below its source keeps its encoded bytes beside its pixels, until memory
@@ -175,8 +185,9 @@ Option 3, with downscale c for a reduction past one half and a in premultiplied 
   other source dimensions keeps the entry.
 - `flui-painting`: `decode_size` for every `BoxFit`, a repeat, `Sliced`, and constraints with a
   minimum on an unbounded axis, each against the rectangle `ImagePlacement::paint` draws; a
-  half-transparent edge downscaled in premultiplied alpha keeps its colour; a reduction to 0.84
-  keeps a one-pixel stripe pattern's mean.
+  colour beside a transparent one keeps its colour in a reduction in premultiplied alpha; a
+  reduction to 0.84 on either axis keeps a one-pixel stripe pattern's mean; a block of more than
+  16.8 million source pixels keeps its colour.
 - `flui-widgets`: an `Image::memory` of a large source in a 50×50 box lays out and answers
   intrinsics as the full decode does, and its runtime's cache holds the step's bytes; growing the
   box past a step loads once and keeps showing the old pixels; shrinking loads nothing; a late
