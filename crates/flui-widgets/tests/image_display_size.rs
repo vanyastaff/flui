@@ -913,10 +913,13 @@ fn an_image_under_intrinsic_height_loads_once_more_when_its_source_size_lands() 
 }
 
 /// A first load stays in flight while its box changes, frame after frame, within the step it
-/// asked for or past it: one load starts and no layout cancels it (ADR-0422 §5).
+/// asked for or past it: one load starts and no layout cancels it (ADR-0422 §5). Its answer, the
+/// step of the box it mounted in, checks again with no layout after it, and the box of 150 the
+/// load ended under, which draws 300 by 225, loads its step of 337 by 253 and shows it.
 ///
 /// Red-check: start a first load again in `Resolution::due` unless the one in flight asked for
-/// the same `DisplaySize` (each frame starts a load).
+/// the same `DisplaySize` (each frame starts a load); drop the check `Core::settle` registers
+/// after an answer (the box of 150 keeps the first step).
 #[test]
 fn a_first_load_in_flight_is_kept_while_its_box_changes() {
     let source = SizedSource::new("animated", SOURCE);
@@ -925,7 +928,7 @@ fn a_first_load_in_flight_is_kept_while_its_box_changes() {
     let mut t = Tester::mount_in(boxed(50.0, Image::new(source.clone())), window(2.0));
     t.pump();
     assert_eq!(asked.loads(), [(100, 75)]);
-    for side in [49.0, 48.0, 47.0, 50.0, 46.0, 45.0, 150.0, 40.0] {
+    for side in [49.0, 48.0, 47.0, 50.0, 46.0, 45.0, 150.0, 40.0, 150.0] {
         t.replace_root(boxed(side, Image::new(source.clone())));
         t.pump();
     }
@@ -935,6 +938,15 @@ fn a_first_load_in_flight_is_kept_while_its_box_changes() {
         "neither a box within the step asked nor one of 150, past it, asks again"
     );
     assert_eq!(shown(&mut t).pixels, None, "premise: the load is in flight");
+
+    source.gate.open();
+    t.settle();
+    assert_eq!(
+        asked.loads(),
+        [(100, 75), (337, 253)],
+        "the answer checks again under the box it ended in"
+    );
+    assert_eq!(shown(&mut t).pixels, Some((337, 253)));
     t.finish();
 }
 
