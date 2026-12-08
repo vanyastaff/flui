@@ -198,7 +198,7 @@ struct Session {
 
 /// The capture new registries on this thread report to, and the number its
 /// next source takes: only this thread numbers sources, so the counter needs
-/// no lock. `None` once every number is taken.
+/// no lock. `None` before the first capture and once every number is taken.
 struct Installed {
     session: Weak<Session>,
     next_source: Option<u32>,

@@ -180,9 +180,9 @@ fn wait_while_until_ends_on_the_condition_not_on_the_wake() {
 
 /// The holder locks the reentrant mutex again on its own thread without
 /// blocking, another thread waits until every guard of the holder has
-/// dropped, and `{:?}` prints `<locked>` from a third thread meanwhile. The
-/// holder runs on a thread of its own, so a lock that does not re-enter fails
-/// the first wait here instead of hanging the test.
+/// dropped, and `{:?}` prints `<locked>` from a third thread meanwhile. Each
+/// blocking step runs off the test thread behind a timed receive, so a lock
+/// that does not re-enter, or a `{:?}` that waits, fails instead of hanging.
 #[test]
 fn a_reentrant_lock_admits_its_holder_and_blocks_another_thread() {
     let lock = Arc::new(CrossThreadReentrantMutex::new(Cell::new(0_u32)));
@@ -225,11 +225,21 @@ fn a_reentrant_lock_admits_its_holder_and_blocks_another_thread() {
         entered_rx.recv_timeout(Duration::from_millis(100)).is_err(),
         "the other thread waits while the holder keeps one guard"
     );
+    let (printed, printed_rx) = mpsc::channel();
+    let printer = {
+        let lock = Arc::clone(&lock);
+        thread::spawn(move || {
+            printed
+                .send(format!("{lock:?}"))
+                .expect("the test thread listens")
+        })
+    };
     assert_eq!(
-        format!("{lock:?}"),
-        "CrossThreadReentrantMutex { data: <locked> }",
+        printed_rx.recv_timeout(Duration::from_secs(10)).as_deref(),
+        Ok("CrossThreadReentrantMutex { data: <locked> }"),
         "`{{:?}}` does not wait for a lock another thread holds"
     );
+    printer.join().expect("the printer ends");
 
     release.send(()).expect("the holder listens");
     assert_eq!(
