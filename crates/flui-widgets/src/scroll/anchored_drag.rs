@@ -30,7 +30,7 @@ use flui_animation::{
 };
 use flui_foundation::InputSequenceId;
 use flui_foundation::TextDirection;
-use flui_foundation::geometry::{Axis, Offset, Vec2};
+use flui_foundation::geometry::{Axis, DevicePixelRatio, Offset, Vec2};
 use flui_foundation::panic::FirstPanic;
 use flui_foundation::{ChangeNotifier, Listenable, ListenerObserver, Subscription};
 use flui_interaction::haptics::HapticsHandle;
@@ -772,7 +772,7 @@ struct Ancestor {
 }
 
 impl Ancestor {
-    fn device_pixel_ratio(&self) -> f64 {
+    fn device_pixel_ratio(&self) -> DevicePixelRatio {
         presentation_device_pixel_ratio(self.pipeline.borrow().as_ref())
     }
 
@@ -800,8 +800,6 @@ impl Ancestor {
             owner.settle_from_inside(sequence, device, velocity, self.device_pixel_ratio());
         if started {
             self.settling.set(Some(sequence));
-        } else if owner.contact().is_none() {
-            owner.writer().set_is_scrolling(false);
         }
         started
     }
@@ -824,7 +822,6 @@ impl NestedScrollConnection for Ancestor {
             let taken = owner.take_remainder(step, failure);
             if taken != Vec2::ZERO {
                 self.moved.set(Some((step.sequence, step.device)));
-                owner.writer().set_is_scrolling(true);
             }
             taken
         })
@@ -1030,9 +1027,8 @@ impl<K: Copy + Eq + 'static> AnchoredDragState<K> {
             return;
         };
         let ratio = presentation_device_pixel_ratio(pipeline.borrow().as_ref());
-        if owner.move_to(target, ScrollCause::UserInput, ratio) == MoveOutcome::Moved {
-            owner.writer().set_is_scrolling(false);
-        }
+        // The owner ends the move's activity.
+        let _: MoveOutcome = owner.move_to(target, ScrollCause::UserInput, ratio);
     }
 
     /// `drag` as assistive technology's slider: increment and decrement move

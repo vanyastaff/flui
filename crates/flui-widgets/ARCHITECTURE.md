@@ -45,7 +45,7 @@ that owns each name. The layers, bottom to top:
 
 1. `support`, `localization`, `widget_state`, `anchored_box`
 2. `layout`, `paint`, `clip`, `semantics`, `stack`, `wrap`, `physical_model`,
-   `container`, `value_listenable_builder`, `async_builders`
+   `container`, `value_listenable_builder`, `async_builders`, `observe`
 3. `flex`, `image`, `transitions`, `overlay`, `magnifier`
 4. `animated`
 5. `motion`
@@ -446,6 +446,54 @@ even when the new delegate declines a configuration-driven semantics rebuild.
 `custom_painter_regions_follow_semantics_only_updates_and_layout_size` observes
 label-only replacement and resized region bounds through the adapter-facing
 accessibility tree, retaining the host/key identity (ADR-0223).
+
+### An observer is a watch on a leader it places
+
+**Choice:** `GeometryObserver` (`observe/`) wraps its child in a leader of its own
+(`RenderLeaderLayer` under a `LayerLink` minted with the state) and takes a
+`LeaderWatch` on that link in `create_state`. The state owns the watch and the
+listener's `Subscription` in one `Option`, `None` without a pipeline or a post-frame
+lane, and is dropped with the state; the listener holds a `Weak` to the record that keeps the
+latest callback, and runs it through `commit`. The report divides the watch's origin,
+which is in the scene root's device pixels, by the pipeline's device pixel ratio.
+
+**Why:** the pipeline owner already compares every live watch with each applied scene
+and queues one post-frame delivery for a leader that changed, so the observer asks for
+no frame and runs no comparison per frame of its own. A loop of post-frame callbacks
+that each observer re-registers and that reads the presented placement would cost about
+as much (once per observer on each frame, where the pass runs once per watch on each
+applied scene), and it would add a registration to each frame that each observer must keep
+and drop with its state. The pass holds when a delivery is queued, the re-queue after a
+listener's panic and the pruning of dead watches; each observer holds its latest callback
+and the geometry it last reported (next section). What the pass and the
+leaders cost is in `docs/gaps.md` ("A composited-layer update copies every observer's leader
+in its boundary").
+**Test:** `a_geometry_observer_reports_a_size_change_once`,
+`an_observer_whose_subtree_does_not_move_runs_nothing_in_a_frame`.
+
+### An observer keeps the geometry it last reported
+
+**Choice:** the record a report reads (`Observation`) keeps the `ObservedGeometry` its last
+report carried, in logical pixels, `None` before the first and after a report that found the
+leader out of the scene. A delivery reads the watch when it runs, converts it with the
+pipeline's scale at that moment and reports nothing when the logical value equals the kept
+one, so the delivery a change of scale factor queues for a stationary child runs no
+callback; the kept value is set before the callback runs, so a change the callback
+panicked on is not delivered again. An offstage round trip that a deferred delivery
+spans is coalesced by the watch and not reported (`docs/gaps.md`, "A leader watch
+coalesces an offstage round trip that a deferred delivery spans").
+
+**Why:** the watch compares each applied scene with the one before it, not with what a
+listener heard. A delivery that a panic in the post-frame lane puts off to the next frame
+runs after that frame's comparison, which may have moved the leader back: it would report
+the geometry the callback already had, and the change that queued it is gone. Carrying
+the geometry with the queued delivery would report that stale value instead, and the
+frame that moved the leader back queues nothing more while a delivery waits, so the
+callback would end on the wrong geometry; it would also change the watch in
+`flui-rendering`, which compares with the previous scene and not with what a listener
+heard. The watch's comparison stays the one source of when a delivery is
+queued; the kept value decides only whether a queued delivery still carries news.
+**Test:** `a_deferred_report_of_a_child_moved_back_runs_nothing`.
 
 ## Controls
 
@@ -1562,14 +1610,14 @@ Raw text-store/IME scalar selection remains exact under ADR-0090.
 
 ### Word and grapheme movement use ICU4X (UAX #29), not dictionary segmentation
 
-**Rule:** one Unicode source (ADR-0092 §6): graphemes and words are segmented
+**Rule:** one Unicode source (ADR-0416 §6): graphemes and words are segmented
 by ICU4X, the data Parley shapes with, and no second segmenter is a dependency.
 
 **Choice:** the controller's grapheme steps (arrow keys, Backspace, Delete,
 the selection setters' snap) and keyboard word jumps walk the boundaries in
 `flui_painting::text_boundaries`: ICU4X's grapheme segmenter and its word
 segmenter for non-complex scripts, the data Parley already brings and clusters
-the painted text by (ADR-0092 §6). The obscuring mask and the text store's
+the painted text by (ADR-0416 §6). The obscuring mask and the text store's
 obscured ranges count the same clusters. Double-tap word selection
 (`TextPainter::word_boundary`; flui-painting's `ARCHITECTURE.md`, "Carets,
 selection and hit-testing read the layout that measured") picks
@@ -1597,7 +1645,7 @@ segments per character/script-run rather than per linguistic word).
 **Why no dictionary.** The dictionary and LSTM data — both the
 Thai/Lao/Khmer/Myanmar lexicons and `cjdict` — are the expensive part,
 megabytes of data, not an algorithm, and Parley's `complex-scripts` feature,
-which would bring them, stays off (ADR-0092 gate 4). Every script with
+which would bring them, stays off (ADR-0416 §6). Every script with
 UAX #29-recognized boundaries (Latin, Cyrillic, Greek, Arabic, Hebrew,
 Hangul, and more) already works without it.
 
@@ -2227,7 +2275,8 @@ case, round nothing. The latch is per axis of the leaf's plane (`LatchFrame` car
 and back); `held_above` and `leaf_holds` read it by the leaf's own axes. A plane that cannot be crossed
 offers its participant nothing, and a runner whose plane has no way back takes its step alone.
 Every step names its focal point (the contact, the wheel's pointer, else the middle of the
-leaf, set by `ScrollSequence::aim`) and the pixel ratio of the sequence's latest user input; a
+leaf, set by `ScrollSequence::aim`) and the presentation's `DevicePixelRatio` at the sequence's latest
+user input, read from its pipeline cell, which no frame holds (ADR-0415 §5); a
 run keeps its release's. Rows: `steps_carry_the_focal_point_and_the_device_pixel_ratio` and
 `each_participant_is_offered_the_step_in_its_own_plane`.
 
@@ -2287,6 +2336,53 @@ remainders and the settle a snapshot owes reach the successor. A scrollable with
 of its own refuses the settle and is settled by that contact's release. Rows: the
 `nested_scroll::caught::*` rows and the caught-pager cases of
 `participant_panic_consumes_all_and_next_sequence_recovers`.
+
+A scrollable's owners report the activity of its position through one `ScrollActivity`
+(`scroll/scroll_activity.rs`), held by the scrollable's state so that an owner replacing another
+keeps it; an owner writes `is_scrolling` and the user direction only there, a programmatic
+animation's raise included (`ScrollOwner::serve_controller_command`). Four writes end the
+activity where no owner acts: the state's own when the fling controller settles, when it retires
+an owner for a swapped controller and at dispose (`scrollable.rs`), and an `AnchoredDrag` that
+rests its child on an anchor after the drag moving it is gone (`anchored_drag.rs`). The activity records the direction the user's input last moved the view in (a drag, a wheel packet, a key, an assistive action or a
+reveal, a remainder, a release's own velocity), and every run that carries a scroll on reports
+that one: a spring started at zero velocity after a lift at rest, after a press that caught a run
+or after a key, and a run rebuilt for new extents, whose velocity is its spring's
+(`ReleaseStart::Rebuild`). A scrollable that takes a user remainder marks its position as
+scrolling, in the user's direction, as its own drag does; one that takes a remainder of motion
+the framework drives (`ScrollCause::SideEffect`, an inner settle's spring handed on within the
+sequence) raises the activity and reports the direction it recorded, so a spring that runs
+against the user's last drag turns no header the other way, so the activity listeners of its
+position (a floating header's return and snap, a scroll listener's `Started`) hear a nested scroll
+that reaches it. The settle the sequence owes it leaves an idle fling controller alone, so the
+activity runs on into the settle's run, and ends it when no run follows
+(`ScrollOwner::settle_within`); a run's end ends it otherwise. A key's, a wheel pulse's or a
+move's step that starts no run ends the activity after the frame that lays it out, and only if
+the owner serving the position then rests: no contact holds the view, no run moves it and the
+fling controller is not moving (`OwnerEnv::serving_rests`, read by
+`ScrollActivity::end_after_frame`). That owner is the successor of one a rebuild in that frame
+replaced, to which the contact and the run moved, so a key or a notch taken during a drag, or
+before a run that begins by that frame, leaves the scroll up; the owner schedules
+that end before the panic it holds resumes, through the scrollable's post-frame capability, of
+which `OwnerEnv` holds the one copy. A drag step's direction listeners panic into the
+chain's dispatch's own `FirstPanic`, which the leaf's part of the step is handed, so a participant
+that panics later in the step does not displace the first panic:
+`a_drag_step_resumes_the_first_of_a_listener_and_a_participant_panic`. Each activity write runs its listeners contained in the entry point's
+`FirstPanic`, and so does every stop of the fling controller, whose settled status ends the
+activity: a listener that panics leaves the step taken, its direction recorded and the scroll's
+end to run. The start of a release's run contains its user code too (the snap policy, the
+physics' boundary velocity and ballistic simulation, the simulation's first sample, and the
+`Drop` of a simulation that code taking the release over left unused): one that panics starts no
+run, and the release ends the activity before it resumes the panic. Rows:
+`a_floating_header_returns_on_a_scroll_of_its_nested_body`,
+`an_activity_listener_that_panics_leaves_the_step_taken`,
+`a_release_policy_that_panics_ends_the_scroll_it_was_to_settle`,
+`a_nested_remainder_scrolls_the_outer_view_until_its_motion_ends`,
+`a_spring_after_a_lift_at_rest_keeps_the_users_direction`,
+`a_press_that_catches_a_spring_and_lifts_springs_in_the_users_direction`,
+`a_release_taken_over_by_reentrant_code_still_ends_its_sequence`,
+`a_step_that_starts_no_run_ends_its_scroll_after_its_frame_unless_a_run_follows`,
+`a_key_pressed_during_a_drag_leaves_the_drag_scrolling` and
+`a_nested_settle_handed_to_the_outer_view_reports_the_users_direction`.
 
 A connection that two snapshots of one contact share (a press holding a moving list and
 the list moving it) hears the sequence start once and end once: the chain node counts the
@@ -2563,15 +2659,24 @@ banner's scroll actions, the focus reveal and the body's scroll keys, which thes
 
 ### Floating header snap ownership
 
-Floating headers share scroll-edge state between their activity listener and
-build through an owner-local cell. The listener commits the latest command
-before requesting a rebuild; neither a borrow nor a lock spans that request.
-Command epochs refuse permanently at exhaustion and retain the last admitted
-command, verified by `exhausted_snap_epochs_never_reissue_a_command` with a
-private counter seed.
+`SliverPersistentHeader`'s floating host and `SliverFloatingHeader` follow the
+enclosing scrollable through one `SnapTrigger` (`scroll/snap_trigger.rs`), which
+shares scroll-edge state between its activity listener and build through an
+owner-local cell. The listener commits the latest command before requesting a
+rebuild; neither a borrow nor a lock spans that request. Command epochs refuse
+permanently at exhaustion and retain the last admitted command, verified by
+`exhausted_snap_epochs_never_reissue_a_command` with a private counter seed. A trigger that
+follows another position (a header moved into another scroll view) restarts its edges and
+direction from that position and keeps only its epoch, so a scroll of the old view never snaps
+a header in the new one: `a_header_moved_to_another_scroll_view_mid_drag_follows_only_its_scrolls`.
+A position already scrolling when it is followed stamps a stop, as that scroll's rising edge
+would have, so a snap the old view started yields to it:
+`a_header_moved_into_a_scrolling_view_stops_the_snap_of_its_old_view`.
 
-The host owns its snap controller and rebinds it through lifecycle dependency
-changes. `an_active_floating_snap_migrates_and_unmounts` exercises floating and
+Each state builds its snap controller on the subtree's frame registry in
+`create_state` and rebinds it in `did_change_dependencies` (a no-op on the
+same registry); the render object holds it for the state's whole life. `a_floating_header_snaps_open_when_a_scroll_ends_past_half`
+runs its snap on the window's frames. `an_active_floating_snap_migrates_and_unmounts` exercises floating and
 pinned-floating headers through real pointer release, checks continuous reveal
 across a registry replacement, advances the unfinished snap from the new registry,
 and removes the subtree while it is active. Removal withdraws frame registration
@@ -2778,6 +2883,104 @@ stagger delay for its index. Rows `a_removed_item_plays_its_exit_and_then_drops`
 `grid_tiles_slide_between_cells`,
 `a_staggered_list_mounts_its_items_one_after_another` and
 `a_panicking_item_drop_leaves_the_list_working` pin these through mounted trees.
+
+### A tree sliver owns its expansion, its rows and its reveals in one model
+
+`TreeSliver` (`scroll/tree_sliver/`) keeps what was decided for each node's
+expansion (`Expansion`), the roster of visible rows and the animation of each
+block that is revealing or hiding in one `Model`, held by its state and reached by a
+`TreeSliverController` through a `Weak`. A command that finds the model gone is
+refused with `TreeCommandError::Detached`, and one that arrives from code the
+model runs while it holds itself (a `TreeNodeSource`, a node's `Eq`, `Hash` or `Clone`) with
+`Busy`.
+
+- **A controller drives one tree at a time.** The first live tree given a
+  controller holds it (`Holding`). A second tree given the same one while the
+  first lives waits for it and builds its rows with a controller of its own;
+  when the first tree lets go (its element is disposed, or it is given another
+  controller) the oldest tree still waiting takes its place, and a tree that
+  lets go while it waits leaves the list. So a tree that replaces another in
+  one build takes the controller over, whichever of the two the framework
+  reaches first, and disposing a tree that only waited detaches nothing.
+- **The source is asked when a node expands.** A toggle asks the node's
+  children before it changes any state, then edits the roster at once: an
+  expansion inserts the node's visible descendants, a collapse keeps them until
+  its block's animation settles. A second toggle while the block animates turns
+  its clock back from where it is. Without a duration, or without a `Vsync`
+  above the tree, a toggle changes the rows at once. Under the platform's
+  reduced-motion policy it does too: a block's clock is an
+  `AnimationController` of `AnimationBehavior::Normal`, which the motion clock
+  settles at its first sample (`flui-animation`, `controller/policy.rs`), the
+  seam the implicit animations go through, so the tree reads no policy of its
+  own. A walk of the source shows each node's children once: a node the walk
+  met already, the node being expanded and a node whose children the roster
+  already shows are shown without their children, on a mount and on a toggle
+  alike, and the walk stops at 2^20 rows; both refusals are logged. The mount
+  is one walk from the roots, so a node that starts expanded has its children
+  asked once.
+- **A node starts as its source says when it gets a row.** The walk asks
+  `is_initially_expanded` of each node with children that nothing was decided
+  for, at mount and under a node that expands later alike, and a node that
+  starts expanded is walked as expanded and decided so. `Expansion`
+  (`expansion.rs`) keeps every expanded node and each collapsed node that would
+  start expanded, so a node a command collapsed does not reopen, and a node
+  with no row and no decision answers a command as its source says it starts.
+- **A toggle runs the application's code before its first change.** The
+  source's answers, a node's `Eq`, `Hash` and `Clone`, the copy of rows a
+  revision still holds (`Roster::unshare`) and the end of the oldest animation
+  when the tree is at `MAX_TREE_REVEALS` all run before the node's expansion,
+  its rows or its clock change, so a panic in any of them leaves the three as
+  they were. The node is decided before its clock turns or starts: a clock that
+  turned under a node decided the other way would settle where nothing ends
+  its block.
+- **Code the tree does not own runs after the model commits.** Every command,
+  `build` and lifecycle hook runs through `commit_model`, a
+  `flui_foundation::panic::commit` that queues the release of what the model
+  retired before the change runs: the nodes, rows, animations and rosters the
+  model lets go of are kept by `Retired` (`retired.rs`) and released once the
+  borrow ends, whether the change returned or panicked, each on its own, so a
+  `Drop` that panics finds the expansion, the roster and its edit number
+  already in step, and the first panic resumes after every release. A value
+  the model may still hand on (the rows and levels of a walk, a copy of the
+  rows, the node of a new animation) is held (`Held`), so a panic that unwinds
+  past it keeps it for that release and drops it nowhere else. A walk clones
+  no node: it tells the nodes it met apart by their hash and their rows.
+- **Settling happens in `build`.** A clock that settles schedules a rebuild,
+  and `build` ends every settled block, looking again from the oldest after
+  each, since ending one drops the animations of the blocks inside its rows: a
+  collapsed node's rows leave the roster with them. A block's animation stays
+  in the model until its rows are gone: finding and removing them runs the
+  node's `Eq`, `Hash` and `Clone`, and a panic there leaves the block with the
+  animation that ends it. A settled clock asks for one build, so the build that
+  failed asks for the one that ends the block again, `SETTLE_RETRIES` (3) times
+  until a settlement completes: a panic that persists stops asking for frames,
+  and the next command builds the tree again. At most `MAX_TREE_REVEALS` blocks
+  animate; a toggle that may start one more ends the oldest first.
+- **The roster is copy on write.** Each revision handed to `RenderTreeSliver`
+  holds the rows as they were (`scroll/tree_sliver/roster.rs`); the next edit
+  copies them once, `O(n)` per batch of edits between two builds, is numbered
+  in a log of the latest 64, and hands the rows it removes back to the model to
+  retire. The roster hands out one revision between two edits, so the builds
+  between them share it and the node index it builds on the first key lookup.
+  A changed source, extent rule (`TreeRowExtent::same_as`) or controller
+  starts a new roster, which the render object resets on, and drops every
+  running animation; the expansion is kept. A revision tells the render object
+  where a row of an earlier one went by its node (`TreeRowDelegate::row_of`),
+  so the row at the top of the viewport stays there across a new roster and
+  across more edits than the log keeps, when the new revision still holds that
+  row's node (ADR-0417 §4).
+- **A row follows its node.** Each row is keyed by its node (`ValueKey`), and
+  the sliver finds a key's row through the revision's node index, so a row's
+  element and state move with it when rows are inserted or removed above it.
+  A row is a tree item whose level is its depth plus one, whose position is its
+  place among its siblings and which, with children, publishes whether it is
+  expanded ([gaps](../../docs/gaps.md#a-tree-sliver-publishes-a-list-of-unknown-size-not-a-tree)).
+  A row of a block that is revealing or hiding is wrapped in an `ExcludeFocus`
+  that excludes until the block settles: the reveal may hide the row whole,
+  and its element is built all the same
+  ([gaps](../../docs/gaps.md#a-tree-sliver-builds-the-rows-a-reveal-hides)).
+
+The tests of `tests/tree_sliver.rs` pin these through mounted trees.
 
 ## Reorderable lists and swipe rows
 

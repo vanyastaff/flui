@@ -1,0 +1,17 @@
+error[E0277]: `Rc<RefCell<flui_interaction::pointer::resampler::ResamplerInner>>` cannot be sent between threads safely
+ --> tests/compile_fail/a_resampler_stays_on_its_thread.rs:6:19
+  |
+6 |     assert_send::<PointerEventResampler>();
+  |                   ^^^^^^^^^^^^^^^^^^^^^ `Rc<RefCell<flui_interaction::pointer::resampler::ResamplerInner>>` cannot be sent between threads safely
+  |
+  = help: within `PointerEventResampler`, the trait `Send` is not implemented for `Rc<RefCell<flui_interaction::pointer::resampler::ResamplerInner>>`
+note: required because it appears within the type `PointerEventResampler`
+ --> src/pointer/resampler.rs
+  |
+  | pub struct PointerEventResampler {
+  |            ^^^^^^^^^^^^^^^^^^^^^
+note: required by a bound in `assert_send`
+ --> tests/compile_fail/a_resampler_stays_on_its_thread.rs:3:19
+  |
+3 | fn assert_send<T: Send>() {}
+  |                   ^^^^ required by this bound in `assert_send`

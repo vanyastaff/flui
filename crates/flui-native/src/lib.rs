@@ -203,6 +203,9 @@
 #![warn(clippy::disallowed_types)]
 
 pub(crate) mod accessibility;
+// The typed Android SDK bindings `tools/android-sdk-bindings.sh` generates (ADR-0377 §5).
+#[cfg(target_os = "android")]
+mod android_sdk;
 pub mod assets;
 pub(crate) mod clipboard;
 mod display;

@@ -3,6 +3,7 @@
 //! This module provides template generation for new FLUI projects using
 //! the builder pattern for flexible configuration.
 
+mod agent_files;
 mod basic;
 mod counter;
 mod empty;
@@ -157,9 +158,11 @@ Thumbs.db
 *.pdb
 Cargo.lock
 
-# Signing keys: flui.toml's [signing.android] names one, which stays out of git
+# Signing keys: flui.toml's [signing.android] and [signing.windows] name them,
+# which stay out of git
 *.jks
 *.keystore
+*.pfx
 ";
 
 /// `rust-analyzer.toml` for a generated project, read by rust-analyzer in
@@ -252,8 +255,9 @@ impl TemplateBuilder {
     /// This is what `--dry-run` inspects, and what [`generate`](Self::generate)
     /// writes: the same plan either way, so a dry run shows exactly what a
     /// real run would create — including `.gitignore`, `rust-analyzer.toml`,
-    /// an application's `.cargo/config.toml` and, for an application
-    /// template, the platform scaffolding
+    /// the agent files (`AGENTS.md`, `CLAUDE.md`, `.agents/skills/`, an
+    /// application's `.mcp.json`), an application's `.cargo/config.toml` and,
+    /// for an application template, the platform scaffolding
     /// (`platforms/<name>/…`). The template match is exhaustive on
     /// purpose — a new [`Template`] variant must get its own generator
     /// here, not fall back to another template's files.
@@ -276,6 +280,7 @@ impl TemplateBuilder {
         let plan = plan
             .file(".gitignore", GITIGNORE_TEMPLATE)
             .file("rust-analyzer.toml", RUST_ANALYZER_TEMPLATE);
+        let plan = agent_files::add(plan, name_str, self.template.is_library());
 
         if self.template.is_library() {
             return plan;

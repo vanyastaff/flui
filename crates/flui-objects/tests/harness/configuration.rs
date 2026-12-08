@@ -568,6 +568,12 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
             12,
         )))
     }),
+    ("RenderTreeSliver", || {
+        with_items(sliver_node(RenderTreeSliver::new(
+            super::tree_sliver::Tree::flat(12, 40.0).revision(),
+            TreeIndentation::STANDARD,
+        )))
+    }),
     ("RenderSliverOffstage", || {
         in_viewport(sliver_node(RenderSliverOffstage::hidden()).child(adapter()))
     }),
@@ -648,6 +654,12 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
     }),
     ("RenderPinnedHeaderSliver", || {
         header(RenderPinnedHeaderSliver::new(HeaderFrameRecord::new()))
+    }),
+    ("RenderSliverFloatingHeader", || {
+        header(RenderSliverFloatingHeader::new(
+            HeaderFrameRecord::new(),
+            None,
+        ))
     }),
     ("RenderSliverResizingHeader", || {
         in_viewport(
@@ -746,11 +758,17 @@ const LAYOUT_FACTS: &[(&str, &str, &str)] = &[
     ("RenderSliverVariedExtentList", "shown", "12"),
     ("RenderSliverVariedExtentList", "exact", "true"),
     ("RenderSliverVariedExtentList", "pending_correction", "0"),
+    ("RenderTreeSliver", "shown", "12"),
+    ("RenderTreeSliver", "exact", "true"),
+    ("RenderTreeSliver", "pending_correction", "0"),
     ("RenderPinnedHeaderSliver", "measured", "true"),
     ("RenderPinnedHeaderSliver", "max_extent", "1000"),
     ("RenderSliverResizingHeader", "shown", "1"),
     ("RenderSliverResizingHeader", "measured", "true"),
     ("RenderSliverResizingHeader", "min_extent", "40"),
+    ("RenderSliverFloatingHeader", "measured", "true"),
+    ("RenderSliverFloatingHeader", "max_extent", "1000"),
+    ("RenderSliverFloatingHeader", "effective_scroll_offset", "0"),
     ("RenderSliverMainAxisGroup", "laid_out_children", "2"),
     ("RenderViewport", "scroll_offset", "0"),
     ("RenderShrinkWrappingViewport", "scroll_offset", "0"),

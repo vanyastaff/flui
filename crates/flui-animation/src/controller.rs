@@ -33,6 +33,7 @@ use crate::run_future::{RunCompleter, RunDelivery};
 use crate::simulation::{Simulation, SpeedLimit, SpringDescription, Tolerance};
 use crate::status::AnimationStatus;
 use flui_foundation::NotificationCallback;
+use flui_foundation::geometry::DevicePixelRatio;
 use flui_foundation::panic::{FailureClass, RecoveryScope};
 use flui_foundation::{ChangeNotifier, ListenerId, Notifier};
 use smallvec::SmallVec;
@@ -414,6 +415,21 @@ impl AnimationController {
 
     pub(crate) fn last_elapsed(&self) -> Duration {
         self.inner.borrow().last_elapsed
+    }
+
+    /// The device pixel ratio of the registry this controller ticks on
+    /// ([`Vsync::device_pixel_ratio`](crate::Vsync::device_pixel_ratio)), or
+    /// [`DevicePixelRatio::ONE`] on none.
+    pub(crate) fn device_pixel_ratio(&self) -> DevicePixelRatio {
+        let registry = self
+            .inner
+            .borrow()
+            .frame_routes
+            .iter()
+            .find_map(crate::VsyncRegistration::registry);
+        registry.map_or(DevicePixelRatio::ONE, |registry| {
+            registry.device_pixel_ratio()
+        })
     }
 
     pub(crate) fn add_frame_route(&self, route: crate::VsyncRegistration) {

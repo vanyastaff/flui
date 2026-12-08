@@ -73,6 +73,7 @@ fn frame_path_allocates_nothing_while_frames_since_pull_side_does() {
         FrameEpoch::ZERO,
         frame_times(now),
         PresentOutcome::Presented,
+        None,
     );
 
     const CYCLES: usize = 10_000;
@@ -96,6 +97,7 @@ fn frame_path_allocates_nothing_while_frames_since_pull_side_does() {
             FrameEpoch::ZERO,
             frame_times(now),
             PresentOutcome::Presented,
+            None,
         );
 
         let spent = HeapCounts::now().since(before);

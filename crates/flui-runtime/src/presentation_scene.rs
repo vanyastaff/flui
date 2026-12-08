@@ -316,13 +316,13 @@ impl PresentationScene {
         if slotted {
             return;
         }
-        let mut content = BoundaryContent::builder();
+        let mut content = writer.content_builder();
         for node in wanted {
             content.slot(node);
         }
         writer.push(SceneOp::Publish {
             node: root,
-            content: Arc::new(content.finish()),
+            content: content.finish_shared(),
         });
     }
 
@@ -1084,8 +1084,6 @@ mod tests {
     #[test]
     #[cfg(feature = "hot-reload")]
     fn a_lent_scene_refuses_a_reentry_and_owes_a_renewal() {
-        use std::panic::{AssertUnwindSafe, catch_unwind};
-
         let slot = SceneSlot::default();
         let lineage = |slot: &SceneSlot| {
             slot.publication()
@@ -1115,16 +1113,12 @@ mod tests {
             "the owed renewal ran when the scene returned"
         );
 
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "ADR-0287: the test unwinds through a lent scene"
-        )]
-        let unwound = catch_unwind(AssertUnwindSafe(|| {
+        let unwound = flui_foundation::panic::catch(|| {
             let _scene = slot.lend().expect("free");
             drop(slot.renew(ResyncReason::Rebuilt));
             panic!("paint failed");
-        }));
-        flui_foundation::panic::discard_payload(unwound.expect_err("the frame panicked"));
+        });
+        drop(unwound.expect_err("the frame panicked"));
         assert_ne!(
             lineage(&slot),
             renewed,

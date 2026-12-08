@@ -112,7 +112,6 @@ pub mod portal_exports;
 pub mod recording;
 pub mod replay;
 pub mod scenario;
-pub mod storage;
 pub mod tester;
 pub mod text_store_host;
 pub mod text_store_kit;

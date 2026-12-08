@@ -23,7 +23,7 @@ Design decisions are recorded under [Mapping decisions](#mapping-decisions).
 | Text | `text_layout/{host,fallback_chain,fallback_tables,font_resolve}.rs`, `text_painter/{mod,measure,paint,baseline}.rs` | `TextPainter`; `HostFonts` (the one host font scan a collection is fed from), the per-platform fallback lists and the order a fed collection falls back in, family resolution |
 | Per-UI runtime text context | `text_layout/context.rs` | `FontCollection` (the app's shared, add-only fontique collection), `HostFontFeed` (the host's faces, added off the owner thread), `HostFaceCache` (what the feed delivered, for a restart's fresh collection) and `TextContext` (one UI runtime's Parley font and layout contexts over it, used through `&mut`); constructed by the runtime, one context per UI runtime; every `TextPainter` measurement shapes on it |
 | Parley shaping | `parley_text/{shape,shape_cache,caret}.rs` | `TextContext::shape`: a `ParagraphSpec` (styled spans, width, line height, direction, `max_lines`, ellipsis) to a `ParagraphLayout` whose `metrics()` read the laid-out lines, whose `to_shaped()` is the paragraph paint records, and whose caret, hit-test, selection, line and word queries `TextPainter` answers from (decision 15) |
-| Text boundaries | `text_boundaries.rs` | Grapheme and word boundaries over ICU4X, the segmenters Parley clusters with: what hit-testing snaps to and word selection picks from, and what `flui-widgets`' editor steps through (ADR-0092 §6); each query segments from the start of its line |
+| Text boundaries | `text_boundaries.rs` | Grapheme and word boundaries over ICU4X, the segmenters Parley clusters with: what hit-testing snaps to and word selection picks from, and what `flui-widgets`' editor steps through (ADR-0416 §6); each query segments from the start of its line |
 | Raster side | `glyphs/{mod,key,registry,rasterizer,colr,bitmap,msdf}.rs` | `GlyphKey` (a face named by font blob, plus MSDF mode), `FontRegistry` (faces and interned variation instances), `FontRasterizer` (unified `skrifa` scaler for outlines, `COLRv0`/`COLRv1`, bitmap strikes, and 3-channel MSDF), `GlyphRasterizer`, `PlacedGlyph`, `GlyphImage` |
 | Paint values | `paint/{style,path,shader,effects,image,ktx2,clipping,blend_mode,canvas}.rs`, `paint/path/` | `Paint`, `Path` (with shape hint, `PathOp` boolean ops, `DashPattern`, `PathMeasure`, and `hit_test`), shaders (`GradientColorSpace::Srgb` and `Oklab`, plus Naga AST-validated WGSL `FragmentProgram`s), filters (`Blur` with `TileMode`, `Dilate`, `Erode`, `Matrix`, `ColorLut` 1D and 3D LUTs), images (`Rgba8` and `Ktx2Image` `BC1`/`BC3`/`BC7`/`ETC2`/`ASTC`/`RGBA8` containers with mipmaps), clip and blend modes: the vocabulary the recorder records. `BlendMode::coverage_class` is the one classification coverage, compositing and damage route on; it and every blend predicate derived from it, `ColorFilter::modifies_transparent_black` and `Color::blend` name every mode with no wildcard arm |
 | Scene 3D | `scene3d.rs`, `scene3d/{camera,mesh,bvh,glb,scene}.rs` | `Camera3d` (`Perspective` and `Orthographic` projections, `screen_to_ray`), `Mesh3d` (`Vertex3d`, `quad`/`cube`/`uv_sphere`, Khronos binary glTF 2.0 `.glb` loader and encoder), `MeshBvh` (binned SAH BVH and watertight `f64` Möller-Trumbore raycasting), `SurfaceContent` (`Image` and depth-bounded `SurfacePicture`, ADR-0414), `Scene3d` (`PbrMaterial`, directional and hemisphere lights), and `CardScene3d` (`Card3d` with `4x4` `Matrix4`, shared depth testing, and `WBOIT`), recorded via `Canvas::draw_scene3d` and `Canvas::draw_card_scene3d` (`DrawOp::Spatial`) |
@@ -175,7 +175,7 @@ a registration (the collection's generation) and `reclaim` drop it.
 both resets.
 
 `TextPainter::paint` records `DrawOp::Paragraph { paragraph, offset, color }`
-with the very `Arc<ShapedParagraph>` its cache holds (ADR-0065, ADR-0092 §4):
+with the very `Arc<ShapedParagraph>` its cache holds (ADR-0065, ADR-0416 §4):
 the engine rasterises those runs and shapes nothing. The root colour rides on
 the command; a span's own colour is carried by its runs. A glyph run's brush is
 the index of its paint run (adjacent non-empty spans of one colour), whose
@@ -239,7 +239,7 @@ collection (decision 11). The embedded faces (`fonts.rs`) are in every collectio
 `bundled-fonts` the text face, which binds its generics (decision 16), and each icon face with
 its own feature, which the package that draws with the family turns on (ADR-0397).
 
-The raster side is `glyphs` (ADR-0092 §5). What crosses to the engine is the
+The raster side is `glyphs` (ADR-0416 §5). What crosses to the engine is the
 `ShapedParagraph`; the engine's atlas registers each run's face in its
 `FontRegistry` (`FontRegistry::prepare_run`, which also interns the run's
 variation coordinates) and places the run's glyphs with
@@ -322,7 +322,7 @@ OS scheduling or wall-clock overlap. The
 `FontCollection` they share is fontique's shared mode: a registration takes
 fontique's mutex and bumps a version, and each context re-reads the collection
 under that mutex once, on its next shape; otherwise a shape costs one atomic
-load (ADR-0092 §3 cites the fontique lines). `FontRasterizer` takes no lock
+load (ADR-0416 §3 cites the fontique lines). `FontRasterizer` takes no lock
 either: it owns its `FontRegistry` and scaler, is `Send`, and is used through
 `&mut` by whoever owns the atlas, so it can rasterize on another thread while
 shaping continues. A `ShapedParagraph` is immutable and `Send + Sync`; its
@@ -627,8 +627,8 @@ the collection reaches every context built from it, including ones built
 before the registration. The collection offers no removal. This crate provides
 both types; the runtime constructs them (the app's shared engine services hold
 the collection, and each UI runtime owns a context built in its constructor,
-ADR-0092 §10 step 2). Layout, intrinsic and dry queries measure through the
-UI runtime's context (step 3, decision 14); layout measures on it (step 4a).
+ADR-0416 §2 and §3). Layout, intrinsic and dry queries measure through the
+UI runtime's context (decision 14), and Parley measures (ADR-0416 §1).
 
 **Why:** FLUI runs several UI runtimes on their own threads (ADR-0027, ADR-0091).
 An ambient collection behind one lock makes every UI runtime's shaping wait on the
@@ -636,7 +636,7 @@ others, which is what the cosmic-text path's `FONT_SYSTEM` did until ADR-0092
 §10 step 6a removed it, and is process-global state ADR-0097 retires. Passing the collection keeps it out of
 any `static`; a context per UI runtime keeps shaping lock-free. Removal is left out
 because a glyph key names its face by blob and must not outlive it
-(ADR-0092 §2).
+(ADR-0416 §2).
 
 **Accepted trade-off:** a registration makes each UI runtime deep-copy the
 collection's data once, on its next shape, and `register_font` itself clones
@@ -711,13 +711,13 @@ effective numeric sizing authority and constraints.
 **Why:** a UI runtime owns its text context (decision 11), and a UI runtime's layout
 must measure with it rather than with whichever context is ambient. Passing it
 makes the UI runtime visible in every signature that measures, which is what keeps
-two UI runtimes' layouts apart (ADR-0092 §3). Keying the cache on the collection
+two UI runtimes' layouts apart (ADR-0416 §3). Keying the cache on the collection
 closes the case a single ambient collection never had: one painter measured
 through two collections.
 
 **Accepted trade-off:** every signature that measures names the context or its
 measurement loan, even where only one UI runtime exists. Text resources remain
-explicit in every build (ADR-0092 §10, superseded in part by ADR-0183).
+explicit in every build (ADR-0416 §3, ADR-0183).
 Locked by `measurement_follows_the_context_it_is_given`,
 `intrinsic_widths_follow_the_context_they_are_asked_through` and
 `a_registration_on_the_collection_invalidates_the_painter_cache`
@@ -900,7 +900,7 @@ per app: flui-app's shared engine services build it with the bundled faces
 (`FontCollection::with_host_feed`) and run the returned `HostFontFeed` on a
 thread of its own, which scans and feeds what `FontCollection::with_host_fonts`
 would, then raises the generation once if that changed the collection, and on
-unwind (ADR-0092 §7; `a_feed_that_adds_nothing_leaves_the_generation_alone`).
+unwind (ADR-0416 §7; `a_feed_that_adds_nothing_leaves_the_generation_alone`).
 The feed keeps what it delivered in its `HostFaceCache`: a development restart
 builds the later application's fresh collection from it, with no second scan,
 and one built before the feed lands is the collection the feed then feeds
@@ -1088,8 +1088,7 @@ cosmic-text paint it replaced:
   `"A\r\nB"` is two lines: Parley would break at the CR and again at the LF,
   so the painter hands it a CR directly before an LF as a space, the CR's
   one byte, and every byte offset into the layout still indexes the text
-  (`crlf_breaks`, `crlf_puts_b_on_line_two`; the owner's decision, ADR-0092
-  §10 step 4);
+  (`crlf_breaks`, `crlf_puts_b_on_line_two`; ADR-0416 §1);
   U+0085 does not break (`next_line_does_not_break`).
 - Fallback is per cluster over the collection's fallback families, where
   cosmic-text walked per word, so a mixed-script run can pick another face.
@@ -1315,9 +1314,10 @@ that a non-finite axis value leaves the valid settings in place.
 
 ## Open items
 
-- **`Save`/`Restore` carry a transform nobody reads.** Every command is
-  stamped, the markers included; a marker-only shape would save 64 bytes
-  per scope at the cost of a second command type on the wire.
+- **`Save`/`Restore` carry a `TransformId` nobody reads.** Every `RecordedOp`
+  stores a 1-word `TransformId`, the scope markers included; a marker-only
+  variant would save one `usize` per scope at the cost of splitting the uniform
+  `RecordedOp` array.
 
 ### Font fixtures and distribution provenance
 

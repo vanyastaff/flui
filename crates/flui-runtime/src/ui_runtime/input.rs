@@ -5,7 +5,7 @@ use super::presentation_lifecycle::HostLifecycle;
 use crate::epoch::FrameCommitState;
 use crate::presentation::PresentationState;
 use crate::renderer_binding::ViewHitTest;
-use flui_foundation::panic::FirstPanic;
+use flui_foundation::panic::{FirstPanic, catch};
 use flui_foundation::{InputSequenceId, PresentationId};
 use flui_interaction::{events::PointerEvent, ids::InputSurface};
 use flui_platform::input::keyboard::KeyState;
@@ -13,7 +13,7 @@ use flui_platform::input::pointer::{ButtonChange, PointerButton};
 use flui_platform::{DragDropEvent, EventTime, FrameRequest, PlatformInput};
 use flui_scheduler::AppLifecycleState;
 use std::cell::Cell;
-use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
+use std::panic::resume_unwind;
 
 /// Runtime-level arbitration of which presentation currently owns OS keyboard
 /// focus. One [`FocusManager`](flui_interaction::focus::FocusManager) exists per presentation
@@ -330,10 +330,13 @@ impl UiRuntime {
 
     /// [`handle_input_addressed`](Self::handle_input_addressed) for input a
     /// surface of `presentation_id`'s window reported: the window itself, or
-    /// a surface embedded in it that the presentation's gesture binding
-    /// minted. Pointer input on an embedded surface keeps that surface's own
+    /// a surface [`embed_surface`](Self::embed_surface) embedded in it, whose
+    /// positions are local to the subtree it shows and which hit-tests only
+    /// that subtree. Pointer input on an embedded surface keeps that surface's own
     /// contacts, hover, coalescing and latches (ADR-0207 §5) and is held,
-    /// like the window's, until the tree it hit-tests is committed. Keyboard,
+    /// like the window's, until the tree it hit-tests is committed. Pointer
+    /// input on a surface that shows no subtree (released, or minted without a
+    /// root) is refused and logged at debug level. Keyboard,
     /// IME, drag-and-drop and capability input belong to the window whatever
     /// surface reported them, and are recorded on it.
     pub fn handle_input_on(
@@ -364,13 +367,8 @@ impl UiRuntime {
         }
         let keyboard = matches!(input, PlatformInput::Keyboard(_));
         let recorded = input.clone();
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "ADR-0287: platform input applies contained so the recording is finished"
-        )]
-        let applied = catch_unwind(AssertUnwindSafe(|| {
-            self.apply_platform_input(presentation_id, target, input, true, origin)
-        }));
+        let applied =
+            catch(|| self.apply_platform_input(presentation_id, target, input, true, origin));
         let (outcome, sequence) = match &applied {
             // Its row waits for the dispatch; the rows of input the hold
             // discarded go out now.
@@ -391,7 +389,7 @@ impl UiRuntime {
             outcome,
             sequence,
         );
-        applied.map_or_else(|payload| resume_unwind(payload), |applied| applied.handled)
+        applied.map_or_else(|caught| caught.raise(), |applied| applied.handled)
     }
 
     /// Where `input`, stamped for `presentation_id` and reported by `surface`
@@ -446,7 +444,7 @@ impl UiRuntime {
             );
             return Applied::default();
         };
-        if self.input_dropped_for(presentation, &input) {
+        if self.input_dropped_for(presentation, target.surface, &input) {
             return Applied::default();
         }
         let pointer = matches!(
@@ -486,7 +484,7 @@ impl UiRuntime {
         // Input routing runs contained so the press commit is released.
         let mut routing_failure = FirstPanic::new();
         let routed = routing_failure.contain(|| {
-            if self.input_dropped_for(presentation, &input) {
+            if self.input_dropped_for(presentation, target.surface, &input) {
                 Applied::default()
             } else {
                 self.journal_and_route(target, presentation, input, recording, origin)
@@ -510,9 +508,17 @@ impl UiRuntime {
         }
     }
 
-    /// Whether `input` for `presentation` is dropped: the presentation is
-    /// closing, the host detached, or its lifecycle refuses this kind.
-    fn input_dropped_for(&self, presentation: &PresentationState, input: &PlatformInput) -> bool {
+    /// Whether `input` for `presentation`, reported by `surface` of its window,
+    /// is dropped: the presentation is closing, the host detached, its
+    /// lifecycle refuses this kind, or it is pointer input on an embedded
+    /// surface that shows no subtree (released, or never bound by
+    /// [`Self::embed_surface`]), whose coordinates name nothing.
+    fn input_dropped_for(
+        &self,
+        presentation: &PresentationState,
+        surface: InputSurface,
+        input: &PlatformInput,
+    ) -> bool {
         let dropped = presentation.closing_requested.get()
             || self.host_lifecycle.get() == HostLifecycle::Observed(AppLifecycleState::Detached)
             || input_dropped_by_lifecycle(presentation.lifecycle(), input);
@@ -523,8 +529,25 @@ impl UiRuntime {
                 input_kind = input_kind(input),
                 "dropping input due to presentation lifecycle"
             );
+            return true;
         }
-        dropped
+        let pointer = matches!(
+            input,
+            PlatformInput::Pointer(_) | PlatformInput::PointerFrame(_)
+        );
+        if pointer
+            && let InputSurface::Embedded(embedded) = surface
+            && !presentation.shows_surface(embedded)
+        {
+            tracing::debug!(
+                { flui_foundation::diagnostics::PRESENTATION_ID } = presentation.id().as_u64(),
+                surface = ?embedded,
+                input_kind = input_kind(input),
+                "dropping pointer input on an embedded surface that shows no subtree"
+            );
+            return true;
+        }
+        false
     }
 
     /// Journal `input` from `origin` for an agent, then route it at `target`.
@@ -747,10 +770,11 @@ impl UiRuntime {
         }
     }
 
-    /// The hit-test path under `position` in `presentation`'s tree for a drag's pointer of
-    /// `kind`, innermost first; a render object's panic in the test is recorded into `hit_panic`.
-    /// A busy tree answers nothing rather than "over nothing", which would make every receiver
-    /// leave.
+    /// The hit-test path under `position` in the tree of `presentation`'s window for a drag's
+    /// pointer of `kind`, innermost first; a render object's panic in the test is recorded into
+    /// `hit_panic`. An OS drag belongs to the window whatever surface reported it
+    /// ([`Self::input_target`]), so its positions are the window's. A busy tree answers nothing
+    /// rather than "over nothing", which would make every receiver leave.
     fn drag_hit_test(
         presentation: &PresentationState,
         position: flui_foundation::geometry::Offset<f64>,
@@ -758,10 +782,7 @@ impl UiRuntime {
         hit_panic: &mut FirstPanic,
     ) -> Option<Vec<flui_interaction::pointer::HitTestEntry>> {
         let mut result = flui_interaction::pointer::HitTestResult::new();
-        match presentation
-            .renderer()
-            .hit_test(&mut result, position, kind)
-        {
+        match presentation.hit_test_surface(InputSurface::Window, &mut result, position, kind) {
             ViewHitTest::Answered { panic } => {
                 if let Some(payload) = panic {
                     hit_panic.record(payload);
@@ -882,7 +903,9 @@ impl UiRuntime {
                         let mut result = flui_interaction::pointer::HitTestResult::new();
                         let offset =
                             flui_foundation::geometry::Offset::new(position.dx, position.dy);
-                        match presentation.renderer().hit_test(&mut result, offset, kind) {
+                        // An embedded surface's positions are local to the subtree it
+                        // shows, so the surface names the tree walked.
+                        match presentation.hit_test_surface(surface, &mut result, offset, kind) {
                             ViewHitTest::Answered { panic } => hit_panic = panic,
                             ViewHitTest::TreeBusy => {
                                 tracing::debug!("pointer hit test found the render tree busy");
@@ -971,13 +994,7 @@ impl UiRuntime {
         if !self.begin_recorded_input() {
             return self.apply_accessibility(presentation_id, request).handled;
         }
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "ADR-0287: accessibility actions run contained so the recording is finished"
-        )]
-        let applied = catch_unwind(AssertUnwindSafe(|| {
-            self.apply_accessibility(presentation_id, request)
-        }));
+        let applied = catch(|| self.apply_accessibility(presentation_id, request));
         // A request no handler ran for is recorded as unhandled, as a key is,
         // so a replay tells a dropped action from one that ran.
         let (outcome, sequence) = match &applied {
@@ -994,7 +1011,7 @@ impl UiRuntime {
             outcome,
             sequence,
         );
-        applied.map_or_else(|payload| resume_unwind(payload), |applied| applied.handled)
+        applied.map_or_else(|caught| caught.raise(), |applied| applied.handled)
     }
 
     /// Move the assistive technology's cursor in `presentation_id`, as its
@@ -1007,11 +1024,7 @@ impl UiRuntime {
         node: Option<accesskit::NodeId>,
     ) -> bool {
         let recording = self.begin_recorded_input();
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "ADR-0287: accessibility focus runs contained so the recording is finished"
-        )]
-        let applied = catch_unwind(AssertUnwindSafe(|| {
+        let applied = catch(|| {
             let Some(presentation) = self.presentations.get(presentation_id) else {
                 tracing::trace!(
                     stamped_presentation_id = presentation_id.as_u64(),
@@ -1027,7 +1040,7 @@ impl UiRuntime {
                 .with_mut(|pipeline| pipeline.move_assistive_focus(node));
             change.invoke();
             true
-        }));
+        });
         if recording {
             let outcome = match &applied {
                 Ok(false) => crate::owner::InputOutcome::Unhandled,
@@ -1041,7 +1054,7 @@ impl UiRuntime {
                 None,
             );
         }
-        applied.unwrap_or_else(|payload| resume_unwind(payload))
+        applied.unwrap_or_else(|caught| caught.raise())
     }
 
     fn apply_accessibility(
@@ -1123,18 +1136,18 @@ impl UiRuntime {
     /// A presentation report the request carries names the frame it describes
     /// (ADR-0347): one naming another presentation's frame, an incarnation
     /// the window no longer presents, is dropped, from the frame clock and the
-    /// recording alike.
+    /// recording alike. A request whose platform discarded what the window
+    /// showed ([`FrameRequest::content_lost`]) has the frame draw the whole window
+    /// from the held scene; the recording keeps no
+    /// mark of it, since it changes where the frame draws and nothing of the
+    /// tree's state.
     ///
     /// The command inbox is drained first. The frame applies what it holds
     /// (assistive requests among it) before it renders, so their rows precede
     /// the frame's row and a replay applies them before rendering it too. A
     /// drain failure is resumed after the frame's row is recorded.
     pub fn note_frame_request(&self, presentation_id: PresentationId, request: FrameRequest) {
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "ADR-0287: queued commands drain contained so the frame request is recorded"
-        )]
-        let drained = catch_unwind(AssertUnwindSafe(|| self.drain_commands())).err();
+        let drained = catch(|| self.drain_commands()).err();
         let recording = self.begin_recorded_input();
         let mut request = request;
         // A report names the frame it describes: one of another presentation (an incarnation
@@ -1154,6 +1167,9 @@ impl UiRuntime {
             // A frame of a covered window's own window, its owed instant come, serves the frame
             // it owes (ADR-0389): the window asked for it through its timed request.
             presentation.note_owed_frame_served();
+            if request.content_lost {
+                self.redraw_lost_content(presentation);
+            }
         }
         if recording {
             self.record_applied(
@@ -1166,8 +1182,8 @@ impl UiRuntime {
                 crate::owner::InputOutcome::Handled,
             );
         }
-        if let Some(payload) = drained {
-            resume_unwind(payload);
+        if let Some(caught) = drained {
+            caught.raise();
         }
         if let Some(foreign) = foreign {
             // Last, with the presentation let go and the drain's failure resumed: a subscriber

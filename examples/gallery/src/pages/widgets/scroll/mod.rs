@@ -5,7 +5,9 @@ use crate::page::{Family, Page};
 mod decorated_sliver;
 mod scroll_listener;
 mod sliver_clip;
+mod sliver_floating_header;
 mod sliver_varied_extent_list;
+mod tree_sliver;
 
 /// The family's heading on the home and its pages, in the order the home lists them.
 pub(super) const FAMILY: Family = Family {
@@ -16,6 +18,8 @@ pub(super) const FAMILY: Family = Family {
 const PAGES: &[&Page] = &[
     &scroll_listener::PAGE,
     &sliver_varied_extent_list::PAGE,
+    &tree_sliver::PAGE,
     &sliver_clip::PAGE,
+    &sliver_floating_header::PAGE,
     &decorated_sliver::PAGE,
 ];

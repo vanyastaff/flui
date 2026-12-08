@@ -54,10 +54,10 @@ impl TreeObserver for FailingObserver {
     }
 }
 #[derive(Default)]
-struct HealthyObserver(AtomicUsize);
+struct HealthyObserver(std::cell::Cell<usize>);
 impl TreeObserver for HealthyObserver {
     fn element_rebuilt(&self, _: &ElementRebuilt) {
-        self.0.fetch_add(1, Ordering::SeqCst);
+        self.0.set(self.0.get() + 1);
     }
 }
 struct FailedTelemetry {
@@ -88,7 +88,7 @@ fn run_child(kind: &str) {
     let calls = Arc::new(AtomicUsize::new(0));
     let detached = Arc::new(AtomicUsize::new(0));
     let mut owner = BuildOwner::new();
-    owner.set_tree_observer(Arc::new(FailingObserver {
+    owner.set_tree_observer(std::rc::Rc::new(FailingObserver {
         aggregate_payload: payload,
         fail_detach: detach,
         payload_drops: Arc::clone(&payload_drops),
@@ -97,7 +97,7 @@ fn run_child(kind: &str) {
         detached: Arc::clone(&detached),
     }));
     let mut tree = ElementTree::new();
-    let healthy = Arc::new(HealthyObserver::default());
+    let healthy = std::rc::Rc::new(HealthyObserver::default());
     let subscriber = tracing_subscriber::registry().with(telemetry.then(|| FailedTelemetry {
         calls: Arc::clone(&telemetry_calls),
         drops: Arc::clone(&telemetry_drops),
@@ -160,13 +160,13 @@ fn run_child(kind: &str) {
     tree.mark_needs_build(root);
     owner.schedule_build_for(root, 0, RebuildReason::InitialMount);
     owner.build_scope(&mut tree);
-    let built = healthy.0.load(Ordering::SeqCst);
+    let built = healthy.0.get();
     assert!(built > 0, "a new observer sees the next real build");
     tree.mark_needs_build(root);
     owner.schedule_build_for(root, 0, RebuildReason::StateChange);
     owner.build_scope(&mut tree);
     assert_eq!(
-        healthy.0.load(Ordering::SeqCst),
+        healthy.0.get(),
         built + 1,
         "later frames still emit normally"
     );

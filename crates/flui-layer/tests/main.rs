@@ -288,6 +288,10 @@ fn scene_apply_contract() {
                 s::a_version_flattens_to_the_tree_it_paints,
             ),
             ("a_version_is_send_and_sync", s::a_version_is_send_and_sync),
+            (
+                "a_version_counts_every_retirement_of_its_lineage",
+                s::a_version_counts_every_retirement_of_its_lineage,
+            ),
         ],
     );
 }

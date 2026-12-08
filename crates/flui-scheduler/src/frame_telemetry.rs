@@ -290,6 +290,9 @@ pub struct FrameSnapshot {
     /// it. `None` until then, and for good where the device has no timestamp
     /// queries or the frame was not timed.
     pub gpu_time: Option<Duration>,
+    /// What the frame's walk, recording, encoding and executor turn cost on
+    /// the raster side, when the sink ran a raster backend that counts them.
+    pub raster: Option<flui_foundation::RasterCounters>,
 }
 
 /// How long one presentation's segment spent building, laying out and
@@ -435,6 +438,16 @@ impl FrameHistory {
         let capacity = self.slots.len();
         self.slots[self.next] = Some(*snapshot);
         self.next = (self.next + 1) % capacity;
+    }
+
+    /// The most recently recorded snapshot in the ring, without allocating.
+    pub(crate) fn latest(&self) -> Option<FrameSnapshot> {
+        let capacity = self.slots.len();
+        if capacity == 0 {
+            return None;
+        }
+        let last = (self.next + capacity - 1) % capacity;
+        self.slots[last]
     }
 
     /// Set the GPU time of the retained snapshot stamped `epoch`, unless it

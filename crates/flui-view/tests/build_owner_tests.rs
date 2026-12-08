@@ -8,9 +8,8 @@ use flui_objects::RenderSizedBox;
 use flui_rendering::protocol::BoxProtocol;
 use flui_view::__runtime::{BuildOwner, ElementTree, FrameBuildReport, WidgetsBinding};
 use flui_view::{RebuildReason, RenderView, View, ViewExt};
+use std::cell::Cell;
 use std::rc::Rc;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 // ============================================================================
 // Test View
@@ -138,39 +137,39 @@ pub(crate) fn clean_binding_frames_report_no_builds() {
 
 /// Counts the `detached()` calls it receives.
 #[derive(Default)]
-struct DetachCounter(AtomicUsize);
+struct DetachCounter(Cell<usize>);
 
 impl TreeObserver for DetachCounter {
     fn detached(&self) {
-        self.0.fetch_add(1, Ordering::SeqCst);
+        self.0.set(self.0.get() + 1);
     }
 }
 
 impl DetachCounter {
     fn detached_count(&self) -> usize {
-        self.0.load(Ordering::SeqCst)
+        self.0.get()
     }
 }
 
 /// An owner dropped with its observer installed ends the observer's stream
 /// once; an observer already cleared or replaced is not told again.
 pub(crate) fn dropping_an_owner_with_an_observer_detaches_it_once() {
-    let installed = Arc::new(DetachCounter::default());
+    let installed = Rc::new(DetachCounter::default());
     let mut owner = BuildOwner::new();
-    owner.set_tree_observer(Arc::clone(&installed) as Arc<dyn TreeObserver>);
+    owner.set_tree_observer(Rc::clone(&installed) as Rc<dyn TreeObserver>);
     drop(owner);
 
-    let cleared = Arc::new(DetachCounter::default());
+    let cleared = Rc::new(DetachCounter::default());
     let mut owner = BuildOwner::new();
-    owner.set_tree_observer(Arc::clone(&cleared) as Arc<dyn TreeObserver>);
+    owner.set_tree_observer(Rc::clone(&cleared) as Rc<dyn TreeObserver>);
     owner.clear_tree_observer();
     drop(owner);
 
-    let replaced = Arc::new(DetachCounter::default());
-    let replacement = Arc::new(DetachCounter::default());
+    let replaced = Rc::new(DetachCounter::default());
+    let replacement = Rc::new(DetachCounter::default());
     let mut owner = BuildOwner::new();
-    owner.set_tree_observer(Arc::clone(&replaced) as Arc<dyn TreeObserver>);
-    owner.set_tree_observer(Arc::clone(&replacement) as Arc<dyn TreeObserver>);
+    owner.set_tree_observer(Rc::clone(&replaced) as Rc<dyn TreeObserver>);
+    owner.set_tree_observer(Rc::clone(&replacement) as Rc<dyn TreeObserver>);
     drop(owner);
 
     assert_eq!(

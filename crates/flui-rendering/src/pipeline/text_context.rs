@@ -1,4 +1,4 @@
-//! The UI runtime's text context, lent to layout and paint (ADR-0092 §10 step 3).
+//! The UI runtime's text context, lent to layout and paint (ADR-0416 §3).
 //!
 //! A UI runtime owns one [`TextContext`] over the app's font collection and every
 //! presentation's [`PipelineOwner`](super::PipelineOwner) holds a

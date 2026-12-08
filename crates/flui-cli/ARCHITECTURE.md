@@ -126,7 +126,7 @@ which reads `cargo tree` over normal edges without procedural macros for the tar
 only the tables and the edges from `cargo metadata --filter-platform`
 (`declarations_are_joined_over_the_graph_the_target_links`).
 
-One entry, `Declarations::collect(Build, targets)`, serves the Android, iOS, macOS and Linux
+One entry, `Declarations::collect(Build, targets)`, serves the Android, iOS, macOS, Linux and MSIX
 writers, the one-instance check and `flui doctor`. A `Build` is a directory, a `Selection` and
 the features the build turns on. The selection is what the build compiles: a named member, an
 example of one (which links its package's dev-dependencies), or cargo's default for the
@@ -266,6 +266,77 @@ id `flui.toml` declares, else the executable's name in ASCII (`app_id::executabl
 (`DesktopBuilder::cargo_env`, `a_build_compiles_no_application_id_in_by_itself`): the id reaches
 the application only from the cargo configuration every command writes from `flui.toml`, so one
 application is compiled with one identity whatever command, target or example builds it.
+
+`flui build windows --msix` (`build/msix/`) makes the package Windows installs, one module per
+concept: the publisher, the identity, the manifest, the logos, the signing key and the tools. Its
+project is the `flui.toml` of the directory the build runs in, the one whose cargo configuration
+the build syncs and whose assets it packages (`project_at`,
+`msix_reads_the_project_of_the_build_directory`). Its identity is `flui.toml`'s: `Name` is
+`[app] id` with `_` as `-`, 3 to 50 of `A-Za-z0-9.-` and none of the strings the manifest schema
+prohibits (a device name such as `con` alone or before a `.`, a trailing `.`, an `xn--` label, which
+an id label `xn__` becomes), `Version` is `[app] version`'s
+`major.minor.patch` and `[app] build` as the Revision, or `.0` without one, each part at most
+65535, through `AppVersion::package_numbers` as every other packager's numbers, so a release build
+of a pre-release without `[app] build` is refused (`the_package_version_follows_the_other_packagers`;
+the Store takes only Revision 0). `ProcessorArchitecture` is the target's; `flui build windows`
+builds `x86_64-pc-windows-msvc` alone, so the CLI makes x64 packages until that command takes
+another target. `Publisher` is `[signing.windows] publisher`, a distinguished name in the manifest
+schema's case-sensitive grammar, at most 8192 characters, its relative names in any order and none
+multi-valued, with a `CN` of 1 to 256 characters, not only white space, among them (the first one,
+which `PublisherDisplayName` shows), checked when the file loads
+(`a_publisher_is_a_distinguished_name_with_a_common_name`,
+`a_declared_publisher_reads_back_from_the_manifest`). Without one the package is a test package
+published as `CN=<name>` with the organization ID Windows requires of an unsigned package
+(`an_identity_msix_refuses_is_refused`), and the build says so before the compile
+(`an_msix_test_package_is_announced_before_the_compile`) and in its `--json` result's `signing`,
+which is `signed`, `unsigned` or `test-package` for an MSIX package
+(`the_json_result_says_how_a_package_was_signed`). `msix::Plan::try_new` makes, before the
+application compiles, every refusal the project or the host decides: the identity, the signing
+key, the packager and `signtool`, the logos, the assets, a URL scheme longer than the 2048
+characters of a protocol's name, and a directory at `<output>/msix` the build did not make; after
+the compile only an executable whose name is not UTF-8, a tool's own failure, or the file
+system's, remains (`the_plan_refuses_what_the_project_decides`,
+`without_a_packager_the_plan_is_refused`, `an_msix_identity_refusal_comes_before_the_compile`,
+`an_executable_name_that_is_not_utf8_is_refused`). `AppxManifest.xml` names one full-trust
+application with `runFullTrust`, targets Windows 10 1809 (build 17763, the first to install MSIX
+itself; FLUI's own floor stays lower for the unpackaged application), and declares each URL
+scheme as a `uap:Protocol` (`a_protocol_name_is_at_most_2048_characters`) and each file type as a
+`uap:FileTypeAssociation` named by its extension, which the declarations already keep to lower-case
+letters and digits, one type per extension, with `desktop2:AllowSilentDefaultTakeOver`, so the
+extension's default stays the user's as it does for the unpackaged registration
+(`the_manifest_matches_its_golden`, `the_manifest_has_the_structure_the_packager_checks`).
+`<output>/msix/` is the build's own, marked by `.flui-msix-layout`: a build replaces a marked
+directory and refuses any other, which it keeps, and makes it under a temporary name with its
+marker before moving it into place, so a build that stops leaves no unmarked directory there
+(`a_leftover_temporary_layout_does_not_block_the_next_build`); `layout/` under it holds the
+executable, the assets, the manifest and three logos, the project's
+`platforms/windows/Assets/*.png` (each a PNG of at most 1 MiB, its whole 13-byte `IHDR` chunk
+after the signature) where present and FLUI's defaults otherwise, a symbolic link to nothing
+refused (`the_layout_holds_the_package_and_replaces_only_its_own`,
+`a_project_logo_is_a_png_file`). A Windows host packs it with the SDK's `makeappx`, found on
+`PATH` or in the highest SDK version under `%ProgramFiles(x86)%\Windows Kits\10\bin` for the
+host's architecture (an arm64 host falls back to the x64 tools, which run emulated;
+`makeappx_is_found_in_the_highest_windows_sdk`); any other host with `makemsix` on `PATH`
+(`makemsix_on_path_packs_the_layout`); a packager that exits with success and writes no package
+fails (`a_packager_that_writes_nothing_is_refused`). The package is packed and signed under a
+temporary name in `<output>/msix/` and then moved over `<output>/<name>_<version>_<arch>.msix`, so
+a tool that fails leaves the earlier package there (`a_failed_tool_keeps_the_earlier_package`,
+`a_package_signtool_signed_is_reported_signed`). Only a Windows host signs, with `signtool` and
+either the `.pfx` `[signing.windows] certificate` names, its password read from
+`FLUI_WINDOWS_CERTIFICATE_PASSWORD` through the plan's environment and passed as `/p`, cut from
+every message and from what the tool printed, or a certificate in the user's store by
+`thumbprint` (`/sha1`), with `timestamp_url` as `/tr`
+(`signtool_is_given_the_key_and_the_time_stamp`); a key named on another host is refused, since
+an unrelated NSS tool there is also called `signtool`
+(`the_signing_key_is_decided_before_the_build`). `flui doctor`'s `project.windows-identity`, for
+a project whose `target_platforms` name Windows in any case, read from the file's TOML before it
+loads whole, checks the package's identity and signing key as a release build resolves them,
+not the packager, the logos, the assets or the declarations: each refusal is a failure in the text
+the build prints (`MSIX: …`), an unset password, a key on a host other than Windows (a Windows job
+signs) and a missing publisher are warnings, and a Windows project's `flui.toml` that does not
+load is a failure with its cause (`doctor_reports_each_msix_refusal_of_a_windows_project`,
+`doctor_warns_of_a_signing_key_off_windows`,
+`doctor_warns_when_a_windows_project_names_no_publisher`).
 
 `flui doctor` reads the same declarations for a manifest the CLI does not write
 (`declarations/verify.rs`, `commands/doctor/project.rs`): the project's hand-written Android
@@ -487,7 +558,7 @@ the contract crate `flui-protocol`: the launch variables and the shortest token
   by on Windows as on Unix. The WebSocket is
   `tungstenite`'s handshake and framing over a loopback `TcpStream`, no TLS.
   Safari is refused ([The driver agent cannot reach a page in Safari](../../docs/gaps.md#the-driver-agent-cannot-reach-a-page-in-safari)).
-- **Serve.** `flui mcp` speaks MCP over stdio (hand-written JSON-RPC: six
+- **Serve.** `flui mcp` speaks MCP over stdio (hand-written JSON-RPC: seven
   tools, no SDK, so the CLI's graph does not grow) and forwards each call as
   one protocol method, its parameters checked against the method's parameter
   type before anything is sent. It connects on the first call and reconnects
@@ -545,6 +616,18 @@ the contract crate `flui-protocol`: the launch variables and the shortest token
   off, one refused, and one holding the native layer, whose streams are
   written with the devices their rows read (Unix).
 
+### `flui create` writes the agent files; `flui analyze` lints skills
+
+`flui create` writes `AGENTS.md`, `CLAUDE.md`, the skills under `src/templates/skills/`
+(compiled in) and an application's `.mcp.json`. `skills.rs` lints any `SKILL.md` against the
+Agent Skills format, and `flui analyze` runs it over the skill directories at the root of the
+workspace `cargo locate-project --workspace` names, before clippy. Its YAML front matter is
+read by `serde-saphyr` with the `deserialize` feature alone: a parser with input budgets
+(aliases, depth, size), where a hand-written reader would accept a subset of YAML that agents
+do not. The walk does not follow a link to a directory, so a cycle ends; a link target is
+checked with its links followed, so a skill that links through one out of its directory is
+caught.
+
 ### Native iOS selection and launch
 
 `build ios` means a native executable application; `--lib` opts into static-library
@@ -596,7 +679,8 @@ its deadline and reported as a timeout. A `Problem` row, not an error, is the
 result of a missing or hung tool: discovery never fails the command. The
 builders' own probes run through the same deadline (`PROBE_TIMEOUT`):
 `rustc --print target-libdir` and `rustc -vV` in `build/util/environment.rs`,
-`cargo ndk --version` in `build/android.rs`.
+`cargo ndk --version` in `build/android.rs`. The MSIX packager and `signtool` run through
+`output_with_timeout` too, under ten and five minutes (`build/msix/tools.rs`).
 
 ### The dev loop multiplexes four sources
 
@@ -622,17 +706,37 @@ re-execute the test binary as a worker.
 
 ### A web build writes its page; a project's own page is a named template
 
-`flui build web` writes `index.html`, `flui.js` and `flui.css` on every build
-(`build::web_page`, ADR-0255 decision 16). The page holds no inline script or
-style, so it runs under `script-src 'self'; style-src 'self'`: it links the
-stylesheet and loads `flui.js`, which imports and starts the module
-`wasm-bindgen` wrote. It names `[web] base_href` as its `<base href>`, a
-checked `BaseHref` (absolute, plain segments, no escape: it cannot name
-another site), states `[web] description` and `[web] theme_color` escaped for
-their context, and asks for `viewport-fit=cover`, which the host's safe area
-needs. The manifest a build writes for a project that keeps none and the one
-`flui platform add web` scaffolds come from one renderer
-(`web_page::manifest`), which writes JSON through `serde_json`.
+`flui build web` writes `index.html` on every build (`build::web_page`,
+ADR-0255 decision 16). The page holds no inline script or style, so it runs
+under `script-src 'self'; style-src 'self'`: it links `flui.css` and loads
+`flui.js`, which imports and starts the module `wasm-bindgen` wrote. It names
+`[web] base_href` as its `<base href>`, a checked `BaseHref` (absolute, plain
+segments, no escape: it cannot name another site), states `[web] description`
+and `[web] theme_color` escaped for their context, and asks for
+`viewport-fit=cover`, which the host's safe area needs. The manifest a build
+writes for a project that keeps none and the one `flui platform add web`
+scaffolds come from one renderer (`web_page::manifest`), which writes JSON
+through `serde_json`.
+
+The page's code is one bundle, `pkg/<hash>/` (`build::web_bundle`):
+`wasm-bindgen` writes `app.js`, `app_bg.wasm` and its snippets into
+`pkg/.staging`, which starts empty, the build adds `flui.js` and `flui.css`,
+and the directory is renamed to the first 16 hex digits of a SHA-256 over
+every file's relative path and bytes, each prefixed by its length. A bundle
+of that name already there is kept only when it hashes the same. The page is
+written after the rename, and the earlier bundles and a leftover staging are
+removed last, once every file of the build is written, so a build that fails
+leaves the page it replaced and that page's bundle whole. Only entries whose
+names the build makes are removed; other files in `pkg/` stay. The code a
+page loads so has names its content decides and may be cached for good, and
+`index.html` is the file to revalidate. The manifest, the icons and the
+assets keep their own names (ADR-0384 §3: the runtime asks for an asset by
+key). One hash names the directory rather than each file, so the files keep
+the names `wasm-bindgen` gave them and reach each other by relative URL:
+nothing generated is rewritten, unlike Flutter's per-file hashing, which
+rewrites each script's `sourceMappingURL` and cannot rename a `.wasm`'s map.
+Two builds into one output directory at once are not supported: each
+removes the other's staging and bundles.
 
 A project's page is never overridden in silence. An `index.html` in a
 project's web platform directory that `[web] page` does not name stops the

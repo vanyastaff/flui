@@ -85,20 +85,47 @@ fn spring(omega: f64, zeta: f64) -> SpringDescription {
         .expect("admitted reference spring")
 }
 
-/// The right derivative of `value()` at the current instant, from probes `h`
-/// and `2h` ahead: `(−3x(0) + 4x(h) − x(2h)) / 2h`.
-fn right_derivative<T: flui_animation::MotionValue + 'static>(
+/// The value's components now and after `h/2`, `h` and `2h` of further frames,
+/// read from one fork that advances through the three times in order.
+struct ForwardSamples {
+    now: Vec<f64>,
+    ahead: [Vec<f64>; 3],
+}
+
+const PROBE_STEP: f64 = 1e-5;
+
+fn forward_samples<T: flui_animation::MotionValue + 'static>(
     value: &AnimatedValue<T>,
-    component: usize,
-    h: f64,
-) -> f64 {
-    let at = |dt: f64| {
-        let mut probe = value.clone();
+) -> ForwardSamples {
+    let h = PROBE_STEP;
+    let mut probe = value.clone();
+    let mut read = |dt: f64| {
         probe.advance(Duration::from_secs_f64(dt));
-        probe.value().to_vector().as_ref()[component]
+        probe.value().to_vector().as_ref().to_vec()
     };
-    let x0 = value.value().to_vector().as_ref()[component];
-    (-3.0 * x0 + 4.0 * at(h) - at(2.0 * h)) / (2.0 * h)
+    // `advance` adds to the fork's clock, so these steps land at h/2, h and 2h.
+    let half = read(h / 2.0);
+    let one = read(h / 2.0);
+    let two = read(h);
+    ForwardSamples {
+        now: value.value().to_vector().as_ref().to_vec(),
+        ahead: [half, one, two],
+    }
+}
+
+/// The right derivative of `component` at the sampled instant,
+/// `(−3x(0) + 4x(h) − x(2h)) / 2h`, over the probes at `h/2` and `h` when
+/// `fine`, else at `h` and `2h`.
+fn right_derivative(samples: &ForwardSamples, component: usize, fine: bool) -> f64 {
+    let h = PROBE_STEP;
+    let x0 = samples.now[component];
+    let [half, one, two] = &samples.ahead;
+    let (h, near, far) = if fine {
+        (h / 2.0, half[component], one[component])
+    } else {
+        (h, one[component], two[component])
+    };
+    (-3.0 * x0 + 4.0 * near - far) / (2.0 * h)
 }
 
 fn close(actual: f64, expected: f64, relative: f64) -> bool {
@@ -118,6 +145,7 @@ fn seam<T: flui_animation::MotionValue + 'static>(
     value.animate_to(target).expect("finite motion");
     let after = value.value().to_vector();
     let velocity_after = value.velocity();
+    let samples = forward_samples(value);
     for component in 0..before.as_ref().len() {
         let (x0, x1) = (before.as_ref()[component], after.as_ref()[component]);
         let (v0, v1) = (
@@ -130,7 +158,7 @@ fn seam<T: flui_animation::MotionValue + 'static>(
         );
         assert!(close(x1, x0, 1e-12), "C0 broken: {x0} -> {x1}");
         assert!(close(v1, v0, 1e-9), "C1 broken: {v0} -> {v1}");
-        assert_velocity_is_the_derivative(value, component, mode, range);
+        assert_velocity_matches_samples(value, &samples, component, mode, range);
     }
 }
 
@@ -148,10 +176,23 @@ fn assert_velocity_is_the_derivative<T: flui_animation::MotionValue + 'static>(
     mode: &Mode,
     range: f64,
 ) {
+    let samples = forward_samples(value);
+    assert_velocity_matches_samples(value, &samples, component, mode, range);
+}
+
+/// [`assert_velocity_is_the_derivative`] over samples a caller took once for
+/// every component, so a fork's replay of the trace is paid once per seam.
+fn assert_velocity_matches_samples<T: flui_animation::MotionValue + 'static>(
+    value: &AnimatedValue<T>,
+    samples: &ForwardSamples,
+    component: usize,
+    mode: &Mode,
+    range: f64,
+) {
     let v = value.velocity().as_ref()[component];
-    let h = 1e-5;
-    let coarse = right_derivative(value, component, h);
-    let fine = right_derivative(value, component, h / 2.0);
+    let h = PROBE_STEP;
+    let coarse = right_derivative(samples, component, false);
+    let fine = right_derivative(samples, component, true);
     let extrapolated = (4.0 * fine - coarse) / 3.0;
     let evaluation_error = match mode {
         Mode::Spring { .. } => 1e-15,
@@ -356,9 +397,10 @@ proptest! {
     }
 }
 
-// Each case forks the `motion_trace` fixture 12 times at each of its 120
-// seams, and a fork replays the whole trace, so a case costs far more than
-// any other property here and it runs 64 cases rather than 256.
+// Each case forks the `motion_trace` fixture once per value at each of its 120
+// seams (a fork replays the whole trace, and `ForwardSamples` reads every
+// component from that one fork), so a case still costs more than any other
+// property here and it runs 64 cases rather than 256.
 proptest! {
     #![proptest_config(config(64))]
 

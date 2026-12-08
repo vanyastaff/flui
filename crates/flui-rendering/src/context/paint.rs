@@ -1,12 +1,12 @@
 //! Sans-IO fragment-recording paint context.
 //!
 //! Paint is a pure encoder pass: a render object's `paint` records a
-//! node-local [`PaintFragment`] — draw-command runs, child splice
-//! markers, and clip-layer scopes — without ever touching the live
-//! render tree, the layer tree, or the GPU. The pipeline owner replays
-//! fragments top-down into a `LayerTree` (see
-//! `PipelineOwner::run_paint`), recursing at child markers and
-//! splitting repaint-boundary subtrees into their own `OffsetLayer`s.
+//! node-local [`PaintFragment`] (draw-command runs, child splice
+//! markers, and clip-layer scopes) without ever touching the live
+//! render tree, the retained scene, or the GPU. The pipeline owner
+//! lowers dirty boundaries' fragments into `BoundaryContent` chunks and
+//! effect entries published through a `SceneWriter` (see
+//! `PipelineOwner::run_paint`, ADR-0304).
 //!
 //! Why this shape (design amendments D1/D9):
 //!
@@ -16,19 +16,20 @@
 //!   render objects cannot observe or corrupt it.
 //! * **No live recursion.** `paint_child` records a marker instead of
 //!   re-entering the pipeline, so `paint` borrows nothing but the
-//!   recorder and, when it asks, the text context — a self-contained
+//!   recorder and, when it asks, the text context: a self-contained
 //!   encode that a later change can run per-boundary on the data plane.
 //! * **Local coordinates.** The recorder pre-translates every run to
-//!   the node's origin, so paint code draws in the node's own space —
-//!   no manual offset arithmetic (a recurring paint-bug class).
+//!   the node's origin, so paint code draws in the node's own space
+//!   with no manual offset arithmetic (a recurring paint-bug class).
 //!
 //! # Coordinate model
 //!
-//! Inline children bake into the parent's picture space: the composer
-//! merges adjacent runs into one `DisplayList` (commands carry their
-//! own transforms). Repaint-boundary children are rebased to
-//! `Offset::ZERO` under an `OffsetLayer` by the composer. Clip scopes
-//! do **not** rebase — the clip shape is recorded in the current layer
+//! Inline children sit in the boundary's space: the composer emits one
+//! `Chunk` (`DisplayList`) per painting render object and preserves clean
+//! chunks' `ContentVersion`s across repaints (ADR-0304 §2). Repaint-boundary
+//! children are rebased to `Offset::ZERO` and placed in their parent's
+//! `BoundaryContent` as `Entry::Slot` nodes with a `Placement`. Clip scopes
+//! do **not** rebase: the clip shape is recorded in the current boundary
 //! space.
 //!
 //! # Canvas state is run-local

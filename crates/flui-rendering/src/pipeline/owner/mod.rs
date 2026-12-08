@@ -53,6 +53,7 @@ pub use relocation::{
 };
 pub use tree_edit::{ParentDataSlot, RenderChildrenEdit};
 
+use std::cell::Cell;
 use std::rc::Rc;
 
 use flui_foundation::RenderId;
@@ -97,7 +98,7 @@ const DEFAULT_DIRTY_CHANNEL_CAPACITY: usize = 256;
 /// - Stores the root render object
 /// - Tracks dirty nodes needing layout/paint/semantics
 /// - Coordinates phase work through the passes it lends ([`FramePass`])
-/// - Holds the layer tree produced by the most recent paint phase
+/// - Writes repaint-boundary patches into the retained scene through a [`SceneWriter`](flui_layer::SceneWriter)
 ///
 /// # Phase ordering
 ///
@@ -138,7 +139,7 @@ pub struct PipelineOwner {
     local_drained: Vec<super::local_invalidation::DrainedMarks>,
 
     /// The UI runtime's text context, lent to every measurement in this
-    /// pipeline's layout, paint, intrinsic and dry queries (ADR-0092 §10 step 3).
+    /// pipeline's layout, paint, intrinsic and dry queries (ADR-0416 §3).
     /// A constructor argument: no pipeline exists without one.
     text: crate::pipeline::TextContextHandle,
 
@@ -358,10 +359,13 @@ pub struct PipelineOwner {
     last_hidden_follower_ids: FxHashSet<RenderId>,
 
     /// Device pixel ratio threaded into every paint pass (text shaping
-    /// and hairline snapping are DPR-dependent). Set by the platform
-    /// binding on surface creation / DPI change; defaults to 1.0 for
-    /// headless tests.
-    device_pixel_ratio: flui_foundation::geometry::DevicePixelRatio,
+    /// and hairline snapping are DPR-dependent); 1.0 until set. The
+    /// presentation's one store of its ratio (ADR-0415 §3): the
+    /// [`PipelineCell`] that holds this owner and the presentation's vsync
+    /// driver share it and read it without borrowing the owner. The runtime
+    /// writes it through [`Self::set_device_pixel_ratio`], which also
+    /// republishes semantics at the new scale.
+    device_pixel_ratio: Rc<Cell<flui_foundation::geometry::DevicePixelRatio>>,
 
     /// Private sender cloned only into node-bound invalidation capabilities.
     dirty_sender: DirtySender,

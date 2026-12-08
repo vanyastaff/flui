@@ -15,7 +15,7 @@
 //! use std::task::{Context, Poll, Waker};
 //!
 //! use flui_platform::{Storage, StorageName, WriteMode};
-//! use flui_testing::storage::MemoryStorage;
+//! use flui_platform::testing::MemoryStorage;
 //!
 //! const NOTES: StorageName = StorageName::from_static("notes");
 //! let storage = MemoryStorage::new();
@@ -31,20 +31,20 @@
 //! assert_eq!(storage.contents(&NOTES).as_deref(), Some(&b"saved"[..]));
 //! ```
 
+use flui_foundation::panic::FirstPanic;
 use std::collections::VecDeque;
 use std::fmt;
 use std::future::Future;
 use std::num::NonZeroU64;
-use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll, Waker};
 
-use flui_foundation::IdMint;
-use flui_platform::{
+use crate::{
     CopiedAside, Storage, StorageError, StorageFuture, StorageName, Stored, StoredVersion,
     WriteMode,
 };
+use flui_foundation::IdMint;
 use parking_lot::Mutex;
 use rustc_hash::FxHashMap;
 
@@ -64,7 +64,7 @@ pub struct MemoryStorage {
 /// One run of the application over a [`MemoryStorage`], so a kill finds the
 /// writes that run left held.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct RunId(NonZeroU64);
+pub struct RunId(NonZeroU64);
 
 #[derive(Default)]
 struct State {
@@ -170,28 +170,16 @@ impl State {
     }
 }
 
-/// Wake every waker, each under its own catch: a waker that panics leaves
-/// the rest woken, and the first panic resumes once they all are. A later
-/// panic's payload is retained, never dropped, so its destructor cannot cut
-/// the loop short.
+/// Wake every waker, each contained: a waker that panics leaves the rest
+/// woken, and the first panic resumes once they all are. A later panic's
+/// payload is destroyed contained, so its destructor cannot cut the loop
+/// short (ADR-0281).
 fn wake_all(wakers: impl IntoIterator<Item = Waker>) {
-    let mut first = None;
+    let mut first = FirstPanic::new();
     for waker in wakers {
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "ADR-0287: a waker's panic must not stop the remaining wakers"
-        )]
-        if let Err(payload) = catch_unwind(AssertUnwindSafe(|| waker.wake())) {
-            if first.is_none() {
-                first = Some(payload);
-            } else {
-                flui_foundation::panic::discard_payload(payload);
-            }
-        }
+        let _: Option<()> = first.contain(|| waker.wake());
     }
-    if let Some(payload) = first {
-        resume_unwind(payload);
-    }
+    first.resume();
 }
 
 impl MemoryStorage {
@@ -238,7 +226,7 @@ impl MemoryStorage {
     /// it publishes are that run's, which
     /// [`kill_run`](Self::kill_run) finds again when the
     /// run is killed.
-    pub(crate) fn for_run(&self) -> (Self, RunId) {
+    pub fn for_run(&self) -> (Self, RunId) {
         let run = RunId(
             self.state
                 .lock()
@@ -263,7 +251,7 @@ impl MemoryStorage {
     /// writes is lost too. A future of a discarded write gets no answer, as the killed
     /// process would get none. Another run's writes and the test's own are
     /// kept.
-    pub(crate) fn kill_run(&self, run: RunId) {
+    pub fn kill_run(&self, run: RunId) {
         let mut state = self.state.lock();
         if !state.killed.contains(&run) {
             state.killed.push(run);
@@ -287,7 +275,7 @@ impl MemoryStorage {
     /// use std::task::{Context, Poll, Waker};
     ///
     /// use flui_platform::{Storage, StorageError, StorageName, WriteMode};
-    /// use flui_testing::storage::MemoryStorage;
+    /// use flui_platform::testing::MemoryStorage;
     ///
     /// const NOTES: StorageName = StorageName::from_static("notes");
     /// let storage = MemoryStorage::new();
@@ -353,7 +341,7 @@ impl MemoryStorage {
     /// use std::task::{Context, Poll, Waker};
     ///
     /// use flui_platform::{Storage, StorageName};
-    /// use flui_testing::storage::MemoryStorage;
+    /// use flui_platform::testing::MemoryStorage;
     ///
     /// const NOTES: StorageName = StorageName::from_static("notes");
     /// let storage = MemoryStorage::new();
@@ -386,7 +374,7 @@ impl MemoryStorage {
     /// use std::task::{Context, Poll, Waker};
     ///
     /// use flui_platform::{Storage, StorageName};
-    /// use flui_testing::storage::MemoryStorage;
+    /// use flui_platform::testing::MemoryStorage;
     ///
     /// const NOTES: StorageName = StorageName::from_static("notes");
     /// let storage = MemoryStorage::new();
@@ -844,7 +832,7 @@ mod tests {
     use std::pin::pin;
     use std::task::{Context, Poll, Waker};
 
-    use flui_platform::{Storage, StorageError, StorageName, WriteMode};
+    use crate::{Storage, StorageError, StorageName, WriteMode};
 
     use super::MemoryStorage;
 

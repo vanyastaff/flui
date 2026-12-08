@@ -1,6 +1,7 @@
 mod answer_settlement;
 mod carousel;
 mod child_sized_header;
+mod floating_header_state;
 mod item_extent;
 mod max_paint_rect;
 pub(crate) mod pass_through;
@@ -26,6 +27,7 @@ mod sliver_padding;
 mod sliver_persistent_header;
 mod sliver_semantics;
 mod sliver_to_box_adapter;
+mod sliver_tree;
 mod sliver_varied_extent_list;
 mod viewport;
 mod virtualized_band;
@@ -35,9 +37,10 @@ pub use carousel::{
     CarouselLayoutError, CarouselLayoutKind, MAX_ITEM_EXTENT, RenderSliverCarousel,
 };
 pub use child_sized_header::{
-    HeaderFrameRecord, HeaderLayout, HeaderPrototypes, RenderPinnedHeaderSliver,
-    RenderSliverResizingHeader,
+    FloatingHeaderSnapMode, HeaderFrameRecord, HeaderLayout, HeaderPrototypes,
+    RenderPinnedHeaderSliver, RenderSliverFloatingHeader, RenderSliverResizingHeader,
 };
+pub use floating_header_state::{FloatingHeaderSnapConfiguration, SnapAction, SnapCommand};
 pub use item_extent::{EAGER_EXTENT_LIMIT, ItemExtentDelegate, ItemExtentDimensions};
 pub use placement::{Placement, PlacementSlot};
 pub use sliver_animated_opacity::*;
@@ -63,13 +66,16 @@ pub use sliver_offstage::*;
 pub use sliver_opacity::*;
 pub use sliver_padding::*;
 pub use sliver_persistent_header::{
-    FloatingHeaderMode, FloatingHeaderSnapConfiguration, FloatingMode, FloatingPinnedMode,
-    OverScrollHeaderStretchConfiguration, RenderSliverFloatingExtentHeader,
-    RenderSliverFloatingPersistentHeader, RenderSliverFloatingPinnedPersistentHeader,
-    RenderSliverPinnedPersistentHeader, RenderSliverScrollingPersistentHeader, SnapAction,
-    SnapCommand, StretchTrigger,
+    FloatingHeaderMode, FloatingMode, FloatingPinnedMode, OverScrollHeaderStretchConfiguration,
+    RenderSliverFloatingExtentHeader, RenderSliverFloatingPersistentHeader,
+    RenderSliverFloatingPinnedPersistentHeader, RenderSliverPinnedPersistentHeader,
+    RenderSliverScrollingPersistentHeader, StretchTrigger,
 };
 pub use sliver_semantics::RenderSliverSemanticsAnnotations;
 pub use sliver_to_box_adapter::*;
+pub use sliver_tree::{
+    MAX_TREE_REVEALS, RenderTreeSliver, RosterEdit, RosterId, RosterRevision, TreeIndentation,
+    TreeIndentationError, TreeReveal, TreeRowDelegate,
+};
 pub use sliver_varied_extent_list::RenderSliverVariedExtentList;
 pub use viewport::*;

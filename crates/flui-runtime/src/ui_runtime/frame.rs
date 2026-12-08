@@ -9,6 +9,7 @@ use crate::renderer_binding::ViewHitTest;
 use flui_foundation::PresentationId;
 use flui_foundation::geometry::Size;
 use flui_foundation::panic::FirstPanic;
+use flui_foundation::panic::catch;
 use flui_rendering::constraints::BoxConstraints;
 use flui_rendering::pipeline::PipelineOwner;
 use flui_scheduler::__runtime::DriveFrame as _;
@@ -16,7 +17,7 @@ use flui_scheduler::{
     DemandKind, FramePhase, FramePhaseDurations, FrameSnapshot, FrameTimes, Instant, PresentOutcome,
 };
 use flui_view::__runtime::BindingRuntime as _;
-use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
+use std::panic::resume_unwind;
 
 /// The span every piece of work done for one presentation nests under, so the capture layer in
 /// `flui-devtools` can tell the presentations of one runtime apart.
@@ -127,7 +128,7 @@ impl UiRuntime {
                 segment_start,
                 woken,
                 pending,
-                textures,
+                republish,
                 resuming,
                 completion,
             }) = operation.take_segment()
@@ -136,7 +137,7 @@ impl UiRuntime {
             };
 
             let scoped = self.scheduler.phase() == flui_scheduler::SchedulerPhase::Frame;
-            if scoped && completion && !pending && !woken && !textures && !resuming {
+            if scoped && completion && !pending && !woken && !republish && !resuming {
                 presentation.complete_segment();
                 continue;
             }
@@ -150,8 +151,8 @@ impl UiRuntime {
             // this seam the unwind aborts every later sibling's segment in
             // this same loop and then kills the process through the
             // runner's `resume_unwind` — frame failure would be
-            // process-global, not presentation-local. `AssertUnwindSafe`
-            // follows the same reasoning as every inner boundary in this
+            // process-global, not presentation-local. Unwind safety, which `catch`
+            // asserts, follows the same reasoning as every inner boundary in this
             // workspace: the tree types are lock-free interior-mutability
             // structures whose guards release during unwind (parking_lot
             // does not poison), and the pipeline retains NEEDS_LAYOUT/dirty
@@ -160,11 +161,7 @@ impl UiRuntime {
             // NOT re-established by unwinding is named honestly in
             // ADR-0048's consistency audit; nothing here claims full
             // transactionality of mid-segment mutations.
-            #[expect(
-                clippy::disallowed_methods,
-                reason = "ADR-0287: a segment's panic is contained so premises are re-established"
-            )]
-            let attempt = catch_unwind(AssertUnwindSafe(|| {
+            let attempt = catch(|| {
                 // A subscriber that panics here fails the segment, which is contained below.
                 let _segment = presentation_span(presentation.id()).entered();
                 let now = self.frame_time.get().unwrap_or(segment_start);
@@ -175,7 +172,7 @@ impl UiRuntime {
                     &self.text,
                     fresh,
                 )
-            }));
+            });
 
             // A removal during the segment's one repeat left the focus on a
             // node that is gone; nothing else may ask for the frame that
@@ -205,14 +202,10 @@ impl UiRuntime {
             // that may never come). A subscriber that panics replaces neither
             // the frame's outcome nor its error; what it left unreported goes
             // back to the pipeline for the next frame.
-            #[expect(
-                clippy::disallowed_methods,
-                reason = "ADR-0287: a diagnostics subscriber's panic must not replace the frame outcome"
-            )]
-            if let Err(payload) = catch_unwind(AssertUnwindSafe(|| {
+            if let Err(payload) = catch(|| {
                 presentation.pipeline().report_semantics_diagnostics();
-            })) {
-                flui_foundation::panic::discard_payload(payload);
+            }) {
+                drop(payload);
                 // What it left unreported went back to the pipeline, which
                 // no pending-work check counts: schedule the frame that
                 // retries it.
@@ -282,11 +275,13 @@ impl UiRuntime {
                 Err(payload) => {
                     super::text_preparation::finish(presentation);
                     let failed_phase = presentation.segment_phase();
-                    let (message, internal_invariant) =
-                        self.frame_failure_detail.get().panic_text(&*payload);
+                    let (message, internal_invariant) = self
+                        .frame_failure_detail
+                        .get()
+                        .panic_text(payload.payload());
                     // The payload may contain several panicking destructors.
-                    // Retain it before any recovery operation or diagnostics.
-                    flui_foundation::panic::discard_payload(payload);
+                    // It is destroyed contained before any recovery or diagnostics.
+                    drop(payload);
                     // The report counts the failure into the streak the retry
                     // is paced by, and the retry is armed before the platform
                     // wake or the failure handler, code the runtime does not
@@ -744,10 +739,13 @@ impl UiRuntime {
             phases.lap(FramePhase::Paint);
             // A frame with no patch (the pipeline painted nothing and the build banner holds
             // still) publishes nothing, unless the screen is owed the held
-            // version: the surface withheld it, or a texture update it owes a publication for
+            // version: the surface withheld it, a texture update it owes a publication for
             // waits for the raster host, which takes it with the publication and damages the
-            // texture's users alone (ADR-0304 §7, §8).
-            if held_retry != crate::presentation_scene::HeldRetry::Republish && !textures_republish
+            // texture's users alone (ADR-0304 §7, §8), or the window lost what it showed, and
+            // the submit draws the whole window (`PresentationState::carry_lost_content`).
+            if held_retry != crate::presentation_scene::HeldRetry::Republish
+                && !textures_republish
+                && !presentation.owes_lost_content()
             {
                 return Ok(FramePaintOutcome::Idle);
             }
@@ -1093,24 +1091,24 @@ impl UiRuntime {
             // The verdict is kept apart from the span's teardown: a subscriber that panics when
             // the `submit` span exits must not lose a verdict the sink already returned.
             let mut submitted = None;
-            #[expect(
-                clippy::disallowed_methods,
-                reason = "ADR-0287: a subscriber's panic at span exit must not lose the sink's verdict"
-            )]
-            let span_outcome = catch_unwind(AssertUnwindSafe(|| {
+            let span_outcome = catch(|| {
                 let _presentation = presentation_span(producer.id()).entered();
                 let _submit = tracing::debug_span!(target: "flui.frame", "submit").entered();
                 // The stamp the sink settles this frame by, taken only once the sink is
                 // reached: a frame a subscriber stopped first takes no epoch.
                 let epoch = self.next_frame_epoch();
+                let mut publication = publication;
+                // A window that lost what it showed is drawn whole until a frame from the first
+                // one submitted since is shown.
+                producer.carry_lost_content(&mut publication, epoch);
                 submitted = Some((epoch, sink.submit(epoch, publication)));
-            }));
+            });
             let (epoch, render_verdict) = match (submitted, span_outcome) {
                 (Some(submitted), Ok(())) => submitted,
                 // The sink answered and only the subscriber failed: settle what the verdict owes,
                 // then resume that failure with the first panic of the frame.
                 (Some(submitted), Err(payload)) => {
-                    hover_panic.record(payload);
+                    hover_panic.absorb(FirstPanic::from(payload));
                     submitted
                 }
                 // The sink panicked, or the span failed before it was called. Either way the scene
@@ -1127,7 +1125,7 @@ impl UiRuntime {
                         flui_foundation::panic::discard_payload(later);
                     }
                     // A failure telling the OS about a drag came before the sink's.
-                    withdrawal.record(payload);
+                    withdrawal.absorb(FirstPanic::from(payload));
                     resume_unwind(
                         withdrawal
                             .into_payload()
@@ -1173,8 +1171,18 @@ impl UiRuntime {
                 for superseded in superseded {
                     hover_panic.contain(|| Self::abandon_pending_frame(producer, superseded));
                 }
+                let mut raster_counters = None;
+                hover_panic.contain(|| {
+                    raster_counters = sink.take_raster_counters();
+                });
                 let held = std::mem::replace(&mut hover_panic, FirstPanic::new());
-                let tail = self.settle_pending_frame(producer, pending, render_verdict, held);
+                let tail = self.settle_pending_frame(
+                    producer,
+                    pending,
+                    render_verdict,
+                    raster_counters,
+                    held,
+                );
                 presented = tail.presented;
                 retry_needed |= tail.retry_needed;
                 retry_draw = tail.retry_draw;
@@ -1355,18 +1363,15 @@ impl UiRuntime {
         // failure follows the hit tests' own.
         let mut refresh = FirstPanic::new();
         refresh.contain(|| {
-            presentation
-                .gestures()
-                .mouse_tracker()
-                .update_all_devices(|position, kind| {
+            presentation.gestures().mouse_tracker().update_all_devices(
+                |surface, position, kind| {
                     let mut result = flui_interaction::pointer::HitTestResult::new();
                     // A committed frame has published its layout, so the
                     // tree answers; a render object's panic is a miss and
-                    // reported after the refresh.
+                    // reported after the refresh. Each device is probed in
+                    // the tree of the surface it hovers.
                     if let ViewHitTest::Answered { panic } =
-                        presentation
-                            .renderer()
-                            .hit_test(&mut result, position, kind)
+                        presentation.hit_test_surface(surface, &mut result, position, kind)
                     {
                         let mut held = hit_panic.take();
                         if let Some(payload) = panic {
@@ -1375,7 +1380,8 @@ impl UiRuntime {
                         hit_panic.set(held);
                     }
                     result
-                });
+                },
+            );
         });
         let mut first = hit_panic.into_inner();
         first.absorb(refresh);
@@ -1468,11 +1474,11 @@ impl UiRuntime {
     /// time names it by when it arrives later (ADR-0388).
     pub(super) fn record_submit_telemetry(
         &self,
-        frame_epoch: flui_foundation::FrameEpoch,
         telemetry: super::settlement::SubmittedTelemetry,
         presentation: &PresentationState,
         submit_at: Instant,
         present_outcome: PresentOutcome,
+        raster: Option<flui_foundation::RasterCounters>,
         epochs: EpochDisposition,
     ) {
         if let Some((segment_start, segment_end, phases)) = telemetry.segment {
@@ -1491,16 +1497,18 @@ impl UiRuntime {
                 EpochDisposition::Drain => presentation.clock().record_frame(
                     telemetry.cut,
                     address,
-                    frame_epoch,
+                    telemetry.epoch,
                     times,
                     present_outcome,
+                    raster,
                 ),
                 EpochDisposition::Retain => presentation.clock().record_frame_retaining_epochs(
                     telemetry.cut,
                     address,
-                    frame_epoch,
+                    telemetry.epoch,
                     times,
                     present_outcome,
+                    raster,
                 ),
             };
             // A GPU time that arrived before this frame was recorded rides on its snapshot. Each
@@ -1533,6 +1541,22 @@ impl UiRuntime {
             .max()
             .unwrap_or(0);
 
+        let segment_us = Self::duration_micros_saturated(snapshot.segment_span());
+        let build_us = Self::duration_micros_saturated(snapshot.phase_duration(FramePhase::Build));
+        let layout_us =
+            Self::duration_micros_saturated(snapshot.phase_duration(FramePhase::Layout));
+        let paint_us = Self::duration_micros_saturated(snapshot.phase_duration(FramePhase::Paint));
+        let composite_us =
+            Self::duration_micros_saturated(snapshot.phase_duration(FramePhase::Composite));
+        let produce_to_present_us = Self::duration_micros_saturated(
+            snapshot
+                .submit_at
+                .saturating_duration_since(snapshot.clock_timestamp),
+        );
+
+        // A frame whose sink reported no raster counters carries none of their fields: tracing
+        // records an `Option` field only when it is `Some`.
+        let raster = snapshot.raster.as_ref();
         tracing::trace!(
             target: "flui.frame",
             event = "frame_telemetry",
@@ -1540,21 +1564,37 @@ impl UiRuntime {
             presentation = snapshot.address.presentation_id.as_u64(),
             frame_id = snapshot.frame_id.get(),
             present_outcome = outcome,
-            segment_us = Self::duration_micros_saturated(snapshot.segment_span()),
-            build_us = Self::duration_micros_saturated(snapshot.phase_duration(FramePhase::Build)),
-            layout_us =
-                Self::duration_micros_saturated(snapshot.phase_duration(FramePhase::Layout)),
-            paint_us = Self::duration_micros_saturated(snapshot.phase_duration(FramePhase::Paint)),
-            composite_us =
-                Self::duration_micros_saturated(snapshot.phase_duration(FramePhase::Composite)),
-            produce_to_present_us = Self::duration_micros_saturated(
-                snapshot.submit_at.saturating_duration_since(snapshot.clock_timestamp)
-            ),
+            segment_us,
+            build_us,
+            layout_us,
+            paint_us,
+            composite_us,
+            produce_to_present_us,
             input_count = snapshot.input_epochs.len(),
             input_latency_max_us,
             input_epochs_overflowed = snapshot.input_epochs.overflowed(),
             produces_deferred = presentation.clock().produces_deferred(),
             frames_dropped = presentation.frames_dropped(),
+            nodes_entered = raster.map(|raster| raster.nodes_entered),
+            cull_tests = raster.map(|raster| raster.cull_tests),
+            chunks_recorded = raster.map(|raster| raster.chunks_recorded),
+            region_passes = raster.map(|raster| raster.region_passes),
+            recording_cache_hits = raster.map(|raster| raster.recording_cache_hits),
+            recording_cache_evictions = raster.map(|raster| raster.recording_cache_evictions),
+            recording_cache_bytes = raster.map(|raster| raster.recording_cache_bytes),
+            pipeline_builds = raster.map(|raster| u64::from(raster.pipeline_builds)),
+            glyph_atlas_occupancy_permille =
+                raster.map(|raster| u64::from(raster.glyph_atlas_occupancy_permille)),
+            texture_atlas_occupancy_permille =
+                raster.map(|raster| u64::from(raster.texture_atlas_occupancy_permille)),
+            inbox_wait_us = raster.map(|raster| raster.inbox_wait_us),
+            raster_cpu_us = raster.map(|raster| raster.raster_cpu_us),
+            render_passes = raster.map(|raster| raster.gpu.render_passes),
+            pipeline_binds = raster.map(|raster| raster.gpu.pipeline_binds),
+            bind_group_binds = raster.map(|raster| raster.gpu.bind_group_binds),
+            draws = raster.map(|raster| raster.gpu.draws),
+            texture_copies = raster.map(|raster| raster.gpu.texture_copies),
+            clip_masks = raster.map(|raster| raster.gpu.clip_masks),
             "frame telemetry"
         );
     }

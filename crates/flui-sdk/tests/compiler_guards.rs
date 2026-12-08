@@ -10,6 +10,7 @@ mod trybuild_ui {
         cases.compile_fail("tests/ui/empty_motion.rs");
         cases.compile_fail("tests/ui/non_motion_field.rs");
         cases.compile_fail("tests/ui/generic_motion_width.rs");
+        cases.compile_fail("tests/ui/motion_field_unit.rs");
         // rustc names the first eight `Intent` implementors in name order, so
         // adding, renaming or removing one that sorts among them changes this
         // snapshot.

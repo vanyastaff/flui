@@ -20,18 +20,19 @@
 //!
 //! A file holds the lines of two runs, which build the scenarios two ways
 //! (ADR-0396 §3). A run without `FLUI_PERF_INSTRUCTIONS` owns the work and
-//! heap counters, at the opt-level [`BLESS_COMMAND`] builds with, and CI's
-//! `test` job checks them on every pull request. A run with
+//! heap counters, at the opt-level [`BLESS_COMMAND`] builds with, and
+//! `perf.yml`'s `perf-counts` job checks them. A run with
 //! `FLUI_PERF_INSTRUCTIONS=callgrind` owns the `instructions` line of each
-//! window, built in release, and CI's `perf-gates` job checks it on `main`
-//! and blesses it. Each run compares only its own lines and writes the other
-//! run's back as the file has them, so neither undoes the other and no line
+//! window, built in release, and `perf.yml`'s `perf-gates` job checks it and
+//! blesses it. Both jobs run on request only. Each run compares only its own
+//! lines and writes the other run's back as the file has them, so neither
+//! undoes the other and no line
 //! is compared across the two builds.
 //!
 //! When `FLUI_PERF_OUT` names a directory, a `check` or `bless` run first
 //! writes each scenario's file there as `<scenario>.toml`, as a bless of this
-//! run would write it. CI's `test` job compares that directory with the
-//! baselines afterwards, so a scenario that held nothing (it stopped running,
+//! run would write it. `perf.yml`'s `perf-counts` job compares that directory
+//! with the baselines afterwards, so a scenario that held nothing (it stopped running,
 //! or no longer reaches the hold) fails there, and a cost that fell, which
 //! passes, shows in the job's log.
 //!
@@ -135,9 +136,9 @@ impl Kind {
 }
 
 /// The command that rewrites the work and heap counters of every baseline
-/// file of the workspace: each perf target, with the features of CI's `test`
-/// job, which checks them. The `instructions` lines are blessed by CI's
-/// `perf-gates` job alone, since callgrind's counts follow the host's
+/// file of the workspace: each perf target, with the features of `perf.yml`'s
+/// `perf-counts` job, which checks them. The `instructions` lines are blessed
+/// by its `perf-gates` job alone, since callgrind's counts follow the host's
 /// valgrind and processor.
 pub const BLESS_COMMAND: &str = "FLUI_PERF_BASELINE=bless CARGO_PROFILE_DEV_OPT_LEVEL=0 cargo nextest run --locked --no-fail-fast --workspace --exclude flui-native --features flui/material,flui/cupertino,flui/native,flui/serde --test perf";
 
@@ -198,28 +199,31 @@ impl Baselines {
     }
 
     /// Holds one change measured on a small tree and on a large one, each as
-    /// [`hold_measured`](Self::hold_measured) holds a window with no work
-    /// counters, then asserts that the large tree's window costs what the
-    /// small one's does: the same heap counts, and, when instructions are
-    /// counted, at most 5% more of them. A frame whose cost grows with nodes
-    /// it does not touch fails here though no count of its work moves.
+    /// [`hold_measured`](Self::hold_measured) holds a scenario, its work
+    /// counters and its window's cost, then asserts that the large tree's
+    /// window did and cost what the small one's did: the same work counters,
+    /// by name and value, the same heap counts, and, when instructions are
+    /// counted, at most 5% more of them. A frame whose work or cost grows
+    /// with nodes it does not touch fails here, though each file alone holds.
     ///
     /// Both windows are held before either is compared with the other, so a
     /// check reports both files first.
     ///
     /// # Panics
     ///
-    /// As [`hold_measured`](Self::hold_measured), and when the large tree's
-    /// window costs more than the small one's.
-    pub fn hold_scaling(&self, small: (&str, &Cost), large: (&str, &Cost)) -> [Held; 2] {
+    /// As [`hold_measured`](Self::hold_measured), and when the two trees'
+    /// work counters differ or the large tree's window costs more than the
+    /// small one's.
+    pub fn hold_scaling(
+        &self,
+        small: (&str, &[(&str, u64)], &Cost),
+        large: (&str, &[(&str, u64)], &Cost),
+    ) -> [Held; 2] {
         let held = [
-            self.hold_measured(small.0, &[], small.1),
-            self.hold_measured(large.0, &[], large.1),
+            self.hold_measured(small.0, small.1, small.2),
+            self.hold_measured(large.0, large.1, large.2),
         ];
-        assert_flat(
-            Scaled::new(small.0, small.1, &held[0]),
-            Scaled::new(large.0, large.1, &held[1]),
-        );
+        assert_flat(&Scaled::new(small, &held[0]), &Scaled::new(large, &held[1]));
         held
     }
 
@@ -370,28 +374,62 @@ impl Baselines {
     }
 }
 
-/// One tree's side of a [`Baselines::hold_scaling`]: what its window cost.
-#[derive(Debug, Clone, Copy)]
+/// One tree's side of a [`Baselines::hold_scaling`]: what its window did and
+/// cost.
+#[derive(Debug, Clone)]
 struct Scaled<'a> {
     scenario: &'a str,
+    work: Counts,
     heap: HeapCounts,
     instructions: Option<u64>,
 }
 
 impl<'a> Scaled<'a> {
-    fn new(scenario: &'a str, cost: &Cost, held: &Held) -> Self {
+    fn new((scenario, work, cost): (&'a str, &[(&str, u64)], &Cost), held: &Held) -> Self {
         Self {
             scenario,
+            work: work
+                .iter()
+                .map(|(name, value)| ((*name).to_owned(), *value))
+                .collect(),
             heap: cost.heap(),
             instructions: held.instructions,
         }
     }
 }
 
-/// Asserts that the large tree's window costs what the small one's does: the
-/// same heap counts, and, when both counted instructions, at most
-/// [`SCALING_ALLOWANCE_PERCENT`] more of them.
-fn assert_flat(small: Scaled<'_>, large: Scaled<'_>) {
+/// Asserts that the large tree's window did and costs what the small one's
+/// does: the same work counters, the same heap counts, and, when both counted
+/// instructions, at most [`SCALING_ALLOWANCE_PERCENT`] more of them.
+fn assert_flat(small: &Scaled<'_>, large: &Scaled<'_>) {
+    // Every work counter is compared for equality, a name that reads as a
+    // cost included: on a flat change neither tree may do more or less.
+    let differing: Vec<String> = small
+        .work
+        .keys()
+        .chain(large.work.keys())
+        .collect::<std::collections::BTreeSet<&String>>()
+        .into_iter()
+        .filter(|counter| small.work.get(*counter) != large.work.get(*counter))
+        .map(|counter| {
+            let side = |work: &Counts| {
+                work.get(counter)
+                    .map_or_else(|| "absent".to_owned(), u64::to_string)
+            };
+            format!(
+                "  {counter}: {} -> {}",
+                side(&small.work),
+                side(&large.work)
+            )
+        })
+        .collect();
+    assert!(
+        differing.is_empty(),
+        "{} did other work than {}:\n{}",
+        large.scenario,
+        small.scenario,
+        differing.join("\n")
+    );
     assert_eq!(
         small.heap, large.heap,
         "{} asked {:?} of the heap and {} {:?}",
@@ -883,13 +921,13 @@ mod tests {
     /// instructions counted it compares the heap alone.
     #[test]
     fn a_scaling_hold_fails_a_large_tree_that_costs_more() {
-        let heap = |allocations| HeapCounts {
-            allocations,
-            ..HeapCounts::default()
-        };
         let side = |scenario, allocations, instructions| Scaled {
             scenario,
-            heap: heap(allocations),
+            work: counts(&[("nodes_laid_out", 40)]),
+            heap: HeapCounts {
+                allocations,
+                ..HeapCounts::default()
+            },
             instructions,
         };
         for (case, large, fails) in [
@@ -900,7 +938,59 @@ mod tests {
             ("no instructions counted", side("large", 4, None), false),
         ] {
             let small = side("small", 4, Some(1_000));
-            let panicked = panics(move || assert_flat(small, large));
+            let panicked = panics(move || assert_flat(&small, &large));
+            assert_eq!(panicked, fails, "{case}");
+        }
+    }
+
+    /// A scaling hold fails two trees whose work counters differ, more or
+    /// less on the large one or a counter on one side only, though their heap
+    /// counts and instructions are equal; a counter named like a cost is held
+    /// to equality as well.
+    #[test]
+    fn a_scaling_hold_fails_two_trees_that_did_other_work() {
+        let side = |scenario, work: &[(&str, u64)]| Scaled {
+            scenario,
+            work: counts(work),
+            heap: HeapCounts::default(),
+            instructions: Some(1_000),
+        };
+        let small_work = [("hit_test_nodes_visited", 676), ("cached_bytes", 10)];
+        for (case, large_work, fails) in [
+            ("the same", small_work.to_vec(), false),
+            (
+                "more on the large tree",
+                vec![("hit_test_nodes_visited", 6_076), ("cached_bytes", 10)],
+                true,
+            ),
+            (
+                "less on the large tree",
+                vec![("hit_test_nodes_visited", 675), ("cached_bytes", 10)],
+                true,
+            ),
+            (
+                "a cost-named counter that fell",
+                vec![("hit_test_nodes_visited", 676), ("cached_bytes", 9)],
+                true,
+            ),
+            (
+                "a counter on the small tree only",
+                vec![("hit_test_nodes_visited", 676)],
+                true,
+            ),
+            (
+                "a counter on the large tree only",
+                vec![
+                    ("hit_test_nodes_visited", 676),
+                    ("cached_bytes", 10),
+                    ("elements_mounted", 0),
+                ],
+                true,
+            ),
+        ] {
+            let small = side("small", &small_work);
+            let large = side("large", &large_work);
+            let panicked = panics(move || assert_flat(&small, &large));
             assert_eq!(panicked, fails, "{case}");
         }
     }

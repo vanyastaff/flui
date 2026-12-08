@@ -43,12 +43,12 @@ if you cannot name it, it is not an invariant and the path needs a `Result`.
 Exactly one function reads the `BUG:` prefix back out of a caught panic:
 `flui_foundation::panic::is_internal_invariant`. One function reads a
 caught payload's text: `flui_foundation::panic::payload_text` (the platform
-layer's `panic_payload_message` is a fallback-applying wrapper over it). A
+layer's `panic_payload_message` and `CaughtPanic::text` wrap it). A
 new `catch_unwind` boundary that needs either calls these — never a local
 `downcast_ref` on the payload, a `Debug` print of the boxed payload (which
 renders `Any { .. }` for every panic), or a local `starts_with("BUG:")`
 check. A new boundary is rare: `std::panic::catch_unwind` is a disallowed
-method (ADR-0303 §6), user code runs through `commit` and `FirstPanic`
+method (ADR-0303 §6), user code runs through `commit`, `FirstPanic` and `catch`
 (ADR-0287), and a site that still catches by hand carries
 `#[expect(clippy::disallowed_methods, reason = "ADR-0287: …")]`.
 

@@ -26,7 +26,7 @@
   [ADR-0050](ADR-0050-global-key-identity-and-frame-reservations.md),
   [ADR-0078](ADR-0078-rules-live-in-types-and-lints.md),
   [ADR-0091](ADR-0091-one-owner-thread-isolated-realms-raster-thread.md),
-  [ADR-0092](ADR-0092-per-realm-text-over-parley.md),
+  [ADR-0416](ADR-0416-text-shapes-per-ui-runtime-over-parley-and-crosses-the-display-list-as-neutral-runs.md),
   [ADR-0311](ADR-0311-development-reload-is-a-hook-the-application-installs.md) (the exit of the
   dlopen path's entries),
   [ADR-0094](ADR-0094-hot-reload-through-subsecond.md) (the rejected Subsecond record)
@@ -132,8 +132,8 @@ findings like any other: `TIME_DILATION` is configuration, not an identifier.
   loop's module under `crates/flui-native/src/owner/` (ADR-0151 §10; a group's own module,
   `owner/apple.rs`, is no platform's). The entry is declared
   with class `trampoline`, and the gate fails if a crate other than `flui-app` and
-  `flui-native`, or a second cell in the host or in one platform, claims it. The secondary-window queues
-  beside `APP_RUNTIME` are not trampolines; they fold into it or into a UI runtime.
+  `flui-native`, or a second cell in the host or in one platform, claims it. The secondary-window queue
+  is a field of `APP_RUNTIME`, not a cell of its own (`SecondaryWindowQueue`).
 - **Everything else** is an allowlist entry with a reason and either an `exit`, the ADR whose
   change removes it (`FONT_SYSTEM` → ADR-0092;
   `REGISTRY_STACK`'s `ManuallyDrop` form → ADR-0311, while the package loads code;

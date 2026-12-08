@@ -345,7 +345,7 @@ impl GpuReplay {
     ) -> Result<wgpu::BindGroup> {
         self.prepare_clip_binding_with_mapping(
             segment.attachment_to_root,
-            Some(&segment.budget),
+            true,
             clip,
             scissor_covers_clip,
             footprint,
@@ -364,7 +364,7 @@ impl GpuReplay {
     pub(crate) fn prepare_clip_binding_with_mapping(
         &mut self,
         attachment_to_root: [f64; 6],
-        budget: Option<&crate::record::budget::RecordingBudget>,
+        admit_work: bool,
         clip: &ClipChain,
         scissor_covers_clip: bool,
         footprint: Option<MaskFootprint>,
@@ -484,8 +484,8 @@ impl GpuReplay {
             .or_default()
             .try_reserve(1)
             .map_err(reserve_failed)?;
-        if let Some(budget) = budget {
-            budget.admit_clip_work(work)?;
+        if admit_work {
+            resources.admit_clip_work(work)?;
         }
         crate::replay::clip_mask::validate_device_limits(device)?;
         let mask = if let Some(pipeline) = pipelines.clip_mask() {

@@ -5,5 +5,25 @@
 [label_change_kept]
 allocated_bytes = 9660
 allocations = 68
-instructions = 378152
+builds_run = 12
+damage_full = 0
+damage_rects = 1
+elements_mounted = 0
+elements_rebuilt = 12
+elements_unmounted = 0
+frames_produced = 4
+hit_test_nodes_visited = 0
+instructions = 395598
+layers_produced = 8
+layers_reused = 0
+layout_passes = 4
+layout_roots = 4
+nodes_laid_out = 12
+nodes_painted = 68
+paragraphs_shaped = 0
 reallocations = 0
+render_objects_created = 0
+scene_depth_updates = 0
+scene_nodes_visited = 4
+scene_ops = 4
+semantics_nodes_updated = 0

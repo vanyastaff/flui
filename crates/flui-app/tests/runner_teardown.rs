@@ -267,10 +267,6 @@ fn runner_teardown() {
                 a_session_end_with_nothing_to_save_proceeds,
             ),
             (
-                "a_hung_service_and_compute_job_end_within_the_exit_budget",
-                a_hung_service_and_compute_job_end_within_the_exit_budget,
-            ),
-            (
                 "a_service_watches_the_application_pause_and_resume",
                 a_service_watches_the_application_pause_and_resume,
             ),
@@ -315,16 +311,8 @@ fn runner_teardown() {
                 a_notify_only_session_end_leaves_the_application_running,
             ),
             (
-                "session_end_skips_detached_once_the_notice_spent_the_margin",
-                session_end_skips_detached_once_the_notice_spent_the_margin,
-            ),
-            (
                 "a_repeated_session_end_query_does_not_release_the_session",
                 a_repeated_session_end_query_does_not_release_the_session,
-            ),
-            (
-                "a_slow_observer_stops_the_session_end_delivery",
-                a_slow_observer_stops_the_session_end_delivery,
             ),
             (
                 "a_refused_session_end_is_released_by_an_explicit_close",
@@ -333,10 +321,6 @@ fn runner_teardown() {
             (
                 "a_window_closed_during_the_query_does_not_hold_the_session",
                 a_window_closed_during_the_query_does_not_hold_the_session,
-            ),
-            (
-                "session_end_tears_down_only_with_time_left",
-                session_end_tears_down_only_with_time_left,
             ),
             (
                 "a_notice_subscriber_panic_never_leaves_the_handler",
@@ -363,14 +347,6 @@ fn runner_teardown() {
                 a_session_end_handler_panic_refuses,
             ),
             (
-                "session_end_flushes_the_registry_within_the_framework_budget",
-                session_end_flushes_the_registry_within_the_framework_budget,
-            ),
-            (
-                "a_phone_holds_its_background_for_the_writes_in_flight",
-                a_phone_holds_its_background_for_the_writes_in_flight,
-            ),
-            (
                 "session_end_with_a_checked_out_runtime_writes_registry_bytes_and_calls_no_user_code",
                 session_end_with_a_checked_out_runtime_writes_registry_bytes_and_calls_no_user_code,
             ),
@@ -381,10 +357,6 @@ fn runner_teardown() {
             (
                 "session_end_never_blocks_for_work_in_progress",
                 session_end_never_blocks_for_work_in_progress,
-            ),
-            (
-                "a_write_past_the_deadline_leaves_a_whole_file_and_exits_ok",
-                a_write_past_the_deadline_leaves_a_whole_file_and_exits_ok,
             ),
             (
                 "a_blocked_store_keeps_frames_and_input_live",
@@ -2434,15 +2406,16 @@ fn turn_until_released(note: &NoteRun, releases: usize, within: Duration) -> boo
     false
 }
 
-/// On a phone, a write the session end's inline flush could not finish holds
-/// the process in the background (`Block`) and the application stays up; the
-/// platform is released once the write is stored, or once the platform's
-/// window passes with the value reported unstored. A flush that finished
-/// inline holds nothing.
+/// On a phone, a value the session end's inline flush could not store (a
+/// write still in flight, or one that failed) holds the process in the
+/// background (`Block`) and the application stays up; the background writes
+/// a failed value again, and the platform is released once every value is
+/// stored, or once the platform's window passes with the value reported
+/// unstored. A flush that finished inline holds nothing.
 ///
 /// Red-check: answer `Proceed` whatever is in flight — the held rows see no
 /// `Block`, and the platform is never released.
-pub(crate) fn a_phone_holds_its_background_for_the_writes_in_flight() {
+pub(crate) fn a_phone_holds_its_background_until_what_is_unstored_is_stored() {
     // Stored inline: nothing to hold.
     let note = NoteRun::start_on(phone(Duration::from_secs(4)));
     note.notes()
@@ -2487,6 +2460,45 @@ pub(crate) fn a_phone_holds_its_background_for_the_writes_in_flight() {
     );
     assert!(note.stores("stored in the background"));
     assert!(note.run.is_running(), "the application stays up");
+    note.run.join().expect("the run returns Ok");
+    drop(driver);
+
+    // A write that failed, and failed again in the inline flush, is written
+    // again in the background once its storage takes it: held, then
+    // released stored.
+    let note = NoteRun::start_on(phone(Duration::from_secs(4)));
+    let driver = note.drive_io_after(Duration::ZERO);
+    note.notes()
+        .set(Note("stored first".to_owned()))
+        .expect("the loaded document takes the value");
+    note.run.run_owner_turn();
+    let until = Instant::now() + Duration::from_secs(3);
+    while !note.stores("stored first") {
+        assert!(Instant::now() < until, "the first value is stored");
+        note.run.run_owner_turn();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    // A directory where the store's lock file stands refuses every write
+    // the store compares first, and leaves the stored value as it was.
+    let file = notes_path(note.root.path()).expect("the stored value's file");
+    let lock = file.with_file_name(".flui-storage.lock");
+    std::fs::remove_file(&lock).expect("the store's lock file goes");
+    std::fs::create_dir_all(lock.join("in the way")).expect("a directory takes its place");
+    note.notes()
+        .set(Note("stored in the background after failing".to_owned()))
+        .expect("the loaded document takes the value");
+    note.run.run_owner_turn();
+    assert_eq!(
+        note.run.end_session(SessionEndPhase::Ending),
+        SessionEndAnswer::Block,
+        "the failed write holds the background"
+    );
+    std::fs::remove_dir_all(&lock).expect("the directory goes");
+    assert!(
+        turn_until_released(&note, 1, Duration::from_secs(3)),
+        "the write stored in the background released the platform"
+    );
+    assert!(note.stores("stored in the background after failing"));
     note.run.join().expect("the run returns Ok");
     drop(driver);
 
@@ -2571,6 +2583,20 @@ fn walk_for_notes(root: &std::path::Path) -> Option<Vec<u8>> {
             walk_for_notes(&path)
         } else if path.file_name()? == "notes" {
             std::fs::read(path).ok()
+        } else {
+            None
+        }
+    })
+}
+
+/// Where the stored file of [`Note`] is, under `root`.
+fn notes_path(root: &std::path::Path) -> Option<std::path::PathBuf> {
+    std::fs::read_dir(root).ok()?.find_map(|entry| {
+        let path = entry.ok()?.path();
+        if path.is_dir() {
+            notes_path(&path)
+        } else if path.file_name()? == "notes" {
+            Some(path)
         } else {
             None
         }
@@ -2754,4 +2780,83 @@ pub(crate) fn a_blocked_store_keeps_frames_and_input_live() {
     note.run.run_owner_turn();
     let report = note.run.join().expect("the run returns Ok");
     assert_eq!(report.code(), 0);
+}
+
+// Each of these waits a real exit or session-end budget (2 to 12 s), so it stands alone to run beside the table.
+
+#[test]
+fn a_hung_service_and_compute_job_end_within_the_exit_budget_alone() {
+    crate::run_table(
+        "a_hung_service_and_compute_job_end_within_the_exit_budget",
+        &[(
+            "a_hung_service_and_compute_job_end_within_the_exit_budget",
+            a_hung_service_and_compute_job_end_within_the_exit_budget,
+        )],
+    );
+}
+
+#[test]
+fn session_end_skips_detached_once_the_notice_spent_the_margin_alone() {
+    crate::run_table(
+        "session_end_skips_detached_once_the_notice_spent_the_margin",
+        &[(
+            "session_end_skips_detached_once_the_notice_spent_the_margin",
+            session_end_skips_detached_once_the_notice_spent_the_margin,
+        )],
+    );
+}
+
+#[test]
+fn a_slow_observer_stops_the_session_end_delivery_alone() {
+    crate::run_table(
+        "a_slow_observer_stops_the_session_end_delivery",
+        &[(
+            "a_slow_observer_stops_the_session_end_delivery",
+            a_slow_observer_stops_the_session_end_delivery,
+        )],
+    );
+}
+
+#[test]
+fn session_end_tears_down_only_with_time_left_alone() {
+    crate::run_table(
+        "session_end_tears_down_only_with_time_left",
+        &[(
+            "session_end_tears_down_only_with_time_left",
+            session_end_tears_down_only_with_time_left,
+        )],
+    );
+}
+
+#[test]
+fn session_end_flushes_the_registry_within_the_framework_budget_alone() {
+    crate::run_table(
+        "session_end_flushes_the_registry_within_the_framework_budget",
+        &[(
+            "session_end_flushes_the_registry_within_the_framework_budget",
+            session_end_flushes_the_registry_within_the_framework_budget,
+        )],
+    );
+}
+
+#[test]
+fn a_phone_holds_its_background_until_what_is_unstored_is_stored_alone() {
+    crate::run_table(
+        "a_phone_holds_its_background_until_what_is_unstored_is_stored",
+        &[(
+            "a_phone_holds_its_background_until_what_is_unstored_is_stored",
+            a_phone_holds_its_background_until_what_is_unstored_is_stored,
+        )],
+    );
+}
+
+#[test]
+fn a_write_past_the_deadline_leaves_a_whole_file_and_exits_ok_alone() {
+    crate::run_table(
+        "a_write_past_the_deadline_leaves_a_whole_file_and_exits_ok",
+        &[(
+            "a_write_past_the_deadline_leaves_a_whole_file_and_exits_ok",
+            a_write_past_the_deadline_leaves_a_whole_file_and_exits_ok,
+        )],
+    );
 }

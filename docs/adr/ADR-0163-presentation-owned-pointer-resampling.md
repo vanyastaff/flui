@@ -46,8 +46,8 @@ introduce process-wide configuration or fabricate display-refresh metadata.
 The binding supplies arrival from the UI runtime's `ClockSource`. The resampler
 maps owned `EventTime` onto that Instant timeline using the earliest consistent
 clock base observed, preserving measured spacing when packets arrive together.
-Clock-base installation and enqueue share one guarded operation; diagnostics
-and delivery run after the guard is released. Unrepresentable mappings use the
+Clock-base installation and enqueue share one borrow of the owner-thread queue;
+diagnostics and delivery run after it is released. Unrepresentable mappings use the
 existing arrival fallback, and zero remains a valid hardware timestamp.
 
 `UiRuntime::pump` publishes the one frame Instant read from its
@@ -136,10 +136,9 @@ failure authority, sibling progress, next-frame redraw demand, tail recovery
 and quiescence after the queue drains.
 
 These behavioral tables establish owner-clock sampling and delivery behavior.
-They do not establish a deterministic concurrent race proof for clock-base
-installation against resampler stop. The one-guard implementation is the
-ownership rule; a separate concurrency witness would be needed to claim that
-specific race was reproduced. Native hardware timing and display cadence are
+No race of clock-base installation against resampler stop exists: the queue
+is owner-thread state (ADR-0323 §5), and no user code runs between the two.
+Native hardware timing and display cadence are
 not implied by the headless tests.
 
 The public `flui-testing::containment_and_isolation_matrix` also mounts

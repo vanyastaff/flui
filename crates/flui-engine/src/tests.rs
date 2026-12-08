@@ -12,6 +12,7 @@ mod damage_readback;
 mod gradient_blend_readback;
 mod layer_blend;
 mod layer_effect;
+mod painter_reports;
 mod paragraph_readback;
 mod version_readback;
 

@@ -22,6 +22,7 @@ mod animated_scale;
 mod animated_size;
 mod animated_slide;
 pub(crate) mod implicitly_animated;
+mod logical_length;
 mod property_motion;
 mod ticker_mode;
 

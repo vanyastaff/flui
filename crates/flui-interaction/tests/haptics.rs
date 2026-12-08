@@ -50,7 +50,7 @@ struct Fixture {
 
 fn fixture_with(configure: impl FnOnce(HapticsHostBuilder) -> HapticsHostBuilder) -> Fixture {
     let clock = ManualClock::new();
-    let binding = GestureBinding::with_clock(Arc::new(clock.clone()));
+    let binding = GestureBinding::with_clock(Rc::new(clock.clone()));
     let fake = Arc::new(FakeHaptics::new());
     let actuator: Arc<dyn PlatformHaptics> = fake.clone();
     let frames = Rc::new(Cell::new(0));
@@ -670,6 +670,48 @@ fn a_replaced_observer_whose_drop_panics_does_not_stop_delivery() {
     assert!(!f.host.has_pending_delivery());
 }
 
+/// The report a retired observer's panicking destructor leaves: one error,
+/// naming the panic.
+fn assert_retirement_reported(log: &flui_testing::log_capture::CapturedLog) {
+    let errors: Vec<_> = log.at_level(tracing::Level::ERROR).collect();
+    assert_eq!(errors.len(), 1, "one error per retirement: {log}");
+    assert!(
+        errors[0].contains("a retired haptics observer panicked while it was dropped"),
+        "{log}"
+    );
+    assert!(errors[0].contains("observer capture dropped"), "{log}");
+}
+
+#[test]
+fn an_observer_whose_drop_panics_outside_delivery_is_retired_with_a_logged_error() {
+    let f = fixture();
+    let capture = PanicsOnDrop;
+    let replaced = f.handle.observe(move |_, _| {
+        let _ = &capture;
+    });
+    let delivered: Delivered = Rc::default();
+    let sink = Rc::clone(&delivered);
+    // The widget's call returns: the destructor's panic stays behind it.
+    let ((), log) = flui_testing::log_capture::capture(|| {
+        replaced.replace(move |ticket, outcome| sink.borrow_mut().push((ticket, outcome)));
+    });
+    assert_retirement_reported(&log);
+    let tickets = resolved(&f, 1);
+    f.service();
+    assert_eq!(
+        *delivered.borrow(),
+        [(tickets[0], HapticOutcome::Submitted)],
+        "the replacement receives the next outcome"
+    );
+
+    let capture = PanicsOnDrop;
+    let removed = f.handle.observe(move |_, _| {
+        let _ = &capture;
+    });
+    let ((), log) = flui_testing::log_capture::capture(|| drop(removed));
+    assert_retirement_reported(&log);
+}
+
 #[test]
 fn an_observer_panic_on_an_idle_presentation_is_retried_by_a_wake() {
     let f = fixture();
@@ -787,7 +829,7 @@ fn sustained_requests_with_no_observer_degrade_to_immediate_when_the_mailbox_is_
 #[test]
 fn hiding_the_window_while_a_frame_plays_suppresses_the_request_once() {
     let clock = ManualClock::new();
-    let binding = GestureBinding::with_clock(Arc::new(clock));
+    let binding = GestureBinding::with_clock(Rc::new(clock));
     let fake = Arc::new(FakeHaptics::new());
     let host_slot: Rc<std::cell::OnceCell<std::rc::Weak<HapticsHost>>> = Rc::default();
     let hide = Rc::new(Cell::new(false));
@@ -841,7 +883,7 @@ fn hiding_the_window_while_a_frame_plays_suppresses_the_request_once() {
 #[test]
 fn closing_while_a_frame_plays_reports_every_outcome() {
     let clock = ManualClock::new();
-    let binding = GestureBinding::with_clock(Arc::new(clock));
+    let binding = GestureBinding::with_clock(Rc::new(clock));
     let fake = Arc::new(FakeHaptics::new());
     let host_slot: Rc<std::cell::OnceCell<std::rc::Weak<HapticsHost>>> = Rc::default();
     let close = Rc::new(Cell::new(false));
@@ -940,7 +982,7 @@ impl PlatformHaptics for FailsOnCall {
 #[test]
 fn a_backend_panic_in_a_frame_keeps_every_other_request() {
     let clock = ManualClock::new();
-    let binding = GestureBinding::with_clock(Arc::new(clock));
+    let binding = GestureBinding::with_clock(Rc::new(clock));
     let backend: Arc<dyn PlatformHaptics> = Arc::new(FailsOnCall {
         calls: std::sync::atomic::AtomicUsize::new(0),
         failing: 2,

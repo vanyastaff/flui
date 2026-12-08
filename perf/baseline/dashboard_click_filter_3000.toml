@@ -1,0 +1,29 @@
+# Written by `FLUI_PERF_BASELINE=bless CARGO_PROFILE_DEV_OPT_LEVEL=0 cargo nextest run --locked --no-fail-fast --workspace --exclude flui-native --features flui/material,flui/cupertino,flui/native,flui/serde --test perf`,
+# `instructions` by CI's perf-gates job;
+# counts, not timings.
+
+[dashboard_click_filter_3000]
+allocated_bytes = 51537540
+allocations = 7632
+builds_run = 125
+damage_full = 0
+damage_rects = 1
+elements_mounted = 0
+elements_rebuilt = 125
+elements_unmounted = 20217
+frames_produced = 16
+hit_test_nodes_visited = 43217
+instructions = 186575809
+layers_produced = 729
+layers_reused = 1862
+layout_passes = 2
+layout_roots = 2
+nodes_laid_out = 50
+nodes_painted = 5936
+paragraphs_shaped = 1
+reallocations = 443
+render_objects_created = 0
+scene_depth_updates = 0
+scene_nodes_visited = 16
+scene_ops = 16
+semantics_nodes_updated = 0

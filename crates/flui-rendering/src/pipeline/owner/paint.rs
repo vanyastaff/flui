@@ -89,7 +89,7 @@ impl PipelineOwner {
         // scene it would patch is not the one the records describe.
         let owed = self.root_id.is_some()
             && (self.staged_scene.is_some()
-                || self.retained_pixel_ratio != self.device_pixel_ratio
+                || self.retained_pixel_ratio != self.device_pixel_ratio()
                 || self
                     .scene_frame
                     .as_ref()
@@ -155,7 +155,7 @@ impl PipelineOwner {
         // frame repaints from the root. Retained output recorded for another
         // pixel ratio is dropped too: text shaping and hairline snapping
         // depend on it.
-        let ratio_changed = self.retained_pixel_ratio != self.device_pixel_ratio;
+        let ratio_changed = self.retained_pixel_ratio != self.device_pixel_ratio();
         // A patch never reported applied holds the only copies of the contents
         // it recorded: the scene dropped its buffered operations when this
         // patch opened. They go to the writer, which drops them outside this
@@ -180,7 +180,7 @@ impl PipelineOwner {
             .is_none_or(|root| self.render_tree.get(root).is_none());
         if ratio_changed || unapplied || renewed || rootless {
             self.forget_scene();
-            self.retained_pixel_ratio = self.device_pixel_ratio;
+            self.retained_pixel_ratio = self.device_pixel_ratio();
         }
 
         // Deepest first, the order ADR-0304 §8 paints owed boundaries in.
@@ -399,13 +399,13 @@ impl PipelineOwner {
     ) -> crate::error::RenderResult<()> {
         composer.begin_boundary(None, self.scene_frame.as_ref().map(|frame| &frame.content));
         let root_layer =
-            if self.device_pixel_ratio == flui_foundation::geometry::DevicePixelRatio::ONE {
+            if self.device_pixel_ratio() == flui_foundation::geometry::DevicePixelRatio::ONE {
                 Effect::from(OffsetLayer::zero())
             } else {
                 Effect::from(TransformLayer::new(
                     flui_foundation::geometry::Matrix4::scaling(
-                        self.device_pixel_ratio.get(),
-                        self.device_pixel_ratio.get(),
+                        self.device_pixel_ratio().get(),
+                        self.device_pixel_ratio().get(),
                         1.0,
                     ),
                 ))
@@ -429,7 +429,7 @@ impl PipelineOwner {
             self.paint_subtree(
                 composer,
                 root_id,
-                PaintSite::root(None, Edge::at(self.device_pixel_ratio)),
+                PaintSite::root(None, Edge::at(self.device_pixel_ratio())),
                 inputs,
             )
             .map(drop)
@@ -879,7 +879,7 @@ impl PipelineOwner {
         let recorder = &mut composer.work.recorder.0;
         recorder.begin(
             origin,
-            self.device_pixel_ratio,
+            self.device_pixel_ratio(),
             anchor.map(|frame| frame.at(origin)),
         );
         let own_effects = &mut composer.work.own_effects;
@@ -1380,7 +1380,7 @@ impl PipelineOwner {
             .paint_subtree(
                 composer,
                 id,
-                PaintSite::root(region_anchor, Edge::at(self.device_pixel_ratio)),
+                PaintSite::root(region_anchor, Edge::at(self.device_pixel_ratio())),
                 inputs,
             )
             .map(drop);
@@ -1393,6 +1393,7 @@ impl PipelineOwner {
         let fresh = build.into_record(
             node,
             committed.map_or(Placed::UNPLACED, |record| record.placed),
+            composer.effect_slot_pool(),
         );
         composer.publish(node, Arc::clone(&fresh.content));
         Ok(Some(Refreshed::Repainted(fresh)))

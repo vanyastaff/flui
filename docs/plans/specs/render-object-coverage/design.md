@@ -478,10 +478,13 @@ two things the new users need are not there.
   sub-offset into the removed item), read from the runs it cut, so an edit that moves nothing
   above the anchor returns `None` exactly. The correction is relative to the scroll offset the
   anchor was observed at, not to the offset the next layout starts from, so it is never added
-  to the accumulator the walk drains (`accumulate_anchor_correction`, `virtualized_band.rs`):
-  the sliver sums the corrections of the splices it applied and returns that sum as the
-  scroll offset correction of a pass that does nothing else, before its walk queries, and the
-  viewport lays out again at the corrected offset. An `at` past the end is
+  to the accumulator the walk drains (`accumulate_anchor_correction`, `virtualized_band.rs`).
+  The tree reads no splice's correction. What a structural edit owes is the move of the row
+  the layout's scroll offset names, measured on the rows as laid out and returned as the
+  scroll offset correction of a pass that does nothing else, after which the viewport lays
+  out again at the corrected offset
+  ([ADR-0417](../../../adr/ADR-0417-a-structural-edit-is-corrected-by-the-measured-move-of-the-shown-row.md)).
+  An `at` past the end is
   `SpliceOutOfRangeError` in every build and changes nothing. The module documentation states the
   splice. Acceptance, in `flui-rendering`'s tests: through the public API in `tests/`,
   `a_splice_keeps_the_extents_on_both_sides`, `a_splice_moves_the_anchor_with_its_item`,
@@ -497,22 +500,26 @@ two things the new users need are not there.
   `a_join_that_overflows_the_root_grows_the_tree`, and
   `splice_matches_the_item_wise_model`, a property test against `Vec::splice` on an
   item-wise model.
-- **The anchor a splice uses comes from the layout, not the index.** The index adopts the
+- **The row a sliver keeps in place comes from the layout, not the index.** The index adopts the
   anchor its caller passes to `set_measured` and `splice`. The measured source stores every
   resident in every pass with the walk's first visible item (`anchor = (range.first, 0.0)`),
   so its stored anchor is current. The authored source stores only what the index has not
   been told, so its stored anchor is whatever the last asking `set_measured` passed: the walk's
   first visible item, or `(0, 0.0)` for the eager pass, which measures its change against the
-  point the viewport showed when the change began (`answer_settlement.rs`). A splice between
-  two layouts therefore takes its anchor from what the last layout showed, not from the
-  index, and returns where it moved, so its correction, applied before the next walk queries,
-  puts the row the user was looking at back at the top.
+  point the layout's scroll offset names on the rows as last laid out
+  (`answer_settlement.rs`). The tree shares that owner: it passes `splice` a placeholder
+  anchor, states where its rows lie under the reveals (`RevealedRows`), and the settlement
+  moves its point with each splice and returns how far the rows as laid out moved it, which
+  puts the row the user was looking at back at the top (ADR-0417).
 - **One owner, every writer.** The render object owns its `Virtualizer`, and an object whose
   extents are authored states every operation that writes it, because a write the design
   missed is a row that asks its delegate at the wrong revision. For the walk these are
   `set_count` at the start of each pass (`virtualized_band.rs`), `set_measured`, the
-  truncation on `ChildLayout::NoChild`, the lazy element's `set_item_count` and the adaptive
-  default estimate; outside it, the object's `update`, and its answer settlement's
+  truncation on `ChildLayout::NoChild`, the lazy element's `set_item_count` (the list's; the
+  tree takes its count from its roster and ignores it) and the adaptive
+  default estimate; outside it, for the tree, the splices of a revision's edits at the start
+  of a layout and the reset of a roster it cannot edit into (`set_count` and
+  `invalidate_from(0)`), and for both the answer settlement's
   `invalidate_from`, eager `set_measured` and `set_default_estimate`. W8 and W9 give
   the rule for each.
 - **Why this is enough.** The index stores extents and derives offsets, so an authored
@@ -643,9 +650,9 @@ forms.
   builds during layout instead (ADR-0017, with ADR-0308's bound) and says so.
 - **Rejected: a loop that re-registers a post-frame callback and compares.**
   `PostFrameHandle::schedule` asks for no frame (ADR-0367), so such a loop is free while the
-  presentation is idle, and runs once per observer on every frame of any animation
-  otherwise; it also needs its own answers for a panic, a disposed state and a rebuilt
-  configuration, which the two owners above already have. A tap region does not need the
+  presentation is idle, and otherwise costs about what the owner's pass costs each watch on
+  each applied scene; it also adds a registration per observer on every frame, which the
+  owner's pass avoids by queuing a delivery only for a leader that changed. A tap region does not need the
   value over time at all: it is asked once, at the down (W12).
 
 ## Covered by a different design
@@ -889,10 +896,14 @@ What is still unknown, and what would settle each. Nothing below is built on unr
   (`crates/flui-testing/src/tester.rs`). Whether the verb is the testing-platform spec's or
   lands with the tap task is that spec owner's answer; until then the activation tests run
   through the runtime's dispatch, the door every host uses.
-- **A leader around an observed child (W19).** That a leader layer per observer costs nothing
-  the retained scene notices at a few hundred observers, and that the clip a leader's chain
-  resolves (ADR-0276) is the clip `presented_placement` reports for the same node. The perf
-  scenario and the first row of the leader-watch task settle them.
+- **A leader around an observed child (W19).** That the clip a leader's chain resolves
+  (ADR-0276) is the clip `presented_placement` reports for the same node; the first row of
+  the leader-watch task settles it. The cost of the leaders was measured by
+  `perf_observers_under_a_spinner_report_nothing_while_nothing_moves`: a few hundred leaders
+  leave a frame's scene work as it is over plain rows, and each leader is a layer that an
+  animation's composited-layer update copies, so the heap grows faster than the observers
+  ([gaps.md](../../../gaps.md), "A composited-layer update copies every observer's leader in
+  its boundary").
 - **Layout after build for a roster edit (W9).** The tree's snapshot is replaced in
   `update`, in the build that follows an edit. That no layout of the sliver can run between
   the edit and that build with rows built from the newer roster was argued from the frame

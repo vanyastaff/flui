@@ -121,7 +121,7 @@ pub use app::{
     DecisionRow, HostInput, InputOutcome, InputRecord, InputRow, InputTap, InputTapFactory,
     PreferencesRow, RecordingStart, RecordingWindow, ShownFrame, WindowObservation,
 };
-// The app's font registration door (ADR-0092 §2).
+// The app's font registration door (ADR-0416 §2).
 pub use app::EXIT_CODE_HUNG;
 pub use app::{FontRegistrationError, register_font};
 // Host-injected execution seam: an embedded host provides its

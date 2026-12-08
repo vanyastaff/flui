@@ -11,6 +11,7 @@ use flui_view::prelude::{BuildContext, LifecycleContext, StatefulView};
 use flui_view::{Child, IntoView, ViewState};
 
 use crate::animated::implicitly_animated::{MotionBuilder, TransformTween};
+use crate::animated::logical_length::LogicalLength;
 use crate::animated::property_motion::PropertyMotion;
 use crate::{AnimatedBuilder, Container};
 use flui_view::environment::VsyncScope;
@@ -145,8 +146,8 @@ pub struct AnimatedContainerState {
     alignment: PropertyMotion<Alignment>,
     padding: PropertyMotion<EdgeInsets>,
     color: PropertyMotion<Color>,
-    width: PropertyMotion<f64>,
-    height: PropertyMotion<f64>,
+    width: PropertyMotion<LogicalLength>,
+    height: PropertyMotion<LogicalLength>,
     margin: PropertyMotion<EdgeInsets>,
     transform_progress: PropertyMotion<f64>,
     transform: TransformTween,
@@ -196,7 +197,7 @@ impl StatefulView for AnimatedContainer {
             .expect("BUG: color components are finite"),
             width: PropertyMotion::try_new(
                 "AnimatedContainer.width",
-                self.width.filter(finite),
+                self.width.filter(finite).map(LogicalLength),
                 self.motion.clone(),
                 &notifications,
                 None,
@@ -204,7 +205,7 @@ impl StatefulView for AnimatedContainer {
             .expect("BUG: initial width was made finite"),
             height: PropertyMotion::try_new(
                 "AnimatedContainer.height",
-                self.height.filter(finite),
+                self.height.filter(finite).map(LogicalLength),
                 self.motion.clone(),
                 &notifications,
                 None,
@@ -273,10 +274,10 @@ impl ViewState<AnimatedContainer> for AnimatedContainerState {
                 container = container.color(value.value());
             }
             if let Some(value) = &width {
-                container = container.width(non_negative(value.value()));
+                container = container.width(non_negative(value.value().0));
             }
             if let Some(value) = &height {
-                container = container.height(non_negative(value.value()));
+                container = container.height(non_negative(value.value().0));
             }
             if let Some(value) = &margin {
                 container = container.margin(value.value().clamp_non_negative());
@@ -336,14 +337,14 @@ impl ViewState<AnimatedContainer> for AnimatedContainerState {
                 )?;
                 self.width.stage(
                     update,
-                    new_view.width,
+                    new_view.width.map(LogicalLength),
                     new_view.motion.clone(),
                     &self.notifications,
                     self.vsync.as_ref(),
                 )?;
                 self.height.stage(
                     update,
-                    new_view.height,
+                    new_view.height.map(LogicalLength),
                     new_view.motion.clone(),
                     &self.notifications,
                     self.vsync.as_ref(),

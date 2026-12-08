@@ -13,8 +13,8 @@ use flui_layer::{
     ContentToken, ContentVersion, DamageMode, DamageRect, DamageRegion, Entry, EntryAddress,
     EntryIndex, FollowerLayer, ImageFilterLayer, Layer, LayerDiffer, LayerLink, LayerNode,
     LayerTree, LeaderClip, LeaderLayer, OffsetLayer, OpacityLayer, PictureLayer, Placement, Region,
-    SceneNodeId, SceneOp, SceneOwner, SceneVersion, SubtreeCull, SurfaceKey, TransformLayer,
-    close_over, resolve_follower_transform,
+    SceneNodeId, SceneOp, SceneOwner, SceneVersion, StampedNode, StampedTree, SubtreeCull,
+    SurfaceKey, TransformLayer, close_over, resolve_follower_transform,
 };
 use flui_painting::paint::{BlendMode, Clip, ImageFilter, ImageSampling, ImageTransform};
 use flui_painting::styling::Color;
@@ -1695,7 +1695,7 @@ impl Oracle {
 
     fn diff(&mut self, version: &SceneVersion) -> (DamageRegion, Closures) {
         let stamped = self.stamped(version);
-        let mut baked = LayerTree::new(copy(stamped.get(stamped.root()).expect("a root"), None));
+        let mut baked = StampedTree::new(copy(&stamped, stamped.root(), None));
         let root = baked.root();
         bake(&stamped, stamped.root(), &mut baked, root);
         let mut closures = Closures::new();
@@ -1703,7 +1703,7 @@ impl Oracle {
         (self.differ.diff(&baked, SURFACE.size), closures)
     }
 
-    fn stamped(&mut self, version: &SceneVersion) -> LayerTree {
+    fn stamped(&mut self, version: &SceneVersion) -> StampedTree {
         let root = version.root();
         let node = |oracle: &mut Self, id: SceneNodeId, offset: Offset<f64>| {
             let token = oracle
@@ -1718,7 +1718,7 @@ impl Oracle {
         // A constant surface boundary above the root, so a root placement is
         // a child's move the differ pairs, not an unpairable root.
         let surface = self.surface.clone();
-        let mut tree = LayerTree::new(
+        let mut tree = StampedTree::new(
             LayerNode::new(Layer::from(OffsetLayer::new(Offset::ZERO)))
                 .with_boundary(self.id((root, 2, 0)), surface),
         );
@@ -1770,17 +1770,18 @@ impl Oracle {
     }
 }
 
-fn copy(node: &LayerNode, layer: Option<Layer>) -> LayerNode {
+fn copy(tree: &StampedTree, id: LayerId, layer: Option<Layer>) -> StampedNode {
+    let node = tree.get(id).expect("a node of the tree");
     let copied = LayerNode::new(layer.unwrap_or_else(|| node.layer().clone()));
-    match node.boundary() {
+    match tree.stamp(id) {
         Some(stamp) => copied.with_boundary(stamp.render_id(), stamp.content().clone()),
-        None => copied,
+        None => StampedNode::from(copied),
     }
 }
 
 /// Copies `from`'s children into `to`, each follower as the transform it
 /// resolves to, or left out with its subtree when it resolves to nothing.
-fn bake(tree: &LayerTree, from: LayerId, baked: &mut LayerTree, to: LayerId) {
+fn bake(tree: &StampedTree, from: LayerId, baked: &mut StampedTree, to: LayerId) {
     for &child in tree.children(from).expect("a node of the tree") {
         let node = tree.get(child).expect("a child of the tree");
         let layer = match node.layer() {
@@ -1790,7 +1791,7 @@ fn bake(tree: &LayerTree, from: LayerId, baked: &mut LayerTree, to: LayerId) {
             },
             _ => None,
         };
-        let copied = baked.push_child(to, copy(node, layer));
+        let copied = baked.push_child(to, copy(tree, child, layer));
         bake(tree, child, baked, copied);
     }
 }

@@ -93,9 +93,9 @@ it. Inside the FLUI checkout, generate against the local source instead:
 | `flui record <file>` | Write the input of an app started with `flui run --agent` to a recording file until Ctrl-C; `--native <dir>` writes its backend streams too. See [Driving an app from an agent](#driving-an-app-from-an-agent). |
 | `flui perf record <file>` | Measure the frame times of an app started with `flui run --agent` until Enter or the end of input, and append them to a records file. See [Frame times across runs](#frame-times-across-runs). |
 | `flui perf trend <file>` | Judge a records file against the records of earlier runs and warn for a scenario slower than its history. See [Frame times across runs](#frame-times-across-runs). |
-| `flui build <platform>` | Build for `desktop`, `macos`, `windows`, `linux`, `ios`, `android` or `web`; prints every artifact with its size. |
+| `flui build <platform>` | Build for `desktop`, `macos`, `windows`, `linux`, `ios`, `android` or `web`; prints every artifact with its size. `flui build windows --msix` also makes an MSIX package. |
 | `flui test` | `cargo test` with `--unit`, `--integration`, `--release`, and harness args after `--`. |
-| `flui analyze` | `cargo clippy --workspace --all-targets -D warnings` (`--pedantic`, `--fix`). |
+| `flui analyze` | Lints the workspace's agent skills (`SKILL.md` under `.agents/skills`, `.claude/skills` and `skills` at the workspace root; a link to a directory is not followed, and a link target must stay inside its skill), then `cargo clippy --workspace --all-targets -D warnings` (`--pedantic`, `--fix`). `--skills <PATH>…` lints only the skills under those paths, and fails on a path that holds none. |
 | `flui format` | `cargo fmt --all` (`--check` exits 4 when unformatted). |
 | `flui clean` | Cargo artifacts and every platform's build output; `--platform <android\|ios\|web\|desktop>` cleans one platform's output instead, and `--deep` adds what platform build tools write in `platforms/`. A directory given to `flui build --output` is yours to clean. |
 | `flui add <capability>` | Link a capability crate (`flui add system`): enables its facade feature, prints the `.plugin(…)` line that registers it and what it declares for the manifests. |
@@ -141,6 +141,12 @@ checks to `target/rust-analyzer`, in whatever editor runs it. The check an
 editor starts on each save then never holds the lock on `target/` that
 `flui run`'s rebuild of the same save needs.
 
+Every project also carries what an AI coding agent reads: `AGENTS.md` (the
+commands, the skills and the rules for the project; `CLAUDE.md` imports it),
+the skills under `.agents/skills/` in the [Agent Skills](https://agentskills.io/specification)
+format (`flui-views`, `flui-tests`, and for an application `flui-drive`), and
+for an application a `.mcp.json` that registers `flui mcp`.
+
 `--local` points the dependency at a FLUI checkout: bare `--local` means the
 current directory, `--local=/path/to/flui` an explicit one. The `=` is
 required so that `flui create --local my_app` still treats `my_app` as the
@@ -174,7 +180,7 @@ force-stop the app.
 
 In a browser the project's `fn main` is compiled for `wasm32-unknown-unknown`
 as it is (`run_app` picks the web runner there), `wasm-bindgen --target web`
-produces `pkg/app.js` + `pkg/app_bg.wasm`, the build writes the page that loads them
+produces `app.js` + `app_bg.wasm` under `pkg/<hash>/`, the build writes the page that loads them
 and a dev server on `127.0.0.1` serves that directory. Every rebuild reloads
 the open page; `r` rebuilds by hand, `q` stops the server.
 
@@ -273,8 +279,8 @@ the iOS Simulator. With `--json` it emits `run.agent.ready {endpoint, session, r
 with `forwarded` (the port's address) on Android and `relayed` (the endpoint
 this command serves) in a browser; the token stays out of the stream.
 
-The agent's client launches `flui mcp` in the same project, for example in an
-MCP client's configuration:
+The agent's client launches `flui mcp` in the same project; an application `flui create`
+made registers it in `.mcp.json`:
 
 ```json
 { "mcpServers": { "flui": { "command": "flui", "args": ["mcp"] } } }
@@ -294,6 +300,7 @@ runs. Tools:
 | `flui_act` | Perform an action a node advertises (`invoke`, `toggle`, `set_value`, …). |
 | `flui_wait` | Hold out until an element appears, goes or matches, the window settles or frames present (`timeout_ms`). |
 | `flui_motion` | Read, pause or step the animation clock. |
+| `window_log` | Read a window's log, the failures it contained (`window.log`): panics in a view's lifecycle hook or a callback, frames dropped by a panic or a layout or paint error, each with its `kind`, `message`, `site` and element `path`; `since` reads only what is new, `max_entries` bounds the answer. |
 | `flui_reload` | Rebuild the app and apply the build (`at_least`: `reassemble`, `restart`, `process_restart`); answers the outcome (`applied` with the tier, `unchanged` when the app already runs the build, or `failed` with the compiler's errors), `elapsed_ms`, and `reason`, what the reload built: `edited` with the first `file` saved, relative to the run, or `requested`. |
 
 `flui_reload` is answered by the `flui run --agent` that started the app, not
@@ -364,6 +371,7 @@ flui build macos --universal                # arm64 + x86_64 binary fused with l
 flui build ios --simulator <UDID>           # native app for one simulator
 flui build ios --lib --universal            # XCFramework instead of an app
 flui build android --release                # APK signed with [signing.android], no Gradle needed
+flui build windows --release --msix         # MSIX package, identity from flui.toml
 flui build web --release
 flui build desktop --example counter   # inside the FLUI checkout
 flui build desktop --package my-app-host
@@ -408,6 +416,48 @@ signed with the debug key, and the build says so: a store refuses it. The result
 `platforms/android/gradlew`, Gradle builds the APK instead, so an app that
 grows Java or Kotlin code keeps working with the same command.
 
+`flui build windows --msix` packs the application into `<output>/<name>_<version>_<arch>.msix`
+with the Windows SDK's `makeappx` on Windows, or with `makemsix` from Microsoft's
+[msix-packaging](https://github.com/microsoft/msix-packaging) tools on another host. It reads the
+`flui.toml` of the directory it runs in and refuses, before anything compiles, whatever the project
+or the host decides: the identity, the signing key, a missing packager or `signtool`, a logo, an
+asset, a URL scheme longer than the 2048 characters of a protocol's name. The package's files are
+staged under `<output>/msix/layout/`; `<output>/msix/` is the build's own, marked by a
+`.flui-msix-layout` file, and a directory there without it is refused and left as it is. The package is packed and
+signed under a temporary name and then moved over the final one, so a tool that fails keeps the
+earlier package. It is named by `[app] id` (`_` becomes `-`), versioned `major.minor.patch` from
+`[app] version` with `[app] build` as the fourth part (Revision) when it is at most 65535, or `.0`
+without one; as for the other packages, a release build of a pre-release needs `[app] build`. The
+Store takes only Revision 0, so a Store submission is of a release version without
+`[app] build`. A release built after a pre-release that had `[app] build` needs a higher `build`:
+the release's Revision is its `build`, or 0 without one, and Windows installs only a higher
+version over a lower one. The package declares the URL schemes and file types the linked crates
+declare, installs on Windows 10 1809 or later, and holds an x64 executable, the one
+`flui build windows` builds. Its logos are `platforms/windows/Assets/StoreLogo.png`, `Square150x150Logo.png` and
+`Square44x44Logo.png` when the project has them (each a PNG of at most 1 MiB), FLUI's otherwise.
+Who publishes it, and the key that signs it:
+
+```toml
+[signing.windows]
+publisher = "CN=Example Corp, O=Example Corp, C=US"   # the certificate's subject
+certificate = "keys/example.pfx"                      # optional; relative to flui.toml
+# thumbprint = "0123…"                                # or a certificate in your store
+timestamp_url = "http://timestamp.digicert.com"       # optional; keeps the signature valid
+```
+
+`publisher` is the certificate's subject, its names in any order with a `CN`, which the package
+shows as its publisher. A `.pfx` `certificate` takes its password from
+`FLUI_WINDOWS_CERTIFICATE_PASSWORD`; `signtool` accepts a `.pfx` password only on its command line
+(`/p`), so other processes of the host can read it while `signtool` runs. `thumbprint`, the 40 hex
+digits of a certificate in the user's certificate store, signs with no password (`/sha1`); name
+`certificate` or `thumbprint`, not both. Without `timestamp_url` (passed as `/tr <url> /td
+SHA256`) the signature lapses when the certificate expires, and Windows then refuses to install
+the package. Only a Windows host signs (`signtool`); elsewhere a key is refused, and a package with
+a publisher but no key is left for you to sign. Without a publisher the package is a test package,
+which `Add-AppxPackage -AllowUnsigned <file>` installs, and `flui doctor` warns about it. The
+build's `--json` result says which it made: its `signing` is `signed`, `unsigned` or
+`test-package`.
+
 ## Checking the environment
 
 ```bash
@@ -428,7 +478,15 @@ what the crates the app links declare for its manifests
 (`[package.metadata.flui.declares]`, ADR-0307) and fails on a malformed table,
 as `flui build` would. `project.android-manifest` fails when
 `<project>/platforms/android/app/src/main/AndroidManifest.xml` was not written by
-`flui build`, listing what it lacks. `--manifest PATH`, repeatable, checks a
+`flui build`, listing what it lacks. `project.windows-identity`, for a project whose
+`target_platforms` name `windows` (in any case), read before the rest of `flui.toml` loads, checks
+the package's identity and signing key as a release `flui build windows --msix` resolves them (not
+the packager, the logos or the assets) and fails with the text the build prints for each it
+refuses; it warns when no `[signing.windows] publisher` is named, since the MSIX package would be
+a test package, when the certificate's password is not set, and on a host other than Windows when
+a key is named, which a Windows job then signs with. A Windows project's `flui.toml` that does not
+load fails it; a project that does not target Windows gets no such check.
+`--manifest PATH`, repeatable, checks a
 manifest FLUI does not write, such as an embedding project's
 `AndroidManifest.xml` or `PrivacyInfo.xcprivacy` (XML form), against the
 crates of the project in the current directory: one `project.manifest` check
@@ -483,7 +541,7 @@ object with an `event` field; human text, if any, goes to stderr.
 | `run.web.serve {url, dir}`, `run.web.open {browser, url, agent?}` | `run --device browser:…` |
 | `run.agent.ready {endpoint, session, forwarded?, relayed?, run?}` | `run --agent` (`forwarded` on Android, `relayed` in a browser, `run` where it serves reloads) |
 | `build.start`, `build.phase`, `build.done` | `build` |
-| `test.start`, `test.done`, `analyze.done`, `format.done` | `test`, `analyze`, `format` |
+| `test.start`, `test.done`, `analyze.skill`, `analyze.done`, `format.done` | `test`, `analyze`, `format` |
 | `clean.removed`, `clean.done` | `clean` |
 | `upgrade.check`, `upgrade.check_dependencies` | `upgrade --check` (crates.io) / `--check --dependencies` (`cargo update --dry-run`) |
 | `platform.added`, `platform.removed`, `platform.list` | `platform` |
@@ -540,6 +598,15 @@ min = 26
 base_href = "/apps/demo/"
 description = "A FLUI application."
 theme_color = "#1a73e8"
+
+# Optional: who publishes the MSIX package (`flui build windows --msix`) and
+# the key that signs it: a `.pfx` file, its password in
+# FLUI_WINDOWS_CERTIFICATE_PASSWORD, or `thumbprint`, a certificate in the
+# user's store; `timestamp_url` keeps the signature valid past its expiry.
+[signing.windows]
+publisher = "CN=Example Corp, O=Example Corp, C=US"
+certificate = "keys/example.pfx"
+timestamp_url = "http://timestamp.digicert.com"
 ```
 
 `[app].id` is the application's one identifier; `flui create` makes it from
@@ -559,8 +626,13 @@ for `windows` (a build number), `macos` and `ios` (a release in quotes) and
 APK, the `Info.plist` and the deployment target rustc links with, and the app
 refuses to start below it. A plain `cargo build` uses FLUI's floor alone.
 
-`flui build web` writes the page (`index.html`), `flui.js` and `flui.css` on
-every build. The page has no inline script or style, so it runs under
+`flui build web` writes the page (`index.html`) on every build, and puts the
+code it loads (`app.js`, `app_bg.wasm`, `flui.js`, `flui.css`) under
+`pkg/<hash>/`, named by the hash of its content, and removes the bundles of
+earlier builds once the new page is written. A server may cache a bundle for
+good (`Cache-Control: public, max-age=31536000, immutable`); the page, the
+manifest, the icons and the assets keep their names and are revalidated. The
+page has no inline script or style, so it runs under
 `script-src 'self'; style-src 'self'`; it names `[web] base_href` as its
 `<base href>` (the site's root when absent: an absolute path of plain
 segments, starting and ending with `/`), asks for `viewport-fit=cover` so the

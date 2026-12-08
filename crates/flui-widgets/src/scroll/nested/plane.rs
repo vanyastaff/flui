@@ -21,7 +21,7 @@ use std::rc::Rc;
 
 use flui_foundation::geometry::{DevicePixelRatio, Matrix4, Point, Size, Vec2};
 use flui_objects::SubtreeAnchor;
-use flui_rendering::pipeline::{PipelineOwner, WeakPipelineCell};
+use flui_rendering::pipeline::WeakPipelineCell;
 
 /// A conversion's result below this share of its largest component is the
 /// rounding of a quarter turn or of an inverse, not motion: it reads as
@@ -33,12 +33,13 @@ const IDENTITY: [f64; 4] = [1.0, 0.0, 0.0, 1.0];
 
 /// The device pixel ratio of the presentation `pipeline` belongs to, read at
 /// the moment of the call so a window moved to another monitor is honoured.
-/// `1.0` once the presentation is gone or while a frame holds the pipeline.
-pub(crate) fn presentation_device_pixel_ratio(pipeline: Option<&WeakPipelineCell>) -> f64 {
-    pipeline
-        .and_then(WeakPipelineCell::upgrade)
-        .and_then(|cell| cell.try_with(PipelineOwner::device_pixel_ratio))
-        .map_or(1.0, DevicePixelRatio::get)
+/// Read from the pipeline cell, which no frame holds, so a reader during a
+/// frame sees it too; [`DevicePixelRatio::ONE`] once the presentation is gone
+/// (ADR-0415 §3).
+pub(crate) fn presentation_device_pixel_ratio(
+    pipeline: Option<&WeakPipelineCell>,
+) -> DevicePixelRatio {
+    pipeline.map_or(DevicePixelRatio::ONE, WeakPipelineCell::device_pixel_ratio)
 }
 
 /// Where one participant's plane is read: the presentation, acquired in a
@@ -78,7 +79,7 @@ impl PlaneSource {
                 Some(Plane {
                     to_root,
                     size,
-                    device_pixel_ratio: Some(owner.device_pixel_ratio().get()),
+                    device_pixel_ratio: Some(pipeline.device_pixel_ratio()),
                 })
             })
             .flatten()
@@ -99,9 +100,9 @@ impl std::fmt::Debug for PlaneSource {
 pub(crate) struct Plane {
     to_root: Matrix4,
     size: Size,
-    /// The presentation's ratio, when it was read and is finite and
-    /// positive.
-    device_pixel_ratio: Option<f64>,
+    /// The presentation's ratio when the plane was sampled; `None` for
+    /// [`Self::ROOT`].
+    device_pixel_ratio: Option<DevicePixelRatio>,
 }
 
 impl Plane {
@@ -113,7 +114,7 @@ impl Plane {
     };
 
     /// The presentation's device pixel ratio, when it was read.
-    pub(crate) fn device_pixel_ratio(self) -> Option<f64> {
+    pub(crate) fn device_pixel_ratio(self) -> Option<DevicePixelRatio> {
         self.device_pixel_ratio
     }
 
@@ -284,4 +285,50 @@ fn settled(vector: Vec2) -> Option<Vec2> {
     let scale = vector.x.abs().max(vector.y.abs()) * ROUNDING;
     let clear = |value: f64| if value.abs() <= scale { 0.0 } else { value };
     Some(Vec2::new(clear(vector.x), clear(vector.y)))
+}
+
+#[cfg(test)]
+mod tests {
+    use flui_animation::Simulation;
+    use flui_foundation::geometry::DevicePixelRatio;
+    use flui_rendering::TextContextHandle;
+    use flui_rendering::pipeline::{PipelineCell, PipelineOwner};
+
+    use super::presentation_device_pixel_ratio;
+    use crate::{ClampingScrollPhysics, ScrollMetrics, ScrollPhysics};
+
+    /// A fling released while a frame holds the pipeline reads the
+    /// presentation's ratio, not a fallback, and rests within half a device
+    /// pixel of it: 8000 px/s at drag 0.135 leaves `0.5 / 3` of glide at
+    /// `ln(8000 · 3 / (0.5 · |ln 0.135|)) / |ln 0.135|` seconds (ADR-0415 §3).
+    #[test]
+    fn a_fling_released_while_a_frame_holds_the_pipeline_rests_within_half_a_device_pixel() {
+        let three = DevicePixelRatio::try_new(3.0).expect("a ratio in range");
+        let cell = PipelineCell::new(PipelineOwner::new(TextContextHandle::standalone()));
+        cell.with_mut(|owner| owner.set_device_pixel_ratio(three));
+        let presentation = cell.downgrade();
+        // A frame holds the owner mutably while the release reads its ratio.
+        let (ratio, fling) = cell.with_mut(|_| {
+            let ratio = presentation_device_pixel_ratio(Some(&presentation));
+            let fling = ClampingScrollPhysics::new().create_ballistic_simulation(
+                &ScrollMetrics::new(0.0, 0.0, 1e9, 300.0).with_device_pixel_ratio(ratio),
+                8000.0,
+            );
+            (ratio, fling)
+        });
+        assert_eq!(ratio, three);
+        let fling = fling.expect("a fling");
+        let decay = 0.135_f64.ln().abs();
+        let rest = (8000.0 * 3.0 / (0.5 * decay)).ln() / decay;
+        assert!(
+            !fling.is_done(rest - 1e-3) && fling.is_done(rest + 1e-3),
+            "rests at {rest} s"
+        );
+        drop(cell);
+        assert_eq!(
+            presentation_device_pixel_ratio(Some(&presentation)),
+            DevicePixelRatio::ONE,
+            "a presentation that is gone reads one"
+        );
+    }
 }

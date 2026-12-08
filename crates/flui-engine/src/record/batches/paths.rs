@@ -299,14 +299,20 @@ impl DrawBatcher {
             shape_flag,
             &params,
         );
-        let _ = segment.shadow_batch.add(instance);
+        let _ = segment
+            .shadow_batch
+            .add_budgeted(&mut segment.budget, instance);
         segment.record_run(
             super::super::command_ir::DrawRun::Shadow(
                 segment.shadow_batch.len().saturating_sub(1)..segment.shadow_batch.len(),
             ),
             state.clip_chain_ref(),
         );
-        DrawSegment::push_scissor_region(&mut segment.shadow_scissors, state.current_scissor());
+        DrawSegment::push_scissor_region(
+            &mut segment.budget,
+            &mut segment.shadow_scissors,
+            state.current_scissor(),
+        );
         true
     }
 
@@ -530,14 +536,20 @@ impl DrawBatcher {
             crate::record::effects::shadow::SHADOW_FLAG_INSET,
             &params,
         );
-        let _ = segment.shadow_batch.add(instance);
+        let _ = segment
+            .shadow_batch
+            .add_budgeted(&mut segment.budget, instance);
         segment.record_run(
             super::super::command_ir::DrawRun::Shadow(
                 segment.shadow_batch.len().saturating_sub(1)..segment.shadow_batch.len(),
             ),
             state.clip_chain_ref(),
         );
-        DrawSegment::push_scissor_region(&mut segment.shadow_scissors, state.current_scissor());
+        DrawSegment::push_scissor_region(
+            &mut segment.budget,
+            &mut segment.shadow_scissors,
+            state.current_scissor(),
+        );
     }
 
     fn try_draw_sdf_line(
@@ -689,14 +701,20 @@ impl DrawBatcher {
             instance = instance.aliased();
         }
         let clip_id = Self::intern_state_clip(segment, draw_order, state);
-        let _ = segment.rect_batch.add(instance.with_clip_id(clip_id));
+        let _ = segment
+            .rect_batch
+            .add_budgeted(&mut segment.budget, instance.with_clip_id(clip_id));
         segment.record_run(
             super::super::command_ir::DrawRun::Rect(
                 segment.rect_batch.len().saturating_sub(1)..segment.rect_batch.len(),
             ),
             state.clip_chain_ref(),
         );
-        DrawSegment::push_scissor_region(&mut segment.rect_scissors, state.current_scissor());
+        DrawSegment::push_scissor_region(
+            &mut segment.budget,
+            &mut segment.rect_scissors,
+            state.current_scissor(),
+        );
         true
     }
 

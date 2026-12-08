@@ -158,7 +158,7 @@ impl GpuStateStack {
         shape: crate::record::clip_geometry::ValidatedClip,
         op: crate::record::clip_chain::ClipOp,
         hard: bool,
-        budget: &std::sync::Arc<crate::record::budget::RecordingBudget>,
+        budget: &mut crate::record::budget::RecordingBudget,
     ) -> Result<(), crate::record::command_ir::RecordError> {
         self.clip_opened = true;
         let affine = crate::record::clip_geometry::ValidatedAffine::try_new(self.current_transform)
@@ -183,6 +183,10 @@ impl GpuStateStack {
 
     pub(crate) fn clear_clip_pool(&mut self) {
         self.clip_pool.clear();
+    }
+
+    pub(crate) fn clip_pool_mut(&mut self) -> &mut crate::record::clip_chain::ClipLinkPool {
+        &mut self.clip_pool
     }
 
     /// Construct a pristine stack with identity transform, no scissor, and no SDF clips.

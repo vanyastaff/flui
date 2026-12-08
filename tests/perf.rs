@@ -17,7 +17,9 @@
 //!
 //! The module `dashboard` holds the scenarios of the fixture's dashboard, a
 //! screen that grows with its rows, in its own 1280×800 window; the module
-//! `dashboard_startup` holds its start and its frame with nothing to do.
+//! `dashboard_startup` holds its start and its frame with nothing to do,
+//! `dashboard_linear` its interactions whose work grows with its rows by what
+//! they do, and `dashboard_flat` those whose work should not grow with them.
 //!
 //! The counts are held to one file per scenario in `perf/baseline/` as
 //! `FLUI_PERF_BASELINE` says; `flui_testing::perf::BLESS_COMMAND` and
@@ -44,18 +46,22 @@ use flui::geometry::Rect;
 use flui::painting::typography::InlineSpan;
 use flui::rendering::objects::{RenderEditable, RenderParagraph};
 use flui::widgets::SizedBox;
+use flui_platform::testing::MemoryStorage;
 use flui_protocol::geometry::LogicalPoint;
 use flui_testing::heap::CountingAllocator;
 use flui_testing::heap::sites::SiteProfiler;
 use flui_testing::perf::{Baselines, MEASURED_STEPS, Measured};
 use flui_testing::scenario::gesture::{Gesture, Pointer, tap_at};
 use flui_testing::scenario::{Headless, TestWindow, Tester, Unobserved, WindowSpec};
-use flui_testing::storage::MemoryStorage;
 
 use crate::app::{AcceptanceApp, Faults};
 
 #[path = "perf/dashboard.rs"]
 mod dashboard;
+#[path = "perf/dashboard_flat.rs"]
+mod dashboard_flat;
+#[path = "perf/dashboard_linear.rs"]
+mod dashboard_linear;
 #[path = "perf/dashboard_startup.rs"]
 mod dashboard_startup;
 
@@ -72,12 +78,57 @@ const SCENARIOS: &[&str] = &[
     "app_start",
     "app_toggle_compact",
     "app_type_title",
+    "dashboard_click_compare_1000",
+    "dashboard_click_compare_300",
+    "dashboard_click_compare_3000",
+    "dashboard_click_filter_1000",
+    "dashboard_click_filter_300",
+    "dashboard_click_filter_3000",
+    "dashboard_click_menu_1000",
+    "dashboard_click_menu_300",
+    "dashboard_click_menu_3000",
+    "dashboard_click_sort_1000",
+    "dashboard_click_sort_300",
+    "dashboard_click_sort_3000",
+    "dashboard_hover_nav_1000",
+    "dashboard_hover_nav_300",
+    "dashboard_hover_nav_3000",
+    "dashboard_hover_row_1000",
+    "dashboard_hover_row_300",
+    "dashboard_hover_row_3000",
     "dashboard_idle_1000",
     "dashboard_idle_300",
     "dashboard_idle_3000",
+    "dashboard_key_search_1000",
+    "dashboard_key_search_300",
+    "dashboard_key_search_3000",
+    "dashboard_key_type_1000",
+    "dashboard_key_type_300",
+    "dashboard_key_type_3000",
+    "dashboard_live_tick_1000",
+    "dashboard_live_tick_300",
+    "dashboard_live_tick_3000",
+    "dashboard_messages_resize_1000",
+    "dashboard_messages_resize_300",
+    "dashboard_messages_resize_3000",
     "dashboard_mounted_1000",
     "dashboard_mounted_300",
     "dashboard_mounted_3000",
+    "dashboard_page_messages_1000",
+    "dashboard_page_messages_300",
+    "dashboard_page_messages_3000",
+    "dashboard_page_overview_1000",
+    "dashboard_page_overview_300",
+    "dashboard_page_overview_3000",
+    "dashboard_resize_1000",
+    "dashboard_resize_300",
+    "dashboard_resize_3000",
+    "dashboard_scroll_screen_1000",
+    "dashboard_scroll_screen_300",
+    "dashboard_scroll_screen_3000",
+    "dashboard_scroll_wheel_1000",
+    "dashboard_scroll_wheel_300",
+    "dashboard_scroll_wheel_3000",
     "dashboard_startup_1000",
     "dashboard_startup_300",
     "dashboard_startup_3000",

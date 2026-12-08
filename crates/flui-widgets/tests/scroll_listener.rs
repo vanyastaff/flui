@@ -1553,10 +1553,10 @@ fn a_panic_on_an_end_heard_through_the_activity_does_not_stop_a_disposal() {
     );
 }
 
-/// A notification carries a device pixel ratio of 1.0 on a display of three device pixels to
-/// the logical pixel, as `ScrollNotification::metrics` says.
+/// A notification carries the device pixel ratio of the presentation it is heard in: 3 on a
+/// phone's display, as `ScrollNotification::metrics` says (ADR-0415 §5).
 #[test]
-fn a_notification_s_device_pixel_ratio_is_one_on_any_display() {
+fn a_notification_carries_the_presentation_s_device_pixel_ratio() {
     let scroll = ScrollController::new();
     let log = heard();
     let t = Tester::mount_in(
@@ -1567,7 +1567,7 @@ fn a_notification_s_device_pixel_ratio_is_one_on_any_display() {
     log.borrow_mut().clear();
     scroll.jump_to(30.0).expect("no build is running");
     assert_eq!(changes(&log), [ScrollChange::Moved { delta: 30.0 }]);
-    assert_eq!(log.borrow()[0].metrics.device_pixel_ratio, 1.0);
+    assert_eq!(log.borrow()[0].metrics.device_pixel_ratio.get(), 3.0);
     t.finish();
 }
 

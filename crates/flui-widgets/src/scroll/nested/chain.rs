@@ -5,7 +5,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 
 use flui_foundation::InputSequenceId;
-use flui_foundation::geometry::{Offset, Point, Vec2};
+use flui_foundation::geometry::{DevicePixelRatio, Offset, Point, Vec2};
 use flui_foundation::panic::FirstPanic;
 use flui_interaction::gesture::RemainderHandoff;
 use flui_interaction::gesture::{GestureArena, Velocity};
@@ -310,7 +310,7 @@ pub(crate) struct ScrollSequence {
     focal: Cell<Option<Point>>,
     /// The presentation's pixel ratio at the sequence's latest user input:
     /// a run keeps its release's.
-    device_pixel_ratio: Cell<f64>,
+    device_pixel_ratio: Cell<DevicePixelRatio>,
 }
 
 impl std::fmt::Debug for ScrollSequence {
@@ -636,7 +636,7 @@ impl ScrollSequence {
 
     /// The presentation's pixel ratio, read again at user input; a run and
     /// a programmatic step keep the one of the input before them.
-    fn device_pixel_ratio(&self, cause: ScrollCause, leaf: &Plane) -> f64 {
+    fn device_pixel_ratio(&self, cause: ScrollCause, leaf: &Plane) -> DevicePixelRatio {
         if matches!(cause, ScrollCause::UserInput | ScrollCause::Momentum)
             && let Some(ratio) = leaf.device_pixel_ratio()
         {
@@ -650,7 +650,7 @@ impl ScrollSequence {
         velocity: Vec2,
         plane: &Plane,
         focal: Point,
-        device_pixel_ratio: f64,
+        device_pixel_ratio: DevicePixelRatio,
     ) -> FlingStep {
         FlingStep {
             sequence: self.id,
@@ -750,9 +750,11 @@ impl ScrollSequence {
     }
 
     /// Dispatch one delta from the runner at `runner`: participants above
-    /// take their part root to leaf, `consume` takes the runner's, and the
+    /// take their part root to leaf, `consume` takes the runner's and the
     /// remainder goes back up within the latch. Returns what everyone
-    /// consumed.
+    /// consumed. `consume` gets `failure` for the user code it runs (the
+    /// leaf's activity listeners), so its panics and the participants' are
+    /// held in the order the step meets them.
     ///
     /// A delta that is not finite is dropped here, before anyone sees it:
     /// finite inputs still make one (a jump across an extent near `f64::MAX`
@@ -764,7 +766,7 @@ impl ScrollSequence {
         runner: usize,
         cause: ScrollCause,
         available: Vec2,
-        consume: impl FnOnce(Vec2) -> Vec2,
+        consume: impl FnOnce(Vec2, &mut FirstPanic) -> Vec2,
         failure: &mut FirstPanic,
     ) -> Vec2 {
         if !(available.x.is_finite() && available.y.is_finite()) {
@@ -785,11 +787,11 @@ impl ScrollSequence {
         runner: usize,
         cause: ScrollCause,
         available: Vec2,
-        consume: impl FnOnce(Vec2) -> Vec2,
+        consume: impl FnOnce(Vec2, &mut FirstPanic) -> Vec2,
         failure: &mut FirstPanic,
     ) -> Vec2 {
         if self.is_ended() {
-            return consume(available);
+            return consume(available, failure);
         }
         let runner = runner.min(self.links.len());
         // Every plane once per step, the runner's at `runner`.
@@ -811,7 +813,7 @@ impl ScrollSequence {
                 sequence = self.id.get(),
                 "a scroll runner's plane cannot be crossed; the step reaches no participant"
             );
-            return clamp_consumed(consume(available), available, "leaf");
+            return clamp_consumed(consume(available, failure), available, "leaf");
         };
         let mut remaining = total;
         for index in (runner..self.links.len()).rev() {
@@ -846,7 +848,7 @@ impl ScrollSequence {
             .to_local_delta(offer, focal)
             .filter(|local| *local != Vec2::ZERO)
         {
-            let local_taken = clamp_consumed(consume(local), local, "leaf");
+            let local_taken = clamp_consumed(consume(local, failure), local, "leaf");
             taken = root_taken(&plane, local_taken, local, offer, focal);
         }
         remaining = rest_of(remaining - taken, total);
@@ -940,7 +942,7 @@ impl ScrollSequence {
         self: &Rc<Self>,
         from: usize,
         velocity: Vec2,
-        dpr: f64,
+        dpr: DevicePixelRatio,
         failure: &mut FirstPanic,
     ) -> Handoff {
         let focal = self.focal();
@@ -1010,7 +1012,7 @@ impl ScrollSequence {
         available: Vec2,
         plane: &Plane,
         focal: Point,
-        device_pixel_ratio: f64,
+        device_pixel_ratio: DevicePixelRatio,
     ) -> ScrollStep {
         ScrollStep {
             sequence: self.id,

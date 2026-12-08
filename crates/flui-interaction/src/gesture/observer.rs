@@ -6,9 +6,7 @@ use std::{
     collections::VecDeque,
     fmt,
     num::NonZeroU64,
-    panic::{AssertUnwindSafe, catch_unwind},
     rc::{Rc, Weak},
-    sync::Arc,
 };
 
 use flui_foundation::panic::FirstPanic;
@@ -395,7 +393,7 @@ pub(crate) struct ObserverHub {
     outgoing: RefCell<Vec<Rc<dyn GestureObserver>>>,
     wake: RefCell<Option<Weak<dyn PlatformWindow>>>,
     /// The arena's clock, read when a verdict is committed.
-    clock: Option<Arc<dyn MonotonicClock>>,
+    clock: Option<Rc<dyn MonotonicClock>>,
     /// The first failure of that clock, raised by the arena operation once
     /// the verdicts it committed are delivered.
     clock_failure: RefCell<FirstPanic>,
@@ -403,7 +401,7 @@ pub(crate) struct ObserverHub {
 
 impl ObserverHub {
     /// A hub stamping verdicts on `clock`'s event timeline.
-    pub(crate) fn with_clock(clock: Arc<dyn MonotonicClock>) -> Self {
+    pub(crate) fn with_clock(clock: Rc<dyn MonotonicClock>) -> Self {
         Self {
             clock: Some(clock),
             ..Self::default()
@@ -544,18 +542,12 @@ impl ObserverHub {
     fn request_wake(&self) {
         let window = self.wake.borrow().as_ref().and_then(Weak::upgrade);
         if let Some(window) = window {
-            #[expect(
-                clippy::disallowed_methods,
-                reason = "ADR-0287: the window's redraw wake runs contained; the queue stays consistent"
-            )]
-            let woke = catch_unwind(AssertUnwindSafe(|| window.request_redraw()));
-            match woke {
-                Ok(()) => drop(window),
-                Err(payload) => {
-                    crate::containment::drop_contained(window);
-                    flui_foundation::panic::discard_payload(payload);
-                }
-            }
+            // The wake may release the window's other owners, so this
+            // reference can be the last: its drop is contained too. Both
+            // failures are the window's, and `woke` discards them.
+            let mut woke = FirstPanic::new();
+            let _: Option<()> = woke.contain(|| window.request_redraw());
+            woke.retire(window);
         }
     }
 }
@@ -631,13 +623,10 @@ impl Retire {
         let Some(observer) = observer else {
             return;
         };
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "ADR-0287: a retired observer's drop runs contained; delivery goes on"
-        )]
-        if let Err(payload) = catch_unwind(AssertUnwindSafe(|| drop(observer))) {
+        let mut released = FirstPanic::new();
+        released.retire(observer);
+        if released.is_held() {
             self.failed.set(self.failed.get() + 1);
-            flui_foundation::panic::discard_payload(payload);
         }
     }
 }

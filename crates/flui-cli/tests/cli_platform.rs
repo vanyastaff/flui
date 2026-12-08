@@ -167,7 +167,7 @@ const BUILD_OUTPUTS: &[&str] = &[
     "platforms/ios/build/Debug/iphoneos/flui.app/Info.plist",
     "target/flui-out/all-platforms/android/all-platforms-debug.apk",
     "target/flui-out/all-platforms/ios/flui.app/Info.plist",
-    "target/flui-out/all-platforms/web/pkg/app_bg.wasm",
+    "target/flui-out/all-platforms/web/pkg/0123456789abcdef/app_bg.wasm",
     "target/flui-out/all-platforms/web/index.html",
     "target/flui-out/all-platforms/desktop/all-platforms.exe",
 ];
@@ -222,6 +222,16 @@ fn scaffolded_platforms_ignore_and_clean_what_builds_write() {
     assert!(
         wrongly_tracked.is_empty(),
         "build outputs the scaffolded .gitignore files track: {wrongly_tracked:?}"
+    );
+    // The keys `[signing.android]` and `[signing.windows]` name stay out of
+    // git wherever the project keeps them.
+    let tracked_keys: Vec<_> = ["keys/release.jks", "release.keystore", "keys/example.pfx"]
+        .into_iter()
+        .filter(|path| !git_ignores(&project, path))
+        .collect();
+    assert!(
+        tracked_keys.is_empty(),
+        "signing keys the scaffolded .gitignore files track: {tracked_keys:?}"
     );
     let wrongly_ignored: Vec<_> = SOURCES
         .iter()

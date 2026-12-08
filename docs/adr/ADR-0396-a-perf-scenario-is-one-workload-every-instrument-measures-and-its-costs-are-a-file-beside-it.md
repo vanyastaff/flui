@@ -4,12 +4,12 @@
 - **Date:** 2026-11-23
 - **Supersedes:** [ADR-0383](ADR-0383-ci-runs-the-standard-tools-directly-and-xtask-does-not-wrap-them.md)
   §7 only for the perf scenarios' counts (the holder in `crates/flui-widgets/tests/perf/baseline.rs`,
-  checked by `perf-gates` on `-p flui-widgets` alone, beside the catalogs' own holder) and for the
+  checked by `perf.yml`'s `perf-gates` on `-p flui-widgets` alone, beside the catalogs' own holder) and for the
   `perf_scaling_` instructions counted by a shell loop in that job; its `size` and `deps`
   comparisons stay as they are.
   [ADR-0375](ADR-0375-before-the-first-release-a-pull-request-runs-a-fixed-gate-and-no-api-contract-gate.md)
-  only for its consequence that a perf count a pull request moves fails `main`: it fails the pull
-  request's `test` job, inside the fixed gate.
+  only for its consequence that a perf count a pull request moves fails `main`: no pull request
+  or push to `main` runs the perf scenarios, and `perf.yml` holds them on request.
 - **Related:** [ADR-0322](ADR-0322-a-control-mounts-one-element-for-its-behaviours.md) (the control
   costs the catalogs' scenarios hold); [ADR-0331](ADR-0331-a-pull-request-names-every-expectation-it-edits.md)
   (a moved baseline is an expectation the pull request names);
@@ -32,10 +32,10 @@ FLUI measures performance in several shapes that grew one at a time:
 
 | What | Where | Held how |
 |------|-------|----------|
-| Frame work and heap per scenario | `crates/flui-widgets/tests/perf.rs`, files in `perf/baseline/` | its own holder, checked on `main` only, by `perf-gates` on `-p flui-widgets` |
+| Frame work and heap per scenario | `crates/flui-widgets/tests/perf.rs`, files in `perf/baseline/` | its own holder, checked on request by `perf.yml`'s `perf-counts` and `perf-gates` |
 | Control costs | the `perf` targets of `flui-material` and `flui-cupertino` | `flui_testing::control_cost::held_to_baseline`, a ceiling checked on every run |
 | Allocations of one hot path | 13 tests below `flui-widgets`, each with its own `GlobalAlloc` | an assertion in the test |
-| Instructions | a shell loop in `perf-gates` over `perf_scaling_` | the large tree within 5% of the small one; no absolute count |
+| Instructions | a shell loop in `perf.yml`'s `perf-gates` over `perf_scaling_` | the large tree within 5% of the small one; no absolute count |
 | Wall time | 36 criterion targets in 14 crates | nothing: CI builds them and no run compares them |
 | A whole application | a bench in `flui-material`, written for one audit | nothing |
 
@@ -107,33 +107,35 @@ are the holder's, with its tests:
 
 - a **work** counter (elements rebuilt, nodes laid out, layers produced) equals its file;
 - a **cost** counter (a name with `alloc` or `bytes`, and `instructions`, which may rise 3%, §3)
-  stays at or under its file, so a fall passes and a bless on `main` lowers the file;
+  stays at or under its file, so a fall passes and a bless lowers the file;
 - a counter on one side only fails, and a file no scenario holds fails
   (`Baselines::assert_files_are_scenarios`).
 
 `FLUI_PERF_BASELINE=check` compares, `bless` rewrites a file when its scenario's body ends
-without a panic, and unset compares nothing. CI's `test` job runs the workspace with
-`FLUI_PERF_BASELINE=check` and its own features, which is where every file's work and heap lines
+without a panic, and unset compares nothing. `perf.yml`'s `perf-counts` job runs the perf binaries with
+`FLUI_PERF_BASELINE=check` and the `test` job's features, which is where every file's work and heap lines
 are blessed (`flui_testing::perf::BLESS_COMMAND`; the `instructions` lines are §3's), then fails
 on a file no scenario recorded into `FLUI_PERF_OUT`. A baseline file a pull request edits is an
 expectation it names (ADR-0331).
 
-### §3. Instructions are a file too, on `main`
+### §3. Instructions are a file too, on request
 
 The kit counts a window's instructions and holds them in the scenario's file as `instructions`,
 a cost counter that may rise by at most 3% before it fails. The tolerance absorbs a toolchain or
-dependency update; a file blessed on `main` follows each one, so a series of small rises cannot
+dependency update; a file blessed after each one follows it, so a series of small rises cannot
 pass unnoticed. `FLUI_PERF_INSTRUCTIONS=callgrind` turns the count on: each
 `Baselines::hold_measured` then runs its own test again, alone, under
 `valgrind --tool=callgrind`, which collects only while the window with the hold's number runs,
 and a missing valgrind fails the hold. The child is marked by a variable and its window by a
 function name that are private to `flui_testing::perf`, and it compares, records and blesses
 nothing. A `perf_scaling_` scenario holds its small and its large tree with
-`Baselines::hold_scaling`, which fails when the large one costs more than 5% over the small one.
+`Baselines::hold_scaling`, which holds each tree's work counters in its file and fails when the
+two trees' work counters differ, their heap counts differ, or the large one costs more than 5%
+in instructions over the small one.
 
-A file's lines come from two builds. The `test` job owns the work and heap counters, at
-opt-level 0 (`BLESS_COMMAND`), on every pull request; `perf-gates` owns the `instructions`
-lines, in release, on `main`, since the count needs valgrind and release is the code an
+A file's lines come from two builds. `perf-counts` owns the work and heap counters, at
+opt-level 0 (`BLESS_COMMAND`); `perf-gates` owns the `instructions`
+lines of the windows it runs (`docs/testing.md` names the one it leaves out), in release, since the count needs valgrind and release is the code an
 application ships. Release and opt-level 0 do different work for one frame (the optimizer removes
 allocations, and debug assertions add work), so neither run compares the other's lines, and each
 writes them back as the file has them. Instructions are blessed on the runner alone, since
@@ -174,15 +176,15 @@ names are stabilised once the framework's own scenarios have run on it.
 
 ### Consequences
 
-- Good, because a regression in work or heap fails on the pull request that makes it, inside
-  `test`, with the counter, the old and the new value.
+- Good, because a regression in work or heap fails the `perf-counts` run someone asks for on the
+  branch that makes it, with the counter, the old and the new value.
 - Good, because a scenario is written once, and an audit adds nothing to `main`.
 - Good, because the history of a cost is `git log` of its file.
 - Bad, because every pull request that moves a count edits a file and names it, which is the
   price of reviewing cost.
 - Bad, because the files are blessed with one feature set on Linux: a count on another platform
   or feature set is not held.
-- Bad, because a toolchain update can move instructions past 3% and needs a bless on `main`.
+- Bad, because a toolchain update can move instructions past 3% and needs a bless by a `perf.yml` run.
 - Neutral, because frame time on devices is watched, not gated, as on every shared runner.
 
 ### Confirmation
@@ -194,12 +196,13 @@ names are stabilised once the framework's own scenarios have run on it.
   `a_bless_writes_the_file_only_when_the_test_ends_without_a_panic`,
   `a_bless_keeps_the_lines_of_the_other_kind`,
   `a_scaling_hold_fails_a_large_tree_that_costs_more`,
+  `a_scaling_hold_fails_two_trees_that_did_other_work`,
   `only_a_run_with_a_mode_records_its_counts`) and of `crates/flui-testing/src/perf/instructions.rs`
   (`the_switch_is_callgrind_or_unset`, `the_count_is_callgrinds_collected_line`).
 - Each target's `every_baseline_file_is_a_scenario`.
-- CI's `test` job: `FLUI_PERF_BASELINE=check` on its nextest step, and the step after it that fails
+- `perf.yml`'s `perf-counts` job: `FLUI_PERF_BASELINE=check` on its nextest step, and the step after it that fails
   on a baseline file with no record.
-- CI's `perf-gates` job: `FLUI_PERF_INSTRUCTIONS=callgrind` and `FLUI_PERF_BASELINE=check` on its
+- `perf.yml`'s `perf-gates` job: `FLUI_PERF_INSTRUCTIONS=callgrind` and `FLUI_PERF_BASELINE=check` on its
   release run, which fails on a window that collects nothing.
 - `let_underscore_drop` denied in each `perf` target, so a `Held` cannot be dropped before the
   scenario's assertions.

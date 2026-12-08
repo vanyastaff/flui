@@ -3,7 +3,27 @@
 # counts, not timings.
 
 [label_change_large]
-allocated_bytes = 20910
+allocated_bytes = 20718
 allocations = 138
-instructions = 566337
+builds_run = 12
+damage_full = 0
+damage_rects = 1
+elements_mounted = 0
+elements_rebuilt = 12
+elements_unmounted = 0
+frames_produced = 4
+hit_test_nodes_visited = 0
+instructions = 584600
+layers_produced = 8
+layers_reused = 0
+layout_passes = 4
+layout_roots = 4
+nodes_laid_out = 12
+nodes_painted = 68
+paragraphs_shaped = 4
 reallocations = 0
+render_objects_created = 0
+scene_depth_updates = 0
+scene_nodes_visited = 4
+scene_ops = 4
+semantics_nodes_updated = 0

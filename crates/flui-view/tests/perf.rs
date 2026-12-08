@@ -11,11 +11,11 @@
 //!
 //! Each `perf_scaling_` scenario makes the same change, frame after frame, on
 //! a tree of 500 rows and on one of 5 000, and holds both windows with
-//! `Baselines::hold_scaling`: equal heap counts, and instructions within 5%
-//! when CI's `perf-gates` job counts them (ADR-0396 §3). A build whose cost
-//! grows with elements it does not touch fails there, though its counts of
-//! elements rebuilt stay put; each scenario asserts those counts equal on both
-//! trees too. The mount scenario holds the cost of replacing a leaf with a
+//! `Baselines::hold_scaling`: the window's work counters equal on both
+//! trees and held in both files, equal heap counts, and instructions within
+//! 5% when `perf.yml`'s `perf-gates` job counts them (ADR-0396 §3). A build whose
+//! cost grows with elements it does not touch fails there, though its counts
+//! of elements rebuilt stay put. The mount scenario holds the cost of replacing a leaf with a
 //! tree of 1 000 rows.
 //!
 //! The counts are held to one file per scenario in
@@ -38,6 +38,7 @@ use std::time::{Duration, Instant};
 
 use flui_foundation::testing::CountingWaker;
 use flui_objects::{RenderFlex, RenderSizedBox};
+use flui_platform::testing::MemoryStorage;
 use flui_platform::{Storage, StorageName, WriteMode};
 use flui_rendering::RenderUpdateImpact;
 use flui_rendering::protocol::BoxProtocol;
@@ -45,7 +46,6 @@ use flui_testing::FrameReport;
 use flui_testing::heap::{CountingAllocator, HeapCounts};
 use flui_testing::perf::{Baselines, Cost, Held};
 use flui_testing::scenario::{Headless, TestWindow, Tester, Unobserved};
-use flui_testing::storage::MemoryStorage;
 use flui_testing::widgets::SharedSignal;
 use flui_view::__runtime::{FlushHost, OwnerNotify};
 use flui_view::element::ElementKind;
@@ -419,9 +419,12 @@ fn tinted_rows(rows: usize, tint: &SharedSignal<u32>) -> Publisher {
 }
 
 /// Writes [`SCALING_FRAMES`] values to `signal`, one per frame, after two warm
-/// frames, and returns what the measured frames cost and what the last one
-/// did.
-fn change_cost(t: &mut UnobservedTester, signal: &SharedSignal<u32>) -> (FrameReport, Cost) {
+/// frames, and returns what the last measured frame did, what the window did
+/// and what it cost.
+fn change_cost(
+    t: &mut UnobservedTester,
+    signal: &SharedSignal<u32>,
+) -> (FrameReport, FrameReport, Cost) {
     for value in 1..=2 {
         signal.set(value);
         t.pump();
@@ -432,20 +435,29 @@ fn change_cost(t: &mut UnobservedTester, signal: &SharedSignal<u32>) -> (FrameRe
             t.pump();
         }
     });
-    (t.frame().report().clone(), measured.cost())
+    let window = measured
+        .report()
+        .expect("the tester's window has a host at both ends")
+        .clone();
+    (t.frame().report().clone(), window, measured.cost())
 }
 
-/// Runs `cost` on the small and the large tree, holds both windows, and
-/// asserts that the last frame did the same work on both.
+/// Runs `cost` on the small and the large tree, holds both windows with their
+/// work counters, which the hold asserts equal, and asserts that the last
+/// frame's whole report, with the rebuilds by reason and the pipeline's
+/// steps no file holds, is equal too.
 fn hold_on_both_sizes(
     small_name: &str,
     large_name: &str,
-    cost: impl Fn(usize) -> (FrameReport, Cost),
+    cost: impl Fn(usize) -> (FrameReport, FrameReport, Cost),
 ) -> ([Held; 2], FrameReport) {
     let [small_rows, large_rows] = SCALING_ROWS;
-    let (small_work, small) = cost(small_rows);
-    let (large_work, large) = cost(large_rows);
-    let held = baselines().hold_scaling((small_name, &small), (large_name, &large));
+    let (small_work, small_window, small) = cost(small_rows);
+    let (large_work, large_window, large) = cost(large_rows);
+    let held = baselines().hold_scaling(
+        (small_name, &small_window.counters(), &small),
+        (large_name, &large_window.counters(), &large),
+    );
     assert_eq!(
         small_work, large_work,
         "the change does the same work over {small_rows} rows as over {large_rows}"
@@ -552,12 +564,12 @@ fn perf_scaling_a_published_value_change_rebuilds_only_its_readers() {
 
 /// Writes the value `signal` already holds, one write a frame, after two warm
 /// frames, through `set` or, with `compared`, through `set_if_changed`; returns
-/// what the measured frames cost and what the last one did.
+/// what the last measured frame did, what the window did and what it cost.
 fn equal_write_cost(
     t: &mut UnobservedTester,
     signal: &SharedSignal<u32>,
     compared: bool,
-) -> (FrameReport, Cost) {
+) -> (FrameReport, FrameReport, Cost) {
     let write = |signal: &SharedSignal<u32>| {
         if compared {
             assert!(
@@ -578,7 +590,11 @@ fn equal_write_cost(
             t.pump();
         }
     });
-    (t.frame().report().clone(), measured.cost())
+    let window = measured
+        .report()
+        .expect("the tester's window has a host at both ends")
+        .clone();
+    (t.frame().report().clone(), window, measured.cost())
 }
 
 /// A row's signal is written the value it already holds, through `set`. The

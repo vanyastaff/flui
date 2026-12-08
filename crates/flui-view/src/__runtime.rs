@@ -35,6 +35,7 @@ use std::task::Waker;
 use std::time::Duration;
 
 use flui_foundation::panic::FirstPanic;
+use flui_foundation::sync::CrossThreadMutex;
 use flui_protocol::input_recording::Header;
 use flui_protocol::method::WindowMethod;
 use flui_protocol::record::RecordRow;
@@ -52,7 +53,7 @@ pub use crate::element::render_object_element::RenderTreeRootElement;
 pub use crate::element::root::{RootElement, RootElementImpl};
 pub use crate::flush_registry::{
     FlushChanged, FlushHost, FlushPublisher, FlushRegistry, FlushReport, FlushState, FlushWrite,
-    FlushWriter, SESSION_END_BUDGET, WritesInFlight,
+    FlushWriter, SESSION_END_BUDGET, UnstoredWrites,
 };
 pub use crate::lifecycle::{CloseDelivery, LifecycleCloseWindow, LifecycleSource};
 pub use crate::navigation::url_owner::{UrlOwnerRegistration, UrlOwnerSlot};
@@ -286,7 +287,7 @@ impl Drop for WakeOnDrop {
 /// registered, woken once, and registered again by whoever wants the next
 /// wake. No lock is held while a waker is cloned, woken or dropped.
 #[derive(Default)]
-pub struct WakeSlot(parking_lot::Mutex<Option<Waker>>);
+pub struct WakeSlot(CrossThreadMutex<Option<Waker>>);
 
 impl WakeSlot {
     /// Keep `waker` for the next wake, in place of the one kept before.

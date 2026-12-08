@@ -39,6 +39,7 @@ use flui_protocol::geometry::LogicalPoint;
 use flui_protocol::input::{ActionSequence, ScrollPhase};
 use flui_protocol::wire::ActionName;
 use flui_testing::fixture::Constrain;
+use flui_testing::host::{HeadlessHost, HeadlessWindow};
 use flui_testing::replay::{
     MouseScript, PenScript, PointerScript, ScriptStep, TouchScript, TrackpadScript,
 };
@@ -56,6 +57,12 @@ use flui_widgets::{
 
 use crate::common::{LaidOut, lay_out_animated, tight};
 use flui_testing::scenario::HeldPointer;
+
+/// A presentation at two device pixels per logical pixel.
+const TWO: DevicePixelRatio = match DevicePixelRatio::try_new(2.0) {
+    Some(ratio) => ratio,
+    None => panic!("2 is a ratio in range"),
+};
 
 pub(crate) mod caught;
 pub(crate) mod requests;
@@ -680,7 +687,7 @@ pub(crate) fn steps_carry_the_focal_point_and_the_device_pixel_ratio() {
     for step in &contact {
         assert_eq!(step.focal_point.x, 150.0, "{step:?}");
         assert!((160.0..=250.0).contains(&step.focal_point.y), "{step:?}");
-        assert_eq!(step.device_pixel_ratio, 2.0, "{step:?}");
+        assert_eq!(step.device_pixel_ratio, TWO, "{step:?}");
     }
     let lifted = contact.last().expect("a last drag step").focal_point;
     assert_eq!(
@@ -692,7 +699,7 @@ pub(crate) fn steps_carry_the_focal_point_and_the_device_pixel_ratio() {
     assert!(!run.is_empty(), "the fling ran");
     assert!(
         run.iter()
-            .all(|step| step.focal_point == lifted && step.device_pixel_ratio == 2.0),
+            .all(|step| step.focal_point == lifted && step.device_pixel_ratio == TWO),
         "the fling keeps the release's point and ratio: {run:?}"
     );
     let released = probe
@@ -704,7 +711,7 @@ pub(crate) fn steps_carry_the_focal_point_and_the_device_pixel_ratio() {
         })
         .expect("the contact was released");
     assert_eq!(released.focal_point, lifted);
-    assert_eq!(released.device_pixel_ratio, 2.0);
+    assert_eq!(released.device_pixel_ratio, TWO);
 
     controller.jump_to(0.0).expect("no build is running");
     t.pump();
@@ -730,8 +737,56 @@ pub(crate) fn steps_carry_the_focal_point_and_the_device_pixel_ratio() {
         Point::new(150.0, 150.0),
         "a step without a position points at the middle of the leaf"
     );
-    assert_eq!(jump[0].device_pixel_ratio, 2.0);
+    assert_eq!(jump[0].device_pixel_ratio, TWO);
     t.finish();
+}
+
+/// A step of user input reads the presentation's ratio again (ADR-0415 §3):
+/// the window moves from a ratio-2 monitor to a ratio-3 one between two
+/// notches of one wheel sequence, and the second notch's steps carry 3. A
+/// host case: the scenario tester cannot move its window to another monitor.
+pub(crate) fn a_user_step_reads_the_ratio_the_window_moved_to() {
+    let three = DevicePixelRatio::try_new(3.0).expect("a ratio in range");
+    let (controller, probe) = (ScrollController::new(), Probe::new());
+    let view = NestedScroll::new(probe.connection(), list(&controller));
+    let mut host = HeadlessHost::new(HeadlessWindow::new(300, 300).with_scale_factor(TWO));
+    host.attach(&view).expect("the only root");
+    let _ = host.pump(Duration::from_millis(16));
+    let notch = MouseScript::new("notch")
+        .move_to(at(150.0, 150.0))
+        .wheel(1.0)
+        .build()
+        .expect("a hovering mouse");
+
+    host.run_script(&notch);
+    // A notch eases over frames, and each frame offers its step.
+    for _ in 0..10 {
+        let _ = host.pump(SAMPLE);
+    }
+    let sequence = probe.started();
+    assert_eq!(sequence.len(), 1, "the notch starts a sequence");
+    let first = probe.steps();
+    assert!(
+        !first.is_empty() && first.iter().all(|step| step.device_pixel_ratio == TWO),
+        "the first notch moves at the window's ratio: {first:?}"
+    );
+
+    probe.take();
+    host.set_scale_factor(host.primary_window(), three);
+    let _ = host.pump(Duration::ZERO);
+    host.run_script(&notch);
+    for _ in 0..10 {
+        let _ = host.pump(SAMPLE);
+    }
+    assert_eq!(probe.started(), Vec::new(), "the second notch continues it");
+    let second = probe.steps();
+    assert!(
+        !second.is_empty()
+            && second
+                .iter()
+                .all(|step| step.sequence == sequence[0] && step.device_pixel_ratio == three),
+        "the second notch moves at the ratio the window moved to: {second:?}"
+    );
 }
 
 /// Each participant is offered a step in its own plane (ADR-0209 §1): above
@@ -2632,7 +2687,9 @@ pub(crate) fn a_contact_that_ends_without_release_names_why() {
 /// press lifted on a moving pager starts its settle, the settle raises the
 /// scroll activity, and an activity listener jumps the pager, so no settle
 /// runs. The press's sequence still ends `Released` there, before any next
-/// contact, and the jump is a sequence of its own.
+/// contact, and the jump is a sequence of its own. So it does when the run
+/// the settle built panics as it is retired, under a physics or a listener
+/// that takes the release over.
 pub(crate) fn a_release_taken_over_by_reentrant_code_still_ends_its_sequence() {
     for device in DEVICES {
         let (controller, probe) = (ScrollController::new(), Probe::new());
@@ -2694,6 +2751,241 @@ pub(crate) fn a_release_taken_over_by_reentrant_code_still_ends_its_sequence() {
         );
         t.finish();
     }
+
+    // The run the settle would have started is retired when code takes the
+    // release over: its Drop is user code, and one that panics still lets
+    // the press's sequence end, before the panic reaches the lift. The
+    // physics jumps as it builds the run, or a listener jumps as the settle
+    // raises the scroll or reports the user's direction.
+    for taker in [Taker::Physics, Taker::Rise, Taker::Direction] {
+        let (controller, probe) = (ScrollController::new(), Probe::new());
+        let physics = Rc::new(Drift::default());
+        let mut t = show(
+            300.0,
+            300.0,
+            NestedScroll::new(
+                probe.connection(),
+                SingleChildScrollView::new()
+                    .controller(controller.clone())
+                    .physics(Rc::clone(&physics) as flui_widgets::SharedScrollPhysics)
+                    .child(SizedBox::new(300.0, 3000.0)),
+            ),
+        );
+        t.perform(&seq::fling(
+            Device::Touch,
+            at(150.0, 250.0),
+            at(150.0, 100.0),
+        ));
+        t.pump_for(SAMPLE);
+        let position = controller.position();
+        assert!(
+            position.is_scrolling(),
+            "{taker:?}: premise: the drift runs"
+        );
+        probe.take();
+        let finger = HeldPointer::touch();
+        finger.press(&mut t, seq::point(at(150.0, 150.0)));
+        assert!(
+            !position.is_scrolling(),
+            "{taker:?}: premise: the press stops the drift"
+        );
+        physics.fail_drop.set(true);
+        let armed = Rc::new(Cell::new(true));
+        let (jumping, arm) = (controller.clone(), Rc::clone(&armed));
+        let listener = position.add_activity_listener(Rc::new(move || {
+            let position = jumping.position();
+            let takes = match taker {
+                Taker::Physics => false,
+                Taker::Rise => position.is_scrolling(),
+                Taker::Direction => {
+                    position.is_scrolling()
+                        && position.user_scroll_direction()
+                            != flui_rendering::view::ScrollDirection::Idle
+                }
+            };
+            if takes && arm.replace(false) {
+                jumping.jump_to(900.0).expect("no build is running");
+            }
+        }));
+        if taker == Taker::Physics {
+            *physics.jump.borrow_mut() = Some(controller.clone());
+        }
+        let raised = catch_unwind(AssertUnwindSafe(|| finger.release(&mut t)))
+            .err()
+            .map(|payload| {
+                let text = flui_foundation::panic::payload_text(&*payload)
+                    .unwrap_or("an opaque payload")
+                    .to_owned();
+                flui_foundation::panic::discard_payload(payload);
+                text
+            });
+        t.settle();
+        listener.detach();
+        assert_eq!(
+            raised.as_deref(),
+            Some("drift retirement failure"),
+            "{taker:?}: the retired run's panic reaches the lift"
+        );
+        assert_eq!(controller.pixels(), 900.0, "{taker:?}: the jump took over");
+        let started = probe.started();
+        assert_eq!(
+            started.len(),
+            2,
+            "{taker:?}: the press and the jump: {:?}",
+            probe.seen()
+        );
+        let ended: Vec<_> = probe
+            .ended()
+            .into_iter()
+            .filter(|(id, _)| started.contains(id))
+            .collect();
+        assert_eq!(
+            ended,
+            vec![
+                (started[1], ScrollEndReason::Released),
+                (started[0], ScrollEndReason::Released),
+            ],
+            "{taker:?}: the jump ends, then the press it took over: {:?}",
+            probe.seen()
+        );
+        assert!(!position.is_scrolling(), "{taker:?}: the scroll ends");
+        t.finish_unchecked("an input step unwound with the panic the test raises");
+    }
+}
+
+/// What takes a release over in
+/// [`a_release_taken_over_by_reentrant_code_still_ends_its_sequence`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Taker {
+    /// The physics, as it builds the run.
+    Physics,
+    /// An activity listener, as the run raises the scroll.
+    Rise,
+    /// An activity listener, as the run reports the user's direction.
+    Direction,
+}
+
+/// A physics whose every release drifts toward the end at 40 px/s, whose
+/// drift panics as it is dropped while `fail_drop` is set, and which jumps
+/// `jump` to 900 as it builds a drift when one is set.
+#[derive(Default)]
+struct Drift {
+    fail_drop: Rc<Cell<bool>>,
+    jump: RefCell<Option<ScrollController>>,
+}
+
+impl std::fmt::Debug for Drift {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Drift").finish_non_exhaustive()
+    }
+}
+
+impl flui_widgets::ScrollPhysics for Drift {
+    fn apply_boundary_conditions(&self, metrics: &ScrollMetrics, proposed_pixels: f64) -> f64 {
+        proposed_pixels.clamp(metrics.min_scroll_extent, metrics.max_scroll_extent)
+    }
+
+    fn create_ballistic_simulation(
+        &self,
+        metrics: &ScrollMetrics,
+        _velocity_px_per_sec: f64,
+    ) -> Option<Box<dyn flui_animation::Simulation>> {
+        let jump = self.jump.borrow_mut().take();
+        if let Some(controller) = jump {
+            controller.jump_to(900.0).expect("no build is running");
+        }
+        Some(Box::new(Drifting {
+            from: metrics.pixels,
+            fail_drop: Rc::clone(&self.fail_drop),
+        }))
+    }
+}
+
+/// [`Drift`]'s run.
+struct Drifting {
+    from: f64,
+    fail_drop: Rc<Cell<bool>>,
+}
+
+impl flui_animation::Simulation for Drifting {
+    fn x(&self, time: f64) -> f64 {
+        self.from + 40.0 * time
+    }
+
+    fn dx(&self, _time: f64) -> f64 {
+        40.0
+    }
+
+    fn is_done(&self, time: f64) -> bool {
+        time >= 20.0
+    }
+}
+
+impl Drop for Drifting {
+    fn drop(&mut self) {
+        assert!(!self.fail_drop.replace(false), "drift retirement failure");
+    }
+}
+
+/// A drag step meets the leaf's activity listeners as the leaf takes its
+/// part and a participant's `post_scroll` after it: when the direction's
+/// listener panics and then `post_scroll` panics on the remainder the leaf
+/// left, the step resumes the listener's panic, the first it met.
+pub(crate) fn a_drag_step_resumes_the_first_of_a_listener_and_a_participant_panic() {
+    let (controller, probe) = (ScrollController::new(), Probe::new());
+    let mut t = show(
+        300.0,
+        300.0,
+        NestedScroll::new(
+            probe.connection(),
+            list(&controller).physics(Rc::new(flui_widgets::ClampingScrollPhysics::new())
+                as flui_widgets::SharedScrollPhysics),
+        ),
+    );
+    let post_armed = Rc::new(Cell::new(true));
+    let post_arm = Rc::clone(&post_armed);
+    probe.set_post(move |_| {
+        assert!(!post_arm.replace(false), "post_scroll failure");
+        Vec2::ZERO
+    });
+    let direction_armed = Rc::new(Cell::new(true));
+    let (steered, direction_arm) = (controller.clone(), Rc::clone(&direction_armed));
+    let listener = controller
+        .position()
+        .add_activity_listener(Rc::new(move || {
+            let steered = steered.position().user_scroll_direction()
+                != flui_rendering::view::ScrollDirection::Idle;
+            assert!(
+                !(steered && direction_arm.replace(false)),
+                "direction listener failure"
+            );
+        }));
+    let finger = HeldPointer::touch();
+    finger.press(&mut t, seq::point(at(150.0, 100.0)));
+    let raised = catch_unwind(AssertUnwindSafe(|| {
+        finger.move_to(&mut t, seq::point(at(150.0, 200.0)));
+    }))
+    .err()
+    .map(|payload| {
+        let text = flui_foundation::panic::payload_text(&*payload)
+            .unwrap_or("an opaque payload")
+            .to_owned();
+        flui_foundation::panic::discard_payload(payload);
+        text
+    });
+    assert!(
+        !direction_armed.get() && !post_armed.get(),
+        "premise: the listener and the participant both panicked"
+    );
+    assert_eq!(
+        raised.as_deref(),
+        Some("direction listener failure"),
+        "the step resumes the first panic it met"
+    );
+    finger.release(&mut t);
+    t.settle();
+    listener.detach();
+    t.finish_unchecked("a drag step unwound with the panics the test raises");
 }
 
 /// A participant that panics in `post_scroll` consumes the whole remainder:
@@ -2996,7 +3288,7 @@ pub(crate) fn snap_policy_targets() {
 
     // The targets themselves, at device pixel ratio 2 (a quarter-pixel slop).
     let metrics =
-        |pixels: f64| ScrollMetrics::new(pixels, 0.0, 900.0, 300.0).with_device_pixel_ratio(2.0);
+        |pixels: f64| ScrollMetrics::new(pixels, 0.0, 900.0, 300.0).with_device_pixel_ratio(TWO);
     let pages = PageSnap::new(ViewportFraction::FULL);
     let stops = AnchorSnap::try_new([400.0, 0.0, 120.0, 120.0]).expect("finite anchors");
     assert_eq!(
@@ -3070,7 +3362,7 @@ pub(crate) fn snap_policy_targets() {
     // quarter of one.
     let narrow = PageSnap::new(ViewportFraction::try_new(0.6).expect("a positive share"));
     let short_range =
-        |pixels: f64| ScrollMetrics::new(pixels, 0.0, 420.0, 300.0).with_device_pixel_ratio(2.0);
+        |pixels: f64| ScrollMetrics::new(pixels, 0.0, 420.0, 300.0).with_device_pixel_ratio(TWO);
     for (case, pixels, velocity, target) in [
         ("at rest at the end, it stays", 420.0, 0.0, 420.0),
         ("and a hair short of it", 419.8, 0.0, 420.0),
@@ -3104,7 +3396,7 @@ pub(crate) fn snap_policy_targets() {
         ("at half a pixel", 0.5, 0.0),
         ("past half a pixel, it stays", 0.6, 0.6),
     ] {
-        let metrics = ScrollMetrics::new(range, 0.0, range, 300.0).with_device_pixel_ratio(2.0);
+        let metrics = ScrollMetrics::new(range, 0.0, range, 300.0).with_device_pixel_ratio(TWO);
         assert_eq!(
             narrow.target(&metrics, 0.0),
             target,
@@ -3276,6 +3568,130 @@ pub(crate) fn a_remainder_moves_an_overscrolled_ancestor_only_toward_its_range()
         );
         t.finish();
     }
+}
+
+/// At the boundary the inner list's own physics answers a pull past its edge (ADR-0209 §5): a
+/// bouncing list at its start takes the pull itself, past its start, and springs back, and the
+/// bouncing list around it, at its own start, does not move.
+pub(crate) fn a_bouncing_list_at_its_edge_overscrolls_itself_and_not_the_list_around_it() {
+    for device in DEVICES {
+        let (outer, inner) = (ScrollController::new(), ScrollController::new());
+        let content = Column::new(vec![
+            SizedBox::new(300.0, 200.0)
+                .child(list(&inner).physics(Rc::new(flui_widgets::BouncingScrollPhysics::new())))
+                .boxed(),
+            SizedBox::new(300.0, 4800.0).boxed(),
+        ]);
+        let mut t = show(
+            300.0,
+            300.0,
+            SingleChildScrollView::new()
+                .controller(outer.clone())
+                .physics(Rc::new(flui_widgets::BouncingScrollPhysics::new()))
+                .child(content),
+        );
+        let (furthest, outer_moved) = (Cell::new(0.0_f64), Cell::new(false));
+        seq::drag_stepped(
+            &mut t,
+            device,
+            &line(at(150.0, 40.0), at(150.0, 160.0), 10),
+            SAMPLE,
+            Duration::from_millis(300),
+            |_| {
+                furthest.set(furthest.get().min(inner.pixels()));
+                outer_moved.set(outer_moved.get() || outer.pixels() != 0.0);
+            },
+        );
+        assert!(
+            furthest.get() < -10.0,
+            "{device:?}: the inner list is pulled past its start, furthest {}",
+            furthest.get()
+        );
+        assert!(
+            !outer_moved.get(),
+            "{device:?}: the list around it stays at its start, at {}",
+            outer.pixels()
+        );
+        t.settle();
+        assert_eq!(
+            (inner.pixels(), outer.pixels()),
+            (0.0, 0.0),
+            "{device:?}: the inner list springs back to its start"
+        );
+        t.finish();
+    }
+}
+
+/// A fling the inner list cannot carry goes on in the list around it at the speed it had where
+/// the inner list stopped (ADR-0209 §4): the residual offered when the inner run ends is the
+/// speed of the inner list's last whole frame, and the outer list's first moving frame goes at
+/// that speed. The outer list does not move before the inner run ends.
+pub(crate) fn a_fling_handed_across_the_boundary_keeps_its_speed() {
+    for device in DEVICES {
+        let (outer, inner, top, middle) = (
+            ScrollController::new(),
+            ScrollController::new(),
+            Probe::new(),
+            Probe::new(),
+        );
+        let mut t = show(
+            300.0,
+            300.0,
+            list_in_list(&outer, &inner, &top, &middle, None),
+        );
+        outer.jump_to(600.0).expect("no build is running");
+        inner.jump_to(650.0).expect("no build is running");
+        t.pump();
+        middle.take();
+        t.perform(&seq::fling(device, at(150.0, 150.0), at(150.0, 60.0)));
+        let mut track = vec![(inner.pixels(), outer.pixels())];
+        for _ in 0..40 {
+            t.pump_for(SAMPLE);
+            track.push((inner.pixels(), outer.pixels()));
+        }
+        let crossing = track
+            .iter()
+            .position(|(inner, _)| *inner == 800.0)
+            .expect("the inner list reaches its end");
+        assert!(
+            crossing >= 2,
+            "{device:?}: premise: the run takes two whole frames before its end: {track:?}"
+        );
+        assert!(
+            track[..=crossing].iter().all(|(_, outer)| *outer == 600.0),
+            "{device:?}: the outer list waits for the inner run to end: {track:?}"
+        );
+        let frame = SAMPLE.as_secs_f64();
+        let inner_speed = (track[crossing - 1].0 - track[crossing - 2].0) / frame;
+        let residual = middle
+            .seen()
+            .iter()
+            .find_map(|seen| match seen {
+                Seen::Fling(step) => Some(step.available.pixels_per_second.dy.abs()),
+                _ => None,
+            })
+            .expect("the residual is offered");
+        assert!(
+            close_by(residual, inner_speed, 0.1),
+            "{device:?}: the residual {residual} is the speed of the inner list's last whole \
+             frame, {inner_speed}"
+        );
+        let first = (crossing + 1..track.len())
+            .find(|&index| track[index].1 != track[index - 1].1)
+            .expect("the outer list runs the residual");
+        let outer_speed = (track[first].1 - track[first - 1].1) / frame;
+        assert!(
+            close_by(outer_speed, residual, 0.1),
+            "{device:?}: the outer list's first moving frame goes at the residual {residual}, at \
+             {outer_speed}: {track:?}"
+        );
+        t.finish();
+    }
+}
+
+/// Whether `value` is within `share` of `expected`.
+fn close_by(value: f64, expected: f64, share: f64) -> bool {
+    (value - expected).abs() <= expected.abs() * share
 }
 
 /// A reveal is a programmatic step and an assistive scroll action a user

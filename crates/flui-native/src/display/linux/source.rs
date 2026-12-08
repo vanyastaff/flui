@@ -36,6 +36,7 @@ use std::os::fd::{AsFd, OwnedFd};
 use std::sync::{Arc, Weak};
 use std::thread::JoinHandle;
 
+use flui_foundation::panic::catch;
 use flui_platform::{DisplayDescription, DisplaySnapshot};
 use parking_lot::Mutex;
 use rustix::event::{EventfdFlags, eventfd};
@@ -281,11 +282,7 @@ fn run(
     mut session: Box<dyn Session>,
     stop: &OwnedFd,
 ) {
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "ADR-0287: a session panic ends the display thread and reports the loss"
-    )]
-    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let outcome = catch(|| {
         loop {
             match session.step(stop.as_fd()) {
                 Ok(Step::Stopped) => return None,
@@ -304,21 +301,19 @@ fn run(
                 return None;
             }
         }
-    }));
+    });
     // The connection closes before the thread ends, so a join sees it closed.
     // Dropping a session runs adapter code (proxies, the socket), so a panic
     // in it is contained rather than allowed to end the thread unrecorded.
     contain_owner_callback(|| drop(session));
     let failure = match outcome {
         Ok(failure) => failure,
-        Err(payload) => {
-            let message =
-                crate::owner::panic_boundary::panic_payload_message(payload.as_ref()).to_owned();
-            // The payload may own anything; it is destroyed under containment
-            // (ADR-0281).
-            flui_foundation::panic::discard_payload(payload);
-            Some(format!("the display thread panicked: {message}"))
-        }
+        // The payload may own anything; it is destroyed under containment
+        // when `failure` drops (ADR-0281).
+        Err(failure) => Some(format!(
+            "the display thread panicked: {}",
+            crate::owner::panic_boundary::panic_payload_message(failure.payload())
+        )),
     };
     if let Some(message) = failure {
         tracing::warn!(%message, "the Linux display source stopped");

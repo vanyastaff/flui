@@ -13,13 +13,16 @@ use std::sync::Arc;
 use flui_platform::capability::Resolver;
 use flui_platform::{SystemFailure, Unsupported, UnsupportedReason};
 use windows::Win32::Storage::EnhancedStorage::PKEY_Title;
-use windows::Win32::System::Com::StructuredStorage::{PROPVARIANT, PROPVARIANT_0, PROPVARIANT_0_0};
+use windows::Win32::System::Com::StructuredStorage::{
+    PROPVARIANT, PROPVARIANT_0, PROPVARIANT_0_0, PROPVARIANT_0_0_0,
+};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::System::Variant::VT_LPWSTR;
 use windows::Win32::UI::Shell::Common::{IObjectArray, IObjectCollection};
 use windows::Win32::UI::Shell::PropertiesSystem::IPropertyStore;
 use windows::Win32::UI::Shell::{
-    DestinationList, EnumerableObjectCollection, ICustomDestinationList, IShellLinkW, ShellLink,
+    DestinationList, EnumerableObjectCollection, ICustomDestinationList, IShellLinkW, SHStrDupW,
+    ShellLink,
 };
 use windows::core::{HSTRING, Interface as _, PCWSTR, PWSTR};
 
@@ -142,12 +145,31 @@ fn code(error: &windows::core::Error) -> i32 {
     os_code(error.code())
 }
 
+/// `title` as a property store's value: a `VT_LPWSTR` whose string the COM
+/// allocator owns, so the value's own `Drop` (`PropVariantClear`, which frees
+/// a `VT_LPWSTR` with `CoTaskMemFree`) releases what it holds.
+fn title_value(title: &str) -> windows::core::Result<PROPVARIANT> {
+    let title = wide(title);
+    // SAFETY: `title` is a NUL-terminated buffer that outlives the call,
+    // which copies it into a block of the COM allocator.
+    let owned: PWSTR = unsafe { SHStrDupW(PCWSTR(title.as_ptr())) }?;
+    Ok(PROPVARIANT {
+        Anonymous: PROPVARIANT_0 {
+            Anonymous: core::mem::ManuallyDrop::new(PROPVARIANT_0_0 {
+                vt: VT_LPWSTR,
+                Anonymous: PROPVARIANT_0_0_0 { pwszVal: owned },
+                ..Default::default()
+            }),
+        },
+    })
+}
+
 /// A shell link to `executable` for `link`.
 fn shell_link(executable: &Path, link: &TaskLink) -> windows::core::Result<IShellLinkW> {
     // SAFETY: created and used on this apartment thread only; each string
     // is a NUL-terminated buffer or `HSTRING` that outlives its call, and
-    // the title's `PROPVARIANT` points at a buffer of ours that outlives
-    // `SetValue`, which copies it, and is never cleared by COM.
+    // the title's value and its key outlive `SetValue`, which copies the
+    // value.
     unsafe {
         let shell_link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
         let path = wide(executable);
@@ -157,16 +179,7 @@ fn shell_link(executable: &Path, link: &TaskLink) -> windows::core::Result<IShel
             shell_link.SetDescription(&HSTRING::from(description.as_str()))?;
         }
         let store = shell_link.cast::<IPropertyStore>()?;
-        let mut title = wide(&link.title);
-        let mut value = PROPVARIANT {
-            Anonymous: PROPVARIANT_0 {
-                Anonymous: core::mem::ManuallyDrop::new(PROPVARIANT_0_0 {
-                    vt: VT_LPWSTR,
-                    ..Default::default()
-                }),
-            },
-        };
-        (*value.Anonymous.Anonymous).Anonymous.pwszVal = PWSTR(title.as_mut_ptr());
+        let value = title_value(&link.title)?;
         let key = PKEY_Title;
         store.SetValue(&raw const key, &raw const value)?;
         store.Commit()?;
@@ -250,6 +263,65 @@ mod tests {
                 description: Some("Start a note".to_owned()),
             }]
         );
+    }
+
+    /// The shell's own link object, made on this thread and never written to
+    /// the profile: the title it was given is read back from its property
+    /// store after the value it was set from is gone.
+    #[test]
+    fn a_shell_link_holds_the_title_of_its_task() {
+        use windows::Win32::Storage::EnhancedStorage::PKEY_Title;
+        use windows::Win32::System::Variant::VT_LPWSTR;
+        use windows::Win32::UI::Shell::PropertiesSystem::IPropertyStore;
+        use windows::core::Interface as _;
+
+        let _apartment = crate::win32::threads::Apartment::enter();
+        let titles = ["New note", "Заметка 📝"];
+        for title in titles {
+            let link = TaskLink {
+                title: title.to_owned(),
+                arguments: "--new".to_owned(),
+                description: Some("Start a note".to_owned()),
+            };
+            let shell_link = super::shell_link(std::path::Path::new(r"C:\flui\notes.exe"), &link)
+                .expect("the shell makes a link");
+            let store = shell_link
+                .cast::<IPropertyStore>()
+                .expect("a shell link is a property store");
+            let key = PKEY_Title;
+            // SAFETY: the store is used on the thread that made it, inside
+            // the apartment entered above, and the key outlives the call.
+            let value = unsafe { store.GetValue(&raw const key) }.expect("the link has a title");
+            assert_eq!(value.vt(), VT_LPWSTR, "{title:?}");
+            // SAFETY: a `VT_LPWSTR` value holds a NUL-terminated string the
+            // value owns until it is dropped, after this read.
+            let read = unsafe { value.Anonymous.Anonymous.Anonymous.pwszVal.to_string() }
+                .expect("the title is UTF-16");
+            assert_eq!(read, title);
+        }
+    }
+
+    /// The value a title is set from holds a string of its own: it reads the title
+    /// after the string it was made from is dropped, and its copy reads it
+    /// after the value itself is dropped.
+    #[test]
+    fn a_title_value_and_its_copy_each_hold_a_string_of_their_own() {
+        use windows::Win32::System::Variant::VT_LPWSTR;
+
+        let read = |value: &super::PROPVARIANT| {
+            // SAFETY: a `VT_LPWSTR` value holds a NUL-terminated string it
+            // owns for as long as it lives.
+            unsafe { value.Anonymous.Anonymous.Anonymous.pwszVal.to_string() }
+                .expect("the title is UTF-16")
+        };
+        let source = String::from("New note");
+        let value = super::title_value(&source).expect("the allocator has room");
+        drop(source);
+        assert_eq!(value.vt(), VT_LPWSTR);
+        assert_eq!(read(&value), "New note");
+        let copy = value.clone();
+        drop(value);
+        assert_eq!(read(&copy), "New note");
     }
 
     /// A destination list that keeps the links it was committed, and fails

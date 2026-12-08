@@ -8,6 +8,7 @@ use std::rc::Rc;
 use flui_foundation::Subscription;
 use flui_foundation::panic::FirstPanic;
 use flui_rendering::constraints::AxisDirection;
+use flui_rendering::pipeline::WeakPipelineCell;
 use flui_view::prelude::StatefulView;
 use flui_view::{
     BoxedView, BuildContext, EventContext, EventOutcome, IntoView, LifecycleContext, ViewState,
@@ -15,6 +16,7 @@ use flui_view::{
 };
 
 use super::ScrollMetrics;
+use super::nested::presentation_device_pixel_ratio;
 use super::scroll_observer::{Observation, ObservedScroll, ScrollObserver, ScrollObserverScope};
 use crate::support::{ValueCallback, value_callback};
 
@@ -48,8 +50,8 @@ pub enum ScrollChange {
 pub struct ScrollNotification {
     /// What happened.
     pub change: ScrollChange,
-    /// The scroll view's offset and extents after the change. Its
-    /// `device_pixel_ratio` is 1.0 on every display, not the presentation's.
+    /// The scroll view's offset and extents after the change, at the device
+    /// pixel ratio of the presentation the listener is in when it is heard.
     pub metrics: ScrollMetrics,
     /// The direction the scroll view's offset grows in.
     pub axis_direction: AxisDirection,
@@ -205,6 +207,9 @@ struct Hearing {
     /// The callback of the latest view.
     callback: RefCell<Option<ValueCallback<ScrollNotification>>>,
     writer: WriterSource,
+    /// The presentation the listener is in, whose ratio each notification
+    /// carries (ADR-0415 §5).
+    pipeline: RefCell<Option<WeakPipelineCell>>,
     followed: RefCell<Vec<Rc<Followed>>>,
 }
 
@@ -311,7 +316,9 @@ impl Hearing {
     }
 
     /// Run the callback with `notification`, inside a write of its own.
-    fn deliver(&self, notification: ScrollNotification) {
+    fn deliver(&self, mut notification: ScrollNotification) {
+        let ratio = presentation_device_pixel_ratio(self.pipeline.borrow().as_ref());
+        notification.metrics = notification.metrics.with_device_pixel_ratio(ratio);
         // Cloned out: the callback may rebuild this listener.
         let callback = self.callback.borrow().clone();
         if let Some(callback) = callback {
@@ -344,6 +351,7 @@ impl StatefulView for ScrollListener {
             observer: Rc::new(ScrollObserver::default()),
             callback: RefCell::new(self.on_scroll.clone()),
             writer: ctx.writer_source(),
+            pipeline: RefCell::new(ctx.pipeline_owner().map(|cell| cell.downgrade())),
             followed: RefCell::new(Vec::new()),
         });
         ScrollListenerState {
@@ -373,6 +381,11 @@ impl ViewState<ScrollListener> for ScrollListenerState {
             },
             view.child.clone(),
         )
+    }
+
+    fn did_change_dependencies(&mut self, ctx: &dyn LifecycleContext) {
+        let pipeline = ctx.pipeline_owner().map(|cell| cell.downgrade());
+        *self.hearing.pipeline.borrow_mut() = pipeline;
     }
 
     fn did_update_view(&mut self, _old_view: &ScrollListener, new_view: &ScrollListener) {

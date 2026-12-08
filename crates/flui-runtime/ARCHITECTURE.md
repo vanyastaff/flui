@@ -281,10 +281,26 @@ host.
   subsequent successful resize.
 - **Inherited window data is runtime-owned.** Hosts do not obtain the mutable
   `MediaQuerySource`. A scale reaches the runtime only in a window's metrics
-  observation: the resize batch updates render scale through an internal
-  render-only step (`set_pipeline_device_pixel_ratio_for`, which takes a
-  `DevicePixelRatio`) before publishing the complete accepted size/DPI/appearance
-  batch. `resize_and_surface_restore_reach_the_product_frame` reads the new ratio
+  observation. Before it publishes the complete accepted size/DPI/appearance
+  batch, the resize batch writes the presentation's ratio through
+  `UiRuntime::set_presentation_device_pixel_ratio` (internal, taking a
+  `DevicePixelRatio`) after the surface resize, in the same contained step, so
+  a resize that panics leaves the ratio as it was. The ratio has one store, an
+  `Rc<Cell<DevicePixelRatio>>` that the `PipelineOwner`, its pipeline cell and
+  the presentation's `VsyncDriver` share: paint and the scroll physics read it
+  through the cell without borrowing the owner, and a spring on a length rests
+  against it through the registry (ADR-0415 §3). Assembly hands the cell's
+  store to the driver (`VsyncDriver::share_device_pixel_ratio`) once both
+  exist, then writes the window's ratio, or `DevicePixelRatio::ONE` when it
+  reports none, through `PresentationState::set_device_pixel_ratio`, which
+  writes only the owner (`PipelineOwner::set_device_pixel_ratio`, which also
+  republishes semantics); any writer of the owner's ratio reaches the
+  registry. `MediaQueryData::device_pixel_ratio` is the media query's
+  published copy for widgets, started at assembly's ratio and refreshed by the
+  metrics dispatch. `the_pipeline_and_the_vsync_share_the_presentation_ratio`
+  holds the pipeline, the registry and the media query together after
+  assembly, after a metrics change and after a resize that panics, and
+  `resize_and_surface_restore_reach_the_product_frame` reads the new ratio
   from a mounted consumer. The headless host's `set_scale_factor` sends the same
   observation. The pipeline holds its ratio as a `DevicePixelRatio`, so no reader
   checks it again. The source also holds the frame of a keyboard floating over
@@ -308,7 +324,7 @@ host.
   pins this.
 - **A failed presentation segment is contained to that presentation.**
   `draw_frame_entered` runs each presentation's segment under its own
-  `catch_unwind` (ADR-0048); a panic or structured pipeline error is
+  `flui_foundation::panic::catch` (ADR-0048); a panic or structured pipeline error is
   reported through `frame_failure` and re-dirties only that presentation,
   and siblings still frame (pinned by
   `an_escaped_segment_panic_is_contained_to_its_own_presentation_and_the_sibling_still_frames`).
@@ -413,13 +429,13 @@ host.
 - **A UI runtime owns one text context over the app's font collection.**
   `UiRuntime::try_new` takes the app's `FontCollection` (the host's shared engine
   services hold it), and `RuntimeServices::construct` builds the UI runtime's one
-  `TextContext` over it (ADR-0092 §3), behind a `TextContextHandle`. A
+  `TextContext` over it (ADR-0416 §3), behind a `TextContextHandle`. A
   presentation builds none: `PresentationState::new`, the one place a
   presentation's pipeline gets its capabilities, builds that pipeline from the
   UI runtime's handle (`RuntimeCapabilities::text`, a required field; `PipelineOwner`
   has no constructor without one), so every presentation's
   layout, intrinsic and dry queries measure through the UI runtime's one context
-  (ADR-0092 §10 step 3). No static holds one, and the context drops with the
+  (ADR-0416 §3). No static holds one, and the context drops with the
   UI runtime and its presentations. Pinned by `ui_runtime::tests::text_context`,
   among them `two_ui_runtimes_measure_text_through_their_own_contexts` and
   `every_presentation_pipeline_holds_the_ui_runtimes_text_context`.
@@ -636,7 +652,13 @@ accepted work, and the first failure resumes after the input pass completes.
 Ambient hover refresh uses each presentation's own hit-test tree only when
 that tree's terminal revision has been acknowledged. A failed or uncommitted
 sibling supplies neither another window's tree nor a reason to skip a
-committed window's refresh.
+committed window's refresh. Within a presentation the refresh covers each
+surface's devices against that surface's tree (ADR-0207 §5): the window's from
+the tree's root, an embedded surface's from the root it is bound to, in that
+root's coordinates. A device a window leave swept is not probed until its next
+motion, and a surface that is rebound or released has no devices left to
+probe: the end of its input exits what they hovered and forgets them
+(`rebinding_or_releasing_a_surface_ends_what_it_had_open`).
 
 The public `flui-testing` rows
 `a_secondary_contact_move_is_delivered_by_the_next_frame`,
@@ -874,10 +896,14 @@ record folds then, so a presentation keeps no more records pending than the sink
 The UI runtime then keeps a `PendingFrame` for the frame, captured when it was submitted: the
 tree revision it was painted from, its input regions, the layer reads parked for its scene, its
 haptic cut and its segment's span. The host later hands the raster side's
-`FrameSettlement { address, epoch, verdict }` to `UiRuntime::settle_frame`, which applies that
-verdict to the record its address and epoch name, by the same code an inline verdict runs, so
-the settlement commits the frame it names and not the tree as it is by then. A frame the sink
-replaced in its inbox folds when the frame that replaced it is queued (`QueuedReplacing`), and
+`FrameSettlement { address, epoch, verdict, counters }` to `UiRuntime::settle_frame`, which
+applies that verdict to the record its address and epoch name, by the same code an inline verdict
+runs, so the settlement commits the frame it names and not the tree as it is by then. Its
+`counters` are the raster counters the frame settled with (`FrameSettlement::counters`), which
+the runtime records on the frame's `FrameSnapshot::raster`; a sink that presents a frame inline
+hands them over through `FrameSink::take_raster_counters`, which the runtime asks once the
+sink answered the frame inline, and a sink that reports none keeps its default `None`. A frame
+the sink replaced in its inbox folds when the frame that replaced it is queued (`QueuedReplacing`), and
 records still queued before a settled one fold into it (the raster side settles a slot's frames
 in order, except that a render still running when its executor dies settles after the inbox frame
 the death settles `Failed`); their layer reads wait for a later scene. A settlement no record
@@ -1303,6 +1329,20 @@ it no longer holds. Input that is not a step a driver plays (enter, leave, a rev
 change, drag-and-drop, capabilities, an input method turning on or off) is routed without an
 entry. An injection's answer carries `observed`, the span of the window's entries its ticks made,
 measured around each batch it sent. Pinned by `tests/contracts/agent_input.rs`.
+
+**Log journal.** Once the slot exists, every `FrameFailureReport` the runtime makes for the
+presentation is also an entry of the slot's log (`agent_log.rs`), journaled through
+`AgentSide::journal_failure` before the application's handler sees it: by
+`deliver_failure_report` for a report delivered at once, and by `queue_sampling_failure` for a
+sampling report, which is delivered later without the runtime. The journal runs contained: a
+panic in it is traced and the report still reaches its handler. Each entry takes the next
+sequence number, from 1, once its `window.log_entry_added` event is queued for the window's
+subscribers, so the journal and the stream hold the same entries; it carries the text the
+runtime's `FrameFailureDetail` keeps and nothing more. The readers' wakers run where the report
+is delivered: at once for an immediate report, wherever it is made, and after the pass and the
+owner checkout for a sampling report. The journal keeps the last `ENTRIES_HELD`; `window.log`
+reads them as `input.journal` reads its own. Pinned by `agent_log.rs`'s tests and
+`tests/contracts/agent_log.rs`.
 
 **Recordings.** `AgentWindow::record` sends `UiCommand::AgentRecord`; the drain starts the
 recording as a tap of the runtime's (`agent_record.rs`), beside the application's own, so it
