@@ -16,6 +16,9 @@
 //! [`ClipboardError::Gone`]: no retry gives it one.
 
 #[cfg(target_os = "android")]
+use std::cell::RefCell;
+
+#[cfg(target_os = "android")]
 use android_activity::AndroidApp;
 use flui_platform::ClipboardRead;
 #[cfg(target_os = "android")]
@@ -33,9 +36,6 @@ use crate::android_sdk::android::content::{
 };
 #[cfg(target_os = "android")]
 use crate::android_sdk::android::os::{BaseBundle, PersistableBundle};
-
-#[cfg(target_os = "android")]
-use flui_foundation::sync::CrossThreadMutex as Mutex;
 
 #[cfg(target_os = "android")]
 use crate::host::{ClearDecision, ExpiredClear, ExpiredEntry, ExpiringRecord, SyncClipboard};
@@ -117,8 +117,9 @@ pub(crate) struct AndroidClipboard {
     /// entry number another process's FLUI application wrote is not ours.
     writer: i64,
     /// The last expiring entry this clipboard landed, with the marks its clip
-    /// carries.
-    expiring: Mutex<ExpiringRecord<ClipMarks>>,
+    /// carries: the owner thread's alone, as the loop that holds the
+    /// clipboard is (ADR-0327 §1).
+    expiring: RefCell<ExpiringRecord<ClipMarks>>,
 }
 
 /// The marks an expiring clip carries in its description's extras: the
@@ -144,7 +145,7 @@ impl AndroidClipboard {
             app,
             api,
             writer: writer_mark(),
-            expiring: Mutex::default(),
+            expiring: RefCell::default(),
         }
     }
 }
@@ -289,7 +290,7 @@ impl SyncClipboard for AndroidClipboard {
         });
         if written.is_ok() {
             self.expiring
-                .lock()
+                .borrow_mut()
                 .landed(entry, marks.unwrap_or(ClipMarks::NONE));
         }
         written
@@ -335,7 +336,7 @@ impl SyncClipboard for AndroidClipboard {
             let Some(marks) = primary_marks(env, &manager)? else {
                 return Ok(ExpiredClear::Unseen);
             };
-            let decision = expiring.lock().decide(entry, &marks);
+            let decision = expiring.borrow_mut().decide(entry, &marks);
             match decision {
                 ClearDecision::NotHeld => return Ok(ExpiredClear::NotHeld),
                 ClearDecision::Clear => {}
@@ -354,7 +355,7 @@ impl SyncClipboard for AndroidClipboard {
             // Forgotten once the clear succeeded, so a failed one keeps the
             // entry for its retry. The system tells clip listeners through
             // the main looper, never inside the call, so no write lands here.
-            expiring.lock().landed(None, ClipMarks::NONE);
+            expiring.borrow_mut().landed(None, ClipMarks::NONE);
             Ok(ExpiredClear::Cleared)
         });
         cleared.unwrap_or_else(|error| {

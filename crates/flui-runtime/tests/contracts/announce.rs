@@ -10,7 +10,7 @@ use flui_runtime::ui_runtime::UiRuntime;
 use flui_semantics::{Announcer, Urgency};
 use flui_view::prelude::*;
 
-type Slot = Arc<parking_lot::Mutex<Option<Announcer>>>;
+type Slot = Rc<std::cell::RefCell<Option<Announcer>>>;
 
 #[derive(Clone, StatefulView)]
 struct Announcing {
@@ -23,13 +23,13 @@ impl StatefulView for Announcing {
     type State = AnnouncingState;
 
     fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
-        AnnouncingState(Arc::clone(&self.slot))
+        AnnouncingState(Rc::clone(&self.slot))
     }
 }
 
 impl ViewState<Announcing> for AnnouncingState {
     fn init_state(&mut self, ctx: &dyn LifecycleContext) {
-        *self.0.lock() = ctx.announcer();
+        *self.0.borrow_mut() = ctx.announcer();
     }
 
     fn build(&self, _: &Announcing, _: &dyn BuildContext) -> impl IntoView {
@@ -41,12 +41,12 @@ impl ViewState<Announcing> for AnnouncingState {
 /// attached from the start.
 #[derive(Default)]
 struct Bridge {
-    updates: parking_lot::Mutex<Vec<accesskit::TreeUpdate>>,
+    updates: std::cell::RefCell<Vec<accesskit::TreeUpdate>>,
 }
 
 impl flui_semantics::platform::PlatformAccessibility for Bridge {
     fn publish(&self, update: accesskit::TreeUpdate) {
-        self.updates.lock().push(update);
+        self.updates.borrow_mut().push(update);
     }
     fn is_active(&self) -> bool {
         true
@@ -111,7 +111,7 @@ fn an_idle_presentation_speaks_an_announcement() {
     let slot = Slot::default();
     runtime
         .attach_root_widget(&Announcing {
-            slot: Arc::clone(&slot),
+            slot: Rc::clone(&slot),
         })
         .expect("mount");
     let pump = |runtime: &mut UiRuntime| {
@@ -123,11 +123,11 @@ fn an_idle_presentation_speaks_an_announcement() {
     pump(&mut runtime);
     pump(&mut runtime);
     let announcer = slot
-        .lock()
+        .borrow_mut()
         .clone()
         .expect("a presentation hands its widgets an announcer");
     let polite_value = || {
-        bridge.updates.lock().last().and_then(|update| {
+        bridge.updates.borrow_mut().last().and_then(|update| {
             update.nodes.iter().find_map(|(_, node)| {
                 (node.role() == accesskit::Role::Label
                     && node.live() == Some(accesskit::Live::Polite))
@@ -136,7 +136,7 @@ fn an_idle_presentation_speaks_an_announcement() {
             })
         })
     };
-    let published_before = bridge.updates.lock().len();
+    let published_before = bridge.updates.borrow_mut().len();
     let wakes_before = wakes.load(Ordering::Relaxed);
 
     announcer
@@ -148,13 +148,19 @@ fn an_idle_presentation_speaks_an_announcement() {
     );
     pump(&mut runtime);
     assert_eq!(
-        bridge.updates.lock().len(),
+        bridge.updates.borrow_mut().len(),
         published_before + 1,
         "the frame publishes the announcement"
     );
     assert_eq!(polite_value().as_deref(), Some("Message sent"));
     assert_eq!(
-        bridge.updates.lock().last().expect("an update").nodes.len(),
+        bridge
+            .updates
+            .borrow_mut()
+            .last()
+            .expect("an update")
+            .nodes
+            .len(),
         1,
         "only the announcer node changed"
     );
@@ -230,7 +236,7 @@ fn semantics_stop_with_the_last_listener_and_restart_whole() {
     let slot = Slot::default();
     runtime
         .attach_root_widget(&Announcing {
-            slot: Arc::clone(&slot),
+            slot: Rc::clone(&slot),
         })
         .expect("mount");
     let pump = |runtime: &mut UiRuntime| {
@@ -258,7 +264,7 @@ fn semantics_stop_with_the_last_listener_and_restart_whole() {
     pump(&mut runtime);
     let detached = (bridge.sent_count(), bridge.sent_whole_count());
     let announcer = slot
-        .lock()
+        .borrow_mut()
         .clone()
         .expect("a presentation hands its widgets an announcer");
     announcer

@@ -53,8 +53,7 @@
 
 ## Context
 
-Two things this record leaves to others: the bidi base direction (Parley 0.11.1 takes it from
-the first strong character; flui-painting mapping decision 12), and how a hot-reload plugin's
+One thing this record leaves to others: how a hot-reload plugin's
 font bytes cross its FFI boundary ([ADR-0311](ADR-0311-development-reload-is-a-hook-the-application-installs.md) §7).
 
 Text was one process-wide, locked object when this record was written (the file and line
@@ -758,9 +757,8 @@ that wires what it adds.
      this step removes, and measurement and paint have had no rollback since step 4.
    - `pub use cosmic_text::fontdb::Family` goes: once `ResolvedFont` is gone, no public
      signature names it, so FLUI needs no family type of its own to replace it.
-   - Not in this step: the bidi base direction (Parley 0.11.1 still takes it from the first
-     strong character, mapping decision 12; setting it needs a leading mark and an offset map
-     through every query, its own step), and the host scan off the owner thread (step 6,
+   - Not in this step: the bidi base direction, which `RangedBuilder::set_base_direction` sets
+     in the Parley FLUI pins, 0.13 (mapping decision 12), and the host scan off the owner thread (step 6,
      which rewrites discovery). The `system` feature question is settled: `fontique/system`
      reaches `windows`, which tier S forbids, and needs fontconfig headers on Linux, so it is
      not used.

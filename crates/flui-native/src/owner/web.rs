@@ -66,7 +66,7 @@ pub(crate) trait WebHost: 'static {
 
     /// The clipboard, made once per loop: the loop holds it and answers the
     /// table's clipboard position from it.
-    fn clipboard() -> Arc<dyn crate::host::SharedClipboard>;
+    fn clipboard() -> Rc<dyn crate::NativeClipboard>;
 
     /// The drag-and-drop transport, made once per loop: the loop holds it and
     /// answers the table's drag position from it, and the window it opens
@@ -489,7 +489,7 @@ pub(crate) trait CanvasDrag {
 /// made, which the loop holds.
 impl host::Clipboard<WebLoop> for WebLoop {
     fn clipboard(owner: &WebLoop) -> Rc<dyn crate::NativeClipboard> {
-        Rc::new(owner.with_state(|state| Arc::clone(&state.clipboard)))
+        Rc::clone(&owner.clipboard)
     }
 }
 
@@ -572,6 +572,8 @@ pub struct WebLoop {
     /// to. Set when `open_window` creates the single browser window, taken
     /// when it retires.
     pub(crate) window: Rc<RefCell<Option<Rc<WindowDelivery>>>>,
+    /// The clipboard the table made, which answers the clipboard position.
+    clipboard: Rc<dyn crate::NativeClipboard>,
     /// What the page delivers to the application's handler, which `run` binds.
     pub(crate) app: Rc<AppDelivery>,
     /// The one HTML drag-and-drop transport every canvas shares, as the table
@@ -610,7 +612,6 @@ pub struct WebLoop {
 }
 
 pub(crate) struct WebState {
-    pub(crate) clipboard: Arc<dyn crate::host::SharedClipboard>,
     is_running: bool,
     /// Issues the id of every window the page opens, never one twice: a
     /// window opened after the first retired is another window.
@@ -667,7 +668,7 @@ impl PageLoop {
 }
 
 impl std::fmt::Debug for WebLoop {
-    // Hand-written: the state holds JS-backed handles (clipboard,
+    // Hand-written: the loop holds JS-backed handles (the clipboard,
     // callbacks) that carry no meaningful Debug representation.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("WebLoop").finish_non_exhaustive()
@@ -682,7 +683,6 @@ impl WebLoop {
         let launch = launch::take()?;
 
         let state = WebState {
-            clipboard: H::clipboard(),
             is_running: false,
             window_ids: WindowIdMint::new(),
         };
@@ -733,6 +733,7 @@ impl WebLoop {
         Ok(Self {
             state,
             window: Rc::default(),
+            clipboard: H::clipboard(),
             app: Rc::new(AppDelivery::new()),
             drag: H::drag(),
             input: H::input(),

@@ -2537,7 +2537,6 @@ dependencies = [
  "flui-view",
  "flui-widgets",
  "libfuzzer-sys",
- "parking_lot",
  "proptest",
  "rustc-hash 2.1.3",
  "serde",
