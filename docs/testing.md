@@ -489,8 +489,12 @@ the outer one, because under `cargo test` the outer Cargo holds its build lock
 for the whole run. The template and facade-consumer builds use
 `cli-template-check/` and `facade-consumer-check/` under the workspace target
 directory as Cargo resolves it (`cargo metadata`'s `target_directory`), so a
-`CARGO_TARGET_DIR` is honored. Before this, they wrote to `<checkout>/target`
-whatever `CARGO_TARGET_DIR` said. trybuild keeps its own `tests/trybuild/` there, since
+`CARGO_TARGET_DIR` is honored. Each also names `build/` inside its cache as
+Cargo's build directory (`CARGO_BUILD_BUILD_DIR`), so a user-wide `build.build-dir`
+with `{workspace-path-hash}` does not give every temporary project cold intermediates
+of its own (`a_nested_build_keeps_its_intermediates_in_the_shared_cache`); the trybuild
+suites inherit the test's environment and do not set it yet.
+trybuild keeps its own `tests/trybuild/` there, since
 it builds with a different `--cfg` and would thrash a shared cache. Nothing
 prunes these three directories: they grow with every FLUI version and feature
 set built through them (1.5-3 GB each is normal). Delete them by hand while no test runs:

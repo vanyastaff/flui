@@ -119,12 +119,17 @@ fn run_consumer(
 fn run_project(project: &tempfile::TempDir, command: &str) -> Output {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     // Never reuse the outer Cargo target: its build lock remains held during
-    // integration tests. Both cases share this separate cache, serialized by Cargo.
+    // integration tests. Both cases share this separate cache, serialized by Cargo,
+    // and keep their intermediates in it: a user-wide `build.build-dir` with
+    // `{workspace-path-hash}` would put each temporary project's under its own
+    // hash, compiled cold every run and never removed.
+    let cache = workspace_target_dir(root).join("facade-consumer-check");
     Command::new(env!("CARGO"))
         .args([command, "--offline", "--all-targets", "--manifest-path"])
         .arg(project.path().join("Cargo.toml"))
         .arg("--target-dir")
-        .arg(workspace_target_dir(root).join("facade-consumer-check"))
+        .arg(&cache)
+        .env("CARGO_BUILD_BUILD_DIR", cache.join("build"))
         .current_dir(project.path())
         .output()
         .expect("run consumer Cargo check")
