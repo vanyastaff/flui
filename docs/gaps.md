@@ -980,6 +980,13 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 - `ColorFilterLayer` and `ImageFilterLayer` are lowered by `flui-engine` (`layers/render.rs`) and a hand-built scene composites them, but no render object pushes either: Flutter's `ColorFiltered` and `ImageFiltered` have no FLUI counterpart. `BackdropFilter` filters what lies behind its child, not the child.
 - The entry closes when a widget for each pushes its layer over its child, with a readback row per filter.
 
+### No widget draws a 3D scene
+
+> **Environments:** all · **Who it hurts:** Apps that show a 3D model or 3D-projected cards inside the UI (a product viewer, a card carousel in perspective) · **Parity:** none yet
+
+- `flui_painting::scene3d` holds the scene values (`Scene3d`, `CardScene3d`, `SurfacePicture`), `Canvas::draw_scene3d` and `draw_card_scene3d` record them as `DrawOp::Spatial`, and `flui-engine` draws them through its `RenderGraph` (ADR-0414; `scene3d_readback`, `card_scene_readback`), but only tests and benches call the two canvas methods: no render object records a scene and no widget builds one.
+- The entry closes when a render object records a scene in its paint and a widget hands it one, with a scenario of the widget; or when the module and its `DrawOp` arm are deleted by an ADR that supersedes ADR-0414 §1 and §2.
+
 ### Most crates still hash ids with SipHash
 
 > **Environments:** all · **Who it hurts:** Every frame that looks up an id in a std `HashMap` · **Parity:** none (performance)
