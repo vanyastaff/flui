@@ -47,9 +47,7 @@ extern crate self as flui_sdk;
 /// not package-author surface: a package receives a `Vsync` handle from its
 /// tree and never ticks or closes a registry.
 ///
-/// ```compile_fail,E0603
-/// use flui_sdk::animation::__runtime::VsyncDriver;
-/// ```
+/// `tests/ui/sdk_animation_runtime_is_private.rs` pins the diagnostic (`tests/compiler_guards.rs`).
 pub mod animation {
     pub use flui_animation::*;
     #[expect(
@@ -70,9 +68,7 @@ pub use flui_widgets as widgets;
 /// `flui_view::__runtime`, the composition roots' seam (ADR-0081 §4), which
 /// is not package-author surface:
 ///
-/// ```compile_fail,E0603
-/// use flui_sdk::view::__runtime::BindingRuntime;
-/// ```
+/// `tests/ui/sdk_runtime_is_private.rs` pins the diagnostic (`tests/compiler_guards.rs`).
 ///
 /// The exact module-privacy diagnostic is pinned by `trybuild_ui::ui_tests`
 /// in `tests/compiler_guards.rs`, alongside a compiling composition-root path.

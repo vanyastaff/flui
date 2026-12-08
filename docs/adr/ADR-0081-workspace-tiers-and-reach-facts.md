@@ -316,7 +316,7 @@ its second consumer or the compile or semver seam it buys.
    whole crate with a `__runtime` module does it as a glob module plus a private
    `mod __runtime {}` that shadows the glob's (`pub mod view { pub use flui_view::*; ... }` in
    the facade and `flui-sdk`), never as a whole-crate alias, which would make the seam reachable
-   at its path; a `compile_fail,E0603` doctest on each such module pins it. Methods the seam
+   at its path; a trybuild case of each such module pins its E0603. Methods the seam
    adds to a type the facade exposes live on a sealed trait inside `__runtime`
    (`BindingRuntime` for `WidgetsBinding`), not as inherent methods.
 3. Features stay additive, and every optional dependency sits behind `dep:` (unchanged).
