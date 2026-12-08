@@ -1,5 +1,4 @@
 //! Real async builders publish before retiring caller-owned values.
-use flui_foundation::sync::CrossThreadMutex;
 use flui_scheduler::{OwnerFrame, UpdateScheduler};
 use flui_view::__runtime::{BuildOwner, ElementTree};
 use flui_view::element::{AsyncSnapshot, ConnectionState};
@@ -37,11 +36,11 @@ struct Mailbox {
     events: VecDeque<Result<Value, ()>>,
     waker: Option<Waker>,
 }
-struct Producer(Arc<CrossThreadMutex<Mailbox>>);
+struct Producer(Rc<std::cell::RefCell<Mailbox>>);
 impl Future for Producer {
     type Output = Result<Value, ()>;
     fn poll(self: Pin<&mut Self>, ctx: &mut Context<'_>) -> Poll<Self::Output> {
-        let mut mailbox = self.0.lock();
+        let mut mailbox = self.0.borrow_mut();
         if let Some(value) = mailbox.events.pop_front() {
             Poll::Ready(value)
         } else {
@@ -53,7 +52,7 @@ impl Future for Producer {
 impl Stream for Producer {
     type Item = Result<Value, ()>;
     fn poll_next(self: Pin<&mut Self>, ctx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-        let mut mailbox = self.0.lock();
+        let mut mailbox = self.0.borrow_mut();
         if let Some(value) = mailbox.events.pop_front() {
             Poll::Ready(Some(value))
         } else {
@@ -62,17 +61,17 @@ impl Stream for Producer {
         }
     }
 }
-fn future_factory(mailbox: &Arc<CrossThreadMutex<Mailbox>>) -> FutureFactory<Value, ()> {
-    let mailbox = Arc::clone(mailbox);
-    Rc::new(move || Box::pin(Producer(Arc::clone(&mailbox))))
+fn future_factory(mailbox: &Rc<std::cell::RefCell<Mailbox>>) -> FutureFactory<Value, ()> {
+    let mailbox = Rc::clone(mailbox);
+    Rc::new(move || Box::pin(Producer(Rc::clone(&mailbox))))
 }
-fn stream_factory(mailbox: &Arc<CrossThreadMutex<Mailbox>>) -> StreamFactory<Value, ()> {
-    let mailbox = Arc::clone(mailbox);
-    Rc::new(move || Box::pin(Producer(Arc::clone(&mailbox))))
+fn stream_factory(mailbox: &Rc<std::cell::RefCell<Mailbox>>) -> StreamFactory<Value, ()> {
+    let mailbox = Rc::clone(mailbox);
+    Rc::new(move || Box::pin(Producer(Rc::clone(&mailbox))))
 }
-fn send(mailbox: &Arc<CrossThreadMutex<Mailbox>>, value: Value) {
+fn send(mailbox: &Rc<std::cell::RefCell<Mailbox>>, value: Value) {
     let waker = {
-        let mut mailbox = mailbox.lock();
+        let mut mailbox = mailbox.borrow_mut();
         mailbox.events.push_back(Ok(value));
         mailbox.waker.take()
     };
@@ -80,10 +79,12 @@ fn send(mailbox: &Arc<CrossThreadMutex<Mailbox>>, value: Value) {
         waker.wake();
     }
 }
-fn builder(log: &Arc<CrossThreadMutex<Vec<(ConnectionState, i32)>>>) -> SnapshotBuilder<Value, ()> {
-    let log = Arc::clone(log);
+fn builder(
+    log: &Rc<std::cell::RefCell<Vec<(ConnectionState, i32)>>>,
+) -> SnapshotBuilder<Value, ()> {
+    let log = Rc::clone(log);
     Rc::new(move |_, snapshot: &AsyncSnapshot<Value, ()>| {
-        log.lock().push((
+        log.borrow_mut().push((
             snapshot.connection_state(),
             snapshot.data().map_or(-1, |value| value.number),
         ));
@@ -109,8 +110,8 @@ fn run_child(stream: bool, competing_value: bool, competing_wake: bool) {
     let old_drops = Arc::new(AtomicUsize::new(0));
     let incoming_drops = Arc::new(AtomicUsize::new(0));
     let next_drops = Arc::new(AtomicUsize::new(0));
-    let log = Arc::new(CrossThreadMutex::new(Vec::new()));
-    let mailbox = Arc::new(CrossThreadMutex::new(Mailbox::default()));
+    let log = Rc::new(std::cell::RefCell::new(Vec::new()));
+    let mailbox = Rc::new(std::cell::RefCell::new(Mailbox::default()));
     let initial_drops = Arc::clone(&old_drops);
     let initial = Rc::new(move || Value {
         number: 0,
@@ -131,7 +132,7 @@ fn run_child(stream: bool, competing_value: bool, competing_wake: bool) {
     owner.schedule_build_for(root, 0, RebuildReason::InitialMount);
     owner.build_scope(&mut tree);
     assert_eq!(
-        log.lock().last().copied(),
+        log.borrow_mut().last().copied(),
         Some((ConnectionState::Waiting, 0))
     );
     if stream {
@@ -166,10 +167,10 @@ fn run_child(stream: bool, competing_value: bool, competing_wake: bool) {
         usize::from(competing_wake),
         "the rebuild wake is attempted despite retirement failure"
     );
-    let builds_before = log.lock().len();
+    let builds_before = log.borrow_mut().len();
     owner.build_scope(&mut tree);
     assert!(
-        log.lock().len() > builds_before,
+        log.borrow_mut().len() > builds_before,
         "publication queued a real build, without test dirtiness"
     );
     let published = if stream {
@@ -177,10 +178,10 @@ fn run_child(stream: bool, competing_value: bool, competing_wake: bool) {
     } else {
         ConnectionState::Done
     };
-    assert_eq!(log.lock().last().copied(), Some((published, 1)));
+    assert_eq!(log.borrow_mut().last().copied(), Some((published, 1)));
 
     // A panicking task is not continued. A new key creates a new producer.
-    let next_mailbox = Arc::new(CrossThreadMutex::new(Mailbox::default()));
+    let next_mailbox = Rc::new(std::cell::RefCell::new(Mailbox::default()));
     let next_view = if stream {
         StreamBuilder::keyed(Some(2u32), stream_factory(&next_mailbox), builder(&log)).boxed()
     } else {
@@ -215,7 +216,7 @@ fn run_child(stream: bool, competing_value: bool, competing_wake: bool) {
     }
     owner.build_scope(&mut tree);
     assert_eq!(
-        log.lock().last().copied(),
+        log.borrow_mut().last().copied(),
         Some((published, 2)),
         "fresh keyed producer still publishes and rebuilds"
     );
@@ -281,20 +282,20 @@ fn eager_disposal() {
     tree.remove(root, &mut owner.element_owner_mut());
     drop(view);
     assert_eq!(old_drops.load(Ordering::SeqCst), 1);
-    let seen = Arc::new(CrossThreadMutex::new(Vec::new()));
-    let observed = Arc::clone(&seen);
+    let seen = Rc::new(std::cell::RefCell::new(Vec::new()));
+    let observed = Rc::clone(&seen);
     let healthy = FutureBuilder::<u32, i32, ()>::keyed(
         Some(2),
         Rc::new(|| Box::pin(std::future::ready(Ok(4)))),
         Rc::new(move |_, snapshot| {
-            observed.lock().push(snapshot.data().copied());
+            observed.borrow_mut().push(snapshot.data().copied());
             ErrorView::new("healthy eager leaf").boxed()
         }),
     );
     let root = tree.mount_root(&healthy.boxed(), &mut owner.element_owner_mut());
     owner.schedule_build_for(root, 0, RebuildReason::InitialMount);
     owner.build_scope(&mut tree);
-    assert_eq!(seen.lock().last().copied(), Some(Some(4)));
+    assert_eq!(seen.borrow_mut().last().copied(), Some(Some(4)));
     drop((tree, owner, owner_frame, scheduler));
     assert_eq!(
         (

@@ -5,8 +5,8 @@
 - **Supersedes:** [ADR-0408](ADR-0408-a-lock-is-parking-lots-which-does-not-poison.md) §1, §3
   and §4 and its Confirmation's "Current forms" line only (the choice of `parking_lot`'s types
   at each site: a FLUI crate locks through `flui_foundation::sync`, which wraps them; that no
-  lock poisons, std's locks as disallowed methods and the move to `std::sync::nonpoison`
-  stand), and
+  lock poisons and std's locks as disallowed methods stand; §4's move to
+  `std::sync::nonpoison` now changes `flui_foundation::sync` alone), and
   [ADR-0323](ADR-0323-a-value-stays-on-the-owner-thread-unless-its-signature-names-what-crosses.md)
   Confirmation's §5 bullet only (a `CrossThreadMutex`, not a raw lock under `#[expect]`)
 - **Related:** [ADR-0323](ADR-0323-a-value-stays-on-the-owner-thread-unless-its-signature-names-what-crosses.md)
@@ -67,11 +67,12 @@ holds it for each crate as soon as that crate moves.
    waited on with a `CrossThreadCondvar`. Both are `#[repr(transparent)]` over
    `parking_lot::Mutex` and `parking_lot::Condvar`, with `#[inline]` methods: `new`, `lock`,
    `try_lock` and `Default`; `CrossThreadMutexGuard::map` narrows a guard to a field
-   (`MappedCrossThreadMutexGuard`); `wait` and `wait_until` take the guard, a timed wait returns
-   `WaitEnd::{Woken, TimedOut}`, and `notify_one` and `notify_all` say whom they woke. `T: Send`
+   (`MappedCrossThreadMutexGuard`); `wait_until` takes the guard and returns
+   `WaitEnd::{Woken, TimedOut}`, and `notify_all` says how many it woke. `T: Send`
    is the least a crossing needs, so `CrossThreadMutex<Rc<_>>` does not compile. `const`
    assertions in `sync.rs` state the sizes equal to `parking_lot`'s. A method no site calls yet
-   (`get_mut`, `into_inner`, `wait_for`) comes with its first caller.
+   (`get_mut`, `into_inner`, an untimed `wait`, `wait_for`, `notify_one`) comes with its first
+   caller.
 2. A site uses it only for one of ADR-0323 §2's crossings: the cross-thread half of a waker (a
    `RebuildHandle`'s inbox), a host pool's queue, a handle's shared state, a callback the
    signature makes `Send + Sync` because another thread calls it. Owner-thread state stays `Rc`,
@@ -111,11 +112,10 @@ holds it for each crate as soon as that crate moves.
 - `crates/flui-foundation/tests/cross_thread_lock.rs`: a panic under the guard leaves the lock
   usable (`a_panic_under_the_guard_leaves_the_lock_usable`), `try_lock` refuses while held
   (`try_lock_answers_none_while_held`), a mapped guard keeps the lock held
-  (`a_mapped_guard_keeps_the_lock_held`), and a waiter parked on another thread is woken by
-  `notify_one` or times out
-  (`the_condvar_wakes_a_waiter_on_another_thread_and_times_out_otherwise`), `notify_all` counts
-  whom it woke (`notify_all_counts_the_waiters_it_woke`), and `{:?}` never blocks
-  (`debug_prints_the_value_and_never_blocks`).
+  (`a_mapped_guard_keeps_the_lock_held`), a waiter parked on another thread is woken by
+  `notify_all`, which counts it, or times out
+  (`the_condvar_wakes_a_waiter_on_another_thread_and_times_out_otherwise`), and `{:?}` never
+  blocks (`debug_prints_the_value_and_never_blocks`).
 - The `compile_fail` doctest on `CrossThreadMutex` (an `Rc` refused) and the `const` size
   assertions in `crates/flui-foundation/src/sync.rs`.
 - `cargo deny check bans` (CI's `deps` job) refuses `parking_lot` in a crate outside the

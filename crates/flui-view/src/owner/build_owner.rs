@@ -1369,13 +1369,13 @@ mod tests {
     struct MidDrainSelfRescheduler {
         build_calls: Arc<AtomicUsize>,
         should_reschedule: Arc<std::sync::atomic::AtomicBool>,
-        handle_slot: Arc<CrossThreadMutex<Option<crate::RebuildHandle>>>,
+        handle_slot: std::rc::Rc<std::cell::RefCell<Option<crate::RebuildHandle>>>,
     }
 
     struct MidDrainSelfReschedulerState {
         build_calls: Arc<AtomicUsize>,
         should_reschedule: Arc<std::sync::atomic::AtomicBool>,
-        handle_slot: Arc<CrossThreadMutex<Option<crate::RebuildHandle>>>,
+        handle_slot: std::rc::Rc<std::cell::RefCell<Option<crate::RebuildHandle>>>,
     }
 
     impl crate::StatefulView for MidDrainSelfRescheduler {
@@ -1385,14 +1385,14 @@ mod tests {
             MidDrainSelfReschedulerState {
                 build_calls: Arc::clone(&self.build_calls),
                 should_reschedule: Arc::clone(&self.should_reschedule),
-                handle_slot: Arc::clone(&self.handle_slot),
+                handle_slot: std::rc::Rc::clone(&self.handle_slot),
             }
         }
     }
 
     impl crate::ViewState<MidDrainSelfRescheduler> for MidDrainSelfReschedulerState {
         fn init_state(&mut self, ctx: &dyn crate::LifecycleContext) {
-            let _prev = self.handle_slot.lock().replace(ctx.rebuild_handle());
+            let _prev = self.handle_slot.borrow_mut().replace(ctx.rebuild_handle());
         }
 
         fn build(
@@ -1402,7 +1402,7 @@ mod tests {
         ) -> impl crate::IntoView {
             self.build_calls.fetch_add(1, Ordering::Relaxed);
             if self.should_reschedule.load(Ordering::Relaxed)
-                && let Some(handle) = self.handle_slot.lock().clone()
+                && let Some(handle) = self.handle_slot.borrow_mut().clone()
             {
                 handle.schedule(RebuildReason::StateChange);
             }
@@ -1552,13 +1552,13 @@ mod tests {
         let mut tree = ElementTree::new();
         let build_calls = Arc::new(AtomicUsize::new(0));
         let should_reschedule = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let handle_slot = Arc::new(CrossThreadMutex::new(None));
+        let handle_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
 
         let root = tree.mount_root(
             &MidDrainSelfRescheduler {
                 build_calls: Arc::clone(&build_calls),
                 should_reschedule: Arc::clone(&should_reschedule),
-                handle_slot: Arc::clone(&handle_slot),
+                handle_slot: std::rc::Rc::clone(&handle_slot),
             }
             .boxed(),
             &mut owner.element_owner_mut(),

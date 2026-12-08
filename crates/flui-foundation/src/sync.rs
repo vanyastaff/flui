@@ -184,14 +184,8 @@ impl CrossThreadCondvar {
         Self(parking_lot::Condvar::new())
     }
 
-    /// Releases `guard`'s lock, blocks until notified, then holds the lock
-    /// again.
-    #[inline]
-    pub fn wait<T: ?Sized>(&self, guard: &mut CrossThreadMutexGuard<'_, T>) {
-        self.0.wait(&mut guard.0);
-    }
-
-    /// [`wait`](Self::wait), ending at `deadline` at the latest.
+    /// Releases `guard`'s lock and blocks until notified or until
+    /// `deadline`, whichever comes first, then holds the lock again.
     #[inline]
     pub fn wait_until<T: ?Sized>(
         &self,
@@ -199,12 +193,6 @@ impl CrossThreadCondvar {
         deadline: Instant,
     ) -> WaitEnd {
         WaitEnd::of(self.0.wait_until(&mut guard.0, deadline))
-    }
-
-    /// Wakes one waiting thread; whether one was waiting.
-    #[inline]
-    pub fn notify_one(&self) -> bool {
-        self.0.notify_one()
     }
 
     /// Wakes every waiting thread; how many were waiting.

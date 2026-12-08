@@ -215,7 +215,7 @@ mod tests {
     #[derive(Clone, Debug)]
     struct Capturing {
         /// Where `create_state` parks the handle it was given.
-        captured: Arc<flui_foundation::sync::CrossThreadMutex<Option<RebuildHandle>>>,
+        captured: std::rc::Rc<std::cell::RefCell<Option<RebuildHandle>>>,
         /// Counts `build` calls, to observe that a schedule caused a rebuild.
         builds: Arc<AtomicUsize>,
     }
@@ -230,7 +230,7 @@ mod tests {
 
         fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
             // The capability outlives the borrow of `ctx`.
-            let _prev = self.captured.lock().replace(ctx.rebuild_handle());
+            let _prev = self.captured.borrow_mut().replace(ctx.rebuild_handle());
             CapturingState {
                 builds: Arc::clone(&self.builds),
             }
@@ -288,10 +288,10 @@ mod tests {
         Arc<AtomicUsize>,
         flui_foundation::ElementId,
     ) {
-        let captured = Arc::new(flui_foundation::sync::CrossThreadMutex::new(None));
+        let captured = std::rc::Rc::new(std::cell::RefCell::new(None));
         let builds = Arc::new(AtomicUsize::new(0));
         let view = Capturing {
-            captured: Arc::clone(&captured),
+            captured: std::rc::Rc::clone(&captured),
             builds: Arc::clone(&builds),
         };
 
@@ -321,7 +321,7 @@ mod tests {
             .map(|node| node.child_ids()[0])
             .expect("the stateful element must sit under the render root after the mount build");
         let handle = captured
-            .lock()
+            .borrow_mut()
             .clone()
             .expect("create_state must have captured a handle");
         (owner, tree, handle, builds, root)

@@ -79,15 +79,14 @@ fn park_one_waiter() -> (Shared, thread::JoinHandle<bool>) {
         let (state, changed) = &*shared;
         let mut state = state.lock();
         while !state.waiting {
-            changed.wait(&mut state);
+            let _ = changed.wait_until(&mut state, Instant::now() + Duration::from_secs(30));
         }
     }
     (shared, waiter)
 }
 
-/// `notify_one` wakes the one parked waiter and says so; with nobody
-/// waiting it says no one was woken, and a wait nobody notifies ends at its
-/// deadline.
+/// `notify_all` wakes the parked waiter and counts it; with nobody waiting
+/// it counts none, and a wait nobody notifies ends at its deadline.
 #[test]
 fn the_condvar_wakes_a_waiter_on_another_thread_and_times_out_otherwise() {
     let (shared, waiter) = park_one_waiter();
@@ -95,7 +94,7 @@ fn the_condvar_wakes_a_waiter_on_another_thread_and_times_out_otherwise() {
         let (state, changed) = &*shared;
         let mut state = state.lock();
         state.ready = true;
-        assert!(changed.notify_one(), "the waiter was parked on the condvar");
+        assert_eq!(changed.notify_all(), 1, "the waiter was parked");
     }
     assert!(
         waiter.join().expect("the waiter does not panic"),
@@ -103,26 +102,12 @@ fn the_condvar_wakes_a_waiter_on_another_thread_and_times_out_otherwise() {
     );
 
     let (state, changed) = &*shared;
-    assert!(!changed.notify_one(), "nobody waits once the waiter left");
+    assert_eq!(changed.notify_all(), 0, "nobody waits once the waiter left");
     let mut state = state.lock();
     assert_eq!(
         changed.wait_until(&mut state, Instant::now() + Duration::from_millis(10)),
         WaitEnd::TimedOut
     );
-}
-
-/// `notify_all` counts the waiters it woke.
-#[test]
-fn notify_all_counts_the_waiters_it_woke() {
-    let (shared, waiter) = park_one_waiter();
-    {
-        let (state, changed) = &*shared;
-        let mut state = state.lock();
-        state.ready = true;
-        assert_eq!(changed.notify_all(), 1);
-    }
-    assert!(waiter.join().expect("the waiter does not panic"));
-    assert_eq!(shared.1.notify_all(), 0);
 }
 
 /// `{:?}` prints the value, never blocks on a held lock, and names the
