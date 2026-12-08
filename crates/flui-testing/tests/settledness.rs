@@ -10,6 +10,7 @@ use std::task::{Poll, Waker};
 use std::time::Duration;
 
 use flui_foundation::panic::payload_text;
+use flui_foundation::sync::CrossThreadMutex;
 use flui_foundation::testing::{CountingWaker, panicking_waker};
 use flui_platform::{WindowCommand, WindowFrame};
 use flui_protocol::locator::Locator;
@@ -32,14 +33,13 @@ use flui_view::background::BackgroundCapability;
 use flui_view::dev_agent::{AgentAnswer, AgentWindow, DevAgentHook};
 use flui_view::prelude::*;
 use flui_widgets::{ActivityIndicator, Column, IndexedStack, SizedBox};
-use parking_lot::Mutex;
 
 use crate::capability_seam::acquire_capability;
 
 const FRAME: Duration = Duration::from_millis(16);
 
 /// Keeps every window the host hands it.
-struct Windows(Arc<Mutex<Vec<AgentWindow>>>);
+struct Windows(Arc<CrossThreadMutex<Vec<AgentWindow>>>);
 
 impl DevAgentHook for Windows {
     fn attach(&mut self) -> bool {
@@ -55,14 +55,14 @@ impl DevAgentHook for Windows {
 struct Served {
     host: HeadlessHost,
     agent: HeadlessDevAgent,
-    windows: Arc<Mutex<Vec<AgentWindow>>>,
+    windows: Arc<CrossThreadMutex<Vec<AgentWindow>>>,
     /// What the row keeps alive: a background task, a parked future's release.
     kept: Vec<Box<dyn std::any::Any>>,
 }
 
 impl Served {
     fn new(window: HeadlessWindow) -> Self {
-        let windows = Arc::new(Mutex::new(Vec::new()));
+        let windows = Arc::new(CrossThreadMutex::new(Vec::new()));
         let mut agent = HeadlessDevAgent::attach(Windows(Arc::clone(&windows)));
         let host = HeadlessHost::new(window).with_dev_agent(&mut agent);
         Self {
