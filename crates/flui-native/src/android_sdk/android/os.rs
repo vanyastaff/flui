@@ -14,6 +14,16 @@ bind_java_type! {
 }
 
 bind_java_type! {
+    pub CancellationSignal => "android.os.CancellationSignal",
+    constructors {
+        fn new(),
+    },
+    methods {
+        fn cancel(),
+    },
+}
+
+bind_java_type! {
     pub LocaleListApi24 => "android.os.LocaleList",
     methods {
         fn to_language_tags() -> JString,
