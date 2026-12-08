@@ -403,7 +403,7 @@ enum PendingPhase {
     not(target_arch = "wasm32")
 ))]
 struct PendingRequestState {
-    state: parking_lot::Mutex<(PendingPhase, bool)>,
+    state: flui_foundation::sync::CrossThreadMutex<(PendingPhase, bool)>,
     count: Arc<std::sync::atomic::AtomicUsize>,
     proxy: flui_native::PlatformProxy,
 }
@@ -497,7 +497,7 @@ fn reserve_window() -> Result<WindowReservation, AppWindowError> {
     let count = APP_RUNTIME.with(|slot| Arc::clone(&slot.borrow().pending_window_reservations));
     count.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
     Ok(WindowReservation(Arc::new(PendingRequestState {
-        state: parking_lot::Mutex::new((PendingPhase::Waiting, true)),
+        state: flui_foundation::sync::CrossThreadMutex::new((PendingPhase::Waiting, true)),
         count,
         proxy,
     })))

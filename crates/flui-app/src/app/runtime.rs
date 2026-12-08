@@ -28,7 +28,7 @@ use flui_painting::{FallbackOrder, FontCollection, HostFaceCache, HostFontFeed};
 #[cfg(target_os = "android")]
 use flui_platform::WindowExecutionState;
 use flui_platform::{PlatformWindow, RedrawRequester};
-use parking_lot::Mutex;
+use flui_foundation::sync::CrossThreadMutex;
 
 #[cfg(not(target_arch = "wasm32"))]
 use super::lifecycle::{
@@ -282,7 +282,7 @@ pub enum WindowPolicy {
 #[derive(Clone)]
 struct FrameWakeHandle {
     needs_redraw: Arc<AtomicBool>,
-    redraw: Arc<Mutex<Option<Arc<dyn RedrawRequester>>>>,
+    redraw: Arc<CrossThreadMutex<Option<Arc<dyn RedrawRequester>>>>,
 }
 
 impl FrameWakeHandle {
@@ -500,7 +500,7 @@ pub(crate) struct AppRuntime {
     redraw_window: Rc<RefCell<Option<Rc<dyn PlatformWindow>>>>,
     /// That window's redraw requester, which [`Self::frame_wake_callback`]
     /// hands to callbacks that fire off the owner thread (ADR-0254 §5).
-    redraw_requester: Arc<Mutex<Option<Arc<dyn RedrawRequester>>>>,
+    redraw_requester: Arc<CrossThreadMutex<Option<Arc<dyn RedrawRequester>>>>,
     /// The platform's clipboard capability, moved here from the retired
     /// `AppBinding` — a process/loop-scoped OS-session capability,
     /// vended to presentations rather than owned by one. `set_platform_clipboard`/
@@ -614,7 +614,7 @@ impl AppRuntime {
             pending_host_executors: None,
             needs_redraw: Arc::new(AtomicBool::new(false)),
             redraw_window: Rc::default(),
-            redraw_requester: Arc::new(Mutex::new(None)),
+            redraw_requester: Arc::new(CrossThreadMutex::new(None)),
             platform_clipboard: Rc::default(),
             platform_primary_selection: Rc::default(),
             host_bridge: flui_platform::capability::HostBridge::new(),

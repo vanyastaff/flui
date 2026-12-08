@@ -34,7 +34,7 @@ use flui_platform::{
     Unsupported, UnsupportedReason, WriteMode,
 };
 use flui_runtime::execution::{ExecutionServices, IoFuture, SpawnError};
-use parking_lot::Mutex;
+use flui_foundation::sync::CrossThreadMutex;
 use tokio::sync::oneshot;
 
 /// The host's storage: `store`, its calls run on `io`.
@@ -52,7 +52,7 @@ pub(crate) fn host_storage(store: DataStore, io: Weak<ExecutionServices>) -> Arc
 struct HostStorage {
     store: Arc<DataStore>,
     io: Weak<ExecutionServices>,
-    lanes: Arc<Mutex<HashMap<StorageName, Lane>>>,
+    lanes: Arc<CrossThreadMutex<HashMap<StorageName, Lane>>>,
 }
 
 /// A name whose writer task is queued or running. Present exactly while that
@@ -189,7 +189,7 @@ impl Storage for HostStorage {
             let _ = older.reply.send(Err(StorageError::Superseded));
         }
         if start {
-            let handoff = Arc::new(Mutex::new(Handoff::Pending));
+            let handoff = Arc::new(CrossThreadMutex::new(Handoff::Pending));
             let writer = LaneWriter {
                 store: Arc::clone(&self.store),
                 lanes: Arc::clone(&self.lanes),
@@ -253,7 +253,7 @@ enum Handoff {
 
 /// Remove `name`'s lane and fail the value it still holds with `error`.
 fn release_lane(
-    lanes: &Mutex<HashMap<StorageName, Lane>>,
+    lanes: &CrossThreadMutex<HashMap<StorageName, Lane>>,
     name: &StorageName,
     error: StorageError,
 ) {
@@ -269,10 +269,10 @@ fn release_lane(
 /// [`Handoff`]).
 struct LaneWriter {
     store: Arc<DataStore>,
-    lanes: Arc<Mutex<HashMap<StorageName, Lane>>>,
+    lanes: Arc<CrossThreadMutex<HashMap<StorageName, Lane>>>,
     io: Weak<ExecutionServices>,
     name: StorageName,
-    handoff: Arc<Mutex<Handoff>>,
+    handoff: Arc<CrossThreadMutex<Handoff>>,
     finished: bool,
 }
 

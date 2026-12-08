@@ -15,7 +15,7 @@ use flui_protocol::framing::MAX_LINE;
 use flui_protocol::session::AppDescription;
 use flui_runtime::agent::{Service, ServiceConfig};
 use flui_view::dev_agent::AgentWindow;
-use parking_lot::Mutex;
+use flui_foundation::sync::CrossThreadMutex;
 use web_time::Instant;
 
 use super::super::super::Disconnect;
@@ -43,7 +43,7 @@ pub(in super::super) struct Running {
 struct ExportTask {
     stopped: AtomicBool,
     /// The task's waker, as of its last poll.
-    waker: Mutex<Option<Waker>>,
+    waker: CrossThreadMutex<Option<Waker>>,
 }
 
 impl Running {

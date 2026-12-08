@@ -20,7 +20,7 @@ use interprocess::local_socket::traits::Listener as _;
 use interprocess::local_socket::{
     Listener, ListenerNonblockingMode, ListenerOptions, Name, Stream,
 };
-use parking_lot::Mutex;
+use flui_foundation::sync::CrossThreadMutex;
 use web_time::Instant;
 
 use super::super::Disconnect;
@@ -47,7 +47,7 @@ pub(super) type Done = Sender<()>;
 pub(super) struct Transport {
     stop: AtomicBool,
     /// The live connections, as handles that close them.
-    open: Mutex<BTreeMap<u64, Closer>>,
+    open: CrossThreadMutex<BTreeMap<u64, Closer>>,
     next: AtomicU64,
 }
 
@@ -196,7 +196,7 @@ pub(super) fn listen(
     });
     let transport = Arc::new(Transport {
         stop: AtomicBool::new(false),
-        open: Mutex::new(BTreeMap::new()),
+        open: CrossThreadMutex::new(BTreeMap::new()),
         next: AtomicU64::new(0),
     });
     let (acceptor_tx, acceptor_done) = mpsc::channel::<()>();

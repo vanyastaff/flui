@@ -13,7 +13,7 @@ use flui_foundation::geometry::DeviceSize;
 use flui_foundation::memory::MemoryPressureLevel;
 use flui_layer::{DamageRegion, Scene, TextureUpdates};
 use flui_platform::{DisplayColor, WindowId};
-use parking_lot::Mutex;
+use flui_foundation::sync::CrossThreadMutex;
 
 /// The renderer that stands in for the GPU in one window of a headless run,
 /// as the test sees it: what the window presented, and the faults the test
@@ -25,7 +25,7 @@ use parking_lot::Mutex;
 /// lost device does, until the executor rebuilds it.
 #[derive(Clone)]
 pub struct StandInRenderer {
-    shared: Arc<Mutex<Shared>>,
+    shared: Arc<CrossThreadMutex<Shared>>,
     window: WindowId,
 }
 
@@ -191,7 +191,7 @@ impl std::fmt::Debug for StandInRenderer {
 /// The stand-in of one run: its device, and each window it drew.
 #[derive(Clone, Default)]
 pub(crate) struct StandInRenderers {
-    shared: Arc<Mutex<Shared>>,
+    shared: Arc<CrossThreadMutex<Shared>>,
 }
 
 impl StandInRenderers {
@@ -220,7 +220,7 @@ impl StandInRenderers {
 
 /// The stand-in as the raster executor owns it.
 pub(super) struct StandInBackend {
-    shared: Arc<Mutex<Shared>>,
+    shared: Arc<CrossThreadMutex<Shared>>,
     /// The device request the executor waits for: answered at once, and
     /// installed by the turn that started it.
     requested: Option<flui_engine::device::DeviceRequestId>,
