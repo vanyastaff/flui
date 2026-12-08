@@ -731,7 +731,7 @@ fn a_parked_read_gets_the_event_the_owner_publishes_next() {
     for timeout in [Duration::from_secs(30), Duration::MAX] {
         let (event, elapsed) = on_owner_thread(&format!("the read of {timeout:?}"), move || {
             let (ui_runtime, window, mut sink) = shown();
-            let stream = subscribe_to(&ui_runtime, &window, &[EventKind::Frame]);
+            let stream = subscribe_to(&ui_runtime, &window, &[EventName::WindowFrame]);
             let answer = read_on_thread(stream, timeout);
             std::thread::sleep(Duration::from_millis(200));
 
@@ -741,7 +741,7 @@ fn a_parked_read_gets_the_event_the_owner_publishes_next() {
             answer.recv().expect("the reader answers")
         });
         assert!(
-            matches!(event, Some(Event::Frame(_))),
+            matches!(event, Some(Event::WindowFrame(_))),
             "the read of {timeout:?} got {event:?}"
         );
         assert!(
@@ -764,7 +764,7 @@ fn a_parked_read_sees_the_window_close() {
                 let window = ui_runtime
                     .dev_agent_window(second)
                     .expect("the ui_runtime hosts the second presentation");
-                let mut stream = subscribe_to(&ui_runtime, &window, &[EventKind::Window]);
+                let mut stream = subscribe_to(&ui_runtime, &window, &[EventName::WindowClosed]);
                 let (sender, answer) = std::sync::mpsc::channel();
                 std::thread::spawn(move || {
                     let started = std::time::Instant::now();
@@ -779,7 +779,7 @@ fn a_parked_read_sees_the_window_close() {
                 answer.recv().expect("the reader answers")
             });
         assert!(
-            matches!(last, Some(Event::Window(_))),
+            matches!(last, Some(Event::WindowClosed(_))),
             "the read of {timeout:?} got {last:?} first"
         );
         assert!(end.is_none(), "the stream ended: {end:?}");
@@ -796,7 +796,7 @@ fn a_parked_read_sees_the_window_close() {
 fn a_read_with_nothing_queued_returns_none_at_its_deadline() {
     use std::time::Duration;
     let (ui_runtime, window, _sink) = shown();
-    let stream = subscribe_to(&ui_runtime, &window, &[EventKind::Frame]);
+    let stream = subscribe_to(&ui_runtime, &window, &[EventName::WindowFrame]);
     let answer = read_on_thread(stream, Duration::from_millis(50));
 
     let answered = answer.recv_timeout(READER_BOUND);
