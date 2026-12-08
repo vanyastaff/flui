@@ -1199,23 +1199,31 @@ observer: [design-beyond.md](design-beyond.md), W19.
   keyed row was inserted above it keeps its element and its state.
 - One rule lays a stuck header out in a pass. A header that is both stuck and held (it has
   focus) is laid out, placed and measured by the sticky rule alone.
-- The list reports the stuck header's extent as its scroll obstruction, so a reveal of a row
-  stops below the header.
+- The list reports the stuck header's extent as its scroll obstruction. A focusable
+  varied-extent list reveals a row below the header through
+  `RenderSliverVariedExtentList::reveal_offset`; the other reveals do not yet
+  ([gaps.md](../../../gaps.md#a-reveal-inside-a-list-lands-a-row-behind-its-stuck-header)).
 - Finding the header for an offset costs O(log n) in the number of headers.
 
 Acceptance: `harness_sticky_row_stays_at_the_leading_edge_within_its_section`,
 `harness_sticky_row_is_pushed_off_by_the_next_header`,
 `harness_sticky_row_is_hit_before_the_row_it_covers`,
-`harness_sticky_row_reports_its_extent_as_obstruction`,
+`harness_sticky_row_reports_its_extent_as_obstruction` (the scroll-offset correction of a header
+first laid out past the band, and the leading edge at the list's end),
 `harness_sticky_row_works_in_all_four_axis_directions`,
-`harness_the_list_without_sticky_rows_paints_and_hits_as_before`; widget tests
+`harness_sticky_row_sticks_below_a_pinned_sliver_before_the_list`,
+`harness_sticky_row_ignores_a_header_past_the_item_count`,
+`harness_the_list_without_sticky_rows_paints_and_hits_as_before`,
+`harness_a_stuck_header_that_is_also_pinned_is_shown_at_the_sticky_offset` (a counting child;
+its offset is the sticky rule's); widget tests
 `a_sticky_header_far_above_the_band_stays_built_and_painted` (a section of a thousand rows,
-scrolled to its end), `a_sticky_header_that_is_no_longer_current_is_released`,
+scrolled to its end, on both lists), `changing_the_sticky_rows_sticks_the_new_header`,
+`a_sticky_header_that_is_no_longer_current_is_released`,
 `a_focused_sticky_header_is_painted_and_hit`,
-`harness_a_stuck_header_that_is_also_pinned_is_shown_at_the_sticky_offset` (a counting child; its offset
-is the sticky rule's),
 `a_stuck_header_outside_the_band_rebuilds_when_its_data_changes` (keyless rows),
+`a_stuck_header_whose_view_type_changes_is_replaced_in_one_pass`,
 `a_stuck_header_keeps_its_state_when_a_row_is_inserted_above_it` (keyed rows),
+`a_hold_taken_in_an_update_keeps_a_row_the_band_leaves`,
 `revealing_a_row_stops_below_the_sticky_header`,
 `a_sticky_header_is_read_before_its_sections_rows`,
 `a_list_of_ten_thousand_sections_builds_only_its_window`.
