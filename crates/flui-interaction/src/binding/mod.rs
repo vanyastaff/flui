@@ -124,6 +124,7 @@ mod pointer_frame;
 mod pointer_sequences;
 mod scroll_contact;
 mod scroll_sequences;
+mod surface_withdrawal;
 mod touchpad_swipes;
 
 use crate::containment::keep_first;
@@ -478,18 +479,29 @@ impl GestureBinding {
         self.arena.arena().set_dispatched(Some(input));
     }
 
-    /// Publish the sequence of the contact being dispatched: a contest the
-    /// contact opens meanwhile decides it.
-    fn publish_contact_sequence(&self, pointer: PointerId, sequence: InputSequenceId) {
+    /// Publish the sequence of the contact being dispatched and the surface
+    /// that admitted its Down: a contest the contact opens meanwhile decides
+    /// it, and ends when that surface is withdrawn.
+    fn publish_contact_sequence(
+        &self,
+        pointer: PointerId,
+        sequence: InputSequenceId,
+        surface: InputSurface,
+    ) {
+        self.arena.note_contact(sequence, surface);
         self.publish_dispatched(DispatchedInput::Contact { pointer, sequence });
     }
 
-    /// Mint the identity of a surface embedded in this binding's window.
+    /// Mint the identity of a surface embedded in this binding's window: the
+    /// mint under `UiRuntime::embed_surface`, which an embedder calls, since
+    /// it also binds the render subtree the surface shows. An identity minted
+    /// here alone shows no subtree, and the UI runtime refuses its input.
     ///
-    /// Input the embedder routes through
-    /// [`dispatch_pointer_on`](Self::dispatch_pointer_on) with this
-    /// surface keeps its own hover, move coalescing and wheel and pan-zoom
-    /// latches, apart from the window's.
+    /// Input routed through [`dispatch_pointer_on`](Self::dispatch_pointer_on)
+    /// with this surface keeps its own hover, move coalescing and wheel and
+    /// pan-zoom latches, apart from the window's, and the hit tests it is given
+    /// answer in that surface's coordinates.
+    /// [`withdraw_surface`](Self::withdraw_surface) ends what it has open.
     ///
     /// # Errors
     ///
@@ -1611,9 +1623,9 @@ impl GestureBinding {
         if !matches!(
             event,
             PointerEvent::Down(_) | PointerEvent::Scroll(_) | PointerEvent::PanZoom(_)
-        ) && let Some(sequence) = self.contacts.sequence_of(pointer_id)
+        ) && let Some((sequence, admitted_on)) = self.contacts.admission_of(pointer_id)
         {
-            self.publish_contact_sequence(pointer_id, sequence);
+            self.publish_contact_sequence(pointer_id, sequence, admitted_on);
         }
         match event {
             // A fresh Down ends whatever refusal its pointer carried.
@@ -1744,7 +1756,7 @@ impl GestureBinding {
                     first_panic.resume();
                     return;
                 }
-                self.publish_contact_sequence(pointer_id, sequence.0);
+                self.publish_contact_sequence(pointer_id, sequence.0, surface);
 
                 let result = match first_click_path {
                     Some(result) => result,
@@ -2147,7 +2159,7 @@ impl GestureBinding {
             &admission
         {
             match crate::events::PointerEventExt::pointer_id(event) {
-                Some(pointer) => self.publish_contact_sequence(pointer, session.id),
+                Some(pointer) => self.publish_contact_sequence(pointer, session.id, surface),
                 None => self.publish_dispatched(DispatchedInput::Contactless(session.id)),
             }
         }
@@ -2562,7 +2574,7 @@ impl GestureBinding {
                     CancelReason::Superseded,
                 ));
                 // The cancellation belongs to the old contact's sequence.
-                self.publish_contact_sequence(pointer_id, cached.sequence.0);
+                self.publish_contact_sequence(pointer_id, cached.sequence.0, cached.surface);
                 let delivered = self.finish_terminal_sequence(&cancel, detached);
                 self.arena.arena().release_motion_latch(pointer_id);
                 delivered

@@ -5,19 +5,23 @@ name: Fuzz
 # .cargo/fuzz.toml run` with coverage counters and AddressSanitizer, and
 # libFuzzer mutates its inputs toward code none has reached yet.
 #
-#   image_decode — encoded image bytes into `Image::decode`.
-#   agent_wire   — what a client writes to a development agent's session.
+#   image_decode: encoded image bytes into `Image::decode`.
+#   agent_wire: what a client writes to a development agent's session.
+#   xim_wire: what an X server sends the X11 input method client.
+#   clipboard_text: a selection's text as its owner sends it (Linux hosts).
+#   drag_offer: what an X11 or Wayland drag source sends.
+#   ole_drag: what another process put in an OLE drag's formats.
+#   wayland_arrays: a compositor's configure states and capabilities.
 #
-# The property tests of the same two entries (`image_decode_contract`,
-# `any_client_bytes_are_answered_or_refused_in_whole_lines`) draw their bytes
-# at random wherever their crate's tests run. A fuzzer keeps the inputs that
-# reached new code and mutates those, so it gets past a header check or a
-# method name that random bytes almost never satisfy; that takes a sanitizer
-# build of the crate's whole test graph and minutes of running, which is why
-# it runs here and not on every pull request.
+# The property test of each entry (docs/testing.md, "Fuzzing", names them)
+# draws its bytes at random wherever its crate's tests run. A fuzzer keeps
+# the inputs that reached new code and mutates those, so it gets past a
+# header check or a method name that random bytes almost never satisfy; that
+# takes a sanitizer build of the crate's whole test graph and minutes of
+# running, which is why it runs here and not on every pull request.
 #
 # Each target is a job of its own, so a finding in one does not keep the
-# other from running. The corpus (the inputs kept so far) is carried from one
+# others from running. The corpus (the inputs kept so far) is carried from one
 # night to the next as the `fuzz-corpus-<target>` artifact of main's latest
 # run, saved from main only and after a red run too, so a run starts where the
 # last one stopped. An input that panics,
@@ -72,7 +76,10 @@ jobs:
       # allocation. `image_decode` keeps libFuzzer's RSS limit: its property
       # bounds every block a decode asks for by `MAX_DECODED_IMAGE_BYTES`,
       # which a decode may reach exactly. A conversation of 2 KiB asks an
-      # agent session for nothing near 64 MiB.
+      # agent session for nothing near 64 MiB, and the native hosts' parsers
+      # make at most a few times their input's size from 4 KiB. Those five
+      # are examples of flui-native, whose `testing` feature (turned on by its
+      # dev-dependency on itself) exports each parser's property.
       matrix:
         include:
           - target: image_decode
@@ -84,6 +91,31 @@ jobs:
             package: flui-runtime
             seeds: crates/flui-runtime/fuzz/seeds/agent_wire
             max_len: 2048
+            limits: -timeout=20 -malloc_limit_mb=64
+          - target: xim_wire
+            package: flui-native
+            seeds: crates/flui-native/fuzz/seeds/xim_wire
+            max_len: 4096
+            limits: -timeout=20 -malloc_limit_mb=64
+          - target: clipboard_text
+            package: flui-native
+            seeds: crates/flui-native/fuzz/seeds/clipboard_text
+            max_len: 4096
+            limits: -timeout=20 -malloc_limit_mb=64
+          - target: drag_offer
+            package: flui-native
+            seeds: crates/flui-native/fuzz/seeds/drag_offer
+            max_len: 4096
+            limits: -timeout=20 -malloc_limit_mb=64
+          - target: ole_drag
+            package: flui-native
+            seeds: crates/flui-native/fuzz/seeds/ole_drag
+            max_len: 4096
+            limits: -timeout=20 -malloc_limit_mb=64
+          - target: wayland_arrays
+            package: flui-native
+            seeds: crates/flui-native/fuzz/seeds/wayland_arrays
+            max_len: 1024
             limits: -timeout=20 -malloc_limit_mb=64
     steps:
       - name: Checkout

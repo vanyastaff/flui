@@ -50,6 +50,9 @@ mod com;
 #[cfg(all(windows, test))]
 mod tests;
 
+#[cfg(feature = "testing")]
+pub(crate) use crossing::foreign_bytes_decode_within_their_size_or_fail_typed;
+
 /// The decidable half of the backend (ADR-0312, ADR-0211): which clipboard
 /// format carries each transfer format, how a payload is laid out in its
 /// `HGLOBAL`, how `DROPEFFECT` bits map to [`TransferActions`], and when the
@@ -59,6 +62,13 @@ mod tests;
 /// owner's (`owner::modal_pace`).
 ///
 /// [`TransferActions`]: flui_platform::transfer::data::TransferActions
+#[cfg_attr(
+    not(any(windows, test)),
+    allow(
+        dead_code,
+        reason = "off Windows only the property a fuzz target holds reaches the pure part"
+    )
+)]
 #[forbid(unsafe_code)]
 mod crossing {
     use std::path::PathBuf;
@@ -507,6 +517,55 @@ mod crossing {
         Some(held & MOUSE_BUTTONS)
             .filter(|buttons| *buttons != 0)
             .ok_or(UnsupportedReason::Unavailable)
+    }
+
+    /// What a fuzz target and the property tests hold of bytes another
+    /// process put in a clipboard format: in each format they decode to a
+    /// payload or to `TransferError::Decode`, without a panic, and the
+    /// payload is no larger than those bytes make. UTF-16 grows by at most
+    /// half again as it becomes UTF-8, a file list by the percent escapes of
+    /// its URIs, everything else not at all.
+    #[cfg(any(test, feature = "testing"))]
+    pub(crate) fn foreign_bytes_decode_within_their_size_or_fail_typed(bytes: &[u8]) {
+        let formats = [
+            (NativeFormat::UnicodeText, TransferFormat::Text),
+            (NativeFormat::Html, TransferFormat::Html),
+            (NativeFormat::FileDrop, TransferFormat::UriList),
+            (
+                NativeFormat::Named("image/png".to_owned()),
+                TransferFormat::Image {
+                    mime: Mime::new("image/png"),
+                },
+            ),
+            (
+                NativeFormat::Named("application/x-test".to_owned()),
+                TransferFormat::Custom {
+                    mime: Mime::new("application/x-test"),
+                },
+            ),
+        ];
+        for (native, format) in formats {
+            match decode(&native, &format, bytes) {
+                Ok(TransferPayload::Text(text) | TransferPayload::Html(text)) => {
+                    assert!(text.len() <= bytes.len() / 2 * 3, "{native:?} {bytes:?}");
+                }
+                Ok(TransferPayload::Custom { bytes: made, .. }) => {
+                    let grown = if native == NativeFormat::FileDrop {
+                        12 * bytes.len() + 64
+                    } else {
+                        bytes.len()
+                    };
+                    assert!(made.len() <= grown, "{native:?} {bytes:?}");
+                }
+                Err(error) => {
+                    assert!(
+                        matches!(error, TransferError::Decode { .. }),
+                        "{native:?} {error:?}"
+                    );
+                }
+            }
+        }
+        let _ = identity_descriptor(bytes);
     }
 
     #[cfg(test)]

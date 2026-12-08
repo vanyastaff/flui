@@ -3,6 +3,9 @@
 
 use std::cell::RefCell;
 
+use flui_foundation::InputSequenceId;
+use rustc_hash::FxHashMap;
+
 use crate::{
     close::CloseMode,
     events::PointerEvent,
@@ -10,16 +13,24 @@ use crate::{
         ContestCancel,
         arena::{DetachedArenaBatch, GestureArena},
     },
-    ids::PointerId,
+    ids::{EmbeddedSurfaceId, InputSurface, PointerId},
 };
 
 /// Arena entries are keyed by contact, and a contact belongs to the surface
-/// that admitted its Down, so the arena needs no surface key of its own.
+/// that admitted its Down. A generation held after its contact ended outlives
+/// that key, so the driver also maps the sequences of embedded surfaces'
+/// contacts to their surface: the arena keeps only a generation's opening
+/// sequence, and a window contact pays nothing for the surface.
 pub(super) struct ArenaDriver {
     arena: GestureArena,
     /// Generations a close detached while a dispatch was in flight; their
     /// members are rejected when the binding drains.
     withdrawn: RefCell<Vec<DetachedArenaBatch>>,
+    /// The surface of each embedded contact's sequence that may open or still
+    /// holds a generation: the sequence dispatched last, and those of live
+    /// generations. Each new sequence first drops the entries no generation
+    /// holds, so the map is bounded by the arena.
+    embedded: RefCell<FxHashMap<InputSequenceId, EmbeddedSurfaceId>>,
 }
 
 impl ArenaDriver {
@@ -27,11 +38,47 @@ impl ArenaDriver {
         Self {
             arena,
             withdrawn: RefCell::new(Vec::new()),
+            embedded: RefCell::new(FxHashMap::default()),
         }
     }
 
     pub(super) fn arena(&self) -> &GestureArena {
         &self.arena
+    }
+
+    /// Record the surface of a contact about to be dispatched, so the
+    /// generations its sequence opens end with that surface. A window contact
+    /// records nothing.
+    pub(super) fn note_contact(&self, sequence: InputSequenceId, surface: InputSurface) {
+        let InputSurface::Embedded(surface) = surface else {
+            return;
+        };
+        let mut embedded = self.embedded.borrow_mut();
+        if embedded.get(&sequence) == Some(&surface) {
+            return;
+        }
+        embedded.retain(|held, _| self.arena.holds_opened_by(*held));
+        embedded.insert(sequence, surface);
+    }
+
+    /// Detach every generation a contact of `surface` opened, held ones
+    /// included, and forget the surface's sequences.
+    pub(super) fn detach_surface(&self, surface: EmbeddedSurfaceId) -> DetachedArenaBatch {
+        let batch = {
+            let embedded = self.embedded.borrow();
+            self.arena
+                .detach_opened_by(|sequence| embedded.get(&sequence) == Some(&surface))
+        };
+        self.embedded
+            .borrow_mut()
+            .retain(|_, opened_on| *opened_on != surface);
+        batch
+    }
+
+    /// The number of sequences mapped to an embedded surface.
+    #[cfg(test)]
+    pub(super) fn embedded_sequences(&self) -> usize {
+        self.embedded.borrow().len()
     }
 
     /// Settle a terminal contact's detached generation: Up sweeps it, Cancel

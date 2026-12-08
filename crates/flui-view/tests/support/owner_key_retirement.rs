@@ -1,5 +1,6 @@
 //! Public owner and key envelopes are destroyed; the first failure is raised (ADR-0281).
 use flui_foundation::observe::TreeObserver;
+use flui_foundation::sync::CrossThreadMutex;
 use flui_foundation::{ElementId, ViewKey};
 use flui_rendering::{
     pipeline::{PipelineCell, PipelineOwner},
@@ -7,7 +8,6 @@ use flui_rendering::{
 };
 use flui_view::__runtime::{BuildOwner, ElementTree, GlobalKeyScope};
 use flui_view::{RebuildReason, RenderView, View, ViewExt};
-use parking_lot::Mutex;
 use std::{
     any::Any,
     cell::RefCell,
@@ -18,7 +18,7 @@ use std::{
     },
 };
 
-type Events = Arc<Mutex<Vec<&'static str>>>;
+type Events = Arc<CrossThreadMutex<Vec<&'static str>>>;
 struct Leaf {
     name: &'static str,
     fail: bool,
@@ -44,7 +44,7 @@ fn panic_text(payload: &dyn std::any::Any) -> &str {
 }
 
 fn physical(kind: &str) {
-    let events = Arc::new(Mutex::new(Vec::new()));
+    let events = Arc::new(CrossThreadMutex::new(Vec::new()));
     let mut owner = BuildOwner::new();
     let _signal = owner.signal_graph().signal(Leaf {
         name: "graph",
@@ -339,7 +339,7 @@ fn rig() -> (BuildOwner, GlobalKeyScope, Events) {
     let mut competitor = BuildOwner::new();
     competitor.set_global_key_scope(scope.clone());
     COMPETITOR.with(|slot| *slot.borrow_mut() = Some(competitor));
-    (owner, scope, Arc::new(Mutex::new(Vec::new())))
+    (owner, scope, Arc::new(CrossThreadMutex::new(Vec::new())))
 }
 fn finish_rig() {
     COMPETITOR.with(|slot| drop(slot.borrow_mut().take()));

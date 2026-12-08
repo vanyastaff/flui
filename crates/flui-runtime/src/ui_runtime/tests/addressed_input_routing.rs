@@ -293,9 +293,13 @@ pub(crate) fn focus_loss_drops_a_held_open_contact_before_it_replays() {
 pub(crate) fn a_held_embedded_hover_replays_to_its_surface() {
     let (ui_runtime, id, _log) = listener_ui_runtime(true);
     let presentation = ui_runtime.presentations.get(id).expect("installed");
-    let embedded = presentation
-        .gestures()
-        .embed_surface()
+    let root = ui_runtime
+        .widgets()
+        .pipeline_owner()
+        .and_then(|owner| owner.with(flui_rendering::pipeline::PipelineOwner::root_id))
+        .expect("a mounted tree");
+    let embedded = ui_runtime
+        .embed_surface(id, root)
         .expect("a surface identity");
     let mut hover = flui_interaction::events::make_move_event_for_id(
         flui_interaction::ids::PointerId::try_from(3_u64).expect("nonzero"),
