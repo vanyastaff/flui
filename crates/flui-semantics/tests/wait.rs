@@ -409,3 +409,35 @@ fn states(set: impl FnOnce(&mut StateFilter)) -> StateFilter {
     set(&mut state);
     state
 }
+
+/// Every name of the vocabulary has a bit of its own, so a set holds each name inserted and no
+/// other (a one-byte set overflowed its shift at the ninth name).
+#[test]
+fn an_event_set_holds_each_name_inserted_and_only_those() {
+    for (place, inserted) in EventName::ALL.iter().enumerate() {
+        let mut one = EventSet::EMPTY;
+        one.insert(*inserted);
+        for known in EventName::ALL {
+            assert_eq!(
+                one.contains(*known),
+                known == inserted,
+                "{inserted:?} alone, {known:?}"
+            );
+        }
+        let mut all_but = EventSet::EMPTY;
+        for (other_place, other) in EventName::ALL.iter().enumerate() {
+            if other_place != place {
+                all_but.insert(*other);
+            }
+        }
+        assert!(
+            !all_but.contains(*inserted),
+            "{inserted:?} missing from the rest"
+        );
+    }
+    let mut every = EventSet::EMPTY;
+    for known in EventName::ALL {
+        every.insert(*known);
+    }
+    assert!(EventName::ALL.iter().all(|known| every.contains(*known)));
+}

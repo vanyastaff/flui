@@ -17,16 +17,22 @@ use crate::owner::SemanticsOwner;
 /// The most matched elements one observation carries; the rest are counted.
 const OBSERVED_NODES: usize = 16;
 
-/// The kinds of event a window emitted since a wait began.
+/// The kinds of event a window emitted since a wait began: one bit per [`EventName`], in the
+/// order of [`EventName::ALL`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct EventSet(u8);
+pub struct EventSet(u32);
+
+const _: () = assert!(
+    EventName::ALL.len() <= u32::BITS as usize,
+    "BUG: EventSet holds one bit per event name; widen it before the vocabulary outgrows it"
+);
 
 impl EventSet {
     /// No event.
     pub const EMPTY: Self = Self(0);
 
     /// The bit of `kind`: its place in the vocabulary.
-    fn bit(kind: EventName) -> u8 {
+    fn bit(kind: EventName) -> u32 {
         let place = EventName::ALL
             .iter()
             .position(|known| *known == kind)
