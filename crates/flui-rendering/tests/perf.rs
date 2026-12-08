@@ -9,11 +9,11 @@
 //!
 //! Each `perf_scaling_` scenario changes one bar, frame after frame, on a
 //! tree of 500 rows and on one of 5 000, and holds both windows with
-//! `Baselines::hold_scaling`: equal heap counts, and instructions within 5%
-//! when CI's `perf-gates` job counts them (ADR-0396 §3). A phase whose cost
-//! grows with rows it does not touch fails there, though the counters of its
-//! work stay put; each scenario asserts those counters equal on both trees
-//! too. The first-frame scenario holds the cost of inserting, laying out,
+//! `Baselines::hold_scaling`: every pipeline counter equal on both trees and
+//! held in both files, equal heap counts, and instructions within 5% when
+//! CI's `perf-gates` job counts them (ADR-0396 §3). A phase whose cost grows
+//! with rows it does not touch fails there, though the counters of its work
+//! stay put. The first-frame scenario holds the cost of inserting, laying out,
 //! painting and composing a tree of 1 000 rows.
 //!
 //! The counts are held to one file per scenario in
@@ -338,7 +338,7 @@ fn change_cost(rows: usize, change: Change) -> (PipelineCounters, Cost) {
 }
 
 /// Runs `change` on the small and the large tree, holds both windows, and
-/// asserts that the pipeline did the same work on both.
+/// asserts through the hold that the pipeline did the same work on both.
 fn hold_on_both_sizes(
     change: Change,
     small_name: &str,
@@ -347,10 +347,9 @@ fn hold_on_both_sizes(
     let [small_rows, large_rows] = SCALING_ROWS;
     let (small_work, small) = change_cost(small_rows, change);
     let (large_work, large) = change_cost(large_rows, change);
-    let held = baselines().hold_scaling((small_name, &small), (large_name, &large));
-    assert_eq!(
-        small_work, large_work,
-        "a change of one bar does the same work over {small_rows} rows as over {large_rows}"
+    let held = baselines().hold_scaling(
+        (small_name, &work(small_work), &small),
+        (large_name, &work(large_work), &large),
     );
     (held, small_work)
 }

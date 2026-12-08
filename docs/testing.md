@@ -953,11 +953,13 @@ request whose change raises a window's cost runs the full lane on its branch
 main's `perf-gates` stays green when it merges.
 
 A `perf_scaling_` scenario runs one change on a small and a large tree and
-holds both with `Baselines::hold_scaling`, which asserts equal heap counts on
-both and, when instructions are counted, fails when the large tree costs more
-than 5% over the small one: a frame that clears a table the mount grew or
-walks the whole tree for what a few nodes report is caught there, while every
-counter of its work stays put.
+holds both with `Baselines::hold_scaling`, which takes each tree's work
+counters with its window's cost, holds them in its file, and asserts equal work
+counters and equal heap counts on both and, when instructions are counted,
+fails when the large tree costs more than 5% over the small one: a hit test
+that walks every row is caught by its counter, and a frame that clears a table
+the mount grew or walks the whole tree for what a few nodes report is caught by
+its cost, while every counter of its work stays put.
 
 Frame time is a trend, never a gate
 ([ADR-0396](adr/ADR-0396-a-perf-scenario-is-one-workload-every-instrument-measures-and-its-costs-are-a-file-beside-it.md) §4).

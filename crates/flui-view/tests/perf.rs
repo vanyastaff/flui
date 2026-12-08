@@ -11,11 +11,11 @@
 //!
 //! Each `perf_scaling_` scenario makes the same change, frame after frame, on
 //! a tree of 500 rows and on one of 5 000, and holds both windows with
-//! `Baselines::hold_scaling`: equal heap counts, and instructions within 5%
-//! when CI's `perf-gates` job counts them (ADR-0396 §3). A build whose cost
-//! grows with elements it does not touch fails there, though its counts of
-//! elements rebuilt stay put; each scenario asserts those counts equal on both
-//! trees too. The mount scenario holds the cost of replacing a leaf with a
+//! `Baselines::hold_scaling`: the last frame's work counters equal on both
+//! trees and held in both files, equal heap counts, and instructions within
+//! 5% when CI's `perf-gates` job counts them (ADR-0396 §3). A build whose
+//! cost grows with elements it does not touch fails there, though its counts
+//! of elements rebuilt stay put. The mount scenario holds the cost of replacing a leaf with a
 //! tree of 1 000 rows.
 //!
 //! The counts are held to one file per scenario in
@@ -435,8 +435,10 @@ fn change_cost(t: &mut UnobservedTester, signal: &SharedSignal<u32>) -> (FrameRe
     (t.frame().report().clone(), measured.cost())
 }
 
-/// Runs `cost` on the small and the large tree, holds both windows, and
-/// asserts that the last frame did the same work on both.
+/// Runs `cost` on the small and the large tree, holds both windows with the
+/// last frame's counters, which the hold asserts equal, and asserts that the
+/// rest of that frame's report, the rebuilds by reason and the pipeline's
+/// steps no file holds, is equal too.
 fn hold_on_both_sizes(
     small_name: &str,
     large_name: &str,
@@ -445,7 +447,10 @@ fn hold_on_both_sizes(
     let [small_rows, large_rows] = SCALING_ROWS;
     let (small_work, small) = cost(small_rows);
     let (large_work, large) = cost(large_rows);
-    let held = baselines().hold_scaling((small_name, &small), (large_name, &large));
+    let held = baselines().hold_scaling(
+        (small_name, &small_work.counters(), &small),
+        (large_name, &large_work.counters(), &large),
+    );
     assert_eq!(
         small_work, large_work,
         "the change does the same work over {small_rows} rows as over {large_rows}"
