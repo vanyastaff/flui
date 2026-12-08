@@ -657,27 +657,21 @@ Locked by `two_ui_runtimes_shape_in_parallel` and
 (`src/text_layout/context.rs`).
 
 
-### 12. Explicit direction resolves alignment, not the bidi base direction
+### 12. Explicit direction is the bidi base direction and resolves alignment
 
-**Rule:** `ParagraphSpec::text_align` aligns each line in the allocated box
-(ADR-0114). `direction` resolves `Start` and `End` to explicit left/right
-alignment. The bidi base direction is Parley's own, taken from the
-paragraph's first strong character, so Latin-first text under `Rtl` is still
-ordered as an LTR paragraph, and Hebrew-first text under `Ltr` is ordered RTL.
+**Rule:** `ParagraphSpec::direction` is the paragraph's bidi base direction
+(Parley's `RangedBuilder::set_base_direction`), so Latin-first text under
+`Rtl` is ordered as a right-to-left paragraph and Hebrew-first text under
+`Ltr` as a left-to-right one. It also resolves `TextAlign::Start` and `End`
+to explicit left or right alignment of each line in the allocated box
+(ADR-0114).
 
-**Why:** Parley 0.11.1 has no way to set it: its analysis calls the bidi
-resolver with `None` for the base level (`analysis/mod.rs:539-546`), and
-neither the builder nor the layout exposes one. Explicit directional
-alignment can be honoured without changing run order.
-
-**Accepted trade-off:** a right-to-left paragraph whose text starts with Latin
-or neutrals lays out its runs in the wrong order until the base direction can
-be set. Setting it needs a leading directional mark and an offset map through
-spans, the ellipsis cut and every caret query, a step of its own after
-ADR-0092 §10 step 5. Measurement, paint and carets read one layout, so they
-agree on the order they have (decision 15). This is a divergence of the
-default build from Flutter's. Locked by
-`rtl_aligns_lines_right_without_setting_the_base_direction`
+**Why:** SkParagraph takes the paragraph direction from
+`ParagraphStyle::textDirection`, and Flutter always passes the ambient
+`Directionality`; a base direction inferred from the first strong character
+lays out a right-to-left paragraph that starts with Latin or neutrals in the
+wrong run order. The shaping cache keys on the direction, so a flip shapes
+again. Locked by `the_direction_sets_the_base_direction_and_the_line_start`
 (`src/parley_text/shape.rs`).
 
 ### 13. `Color::lerp` interpolates in Oklab, premultiplied
@@ -807,8 +801,6 @@ against a clone):
   has the CR of a CR LF (decision 18), so they are not read. Parley's
   `complex-scripts` feature stays off: without dictionary or LSTM data, CJK
   and Thai word selection is per character, where Flutter uses dictionaries.
-- **The base direction** is still the first strong character's (decision
-  12).
 - **A CR before an LF** is shaped as a space (decision 18), so the rect of
   that one scalar is a space wide; only an exact input-method selection can
   land between CR and LF.
@@ -1359,7 +1351,7 @@ The dependency adapter confines Parley 0.11.1's public but doc-hidden line-width
 escape hatch. Upstream describes the separate alignment-width use while warning
 that the escape hatch has not been carefully evaluated; the behavioral controls
 pin the contract on which FLUI relies. This adds a line-break pass and makes no
-performance improvement claim. It does not override inferred bidi base direction.
+performance improvement claim. The base direction is the paragraph's (decision 12).
 
 
 ### Image fitting preserves source texels and repeat placement
