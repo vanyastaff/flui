@@ -198,7 +198,9 @@ pub(super) fn start(
             Err(error) => Routed::done(Err(error)),
         },
         EventsUnsubscribe::NAME => match parse::<EventsUnsubscribe>(params.clone()) {
-            Ok(asked) if asked.window.is_none() => Routed::done(app.unsubscribe(asked.subscription)),
+            Ok(asked) if asked.window.is_none() => {
+                Routed::done(app.unsubscribe(asked.subscription))
+            }
             Ok(_) => window_route(shared, role, leases, method, params),
             Err(error) => Routed::done(Err(error)),
         },
@@ -235,8 +237,16 @@ impl Routed {
 }
 
 /// Whether `filters` select the app's events, which a conversation reads on its own cursor,
-/// rather than one window's; a subscription that mixes the two is refused.
+/// rather than one window's; a subscription that mixes the two, or names no event, is refused.
 fn app_events(filters: &[EventFilter]) -> Result<bool, ErrorObject> {
+    if filters.is_empty() {
+        // A subscription that selects nothing would stream nothing, whether or not a window
+        // is open to ask.
+        return Err(ErrorObject::new(
+            ErrorCode::InvalidArgument,
+            "a subscription names at least one event",
+        ));
+    }
     let app = filters
         .iter()
         .filter(|filter| filter.event == EventName::AppReloaded)

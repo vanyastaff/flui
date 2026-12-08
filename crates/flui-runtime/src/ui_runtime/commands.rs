@@ -415,7 +415,9 @@ impl UiCommandSender {
     /// count, no allocation. `None` when every place is taken.
     pub(super) fn reserve(&self) -> Option<InboxPermit<'_>> {
         self.places
-            .try_update(Ordering::AcqRel, Ordering::Acquire, |free| free.checked_sub(1))
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |free| {
+                free.checked_sub(1)
+            })
             .ok()
             .map(|_| InboxPermit {
                 places: &self.places,
@@ -451,7 +453,7 @@ impl UiCommandSender {
         place: super::agent_lease::EndPermit,
         command: UiCommand,
     ) -> Result<(), CommandSendError> {
-        drop(place);
+        let super::agent_lease::EndPermit(()) = place;
         self.tx
             .send(command)
             .map_err(|SendError(rejected)| CommandSendError::OwnerGone { rejected })
@@ -703,13 +705,7 @@ impl UiRuntime {
                     call,
                 } => match self.agent_side.get() {
                     Some(agent) => {
-                        agent.serve_lease_call(
-                            self,
-                            presentation_id,
-                            lease,
-                            call,
-                            &mut report,
-                        );
+                        agent.serve_lease_call(self, presentation_id, lease, call, &mut report);
                     }
                     None => report.dropped_stale += 1,
                 },

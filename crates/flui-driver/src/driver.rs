@@ -650,10 +650,9 @@ impl Driver {
             }
         };
         let mut first = FirstPanic::new();
-        let held =
-            first.contain(|| {
-                writer.hold_recording(started.window, started.recording, &started.header, native)
-            });
+        let held = first.contain(|| {
+            writer.hold_recording(started.window, started.recording, &started.header, native)
+        });
         match held {
             Some(Ok(())) => {
                 self.trace = Some(writer);

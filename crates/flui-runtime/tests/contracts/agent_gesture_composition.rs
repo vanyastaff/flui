@@ -11,8 +11,8 @@ use flui_foundation::sync::CrossThreadMutex;
 use flui_interaction::gesture::{GestureProfiles, GestureSettings};
 use flui_platform::input::pointer::PointerKind;
 use flui_platform::{GesturePreferences, SystemPreferences, TargetPlatform};
-use flui_protocol::session::ClientRole;
 use flui_protocol::method::{self, Method, WindowMethod};
+use flui_protocol::session::ClientRole;
 use flui_protocol::{
     act::ActOutcome, error::ErrorCode, error::ErrorObject, input::JournalParams,
     input::LongPressParams, input::PinchParams, input::SwipeParams, input::TapParams,
@@ -52,7 +52,8 @@ fn shown(
         .pop()
         .expect("the host handed the agent its window");
     let _ = host.pump(Duration::from_millis(16));
-    let lease = host.lease(&window, ClientRole::Driver)
+    let lease = host
+        .lease(&window, ClientRole::Driver)
         .expect("an open window leases its input");
     (host, agent, window, lease)
 }
@@ -431,7 +432,9 @@ fn a_gesture_on_a_clipped_element_stays_inside_the_part_shown() {
             .0
             .unwrap_or_else(|error| panic!("{case}: {error:?}"));
         let span = outcome.observed.expect("its input went out");
-        let mut read = host.lease(&window, ClientRole::Observer).expect("an observer's lease")
+        let mut read = host
+            .lease(&window, ClientRole::Observer)
+            .expect("an observer's lease")
             .call::<method::InputJournal>(JournalParams::new(window.id()))
             .expect("the inbox has room");
         let journal = answered(&mut host, &mut read, 2)
@@ -522,7 +525,9 @@ fn entries_made(
     outcome: &ActOutcome,
 ) -> Vec<flui_protocol::input::JournalEntry> {
     let span = outcome.observed.expect("its input went out");
-    let mut read = host.lease(&window, ClientRole::Observer).expect("an observer's lease")
+    let mut read = host
+        .lease(window, ClientRole::Observer)
+        .expect("an observer's lease")
         .call::<method::InputJournal>(JournalParams::new(window.id()))
         .expect("the inbox has room");
     answered(host, &mut read, 2)

@@ -21,8 +21,8 @@ use web_time::Instant;
 use flui_foundation::PresentationId;
 use flui_foundation::panic::FirstPanic;
 use flui_platform::PlatformInput;
-use flui_protocol::wait::SettleScope;
 use flui_protocol::session::ClientRole;
+use flui_protocol::wait::SettleScope;
 use flui_view::__runtime::{LeaseId, Reply, WindowCall};
 use flui_view::dev_agent::WindowLease;
 
@@ -155,7 +155,6 @@ pub(crate) trait AgentSide {
     /// `presentation` closes: every job an agent parked on it is answered, each delivery
     /// contained; the first panic of one is returned for the close to hold.
     fn abandon_jobs(&self, presentation: &PresentationState) -> FirstPanic;
-
 }
 
 /// The development agent's owner side; named only by [`UiRuntime::dev_agent_window`].
@@ -307,5 +306,4 @@ impl AgentSide for AgentOwnerSide {
     fn abandon_jobs(&self, presentation: &PresentationState) -> FirstPanic {
         presentation.abandon_agent_jobs()
     }
-
 }

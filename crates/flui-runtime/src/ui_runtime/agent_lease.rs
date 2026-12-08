@@ -25,9 +25,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use flui_animation::PlaybackRate;
+use flui_foundation::IdMint;
 use flui_foundation::PresentationId;
 use flui_foundation::panic::{FirstPanic, catch, discard_payload};
-use flui_foundation::IdMint;
 use flui_protocol::session::ClientRole;
 use flui_view::__runtime::{LeaseEnd, LeaseId, LeaseLines, Reply};
 use flui_view::dev_agent::WindowLease;
@@ -66,12 +66,18 @@ pub(crate) struct EndPlace {
 
 /// The right to send one `AgentLeaseEnd`. Not `Clone`.
 #[derive(Debug)]
-pub(crate) struct EndPermit(());
+pub(crate) struct EndPermit(pub(super) ());
 
 impl EndPlace {
     /// The place, the first time it is asked for.
     pub(crate) fn take(&self) -> Option<EndPermit> {
         (!self.spent.swap(true, Ordering::AcqRel)).then_some(EndPermit(()))
+    }
+
+    /// Spend the place without sending an end: the owner's, for a lease it closed or could not
+    /// deliver.
+    pub(crate) fn spend(&self) {
+        self.spent.store(true, Ordering::Release);
     }
 
     fn is_spent(&self) -> bool {
@@ -122,7 +128,7 @@ impl LeaseEnd for HeldEnd {
     }
 
     fn withdraw(self: Box<Self>) {
-        drop(self.place.take());
+        self.place.spend();
     }
 }
 
@@ -216,7 +222,11 @@ impl Leases {
         self.driver
             .iter()
             .map(|lease| (&lease.holds.observed, &lease.lines))
-            .chain(self.observers.iter().map(|lease| (&lease.holds, &lease.lines)))
+            .chain(
+                self.observers
+                    .iter()
+                    .map(|lease| (&lease.holds, &lease.lines)),
+            )
     }
 
     /// As [`Self::each_observed`], mutably.
@@ -245,7 +255,10 @@ impl Leases {
 
     /// The next number of a recording or a subscription in the window.
     pub(super) fn next_number(&self) -> Option<u64> {
-        self.numbers.next().ok().map(|number| u64::from(number.get()))
+        self.numbers
+            .next()
+            .ok()
+            .map(|number| u64::from(number.get()))
     }
 
     /// Lease `id` set the build status the window draws; `None` when its report cleared it.
@@ -270,6 +283,12 @@ impl Leases {
             .into_iter()
             .chain(self.observers.drain(..).map(Taken::Observer))
             .collect()
+    }
+
+    /// Whether the table holds no lease and no lease's build status.
+    #[cfg(test)]
+    pub(super) fn is_vacant(&self) -> bool {
+        self.driver.is_none() && self.observers.is_empty() && self.overlay.is_none()
     }
 
     /// Whether the end of lease `id` clears the build status: it set the report drawn.
@@ -368,7 +387,9 @@ impl UiRuntime {
         let slot = slot.as_ref().ok_or(AgentError::PresentationGone)?;
         let mut leases = slot.leases.borrow_mut();
         match role {
-            ClientRole::Driver if leases.driver.is_some() => return Err(AgentError::DriverSeatTaken),
+            ClientRole::Driver if leases.driver.is_some() => {
+                return Err(AgentError::DriverSeatTaken);
+            }
             ClientRole::Driver => {}
             _ if leases.observers.len() >= MAX_WINDOW_OBSERVERS => {
                 return Err(AgentError::TooManyLeases);
@@ -448,7 +469,6 @@ impl UiRuntime {
         }
         first
     }
-
 }
 
 /// Release what `taken` held, out of its table already, each item under one [`FirstPanic`]: a
@@ -487,7 +507,7 @@ fn release_lease(
     };
     if ending == Ending::Close {
         // The holder may still send its end: it finds the place spent and sends nothing.
-        drop(end.take());
+        end.spend();
     }
     let ObserverHolds {
         span,
@@ -538,9 +558,7 @@ fn release_lease(
         && redraw
     {
         // An app a lease left at rate 0 runs again without anyone pumping it.
-        state
-            .clock()
-            .mark_demand(flui_scheduler::DemandKind::Host);
+        state.clock().mark_demand(flui_scheduler::DemandKind::Host);
         first.contain(|| runtime.request_redraw_for(state));
     }
     first

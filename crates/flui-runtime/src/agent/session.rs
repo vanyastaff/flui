@@ -41,7 +41,6 @@ const EVENT_ROOM: usize = 64;
 /// for, and the conversation closes.
 const MAX_UNSENT: usize = 1024;
 
-
 /// Where a conversation is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]

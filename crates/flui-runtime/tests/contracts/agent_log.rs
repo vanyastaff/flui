@@ -98,7 +98,9 @@ fn answer<T>(host: &mut HeadlessHost, mut answer: AgentAnswer<T>) -> Result<T, E
 
 /// Presses the button named `name`.
 fn press(host: &mut HeadlessHost, window: &AgentWindow, name: &str) {
-    let call = host.lease(&window, ClientRole::Observer).expect("an observer's lease")
+    let call = host
+        .lease(window, ClientRole::Driver)
+        .expect("the driver's lease")
         .call::<ElementPerformAction>(ActParams::new(
             Target::Locator(Locator::named(name)),
             ActionName::Invoke,
@@ -118,7 +120,9 @@ fn log(
     let mut params = LogParams::new(window.id());
     params.since = since;
     params.max_entries = max_entries;
-    let call = host.lease(&window, ClientRole::Observer).expect("an observer's lease")
+    let call = host
+        .lease(window, ClientRole::Observer)
+        .expect("an observer's lease")
         .call::<method::WindowLog>(params)
         .expect("the inbox has room");
     answer(host, call).expect("the journal is read")

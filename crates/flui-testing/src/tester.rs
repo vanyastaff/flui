@@ -55,8 +55,9 @@ use flui_protocol::{
     act::Actionability, act::ActionabilityCheck, act::ActionabilityParams, error::ErrorObject,
     input::ActionSequence, input::ImeAction, input::InputParams, input::InputSource,
     input::KeyAction, input::PointerAction, input::PointerButton, input::PointerDevice,
-    input::PressKeysParams, inspect::InspectParams, locator::LocateParams, session::ClientRole, session::WindowParams,
-    tree::ElementId, tree::ReadParams, tree::TreeDiagnostic, tree::outline, wire::Checked,
+    input::PressKeysParams, inspect::InspectParams, locator::LocateParams, session::ClientRole,
+    session::WindowParams, tree::ElementId, tree::ReadParams, tree::TreeDiagnostic, tree::outline,
+    wire::Checked,
 };
 // The agent protocol's types that `Tester` takes and returns (see the module docs).
 pub use flui_protocol::{

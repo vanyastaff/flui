@@ -126,11 +126,15 @@ pub(crate) fn record(
 
     // The rows admitted before the stop, and the `end` row, come before its answer.
     let mut written = Ok(());
-    let stopped = call::<RecordingStop>(connection, &RecordStopParams::new(started.window, ours), |event| {
-        if written.is_ok() {
-            written = file.event(&event);
-        }
-    });
+    let stopped = call::<RecordingStop>(
+        connection,
+        &RecordStopParams::new(started.window, ours),
+        |event| {
+            if written.is_ok() {
+                written = file.event(&event);
+            }
+        },
+    );
     written?;
     let summary = stopped.map_err(|why| RecordFailure::Broken {
         rows: file.rows,

@@ -233,7 +233,11 @@ fn a_reader_that_falls_behind_is_told_how_many_events_it_missed() {
     }
 
     let queued = drain(&stream);
-    assert_eq!(queued.len(), LeaseLines::CAPACITY, "the stream holds its capacity");
+    assert_eq!(
+        queued.len(),
+        LeaseLines::CAPACITY,
+        "the stream holds its capacity"
+    );
     assert!(
         queued
             .iter()
@@ -293,7 +297,10 @@ fn a_lease_and_a_window_admit_a_bounded_number_of_subscriptions() {
         .expect("the inbox has room");
     answer(&ui_runtime, ended).expect("the lease's own subscription ends");
     let again = subscribe_through(&ui_runtime, &window, &[EventName::WindowFrame]);
-    assert!(again.is_ok(), "an ended subscription frees its place: {again:?}");
+    assert!(
+        again.is_ok(),
+        "an ended subscription frees its place: {again:?}"
+    );
 }
 
 #[test]
@@ -433,7 +440,10 @@ fn a_subscription_to_semantics_keeps_the_window_collecting_them() {
     // frame after.
     let _report = ui_runtime.drain_commands();
     frame(&ui_runtime, &mut sink);
-    assert!(!collecting(), "an ended lease's subscription no longer holds it");
+    assert!(
+        !collecting(),
+        "an ended lease's subscription no longer holds it"
+    );
 }
 
 #[test]
@@ -688,8 +698,7 @@ impl Drop for PanicsWhenDropped {
 #[test]
 fn a_reader_whose_waker_panics_as_it_is_destroyed_leaves_the_window_serving() {
     let (ui_runtime, window, mut sink) = shown();
-    let stream =
-        subscribe(&ui_runtime, &window, &[EventName::WindowFrame]).expect("subscribed");
+    let stream = subscribe(&ui_runtime, &window, &[EventName::WindowFrame]).expect("subscribed");
     let waker = std::task::Waker::from(std::sync::Arc::new(PanicsWhenDropped));
     stream.stream().register(&waker);
     drop(waker);

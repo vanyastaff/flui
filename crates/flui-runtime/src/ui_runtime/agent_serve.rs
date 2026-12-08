@@ -31,14 +31,14 @@ use flui_foundation::panic::FirstPanic;
 use flui_protocol::method::{self, Method, MethodEffect, WindowMethod};
 use flui_protocol::{
     act::ActOutcome, act::ActParams, act::ActionRequest, act::ActionabilityParams,
-    clock::ClockParams, clock::ClockState, events::AnnouncementJournal,
+    clock::ClockParams, clock::ClockState, error::ErrorObject, events::AnnouncementJournal,
     events::AnnouncementsParams, geometry::LogicalInsets, geometry::LogicalSize,
     input::InputParams, input::InputPath, input::Journal, input::JournalParams, input::Released,
     inspect::InspectParams, inspect::InspectReading, locator::LocateParams, locator::Locator,
     locator::Matches, locator::Target, log::LogJournal, log::LogParams, overlay::BuildStatusParams,
-    error::ErrorObject, session::ClientRole, session::Empty, session::Placement, session::Platform, session::WindowParams, tree::ReadParams,
-    tree::Tree, tree::WindowId, wait::Condition, wait::FramesParams, wait::SettledParams,
-    wait::WaitOutcome, wait::WaitParams,
+    session::ClientRole, session::Empty, session::Placement, session::Platform,
+    session::WindowParams, tree::ReadParams, tree::Tree, tree::WindowId, wait::Condition,
+    wait::FramesParams, wait::SettledParams, wait::WaitOutcome, wait::WaitParams,
 };
 use flui_view::__runtime::{LeaseId, Reply, WindowCall};
 
@@ -151,7 +151,14 @@ macro_rules! run_row {
         $runtime.run_annotation::<method::$ty>($presentation, $params, $lease, $reply, $report)
     };
     ($effect:ident, $runtime:expr, $ty:ident, $presentation:ident, $params:ident, $lease:ident, $role:ident, $reply:ident, $report:ident) => {
-        $runtime.run_window_method::<method::$ty>($presentation, $params, $lease, $role, $reply, $report)
+        $runtime.run_window_method::<method::$ty>(
+            $presentation,
+            $params,
+            $lease,
+            $role,
+            $reply,
+            $report,
+        )
     };
 }
 
@@ -273,7 +280,9 @@ impl UiRuntime {
         if !role.may_call(<M as Method>::EFFECT) {
             // Only the window's driver lease acts (ADR-0421 §1): an observer's lease holds no
             // input and no clock rate.
-            reply.send(Err(AgentError::NotDriver { method: M::NAME }.into_error(window)));
+            reply.send(Err(
+                AgentError::NotDriver { method: M::NAME }.into_error(window)
+            ));
             report.invoked += 1;
             return;
         }
@@ -352,8 +361,8 @@ impl UiRuntime {
     ) {
         let window = super::agent::window_of(presentation);
         let state = self.presentations.get(presentation);
-        let role =
-            state.and_then(|state| Self::with_leases(state, |leases| leases.role_of(lease)).flatten());
+        let role = state
+            .and_then(|state| Self::with_leases(state, |leases| leases.role_of(lease)).flatten());
         let Some(role) = role else {
             let gone = if state.is_some() {
                 AgentError::LeaseEnded
@@ -401,7 +410,6 @@ fn refuse_call(call: WindowCall, error: &ErrorObject) {
     }
     flui_protocol::for_each_window_method!(refuse)
 }
-
 
 /// Whether this build's windows answer the window method named `name`: a method of the table
 /// with an impl that answers it.

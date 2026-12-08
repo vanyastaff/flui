@@ -204,14 +204,17 @@ const READER_BOUND: std::time::Duration = std::time::Duration::from_secs(20);
 
 /// A recording of `id`'s input, started at a drain through a driver lease, with the lines its
 /// start queued taken: the lease, whose stream carries the recording's rows.
-fn started_recording(ui_runtime: &UiRuntime, id: PresentationId) -> flui_view::dev_agent::WindowLease {
+fn started_recording(
+    ui_runtime: &UiRuntime,
+    id: PresentationId,
+) -> flui_view::dev_agent::WindowLease {
     let window = ui_runtime
         .leased_window(id)
         .expect("the ui_runtime hosts the presentation");
     let mut reply = window
-        .call::<flui_protocol::method::RecordingStart>(
-            flui_protocol::record::RecordParams::input(None),
-        )
+        .call::<flui_protocol::method::RecordingStart>(flui_protocol::record::RecordParams::input(
+            None,
+        ))
         .expect("the inbox has room");
     let _report = ui_runtime.drain_commands();
     reply

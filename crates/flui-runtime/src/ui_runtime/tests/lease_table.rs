@@ -1,0 +1,674 @@
+//! A window's leases (ADR-0421 §1, §2): one driver and at most seven observers, admitted by
+//! delivery, ended in the order of the inbox with a place kept outside its bound, and every
+//! hold released in the owner turn that serves the end.
+
+#![cfg_attr(
+    target_pointer_width = "64",
+    expect(
+        clippy::result_large_err,
+        reason = "the window's own error object is the answer these helpers return"
+    )
+)]
+
+use flui_foundation::PresentationId;
+use flui_protocol::clock::{ClockParams, ClockRequest};
+use flui_protocol::error::{ErrorCode, ErrorObject};
+use flui_protocol::events::{EventFilter, EventName, SubscribeParams, Subscription};
+use flui_protocol::input::JournalParams;
+use flui_protocol::method;
+use flui_protocol::overlay::{BuildState, BuildStatusParams};
+use flui_protocol::perf::PerfStartParams;
+use flui_protocol::record::{RecordParams, RecordStopParams, Recording};
+use flui_protocol::session::ClientRole;
+use flui_protocol::tree::WindowId;
+use flui_scheduler::{DemandKind, DemandMask};
+use flui_view::dev_agent::{AgentAnswer, AgentWindow, WindowLease};
+
+use super::*;
+use crate::ui_runtime::agent_lease::Leases;
+
+/// A runtime showing a box, and its primary window vended to the agent.
+fn shown() -> (UiRuntime, AgentWindow) {
+    let ui_runtime = UiRuntime::for_test();
+    ui_runtime
+        .attach_root_widget(&SizedBox::new(40.0, 40.0))
+        .expect("root attaches");
+    let window = ui_runtime
+        .dev_agent_window(ui_runtime.presentation_id())
+        .expect("the runtime hosts its primary presentation");
+    (ui_runtime, window)
+}
+
+/// A lease on `window` in `role`, delivered by one drain, or the owner's refusal.
+fn open(
+    ui_runtime: &UiRuntime,
+    window: &AgentWindow,
+    role: ClientRole,
+) -> Result<WindowLease, ErrorObject> {
+    let mut asked = window.lease(role)?;
+    let _report = ui_runtime.drain_commands();
+    asked
+        .try_take()
+        .expect("the drain answers the lease it was asked for")
+}
+
+/// `answer`, answered at one drain.
+fn served<T>(ui_runtime: &UiRuntime, mut answer: AgentAnswer<T>) -> Result<T, ErrorObject> {
+    let _report = ui_runtime.drain_commands();
+    answer.try_take().expect("the drain answers the call")
+}
+
+/// What `id`'s lease table reads, through `body`.
+fn table<R>(ui_runtime: &UiRuntime, id: PresentationId, body: impl FnOnce(&mut Leases) -> R) -> R {
+    let state = ui_runtime
+        .presentations
+        .get(id)
+        .expect("the presentation is open");
+    UiRuntime::with_leases(state, body).expect("the window was vended")
+}
+
+/// Whether `state`'s clock holds a host's frame demand.
+fn host_demand(state: &crate::presentation::PresentationState) -> bool {
+    !(state.clock().demand_mask() & DemandMask::from(DemandKind::Host)).is_empty()
+}
+
+fn clock_read(window: WindowId) -> ClockParams {
+    ClockParams::new(window, ClockRequest::new())
+}
+
+fn clock_rate(window: WindowId, rate: f64) -> ClockParams {
+    ClockParams::new(window, ClockRequest::new().rate(rate))
+}
+
+fn subscribe_frames(window: WindowId) -> SubscribeParams {
+    let mut filter = EventFilter::new(EventName::WindowFrame);
+    filter.window = Some(window);
+    SubscribeParams::new(vec![filter])
+}
+
+/// The table admits one driver lease for each window: a second is refused `not_driver` while
+/// the first is in the table, and admitted once the first one's end, sent before it, is served
+/// in the same turn.
+///
+/// Fails if the seat is read from anything but the table, in the inbox's order: a count of the
+/// leases handed out, or the end served after the open.
+#[test]
+fn a_second_driver_lease_is_refused_until_the_first_ends() {
+    let (ui_runtime, window) = shown();
+    let first = open(&ui_runtime, &window, ClientRole::Driver).expect("the seat is free");
+    let refused = open(&ui_runtime, &window, ClientRole::Driver).expect_err("the seat is held");
+    assert_eq!(refused.code, ErrorCode::NotDriver, "{refused:?}");
+
+    first.end();
+    let second = open(&ui_runtime, &window, ClientRole::Driver)
+        .expect("the end sent before the open is served before it");
+    assert_eq!(second.role(), ClientRole::Driver);
+}
+
+/// A window admits seven observers' leases and refuses the eighth `busy`, and its driver's
+/// seat is still free: observers cannot take its place.
+///
+/// Fails if the driver counts against the observers' bound, or observers against the seat.
+#[test]
+fn a_window_full_of_observers_still_admits_its_driver() {
+    let (ui_runtime, window) = shown();
+    let observers: Vec<WindowLease> = (0..7)
+        .map(|n| {
+            open(&ui_runtime, &window, ClientRole::Observer)
+                .unwrap_or_else(|refused| panic!("observer {n}: {refused:?}"))
+        })
+        .collect();
+    let refused = open(&ui_runtime, &window, ClientRole::Observer).expect_err("an eighth observer");
+    assert_eq!(refused.code, ErrorCode::Busy, "{refused:?}");
+    let driver = open(&ui_runtime, &window, ClientRole::Driver)
+        .expect("a window full of observers admits its driver");
+    assert_eq!(driver.role(), ClientRole::Driver);
+    assert_eq!(observers.len(), 7);
+}
+
+/// A lease whose asker dropped its answer before the owner's turn is taken out in that turn:
+/// the open behind it in the inbox finds the seat free.
+///
+/// Fails if the owner puts the lease in the table and then drops it without taking it out, so
+/// the first driver nobody holds keeps the seat.
+#[test]
+fn an_open_whose_asker_went_is_not_admitted() {
+    let (ui_runtime, window) = shown();
+    let gone = window
+        .lease(ClientRole::Driver)
+        .expect("the inbox has room");
+    drop(gone);
+    let mut next = window
+        .lease(ClientRole::Driver)
+        .expect("the inbox has room");
+    let _report = ui_runtime.drain_commands();
+    let lease = next
+        .try_take()
+        .expect("the drain answers the open")
+        .expect("the open whose asker went left the seat free");
+    assert_eq!(lease.role(), ClientRole::Driver);
+    let refused = open(&ui_runtime, &window, ClientRole::Driver)
+        .expect_err("the lease delivered holds the seat");
+    assert_eq!(refused.code, ErrorCode::NotDriver, "{refused:?}");
+}
+
+/// A lease's end goes into the inbox behind every call the lease sent: the call is served,
+/// not answered `gone`, and the rate it set is let go by the end in the same turn.
+///
+/// Fails if the end is served before the calls queued ahead of it, or if it is dropped when the
+/// lease ends with calls still queued.
+#[test]
+fn a_lease_end_runs_after_every_call_the_lease_sent() {
+    let (ui_runtime, window) = shown();
+    let id = ui_runtime.presentation_id();
+    let lease = open(&ui_runtime, &window, ClientRole::Driver).expect("the seat is free");
+    let mut paused = lease
+        .call::<method::ClockSet>(clock_rate(window.id(), 0.0))
+        .expect("the inbox has room");
+    lease.end();
+    let _report = ui_runtime.drain_commands();
+    let state = paused
+        .try_take()
+        .expect("the call is answered at the drain")
+        .expect("the call sent before the end is served");
+    assert_eq!(state.rate, 0.0);
+    let state = ui_runtime.presentations.get(id).expect("open");
+    assert_eq!(state.leased_motion_rate(), None, "the end let the rate go");
+    assert!(table(&ui_runtime, id, |leases| leases.is_vacant()));
+}
+
+/// The next driver finds nothing its predecessor held: its clock reads the window's own rate
+/// and no build status is drawn, though the end and the open were both queued before the
+/// owner's turn.
+///
+/// Fails if the end leaves a hold behind, or if the open is served before the end.
+#[test]
+fn a_new_driver_finds_nothing_the_last_one_held() {
+    let (ui_runtime, window) = shown();
+    let id = ui_runtime.presentation_id();
+    let first = open(&ui_runtime, &window, ClientRole::Driver).expect("the seat is free");
+    let paused = first
+        .call::<method::ClockSet>(clock_rate(window.id(), 0.25))
+        .expect("the inbox has room");
+    served(&ui_runtime, paused).expect("the rate is set");
+    let shown = first
+        .call::<method::OverlayShowBuildStatus>(BuildStatusParams::new(
+            window.id(),
+            BuildState::Building,
+        ))
+        .expect("the inbox has room");
+    served(&ui_runtime, shown).expect("the status is drawn");
+
+    first.end();
+    let mut asked = window
+        .lease(ClientRole::Driver)
+        .expect("the inbox has room");
+    let _report = ui_runtime.drain_commands();
+    let second = asked
+        .try_take()
+        .expect("the drain answers the open")
+        .expect("the end queued before the open freed the seat");
+    let read = second
+        .call::<method::ClockSet>(clock_read(window.id()))
+        .expect("the inbox has room");
+    assert_eq!(served(&ui_runtime, read).expect("read").rate, 1.0);
+    let state = ui_runtime.presentations.get(id).expect("open");
+    assert!(
+        !state.build_banner.is_shown(),
+        "no status the last driver drew"
+    );
+}
+
+/// One end lets go of every kind a lease holds in one owner turn (the clock's rate, the build
+/// status it drew, its perf span, its recording and its subscription),
+/// while the status another window's lease drew stays.
+///
+/// Fails if a kind is left in the table or the runtime after the turn that served the end.
+#[test]
+fn a_lease_end_releases_every_hold_in_one_owner_turn() {
+    let (mut ui_runtime, window) = shown();
+    let id = ui_runtime.presentation_id();
+    let other_id = ui_runtime.install_second_presentation_for_test();
+    let other = ui_runtime
+        .dev_agent_window(other_id)
+        .expect("the second presentation is vended");
+    let watcher = open(&ui_runtime, &other, ClientRole::Observer).expect("an observer");
+    let shown = watcher
+        .call::<method::OverlayShowBuildStatus>(BuildStatusParams::new(
+            other.id(),
+            BuildState::Building,
+        ))
+        .expect("the inbox has room");
+    served(&ui_runtime, shown).expect("the other window draws a status");
+
+    let lease = open(&ui_runtime, &window, ClientRole::Driver).expect("the seat is free");
+    let at = window.id();
+    served(
+        &ui_runtime,
+        lease
+            .call::<method::ClockSet>(clock_rate(at, 0.0))
+            .expect("room"),
+    )
+    .expect("the rate is set");
+    served(
+        &ui_runtime,
+        lease
+            .call::<method::OverlayShowBuildStatus>(BuildStatusParams::new(
+                at,
+                BuildState::Building,
+            ))
+            .expect("room"),
+    )
+    .expect("the status is drawn");
+    served(
+        &ui_runtime,
+        lease
+            .call::<method::PerfStart>(PerfStartParams::new(at))
+            .expect("room"),
+    )
+    .expect("the span starts");
+    let recording: Recording = served(
+        &ui_runtime,
+        lease
+            .call::<method::RecordingStart>(RecordParams::input(Some(at)))
+            .expect("room"),
+    )
+    .expect("the recording starts");
+    assert_eq!(recording.window, at);
+    served(
+        &ui_runtime,
+        lease
+            .call::<method::EventsSubscribe>(subscribe_frames(at))
+            .expect("room"),
+    )
+    .expect("the subscription is made");
+    assert!(ui_runtime.input_taps().is_recording());
+
+    lease.end();
+    let _report = ui_runtime.drain_commands();
+
+    let state = ui_runtime.presentations.get(id).expect("open");
+    assert_eq!(
+        state.leased_motion_rate(),
+        None,
+        "the clock runs at its own rate"
+    );
+    assert!(
+        !state.build_banner.is_shown(),
+        "the status it drew is cleared"
+    );
+    assert!(
+        table(&ui_runtime, id, |leases| leases.is_vacant()),
+        "nothing in the table"
+    );
+    assert!(
+        !ui_runtime.input_taps().is_recording(),
+        "its recording's tap is removed"
+    );
+    let other_state = ui_runtime.presentations.get(other_id).expect("open");
+    assert!(
+        other_state.build_banner.is_shown(),
+        "the status another lease drew stays"
+    );
+}
+
+/// The clock a lease paused runs at its own rate once the lease ends, and the end marks the
+/// frame demand that runs it: an app the lease left at rate 0 runs again with nobody pumping
+/// it.
+///
+/// Fails if the end restores the rate without asking for a frame.
+#[test]
+fn the_clock_runs_at_its_own_rate_once_its_lease_ends() {
+    let (ui_runtime, window) = shown();
+    let id = ui_runtime.presentation_id();
+    let lease = open(&ui_runtime, &window, ClientRole::Driver).expect("the seat is free");
+    served(
+        &ui_runtime,
+        lease
+            .call::<method::ClockSet>(clock_rate(window.id(), 0.0))
+            .expect("room"),
+    )
+    .expect("the rate is set");
+    let state = ui_runtime.presentations.get(id).expect("open");
+    state.clock().clear_demand(DemandKind::Host);
+    lease.end();
+    let _report = ui_runtime.drain_commands();
+    assert_eq!(state.leased_motion_rate(), None);
+    assert!(host_demand(state), "the end asked for a frame");
+}
+
+/// A build status is the window's one report, cleared only by the end of the lease whose
+/// report it is: an observer's report outlives the driver's end, and the driver's report, made
+/// after it, outlives the observer's.
+///
+/// Fails if any lease's end clears the status, or if a report does not take it over.
+#[test]
+fn a_report_takes_the_build_status_from_the_lease_that_held_it() {
+    let (ui_runtime, window) = shown();
+    let id = ui_runtime.presentation_id();
+    let report = |lease: &WindowLease| {
+        served(
+            &ui_runtime,
+            lease
+                .call::<method::OverlayShowBuildStatus>(BuildStatusParams::new(
+                    window.id(),
+                    BuildState::Building,
+                ))
+                .expect("room"),
+        )
+        .expect("the status is drawn");
+    };
+    let is_shown = || {
+        ui_runtime
+            .presentations
+            .get(id)
+            .expect("open")
+            .build_banner
+            .is_shown()
+    };
+
+    let driver = open(&ui_runtime, &window, ClientRole::Driver).expect("the seat is free");
+    let observer = open(&ui_runtime, &window, ClientRole::Observer).expect("an observer");
+    report(&driver);
+    report(&observer);
+    driver.end();
+    let _report = ui_runtime.drain_commands();
+    assert!(
+        is_shown(),
+        "the observer's report stays when the driver ends"
+    );
+    observer.end();
+    let _report = ui_runtime.drain_commands();
+    assert!(
+        !is_shown(),
+        "the end of the lease whose report it is clears it"
+    );
+
+    let driver = open(&ui_runtime, &window, ClientRole::Driver).expect("the seat is free");
+    let observer = open(&ui_runtime, &window, ClientRole::Observer).expect("an observer");
+    report(&observer);
+    report(&driver);
+    observer.end();
+    let _report = ui_runtime.drain_commands();
+    assert!(
+        is_shown(),
+        "the driver's later report stays when the observer ends"
+    );
+    driver.end();
+    let _report = ui_runtime.drain_commands();
+    assert!(!is_shown());
+}
+
+/// Observers' leases hold at most six of a runtime's eight recordings and one lease at most
+/// four, so a driver's start always finds a place.
+///
+/// Fails if the recordings are counted per conversation or per runtime alone.
+#[test]
+fn observers_hold_six_of_a_runtimes_recordings_and_a_driver_finds_a_place() {
+    let (ui_runtime, window) = shown();
+    let at = window.id();
+    let start = |lease: &WindowLease| {
+        served(
+            &ui_runtime,
+            lease
+                .call::<method::RecordingStart>(RecordParams::input(Some(at)))
+                .expect("room"),
+        )
+    };
+    let first = open(&ui_runtime, &window, ClientRole::Observer).expect("an observer");
+    let second = open(&ui_runtime, &window, ClientRole::Observer).expect("an observer");
+    for n in 0..4 {
+        start(&first).unwrap_or_else(|refused| panic!("recording {n}: {refused:?}"));
+    }
+    let refused = start(&first).expect_err("a fifth recording of one lease");
+    assert_eq!(refused.code, ErrorCode::Busy, "{refused:?}");
+    for n in 0..2 {
+        start(&second).unwrap_or_else(|refused| panic!("recording {n}: {refused:?}"));
+    }
+    let refused = start(&second).expect_err("a seventh recording of observers");
+    assert_eq!(refused.code, ErrorCode::Busy, "{refused:?}");
+
+    let driver = open(&ui_runtime, &window, ClientRole::Driver).expect("the seat is free");
+    start(&driver).expect("the driver finds a place");
+    start(&driver).expect("and a second");
+    let refused = start(&driver).expect_err("a ninth recording of the runtime");
+    assert_eq!(refused.code, ErrorCode::Busy, "{refused:?}");
+}
+
+/// A subscription is one hold of the lease it was asked through: it selects its own window
+/// only (a filter naming another window is `invalid_argument`), its numbers are the window's,
+/// and one lease holds sixteen before `busy`. Unsubscribing lets one go.
+///
+/// Fails if a subscription is counted anywhere but its lease, or selects another window.
+#[test]
+fn a_subscription_is_one_hold_of_one_lease() {
+    let (ui_runtime, window) = shown();
+    let at = window.id();
+    let lease = open(&ui_runtime, &window, ClientRole::Observer).expect("an observer");
+    // A filter naming another window is refused at the seam, before it is sent.
+    let subscribe = |params: SubscribeParams| {
+        lease
+            .call::<method::EventsSubscribe>(params)
+            .and_then(|answer| served(&ui_runtime, answer))
+    };
+
+    let elsewhere = WindowId::new(std::num::NonZeroU64::new(at.get() + 1).expect("past zero"));
+    let refused =
+        subscribe(subscribe_frames(elsewhere)).expect_err("a filter naming another window");
+    assert_eq!(refused.code, ErrorCode::InvalidArgument, "{refused:?}");
+
+    let made: Vec<Subscription> = (0..16)
+        .map(|n| {
+            subscribe(subscribe_frames(at))
+                .unwrap_or_else(|refused| panic!("subscription {n}: {refused:?}"))
+        })
+        .collect();
+    assert!(made.iter().all(|made| made.window == Some(at)), "{made:?}");
+    let refused = subscribe(subscribe_frames(at)).expect_err("a seventeenth");
+    assert_eq!(refused.code, ErrorCode::Busy, "{refused:?}");
+
+    served(
+        &ui_runtime,
+        lease
+            .call::<method::EventsUnsubscribe>(made[0])
+            .expect("room"),
+    )
+    .expect("the subscription ends");
+    subscribe(subscribe_frames(at)).expect("the place it left");
+}
+
+/// A stop names the window and the recording's number there, and answers the summary the
+/// recording counted as it wrote; a stop naming a number the window never gave is refused.
+///
+/// Fails if a stop is matched to a recording by its number alone, or answers a count of its
+/// own.
+#[test]
+fn a_stop_names_its_window_and_answers_the_taps_summary() {
+    let (ui_runtime, window) = shown();
+    let at = window.id();
+    let lease = open(&ui_runtime, &window, ClientRole::Observer).expect("an observer");
+    let recording: Recording = served(
+        &ui_runtime,
+        lease
+            .call::<method::RecordingStart>(RecordParams::input(Some(at)))
+            .expect("room"),
+    )
+    .expect("the recording starts");
+    assert_eq!(recording.window, at);
+
+    let refused = served(
+        &ui_runtime,
+        lease
+            .call::<method::RecordingStop>(RecordStopParams::new(at, recording.recording + 7))
+            .expect("room"),
+    )
+    .expect_err("a number the window never gave");
+    assert_eq!(refused.code, ErrorCode::InvalidArgument, "{refused:?}");
+
+    let summary = served(
+        &ui_runtime,
+        lease
+            .call::<method::RecordingStop>(RecordStopParams::new(at, recording.recording))
+            .expect("room"),
+    )
+    .expect("the stop names its recording");
+    assert!(summary.complete, "{summary:?}");
+    assert_eq!(summary.lost_rows, 0, "{summary:?}");
+    let mut rows = 0;
+    while let Some(event) = lease.stream().try_next() {
+        if let flui_protocol::events::Event::RecordingRow(row) = event {
+            assert_eq!((row.window, row.recording), (at, recording.recording));
+            if !matches!(
+                row.row,
+                flui_protocol::input_recording::Row::End { .. }
+                    | flui_protocol::input_recording::Row::Gap { .. }
+            ) {
+                rows += 1;
+            }
+        }
+    }
+    assert_eq!(summary.rows, rows, "the summary counts the rows written");
+}
+
+/// With three hundred windows each leased by one driver, the inbox still admits its 256
+/// commands: a lease keeps none of its places.
+///
+/// Fails if a lease takes one of the inbox's places for its end while it lives.
+#[test]
+fn a_driver_leasing_three_hundred_windows_leaves_the_inbox_its_places() {
+    let (mut ui_runtime, window) = shown();
+    let mut windows = vec![window];
+    for _ in 1..300 {
+        let id = ui_runtime.install_second_presentation_for_test();
+        windows.push(ui_runtime.dev_agent_window(id).expect("vended"));
+    }
+    let leases: Vec<WindowLease> = windows
+        .iter()
+        .map(|window| open(&ui_runtime, window, ClientRole::Driver).expect("each seat is free"))
+        .collect();
+    let lease = &leases[0];
+    let at = lease.window();
+    let mut asked = Vec::new();
+    for n in 0..256 {
+        asked.push(
+            lease
+                .call::<method::InputJournal>(JournalParams::new(at))
+                .unwrap_or_else(|refused| panic!("command {n}: {refused:?}")),
+        );
+    }
+    let refused = lease
+        .call::<method::InputJournal>(JournalParams::new(at))
+        .expect_err("the 257th command");
+    assert_eq!(refused.code, ErrorCode::Busy, "{refused:?}");
+    let _report = ui_runtime.drain_commands();
+    for (n, answer) in asked.iter_mut().enumerate() {
+        answer
+            .try_take()
+            .unwrap_or_else(|| panic!("command {n} is answered at the drain"))
+            .unwrap_or_else(|refused| panic!("command {n}: {refused:?}"));
+    }
+    assert_eq!(leases.len(), 300);
+}
+
+/// A lease's end goes into an inbox whose 256 places are taken, and is served: the end has a
+/// place of its own.
+///
+/// Fails if the end takes one of the inbox's places, so a full inbox drops it and the lease
+/// keeps the driver's seat.
+#[test]
+fn a_lease_end_is_admitted_into_a_full_inbox() {
+    let (ui_runtime, window) = shown();
+    let id = ui_runtime.presentation_id();
+    let driver = open(&ui_runtime, &window, ClientRole::Driver).expect("the seat is free");
+    let observer = open(&ui_runtime, &window, ClientRole::Observer).expect("an observer");
+    let at = window.id();
+    let mut asked = Vec::new();
+    while let Ok(answer) = observer.call::<method::InputJournal>(JournalParams::new(at)) {
+        asked.push(answer);
+    }
+    assert_eq!(asked.len(), 256, "the inbox is full");
+    driver.end();
+    observer.end();
+    let _report = ui_runtime.drain_commands();
+    assert!(
+        table(&ui_runtime, id, |leases| leases.is_vacant()),
+        "both ends were served"
+    );
+    open(&ui_runtime, &window, ClientRole::Driver).expect("the seat is free again");
+}
+
+/// A window's close ends every lease in it: a recording ends with its `end` row in the lease's
+/// stream and a wait parked on the window is answered `gone`, before the stream finishes.
+///
+/// Fails if the close takes the leases out before it answers the readers it leaves.
+#[test]
+fn a_close_ends_a_recording_with_its_end_row_and_answers_a_parked_wait() {
+    let (mut ui_runtime, _window) = shown();
+    let id = ui_runtime.install_second_presentation_for_test();
+    let window = ui_runtime.dev_agent_window(id).expect("vended");
+    let at = window.id();
+    let lease = open(&ui_runtime, &window, ClientRole::Observer).expect("an observer");
+    let recording: Recording = served(
+        &ui_runtime,
+        lease
+            .call::<method::RecordingStart>(RecordParams::input(Some(at)))
+            .expect("room"),
+    )
+    .expect("the recording starts");
+    let mut wait = lease
+        .call::<method::WaitFrames>(
+            serde_json::from_value(serde_json::json!({
+                "window": at,
+                "frames": 1_000_000,
+                "timeout_ms": 60_000,
+            }))
+            .expect("the parameters a client writes"),
+        )
+        .expect("room");
+    let _report = ui_runtime.drain_commands();
+    assert!(wait.try_take().is_none(), "the wait is parked");
+
+    assert!(
+        ui_runtime.close_presentation_entered(id),
+        "the window closes"
+    );
+    let parked = wait
+        .try_take()
+        .expect("the close answers the wait")
+        .expect_err("a wait on a closed window");
+    assert_eq!(parked.code, ErrorCode::Gone, "{parked:?}");
+    let mut ended = false;
+    while let Some(event) = lease.stream().try_next() {
+        if let flui_protocol::events::Event::RecordingRow(row) = event {
+            assert_eq!(row.recording, recording.recording);
+            ended |= matches!(row.row, flui_protocol::input_recording::Row::End { .. });
+        }
+    }
+    assert!(ended, "the recording's end row is in the stream");
+    assert!(lease.stream().is_finished(), "and the stream ends after it");
+    assert!(lease.is_ended(), "the close ended the lease");
+}
+
+/// A `clock.set` is served at the owner's drain and asks for the frame that shows it in that
+/// turn: nobody pumps the window for it.
+///
+/// Fails if a rate the lease sets waits for a frame something else asks for.
+#[test]
+fn a_clock_set_marks_a_frame_in_the_turn_it_is_served() {
+    let (ui_runtime, window) = shown();
+    let id = ui_runtime.presentation_id();
+    let lease = open(&ui_runtime, &window, ClientRole::Driver).expect("the seat is free");
+    let state = ui_runtime.presentations.get(id).expect("open");
+    state.clock().clear_demand(DemandKind::Host);
+    served(
+        &ui_runtime,
+        lease
+            .call::<method::ClockSet>(clock_rate(window.id(), 0.5))
+            .expect("room"),
+    )
+    .expect("the rate is set");
+    assert!(
+        host_demand(state),
+        "the turn that served it asked for a frame"
+    );
+}

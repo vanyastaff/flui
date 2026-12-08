@@ -2,13 +2,13 @@
 //! over the window's committed tree and last frame, a planted violation is found on its
 //! element, and a rule the agent cannot run keeps the report from `pass`.
 
+use super::LeasedWindow;
 use flui_painting::styling::Color;
 use flui_painting::typography::TextStyle;
 use flui_platform::TargetPlatform;
 use flui_protocol::audit::{AuditParams, AuditReport, AuditRule};
 use flui_protocol::method;
 use flui_protocol::verdict::Verdict;
-use super::LeasedWindow;
 use flui_widgets::{ColoredBox, Column, RawButton, Row, Text};
 
 use super::agent_semantics::{answer, find, frame, read};

@@ -104,14 +104,18 @@ fn act(
     window: &AgentWindow,
     target: Target,
 ) -> Result<ActOutcome, ErrorObject> {
-    let call = host.lease(&window, ClientRole::Observer).expect("an observer's lease")
+    let call = host
+        .lease(window, ClientRole::Driver)
+        .expect("the driver's lease")
         .call::<ElementPerformAction>(ActParams::new(target, ActionName::Invoke))
         .expect("the inbox has room");
     answer(host, call)
 }
 
 fn locate(host: &mut HeadlessHost, window: &AgentWindow, locator: Locator) -> Matches {
-    let call = host.lease(&window, ClientRole::Observer).expect("an observer's lease")
+    let call = host
+        .lease(window, ClientRole::Observer)
+        .expect("an observer's lease")
         .call::<ElementLocate>(LocateParams::new(locator))
         .expect("the inbox has room");
     answer(host, call).expect("the committed tree resolves the locator")
@@ -227,14 +231,18 @@ fn a_call_that_addresses_another_window_is_refused_where_it_is_made() {
     let element = locate(&mut host, &window, Locator::named("Go")).matches[0].element;
     let other = WindowId::from_u64(window.id().get() + 1).expect("non-zero");
 
-    let refused = host.lease(&window, ClientRole::Observer).expect("an observer's lease")
+    let refused = host
+        .lease(&window, ClientRole::Observer)
+        .expect("an observer's lease")
         .call::<ElementPerformAction>(ActParams::new(
             ElementRef::new(other, element.element),
             ActionName::Invoke,
         ))
         .expect_err("another window's element");
     assert_eq!(refused.code, ErrorCode::InvalidArgument, "{refused:?}");
-    let refused = host.lease(&window, ClientRole::Observer).expect("an observer's lease")
+    let refused = host
+        .lease(&window, ClientRole::Observer)
+        .expect("an observer's lease")
         .call::<ElementLocate>(LocateParams::new(Locator::named("Go").in_window(other)))
         .expect_err("another window's locator");
     assert_eq!(refused.code, ErrorCode::InvalidArgument, "{refused:?}");

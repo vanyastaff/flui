@@ -11,11 +11,11 @@ use std::time::Duration;
 use flui_foundation::{ManualClock, MonotonicClock};
 use flui_protocol::input::{Journal, JournalParams};
 use flui_protocol::method;
+use flui_protocol::session::ClientRole;
 use flui_runtime::presentation::PresentationWindow;
 use flui_runtime::sink::{FrameSink, SubmitVerdict};
 use flui_runtime::ui_runtime::{RuntimeHostServices, UiRuntime};
 use flui_view::View;
-use flui_protocol::session::ClientRole;
 use flui_view::dev_agent::{AgentWindow, WindowLease};
 
 /// Presents every frame on a surface of its size.
@@ -202,17 +202,14 @@ impl Rig {
 }
 
 impl Rig {
-    /// A lease on the rig's window in `role`, delivered by one drain.
-    ///
-    /// # Panics
-    ///
-    /// When the window refuses it, or the drain does not deliver it.
-    pub(crate) fn lease(&mut self, role: ClientRole) -> Result<WindowLease, flui_protocol::error::ErrorObject> {
-        let window = self.window.clone();
-        self.lease_on(&window, role)
-    }
-
     /// A lease on `window`, one of the rig's runtime's, in `role`, delivered by one drain.
+    #[cfg_attr(
+        target_pointer_width = "64",
+        expect(
+            clippy::result_large_err,
+            reason = "the window's own error object is the answer, returned once per lease"
+        )
+    )]
     pub(crate) fn lease_on(
         &mut self,
         window: &AgentWindow,

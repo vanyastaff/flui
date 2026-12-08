@@ -111,7 +111,11 @@ impl RecordQueue {
         let mut written = false;
         if state.missed > 0 {
             let rows = state.missed;
-            if self.lines.try_push(self.row_event(Row::Gap { rows })).is_err() {
+            if self
+                .lines
+                .try_push(self.row_event(Row::Gap { rows }))
+                .is_err()
+            {
                 state.missed = state.missed.saturating_add(1);
                 state.lost = state.lost.saturating_add(1);
                 return false;
@@ -134,6 +138,12 @@ impl RecordQueue {
     #[must_use]
     fn push_native(&self, stream: u32, line: native_recording::Line) -> bool {
         let mut state = self.state.lock();
+        // A gap the fan-out writes (the setup lines its bound let go before this recording
+        // joined) counts toward the summary once written, as the recording's own gaps do.
+        let gap_rows = match &line {
+            native_recording::Line::Gap { rows } => *rows,
+            _ => 0,
+        };
         if state.ended {
             return false;
         }
@@ -160,6 +170,7 @@ impl RecordQueue {
             miss_native(&mut state, stream);
             return written;
         }
+        state.summary.native_lost_rows = state.summary.native_lost_rows.saturating_add(gap_rows);
         true
     }
 
@@ -486,7 +497,11 @@ impl RecordingHold {
     /// Deliver what the runtime admitted for it, then its `end` row, and remove its tap: what it
     /// came to.
     pub(super) fn end(self) -> RecordSummary {
-        let Self { number: _, queue, tap } = self;
+        let Self {
+            number: _,
+            queue,
+            tap,
+        } = self;
         if let Err(incomplete) = tap.finish() {
             tracing::debug!(
                 lost_rows = incomplete.lost_rows,

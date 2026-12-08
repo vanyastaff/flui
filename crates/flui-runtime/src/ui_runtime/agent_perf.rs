@@ -155,11 +155,7 @@ fn refresh_period(presentation: &PresentationState) -> Option<Duration> {
 impl PerfSpan {
     /// A span keeping `worst_kept` slowest frames, judging jank at `jank_multiplier`
     /// periods, taking the frames recorded after `cursor`.
-    pub(super) fn new(
-        cursor: Option<FrameId>,
-        jank_multiplier: f64,
-        worst_kept: usize,
-    ) -> Self {
+    pub(super) fn new(cursor: Option<FrameId>, jank_multiplier: f64, worst_kept: usize) -> Self {
         Self {
             cursor,
             jank_multiplier,

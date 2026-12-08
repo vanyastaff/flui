@@ -2,6 +2,7 @@
 //! trees as the typed snapshot they describe themselves with, a subtree by its handle or by a
 //! reference that must name this window, and the limits.
 
+use super::LeasedWindow;
 use flui_foundation::PresentationId;
 use flui_foundation::inspect::{Link, NodeRef};
 use flui_protocol::method;
@@ -9,7 +10,6 @@ use flui_protocol::{
     error::ErrorCode, error::ErrorObject, error::HandleKind, error::Retry, inspect::InspectLevel,
     inspect::InspectNode, inspect::InspectParams, inspect::InspectReading, tree::WindowId,
 };
-use super::LeasedWindow;
 use flui_view::dev_agent::AgentAnswer;
 
 use super::agent_semantics::{counter, frame};

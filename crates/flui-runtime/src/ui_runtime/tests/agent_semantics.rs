@@ -6,6 +6,7 @@
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::AtomicU32;
 
+use super::LeasedWindow;
 use flui_foundation::RenderId;
 use flui_protocol::method;
 use flui_protocol::session::ClientRole;
@@ -18,7 +19,6 @@ use flui_semantics::{
     SemanticsAction, SemanticsConfiguration, SemanticsNode, SemanticsOwner, SemanticsRole,
 };
 use flui_view::Signal;
-use super::LeasedWindow;
 use flui_view::dev_agent::AgentAnswer;
 use flui_widgets::{Column, RawButton, Text};
 
@@ -307,9 +307,7 @@ fn dropping_the_last_agent_stops_semantics_collection() {
         "a live clone keeps collection on"
     );
 
-    let mut asked = clone
-        .lease(ClientRole::Driver)
-        .expect("the inbox has room");
+    let mut asked = clone.lease(ClientRole::Driver).expect("the inbox has room");
     let _report = ui_runtime.drain_commands();
     let lease = asked
         .try_take()

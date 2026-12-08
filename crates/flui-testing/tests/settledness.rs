@@ -15,6 +15,7 @@ use flui_foundation::testing::{CountingWaker, panicking_waker};
 use flui_platform::{WindowCommand, WindowFrame};
 use flui_protocol::locator::Locator;
 use flui_protocol::method::{WaitSettled, WaitUntil};
+use flui_protocol::session::ClientRole;
 use flui_protocol::tree::WindowId;
 use flui_protocol::wait::{
     ClearedBy, Condition, SettleScope, SettledParams, UnsettledCause, UnsettledReason, WaitEnd,
@@ -30,7 +31,6 @@ use flui_testing::host::{
 use flui_testing::widgets::SharedSignal;
 use flui_testing::window_commands::AdmitAndApply as _;
 use flui_view::background::BackgroundCapability;
-use flui_protocol::session::ClientRole;
 use flui_view::dev_agent::{AgentAnswer, AgentWindow, DevAgentHook, WindowLease};
 use flui_view::prelude::*;
 use flui_widgets::{ActivityIndicator, Column, IndexedStack, SizedBox};
@@ -96,7 +96,11 @@ impl Served {
     /// The observer lease of `window`, opened at its first use and held as long as `self`:
     /// ending it would answer its parked waits.
     fn lease_of(&mut self, window: &AgentWindow) -> &WindowLease {
-        let at = match self.leases.iter().position(|lease| lease.window() == window.id()) {
+        let at = match self
+            .leases
+            .iter()
+            .position(|lease| lease.window() == window.id())
+        {
             Some(at) => at,
             None => {
                 let lease = self

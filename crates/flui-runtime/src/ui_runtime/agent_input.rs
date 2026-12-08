@@ -909,7 +909,11 @@ impl UiRuntime {
     /// Let go what driver lease `lease` held in `state`'s window, the latest press first, and
     /// answer the injections queued and the acts held through it `gone`: its holder has gone.
     /// The first panic of a handler or an answer's wake is returned, after the last answer.
-    pub(super) fn release_lease_input(&self, state: &PresentationState, lease: LeaseId) -> FirstPanic {
+    pub(super) fn release_lease_input(
+        &self,
+        state: &PresentationState,
+        lease: LeaseId,
+    ) -> FirstPanic {
         let mut first = FirstPanic::new();
         first.contain(|| self.release_agent_lease(state, lease));
         first

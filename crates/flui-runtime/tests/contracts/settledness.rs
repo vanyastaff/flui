@@ -196,11 +196,7 @@ fn run_until_idle(
     (runtime, held, window)
 }
 
-fn wait_until(
-    window: &Leased,
-    condition: Condition,
-    timeout_ms: u64,
-) -> AgentAnswer<WaitOutcome> {
+fn wait_until(window: &Leased, condition: Condition, timeout_ms: u64) -> AgentAnswer<WaitOutcome> {
     window
         .call::<WaitUntil>(WaitParams::new(window.id(), condition).timeout_ms(timeout_ms))
         .expect("the inbox has room")

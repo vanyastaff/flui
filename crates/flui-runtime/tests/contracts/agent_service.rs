@@ -30,7 +30,7 @@ use web_time::Instant;
 
 use crate::agent_wire::{
     Counter, Served, TOKEN, client_bytes_are_answered_or_refused_in_whole_lines, greeted,
-    greeted_as, hello_as, line, service, shown, transmitted,
+    greeted_as, hello_as, leased, line, service, shown, transmitted,
 };
 
 fn hello(token: &str) -> Vec<u8> {
@@ -53,6 +53,7 @@ fn a_conversation_answers_in_order_as_the_owner_drains_and_wakes_its_transport()
     let waker = Waker::from(Arc::clone(&wakes));
     let now = Instant::now();
     let mut session = greeted(&service, now, &waker);
+    leased(&mut session, &mut host, now, &waker);
 
     let mut both = press_go(1);
     both.extend(press_go(2));
@@ -105,6 +106,7 @@ fn an_act_past_its_deadline_answers_timeout_and_still_runs() {
     let waker = CountingWaker::new().shared().waker();
     let now = Instant::now();
     let mut session = greeted(&service, now, &waker);
+    leased(&mut session, &mut host, now, &waker);
 
     session.receive(&press_go(1), now);
     session.poll(now, &waker);
@@ -231,6 +233,7 @@ fn one_driver_at_a_time_and_an_observer_never_changes_the_app() {
         }),
         "an observer is told it reads and subscribes: {methods}"
     );
+    leased(&mut observer, &mut host, now, &waker);
     observer.receive(&press_go(1), now);
     observer.poll(now, &waker);
     let _ = host.pump(Duration::ZERO);
@@ -246,6 +249,7 @@ fn one_driver_at_a_time_and_an_observer_never_changes_the_app() {
         "an observer's act never ran"
     );
 
+    leased(&mut driver, &mut host, now, &waker);
     driver.receive(&press_go(2), now);
     driver.poll(now, &waker);
     let _ = host.pump(Duration::ZERO);
@@ -284,6 +288,7 @@ fn an_observer_reports_a_build_and_is_still_refused_an_act() {
         "an observer is told it may annotate: {methods}"
     );
 
+    leased(&mut observer, &mut host, now, &waker);
     observer.receive(
         &line(&json!({ "id": 1, "method": "window.list", "params": {} })),
         now,
@@ -455,6 +460,7 @@ fn a_subscription_streams_the_windows_events_as_it_publishes_them() {
         "method": "events.subscribe",
         "params": { "events": [{ "event": "window.frame" }, { "event": "window.snapshot_changed" }] },
     });
+    leased(&mut session, &mut host, now, &waker);
     session.receive(&line(&subscribe), now);
     session.poll(now, &waker);
     let _ = host.pump(Duration::ZERO);
@@ -467,6 +473,7 @@ fn a_subscription_streams_the_windows_events_as_it_publishes_them() {
     // wake this one.
     let actor_waker = CountingWaker::new().shared().waker();
     let mut actor = greeted(&service, now, &actor_waker);
+    leased(&mut actor, &mut host, now, &actor_waker);
     actor.receive(&press_go(1), now);
     actor.poll(now, &actor_waker);
     let woken = wakes.count();
@@ -588,6 +595,9 @@ fn key(code: Code) -> PlatformInput {
 }
 
 /// Poll `session`, let the window's owner drain what it asked, poll again, and take the lines.
+/// A conversation's first call to a window opens its lease there, which one owner turn
+/// delivers before the call goes in (ADR-0421 §2), so a turn that answered nothing is followed
+/// by one more.
 fn exchange(
     session: &mut Session,
     host: &mut HeadlessHost,
@@ -595,9 +605,15 @@ fn exchange(
     waker: &Waker,
 ) -> Vec<Value> {
     session.poll(now, waker);
-    let _ = host.pump(Duration::ZERO);
-    session.poll(now, waker);
-    transmitted(session)
+    for _ in 0..2 {
+        let _ = host.pump(Duration::ZERO);
+        session.poll(now, waker);
+        let lines = transmitted(session);
+        if !lines.is_empty() {
+            return lines;
+        }
+    }
+    Vec::new()
 }
 
 /// Every line `session` sends until the answer to request `id`, polling as the transport
@@ -615,7 +631,9 @@ fn until_answered(session: &mut Session, id: u64, now: Instant, waker: &Waker) -
 }
 
 /// Start recording `window` (the only one when `None`) on `session`: the answer, then the rows
-/// recorded by the time it came (the frame that drained the request is one).
+/// recorded by the time it came (the frame that drained the request is one). The lease's stream
+/// is read out before the answer goes, so the rows that frame wrote may precede it on the wire;
+/// they are returned after it, in their order.
 fn record(
     session: &mut Session,
     host: &mut HeadlessHost,
@@ -628,15 +646,35 @@ fn record(
         &line(&json!({ "id": 1, "method": "recording.start", "params": params })),
         now,
     );
-    let started = exchange(session, host, now, waker);
+    let lines = exchange(session, host, now, waker);
+    let (answer, rows): (Vec<Value>, Vec<Value>) =
+        lines.iter().cloned().partition(|line| line["id"] == 1);
     assert!(
-        started.first().is_some_and(|line| line["id"] == 1)
-            && started[1..]
-                .iter()
-                .all(|line| line["event"] == "recording.row"),
-        "the answer to recording.start comes first, then its rows: {started:?}"
+        answer.len() == 1 && rows.iter().all(|line| line["event"] == "recording.row"),
+        "recording.start is answered once, among its rows: {lines:?}"
     );
-    started
+    answer.into_iter().chain(rows).collect()
+}
+
+/// The answer to request `id` among `lines`, wherever the lease's lines put it.
+fn answer_of(lines: &[Value], id: u64) -> &Value {
+    lines
+        .iter()
+        .find(|line| line["id"] == id)
+        .unwrap_or_else(|| panic!("request {id} is answered among the lines: {lines:?}"))
+}
+
+/// A `recording.stop` request `id` for the recording whose start answered among `started`: its
+/// window and its number there.
+fn stop_of(started: &[Value], id: u64) -> Vec<u8> {
+    let answer = started
+        .iter()
+        .find(|line| line["result"]["recording"].is_u64())
+        .unwrap_or_else(|| panic!("the start's answer is among the lines: {started:?}"));
+    let result = &answer["result"];
+    line(&json!({ "id": id, "method": "recording.stop", "params": {
+        "window": result["window"], "recording": result["recording"]
+    } }))
 }
 
 /// The rows of the `recording.row` events among `lines`, in order.
@@ -727,10 +765,7 @@ fn a_recording_streams_the_runtimes_rows_to_its_connection_until_it_stops() {
         "another connection is sent none of its rows"
     );
 
-    recorder.receive(
-        &line(&json!({ "id": 2, "method": "recording.stop", "params": { "recording": 1 } })),
-        now,
-    );
+    recorder.receive(&stop_of(&lines, 2), now);
     lines.extend(exchange(&mut recorder, &mut host, now, &waker));
     let (answer, lines) = lines.split_last().expect("recording.stop answers");
     let rows = rows_of(lines);
@@ -760,8 +795,8 @@ fn a_recording_streams_the_runtimes_rows_to_its_connection_until_it_stops() {
 }
 
 /// A recording ends with its `end` row when the window it was started on closes and when its
-/// runtime goes, and is held for `recording.stop` to say what it came to; the connection that
-/// started it going removes its tap with no row.
+/// runtime goes, which ends the lease that held it, so a later `recording.stop` is answered with
+/// the lease gone (ADR-0421 §2); the connection that started it going removes its tap with no row.
 #[test]
 fn a_recording_ends_with_its_window_or_runtime_and_goes_with_its_connection() {
     #[derive(Debug, Clone, Copy)]
@@ -824,10 +859,7 @@ fn a_recording_ends_with_its_window_or_runtime_and_goes_with_its_connection() {
                 drop(registry);
             }
         }
-        recorder.receive(
-            &line(&json!({ "id": 2, "method": "recording.stop", "params": { "recording": 1 } })),
-            now,
-        );
+        recorder.receive(&stop_of(&lines, 2), now);
         lines.extend(until_answered(&mut recorder, 2, now, &waker));
         let (answer, lines) = lines.split_last().expect("recording.stop answers");
         let rows = rows_of(lines);
@@ -837,10 +869,12 @@ fn a_recording_ends_with_its_window_or_runtime_and_goes_with_its_connection() {
             Some(&&json!({ "end": { "lost_rows": 0 } })),
             "{ending:?}: {lines:?}"
         );
-        assert_eq!(
-            answer["result"],
-            json!({ "rows": counted(&rows), "lost_rows": 0, "complete": true }),
-            "{ending:?}: {lines:?}"
+        assert!(
+            matches!(
+                answer["error"]["code"].as_str(),
+                Some("gone" | "shutting_down")
+            ),
+            "{ending:?}: the stop finds the lease the close ended: {answer}"
         );
     }
 }
@@ -862,10 +896,7 @@ fn a_recording_counts_the_rows_its_reader_fell_behind_on() {
     for _ in 0..KEYS {
         host.dispatch(key(Code::KeyA));
     }
-    recorder.receive(
-        &line(&json!({ "id": 2, "method": "recording.stop", "params": { "recording": 1 } })),
-        now,
-    );
+    recorder.receive(&stop_of(&lines, 2), now);
     recorder.poll(now, &waker);
     let _ = host.pump(Duration::ZERO);
     lines.extend(until_answered(&mut recorder, 2, now, &waker));
@@ -889,28 +920,28 @@ fn a_recording_counts_the_rows_its_reader_fell_behind_on() {
     );
 }
 
-/// A connection holds as many recordings as its limit, ended ones it has not stopped included,
-/// and `recording.stop` names only one of its own.
+/// A conversation's recordings are holds of its lease on the window: it holds four, and a fifth
+/// is refused `busy`; another conversation's lease holds none of them, so its stop of one is
+/// refused and the recording runs on (ADR-0421 §1).
 #[test]
 fn a_connection_holds_its_recordings_up_to_its_limit_and_stops_only_its_own() {
-    let limits = Limits {
-        ..Limits::default()
-    };
-    let service = service(limits, None);
+    let service = service(Limits::default(), None);
     let (mut host, _agent, _presses) = shown(&service);
     let waker = CountingWaker::new().shared().waker();
     let now = Instant::now();
     let mut recorder = greeted_as(&service, now, &waker, Some("observer")).0;
     let mut other = greeted_as(&service, now, &waker, Some("observer")).0;
-    for number in 1..=2 {
+    let mut window = Value::Null;
+    for number in 1..=4 {
         let started = record(&mut recorder, &mut host, None, now, &waker);
         assert_eq!(started[0]["result"]["recording"], number, "{started:?}");
+        window = started[0]["result"]["window"].clone();
     }
     recorder.receive(
         &line(&json!({ "id": 3, "method": "recording.start", "params": { "layers": ["input"] } })),
         now,
     );
-    let refused = until_answered(&mut recorder, 3, now, &waker);
+    let refused = exchange(&mut recorder, &mut host, now, &waker);
     assert_eq!(
         refused.last().map(|line| &line["error"]["code"]),
         Some(&json!("busy")),
@@ -918,17 +949,15 @@ fn a_connection_holds_its_recordings_up_to_its_limit_and_stops_only_its_own() {
     );
 
     other.receive(
-        &line(&json!({ "id": 1, "method": "recording.stop", "params": { "recording": 1 } })),
+        &line(&json!({ "id": 1, "method": "recording.stop", "params": {
+            "window": window, "recording": 1
+        } })),
         now,
     );
-    let foreign = until_answered(&mut other, 1, now, &waker);
+    let foreign = exchange(&mut other, &mut host, now, &waker);
     assert_eq!(
-        (
-            &foreign[0]["error"]["code"],
-            &foreign[0]["error"]["kind"],
-            &foreign[0]["error"]["handle"]
-        ),
-        (&json!("unknown_handle"), &json!("recording"), &json!("1")),
+        foreign.last().map(|line| &line["error"]["code"]),
+        Some(&json!("invalid_argument")),
         "{foreign:?}"
     );
     assert!(
@@ -1088,7 +1117,11 @@ fn a_native_recording_begins_each_stream_with_its_setup_and_streams_its_lines() 
     // The rest of the prefix goes out as the transport writes what was there.
     redacting.poll(now, &waker);
     started.extend(transmitted(&mut redacting));
-    assert_eq!(started[0]["result"]["recording"], 1, "{started:?}");
+    assert_eq!(
+        answer_of(&started, 1)["result"]["recording"],
+        1,
+        "{started:?}"
+    );
     assert_eq!(
         native_of(&started)
             .into_iter()
@@ -1113,7 +1146,14 @@ fn a_native_recording_begins_each_stream_with_its_setup_and_streams_its_lines() 
         (2 + 64, Some(&&json!({ "gap": { "rows": 1 } }))),
         "a stream whose setup outgrew what it keeps begins with a gap after its header: {second:?}"
     );
-    let kept = start_native_recording(&mut keeping, &mut host, 1, true, now, &waker);
+    let mut kept = start_native_recording(&mut keeping, &mut host, 1, true, now, &waker);
+    // The rest of the prefix, and the answer behind it, go out as the transport writes.
+    while !kept.iter().any(|line| line["id"] == 1) {
+        keeping.poll(now, &waker);
+        let more = transmitted(&mut keeping);
+        assert!(!more.is_empty(), "the start is answered: {kept:?}");
+        kept.extend(more);
+    }
     assert_eq!(
         native_of(&kept)
             .iter()
@@ -1158,10 +1198,7 @@ fn a_native_recording_begins_each_stream_with_its_setup_and_streams_its_lines() 
         "{lines:?}"
     );
 
-    redacting.receive(
-        &line(&json!({ "id": 2, "method": "recording.stop", "params": { "recording": 1 } })),
-        now,
-    );
+    redacting.receive(&stop_of(&started, 2), now);
     let stopped = exchange(&mut redacting, &mut host, now, &waker);
     assert_eq!(
         stopped.last().map(|line| {
@@ -1176,10 +1213,7 @@ fn a_native_recording_begins_each_stream_with_its_setup_and_streams_its_lines() 
         Some((&json!(0), &json!(2), &json!(true))),
         "{stopped:?}"
     );
-    keeping.receive(
-        &line(&json!({ "id": 2, "method": "recording.stop", "params": { "recording": 1 } })),
-        now,
-    );
+    keeping.receive(&stop_of(&kept, 2), now);
     let _ = exchange(&mut keeping, &mut host, now, &waker);
     assert_eq!(
         journaled.wants(),
@@ -1224,10 +1258,7 @@ fn a_native_stream_that_floods_a_recording_loses_its_own_rows_not_the_input() {
     for _ in 0..KEYS {
         host.dispatch(key(Code::KeyA));
     }
-    recorder.receive(
-        &line(&json!({ "id": 2, "method": "recording.stop", "params": { "recording": 1 } })),
-        now,
-    );
+    recorder.receive(&stop_of(&lines, 2), now);
     recorder.poll(now, &waker);
     let _ = host.pump(Duration::ZERO);
     lines.extend(until_answered(&mut recorder, 2, now, &waker));
@@ -1606,11 +1637,22 @@ fn a_reload_reaches_each_subscription_that_selects_it_after_it_subscribed() {
     );
     let elsewhere_waker = CountingWaker::new().shared().waker();
     let mut elsewhere = greeted(&service, now, &elsewhere_waker);
-    subscribed(
-        &mut elsewhere,
-        json!([{ "event": "window.frame" }, { "event": "app.reloaded", "window": "w1" }]),
+    // The app's events are a conversation's cursor and a window's are its lease's: a
+    // subscription that mixes them is refused, and holds nothing (ADR-0421 §1).
+    elsewhere.receive(
+        &line(
+            &json!({ "id": 1, "method": "events.subscribe", "params": { "events": [
+            { "event": "window.frame" },
+            { "event": "app.reloaded", "window": "w1" },
+        ] } }),
+        ),
         now,
-        &elsewhere_waker,
+    );
+    elsewhere.poll(now, &elsewhere_waker);
+    let refused = transmitted(&mut elsewhere);
+    assert_eq!(
+        refused[0]["error"]["code"], "invalid_argument",
+        "{refused:?}"
     );
     observer.poll(now, &waker);
     assert_eq!(
@@ -1639,7 +1681,7 @@ fn a_reload_reaches_each_subscription_that_selects_it_after_it_subscribed() {
     assert_eq!(
         transmitted(&mut elsewhere),
         Vec::<Value>::new(),
-        "no window's subscription and no window's filter selects it"
+        "a refused subscription selects nothing"
     );
 }
 

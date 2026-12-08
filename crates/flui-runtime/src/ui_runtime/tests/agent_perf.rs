@@ -9,16 +9,14 @@ use flui_platform::{DisplayKey, DisplayRegistry, RefreshPeriod, WindowDisplay};
 use flui_protocol::error::{ErrorCode, ErrorObject};
 use flui_protocol::method;
 use flui_protocol::perf::{FramePhase, PerfReport, PerfStartParams};
+use flui_protocol::session::ClientRole;
 use flui_protocol::session::WindowParams;
 use flui_scheduler::{FramePhaseDurations, FrameTimes, PresentOutcome};
-use flui_protocol::session::ClientRole;
 use flui_view::dev_agent::{AgentWindow, WindowLease};
 
 use super::agent_semantics::{answer, counter, frame};
 use super::*;
-use crate::ui_runtime::agent_perf::{
-    MAX_SAMPLES, MAX_WORST, PerfSpan, SlowFrame, percentile,
-};
+use crate::ui_runtime::agent_perf::{MAX_SAMPLES, MAX_WORST, PerfSpan, SlowFrame, percentile};
 
 /// A runtime showing a counter, one frame in, and its window.
 fn shown() -> (UiRuntime, AgentWindow, ScriptedSink) {

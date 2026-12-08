@@ -21,7 +21,7 @@
 use std::sync::Arc;
 
 use flui_protocol::events::{
-    Event, EventFilter, EventName, FrameEvent, SemanticsEvent, Subscription, SubscribeParams,
+    Event, EventFilter, EventName, FrameEvent, SemanticsEvent, SubscribeParams, Subscription,
     WindowEvent,
 };
 use flui_protocol::method;
@@ -29,10 +29,10 @@ use flui_protocol::session::Empty;
 use flui_protocol::tree::WindowId;
 use flui_view::__runtime::LeaseLines;
 
+use super::UiRuntime;
 use super::agent::AgentError;
 use super::agent_lease::MAX_LEASE_SUBSCRIPTIONS;
 use super::agent_serve::{Answer, Serve, ServeContext};
-use super::UiRuntime;
 use crate::presentation::PresentationState;
 use crate::semantics_host::SemanticsHandle;
 
