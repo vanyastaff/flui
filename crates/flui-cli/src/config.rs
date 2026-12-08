@@ -328,6 +328,30 @@ const WORKER_RELOAD_REMOVED: &str = "`[hot_reload]` belongs to the removed host/
      and call it from `src/main.rs`, as `flui create` writes. `flui run` then reloads the library \
      as images (docs/hot-reload.md)";
 
+/// Whether the `flui.toml` at `path` names Windows (in any case) in
+/// `[build] target_platforms`, read from its TOML alone, so a file whose
+/// other tables do not load still answers.
+///
+/// # Errors
+///
+/// When the file cannot be read or is not TOML.
+pub(crate) fn targets_windows(path: &Path) -> CliResult<bool> {
+    let table = read_bounded(path)?
+        .parse::<toml::Table>()
+        .with_context(|| format!("failed to parse {}", path.display()))?;
+    Ok(table
+        .get("build")
+        .and_then(|build| build.get("target_platforms"))
+        .and_then(toml::Value::as_array)
+        .is_some_and(|platforms| {
+            platforms.iter().any(|platform| {
+                platform
+                    .as_str()
+                    .is_some_and(|platform| platform.eq_ignore_ascii_case("windows"))
+            })
+        }))
+}
+
 /// Whether `content` declares the `[hot_reload]` section of a host/worker project.
 fn declares_worker_reload(content: &str) -> bool {
     content

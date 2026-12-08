@@ -16,6 +16,7 @@ use std::path::{Path, PathBuf};
 use super::{Check, Fix, Status};
 use crate::BuildTarget;
 use crate::build::android_manifest;
+use crate::build::error::BuildError;
 use crate::build::msix::{self, DeclaredPackage};
 use crate::build::platform::Profile;
 use crate::config::Project;
@@ -174,36 +175,49 @@ fn one_instance_check(dir: &Path) -> Check {
 /// What `flui build windows --release --msix` would make of the project in
 /// `dir`, for a project whose `[build] target_platforms` name Windows (in
 /// any case): the build's own identity and signing resolution
-/// ([`DeclaredPackage::try_new`]), each refusal a failure with the build's
-/// message, an unset certificate password a warning (the build's
-/// environment may hold it), and a warning when `[signing.windows]
-/// publisher` is absent, since the package is then an unsigned test
-/// package. A `flui.toml` that does not load is a failure. `None` for a
+/// ([`DeclaredPackage::try_new`]), each refusal a failure with the text the
+/// build prints. Two refusals are warnings: an unset certificate password
+/// (the build's environment may hold it) and, on a host other than Windows,
+/// a signing key (a Windows job signs the package). A missing
+/// `[signing.windows] publisher` is a warning too, since the package is
+/// then an unsigned test package.
+///
+/// The targets are read before the file is loaded whole, so a project that
+/// does not target Windows gets no check whatever else its `flui.toml`
+/// holds; a file that is not TOML, whose targets cannot be read, and a
+/// Windows project's file that does not load are failures. `None` for a
 /// project that does not target Windows.
 fn windows_identity_check(dir: &Path) -> Option<Check> {
     const ID: &str = "project.windows-identity";
     const TITLE: &str = "Windows package identity";
-    let config = match crate::config::FluiConfig::load_from(&dir.join("flui.toml")) {
+    let failing =
+        |status: Status, detail: String| Check::failing(ID, SECTION, TITLE, status, detail, None);
+    let path = dir.join("flui.toml");
+    match crate::config::targets_windows(&path) {
+        Ok(false) => return None,
+        Ok(true) => {}
+        Err(error) => {
+            return Some(failing(
+                Status::Error,
+                format!(
+                    "flui.toml does not load, so its target platforms cannot be read: {}",
+                    crate::format_error_chain(&error)
+                ),
+            ));
+        }
+    }
+    let config = match crate::config::FluiConfig::load_from(&path) {
         Ok(config) => config,
         Err(error) => {
-            return Some(Check::failing(
-                ID,
-                SECTION,
-                TITLE,
+            return Some(failing(
                 Status::Error,
-                format!("flui.toml does not load: {error}"),
-                None,
+                format!(
+                    "flui.toml does not load: {}",
+                    crate::format_error_chain(&error)
+                ),
             ));
         }
     };
-    if !config
-        .build
-        .target_platforms
-        .iter()
-        .any(|platform| platform.eq_ignore_ascii_case("windows"))
-    {
-        return None;
-    }
     let project = Project {
         config,
         dir: dir.to_path_buf(),
@@ -238,12 +252,10 @@ fn windows_identity_check(dir: &Path) -> Option<Check> {
                 declared.identity().publisher()
             ),
         ),
-        Err(refusal @ msix::Error::PasswordUnset) => {
-            Check::failing(ID, SECTION, TITLE, Status::Warn, refusal.to_string(), None)
+        Err(refusal @ (msix::Error::PasswordUnset | msix::Error::SigningNeedsWindows)) => {
+            failing(Status::Warn, BuildError::from(refusal).to_string())
         }
-        Err(refusal) => {
-            Check::failing(ID, SECTION, TITLE, Status::Error, refusal.to_string(), None)
-        }
+        Err(refusal) => failing(Status::Error, BuildError::from(refusal).to_string()),
     })
 }
 
