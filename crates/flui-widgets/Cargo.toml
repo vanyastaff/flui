@@ -86,8 +86,6 @@ criterion = { workspace = true }
 flui-animation = { workspace = true, features = ["diagnostics"] }
 tracing-subscriber = { workspace = true }
 static_assertions = { workspace = true }
-# Integration tests record what callbacks saw in shared logs.
-parking_lot = { workspace = true }
 # Integration tests drive the real layout pipeline through the render harness, and
 # wake-counting tests take their wakers from the foundation kit.
 flui-foundation = { workspace = true, features = ["testing"] }
