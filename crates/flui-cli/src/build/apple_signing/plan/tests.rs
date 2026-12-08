@@ -2,7 +2,9 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use super::{BundlePlatform, Clock, MAX_PROFILE_BYTES, Mode, Plan, Request, read_profile};
+use super::{
+    BundlePlatform, Clock, MAX_PROFILE_BYTES, Mode, Plan, ProfileFile, Request, read_profile,
+};
 use crate::build::apple_opening::ApplePlatform;
 use crate::build::apple_signing::codesign::{CodeItem, shell_line, sign_args, verify_args};
 use crate::build::apple_signing::profile::Refusal;
@@ -52,7 +54,7 @@ fn domains() -> Declarations {
 /// profile file gives, and what `security cms -D` prints.
 struct Host {
     signs: bool,
-    profile: std::io::Result<Option<Vec<u8>>>,
+    profile: std::io::Result<ProfileFile>,
     decoded: Result<String, String>,
 }
 
@@ -60,7 +62,7 @@ impl Host {
     fn mac(decoded: String) -> Self {
         Self {
             signs: true,
-            profile: Ok(Some(ENVELOPE.to_vec())),
+            profile: Ok(ProfileFile::Read(ENVELOPE.to_vec())),
             decoded: Ok(decoded),
         }
     }
@@ -68,7 +70,7 @@ impl Host {
     fn linux() -> Self {
         Self {
             signs: false,
-            profile: Ok(Some(ENVELOPE.to_vec())),
+            profile: Ok(ProfileFile::Read(ENVELOPE.to_vec())),
             decoded: Err("BUG: no `security` off macOS".to_owned()),
         }
     }
@@ -134,7 +136,13 @@ fn every_refusal_is_made_before_the_compile() {
     let full = settings(Some(CERTIFICATE), Some("ABCDE12345"), true, true);
     let profile = PathBuf::from("/project/signing/notes.mobileprovision");
     let mac_profile = PathBuf::from("/project/signing/notes.provisionprofile");
-    let bytes = |length: u64| Ok(Some(vec![0; usize::try_from(length).expect("a length")]));
+    let bytes = |length: u64| {
+        Ok(ProfileFile::Read(vec![
+            0;
+            usize::try_from(length)
+                .expect("a length")
+        ]))
+    };
     let cases: Vec<Case<'_>> = vec![
         (
             "no signing",
@@ -216,7 +224,7 @@ fn every_refusal_is_made_before_the_compile() {
         (
             "a missing profile",
             Host {
-                profile: Ok(None),
+                profile: Ok(ProfileFile::Missing),
                 ..Host::linux()
             },
             device,
@@ -231,7 +239,7 @@ fn every_refusal_is_made_before_the_compile() {
         (
             "a missing Mac profile",
             Host {
-                profile: Ok(None),
+                profile: Ok(ProfileFile::Missing),
                 ..Host::mac(String::new())
             },
             mac,
@@ -241,6 +249,21 @@ fn every_refusal_is_made_before_the_compile() {
             Err(Error::ProfileMissing {
                 key: "macos_profile",
                 path: mac_profile.clone(),
+            }),
+        ),
+        (
+            "a profile that is not a file",
+            Host {
+                profile: Ok(ProfileFile::NotAFile),
+                ..Host::linux()
+            },
+            device,
+            full.clone(),
+            &none,
+            Mode::DryRun,
+            Err(Error::ProfileNotAFile {
+                key: "ios_profile",
+                path: profile.clone(),
             }),
         ),
         (
@@ -455,26 +478,53 @@ fn every_refusal_is_made_before_the_compile() {
     assert!(failures.is_empty(), "{failures:#?}");
 }
 
-/// The profile file is read to one byte past the bound and no further, and
-/// a path with no regular file reads as none.
+/// The profile file is read to one byte past the bound and no further; a
+/// path with nothing there is missing, and a directory or a FIFO is not a
+/// file, found without opening and waiting on the FIFO.
 #[test]
 fn a_profile_is_read_to_one_byte_past_its_bound() {
     let dir = tempfile::tempdir().expect("temp dir");
     let large = dir.path().join("large.mobileprovision");
     let limit = usize::try_from(MAX_PROFILE_BYTES).expect("a length");
     std::fs::write(&large, vec![7; limit + 10]).expect("a large profile");
-    assert_eq!(
-        read_profile(&large).expect("read").map(|bytes| bytes.len()),
-        Some(limit + 1)
+    assert!(
+        matches!(read_profile(&large).expect("read"), ProfileFile::Read(bytes) if bytes.len() == limit + 1)
     );
     let small = dir.path().join("small.mobileprovision");
     std::fs::write(&small, ENVELOPE).expect("a profile");
-    assert_eq!(read_profile(&small).expect("read"), Some(ENVELOPE.to_vec()));
-    assert_eq!(read_profile(dir.path()).expect("a directory"), None);
+    assert_eq!(
+        read_profile(&small).expect("read"),
+        ProfileFile::Read(ENVELOPE.to_vec())
+    );
+    assert_eq!(
+        read_profile(dir.path()).expect("a directory"),
+        ProfileFile::NotAFile
+    );
     assert_eq!(
         read_profile(&dir.path().join("gone.mobileprovision")).expect("missing"),
-        None
+        ProfileFile::Missing
     );
+    #[cfg(unix)]
+    {
+        let fifo = dir.path().join("fifo.mobileprovision");
+        let made = std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .expect("mkfifo runs");
+        assert!(made.success(), "mkfifo {}", fifo.display());
+        // Read on a thread of its own: an open that waits for a writer
+        // fails the test instead of hanging it.
+        let (answer, answered) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = answer.send(read_profile(&fifo).map_err(|error| error.to_string()));
+        });
+        assert_eq!(
+            answered
+                .recv_timeout(std::time::Duration::from_secs(10))
+                .expect("a FIFO is answered without a writer"),
+            Ok(ProfileFile::NotAFile)
+        );
+    }
 }
 
 /// What the build says of each plan, chosen by `remark`: an unsigned
@@ -997,7 +1047,7 @@ fn signing_checks_the_expiry_against_the_clock_the_plan_was_resolved_with() {
             declarations: &Declarations::default(),
             mode: Mode::Build,
             host_signs: true,
-            read_profile: &|_| Ok(Some(ENVELOPE.to_vec())),
+            read_profile: &|_| Ok(ProfileFile::Read(ENVELOPE.to_vec())),
             decode: &|_| Ok(decoded.clone().into_bytes()),
             clock,
         })

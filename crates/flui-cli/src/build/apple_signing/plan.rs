@@ -77,9 +77,20 @@ pub(crate) enum Mode {
     DryRun,
 }
 
-/// Reads at most [`MAX_PROFILE_BYTES`] and one more byte of the regular file
-/// at a path, `None` when none is there.
-pub(crate) type ReadProfile<'a> = dyn Fn(&Path) -> std::io::Result<Option<Vec<u8>>> + 'a;
+/// What reading the profile file at a path found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ProfileFile {
+    /// At most [`MAX_PROFILE_BYTES`] and one more byte of the regular file.
+    Read(Vec<u8>),
+    /// Nothing is at the path.
+    Missing,
+    /// What is at the path is not a regular file: a directory, a FIFO, a
+    /// device.
+    NotAFile,
+}
+
+/// Reads the profile file at a path ([`ProfileFile`]).
+pub(crate) type ReadProfile<'a> = dyn Fn(&Path) -> std::io::Result<ProfileFile> + 'a;
 
 /// Runs `security cms -D` over a profile's bytes: the property list it
 /// prints, or what the tool wrote when it fails.
@@ -311,8 +322,9 @@ impl Plan {
         let team = settings.team.ok_or(Error::ProfileWithoutTeam { key })?;
         let source = request.project_dir.join(named_profile);
         let bytes = match (request.read_profile)(&source) {
-            Ok(Some(bytes)) => bytes,
-            Ok(None) => return Err(Error::ProfileMissing { key, path: source }),
+            Ok(ProfileFile::Read(bytes)) => bytes,
+            Ok(ProfileFile::Missing) => return Err(Error::ProfileMissing { key, path: source }),
+            Ok(ProfileFile::NotAFile) => return Err(Error::ProfileNotAFile { key, path: source }),
             Err(error) => {
                 return Err(Error::ProfileUnreadable {
                     path: source,
@@ -847,25 +859,45 @@ impl BundlePlan {
     }
 }
 
-/// At most [`MAX_PROFILE_BYTES`] and one more byte of the regular file at
-/// `path`, so a larger file is seen to be one without being read whole;
-/// `None` when no regular file is there.
+/// What is at `path`: at most [`MAX_PROFILE_BYTES`] and one more byte of the
+/// regular file there, so a larger file is seen to be one without being read
+/// whole. What is there is asked before it is opened, so a FIFO is never
+/// opened and waited on; on Unix the open is non-blocking as well, and the
+/// opened handle is asked again, so a file swapped for a FIFO between the
+/// two returns at once and is refused.
 ///
 /// # Errors
 ///
-/// The file cannot be opened or read.
-pub(super) fn read_profile(path: &Path) -> std::io::Result<Option<Vec<u8>>> {
-    let file = match std::fs::File::open(path) {
+/// The path cannot be inspected, or the file cannot be opened or read.
+pub(super) fn read_profile(path: &Path) -> std::io::Result<ProfileFile> {
+    match std::fs::metadata(path) {
+        Ok(metadata) if !metadata.is_file() => return Ok(ProfileFile::NotAFile),
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(ProfileFile::Missing);
+        }
+        Err(error) => return Err(error),
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.custom_flags(rustix::fs::OFlags::NONBLOCK.bits().cast_signed());
+    }
+    let file = match options.open(path) {
         Ok(file) => file,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(ProfileFile::Missing);
+        }
         Err(error) => return Err(error),
     };
     if !file.metadata()?.is_file() {
-        return Ok(None);
+        return Ok(ProfileFile::NotAFile);
     }
     let mut bytes = Vec::new();
     file.take(MAX_PROFILE_BYTES + 1).read_to_end(&mut bytes)?;
-    Ok(Some(bytes))
+    Ok(ProfileFile::Read(bytes))
 }
 
 /// The property list `security cms -D` decodes from a profile's `bytes`,

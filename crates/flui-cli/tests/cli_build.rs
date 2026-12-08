@@ -550,7 +550,7 @@ fn an_apple_signing_refusal_is_made_before_the_compile() {
             format!(
                 "{CERTIFICATE}team = \"ABCDE12345\"\nios_profile = \"signing/gone.mobileprovision\"\n"
             ),
-            "is not a file",
+            "which does not exist",
         ),
         (
             &["build", "ios"],

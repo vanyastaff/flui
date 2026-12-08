@@ -132,9 +132,13 @@ pub(crate) enum Error {
          provisioning profile allows: name `macos_profile` in flui.toml's [signing.apple]"
     )]
     DomainsNeedProfile { domains: String },
-    /// The profile `flui.toml` names is not a file.
-    #[error("flui.toml: [signing.apple] {key} {} is not a file", .path.display())]
+    /// Nothing is at the path of the profile `flui.toml` names.
+    #[error("flui.toml: [signing.apple] {key} names {}, which does not exist", .path.display())]
     ProfileMissing { key: &'static str, path: PathBuf },
+    /// What is at the path of the profile `flui.toml` names is not a
+    /// regular file: a directory, a FIFO, a device.
+    #[error("flui.toml: [signing.apple] {key} {} is not a file", .path.display())]
+    ProfileNotAFile { key: &'static str, path: PathBuf },
     /// The profile file cannot be read.
     #[error("the provisioning profile {} cannot be read: {reason}", .path.display())]
     ProfileUnreadable { path: PathBuf, reason: String },

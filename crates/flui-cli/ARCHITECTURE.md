@@ -126,7 +126,8 @@ reader of the profile file and its decoder as inputs, so `every_refusal_is_made_
 states each case headless: a profile without an identity or a team, a common name naming another
 team, an ad hoc device build, a device certificate without `ios_profile`, a Mac certificate without
 `macos_profile` while the application declares associated domains, a missing, unreadable or
-oversized profile file (one byte past 1 MiB, `a_profile_is_read_to_one_byte_past_its_bound`), a
+oversized profile file (one byte past 1 MiB), a profile path holding a directory or a FIFO, found
+before anything is opened so a FIFO never blocks the build (`a_profile_is_read_to_one_byte_past_its_bound`), a
 host without `codesign`, and what the decoded profile does not allow. `flui build` resolves the
 plan right after reading `flui.toml` and before validating the toolchain
 (`an_apple_signing_refusal_is_made_before_the_compile` holds that no `target` directory exists
