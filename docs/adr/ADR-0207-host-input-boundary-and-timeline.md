@@ -87,9 +87,29 @@ gestures on its UI thread; the ones that scroll off-thread make chaining declara
    sequences, capture, hover, coalescing and latch are keyed by `(InputSurface, DeviceId)` from
    their first implementation, never by a process-wide "current pointer". The set is closed (no
    `#[non_exhaustive]`): a new kind of routing root changes every owner keyed by it and the
-   recording format. A host routes platform input to a surface through
-   `UiRuntime::handle_input_on`; the runtime holds an embedded surface's input with the window's
-   until the tree is committed.
+   recording format. An embedded surface shows a subtree of its presentation's render tree, and
+   its positions are the local coordinates of that subtree's root: `UiRuntime::embed_surface`
+   mints the surface and binds that root, `UiRuntime::rebind_surface` moves it to another root
+   and `UiRuntime::release_surface` unbinds it. A root is a live box node of that presentation's
+   tree; an unknown root, a sliver (it has no box coordinates) and a tree a frame holds are
+   refused with a typed `EmbedSurfaceError`, and a refusal changes nothing. Rebind and release end
+   what the surface had open, so no input reaches the new root in the old root's coordinates and
+   none reaches a released subtree: its held pointer input is dropped and the sequences a replay
+   opened on it close, its contacts are cancelled and their tail refused until a fresh Down, the
+   arena contests its Downs opened end without a winner (a contest held after its contact ended,
+   as a double tap holds a tap's, included) and their deadlines with them, its latches end, and
+   its hovering devices exit what they hovered and are forgotten
+   (`GestureBinding::withdraw_surface`). A host routes platform
+   input to a surface through `UiRuntime::handle_input_on`; the runtime holds an embedded
+   surface's input with the window's until the tree is committed, and refuses pointer input on a
+   surface that shows no subtree (released, or minted by a gesture binding alone). Every hit test
+   of a surface's input, and the hover refresh after each frame, walks the tree that surface
+   shows: the window's from its root, an embedded surface's from its bound root
+   (`PipelineOwner::hit_test_from`). That walk finds nothing from a root the window does not
+   show: one not in the tree, not placed by an ancestor's last layout, left out by an ancestor's
+   last paint (an `Offstage` child), or under a follower the last composite hid. An ancestor
+   that declines the window's hit test but leaves the subtree drawn (`IgnorePointer`,
+   `AbsorbPointer`, a clip) does not govern the surface, which shows the subtree on its own.
 6. **`PointerKind::Virtual`.** `PointerKind` in `flui-platform` is `#[non_exhaustive]` and
    gains a fieldless virtual kind (gamepad cursor, automation, later XR) before the recording
    format is frozen. Its device is the event's `DeviceId`: a field would be a second identity, and

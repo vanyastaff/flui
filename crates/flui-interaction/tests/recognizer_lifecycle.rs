@@ -5,7 +5,6 @@ use std::{
     cell::{Cell, RefCell},
     panic::{AssertUnwindSafe, catch_unwind},
     rc::Rc,
-    sync::Arc,
     time::Duration,
 };
 
@@ -114,7 +113,7 @@ fn dropped_member_without_cancel_leaves_the_arena() {
 
 fn custom_member_owns_a_deadline() {
     let clock = ManualClock::new();
-    let arena = GestureArena::with_clock(Arc::new(clock.clone()));
+    let arena = GestureArena::with_clock(Rc::new(clock.clone()));
     let due = arena.now() + Duration::from_millis(20);
     let member = Member::new(Some(due));
     arena.add(PointerId::new(std::num::NonZeroU64::MIN), &member);
@@ -193,7 +192,7 @@ fn panicking_deadline_query_does_not_hide_other_deadlines() {
     for competing in [false, true] {
         for pending_query in [false, true] {
             let clock = ManualClock::new();
-            let arena = GestureArena::with_clock(Arc::new(clock.clone()));
+            let arena = GestureArena::with_clock(Rc::new(clock.clone()));
             let due = arena.now() + Duration::from_millis(20);
             let first = Member::new(Some(due));
             let second = Member::new(Some(due));

@@ -29,7 +29,7 @@ use flui_interaction::{
 #[test]
 fn long_press_fires_on_pumped_virtual_frames_without_sleeping() {
     let clock = ManualClock::new();
-    let arena = GestureArena::with_clock(Arc::new(clock.clone()));
+    let arena = GestureArena::with_clock(std::rc::Rc::new(clock.clone()));
 
     let fired = Arc::new(AtomicBool::new(false));
     let in_cb = Arc::clone(&fired);

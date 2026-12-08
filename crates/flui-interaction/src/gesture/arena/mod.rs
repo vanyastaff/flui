@@ -65,7 +65,6 @@ use std::{
     cell::{Cell, RefCell},
     collections::{BTreeMap, VecDeque},
     rc::{Rc, Weak},
-    sync::Arc,
 };
 
 use flui_platform::EventTime;
@@ -937,7 +936,7 @@ struct ArenaShared {
     /// The time source deadline-driven recognizers read `now()` from. Defaults
     /// to the OS clock; a headless frame driver injects a `ManualClock` so a
     /// deadline (e.g. long-press) elapses deterministically without sleeping.
-    clock: Arc<dyn MonotonicClock>,
+    clock: Rc<dyn MonotonicClock>,
     /// Who owns the close/sweep lifecycle. Immutable per arena (like the clock);
     /// recognizers read it to decide whether finishing tracking should self-sweep.
     sweep_model: SweepModel,
@@ -1565,7 +1564,7 @@ impl GestureArena {
     /// Create a new gesture arena driven by the real OS clock.
     #[inline]
     pub fn new() -> Self {
-        Self::with_clock(Arc::new(SystemClock))
+        Self::with_clock(Rc::new(SystemClock))
     }
 
     /// Create a gesture arena with an explicit time source.
@@ -1574,12 +1573,12 @@ impl GestureArena {
     /// passes a [`ManualClock`](flui_foundation::ManualClock) it advances per frame
     /// so deadline-driven recognizers resolve deterministically with no sleep.
     #[inline]
-    pub fn with_clock(clock: Arc<dyn MonotonicClock>) -> Self {
+    pub fn with_clock(clock: Rc<dyn MonotonicClock>) -> Self {
         Self::assemble(clock, SweepModel::SelfDriven, VecDeque::new())
     }
 
     fn assemble(
-        clock: Arc<dyn MonotonicClock>,
+        clock: Rc<dyn MonotonicClock>,
         sweep_model: SweepModel,
         deferred: VecDeque<DeferredResolution>,
     ) -> Self {
@@ -1599,7 +1598,7 @@ impl GestureArena {
                 contacts: ContactLedger::default(),
                 owner_closed: Cell::new(false),
                 close_mode: CloseTombstone::default(),
-                observers: Rc::new(ObserverHub::with_clock(Arc::clone(&clock))),
+                observers: Rc::new(ObserverHub::with_clock(Rc::clone(&clock))),
                 clock,
                 sweep_model,
                 frames: frame::PointerFrames::default(),
@@ -1662,7 +1661,7 @@ impl GestureArena {
     /// an event by its reusable pointer ID after callbacks. This is the arena a
     /// `GestureBinding` hands down to a subtree.
     #[inline]
-    pub fn binding_driven(clock: Arc<dyn MonotonicClock>) -> Self {
+    pub fn binding_driven(clock: Rc<dyn MonotonicClock>) -> Self {
         Self::assemble(clock, SweepModel::BindingDriven, VecDeque::new())
     }
 
@@ -1676,7 +1675,7 @@ impl GestureArena {
     #[inline]
     pub fn with_capacity(capacity: usize) -> Self {
         Self::assemble(
-            Arc::new(SystemClock),
+            Rc::new(SystemClock),
             SweepModel::SelfDriven,
             VecDeque::with_capacity(capacity),
         )
@@ -2342,6 +2341,47 @@ impl GestureArena {
             recovery: Rc::clone(&self.shared.recovery),
             observers: Rc::clone(&self.shared.observers),
         }
+    }
+
+    /// Remove every generation whose opening sequence `opened_by` names, open
+    /// or held after its contact ended, from the maps visible to new input. A
+    /// generation no binding dispatched has no opening sequence and stays. The
+    /// successors a hold carries end with their contact, so the batch carries
+    /// none.
+    pub(crate) fn detach_opened_by(
+        &self,
+        opened_by: impl Fn(InputSequenceId) -> bool,
+    ) -> DetachedArenaBatch {
+        let mut slots: SmallVec<[Rc<ArenaSlot>; 2]> = SmallVec::new();
+        let mut take = |slot: &Rc<ArenaSlot>| {
+            let opened = slot.sequence.is_some_and(&opened_by);
+            if opened {
+                slots.push(Rc::clone(slot));
+            }
+            !opened
+        };
+        self.shared
+            .entries
+            .borrow_mut()
+            .retain(|_, slot| take(slot));
+        self.shared
+            .retained
+            .borrow_mut()
+            .retain(|_, slot| take(slot));
+        DetachedArenaBatch {
+            slots,
+            carried: CarriedVerdicts::new(),
+            deadlines: Rc::clone(&self.shared.deadlines),
+            recovery: Rc::clone(&self.shared.recovery),
+            observers: Rc::clone(&self.shared.observers),
+        }
+    }
+
+    /// Whether a generation `sequence` opened is still open or held.
+    pub(crate) fn holds_opened_by(&self, sequence: InputSequenceId) -> bool {
+        let opened = |slot: &Rc<ArenaSlot>| slot.sequence == Some(sequence);
+        self.shared.entries.borrow().values().any(opened)
+            || self.shared.retained.borrow().values().any(opened)
     }
 
     /// Run pointer-up sweep semantics over an already detached batch.

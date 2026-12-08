@@ -84,8 +84,9 @@ impl PresentationState {
     }
 
     /// Whether this presentation has work a frame would do: demand its clock keeps, a redraw it
-    /// was asked for, a build or a dirty node, completion callbacks that wait, or a texture frame
-    /// the held version owes ([`Self::owes_texture_frame`]). What a
+    /// was asked for, a build or a dirty node, completion callbacks that wait, a texture frame
+    /// the held version owes ([`Self::owes_texture_frame`]), or the frame a window that lost what
+    /// it showed is owed ([`Self::owes_lost_content`]). What a
     /// settlement that frees an in-flight place wakes the loop for, unless a dropped frame's
     /// backoff or an abandoned device holds the presentation (ADR-0305 §5).
     pub(crate) fn has_frame_work(&self) -> bool {
@@ -94,6 +95,7 @@ impl PresentationState {
             || self.has_pending_work_snapshot()
             || self.has_eligible_completion()
             || self.owes_texture_frame()
+            || self.owes_lost_content()
     }
 
     /// Whether the runtime's next frame serves this presentation's [frame work](Self::has_frame_work):

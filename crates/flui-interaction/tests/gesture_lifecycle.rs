@@ -59,7 +59,7 @@ struct Lane {
 impl Lane {
     fn new() -> Self {
         let clock = ManualClock::new();
-        let binding = GestureBinding::with_clock(Arc::new(clock.clone()));
+        let binding = GestureBinding::with_clock(Rc::new(clock.clone()));
         let arena = binding.arena().clone();
         Self {
             binding,
@@ -352,7 +352,7 @@ fn drag_cancelled_end_callback_admits_the_next_contact_once() {
 fn assert_drag_terminal_callback_admits_the_next_contact_once(started: bool) {
     // This row pins the recognizer's own admission transaction. Its callback
     // intentionally calls add_pointer directly, without admitting binding input.
-    let arena = GestureArena::binding_driven(Arc::new(ManualClock::new()));
+    let arena = GestureArena::binding_driven(Rc::new(ManualClock::new()));
     let pointer = id(2);
     let touch = PointerKind::Touch;
     let downs = Rc::new(RefCell::new(Vec::new()));
@@ -1398,7 +1398,7 @@ fn scale_captures_the_selected_estimator() {
 }
 
 fn after_route_up_must_not_sweep_a_reentrant_replacement() {
-    let binding = Rc::new(GestureBinding::with_clock(Arc::new(ManualClock::new())));
+    let binding = Rc::new(GestureBinding::with_clock(Rc::new(ManualClock::new())));
     let arena = binding.arena().clone();
     let lane = InteractionLane::try_new().expect("owner lane");
     let pointer = id(91);
@@ -1918,7 +1918,7 @@ impl GestureArenaMember for DeadlineFailure {
 
 fn preferred_deadline_releases_fallback_without_input() {
     let clock = ManualClock::new();
-    let arena = GestureArena::binding_driven(Arc::new(clock.clone()));
+    let arena = GestureArena::binding_driven(Rc::new(clock.clone()));
     let (first, second) = arena
         .compose(GestureComposition::RequireFailure)
         .expect("root composition")
@@ -2730,7 +2730,7 @@ fn arena_retirement_preserves_the_first_failure_and_recovers() {
 
 fn arena_polls_pointer_deadlines_in_identity_order() {
     let clock = ManualClock::new();
-    let arena = GestureArena::binding_driven(Arc::new(clock.clone()));
+    let arena = GestureArena::binding_driven(Rc::new(clock.clone()));
     let fired = Rc::new(RefCell::new(Vec::new()));
     let mut recognizers = Vec::new();
     let mut rivals = Vec::new();

@@ -212,7 +212,7 @@ fn sample(binding: &GestureBinding, now: web_time::Instant) -> bool {
 
 fn query_failure_has_one_bounded_probe_and_inert_reads() {
     let clock = ManualClock::new();
-    let binding = GestureBinding::with_clock(Arc::new(clock.clone()));
+    let binding = GestureBinding::with_clock(Rc::new(clock.clone()));
     let member = DeadlineMember::new(at(&clock));
     member.fail_query.set(true);
     let _entry = binding.arena().add(pointer(1), &member);
@@ -267,7 +267,7 @@ fn query_failure_has_one_bounded_probe_and_inert_reads() {
 
 fn unknown_poll_is_not_replayed_and_healthy_tail_progresses() {
     let clock = ManualClock::new();
-    let binding = GestureBinding::with_clock(Arc::new(clock.clone()));
+    let binding = GestureBinding::with_clock(Rc::new(clock.clone()));
     let failed = DeadlineMember::new(at(&clock));
     failed.fail_poll.set(true);
     let healthy = DeadlineMember::new(at(&clock));
@@ -291,7 +291,7 @@ fn unknown_poll_is_not_replayed_and_healthy_tail_progresses() {
 
 fn a_reused_pointer_admits_a_new_deadline_identity() {
     let clock = ManualClock::new();
-    let binding = GestureBinding::with_clock(Arc::new(clock.clone()));
+    let binding = GestureBinding::with_clock(Rc::new(clock.clone()));
     let member = DeadlineMember::new(at(&clock));
     member.fail_poll.set(true);
     let _old = binding.arena().add(pointer(1), &member);
@@ -307,7 +307,7 @@ fn a_reused_pointer_admits_a_new_deadline_identity() {
 
 fn explicit_same_time_rearm_is_independent_and_stale_authority_refuses() {
     let clock = ManualClock::new();
-    let binding = GestureBinding::with_clock(Arc::new(clock.clone()));
+    let binding = GestureBinding::with_clock(Rc::new(clock.clone()));
     let member = DeadlineMember::new(at(&clock));
     member.fail_poll.set(true);
     let erased: Rc<dyn GestureArenaMember> = member.clone();
@@ -358,7 +358,7 @@ fn explicit_same_time_rearm_is_independent_and_stale_authority_refuses() {
 
 fn a_member_wide_poll_cannot_escape_through_another_captured_slot() {
     let clock = ManualClock::new();
-    let binding = GestureBinding::with_clock(Arc::new(clock.clone()));
+    let binding = GestureBinding::with_clock(Rc::new(clock.clone()));
     let member = DeadlineMember::new(at(&clock));
     member.fail_poll.set(true);
     let _one = binding.arena().add(pointer(1), &member);
@@ -395,7 +395,7 @@ fn a_member_wide_poll_cannot_escape_through_another_captured_slot() {
 fn reentrant_query_and_poll_publications_survive_the_old_failure() {
     for during_query in [true, false] {
         let clock = ManualClock::new();
-        let binding = GestureBinding::with_clock(Arc::new(clock.clone()));
+        let binding = GestureBinding::with_clock(Rc::new(clock.clone()));
         let member = DeadlineMember::new(at(&clock));
         let erased: Rc<dyn GestureArenaMember> = member.clone();
         let registration = binding
@@ -426,7 +426,7 @@ fn reentrant_query_and_poll_publications_survive_the_old_failure() {
 fn a_successful_reprobe_and_explicit_refresh_restore_discovery() {
     for recover_on_reprobe in [true, false] {
         let clock = ManualClock::new();
-        let binding = GestureBinding::with_clock(Arc::new(clock.clone()));
+        let binding = GestureBinding::with_clock(Rc::new(clock.clone()));
         let due = at(&clock) + Duration::from_secs(2);
         let member = DeadlineMember::new(due);
         member.fail_query.set(true);
@@ -460,7 +460,7 @@ fn a_successful_reprobe_and_explicit_refresh_restore_discovery() {
 
 fn a_shared_traversal_clone_does_not_keep_the_member_alive_after_failure() {
     let clock = ManualClock::new();
-    let binding = GestureBinding::with_clock(Arc::new(clock.clone()));
+    let binding = GestureBinding::with_clock(Rc::new(clock.clone()));
     let member = DeadlineMember::new(at(&clock));
     member.fail_poll.set(true);
     let weak = Rc::downgrade(&member);
@@ -486,7 +486,7 @@ fn built_in_deadline_notifications_have_a_committed_delivery_postcondition() {
     use flui_interaction::pointer::PointerDispatch;
     for kind in ["long press", "double tap", "multi tap"] {
         let clock = ManualClock::new();
-        let binding = GestureBinding::with_clock(Arc::new(clock.clone()));
+        let binding = GestureBinding::with_clock(Rc::new(clock.clone()));
         let notices = Rc::new(Cell::new(0));
         let captured = Rc::clone(&notices);
         let down = make_down_event_for_id(pointer(1), Offset::ZERO, PointerKind::Touch)
@@ -564,7 +564,7 @@ fn built_in_deadline_notifications_have_a_committed_delivery_postcondition() {
 fn retired_and_held_sources_cannot_resurrect_an_unknown_poll() {
     for explicit in [true, false] {
         let clock = ManualClock::new();
-        let binding = GestureBinding::with_clock(Arc::new(clock.clone()));
+        let binding = GestureBinding::with_clock(Rc::new(clock.clone()));
         let member = DeadlineMember::new(at(&clock));
         member.fail_poll.set(true);
         let entry = binding.arena().add(pointer(1), &member);
@@ -599,7 +599,7 @@ fn retired_and_held_sources_cannot_resurrect_an_unknown_poll() {
 
 fn retry_failure_preserves_retirement_even_when_reentry_supersedes_observation() {
     let clock = ManualClock::new();
-    let binding = GestureBinding::with_clock(Arc::new(clock.clone()));
+    let binding = GestureBinding::with_clock(Rc::new(clock.clone()));
     let member = DeadlineMember::new(at(&clock));
     member.fail_query.set(true);
     let erased: Rc<dyn GestureArenaMember> = member.clone();
@@ -640,7 +640,7 @@ fn disarm_wake_cannot_make_an_old_up_retire_a_replacement_contact() {
     use flui_interaction::gesture::{GestureRecognizer as _, LongPressGestureRecognizer};
     use flui_interaction::pointer::PointerDispatch;
     let clock = ManualClock::new();
-    let binding = GestureBinding::with_clock(Arc::new(clock.clone()));
+    let binding = GestureBinding::with_clock(Rc::new(clock.clone()));
     let window: Rc<dyn flui_platform::PlatformWindow> = Rc::new(wake_window());
     flui_interaction::__runtime::set_pointer_capture_wake(&binding, Rc::downgrade(&window));
     let notices = Rc::new(Cell::new(0));
@@ -673,7 +673,7 @@ fn disarm_wake_cannot_make_an_old_up_retire_a_replacement_contact() {
 
 fn a_wake_failure_destroys_the_last_backend_owner_before_unwind() {
     let clock = ManualClock::new();
-    let binding = GestureBinding::with_clock(Arc::new(clock.clone()));
+    let binding = GestureBinding::with_clock(Rc::new(clock.clone()));
     let drops = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let window: Rc<dyn flui_platform::PlatformWindow> =
         Rc::new(wake_window().keeping(FailingDrop(Arc::clone(&drops))));
@@ -718,7 +718,7 @@ fn an_earlier_producer_failure_does_not_leak_a_healthy_callback_owner() {
     use flui_interaction::gesture::{GestureRecognizer as _, LongPressGestureRecognizer};
     use flui_interaction::pointer::PointerDispatch;
     let clock = ManualClock::new();
-    let binding = GestureBinding::with_clock(Arc::new(clock.clone()));
+    let binding = GestureBinding::with_clock(Rc::new(clock.clone()));
     let drops = Rc::new(Cell::new(0));
     let capture = CallbackCapture(Rc::clone(&drops));
     let recognizer = LongPressGestureRecognizer::builder(binding.arena().clone())
@@ -748,7 +748,7 @@ fn an_earlier_producer_failure_does_not_leak_a_healthy_callback_owner() {
 
 fn a_member_withdrawal_removes_its_snapshot_before_rejection_delivery() {
     let clock = ManualClock::new();
-    let binding = Rc::new(GestureBinding::with_clock(Arc::new(clock.clone())));
+    let binding = Rc::new(GestureBinding::with_clock(Rc::new(clock.clone())));
     let member = DeadlineMember::new(at(&clock));
     let healthy_due = at(&clock) + Duration::from_secs(5);
     let healthy = DeadlineMember::new(healthy_due);
@@ -775,7 +775,7 @@ fn a_member_withdrawal_removes_its_snapshot_before_rejection_delivery() {
 
 fn abandoned_generations_are_withdrawn_before_rejection(all_pointers: bool) {
     let clock = ManualClock::new();
-    let binding = Rc::new(GestureBinding::with_clock(Arc::new(clock.clone())));
+    let binding = Rc::new(GestureBinding::with_clock(Rc::new(clock.clone())));
     let member = DeadlineMember::new(at(&clock));
     let held = binding.arena().add(pointer(1), &member);
     held.hold();
@@ -827,7 +827,7 @@ fn builtin_deadline_verdict_retirement(kind: &str, incoming_failure: bool, fault
     };
     use flui_interaction::pointer::PointerDispatch;
     let clock = ManualClock::new();
-    let binding = GestureBinding::with_clock(Arc::new(clock.clone()));
+    let binding = GestureBinding::with_clock(Rc::new(clock.clone()));
     let down = make_down_event_for_id(pointer(1), Offset::ZERO, PointerKind::Touch)
         .expect("verdict down fixture");
     let notices = Rc::new(Cell::new(0));
@@ -1007,7 +1007,7 @@ fn nested_public_verdict_operation(
     use flui_interaction::gesture::{GestureRecognizer as _, LongPressGestureRecognizer};
     use flui_interaction::pointer::PointerDispatch;
     let clock = ManualClock::new();
-    let binding = GestureBinding::with_clock(Arc::new(clock.clone()));
+    let binding = GestureBinding::with_clock(Rc::new(clock.clone()));
     let notices = Rc::new(Cell::new(0));
     let captured = Rc::clone(&notices);
     let recognizer = LongPressGestureRecognizer::builder(binding.arena().clone())
@@ -1266,7 +1266,7 @@ fn open_deadline_poll_with_nested_retirement(panic_after_retirement: bool) {
     }
 
     let clock = ManualClock::new();
-    let binding = GestureBinding::with_clock(Arc::new(clock.clone()));
+    let binding = GestureBinding::with_clock(Rc::new(clock.clone()));
     let polls = Rc::new(Cell::new(0));
     let member = Rc::new(NestedPollMember {
         arena: binding.arena().clone(),

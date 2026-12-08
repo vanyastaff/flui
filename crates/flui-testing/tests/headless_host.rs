@@ -1589,3 +1589,24 @@ fn a_resampled_dispatch_leaves_its_move_queued() {
         "the handler is not reached, the verdict still drains"
     );
 }
+
+/// A host with no view has no render root, and a surface embeds only at a
+/// live node of the window's tree.
+#[test]
+fn a_surface_embeds_only_at_a_live_node_of_the_windows_tree() {
+    use flui_runtime::ui_runtime::EmbedSurfaceError;
+
+    let mut host = HeadlessHost::new(HeadlessWindow::new(100, 100));
+    assert_eq!(host.render_root(), None, "no view is attached");
+    host.attach(&flui_widgets::SizedBox::new(10.0, 10.0))
+        .expect("a fresh host has no root");
+    let _ = host.pump(Duration::ZERO);
+    let root = host.render_root().expect("the attached view is mounted");
+    host.embed_surface(root)
+        .expect("the window's root is a box of its tree");
+    let gone = flui_foundation::RenderId::new(1_000_000);
+    assert_eq!(
+        host.embed_surface(gone),
+        Err(EmbedSurfaceError::UnknownRoot(gone))
+    );
+}
