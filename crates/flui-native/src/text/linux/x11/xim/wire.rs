@@ -925,11 +925,18 @@ pub(crate) fn text_of(compound: &[u8]) -> Option<String> {
 }
 
 /// What a fuzz target and the property tests hold of bytes an X server sends:
-/// they decode as a message or are refused with a [`WireError`], and read as
-/// COMPOUND_TEXT or as `None`, without a panic.
+/// they decode as a message that writes back to bytes reading as the same
+/// message, or are refused with a [`WireError`], and read as COMPOUND_TEXT or
+/// as `None`, without a panic.
 #[cfg(any(test, feature = "testing"))]
 pub(crate) fn server_bytes_decode_or_are_refused(bytes: &[u8]) {
-    let _ = Message::decode(bytes);
+    if let Ok(message) = Message::decode(bytes) {
+        assert_eq!(
+            Message::decode(&message.encode()),
+            Ok(message),
+            "a decoded message reads back from the bytes it writes"
+        );
+    }
     let _ = text_of(bytes);
 }
 

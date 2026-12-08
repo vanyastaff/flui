@@ -47,4 +47,4 @@
 Cargo.lock text eol=lf -diff linguist-generated=true
 
 # Fuzz seeds are the bytes a parser is handed, CRLF and all
-crates/*/fuzz/seeds/** binary
+crates/flui-native/fuzz/seeds/** binary

@@ -24,7 +24,9 @@
 //! clip offers and holds, how `DataTransfer` types map) is a module of the
 //! file under `forbid(unsafe_code)`, and the file is compiled under
 //! `cfg(any(<os>, test))` with its OS side under `cfg(<os>)`, so every host
-//! checks it.
+//! checks it. The Windows file is also compiled under the `testing`
+//! feature on every target, for the fuzz target of its parser of foreign
+//! bytes (`testing::foreign_bytes`).
 //!
 //! macOS and iOS have no drag and drop yet: their
 //! table names `Absent<Drag>`.
