@@ -4,7 +4,8 @@
 consumer dependency declarations, platform scaffolding and build
 orchestration (`src/build/`), and the dev-loop source watcher
 (`src/watch.rs`). It links no framework runtime crate (its FLUI dependencies
-are the contract crate `flui-protocol` and `flui-driver`'s trace writer): the
+are the contract crate `flui-protocol`, `flui-driver`'s trace writer and the locks of
+`flui-foundation`'s `sync`): the
 runtime half of hot reload lives in `flui-hot-reload`, which the *app* links,
 and the only contract between the two is a pair of environment-variable names
 pinned by a dev-dependency test.

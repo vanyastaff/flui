@@ -1,0 +1,5 @@
+error[E0407]: method `accessibility` is not a member of trait `PlatformWindow`
+  --> tests/compile_fail/a_window_supplies_no_accessibility_bridge.rs:67:9
+   |
+67 |         fn accessibility(&self) -> Option<()> { None }
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ not a member of trait `PlatformWindow`

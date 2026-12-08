@@ -101,19 +101,11 @@ impl StorageName {
     ///
     /// Upper-case letters are refused:
     ///
-    /// ```compile_fail,E0080
-    /// use flui_platform::StorageName;
-    ///
-    /// const NOTES: StorageName = StorageName::from_static("Notes");
-    /// ```
+    /// `tests/compile_fail/storage_name_refuses_upper_case.rs` pins the diagnostic (`tests/compile_fail.rs`).
     ///
     /// A name Windows reserves for a device is refused:
     ///
-    /// ```compile_fail,E0080
-    /// use flui_platform::StorageName;
-    ///
-    /// const CONSOLE: StorageName = StorageName::from_static("con");
-    /// ```
+    /// `tests/compile_fail/storage_name_refuses_a_reserved_device_name.rs` pins the diagnostic (`tests/compile_fail.rs`).
     ///
     /// Changing only the name to a non-reserved one compiles:
     ///
@@ -125,11 +117,7 @@ impl StorageName {
     ///
     /// The empty name is refused:
     ///
-    /// ```compile_fail,E0080
-    /// use flui_platform::StorageName;
-    ///
-    /// const EMPTY: StorageName = StorageName::from_static("");
-    /// ```
+    /// `tests/compile_fail/storage_name_refuses_the_empty_name.rs` pins the diagnostic (`tests/compile_fail.rs`).
     ///
     /// Changing only the name to a non-empty one compiles:
     ///
@@ -141,13 +129,7 @@ impl StorageName {
     ///
     /// A name longer than 64 bytes is refused:
     ///
-    /// ```compile_fail,E0080
-    /// use flui_platform::StorageName;
-    ///
-    /// const LONG: StorageName = StorageName::from_static(
-    ///     "a1234567890123456789012345678901234567890123456789012345678901234",
-    /// );
-    /// ```
+    /// `tests/compile_fail/storage_name_refuses_a_long_name.rs` pins the diagnostic (`tests/compile_fail.rs`).
     ///
     /// Removing only the final byte keeps the name within the limit:
     ///

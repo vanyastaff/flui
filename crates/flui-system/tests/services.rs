@@ -262,6 +262,65 @@ fn an_untaken_binding_drops_its_oldest_presses_and_keeps_its_answer() {
     assert_eq!(settled(&mut host, binding.next()), Ok(bound));
 }
 
+/// A caller that stopped waiting does not take the next press: the press goes
+/// to the next caller still waiting, or waits for the next `next`.
+#[test]
+fn a_press_skips_a_caller_that_stopped_waiting() {
+    let scenario = Scenario::new();
+    let (mut host, plugin) = scripted(&scenario);
+    let shortcuts =
+        acquire_on::<GlobalShortcutCapability>(&mut host).expect("the scripted plugin provides it");
+    let binding = shortcuts.bind(vec![Shortcut::new(id("record"), "Record")]);
+    let system = plugin.shortcuts().bindings().remove(0);
+
+    drop(binding.next());
+    let waiting = binding.next();
+    system.send(ShortcutEvent::Pressed(id("record")));
+    assert_eq!(
+        settled(&mut host, waiting),
+        Ok(ShortcutEvent::Pressed(id("record")))
+    );
+
+    drop(binding.next());
+    system.send(ShortcutEvent::Released(id("record")));
+    assert_eq!(
+        settled(&mut host, binding.next()),
+        Ok(ShortcutEvent::Released(id("record"))),
+        "with nobody left waiting, the release waits for the next call"
+    );
+    assert_eq!(binding.dropped(), 0);
+}
+
+/// At most `MAX_WAITING` calls wait at once: past it the oldest ends, so
+/// callers that stop waiting cannot grow the binding without bound.
+#[test]
+fn past_its_bound_the_oldest_waiting_call_ends() {
+    let scenario = Scenario::new();
+    let (mut host, plugin) = scripted(&scenario);
+    let shortcuts =
+        acquire_on::<GlobalShortcutCapability>(&mut host).expect("the scripted plugin provides it");
+    let binding = shortcuts.bind(vec![Shortcut::new(id("record"), "Record")]);
+    let system = plugin.shortcuts().bindings().remove(0);
+
+    let oldest = binding.next();
+    let mut rest = Vec::with_capacity(ShortcutFeed::MAX_WAITING);
+    for _ in 0..ShortcutFeed::MAX_WAITING {
+        rest.push(binding.next());
+    }
+    let _ = host.pump(Duration::ZERO);
+    assert_eq!(
+        settled(&mut host, oldest),
+        Err(Abandoned::ProviderDropped),
+        "the oldest call ends past the bound"
+    );
+    system.send(ShortcutEvent::Pressed(id("record")));
+    assert_eq!(
+        settled(&mut host, rest.swap_remove(0)),
+        Ok(ShortcutEvent::Pressed(id("record"))),
+        "the next oldest takes the press"
+    );
+}
+
 /// A `Bound` or `Changed` carries the whole binding, so a newer one takes
 /// the place of the one queued: an untaken binding holds one, and a `Changed`
 /// that follows an untaken `Bound` keeps it a `Bound` with the newer list.
