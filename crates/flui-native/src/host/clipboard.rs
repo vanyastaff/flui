@@ -293,32 +293,6 @@ impl<C: SyncClipboard> NativeClipboard for C {
     }
 }
 
-impl<C: NativeClipboard + ?Sized> NativeClipboard for Arc<C> {
-    fn read_text(&self, answer: Resolver<ClipboardRead>) {
-        (**self).read_text(answer);
-    }
-
-    fn write(&self, write: ClipboardWrite, answer: Resolver<ClipboardWritten>) {
-        (**self).write(write, answer);
-    }
-
-    fn concealment(&self) -> Concealment {
-        (**self).concealment()
-    }
-
-    fn expiry_clearing(&self) -> ExpiryClearing {
-        (**self).expiry_clearing()
-    }
-
-    fn clear_expired(&self, entry: ExpiredEntry, answer: Resolver<ExpiredClear>) {
-        (**self).clear_expired(entry, answer);
-    }
-
-    fn clear_expired_before_exit(&self, within: Duration) -> ExpiredClear {
-        (**self).clear_expired_before_exit(within)
-    }
-}
-
 /// The in-memory clipboard of the headless host and of a host without a
 /// system clipboard yet: it reads back what the application wrote.
 ///
