@@ -196,6 +196,18 @@ fn gesture_observer_delivery_contract() {
             "a_clock_failure_before_a_member_failure_is_the_one_raised",
             a_clock_failure_before_a_member_failure_is_the_one_raised,
         ),
+        (
+            "a_pass_that_leaves_observations_queued_asks_its_window_for_a_frame",
+            a_pass_that_leaves_observations_queued_asks_its_window_for_a_frame,
+        ),
+        (
+            "a_window_failing_its_wake_and_its_drop_keeps_the_first_failure_and_delivers_next_frame",
+            a_window_failing_its_wake_and_its_drop_keeps_the_first_failure_and_delivers_next_frame,
+        ),
+        (
+            "a_window_dropped_by_its_successful_wake_contains_its_drop_failure",
+            a_window_dropped_by_its_successful_wake_contains_its_drop_failure,
+        ),
     ]);
 }
 
@@ -972,4 +984,173 @@ fn a_clock_failure_before_a_member_failure_is_the_one_raised() {
             "{name}"
         );
     }
+}
+
+thread_local! {
+    /// What the next redraw request of this thread's wake window runs.
+    static ON_REDRAW: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
+}
+
+/// Runs the redraw action this thread armed, once.
+fn run_redraw_action() {
+    let action = ON_REDRAW.with(|action| action.borrow_mut().take());
+    if let Some(action) = action {
+        action();
+    }
+}
+
+/// A focused 1 × 1 window that counts its redraw requests and runs the
+/// action this thread armed at each.
+fn wake_window() -> flui_platform::testing::MockWindow {
+    flui_platform::testing::MockWindow::new()
+        .with_size(1.0, 1.0)
+        .focused(true)
+        .with_redraw_hook(run_redraw_action)
+}
+
+/// A binding whose arena wakes `window`, observed by one observer that names
+/// `first` and opens and closes a second contest, for a member named
+/// `spawned`, from its first call: that contest's observations are queued
+/// behind the pass delivering it.
+fn reentrant_wake_fixture(
+    window: &Rc<dyn flui_platform::PlatformWindow>,
+    first: &Rc<Member>,
+    log: &Log,
+) -> (GestureBinding, ObserverHandle) {
+    let binding = GestureBinding::new();
+    flui_interaction::__runtime::set_pointer_capture_wake(&binding, Rc::downgrade(window));
+    let spawned = Member::new("spawned", log);
+    let entry: RefCell<Option<GestureArenaEntry>> = RefCell::default();
+    let (arena, log, first) = (binding.arena().clone(), Rc::clone(log), Rc::clone(first));
+    let observer = binding
+        .arena()
+        .observe(move |observation: &GestureObservation| {
+            log.borrow_mut().push(format!(
+                "observed {}",
+                describe(observation, &[&first, &spawned])
+            ));
+            if entry.borrow().is_none() {
+                let opened = arena.add(pointer(2), &spawned);
+                *entry.borrow_mut() = Some(opened);
+                arena.close(pointer(2));
+            }
+        })
+        .expect("observer registration");
+    (binding, observer)
+}
+
+fn a_pass_that_leaves_observations_queued_asks_its_window_for_a_frame() {
+    let log = Log::default();
+    let window = Rc::new(wake_window());
+    let erased: Rc<dyn flui_platform::PlatformWindow> = window.clone();
+    let a = Member::new("a", &log);
+    let (binding, _observer) = reentrant_wake_fixture(&erased, &a, &log);
+    let _entry = binding.arena().add(pointer(1), &a);
+    binding.arena().close(pointer(1));
+    assert_eq!(logged(&log), ["observed joined a", "observed closed"]);
+    assert_eq!(
+        window.redraw_requests(),
+        1,
+        "the observations the pass caused wait for a frame"
+    );
+    // The frame the window was asked for samples the arena's deadlines.
+    binding.arena().poll_deadlines();
+    assert_eq!(
+        logged(&log),
+        [
+            "observed joined a",
+            "observed closed",
+            "observed joined spawned",
+            "observed closed"
+        ]
+    );
+}
+
+/// A panic payload that records its name when it is destroyed.
+struct NamedPayload(&'static str, Arc<parking_lot::Mutex<Vec<&'static str>>>);
+
+impl Drop for NamedPayload {
+    fn drop(&mut self) {
+        self.1.lock().push(self.0);
+    }
+}
+
+/// What a window keeps so that its drop fails.
+struct FailingWindowDrop(Arc<parking_lot::Mutex<Vec<&'static str>>>);
+
+impl Drop for FailingWindowDrop {
+    fn drop(&mut self) {
+        std::panic::panic_any(NamedPayload("window drop failure", Arc::clone(&self.0)));
+    }
+}
+
+fn a_window_failing_its_wake_and_its_drop_keeps_the_first_failure_and_delivers_next_frame() {
+    let log = Log::default();
+    let discarded = Arc::new(parking_lot::Mutex::new(Vec::new()));
+    let window: Rc<dyn flui_platform::PlatformWindow> =
+        Rc::new(wake_window().keeping(FailingWindowDrop(Arc::clone(&discarded))));
+    let a = Member::new("a", &log);
+    let (binding, _observer) = reentrant_wake_fixture(&window, &a, &log);
+    // The wake's own reference becomes the last one: the window drops in it.
+    let owner = Rc::new(RefCell::new(Some(window)));
+    let (released, failure) = (Rc::clone(&owner), Arc::clone(&discarded));
+    ON_REDRAW.with(|action| {
+        *action.borrow_mut() = Some(Box::new(move || {
+            drop(released.borrow_mut().take());
+            std::panic::panic_any(NamedPayload("wake failure", failure));
+        }));
+    });
+    // Neither failure unwinds into the arena operation.
+    let _entry = binding.arena().add(pointer(1), &a);
+    binding.arena().close(pointer(1));
+    assert!(owner.borrow().is_none(), "the wake ran");
+    assert_eq!(
+        *discarded.lock(),
+        ["window drop failure", "wake failure"],
+        "the drop's later failure is discarded at once; the wake's, kept first, when the wake returns"
+    );
+    assert_eq!(logged(&log), ["observed joined a", "observed closed"]);
+    binding.arena().poll_deadlines();
+    assert_eq!(
+        logged(&log),
+        [
+            "observed joined a",
+            "observed closed",
+            "observed joined spawned",
+            "observed closed"
+        ],
+        "the observer still delivers on the next frame"
+    );
+}
+
+fn a_window_dropped_by_its_successful_wake_contains_its_drop_failure() {
+    let log = Log::default();
+    let discarded = Arc::new(parking_lot::Mutex::new(Vec::new()));
+    let window: Rc<dyn flui_platform::PlatformWindow> =
+        Rc::new(wake_window().keeping(FailingWindowDrop(Arc::clone(&discarded))));
+    let a = Member::new("a", &log);
+    let (binding, _observer) = reentrant_wake_fixture(&window, &a, &log);
+    // The wake returns, having released the only other owner: the window
+    // drops with the observer's reference, after the wake.
+    let owner = Rc::new(RefCell::new(Some(window)));
+    let released = Rc::clone(&owner);
+    ON_REDRAW.with(|action| {
+        *action.borrow_mut() = Some(Box::new(move || drop(released.borrow_mut().take())));
+    });
+    // The drop's failure does not unwind into the arena operation.
+    let _entry = binding.arena().add(pointer(1), &a);
+    binding.arena().close(pointer(1));
+    assert!(owner.borrow().is_none(), "the wake ran");
+    assert_eq!(*discarded.lock(), ["window drop failure"]);
+    binding.arena().poll_deadlines();
+    assert_eq!(
+        logged(&log),
+        [
+            "observed joined a",
+            "observed closed",
+            "observed joined spawned",
+            "observed closed"
+        ],
+        "the observer still delivers on the next frame"
+    );
 }

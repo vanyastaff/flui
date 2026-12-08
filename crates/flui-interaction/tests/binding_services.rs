@@ -600,3 +600,20 @@ fn a_down_whose_hit_test_panics_still_closes_the_arena() {
         "Down must close the arena before the hit-test panic resumes"
     );
 }
+
+#[test]
+fn a_binding_created_with_settings_reports_them_as_its_defaults() {
+    let held = flui_interaction::gesture::GestureSettings::default()
+        .with_long_press_timeout(std::time::Duration::from_millis(1300));
+    let profiles = flui_interaction::gesture::GestureProfiles::uniform(
+        flui_interaction::gesture::GestureSettings::default(),
+    )
+    .with_kind(PointerKind::Mouse, held);
+    let binding = GestureBinding::with_settings(profiles.clone());
+    assert_eq!(binding.default_profiles(), profiles);
+    assert_ne!(
+        binding.default_profiles(),
+        GestureBinding::new().default_profiles(),
+        "the profiles differ from the defaults, so the read shows which ones the binding kept"
+    );
+}

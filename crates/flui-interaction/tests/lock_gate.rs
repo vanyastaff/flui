@@ -7,7 +7,8 @@ use std::rc::Rc;
 use flui_interaction::testing::InMemoryTextStore;
 use flui_interaction::text_input::LockArbiter;
 use flui_platform::text::store::{
-    CommitGate, LockGrant, LockOutcome, LockTiming, OwnerCalls, TextStore, TextStoreError,
+    CommitGate, LockGrant, LockOutcome, LockTiming, OwnerCalls, Selection, TextChange, TextStore,
+    TextStoreChange, TextStoreError, TextStoreObserver, utf16::Utf16Offset,
 };
 
 type Log = Rc<RefCell<Vec<&'static str>>>;
@@ -312,4 +313,60 @@ fn queued_text_store_grants_respect_gate_changes() {
         }
     }
     assert!(failures.is_empty(), "failed gate cases: {failures:?}");
+}
+
+/// Queues a platform write from inside each publication it receives, as an
+/// input method answering an application edit does, and logs the steps.
+struct WritingObserver {
+    store: std::rc::Weak<InMemoryTextStore>,
+    log: Log,
+}
+
+impl TextStoreObserver for WritingObserver {
+    fn publish_change(
+        &self,
+        _change: TextStoreChange,
+        publish: &mut dyn FnMut(&mut OwnerCalls),
+        calls: &mut OwnerCalls,
+    ) {
+        let store = self.store.upgrade().expect("the test keeps its store");
+        let log = Rc::clone(&self.log);
+        assert_eq!(
+            store.request_lock(
+                LockGrant::read_write(move |session| {
+                    session
+                        .insert_at_selection("!")
+                        .expect("the caret is a valid insertion point");
+                    log.borrow_mut().push("queued write");
+                }),
+                LockTiming::Async,
+            ),
+            Ok(LockOutcome::Deferred),
+            "a write waits while the publication runs"
+        );
+        publish(calls);
+        self.log.borrow_mut().push("publication returned");
+    }
+
+    fn text_changed(&self, _change: TextChange) {}
+    fn selection_changed(&self) {}
+    fn layout_changed(&self) {}
+    fn status_changed(&self) {}
+}
+
+#[test]
+fn a_write_queued_during_a_publication_runs_before_the_publication_returns() {
+    let store = InMemoryTextStore::new("text");
+    let log: Log = Rc::new(RefCell::new(Vec::new()));
+    store.set_observer(Some(Rc::new(WritingObserver {
+        store: Rc::downgrade(&store),
+        log: Rc::clone(&log),
+    })));
+    store.app_select(Selection::collapsed(Utf16Offset::new(2)));
+    assert_eq!(
+        *log.borrow(),
+        ["queued write", "publication returned"],
+        "the publication's settle runs the write it deferred"
+    );
+    assert_eq!(store.text(), "te!xt");
 }

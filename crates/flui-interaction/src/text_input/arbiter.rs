@@ -261,16 +261,14 @@ impl LockArbiter {
     /// gate and queue eligibility are checked again afterwards.
     ///
     /// Newly parked settle failures join `calls` in order through
-    /// [`OwnerCalls::run_parking`]. Returns the number attempted, including
-    /// failed bodies or settles, saturating at [`usize::MAX`].
+    /// [`OwnerCalls::run_parking`].
     pub fn run_deferred_contained(
         &self,
         calls: &mut OwnerCalls,
         before_grant: &mut dyn FnMut(&mut OwnerCalls),
         open: &mut dyn FnMut(LockGrant),
         settle: &mut dyn FnMut(&mut OwnerCalls),
-    ) -> usize {
-        let mut attempted = 0_usize;
+    ) {
         while !self.locked.get() && self.may_commit() && self.pending() > 0 {
             if let Some(payload) = caught(|| before_grant(calls)).into_payload() {
                 calls.keep(payload);
@@ -288,9 +286,7 @@ impl LockArbiter {
             } else {
                 calls.run(|| self.run_one(grant, open, settle));
             }
-            attempted = attempted.saturating_add(1);
         }
-        attempted
     }
 
     /// Whether a grant is running.
