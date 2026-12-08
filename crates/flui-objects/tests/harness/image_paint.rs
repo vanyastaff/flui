@@ -493,7 +493,10 @@ pub(super) fn harness_image_source_size_and_display_demand_mark_layout_only_on_a
 /// given, to the last bit, and so does a source with an infinite extent, whose share of it is no
 /// scale. A source one pixel wide is a usable source, and its reduced height scales.
 pub(super) fn harness_image_scales_a_slice_centre_only_for_a_reduced_finite_source() {
-    let cases: [(&str, Size, (u32, u32), Rect, Rect); 4] = [
+    /// A case: its name, the source size, the pixels drawn, the `center` given and the source
+    /// rectangle of the first slice drawn.
+    type Sliced = (&'static str, Size, (u32, u32), Rect, Rect);
+    let cases: [Sliced; 4] = [
         (
             "a decode of the whole source",
             Size::new(49.0, 49.0),

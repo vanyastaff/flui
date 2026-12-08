@@ -145,7 +145,9 @@ mod tests {
 
     #[test]
     fn each_axis_kept_is_the_step_drawn_within_the_source() {
-        let cases: [(&str, DisplaySize, (u32, u32), (u32, u32)); 13] = [
+        /// A case: its name, the size asked, the source and the pixels kept.
+        type Kept = (&'static str, DisplaySize, (u32, u32), (u32, u32));
+        let cases: [Kept; 13] = [
             ("the whole source", DisplaySize::Full, SOURCE, SOURCE),
             (
                 "the whole of an empty source",
