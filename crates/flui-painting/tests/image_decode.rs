@@ -215,6 +215,8 @@ pub(crate) fn a_decode_at_a_size_keeps_it_and_reports_its_source() {
         (1, 1),
         "a one-pixel source keeps one pixel, asked for more or for none"
     );
+    let kept = Image::decode_at(&dot, |_| (0, 5)).expect("the dot decodes");
+    assert_eq!((kept.pixels.width(), kept.pixels.height()), (1, 1));
 }
 
 /// Opaque red beside transparent green reduces to red at partial alpha, not
