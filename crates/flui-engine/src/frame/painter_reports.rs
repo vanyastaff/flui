@@ -3,10 +3,12 @@
 //!
 //! That work belongs to the painter every slot of a context shares, not to the
 //! frame that happened to run when it was done, so one record per context
-//! keeps it: totals that only grow, and the totals the previous committed
-//! report counted. A committed frame of any slot reports the difference; a
-//! frame that fails or unwinds and a scene lent outside the frames report
-//! nothing, so their work is in the next committed report.
+//! keeps it: totals that only grow, and the totals the previous report
+//! counted. A report is made only for a committed frame whose counters the
+//! executor delivers (`PresentOutcome::delivers_counters`), so the baseline
+//! moves only when a report reaches its owner; a frame that fails or
+//! unwinds, one whose re-present was not shown and a scene lent outside the
+//! frames report nothing, and their work is in the next report.
 
 use flui_foundation::RasterCounters;
 

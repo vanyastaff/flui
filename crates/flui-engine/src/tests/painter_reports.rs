@@ -21,7 +21,7 @@ use flui_painting::{
     styling::Color,
 };
 
-use crate::headless::RetainedCapture;
+use crate::headless::{RetainedCapture, SecondPass};
 
 const SIDE: u32 = 32;
 
@@ -228,7 +228,7 @@ fn a_frame_presented_twice_reports_both_passes() {
     assert!(once.gpu.draws > 0, "a pass draws: {once:?}");
 
     capture.resize(SIDE, SIDE);
-    capture.present_again_next_frame();
+    capture.present_again_next_frame(SecondPass::Drawn);
     draw(&mut capture, &plain);
     let mut both = once;
     both += once;
@@ -236,5 +236,45 @@ fn a_frame_presented_twice_reports_both_passes() {
         capture.counters(),
         both,
         "the frame reports each pass's work"
+    );
+}
+
+/// A frame whose first pass committed and whose re-present was not shown
+/// reports nothing: the executor delivers no counters for it, so a report
+/// would move the baseline past work no owner sees. The pipeline its first
+/// pass compiled is in the next delivered report.
+///
+/// A headless capture has no surface to refuse a texture, so the second
+/// pass is ended not shown by `RetainedCapture::present_again_next_frame`
+/// with `SecondPass::NotShown`; the capture asks
+/// `PresentOutcome::delivers_counters`, the one condition the executor and
+/// `GpuContext::draw_window` ask too.
+///
+/// Red-check: let `PresentOutcome::delivers_counters` answer `true` for
+/// `NotShown` and the next report counts no build.
+#[test]
+fn a_frame_not_shown_after_its_first_pass_leaves_its_work_to_the_next_report() {
+    let Some((mut capture, plain)) = warm_capture() else {
+        return;
+    };
+    capture.present_again_next_frame(SecondPass::NotShown);
+    capture.apply_damage(DamageRegion::Full(FullReason::FirstFrame));
+    assert_eq!(
+        capture
+            .render_scene(&fragment_scene(1.0))
+            .expect("the frame renders"),
+        crate::executor::PresentOutcome::NotShown,
+        "the re-present was not shown"
+    );
+    assert_eq!(
+        capture.counters(),
+        flui_foundation::RasterCounters::default(),
+        "a frame not shown reports nothing"
+    );
+    draw(&mut capture, &plain);
+    let counters = capture.counters();
+    assert!(
+        counters.pipeline_builds >= 1,
+        "the next delivered report carries the build: {counters:?}"
     );
 }

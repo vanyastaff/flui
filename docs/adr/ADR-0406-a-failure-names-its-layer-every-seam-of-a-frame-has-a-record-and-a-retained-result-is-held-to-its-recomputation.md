@@ -550,7 +550,10 @@ without the fix, and a reader checks that the test is the fixed crate's own.
   `consecutive_reports_count_each_build_and_eviction_once`,
   `a_torn_painters_evictions_reach_the_next_report` and
   `a_rebuilt_devices_first_report_counts_none_of_the_lost_devices_work`: which report carries the
-  painter's work; `a_frame_presented_twice_reports_both_passes`: a frame's counts sum its passes.
+  painter's work, and
+  `a_frame_not_shown_after_its_first_pass_leaves_its_work_to_the_next_report`: a report is made
+  only for a frame whose counters are delivered; `a_frame_presented_twice_reports_both_passes`: a
+  frame's counts sum its passes.
 - `a_hold_names_the_section_of_each_moved_key` (`flui-testing`).
 - `two_tests_and_two_testers_write_apart` (`flui-testing`): captures written under one root by
   two tests, one of them with two testers, are read back whole;

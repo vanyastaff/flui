@@ -1274,15 +1274,20 @@ impl GpuContext {
                     if let Some(timer) = timer {
                         timer.collect();
                     }
-                    // A frame of which a pass committed reports the painter's
-                    // work since the previous report; a skipped one reports
-                    // only that it drew nothing, and one that failed nothing.
+                    // A report moves the baseline, so one is made only for a
+                    // frame whose counters the executor delivers: a frame of
+                    // which a pass committed reports the painter's work since
+                    // the previous report, a skipped one only that it drew
+                    // nothing. A frame that failed, or whose re-present was
+                    // not shown, reports nothing, and its work waits.
                     rendered.map(|outcome| {
-                        let report = window.counters().map_or_else(
-                            crate::frame::protocol::RasterCounters::default,
-                            |recorded| painter_reports.report(&mut painter, recorded),
-                        );
-                        (outcome, Some(report))
+                        let report = outcome.delivers_counters().then(|| {
+                            window.counters().map_or_else(
+                                crate::frame::protocol::RasterCounters::default,
+                                |recorded| painter_reports.report(&mut painter, recorded),
+                            )
+                        });
+                        (outcome, report)
                     })
                 }
                 // A lent scene has no report of its own: the painter's work it

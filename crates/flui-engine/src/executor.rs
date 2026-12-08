@@ -1277,17 +1277,15 @@ fn render<B: RasterBackend>(
         let render_start = web_time::Instant::now();
         let outcome = backend.render(slot.id, frame.stamp, &frame.scene, damage)?;
         let raster_cpu_us = u64::try_from(render_start.elapsed().as_micros()).unwrap_or(u64::MAX);
-        let counters = matches!(
-            outcome,
-            PresentOutcome::Presented | PresentOutcome::NoDamage
-        )
-        .then(|| backend.take_last_counters(slot.id))
-        .flatten()
-        .map(|mut counters| {
-            counters.inbox_wait_us = inbox_wait_us;
-            counters.raster_cpu_us = raster_cpu_us;
-            counters
-        });
+        let counters = outcome
+            .delivers_counters()
+            .then(|| backend.take_last_counters(slot.id))
+            .flatten()
+            .map(|mut counters| {
+                counters.inbox_wait_us = inbox_wait_us;
+                counters.raster_cpu_us = raster_cpu_us;
+                counters
+            });
         Ok::<_, Error>((outcome, counters))
     });
     let Some(rendered) = rendered else {

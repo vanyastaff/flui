@@ -296,11 +296,13 @@ allocates to its length.
 The cache's evictions and the pipelines compiled on the frame path are the
 work of the painter every slot of a context shares, so one record per context
 holds them (`PainterReports`, `frame/painter_reports.rs`): totals that only
-grow, and the totals the previous committed report counted. A frame of any
-slot that commits reports the difference, with the cache's bytes and the
-atlases' occupancy as they are then; a frame that fails or unwinds and a scene
-lent outside the frames report nothing, so their work is in the next committed
-report. A painter an unwound frame tears down hands its counts over first, and
+grow, and the totals the previous delivered report counted. A frame of any
+slot that commits and whose counters the executor delivers
+(`PresentOutcome::delivers_counters`, the one condition the executor and
+`GpuContext::draw_window` ask) reports the difference, with the cache's bytes
+and the atlases' occupancy as they are then. A frame that fails or unwinds, a
+frame whose re-present was not shown and a scene lent outside the frames
+report nothing, so their work is in the next delivered report. A painter an unwound frame tears down hands its counts over first, and
 a device rebuild starts the record again. A frame's own counts (the walk, the
 recording, the GPU work) are the sum of its passes: a re-present after a
 suboptimal present is a second pass of the same frame

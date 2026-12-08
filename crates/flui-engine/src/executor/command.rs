@@ -521,6 +521,14 @@ impl PresentOutcome {
     pub const fn is_withheld(self) -> bool {
         matches!(self, Self::NotShown)
     }
+
+    /// Whether the executor hands the frame's raster counters to the owner:
+    /// a frame that reached the screen or owed nothing. A backend makes a
+    /// report of the painter's work only for such a frame, so the work of
+    /// one that was not shown waits for the next delivered report.
+    pub(crate) const fn delivers_counters(self) -> bool {
+        matches!(self, Self::Presented | Self::NoDamage)
+    }
 }
 
 /// Whether a lent render keeps or clears fonts registered by earlier lent scenes.

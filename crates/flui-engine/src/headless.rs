@@ -432,7 +432,7 @@ impl HeadlessRenderer {
             epoch: flui_foundation::FrameEpoch::ZERO,
             reports: crate::frame::painter_reports::PainterReports::default(),
             report: crate::frame::protocol::RasterCounters::default(),
-            present_again: false,
+            present_again: None,
         })
     }
 }
@@ -646,9 +646,20 @@ pub(crate) struct RetainedCapture {
     reports: crate::frame::painter_reports::PainterReports,
     /// The last frame's report ([`Self::counters`]).
     report: crate::frame::protocol::RasterCounters,
-    /// When set, the next frame presents twice
-    /// ([`Self::present_again_next_frame`]) and the flag clears itself.
-    present_again: bool,
+    /// The second pass of the next frame, when it presents twice
+    /// ([`Self::present_again_next_frame`]); taken by that frame.
+    present_again: Option<SecondPass>,
+}
+
+/// What the second pass of a frame presented twice meets, as a window
+/// slot's re-present after a suboptimal present does.
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SecondPass {
+    /// The same scene is drawn again and presented.
+    Drawn,
+    /// The surface hands out no texture: the frame ends not shown.
+    NotShown,
 }
 
 #[cfg(test)]
@@ -903,7 +914,7 @@ impl RetainedCapture {
             crate::frame::protocol::FontSource::Plugin,
             reset_fonts,
         );
-        self.report_frame(rendered.is_ok());
+        self.report_frame(&rendered);
         rendered
     }
 
@@ -922,11 +933,16 @@ impl RetainedCapture {
     }
 
     /// The report of the frame just run, as `GpuContext::draw_window` makes
-    /// a window frame's: a frame of which a pass committed reports the
-    /// painter's work since the previous report, any other nothing.
-    fn report_frame(&mut self, rendered: bool) {
+    /// a window frame's: only a frame whose counters the executor delivers
+    /// reports, the painter's work since the previous report when a pass of
+    /// it committed; any other frame reports nothing and leaves its work for
+    /// the next report.
+    fn report_frame(&mut self, rendered: &Result<crate::executor::PresentOutcome, Error>) {
+        let delivered = rendered
+            .as_ref()
+            .is_ok_and(|outcome| outcome.delivers_counters());
         self.report = match self.frame.counters() {
-            Some(recorded) if rendered => self.reports.report(&mut self.painter, recorded),
+            Some(recorded) if delivered => self.reports.report(&mut self.painter, recorded),
             _ => crate::frame::protocol::RasterCounters::default(),
         };
     }
@@ -940,9 +956,9 @@ impl RetainedCapture {
 
     /// Makes the next frame present twice, as a window slot presents a frame
     /// again after a suboptimal present: the surface is reconfigured and the
-    /// same scene drawn in full, as a second pass of the same frame.
-    pub(crate) fn present_again_next_frame(&mut self) {
-        self.present_again = true;
+    /// second pass of the same frame meets `second`.
+    pub(crate) fn present_again_next_frame(&mut self, second: SecondPass) {
+        self.present_again = Some(second);
     }
 }
 
@@ -1079,13 +1095,20 @@ impl RetainedCapture {
         ran?;
         self.frame.presented();
         // As a window slot after a suboptimal present: the reconfigure owes
-        // a full repaint, and the same scene is drawn again as a second pass
-        // of this frame.
-        if std::mem::take(&mut self.present_again) {
-            self.frame.surface_changed();
-            return self.render_frame_inner(scene);
+        // a full repaint, and the same scene is presented again as a second
+        // pass of this frame, which a surface that hands out no texture ends
+        // not shown.
+        match self.present_again.take() {
+            Some(SecondPass::Drawn) => {
+                self.frame.surface_changed();
+                self.render_frame_inner(scene)
+            }
+            Some(SecondPass::NotShown) => {
+                self.frame.surface_changed();
+                Ok(PresentOutcome::NotShown)
+            }
+            None => Ok(PresentOutcome::Presented),
         }
-        Ok(PresentOutcome::Presented)
     }
 }
 
@@ -1099,7 +1122,7 @@ impl RetainedCapture {
     ) -> Result<crate::executor::PresentOutcome, Error> {
         let rendered =
             self.render_with_fonts(scene, crate::frame::protocol::FontSource::Ordinary, false);
-        self.report_frame(rendered.is_ok());
+        self.report_frame(&rendered);
         rendered
     }
 
