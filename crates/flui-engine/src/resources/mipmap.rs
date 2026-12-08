@@ -1,7 +1,7 @@
 //! GPU box-filter mipmap pyramid generator.
 //!
 //! One fullscreen blit pipeline, built with a context's `PipelineLibrary`
-//! through the driver's pipeline cache (ADR-0419 §1) and cloned into the
+//! through the driver's pipeline cache (ADR-0420 §1) and cloned into the
 //! painter's [`TextureCache`](super::texture_cache::TextureCache). It generates
 //! mip levels `1..mip_level_count` on the GPU via hardware bilinear `2x2` box
 //! downsampling.

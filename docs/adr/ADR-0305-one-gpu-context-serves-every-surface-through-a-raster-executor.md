@@ -26,7 +26,7 @@
   [ADR-0375](ADR-0375-before-the-first-release-a-pull-request-runs-a-fixed-gate-and-no-api-contract-gate.md)
   for the `xtask send-positions` gate only (Confirmation): the rule stands and its reader confirms
   it.
-  [ADR-0419](ADR-0419-a-contexts-worker-builds-every-keyed-pipeline-ahead-of-the-frames.md)
+  [ADR-0420](ADR-0420-a-contexts-worker-builds-every-keyed-pipeline-ahead-of-the-frames.md)
   for §1's warm-up and cache-save clauses only (which pipelines the worker builds, who builds a
   second format and the keyed variants, where a worker's panic lands, what a device rebuild
   orders, and when the pipeline cache is saved).

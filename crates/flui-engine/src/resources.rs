@@ -132,7 +132,7 @@ impl GpuResources {
     }
 
     /// Construct all four resource managers; the image cache generates mip
-    /// levels with `mipmaps`, which the pipeline library built (ADR-0419 §2).
+    /// levels with `mipmaps`, which the pipeline library built (ADR-0420 §2).
     ///
     /// `layer_texture_pool` is built **last** because it consumes `device` by
     /// value (`TexturePool::with_capacity(device, …)`); the other three clone

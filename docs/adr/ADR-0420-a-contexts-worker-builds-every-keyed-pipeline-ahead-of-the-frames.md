@@ -1,4 +1,4 @@
-# ADR-0419: A context's worker builds every keyed pipeline ahead of the frames, and one seam creates and counts them
+# ADR-0420: A context's worker builds every keyed pipeline ahead of the frames, and one seam creates and counts them
 
 - **Status:** Accepted (2026-12-08)
 - **Date:** 2026-12-08

@@ -1,5 +1,5 @@
 //! The pipelines a context builds ahead of its frames, and the count of the
-//! ones a frame builds itself (ADR-0419).
+//! ones a frame builds itself (ADR-0420).
 //!
 //! Each test draws offscreen slots of one context and reads
 //! `RasterCounters::pipeline_builds` from the frame's report. An offscreen
@@ -281,7 +281,7 @@ fn builds_of(context: &mut GpuContext, slot: SlotId, scene: &Scene) -> u32 {
     context.slot_counters(slot).pipeline_builds
 }
 
-/// What ADR-0419 and `docs/gaps.md` state of a format's pipelines on a
+/// What ADR-0420 and `docs/gaps.md` state of a format's pipelines on a
 /// device that can isolate, filter and blend from two sources: the set a
 /// first frame draws with,
 /// the pipelines it leaves to first use, and the twelve of those a 3D scene

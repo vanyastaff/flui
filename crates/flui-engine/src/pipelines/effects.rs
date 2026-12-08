@@ -342,7 +342,7 @@ impl GradientPipelines {
     }
 
     /// Takes the pipelines `other` built that this cache has not, `other`
-    /// being a clone of this cache a warm-up built further (ADR-0419 §2).
+    /// being a clone of this cache a warm-up built further (ADR-0420 §2).
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn absorb(&mut self, other: Self) {
         let Self {

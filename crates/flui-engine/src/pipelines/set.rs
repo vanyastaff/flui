@@ -7,9 +7,9 @@
 //! the gradient cache ([`crate::pipelines::effects::GradientPipelines`]), the
 //! composite, isolation, clip mask, image-shader and 3D pipelines. A keyed
 //! pipeline is built by whoever asks for it first: a context's warm-up, which
-//! walks [`PipelineSet::deferred`] ahead of the frames (ADR-0419 §2), or the
+//! walks [`PipelineSet::deferred`] ahead of the frames (ADR-0420 §2), or the
 //! frame that draws with it, counted in the set's one cell
-//! ([`PipelineSet::take_pipeline_builds`], ADR-0419 §1).
+//! ([`PipelineSet::take_pipeline_builds`], ADR-0420 §1).
 //!
 //! | Pipeline                                 | Field                                   |
 //! |------------------------------------------|-----------------------------------------|
@@ -297,7 +297,7 @@ pub(crate) struct PipelineSet {
 impl PipelineSet {
     /// `device` for a pipeline a frame under way needs now: created through
     /// this set's pipeline cache and counted as that frame's build
-    /// (ADR-0419 §1).
+    /// (ADR-0420 §1).
     pub(crate) fn frame_device<'a>(&'a self, device: &'a wgpu::Device) -> PipelineDevice<'a> {
         PipelineDevice::on_frame(device, self.driver_cache.as_ref(), &self.mid_frame_builds)
     }
@@ -356,7 +356,7 @@ impl PipelineSet {
     }
 
     /// Builds `program`'s `SrcOver` pipeline ahead of the frame that draws
-    /// with it, so that frame builds none (ADR-0419 §3).
+    /// with it, so that frame builds none (ADR-0420 §3).
     ///
     /// # Errors
     /// [`Error::InvalidFragmentShader`](crate::error::Error::InvalidFragmentShader)
@@ -545,11 +545,11 @@ impl PipelineSet {
 }
 
 // What a warm-up builds ahead of the frames, and how the frame's set takes it
-// (ADR-0419 §2). wasm32 has no worker to build on.
+// (ADR-0420 §2). wasm32 has no worker to build on.
 #[cfg(not(target_arch = "wasm32"))]
 impl PipelineSet {
     /// Every pipeline a frame can ask this set for that [`Self::new`] left
-    /// to first use, the likeliest to be drawn first (ADR-0419 §2): the
+    /// to first use, the likeliest to be drawn first (ADR-0420 §2): the
     /// closed key space of the set, narrowed to what `device` can build.
     pub(crate) fn deferred(&self, device: &wgpu::Device) -> Vec<DeferredPipeline> {
         use crate::pipelines::{effects::GradientKind, variants::PORTER_DUFF_MODES};
@@ -690,7 +690,7 @@ impl PipelineSet {
     }
 
     /// Takes every pipeline `other` holds that this set does not, `other`
-    /// being a clone of this set a warm-up built further (ADR-0419 §2).
+    /// being a clone of this set a warm-up built further (ADR-0420 §2).
     ///
     /// The destructuring names every field, so a cache added to the set is
     /// absorbed here or does not compile.
@@ -1365,7 +1365,7 @@ impl PipelineSet {
 
 /// A pipeline, or the few one builder makes together, that
 /// [`PipelineSet::new`] leaves to first use: a warm-up builds each ahead of
-/// the frames ([`PipelineSet::deferred`], ADR-0419 §2).
+/// the frames ([`PipelineSet::deferred`], ADR-0420 §2).
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DeferredPipeline {
@@ -2189,7 +2189,7 @@ mod tests {
 
     const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
-    /// What ADR-0419 and `docs/gaps.md` state of a format's pipelines on a
+    /// What ADR-0420 and `docs/gaps.md` state of a format's pipelines on a
     /// device that can isolate, filter and blend from two sources: the set a
     /// first frame draws with, and the entries and pipelines of the list it
     /// leaves to first use.

@@ -504,7 +504,7 @@ impl ClipMaskPipeline {
     }
 
     /// Builds the membership pipelines still to be built, one per kind of
-    /// geometry a mask holds, so no frame builds one (ADR-0419 §2).
+    /// geometry a mask holds, so no frame builds one (ADR-0420 §2).
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn build_all(&self, gpu: crate::pipelines::PipelineDevice<'_>) {
         for kind in MembershipKind::ALL {

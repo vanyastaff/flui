@@ -406,7 +406,7 @@ impl FramePainter {
     }
 
     /// The painter's library, to take what the context's warm-up built
-    /// ahead of the frames (ADR-0419 §2).
+    /// ahead of the frames (ADR-0420 §2).
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn pipelines_mut(&mut self) -> &mut PipelineLibrary {
         &mut self.pipelines

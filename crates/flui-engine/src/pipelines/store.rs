@@ -7,7 +7,7 @@
 //! every pipeline again. [`PipelineStore::load`] seeds a context's cache with
 //! what the last run saved, and [`PipelineStore::save`] writes it back from
 //! the pipeline worker, off the frame path: after each format's first set
-//! and whenever the worker runs out of work (ADR-0419 §2). A pipeline a
+//! and whenever the worker runs out of work (ADR-0420 §2). A pipeline a
 //! frame builds after that is not saved before the worker's next order: the
 //! platform stops admitting storage writes before the context retires, so a
 //! save there would be refused.

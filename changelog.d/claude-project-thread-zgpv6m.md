@@ -7,7 +7,7 @@
   mode, a rounded clip or a 3D scene no longer compiles a pipeline on its frame, a second target
   format's set is built at its slot's attach, and a restored surface, a display colour change and
   a device rebuild order a window's pipelines the same way
-  ([ADR-0419](/docs/adr/ADR-0419-a-contexts-worker-builds-every-keyed-pipeline-ahead-of-the-frames.md)).
+  ([ADR-0420](/docs/adr/ADR-0420-a-contexts-worker-builds-every-keyed-pipeline-ahead-of-the-frames.md)).
 - **`flui-engine`**: `RasterCounters::pipeline_builds` counts every pipeline a frame builds. It
   left out the clip mask and 3D pipelines, the three an image-shader cache is made with, a second
   format's set, a library a frame built itself and the presentation blit's, so a frame that built

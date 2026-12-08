@@ -368,7 +368,7 @@ impl FragmentProgramPipelines {
 
     /// Takes the image-shader pipelines `other` built that this cache has
     /// not, `other` being a clone of this cache a warm-up built further
-    /// (ADR-0419 §2).
+    /// (ADR-0420 §2).
     ///
     /// The pipelines of an application's programs are not taken: this cache
     /// evicts and reclaims them, and a clone made before that still holds the

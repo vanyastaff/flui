@@ -1,5 +1,5 @@
 //! The worker that builds a context's pipelines ahead of its frames
-//! (ADR-0419 §2).
+//! (ADR-0420 §2).
 //!
 //! Driver compilation dominates a cold first frame: the eager set
 //! `PipelineSet::new` builds takes tens of milliseconds to hundreds on a

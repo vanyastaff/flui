@@ -1977,7 +1977,7 @@ fn draw_once(
 
 /// The first slot's attach orders its format's pipeline library from the
 /// context's worker, and the first frame takes that library instead of
-/// building another (ADR-0419 §2).
+/// building another (ADR-0420 §2).
 ///
 /// Red-check: drop the `warm_pipelines` call from `attach_offscreen` and
 /// no warm-up is under way after the attach.

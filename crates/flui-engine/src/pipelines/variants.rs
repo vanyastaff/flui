@@ -98,7 +98,7 @@ impl PipelineKey {
 }
 
 /// Every fixed-function mode [`blend_state_for`] maps: the modes a pipeline
-/// is keyed by, which a warm-up builds each keyed cache for (ADR-0419 §2).
+/// is keyed by, which a warm-up builds each keyed cache for (ADR-0420 §2).
 #[cfg(any(test, not(target_arch = "wasm32")))]
 pub(crate) const PORTER_DUFF_MODES: [BlendMode; 14] = [
     BlendMode::Clear,
@@ -602,7 +602,7 @@ impl PipelineVariants {
 
         // Pre-warm opaque and SrcOver 1x tessellated shape variants from the
         // pre-compiled ShaderModules. The context's worker builds the other
-        // Porter-Duff modes (ADR-0419 §2); a painter that no worker served
+        // Porter-Duff modes (ADR-0420 §2); a painter that no worker served
         // builds one on the frame that first draws with it.
         let opaque_key = PipelineKey::opaque();
         let opaque_pipeline = variants.create_pipeline(gpu, opaque_key);
@@ -673,7 +673,7 @@ impl PipelineVariants {
     }
 
     /// Takes the pipelines `other` built that this cache has not, `other`
-    /// being a clone of this cache a warm-up built further (ADR-0419 §2).
+    /// being a clone of this cache a warm-up built further (ADR-0420 §2).
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn absorb(&mut self, other: Self) {
         let Self {

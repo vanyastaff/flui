@@ -213,7 +213,7 @@ pub struct GpuContext {
     /// pipelines.
     pipelines: Option<PipelineLibrary>,
     /// The worker that builds this device's pipelines ahead of the frames,
-    /// with what it was ordered and what it still owes (ADR-0419 §2). `None`
+    /// with what it was ordered and what it still owes (ADR-0420 §2). `None`
     /// until a slot names a format, and where the OS refused the thread; a
     /// worker that panicked stays here, ended, so that nothing orders its
     /// device's pipelines again.
@@ -692,7 +692,7 @@ impl GpuContext {
         }
         self.rebuilding = false;
         // The new device's pipelines are ordered as the lost one's were
-        // (ADR-0419 §2). A window that holds no surface now is ordered when
+        // (ADR-0420 §2). A window that holds no surface now is ordered when
         // it is given one.
         let slots: Vec<(SlotId, Option<wgpu::TextureFormat>)> = self
             .slots
@@ -839,7 +839,7 @@ impl GpuContext {
 
     /// Create the driver's pipeline cache from the data `storage` kept for
     /// this adapter, and save the cache's data there as the pipeline worker
-    /// builds (ADR-0419 §2), off the frame path. A driver without a disk
+    /// builds (ADR-0420 §2), off the frame path. A driver without a disk
     /// cache of its own (Android's Vulkan drivers) then compiles a pipeline
     /// once, not at every launch.
     ///
@@ -1579,7 +1579,7 @@ impl GpuContext {
     /// the set a first frame draws with, which overlaps the driver's
     /// compilation with the application's first build, and for
     /// [`WarmupScope::EveryKey`] every pipeline the set leaves to first use,
-    /// so no frame builds one (ADR-0419 §2). A format already ordered to
+    /// so no frame builds one (ADR-0420 §2). A format already ordered to
     /// that scope is not ordered again. wasm32 builds on the frame.
     ///
     /// Nothing is ordered on a lost device, whose replacement is ordered
@@ -1648,7 +1648,7 @@ impl GpuContext {
     }
 
     /// Orders the pipelines the frames of window `slot` draw with, its
-    /// working format's whole key space (ADR-0419 §2), and builds the two
+    /// working format's whole key space (ADR-0420 §2), and builds the two
     /// presentation pipelines of its swapchain format.
     ///
     /// Called wherever a window comes to hold a surface or changes the
@@ -1746,7 +1746,7 @@ impl GpuContext {
     ///
     /// What the worker built ahead is taken first. A library or a set of
     /// `format` that no warm-up built is built here, and counts as this
-    /// frame's builds (ADR-0419 §1).
+    /// frame's builds (ADR-0420 §1).
     ///
     /// Everything that can fail runs while the painter and the library are
     /// still fields, and the painter is taken last: a panic here (a tracing
