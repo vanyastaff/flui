@@ -1,4 +1,5 @@
-//! `PictureLayer` — sealed drawing commands, the leaf the paint walk emits.
+//! `PictureLayer`: sealed drawing commands, the leaf of hand-authored
+//! [`LayerTree`](crate::LayerTree) scenes.
 
 use flui_foundation::geometry::Rect;
 use flui_painting::DisplayList;

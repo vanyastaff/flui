@@ -27,6 +27,7 @@ mod sliver_padding;
 mod sliver_persistent_header;
 mod sliver_semantics;
 mod sliver_to_box_adapter;
+mod sliver_tree;
 mod sliver_varied_extent_list;
 mod viewport;
 mod virtualized_band;
@@ -72,5 +73,9 @@ pub use sliver_persistent_header::{
 };
 pub use sliver_semantics::RenderSliverSemanticsAnnotations;
 pub use sliver_to_box_adapter::*;
+pub use sliver_tree::{
+    MAX_TREE_REVEALS, RenderTreeSliver, RosterEdit, RosterId, RosterRevision, TreeIndentation,
+    TreeIndentationError, TreeReveal, TreeRowDelegate,
+};
 pub use sliver_varied_extent_list::RenderSliverVariedExtentList;
 pub use viewport::*;

@@ -9,6 +9,8 @@
   eviction a pin exempts a child from), [ADR-0026](ADR-0026-focus-traversal-seam.md) (the
   traversal entry a focusable list registers), [ADR-0054](ADR-0054-the-viewport-commits-one-result.md)
   (the one result a viewport commits, which a pinned child adds nothing to)
+- **Revised:** 2026-12-08: `RenderTreeSliver` joins the lazy slivers that lay a pinned child out
+  outside the band; the context, §2 and the confirmation name it.
 
 ## Context and problem statement
 
@@ -18,8 +20,8 @@ paint, hit testing and semantics all skip it. That is right for a half-typed row
 away from, and wrong for the row that has keyboard focus: a screen reader loses the focused node,
 focus geometry reads a rect from a pass that no longer holds, and the next arrow key has nothing to
 move from. The lazy multi-box slivers are `RenderSliverList`, `RenderSliverVariedExtentList`,
-`RenderSliverFixedExtentList`, `RenderSliverGrid` and `RenderSliverCarousel`, driven by
-`SliverAdaptorManager` in `flui-view`.
+`RenderSliverFixedExtentList`, `RenderSliverGrid`, `RenderSliverCarousel` and `RenderTreeSliver`,
+driven by `SliverAdaptorManager` in `flui-view`.
 How does a lazy child stay measurable and announced outside the band without changing what the
 sliver paints, hits or reports as its extent?
 
@@ -74,10 +76,12 @@ band's child constraints, at the place the band would give it: the virtualizer's
 index in `RenderSliverList` and `RenderSliverVariedExtentList` (the varied-extent list lays it out
 at its answer: the index's, or one asked once for a row the index holds none for and kept beside
 the index, since a pin moves no offset), `index × item_extent` in `RenderSliverFixedExtentList`,
-the tile layout's cell in `RenderSliverGrid`, and in `RenderSliverCarousel` the place where it
-rests on the large keyline (the keylines at the current offset park every item outside them at an
-edge, which is no place to reveal it from). The child gets a fresh placed-generation stamp, so
-semantics and focus see it at a current rect.
+the tile layout's cell in `RenderSliverGrid`, in `RenderSliverCarousel` the place where it rests
+on the large keyline (the keylines at the current offset park every item outside them at an edge,
+which is no place to reveal it from), and in `RenderTreeSliver` its row's place as the reveals lay
+it out, set in by its depth, at its answer as the varied-extent list takes it (the same
+`PinnedAnswers`). The child gets a fresh placed-generation stamp, so semantics and focus see it at
+a current rect.
 
 Its extent goes into none of `scroll_extent`, `paint_extent`, `cache_extent`, the anchor
 correction or `Virtualizer::set_measured`. The sliver announces its slot on the record of what
@@ -123,7 +127,7 @@ The focus state lives in the row markers and a controller the list provides; it 
 ### Confirmation
 
 - `harness_lazy_slivers_keep_a_pinned_child_out_of_band` (`crates/flui-objects/tests/render_object_harness.rs`):
-  on all five slivers, under `Clip::HardEdge` and `Clip::None`, the pinned row is laid out at its
+  on all six slivers, under `Clip::HardEdge` and `Clip::None`, the pinned row is laid out at its
   place, announced, not painted, adds nothing to the sliver geometry, and leaves the tree when
   unpinned; it fails with the pinned slots shown instead of announced, or the pinned layout
   removed.
@@ -133,6 +137,9 @@ The focus state lives in the row markers and a controller the list provides; it 
   at its stored extent, exactly as in the band, after offsets that do not subtract back to it,
   and a varied-extent list above its eager limit lays it out at its answer after an invalidation
   forgets every answer the index held.
+- `harness_tree_sliver_lays_a_pinned_row_out_at_its_own_extent`
+  (`crates/flui-objects/tests/harness/tree_sliver.rs`): a pinned row of `RenderTreeSliver` above
+  its eager limit, outside the band, is laid out at its answer, asked once, not at the estimate.
 - `a_pinned_row_stays_announced_until_its_pin_is_released` (`crates/flui-widgets/tests/lazy_list.rs`):
   a pinned `ListView` row keeps its state and its node while scrolled away, and is evicted on the
   frame after the pin drops, with no scroll; it fails without the watcher notification or without

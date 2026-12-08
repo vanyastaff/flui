@@ -306,11 +306,14 @@ impl GpuReplay {
                 let scratch =
                     PreparedCoverage::prepare(device, resources, target, crop.region, encoder)?;
                 let bytes = bytemuck::bytes_of(instance);
-                resources.reserve_prepared(crate::device::domain::PreparedCost {
+                if let Err(err) = resources.reserve_prepared(crate::device::domain::PreparedCost {
                     gpu_bytes: bytes.len(),
                     cpu_bytes: bytes.len(),
                     objects: 2,
-                })?;
+                }) {
+                    scratch.release(resources.layer_texture_pool_mut());
+                    return Err(err);
+                }
                 let buffer = resources
                     .buffer_pool_mut()
                     .acquire_vertex_buffer_with_belt(
@@ -334,11 +337,18 @@ impl GpuReplay {
                         },
                     ],
                 });
-                let filter_binding = filter
+                let filter_binding = match filter
                     .map(|filter| {
                         filter.prepare_bind_group(device, &pipelines.image_filter_layout, resources)
                     })
-                    .transpose()?;
+                    .transpose()
+                {
+                    Ok(binding) => binding,
+                    Err(err) => {
+                        scratch.release(resources.layer_texture_pool_mut());
+                        return Err(err);
+                    }
+                };
                 let (mapping_layout, pipeline) =
                     pipelines.image_isolation(device, filter_binding.is_some());
                 let mapping = image_isolation_binding(

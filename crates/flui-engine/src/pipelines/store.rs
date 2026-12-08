@@ -323,7 +323,7 @@ fn empty(storage: &dyn Storage) {
 )]
 fn create_cache(device: &wgpu::Device, data: Option<&[u8]>) -> (wgpu::PipelineCache, bool) {
     // SAFETY: `create_pipeline_cache` requires `data` to be bytes that
-    // `PipelineVariants::get_data` returned on an adapter with the same
+    // `wgpu::PipelineCache::get_data` returned on an adapter with the same
     // `pipeline_cache_key`. `data` is `None`, or the payload `decode`
     // returned: `save` wrapped exactly what `get_data` returned with the key
     // of the device's adapter, and `decode` returns it only when the stored
