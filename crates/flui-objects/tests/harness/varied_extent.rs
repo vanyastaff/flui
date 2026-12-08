@@ -1643,13 +1643,6 @@ pub(super) fn harness_varied_extent_list_keeps_the_point_it_shows_across_an_inte
         );
         (run, refusing)
     };
-    let row_offset = |run: &FrameRun, index: usize| {
-        run.owner()
-            .render_object::<RenderSliverVariedExtentList>(run.id("list"))
-            .expect("the list is a varied-extent list")
-            .item_offset(index)
-            .expect("the index is in the list")
-    };
 
     let (mut run, refusing) = failed_walk();
     refusing.set(false);
@@ -1661,7 +1654,7 @@ pub(super) fn harness_varied_extent_list_keeps_the_point_it_shows_across_an_inte
         "a failed walk at the same offset: precondition, laid out"
     );
     assert_eq!(
-        row_offset(&run, 6_000),
+        item_offset(&run, 6_000),
         list_scroll_offset(&run),
         "a failed walk at the same offset: row 6,000 stays on top"
     );
@@ -1670,7 +1663,7 @@ pub(super) fn harness_varied_extent_list_keeps_the_point_it_shows_across_an_inte
     refusing.set(false);
     scroll_to(&mut run, 300_020.0);
     assert_eq!(
-        list_scroll_offset(&run) - row_offset(&run, 6_000),
+        list_scroll_offset(&run) - item_offset(&run, 6_000),
         20.0,
         "a failed walk, then an offset inside the row: 20 px into row 6,000"
     );
@@ -1722,82 +1715,30 @@ pub(super) fn harness_varied_extent_list_keeps_the_point_it_shows_across_an_inte
         "a failure after the walk: precondition, laid out"
     );
     assert_eq!(
-        row_offset(&run, 12_000),
+        item_offset(&run, 12_000),
         list_scroll_offset(&run),
         "a failure after the walk: row 12,000 stays on top"
     );
 
     // The same correction returned by a walk that succeeded, in a pass the viewport lays out
-    // over a failed sliver above the list: the jump walks rows 5,995 to 5,999 at 100 and rows
-    // 6,001 to 6,010 at 25, which moves row 6,000, and the viewport applies the correction in that
-    // pass and keeps it, though it publishes no dimensions. Row 6,000 is on top, and the next
-    // frame finds it there.
-    let failure = Rc::new(Cell::new(Failure::None));
-    let mut run = frame(
-        box_node(RenderViewport::with_offset(
-            AxisDirection::TopToBottom,
-            AxisDirection::LeftToRight,
-            ScrollPosition::fixed(0.0),
-        ))
-        .label("viewport")
-        .child(
-            sliver_node(RenderSliverToBoxAdapter::new()).child(
-                box_node(FailingBox {
-                    size: Size::new(300.0, 50.0),
-                    failure: Rc::clone(&failure),
-                })
-                .label("failing"),
-            ),
-        )
-        .child(list(
-            Extents::by(|index, _| match index {
-                5_995..=5_999 => 100.0,
-                6_001..=6_010 => 25.0,
-                _ => 50.0,
-            }),
-            20_000,
-            &[],
-        )),
-    );
-    failure.set(Failure::Unrecoverable);
-    let failing = run.id("failing");
-    run.update::<FailingBox>(failing, |_| {});
-    run.pump();
-    scroll_to(&mut run, 300_050.0);
-    let list_id = run.id("list");
-    assert!(
-        run.owner().is_layout_poisoned(failing),
-        "a pass over a failed sliver: precondition, the sliver above the list fails"
-    );
-    assert_ne!(
-        row_offset(&run, 6_000),
-        300_000.0,
-        "a pass over a failed sliver: precondition, the walk's answers moved row 6,000"
-    );
-    for when in ["the pass that returned it", "the next frame"] {
-        assert_eq!(
-            list_scroll_offset(&run),
-            row_offset(&run, 6_000),
-            "a pass over a failed sliver, {when}: row 6,000 is on top"
-        );
-        assert_eq!(
-            run.sliver_geometry(list_id).scroll_offset_correction,
-            None,
-            "a pass over a failed sliver, {when}: the correction is returned once"
-        );
-        let snapshot = flui_rendering::testing::inspect::render_snapshot(run.owner());
-        let reported = snapshot
-            .find_by_kind("RenderSliverVariedExtentList")
-            .unique()
-            .expect("one varied-extent list")
-            .fact_as::<f64>("pending_correction")
-            .expect("the list reports the correction it owes");
-        assert_eq!(
-            reported, 0.0,
-            "a pass over a failed sliver, {when}: nothing is owed"
-        );
-        run.update::<RenderSliverVariedExtentList>(list_id, |_| {});
-        run.pump();
+    // over a failed sliver above the list: the viewport applies the correction in that pass and
+    // keeps it, though it publishes no dimensions. Row 6,000 is on top, and the next frame
+    // finds it there. The jump walks rows 5,995 to 5,999 at 100 and rows 6,001 to 6,010 at 25,
+    // which moves row 6,000 and leaves the estimate at 50; or every row from 5,995 on at 100,
+    // which moves the estimate, and with it every row above the band.
+    let around_the_top = |index: usize, _: &ItemExtentDimensions| match index {
+        5_995..=5_999 => 100.0,
+        6_001..=6_010 => 25.0,
+        _ => 50.0,
+    };
+    let from_the_band_on =
+        |index: usize, _: &ItemExtentDimensions| if index >= 5_995 { 100.0 } else { 50.0 };
+    let rules: [(&str, fn(usize, &ItemExtentDimensions) -> f64); 2] = [
+        ("the estimate stays", around_the_top),
+        ("the estimate moves", from_the_band_on),
+    ];
+    for (rule, extents) in rules {
+        stopped_pass_keeps_the_row_a_jump_showed(rule, Extents::by(extents));
     }
 
     // A change that fails reports what its answers moved so far: 100 rows of 40 px under a
@@ -1983,4 +1924,76 @@ pub(super) fn harness_varied_extent_list_keeps_the_point_it_shows_across_an_inte
     panics.set(false);
     relay_out(&mut run);
     assert_eq!(list_scroll_offset(&run), 2_500.0, "mounted at 2,500");
+}
+
+/// A list of 20,000 rows answering `extents`, under a sliver whose box has failed, jumps to
+/// row 6,000 by the estimate: the pass the viewport lays out over the failed sliver applies the
+/// correction the walk's answers ask for and keeps it, so row 6,000 is on top in that pass and
+/// in the next frame, and the list owes nothing after either.
+fn stopped_pass_keeps_the_row_a_jump_showed(rule: &str, extents: Extents) {
+    let failure = Rc::new(Cell::new(Failure::None));
+    let mut run = frame(
+        box_node(RenderViewport::with_offset(
+            AxisDirection::TopToBottom,
+            AxisDirection::LeftToRight,
+            ScrollPosition::fixed(0.0),
+        ))
+        .label("viewport")
+        .child(
+            sliver_node(RenderSliverToBoxAdapter::new()).child(
+                box_node(FailingBox {
+                    size: Size::new(300.0, 50.0),
+                    failure: Rc::clone(&failure),
+                })
+                .label("failing"),
+            ),
+        )
+        .child(list(extents, 20_000, &[])),
+    );
+    failure.set(Failure::Unrecoverable);
+    let failing = run.id("failing");
+    run.update::<FailingBox>(failing, |_| {});
+    run.pump();
+    scroll_to(&mut run, 300_050.0);
+    let list_id = run.id("list");
+    assert!(
+        run.owner().is_layout_poisoned(failing),
+        "{rule}: precondition, the sliver above the list fails"
+    );
+    assert_ne!(
+        item_offset(&run, 6_000),
+        300_000.0,
+        "{rule}: precondition, the walk's answers moved row 6,000"
+    );
+    for when in ["the pass that returned it", "the next frame"] {
+        let apart = (list_scroll_offset(&run) - item_offset(&run, 6_000)).abs();
+        assert!(
+            apart < 1e-6,
+            "{rule}, {when}: row 6,000 is on top, and it is {apart} px away"
+        );
+        assert_eq!(
+            run.sliver_geometry(list_id).scroll_offset_correction,
+            None,
+            "{rule}, {when}: the correction is returned once"
+        );
+        let snapshot = flui_rendering::testing::inspect::render_snapshot(run.owner());
+        let reported = snapshot
+            .find_by_kind("RenderSliverVariedExtentList")
+            .unique()
+            .expect("one varied-extent list")
+            .fact_as::<f64>("pending_correction")
+            .expect("the list reports the correction it owes");
+        assert_eq!(reported, 0.0, "{rule}, {when}: nothing is owed");
+        run.update::<RenderSliverVariedExtentList>(list_id, |_| {});
+        run.pump();
+    }
+}
+
+/// Where item `index` of the list labelled `list` starts.
+fn item_offset(run: &FrameRun, index: usize) -> f64 {
+    run.owner()
+        .render_object::<RenderSliverVariedExtentList>(run.id("list"))
+        .expect("the list is a varied-extent list")
+        .item_offset(index)
+        .expect("the index is in the list")
 }

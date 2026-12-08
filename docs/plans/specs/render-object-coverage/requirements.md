@@ -436,18 +436,29 @@ Flutter's record:
 - A toggle with no duration changes the rows at once. A second toggle of a node while its first
   runs turns the block back from where it is.
 - Offsets cost what R5 costs. A toggle at row `i` is an edit in the middle of the offset
-  index: it costs O(log n), the delegate is asked only for the rows it added, and every other
-  row keeps its extent and its state. Several toggles in one build apply in the order they
-  were made, and the row at the top of the viewport stays where it is when rows are added or
-  removed above it: the sliver reports how far the edit moved that row on the rows as laid
-  out (ADR-0417).
+  index, which costs O(log n) there: the delegate is asked only for the rows it added, and
+  every other row keeps its extent and its state. The widget's roster holds the visible
+  nodes whole, so its side of a toggle is O(n) in the visible rows: it finds the node's row,
+  moves the rows after the edit, and, when the rows an expansion adds hold an expanded node,
+  reads the expanded rows once to show each node's children once. Several toggles in one
+  build apply in the order they were made.
+- The row at the top of the viewport stays where it is when rows above it are added, removed,
+  revealed or hidden, also in a frame that scrolls: the sliver reports how far the change
+  moved the row its scroll offset names, measured on the rows as laid out (ADR-0417). A
+  correction it returns is applied and kept by the viewport whatever becomes of the pass, and
+  a layout that fails keeps its row for the next one whose offset still names it.
 - A layout asks one revision of the rows, the one whose edits the offset index has applied.
   An edit made after that revision was handed over is not seen until the next one is. A
-  replaced tree, controller or extent rule is a new roster: the index is reset, and the old
-  roster's revision numbers mean nothing to the new one.
+  replaced tree, controller or extent rule is a new roster: the index is reset, the old
+  roster's revision numbers mean nothing to the new one, and the row at the top of the
+  viewport stays there when the new roster holds its node. A roster edited more often
+  between two builds than its log keeps is reset in the same way.
 - The row count has one source, that revision. Nothing else lengthens or shortens the index:
   not the element's item count, and not a row that failed to build.
 - A row publishes its level, its position in its sibling set and its expanded state.
+- A controller drives one tree at a time, and a tree that replaces another in one build
+  takes the controller over. A row of a block that is revealing or hiding takes no focus.
+  Under reduced motion a toggle changes the rows at once.
 - All four axis directions work, and a right-to-left context indents from the right.
 
 Acceptance: `harness_tree_sliver_indents_a_row_by_its_depth` (layout offset, hit area and the
@@ -463,7 +474,16 @@ at row 10 of 10,000),
 `harness_tree_sliver_two_toggles_in_one_update_apply_in_order`,
 `harness_tree_sliver_an_outrun_edit_log_resets_the_index`,
 `harness_tree_sliver_a_toggle_above_the_viewport_keeps_the_top_row_in_place` (every visible
-row already asked, so only the splice can correct),
+row already asked, so the correction is the measured move of the top row),
+`harness_tree_sliver_a_change_in_a_frame_that_moves_the_offset_keeps_the_top_row`,
+`harness_tree_sliver_keeps_the_top_row_in_place_when_rows_above_are_first_asked`,
+`harness_tree_sliver_a_correction_outlives_the_pass_that_asked_for_it`,
+`harness_tree_sliver_a_walk_that_fails_owes_what_its_answers_moved`,
+`harness_tree_sliver_a_failed_layout_keeps_its_row_while_the_offset_names_it`,
+`harness_tree_sliver_a_replaced_roster_keeps_the_top_row_it_still_holds`,
+`harness_tree_sliver_a_replaced_roster_owes_nothing_of_the_rows_it_replaced`,
+`harness_tree_sliver_a_removal_of_the_tail_with_the_top_row_lands_on_the_new_end`,
+`harness_tree_sliver_forgets_a_pinned_rows_answer_with_the_rows_or_dimensions_it_was_for`,
 `harness_tree_sliver_the_revision_and_reveals_it_holds_are_no_change`,
 `harness_tree_sliver_a_replaced_roster_with_the_same_edit_number_resets_the_index`,
 `harness_tree_sliver_ignores_an_item_count_that_differs_from_its_revision`; in
@@ -482,7 +502,12 @@ widget tests `a_row_keeps_its_state_when_rows_are_inserted_above_it`,
 `a_toggle_without_a_duration_changes_rows_at_once`,
 `a_multilevel_collapse_slides_by_its_whole_descendant_extent`,
 `collapsing_the_last_parent_at_the_end_of_the_scroll_keeps_rows_on_screen`,
-`a_tree_asks_for_a_nodes_children_only_when_it_expands`.
+`a_tree_asks_for_a_nodes_children_only_when_it_expands`,
+`a_toggle_above_the_viewport_keeps_the_top_row_at_the_top_through_its_animation`,
+`a_new_roster_keeps_the_row_at_the_top_by_its_node`,
+`a_tree_that_replaces_another_in_one_build_takes_its_controller_over`,
+`a_source_that_lists_a_node_again_shows_its_children_once`,
+`a_row_of_a_block_that_is_revealing_takes_no_focus`, `reduced_motion_changes_rows_at_once`.
 
 Flutter's record (`rendering/sliver_tree.dart` supports only `AxisDirection.down` and lays a row
 out at the full cross-axis extent, shifted by its indent):

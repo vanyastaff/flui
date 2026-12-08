@@ -498,15 +498,17 @@ The cheapest tasks are RC2, RC6, RC7 and RC33, then RC4 and RC34; RC5 and RC37 a
   `did_update_view` when the extent rule, the source or the controller changes, rows keyed by
   node id. "Mapping decisions" records the departures from Flutter. Its first step settles
   whether the lazy element re-slots a keyed row whose index moved
-  ([design.md](design.md), "Unverified"). The pending splice correction, returned before the
-  walk queries (design-parity.md, W9, writer 1), is the first consumer of `splice`; it returns
-  the move of the shown row measured on the rows as laid out, not the sum of the splices'
-  corrections, the rule of [ADR-0417](../../../adr/ADR-0417-a-structural-edit-is-corrected-by-the-measured-move-of-the-shown-row.md),
+  ([design.md](design.md), "Unverified"). The tree is the first caller of `splice` and reads
+  no correction from it: it shares the varied-extent list's `AnswerSettlement`, which returns
+  the move of the row the layout's scroll offset names, measured on the rows as laid out, the
+  rule of [ADR-0417](../../../adr/ADR-0417-a-structural-edit-is-corrected-by-the-measured-move-of-the-shown-row.md),
   which supersedes ADR-0051 decision 1: its structural-edit clause, and its accumulator for a
-  sliver whose rows its offset index does not place; the decision's bullet in
-  `docs/gaps.md` becomes ADR-0417's, the two `flui-rendering` records it leaves stale.
-- **Owns:** `crates/flui-objects/src/sliver/sliver_tree/` (new), that bullet of `docs/gaps.md`,
-  ADR-0417 and the `Superseded-by:` line of ADR-0051,
+  sliver whose rows its offset index does not place. The viewports keep a pass's corrections
+  on every exit, which ADR-0054 decision 2 states. `docs/gaps.md` holds the five records of
+  `flui-rendering` the supersession leaves stale.
+- **Owns:** `crates/flui-objects/src/sliver/sliver_tree/` (new), `answer_settlement.rs` and
+  `viewport/` beside it for the correction, those entries of `docs/gaps.md`,
+  ADR-0417, the `Superseded-by:` line of ADR-0051 and decision 2 of ADR-0054,
   `crates/flui-objects/tests/harness/tree_sliver.rs` (new),
   `crates/flui-view/src/element/sliver_tree.rs` (new),
   `crates/flui-widgets/src/scroll/tree_sliver/` (new) and its test module; what the walk needs
@@ -1573,8 +1575,8 @@ documentation's list does), ADR-0051 (its summary and decision 1), the ADR-0051 
 Neither new `pub` method has a production caller yet; the follow-ups are named. `extent_of`'s is
 RC8: `AuthoredExtents` lays a child out at the extent it stored, read back with `extent_of`
 (design-parity.md, W8, "Offsets and layout"). `splice`'s is RC9, which depends on RC8: the tree
-sliver's `update` applies each roster edit as a `splice`, passes each the anchor the one before
-returned, and its next layout returns the summed corrections before its walk queries
+sliver's layout applies each roster edit as a `splice` with a placeholder anchor and reads no
+correction from it, its settlement measuring the move of the shown row instead, as ADR-0417 decides
 (design-parity.md, W9, "Every writer of the index"). Typos and lychee were not run.
 
 ### RC7
@@ -2881,14 +2883,15 @@ pinned children announced and `set_placement`, and marks its answers stale when 
 another type, or one whose `should_relayout` answers true, replaces its delegate, or when the
 dimensions change while the delegate reads them; `set_delegate` returns at once for the delegate
 it holds. One `AnswerSettlement` (`answer_settlement.rs`) owns what a change of answers leaves
-between layouts: the stale mark, whether a layout has shown the list, the point the viewport
-showed when a change began (the first visible item's leading edge, the list's end past it,
-nothing at the start), and a correction returned and not yet seen applied. The next layout
-forgets stale answers at its own scroll offset, asks every item not yet answered within the eager
-limit, and returns how far that moved the recorded point, alone, as the correction of a pass that
-does nothing else; a layout at the same offset returns it again on its walked geometry until the
-viewport moves, and a change a refusal, a panic or a stopped viewport pass interrupts keeps its
-point for the next layout at that offset. Before a layout has shown the list nothing is owed, so
+between layouts: the stale mark, whether a layout has shown the list, and the point a layout
+took and did not return from. A layout takes the point its own scroll offset names on the rows
+as last laid out (the first visible item's leading edge, the list's end past it, nothing at the
+start), forgets stale answers, asks every item not yet answered within the eager limit, and
+returns how far that moved the point, alone, as the correction of a pass that does nothing
+else, or on its walked geometry for what the walk's own answers moved; either is returned once,
+and the viewport keeps it whatever becomes of its pass. A layout a refusal or a panic stops
+keeps its point for the next layout whose offset names the same row (RC9 gave the settlement
+this shape, ADR-0417). Before a layout has shown the list nothing is owed, so
 a list mounted at an offset lands there after a failed first layout too. A pinned row outside
 the band whose answer the index does not hold is asked once and its answer kept by the
 settlement beside the index; a band that reaches it stores that answer. `item_offset` gives a
@@ -2939,8 +2942,8 @@ flag, an anchor chosen from the count of answers and a correction returned once,
 disagreed for a refusal, a panic, a first failed layout, an offset past the list's end and a
 stopped viewport pass; every answer the walk asks is charged to the item visible at the asking
 layout's scroll offset and the eager pass to no anchor, so the index's stored anchor is whatever
-the last asking `set_measured` passed, and RC9's splice takes its anchor from the layout (design.md,
-"The anchor a splice uses comes from the layout, not the index"); a pinned row outside the band
+the last asking `set_measured` passed, and RC9's splice passes a placeholder anchor (design.md,
+"The row a sliver keeps in place comes from the layout, not the index"); a pinned row outside the band
 is asked once and laid out at its answer, kept beside the index since a pin moves no offset; an
 authored pass re-hints only when it asked, so a list scrolled back to rows it asked keeps its
 scroll extent, and a pass that leaves every item answered sets the mean of every answer as the
@@ -3056,17 +3059,13 @@ case of `…_places_items_at_the_sum_of_their_extents` pins a documented fact an
 Mutated by hand and caught on the fixed code: `viewport_main_axis_extent` read from the cross
 axis; the pinned closure of either list taking the difference of two offsets; the resident laid
 out at a vertical-only tight size; the `Rc::ptr_eq` short-circuit dropped; a replaced delegate or
-new dimensions not marking the answers stale; `item_offset` halved; in `AnswerSettlement`, an
-owed correction not offered again at its offset, a change begun while one is owed measured at
-the viewport's offset, the list's end not recorded past it, a count that shrank below the
-recorded item read as no move, a change at another offset charged, a list not yet shown charged,
-the shown mark never set, the held pinned answers not forgotten with the index's or asked again
-for a row the index holds, and the owed correction not added to a walked geometry; in the walk, a
+new dimensions not marking the answers stale; `item_offset` halved; the held pinned answers not
+forgotten with the index's or asked again for a row the index holds (the mutations of
+`AnswerSettlement`'s point are RC9's, which reshaped it); in the walk, a
 zero row counted as taking room, built, or its resident skipped, the band's asks unbounded, the
 band's mean not checked for a finite value, the cut counted from the cache's first item, and the
 mean of every answer set while items are unanswered. Survivors, each shown to change nothing a
-test can see: `moves` without its rounding check (a correction smaller than half an ulp of the
-offset, which no layout at test-scale offsets produces); the held pinned answers kept for rows no
+test can see: the held pinned answers kept for rows no
 longer pinned (they bound the cache; each held answer is the current delegate's, so the walk
 stores the same value it would ask); the jumps over a run of answered zero extents in
 `next_taking_room` and `previous_taking_room` replaced by steps of one (the same items, at a cost
@@ -3085,24 +3084,15 @@ bless command's features at `opt-level` 0). The baseline is not raised.
 The CodeRabbit round at 9380f172 had six findings, each fixed in 2d20fa37. An authored band's
 cut that starts above the range it covered no longer ranges over the inverted span (the 0.1 px
 rows mounted at 5,000 in `…_of_zero_extents_builds_a_bounded_window`). The correction a walk's
-own answers make is owed by `AnswerSettlement` at that walk's offset, whether the walk returned
-it, failed part-way or was followed by a failure, and the list keeps no copy between layouts
-(the failed walk, the pinned row refusing after the walk, the stopped pass after a walk, the
-failed change while owing and the correction lost to rounding at 1e16, in
-`…_keeps_the_point_it_shows_across_an_interrupted_change`). The four test findings: the eager
+own answers make went to `AnswerSettlement`, whether the walk returned it, failed part-way or
+was followed by a failure, and the list keeps no copy between layouts (the failed walk, the
+pinned row refusing after the walk, the stopped pass after a walk and the correction lost to
+rounding at 1e16, in `…_keeps_the_point_it_shows_across_an_interrupted_change`); RC9 reshaped
+that owner, and its evidence below holds the mutations of the settlement as it stands. The
+four test findings: the eager
 pass's index trace is compared sorted with its repeats, the request log is drained once, the
 tiny rows at 300 hold `BOUND`, and the deep jump of the endless source must ask rows. Mutated by
-hand and caught: the inverted-span skip, the failed walk's `moved` and the returned walk's
-correction both dropped, the `owe_walk` call, the sum with what is owed at the same offset, the
-settled arm, `moves` in `owe_walk` (caught by the 1e16 case), `owed` for an owed and for a
-carried correction, and `walked` never marking the list shown. Survivor: the `Unshown` arm of
-`owe_walk` made to owe. A first walk has no resident row to measure against, so its correction
-is zero; with a zero correction the mutant marks the list shown, and the one probe of a change
-after a failed first layout landed at the same offset with the arm and without it. Three tests
-written for a non-zero correction on an unshown list landed where the estimate's mean moved
-them, so none gives an expected value; the arm stays, with its comment, untested. The
-`Changing` half of the arm is not reachable: a walk runs only once its layout settled any
-change.
+hand and caught: the inverted-span skip.
 
 ### RC9
 
@@ -3110,16 +3100,19 @@ Built: `crates/flui-objects/src/sliver/sliver_tree/` holds `RenderTreeSliver` (`
 roster's types (`roster.rs`: `TreeRowDelegate`, `RosterRevision` of a `RosterId` from a private
 `AtomicIdMint` and an edit number, `RosterEdit`), `TreeIndentation` (`indentation.rs`:
 `try_new`, `STANDARD`, `NONE`), `TreeReveal`, `MAX_TREE_REVEALS` and the private `RevealMap`
-(`reveal.rs`), and the private `TreeAnchor` (`anchor.rs`). The walk takes the rows' placement
+(`reveal.rs`), whose `RevealedRows` states the rows as the reveals place them to the
+`AnswerSettlement` the tree shares with the varied-extent list (`answer_settlement.rs`,
+`LaidRows`). The walk takes the rows' placement
 through `BandRows` (`virtualized_band.rs`: `window` maps the viewport's window through the reveal
 map, `inset` narrows each row's cross-axis extent), `AuthoredExtents::placed_by` and
 `band_geometry`; the tree's walk requests a row that has no child and never hears that it has
 none, so nothing truncates its count. `ExtentAnswers` with its `ItemAnswers` adapter
 (`item_extent.rs`) lets the varied-extent list and the tree share `AuthoredExtents`, and
-`PinnedAnswers` (`pinned.rs`) their answers for pinned rows outside the band. The tree splices
-each edit since the applied revision into its offset index (an edit naming more removed rows
-than run from its start removes all of them, in the index and the anchor alike), resets on
-another roster, an outrun log, an edit past the rows or edits that do not add up, asks in its
+`PinnedAnswers` (`pinned.rs`) their answers for pinned rows outside the band. A layout splices
+each edit since the applied revision into the offset index (an edit naming more removed rows
+than run from its start removes all of them, in the index and the settlement alike), resets on
+another roster, an outrun log, an edit past the rows or edits that do not add up, and then
+asks the revision where the row at the top went (`TreeRowDelegate::row_of`); it asks in its
 eager pass every row the index holds no answer for, ignores the element's item count, lays a
 pinned row outside the band out at its own answer, keeps one `AnimationSample` per reveal
 (reused by its animation's identity, marked for layout on a tick), drops a row the reveal clip
@@ -3133,10 +3126,11 @@ and `Busy`), `TreeSliverState` and `DEFAULT_TREE_TOGGLE_DURATION` (150 ms); the 
 (`roster.rs`) shares its rows copy on write with each revision, logs its latest 64 edits and
 hands the rows an edit removes back to the model. The model runs each command, build and
 lifecycle hook through `flui_foundation::panic::commit`, retiring every node, row, reveal and
-roster it lets go of and releasing them once the borrow ends; a controller drives the first
-live tree that holds it, and a second tree given it logs the refusal and uses a controller of
-its own; the walk of the source expands each node once and stops at 2^20 rows, logging both
-refusals. Each
+roster it lets go of and releasing them once the borrow ends; a controller drives one tree at
+a time, and a second tree given it waits and takes it over when the first lets go; the walk
+of the source shows each node's children once, on a mount and on a toggle, and stops at 2^20
+rows, logging both refusals; a block's animation stays until its rows are gone; a row of an
+animating block is wrapped in an excluding `ExcludeFocus`. Each
 row is keyed by its node and wrapped in a tree item's `Semantics`. The gallery page `tree-sliver`
 (`examples/gallery/src/pages/widgets/scroll/tree_sliver.rs`) shows `TreeSliver`, and the other
 new names are under `[widgets] support` in `examples/gallery/coverage.toml`. "Mapping decisions"
@@ -3145,12 +3139,14 @@ the shown row in place" and the pinned-children decision names the six slivers;
 `crates/flui-widgets/ARCHITECTURE.md` gains "A tree sliver owns its expansion, its rows and its
 reveals in one model".
 
-No frozen crate changed. Recorded in `docs/gaps.md`: ADR-0051 decision 1's bullet becomes
-ADR-0417's, since the tree returns the correction measured on the rows as laid out, the rule
-[ADR-0417](../../../adr/ADR-0417-a-structural-edit-is-corrected-by-the-measured-move-of-the-shown-row.md)
-states in place of the decision's structural-edit clause and, for a sliver whose rows its
-offset index does not place, its accumulator, and `crates/flui-rendering/ARCHITECTURE.md`
-and the `Virtualizer::splice` doc still teach the superseded clause; the refusal of an authored extent names no index in its error, for
+No frozen crate changed. The viewports of `flui-objects` apply a correction in a degraded pass
+and keep a pass's corrections on every exit (`ViewportCore::keep_corrections`), which ADR-0054
+decision 2 now states. Recorded in `docs/gaps.md`: the five records of `flui-rendering` that
+still teach the splice sum ADR-0417 superseded
+([gaps](../../../gaps.md#flui-rendering-documents-a-splices-correction-as-the-scroll-correction-of-an-edit));
+the entries on a lazy sliver's corrections restated for the settlement's rule, and the one
+about a correction carried over a stopped pass removed, since the viewport applies it in that
+pass; the refusal of an authored extent names no index in its error, for
 the tree as for the varied-extent list
 ([gaps](../../../gaps.md#a-lazy-slivers-refusal-of-an-authored-extent-does-not-name-the-index-in-its-error)); a tree sliver
 builds the rows a reveal hides, and a block of more than a thousand rows cuts the band while it
@@ -3161,12 +3157,13 @@ agent's outline carries a level only on a heading
 has no keyboard traversal ([gaps](../../../gaps.md#a-tree-sliver-has-no-keyboard-traversal)).
 
 Decisions the spec left open: the correction an edit, a reveal's progress or a walk's answers
-owe is one owner's, `TreeAnchor`, which records the first row whose visible part ends past the
-scroll offset after each walk, moves it with each edit (a removed row lands on the edit), and
-returns how far the rows as laid out moved it, alone, at the offset it recorded, owed until a
-layout at another offset; a correction still owed adds every move made since (an edit, a tick,
-the answers of a walk that failed part-way), and a walk that fails records what its answers
-moved before it returns the failure; the splice's own correction and the walk's index-space correction are
+owe is one owner's, the `AnswerSettlement` the list already had. A layout takes the row its own
+scroll offset names on the rows as last laid out, moves it with each edit (a removed row lands
+on the edit), and returns how far the rows as laid out now moved it, once: alone before the
+walk, or on the walk's geometry. The viewport keeps a correction whatever becomes of its pass,
+a layout that fails keeps its row for the next one whose offset names it, and a roster the
+index cannot be edited into says where the row went. The splice's own correction and the
+walk's index-space correction are
 discarded, since both are in the index's coordinates and wrong by what the blocks above hide
 while a reveal runs: ADR-0417 states the rule and supersedes ADR-0051 decision 1's
 structural-edit clause, and its accumulator for a sliver whose rows its offset index does not
@@ -3175,7 +3172,8 @@ index moved, so a row keeps its state when rows are inserted above it
 (`a_row_keeps_its_state_when_rows_are_inserted_above_it`). A reveal's tick marks layout only;
 `set_reveals` marks layout and semantics. Past `MAX_TREE_REVEALS` (32) the render object shows
 the extra blocks whole and the widget finishes its oldest reveal. A toggle changes the rows at
-once without a duration or without a `Vsync` above the tree. The roster's rows are copied once
+once without a duration or without a `Vsync` above the tree, and under reduced motion, where
+the motion clock settles the block's controller at its first sample. The roster's rows are copied once
 per batch of edits between two builds, `O(n)`, and the node index a revision uses to find a key
 is built on the first lookup; a node listed twice answers its first row and is logged. A
 roster that spends every edit number goes on under a new identity, which the render object
@@ -3197,11 +3195,10 @@ removed rows than remain, at two scroll offsets),
 `harness_tree_sliver_an_outrun_edit_log_resets_the_index` (and edits that do not add up),
 `harness_tree_sliver_a_toggle_above_the_viewport_keeps_the_top_row_in_place` (an unrevealed and
 a half-revealed block, a removal that takes the top row, a jump in the frame of an edit, an
-insert at the start, a pass the viewport stops over a failed sliver above the tree, an edit
-after such a pass, a viewport scrolled past the tree's end with a sliver after it),
+insert at the start, a pass the viewport lays out over a failed sliver, a viewport scrolled
+past the tree's end with a sliver after it),
 `harness_tree_sliver_the_revision_and_reveals_it_holds_are_no_change`,
-`harness_tree_sliver_a_replaced_roster_with_the_same_edit_number_resets_the_index` (and the
-point among the old rows forgotten),
+`harness_tree_sliver_a_replaced_roster_with_the_same_edit_number_resets_the_index`,
 `harness_tree_sliver_ignores_an_item_count_that_differs_from_its_revision` (a count above and
 below the rows, every row still built),
 `harness_tree_sliver_keeps_the_top_row_in_place_when_rows_above_are_first_asked` (with and
@@ -3209,7 +3206,15 @@ without a reveal above), `harness_tree_sliver_builds_the_rows_a_hidden_block_bri
 `harness_tree_sliver_asks_every_row_again_when_the_dimensions_its_rows_read_change` (and fixed
 extents asking nothing again), `harness_tree_sliver_refuses_a_non_finite_extent`,
 `harness_tree_sliver_lays_a_pinned_row_out_at_its_own_extent`,
-`harness_tree_sliver_a_walk_that_fails_owes_what_its_answers_moved`,
+`harness_tree_sliver_a_walk_that_fails_owes_what_its_answers_moved` (a refusal in the walk, a
+panic in the walk, a refusal after it),
+`harness_tree_sliver_a_correction_outlives_the_pass_that_asked_for_it`,
+`harness_tree_sliver_a_change_in_a_frame_that_moves_the_offset_keeps_the_top_row`,
+`harness_tree_sliver_a_replaced_roster_keeps_the_top_row_it_still_holds`,
+`harness_tree_sliver_a_replaced_roster_owes_nothing_of_the_rows_it_replaced`,
+`harness_tree_sliver_a_failed_layout_keeps_its_row_while_the_offset_names_it`,
+`harness_tree_sliver_a_removal_of_the_tail_with_the_top_row_lands_on_the_new_end`,
+`harness_tree_sliver_forgets_a_pinned_rows_answer_with_the_rows_or_dimensions_it_was_for`,
 `harness_tree_sliver_animates_at_most_its_limit_of_blocks`. In
 `shown.rs` the shared row `harness_tree_sliver_hits_and_publishes_a_child_only_where_it_paints`,
 `harness_tree_sliver_publishes_its_pinned_child_without_painting_it` and the tree sliver among
@@ -3232,8 +3237,17 @@ asking it only for the rows it adds, another function),
 `a_tree_row_publishes_its_level_and_expanded_state`,
 `collapses_that_settle_together_each_remove_their_rows`,
 `a_node_whose_drop_panics_in_a_collapse_leaves_rows_and_expansion_in_step` (the node's own Drop
-and a removed row's), `a_controller_drives_the_first_tree_that_holds_it`,
-`a_source_whose_children_loop_back_expands_each_node_once`,
+and a removed row's, and both),
+`a_node_whose_drop_panics_in_an_expansion_leaves_rows_and_expansion_in_step`,
+`a_node_whose_clone_panics_while_a_block_is_removed_leaves_the_block_to_the_next_build`,
+`a_controller_drives_the_first_tree_that_holds_it`,
+`a_tree_that_replaces_another_in_one_build_takes_its_controller_over`,
+`a_source_that_lists_a_node_again_shows_its_children_once`,
+`an_expansion_stops_at_the_limit_of_rows_and_drops_no_node_while_it_changes_its_rows`,
+`a_restart_and_a_dispose_drop_no_node_while_the_tree_changes_its_rows`,
+`reduced_motion_changes_rows_at_once`, `a_row_of_a_block_that_is_revealing_takes_no_focus`,
+`a_toggle_above_the_viewport_keeps_the_top_row_at_the_top_through_its_animation`,
+`a_new_roster_keeps_the_row_at_the_top_by_its_node`,
 `a_source_whose_children_never_end_shows_at_most_its_limit_of_rows`,
 `a_row_that_fails_to_build_keeps_the_rows_after_it`,
 `a_controller_answers_detached_and_busy`, `a_replaced_controller_or_source_starts_a_new_roster`,
@@ -3253,11 +3267,11 @@ Each changed line that carries behaviour was mutated by hand: 64 mutants in `flu
 `flui-view` (4) and `flui-widgets` (18), each behind a switch read from the environment in a
 scratch build of the head, run one at a time against the harness and the widget tests; the
 switches were then removed and the files restored from the commit. Caught on the first run
-(37): the anchor's edited row left unmoved and the correction never returned alone; the shift
+(37): the recorded row left unmoved by an edit and the correction never returned alone; the shift
 counting a block from the row after its start, a block hiding its shown fraction, nested blocks
 adding nothing to the enclosing one, the clip's start not moved by the blocks above, the clip
 replaced by the innermost block's, a hidden row taken as shown, a block's extent counting what
-its nested blocks hide, a block uncovering its whole extent; edits never spliced, the anchor not
+its nested blocks hide, a block uncovering its whole extent; edits never spliced, the recorded row not
 moved by an edit, the item count obeyed, the inset ignored when the cross axis runs backward, a
 hidden row shown, no clip on a shown row, the eager pass skipped or never run, the geometry at the
 index's total, the inset not clamped, the walk laying a row out at the full cross extent; the
@@ -3271,11 +3285,14 @@ row not landing on the edit; an owed correction not walked again at its offset; 
 moves dropped or taken in the index's coordinates; the point recorded at the sliver's start; a
 recorded point applied at another offset; the window not mapped through the reveal map, in the
 map and in the walk; a crossing reveal kept; a revision whose edits do not add up applied; new
-dimensions not marking the answers stale; the anchor not forgotten on a reset; the revision held
+dimensions not marking the answers stale; the tree's anchor not forgotten on a reset; the revision held
 and the reveals held taken as a change; a pinned row placed at the leading edge; a new
 indentation ignored; a refused indentation accepted; in the widget, the roster's edit log not
 kept or never reaching the applied revision, any two function rules taken as the same, every
-row at depth 0. Survivors of that round, each shown to change nothing a test can see: the eager
+row at depth 0. Three of these (an owed correction not walked again, a recorded point applied at
+another offset, the anchor not forgotten on a reset) mutated the tree's own anchor, which the
+shared settlement has replaced; the last paragraph of this section holds the settlement's.
+Survivors of that round, each shown to change nothing a test can see: the eager
 pass's inserted ranges and the walk's truncation at `ChildLayout::NoChild` for the tree, both
 since removed (the offset index is the one record of which rows are answered, and the tree's
 walk never hears `NoChild`); a row's `layout_offset` left at its index offset (no production
@@ -3286,12 +3303,9 @@ covered is shown meanwhile); `create` ignoring the configuration's reveals (`Tre
 build has none, and its sliver element is not created again while its reveals run; the next
 `update` hands them on).
 
-The fixes of the independent read were each taken out once in the working tree, and a test
-failed every time: the stale owed correction returned without the moves since
-(`harness_tree_sliver_a_toggle_above_the_viewport_keeps_the_top_row_in_place`); a pinned row laid
-out at the index's extent (`harness_tree_sliver_lays_a_pinned_row_out_at_its_own_extent`); the
-anchor told of a walk only when it returns
-(`harness_tree_sliver_a_walk_that_fails_owes_what_its_answers_moved`); the edit arithmetic
+The fixes of the first independent read were each taken out once in the working tree, and a test
+failed every time: a pinned row laid
+out at the index's extent (`harness_tree_sliver_lays_a_pinned_row_out_at_its_own_extent`); the edit arithmetic
 `row < at + removed` (an overflow in `harness_tree_sliver_two_toggles_in_one_update_apply_in_order`);
 new dimensions marking fixed answers stale
 (`harness_tree_sliver_asks_every_row_again_when_the_dimensions_its_rows_read_change`); the clip's
@@ -3305,8 +3319,32 @@ unmarking and dropping the node before it removes the rows, and the roster dropp
 rows before it mints the edit number
 (`a_node_whose_drop_panics_in_a_collapse_leaves_rows_and_expansion_in_step`), a second tree
 taking over a held controller (`a_controller_drives_the_first_tree_that_holds_it`), the walk
-expanding a node met again (`a_source_whose_children_loop_back_expands_each_node_once`), the row
+expanding a node met again (`a_source_that_lists_a_node_again_shows_its_children_once`), the row
 limit lifted (`a_source_whose_children_never_end_shows_at_most_its_limit_of_rows`), `Busy` and
 `Detached` swapped (`a_controller_answers_detached_and_busy`), a changed controller or source
 keeping the roster (`a_replaced_controller_or_source_starts_a_new_roster`) and one more reveal
 than the limit kept (`a_thirty_third_reveal_finishes_the_oldest`).
+
+The fixes of the second independent read, of the change and of ADR-0417, were checked in two
+ways. With the sources of `flui-objects` at the head that read saw and
+the harness of this one, six of the tree rows named above and the list's interrupted-change
+row fail. With the widget's sources at that head, eight of the widget tests added for it
+fail.
+Broken by hand on the fixed code and caught: a viewport that applies no correction in a
+degraded pass (both rules of the list's stopped-pass case, 250 px and 250,500 px away);
+`forget_pinned` dropped from `splice` and from `replace`, and the stale branch keeping the
+pinned answers (`harness_tree_sliver_forgets_a_pinned_rows_answer_with_the_rows_or_dimensions_it_was_for`);
+`follow(None)` keeping the point
+(`harness_tree_sliver_a_replaced_roster_owes_nothing_of_the_rows_it_replaced`); the tail arm of
+`Shown::shift` (`harness_tree_sliver_a_removal_of_the_tail_with_the_top_row_lands_on_the_new_end`);
+a failed layout's point kept at any offset, and a row that spans nothing
+(`harness_tree_sliver_a_failed_layout_keeps_its_row_while_the_offset_names_it` and the list's
+scrolled-to-another-row case); in the widget, the row limit of a toggle, the walk's record of
+the nodes it expanded and the hand-over of a controller. `reduced_motion_changes_rows_at_once`
+passes without any policy read in the widget, since the motion clock settles the block's
+controller; it fails when that controller is built with `AnimationBehavior::Preserve`. Not
+held by a test: the cost of the measurement (ADR-0417, "Confirmation"); and a node dropped
+inside the model's borrow while a tree is disposed, since a node's `Drop` in
+`a_restart_and_a_dispose_drop_no_node_while_the_tree_changes_its_rows` asks the controller,
+which a disposed tree has let go by then, so it answers `Detached` wherever the node is
+dropped.

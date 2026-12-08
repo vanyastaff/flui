@@ -2842,22 +2842,31 @@ expanded, the roster of visible rows and the animation of each block that is
 revealing or hiding in one `Model`, held by its state and reached by a
 `TreeSliverController` through a `Weak`. A command that finds the model gone is
 refused with `TreeCommandError::Detached`, and one that arrives from code the
-model runs while it holds itself (a `TreeNodeSource`, a node's `Drop`) with
+model runs while it holds itself (a `TreeNodeSource`, a node's `Eq`, `Hash` or `Clone`) with
 `Busy`.
 
-- **A controller drives one tree.** The first live tree given a controller
-  holds it; a second tree given the same one while the first lives logs the
-  refusal and builds its rows with a controller of its own, so the first tree's
-  rows and the application's commands keep reaching the first tree, and
-  disposing the second detaches nothing.
+- **A controller drives one tree at a time.** The first live tree given a
+  controller holds it (`Holding`). A second tree given the same one while the
+  first lives waits for it and builds its rows with a controller of its own;
+  when the first tree lets go (its element is disposed, or it is given another
+  controller) the oldest tree still waiting takes its place, and a tree that
+  lets go while it waits leaves the list. So a tree that replaces another in
+  one build takes the controller over, whichever of the two the framework
+  reaches first, and disposing a tree that only waited detaches nothing.
 - **The source is asked when a node expands.** A toggle asks the node's
   children before it changes any state, then edits the roster at once: an
   expansion inserts the node's visible descendants, a collapse keeps them until
   its block's animation settles. A second toggle while the block animates turns
   its clock back from where it is. Without a duration, or without a `Vsync`
-  above the tree, a toggle changes the rows at once. A walk of the source
-  expands each node once (a node met again below itself or twice is shown
-  without its children) and stops at 2^20 rows; both refusals are logged.
+  above the tree, a toggle changes the rows at once. Under the platform's
+  reduced-motion policy it does too: a block's clock is an
+  `AnimationController` of `AnimationBehavior::Normal`, which the motion clock
+  settles at its first sample (`flui-animation`, `controller/policy.rs`), the
+  seam the implicit animations go through, so the tree reads no policy of its
+  own. A walk of the source shows each node's children once: a node the walk
+  met already, the node being expanded and a node whose children the roster
+  already shows are shown without their children, on a mount and on a toggle
+  alike, and the walk stops at 2^20 rows; both refusals are logged.
 - **Rows shown mean the node is expanded.** An expansion marks the node before
   its rows arrive, and a collapse removes or hides the rows before it unmarks
   the node, so a panic between the two leaves an expanded node whose rows are
@@ -2872,21 +2881,31 @@ model runs while it holds itself (a `TreeNodeSource`, a node's `Drop`) with
 - **Settling happens in `build`.** A clock that settles schedules a rebuild,
   and `build` ends every settled block, looking again from the oldest after
   each, since ending one drops the animations of the blocks inside its rows: a
-  collapsed node's rows leave the roster with them. At most `MAX_TREE_REVEALS`
-  blocks animate; a toggle past that finishes the oldest.
+  collapsed node's rows leave the roster with them. A block's animation stays
+  in the model until its rows are gone: finding and removing them runs the
+  node's `Eq`, `Hash` and `Clone`, and a panic there leaves the block with the
+  animation that ends it, for the next build to end again. At most
+  `MAX_TREE_REVEALS` blocks animate; a toggle past that finishes the oldest.
 - **The roster is copy on write.** Each revision handed to `RenderTreeSliver`
   holds the rows as they were (`scroll/tree_sliver/roster.rs`); the next edit
   copies them once, `O(n)` per batch of edits between two builds, is numbered
   in a log of the latest 64, and hands the rows it removes back to the model to
   retire. A changed source, extent rule (`TreeRowExtent::same_as`) or controller
   starts a new roster, which the render object resets on, and drops every
-  running animation; the expansion is kept.
+  running animation; the expansion is kept. A revision tells the render object
+  where a row of an earlier one went by its node (`TreeRowDelegate::row_of`),
+  so the row at the top of the viewport stays there across a new roster and
+  across more edits than the log keeps (ADR-0417 §4).
 - **A row follows its node.** Each row is keyed by its node (`ValueKey`), and
   the sliver finds a key's row through the revision's node index, so a row's
   element and state move with it when rows are inserted or removed above it.
   A row is a tree item whose level is its depth plus one, whose position is its
   place among its siblings and which, with children, publishes whether it is
   expanded ([gaps](../../docs/gaps.md#a-tree-sliver-publishes-a-list-of-unknown-size-not-a-tree)).
+  A row of a block that is revealing or hiding is wrapped in an `ExcludeFocus`
+  that excludes until the block settles: the reveal may hide the row whole,
+  and its element is built all the same
+  ([gaps](../../docs/gaps.md#a-tree-sliver-builds-the-rows-a-reveal-hides)).
 
 The tests of `tests/tree_sliver.rs` pin these through mounted trees.
 

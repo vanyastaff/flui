@@ -43,11 +43,10 @@ Two more facts bound the answer. `RenderSliverVariedExtentList` already has an o
 same question asked of answers instead of edits: `AnswerSettlement`
 (`crates/flui-objects/src/sliver/answer_settlement.rs`) records the point the viewport showed
 when a change of answers began and returns how far the change moved it. And before this record
-a correction a
-sliver returned reached the scroll position only when the viewport's pass ended in an accepted
-proposal: a pass that read a stand-in, or one a later attempt failed, dropped it (the divergence
-ADR-0054 recorded), so a sliver that wanted its row kept had to
-guess whether its correction was taken.
+a correction a sliver returned reached the scroll position only when the viewport's pass ended
+in an accepted proposal: a pass that read a stand-in, or one a later attempt failed, dropped it
+(the divergence ADR-0054 recorded), so a sliver that wanted its row kept had to guess whether
+its correction was taken.
 
 The question: what correction does a lazy sliver return when its rows change, who owns the
 state that correction needs between layouts, and what becomes of a correction once returned?
@@ -254,8 +253,8 @@ either scroll direction (decision 2) and its oracle case stays replaced (decisio
   calls `splice`), the module documentation of `virtualization`, and the docs of
   `AnchorCorrection`, `SplicedAnchor` and `Virtualizer::splice`. Its test
   `a_splice_correction_is_applied_before_the_next_query` holds an order at the index that no
-  sliver follows. `docs/gaps.md` ("`flui-rendering` teaches a splice's correction as the scroll
-  correction of a structural edit") holds that debt until the next change to the crate.
+  sliver follows. `docs/gaps.md` ("flui-rendering documents a splice's correction as the scroll
+  correction of an edit") holds that debt until the next change to the crate.
 - Neutral, because the scroll protocol is unchanged: the viewport applies a correction and lays
   out again in the same pass, as ADR-0051 decided.
 

@@ -9,6 +9,8 @@
   eviction a pin exempts a child from), [ADR-0026](ADR-0026-focus-traversal-seam.md) (the
   traversal entry a focusable list registers), [ADR-0054](ADR-0054-the-viewport-commits-one-result.md)
   (the one result a viewport commits, which a pinned child adds nothing to)
+- **Revised:** 2026-12-08: `RenderTreeSliver` joins the lazy slivers that lay a pinned child out
+  outside the band; the context, §2 and the confirmation name it.
 
 ## Context and problem statement
 
