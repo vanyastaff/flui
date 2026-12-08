@@ -133,8 +133,14 @@ pub(crate) fn a_declined_close_is_reported_with_its_presentation_and_reason() {
         "the refusal names the presentation that declined"
     );
     assert!(settled.due.is_empty(), "a declined close is not due");
+    // A new request signals the guard again, so the next settle reaches the
+    // guard's own settle instead of returning on a settle nobody owes.
+    source.record(CloseReason::User);
+    assert!(ui_runtime.owes_close_settle(), "the new request signalled");
+    let settled = ui_runtime.settle_close_guards();
+    assert!(settled.declined.is_empty(), "a refusal is reported once");
     assert!(
-        ui_runtime.settle_close_guards().declined.is_empty(),
-        "a refusal is reported once"
+        settled.due.is_empty(),
+        "the decision hold keeps the new request"
     );
 }
