@@ -330,7 +330,7 @@ impl MacOSWindow {
         let fullscreen = self.read_flags().fullscreen;
         self.apply_level(fullscreen);
         self.publish_state();
-        let window = crate::owner::slot::OwnerWeak::new(self);
+        let window = super::MainWeakWindow::new(self, self.main);
         crate::owner::apple::macos::exec_async_on_owner(
             crate::owner::apple::macos::owner_queue(),
             move || {
@@ -467,7 +467,7 @@ impl MacOSWindow {
     /// handler method (a `performClose:` sent from inside `input`), the
     /// window is kept for now and closed later if the handler grants it.
     fn handle_close_request(self: &Rc<Self>) -> bool {
-        let window = crate::owner::slot::OwnerWeak::new(self);
+        let window = Rc::downgrade(self);
         let decision = self.delivery.dispatch_close_request(move || {
             if let Some(window) = window.upgrade() {
                 window.close_window();
@@ -514,7 +514,8 @@ impl MacOSWindow {
         // removal is observable only as the intended lifetime change. The
         // removed entry drops at the end of this statement's scope, and the
         // delegate holds the window meanwhile.
-        let _prev = self.windows_map.remove(&self.native_key());
+        let prev = self.windows_map.borrow_mut().remove(&self.native_key());
+        drop(prev);
 
         failure.contain(|| {
             self.delivery.dispatch_close();

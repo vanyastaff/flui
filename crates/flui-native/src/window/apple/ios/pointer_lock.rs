@@ -55,7 +55,7 @@ struct LockWindow {
     id: WindowId,
     view: objc2::rc::Weak<FluiView>,
     status_bar: std::sync::Weak<StatusBar>,
-    delivery: std::sync::Weak<WindowDelivery>,
+    delivery: Weak<WindowDelivery>,
 }
 
 /// A mouse, compared by identity.
@@ -127,7 +127,7 @@ impl PointerLocks {
         id: WindowId,
         view: objc2::rc::Weak<FluiView>,
         status_bar: std::sync::Weak<StatusBar>,
-        delivery: std::sync::Weak<WindowDelivery>,
+        delivery: Weak<WindowDelivery>,
     ) {
         self.windows.borrow_mut().push(LockWindow {
             id,

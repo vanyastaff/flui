@@ -227,19 +227,19 @@ impl PointerSequences {
         self.routes
             .borrow()
             .get(&pointer)
-            .map(|cached| cached.token)
+            .map(|cached| cached.token.clone())
     }
 
     /// The capture of the contact `token` was resolved for.
     pub(super) fn capture_for(
         &self,
         pointer: PointerId,
-        token: Option<ResolvedRouteToken>,
+        token: Option<&ResolvedRouteToken>,
     ) -> Option<Rc<ContactCapture>> {
         self.routes
             .borrow()
             .get(&pointer)
-            .filter(|cached| cached.token == token)
+            .filter(|cached| cached.token.as_ref() == token)
             .map(|cached| Rc::clone(&cached.capture))
     }
 
@@ -312,7 +312,7 @@ impl PointerSequences {
             .filter(|cached| cached.capture.owes_claim() && !retiring.contains(&cached.pointer.id))
             .map(|cached| ClaimDebt {
                 contact: Self::snapshot(cached),
-                token: cached.token,
+                token: cached.token.clone(),
                 capture: Rc::clone(&cached.capture),
             })
             .collect();
@@ -363,7 +363,7 @@ impl PointerSequences {
             .map(|(&pointer_id, cached)| ResamplerSnapshot {
                 pointer_id,
                 sequence: cached.sequence,
-                token: cached.token,
+                token: cached.token.clone(),
                 resampler: cached.resampler.clone(),
                 capture: Rc::clone(&cached.capture),
             })
@@ -416,7 +416,7 @@ impl PointerSequences {
             (
                 cached.sequence,
                 cached.surface,
-                cached.token,
+                cached.token.clone(),
                 cached.resampler.clone(),
             )
         })

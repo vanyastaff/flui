@@ -71,7 +71,7 @@ pub(crate) trait WebHost: 'static {
     /// The drag-and-drop transport, made once per loop: the loop holds it and
     /// answers the table's drag position from it, and the window it opens
     /// registers its canvas through it.
-    fn drag() -> Arc<dyn HostDrag>;
+    fn drag() -> Rc<dyn HostDrag>;
 
     /// The page's input, made once per loop: the window it opens registers its
     /// canvas's input through it.
@@ -88,9 +88,9 @@ pub(crate) trait HostDrag: DragTransport {
     /// # Errors
     /// What the registration of a listener reports.
     fn register(
-        self: Arc<Self>,
+        self: Rc<Self>,
         canvas: &web_sys::HtmlCanvasElement,
-        delivery: &Arc<WindowDelivery>,
+        delivery: &Rc<WindowDelivery>,
         registration: &mut dyn CanvasRegistration,
     ) -> Result<Box<dyn CanvasDrag>, crate::OpenWindowError>;
 }
@@ -115,7 +115,7 @@ pub(crate) trait HostInput {
     fn register(
         &self,
         canvas: &web_sys::HtmlCanvasElement,
-        delivery: &Arc<WindowDelivery>,
+        delivery: &Rc<WindowDelivery>,
         latency: flui_platform::InputLatency,
         pixel_ratio: Rc<dyn Fn() -> flui_foundation::geometry::DevicePixelRatio>,
         registration: &mut dyn CanvasRegistration,
@@ -476,7 +476,7 @@ pub(crate) trait PointerCustody {
 /// What a canvas's drag registration leaves its window.
 pub(crate) trait CanvasDrag {
     /// The drag source the window hands out.
-    fn source(&self) -> Arc<dyn PlatformDragSource>;
+    fn source(&self) -> Rc<dyn PlatformDragSource>;
 
     /// Make the canvas draggable, once its whole registration succeeded.
     fn arm(&self);
@@ -496,8 +496,8 @@ impl host::Clipboard<WebLoop> for WebLoop {
 /// The drag position: the transport the host's [`WebHost::drag`] made, which
 /// the loop holds.
 impl host::Drag<WebLoop> for WebLoop {
-    fn data_transfer(owner: &WebLoop) -> Arc<dyn DragTransport> {
-        Arc::clone(&owner.drag) as Arc<dyn DragTransport>
+    fn data_transfer(owner: &WebLoop) -> Rc<dyn DragTransport> {
+        Rc::clone(&owner.drag) as Rc<dyn DragTransport>
     }
 }
 
@@ -568,17 +568,21 @@ type RafClosureSlot = Rc<RefCell<Option<Closure<dyn FnMut(f64)>>>>;
 /// [`WebPlatform`](crate::WebPlatform) is its platform.
 pub struct WebLoop {
     pub(crate) state: Arc<Mutex<WebState>>,
+    /// The page's open window: the callbacks the RAF loop dispatches frames
+    /// to. Set when `open_window` creates the single browser window, taken
+    /// when it retires.
+    pub(crate) window: Rc<RefCell<Option<Rc<WindowDelivery>>>>,
     /// What the page delivers to the application's handler, which `run` binds.
-    pub(crate) app: Arc<AppDelivery>,
+    pub(crate) app: Rc<AppDelivery>,
     /// The one HTML drag-and-drop transport every canvas shares, as the table
     /// made it.
-    pub(crate) drag: Arc<dyn HostDrag>,
+    pub(crate) drag: Rc<dyn HostDrag>,
     /// The page's input, as the table made it: the window registers its
     /// canvas's input through it.
     pub(crate) input: Rc<dyn HostInput>,
     pub(crate) signal: Arc<OwnerSignal>,
     /// The application's wake callback between owner turns.
-    turn: Rc<crate::owner::signal::OwnerTurnSlot>,
+    pub(crate) turn: Rc<crate::owner::signal::OwnerTurnSlot>,
     /// The system preference source the table made; present until the platform
     /// quits.
     preferences: RefCell<Option<Rc<dyn SystemPreferenceSource>>>,
@@ -608,20 +612,9 @@ pub struct WebLoop {
 pub(crate) struct WebState {
     pub(crate) clipboard: Arc<dyn crate::host::SharedClipboard>,
     is_running: bool,
-    /// The page's open window: the callbacks the RAF loop
-    /// dispatches frames to. Set when `open_window` creates the single
-    /// browser window, taken when it retires.
-    pub(crate) window: Option<Arc<WindowDelivery>>,
     /// Issues the id of every window the page opens, never one twice: a
     /// window opened after the first retired is another window.
     pub(crate) window_ids: WindowIdMint,
-}
-
-impl WebState {
-    /// The callbacks of the page's open window.
-    fn window_delivery(&self) -> Option<Arc<WindowDelivery>> {
-        self.window.clone()
-    }
 }
 
 // Owner-local (ADR-0327 §5): the loop holds the page's JS-backed state and
@@ -691,7 +684,6 @@ impl WebLoop {
         let state = WebState {
             clipboard: H::clipboard(),
             is_running: false,
-            window: None,
             window_ids: WindowIdMint::new(),
         };
         let state = Arc::new(Mutex::new(state));
@@ -701,11 +693,13 @@ impl WebLoop {
             // spawn_local posts a microtask even when the future is ready.
             // Admission stays committed before any owner callback can run.
             js_sys::futures::spawn_local(async move {
-                let Some(state) = weak.upgrade() else {
+                if weak.upgrade().is_none() {
                     return;
                 };
-                let window = state.lock().window_delivery();
                 let owner = PageLoop::of(&weak);
+                let window = owner
+                    .as_ref()
+                    .and_then(|owner| owner.window.borrow().clone());
                 // A wake is how a screen change reaches the page: the window
                 // reads which screen it is on again before the owner's turn, so
                 // the turn sees the display in the window's snapshot.
@@ -738,7 +732,8 @@ impl WebLoop {
         let preferences = H::preferences(&signal)?;
         Ok(Self {
             state,
-            app: Arc::new(AppDelivery::new()),
+            window: Rc::default(),
+            app: Rc::new(AppDelivery::new()),
             drag: H::drag(),
             input: H::input(),
             signal,
@@ -783,6 +778,7 @@ impl WebLoop {
     /// turn resumes it ([`resume_frames`](Self::resume_frames)).
     fn start_raf_loop(&self) {
         let state = Arc::clone(&self.state);
+        let window = Rc::clone(&self.window);
         let displays = Arc::downgrade(&self.displays);
         let signal = Arc::downgrade(&self.signal);
         let frames = Arc::clone(&self.frames);
@@ -794,10 +790,8 @@ impl WebLoop {
         let stopped = Rc::clone(&idle);
 
         *g.borrow_mut() = Some(Closure::new(move |timestamp: f64| {
-            let (is_running, delivery) = {
-                let s = state.lock();
-                (s.is_running, s.window_delivery())
-            };
+            let is_running = state.lock().is_running;
+            let delivery = window.borrow().clone();
             if !is_running {
                 return;
             }
@@ -993,7 +987,7 @@ impl host::Loop for WebLoop {
 
         // The page being hidden is the end of the session: the browser may
         // discard it without another event.
-        let app = Arc::downgrade(&self.app);
+        let app = Rc::downgrade(&self.app);
         *self.page_observers.borrow_mut() = Some(self.page.listen(Box::new(move |phase| {
             if let Some(app) = app.upgrade() {
                 Self::report_session_phase(&app, phase);
@@ -1005,7 +999,8 @@ impl host::Loop for WebLoop {
         let hooks: Rc<dyn OwnerHooks> = Rc::new(DirectOwnerHooks::with_signal(
             Rc::clone(&platform),
             Arc::clone(&self.signal),
-            Rc::clone(&self.turn),
+            &self.turn,
+            Arc::new(|| {}),
         ));
 
         // The page's address is what opened it, reported before the handler
@@ -1031,7 +1026,6 @@ impl host::Loop for WebLoop {
         // bootstrap keeps holds the platform and hooks the delivery holds
         // weakly.
         self.app.bind(handler, &platform, &hooks);
-        self.app.resume_through_signal(&self.signal);
         self.app
             .ready(OwnerPlatform::new(Rc::clone(&platform), hooks))
             .inspect_err(|_| self.quit())

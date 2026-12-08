@@ -267,7 +267,7 @@ impl MaterialSurface {
         match render_object.path_clip_target() {
             Some(target) => {
                 if let Err(error) =
-                    ctx.replace_path_clipper(target, move |size| shape.to_path(size))
+                    ctx.replace_path_clipper(target.clone(), move |size| shape.to_path(size))
                 {
                     tracing::warn!(?error, "Material shape clipper replacement failed");
                     flui_sdk::rendering::RenderUpdateImpact::NONE

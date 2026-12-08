@@ -39,10 +39,10 @@ flui-platform = { git = "https://github.com/vanyastaff/flui" }
 ```
 
 ```rust,ignore
-use std::sync::Arc;
+use std::rc::Rc;
 use flui_platform::PlatformTextInput;
 
-fn focus_text_field(input: &Arc<dyn PlatformTextInput>) {
+fn focus_text_field(input: &Rc<dyn PlatformTextInput>) {
     input.set_ime_allowed(true);
 }
 ```

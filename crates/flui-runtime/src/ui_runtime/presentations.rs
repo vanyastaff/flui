@@ -878,7 +878,7 @@ impl UiRuntime {
 
 /// One OS drag session to start, with the drag source of the window it starts in.
 pub(crate) struct OsDragEntry {
-    source: Option<std::sync::Arc<dyn flui_platform::transfer::drag::PlatformDragSource>>,
+    source: Option<std::rc::Rc<dyn flui_platform::transfer::drag::PlatformDragSource>>,
     pending: flui_interaction::drag::PendingOsDrag,
 }
 

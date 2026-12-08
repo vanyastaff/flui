@@ -26,7 +26,6 @@ pub use hit_test::{
 };
 pub(crate) use hit_test::{PanZoomRoute, ScrollRoute, localize_point};
 pub(crate) use interaction_lane::OwnerLatch;
-pub(crate) use interaction_lane::active_dispatch_handle;
 pub use interaction_lane::{
     HitTestHandle, HitTestProbe, HitTestSnapshot, InteractionDispatchError,
     InteractionDispatchHandle, InteractionLane, LocalPayloadTarget, MouseEnterCallback,

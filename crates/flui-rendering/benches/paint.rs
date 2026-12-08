@@ -515,8 +515,9 @@ fn bench_effect_change_in_lane(
                     b.iter_batched(
                         || {
                             lane.enter(|| {
-                                let (mut owner, scene, id) = build(layered, subtree, target_a);
-                                mutate(&mut owner, id, target_b);
+                                let (mut owner, scene, id) =
+                                    build(layered, subtree, target_a.clone());
+                                mutate(&mut owner, id, target_b.clone());
                                 (owner, scene)
                             })
                         },
@@ -552,8 +553,9 @@ fn bench_effect_change_in_lane(
                     b.iter_batched(
                         || {
                             lane.enter(|| {
-                                let (mut owner, scene, id) = build(layered, subtree, target_a);
-                                mutate(&mut owner, id, target_b);
+                                let (mut owner, scene, id) =
+                                    build(layered, subtree, target_a.clone());
+                                mutate(&mut owner, id, target_b.clone());
                                 // Force the old path: an explicit paint mark
                                 // wins over the layer-update mark the setter
                                 // reported.

@@ -12,10 +12,11 @@
 //! to invalidate them. Putting the marking here, in the dispatch, makes a Wake
 //! that reaches the application without it impossible.
 
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::sync::{Arc, Weak};
 
 use flui_platform::SystemNotice;
-use parking_lot::Mutex;
 
 use crate::owner::app_delivery::AppDelivery;
 use crate::owner::notices::{NoticeChannel, StaleOnWake};
@@ -23,16 +24,16 @@ use crate::owner::notices::{NoticeChannel, StaleOnWake};
 /// The system-notice channel each host's table makes for its loop: what a
 /// wake marks stale, and the loop's delivery to the application's handler.
 pub(crate) struct SystemNotices {
-    app: Arc<AppDelivery>,
-    cached: Mutex<Vec<Weak<dyn StaleOnWake>>>,
+    app: Rc<AppDelivery>,
+    cached: RefCell<Vec<Weak<dyn StaleOnWake>>>,
 }
 
 impl SystemNotices {
     /// The channel that reports to `app`, the loop's delivery.
-    pub(crate) fn new(app: Arc<AppDelivery>) -> Self {
+    pub(crate) fn new(app: Rc<AppDelivery>) -> Self {
         Self {
             app,
-            cached: Mutex::new(Vec::new()),
+            cached: RefCell::new(Vec::new()),
         }
     }
 
@@ -47,7 +48,7 @@ impl SystemNotices {
 
 impl NoticeChannel for SystemNotices {
     fn mark_held_stale_on_wake(&self, cache: Weak<dyn StaleOnWake>) {
-        let mut cached = self.cached.lock();
+        let mut cached = self.cached.borrow_mut();
         cached.retain(|entry| entry.strong_count() > 0);
         cached.push(cache);
     }
@@ -56,7 +57,7 @@ impl NoticeChannel for SystemNotices {
         if notice == SystemNotice::Wake {
             let live: Vec<Arc<dyn StaleOnWake>> = self
                 .cached
-                .lock()
+                .borrow()
                 .iter()
                 .filter_map(Weak::upgrade)
                 .collect();
@@ -90,14 +91,14 @@ mod tests {
     }
 
     fn unbound() -> SystemNotices {
-        SystemNotices::new(Arc::new(AppDelivery::new()))
+        SystemNotices::new(Rc::new(AppDelivery::new()))
     }
 
     #[test]
     fn a_wake_marks_the_registered_caches_before_the_handler_hears_it() {
         let app = AppLog::new();
         let run = bound(app.clone());
-        let notices = SystemNotices::new(Arc::clone(&run.delivery));
+        let notices = SystemNotices::new(Rc::clone(&run.delivery));
         let cache = Arc::new(Cache(AtomicUsize::new(0)));
         notices.mark_stale_on_wake(&cache);
         let seen_by_handler = Arc::new(AtomicUsize::new(usize::MAX));
@@ -181,11 +182,11 @@ mod tests {
         notices.dispatch(SystemNotice::Wake);
         assert_eq!(marked(&kept), 1);
         assert_eq!(
-            notices.cached.lock().len(),
+            notices.cached.borrow().len(),
             2,
             "pruned on the next registration"
         );
         notices.mark_stale_on_wake(&Arc::new(Cache(AtomicUsize::new(0))));
-        assert_eq!(notices.cached.lock().len(), 2);
+        assert_eq!(notices.cached.borrow().len(), 2);
     }
 }

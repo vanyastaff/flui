@@ -28,7 +28,6 @@ mod recordings;
 use std::cell::RefCell;
 use std::num::NonZeroU64;
 use std::rc::Rc;
-use std::sync::Arc;
 use std::time::Duration;
 
 use flui_foundation::geometry::{DevicePixelRatio, Point};
@@ -1257,15 +1256,15 @@ impl BackendUnderTest for SharedAssembly {
             .map(HostInput::Platform)
     }
 
-    fn haptics(&mut self) -> Option<Arc<dyn PlatformHaptics>> {
+    fn haptics(&mut self) -> Option<Rc<dyn PlatformHaptics>> {
         let table = self.profile.haptics?;
-        Some(Arc::new(TableHaptics {
+        Some(Rc::new(TableHaptics {
             table,
             fault: self.fault,
         }))
     }
 
-    fn drag_source(&mut self) -> Option<Arc<dyn PlatformDragSource>> {
+    fn drag_source(&mut self) -> Option<Rc<dyn PlatformDragSource>> {
         let declared = self.profile.drag?;
         let timing = if self.faulty(Fault::WrongDragTiming) {
             match declared {
@@ -1275,7 +1274,7 @@ impl BackendUnderTest for SharedAssembly {
         } else {
             declared
         };
-        Some(Arc::new(ProfileDragSource(timing)))
+        Some(Rc::new(ProfileDragSource(timing)))
     }
 
     fn drag_start(&self) -> OsDragStart {
@@ -1404,11 +1403,11 @@ impl BackendUnderTest for Headless {
             })
     }
 
-    fn haptics(&mut self) -> Option<Arc<dyn PlatformHaptics>> {
+    fn haptics(&mut self) -> Option<Rc<dyn PlatformHaptics>> {
         self.window.haptics()
     }
 
-    fn drag_source(&mut self) -> Option<Arc<dyn PlatformDragSource>> {
+    fn drag_source(&mut self) -> Option<Rc<dyn PlatformDragSource>> {
         self.window.drag_source()
     }
 
@@ -1492,11 +1491,11 @@ impl BackendUnderTest for Win32Window {
             .map(HostInput::Platform)
     }
 
-    fn haptics(&mut self) -> Option<Arc<dyn PlatformHaptics>> {
+    fn haptics(&mut self) -> Option<Rc<dyn PlatformHaptics>> {
         self.window.haptics()
     }
 
-    fn drag_source(&mut self) -> Option<Arc<dyn PlatformDragSource>> {
+    fn drag_source(&mut self) -> Option<Rc<dyn PlatformDragSource>> {
         self.window.drag_source()
     }
 
@@ -1766,8 +1765,8 @@ impl BackendUnderTest for X11Decoder {
 
     /// The native X11 window starts its sessions over XDND when the pointer
     /// leaves it; `drag::linux::x11`'s tests run real sessions on an X server.
-    fn drag_source(&mut self) -> Option<Arc<dyn PlatformDragSource>> {
-        Some(Arc::new(ProfileDragSource(
+    fn drag_source(&mut self) -> Option<Rc<dyn PlatformDragSource>> {
+        Some(Rc::new(ProfileDragSource(
             input_availability::DESKTOP_DRAG_START,
         )))
     }

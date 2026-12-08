@@ -14,6 +14,7 @@
 //! drops on its windows and the sessions they start. A desktop has no
 //! haptics and no system bars.
 
+use std::rc::Rc;
 use std::sync::Arc;
 
 use crate::accessibility::linux::UnixAccessibility;
@@ -44,8 +45,8 @@ pub(crate) use wayland::Wayland;
 pub(crate) use x11::X11;
 
 /// The channel both hosts' notices take to the application.
-fn system_notices(app: &Arc<AppDelivery>) -> Arc<dyn NoticeChannel> {
-    Arc::new(SystemNotices::new(Arc::clone(app)))
+fn system_notices(app: &Rc<AppDelivery>) -> Rc<dyn NoticeChannel> {
+    Rc::new(SystemNotices::new(Rc::clone(app)))
 }
 
 /// The Settings portal on the session bus, for both hosts.
@@ -61,6 +62,7 @@ fn session_notices(executor: &NativeExecutor, signal: &Arc<OwnerSignal>) -> Arc<
 #[cfg(wayland_host)]
 mod wayland {
     use std::path::Path;
+    use std::rc::Rc;
     use std::sync::Arc;
 
     use super::{
@@ -118,13 +120,13 @@ mod wayland {
         /// The keyboards, pointers, touchscreens, tablet tools and touchpad
         /// pinches of every seat, with the cursor each window shows, and the
         /// text inputs that reach each window's text.
-        fn input(last_input: LastInput) -> Arc<dyn WaylandInput> {
-            Arc::new(SeatInput::new(last_input, Arc::new(SeatTexts::new())))
+        fn input(last_input: LastInput) -> Rc<dyn WaylandInput> {
+            Rc::new(SeatInput::new(last_input, Rc::new(SeatTexts::new())))
         }
 
         /// The seats' selection, through `wl_data_device`.
-        fn clipboard(last_input: LastInput, devices: DataDevices) -> Arc<dyn WaylandClipboard> {
-            Arc::new(SeatClipboard::new(last_input, devices))
+        fn clipboard(last_input: LastInput, devices: DataDevices) -> Rc<dyn WaylandClipboard> {
+            Rc::new(SeatClipboard::new(last_input, devices))
         }
 
         /// Drops on the windows, which the seats' data devices hear, and the
@@ -133,11 +135,11 @@ mod wayland {
             devices: DataDevices,
             last_input: LastInput,
             wake: Box<dyn Fn() + Send + Sync>,
-        ) -> Arc<dyn WaylandDrag> {
+        ) -> Rc<dyn WaylandDrag> {
             SeatDrag::new(&devices, last_input, wake)
         }
 
-        fn notices(app: &Arc<AppDelivery>) -> Arc<dyn NoticeChannel> {
+        fn notices(app: &Rc<AppDelivery>) -> Rc<dyn NoticeChannel> {
             super::system_notices(app)
         }
 
@@ -291,7 +293,7 @@ mod x11 {
             LinuxDisplays::new(Environment::current())
         }
 
-        fn notices(app: &Arc<AppDelivery>) -> Arc<dyn NoticeChannel> {
+        fn notices(app: &Rc<AppDelivery>) -> Rc<dyn NoticeChannel> {
             super::system_notices(app)
         }
 
@@ -342,7 +344,7 @@ mod x11 {
         fn drag(
             connection: &Arc<X11Connection>,
             doorbell: &Doorbell,
-        ) -> Result<Arc<dyn LoopDrag>, PlatformError> {
+        ) -> Result<Rc<dyn LoopDrag>, PlatformError> {
             let doorbell = doorbell.clone();
             let wake = Box::new(move || {
                 if let Err(error) = doorbell.ring() {
@@ -402,12 +404,7 @@ mod x11 {
             Self::try_from_parts(
                 |positions| X11Windows::new(positions, windows, atoms, class),
                 |windows| {
-                    X11Loop::try_new::<X11>(
-                        connection,
-                        Arc::clone(windows) as _,
-                        executor,
-                        instance,
-                    )
+                    X11Loop::try_new::<X11>(connection, Rc::clone(windows) as _, executor, instance)
                 },
             )
         }

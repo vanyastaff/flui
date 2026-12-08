@@ -30,15 +30,17 @@ intentionally `!Send + !Sync`; callbacks may capture `Rc` widget state.
 Strong `Rc` ownership belongs to widget state. Arena membership and cached
 recognizer attachments are weak, so they cannot keep unmounted recognizers alive.
 
-The data plane is separate. Pointer events, hit paths, IDs, transforms, and
-opaque route targets remain `Send + Sync` where the renderer or embedder needs
-them. Compile-time assertions in `src/lib.rs` cover only those data types.
+Pointer events, IDs (`PointerId`, `FocusNodeId`) and transforms remain
+`Send + Sync` where the platform or embedder crosses threads. Hit paths,
+dispatch handles, press probes, opaque route targets and resamplers stay
+`!Send + !Sync` on the owner thread, pinned by compile-time assertions in
+`src/lib.rs`.
 
 | Site | Primitive | Reason |
 |---|---|---|
 | Arena slots | `RefCell<BTreeMap<..>>` in the one `Rc` every arena handle shares, and per-slot `RefCell` | exact owner-local slot transactions; callbacks and user destruction run after releasing borrows |
 | Recognizer state | `Cell` / `RefCell` behind `Rc` identity | synchronous owner-local mutation; callback configuration is immutable |
-| Pointer router / interaction lane | `Rc` + `RefCell` | explicitly owner-local executable callbacks |
+| Pointer router / interaction lane | `Rc` + `RefCell` / `Cell`, weak target tickets | owner-local executable callbacks with no thread-local lane registry |
 | Pointer resampler | `Rc<RefCell<ResamplerInner>>` and shared output batches, owner thread only (ADR-0323 §5) | source pressure coalescing and frozen delivery prefixes; no borrow crosses a callback |
 | Focus manager | `Rc` + `RefCell` / `Cell`, one per presentation; its listener ledgers are the foundation channels (`ChangeNotifier` per node, `Notifier<FocusChange>` for the manager) | owner-local focus tree; membership, snapshot delivery and withdrawal are the channels' |
 
@@ -164,14 +166,13 @@ Local design choices and why. Each entry names the conflict, the choice, and the
   close window returns, while rejected ownership during that window follows its
   failure mode.
 - **Dispatch identity does not imply activation authority.** A saved dispatch
-  handle holds its lane weakly, so it is `!Send` and stays on the owner thread,
-  and it runs only while that lane is entered. `UiRuntime::enter` establishes
-  this scope for mounted consumers; standalone composition uses
-  `InteractionLane::enter`. Nested activation restores the previous lane on
-  return or unwind. An inactive, foreign or closed lane is rejected before
-  invoking its targets, rather than borrowing another runtime's active lane.
-  `lane_capability_matrix` pins those authority boundaries and stale
-  capabilities after owner recreation.
+  handle carries an exact lane reference (`!Send + !Sync`) and runs only while
+  that lane is entered on its owner thread. `UiRuntime::enter` establishes this
+  scope for mounted consumers; standalone composition uses
+  `InteractionLane::enter`. Nested activation decrements the lane's entry depth
+  on return or unwind. An unentered, foreign-ticket or closed lane is rejected
+  before invoking its targets. `lane_capability_matrix` pins those authority
+  boundaries and stale capabilities after owner recreation.
 
 - **Diagnostics participate in the subsystem's ownership boundary.** Router
   mutations and ignored sampling windows release their borrow before
@@ -764,14 +765,14 @@ claim one. A pointer target's handler (`PointerTargetHandler`) answers
 set; a closure registered with `register_pointer` only observes, so a raw
 pointer-down callback claims nothing.
 
-A `PressProbe` asks a hit entry's handler with a Down built and localised as
-dispatch localises one, delivering nothing and keeping no copy of any answer:
-the lane holds only the handler it already holds. The probe holds its lane
-weakly, so it stays on the lane's owner thread; it answers while the lane
-lives, without the UI runtime's scope a registration needs, since the question
-arrives between owner turns, and once the lane is gone it refuses with
-`OwnerGone`, which its callers treat as "do not begin". The handler's answer
-may run user code (admission predicates) and runs with no lane borrow held.
+A `PressProbe` (`!Send + !Sync`) asks a hit entry's handler with a Down built
+and localised as dispatch localises one, delivering nothing and keeping no copy
+of any answer: the lane holds only the handler it already holds. It answers on
+the lane's owner thread while the lane lives, without the UI runtime's scope a
+registration needs, since the question arrives between owner turns; once the
+lane is gone, it refuses with `OwnerGone`, which its callers treat as "do not
+begin". The handler's answer may run user code (admission predicates) and runs
+with no lane borrow held.
 
 `RenderListener::claims_presses` answers a different question, a title bar's:
 whether a press must reach the application instead of moving the window, which

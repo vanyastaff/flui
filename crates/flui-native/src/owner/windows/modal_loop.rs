@@ -50,8 +50,8 @@ const _: () = assert!(LONGEST_WAIT_MS == USER_TIMER_MAXIMUM);
 /// owner window keeps one for the drag loop and each window one for its own,
 /// all over the platform's one application delivery and frame count.
 pub(crate) struct ModalFrames {
-    app: Arc<AppDelivery>,
-    windows: Weak<dyn ClassWindows>,
+    app: Rc<AppDelivery>,
+    windows: RcWeak<dyn ClassWindows>,
     frames: Rc<FrameCount>,
     /// The owner whose turn a due turn deadline brings, through its window
     /// message, which a modal loop dispatches like any other.
@@ -62,8 +62,8 @@ pub(crate) struct ModalFrames {
 
 impl ModalFrames {
     pub(crate) fn new(
-        app: Arc<AppDelivery>,
-        windows: Weak<dyn ClassWindows>,
+        app: Rc<AppDelivery>,
+        windows: RcWeak<dyn ClassWindows>,
         frames: Rc<FrameCount>,
         signal: Weak<OwnerSignal>,
     ) -> Self {

@@ -16,6 +16,7 @@
 //! the first pattern, and kept; an app without the `VIBRATE` permission is
 //! offered nothing, so its patterns fall back to the view's feedback.
 
+use std::rc::Rc;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
@@ -103,8 +104,8 @@ fn millis(duration: Duration) -> i64 {
 impl crate::host::Haptics<crate::owner::android::ActivityRef> for AndroidHaptics {
     fn for_window(
         window: &crate::owner::android::ActivityRef,
-    ) -> Arc<dyn flui_platform::haptics::PlatformHaptics> {
-        Arc::new(Self::new(window.app.clone(), window.api))
+    ) -> Rc<dyn flui_platform::haptics::PlatformHaptics> {
+        Rc::new(Self::new(window.app.clone(), window.api))
     }
 }
 

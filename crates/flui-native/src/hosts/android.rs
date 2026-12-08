@@ -1,6 +1,7 @@
 //! The Android host: NativeActivity through `android-activity`, and the
 //! `FluiView` it installs (ADR-0348).
 
+use std::rc::Rc;
 use std::sync::{Arc, Weak};
 
 use android_activity::AndroidApp;
@@ -87,8 +88,8 @@ impl AndroidHost for Android {
         Arc::new(activity_preferences(app, api, signal))
     }
 
-    fn notices(app: &Arc<AppDelivery>) -> Arc<dyn NoticeChannel> {
-        Arc::new(SystemNotices::new(Arc::clone(app)))
+    fn notices(app: &Rc<AppDelivery>) -> Rc<dyn NoticeChannel> {
+        Rc::new(SystemNotices::new(Rc::clone(app)))
     }
 
     /// The lifecycle feature's reading of the Activity's callbacks.

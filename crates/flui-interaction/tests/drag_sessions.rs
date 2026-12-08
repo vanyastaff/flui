@@ -143,7 +143,7 @@ impl PlatformDragSource for FakeDragSource {
 fn window(source: Option<OsDragStart>) -> Rc<dyn PlatformWindow> {
     let window = flui_platform::testing::MockWindow::new().with_size(100.0, 100.0);
     Rc::new(match source {
-        Some(timing) => window.with_drag_source(Arc::new(FakeDragSource(timing))),
+        Some(timing) => window.with_drag_source(Rc::new(FakeDragSource(timing))),
         None => window,
     })
 }
@@ -260,7 +260,9 @@ impl HitTestProbe for Probe {
     ) -> Result<(), InteractionDispatchError> {
         for (low, high, target) in &*self.spots.borrow() {
             if (*low..*high).contains(&position.dx) {
-                result.add(HitTestEntry::new(RenderId::new(1)).metadata(HitMetadata::new(*target)));
+                result.add(
+                    HitTestEntry::new(RenderId::new(1)).metadata(HitMetadata::new(target.clone())),
+                );
             }
         }
         Ok(())
@@ -290,7 +292,7 @@ struct Fixture {
     owner: DragOwner,
     handle: DragHandle,
     log: Log,
-    source: Arc<RecordingSource>,
+    source: Rc<RecordingSource>,
     probe: Rc<Probe>,
     hit: HitTestHandle,
     /// How many offers the simulated OS minted: the next one's slot.
@@ -318,7 +320,7 @@ impl Fixture {
 
     fn in_runtime(lane: &InteractionLane, runtime: usize, nonce: ProcessNonce) -> Self {
         let dispatch = lane.dispatch_handle();
-        let source = Arc::new(RecordingSource::default());
+        let source = Rc::new(RecordingSource::default());
         let wakes = Arc::new(AtomicUsize::new(0));
         let wake = Arc::clone(&wakes);
         let owner = DragOwner::new(
@@ -409,7 +411,10 @@ impl Fixture {
             .dispatch
             .register_local_payload(Rc::new(DropReceiverSlot(spot.clone())))
             .expect("active lane");
-        self.probe.spots.borrow_mut().push((low, high, target));
+        self.probe
+            .spots
+            .borrow_mut()
+            .push((low, high, target.clone()));
         target
     }
 
@@ -1241,7 +1246,9 @@ fn a_paste_whose_receiver_panics_ends_the_held_cut() {
             local: at(10.0),
             time: None,
         };
-        let pasted = catch_unwind(AssertUnwindSafe(|| drag_and_drop.paste(target, point)));
+        let pasted = catch_unwind(AssertUnwindSafe(|| {
+            drag_and_drop.paste(target.clone(), point)
+        }));
         assert!(pasted.is_err(), "the receiver's panic reaches the caller");
         assert_eq!(cut.outcome(), Some(DragOutcome::Cancelled));
         assert_eq!(
@@ -1667,10 +1674,12 @@ fn in_window_drag_keeps_second_finger_and_pen() {
         let pen = PointerId::try_from(3_u64).expect("pointer");
 
         let down = make_down_event_for_id(finger, at(10.0), PointerKind::Touch).expect("down");
-        binding.handle_pointer_event(&down, |_| path_of(source));
+        let down_hit = source.clone();
+        binding.handle_pointer_event(&down, move |_| path_of(down_hit));
         for x in [20.0, 30.0] {
             let motion = make_move_event_for_id(finger, at(x), PointerKind::Touch).expect("move");
-            binding.handle_pointer_event(&motion, |_| path_of(source));
+            let move_hit = source.clone();
+            binding.handle_pointer_event(&motion, move |_| path_of(move_hit));
             binding.flush_pending_input();
         }
         let started = take_started();
@@ -1680,14 +1689,17 @@ fn in_window_drag_keeps_second_finger_and_pen() {
 
         // A second finger and a pen are ordinary contacts while the first drags.
         let touch = make_down_event_for_id(second, at(70.0), PointerKind::Touch).expect("down");
-        binding.handle_pointer_event(&touch, |_| path_of(bystander));
+        let touch_hit = bystander.clone();
+        binding.handle_pointer_event(&touch, move |_| path_of(touch_hit));
         let lift = make_up_event_for_id(second, at(70.0), PointerKind::Touch).expect("up");
-        binding.handle_pointer_event(&lift, |_| path_of(bystander));
+        let lift_hit = bystander.clone();
+        binding.handle_pointer_event(&lift, move |_| path_of(lift_hit));
         let tip = PointerKind::Pen { tool: PenTool::Tip };
         let pen_down = make_down_event_for_id(pen, at(60.0), tip).expect("pen");
-        binding.handle_pointer_event(&pen_down, |_| path_of(bystander));
+        let pen_down_hit = bystander.clone();
+        binding.handle_pointer_event(&pen_down, move |_| path_of(pen_down_hit));
         let pen_up = make_up_event_for_id(pen, at(60.0), tip).expect("pen");
-        binding.handle_pointer_event(&pen_up, |_| path_of(bystander));
+        binding.handle_pointer_event(&pen_up, move |_| path_of(bystander));
         assert_eq!(
             seen.borrow().len(),
             4,
@@ -1698,7 +1710,7 @@ fn in_window_drag_keeps_second_finger_and_pen() {
         assert_eq!(drag_stage, Ok(DragStage::InWindow), "still the same drag");
         assert!(take_started().is_empty());
         let end = make_up_event_for_id(finger, at(30.0), PointerKind::Touch).expect("up");
-        binding.handle_pointer_event(&end, |_| path_of(source));
+        binding.handle_pointer_event(&end, move |_| path_of(source));
         drop(w);
     });
 }
@@ -3072,7 +3084,8 @@ impl HitTestProbe for TiltProbe {
         result
             .with_paint_transform(self.forward, |result| {
                 result.add(
-                    HitTestEntry::new(RenderId::new(1)).metadata(HitMetadata::new(self.target)),
+                    HitTestEntry::new(RenderId::new(1))
+                        .metadata(HitMetadata::new(self.target.clone())),
                 );
             })
             .expect("an invertible tilt");

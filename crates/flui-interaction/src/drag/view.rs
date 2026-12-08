@@ -3,6 +3,7 @@
 use std::any::Any;
 use std::future::Future;
 use std::pin::Pin;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::task::{Context, Poll};
@@ -62,7 +63,7 @@ pub struct DragView<'a> {
     pub(super) key: Option<DragSessionKey>,
     pub(super) scope: DragScope,
     pub(super) allowed: TransferActions,
-    pub(super) source: Option<&'a Arc<dyn DragTransport>>,
+    pub(super) source: Option<&'a Rc<dyn DragTransport>>,
     pub(super) in_flight: Option<&'a Arc<InFlight>>,
     pub(super) pointer: PointerKind,
 }

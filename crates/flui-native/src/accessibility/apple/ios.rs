@@ -92,7 +92,7 @@ pub struct IosAccessibility {
 /// Each UIKit window's view answers VoiceOver through its own adapter, made
 /// as the window opens, on the main thread.
 impl crate::host::Accessibility<ViewRef> for IosAccessibility {
-    fn for_window(window: &ViewRef) -> Arc<dyn crate::host::WindowAccessibility> {
+    fn for_window(window: &ViewRef) -> Rc<dyn crate::host::WindowAccessibility> {
         let shared = Arc::new(BridgeShared::new());
         let view = objc2::rc::Retained::as_ptr(&window.view)
             .cast_mut()
@@ -113,7 +113,7 @@ impl crate::host::Accessibility<ViewRef> for IosAccessibility {
         window
             .accessibility
             .fill(Rc::new(ViewBridge(Rc::clone(&adapter))));
-        Arc::new(Self {
+        Rc::new(Self {
             shared,
             adapter: NativeOwner::new(adapter, window.marker),
         })

@@ -26,9 +26,9 @@ fn hosted_receiver() -> (Receiver, Rc<HostEvents>, Rc<AppLog>, Bound) {
 fn hosted_receiver_of(signal: &Arc<OwnerSignal>) -> (Receiver, Rc<HostEvents>, Rc<AppLog>, Bound) {
     let app = AppLog::new();
     let run = bound(app.clone());
-    let notices = Arc::new(SystemNotices::new(Arc::clone(&run.delivery)));
+    let notices = Rc::new(SystemNotices::new(Rc::clone(&run.delivery)));
     let host = Rc::new(HostEvents::new(
-        Arc::clone(&run.delivery),
+        Rc::clone(&run.delivery),
         notices,
         OwnerQueue::new(Arc::downgrade(signal), ModalWake::default()),
     ));

@@ -23,7 +23,7 @@ use crate::{
     pointer::MouseTrackerAnnotation,
     pointer::interaction_lane::{
         PanZoomDispatch, PanZoomTarget, PointerTarget, ScrollTarget, SmartZoomDispatch,
-        SmartZoomTarget, active_dispatch_handle,
+        SmartZoomTarget,
     },
 };
 
@@ -58,15 +58,15 @@ impl EventPropagation {
 }
 
 /// An exact selected scroll consumer and its admitted global-to-local transform.
-/// This holds data only; unregistering a target does not retain its callbacks.
-#[derive(Clone, Copy)]
+/// This holds weak lane identity only; unregistering a target does not retain its callbacks.
+#[derive(Clone)]
 pub(crate) struct ScrollRoute {
     target: ScrollTarget,
     transform: Option<Matrix4>,
 }
 
 impl ScrollRoute {
-    pub(crate) fn dispatch(self, event: &ScrollEvent, claimed: impl FnOnce()) -> bool {
+    pub(crate) fn dispatch(&self, event: &ScrollEvent, claimed: impl FnOnce()) -> bool {
         let local_event = if let Some(transform) = self.transform {
             if !transform.is_invertible() {
                 return false;
@@ -78,7 +78,7 @@ impl ScrollRoute {
         } else {
             *event
         };
-        let handle = match active_dispatch_handle() {
+        let handle = match self.target.lane_handle() {
             Ok(handle) => handle,
             Err(error) => {
                 tracing::debug!(
@@ -88,7 +88,7 @@ impl ScrollRoute {
                 return false;
             }
         };
-        match handle.invoke_scroll_target_with_claim(self.target, &local_event, claimed) {
+        match handle.invoke_scroll_target_with_claim(self.target.clone(), &local_event, claimed) {
             Ok(propagation) => propagation.should_stop(),
             Err(error) => {
                 tracing::debug!(
@@ -102,23 +102,23 @@ impl ScrollRoute {
 }
 
 /// Selected native gesture consumer; preserves the true root-space event.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(crate) struct PanZoomRoute {
     target: PanZoomTarget,
     transform: Option<Matrix4>,
 }
 
 impl PanZoomRoute {
-    pub(crate) fn same_target(self, other: Self) -> bool {
+    pub(crate) fn same_target(&self, other: &Self) -> bool {
         self.target == other.target
     }
 
-    pub(crate) fn dispatch(self, event: &PanZoomEvent, claimed: impl FnOnce()) -> bool {
+    pub(crate) fn dispatch(&self, event: &PanZoomEvent, claimed: impl FnOnce()) -> bool {
         self.dispatch_admitted(event, claimed, None)
     }
 
     pub(crate) fn dispatch_admitted(
-        self,
+        &self,
         event: &PanZoomEvent,
         claimed: impl FnOnce(),
         admission: Option<super::PanZoomAdmissionAuthority<'_>>,
@@ -134,7 +134,7 @@ impl PanZoomRoute {
         } else {
             *event
         };
-        let handle = match active_dispatch_handle() {
+        let handle = match self.target.lane_handle() {
             Ok(handle) => handle,
             Err(error) => {
                 tracing::debug!(
@@ -145,7 +145,7 @@ impl PanZoomRoute {
             }
         };
         match handle.invoke_pan_zoom_target_with_claim(
-            self.target,
+            self.target.clone(),
             admission.map_or_else(
                 || PanZoomDispatch::new(&local_event, event),
                 |admission| PanZoomDispatch::admitted(&local_event, event, admission),
@@ -765,10 +765,10 @@ impl HitTestResult {
     /// Dispatch an ephemeral pointer route while returning the first target
     /// panic to a binding that still has later transaction phases to run.
     pub(crate) fn dispatch_capturing_panic(&self, event: &PointerEvent) -> FirstPanic {
-        if !self.path.iter().any(|e| e.pointer_target.is_some()) {
+        let Some(first_target) = self.path.iter().find_map(|e| e.pointer_target.as_ref()) else {
             return FirstPanic::new();
-        }
-        let handle = match active_dispatch_handle() {
+        };
+        let handle = match first_target.lane_handle() {
             Ok(handle) => handle,
             Err(error) => {
                 tracing::error!(
@@ -795,7 +795,7 @@ impl HitTestResult {
             );
         }
         let token = resolution.token();
-        let delivery = handle.invoke_pointer_route(token, event);
+        let delivery = handle.invoke_pointer_route(token.clone(), event);
         // Mandatory cleanup precedes any resumed panic: the ephemeral route is
         // released whether or not a target panicked.
         let release = catch(|| handle.release_route(token));
@@ -842,14 +842,16 @@ impl HitTestResult {
         &self,
         event: &PointerEvent,
     ) -> FirstPanic {
-        if !self
-            .path
-            .iter()
-            .any(|e| e.pointer_target.is_some() || e.mouse_annotation.is_some())
-        {
+        let first_handle = self.path.iter().find_map(|e| {
+            e.pointer_target
+                .as_ref()
+                .map(PointerTarget::lane_handle)
+                .or_else(|| e.mouse_annotation.as_ref().map(|a| a.target.lane_handle()))
+        });
+        let Some(first_handle) = first_handle else {
             return FirstPanic::new();
-        }
-        let handle = match active_dispatch_handle() {
+        };
+        let handle = match first_handle {
             Ok(handle) => handle,
             Err(error) => {
                 tracing::error!(
@@ -874,12 +876,12 @@ impl HitTestResult {
         mut claimed: impl FnMut(ScrollRoute),
     ) -> bool {
         for entry in &self.path {
-            if let Some(target) = entry.scroll_target {
+            if let Some(target) = entry.scroll_target.clone() {
                 let route = ScrollRoute {
                     target,
                     transform: entry.transform,
                 };
-                if route.dispatch(event, || claimed(route)) {
+                if route.dispatch(event, || claimed(route.clone())) {
                     return true;
                 }
             }
@@ -893,19 +895,19 @@ impl HitTestResult {
     ///
     /// Returns `true` when a target claimed the event.
     pub fn dispatch_smart_zoom(&self, event: &SmartZoomEvent) -> bool {
-        let handle = match active_dispatch_handle() {
-            Ok(handle) => handle,
-            Err(error) => {
-                tracing::debug!(
-                    ?error,
-                    "smart zoom dispatch skipped without an active owner lane"
-                );
-                return false;
-            }
-        };
         for entry in &self.path {
-            let Some(target) = entry.smart_zoom_target else {
+            let Some(target) = entry.smart_zoom_target.clone() else {
                 continue;
+            };
+            let handle = match target.lane_handle() {
+                Ok(handle) => handle,
+                Err(error) => {
+                    tracing::debug!(
+                        ?error,
+                        "smart zoom dispatch skipped without an active owner lane"
+                    );
+                    return false;
+                }
             };
             let local = match entry.transform {
                 Some(transform) => {
@@ -960,12 +962,12 @@ impl HitTestResult {
         mut claimed: impl FnMut(PanZoomRoute),
     ) -> bool {
         for entry in &self.path {
-            if let Some(target) = entry.pan_zoom_target {
+            if let Some(target) = entry.pan_zoom_target.clone() {
                 let route = PanZoomRoute {
                     target,
                     transform: entry.transform,
                 };
-                if route.dispatch(event, || claimed(route)) {
+                if route.dispatch(event, || claimed(route.clone())) {
                     return true;
                 }
             }
@@ -981,14 +983,14 @@ impl HitTestResult {
         terminal: Option<&dyn Fn(PanZoomRoute) -> bool>,
     ) -> bool {
         for entry in &self.path {
-            if let Some(target) = entry.pan_zoom_target {
+            if let Some(target) = entry.pan_zoom_target.clone() {
                 let route = PanZoomRoute {
                     target,
                     transform: entry.transform,
                 };
-                let stage = |retirement| staged(route, retirement);
-                let claim = || claimed(route);
-                let current = || terminal.is_some_and(|current| current(route));
+                let stage = |retirement| staged(route.clone(), retirement);
+                let claim = || claimed(route.clone());
+                let current = || terminal.is_some_and(|current| current(route.clone()));
                 if route.dispatch_admitted(
                     event,
                     claim,

@@ -62,7 +62,6 @@ use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::num::NonZeroU64;
 use std::rc::{Rc, Weak};
-use std::sync::Arc;
 
 use flui_foundation::geometry::Bounds;
 use flui_platform::ImeEvent;
@@ -177,7 +176,7 @@ pub enum TextInputBackend {
     /// A push-model platform: the owner enables its IME and reports the
     /// cursor area; the platform pushes [`ImeEvent`]s, which the owner
     /// projects onto the active store.
-    Push(Arc<dyn PlatformTextInput>),
+    Push(Rc<dyn PlatformTextInput>),
     /// A pull-model platform: the owner tells the host which store the
     /// focused field is, and the platform reads and edits it (ADR-0135).
     Pull(Rc<dyn TextStoreHost>),
@@ -515,9 +514,9 @@ impl TextInputOwner {
     }
 
     /// The push capability, cloned so no borrow spans a call into it.
-    fn push_platform(&self) -> Option<Arc<dyn PlatformTextInput>> {
+    fn push_platform(&self) -> Option<Rc<dyn PlatformTextInput>> {
         match &*self.backend.borrow() {
-            TextInputBackend::Push(platform) => Some(Arc::clone(platform)),
+            TextInputBackend::Push(platform) => Some(Rc::clone(platform)),
             _ => None,
         }
     }
@@ -835,7 +834,7 @@ impl TextInputOwner {
         &self,
         token: ClientToken,
         store: &Rc<dyn TextStore>,
-        platform: &Arc<dyn PlatformTextInput>,
+        platform: &Rc<dyn PlatformTextInput>,
         calls: &mut OwnerCalls,
     ) {
         let Some(status) = calls.run_parking(&self.gate, || store.status()) else {
@@ -1644,9 +1643,9 @@ mod tests {
         }
     }
 
-    fn owner_with_recorder() -> (Rc<TextInputOwner>, Arc<RecordingTextInput>) {
-        let recorder = Arc::new(RecordingTextInput::default());
-        let capability: Arc<dyn PlatformTextInput> = recorder.clone(); // test exercises the real erased OS-capability boundary.
+    fn owner_with_recorder() -> (Rc<TextInputOwner>, Rc<RecordingTextInput>) {
+        let recorder = Rc::new(RecordingTextInput::default());
+        let capability: Rc<dyn PlatformTextInput> = recorder.clone(); // test exercises the real erased OS-capability boundary.
         (
             TextInputOwner::new(TextInputBackend::Push(capability)),
             recorder,

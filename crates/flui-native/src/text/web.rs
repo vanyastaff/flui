@@ -528,7 +528,6 @@ mod input {
         field_change, field_edit, input_mode, range, text_update,
     };
     use crate::owner::panic_boundary::contain_owner_callback;
-    use crate::owner::slot::OwnerSlot;
     use crate::owner::web::event::{client_position, pointer_position};
     use crate::owner::web::listener::{CanvasListener, viewport_listeners};
     use crate::owner::web::{
@@ -2054,26 +2053,19 @@ mod input {
     /// Each canvas window gets an input over its canvas: an `EditContext` or
     /// a hidden textarea, which joins the canvas's focus area.
     impl crate::host::Text<CanvasRef> for WebTextInput {
-        fn for_window(window: &CanvasRef) -> std::sync::Arc<dyn crate::text::TextInput> {
-            let input = OwnerSlot::new();
-            if input.replace(WebTextInput::new(window)).is_err() {
-                tracing::warn!("a canvas's text input was made off the page's thread");
-            }
-            std::sync::Arc::new(CanvasText(input))
+        fn for_window(window: &CanvasRef) -> Rc<dyn crate::text::TextInput> {
+            Rc::new(CanvasText(RefCell::new(Some(WebTextInput::new(window)))))
         }
     }
 
-    /// What one canvas window holds of the text feature: its input, on the
-    /// page's thread.
-    struct CanvasText(OwnerSlot<Rc<WebTextInput>>);
+    /// What one canvas window holds of the text feature: its input, until the
+    /// window detaches it.
+    struct CanvasText(RefCell<Option<Rc<WebTextInput>>>);
 
     impl CanvasText {
         /// The input, held for no borrow: its calls run the field's store.
         fn input(&self) -> Option<Rc<WebTextInput>> {
-            let input = self.0.take()?;
-            let shared = Rc::clone(&input);
-            let _ = self.0.restore(input);
-            Some(shared)
+            self.0.borrow().clone()
         }
     }
 
@@ -2098,7 +2090,7 @@ mod input {
 
         /// The window closed: the focused field, if any, is detached for good.
         fn detach(&self) {
-            if let Some(input) = self.0.take() {
+            if let Some(input) = self.0.borrow_mut().take() {
                 input.retire();
             }
         }

@@ -8,6 +8,9 @@
   [ADR-0375](ADR-0375-before-the-first-release-a-pull-request-runs-a-fixed-gate-and-no-api-contract-gate.md)
   for the `xtask send-positions` gate only (Confirmation): the rule stands and its reader confirms
   it.
+  [ADR-0323](ADR-0323-a-value-stays-on-the-owner-thread-unless-its-signature-names-what-crosses.md) §4
+  and [ADR-0327](ADR-0327-the-native-host-is-owner-local-and-runs-its-io-on-the-runtime-its-creator-hands-it.md) §1
+  for §4's `Send + Sync` bound and `Arc` handle on `DragTransport` only: it is owner-local (`Rc<dyn DragTransport>`).
 - **Supersedes:** [ADR-0038](ADR-0038-data-transfer-architecture.md) as a whole: its transport,
   vocabulary and drag-and-drop input are restated in §1–§5; its clipboard over the transport (§6,
   §7 and the clipboard half of §2) is replaced by §6 and §7; its §8 (the Web out of scope) by §5,

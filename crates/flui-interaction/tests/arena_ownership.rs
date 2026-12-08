@@ -435,7 +435,7 @@ pub(crate) fn unclaimed_wins_cancel_no_listener() {
             [target(tap_set, &lone), target(hold_set, &held)].map(|inner| {
                 let mut route = HitTestResult::new();
                 route.add(HitTestEntry::new(RenderId::new(1)).pointer_target(inner));
-                route.add(HitTestEntry::new(RenderId::new(2)).pointer_target(observing));
+                route.add(HitTestEntry::new(RenderId::new(2)).pointer_target(observing.clone()));
                 route
             })
         });
@@ -551,18 +551,18 @@ pub(crate) fn hover_freezes_while_a_scroll_is_latched() {
             )
         });
         // Region A left of x = 50, region B right of it, over one scroller.
-        let route = move |position: Offset<f64>| {
+        let route = |position: Offset<f64>| {
             let (index, region) = if position.dx < 50.0 {
-                (1, regions[0])
+                (1, regions[0].clone())
             } else {
-                (2, regions[1])
+                (2, regions[1].clone())
             };
             let id = RenderId::new(index);
             let mut route = HitTestResult::new();
             route.add(
                 HitTestEntry::new(id).mouse_annotation(MouseTrackerAnnotation::new(id, region)),
             );
-            route.add(HitTestEntry::new(RenderId::new(3)).pointer_target(scroller));
+            route.add(HitTestEntry::new(RenderId::new(3)).pointer_target(scroller.clone()));
             route
         };
         let send = |event: PointerEvent| {

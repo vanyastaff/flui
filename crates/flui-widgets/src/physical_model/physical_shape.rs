@@ -106,7 +106,9 @@ impl PhysicalShape {
         let clipper = Rc::clone(&self.clipper);
         match render_object.path_clip_target() {
             Some(target) if replace_existing => {
-                if let Err(error) = ctx.replace_path_clipper(target, move |size| clipper(size)) {
+                if let Err(error) =
+                    ctx.replace_path_clipper(target.clone(), move |size| clipper(size))
+                {
                     tracing::warn!(?error, "PhysicalShape clipper replacement failed");
                 }
                 render_object.set_path_clip_target(Some(target))

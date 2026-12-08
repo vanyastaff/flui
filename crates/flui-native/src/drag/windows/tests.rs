@@ -455,10 +455,10 @@ fn no_case_leaves_a_window_shown() {
 
 /// Answer every hover with `accept`.
 fn answering(
-    transfer: &Arc<dyn DragTransport>,
+    transfer: &Rc<dyn DragTransport>,
     accept: Option<TransferActions>,
 ) -> impl FnMut(&DragDropEvent) + 'static {
-    let transfer = Arc::clone(transfer);
+    let transfer = Rc::clone(transfer);
     move |event| {
         let id = match event {
             DragDropEvent::Entered { offer, .. } => offer.id(),
@@ -575,7 +575,7 @@ fn resolve(request: TransferRequest) -> Result<TransferPayload, TransferError> {
 }
 
 fn fetch(
-    transfer: &Arc<dyn DragTransport>,
+    transfer: &Rc<dyn DragTransport>,
     offer: &DataTransferOffer,
     format: &TransferFormat,
 ) -> Result<TransferPayload, TransferError> {
@@ -648,7 +648,7 @@ fn raise(hwnd: HWND) -> POINTL {
 
 /// The Windows platform whose loop holds `transport`, which the test drives
 /// where the platform reaches it only as a `HostDrag`.
-fn platform_over(transport: &Arc<OleTransfer>) -> WindowsPlatform {
+fn platform_over(transport: &Rc<OleTransfer>) -> WindowsPlatform {
     WindowsPlatform::try_from_parts(
         |positions| {
             crate::window::windows::WindowSet::new(
@@ -658,8 +658,8 @@ fn platform_over(transport: &Arc<OleTransfer>) -> WindowsPlatform {
         },
         |windows| {
             WindowsLoop::with_drag::<Windows>(
-                Arc::clone(windows) as _,
-                Arc::clone(transport) as Arc<dyn HostDrag>,
+                Rc::clone(windows) as _,
+                Rc::clone(transport) as Rc<dyn HostDrag>,
             )
         },
     )
@@ -940,7 +940,7 @@ fn a_fetch_from_inside_the_provider_is_refused_not_reentered() {
     let inner: Rc<RefCell<Option<Result<TransferPayload, TransferError>>>> = Rc::default();
     let reentered = Rc::clone(&inner);
     let offered = Rc::clone(&target.offer);
-    let fetcher = Arc::clone(&transfer);
+    let fetcher = Rc::clone(&transfer);
     let terms = OsDragTerms::try_new(
         key(),
         vec![RepresentationDescriptor {
@@ -1195,7 +1195,7 @@ fn a_second_window_repaints_while_the_modal_loop_rests() {
     // for a deadline due at every instant, as a running application's would.
     let app = crate::owner::app_delivery::testing::AppLog::new();
     app.answer_deadline(Some(web_time::Instant::now()));
-    let _run = crate::owner::app_delivery::testing::bind(Arc::clone(&platform.owner().app), app);
+    let _run = crate::owner::app_delivery::testing::bind(Rc::clone(&platform.owner().app), app);
     let _ = pump_until(|| false, Duration::from_millis(50));
     let before = frames.load(Ordering::Relaxed);
     release.store(false, Ordering::Release);
@@ -1216,9 +1216,8 @@ fn a_second_window_repaints_while_the_modal_loop_rests() {
         measured.set(in_loop.load(Ordering::Relaxed) - before);
     });
     let ended = Rc::new(Cell::new(None));
-    let owner = transport.owner().expect("owner state");
     OleTransfer::run_session(
-        &owner,
+        &transport.owner,
         owner_window(&transport),
         Some(owner_pacing(&platform)),
         request(&ended),
@@ -1250,7 +1249,7 @@ fn work_from_another_thread_reaches_a_resting_drag_loop() {
     let second = open(&platform, "flui second window", |_| {});
     let app = crate::owner::app_delivery::testing::AppLog::new();
     app.answer_deadline(None);
-    let _run = crate::owner::app_delivery::testing::bind(Arc::clone(&platform.owner().app), app);
+    let _run = crate::owner::app_delivery::testing::bind(Rc::clone(&platform.owner().app), app);
     let _ = pump_until(|| false, Duration::from_millis(50));
     let frames = Arc::new(AtomicU64::new(0));
     let counted = Arc::clone(&frames);
@@ -1311,9 +1310,8 @@ fn work_from_another_thread_reaches_a_resting_drag_loop() {
         ));
     });
     let ended = Rc::new(Cell::new(None));
-    let owner = transport.owner().expect("owner state");
     OleTransfer::run_session(
-        &owner,
+        &transport.owner,
         owner_window(&transport),
         Some(owner_pacing(&platform)),
         request(&ended),
@@ -1454,9 +1452,8 @@ fn a_drag_into_a_window_of_this_process_drops_through_the_loop() {
     };
     let _poke = Poke::new(Arc::new(AtomicBool::new(true)), at);
     let ended = Rc::new(Cell::new(None));
-    let owner = transport.owner().expect("owner state");
     OleTransfer::run_session(
-        &owner,
+        &transport.owner,
         owner_window(&transport),
         Some(owner_pacing(&platform)),
         request(&ended),
@@ -1568,9 +1565,8 @@ fn a_provider_whose_capture_panics_on_drop_is_contained() {
 
     let at = raise(target.hwnd);
     let _poke = Poke::new(Arc::new(AtomicBool::new(true)), at);
-    let owner = transport.owner().expect("owner state");
     OleTransfer::run_session(
-        &owner,
+        &transport.owner,
         owner_window(&transport),
         Some(owner_pacing(&platform)),
         hostile_request(&ended),
@@ -1660,7 +1656,7 @@ fn pending(
 ) -> (
     WindowsPlatform,
     Window,
-    Arc<dyn flui_platform::transfer::drag::PlatformDragSource>,
+    Rc<dyn flui_platform::transfer::drag::PlatformDragSource>,
 ) {
     let platform = WindowsPlatform::try_new().expect("platform");
     let source = open(&platform, "flui pending drag", |_| {});

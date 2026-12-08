@@ -62,7 +62,9 @@ const VIEW_CLASS: &str = "dev.flui.platform.FluiView";
 /// ADR-0348). The transport is the host's one [`DragTransport`].
 ///
 /// [`DragTransport`]: flui_platform::transfer::data::DragTransport
-pub(crate) trait ViewTransfer: flui_platform::transfer::data::DragTransport {
+pub(crate) trait ViewTransfer:
+    flui_platform::transfer::data::DragTransport + Send + Sync
+{
     /// The media types `nativeDrag` received, another application's, read
     /// within the bounds every host's drag holds a source to; a `null` array
     /// is empty.
@@ -108,7 +110,11 @@ pub(crate) trait ViewTransfer: flui_platform::transfer::data::DragTransport {
 
     /// The system drag source of a window over `view`, at `api`: the drags
     /// that window starts are the view's (`View.startDragAndDrop`).
-    fn drag_source(&self, view: Arc<JavaView>, api: AndroidApi) -> Arc<dyn ActivityDragSource>;
+    fn drag_source(
+        &self,
+        view: Arc<JavaView>,
+        api: AndroidApi,
+    ) -> std::rc::Rc<dyn ActivityDragSource>;
 }
 
 /// A window's system drag source as the window that holds it reaches it:
@@ -219,7 +225,7 @@ pub(crate) type WindowWork = Box<dyn FnOnce(&dyn ActivityWindow) + Send>;
 /// Each of `edited`, `editor_action` and `cursor_updates` comes from a native
 /// method of the view, on the Java main thread under no lock of the view, and
 /// answers what the view applies and queues.
-pub(crate) trait InputMethod: Send + Sync {
+pub(crate) trait InputMethod: std::any::Any + Send + Sync {
     /// `nativeImeState`: what the view holds after an input method edit;
     /// `None` before the view holds a snapshot.
     fn edited(&self, state: EditorState) -> Option<InputMethodReply>;
@@ -236,23 +242,6 @@ pub(crate) trait InputMethod: Send + Sync {
     /// take the stroke. Android's own initiation sees only the stylus events
     /// native code leaves unhandled.
     fn pen_down(&self, window: &dyn ActivityWindow, at: flui_foundation::geometry::Point<f64>);
-
-    /// The window `window` opened over `view` at `api`: from now on the input
-    /// method edits its field, which this keeps until the window closes. On
-    /// the owner thread.
-    fn window_opened(&self, window: ActivityWindowId, view: &Arc<JavaView>, api: AndroidApi);
-
-    /// `window` is going away: its field is detached for good, and work the
-    /// input method made for it finds none. On the owner thread.
-    fn window_closed(&self, window: ActivityWindowId);
-
-    /// The store host of `window`'s field, which serves the focused field to
-    /// the input method; `None` for a window this does not hold. On the owner
-    /// thread.
-    fn store_host(
-        &self,
-        window: ActivityWindowId,
-    ) -> Option<std::rc::Rc<dyn flui_platform::text::store::TextStoreHost>>;
 }
 
 /// TalkBack's calls through `FluiView`'s node provider, which the window's

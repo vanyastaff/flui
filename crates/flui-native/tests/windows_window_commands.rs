@@ -2195,7 +2195,14 @@ fn a_redraw_from_another_thread_is_painted_in_an_idle_modal_loop() {
 /// inactive with AccessKit active.
 fn a_tree_published_inside_the_activation_answers_it() {
     use accesskit::{Node, NodeId, Role, TreeId, TreeInfo, TreeUpdate};
+    use flui_semantics::platform::PlatformAccessibility;
+    use std::cell::RefCell;
     use windows::Win32::UI::Accessibility::UiaRootObjectId;
+
+    thread_local! {
+        static PUBLISHER: RefCell<Option<std::rc::Weak<dyn PlatformAccessibility>>> =
+            const { RefCell::new(None) };
+    }
 
     let platform = platform();
     let window = open(&platform, hidden());
@@ -2203,11 +2210,14 @@ fn a_tree_published_inside_the_activation_answers_it() {
         .window
         .accessibility()
         .expect("a Win32 window answers UI Automation");
-    let publisher = Arc::downgrade(&accessibility);
+    PUBLISHER.with(|slot| *slot.borrow_mut() = Some(Rc::downgrade(&accessibility)));
     let published = Arc::new(AtomicUsize::new(0));
     let counted = Arc::clone(&published);
     accessibility.set_activation_listener(Arc::new(move |active| {
-        let Some(publisher) = publisher.upgrade().filter(|_| active) else {
+        let Some(publisher) = PUBLISHER
+            .with(|slot| slot.borrow().as_ref().and_then(std::rc::Weak::upgrade))
+            .filter(|_| active)
+        else {
             return;
         };
         counted.fetch_add(1, Ordering::SeqCst);
@@ -2230,6 +2240,7 @@ fn a_tree_published_inside_the_activation_answers_it() {
             Some(LPARAM(UiaRootObjectId as isize)),
         )
     };
+    PUBLISHER.with(|slot| *slot.borrow_mut() = None);
     assert_eq!(
         published.load(Ordering::SeqCst),
         1,

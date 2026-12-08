@@ -67,8 +67,8 @@ impl WebHost for Web {
     }
 
     /// HTML drag and drop.
-    fn drag() -> Arc<dyn HostDrag> {
-        Arc::new(WebTransfer::default())
+    fn drag() -> Rc<dyn HostDrag> {
+        Rc::new(WebTransfer::default())
     }
 
     /// The DOM's pointer, keyboard, wheel and gesture events on the canvas.

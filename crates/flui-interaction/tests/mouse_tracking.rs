@@ -62,9 +62,11 @@ fn device(pointer: u64) -> DeviceId {
 /// A hit path, leaf-first, over the given regions.
 fn path(regions: &[(usize, MouseRegionTarget)]) -> HitTestResult {
     let mut result = HitTestResult::new();
-    for &(region, target) in regions {
-        let id = RenderId::new(region);
-        result.add(HitTestEntry::new(id).mouse_annotation(MouseTrackerAnnotation::new(id, target)));
+    for (region, target) in regions {
+        let id = RenderId::new(*region);
+        result.add(
+            HitTestEntry::new(id).mouse_annotation(MouseTrackerAnnotation::new(id, target.clone())),
+        );
     }
     result
 }
@@ -253,7 +255,7 @@ fn departure_exits_once_and_releases_the_region(departure: Departure) {
         let mut result = HitTestResult::new();
         result.add(
             HitTestEntry::new(id)
-                .mouse_annotation(MouseTrackerAnnotation::new(id, region))
+                .mouse_annotation(MouseTrackerAnnotation::new(id, region.clone()))
                 .cursor(CursorIcon::Text),
         );
         result
@@ -299,7 +301,7 @@ fn departure_exits_once_and_releases_the_region(departure: Departure) {
         }
         binding.mouse_tracker().update_all_devices(|_, _, _| over());
         handle
-            .unregister_mouse_region(region)
+            .unregister_mouse_region(region.clone())
             .expect("unregister region");
     });
     assert_eq!(
@@ -409,10 +411,10 @@ fn stationary_device_on_an_embedded_surface_follows_layout() {
         let _ = binding.dispatch_pointer_on(
             InputSurface::Window,
             &hover(MOUSE, PointerKind::Mouse, at, 1),
-            |_| path(&[(1, window_region)]),
+            |_| path(&[(1, window_region.clone())]),
         );
         let _ = binding.dispatch_pointer_on(embedded, &hover(PEN, pen, at, 2), |_| {
-            path(&[(1, embedded_region)])
+            path(&[(1, embedded_region.clone())])
         });
         // The embedded surface's region moves away; the window's stays.
         binding
@@ -420,7 +422,7 @@ fn stationary_device_on_an_embedded_surface_follows_layout() {
             .update_all_devices(|surface, position, kind| {
                 probes.borrow_mut().push((surface, position, kind));
                 match surface {
-                    InputSurface::Window => path(&[(1, window_region)]),
+                    InputSurface::Window => path(&[(1, window_region.clone())]),
                     InputSurface::Embedded(_) => HitTestResult::new(),
                 }
             });
@@ -467,12 +469,12 @@ fn hovering_window_and_surface(
         let _ = binding.dispatch_pointer_on(
             InputSurface::Window,
             &hover(MOUSE, PointerKind::Mouse, at, 1),
-            |_| path(&[(1, window_region)]),
+            |_| path(&[(1, window_region.clone())]),
         );
         let _ = binding.dispatch_pointer_on(
             embedded,
             &hover(PEN, PointerKind::Pen { tool: PenTool::Tip }, at, 2),
-            |_| path(&[(1, embedded_region)]),
+            |_| path(&[(1, embedded_region.clone())]),
         );
     });
     assert_eq!(take(log), ["enter W 2", "enter E 3"]);
@@ -498,8 +500,8 @@ fn a_withdrawn_surface_exits_and_forgets_its_sources() {
         binding.mouse_tracker().update_all_devices(|surface, _, _| {
             probes.borrow_mut().push(surface);
             match surface {
-                InputSurface::Window => path(&[(1, window_region)]),
-                InputSurface::Embedded(_) => path(&[(1, embedded_region)]),
+                InputSurface::Window => path(&[(1, window_region.clone())]),
+                InputSurface::Embedded(_) => path(&[(1, embedded_region.clone())]),
             }
         });
     });
@@ -526,8 +528,10 @@ fn an_embedded_device_swept_by_a_window_leave_is_not_reprobed() {
         binding.mouse_tracker().update_all_devices(|surface, _, _| {
             probes.set(probes.get() + 1);
             match surface {
-                flui_interaction::ids::InputSurface::Window => path(&[(1, window_region)]),
-                flui_interaction::ids::InputSurface::Embedded(_) => path(&[(1, embedded_region)]),
+                flui_interaction::ids::InputSurface::Window => path(&[(1, window_region.clone())]),
+                flui_interaction::ids::InputSurface::Embedded(_) => {
+                    path(&[(1, embedded_region.clone())])
+                }
             }
         });
     });
@@ -574,9 +578,9 @@ fn refresh_callback_panic_reaches_every_device() {
     let pen_at = Offset::new(20.0, 20.0);
     let regions_at = |position: Offset| {
         if position == mouse_at {
-            path(&[(1, first)])
+            path(&[(1, first.clone())])
         } else {
-            path(&[(2, second)])
+            path(&[(2, second.clone())])
         }
     };
     lane.enter(|| {
@@ -680,7 +684,7 @@ fn refresh_preserves_the_first_failure_in_device_delivery_order() {
                 (PEN, PointerKind::Pen { tool: PenTool::Tip }, pen_at),
             ] {
                 let result = if at == callback_at {
-                    path(&[(1, region)])
+                    path(&[(1, region.clone())])
                 } else {
                     HitTestResult::new()
                 };
@@ -714,7 +718,7 @@ fn refresh_preserves_the_first_failure_in_device_delivery_order() {
         lane.enter(|| {
             tracker.update_all_devices(|_, position, _| {
                 if position == callback_at {
-                    path(&[(1, region)])
+                    path(&[(1, region.clone())])
                 } else {
                     HitTestResult::new()
                 }
@@ -765,7 +769,7 @@ fn region_destructor_may_reenter_the_tracker() {
         tracker.update_with_motion(
             &hover(MOUSE, PointerKind::Mouse, at, 1),
             PointerMotionKind::Hover,
-            &path(&[(1, region)]),
+            &path(&[(1, region.clone())]),
         );
         // The region unmounts while hovered: the tracker now holds its last
         // callbacks.
@@ -873,9 +877,9 @@ fn assert_region_retirement_recovery(competing: bool) {
             PointerMotionKind::Hover,
             &path(&regions),
         );
-        for &(_, target) in &regions {
+        for (_, target) in &regions {
             handle
-                .unregister_mouse_region(target)
+                .unregister_mouse_region(target.clone())
                 .expect("unregister captured region");
         }
     });

@@ -1149,7 +1149,9 @@ mod drops {
 
 #[cfg(target_os = "android")]
 use std::{
+    cell::RefCell,
     num::NonZeroU64,
+    rc::Rc,
     sync::{Arc, Weak},
     time::Instant,
 };
@@ -1182,7 +1184,6 @@ use parking_lot::Mutex;
 use crate::{
     owner::android::java_view::{ActivityDragSource, JavaView, ViewEvent, ViewTransfer},
     owner::panic_boundary::contain_owner_callback,
-    owner::slot::OwnerSlot,
     version::gate::Since,
     version::gate::android::{AndroidApi, DragSource},
 };
@@ -1316,8 +1317,8 @@ impl ViewTransfer for AndroidTransfer {
         self.drops.lock().take_local_drop()
     }
 
-    fn drag_source(&self, view: Arc<JavaView>, api: AndroidApi) -> Arc<dyn ActivityDragSource> {
-        Arc::new(AndroidDragSource::new(view, api))
+    fn drag_source(&self, view: Arc<JavaView>, api: AndroidApi) -> Rc<dyn ActivityDragSource> {
+        Rc::new(AndroidDragSource::new(view, api))
     }
 }
 
@@ -1618,7 +1619,7 @@ pub(crate) struct AndroidDragSource {
     view: Arc<JavaView>,
     /// `View.startDragAndDrop`, which the device has from API 24.
     start_drag: Option<Since<DragSource>>,
-    running: OwnerSlot<Running>,
+    running: RefCell<Option<Running>>,
 }
 
 #[cfg(target_os = "android")]
@@ -1634,8 +1635,16 @@ impl AndroidDragSource {
         Self {
             view,
             start_drag: api.since::<DragSource>(),
-            running: OwnerSlot::new(),
+            running: RefCell::new(None),
         }
+    }
+}
+
+#[cfg(target_os = "android")]
+impl Drop for AndroidDragSource {
+    fn drop(&mut self) {
+        let running = self.running.get_mut().take();
+        contain_owner_callback(|| drop(running));
     }
 }
 
@@ -1644,7 +1653,7 @@ impl ActivityDragSource for AndroidDragSource {
     /// The system drag ended: `result` is whether a target took it. Owner
     /// thread.
     fn finish(&self, result: bool) {
-        let Some(Running { allowed, on_end }) = self.running.take() else {
+        let Some(Running { allowed, on_end }) = self.running.borrow_mut().take() else {
             return;
         };
         let local = self.view.transfer().take_local_drop();
@@ -1655,7 +1664,7 @@ impl ActivityDragSource for AndroidDragSource {
 
     /// The window closed: a running drag ends cancelled. Owner thread.
     fn retire(&self) {
-        if let Some(Running { on_end, .. }) = self.running.take() {
+        if let Some(Running { on_end, .. }) = self.running.borrow_mut().take() {
             self.view.transfer().set_own(None);
             contain_owner_callback(|| on_end(flui_platform::transfer::drag::OsDragEnd::Cancelled));
         }
@@ -1717,7 +1726,7 @@ impl PlatformDragSource for AndroidDragSource {
         // ready yet, or one running a drag, may later.
         let refused = if self.start_drag.is_none() {
             Some(UnsupportedReason::NotOnThisDevice)
-        } else if !self.view.is_ready() || self.running.is_occupied() != Some(false) {
+        } else if !self.view.is_ready() || self.running.borrow().is_some() {
             Some(UnsupportedReason::Unavailable)
         } else {
             None
@@ -1740,12 +1749,11 @@ impl PlatformDragSource for AndroidDragSource {
             .collect();
         contain_owner_callback(|| drop(provider));
         let parts = clip_parts(terms.representations(), &payloads);
-        if let Err(Running { on_end, .. }) =
-            self.running.replace(Running { allowed, on_end }).map(drop)
-        {
+        if self.running.borrow().is_some() {
             contain_owner_callback(|| drop(on_end));
             return Err(Unsupported::new(UnsupportedReason::Unavailable).into());
         }
+        *self.running.borrow_mut() = Some(Running { allowed, on_end });
         self.view.transfer().set_own(Some(allowed));
         let session = match key.representation().format {
             flui_platform::transfer::data::TransferFormat::Custom { mime } => {

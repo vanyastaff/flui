@@ -4,7 +4,11 @@
 - **Date:** 2026-07-23
 - **Supersedes:** ADR-0030 in part — its original text-input ownership (process-global
   registry, opaque window handle, application IME bridge), since removed from that record
-- **Superseded in part by:** ADR-0078 (capability acquisition)
+- **Superseded in part by:** ADR-0078 (capability acquisition);
+  [ADR-0323](ADR-0323-a-value-stays-on-the-owner-thread-unless-its-signature-names-what-crosses.md) §4
+  and [ADR-0327](ADR-0327-the-native-host-is-owner-local-and-runs-its-io-on-the-runtime-its-creator-hands-it.md) §1
+  for the `Send + Sync` bounds and `Arc` capability handles on `PlatformTextInput`, `PlatformHaptics`,
+  `PlatformSystemChrome`, `PlatformDragSource` and `PlatformAccessibility` only: each is owner-local behind `Rc`
 - **Amended by:** [ADR-0082](ADR-0082-platform-api-contract-crate.md) (the
   `interaction -> platform` edge becomes `interaction -> platform-api`);
   [ADR-0083](ADR-0083-one-frame-transaction-in-flui-runtime.md) in part (§1 and §4:

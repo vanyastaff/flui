@@ -214,16 +214,16 @@ impl PlatformWindow for Faulty {
     fn set_cursor(&self, cursor: &Cursor) -> Result<(), CursorError> {
         self.0.set_cursor(cursor)
     }
-    fn text_input(&self) -> Option<Arc<dyn PlatformTextInput>> {
+    fn text_input(&self) -> Option<Rc<dyn PlatformTextInput>> {
         self.0.text_input()
     }
-    fn haptics(&self) -> Option<Arc<dyn PlatformHaptics>> {
+    fn haptics(&self) -> Option<Rc<dyn PlatformHaptics>> {
         self.0.haptics()
     }
-    fn system_chrome(&self) -> Option<Arc<dyn PlatformSystemChrome>> {
+    fn system_chrome(&self) -> Option<Rc<dyn PlatformSystemChrome>> {
         self.0.system_chrome()
     }
-    fn drag_source(&self) -> Option<Arc<dyn flui_platform::transfer::drag::PlatformDragSource>> {
+    fn drag_source(&self) -> Option<Rc<dyn flui_platform::transfer::drag::PlatformDragSource>> {
         self.0.drag_source()
     }
 }

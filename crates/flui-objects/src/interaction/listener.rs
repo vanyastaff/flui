@@ -70,8 +70,8 @@ impl RenderListener {
 
     /// The pointer target advertised on this listener's hit entries.
     #[must_use]
-    pub const fn target(&self) -> Option<PointerTarget> {
-        self.target
+    pub fn target(&self) -> Option<PointerTarget> {
+        self.target.clone()
     }
 
     /// Replaces the pointer target identity.
@@ -80,12 +80,12 @@ impl RenderListener {
     }
 
     /// The arbitrated scroll-signal target advertised on this listener's hit
-    /// entries — `None` for a listener that only observes pointer signals
+    /// entries, or `None` for a listener that only observes pointer signals
     /// without competing for them (see `RenderObject::scroll_target` for the
     /// observe-vs-claim contract).
     #[must_use]
-    pub const fn claimed_scroll_target(&self) -> Option<ScrollTarget> {
-        self.scroll_target
+    pub fn claimed_scroll_target(&self) -> Option<ScrollTarget> {
+        self.scroll_target.clone()
     }
 
     /// Replaces the arbitrated scroll-signal target identity.
@@ -94,12 +94,12 @@ impl RenderListener {
     }
 
     /// The arbitrated trackpad pan-zoom target advertised on this listener's
-    /// hit entries — `None` for a listener that only observes pan-zoom ticks
+    /// hit entries, or `None` for a listener that only observes pan-zoom ticks
     /// without competing for them (see `RenderObject::pan_zoom_target` for
     /// the observe-vs-claim contract).
     #[must_use]
-    pub const fn claimed_pan_zoom_target(&self) -> Option<PanZoomTarget> {
-        self.pan_zoom_target
+    pub fn claimed_pan_zoom_target(&self) -> Option<PanZoomTarget> {
+        self.pan_zoom_target.clone()
     }
 
     /// Replaces the arbitrated pan-zoom target identity.
@@ -108,11 +108,11 @@ impl RenderListener {
     }
 
     /// The arbitrated smart zoom target advertised on this listener's hit
-    /// entries — `None` for a listener that does not compete for the
+    /// entries, or `None` for a listener that does not compete for the
     /// platform's smart zoom (see `RenderObject::smart_zoom_target`).
     #[must_use]
-    pub const fn claimed_smart_zoom_target(&self) -> Option<SmartZoomTarget> {
-        self.smart_zoom_target
+    pub fn claimed_smart_zoom_target(&self) -> Option<SmartZoomTarget> {
+        self.smart_zoom_target.clone()
     }
 
     /// Replaces the arbitrated smart zoom target identity.
@@ -262,18 +262,18 @@ impl RenderBox for RenderListener {
     }
 
     fn pointer_target(&self) -> Option<PointerTarget> {
-        self.target
+        self.target.clone()
     }
 
     fn scroll_target(&self) -> Option<ScrollTarget> {
-        self.scroll_target
+        self.scroll_target.clone()
     }
 
     fn pan_zoom_target(&self) -> Option<PanZoomTarget> {
-        self.pan_zoom_target
+        self.pan_zoom_target.clone()
     }
 
     fn smart_zoom_target(&self) -> Option<SmartZoomTarget> {
-        self.smart_zoom_target
+        self.smart_zoom_target.clone()
     }
 }

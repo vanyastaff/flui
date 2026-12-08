@@ -668,8 +668,9 @@ impl LinkRouting {
         let activation = ctx.register_local_payload(self.activation(routed));
         match (pointer, activation) {
             (Ok(pointer), Ok(target)) => {
+                let handler_target = target.clone();
                 let handler: SemanticsActionHandler =
-                    Rc::new(move |call| run_link_action(target, &call));
+                    Rc::new(move |call| run_link_action(handler_target.clone(), &call));
                 Some(TextLinkRoute::new(
                     routed.key,
                     pointer,
