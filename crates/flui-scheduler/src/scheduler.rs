@@ -189,9 +189,9 @@ struct FrameCompletionState {
 ///
 /// Dropping this future is the cancellation: it holds the only long-lived
 /// strong reference to its shared state, so the drop frees the state and
-/// the stored [`Waker`] with it, immediately, taking no scheduler lock. The
-/// registry keeps only a [`Weak`] handle and skips a dead one on its next
-/// drain or compaction.
+/// the stored [`Waker`] with it, immediately. The future holds no handle on
+/// the registry, so the drop touches nothing else. The registry keeps only a
+/// [`Weak`] handle and skips a dead one on its next drain or compaction.
 ///
 /// One exception to "immediately", and it is bounded: while
 /// `notify_frame_completion` is servicing this entry it holds a temporary
@@ -218,7 +218,7 @@ struct FrameCompletionState {
 /// waiter with `Err(SchedulerClosed)` and wakes it -- see that
 /// implementation's own doc for the one case it cannot reach (a live strong
 /// clone another owner still holds defers the drop, the same as any other
-/// `Arc`).
+/// `Rc`).
 ///
 /// # Example
 ///
@@ -356,7 +356,7 @@ impl FrameCompletionFuture {
     /// The returned future holds the only *lasting* strong reference to the
     /// shared state; the registry takes a [`Weak`] one through
     /// [`notifier`](Self::notifier). That asymmetry is what makes dropping
-    /// the future a complete, lock-free cancellation. The one other strong
+    /// the future a complete cancellation. The one other strong
     /// reference is the temporary `notify_frame_completion` upgrades for
     /// the length of a single loop iteration.
     fn new() -> Self {
@@ -411,8 +411,8 @@ const COMPACTION_SLACK: usize = 8;
 struct FrameCompletionRegistry {
     /// Live and cancelled registrations, in registration order.
     ///
-    /// Cancelled entries are tombstones: dropping a future takes no lock
-    /// and so cannot remove its own entry. They are reclaimed by the drain
+    /// Cancelled entries are tombstones: the future holds no handle on the
+    /// registry, so dropping it cannot remove its own entry. They are reclaimed by the drain
     /// (which empties the vec outright) or by `compact_if_due`.
     waiters: Vec<FrameCompletionNotifier>,
     /// Length at which the next push compacts.
@@ -492,10 +492,10 @@ impl FrameCompletionRegistry {
     ///   does not violate the borrow order above.
     /// * `strong_count() == 0` is a **final** observation: `upgrade()`
     ///   already fails at zero and the count can never rise again, so this
-    ///   can never discard a live waiter. The inverse race — reading 1 for
-    ///   an entry that drops to zero immediately after — is harmless: that
-    ///   entry survives to the next scan, or to the drain, where
-    ///   `upgrade()` returns `None`.
+    ///   can never discard a live waiter. The scan runs no caller code, so no
+    ///   future is dropped during it: an entry read as live survives to the
+    ///   next scan, or to the drain, where `upgrade()` returns `None` if its
+    ///   future was dropped since.
     fn compact_if_due(&mut self) {
         if self.waiters.len() < self.next_compaction {
             return;
@@ -1591,7 +1591,7 @@ impl UpdateScheduler {
             let had_live_waiter = registry.has_live_waiter();
 
             // Register BEFORE demanding, so the registration is the
-            // linearization point: demand-first would let a concurrent
+            // linearization point: demand-first would let an inline-driven
             // frame both begin and drain in between, leaving this waiter to
             // miss the frame it just paid for and buy a redundant next one.
             // The ordering is recorded in this crate's ARCHITECTURE.md.
@@ -2093,6 +2093,57 @@ mod tests {
         );
     }
 
+    /// The future's `Debug` reports whether its frame completed, and reads
+    /// `None` instead of panicking while a poll holds the state's borrow.
+    #[test]
+    fn frame_completion_future_debug_reports_completion_and_survives_a_held_borrow() {
+        let scheduler = UpdateScheduler::new();
+        let waiter = scheduler.end_of_frame();
+        assert_eq!(
+            format!("{waiter:?}"),
+            "FrameCompletionFuture { completed: Some(false), .. }"
+        );
+
+        {
+            let _polling = waiter.state.borrow_mut();
+            assert_eq!(
+                format!("{waiter:?}"),
+                "FrameCompletionFuture { completed: None, .. }"
+            );
+        }
+
+        crate::OwnerFrame::try_new(&scheduler)
+            .expect("the scheduler has no live owner frame")
+            .drive_frame(crate::Instant::now(), || {}, || {})
+            .expect("live owner frame");
+        assert_eq!(
+            format!("{waiter:?}"),
+            "FrameCompletionFuture { completed: Some(true), .. }"
+        );
+    }
+
+    /// Cancelled registrations are tombstones the next scan reclaims, so a
+    /// stream of register-then-drop leaves the registry within
+    /// `COMPACTION_SLACK` entries rather than one per registration.
+    #[test]
+    fn cancelled_registrations_are_compacted_out_of_the_registry() {
+        let scheduler = UpdateScheduler::new();
+        for _ in 0..10 * COMPACTION_SLACK {
+            drop(scheduler.end_of_frame());
+        }
+
+        let retained = scheduler
+            .inner
+            .frame
+            .completion_waiters
+            .borrow()
+            .waiters
+            .len();
+        assert!(
+            retained <= COMPACTION_SLACK,
+            "{retained} tombstones outlived their futures"
+        );
+    }
     // Idle Callback Tests
 
     // =========================================================================

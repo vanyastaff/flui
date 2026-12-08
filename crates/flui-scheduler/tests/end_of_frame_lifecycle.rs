@@ -113,17 +113,14 @@ fn an_idle_registration_demands_one_frame_and_resolves_with_its_timing() {
 /// A registration made from inside an aborted frame's completion waker
 /// demands EXACTLY one frame.
 ///
-/// # This oracle fails by HANGING, not by asserting
+// # A held registry borrow fails this oracle at its count
 ///
-/// The waker calls `end_of_frame()`, which takes a real
-/// `completion_waiters` lock. Under the one regression that would hold that
-/// registry guard across the wake loop, this blocks forever and nextest
-/// reports it on the terminate-after timeout rather than in milliseconds.
-/// That is tolerable because the demand genuinely is this test's assertion,
-/// and because `completion_waker_runs_with_no_scheduler_lock_held` (in
-/// `scheduler/lock_discipline_tests.rs`) catches that same regression in
-/// its own process, fast, with a `try_lock` probe. Read a hang here as a
-/// pointer to that sibling, never as the intended signal.
+/// The waker calls `end_of_frame()`, which borrows `completion_waiters` mutably.
+/// Under the one regression that would hold that registry borrow across the wake
+/// loop, `borrow_mut` panics, `WakeBatch` re-raises it, and the test fails at the
+/// `REGISTERED.len() == 1` assertion. `completion_waker_runs_with_no_scheduler_lock_held`
+/// (in `scheduler/lock_discipline_tests.rs`) catches the same regression in its own
+/// process with a `try_borrow_mut` probe, and names the borrow directly.
 fn a_registration_from_inside_an_aborted_frames_waker_demands_exactly_one_frame() {
     let scheduler = UpdateScheduler::new();
     let edges = counting_wake_hook(&scheduler);

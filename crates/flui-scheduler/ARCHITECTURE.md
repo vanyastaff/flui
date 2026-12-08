@@ -393,9 +393,9 @@ therefore finds the owner thread, records a late visual update, returns
 registry FIRST and issues the frame demand second, and it issues one only when
 the registry held no live waiter before that push.
 
-**Conflict:** demand-then-register is not equivalent once a frame can run
-concurrently. A frame beginning on another thread can both start and drain the
-registry in the window between the demand and the push, so the waiter misses
+**Conflict:** demand-then-register is not equivalent once a hook or waker can drive a
+frame inline (`UpdateScheduler` is `!Send`, so no other thread can). A frame so driven
+can both start and drain the registry in the window between the demand and the push, so the waiter misses
 the very frame it paid for and silently buys a redundant next one. Registering
 first makes the registration the linearization point. An entry is then either
 inside the batch a drain took under the registry guard, and is served by that
@@ -487,7 +487,7 @@ That predicate has two halves, and only the first belongs to the registry:
   wake-under-lock shape `notify_frame_completion` refuses.
   `notify_frame_completion_still_wakes_a_later_waiter_when_an_earlier_waker_panics`
   pins one half of the contract it breaks. The other half, an inline-polling
-  waker finding free the lock its own future's `poll` takes: **Unasserted:** no
+  waker finding free the borrow its own future's `poll` takes: **Unasserted:** no
   test pins this.
 
 **Trade-off accepted:** a registration landing mid-frame while no other waiter
