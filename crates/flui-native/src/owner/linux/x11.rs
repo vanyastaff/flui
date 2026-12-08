@@ -77,9 +77,7 @@ use std::cell::Cell;
 use std::os::fd::{AsFd, OwnedFd};
 use std::rc::{self, Rc};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::thread::ThreadId;
 
-use flui_foundation::sync::CrossThreadMutex as Mutex;
 use flui_platform::input::capabilities::InputCapabilities;
 use flui_platform::{Cursor, CursorError, CursorGrab, PlatformFailure};
 use std::sync::{Arc, Weak};
@@ -91,12 +89,11 @@ use flui_platform::{
     Brightness, DisplayRevision, DisplaySnapshot, SessionEndAnswer, SessionEndPhase, SystemNotice,
     SystemPreferences, WindowId,
 };
-use rustc_hash::FxHashMap;
 use rustix::event::{EventfdFlags, PollFd, PollFlags, Timespec, eventfd, poll};
 use rustix::io::Errno;
 use x11rb::connection::{Connection as _, RequestConnection};
 use x11rb::cookie::VoidCookie;
-use x11rb::errors::{ConnectionError, ReplyError};
+use x11rb::errors::ReplyError;
 use x11rb::protocol::xproto::{ConnectionExt as _, EventMask};
 use x11rb::protocol::{ErrorKind, Event, xproto};
 use x11rb::xcb_ffi::XCBConnection;
@@ -117,15 +114,15 @@ use crate::owner::window_delivery::WindowDelivery;
 use crate::owner::{DirectOwnerHooks, OwnerHooks, OwnerPlatform};
 use crate::platform::{AppHandler, ExitAnswer, Platform};
 
+mod peers;
+
+pub(crate) use peers::{PeerHeard, PeerInterest, PeerSelect, PeerWindows};
+
 /// The connection to the X server the platform reads events from and its
 /// windows send requests on.
 pub(crate) struct X11Connection {
     xcb: XCBConnection,
     screen: usize,
-    owner_thread: ThreadId,
-    /// What the platform's features asked to hear of each peer's window:
-    /// the events selected there are their union.
-    peers: Mutex<FxHashMap<xproto::Window, PeerSelection>>,
 }
 
 impl std::fmt::Debug for X11Connection {
@@ -160,12 +157,7 @@ impl X11Connection {
                 .and_then(|cookie| cookie.reply().ok())
                 .map(|version| (version.major_version, version.minor_version)),
         )?;
-        Ok(Arc::new(Self {
-            xcb,
-            screen,
-            owner_thread: std::thread::current().id(),
-            peers: Mutex::default(),
-        }))
+        Ok(Arc::new(Self { xcb, screen }))
     }
 
     /// The connection, for requests.
@@ -208,139 +200,6 @@ impl X11Connection {
         let made_here = window & !setup.resource_id_mask == setup.resource_id_base;
         window != self.root() && !made_here
     }
-
-    /// Have `interest` hear `mask` of `window`, a peer's ([`is_peers`]):
-    /// the connection selects the union of what every interest asked of the
-    /// window, so one feature never replaces the events another hears there
-    /// (a transfer's requestor that is also the window manager's). The
-    /// selection waits for the server's answer ([`select_checked`]): a window
-    /// already gone takes every interest's entry with it
-    /// ([`PeerHeard::Gone`]), and another failure takes back what `interest`
-    /// asked, so the table holds only what the server selects. Nothing is
-    /// selected on a window that is no peer's ([`PeerHeard::NotAPeer`]), nor
-    /// off the owner thread, where the table of peer windows is not
-    /// ([`PeerHeard::OffOwnerThread`]).
-    ///
-    /// [`is_peers`]: Self::is_peers
-    pub(crate) fn hear_peer(
-        &self,
-        window: xproto::Window,
-        interest: PeerInterest,
-        mask: EventMask,
-    ) -> PeerHeard {
-        if !self.is_peers(window) {
-            return PeerHeard::NotAPeer;
-        }
-        if std::thread::current().id() != self.owner_thread {
-            return PeerHeard::OffOwnerThread;
-        }
-        let (before, union) = {
-            let mut peers = self.peers.lock();
-            let asked = peers.entry(window).or_default();
-            let before = std::mem::replace(asked.slot(interest), u32::from(mask));
-            (before, asked.union())
-        };
-        match select_checked(&self.xcb, window, EventMask::from(union)) {
-            WindowSelection::Selected => PeerHeard::Heard,
-            WindowSelection::Gone => {
-                self.peer_destroyed(window);
-                PeerHeard::Gone
-            }
-            WindowSelection::Failed(error) => {
-                let mut peers = self.peers.lock();
-                if let Some(asked) = peers.get_mut(&window) {
-                    *asked.slot(interest) = before;
-                    if asked.union() == 0 {
-                        peers.remove(&window);
-                    }
-                }
-                PeerHeard::Failed(error)
-            }
-        }
-    }
-
-    /// `interest` stops hearing `window`: the connection selects what the
-    /// other interests still ask of it, and nothing once none does.
-    /// [`PeerSelect::Unchanged`] when `interest` heard nothing of it.
-    pub(crate) fn forget_peer(
-        &self,
-        window: xproto::Window,
-        interest: PeerInterest,
-    ) -> PeerSelect<'_> {
-        if std::thread::current().id() != self.owner_thread {
-            return PeerSelect::OffOwnerThread;
-        }
-        let union = {
-            let mut peers = self.peers.lock();
-            if let Some(asked) = peers.get_mut(&window)
-                && std::mem::take(asked.slot(interest)) != 0
-            {
-                let union = asked.union();
-                if union == 0 {
-                    peers.remove(&window);
-                }
-                Some(union)
-            } else {
-                None
-            }
-        };
-        match union {
-            Some(union) => PeerSelect::Sent(self.select_on_peer(window, union)),
-            None => PeerSelect::Unchanged,
-        }
-    }
-
-    /// The server destroyed `window`: whatever any interest asked of it is
-    /// gone with it, and nothing is selected (the window is not there).
-    pub(crate) fn peer_destroyed(&self, window: xproto::Window) {
-        if std::thread::current().id() == self.owner_thread {
-            self.peers.lock().remove(&window);
-        }
-    }
-
-    fn select_on_peer(
-        &self,
-        window: xproto::Window,
-        mask: u32,
-    ) -> Result<VoidCookie<'_, XCBConnection>, ConnectionError> {
-        self.xcb.change_window_attributes(
-            window,
-            &xproto::ChangeWindowAttributesAux::new().event_mask(EventMask::from(mask)),
-        )
-    }
-}
-
-/// What became of a request to stop hearing a peer's window
-/// ([`X11Connection::forget_peer`]).
-pub(crate) enum PeerSelect<'c> {
-    /// The connection's new mask on the window: the request's cookie, or the
-    /// connection's failure to send it.
-    Sent(Result<VoidCookie<'c, XCBConnection>, ConnectionError>),
-    /// Nothing to select: the interest that stops hearing the window heard
-    /// nothing of it.
-    Unchanged,
-    /// Asked off the owner thread, where the table of peer windows is not:
-    /// nothing is selected.
-    OffOwnerThread,
-}
-
-/// What became of a request to hear a peer's window
-/// ([`X11Connection::hear_peer`]).
-#[derive(Debug)]
-pub(crate) enum PeerHeard {
-    /// The server selects what the interest asked, beside the others.
-    Heard,
-    /// The window is not there: whatever any interest asked of it is gone
-    /// from the table.
-    Gone,
-    /// The selection failed otherwise; what the interest asked is taken
-    /// back.
-    Failed(ReplyError),
-    /// Nothing selected: the window is the root or the connection's own.
-    NotAPeer,
-    /// Asked off the owner thread, where the table of peer windows is not:
-    /// nothing is selected, and the caller hears nothing of the window.
-    OffOwnerThread,
 }
 
 /// What a checked selection of events on a window came to
@@ -379,49 +238,6 @@ pub(crate) fn select_checked<C: RequestConnection + ?Sized>(
             WindowSelection::Gone
         }
         Err(error) => WindowSelection::Failed(error),
-    }
-}
-
-/// Which of the platform's features hears a peer's window
-/// ([`X11Connection::hear_peer`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum PeerInterest {
-    /// The window manager's own window, whose end the windows hear.
-    WindowManager,
-    /// A transfer's `INCR` requestor, whose property deletions and end the
-    /// drag hears.
-    Transfer,
-    /// The source of a drag over the windows, or of a drop one of them took
-    /// and has not concluded, whose end the drag hears.
-    DropSource,
-}
-
-/// What each [`PeerInterest`] asked to hear of one peer window.
-#[derive(Debug, Default, Clone, Copy)]
-struct PeerSelection {
-    window_manager: u32,
-    transfer: u32,
-    drop_source: u32,
-}
-
-impl PeerSelection {
-    /// What `interest` asked.
-    fn slot(&mut self, interest: PeerInterest) -> &mut u32 {
-        match interest {
-            PeerInterest::WindowManager => &mut self.window_manager,
-            PeerInterest::Transfer => &mut self.transfer,
-            PeerInterest::DropSource => &mut self.drop_source,
-        }
-    }
-
-    /// What every interest asked: the mask the connection selects.
-    fn union(self) -> u32 {
-        let Self {
-            window_manager,
-            transfer,
-            drop_source,
-        } = self;
-        window_manager | transfer | drop_source
     }
 }
 
@@ -519,14 +335,16 @@ pub(crate) trait X11Host: 'static {
     /// be made.
     fn clipboard(doorbell: &Doorbell) -> Result<Rc<dyn LoopClipboard>, PlatformError>;
 
-    /// The windows' drag and drop on `connection`: XDND drops on them, made
-    /// on the thread that builds the loop, ringing `doorbell` when work started
-    /// off the loop has a deadline for it.
+    /// The windows' drag and drop on the connection of `peers`: XDND drops on
+    /// them, made on the thread that builds the loop, hearing the peers'
+    /// windows it needs through `peers`, which the windows and the loop share,
+    /// and ringing `doorbell` when work started off the loop has a deadline
+    /// for it.
     ///
     /// # Errors
     /// [`PlatformError::Init`] when its atoms cannot be interned.
     fn drag(
-        connection: &Arc<X11Connection>,
+        peers: &Rc<PeerWindows>,
         doorbell: &Doorbell,
     ) -> Result<Rc<dyn LoopDrag>, PlatformError>;
 }
@@ -894,6 +712,10 @@ pub(crate) trait LoopWindows: OpenWindows {
     /// [`read_stale`](Self::read_stale) does, once a turn.
     fn event(&self, event: &Event);
 
+    /// The table of peers' windows the windows hear through: the loop and
+    /// the drag take theirs from it, so every feature selects into one table.
+    fn peers(&self) -> &Rc<PeerWindows>;
+
     /// Each window an event of this turn, or [`refresh`](Self::refresh),
     /// marked, or whose wait for a mode change passed
     /// ([`mode_deadline`](Self::mode_deadline)), reads itself again, once,
@@ -957,6 +779,9 @@ pub(crate) trait LoopWindows: OpenWindows {
 /// for it.
 pub struct X11Loop {
     connection: Arc<X11Connection>,
+    /// What the features asked to hear of peers' windows, which the loop
+    /// clears of each window the server destroyed.
+    peers: Rc<PeerWindows>,
     doorbell: Doorbell,
     signal: Arc<OwnerSignal>,
     /// The application's wake callback between owner turns.
@@ -996,20 +821,23 @@ impl std::fmt::Debug for X11Loop {
 }
 
 impl X11Loop {
-    /// The loop of host `H` over `connection`, whose windows are `windows`,
-    /// the window feature's. The calling thread owns it: the platform's
-    /// windows belong to it and it alone runs the loop. `instance`, when this
-    /// process is its application's one instance, hands the loop the
-    /// launches later processes forward.
+    /// The loop of host `H` whose windows are `windows`, the window
+    /// feature's: it and its drag hear peers' windows through the table the
+    /// windows hear through ([`LoopWindows::peers`]), and talk to the server
+    /// on that table's connection. The calling
+    /// thread owns it: the platform's windows belong to it and it alone runs
+    /// the loop. `instance`, when this process is its application's one
+    /// instance, hands the loop the launches later processes forward.
     ///
     /// # Errors
     /// [`PlatformError::Init`] when the doorbell cannot be made.
     pub(crate) fn try_new<H: X11Host>(
-        connection: Arc<X11Connection>,
         windows: Rc<dyn LoopWindows>,
         executor: NativeExecutor,
         instance: Option<FirstInstance>,
     ) -> Result<Self, PlatformError> {
+        let peers = Rc::clone(windows.peers());
+        let connection = Arc::clone(peers.connection());
         let doorbell = Doorbell::try_new()?;
         let rung = doorbell.clone();
         let signal = OwnerSignal::new(Arc::new(move || rung.ring()));
@@ -1028,12 +856,13 @@ impl X11Loop {
         let text = H::text(&connection, &background_executor, &doorbell);
         let input = H::input(&connection, Rc::clone(&text));
         let clipboard = H::clipboard(&doorbell)?;
-        let drag = H::drag(&connection, &doorbell)?;
+        let drag = H::drag(&peers, &doorbell)?;
         notices.mark_held_stale_on_wake(Arc::downgrade(&displays) as Weak<dyn StaleOnWake>);
         let affinity = flui_foundation::OwnerAffinity::new();
         affinity.bind_current();
         Ok(Self {
             connection,
+            peers,
             doorbell,
             signal,
             turn: Rc::default(),
@@ -1271,7 +1100,7 @@ impl X11Loop {
         // as the drag tells it still leaves the event to the windows, whose
         // own window it may be.
         if let Event::DestroyNotify(destroyed) = event {
-            self.connection.peer_destroyed(destroyed.window);
+            self.peers.peer_destroyed(destroyed.window);
             failure.contain(|| self.drag.window_destroyed(destroyed.window));
         }
         // A drag message, or the answer to a fetch, is the drag's alone;
@@ -2051,7 +1880,7 @@ mod tests {
 
     /// Two features that hear one peer's window (the window manager's that
     /// is also a transfer's requestor) each keep what they asked for: the
-    /// connection selects their union, and one feature letting go keeps the
+    /// table selects their union, and one feature letting go keeps the
     /// other's events. Read back as the server holds this connection's mask
     /// on the window, on the X server `DISPLAY` names; passes as untested
     /// where none answers.
@@ -2070,7 +1899,12 @@ mod tests {
             eprintln!("no X server answers: nothing to run");
             return;
         };
-        let connection = &platform.owner().connection;
+        let peers = &platform.owner().peers;
+        assert!(
+            std::rc::Rc::ptr_eq(peers, platform.owner().windows.peers()),
+            "the loop and its drag hear peers through the windows' table"
+        );
+        let connection = peers.connection();
         let (peer, _) = RustConnection::connect(None).expect("a second connection");
         let window = peer.generate_id().expect("an id");
         peer.create_window(
@@ -2104,14 +1938,14 @@ mod tests {
         let structure = EventMask::STRUCTURE_NOTIFY;
         let transfer = EventMask::PROPERTY_CHANGE | EventMask::STRUCTURE_NOTIFY;
         let hear = |interest, mask| {
-            let heard = connection.hear_peer(window, interest, mask);
+            let heard = peers.hear_peer(window, interest, mask);
             assert!(
                 matches!(heard, PeerHeard::Heard),
-                "a peer's window is selected on the owner thread: {heard:?}"
+                "a peer's window is selected: {heard:?}"
             );
         };
         let forget = |interest| {
-            if let PeerSelect::Sent(sent) = connection.forget_peer(window, interest) {
+            if let PeerSelect::Sent(sent) = peers.forget_peer(window, interest) {
                 sent.expect("request").check().expect("the server selects");
             }
         };
@@ -2128,34 +1962,10 @@ mod tests {
         assert_eq!(selected(), EventMask::NO_EVENT, "nothing once both let go");
         assert!(
             matches!(
-                connection.hear_peer(connection.root(), Transfer, transfer),
+                peers.hear_peer(connection.root(), Transfer, transfer),
                 PeerHeard::NotAPeer
             ),
             "the root is no peer's"
-        );
-        // Another thread reaches no table of peer windows, and is told so: a
-        // transfer that counted on the window's events would stall.
-        let elsewhere = std::thread::scope(|scope| {
-            scope
-                .spawn(|| {
-                    let heard = matches!(
-                        connection.hear_peer(window, Transfer, transfer),
-                        PeerHeard::OffOwnerThread
-                    );
-                    let forgot = matches!(
-                        connection.forget_peer(window, Transfer),
-                        PeerSelect::OffOwnerThread
-                    );
-                    (heard, forgot)
-                })
-                .join()
-                .expect("the other thread returns")
-        });
-        assert_eq!(elsewhere, (true, true), "off the owner thread");
-        assert_eq!(
-            selected(),
-            EventMask::NO_EVENT,
-            "nothing was selected there"
         );
 
         // A window gone before it is heard takes what was asked of it: the
@@ -2166,13 +1976,10 @@ mod tests {
             .expect("request")
             .reply()
             .expect("the server answers");
-        let gone = connection.hear_peer(window, DropSource, structure);
+        let gone = peers.hear_peer(window, DropSource, structure);
         assert!(matches!(gone, PeerHeard::Gone), "{gone:?}");
         assert!(
-            matches!(
-                connection.forget_peer(window, Transfer),
-                PeerSelect::Unchanged
-            ),
+            matches!(peers.forget_peer(window, Transfer), PeerSelect::Unchanged),
             "no interest is left on a window that is gone"
         );
     }
