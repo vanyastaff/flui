@@ -129,7 +129,9 @@ pass unnoticed. `FLUI_PERF_INSTRUCTIONS=callgrind` turns the count on: each
 and a missing valgrind fails the hold. The child is marked by a variable and its window by a
 function name that are private to `flui_testing::perf`, and it compares, records and blesses
 nothing. A `perf_scaling_` scenario holds its small and its large tree with
-`Baselines::hold_scaling`, which fails when the large one costs more than 5% over the small one.
+`Baselines::hold_scaling`, which holds each tree's work counters in its file and fails when the
+two trees' work counters differ, their heap counts differ, or the large one costs more than 5%
+in instructions over the small one.
 
 A file's lines come from two builds. The `test` job owns the work and heap counters, at
 opt-level 0 (`BLESS_COMMAND`), on every pull request; `perf-gates` owns the `instructions`
@@ -194,6 +196,7 @@ names are stabilised once the framework's own scenarios have run on it.
   `a_bless_writes_the_file_only_when_the_test_ends_without_a_panic`,
   `a_bless_keeps_the_lines_of_the_other_kind`,
   `a_scaling_hold_fails_a_large_tree_that_costs_more`,
+  `a_scaling_hold_fails_two_trees_that_did_other_work`,
   `only_a_run_with_a_mode_records_its_counts`) and of `crates/flui-testing/src/perf/instructions.rs`
   (`the_switch_is_callgrind_or_unset`, `the_count_is_callgrinds_collected_line`).
 - Each target's `every_baseline_file_is_a_scenario`.
