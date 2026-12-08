@@ -709,6 +709,8 @@ mod cases {
                 offer: Offer::default().seat(7).touch().pointer_gestures(3),
                 ready: |heard| heard.touches > 0 && heard.pinches > 0,
                 last: "panzoom end",
+                prelude: Vec::new(),
+                settled: |_| true,
             },
             [
                 Step::TouchDown {
@@ -755,8 +757,9 @@ mod cases {
 
     /// A pen told through `zwp_tablet_tool_v2` (a tool of type `pen` with
     /// pressure and tilt, each report closed by its frame) hovers in, moves
-    /// tilted, presses, drags harder, lifts and leaves, and is journalled as
-    /// the host's registry heard it ([`hold_wire_recording`]).
+    /// tilted, presses, drags harder, lifts and leaves, after its tablet was
+    /// unplugged and plugged back more times than a seat holds tablets, and is
+    /// journalled as the host's registry heard it ([`hold_wire_recording`]).
     #[cfg(all(debug_assertions, feature = "native-capture"))]
     fn a_pen_through_the_wire_is_recorded() {
         hold_wire_recording(
@@ -765,7 +768,11 @@ mod cases {
                 golden: include_str!("native_recording/wayland_scripted_pen.jsonl"),
                 offer: Offer::default().seat(7).tablet(),
                 ready: |heard| heard.tablet_seats > 0,
-                last: "up Pen { tool: Tip } p2",
+                last: "leave Pen { tool: Tip }",
+                // Past the tablets a seat holds: each replug lets the old
+                // tablet go, so the pen still comes into proximity.
+                prelude: vec![Step::TabletReplugged; 5],
+                settled: |heard| heard.tablets_released >= 5,
             },
             [
                 Step::PenIn { x: 60.0, y: 40.0 },
@@ -789,8 +796,9 @@ mod cases {
     }
 
     /// What a recording through the wire is: the checked-in file, the offer,
-    /// when the host is ready for the steps, and the outline line the window
-    /// hears last.
+    /// when the host is ready for the steps, the steps played before them and
+    /// what the compositor hears once the host settled those, and the outline
+    /// line the window hears last.
     #[cfg(all(debug_assertions, feature = "native-capture"))]
     struct WireRecording {
         name: &'static str,
@@ -798,6 +806,8 @@ mod cases {
         offer: Offer,
         ready: fn(&Heard) -> bool,
         last: &'static str,
+        prelude: Vec<Step>,
+        settled: fn(&Heard) -> bool,
     }
 
     /// Play `steps` to a window of the host on a compositor offering
@@ -822,6 +832,10 @@ mod cases {
         session.turn_until("the window's first frame", |session| {
             session.compositor.heard().frames > 0
         });
+        for step in recording.prelude {
+            session.compositor.play(step);
+        }
+        session.heard_until("the prelude settled", recording.settled);
         for step in steps {
             session.compositor.play(step);
         }
@@ -898,28 +912,46 @@ mod cases {
     /// kind, its pointer and where it is, or a pinch's phase and transform.
     #[cfg(all(debug_assertions, feature = "native-capture"))]
     fn contact_line(event: &PointerEvent) -> Option<String> {
-        use flui_platform::input::pointer::PanZoomPhase;
+        use flui_platform::input::pointer::{PanZoomPhase, PointerSample};
 
+        // A pen's pressure and tilt, which a touch point here has not.
+        let sensors = |sample: &PointerSample| -> String {
+            let pressure = sample
+                .pressure
+                .map_or_default(|pressure| format!(" pressure={:.3}", pressure.get()));
+            let tilt = sample.orientation.map_or_default(|orientation| {
+                format!(
+                    " altitude={:.3} azimuth={:.3}",
+                    orientation.altitude().unwrap_or(f64::NAN),
+                    orientation.azimuth().unwrap_or(f64::NAN)
+                )
+            });
+            format!("{pressure}{tilt}")
+        };
         Some(match event {
             PointerEvent::Enter(signal) => format!("enter {:?}", signal.pointer.kind),
+            PointerEvent::Leave(signal) => format!("leave {:?}", signal.pointer.kind),
             PointerEvent::Down(press) => {
                 let at = press.sample.position.get();
                 format!(
-                    "down {:?} p{} ({}, {})",
+                    "down {:?} p{} ({}, {}){}",
                     press.pointer.kind,
                     press.pointer.id.get(),
                     at.x,
-                    at.y
+                    at.y,
+                    sensors(&press.sample)
                 )
             }
             PointerEvent::Move(movement) => {
-                let at = movement.current().position.get();
+                let sample = movement.current();
+                let at = sample.position.get();
                 format!(
-                    "move {:?} p{} ({}, {})",
+                    "move {:?} p{} ({}, {}){}",
                     movement.pointer.kind,
                     movement.pointer.id.get(),
                     at.x,
-                    at.y
+                    at.y,
+                    sensors(sample)
                 )
             }
             PointerEvent::Up(release) => format!(
@@ -937,7 +969,6 @@ mod cases {
                 PanZoomPhase::Start => "panzoom start".to_owned(),
                 PanZoomPhase::Update(transform) => format!("panzoom update {transform:?}"),
                 PanZoomPhase::End => "panzoom end".to_owned(),
-
                 _ => format!("panzoom {:?}", gesture.phase),
             },
             _ => return None,

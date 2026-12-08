@@ -138,10 +138,10 @@ const POINTER_FRAMES: u32 = 5;
 /// for each of a few tablets. A compositor announcing tools it never removes
 /// is refused past this rather than held forever.
 const MAX_TOOLS: usize = 16;
-/// The tablets a seat keeps. A compositor names a tool's tablet in its
-/// `proximity_in` and, as wlroots does, sends none to a client that let
-/// that tablet go, so a tablet is held until it is removed; one past this
-/// goes at once, and its tools come into proximity no more.
+/// The tablets a seat keeps. A tool's `proximity_in` names the tablet it is
+/// on, and wlroots sends it only to a client that holds that tablet, so a
+/// tablet is held until it is removed or its seat goes; one past this goes at
+/// once, and a tool on it reaches no window while it is on that tablet.
 const MAX_TABLETS: usize = 4;
 
 /// `CLOCK_MONOTONIC`, the clock compositors stamp input on.
@@ -2462,18 +2462,21 @@ impl Dispatch<ZwpTabletSeatV2, SeatData> for WaylandState {
             zwp_tablet_seat_v2::Event::TabletAdded { id } => {
                 let held = shared_of(state).is_some_and(|shared| {
                     let mut objects = shared.objects.borrow_mut();
-                    objects
-                        .seats
-                        .iter_mut()
-                        .find(|seat| seat.key == data.seat)
-                        .is_some_and(|seat| {
-                            (seat.tablets.len() < MAX_TABLETS)
-                                .then(|| seat.tablets.push(id.clone()))
-                                .is_some()
-                        })
+                    let Some(seat) = objects.seats.iter_mut().find(|seat| seat.key == data.seat)
+                    else {
+                        return false;
+                    };
+                    if seat.tablets.len() < MAX_TABLETS {
+                        seat.tablets.push(id.clone());
+                        true
+                    } else {
+                        tracing::debug!(
+                            "a Wayland tablet past {MAX_TABLETS} on its seat was refused"
+                        );
+                        false
+                    }
                 });
                 if !held {
-                    tracing::debug!("a Wayland tablet past {MAX_TABLETS} on its seat was refused");
                     id.destroy();
                 }
                 return;
@@ -2627,7 +2630,7 @@ impl Dispatch<ZwpTabletV2, ()> for WaylandState {
         _: &QueueHandle<Self>,
     ) {
         // Its name, ids and path say nothing FLUI reads; it goes when the
-        // compositor removes it.
+        // compositor removes it, or with its seat.
         if !matches!(event, zwp_tablet_v2::Event::Removed) {
             return;
         }

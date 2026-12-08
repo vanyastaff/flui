@@ -486,7 +486,7 @@ pub enum Step {
     /// (`wl_touch.cancel`): a gesture of its own claimed them.
     TouchCancel,
     /// The pen comes into proximity of the toplevel's surface at a logical
-    /// point, on every pen the compositor told a client. A frame follows
+    /// point, on every pen of the toplevel's client. A frame follows
     /// each pen step, as a compositor groups one hardware report.
     PenIn {
         /// Logical x on the surface.
@@ -514,6 +514,10 @@ pub enum Step {
     PenUp,
     /// The pen leaves proximity.
     PenOut,
+    /// Every tablet a pen is on is removed (`zwp_tablet_v2.removed`) and a
+    /// new one is announced on the same tablet seat, the pen now on it: a
+    /// tablet unplugged and plugged back.
+    TabletReplugged,
 }
 
 /// A protocol error the compositor posted to the client.
@@ -574,6 +578,8 @@ pub struct Heard {
     pub touches: u32,
     /// How many tablet seats the client asked for.
     pub tablet_seats: u32,
+    /// How many tablets the client let go of (`zwp_tablet_v2.destroy`).
+    pub tablets_released: u32,
     /// How many swipe objects the client made.
     pub swipes: u32,
     /// How many hold objects the client made.
@@ -844,6 +850,13 @@ struct BufferSize {
     height: i32,
 }
 
+/// A pen the compositor told a client: the tool, the tablet it is on, and
+/// the tablet seat both were announced on.
+struct HeldPen {
+    tool: ZwpTabletToolV2,
+    tablet: ZwpTabletV2,
+    seat: ZwpTabletSeatV2,
+}
 /// The compositor's state, on its own thread.
 struct Compositor {
     offer: Offer,
@@ -863,8 +876,8 @@ struct Compositor {
     touches: Vec<WlTouch>,
     swipes: Vec<ZwpPointerGestureSwipeV1>,
     holds: Vec<ZwpPointerGestureHoldV1>,
-    /// Each pen told a client, with the tablet it is on.
-    pens: Vec<(ZwpTabletToolV2, ZwpTabletV2)>,
+    /// Each pen told a client, with the tablet it is on and its tablet seat.
+    pens: Vec<HeldPen>,
     withheld: Vec<WlCallback>,
     /// Each surface's fractional-scale object.
     fractional: Vec<(WlSurface, WpFractionalScaleV1)>,
@@ -965,6 +978,18 @@ impl Compositor {
         toplevel.first_sent = true;
         toplevel.unacknowledged.push(serial);
         self.shared.note(|heard| heard.configures.push(serial));
+    }
+
+    /// The pens of the toplevel's client: a pen of another client, or any
+    /// pen while there is no toplevel, is told nothing of its surface.
+    fn pens_of_toplevel(&self) -> impl Iterator<Item = &HeldPen> {
+        let client = self
+            .toplevel
+            .as_ref()
+            .and_then(|toplevel| toplevel.surface.client());
+        self.pens
+            .iter()
+            .filter(move |pen| client.is_some() && pen.tool.client() == client)
     }
 
     fn play(&mut self, step: Step, display: &DisplayHandle) {
@@ -1167,14 +1192,11 @@ impl Compositor {
                 let Some(toplevel) = &self.toplevel else {
                     return;
                 };
-                for (pen, tablet) in self
-                    .pens
-                    .iter()
-                    .filter(|(pen, _)| pen.client() == toplevel.surface.client())
-                {
-                    pen.proximity_in(serial, tablet, &toplevel.surface);
-                    pen.motion(x, y);
-                    pen.frame(time);
+                for pen in self.pens_of_toplevel() {
+                    pen.tool
+                        .proximity_in(serial, &pen.tablet, &toplevel.surface);
+                    pen.tool.motion(x, y);
+                    pen.tool.frame(time);
                 }
             }
             Step::PenMotion {
@@ -1184,35 +1206,54 @@ impl Compositor {
                 tilt: (tilt_x, tilt_y),
             } => {
                 let time = self.time();
-                for (pen, _) in &self.pens {
-                    pen.motion(x, y);
-                    pen.pressure(pressure_units(pressure));
-                    pen.tilt(tilt_x, tilt_y);
-                    pen.frame(time);
+                for pen in self.pens_of_toplevel() {
+                    pen.tool.motion(x, y);
+                    pen.tool.pressure(pressure_units(pressure));
+                    pen.tool.tilt(tilt_x, tilt_y);
+                    pen.tool.frame(time);
                 }
             }
             Step::PenDown { pressure } => {
                 let serial = self.next_serial();
                 let time = self.time();
-                for (pen, _) in &self.pens {
-                    pen.down(serial);
-                    pen.pressure(pressure_units(pressure));
-                    pen.frame(time);
+                for pen in self.pens_of_toplevel() {
+                    pen.tool.down(serial);
+                    pen.tool.pressure(pressure_units(pressure));
+                    pen.tool.frame(time);
                 }
             }
             Step::PenUp => {
                 let time = self.time();
-                for (pen, _) in &self.pens {
-                    pen.up();
-                    pen.pressure(0);
-                    pen.frame(time);
+                for pen in self.pens_of_toplevel() {
+                    pen.tool.up();
+                    pen.tool.pressure(0);
+                    pen.tool.frame(time);
                 }
             }
             Step::PenOut => {
                 let time = self.time();
-                for (pen, _) in &self.pens {
-                    pen.proximity_out();
-                    pen.frame(time);
+                for pen in self.pens_of_toplevel() {
+                    pen.tool.proximity_out();
+                    pen.tool.frame(time);
+                }
+            }
+            Step::TabletReplugged => {
+                for pen in &mut self.pens {
+                    pen.tablet.removed();
+                    let Some(client) = pen.seat.client() else {
+                        continue;
+                    };
+                    let Ok(tablet) = client.create_resource::<ZwpTabletV2, (), Self>(
+                        display,
+                        pen.seat.version(),
+                        (),
+                    ) else {
+                        continue;
+                    };
+                    pen.seat.tablet_added(&tablet);
+                    tablet.name("FLUI scripted tablet".to_owned());
+                    tablet.done();
+                    pen.tablet = tablet;
                 }
             }
         }
@@ -2206,7 +2247,11 @@ impl Dispatch<ZwpTabletManagerV2, ()> for Compositor {
         pen.capability(zwp_tablet_tool_v2::Capability::Pressure);
         pen.capability(zwp_tablet_tool_v2::Capability::Tilt);
         pen.done();
-        state.pens.push((pen, tablet));
+        state.pens.push(HeldPen {
+            tool: pen,
+            tablet,
+            seat: tablet_seat,
+        });
     }
 }
 
@@ -2236,11 +2281,14 @@ impl Dispatch<ZwpTabletV2, ()> for Compositor {
     }
 
     fn destroyed(state: &mut Self, _: ClientId, tablet: &ZwpTabletV2, (): &()) {
+        state
+            .shared
+            .note(|heard| heard.tablets_released = heard.tablets_released.saturating_add(1));
         // A pen on a tablet the client let go of can come into proximity no
         // more: `proximity_in` names its tablet.
         state
             .pens
-            .retain(|(_, held)| Resource::id(held) != Resource::id(tablet));
+            .retain(|held| Resource::id(&held.tablet) != Resource::id(tablet));
     }
 }
 
@@ -2257,6 +2305,6 @@ impl Dispatch<ZwpTabletToolV2, ()> for Compositor {
     }
 
     fn destroyed(state: &mut Self, _: ClientId, pen: &ZwpTabletToolV2, (): &()) {
-        state.pens.retain(|(held, _)| held.id() != pen.id());
+        state.pens.retain(|held| held.tool.id() != pen.id());
     }
 }

@@ -653,16 +653,16 @@ fn wayland_recordings_decode_to_their_host_input() {
     assert_replays(
         include_str!("wayland_scripted_pen.jsonl"),
         &[
-            "device+ d1 mouse t=1223139",
-            "device+ d2 pen t=1252033",
-            "enter p2* pen d2 t=15543521 (60, 40)",
-            "move p2* pen d2 [] t=15543521 (60, 40)",
-            "move p2* pen d2 [] t=15545849 (64, 44) pressure=0.000 altitude=1.004 azimuth=5.849",
-            "down p2* pen d2 b1 [1] t=15546662 (64, 44) pressure=0.250 altitude=1.004 azimuth=5.849",
-            "move p2* pen d2 [1] t=15547687 (80, 50) pressure=0.750 altitude=1.004 azimuth=5.849",
-            "move p2* pen d2 [1] t=15548576 (80, 50) pressure=0.000 altitude=1.004 azimuth=5.849",
-            "up p2* pen d2 b1 [] t=15548576 (80, 50) pressure=0.000 altitude=1.004 azimuth=5.849",
-            "leave p2* pen d2 t=15549162 (80, 50)",
+            "device+ d1 mouse t=1007050",
+            "device+ d2 pen t=1026302",
+            "enter p2* pen d2 t=23160723 (60, 40)",
+            "move p2* pen d2 [] t=23160723 (60, 40)",
+            "move p2* pen d2 [] t=23162488 (64, 44) pressure=0.000 altitude=1.004 azimuth=5.849",
+            "down p2* pen d2 b1 [1] t=23163922 (64, 44) pressure=0.250 altitude=1.004 azimuth=5.849",
+            "move p2* pen d2 [1] t=23164940 (80, 50) pressure=0.750 altitude=1.004 azimuth=5.849",
+            "move p2* pen d2 [1] t=23165804 (80, 50) pressure=0.000 altitude=1.004 azimuth=5.849",
+            "up p2* pen d2 b1 [] t=23165804 (80, 50) pressure=0.000 altitude=1.004 azimuth=5.849",
+            "leave p2* pen d2 t=23166655 (80, 50)",
         ],
     );
 }
