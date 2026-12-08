@@ -61,6 +61,7 @@ bind_java_type! {
     pub Context => "android.content.Context",
     type_map = {
         crate::android_sdk::android::content::res::Resources => "android.content.res.Resources",
+        crate::android_sdk::android::content::res::ResourcesTheme => "android.content.res.Resources$Theme",
     },
     fields {
         #[allow(non_snake_case)]
@@ -74,6 +75,7 @@ bind_java_type! {
         fn get_content_resolver() -> "android.content.ContentResolver",
         fn get_resources() -> crate::android_sdk::android::content::res::Resources,
         fn get_system_service(arg0: JString) -> JObject,
+        fn get_theme() -> crate::android_sdk::android::content::res::ResourcesTheme,
     },
 }
 

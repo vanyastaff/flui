@@ -1501,10 +1501,10 @@ impl MainController {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::runner::RunRaising as _;
 
     use std::sync::atomic::AtomicUsize;
 
-    use flui_native::Platform;
     use flui_native::testing::HeadlessPlatform;
     use flui_testing::window_commands::AdmitAndApply as _;
 
@@ -1554,7 +1554,7 @@ mod tests {
         let saved = Rc::new(RefCell::new(None));
         let output = Rc::clone(&saved);
         Box::new(platform)
-            .run(crate::app::runner::app_handler(move |owner| {
+            .run_raising(crate::app::runner::app_handler(move |owner| {
                 let handle = install_test_controller(
                     owner,
                     Box::new(move |_, _, _, _| {
@@ -1609,7 +1609,7 @@ mod tests {
             let _owner = OwnerHostClearGuard::arm();
             let _cleanup = LoopTeardown::default();
             Box::new(HeadlessPlatform::new())
-                .run(crate::app::runner::app_handler(move |owner| {
+                .run_raising(crate::app::runner::app_handler(move |owner| {
                     let handle = install_test_controller(
                         owner,
                         Box::new(move |_, window, host, _| {
@@ -1712,7 +1712,7 @@ mod tests {
             let leased = Rc::new(Cell::new(None));
             let leased_in_run = Rc::clone(&leased);
             Box::new(HeadlessPlatform::new())
-                .run(crate::app::runner::app_handler(move |owner| {
+                .run_raising(crate::app::runner::app_handler(move |owner| {
                     let _handle = install_test_controller(
                         owner,
                         Box::new(move |_, window, host, _| {
@@ -1850,7 +1850,7 @@ mod tests {
         let installs_seen = Rc::clone(&installs);
         let reopened = Rc::clone(&reopens);
         let (ran, log) = flui_testing::log_capture::capture(|| {
-            Box::new(platform).run(crate::app::runner::opening_app_handler(
+            Box::new(platform).run_raising(crate::app::runner::opening_app_handler(
                 settings,
                 move |owner| {
                     let handle = install_test_controller(
@@ -1948,7 +1948,7 @@ mod tests {
         let _owner = OwnerHostClearGuard::arm();
         let _cleanup = LoopTeardown::default();
         Box::new(HeadlessPlatform::new())
-            .run(crate::app::runner::app_handler(move |owner| {
+            .run_raising(crate::app::runner::app_handler(move |owner| {
                 let calls = Rc::new(Cell::new(0));
                 let called = Rc::clone(&calls);
                 let handle = install_test_controller(

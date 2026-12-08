@@ -77,6 +77,8 @@ mod session_controller;
 ))]
 mod stand_in_renderer;
 mod terminal;
+#[cfg(test)]
+pub(crate) use terminal::RunRaising;
 #[cfg(target_arch = "wasm32")]
 mod web;
 
@@ -887,15 +889,13 @@ mod tests {
     fn presentation_window_hands_a_pull_window_s_host_to_its_presentation() {
         use std::sync::Arc;
 
-        use flui_native::Platform as _;
-
         let heard = Arc::new(parking_lot::Mutex::new(Vec::new()));
         let log = Arc::clone(&heard);
         let platform = flui_native::testing::HeadlessPlatform::new()
             .with_text_store_host(move || std::rc::Rc::new(FocusLog(Arc::clone(&log))));
         let _clear_guard = OwnerHostClearGuard::arm();
         Box::new(platform)
-            .run(crate::app::runner::app_handler(|owner| {
+            .run_raising(crate::app::runner::app_handler(|owner| {
                 install_owner_platform(owner).expect("install owner wake transport");
                 let window = with_owner_platform(|owner| {
                     owner.open_routed(flui_platform::WindowOptions::default())
