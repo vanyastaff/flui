@@ -5,11 +5,11 @@
 [inherited_change_large]
 allocated_bytes = 2880
 allocations = 96
-builds_run = 22
+builds_run = 176
 damage_full = 0
 damage_rects = 0
 elements_mounted = 0
-elements_rebuilt = 22
+elements_rebuilt = 176
 elements_unmounted = 0
 frames_produced = 0
 hit_test_nodes_visited = 0

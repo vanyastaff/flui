@@ -5,11 +5,11 @@
 [equal_write_small]
 allocated_bytes = 128
 allocations = 8
-builds_run = 2
+builds_run = 16
 damage_full = 0
 damage_rects = 0
 elements_mounted = 0
-elements_rebuilt = 2
+elements_rebuilt = 16
 elements_unmounted = 0
 frames_produced = 0
 hit_test_nodes_visited = 0

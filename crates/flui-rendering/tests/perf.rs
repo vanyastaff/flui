@@ -338,7 +338,8 @@ fn change_cost(rows: usize, change: Change) -> (PipelineCounters, Cost) {
 }
 
 /// Runs `change` on the small and the large tree, holds both windows, and
-/// asserts through the hold that the pipeline did the same work on both.
+/// asserts that the pipeline did the same work on both: through the hold for
+/// the counters its files keep, and on the whole counters beside it.
 fn hold_on_both_sizes(
     change: Change,
     small_name: &str,
@@ -350,6 +351,12 @@ fn hold_on_both_sizes(
     let held = baselines().hold_scaling(
         (small_name, &work(small_work), &small),
         (large_name, &work(large_work), &large),
+    );
+    // `PipelineCounters` is non-exhaustive, so a field `work` does not list
+    // yet is compared here.
+    assert_eq!(
+        small_work, large_work,
+        "a change of one bar does the same work over {small_rows} rows as over {large_rows}"
     );
     (held, small_work)
 }

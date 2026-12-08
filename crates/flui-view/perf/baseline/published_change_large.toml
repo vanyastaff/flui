@@ -5,11 +5,11 @@
 [published_change_large]
 allocated_bytes = 2560
 allocations = 88
-builds_run = 21
+builds_run = 168
 damage_full = 0
 damage_rects = 0
 elements_mounted = 0
-elements_rebuilt = 21
+elements_rebuilt = 168
 elements_unmounted = 0
 frames_produced = 0
 hit_test_nodes_visited = 0
