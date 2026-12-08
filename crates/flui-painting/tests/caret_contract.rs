@@ -678,9 +678,12 @@ pub(crate) fn rtl_end_aligns_each_line_left() {
     }
 }
 
+/// An RTL paragraph aligned by `align` is the same paragraph aligned left, moved
+/// by `factor` of each line's free width: both lay out under the RTL base
+/// direction, so their runs, carets and boxes differ only by that shift.
 fn native_rtl_alignment(align: TextAlign, factor: f64) {
     let text = "אבגד\nא";
-    let left = aligned_painter(text, TextAlign::Left, TextDirection::Ltr, 200.0, 200.0);
+    let left = aligned_painter(text, TextAlign::Left, TextDirection::Rtl, 200.0, 200.0);
     let aligned = aligned_painter(text, align, TextDirection::Rtl, 200.0, 200.0);
     let lines = left.line_metrics();
     assert_eq!(lines.len(), 2);

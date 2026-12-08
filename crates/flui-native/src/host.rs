@@ -39,6 +39,7 @@ mod provider;
 
 #[cfg(any(wayland_host, x11_host, windows, test))]
 pub(crate) use clipboard::MAX_TEXT;
+pub(crate) use clipboard::SyncClipboard;
 #[cfg(any(target_arch = "wasm32", wayland_host, x11_host, test))]
 pub(crate) use clipboard::owned_text;
 #[cfg(windows)]
@@ -48,7 +49,6 @@ pub(crate) use clipboard::{ClearDecision, ExpiringRecord};
 pub use clipboard::{
     ExpiredClear, ExpiredEntry, MemoryClipboard, NativeClipboard, NativePrimarySelection,
 };
-pub(crate) use clipboard::{SharedClipboard, SyncClipboard};
 #[cfg(any(
     windows,
     target_os = "android",

@@ -352,7 +352,7 @@ pub(crate) struct HeadlessState {
     pub(crate) app: Rc<AppDelivery>,
     /// Called when a test changes the keyboard layout.
     pub(crate) layout_callback: std::rc::Rc<crate::owner::layout_callback::LayoutCallback>,
-    pub(crate) clipboard: Arc<dyn crate::host::SharedClipboard>,
+    pub(crate) clipboard: std::rc::Rc<dyn crate::NativeClipboard>,
     is_running: bool,
     /// The windows the platform tracks: the window feature's.
     pub(crate) windows: Rc<dyn TrackedWindows>,
@@ -496,7 +496,7 @@ impl HeadlessLoop {
             notices: H::notices(&app),
             app,
             layout_callback: std::rc::Rc::default(),
-            clipboard: Arc::new(MemoryClipboard::new()),
+            clipboard: std::rc::Rc::new(MemoryClipboard::new()),
             is_running: false,
             windows,
             keyboard_layout: "en-US".to_string(),

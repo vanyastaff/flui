@@ -181,7 +181,7 @@ impl Default for AdmissionLimits {
 /// The wakers of the waits on one signal, each removed when its wait ends.
 #[derive(Default)]
 struct Waiters {
-    inner: parking_lot::Mutex<WaitersInner>,
+    inner: flui_foundation::sync::CrossThreadMutex<WaitersInner>,
 }
 
 #[derive(Default)]
@@ -486,16 +486,16 @@ impl PoolSlot {
 
 #[cfg(not(target_arch = "wasm32"))]
 struct DefaultPools {
-    io: parking_lot::Mutex<PoolSlot>,
-    compute: parking_lot::Mutex<PoolSlot>,
+    io: flui_foundation::sync::CrossThreadMutex<PoolSlot>,
+    compute: flui_foundation::sync::CrossThreadMutex<PoolSlot>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 impl DefaultPools {
     fn new() -> Self {
         Self {
-            io: parking_lot::Mutex::new(PoolSlot::NotStarted),
-            compute: parking_lot::Mutex::new(PoolSlot::NotStarted),
+            io: flui_foundation::sync::CrossThreadMutex::new(PoolSlot::NotStarted),
+            compute: flui_foundation::sync::CrossThreadMutex::new(PoolSlot::NotStarted),
         }
     }
 
@@ -531,7 +531,7 @@ impl DefaultPools {
     /// (`docs/PANIC-POLICY.md`): the slot stays `NotStarted` and a later
     /// spawn retries.
     fn handle_of(
-        slot: &parking_lot::Mutex<PoolSlot>,
+        slot: &flui_foundation::sync::CrossThreadMutex<PoolSlot>,
         build: impl FnOnce() -> std::io::Result<tokio::runtime::Runtime>,
     ) -> Result<tokio::runtime::Handle, SpawnError> {
         let mut slot = slot.lock();
@@ -978,8 +978,8 @@ pub struct DeterministicExecutors {
 
 #[derive(Default)]
 struct DeterministicShared {
-    jobs: parking_lot::Mutex<std::collections::VecDeque<ComputeJob>>,
-    tasks: parking_lot::Mutex<Vec<DeterministicTask>>,
+    jobs: flui_foundation::sync::CrossThreadMutex<std::collections::VecDeque<ComputeJob>>,
+    tasks: flui_foundation::sync::CrossThreadMutex<Vec<DeterministicTask>>,
     /// Exclusivity latch for [`DeterministicExecutors::run_until_idle`] —
     /// see the type's "Single-driver contract" doc section.
     driving: AtomicBool,
@@ -1333,7 +1333,7 @@ mod tests {
     // pool-start failure to simulate there.
     #[cfg(not(target_arch = "wasm32"))]
     fn pool_start_failure_refuses_the_spawn_and_recovers() {
-        let slot = parking_lot::Mutex::new(PoolSlot::NotStarted);
+        let slot = flui_foundation::sync::CrossThreadMutex::new(PoolSlot::NotStarted);
 
         let result = DefaultPools::handle_of(&slot, || {
             Err(std::io::Error::other(
