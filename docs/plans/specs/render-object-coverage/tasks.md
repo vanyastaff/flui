@@ -3286,7 +3286,8 @@ flui-widgets`: 35 unit, 2 `image`, 1 `nested_scroll_ui`, 31 perf, 1 routable, 32
 75 and 3 doc tests passed.
 `tools/prose-check.sh` against the merge base prints nothing. Typos, taplo and lychee are not
 installed in this session; the links the change adds were resolved by hand against the files and
-headings they name. `tools/preflight.sh --no-mutants`: PREFLIGHT. cargo-gamma is not installed.
+headings they name. `tools/preflight.sh --no-mutants`: no removed or renamed name still named, no edited
+expectation; the mutation run was not made, since cargo-gamma is not installed.
 
 Files outside the task's list: `crates/flui-widgets/tests/contracts.rs` (the four rows of
 `nested_scroll_channel`) and `crates/flui-widgets/tests/collapsing_header.rs`, where the two
