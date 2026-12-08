@@ -301,8 +301,8 @@ its rest needs its own decision, and `docs/gaps.md` keeps it.
   owner reaches the registry.
 - Tests of `flui-widgets`:
   - `an_animated_width_rests_within_half_a_device_pixel_of_its_presentation`: an
-    `AnimatedContainer` width animation on a presentation at ratio 3 rests within `0.5 / 3` with
-    no widget passing the ratio;
+    `AnimatedContainer` width animation on a presentation at ratio 3 rests within `0.5 / 3`, at a
+    time the rests at ratios 1 and 2 fall outside, with no widget passing the ratio;
   - `scroll_fling_rest_scales_with_device_pixel_ratio` asserts the rest distance through
     `Tolerance::for_device_pixel_ratio(DevicePixelRatio)`, and
     `a_fling_released_while_a_frame_holds_the_pipeline_rests_within_half_a_device_pixel` reads the
