@@ -64,8 +64,6 @@ use flui_rendering::constraints::BoxConstraints;
 use flui_scheduler::SchedulerPhase;
 use flui_scheduler::{OwnerFrame, UpdateScheduler};
 use flui_view::__runtime::{BuildInProgress, GlobalKeyScope};
-#[cfg(test)]
-use parking_lot::RwLock;
 
 #[cfg(test)]
 use super::frame_failure::{FailureDisposition, FrameFailureKind, SegmentPhase};

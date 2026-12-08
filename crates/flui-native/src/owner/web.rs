@@ -21,7 +21,6 @@ use std::rc::Rc;
 use std::sync::{Arc, Weak};
 
 use flui_foundation::panic::catch;
-use parking_lot::Mutex;
 use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::*;
 
@@ -66,7 +65,7 @@ pub(crate) trait WebHost: 'static {
 
     /// The clipboard, made once per loop: the loop holds it and answers the
     /// table's clipboard position from it.
-    fn clipboard() -> Arc<dyn crate::host::SharedClipboard>;
+    fn clipboard() -> Rc<dyn crate::NativeClipboard>;
 
     /// The drag-and-drop transport, made once per loop: the loop holds it and
     /// answers the table's drag position from it, and the window it opens
@@ -489,7 +488,7 @@ pub(crate) trait CanvasDrag {
 /// made, which the loop holds.
 impl host::Clipboard<WebLoop> for WebLoop {
     fn clipboard(owner: &WebLoop) -> Rc<dyn crate::NativeClipboard> {
-        Rc::new(owner.with_state(|state| Arc::clone(&state.clipboard)))
+        Rc::clone(&owner.clipboard)
     }
 }
 
@@ -567,11 +566,22 @@ type RafClosureSlot = Rc<RefCell<Option<Closure<dyn FnMut(f64)>>>>;
 /// is the loop, and this holds what the positions reach through it.
 /// [`WebPlatform`](crate::WebPlatform) is its platform.
 pub struct WebLoop {
-    pub(crate) state: Arc<Mutex<WebState>>,
+    /// Whose wakes and timers the owner signal's `Send + Sync` hook
+    /// carries: it finds the loop by this key in [`PageLoop`], on the page's
+    /// one thread.
+    key: Arc<PageKey>,
+    /// Whether the loop runs: set by `run`, cleared at its quit; the
+    /// animation frame loop reads it before each frame.
+    running: Rc<Cell<bool>>,
+    /// Issues the id of every window the page opens, never one twice: a
+    /// window opened after the first retired is another window.
+    pub(crate) window_ids: RefCell<WindowIdMint>,
     /// The page's open window: the callbacks the RAF loop dispatches frames
     /// to. Set when `open_window` creates the single browser window, taken
     /// when it retires.
     pub(crate) window: Rc<RefCell<Option<Rc<WindowDelivery>>>>,
+    /// The clipboard the table made, which answers the clipboard position.
+    clipboard: Rc<dyn crate::NativeClipboard>,
     /// What the page delivers to the application's handler, which `run` binds.
     pub(crate) app: Rc<AppDelivery>,
     /// The one HTML drag-and-drop transport every canvas shares, as the table
@@ -609,13 +619,9 @@ pub struct WebLoop {
     turn_deadline: RefCell<(crate::owner::wake_deadline::TurnDeadline, u64)>,
 }
 
-pub(crate) struct WebState {
-    pub(crate) clipboard: Arc<dyn crate::host::SharedClipboard>,
-    is_running: bool,
-    /// Issues the id of every window the page opens, never one twice: a
-    /// window opened after the first retired is another window.
-    pub(crate) window_ids: WindowIdMint,
-}
+/// The identity of a loop on the page, which its wake hook and timers hold
+/// weakly: no state, so the hook carries nothing of the loop across threads.
+struct PageKey;
 
 // Owner-local (ADR-0327 §5): the loop holds the page's JS-backed state and
 // never leaves the page's one thread.
@@ -623,14 +629,14 @@ static_assertions::assert_not_impl_any!(WebLoop: Send, Sync);
 
 /// A loop that ran on the page, which the owner signal's wake hook reaches.
 /// The hook is `Send + Sync`, as the signal holds every host's, and the loop is
-/// neither, so the hook carries only its loop's state and finds the loop here,
+/// neither, so the hook carries only its loop's key and finds the loop here,
 /// on the page's one thread. Every loop that entered and is alive has its
 /// entry: a second loop on the page leaves the first one's wakes and quit
 /// reaching it.
 struct PageLoop {
-    /// The state of the loop that entered: a hook finds the entry of its own
-    /// loop's state and no other.
-    state: Weak<Mutex<WebState>>,
+    /// The key of the loop that entered: a hook finds the entry of its own
+    /// loop's key and no other.
+    key: Weak<PageKey>,
     owner: std::rc::Weak<WebLoop>,
 }
 
@@ -639,13 +645,13 @@ thread_local! {
 }
 
 impl PageLoop {
-    /// `owner` runs: the wake hook of its state reaches it from now on. The
+    /// `owner` runs: the wake hook of its key reaches it from now on. The
     /// entries of loops that are gone are dropped here, so the list holds the
     /// loops alive at the last `enter` and any that died since: a dead entry
     /// finds nothing, as its loop cannot be upgraded.
     fn enter(owner: &Rc<WebLoop>) {
         let entered = PageLoop {
-            state: Arc::downgrade(&owner.state),
+            key: Arc::downgrade(&owner.key),
             owner: Rc::downgrade(owner),
         };
         // The entries hold weak handles only: dropping one runs no loop code.
@@ -655,19 +661,19 @@ impl PageLoop {
         });
     }
 
-    /// The loop whose state is `state`, if it entered and is still alive.
-    fn of(state: &Weak<Mutex<WebState>>) -> Option<Rc<WebLoop>> {
+    /// The loop whose key is `key`, if it entered and is still alive.
+    fn of(key: &Weak<PageKey>) -> Option<Rc<WebLoop>> {
         PAGE_LOOPS.with_borrow(|loops| {
             loops
                 .iter()
-                .find(|page| Weak::ptr_eq(&page.state, state))
+                .find(|page| Weak::ptr_eq(&page.key, key))
                 .and_then(|page| page.owner.upgrade())
         })
     }
 }
 
 impl std::fmt::Debug for WebLoop {
-    // Hand-written: the state holds JS-backed handles (clipboard,
+    // Hand-written: the loop holds JS-backed handles (the clipboard,
     // callbacks) that carry no meaningful Debug representation.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("WebLoop").finish_non_exhaustive()
@@ -681,13 +687,8 @@ impl WebLoop {
         // later must not find the launch values (the driver's token among them).
         let launch = launch::take()?;
 
-        let state = WebState {
-            clipboard: H::clipboard(),
-            is_running: false,
-            window_ids: WindowIdMint::new(),
-        };
-        let state = Arc::new(Mutex::new(state));
-        let weak = Arc::downgrade(&state);
+        let key = Arc::new(PageKey);
+        let weak = Arc::downgrade(&key);
         let signal = OwnerSignal::new(Arc::new(move || {
             let weak = weak.clone();
             // spawn_local posts a microtask even when the future is ready.
@@ -731,8 +732,11 @@ impl WebLoop {
         }));
         let preferences = H::preferences(&signal)?;
         Ok(Self {
-            state,
+            key,
+            running: Rc::default(),
+            window_ids: RefCell::new(WindowIdMint::new()),
             window: Rc::default(),
+            clipboard: H::clipboard(),
             app: Rc::new(AppDelivery::new()),
             drag: H::drag(),
             input: H::input(),
@@ -748,13 +752,6 @@ impl WebLoop {
             launch,
             turn_deadline: RefCell::new((crate::owner::wake_deadline::TurnDeadline::default(), 0)),
         })
-    }
-
-    pub(crate) fn with_state<F, R>(&self, f: F) -> R
-    where
-        F: FnOnce(&mut WebState) -> R,
-    {
-        f(&mut self.state.lock())
     }
 
     /// The page was hidden or shown again: tell the application's handler, so
@@ -777,7 +774,7 @@ impl WebLoop {
     /// still after a frame neither wanted; a request wakes the owner, whose
     /// turn resumes it ([`resume_frames`](Self::resume_frames)).
     fn start_raf_loop(&self) {
-        let state = Arc::clone(&self.state);
+        let running = Rc::clone(&self.running);
         let window = Rc::clone(&self.window);
         let displays = Arc::downgrade(&self.displays);
         let signal = Arc::downgrade(&self.signal);
@@ -790,7 +787,7 @@ impl WebLoop {
         let stopped = Rc::clone(&idle);
 
         *g.borrow_mut() = Some(Closure::new(move |timestamp: f64| {
-            let is_running = state.lock().is_running;
+            let is_running = running.get();
             let delivery = window.borrow().clone();
             if !is_running {
                 return;
@@ -839,7 +836,7 @@ impl WebLoop {
             return;
         };
         let wanted = self.frames.pending() || self.displays.measuring();
-        if idle.get() && wanted && self.state.lock().is_running {
+        if idle.get() && wanted && self.running.get() {
             idle.set(false);
             self.displays.frames_resumed();
             request_frame(slot);
@@ -902,9 +899,9 @@ impl WebLoop {
             .as_micros()
             .div_ceil(1000);
         let delay = i32::try_from(millis).unwrap_or(i32::MAX);
-        let state = Arc::downgrade(&self.state);
+        let key = Arc::downgrade(&self.key);
         let fire = Closure::once_into_js(move || {
-            let Some(owner) = PageLoop::of(&state) else {
+            let Some(owner) = PageLoop::of(&key) else {
                 return;
             };
             let (current, due) = {
@@ -973,7 +970,7 @@ impl host::Loop for WebLoop {
     ) -> Result<(), PlatformError> {
         tracing::info!("Starting web platform");
 
-        self.with_state(|s| s.is_running = true);
+        self.running.set(true);
 
         PageLoop::enter(&self);
         self.signal.start().map_err(|error| PlatformError::Init {
@@ -1049,7 +1046,7 @@ impl host::Loop for WebLoop {
         drop(display_observers);
         let page_observers = self.page_observers.borrow_mut().take();
         drop(page_observers);
-        self.with_state(|state| state.is_running = false);
+        self.running.set(false);
         // Shutdown is committed: the handler hears the quit once, and its
         // panic reaches the Rust boundary. The handler is let go after.
         self.app.quit_requested().or_resume(());

@@ -10,18 +10,9 @@
 //!   responsible for keeping every row exactly `column_count` cells long.
 //! - **Column ordering follows `text_direction`.** `Rtl` places column 0 at the
 //!   RIGHT edge. `Ltr` is the default.
-//! - **`TableColumnWidth::Fraction` clamps to `0.0..=1.0`.** This honors
-//!   `TableColumnWidth::Fraction`'s own doc contract ("Values are
-//!   clamped to the 0.0-1.0 range"); a fraction above one would otherwise
-//!   produce a column wider than its container.
-//! - **`Max`/`Min` column widths** are supported via
-//!   [`TableColumnWidth::Max`]/[`TableColumnWidth::Min`]
-//!   (`table_column`): each folds both operands' widths (by
-//!   max/min) and flex factors, and nests recursively.
-//! - **`Intrinsic`'s optional flex** is supported via
-//!   [`TableColumnWidth::Intrinsic`]`{ flex }`: the intrinsic width is the
-//!   column's floor and a `Some(flex)` also claims leftover space in the grow
-//!   pass.
+//! - **Column widths are tracks.** Each column's [`TrackSize`] is resolved by
+//!   the `tracks` module, whose doc states how a fraction, the `Max`/`Min`
+//!   combinators and `Intrinsic`'s optional flex are evaluated.
 //! - **`compute_dry_baseline`** reports the first row's baseline without
 //!   committing layout — the dry mirror of
 //!   [`compute_distance_to_actual_baseline`](RenderTable::compute_distance_to_actual_baseline):
@@ -47,7 +38,7 @@ use flui_painting::styling::DecorationPaintOptions;
 use flui_painting::styling::{BoxDecoration, TableBorder};
 use flui_rendering::parent_data::TableCellVerticalAlignment;
 
-use crate::TableColumnWidth;
+use super::tracks::{self, IntrinsicQuery, TrackSize};
 
 use flui_rendering::{
     constraints::BoxConstraints,
@@ -59,37 +50,8 @@ use flui_rendering::{
     traits::{RenderBox, TextBaseline},
 };
 
-/// Discriminant for [`RenderTable::column_extent`]'s per-cell probe: whether
-/// an `Intrinsic` column should measure each cell's minimum or maximum
-/// intrinsic width. `Fixed`/`Flex`/`Fraction` columns never touch a cell, so
-/// this only matters for the `Intrinsic` variant.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum WidthQuery {
-    /// Probe each cell's minimum intrinsic width.
-    Min,
-    /// Probe each cell's maximum intrinsic width.
-    Max,
-}
-
-/// Folds two operands' flex factors for a `Max`/`Min` column-width combinator.
-///
-/// A `None` operand contributes no flex, so the other operand's flex passes
-/// through unchanged; when both carry flex, `fold` (`f64::max` for `Max`,
-/// `f64::min` for `Min`) picks between them.
-fn combine_flex(a: Option<f64>, b: Option<f64>, fold: impl Fn(f64, f64) -> f64) -> Option<f64> {
-    match (a, b) {
-        (Some(a), Some(b)) => Some(fold(a, b)),
-        (a, b) => a.or(b),
-    }
-}
-
-/// Convergence tolerance, in logical pixels, of the two-round shrink in
-/// [`RenderTable::compute_column_widths`], as `wrap.rs`'s
-/// `PRECISION_TOLERANCE`.
-const EPSILON: f64 = 1e-6;
-
 /// Lays out children in a row-major grid: `column_count` cells per row, with
-/// per-column width resolved by [`TableColumnWidth`] and each row's height
+/// per-column width resolved by [`TrackSize`] and each row's height
 /// sized to its tallest cell.
 ///
 /// `row_count` is always derived as `child_count / column_count` — there is
@@ -103,8 +65,8 @@ pub struct RenderTable {
         clippy::disallowed_types,
         reason = "keys are column indices the application authors"
     )]
-    column_widths: HashMap<usize, TableColumnWidth>,
-    default_column_width: TableColumnWidth,
+    column_widths: HashMap<usize, TrackSize>,
+    default_column_width: TrackSize,
     default_vertical_alignment: TableCellVerticalAlignment,
     text_baseline: Option<TextBaseline>,
     border: Option<TableBorder>,
@@ -151,7 +113,7 @@ impl RenderTable {
                 reason = "keys are column indices the application authors"
             )]
             column_widths: HashMap::new(),
-            default_column_width: TableColumnWidth::Flex(1.0),
+            default_column_width: TrackSize::Flex(1.0),
             default_vertical_alignment: TableCellVerticalAlignment::Top,
             text_baseline: None,
             border: None,
@@ -172,16 +134,16 @@ impl RenderTable {
         clippy::disallowed_types,
         reason = "keys are column indices the application authors"
     )]
-    pub fn with_column_widths(mut self, column_widths: HashMap<usize, TableColumnWidth>) -> Self {
+    pub fn with_column_widths(mut self, column_widths: HashMap<usize, TrackSize>) -> Self {
         self.column_widths = column_widths;
         self
     }
 
     /// Builder: set the width used by columns with no explicit override.
-    // Not `const`: `TableColumnWidth` now owns `Box`ed combinator variants, so
+    // Not `const`: `TrackSize` owns `Box`ed combinator variants, so
     // reassigning the field runs a destructor a const context cannot evaluate.
     #[must_use]
-    pub fn with_default_column_width(mut self, width: TableColumnWidth) -> Self {
+    pub fn with_default_column_width(mut self, width: TrackSize) -> Self {
         self.default_column_width = width;
         self
     }
@@ -259,7 +221,7 @@ impl RenderTable {
     )]
     pub fn set_column_widths(
         &mut self,
-        column_widths: HashMap<usize, TableColumnWidth>,
+        column_widths: HashMap<usize, TrackSize>,
     ) -> flui_rendering::RenderUpdateImpact {
         if self.column_widths == column_widths {
             return flui_rendering::RenderUpdateImpact::NONE;
@@ -271,7 +233,7 @@ impl RenderTable {
     /// Updates the default column width and reports layout when changed.
     pub fn set_default_column_width(
         &mut self,
-        width: TableColumnWidth,
+        width: TrackSize,
     ) -> flui_rendering::RenderUpdateImpact {
         if self.default_column_width == width {
             return flui_rendering::RenderUpdateImpact::NONE;
@@ -347,278 +309,70 @@ impl RenderTable {
         flui_rendering::RenderUpdateImpact::LAYOUT
     }
 
-    /// The `TableColumnWidth` in effect for column `x` (an explicit override,
+    /// The `TrackSize` in effect for column `x` (an explicit override,
     /// or [`Self::default_column_width`]).
-    fn column_width_for(&self, x: usize) -> TableColumnWidth {
+    fn column_width_for(&self, x: usize) -> &TrackSize {
         self.column_widths
             .get(&x)
-            .cloned()
-            .unwrap_or_else(|| self.default_column_width.clone())
+            .unwrap_or(&self.default_column_width)
     }
 
-    /// Resolves ONE column's ideal-or-min width (per `query_kind`) and — only
-    /// meaningful when it came from the ideal/max query — its flex factor.
+    /// The column widths for a table between `min_width_constraint` and
+    /// `max_width_constraint`, resolved by [`tracks::resolve`].
     ///
-    /// `Fixed`/`Flex`/`Fraction` never touch a cell (their formula is a pure
-    /// function of `container_width`); only `Intrinsic` probes cells, via
-    /// `query(index, extent, query_kind)`, taking the max across the column.
-    fn column_extent(
-        &self,
-        x: usize,
-        row_count: usize,
-        container_width: f64,
-        query_kind: WidthQuery,
-        query: &mut impl FnMut(usize, f64, WidthQuery) -> flui_rendering::RenderResult<f64>,
-    ) -> flui_rendering::RenderResult<(f64, Option<f64>)> {
-        let spec = self.column_width_for(x);
-        self.extent_for_spec(&spec, x, row_count, container_width, query_kind, query)
-    }
-
-    /// Resolves one column-width `spec` (which may be a nested
-    /// [`Max`](TableColumnWidth::Max)/[`Min`](TableColumnWidth::Min)
-    /// combinator) to a width for `query_kind` and its flex factor.
-    ///
-    /// The combinators evaluate BOTH operands against the same cells and
-    /// `container_width` and fold the results — width by `max`/`min`, flex by
-    /// [`combine_flex`]. Recursion depth equals the
-    /// nesting depth of the spec (typically 1); each leaf is O(rows) only for
-    /// `Intrinsic`, O(1) otherwise.
-    fn extent_for_spec(
-        &self,
-        spec: &TableColumnWidth,
-        x: usize,
-        row_count: usize,
-        container_width: f64,
-        query_kind: WidthQuery,
-        query: &mut impl FnMut(usize, f64, WidthQuery) -> flui_rendering::RenderResult<f64>,
-    ) -> flui_rendering::RenderResult<(f64, Option<f64>)> {
-        Ok(match spec {
-            TableColumnWidth::Fixed(value) => ((*value), None),
-            TableColumnWidth::Flex(flex) => (0.0, Some(*flex)),
-            TableColumnWidth::Fraction(fraction) => {
-                // See the module doc's "Fraction clamps" note.
-                let fraction = fraction.clamp(0.0, 1.0);
-                let width = if container_width.is_finite() {
-                    fraction * container_width
-                } else {
-                    0.0
-                };
-                (width, None)
-            }
-            TableColumnWidth::Intrinsic { flex } => {
-                let mut extent = 0.0_f64;
-                for y in 0..row_count {
-                    let idx = x + y * self.column_count;
-                    extent = extent.max(query(idx, f64::INFINITY, query_kind)?);
-                }
-                // The intrinsic width is the column's floor; `flex` (if any)
-                // lets it also claim leftover space in the grow pass.
-                (extent, *flex)
-            }
-            TableColumnWidth::Max(a, b) => {
-                let (wa, fa) =
-                    self.extent_for_spec(a, x, row_count, container_width, query_kind, query)?;
-                let (wb, fb) =
-                    self.extent_for_spec(b, x, row_count, container_width, query_kind, query)?;
-                (wa.max(wb), combine_flex(fa, fb, f64::max))
-            }
-            TableColumnWidth::Min(a, b) => {
-                let (wa, fa) =
-                    self.extent_for_spec(a, x, row_count, container_width, query_kind, query)?;
-                let (wb, fb) =
-                    self.extent_for_spec(b, x, row_count, container_width, query_kind, query)?;
-                (wa.min(wb), combine_flex(fa, fb, f64::min))
-            }
-        })
-    }
-
-    /// The 4-pass column-width algorithm, generic
-    /// over a single intrinsic-width-query closure so `perform_layout`,
-    /// `compute_dry_layout`, and the nested call inside
-    /// `compute_min_intrinsic_height` all share ONE implementation (mirrors
-    /// `RenderStack::compute_size`'s `measure`-closure pattern, `stack.rs`).
-    ///
-    /// A single combined closure (rather than two separate
-    /// `FnMut`-per-query-kind closures) is deliberate: two closures that each
-    /// independently capture the same `&mut ctx` cannot both be alive as
-    /// function arguments at once (a real borrow-checker constraint, not a
-    /// style choice) — one closure discriminated by [`WidthQuery`] sidesteps
-    /// it entirely.
-    ///
-    /// Pass 1: ideal widths + min widths + flex.
-    /// Pass 2: grow flexed columns toward the target width, or
-    /// grow all columns equally toward `min_width_constraint` if none are
-    /// flexed (mutually exclusive branches).
-    /// Pass 3: two-round shrink when the table exceeds
-    /// `max_width_constraint` — proportional shrink of flexed columns toward
-    /// their floors (re-accumulating `total_flex` as columns hit floor), then
-    /// equal-delta shrink of the remaining non-floored columns.
+    /// Generic over one cell-query closure so `perform_layout`,
+    /// `compute_dry_layout`, `compute_dry_baseline` and the nested call inside
+    /// `compute_min_intrinsic_height` share one implementation. One closure
+    /// discriminated by [`IntrinsicQuery`] rather than one per query kind,
+    /// because two closures that each capture the same `&mut ctx` cannot both
+    /// be alive as arguments.
     fn compute_column_widths(
         &self,
         row_count: usize,
         min_width_constraint: f64,
         max_width_constraint: f64,
-        mut query: impl FnMut(usize, f64, WidthQuery) -> flui_rendering::RenderResult<f64>,
+        mut cell_width: impl FnMut(usize, f64, IntrinsicQuery) -> flui_rendering::RenderResult<f64>,
     ) -> flui_rendering::RenderResult<Vec<f64>> {
         let column_count = self.column_count;
-        if column_count == 0 {
-            return Ok(Vec::new());
-        }
-
-        // ---- Pass 1: ideal widths, min widths, flex ---------
-        let mut widths = vec![0.0_f64; column_count];
-        let mut min_widths = vec![0.0_f64; column_count];
-        let mut flexes: Vec<Option<f64>> = vec![None; column_count];
-
-        for x in 0..column_count {
-            let (ideal, flex) = self.column_extent(
-                x,
-                row_count,
-                max_width_constraint,
-                WidthQuery::Max,
-                &mut query,
-            )?;
-            let (min_w, _) = self.column_extent(
-                x,
-                row_count,
-                max_width_constraint,
-                WidthQuery::Min,
-                &mut query,
-            )?;
-            widths[x] = ideal;
-            min_widths[x] = min_w;
-            flexes[x] = flex;
-        }
-
-        Self::grow_and_shrink_column_widths(
-            &mut widths,
-            &min_widths,
-            &mut flexes,
+        tracks::resolve(
+            (0..column_count).map(|x| self.column_width_for(x)),
             min_width_constraint,
             max_width_constraint,
-        );
-
-        Ok(widths.into_iter().collect())
+            |x, kind| widest_cell(x, column_count, row_count, kind, &mut cell_width),
+        )
     }
 
-    /// Passes 2 and 3 of the column-width algorithm,
-    /// factored out of [`Self::compute_column_widths`]'s cell-touching Pass 1
-    /// so the grow/shrink arithmetic can be exercised directly against
-    /// hand-picked `widths`/`min_widths`/`flexes` — including an
-    /// adversarial scenario: a
-    /// low-ideal/high-flex column paired with a high-ideal/low-flex column
-    /// under a tiny `max_width_constraint` must shrink toward each column's
-    /// floor without ever going negative.
-    ///
-    /// Pass 2: grows flexed columns toward the target width (`max_width_constraint`
-    /// if finite, else `min_width_constraint`), or — absent any flex — grows
-    /// all columns equally toward `min_width_constraint` (mutually exclusive
-    /// branches).
-    /// Pass 3: if the table exceeds `max_width_constraint`, shrinks in two
-    /// rounds — proportional shrink of flexed columns toward their floors
-    /// (re-accumulating `total_flex` as columns hit floor), then equal-delta
-    /// shrink of the remaining non-floored columns.
-    fn grow_and_shrink_column_widths(
-        widths: &mut [f64],
-        min_widths: &[f64],
-        flexes: &mut [Option<f64>],
-        min_width_constraint: f64,
-        max_width_constraint: f64,
-    ) {
-        let column_count = widths.len();
-        debug_assert_eq!(min_widths.len(), column_count);
-        debug_assert_eq!(flexes.len(), column_count);
-        if column_count == 0 {
-            return;
-        }
-
-        let mut table_width: f64 = widths.iter().sum();
-        let unflexed_table_width: f64 = widths
-            .iter()
-            .zip(flexes.iter())
-            .filter_map(|(w, f)| f.is_none().then_some(*w))
-            .sum();
-        let mut total_flex: f64 = flexes.iter().flatten().sum();
-
-        // ---- Pass 2: grow toward the target width ---------------------------
-        if total_flex > 0.0 {
-            // This can only grow the table, but it WILL grow the table at
-            // least as big as the target width.
-            let target_width = if max_width_constraint.is_finite() {
-                max_width_constraint
-            } else {
-                min_width_constraint
-            };
-            if table_width < target_width {
-                let remaining_width = target_width - unflexed_table_width;
-                for x in 0..column_count {
-                    if let Some(flex) = flexes[x] {
-                        let flexed_width = remaining_width * flex / total_flex;
-                        if widths[x] < flexed_width {
-                            table_width += flexed_width - widths[x];
-                            widths[x] = flexed_width;
-                        }
-                    }
-                }
-            }
-        } else if table_width < min_width_constraint {
-            // Steps 2 and 3 are mutually exclusive.
-            let delta = (min_width_constraint - table_width) / column_count as f64;
-            for w in widths.iter_mut() {
-                *w += delta;
-            }
-            table_width = min_width_constraint;
-        }
-
-        // ---- Pass 3: shrink to fit the max width constraint ------------------
-        if table_width > max_width_constraint {
-            let mut deficit = table_width - max_width_constraint;
-            let mut available_columns = column_count;
-
-            // Round 1: proportionally shrink flexed columns toward their
-            // floors, re-accumulating `total_flex` as columns hit floor.
-            while deficit > EPSILON && total_flex > EPSILON {
-                let mut new_total_flex = 0.0_f64;
-                for x in 0..column_count {
-                    if let Some(flex) = flexes[x] {
-                        let new_width = widths[x] - deficit * flex / total_flex;
-                        if new_width <= min_widths[x] {
-                            deficit -= widths[x] - min_widths[x];
-                            widths[x] = min_widths[x];
-                            flexes[x] = None;
-                            available_columns -= 1;
-                        } else {
-                            deficit -= widths[x] - new_width;
-                            widths[x] = new_width;
-                            new_total_flex += flex;
-                        }
-                        debug_assert!(widths[x] >= 0.0, "column {x} width went negative");
-                    }
-                }
-                total_flex = new_total_flex;
-            }
-
-            // Round 2: equal-delta shrink of whatever isn't at its floor yet.
-            while deficit > EPSILON && available_columns > 0 {
-                let delta = deficit / available_columns as f64;
-                let mut new_available_columns = 0;
-                for x in 0..column_count {
-                    let available_delta = widths[x] - min_widths[x];
-                    if available_delta > 0.0 {
-                        if available_delta <= delta {
-                            deficit -= widths[x] - min_widths[x];
-                            widths[x] = min_widths[x];
-                        } else {
-                            deficit -= delta;
-                            widths[x] -= delta;
-                            new_available_columns += 1;
-                        }
-                    }
-                }
-                available_columns = new_available_columns;
-            }
-        }
+    /// The table's intrinsic width for `kind`: the sum of its columns' widths
+    /// for unbounded room, by [`tracks::intrinsic_extent`].
+    fn intrinsic_width(
+        &self,
+        row_count: usize,
+        kind: IntrinsicQuery,
+        mut cell_width: impl FnMut(usize, f64, IntrinsicQuery) -> flui_rendering::RenderResult<f64>,
+    ) -> flui_rendering::RenderResult<f64> {
+        let column_count = self.column_count;
+        tracks::intrinsic_extent(
+            (0..column_count).map(|x| self.column_width_for(x)),
+            kind,
+            |x, kind| widest_cell(x, column_count, row_count, kind, &mut cell_width),
+        )
     }
+}
+
+/// The largest intrinsic width of `kind` among the `row_count` cells of column `x`, each asked
+/// through `cell_width(index, height, kind)` at an unbounded height.
+fn widest_cell(
+    x: usize,
+    column_count: usize,
+    row_count: usize,
+    kind: IntrinsicQuery,
+    cell_width: &mut impl FnMut(usize, f64, IntrinsicQuery) -> flui_rendering::RenderResult<f64>,
+) -> flui_rendering::RenderResult<f64> {
+    let mut extent = 0.0_f64;
+    for y in 0..row_count {
+        extent = extent.max(cell_width(x + y * column_count, f64::INFINITY, kind)?);
+    }
+    Ok(extent)
 }
 
 impl flui_foundation::inspect::Inspect for RenderTable {
@@ -627,7 +381,7 @@ impl flui_foundation::inspect::Inspect for RenderTable {
     }
 
     fn inspect(&self, out: &mut flui_foundation::inspect::Fields<'_>) {
-        // `TableColumnWidth` is a recursive enum (`Max`/`Min` box two more), so no single
+        // `TrackSize` is a recursive enum (`Max`/`Min` box two more), so no single
         // typed value describes it; it stays a counted `Debug` field.
         out.field("column_count", &self.column_count);
         out.field(
@@ -636,7 +390,7 @@ impl flui_foundation::inspect::Inspect for RenderTable {
         );
         #[expect(
             deprecated,
-            reason = "TableColumnWidth carries fractions and nested widths, with no single typed value"
+            reason = "TrackSize carries fractions and nested widths, with no single typed value"
         )]
         out.value(
             "default_column_width",
@@ -695,8 +449,8 @@ impl RenderBox for RenderTable {
             constraints.min_width,
             constraints.max_width,
             |i, h, kind| match kind {
-                WidthQuery::Min => ctx.child_min_intrinsic_width(i, h),
-                WidthQuery::Max => ctx.child_max_intrinsic_width(i, h),
+                IntrinsicQuery::Min => ctx.child_min_intrinsic_width(i, h),
+                IntrinsicQuery::Max => ctx.child_max_intrinsic_width(i, h),
             },
         )?;
 
@@ -871,15 +625,20 @@ impl RenderBox for RenderTable {
             constraints.min_width,
             constraints.max_width,
             |i, h, kind| match kind {
-                WidthQuery::Min => ctx.child_min_intrinsic_width(i, h),
-                WidthQuery::Max => ctx.child_max_intrinsic_width(i, h),
+                IntrinsicQuery::Min => ctx.child_min_intrinsic_width(i, h),
+                IntrinsicQuery::Max => ctx.child_max_intrinsic_width(i, h),
             },
         )?;
         let table_width = widths.iter().copied().fold(0.0, |a, b| a + b);
 
         let mut row_top = 0.0_f64;
         for y in 0..row_count {
+            // The measure pass of `perform_layout`, with each cell's dry
+            // layout and dry baseline in place of its layout and baseline.
             let mut row_height = 0.0_f64;
+            let mut have_baseline = false;
+            let mut before_baseline = 0.0_f64;
+            let mut after_baseline = 0.0_f64;
             for (x, &width) in widths.iter().enumerate() {
                 let idx = x + y * column_count;
                 let alignment = ctx
@@ -888,9 +647,20 @@ impl RenderBox for RenderTable {
                     .unwrap_or(self.default_vertical_alignment);
                 match alignment {
                     TableCellVerticalAlignment::Baseline => {
-                        // Baseline metrics require a real layout pass, so
-                        // this combination is unsupported for dry layout.
-                        return Ok(Size::ZERO);
+                        let cc = BoxConstraints::tight_for(Some(width), None);
+                        let size = ctx.child_dry_layout(idx, cc)?;
+                        let baseline = match self.text_baseline {
+                            Some(kind) => ctx.child_dry_baseline(idx, cc, kind)?,
+                            None => None,
+                        };
+                        match baseline {
+                            Some(distance) => {
+                                before_baseline = before_baseline.max(distance);
+                                after_baseline = after_baseline.max(size.height - distance);
+                                have_baseline = true;
+                            }
+                            None => row_height = row_height.max(size.height),
+                        }
                     }
                     TableCellVerticalAlignment::Top
                     | TableCellVerticalAlignment::Middle
@@ -902,6 +672,9 @@ impl RenderBox for RenderTable {
                     }
                     TableCellVerticalAlignment::Fill => {}
                 }
+            }
+            if have_baseline {
+                row_height = row_height.max(before_baseline + after_baseline);
             }
             row_top += row_height;
         }
@@ -920,17 +693,10 @@ impl RenderBox for RenderTable {
             return Ok(0.0);
         }
         let row_count = child_count / column_count;
-        let mut query = |i: usize, h: f64, kind: WidthQuery| match kind {
-            WidthQuery::Min => ctx.child_min_intrinsic_width(i, h),
-            WidthQuery::Max => ctx.child_max_intrinsic_width(i, h),
-        };
-        let mut total = 0.0_f64;
-        for x in 0..column_count {
-            let (min_w, _) =
-                self.column_extent(x, row_count, f64::INFINITY, WidthQuery::Min, &mut query)?;
-            total += min_w;
-        }
-        Ok(total)
+        self.intrinsic_width(row_count, IntrinsicQuery::Min, |i, h, kind| match kind {
+            IntrinsicQuery::Min => ctx.child_min_intrinsic_width(i, h),
+            IntrinsicQuery::Max => ctx.child_max_intrinsic_width(i, h),
+        })
     }
 
     fn compute_max_intrinsic_width(
@@ -944,17 +710,10 @@ impl RenderBox for RenderTable {
             return Ok(0.0);
         }
         let row_count = child_count / column_count;
-        let mut query = |i: usize, h: f64, kind: WidthQuery| match kind {
-            WidthQuery::Min => ctx.child_min_intrinsic_width(i, h),
-            WidthQuery::Max => ctx.child_max_intrinsic_width(i, h),
-        };
-        let mut total = 0.0_f64;
-        for x in 0..column_count {
-            let (max_w, _) =
-                self.column_extent(x, row_count, f64::INFINITY, WidthQuery::Max, &mut query)?;
-            total += max_w;
-        }
-        Ok(total)
+        self.intrinsic_width(row_count, IntrinsicQuery::Max, |i, h, kind| match kind {
+            IntrinsicQuery::Min => ctx.child_min_intrinsic_width(i, h),
+            IntrinsicQuery::Max => ctx.child_max_intrinsic_width(i, h),
+        })
     }
 
     fn compute_min_intrinsic_height(
@@ -980,8 +739,8 @@ impl RenderBox for RenderTable {
 
         let widths =
             self.compute_column_widths(row_count, min_width, max_width, |i, h, kind| match kind {
-                WidthQuery::Min => ctx.child_min_intrinsic_width(i, h),
-                WidthQuery::Max => ctx.child_max_intrinsic_width(i, h),
+                IntrinsicQuery::Min => ctx.child_min_intrinsic_width(i, h),
+                IntrinsicQuery::Max => ctx.child_max_intrinsic_width(i, h),
             })?;
 
         // The most expensive intrinsic dimension function — note MAX even
@@ -1052,8 +811,8 @@ impl RenderBox for RenderTable {
             constraints.min_width,
             constraints.max_width,
             |i, h, kind| match kind {
-                WidthQuery::Min => ctx.child_min_intrinsic_width(i, h),
-                WidthQuery::Max => ctx.child_max_intrinsic_width(i, h),
+                IntrinsicQuery::Min => ctx.child_min_intrinsic_width(i, h),
+                IntrinsicQuery::Max => ctx.child_max_intrinsic_width(i, h),
             },
         )?;
 
@@ -1145,53 +904,5 @@ impl RenderBox for RenderTable {
             }
         }
         false
-    }
-}
-
-// =============================================================================
-// Tests — compute_column_widths, pass by pass
-// =============================================================================
-
-#[cfg(test)]
-mod tests {
-
-    use super::*;
-
-    /// A table whose `column_widths` map assigns one `TableColumnWidth` per
-    /// column index `0..widths.len()`.
-    #[expect(
-        clippy::disallowed_types,
-        reason = "the map is the application-authored argument of `with_column_widths`"
-    )]
-    fn table_with(widths: &[TableColumnWidth]) -> RenderTable {
-        let column_widths = widths
-            .iter()
-            .enumerate()
-            .map(|(x, w)| (x, w.clone()))
-            .collect::<HashMap<_, _>>();
-        RenderTable::new(widths.len()).with_column_widths(column_widths)
-    }
-
-    /// A query closure that panics if called — proves `Fixed`/`Flex`/
-    /// `Fraction` columns never touch a cell (only `Intrinsic` may).
-    fn deny_query() -> impl FnMut(usize, f64, WidthQuery) -> flui_rendering::RenderResult<f64> {
-        |index, extent, kind| {
-            panic!(
-                "non-Intrinsic column queried child {index} ({kind:?} @ {extent}) — \
-                 Fixed/Flex/Fraction must never touch a cell"
-            )
-        }
-    }
-
-    #[test]
-    fn fraction_value_above_one_is_clamped() {
-        // `TableColumnWidth::Fraction`'s doc contract promises a 0.0..=1.0
-        // clamp (see the module doc's "Fraction clamps" note), so 1.5 must behave as 1.0,
-        // not produce a 150px column from a 100px container.
-        let table = table_with(&[TableColumnWidth::Fraction(1.5)]);
-        let widths = table
-            .compute_column_widths(1, 0.0, 100.0, deny_query())
-            .expect("fraction columns require no child measurement");
-        assert_eq!(widths, vec![100.0]);
     }
 }

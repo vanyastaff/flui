@@ -93,7 +93,8 @@ use crate::drag::offers::{
     Kind, MAX_OFFERED_TYPES, MAX_TYPE_LEN, OfferTable, representations, too_large,
 };
 use crate::owner::linux::x11::{
-    InputTarget, LoopDrag, PeerHeard, PeerInterest, PeerSelect, WindowRef, X11Connection,
+    InputTarget, LoopDrag, PeerHeard, PeerInterest, PeerSelect, PeerWindows, WindowRef,
+    X11Connection,
 };
 use model::{Message, MessageAtoms};
 
@@ -1117,6 +1118,9 @@ impl State {
 /// sources of the sessions they start.
 pub(crate) struct X11Drag {
     connection: Arc<X11Connection>,
+    /// What the platform's features hear of peers' windows, shared with the
+    /// windows and the loop: the drag's sources and `INCR` requestors.
+    peers: Rc<PeerWindows>,
     atoms: Atoms,
     /// Wakes the owner's loop, which reads the deadline of a fetch a request
     /// started.
@@ -1141,18 +1145,21 @@ impl std::fmt::Debug for X11Drag {
 }
 
 impl X11Drag {
-    /// The transfer on `connection`, which calls `wake` to have the owner's
-    /// loop read its deadlines again.
+    /// The transfer on the connection of `peers`, the table it hears peers'
+    /// windows through, calling `wake` to have the owner's loop read its
+    /// deadlines again.
     ///
     /// # Errors
     /// [`PlatformError::Init`](crate::PlatformError::Init) when its atoms
     /// cannot be interned.
     pub(crate) fn try_new(
-        connection: &Arc<X11Connection>,
+        peers: &Rc<PeerWindows>,
         wake: Box<dyn Fn() + Send + Sync>,
     ) -> Result<Rc<Self>, crate::PlatformError> {
+        let connection = peers.connection();
         Ok(Rc::new(Self {
             connection: Arc::clone(connection),
+            peers: Rc::clone(peers),
             atoms: Atoms::intern(connection)?,
             wake,
             state: RefCell::new(State::default()),
@@ -1386,7 +1393,7 @@ impl X11Drag {
     /// The platform's own windows are not selected on here: each of them
     /// hears its own end as it is made.
     fn watch_source(&self, source: xproto::Window) -> SourceWatch {
-        match self.connection.hear_peer(
+        match self.peers.hear_peer(
             source,
             PeerInterest::DropSource,
             EventMask::STRUCTURE_NOTIFY,
@@ -1397,9 +1404,8 @@ impl X11Drag {
                 tracing::debug!(%error, "cannot hear the end of an XDND source");
                 return SourceWatch::Watched;
             }
-            // The platform's own window, or asked off the owner thread,
-            // where no XDND message is heard.
-            PeerHeard::NotAPeer | PeerHeard::OffOwnerThread => return SourceWatch::Watched,
+            // The platform's own window, which hears its own end.
+            PeerHeard::NotAPeer => return SourceWatch::Watched,
         }
         let owner = self
             .connection
@@ -1453,9 +1459,8 @@ impl X11Drag {
             released
         };
         for source in released {
-            if let PeerSelect::Sent(Err(error)) = self
-                .connection
-                .forget_peer(source, PeerInterest::DropSource)
+            if let PeerSelect::Sent(Err(error)) =
+                self.peers.forget_peer(source, PeerInterest::DropSource)
             {
                 tracing::debug!(%error, "cannot stop hearing an XDND source");
             }

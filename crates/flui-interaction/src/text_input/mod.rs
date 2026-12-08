@@ -63,6 +63,7 @@ use std::collections::VecDeque;
 use std::num::NonZeroU64;
 use std::rc::{Rc, Weak};
 
+use flui_foundation::AtomicIdMint;
 use flui_foundation::geometry::Bounds;
 use flui_platform::ImeEvent;
 use flui_platform::PlatformTextInput;
@@ -94,8 +95,13 @@ pub use primary_selection::{
 ///
 /// Only the currently active token can detach a connection. This prevents a
 /// delayed blur/dispose from field A from closing field B after B replaced A.
+/// Tokens are minted once per process, so a token never names a connection
+/// of another owner (another window's text input).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ClientToken(NonZeroU64);
+
+/// The mint of every owner's client tokens.
+static NEXT_CLIENT_TOKEN: AtomicIdMint<NonZeroU64> = AtomicIdMint::new();
 
 /// What a text field attaches: its store, and what to do when the platform
 /// (re)starts an input session.
@@ -469,7 +475,6 @@ pub struct TextInputOwner {
     /// How many owner calls on the pull host are running; non-zero queues
     /// the next.
     host_depth: Cell<u32>,
-    next_token: Cell<NonZeroU64>,
     /// Shut while the presentation is inside a frame transaction, where text
     /// stores may not commit (ADR-0027 §3); installed into every attached
     /// store.
@@ -489,7 +494,6 @@ impl TextInputOwner {
             close_mode: CloseTombstone::default(),
             backend: RefCell::new(backend),
             host_depth: Cell::new(0),
-            next_token: Cell::new(NonZeroU64::MIN),
             gate: CommitGate::new(),
             state: RefCell::new(OwnerState {
                 lifecycle: OwnerLifecycle::Open,
@@ -567,14 +571,11 @@ impl TextInputOwner {
         self.ensure_supported()?;
         let admitted_before = self.state.borrow().last_admitted;
 
-        let current = self.next_token.get();
-        let next = current
-            .get()
-            .checked_add(1)
-            .and_then(NonZeroU64::new)
-            .expect("BUG: text-input client token space exhausted");
-        self.next_token.set(next);
-        let token = ClientToken(current);
+        let token = ClientToken(
+            NEXT_CLIENT_TOKEN
+                .next()
+                .expect("BUG: a process attaches fewer than 2^64 - 1 text-input clients"),
+        );
 
         // Before the client is reachable through `dispatch`, so no lock is
         // ever requested on a store that does not yet follow the frame. The
@@ -1413,7 +1414,6 @@ impl std::fmt::Debug for TextInputOwner {
         let state = self.state.borrow();
         f.debug_struct("TextInputOwner")
             .field("lifecycle", &state.lifecycle)
-            .field("next_token", &self.next_token.get())
             .field("transaction_open", &!self.gate.is_open())
             .field(
                 "active_token",
