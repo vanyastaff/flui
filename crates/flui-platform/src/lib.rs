@@ -136,6 +136,7 @@ pub mod capability;
 mod display;
 mod environment;
 pub mod executor;
+pub mod file;
 mod flag_set;
 pub mod haptics;
 pub mod http;

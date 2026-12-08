@@ -73,7 +73,8 @@ this one path (ADR-0151 §9).
   (`PlatformHaptics` and the second haptic tier, which the facade and
   `flui-sdk` re-export only under `unstable-input`, ADR-0210 §9, while
   `HapticFeedback` is at the root), `assets`, `capability`, `executor`,
-  `http`, `launch` and `sandbox`. The UTF-16 offset types live in
+  `file` (`read_bounded`, the one reader of local files for content), `http`, `launch` and
+  `sandbox`. The UTF-16 offset types live in
   `text::store::utf16` beside the conversions that take them. The areas
   import in one direction (`lib.rs` names the edges): `window` names `input`,
   `text`, `transfer`, `haptics`, `display` and `preferences`, `input` names
