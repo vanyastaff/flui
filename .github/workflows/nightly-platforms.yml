@@ -448,24 +448,18 @@ jobs:
           fetch-depth: 0
       - name: Install pinned Rust
         uses: ./.github/actions/rust-toolchain
-      - name: The failing readback at three commits
+      - name: The failing readback with wgpu's log
         shell: bash
         env:
           FLUI_REQUIRE_GPU: "1"
           WGPU_BACKEND: dx12
           WGPU_VALIDATION: "1"
           WGPU_DEBUG: "1"
-          RUST_LOG: wgpu_hal=warn,wgpu_core=warn
           RUST_BACKTRACE: "1"
         run: |
-          for rev in 84ecb23ef 6be1730cb HEAD; do
-            echo "::group::$rev"
-            git worktree add -q --detach "../at-$rev" "$rev"
-            (cd "../at-$rev" && cargo test -p flui-engine --features testing --lib --locked \
-              scroll_one_row_under_fixed_clip -- --nocapture --test-threads 1) \
-              && echo "RESULT $rev: pass" || echo "RESULT $rev: FAIL"
-            echo "::endgroup::"
-          done
+          cargo test -p flui-engine --features testing --lib --locked \
+            scroll_one_row_under_fixed_clip -- --nocapture --test-threads 1 \
+            && echo "RESULT: pass" || echo "RESULT: FAIL"
 
   report:
     name: report

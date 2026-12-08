@@ -3629,6 +3629,23 @@ impl ScrolledList {
     }
 }
 
+/// Diagnosis only: prints wgpu's log records (the D3D12 info queue among them).
+struct StderrLog;
+
+impl log::Log for StderrLog {
+    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
+        metadata.level() <= log::Level::Warn
+    }
+    fn log(&self, record: &log::Record<'_>) {
+        if self.enabled(record.metadata()) {
+            eprintln!("LOG {} {}: {}", record.level(), record.target(), record.args());
+        }
+    }
+    fn flush(&self) {}
+}
+
+static STDERR_LOG: StderrLog = StderrLog;
+
 /// A list scrolled by whole pixels under a fixed clip replays every row
 /// from the recording cache, the rows the clip's edges cut included: the
 /// scissor is applied at the splice, not keyed (ADR-0306 §2). Each frame
@@ -3641,6 +3658,8 @@ impl ScrolledList {
 /// culled from its recording, a row scrolled into view lacks them.
 #[test]
 fn scroll_one_row_under_fixed_clip() {
+    log::set_logger(&STDERR_LOG).ok();
+    log::set_max_level(log::LevelFilter::Warn);
     const VISIBLE: usize = 10;
     const FRAMES: usize = 40;
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {

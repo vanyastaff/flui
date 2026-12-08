@@ -2122,6 +2122,7 @@ dependencies = [
  "glam",
  "hashbrown 0.17.2",
  "image",
+ "log",
  "lyon",
  "parking_lot",
  "pollster",
