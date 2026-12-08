@@ -9,15 +9,24 @@ use std::sync::Arc;
 
 use flui_platform::SystemFailure;
 use flui_platform::capability::{IntentFrame, JniFrame};
-use jni::objects::{Global, JObject, JObjectArray};
-use jni::{Env, JValue, jni_sig, jni_str};
+use jni::objects::{Global, JObject, JObjectArray, JString};
+use jni::{Env, jni_str};
 
 use super::super::documents::{
     self, Described, DocumentPicker, Interrupt, LetGo, MAX_NAME_UNITS, NotOpened, PickedDocuments,
     PickerIntent,
 };
 use super::super::grants::DocumentReach;
-use super::{Java, bounded_string, in_frame, is_a, put_string, string_array, thrown, with_string};
+use super::{
+    Java, StringSetter, bounded_string, in_frame, is_a, put_string, string_array, thrown,
+    with_string,
+};
+use crate::android_sdk::android::content::{ContentResolver, Intent, UriPermission};
+use crate::android_sdk::android::database::Cursor;
+use crate::android_sdk::android::net::Uri;
+use crate::android_sdk::android::os::{CancellationSignal, ParcelFileDescriptor};
+use crate::android_sdk::android::provider::DocumentsContract;
+use crate::android_sdk::java::util::Collection;
 use crate::dialog::DialogError;
 
 /// [`DocumentPicker`] over the Storage Access Framework.
@@ -26,7 +35,7 @@ pub(crate) struct JavaPicker(pub(crate) Arc<Java>);
 /// Fill `target`, the host's empty `Intent`, as `intent`.
 fn fill_intent(
     env: &mut Env<'_>,
-    target: &JObject<'_>,
+    target: &Intent<'_>,
     intent: &PickerIntent,
 ) -> jni::errors::Result<()> {
     let (action, mime_type) = match intent {
@@ -41,14 +50,14 @@ fn fill_intent(
             ("android.intent.action.CREATE_DOCUMENT", mime_type.as_str())
         }
     };
-    with_string(env, target, jni_str!("setAction"), action)?;
+    with_string(env, target, StringSetter::Action, action)?;
     with_string(
         env,
         target,
-        jni_str!("addCategory"),
+        StringSetter::Category,
         "android.intent.category.OPENABLE",
     )?;
-    with_string(env, target, jni_str!("setType"), mime_type)?;
+    with_string(env, target, StringSetter::Type, mime_type)?;
     match intent {
         PickerIntent::Open {
             mime_types,
@@ -58,20 +67,10 @@ fn fill_intent(
                 let extra = env.new_string("android.intent.extra.MIME_TYPES")?;
                 let types = mime_types.iter().map(String::as_str).collect::<Vec<&str>>();
                 let types = string_array(env, &types)?;
-                env.call_method(
-                    target,
-                    jni_str!("putExtra"),
-                    jni_sig!("(Ljava/lang/String;[Ljava/lang/String;)Landroid/content/Intent;"),
-                    &[JValue::Object(&extra), JValue::Object(&types)],
-                )?;
+                target.put_extra2_string_1d(env, &extra, &types)?;
             }
             let extra = env.new_string("android.intent.extra.ALLOW_MULTIPLE")?;
-            env.call_method(
-                target,
-                jni_str!("putExtra"),
-                jni_sig!("(Ljava/lang/String;Z)Landroid/content/Intent;"),
-                &[JValue::Object(&extra), JValue::Bool(*multiple)],
-            )?;
+            target.put_extra2_bool(env, &extra, *multiple)?;
         }
         PickerIntent::Create { name, .. } => {
             put_string(env, target, "android.intent.extra.TITLE", name.as_deref())?;
@@ -85,69 +84,35 @@ fn fill_intent(
 /// none of which is read.
 fn picked_uris<'local>(
     env: &mut Env<'local>,
-    answer: &JObject<'_>,
+    answer: &Intent<'_>,
     max: usize,
-) -> jni::errors::Result<Option<(JObjectArray<'local>, usize)>> {
-    let uri_class = jni_str!("android/net/Uri");
-    let clip = env
-        .call_method(
-            answer,
-            jni_str!("getClipData"),
-            jni_sig!("()Landroid/content/ClipData;"),
-            &[],
-        )?
-        .l()?;
-    let items = if clip.is_null() {
+) -> jni::errors::Result<Option<(JObjectArray<'local, Uri<'local>>, usize)>> {
+    let clip = answer.get_clip_data(env)?;
+    let items = if AsRef::<JObject<'_>>::as_ref(&clip).is_null() {
         0
     } else {
-        env.call_method(&clip, jni_str!("getItemCount"), jni_sig!("()I"), &[])?
-            .i()?
+        clip.get_item_count(env)?
     };
     let Ok(items) = usize::try_from(items) else {
         return Ok(None);
     };
     if items == 0 {
-        let uri = env
-            .call_method(
-                answer,
-                jni_str!("getData"),
-                jni_sig!("()Landroid/net/Uri;"),
-                &[],
-            )?
-            .l()?;
-        let count = usize::from(!uri.is_null());
-        let uris = env.new_object_array(1, uri_class, JObject::null())?;
+        let uri = answer.get_data(env)?;
+        let count = usize::from(!AsRef::<JObject<'_>>::as_ref(&uri).is_null());
+        let uris = JObjectArray::<Uri<'_>>::new(env, 1, Uri::null())?;
         uris.set_element(env, 0, &uri)?;
         return Ok(Some((uris, count)));
     }
     if items > max {
         return Ok(None);
     }
-    let uris = env.new_object_array(
-        i32::try_from(items).unwrap_or(i32::MAX),
-        uri_class,
-        JObject::null(),
-    )?;
+    let uris = JObjectArray::<Uri<'_>>::new(env, items, Uri::null())?;
     let mut count = 0;
     for index in 0..items {
         let named = env.with_local_frame(4, |env| -> jni::errors::Result<bool> {
-            let item = env
-                .call_method(
-                    &clip,
-                    jni_str!("getItemAt"),
-                    jni_sig!("(I)Landroid/content/ClipData$Item;"),
-                    &[JValue::Int(i32::try_from(index).unwrap_or(i32::MAX))],
-                )?
-                .l()?;
-            let uri = env
-                .call_method(
-                    &item,
-                    jni_str!("getUri"),
-                    jni_sig!("()Landroid/net/Uri;"),
-                    &[],
-                )?
-                .l()?;
-            if uri.is_null() {
+            let item = clip.get_item_at(env, i32::try_from(index).unwrap_or(i32::MAX))?;
+            let uri = item.get_uri(env)?;
+            if AsRef::<JObject<'_>>::as_ref(&uri).is_null() {
                 return Ok(false);
             }
             uris.set_element(env, count, &uri)?;
@@ -170,6 +135,7 @@ impl DocumentPicker for JavaPicker {
             // SAFETY: the host lends its empty `Intent` with the frame, a
             // reference valid on this thread until its call returns.
             let target = unsafe { JObject::from_raw(env, frame.intent().cast()) };
+            let target = env.as_cast::<Intent<'_>>(&target)?;
             fill_intent(env, &target, intent)
         })
         .is_ok()
@@ -182,14 +148,11 @@ impl DocumentPicker for JavaPicker {
     ) -> Result<(JavaDocuments, Interrupt), DialogError> {
         let unreadable = DialogError::Failed(SystemFailure::MalformedAnswer);
         let read = in_frame(frame, |env, answer| {
-            let Some((uris, count)) = picked_uris(env, answer, max)? else {
+            let answer = env.as_cast::<Intent<'_>>(answer)?;
+            let Some((uris, count)) = picked_uris(env, &answer, max)? else {
                 return Ok(None);
             };
-            let signal = env.new_object(
-                jni_str!("android/os/CancellationSignal"),
-                jni_sig!("()V"),
-                &[],
-            )?;
+            let signal = CancellationSignal::new(env)?;
             Ok(Some((
                 env.new_global_ref(&uris)?,
                 count,
@@ -208,10 +171,7 @@ impl DocumentPicker for JavaPicker {
         let interrupt: Interrupt = Box::new(move || {
             // `CancellationSignal.cancel` tells the provider through a
             // one-way call, so the owner thread never waits for it.
-            let _ = java.attached(|env| {
-                env.call_method(&*signal, jni_str!("cancel"), jni_sig!("()V"), &[])
-                    .map(drop)
-            });
+            let _ = java.attached(|env| signal.cancel(env));
         });
         Ok((documents, interrupt))
     }
@@ -221,9 +181,9 @@ impl DocumentPicker for JavaPicker {
 /// application's resolver under one cancellation signal.
 pub(crate) struct JavaDocuments {
     java: Arc<Java>,
-    uris: Global<JObjectArray<'static>>,
+    uris: Global<JObjectArray<'static, Uri<'static>>>,
     count: usize,
-    signal: Arc<Global<JObject<'static>>>,
+    signal: Arc<Global<CancellationSignal<'static>>>,
 }
 
 impl JavaDocuments {
@@ -236,29 +196,24 @@ impl JavaDocuments {
     fn column<R>(
         &self,
         env: &mut Env<'_>,
-        uri: &JObject<'_>,
+        uri: &Uri<'_>,
         column: &str,
-        read: impl FnOnce(&mut Env<'_>, &JObject<'_>) -> jni::errors::Result<Option<R>>,
+        read: impl FnOnce(&mut Env<'_>, &Cursor<'_>) -> jni::errors::Result<Option<R>>,
     ) -> jni::errors::Result<Option<R>> {
         let cursor = (|| {
             let projection = string_array(env, &[column])?;
-            let nothing = JObject::null();
-            env.call_method(
-                &self.java.resolver,
-                jni_str!("query"),
-                jni_sig!(
-                    "(Landroid/net/Uri;[Ljava/lang/String;Ljava/lang/String;[Ljava/lang/String;Ljava/lang/String;Landroid/os/CancellationSignal;)Landroid/database/Cursor;"
-                ),
-                &[
-                    JValue::Object(uri),
-                    JValue::Object(&projection),
-                    JValue::Object(&nothing),
-                    JValue::Object(&nothing),
-                    JValue::Object(&nothing),
-                    JValue::Object(&self.signal),
-                ],
-            )?
-            .l()
+            let no_text = JString::null();
+            let no_texts = JObjectArray::<JString<'_>>::null();
+            env.as_cast::<ContentResolver<'_>>(self.java.resolver.as_obj())?
+                .query(
+                    env,
+                    uri,
+                    &projection,
+                    &no_text,
+                    &no_texts,
+                    &no_text,
+                    AsRef::<CancellationSignal<'_>>::as_ref(&**self.signal),
+                )
         })();
         let cursor = match cursor {
             Ok(cursor) => cursor,
@@ -267,22 +222,12 @@ impl JavaDocuments {
                 return Err(error);
             }
         };
-        if cursor.is_null() {
+        if AsRef::<JObject<'_>>::as_ref(&cursor).is_null() {
             return Ok(None);
         }
         let value = (|| {
-            let has_row = env
-                .call_method(&cursor, jni_str!("moveToFirst"), jni_sig!("()Z"), &[])?
-                .z()?;
-            let is_null = !has_row
-                || env
-                    .call_method(
-                        &cursor,
-                        jni_str!("isNull"),
-                        jni_sig!("(I)Z"),
-                        &[JValue::Int(0)],
-                    )?
-                    .z()?;
+            let has_row = cursor.move_to_first(env)?;
+            let is_null = !has_row || cursor.is_null_at(env, 0)?;
             if is_null {
                 Ok(None)
             } else {
@@ -293,7 +238,7 @@ impl JavaDocuments {
         if value.is_err() {
             env.exception_clear();
         }
-        let closed = env.call_method(&cursor, jni_str!("close"), jni_sig!("()V"), &[]);
+        let closed = cursor.close(env);
         if closed.is_err() {
             env.exception_clear();
         }
@@ -306,49 +251,48 @@ impl JavaDocuments {
             env.with_local_frame(8, |env| -> jni::errors::Result<Result<i32, NotOpened>> {
                 let uri = self.uris.get_element(env, index)?;
                 let mode = env.new_string(mode)?;
-                let descriptor = env.call_method(
-                    &self.java.resolver,
-                    jni_str!("openFileDescriptor"),
-                    jni_sig!(
-                        "(Landroid/net/Uri;Ljava/lang/String;Landroid/os/CancellationSignal;)Landroid/os/ParcelFileDescriptor;"
-                    ),
-                    &[
-                        JValue::Object(&uri),
-                        JValue::Object(&mode),
-                        JValue::Object(&self.signal),
-                    ],
-                );
-                let descriptor = match descriptor {
-                    Ok(descriptor) => descriptor.l()?,
+                let descriptor = env
+                    .as_cast::<ContentResolver<'_>>(self.java.resolver.as_obj())
+                    .and_then(|resolver| {
+                        resolver.open_file_descriptor(
+                            env,
+                            &uri,
+                            &mode,
+                            AsRef::<CancellationSignal<'_>>::as_ref(&**self.signal),
+                        )
+                    });
+                let descriptor: ParcelFileDescriptor<'_> = match descriptor {
+                    Ok(descriptor) => descriptor,
                     Err(jni::errors::Error::JavaException) => {
                         let Some(exception) = thrown(env) else {
                             return Ok(Err(NotOpened::Failed));
                         };
-                        let reason = if is_a(env, &exception, jni_str!("java/lang/SecurityException"))
-                        {
-                            NotOpened::GrantEnded
-                        } else if is_a(
-                            env,
-                            &exception,
-                            jni_str!("android/os/OperationCanceledException"),
-                        ) {
-                            NotOpened::Cancelled
-                        } else if is_a(env, &exception, jni_str!("java/io/FileNotFoundException"))
-                        {
-                            NotOpened::NotFound
-                        } else {
-                            NotOpened::Failed
-                        };
+                        let reason =
+                            if is_a(env, &exception, jni_str!("java/lang/SecurityException")) {
+                                NotOpened::GrantEnded
+                            } else if is_a(
+                                env,
+                                &exception,
+                                jni_str!("android/os/OperationCanceledException"),
+                            ) {
+                                NotOpened::Cancelled
+                            } else if is_a(
+                                env,
+                                &exception,
+                                jni_str!("java/io/FileNotFoundException"),
+                            ) {
+                                NotOpened::NotFound
+                            } else {
+                                NotOpened::Failed
+                            };
                         return Ok(Err(reason));
                     }
                     Err(error) => return Err(error),
                 };
-                if descriptor.is_null() {
+                if AsRef::<JObject<'_>>::as_ref(&descriptor).is_null() {
                     return Ok(Err(NotOpened::Failed));
                 }
-                env.call_method(&descriptor, jni_str!("detachFd"), jni_sig!("()I"), &[])?
-                    .i()
-                    .map(Ok)
+                descriptor.detach_fd(env).map(Ok)
             })
         });
         let descriptor = opened
@@ -372,34 +316,15 @@ impl PickedDocuments for JavaDocuments {
                 env.with_local_frame(16, |env| -> jni::errors::Result<Described> {
                     let uri = self.uris.get_element(env, index)?;
                     let name = self.column(env, &uri, "_display_name", |env, cursor| {
-                        let name = env
-                            .call_method(
-                                cursor,
-                                jni_str!("getString"),
-                                jni_sig!("(I)Ljava/lang/String;"),
-                                &[JValue::Int(0)],
-                            )?
-                            .l()?;
+                        let name = cursor.get_string(env, 0)?;
                         bounded_string(env, name, MAX_NAME_UNITS)
                     });
                     let size = self.column(env, &uri, "_size", |env, cursor| {
-                        env.call_method(
-                            cursor,
-                            jni_str!("getLong"),
-                            jni_sig!("(I)J"),
-                            &[JValue::Int(0)],
-                        )?
-                        .j()
-                        .map(Some)
+                        cursor.get_long(env, 0).map(Some)
                     });
                     let mime_type = env
-                        .call_method(
-                            &self.java.resolver,
-                            jni_str!("getType"),
-                            jni_sig!("(Landroid/net/Uri;)Ljava/lang/String;"),
-                            &[JValue::Object(&uri)],
-                        )
-                        .and_then(jni::JValueOwned::l)
+                        .as_cast::<ContentResolver<'_>>(self.java.resolver.as_obj())
+                        .and_then(|resolver| resolver.get_type(env, &uri))
                         .and_then(|mime_type| bounded_string(env, mime_type, MAX_NAME_UNITS));
                     if mime_type.is_err() {
                         env.exception_clear();
@@ -443,13 +368,8 @@ impl PickedDocuments for JavaDocuments {
         let _ = self.java.attached(|env| {
             env.with_local_frame(4, |env| {
                 let uri = self.uris.get_element(env, index)?;
-                env.call_static_method(
-                    jni_str!("android/provider/DocumentsContract"),
-                    jni_str!("deleteDocument"),
-                    jni_sig!("(Landroid/content/ContentResolver;Landroid/net/Uri;)Z"),
-                    &[JValue::Object(&self.java.resolver), JValue::Object(&uri)],
-                )
-                .map(drop)
+                let resolver = env.as_cast::<ContentResolver<'_>>(self.java.resolver.as_obj())?;
+                DocumentsContract::delete_document(env, &resolver, &uri).map(drop)
             })
         });
     }
@@ -460,29 +380,22 @@ impl PickedDocuments for JavaDocuments {
                 let uri = self.uris.get_element(env, index)?;
                 // The text first: a URI too long to keep is never persisted,
                 // so nothing is taken that no grant could name.
-                let text = env
-                    .call_method(
-                        &uri,
-                        jni_str!("toString"),
-                        jni_sig!("()Ljava/lang/String;"),
-                        &[],
-                    )?
-                    .l()?;
+                let text = uri.to_string(env)?;
                 let Some(text) = bounded_string(env, text, MAX_URI_UNITS)? else {
                     return Ok(None);
                 };
                 // A provider that offers no persistable permission throws
                 // `SecurityException`: the pick carries no grant. The last
                 // call: nothing after it can fail and leave it persisted.
-                let taken = env.call_method(
-                    &self.java.resolver,
-                    jni_str!("takePersistableUriPermission"),
-                    jni_sig!("(Landroid/net/Uri;I)V"),
-                    &[
-                        JValue::Object(&uri),
-                        JValue::Int(FLAG_GRANT_READ_URI_PERMISSION),
-                    ],
-                );
+                let taken = env
+                    .as_cast::<ContentResolver<'_>>(self.java.resolver.as_obj())
+                    .and_then(|resolver| {
+                        resolver.take_persistable_uri_permission(
+                            env,
+                            &uri,
+                            FLAG_GRANT_READ_URI_PERMISSION,
+                        )
+                    });
                 if taken.is_err() {
                     // Cleared within the frame: the next document's call
                     // must not find it pending.
@@ -500,16 +413,8 @@ impl PickedDocuments for JavaDocuments {
         let _ = self.java.attached(|env| {
             env.with_local_frame(4, |env| {
                 let uri = self.uris.get_element(env, index)?;
-                env.call_method(
-                    &self.java.resolver,
-                    jni_str!("releasePersistableUriPermission"),
-                    jni_sig!("(Landroid/net/Uri;I)V"),
-                    &[
-                        JValue::Object(&uri),
-                        JValue::Int(FLAG_GRANT_READ_URI_PERMISSION),
-                    ],
-                )
-                .map(drop)
+                env.as_cast::<ContentResolver<'_>>(self.java.resolver.as_obj())?
+                    .release_persistable_uri_permission(env, &uri, FLAG_GRANT_READ_URI_PERMISSION)
             })
         });
     }
@@ -519,51 +424,16 @@ impl PickedDocuments for JavaDocuments {
             env.with_local_frame(16, |env| -> jni::errors::Result<bool> {
                 let uri = self.uris.get_element(env, index)?;
                 let permissions = env
-                    .call_method(
-                        &self.java.resolver,
-                        jni_str!("getPersistedUriPermissions"),
-                        jni_sig!("()Ljava/util/List;"),
-                        &[],
-                    )?
-                    .l()?;
-                let count = env
-                    .call_method(&permissions, jni_str!("size"), jni_sig!("()I"), &[])?
-                    .i()?;
+                    .as_cast::<ContentResolver<'_>>(self.java.resolver.as_obj())?
+                    .get_persisted_uri_permissions(env)?;
+                let count = AsRef::<Collection<'_>>::as_ref(&permissions).size(env)?;
                 for at in 0..count {
                     let found = env.with_local_frame(4, |env| -> jni::errors::Result<bool> {
-                        let permission = env
-                            .call_method(
-                                &permissions,
-                                jni_str!("get"),
-                                jni_sig!("(I)Ljava/lang/Object;"),
-                                &[JValue::Int(at)],
-                            )?
-                            .l()?;
-                        let granted = env
-                            .call_method(
-                                &permission,
-                                jni_str!("getUri"),
-                                jni_sig!("()Landroid/net/Uri;"),
-                                &[],
-                            )?
-                            .l()?;
-                        let same = env
-                            .call_method(
-                                &granted,
-                                jni_str!("equals"),
-                                jni_sig!("(Ljava/lang/Object;)Z"),
-                                &[JValue::Object(&uri)],
-                            )?
-                            .z()?;
-                        Ok(same
-                            && env
-                                .call_method(
-                                    &permission,
-                                    jni_str!("isReadPermission"),
-                                    jni_sig!("()Z"),
-                                    &[],
-                                )?
-                                .z()?)
+                        let permission = permissions.get(env, at)?;
+                        let permission = env.as_cast::<UriPermission<'_>>(&permission)?;
+                        let granted = permission.get_uri(env)?;
+                        let same = granted.equals(env, AsRef::<JObject<'_>>::as_ref(&uri))?;
+                        Ok(same && permission.is_read_permission(env)?)
                     })?;
                     if found {
                         return Ok(true);
@@ -597,21 +467,10 @@ impl DocumentReach for JavaReach {
         let reached = self.0.attached(|env| {
             env.with_local_frame(8, |env| -> jni::errors::Result<_> {
                 let text = env.new_string(uri)?;
-                let parsed = env
-                    .call_static_method(
-                        jni_str!("android/net/Uri"),
-                        jni_str!("parse"),
-                        jni_sig!("(Ljava/lang/String;)Landroid/net/Uri;"),
-                        &[JValue::Object(&text)],
-                    )?
-                    .l()?;
-                let uris = env.new_object_array(1, jni_str!("android/net/Uri"), JObject::null())?;
+                let parsed = Uri::parse(env, &text)?;
+                let uris = JObjectArray::<Uri<'_>>::new(env, 1, Uri::null())?;
                 uris.set_element(env, 0, &parsed)?;
-                let signal = env.new_object(
-                    jni_str!("android/os/CancellationSignal"),
-                    jni_sig!("()V"),
-                    &[],
-                )?;
+                let signal = CancellationSignal::new(env)?;
                 Ok((env.new_global_ref(&uris)?, env.new_global_ref(&signal)?))
             })
         });
@@ -627,10 +486,7 @@ impl DocumentReach for JavaReach {
         let interrupt: Interrupt = Box::new(move || {
             // `CancellationSignal.cancel` tells the provider through a
             // one-way call, so the owner thread never waits for it.
-            let _ = java.attached(|env| {
-                env.call_method(&*signal, jni_str!("cancel"), jni_sig!("()V"), &[])
-                    .map(drop)
-            });
+            let _ = java.attached(|env| signal.cancel(env));
         });
         Some((documents, interrupt))
     }
