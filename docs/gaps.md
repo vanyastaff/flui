@@ -1134,6 +1134,13 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 - No `CrossThread*` type wraps `RwLock`. Until the first crate whose move needs one adds it, those crates keep `parking_lot`'s `RwLock`.
 - The entry closes when no FLUI crate but `flui-foundation` is in the `wrappers` list, which holds every FLUI crate that names `parking_lot` in a manifest, dev-dependencies included. That change also adds the raw lock types to the root `clippy.toml`'s `disallowed-types` (ADR-0418 §4).
 
+### Compile-time guards that any compile error passes
+
+> **Environments:** all · **Who it hurts:** A reader trusting a type's guard (privacy, sealing, an auto trait, a refused borrow) as the compiler rung of ADR-0303 · **Parity:** none (test infrastructure)
+
+- A `compile_fail` doctest passes on any error, a typo or a moved path included, and stable rustdoc does not check the code after `compile_fail,` (issue #1269). `flui-foundation`'s guards are trybuild cases with exact diagnostics (`crates/flui-foundation/tests/ui/`, `docs/testing.md` "Test Conventions"); moving them found one that never reached its guard, `FrameCallbackId::zip(1)`, which failed because `zip` is `Iterator`'s. Every other crate still holds its guards as doctests: `rg -n 'compile_fail' crates packages src --type rust -g '!**/tests/**'` lists them.
+- The entry closes when that search finds none, and a step of CI's `checks` job refuses a new one.
+
 ### Only Win32 says when the user places a window, and not for every placement
 
 > **Environments:** desktop, mobile, web · **Who it hurts:** Users whose window could not read its remembered placement at launch and who then move it · **Parity:** [Windows](platform-parity.md#windows)
