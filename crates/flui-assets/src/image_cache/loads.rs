@@ -993,10 +993,24 @@ impl DecodedImages {
                 _ => None,
             }
         };
-        // Sent and dropped outside the lock. A lead that left took its
-        // waiter with it, and is not told.
-        if let Some(lead) = lead {
-            let _ = lead.settle.send(Delivery::Refused(reason));
+        // Sent and dropped outside the lock, each under containment of its
+        // own, as `complete` answers a waiter; the first panic is raised once
+        // all are done. A lead that left took its waiter with it, and is not
+        // told.
+        if let Some(Waiter {
+            settle,
+            claim,
+            request,
+            ..
+        }) = lead
+        {
+            let mut first = FirstPanic::new();
+            first.contain(move || {
+                let _ = settle.send(Delivery::Refused(reason));
+            });
+            first.retire(claim);
+            first.retire(request);
+            first.resume();
         }
     }
 
@@ -1053,14 +1067,15 @@ impl DecodedImages {
         let Pending {
             waiters, cancel, ..
         } = pending;
-        drop(cancel);
-        // Each waiter answered, admitted again, or closed when there is no
-        // outcome so it takes the load over, in turn. Its delivery is sent,
-        // and its claim channel and request dropped, each under containment
+        // The cancel signal's drop wakes the run's task, and each waiter is
+        // answered, admitted again, or closed when there is no outcome so it
+        // takes the load over, in turn. The signal is dropped, each delivery
+        // sent, and each claim channel and request dropped, under containment
         // of its own: a waker or a request's `Drop` that panics costs no
         // subscriber its outcome, and the first panic is raised once every
         // one is answered (ADR-0281).
         let mut first = FirstPanic::new();
+        first.retire(cancel);
         for waiter in waiters {
             let Waiter {
                 id: _,
@@ -1159,10 +1174,29 @@ impl DecodedImages {
                 _ => (None, None),
             }
         };
-        // Dropped outside the lock: the waiter's request is the caller's
-        // code, and the pending entry sends the cancel signal.
-        drop(left);
-        drop(abandoned);
+        // Dropped outside the lock, each part under containment of its own:
+        // a channel's drop wakes its receiver's task, the waiter's request is
+        // the caller's code, and the pending entry sends the cancel signal and
+        // drops a parked run. One that panics leaves the rest dropped, and the
+        // first panic is raised once every one is (ADR-0281).
+        let mut first = FirstPanic::new();
+        if let Some(left) = left {
+            left.retire(&mut first);
+        }
+        if let Some(Pending {
+            waiters,
+            cancel,
+            parked,
+            ..
+        }) = abandoned
+        {
+            for waiter in waiters {
+                waiter.retire(&mut first);
+            }
+            first.retire(cancel);
+            first.retire(parked);
+        }
+        first.resume();
     }
 
     /// Gives back what the entries keep: the encoded bytes of every entry
@@ -1238,6 +1272,13 @@ impl DecodedImages {
                 failed.push((*id, ImageLoadErrorKind::Panicked { message }));
                 first.absorb(caught);
             }
+        }
+        // A subscriber that left since the clones were taken leaves its
+        // request's last share here, and its `Drop` is the caller's code. Its
+        // panic is no failure of the decode, which every waiter still
+        // waiting shares, so its payload is discarded.
+        for (_, request) in requests {
+            drop_contained(request);
         }
         if !failed.is_empty() {
             let mut state = self.state.lock();
@@ -1569,6 +1610,23 @@ impl Waiter {
                 claim: claim_rx,
             },
         )
+    }
+
+    /// Drops this waiter's channels and request, each under `first`'s
+    /// containment: a channel's drop wakes its subscriber's task, and the
+    /// request's `Drop` is the caller's code.
+    fn retire(self, first: &mut FirstPanic) {
+        let Self {
+            id: _,
+            settle,
+            claim,
+            request,
+            late: _,
+            failed: _,
+        } = self;
+        first.retire(settle);
+        first.retire(claim);
+        first.retire(request);
     }
 
     /// This waiter, already told a run is parked.

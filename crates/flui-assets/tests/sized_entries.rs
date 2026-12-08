@@ -669,6 +669,91 @@ fn a_request_whose_drop_panics_costs_the_rest_no_outcome() {
     assert_eq!(fixture.reads(), 1, "no subscriber loaded again");
 }
 
+/// A waker that panics each time it is woken.
+struct PanicsOnWake;
+
+impl std::task::Wake for PanicsOnWake {
+    fn wake(self: Arc<Self>) {
+        self.wake_by_ref();
+    }
+
+    fn wake_by_ref(self: &Arc<Self>) {
+        panic!("the waker panics");
+    }
+}
+
+/// A subscriber that leaves wakes its own task twice as its waiter's
+/// channels drop. With a waker that panics, the first panic reaches the
+/// caller that dropped the load, once, and the subscriber still waiting
+/// gets its image. A leaving subscriber's `ImageLoad` keeps its own clone of
+/// the request, so its waiter's clone is never the last one here.
+///
+/// Red-check: drop the departing waiter bare (the second wake panics while
+/// the first unwinds, and the test binary aborts).
+fn a_subscriber_whose_waker_panics_as_it_leaves_costs_the_rest_nothing() {
+    let fixture = Fixture::new();
+    let mut staying = fixture.load(&sized(100, 75));
+    let mut leaving = fixture.load(&sized(100, 75));
+    let waker = std::task::Waker::from(Arc::new(PanicsOnWake));
+    assert!(
+        std::pin::Pin::new(&mut leaving)
+            .poll(&mut std::task::Context::from_waker(&waker))
+            .is_pending(),
+        "the waker waits on the settle and claim channels"
+    );
+    let left = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || drop(leaving)));
+    let payload = left.expect_err("the waker's panic reaches the caller");
+    assert_eq!(
+        payload.downcast_ref::<&str>().copied(),
+        Some("the waker panics")
+    );
+    flui_foundation::panic::discard_payload(payload);
+    fixture.lanes.run_until_idle();
+    assert_eq!(pixels(&answered(&mut staying)), (100, 75));
+    assert_eq!(
+        fixture.reads(),
+        1,
+        "the load ran on for the one that stayed"
+    );
+}
+
+/// A departed subscriber's request whose last clone is the one the decode
+/// took to ask it: its `Drop` panics as the decode lets it go, which fails
+/// no waiter, and the decode is kept. The request still waiting drops the
+/// other load from inside its size function, after the decode cloned both.
+///
+/// Red-check: drop the decode's clones bare (the panic fails the decode, and
+/// the waiter still waiting answers `Panicked`).
+fn a_departed_requests_drop_in_the_decode_fails_no_waiter() {
+    let fixture = Fixture::new();
+    let departing: Arc<CrossThreadMutex<Option<ImageLoad>>> = Arc::default();
+    let staying_request = {
+        let departing = Arc::clone(&departing);
+        ImageRequest::new(move |_source| {
+            let load = departing.lock().take();
+            drop(load);
+            (100, 75)
+        })
+    };
+    let mut staying = fixture.load(&staying_request);
+    let panics_on_drop = {
+        let guard = PanicsOnDrop;
+        ImageRequest::new(move |_source| {
+            let _guard = &guard;
+            (100, 75)
+        })
+    };
+    *departing.lock() = Some(fixture.load(&panics_on_drop));
+    drop(panics_on_drop);
+    fixture.lanes.run_until_idle();
+    assert!(
+        departing.lock().is_none(),
+        "the subscriber left in the decode"
+    );
+    assert_eq!(pixels(&answered(&mut staying)), (100, 75));
+    assert!(fixture.keeps(&fixture.source), "the decode is kept");
+}
+
 /// When every joined request panics each load answers its own panic, and
 /// the next load of the source decodes at its own size.
 ///
@@ -984,6 +1069,14 @@ fn image_requests_share_one_entry_per_source() {
         (
             "a request whose drop panics",
             a_request_whose_drop_panics_costs_the_rest_no_outcome,
+        ),
+        (
+            "a subscriber whose waker panics as it leaves",
+            a_subscriber_whose_waker_panics_as_it_leaves_costs_the_rest_nothing,
+        ),
+        (
+            "a departed request dropped in the decode",
+            a_departed_requests_drop_in_the_decode_fails_no_waiter,
         ),
     ]);
 }
