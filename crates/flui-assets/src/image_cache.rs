@@ -127,7 +127,7 @@ impl ImageCache {
     /// for a source already loading joins that load: the decode runs once,
     /// after the source's size is read, at the per-axis largest size of the
     /// requests joined by then, and a request that joins after the decode
-    /// chose its size is asked again once the load settles. Otherwise the
+    /// chose its size is asked again once the load succeeds. Otherwise the
     /// file is read, or the URL fetched with the source's client, on the IO
     /// lane of the services' lanes and decoded on their compute lane, at most
     /// [`ImageCacheConfig::decode_threads`] decodes at a time. A request is
@@ -150,8 +150,9 @@ impl ImageCache {
     /// is left out of the decode's size, and the requests joined to it get
     /// the decode. Only when every joined request panicked does the decode
     /// not run, each answering its own panic. A request that joined after
-    /// the decode chose its size is asked again once the load settles,
-    /// however it ended.
+    /// the decode chose its size is asked again once the load succeeds or
+    /// fails on those panics, which were not its own; any other failure is
+    /// the source's, and it answers that failure.
     ///
     /// The entry is kept within [`ImageCacheConfig::budget`]; failures are
     /// not kept, so a later request retries.

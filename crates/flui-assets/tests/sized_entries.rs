@@ -795,6 +795,42 @@ fn a_late_request_is_not_failed_by_the_panics_before_it() {
     assert_eq!(pixels(&answered(&mut late)), (100, 75));
 }
 
+/// Bytes that do not decode fail before the decode asks any request for
+/// its size, so no request joined to the load is late for it: each one
+/// answers the decode error, from one read. The rule for a late request after
+/// a failure, which only a failure past the size reaches, is pinned by
+/// `a_late_waiter_answers_the_sources_failure_and_not_the_requests_panics`
+/// beside `complete`.
+///
+/// Red-check: ask the requests before the bytes decode (a size function
+/// runs).
+fn a_decode_error_reaches_every_joined_request_from_one_read() {
+    let fixture = Fixture::new();
+    *fixture.assets.bytes.lock() = b"not an image".to_vec();
+    let asked = Arc::new(AtomicUsize::new(0));
+    let counting = {
+        let asked = Arc::clone(&asked);
+        ImageRequest::new(move |_source| {
+            asked.fetch_add(1, Ordering::SeqCst);
+            (100, 75)
+        })
+    };
+    let mut first = fixture.load(&counting);
+    let mut joined = fixture.load(&counting);
+    fixture.lanes.run_until_idle();
+    for load in [&mut first, &mut joined] {
+        let Poll::Ready(Err(error)) = poll(load) else {
+            panic!("the load has not failed");
+        };
+        assert!(
+            matches!(error.kind(), ImageLoadErrorKind::Decode(_)),
+            "{error}"
+        );
+    }
+    assert_eq!(asked.load(Ordering::SeqCst), 0, "no request was asked");
+    assert_eq!(fixture.reads(), 1);
+}
+
 /// A source in memory keeps no encoded bytes beside its entry: its key
 /// holds them already, and they are charged once, as the key's, through an
 /// upgrade that replaces the entry and an eviction that drops it. The budget
@@ -1074,6 +1110,10 @@ fn image_requests_share_one_entry_per_source() {
         (
             "a late request after the panics",
             a_late_request_is_not_failed_by_the_panics_before_it,
+        ),
+        (
+            "a decode error and the requests joined to it",
+            a_decode_error_reaches_every_joined_request_from_one_read,
         ),
         (
             "a source in memory",

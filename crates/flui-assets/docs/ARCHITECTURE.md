@@ -42,7 +42,8 @@ panics answers `Panicked` with its own message and is left out of the size, and 
 joined beside it get the decode; when every one panicked the decode stops there, the first
 payload is raised into the decode's containment and the later ones are discarded, and each waiter
 still answers its own panic. A request joined after the size was chosen never ran, so it is
-admitted again however the load ended. `get` asks the request contained too, and answers `None`
+admitted again after a success or those panics, which were not its own; any other failure is the
+source's, and it answers that failure like every waiter. `get` asks the request contained too, and answers `None`
 for one that panics. `a panicking request`, `every request panicking`, `a late request after the
 panics` and `a get whose request panics` (in `image_requests_share_one_entry_per_source`) pin
 this.
@@ -96,8 +97,9 @@ none, since its key holds its bytes already, and the key's bytes are charged onc
 - **One load per source.** Every request for a source joins its one load in flight. The decode
   asks each joined request still waiting for its size once the source has decoded, on the
   compute lane and outside the lock, and keeps the per-axis largest; a subscriber that left takes
-  its request out first. A request joined after that is admitted again once the load settles,
-  and is served by the entry or starts the next load.
+  its request out first. A request joined after that is admitted again once the load succeeds or
+  fails on the panics of every request that sized it ("Failures"), and is served by the entry or
+  starts the next load.
 - **An upgrade.** A request larger than the entry starts a load that decodes the kept bytes,
   with no read, or reads the source again once pressure or the budget dropped them. It keeps at
   least the entry's size on each axis, so every request the entry covered stays covered. Since a

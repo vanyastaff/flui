@@ -14,12 +14,15 @@
 //! load decodes at the per-axis largest size its waiters' requests need,
 //! read once the source has decoded ([`DecodedImages::decode_size`]), and an
 //! upgrade at least the entry's size. A waiter that joins after the decode
-//! read the requests is `late`: the load answers it with
-//! [`Delivery::Readmit`], and it is admitted again. A subscriber that leaves
-//! takes its waiter out, so its request no longer sizes the decode. Every
-//! request runs outside the lock and under containment of its own: at
-//! admission on the requesting thread, in the decode on the compute lane,
-//! where one that panics fails its own waiter and is left out of the size.
+//! read the requests is `late`: when the load succeeds, or fails because
+//! every request that sized it panicked, it answers the late waiter with
+//! [`Delivery::Readmit`], and the waiter is admitted again; any other
+//! failure is the source's, and answers it too ([`Sizing`]). A subscriber
+//! that leaves takes its waiter out, so its request no longer sizes the
+//! decode. Every request runs outside the lock and under containment of its
+//! own: at admission on the requesting thread, in the decode on the compute
+//! lane, where one that panics fails its own waiter and is left out of the
+//! size.
 //! A load notes the cache's memory pressure epoch at admission, and one that
 //! settles after a reclaim keeps no encoded bytes.
 //!
@@ -434,12 +437,27 @@ struct Pending {
     /// The run the lead's lanes had no room for when its load slot came
     /// free, for the first subscriber polled to drive.
     parked: Option<Run>,
-    /// Whether the decode has read the waiters' requests to choose its
-    /// size: a request joined after it is answered by admitting it again.
-    sized: bool,
+    /// How far the decode has gone in reading the waiters' requests to
+    /// choose its size: a request joined after it is `late`.
+    sizing: Sizing,
     /// The cache's [`State::pressure_epoch`] when the load was admitted: a
     /// load that settles after memory pressure keeps no encoded bytes.
     pressure_epoch: u64,
+}
+
+/// Where a load stands in choosing its decode size from its waiters'
+/// requests, which decides what a waiter that joined after them gets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Sizing {
+    /// Not read yet: a request that joins now sizes the decode.
+    Open,
+    /// Read, and the decode's size chosen: a later request is answered the
+    /// load's outcome when it is a failure of the source, and is admitted
+    /// again after a success, which it may need larger.
+    Chosen,
+    /// Read, and every request panicked, which failed the decode: a later
+    /// request had no part in that, and is admitted again.
+    EveryRequestPanicked,
 }
 
 impl Pending {
@@ -483,9 +501,10 @@ enum Delivery {
     /// The lead's lanes are shutting down and took no run (to the lead
     /// only; the other subscribers take the load over).
     Refused(SpawnError),
-    /// The load decoded at a size chosen before the subscriber joined: it
-    /// is admitted again, and is served by the entry if it covers the
-    /// request, or starts the next upgrade.
+    /// The load chose its size before the subscriber joined, and decoded or
+    /// failed on the panics of the requests that sized it: the subscriber is
+    /// admitted again, and is served by the entry if it covers the request,
+    /// or starts the next load.
     Readmit,
 }
 
@@ -747,7 +766,8 @@ impl DecodedImages {
     ) -> Admission {
         let id = state.next_waiter();
         if let Some(pending) = state.pending.get_mut(&source.key) {
-            let (waiter, channels) = Waiter::new(id, request.clone(), pending.sized);
+            let late = pending.sizing != Sizing::Open;
+            let (waiter, channels) = Waiter::new(id, request.clone(), late);
             pending.subscribers = pending
                 .subscribers
                 .checked_add(1)
@@ -789,7 +809,7 @@ impl DecodedImages {
                 lead: id,
                 cancel: None,
                 parked: None,
-                sized: false,
+                sizing: Sizing::Open,
                 pressure_epoch,
             },
         );
@@ -1034,7 +1054,8 @@ impl DecodedImages {
     /// decode within the budget, and hands the answer to every waiter: the
     /// source's entry once the decode is kept or the entry is kept in its
     /// place, or the failure. A waiter that joined after the decode chose its
-    /// size is admitted again. `None` closes the waiters' channels, and they
+    /// size is admitted again after a success or the panics of every request
+    /// that sized the decode, and answered any other failure. `None` closes the waiters' channels, and they
     /// take the load over. A ticket that no longer owns the pending entry
     /// (abandoned, or replaced by a newer load) changes nothing.
     fn complete(
@@ -1069,7 +1090,10 @@ impl DecodedImages {
         };
         drop(retired);
         let Pending {
-            waiters, cancel, ..
+            waiters,
+            cancel,
+            sizing,
+            ..
         } = pending;
         // The cancel signal's drop wakes the run's task, and each waiter is
         // answered, admitted again, or closed when there is no outcome so it
@@ -1090,12 +1114,20 @@ impl DecodedImages {
                 failed,
             } = waiter;
             // A waiter whose request panicked answers that, whatever the
-            // load ended with. A late one never sized the decode, so it is
-            // admitted again whether the decode succeeded or failed past
-            // the read: the failure may be the joined requests' own.
+            // load ended with. A late one never sized the decode: after a
+            // success it is admitted again, since it may need more than the
+            // decode kept, and after the panics of every request that sized
+            // it too, since it had no part in them. Any other failure is the
+            // source's, and answers it as it does every waiter.
+            let readmit = late
+                && match &answer {
+                    Some(Ok(_)) => true,
+                    Some(Err(_)) => sizing == Sizing::EveryRequestPanicked,
+                    None => false,
+                };
             let delivery = match (failed, &answer) {
                 (Some(kind), _) => Some(Delivery::Settled(Err(kind))),
-                (None, Some(_)) if late => Some(Delivery::Readmit),
+                (None, _) if readmit => Some(Delivery::Readmit),
                 (None, answer) => answer.clone().map(Delivery::Settled),
             };
             first.contain(move || {
@@ -1239,14 +1271,15 @@ impl DecodedImages {
     /// The size the load `ticket` names keeps of a source of `source_size`
     /// pixels: per axis, the largest its waiters' requests need, and at
     /// least `floor`'s decoded size while the source answers `floor`'s source
-    /// size. Marks the load sized, so a request that joins later is admitted
-    /// again once it settles.
+    /// size. Marks the load's size [`Sizing::Chosen`], so a request that
+    /// joins later is `late`.
     ///
     /// Each request runs outside the lock under containment of its own. One
     /// that panics is left out of the size, and its waiter alone answers
     /// [`ImageLoadErrorKind::Panicked`]. When every request panicked, the
-    /// first panic's payload is returned for the decode to fail with, and
-    /// the later ones are discarded.
+    /// load is marked [`Sizing::EveryRequestPanicked`], the first panic's
+    /// payload is returned for the decode to fail with, and the later ones
+    /// are discarded.
     fn decode_size(
         &self,
         key: &SourceKey,
@@ -1258,7 +1291,7 @@ impl DecodedImages {
             let mut state = self.state.lock();
             match state.pending.get_mut(key) {
                 Some(pending) if Arc::ptr_eq(&pending.ticket, ticket) => {
-                    pending.sized = true;
+                    pending.sizing = Sizing::Chosen;
                     pending
                         .waiters
                         .iter()
@@ -1304,6 +1337,9 @@ impl DecodedImages {
                     {
                         waiter.failed = Some(kind);
                     }
+                }
+                if !sized_by_one {
+                    pending.sizing = Sizing::EveryRequestPanicked;
                 }
             }
         }
@@ -1866,4 +1902,86 @@ fn charged(key: &SourceKey, entry: &Entry) -> usize {
         .len()
         .saturating_add(kept)
         .saturating_add(held)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::num::{NonZeroU64, NonZeroUsize};
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicBool;
+
+    use flui_painting::paint::ImageDecodeError;
+
+    use super::{
+        DecodedImages, Delivery, ImageLoadErrorKind, ImageRequest, ImageSource, LoadTicket,
+        Pending, Sizing, Waiter, WaiterId,
+    };
+    use crate::EncodedImage;
+
+    /// What a waiter that joined after the decode chose its size is
+    /// delivered when the load fails with `failure`, the decode's size
+    /// standing at `sizing`. A failure after the size is chosen that is not
+    /// the requests' own panics (a downscale the decoder refuses, a decoder
+    /// that panics) cannot be made from bytes, so the load is settled here.
+    fn late_waiters_delivery(sizing: Sizing, failure: ImageLoadErrorKind) -> Delivery {
+        let images = DecodedImages::new(1 << 20, NonZeroUsize::MIN);
+        let source = ImageSource::memory(EncodedImage::new(vec![1, 2, 3]));
+        let ticket = Arc::new(LoadTicket {
+            cancelled: AtomicBool::new(false),
+            order: 0,
+        });
+        let id = WaiterId(NonZeroU64::MIN);
+        let (waiter, mut channels) = Waiter::new(id, ImageRequest::full(), true);
+        images.state.lock().pending.insert(
+            source.key.clone(),
+            Pending {
+                ticket: Arc::clone(&ticket),
+                subscribers: 1,
+                waiters: vec![waiter],
+                lead: id,
+                cancel: None,
+                parked: None,
+                sizing,
+                pressure_epoch: 0,
+            },
+        );
+        images.complete(&source, &ticket, Some(Err(failure)));
+        channels
+            .settle
+            .try_recv()
+            .unwrap_or_else(|_closed| panic!("the late waiter was closed unanswered"))
+    }
+
+    /// A late waiter answers a failure of the source, a decode error or the
+    /// decoder's own panic, as every waiter does, and is admitted again only
+    /// after the panics of every request that sized the decode.
+    ///
+    /// Red-check: admit a late waiter again whatever the load failed with
+    /// (the decode error and the decoder's panic are read again per late
+    /// arrival), or answer it the requests' panics (it fails for a panic it
+    /// had no part in).
+    #[test]
+    fn a_late_waiter_answers_the_sources_failure_and_not_the_requests_panics() {
+        let decode =
+            || ImageLoadErrorKind::Decode(ImageDecodeError::Malformed(String::from("corrupt")));
+        let panic = || ImageLoadErrorKind::Panicked { message: None };
+        for (sizing, failure, readmitted) in [
+            (Sizing::Chosen, decode(), false),
+            (Sizing::Chosen, panic(), false),
+            (Sizing::EveryRequestPanicked, panic(), true),
+        ] {
+            let case = format!("{sizing:?}, {failure:?}");
+            let expected = format!("{failure:?}");
+            match late_waiters_delivery(sizing, failure) {
+                Delivery::Readmit => assert!(readmitted, "{case}: admitted again"),
+                Delivery::Settled(Err(answered)) => {
+                    assert!(!readmitted, "{case}: answered {answered:?}");
+                    assert_eq!(format!("{answered:?}"), expected, "{case}");
+                }
+                Delivery::Settled(Ok(_)) | Delivery::Refused(_) => {
+                    panic!("{case}: answered neither the failure nor a readmission")
+                }
+            }
+        }
+    }
 }
