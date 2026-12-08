@@ -396,8 +396,16 @@ struct Activation {
     hold: Option<PressHold>,
 }
 
+/// A well's handlers as a build gave them: the tap, and the seldom parts
+/// that hold the other presses.
+#[derive(Default)]
+struct Handlers {
+    on_tap: Option<TapCallback>,
+    seldom: Option<Rc<SeldomParts>>,
+}
+
 /// What the well's state, its tap, its key bindings and its deactivation
-/// timer share, in one allocation: the current handler, the activation and
+/// timer share, in one allocation: the current handlers, the activation and
 /// the indication. The tap and the bindings are made once per state and read
 /// this at event time, so a rebuild allocates none of them.
 ///
@@ -405,12 +413,9 @@ struct Activation {
 /// strong references they hold form no cycle; the timer's listener holds it
 /// weakly.
 struct Core {
-    /// Refreshed every `build()`, so an activation always calls the
-    /// *current* handler.
-    on_tap: RefCell<Option<TapCallback>>,
-    /// The presses beyond the tap and the control the well stands for, as
-    /// the last `build()` gave them: read when a press fires.
-    seldom: RefCell<Option<Rc<SeldomParts>>>,
+    /// The handlers the last `build()` gave: refreshed every build, so an
+    /// activation or a press always calls the *current* one.
+    handlers: RefCell<Handlers>,
     /// The last activation: its hold on `Pressed` and the timer that ends
     /// it.
     activation: RefCell<Activation>,
@@ -444,7 +449,7 @@ impl Core {
     /// anyway from showing a press.
     fn activate(&self, ctx: &mut flui_sdk::view::EventContext<'_>) -> ActionOutcome {
         // Cloned out, so the slot is free while the handler runs.
-        let Some(handler) = self.on_tap.borrow().clone() else {
+        let Some(handler) = self.handlers.borrow().on_tap.clone() else {
             return ActionOutcome::NotPerformed;
         };
         // Flutter order (`activateOnIntent`, `flutter/flutter@3.50.1 packages/flutter/lib/src/material/ink_well.dart:882-899`):
@@ -523,8 +528,9 @@ impl Core {
         slot: impl Fn(&SeldomParts) -> &Option<TapCallback>,
     ) {
         let handler = self
-            .seldom
+            .handlers
             .borrow()
+            .seldom
             .as_deref()
             .and_then(|parts| slot(parts).clone());
         if let Some(handler) = handler {
@@ -533,7 +539,7 @@ impl Core {
     }
 
     fn activate_by_key(&self, ctx: &mut flui_sdk::view::EventContext<'_>) -> ActionOutcome {
-        if self.on_tap.borrow().is_none() {
+        if self.handlers.borrow().on_tap.is_none() {
             return ActionOutcome::NotPerformed;
         }
         // A key activation has no contact: its wave grows from the centre
@@ -579,8 +585,6 @@ pub struct InkWellState {
     /// event time. The node is handed it while the well is enabled and has a
     /// handler.
     tap: Rc<ControlTap>,
-    /// The presses `tap` was made for.
-    presses: PressSet,
 }
 
 impl std::fmt::Debug for InkWellState {
@@ -659,14 +663,15 @@ impl StatefulView for InkWell {
             ctx.rebuild_handle(),
         );
         let core = Rc::new_cyclic(|this| Core {
-            on_tap: RefCell::new(self.on_tap.clone()),
-            seldom: RefCell::new(self.seldom.clone()),
+            handlers: RefCell::new(Handlers {
+                on_tap: self.on_tap.clone(),
+                seldom: self.seldom.clone(),
+            }),
             activation: RefCell::default(),
             indication,
             this: std::rc::Weak::clone(this),
         });
-        let presses = self.presses();
-        let tap = Rc::new(press_feedback(&core, presses));
+        let tap = Rc::new(press_feedback(&core, self.presses()));
         let bindings = ActionBindings::new([
             ActionBinding::shared::<ActivateIntent, Core>(&core),
             ActionBinding::shared::<ButtonActivateIntent, Core>(&core),
@@ -680,7 +685,6 @@ impl StatefulView for InkWell {
             core,
             bindings,
             tap,
-            presses,
         }
     }
 }
@@ -719,9 +723,8 @@ impl ViewState<InkWell> for InkWellState {
         // A new set of presses mounts a new press group, whose recognizers
         // the tap shapes; the same set keeps the tap and its group.
         let presses = new_view.presses();
-        if presses != self.presses {
+        if presses != old_view.presses() {
             self.tap = Rc::new(press_feedback(&self.core, presses));
-            self.presses = presses;
         }
         // Re-home the states controller when the caller swaps in a
         // genuinely different one. A rebuild that re-clones the SAME
@@ -774,9 +777,10 @@ impl ViewState<InkWell> for InkWellState {
         let interactive = view.is_interactive();
         // The replaced handler is dropped after the slot's borrow ends: its
         // `Drop` is the author's.
-        let replaced = self.core.on_tap.replace(view.on_tap.clone());
-        drop(replaced);
-        let replaced = self.core.seldom.replace(view.seldom.clone());
+        let replaced = self.core.handlers.replace(Handlers {
+            on_tap: view.on_tap.clone(),
+            seldom: view.seldom.clone(),
+        });
         drop(replaced);
 
         // An idle well attaches no painter, so it records nothing; a state
