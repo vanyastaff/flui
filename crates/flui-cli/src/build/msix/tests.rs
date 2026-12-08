@@ -949,6 +949,68 @@ fn makemsix_on_path_packs_the_layout() {
     assert_eq!(entries.len(), 2, "the marker and the layout: {entries:?}");
 }
 
+/// An executable whose name is not UTF-8 is refused before anything is
+/// staged: the manifest's `Executable` would name another file than the
+/// layout holds.
+#[cfg(unix)]
+#[test]
+fn an_executable_name_that_is_not_utf8_is_refused() {
+    use std::os::unix::ffi::OsStrExt as _;
+
+    let bin = tempfile::tempdir().expect("a temporary directory");
+    stand_in(bin.path(), "makemsix", &packing_body("-p"));
+    let project_dir = tempfile::tempdir().expect("a temporary directory");
+    let executable = project_dir
+        .path()
+        .join(std::ffi::OsStr::from_bytes(b"notes\xff.exe"));
+    std::fs::write(&executable, b"MZ").expect("the executable");
+    let output = tempfile::tempdir().expect("a temporary directory");
+    let plan = Plan::try_new(
+        declared(&project(project_dir.path(), ""), false, &|_| None),
+        &Declarations::default(),
+        output.path(),
+        &search_in(false, bin.path()),
+    )
+    .expect("a plan");
+    let refused = retrying_busy(|| plan.package(&executable));
+    assert!(
+        matches!(
+            &refused,
+            Err(BuildError::InvalidConfig { reason, .. }) if reason.contains("not UTF-8")
+        ),
+        "{refused:?}"
+    );
+    assert!(!output.path().join("msix").exists());
+}
+
+/// The layout's directory moves into place with its marker: a build that
+/// stopped before the move leaves a temporary directory beside it, which
+/// the next build neither reads nor is blocked by, and a build that
+/// finishes leaves none of its own.
+#[test]
+fn a_leftover_temporary_layout_does_not_block_the_next_build() {
+    let project = tempfile::tempdir().expect("a temporary directory");
+    let executable = project.path().join("notes.exe");
+    std::fs::write(&executable, b"MZ").expect("the executable");
+    let logos = read_logos(project.path()).expect("FLUI's logos");
+    let output = tempfile::tempdir().expect("a temporary directory");
+    let leftover = output.path().join(".flui-msix-leftover");
+    std::fs::create_dir(&leftover).expect("a leftover directory");
+    let layout = output.path().join("msix");
+
+    for _ in 0..2 {
+        let content = stage(&layout, &executable, &[], "<Package/>", &logos).expect("the layout");
+        assert!(layout.join(LAYOUT_MARKER).is_file());
+        assert!(content.join("notes.exe").is_file());
+    }
+    let mut entries: Vec<_> = std::fs::read_dir(output.path())
+        .expect("the output")
+        .map(|entry| entry.expect("an entry").file_name())
+        .collect();
+    entries.sort();
+    assert_eq!(entries, [".flui-msix-leftover", "msix"]);
+}
+
 /// A packager or a signer that fails leaves no file at the package's name
 /// but the one an earlier build put there, and nothing of its own.
 #[cfg(unix)]

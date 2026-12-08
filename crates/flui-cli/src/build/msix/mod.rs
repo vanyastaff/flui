@@ -44,7 +44,7 @@ mod publisher;
 mod signing;
 mod tools;
 
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 pub(crate) use identity::Identity;
@@ -214,19 +214,10 @@ impl Plan {
     ///
     /// The layout's and the tools' failures.
     pub(crate) fn package(&self, executable: &Path) -> BuildResult<Package> {
-        let executable_name = executable
-            .file_name()
-            .map(OsStr::to_string_lossy)
-            .ok_or_else(|| {
-                BuildError::invalid_config(
-                    "artifacts.executable",
-                    format!("executable path {} has no file name", executable.display()),
-                )
-            })?;
         let manifest = appx_manifest(&ManifestFacts {
             identity: &self.identity,
             shown_name: &self.shown_name,
-            executable: &executable_name,
+            executable: executable_name(executable)?,
             extensions: &self.extensions,
         });
         let layout_dir = self.output_dir.join(LAYOUT_DIR);
@@ -283,15 +274,47 @@ fn claim_layout_dir(layout_dir: &Path) -> Result<bool, BuildError> {
     }
 }
 
+/// The file name of `executable`, which the manifest's `Executable` states
+/// and the layout holds under the same name.
+///
+/// # Errors
+///
+/// [`BuildError::InvalidConfig`] for a path without a file name or with one
+/// that is not UTF-8, which no manifest states as written.
+fn executable_name(executable: &Path) -> BuildResult<&str> {
+    let name = executable.file_name().ok_or_else(|| {
+        BuildError::invalid_config(
+            "artifacts.executable",
+            format!("executable path {} has no file name", executable.display()),
+        )
+    })?;
+    name.to_str().ok_or_else(|| {
+        BuildError::invalid_config(
+            "artifacts.executable",
+            format!(
+                "the executable's name {} is not UTF-8, which an MSIX manifest's `Executable` \
+                 states",
+                name.display()
+            ),
+        )
+    })
+}
+
 /// Stage a package's files under `layout_dir`: [`LAYOUT_MARKER`] at its root,
 /// and under [`PACKAGE_CONTENT_DIR`] the executable, `assets`, `manifest` as
 /// `AppxManifest.xml` and `logos` under `Assets`. A directory an earlier
 /// build made there is replaced; any other is refused and kept. Returns the
 /// directory to pack.
 ///
+/// `layout_dir` is made under a temporary name beside it, holding the
+/// marker, and then moved into place, so no directory at `layout_dir` is
+/// ever without the marker; a build that stops before the move leaves only
+/// the temporary directory, which no later build reads.
+///
 /// # Errors
 ///
-/// [`Error::LayoutNotOurs`], and the failure to copy or write a file.
+/// [`Error::LayoutNotOurs`], a name [`executable_name`] refuses, and the
+/// failure to copy or write a file.
 fn stage(
     layout_dir: &Path,
     executable: &Path,
@@ -299,17 +322,25 @@ fn stage(
     manifest: &str,
     logos: &[LogoFile],
 ) -> BuildResult<PathBuf> {
-    let executable_name = executable.file_name().ok_or_else(|| {
-        BuildError::invalid_config(
-            "artifacts.executable",
-            format!("executable path {} has no file name", executable.display()),
-        )
-    })?;
+    let executable_name = executable_name(executable)?;
     if claim_layout_dir(layout_dir)? {
         std::fs::remove_dir_all(layout_dir)?;
     }
-    std::fs::create_dir_all(layout_dir)?;
-    std::fs::write(layout_dir.join(LAYOUT_MARKER), b"")?;
+    let parent = layout_dir.parent().ok_or_else(|| {
+        BuildError::invalid_config(
+            "output",
+            format!("{} has no parent directory", layout_dir.display()),
+        )
+    })?;
+    std::fs::create_dir_all(parent)?;
+    // Removed with what it holds on every exit before the move.
+    let claimed = tempfile::Builder::new()
+        .prefix(".flui-msix-")
+        .tempdir_in(parent)?;
+    std::fs::write(claimed.path().join(LAYOUT_MARKER), b"")?;
+    std::fs::rename(claimed.path(), layout_dir)?;
+    // The directory is at `layout_dir` now; nothing is left to remove.
+    let _moved: PathBuf = claimed.keep();
     let content = layout_dir.join(PACKAGE_CONTENT_DIR);
     let logo_dir = content.join(logo::LOGO_DIR);
     std::fs::create_dir_all(&logo_dir)?;
