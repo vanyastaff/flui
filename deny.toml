@@ -170,7 +170,6 @@ deny = [
         "flui-app",
         "flui-cli",
         "flui-cupertino",
-        "flui-desktop-mcp",
         "flui-devtools",
         "flui-engine",
         "flui-layer",

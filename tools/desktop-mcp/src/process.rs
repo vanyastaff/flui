@@ -5,7 +5,7 @@
 //! everything those start, dies even when the server itself is killed
 //! without running any cleanup.
 
-use parking_lot::{Condvar, Mutex};
+use flui_foundation::sync::{CrossThreadCondvar, CrossThreadMutex, CrossThreadMutexGuard};
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
@@ -128,9 +128,9 @@ pub struct Exited {
 /// The launched children, by pid.
 #[derive(Debug)]
 pub struct Children {
-    tracked: Mutex<Tracked>,
+    tracked: CrossThreadMutex<Tracked>,
     /// Signalled when a launch in flight is recorded (or failed).
-    settled: Condvar,
+    settled: CrossThreadCondvar,
     /// The kill-on-exit job, or why there is none: then nothing is
     /// launched, since a hard kill of the server would leave it running.
     #[cfg(target_os = "windows")]
@@ -158,14 +158,14 @@ impl Children {
             job = Err(e.to_string());
         }
         Self {
-            tracked: Mutex::new(Tracked::default()),
-            settled: Condvar::new(),
+            tracked: CrossThreadMutex::new(Tracked::default()),
+            settled: CrossThreadCondvar::new(),
             #[cfg(target_os = "windows")]
             job,
         }
     }
 
-    fn lock(&self) -> parking_lot::MutexGuard<'_, Tracked> {
+    fn lock(&self) -> CrossThreadMutexGuard<'_, Tracked> {
         self.tracked.lock()
     }
 
@@ -529,7 +529,7 @@ impl Children {
                 );
                 break;
             }
-            let _timed_out = self.settled.wait_for(&mut tracked, left);
+            let _timed_out = self.settled.wait_until(&mut tracked, Instant::now() + left);
         }
         // Marked as being ended while out of `running`, so a `kill` in
         // between does not take them for exited.
