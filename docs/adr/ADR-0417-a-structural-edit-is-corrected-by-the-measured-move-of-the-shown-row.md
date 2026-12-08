@@ -99,11 +99,13 @@ and the tree one owner of one rule.
 
 A scroll offset is a place in the rows as the last layout laid them out. A layout therefore
 takes its point at its own scroll offset on those rows, before it changes anything: the first
-row whose visible part ends past the offset, with where that row started and ended; the rows'
-end when the viewport is scrolled past them; or nothing at the sliver's start. It then applies
-what changed since: the roster's edits, the fractions its reveals show now, the answers it asks.
-An edit moves the recorded row with its index, and a row the edit removed lands on the row now
-at the edit, or on the rows' end when the edit took the tail.
+row whose visible part ends past the offset, with where that row started and the offsets at
+which it was the first visible; the rows' end when the viewport is scrolled past them; or
+nothing at the sliver's start. It then applies what changed since: the roster's edits, the
+fractions its reveals show now, the answers it asks.
+An edit moves the recorded row with its index. A row the edit removed leaves nothing to stand a
+distance into: the viewport's leading edge lands on the leading edge of the row now at the edit,
+or on the rows' end when the edit took the tail.
 
 The correction is how far the rows, as laid out now, moved that point. A move known before the
 walk is returned alone, as the scroll offset correction of a pass that positions nothing, and
@@ -113,7 +115,7 @@ band and returns, on the walk's geometry, what the walk's answers moved the poin
 The move does not depend on where the viewport stands, so a layout whose offset also moved (a
 drag, a fling, a jump, a sliver above that changed its extent) returns it like any other: the
 row its new offset names stays where the scroll put it. Rows no layout has shown owe nothing,
-so a sliver mounted at an offset lands exactly there.
+so a sliver whose rows are asked before its walk lands exactly at the offset it is mounted at.
 
 The correction `Virtualizer::splice` returns is not read, and a tree does not read the walk's
 own accumulator either, both being in the index's coordinates.
@@ -128,8 +130,16 @@ nonzero correction an attempt hands them, in a pass that read a stand-in too, an
 whatever becomes of the pass: a degraded pass that publishes no dimensions (ADR-0054 decision
 2), an attempt that fails after an earlier one was corrected, and a proposal the offset refuses
 all give the scroll offset the corrections gathered so far (`ViewportCore::keep_corrections`,
-which notifies no listener). No stand-in carries a correction, since the layout walk strips it
-from a stand-in's geometry, so every correction the loop sees is a sliver's own measurement.
+which notifies no listener).
+
+A stand-in can carry a correction. The layout walk serves a sliver whose layout failed the
+geometry it last kept for it, and when the sliver returned a correction and then failed at the
+corrected offset, that geometry is the one with the correction. The viewport drops it where it
+lays the child out (`without_replayed_correction`: the pass is degraded and the geometry is the
+record the child held before the call), so every correction the loop applies is a measurement
+of that layout. A sliver between the viewport and the failed one forwards the replayed
+correction as its own (`docs/gaps.md`, "A failed sliver under another sliver replays the last
+scroll offset correction it returned").
 
 A correction the offset cannot hold (one lost to rounding at an offset of `1e16`) is returned
 once like any other; the next layout takes a new point and finds nothing moved.
@@ -141,7 +151,8 @@ refused answer, a failure after the walk (a pinned row that refuses) and a panic
 through the layout all leave it as it was taken. What the next layout does with it depends on
 its own offset:
 
-- **The offset names the kept row** (the same offset, another inside the row as it lay, or for
+- **The offset names the kept row** (the same offset, another at which that row was the first
+  visible as it lay, which under a reveal is not the row's own extent, or for
   the two edge points an offset still at the start or still past the old end). The layout takes
   no new point. It measures everything that moved the kept one, the failed layout's stored
   answers and edits included, and returns the whole correction.
@@ -185,6 +196,8 @@ pub(super) trait LaidRows {
     fn total(&self) -> f64;
     /// The first row whose visible part ends past `position`.
     fn row_at(&self, position: f64) -> usize;
+    /// The offsets at which `row` is the first row visible, `from..to`.
+    fn shown_first(&self, row: usize) -> (f64, f64);
 }
 
 impl LaidRows for Virtualizer { /* the index's own offsets */ }
@@ -217,8 +230,11 @@ impl AnswerSettlement {
 Nothing else in either sliver writes the correction it returns. The rule applies to every lazy
 sliver whose rows change between passes by an edit, a reveal or an answer asked again. Where a
 sliver's rows lie at its index's offsets the measured move and the walk's accumulator are one
-number, so the varied-extent list returns its walk's accumulator and the settlement's move
-before the walk; where they do not, the tree discards the accumulator and measures.
+number wherever the walk has a row to measure against. Past the list's end it has none (it
+anchors on the last row's start, which an answer for that row does not move), so the
+varied-extent list returns the settlement's move for its walk as well as before it, and the
+walk's accumulator only in a first layout, which has no point. Where the rows do not lie at the
+index's offsets, the tree discards the accumulator and measures.
 
 This record therefore supersedes ADR-0051 decision 1 in two places: its structural-edit clause
 (the splice sum), and its in-pass accumulator for a sliver whose rows its offset index does not
@@ -266,7 +282,8 @@ Rows of `crates/flui-objects/tests/render_object_harness.rs`, in
 - §1: `harness_tree_sliver_a_toggle_above_the_viewport_keeps_the_top_row_in_place` (four rows
   inserted above the top row move the offset by their 200; a block inserted at `t = 0` moves
   nothing, where the splice sum would move it by 100; revealed by half it moves it by 50; a
-  removal that takes the top row lands on the row after it; a jump in the frame of an edit keeps
+  removal that takes the top row lands the viewport's leading edge on the row after it, from
+  the removed row's start and from 25 px into it; a jump in the frame of an edit keeps
   the row it lands on; inserted rows show at the sliver's start; scrolled past the tree, a
   removal keeps the sliver after it in place),
   `harness_tree_sliver_a_change_in_a_frame_that_moves_the_offset_keeps_the_top_row` (an edit and
@@ -274,21 +291,29 @@ Rows of `crates/flui-objects/tests/render_object_harness.rs`, in
   `harness_tree_sliver_keeps_the_top_row_in_place_when_rows_above_are_first_asked` (a mount at an
   offset lands there, and a walk's first answers are measured on the rows as laid out under a
   half-revealed block) and
-  `harness_tree_sliver_a_removal_of_the_tail_with_the_top_row_lands_on_the_new_end`.
+  `harness_tree_sliver_a_removal_of_the_tail_with_the_top_row_lands_on_the_new_end` (from the
+  removed row's start and from 25 px into it).
 - §2: `harness_tree_sliver_a_correction_outlives_the_pass_that_asked_for_it` (a correction
   applied in an attempt whose pass then degrades, and in one whose pass then fails, is at the
-  offset the next frame lays out), and the stopped-pass case of the toggle row above.
+  offset the next frame lays out), the stopped-pass case of the toggle row above, and
+  `harness_viewport_applies_a_correction_once_when_the_layout_after_it_fails` (a sliver that
+  returns a correction and fails at the corrected offset is served its last geometry in the
+  frames after, and neither viewport applies the correction again).
 - §3: `harness_tree_sliver_a_walk_that_fails_owes_what_its_answers_moved` (a refusal in the
   walk, a panic in the walk, a refusal after it) and
   `harness_tree_sliver_a_failed_layout_keeps_its_row_while_the_offset_names_it` (an offset inside
-  the kept row, and one that names another row).
+  the kept row, one that names another row, and under a half-revealed block an offset past
+  the kept row's start at which the row before it showed, and one past the next row's start at
+  which the kept row still showed).
 - §4: `harness_tree_sliver_a_replaced_roster_keeps_the_top_row_it_still_holds` (another roster,
   another extent, an outrun log, a row the new roster does not hold) and
-  `harness_tree_sliver_a_replaced_roster_owes_nothing_of_the_rows_it_replaced`.
+  `harness_tree_sliver_a_replaced_roster_owes_nothing_of_the_rows_it_replaced` (also for a point
+  on the rows' end, for which the new roster is asked for no row).
 
 The same owner through the list (`tests/harness/varied_extent.rs`, `family_varied_extent`):
 `harness_varied_extent_list_keeps_the_point_it_shows_across_an_interrupted_change` holds §1 to
-§3 for answers asked again, with the correction the offset cannot hold, and
+§3 for answers asked again, with the correction the offset cannot hold and a walk's answer for
+the last row under a viewport scrolled past the list, and
 `harness_varied_extent_list_lands_a_jump_made_in_the_frame_of_an_invalidation` holds a jump in
 the frame of a change.
 

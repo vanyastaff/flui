@@ -10706,6 +10706,84 @@ fn harness_viewport_degraded_pass_does_not_move_the_scroll_position() {
     );
 }
 
+/// A sliver that returns a scroll offset correction of 10 from its first layout and panics in
+/// every layout after it, so the geometry the walk keeps for it is the one with the correction.
+#[derive(Debug)]
+struct CorrectsThenPanics {
+    layouts: Rc<Cell<usize>>,
+}
+
+inspect_nothing!(CorrectsThenPanics);
+
+impl flui_rendering::traits::RenderSliver for CorrectsThenPanics {
+    type Arity = flui_foundation::Leaf;
+    type ParentData = flui_rendering::parent_data::SliverPhysicalParentData;
+
+    fn perform_layout(
+        &mut self,
+        _ctx: &mut flui_rendering::context::SliverLayoutContext<'_, Self::Arity, Self::ParentData>,
+    ) -> flui_rendering::RenderResult<flui_rendering::constraints::SliverGeometry> {
+        self.layouts.set(self.layouts.get() + 1);
+        assert!(
+            self.layouts.get() == 1,
+            "the layout after the correction panics"
+        );
+        Ok(flui_rendering::constraints::SliverGeometry::scroll_offset_correction(10.0))
+    }
+}
+
+/// A correction is applied once, also when the layout the viewport runs after it fails. The
+/// sliver returns 10 and panics when laid out again at the corrected offset; the frames after
+/// it serve the failed sliver the geometry the walk kept for it, the one with the correction,
+/// as its stand-in, and the offset stays at 10 in either viewport.
+fn harness_viewport_applies_a_correction_once_when_the_layout_after_it_fails() {
+    use flui_rendering::view::{ScrollPosition, ViewportOffset};
+
+    for shrink_wrapping in [false, true] {
+        let position = ScrollPosition::fixed(0.0);
+        let layouts = Rc::new(Cell::new(0));
+        let viewport = if shrink_wrapping {
+            box_node(RenderShrinkWrappingViewport::with_offset(
+                AxisDirection::TopToBottom,
+                AxisDirection::LeftToRight,
+                position.clone(),
+            ))
+        } else {
+            box_node(RenderViewport::with_offset(
+                AxisDirection::TopToBottom,
+                AxisDirection::LeftToRight,
+                position.clone(),
+            ))
+        };
+        let mut run = RenderTester::mount(
+            viewport.label("viewport").child(
+                sliver_node(CorrectsThenPanics {
+                    layouts: Rc::clone(&layouts),
+                })
+                .label("fragile"),
+            ),
+        )
+        .with_size(Size::new(300.0, 400.0))
+        .run_layout();
+        let (fragile, viewport) = (run.id("fragile"), run.id("viewport"));
+        assert!(
+            layouts.get() == 2 && run.owner().is_layout_poisoned(fragile),
+            "shrink-wrapping {shrink_wrapping}: precondition, the layout after the correction \
+             failed, of {} layouts",
+            layouts.get()
+        );
+        for frame in 0..3 {
+            assert_eq!(
+                position.pixels(),
+                10.0,
+                "shrink-wrapping {shrink_wrapping}, frame {frame}: the correction is applied once"
+            );
+            run.owner_mut().mark_needs_layout(viewport);
+            let _ = run.owner_mut().layout_pass().run_layout();
+        }
+    }
+}
+
 /// A viewport at 250 px over a lazy list of 100 px items, with `item1` built
 /// from `fragile`. The anchor (the first visible item) is `item2`, painted at
 /// -50.
@@ -17228,6 +17306,10 @@ fn family_recovery() {
             (
                 "viewport_degraded_pass_does_not_move_the_scroll_position",
                 harness_viewport_degraded_pass_does_not_move_the_scroll_position,
+            ),
+            (
+                "viewport_applies_a_correction_once_when_the_layout_after_it_fails",
+                harness_viewport_applies_a_correction_once_when_the_layout_after_it_fails,
             ),
             (
                 "viewport_does_not_serve_a_cache_built_by_a_degraded_pass",

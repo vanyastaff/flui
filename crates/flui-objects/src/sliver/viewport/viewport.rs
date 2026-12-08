@@ -557,8 +557,8 @@ impl<O: ViewportOffset + 'static> RenderViewport<O> {
                     return Err(error);
                 }
             };
-            // No stand-in carries a correction (the walk strips it), so a correction is a
-            // sliver's own measurement and is applied in a degraded pass too.
+            // A correction is a sliver's own measurement and is applied in a degraded pass too: the
+            // one a stand-in replays is dropped where the child is laid out.
             if correction != 0.0 {
                 layout_offset.correct_by(correction);
                 corrected += correction;

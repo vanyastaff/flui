@@ -49,8 +49,12 @@ committed that loop's result were inconsistent with each other and with Flutter
    viewport or content dimensions to the scroll position, so the user's offset survives a broken
    child; publishing resumes when the child recovers. A scroll offset correction is not a
    dimension: the pass applies each one a sliver returns and keeps their sum on the offset
-   whatever it reads later, because a sliver returns a correction once and no stand-in carries
-   one (the walk strips it from a stand-in's geometry). A sliver defers none itself: it cannot tell
+   whatever it reads later, because a sliver returns a correction once. A stand-in can carry
+   one, the correction its sliver returned before it failed, kept with the sliver's last
+   geometry; the viewport drops it where it lays the child out, so each correction it applies
+   was measured in that layout, and a sliver between the two forwards it
+   ([gaps](../gaps.md#a-failed-sliver-under-another-sliver-replays-the-last-scroll-offset-correction-it-returned)).
+   A sliver defers none itself: it cannot tell
    whether the viewport took its correction. Its size is always what the current
    constraints admit, never a stored size a new constraint might reject.
 3. **Flutter's center model and `anchor`.** `center` is the first forward child; the reverse group
