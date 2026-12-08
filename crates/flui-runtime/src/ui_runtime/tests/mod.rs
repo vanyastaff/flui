@@ -507,6 +507,7 @@ fn frame_pacing_and_pump_matrix() {
             ("presentation_text_input::a_window_with_a_text_store_host_takes_input_through_it", presentation_text_input::a_window_with_a_text_store_host_takes_input_through_it as fn()),
             ("presentation_text_input::a_grant_deferred_by_a_panicking_frame_runs_without_another_frame", presentation_text_input::a_grant_deferred_by_a_panicking_frame_runs_without_another_frame as fn()),
             ("presentation_text_input::a_failed_anchor_stays_owed_and_asks_for_a_wake", presentation_text_input::a_failed_anchor_stays_owed_and_asks_for_a_wake as fn()),
+            ("presentation_text_input::a_pump_whose_owed_anchor_and_frame_both_fail_resumes_the_anchors_failure", presentation_text_input::a_pump_whose_owed_anchor_and_frame_both_fail_resumes_the_anchors_failure as fn()),
             ("presentation_text_input::a_failure_parked_by_a_platform_grant_reaches_the_next_owner_turn", presentation_text_input::a_failure_parked_by_a_platform_grant_reaches_the_next_owner_turn as fn()),
             ("presentation_text_input::a_press_outside_the_field_commits_the_composition_before_its_handlers", presentation_text_input::a_press_outside_the_field_commits_the_composition_before_its_handlers as fn()),
             ("presentation_text_input::a_press_on_a_surface_the_composition_commit_releases_is_refused", presentation_text_input::a_press_on_a_surface_the_composition_commit_releases_is_refused as fn()),
@@ -592,3 +593,78 @@ mod build_overlay;
 // at its next frame (ADR-0416 §2).
 // ========================================================================
 mod font_registration;
+
+// ========================================================================
+// A value the runtime refuses or retires is destroyed under containment, so a
+// destructor that panics cannot replace the failure being reported.
+// ========================================================================
+mod discarded_values;
+mod tracing_probes;
+
+#[test]
+fn discarded_value_containment_matrix() {
+    crate::table_test::run_table(
+        "discarded_value_containment_matrix",
+        &[
+            ("discarded_values::a_refused_command_with_a_panicking_destructor_keeps_the_wake_failure", discarded_values::a_refused_command_with_a_panicking_destructor_keeps_the_wake_failure as fn()),
+            ("discarded_values::a_signal_write_with_a_panicking_destructor_keeps_its_first_failure", discarded_values::a_signal_write_with_a_panicking_destructor_keeps_its_first_failure as fn()),
+            ("discarded_values::a_failed_frame_failure_handler_is_retired_and_reported", discarded_values::a_failed_frame_failure_handler_is_retired_and_reported as fn()),
+        ],
+    );
+}
+
+mod withdrawal_failure_order;
+
+#[test]
+fn frame_failure_order_matrix() {
+    crate::table_test::run_table(
+        "frame_failure_order_matrix",
+        &[
+            ("withdrawal_failure_order::a_failed_withdrawal_outranks_a_scene_lost_in_the_sink", withdrawal_failure_order::a_failed_withdrawal_outranks_a_scene_lost_in_the_sink as fn()),
+            ("withdrawal_failure_order::a_failed_withdrawal_outranks_a_subscriber_failing_after_the_sink_answered", withdrawal_failure_order::a_failed_withdrawal_outranks_a_subscriber_failing_after_the_sink_answered as fn()),
+        ],
+    );
+}
+
+mod close_settlement;
+
+#[test]
+fn close_settlement_matrix() {
+    crate::table_test::run_table(
+        "close_settlement_matrix",
+        &[
+            ("close_settlement::a_recorded_close_is_due_once_after_its_signal", close_settlement::a_recorded_close_is_due_once_after_its_signal as fn()),
+            ("close_settlement::a_panicking_close_waker_is_reported_and_loses_neither_close_nor_waiter", close_settlement::a_panicking_close_waker_is_reported_and_loses_neither_close_nor_waiter as fn()),
+            ("close_settlement::a_declined_close_is_reported_with_its_presentation_and_reason", close_settlement::a_declined_close_is_reported_with_its_presentation_and_reason as fn()),
+        ],
+    );
+}
+
+mod input_recording;
+
+#[test]
+fn input_recording_matrix() {
+    crate::table_test::run_table(
+        "input_recording_matrix",
+        &[
+            (
+                "input_recording::a_key_returns_its_handled_verdict_and_records_it",
+                input_recording::a_key_returns_its_handled_verdict_and_records_it as fn(),
+            ),
+            (
+                "input_recording::a_recorded_dispatch_that_panicked_is_recorded_then_raised",
+                input_recording::a_recorded_dispatch_that_panicked_is_recorded_then_raised
+                    as fn(),
+            ),
+            (
+                "input_recording::a_held_press_is_recorded_when_the_commit_replays_it",
+                input_recording::a_held_press_is_recorded_when_the_commit_replays_it as fn(),
+            ),
+            (
+                "input_recording::an_assistive_focus_move_is_recorded_for_a_hosted_presentation_only",
+                input_recording::an_assistive_focus_move_is_recorded_for_a_hosted_presentation_only
+                    as fn(),
+            ),
+        ],
+    );
+}

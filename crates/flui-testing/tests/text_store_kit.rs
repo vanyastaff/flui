@@ -29,6 +29,15 @@ fn in_memory_store_conforms_to_kit_v1() {
 enum Fault {
     /// Panics before invoking an offered grant, with a non-string payload.
     PanicsBeforeGrant,
+    /// Panics before invoking the first offered grant only, with a
+    /// non-string payload; every later grant is served.
+    PanicsBeforeFirstGrant,
+    /// Applies an application edit with no observer told: no notice and no
+    /// queued platform write follows it.
+    NeverPublishesAppEdits,
+    /// Publishes an application edit completely, then raises a non-string
+    /// payload out of the edit.
+    RaisesOpaquePayloadAfterPublishing,
     /// Reports its length in UTF-8 bytes.
     CountsUtf8Bytes,
     /// Ignores the commit gate it is handed and grants at once.
@@ -64,6 +73,8 @@ struct Faulty {
     /// Sessions that edited anything, for the faults that notify per session.
     sessions: Rc<Cell<usize>>,
     owner_hook: OwnerHook,
+    /// Whether `PanicsBeforeFirstGrant` has fired.
+    first_grant_failed: Cell<bool>,
 }
 
 type OwnerHook = Rc<RefCell<Option<Rc<dyn Fn()>>>>;
@@ -77,6 +88,7 @@ impl Faulty {
             edits: Rc::new(Cell::new(0)),
             sessions: Rc::new(Cell::new(0)),
             owner_hook: Rc::new(RefCell::new(None)),
+            first_grant_failed: Cell::new(false),
         }
     }
 
@@ -109,6 +121,9 @@ impl TextStore for Faulty {
     ) -> Result<LockOutcome, TextStoreError> {
         let fault = self.fault;
         if fault == Fault::PanicsBeforeGrant {
+            std::panic::panic_any(7_u8);
+        }
+        if fault == Fault::PanicsBeforeFirstGrant && !self.first_grant_failed.replace(true) {
             std::panic::panic_any(7_u8);
         }
         let wrapped = match grant {
@@ -354,11 +369,18 @@ impl FaultyFixture {
 
 impl TextStoreFixture for FaultyFixture {
     fn application_editor(&self) -> Rc<dyn Fn(&str)> {
-        let inner = Rc::clone(&self.store.inner);
+        let store = Rc::clone(&self.store);
         Rc::new(move |text| {
+            let inner = &store.inner;
             let whole = Utf16Range::try_new(Utf16Offset::ZERO, utf16::utf16_len(&inner.text()))
                 .expect("zero precedes every document length");
-            inner.app_replace(whole, text);
+            if store.fault == Fault::NeverPublishesAppEdits {
+                inner.set_observer(None);
+                inner.app_replace(whole, text);
+                inner.set_observer(store.observer.borrow().clone());
+            } else {
+                inner.app_replace(whole, text);
+            }
         })
     }
     fn store(&mut self) -> Rc<dyn TextStore> {
@@ -374,9 +396,22 @@ impl TextStoreFixture for FaultyFixture {
         let inner = &self.store.inner;
         let whole = Utf16Range::try_new(Utf16Offset::ZERO, utf16::utf16_len(&inner.text()))
             .expect("zero precedes every length");
-        if self.store.fault != Fault::NotifiesInsideTransaction {
-            inner.app_replace(whole, text);
-            return;
+        match self.store.fault {
+            Fault::NeverPublishesAppEdits => {
+                inner.set_observer(None);
+                inner.app_replace(whole, text);
+                inner.set_observer(self.store.observer.borrow().clone());
+                return;
+            }
+            Fault::RaisesOpaquePayloadAfterPublishing => {
+                inner.app_replace(whole, text);
+                std::panic::panic_any(7_u8);
+            }
+            Fault::NotifiesInsideTransaction => {}
+            _ => {
+                inner.app_replace(whole, text);
+                return;
+            }
         }
         // Edit with the inner store's observer unset, then tell the
         // platform's observer at once, whatever the gate says.
@@ -508,6 +543,60 @@ fn a_store_failure_before_the_grant_is_reported_and_next_grant_progresses() {
     assert!(ran.get());
 }
 
+/// A failure before the grant ran is the store's, so the kit reports it
+/// instead of treating it as the deliberate failure of its own grant. The
+/// store serves every later grant, so a kit that swallowed the first
+/// failure would carry on and pass.
+fn kit_reports_a_store_failure_before_a_deliberately_failing_grant() {
+    for case in [
+        "a_panicking_grant_releases_the_lock",
+        "a_grant_that_panics_after_marking_leaves_the_committed_text",
+    ] {
+        let failure = run_case(Fault::PanicsBeforeFirstGrant, case)
+            .expect_err("the store failed before the grant ran");
+        assert_eq!(failure.message, "panicked: a non-string panic payload");
+    }
+}
+
+fn kit_fails_a_store_that_notifies_its_owner_when_a_marked_composition_ends() {
+    assert_kit_catches(
+        Fault::NotifiesForComposition,
+        "a_grant_that_panics_after_marking_leaves_the_committed_text",
+    );
+}
+
+fn kit_fails_a_store_that_publishes_no_application_edit() {
+    for case in [
+        "publication_finishes_accepted_writes_and_keeps_the_first_failure",
+        "publication_respects_the_queue_bound_and_a_closed_commit_gate",
+        "publication_reports_app_edits_from_failed_queued_work",
+    ] {
+        assert_kit_catches(Fault::NeverPublishesAppEdits, case);
+    }
+}
+
+/// The report names a payload that is no string instead of dropping it.
+fn kit_names_a_publication_failure_that_is_no_string() {
+    let failure = run_case(
+        Fault::RaisesOpaquePayloadAfterPublishing,
+        "publication_finishes_accepted_writes_and_keeps_the_first_failure",
+    )
+    .expect_err("the edit raised where none was expected");
+    assert!(
+        failure.message.contains("a non-string publication failure"),
+        "{}",
+        failure.message
+    );
+}
+
+fn run_case(fault: Fault, name: &str) -> Result<(), text_store_kit::CaseFailure> {
+    let case = text_store_kit::cases()
+        .iter()
+        .find(|case| case.name == name)
+        .expect("documented public kit case");
+    case.run(&mut FaultyFixture::new(fault))
+}
+
 fn kit_drops_opaque_failure_payloads_and_continues() {
     use std::sync::{
         Arc,
@@ -618,6 +707,22 @@ fn text_store_kit_matrix() {
             (
                 "kit_fails_a_store_that_couples_its_point_choices",
                 kit_fails_a_store_that_couples_its_point_choices as fn(),
+            ),
+            (
+                "kit_reports_a_store_failure_before_a_deliberately_failing_grant",
+                kit_reports_a_store_failure_before_a_deliberately_failing_grant as fn(),
+            ),
+            (
+                "kit_fails_a_store_that_notifies_its_owner_when_a_marked_composition_ends",
+                kit_fails_a_store_that_notifies_its_owner_when_a_marked_composition_ends as fn(),
+            ),
+            (
+                "kit_fails_a_store_that_publishes_no_application_edit",
+                kit_fails_a_store_that_publishes_no_application_edit as fn(),
+            ),
+            (
+                "kit_names_a_publication_failure_that_is_no_string",
+                kit_names_a_publication_failure_that_is_no_string as fn(),
             ),
             (
                 "a_pinned_conformance_version_does_not_grow",

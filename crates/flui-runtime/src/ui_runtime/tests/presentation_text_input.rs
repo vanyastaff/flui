@@ -455,6 +455,65 @@ pub(crate) fn a_press_outside_the_field_commits_the_composition_before_its_handl
     );
 }
 
+/// A payload that logs its name when it is destroyed.
+struct NamedPayload(&'static str, Arc<parking_lot::Mutex<Vec<&'static str>>>);
+
+impl Drop for NamedPayload {
+    fn drop(&mut self) {
+        self.1.lock().push(self.0);
+    }
+}
+
+/// A pump whose owed anchor fails and whose frame then fails too resumes the anchor's failure,
+/// which came first, and destroys the frame's once; the next pump pays the debt.
+pub(crate) fn a_pump_whose_owed_anchor_and_frame_both_fail_resumes_the_anchors_failure() {
+    let (mut ui_runtime, store, _phases) = unwound_frame_with_a_queued_grant();
+    ui_runtime.mark_rendered();
+    let blocked = TextCommitsHeld::shut(&ui_runtime);
+    assert_eq!(
+        store.request_lock(
+            LockGrant::read_write(|_| {
+                std::panic::panic_any("the anchor failure");
+            }),
+            LockTiming::Async,
+        ),
+        Ok(LockOutcome::Deferred)
+    );
+    drop(blocked);
+    let destroyed: Arc<parking_lot::Mutex<Vec<&'static str>>> = Arc::default();
+    let log = Arc::clone(&destroyed);
+    ui_runtime
+        .scheduler()
+        .add_post_frame_callback(Box::new(move |_| {
+            std::panic::panic_any(NamedPayload("frame failure", log));
+        }));
+
+    let reported = catch_unwind(AssertUnwindSafe(|| {
+        ui_runtime.pump(
+            &mut flui_foundation::ManualClock::new(),
+            &mut ScriptedSink::always_presents(),
+        )
+    }))
+    .expect_err("both failures leave the pump");
+
+    assert_eq!(
+        reported.downcast_ref::<&str>(),
+        Some(&"the anchor failure"),
+        "the anchor's failure came first"
+    );
+    drop(reported);
+    assert_eq!(
+        *destroyed.lock(),
+        ["frame failure"],
+        "the frame's failure is destroyed, not resumed"
+    );
+    let _ = ui_runtime.pump(
+        &mut flui_foundation::ManualClock::new(),
+        &mut ScriptedSink::always_presents(),
+    );
+    assert!(!ui_runtime.owes_anchor(), "a later pump pays the debt");
+}
+
 /// A press on an embedded surface that the composition's commit releases is
 /// refused after the commit: the surface shows nothing by then, so the press
 /// opens no contact.

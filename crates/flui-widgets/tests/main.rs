@@ -128,6 +128,8 @@ mod focus;
 mod form;
 #[path = "future_builder.rs"]
 mod future_builder;
+#[path = "geometry_observer.rs"]
+mod geometry_observer;
 #[path = "gesture_detector.rs"]
 mod gesture_detector;
 #[path = "gesture_detector_advanced.rs"]

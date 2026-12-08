@@ -1132,8 +1132,13 @@ Widgets `GeometryObserver` and `VisibilityObserver`.
 Acceptance: `a_geometry_observer_reports_a_size_change_once`,
 `a_geometry_observer_reports_a_scroll_that_moves_it`,
 `a_geometry_observer_reports_nothing_when_nothing_changed`,
-`an_observer_whose_subtree_does_not_move_runs_nothing_in_a_frame` (a counting post-frame
-lane under an unrelated animation),
+`an_observer_whose_subtree_does_not_move_runs_nothing_in_a_frame` (frames of an unrelated
+animation that each apply a scene, and the perf scenario
+`perf_observers_under_a_spinner_report_nothing_while_nothing_moves`),
+`a_geometry_observer_reports_where_its_moved_or_shown_subtree_lands` (a global-key move
+and an offstage round trip),
+`a_hidden_window_shown_again_reports_only_what_changed`,
+`an_observer_under_a_transform_reports_its_laid_out_size`,
 `a_rebuilt_observer_calls_its_new_callback`,
 `a_visibility_observer_reports_the_fraction_a_viewport_leaves`,
 `a_visibility_observer_reports_only_when_a_threshold_is_crossed` (a scroll of many frames
@@ -1146,12 +1151,12 @@ across one threshold: one report),
 `an_observer_callback_that_resizes_its_subtree_settles`,
 `a_panicking_observer_leaves_the_others_reporting`,
 `an_observer_that_panicked_reports_its_next_change`,
-`a_disposed_observer_runs_no_callback` (disposed between a frame and its post-frame
-callbacks).
+`a_deferred_report_of_a_child_moved_back_runs_nothing`,
+`a_disposed_observer_runs_no_callback` (removed in the frame that would have moved it, its
+captures released).
 
-Pitfalls elsewhere (recollection): a position callback that sets state and loops every frame; a
-visibility package that reports from a 500 ms timer, which leaks into tests and delays
-impressions; a fraction that ignores occlusion being read as "seen".
+Pitfalls elsewhere, checked for the geometry observer and recollected for the visibility
+observer: [design-beyond.md](design-beyond.md), W19.
 
 ### R20. A lazy list keeps the header of the current section in view
 
