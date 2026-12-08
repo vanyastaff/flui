@@ -70,3 +70,47 @@ pub(crate) fn paint_root_carries_the_dpr_scale_and_ops_stay_logical() {
         "draw commands must remain in logical pixels",
     );
 }
+
+/// An owner replaced through `PipelineCell::with_mut` takes the cell's ratio
+/// store at its current value (ADR-0415 §3): the cell, the new owner, its
+/// semantics and a holder of the store keep one ratio, before and after a
+/// later write.
+pub(crate) fn a_replaced_owner_keeps_the_cells_ratio() {
+    use flui_foundation::geometry::DevicePixelRatio;
+    use flui_rendering::pipeline::PipelineCell;
+
+    let ratio = |value: f64| DevicePixelRatio::try_new(value).expect("a ratio in range");
+    let cell = PipelineCell::new(PipelineOwner::new(
+        flui_rendering::TextContextHandle::standalone(),
+    ));
+    cell.with_mut(|owner| owner.set_device_pixel_ratio(ratio(3.0)));
+    let store = cell.shared_device_pixel_ratio();
+
+    cell.with_mut(|owner| {
+        // The replacement brings a semantics owner made at its own ratio, 1.
+        let mut replacement = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
+        replacement.set_semantics_enabled(true);
+        *owner = replacement;
+    });
+    assert_eq!(
+        cell.with(|owner| owner
+            .semantics_owner()
+            .map(flui_semantics::SemanticsOwner::device_pixel_ratio)),
+        Some(3.0),
+        "the replacement's semantics publish at the cell's ratio"
+    );
+    assert_eq!(cell.device_pixel_ratio(), ratio(3.0), "the cell");
+    assert_eq!(
+        cell.with(PipelineOwner::device_pixel_ratio),
+        ratio(3.0),
+        "the new owner takes the cell's ratio"
+    );
+
+    cell.with_mut(|owner| owner.set_device_pixel_ratio(ratio(1.5)));
+    assert_eq!(
+        cell.device_pixel_ratio(),
+        ratio(1.5),
+        "the cell after a write"
+    );
+    assert_eq!(store.get(), ratio(1.5), "the store a vsync driver holds");
+}

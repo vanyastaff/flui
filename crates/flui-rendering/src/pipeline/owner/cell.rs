@@ -68,9 +68,10 @@ struct PipelineSlot {
     leader_watches: Rc<LeaderWatches>,
     /// Whether [`PipelineCell::inspect_render`] is walking the tree.
     inspecting: Cell<bool>,
-    /// The owner's device pixel ratio, the one value both read: the cell
-    /// answers it without borrowing the owner, so a reader during a frame
-    /// sees the presentation's ratio (ADR-0415 §3).
+    /// The presentation's one store of its ratio, shared with the owner and
+    /// handed to the presentation's vsync driver: the cell answers it without
+    /// borrowing the owner, so a reader during a frame sees the
+    /// presentation's ratio (ADR-0415 §3).
     device_pixel_ratio: Rc<Cell<DevicePixelRatio>>,
 }
 
@@ -98,7 +99,7 @@ impl PipelineCell {
     /// use flui_rendering::pipeline::{PipelineCell, PipelineOwner};
     ///
     /// let cell = PipelineCell::new(PipelineOwner::new(flui_rendering::TextContextHandle::standalone()));
-    /// let dpr = cell.with(PipelineOwner::device_pixel_ratio).get();
+    /// let dpr = cell.device_pixel_ratio().get();
     /// assert_eq!(dpr, 1.0, "a fresh PipelineOwner defaults to 1x");
     ///
     /// // Nesting is fine -- two coexisting shared borrows never panic.
@@ -142,6 +143,17 @@ impl PipelineCell {
     #[must_use]
     pub fn device_pixel_ratio(&self) -> DevicePixelRatio {
         self.0.device_pixel_ratio.get()
+    }
+
+    /// The presentation's one store of its ratio, for the runtime to hand to
+    /// the presentation's vsync driver at assembly (ADR-0415 §3). A reader
+    /// reads [`Self::device_pixel_ratio`]; a writer goes through
+    /// [`PipelineOwner::set_device_pixel_ratio`], which republishes semantics.
+    /// An owner replaced through [`Self::with_mut`] takes this same store.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn shared_device_pixel_ratio(&self) -> Rc<Cell<DevicePixelRatio>> {
+        Rc::clone(&self.0.device_pixel_ratio)
     }
 
     /// [`Self::with`], but answers `None` instead of panicking when a
@@ -225,9 +237,18 @@ impl PipelineCell {
         );
         let result = f(&mut owner);
         // An owner replaced wholesale (a test rig, a hot reload) takes this
-        // cell's watches, so a watch made before keeps hearing its frames.
+        // cell's watches, so a watch made before keeps hearing its frames,
+        // and this cell's ratio store at its current value, so the cell, the
+        // owner and every other reader of the store (the presentation's vsync
+        // driver) keep one ratio (ADR-0415 §3).
         if !Rc::ptr_eq(&owner.leader_watches, &self.0.leader_watches) {
             owner.leader_watches = Rc::clone(&self.0.leader_watches);
+        }
+        if !Rc::ptr_eq(&owner.device_pixel_ratio, &self.0.device_pixel_ratio) {
+            owner.device_pixel_ratio = Rc::clone(&self.0.device_pixel_ratio);
+            // Through the setter, so a semantics owner the replacement
+            // brought publishes at the store's ratio too.
+            owner.set_device_pixel_ratio(self.0.device_pixel_ratio.get());
         }
         result
     }

@@ -208,12 +208,16 @@ impl PipelineOwner {
         self.device_pixel_ratio.get()
     }
 
-    /// Sets the device pixel ratio for subsequent paint passes.
+    /// Sets the device pixel ratio for subsequent paint passes, and
+    /// republishes semantics at it.
     ///
-    /// Called by the platform binding on surface creation and DPI
-    /// change. The ratio is a [`DevicePixelRatio`], so it is in the range a
-    /// screen can have by its type, and the pipeline only ever holds a ratio
-    /// that type admitted (or its initial `1.0`).
+    /// Writes the presentation's one store of its ratio (ADR-0415 §3): the
+    /// [`PipelineCell`](super::PipelineCell) holding this owner and the
+    /// presentation's vsync driver read the value written here. The runtime
+    /// calls it at assembly and on each metrics change. The ratio is a
+    /// [`DevicePixelRatio`], so it is in the range a screen can have by its
+    /// type, and the pipeline only ever holds a ratio that type admitted (or
+    /// its initial `1.0`).
     ///
     /// [`DevicePixelRatio`]: flui_foundation::geometry::DevicePixelRatio
     pub fn set_device_pixel_ratio(&mut self, ratio: flui_foundation::geometry::DevicePixelRatio) {
