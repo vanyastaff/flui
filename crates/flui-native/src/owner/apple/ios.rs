@@ -1123,15 +1123,11 @@ fn run_pending_bootstrap() -> bool {
     platform.app.resume_through_signal(&platform.signal);
     DELEGATE_STATE.with(|state| state.borrow_mut().hooks = Some(Rc::clone(&hooks)));
     // The bootstrap's panic is caught here: UIKit's callback cannot unwind.
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "ADR-0287: UIKit's callback cannot unwind, so the bootstrap panic is caught here"
-    )]
-    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let outcome = flui_foundation::panic::catch(|| {
         platform
             .app
             .ready(OwnerPlatform::new(owner_platform, hooks))
-    }));
+    });
     match outcome {
         Ok(Ok(())) => {}
         Ok(Err(error)) => {
@@ -1142,8 +1138,8 @@ fn run_pending_bootstrap() -> bool {
             crate::owner::panic_boundary::contain_owner_callback(|| drop(error));
             return false;
         }
-        Err(payload) => {
-            flui_foundation::panic::discard_payload(payload);
+        Err(failure) => {
+            drop(failure);
             platform.finish_quit();
             return false;
         }
