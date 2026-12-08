@@ -7,7 +7,8 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::task::Poll;
 
 use flui_assets::{
-    ImageCache, ImageCacheConfig, ImageLoad, ImageLoadErrorKind, ImageRequest, ImageSource,
+    EncodedImage, ImageCache, ImageCacheConfig, ImageLoad, ImageLoadErrorKind, ImageRequest,
+    ImageSource,
 };
 use flui_foundation::memory::{MemoryPressureLevel, ReclaimMemory};
 use flui_foundation::sync::CrossThreadMutex;
@@ -455,6 +456,48 @@ fn a_late_request_is_not_failed_by_the_panics_before_it() {
     assert_eq!(pixels(&answered(&mut late)), (100, 75));
 }
 
+/// A source in memory keeps no encoded bytes beside its entry: its key
+/// holds them already, and they are charged once, as the key's, through an
+/// upgrade that replaces the entry and an eviction that drops it. The budget
+/// is exact, so a byte charged twice, or left charged after the eviction,
+/// evicts an entry the case expects kept.
+///
+/// Red-check: keep the bytes of a source in memory in its entry (the asset
+/// evicts it), or leave a replaced or evicted entry's key bytes charged.
+fn a_source_in_memory_is_charged_its_bytes_once() {
+    let bytes = png(SOURCE.0, SOURCE.1);
+    let (small, large) = (100 * 75 * 4, 200 * 150 * 4);
+    // The asset's entry keeps encoded bytes as long as the memory source's.
+    let (in_memory, asset) = (large + bytes.len(), small + bytes.len());
+    let fixture = Fixture::budgeted(ImageCacheConfig::default().budget(in_memory + asset));
+    let memory = ImageSource::memory(EncodedImage::new(bytes));
+    let (first, second) = (fixture.source.clone(), fixture.other("second.png"));
+
+    fixture.settle_of(&memory, &sized(100, 75));
+    assert_eq!(
+        pixels(&fixture.settle_of(&memory, &sized(200, 150))),
+        (200, 150)
+    );
+    fixture.settle_of(&first, &sized(100, 75));
+    assert!(
+        fixture.keeps(&memory) && fixture.keeps(&first),
+        "the upgraded entry and the asset fill the budget exactly"
+    );
+
+    // The least recently used, the source in memory, goes.
+    fixture.settle_of(&second, &sized(100, 75));
+    assert!(!fixture.keeps(&memory));
+    assert!(fixture.keeps(&first) && fixture.keeps(&second));
+
+    // Back at its upgraded size, it evicts the first asset alone.
+    fixture.settle_of(&memory, &sized(200, 150));
+    assert!(!fixture.keeps(&first), "the least recently used goes");
+    assert!(
+        fixture.keeps(&second) && fixture.keeps(&memory),
+        "nothing of the evicted entry is still charged"
+    );
+}
+
 /// An upgrade whose source now answers another size keeps the entry and
 /// answers it: the image decoded first shows until it is evicted.
 ///
@@ -614,6 +657,10 @@ fn image_requests_share_one_entry_per_source() {
         (
             "a late request after the panics",
             a_late_request_is_not_failed_by_the_panics_before_it,
+        ),
+        (
+            "a source in memory",
+            a_source_in_memory_is_charged_its_bytes_once,
         ),
     ]);
 }
