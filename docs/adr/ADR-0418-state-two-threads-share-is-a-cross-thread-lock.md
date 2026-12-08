@@ -15,8 +15,9 @@
   (a rule takes the first rung that states it),
   [ADR-0089](ADR-0089-upstream-types-in-stable-signatures.md) §2 (upstream types in a Stable
   crate's public API), [ADR-0416](ADR-0416-text-shapes-per-ui-runtime-over-parley-and-crosses-the-display-list-as-neutral-runs.md) §3 (no FLUI lock on the text path)
-- **Sources:** `parking_lot` 0.12.5 (`Mutex`, `MutexGuard::map`, `Condvar::wait_until`) and
-  `lock_api` 0.4.14; rust-lang/rust#134645 (`std::sync::nonpoison`, unstable on 2026-12-08);
+- **Sources:** `parking_lot` 0.12.5 (`Mutex`, `MutexGuard::map`, `ReentrantMutex`,
+  `Condvar::wait_until`) and `lock_api` 0.4.14; rust-lang/rust#134645 (`std::sync::nonpoison`,
+  unstable on 2026-12-08);
   clippy's `disallowed_types` (read from the nearest `clippy.toml` only); cargo-deny's `bans`
   with `wrappers`; Clang's Thread Safety Analysis (`GUARDED_BY`, which marks the state a lock
   guards so the compiler checks each access)
@@ -117,9 +118,11 @@ holds it for each crate as soon as that crate moves.
   (`a_mapped_guard_keeps_the_lock_held`), a waiter parked on another thread is woken by
   `notify_all`, which counts it, or times out
   (`the_condvar_wakes_a_waiter_on_another_thread_and_times_out_otherwise`), and `{:?}` never
-  blocks (`debug_prints_the_value_and_never_blocks`).
-- The `compile_fail` doctest on `CrossThreadMutex` (an `Rc` refused) and the `const` size
-  assertions in `crates/flui-foundation/src/sync.rs`.
+  blocks (`debug_prints_the_value_and_never_blocks`); the reentrant lock admits its holder
+  again, keeps another thread out until the last guard drops and prints `<locked>` to it
+  (`a_reentrant_lock_admits_its_holder_and_blocks_another_thread`).
+- The `compile_fail` doctests on `CrossThreadMutex` and `CrossThreadReentrantMutex` (an `Rc`
+  refused) and the `const` size assertions in `crates/flui-foundation/src/sync.rs`.
 - `cargo deny check bans` (CI's `deps` job) refuses `parking_lot` in a crate outside the
   `wrappers`; [gaps](../gaps.md#crates-still-lock-with-raw-parking_lot-types) lists the crates
   still in them.

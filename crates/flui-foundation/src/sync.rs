@@ -160,6 +160,12 @@ impl<T: ?Sized + fmt::Debug> fmt::Debug for MappedCrossThreadMutexGuard<'_, T> {
 /// guard gives `&T` only, since two guards of one thread may live at once:
 /// mutation goes through a `Cell` or `RefCell` inside, whose borrow states
 /// what a re-entered call finds.
+///
+/// `T: Send`, as for [`CrossThreadMutex`]:
+///
+/// ```compile_fail
+/// let _ = flui_foundation::sync::CrossThreadReentrantMutex::new(std::rc::Rc::new(0));
+/// ```
 #[repr(transparent)]
 pub struct CrossThreadReentrantMutex<T: ?Sized + Send>(parking_lot::ReentrantMutex<T>);
 
@@ -181,9 +187,16 @@ impl<T: ?Sized + Send> CrossThreadReentrantMutex<T> {
     }
 }
 
-impl<T: ?Sized + Send> fmt::Debug for CrossThreadReentrantMutex<T> {
+impl<T: ?Sized + Send + fmt::Debug> fmt::Debug for CrossThreadReentrantMutex<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("CrossThreadReentrantMutex")
+        // Read through `try_lock`, so `{:?}` never blocks: a lock another
+        // thread holds prints `<locked>`; the holder's own thread reads it.
+        let mut out = f.debug_struct("CrossThreadReentrantMutex");
+        match self.0.try_lock() {
+            Some(value) => out.field("data", &&*value),
+            None => out.field("data", &format_args!("<locked>")),
+        };
+        out.finish()
     }
 }
 
@@ -202,9 +215,9 @@ impl<T: ?Sized> Deref for CrossThreadReentrantMutexGuard<'_, T> {
     }
 }
 
-impl<T: ?Sized> fmt::Debug for CrossThreadReentrantMutexGuard<'_, T> {
+impl<T: ?Sized + fmt::Debug> fmt::Debug for CrossThreadReentrantMutexGuard<'_, T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("CrossThreadReentrantMutexGuard")
+        fmt::Debug::fmt(&**self, f)
     }
 }
 

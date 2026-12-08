@@ -1,6 +1,7 @@
 //! `flui_foundation::sync`: the lock and condvar for state two threads share.
 
-use std::sync::Arc;
+use std::cell::Cell;
+use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -178,35 +179,72 @@ fn wait_while_until_ends_on_the_condition_not_on_the_wake() {
 }
 
 /// The holder locks the reentrant mutex again on its own thread without
-/// blocking, and another thread waits until every guard of the holder has
-/// dropped.
+/// blocking, another thread waits until every guard of the holder has
+/// dropped, and `{:?}` prints `<locked>` from a third thread meanwhile. The
+/// holder runs on a thread of its own, so a lock that does not re-enter fails
+/// the first wait here instead of hanging the test.
 #[test]
 fn a_reentrant_lock_admits_its_holder_and_blocks_another_thread() {
-    let lock = Arc::new(CrossThreadReentrantMutex::new(std::cell::Cell::new(0_u32)));
-    let outer = lock.lock();
-    let inner = lock.lock();
-    inner.set(1);
-    assert_eq!(outer.get(), 1, "both guards reach the one value");
+    let lock = Arc::new(CrossThreadReentrantMutex::new(Cell::new(0_u32)));
+    let (holding, holding_rx) = mpsc::channel();
+    let (release, release_rx) = mpsc::channel::<()>();
+    let holder = {
+        let lock = Arc::clone(&lock);
+        thread::spawn(move || {
+            let outer = lock.lock();
+            let inner = lock.lock();
+            inner.set(1);
+            holding.send(outer.get()).expect("the test thread listens");
+            drop(inner);
+            release_rx
+                .recv()
+                .expect("the test thread releases the holder");
+            outer.set(2);
+        })
+    };
+    assert_eq!(
+        holding_rx.recv_timeout(Duration::from_secs(10)),
+        Ok(1),
+        "the holder locks again at once, and both guards reach the one value"
+    );
 
-    let (entered, entered_rx) = std::sync::mpsc::channel();
+    let (trying, trying_rx) = mpsc::channel();
+    let (entered, entered_rx) = mpsc::channel();
     let other = {
         let lock = Arc::clone(&lock);
         thread::spawn(move || {
+            trying.send(()).expect("the test thread listens");
             let held = lock.lock();
             entered.send(held.get()).expect("the test thread listens");
         })
     };
-    drop(inner);
+    trying_rx
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the other thread starts");
     assert!(
         entered_rx.recv_timeout(Duration::from_millis(100)).is_err(),
         "the other thread waits while the holder keeps one guard"
     );
-    outer.set(2);
-    drop(outer);
+    assert_eq!(
+        format!("{lock:?}"),
+        "CrossThreadReentrantMutex { data: <locked> }",
+        "`{{:?}}` does not wait for a lock another thread holds"
+    );
+
+    release.send(()).expect("the holder listens");
     assert_eq!(
         entered_rx.recv_timeout(Duration::from_secs(10)),
         Ok(2),
         "the other thread enters once the last guard dropped"
     );
+    holder.join().expect("the holder ends");
     other.join().expect("the other thread ends");
+
+    let guard = lock.lock();
+    assert_eq!(format!("{guard:?}"), "Cell { value: 2 }");
+    assert_eq!(
+        format!("{lock:?}"),
+        "CrossThreadReentrantMutex { data: Cell { value: 2 } }",
+        "the holder's own thread reads the value through `{{:?}}`"
+    );
 }
