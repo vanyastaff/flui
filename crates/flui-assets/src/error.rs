@@ -5,7 +5,7 @@ use std::sync::Arc;
 use flui_painting::paint::ImageDecodeError;
 use flui_platform::assets::AssetLoadError;
 use flui_platform::executor::SpawnError;
-use flui_platform::file::FileReadError;
+use flui_platform::file;
 use flui_platform::http::{HttpError, StatusCode};
 
 use crate::image_cache::ImageSource;
@@ -119,12 +119,12 @@ impl ImageLoadErrorKind {
     }
 
     /// The kind a failed read of an image file answers.
-    pub(crate) fn from_file(error: FileReadError) -> Self {
+    pub(crate) fn from_file(error: file::ReadError) -> Self {
         match error {
-            FileReadError::NotFound => Self::NotFound,
-            FileReadError::NotAFile => Self::NotAFile,
-            FileReadError::TooLarge { limit } => Self::TooLarge { limit },
-            FileReadError::Io(source) => Self::Io(Arc::new(source)),
+            file::ReadError::NotFound => Self::NotFound,
+            file::ReadError::NotAFile => Self::NotAFile,
+            file::ReadError::TooLarge { limit } => Self::TooLarge { limit },
+            file::ReadError::Io(source) => Self::Io(Arc::new(source)),
             // A failure a later version of the reader adds.
             other => Self::Io(Arc::new(std::io::Error::other(other))),
         }

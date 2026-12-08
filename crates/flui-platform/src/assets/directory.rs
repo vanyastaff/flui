@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use super::{AssetFuture, AssetKey, AssetLoadError, AssetSource};
-use crate::file::{FileReadError, read_bounded};
+use crate::file::{ReadError, read_bounded};
 
 /// Reads asset `key` from the file `<root>/<key>`: the `flui_assets/`
 /// directory beside a desktop executable or inside an Apple bundle, the
@@ -59,11 +59,11 @@ impl fmt::Debug for DirectoryAssets {
 }
 
 /// The error [`read_bounded`] answers, as a read of asset `key`.
-fn asset_error(key: AssetKey, error: FileReadError) -> AssetLoadError {
+fn asset_error(key: AssetKey, error: ReadError) -> AssetLoadError {
     match error {
-        FileReadError::NotFound => AssetLoadError::NotFound { key },
-        FileReadError::NotAFile => AssetLoadError::NotAFile { key },
-        FileReadError::TooLarge { limit } => AssetLoadError::TooLarge { key, limit },
-        FileReadError::Io(source) => AssetLoadError::Io { key, source },
+        ReadError::NotFound => AssetLoadError::NotFound { key },
+        ReadError::NotAFile => AssetLoadError::NotAFile { key },
+        ReadError::TooLarge { limit } => AssetLoadError::TooLarge { key, limit },
+        ReadError::Io(source) => AssetLoadError::Io { key, source },
     }
 }

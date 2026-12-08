@@ -198,7 +198,7 @@ fn a_directory_read_checks_before_it_reads() {
 /// on each chunk (procfs reports a length of 0 and reads more).
 #[test]
 fn a_file_read_keeps_each_refusal_apart() {
-    use flui_platform::file::{FileReadError, read_bounded};
+    use flui_platform::file::{ReadError, read_bounded};
 
     let root = std::env::temp_dir().join(format!("flui-file-read-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
@@ -211,19 +211,22 @@ fn a_file_read_keeps_each_refusal_apart() {
     );
     let missing = block_on(read_bounded(root.join("no-dir").join("a.png"), 3));
     assert!(
-        matches!(missing, Err(FileReadError::NotFound)),
+        matches!(missing, Err(ReadError::NotFound)),
         "got {missing:?}"
     );
-    // A name longer than any file system allows fails the open with an error
-    // other than a missing file.
-    let too_long = block_on(read_bounded(root.join("n".repeat(4096)), 3));
-    assert!(
-        matches!(too_long, Err(FileReadError::Io(_))),
-        "got {too_long:?}"
-    );
+    #[cfg(unix)]
+    {
+        // A name longer than any file system allows fails the open with an error
+        // other than a missing file.
+        let too_long = block_on(read_bounded(root.join("n".repeat(4096)), 3));
+        assert!(
+            matches!(too_long, Err(ReadError::Io(_))),
+            "got {too_long:?}"
+        );
+    }
     let directory = block_on(read_bounded(&root, 3));
     assert!(
-        matches!(directory, Err(FileReadError::NotAFile)),
+        matches!(directory, Err(ReadError::NotAFile)),
         "got {directory:?}"
     );
 
@@ -231,7 +234,7 @@ fn a_file_read_keeps_each_refusal_apart() {
     {
         let grown = block_on(read_bounded("/proc/self/status", 16));
         assert!(
-            matches!(grown, Err(FileReadError::TooLarge { limit: 16 })),
+            matches!(grown, Err(ReadError::TooLarge { limit: 16 })),
             "a file whose length reads 0 is held to the limit chunk by chunk, got {grown:?}"
         );
     }

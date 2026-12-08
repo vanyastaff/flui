@@ -120,7 +120,8 @@ pub struct ImageSource {
 }
 
 /// What a source's image is kept and its load shared under. It holds no
-/// bundle and no client, so a kept image keeps neither alive (ADR-0118).
+/// bundle and no client, so a kept image keeps neither alive (ADR-0118); a
+/// source in memory keeps its encoded bytes, charged to the budget.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 enum SourceKey {
     /// An asset key, as one bundle answers it: two bundles may hold
@@ -193,10 +194,13 @@ impl ImageSource {
     /// The image file at `path`, read on the IO lane through
     /// [`read_bounded`] within
     /// [`MAX_ENCODED_IMAGE_BYTES`](flui_painting::paint::MAX_ENCODED_IMAGE_BYTES).
+    ///
+    /// The path is kept as given: a relative one is resolved against the
+    /// working directory when the file is read.
     #[must_use]
-    pub fn file(path: impl Into<Arc<Path>>) -> Self {
+    pub fn file(path: impl AsRef<Path>) -> Self {
         Self {
-            key: SourceKey::File(path.into()),
+            key: SourceKey::File(Arc::from(path.as_ref())),
             reader: Reader::Local,
         }
     }
@@ -206,7 +210,7 @@ impl ImageSource {
     pub fn asset_key(&self) -> Option<&AssetKey> {
         match &self.key {
             SourceKey::Asset { key, .. } => Some(key),
-            _ => None,
+            SourceKey::Network { .. } | SourceKey::Memory(_) | SourceKey::File(_) => None,
         }
     }
 
@@ -215,7 +219,7 @@ impl ImageSource {
     pub fn url(&self) -> Option<&str> {
         match &self.key {
             SourceKey::Network { url, .. } => Some(url),
-            _ => None,
+            SourceKey::Asset { .. } | SourceKey::Memory(_) | SourceKey::File(_) => None,
         }
     }
 
@@ -224,7 +228,7 @@ impl ImageSource {
     pub fn path(&self) -> Option<&Path> {
         match &self.key {
             SourceKey::File(path) => Some(path),
-            _ => None,
+            SourceKey::Asset { .. } | SourceKey::Network { .. } | SourceKey::Memory(_) => None,
         }
     }
 }
@@ -398,7 +402,8 @@ enum LoadSlot {
 struct State {
     /// Unbounded by count: [`DecodedImages::budget`] bounds it by bytes.
     entries: lru::LruCache<SourceKey, Image>,
-    /// Sum of the pixel bytes in `entries`.
+    /// Sum of what `entries` holds: each image's pixel bytes, and the encoded
+    /// bytes a memory source's key keeps alive ([`charged`]).
     bytes: usize,
     #[expect(
         clippy::disallowed_types,
@@ -413,10 +418,10 @@ impl State {
     /// Evicts least recently used images until at most `limit` bytes remain.
     fn trim_to(&mut self, limit: usize, retired: &mut Vec<Image>) {
         while self.bytes > limit {
-            let Some((_, image)) = self.entries.pop_lru() else {
+            let Some((key, image)) = self.entries.pop_lru() else {
                 break;
             };
-            self.bytes -= image.data().len();
+            self.bytes -= charged(&key, &image);
             retired.push(image);
         }
     }
@@ -826,12 +831,15 @@ impl DecodedImages {
 
     /// Adds `image` under `key` and evicts down to the budget.
     fn keep(&self, state: &mut State, key: SourceKey, image: Image, retired: &mut Vec<Image>) {
-        let size = image.data().len();
+        let size = charged(&key, &image);
+        // An equal key holds as many encoded bytes, so a replaced entry was
+        // charged its own pixels and this key's held bytes.
+        let held = size - image.data().len();
         if size > self.budget {
             return;
         }
         if let Some(replaced) = state.entries.put(key, image) {
-            state.bytes -= replaced.data().len();
+            state.bytes -= replaced.data().len() + held;
             retired.push(replaced);
         }
         state.bytes += size;
@@ -982,7 +990,11 @@ fn fetch(source: &ImageSource) -> Fetch {
                     .map_err(ImageLoadErrorKind::from_file)
             })
         }
-        _ => unreachable!("BUG: a source is built with the reader of its kind"),
+        (SourceKey::Asset { .. }, Reader::Http(_) | Reader::Local)
+        | (SourceKey::Network { .. }, Reader::Bundle(_) | Reader::Local)
+        | (SourceKey::Memory(_) | SourceKey::File(_), Reader::Bundle(_) | Reader::Http(_)) => {
+            unreachable!("BUG: a source is built with the reader of its kind")
+        }
     }
 }
 
@@ -1341,4 +1353,15 @@ impl Future for ImageLoad {
             }
         }
     }
+}
+
+/// The bytes a kept entry holds against the budget: the image's pixels, and
+/// for a source in memory the encoded bytes its key keeps alive as long as
+/// the entry is kept.
+fn charged(key: &SourceKey, image: &Image) -> usize {
+    let held = match key {
+        SourceKey::Memory(encoded) => encoded.bytes().len(),
+        SourceKey::Asset { .. } | SourceKey::Network { .. } | SourceKey::File(_) => 0,
+    };
+    image.data().len().saturating_add(held)
 }

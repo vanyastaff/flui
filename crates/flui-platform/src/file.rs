@@ -3,7 +3,8 @@
 //!
 //! The one reader of local files for content: [`DirectoryAssets`](crate::assets::DirectoryAssets)
 //! reads an asset through it, and the image cache reads an image file
-//! through it.
+//! through it. On the web, where there is no file system, a read answers
+//! [`ReadError::Io`].
 
 use std::fs::File;
 use std::io::{ErrorKind, Read};
@@ -16,7 +17,7 @@ const READ_CHUNK: usize = 64 * 1024;
 /// Why a local file could not be read.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
-pub enum FileReadError {
+pub enum ReadError {
     /// No file is at the path, or a directory on the path is missing.
     #[error("no file at this path")]
     NotFound,
@@ -36,15 +37,14 @@ pub enum FileReadError {
     Io(#[source] std::io::Error),
 }
 
-impl From<std::io::Error> for FileReadError {
-    /// A missing file or a missing directory on its path is
-    /// [`NotFound`](Self::NotFound), anything else [`Io`](Self::Io).
-    fn from(error: std::io::Error) -> Self {
-        if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) {
-            Self::NotFound
-        } else {
-            Self::Io(error)
-        }
+/// The refusal a failed open or read answers: a missing file or a missing
+/// directory on its path is [`NotFound`](ReadError::NotFound), anything else
+/// [`Io`](ReadError::Io).
+fn failed(error: std::io::Error) -> ReadError {
+    if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) {
+        ReadError::NotFound
+    } else {
+        ReadError::Io(error)
     }
 }
 
@@ -55,12 +55,14 @@ impl From<std::io::Error> for FileReadError {
 /// `limit` before it allocates, and reads it one chunk per poll, yielding
 /// between chunks, so a dropped read stops at the next one. The reads block
 /// for as long as the disk does: the future belongs on an IO lane.
-pub async fn read_bounded(path: impl Into<PathBuf>, limit: u64) -> Result<Vec<u8>, FileReadError> {
+pub async fn read_bounded(path: impl Into<PathBuf>, limit: u64) -> Result<Vec<u8>, ReadError> {
     let path = path.into();
-    let mut file = open_regular_file(&path)?.ok_or(FileReadError::NotAFile)?;
-    let length = file.metadata()?.len();
+    let mut file = open_regular_file(&path)
+        .map_err(failed)?
+        .ok_or(ReadError::NotAFile)?;
+    let length = file.metadata().map_err(failed)?.len();
     if length > limit {
-        return Err(FileReadError::TooLarge { limit });
+        return Err(ReadError::TooLarge { limit });
     }
     // The metadata length is a hint, not a bound: the file can grow while it
     // is read, so every chunk is checked against the limit, and a length the
@@ -68,7 +70,7 @@ pub async fn read_bounded(path: impl Into<PathBuf>, limit: u64) -> Result<Vec<u8
     let mut bytes = Vec::new();
     bytes
         .try_reserve_exact(usize::try_from(length).unwrap_or(usize::MAX))
-        .map_err(|_| FileReadError::Io(ErrorKind::OutOfMemory.into()))?;
+        .map_err(|_| ReadError::Io(ErrorKind::OutOfMemory.into()))?;
     // A length of 0 may be a file whose size the system does not report
     // (procfs, some FUSE file systems): it is read in whole chunks too.
     let chunk_len = match usize::try_from(length) {
@@ -81,11 +83,11 @@ pub async fn read_bounded(path: impl Into<PathBuf>, limit: u64) -> Result<Vec<u8
             Ok(0) => return Ok(bytes),
             Ok(read) => read,
             Err(error) if error.kind() == ErrorKind::Interrupted => continue,
-            Err(error) => return Err(error.into()),
+            Err(error) => return Err(failed(error)),
         };
         let total = u64::try_from(bytes.len().saturating_add(read)).unwrap_or(u64::MAX);
         if total > limit {
-            return Err(FileReadError::TooLarge { limit });
+            return Err(ReadError::TooLarge { limit });
         }
         bytes.extend_from_slice(&chunk[..read]);
         yield_now().await;

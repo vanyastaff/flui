@@ -20,9 +20,9 @@ is the crate root:
 | `ImageLoadError`, `ImageLoadErrorKind` | The source a load failed for, and why. |
 
 The crate has five private modules: `capability`, `error`, `image_cache` (the public types),
-`image_cache::encoded` (`EncodedImage`) and
-`image_cache::loads` (the LRU, the pending map, the load and decode slots and the load's run),
-with `image_cache::ordered_slots` beneath it.
+`image_cache::encoded` (where `EncodedImage` is defined) and `image_cache::loads` (the LRU, the
+pending map, the load and decode slots and the load's run), with `image_cache::ordered_slots`
+beneath it.
 
 ## Failures
 
@@ -73,12 +73,12 @@ There is no process-wide image cache, so equal sources in two caches are two
 images (ADR-0250). Each UI runtime keeps one, made by `ImageCacheCapability::per_runtime` at
 its first acquisition and kept in `ProviderContext::runtime_cache`, so the runtime trims it
 under memory pressure before any subscriber hears the notice and ends it when it retires
-(ADR-0387). Images and loads are kept under the encoded bytes, the path, the asset key with the `AssetAuthority` of the
-source's bundle, or the URL with the
-`HttpAuthority` of the source's client, so two clients answered different images at one URL
-never share a decoded image or a load (ADR-0280 §6), nor two bundles holding different images
-under one key (ADR-0384 §6); the key holds no client and no bundle, so a kept image
-keeps neither alive.
+(ADR-0387). Images and loads are kept under the source's identity: the encoded bytes, the path,
+the asset key with the `AssetAuthority` of the source's bundle, or the URL with the
+`HttpAuthority` of the source's client. So two clients answering different images at one URL never
+share a decoded image or a load (ADR-0280 §6), nor do two bundles holding different images under
+one key (ADR-0384 §6). The key holds no client and no bundle, so a kept image keeps neither alive;
+a source in memory keeps its encoded bytes, which count against the budget beside the pixels.
 
 A load runs on the `LoadServices` its first request hands it: lanes (an
 `Arc<dyn flui_platform::executor::Executor>`, the UI runtime's for the `Image`
@@ -123,10 +123,12 @@ first one polled claims it and drives it where it is polled; if they are shuttin
 answers `LanesRefused` and the rest take the load over. A load
 waits for its slot before it reads and holds it until its decode
 returns, so the reads in flight and the encoded bytes waiting to decode are
-bounded by count, and each by size: a response body by `MAX_ENCODED_IMAGE_BYTES`, an asset
-by the same 256 MiB (`an_oversized_file_is_refused_before_it_is_read`), refused
-before more than that is buffered. The bundle reads only a regular file and opens it without
-blocking (ADR-0384 §2), so a FIFO or a
+bounded by count, and each read by size: a response body by `MAX_ENCODED_IMAGE_BYTES`, an asset
+or a file by the same 256 MiB (`an_oversized_file_is_refused_before_it_is_read`,
+`a_file_the_reader_refuses_keeps_its_kind`), refused before more than that is buffered; bytes
+already in memory are read by nothing, and their decode is bounded by `MAX_DECODED_IMAGE_BYTES`.
+The bundle and a file source read only a regular file and open it without blocking (ADR-0384
+§2), so a FIFO or a
 device cannot hold the shared IO lane. Once its bytes are read it asks for a decode
 slot. Load slots are granted in admission order. A decode slot goes to the
 earliest-admitted load whose bytes are ready; a load still fetching holds none,

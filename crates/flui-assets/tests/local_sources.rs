@@ -132,6 +132,25 @@ fn a_local_source_names_itself() {
     assert_eq!((asset.url(), asset.path()), (None, None));
 }
 
+/// A kept image in memory is charged its pixels and the encoded bytes its
+/// key keeps alive: a budget one byte short of both keeps nothing.
+///
+/// Red-check: charge only the pixels (`charged` without the held bytes).
+fn an_image_in_memory_is_charged_its_encoded_bytes() {
+    let bytes = fixture_bytes();
+    let charge = 4 * 2 * 4 + bytes.len();
+    for (budget, kept) in [(charge, true), (charge - 1, false)] {
+        let cache = ImageCache::new(flui_assets::ImageCacheConfig::default().budget(budget));
+        let source = ImageSource::memory(EncodedImage::new(bytes.clone()));
+        assert_fixture(&block_on(cache.load(&source, &LoadServices::new())).expect("decodes"));
+        assert_eq!(
+            cache.get(&source).is_some(),
+            kept,
+            "budget {budget} of {charge}"
+        );
+    }
+}
+
 /// Images in memory and in local files load through the cache and are
 /// shared by every equal source.
 #[test]
@@ -147,6 +166,10 @@ fn local_sources_load_through_the_cache() {
         ),
         ("a file", a_file_loads_and_is_kept_under_its_path),
         ("a source names itself", a_local_source_names_itself),
+        (
+            "memory is charged its encoded bytes",
+            an_image_in_memory_is_charged_its_encoded_bytes,
+        ),
         ("refused files", a_file_the_reader_refuses_keeps_its_kind),
     ]);
 }

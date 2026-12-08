@@ -2,8 +2,8 @@
 //! as the identity a cache keeps its decoded image under.
 
 use std::fmt;
-use std::hash::{Hash, Hasher};
-use std::sync::Arc;
+use std::hash::{BuildHasher, Hash, Hasher, RandomState};
+use std::sync::{Arc, OnceLock};
 
 /// The encoded bytes (PNG, JPEG, GIF, …) of an image an application already
 /// holds, read by [`ImageSource::memory`](super::ImageSource::memory).
@@ -21,17 +21,19 @@ pub struct EncodedImage {
 
 impl EncodedImage {
     /// The image encoded in `bytes`.
+    ///
+    /// Hashes the bytes in one pass, and copies them unless they come as an
+    /// `Arc<[u8]>`: make the value once and keep it, rather than in each build.
     #[must_use]
     pub fn new(bytes: impl Into<Arc<[u8]>>) -> Self {
         let bytes = bytes.into();
-        // A 64-bit SipHash of the bytes: two distinct buffers with one
-        // hash and one length cost a byte comparison, never a wrong match.
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        bytes.hash(&mut hasher);
-        Self {
-            bytes,
-            hash: hasher.finish(),
-        }
+        // SipHash under keys drawn once per process: the bytes are the
+        // application's content, so a buffer crafted to collide with another
+        // cannot be computed ahead, and a collision costs a byte comparison,
+        // never a wrong match. The keys are immutable once drawn.
+        static KEYS: OnceLock<RandomState> = OnceLock::new();
+        let hash = KEYS.get_or_init(RandomState::new).hash_one(&*bytes);
+        Self { bytes, hash }
     }
 
     /// The encoded bytes.
