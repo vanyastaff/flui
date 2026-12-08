@@ -616,9 +616,10 @@ for its last run. The rule moves to a private module both call; the two objects 
 
 *Users: W21; `RenderTable` today.*
 
-`TableColumnWidth` (`crates/flui-objects/src/layout/table_column.rs`) has six forms: fixed,
-flex, intrinsic, fraction, and the maximum and minimum of two. A grid's tracks are the same
-problem on two axes. A `tracks` module resolves both ([design-beyond.md](design-beyond.md), W21).
+`TrackSize` (`crates/flui-objects/src/layout/tracks.rs`) has six forms: fixed, flex,
+intrinsic, fraction, and the maximum and minimum of two, and the module's `resolve` sizes a
+table's columns. A grid's tracks are the same problem on two axes, which the same module
+resolves ([design-beyond.md](design-beyond.md), W21).
 
 ### A value a frame decided reaches a widget on a change
 
