@@ -484,10 +484,15 @@ impl ShortcutFeed {
 
 impl fmt::Debug for ShortcutFeed {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let state = self.lock();
+        // Read under the lock, written after it: the formatter's sink is
+        // the caller's code.
+        let (queued, ended) = {
+            let state = self.lock();
+            (state.queued.len(), state.ended)
+        };
         f.debug_struct("ShortcutFeed")
-            .field("queued", &state.queued.len())
-            .field("ended", &state.ended)
+            .field("queued", &queued)
+            .field("ended", &ended)
             .finish_non_exhaustive()
     }
 }

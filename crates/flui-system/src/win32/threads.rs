@@ -115,8 +115,10 @@ pub(crate) struct Place(CrossThreadMutex<Option<off_owner::Place>>);
 
 impl Place {
     fn release(&self) {
-        // The slot holds a place or none; nothing runs under its lock.
-        drop(self.0.lock().take());
+        // Taken under the lock, dropped after it: giving the place back is
+        // the off-owner count's code, which runs unlocked.
+        let place = self.0.lock().take();
+        drop(place);
     }
 
     fn is_released(&self) -> bool {

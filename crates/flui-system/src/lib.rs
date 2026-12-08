@@ -33,7 +33,8 @@
 //! the System services rows of `crates/flui-native/platform-parity.toml`.
 
 // Ids and fingerprints the process mints hash with `rustc_hash`; a table keyed
-// by values an application supplies says so at its site.
+// by values from outside the process says so at its site (the portal's D-Bus
+// dictionaries at their one alias, `portal::Vardict`).
 #![warn(clippy::disallowed_types)]
 
 #[cfg(any(target_os = "android", test))]

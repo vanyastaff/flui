@@ -10,13 +10,9 @@
 //! One task per UI runtime sends the signal ([`EntryFeed`]): it takes the
 //! newest state each time it is free, so the dock ends on the last state set
 //! however a burst of changes and a slow connection interleave.
-#![expect(
-    clippy::disallowed_types,
-    reason = "the one map here is the Update signal's a{sv}, keyed by the property names the Unity launcher entry protocol defines, not by an id the process mints"
-)]
 
+use super::Vardict;
 use flui_foundation::sync::CrossThreadMutex;
-use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -147,7 +143,7 @@ async fn send(bus: &Bus, feed: &EntryFeed, uri: &str, path: &str) {
 
 /// The signal's properties for `state`: every one, each time, so a dock that
 /// starts listening late learns the whole state from the next change.
-fn properties(state: EntryState) -> HashMap<&'static str, Variant<'static>> {
+fn properties(state: EntryState) -> Vardict<&'static str, Variant<'static>> {
     let progress = match state.progress {
         Progress::Done(fraction) => Some(fraction.get()),
         // The signal has no indeterminate progress.
@@ -156,7 +152,7 @@ fn properties(state: EntryState) -> HashMap<&'static str, Variant<'static>> {
     let count = state
         .count
         .map(|count| i64::try_from(count).unwrap_or(i64::MAX));
-    HashMap::from([
+    Vardict::from([
         ("progress", Variant::from(progress.unwrap_or(0.0))),
         ("progress-visible", Variant::from(progress.is_some())),
         ("count", Variant::from(count.unwrap_or(0))),
