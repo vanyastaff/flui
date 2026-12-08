@@ -6,7 +6,7 @@
 allocated_bytes = 256
 allocations = 8
 frames_produced = 8
-instructions = 255163
+instructions = 256651
 layers_produced = 8
 layers_reused = 0
 layout_mark_steps = 16
