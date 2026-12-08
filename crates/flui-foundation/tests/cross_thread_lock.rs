@@ -231,7 +231,7 @@ fn a_reentrant_lock_admits_its_holder_and_blocks_another_thread() {
         thread::spawn(move || {
             printed
                 .send(format!("{lock:?}"))
-                .expect("the test thread listens")
+                .expect("the test thread listens");
         })
     };
     assert_eq!(
