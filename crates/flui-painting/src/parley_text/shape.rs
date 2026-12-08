@@ -108,7 +108,7 @@ const _: () = {
 
 /// What a span was shaped with, for [`ShapedParagraph::describe_spans`].
 #[derive(Clone, Debug)]
-pub(super) struct SpanInfo {
+pub(super) struct ShapedSpan {
     len: usize,
     /// The family it was shaped in, held as [`ShapedFamily`]'s two parts so that the
     /// generic sits in the padding beside `italic`.
@@ -125,7 +125,7 @@ pub(super) struct SpanInfo {
     paint_run: Option<usize>,
 }
 
-impl SpanInfo {
+impl ShapedSpan {
     /// What [`ShapedParagraph::describe_spans`] prints for this span, with
     /// `color` where its run paints in another colour than the paragraph
     /// command's.
@@ -392,10 +392,10 @@ impl ParagraphLayout {
                     x = right;
                     let start = cluster.text_range().start;
                     let value = (start < trailing)
-                        .then(|| sources.info_at(start))
+                        .then(|| sources.shaped_span_at(start))
                         .flatten()
-                        .and_then(|info| {
-                            let span = self.shaping.spans.get(info)?;
+                        .and_then(|shaped| {
+                            let span = self.shaping.spans.get(shaped)?;
                             decorate(ClusterSite {
                                 span: span.source,
                                 text_byte: (start < self.kept_text).then_some(start),
@@ -679,7 +679,7 @@ struct SpanSourceMap {
 }
 
 impl SpanSourceMap {
-    fn of(spans: &[SpanInfo]) -> Self {
+    fn of(spans: &[ShapedSpan]) -> Self {
         let mut end = 0_usize;
         let ends = spans
             .iter()
@@ -694,12 +694,12 @@ impl SpanSourceMap {
 
     /// The paragraph span byte `byte` of the shaped text belongs to.
     fn at(&self, byte: usize) -> Option<usize> {
-        self.sources.get(self.info_at(byte)?).copied()
+        self.sources.get(self.shaped_span_at(byte)?).copied()
     }
 
     /// The shaped span byte `byte` of the shaped text belongs to, by its
     /// index in the layout's spans.
-    fn info_at(&self, byte: usize) -> Option<usize> {
+    fn shaped_span_at(&self, byte: usize) -> Option<usize> {
         let index = self.ends.partition_point(|&end| end <= byte);
         (index < self.ends.len()).then_some(index)
     }
@@ -1031,7 +1031,7 @@ impl SpanSources {
 struct Shaped {
     layout: Layout<SpanBrush>,
     text: String,
-    spans: Vec<SpanInfo>,
+    spans: Vec<ShapedSpan>,
     run_colors: Vec<Option<Color>>,
 }
 
@@ -1387,7 +1387,7 @@ impl TextContext {
             );
         }
         let defaults_end = style_scratch.len();
-        let default_info = span_info(
+        let default_span = shaped_span(
             0,
             default_family_name,
             paragraph.default_style,
@@ -1395,7 +1395,7 @@ impl TextContext {
             paragraph.font_weight_adjustment,
         );
         let mut start = 0;
-        let mut infos = Vec::with_capacity(spans.len());
+        let mut shaped_spans = Vec::with_capacity(spans.len());
         // At most one run per span, so boxing the runs reallocates nothing.
         let mut run_colors: Vec<Option<Color>> = Vec::with_capacity(spans.len());
         for (index, (span, style)) in spans.iter().enumerate() {
@@ -1421,10 +1421,10 @@ impl TextContext {
             if let Some(run) = paint_run.filter(|&run| run > 0) {
                 style_scratch.push(StyleProperty::Brush(SpanBrush(run)));
             }
-            let info = match style {
+            let shaped = match style {
                 Some(style) => {
                     let name = ShapedFamily::of(collection, Some(style));
-                    span_info(
+                    shaped_span(
                         span.len(),
                         name,
                         Some(style),
@@ -1432,15 +1432,15 @@ impl TextContext {
                         paragraph.font_weight_adjustment,
                     )
                 }
-                None => SpanInfo {
+                None => ShapedSpan {
                     len: span.len(),
-                    ..default_info.clone()
+                    ..default_span.clone()
                 },
             };
-            infos.push(SpanInfo {
+            shaped_spans.push(ShapedSpan {
                 source: sources.source(index),
                 paint_run,
-                ..info
+                ..shaped
             });
             span_scratch.push((range, style_scratch.len()));
         }
@@ -1543,7 +1543,7 @@ impl TextContext {
         Ok(Shaped {
             layout,
             text,
-            spans: infos,
+            spans: shaped_spans,
             run_colors,
         })
     }
@@ -1589,18 +1589,18 @@ fn sliced_spans(
 
 /// What a span of `len` bytes styled `style` in `family` was shaped with;
 /// its source and paint run are the caller's to set.
-fn span_info(
+fn shaped_span(
     len: usize,
     family: ShapedFamily,
     style: Option<&TextStyle>,
     default: Option<&TextStyle>,
     adjustment: i32,
-) -> SpanInfo {
+) -> ShapedSpan {
     #[expect(
         clippy::cast_possible_truncation,
         reason = "a style's f64 size narrows to the f32 it is shaped at"
     )]
-    SpanInfo {
+    ShapedSpan {
         len,
         family_name: family.name,
         generic_family: family.generic,

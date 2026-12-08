@@ -171,6 +171,7 @@ impl<P: Protocol> RenderState<P> {
     /// assert!(state.needs_layout());
     /// assert!(state.needs_paint());
     /// ```
+    #[must_use]
     pub fn new() -> Self {
         Self {
             flags: RenderFlagsCell::new(RenderFlags::NEEDS_LAYOUT | RenderFlags::NEEDS_PAINT),
@@ -199,6 +200,7 @@ impl<P: Protocol> RenderState<P> {
     /// let state = BoxRenderState::with_flags(RenderFlags::empty());
     /// assert!(!state.needs_layout());
     /// ```
+    #[must_use]
     pub fn with_flags(flags: RenderFlags) -> Self {
         Self {
             flags: RenderFlagsCell::new(flags),

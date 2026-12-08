@@ -136,6 +136,7 @@ impl AnnotatedRegionLayer {
 
     /// Attaches an already type-erased `value` to `rect`.
     #[inline]
+    #[must_use]
     pub fn from_value(rect: Rect<f64>, value: AnnotationValue) -> Self {
         Self {
             rect,
@@ -156,18 +157,21 @@ impl AnnotatedRegionLayer {
 
     /// The region bounds (`Rect::ZERO` when sized by the parent).
     #[inline]
+    #[must_use]
     pub fn bounds(&self) -> Rect<f64> {
         self.rect
     }
 
     /// The annotation value, type-erased; a reader downcasts it.
     #[inline]
+    #[must_use]
     pub fn value(&self) -> &AnnotationValue {
         &self.value
     }
 
     /// Whether the region takes its parent's bounds instead of `bounds()`.
     #[inline]
+    #[must_use]
     pub fn is_sized_by_parent(&self) -> bool {
         self.sized_by_parent
     }
@@ -196,6 +200,7 @@ impl SemanticLabel {
 
     /// The label text.
     #[inline]
+    #[must_use]
     pub fn text(&self) -> &str {
         &self.0
     }

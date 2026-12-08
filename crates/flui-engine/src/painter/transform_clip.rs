@@ -219,7 +219,12 @@ impl FramePainter {
                     Rect::ZERO
                 }
             },
-            |(x, y, width, height)| {
+            |crate::pixel_space::RootRect {
+                 x,
+                 y,
+                 width,
+                 height,
+             }| {
                 Rect::from_xywh(
                     f64::from(x as f32),
                     f64::from(y as f32),

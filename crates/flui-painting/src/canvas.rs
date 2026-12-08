@@ -95,6 +95,7 @@ pub(crate) struct InternedPaint {
 
 impl Canvas {
     /// Creates a new empty canvas.
+    #[must_use]
     pub fn new() -> Self {
         Self {
             display_list: DisplayList::new(),

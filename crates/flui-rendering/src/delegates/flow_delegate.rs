@@ -232,11 +232,13 @@ impl<'ctx, 'cx> FlowPaintingContext<'ctx, 'cx> {
     }
 
     /// The size of the flow layout.
+    #[must_use]
     pub fn size(&self) -> Size {
         self.size
     }
 
     /// Returns the number of children.
+    #[must_use]
     pub fn child_count(&self) -> usize {
         self.child_sizes.len()
     }
@@ -246,6 +248,7 @@ impl<'ctx, 'cx> FlowPaintingContext<'ctx, 'cx> {
     /// # Panics
     ///
     /// Panics if the index is out of bounds.
+    #[must_use]
     pub fn child_size(&self, index: usize) -> Size {
         self.child_sizes[index]
     }

@@ -180,6 +180,7 @@ impl Inspect for DisplayList {
 
 impl DisplayList {
     /// An empty list.
+    #[must_use]
     pub fn new() -> Self {
         Self {
             transforms: SmallVec::new(),
@@ -226,6 +227,7 @@ impl DisplayList {
     }
 
     /// The commands, in recording order.
+    #[must_use]
     pub fn iter(&self) -> DrawCommands<'_> {
         DrawCommands {
             transforms: &self.transforms,

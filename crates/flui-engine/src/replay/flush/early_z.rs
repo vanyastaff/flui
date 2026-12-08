@@ -8,9 +8,7 @@
 //! glyphs (48-byte compact instances), and SrcOver quad linear gradients follow
 //! in depth-tested order whenever those non-opaque families do not interleave.
 
-use super::{
-    Arc, DrawRun, DrawSegment, GpuResources, PipelineSet, ScissorRect, clamp_scissor_to_attachment,
-};
+use super::{Arc, DrawRun, DrawSegment, GpuResources, PipelineSet, ScissorRect, scissor_texels};
 
 fn is_strictly_opaque_rect(inst: &crate::record::instancing::RectInstance) -> bool {
     inst.color[3] >= 1.0
@@ -185,12 +183,7 @@ impl super::GpuReplay {
         }
         let scissor = common_scissor.flatten();
         let (vp_w, vp_h) = viewport_size;
-        let clamped = match scissor {
-            Some((sx, sy, sw, sh)) => {
-                clamp_scissor_to_attachment(sx, sy, sw, sh, vp_w, vp_h, self.attachment_origin)
-            }
-            None => Some((0, 0, vp_w, vp_h)),
-        };
+        let clamped = scissor_texels(scissor, (vp_w, vp_h), self.attachment_origin);
         let Some(scissor_rect) = clamped else {
             return Ok(false);
         };
@@ -423,12 +416,7 @@ impl super::GpuReplay {
             multiview_mask: None,
         });
         pass.set_viewport(0.0, 0.0, vp_w as f32, vp_h as f32, 0.0, 1.0);
-        pass.set_scissor_rect(
-            scissor_rect.0,
-            scissor_rect.1,
-            scissor_rect.2,
-            scissor_rect.3,
-        );
+        pass.set_scissor(scissor_rect);
         pass.set_bind_group(0, &self.viewport_bind_group, &[]);
         pass.set_vertex_buffer(0, self.unit_quad_buffer.slice(..));
         pass.set_index_buffer(
