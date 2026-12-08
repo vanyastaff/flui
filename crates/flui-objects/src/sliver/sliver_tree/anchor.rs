@@ -65,7 +65,8 @@ impl Shown {
         }
     }
 
-    /// The same point after `edit`.
+    /// The same point after `edit`. A `removed` past the rows removes every row from `at` on, and
+    /// no sum of the edit's fields is taken, so none overflows.
     fn edited(self, edit: RosterEdit) -> Self {
         match self {
             Self::Row { row, at } if row >= edit.at => {

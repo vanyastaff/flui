@@ -233,35 +233,27 @@ impl RenderTreeSliver {
         drop(old);
         RenderUpdateImpact::LAYOUT | RenderUpdateImpact::SEMANTICS
     }
-
     /// Splices `edits` into the index in order. False, with the index to be reset, when one
-    /// falls past the rows or the result is not `len` rows long.
-    ///
-    /// An edit's `removed` is clamped to the rows from `at` on, as the index clamps it, before
-    /// the anchor moves by it: the index and the anchor apply the same edit.
+    /// falls past the rows or the result is not `len` rows long. An edit that names more
+    /// removed rows than run from its start removes every one of them, in the index and in the
+    /// anchor alike.
     fn splice(&mut self, edits: &[RosterEdit], len: usize) -> bool {
         // The pinned answers are held by index; an edit moves the rows under them.
         self.pinned_answers.clear();
         for &edit in edits {
-            let rows = self.virtualizer.len();
-            if edit.at > rows
-                || self
-                    .virtualizer
-                    .splice(edit.at, edit.removed, edit.inserted, (0, 0.0))
-                    .is_err()
+            if self
+                .virtualizer
+                .splice(edit.at, edit.removed, edit.inserted, (0, 0.0))
+                .is_err()
             {
                 tracing::error!(
                     ?edit,
-                    rows,
+                    rows = self.virtualizer.len(),
                     "a roster edit falls past its rows; the tree's offset index is reset"
                 );
                 return false;
             }
-            self.anchor.edit(RosterEdit::new(
-                edit.at,
-                edit.removed.min(rows - edit.at),
-                edit.inserted,
-            ));
+            self.anchor.edit(edit);
         }
         if self.virtualizer.len() != len {
             tracing::error!(
