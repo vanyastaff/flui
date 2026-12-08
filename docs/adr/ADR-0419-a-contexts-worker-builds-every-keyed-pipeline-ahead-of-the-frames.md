@@ -20,7 +20,7 @@ A render pipeline costs the driver milliseconds to compile: 6 to 10 ms each on l
 has 8.3 ms at 120 Hz, so one pipeline built by a frame is a dropped frame.
 
 `flui-engine` builds a `PipelineSet` per target format. ADR-0305 §1 moved the set a first frame
-draws with (TODO-MEASURE-FIRST pipelines) to a worker thread. Everything else a set holds is built
+draws with (33 pipelines) to a worker thread. Everything else a set holds is built
 by the frame that first draws with it:
 
 | Built on first use | Pipelines | Counted in `RasterCounters::pipeline_builds` |
@@ -29,8 +29,8 @@ by the frame that first draws with it:
 | Image shader over a quad and over a mesh, under 14 blend modes | 25 | yes, but not the three its cache is made with |
 | Source and coverage isolation (shape, image, filtered image, three gradients) and their composite | 7 | yes |
 | Clip mask membership (rectangles, curves, paths) | 3 | no |
-| 3D scene (shadow, PBR, cards, their MSAA and order-independent forms) | TODO-MEASURE-3D | no |
-| A second target format's whole set | TODO-MEASURE-FIRST | no |
+| 3D scene (shadow, PBR, cards, their MSAA and order-independent forms) | 12 | no |
+| A second target format's whole set | 33 | no |
 | A painter's mipmap downsampler, outside the driver's cache | 1 | no |
 
 So a window that fades a layer with `Plus`, clips to a rounded rectangle or shows a 3D card for
@@ -72,12 +72,11 @@ visible?
 ## Decision
 
 Chosen option: 3, with option 1's count as its first section, because it is the only one that
-meets the first two drivers together: the first frame waits for TODO-MEASURE-FIRST pipelines as
-today, and the other TODO-MEASURE-REST are built while the application builds and shows its first
-frames, in the order they are likeliest to be drawn. The key space is small enough to build whole
-(TODO-MEASURE-TIME on lavapipe, less than a second of one background thread on a hardware driver
-with a cold cache, tens of milliseconds with the saved cache), which is what makes options 4 and
-5 unnecessary here.
+meets the first two drivers together: the first frame waits for 33 pipelines as
+today, and the other 128 are built while the application builds and shows its first
+frames, in the order they are likeliest to be drawn. The key space is small enough to build
+whole: 2.3 s of one background thread on lavapipe, where the first set takes 0.25 s (More
+information), which is what makes options 4 and 5 unnecessary here.
 
 ### §1. One seam creates a pipeline and counts it
 
@@ -150,7 +149,9 @@ pub(crate) enum Warmed { Library(PipelineLibrary), Set(wgpu::TextureFormat, Box<
 - **The closed key space is one list.** `PipelineSet::deferred` names every pipeline a set leaves
   to first use, narrowed to what the device can build: the clip masks, the isolation pipelines and
   their composite, the image-shader cache, each keyed cache under each fixed-function blend mode
-  (`PORTER_DUFF_MODES`, `Plus` first), the 3D pipelines. A frame and the worker build an entry
+  (`PORTER_DUFF_MODES`, `Plus` first), the 3D pipelines, and last the filtered image composite
+  under the twelve modes other than `SrcOver` and `Plus`, which costs more than half of the
+  list's time and is the rarest drawn. A frame and the worker build an entry
   through the same builder, so the two cannot disagree on a pipeline's state.
 - **A frame takes what is ready and waits only for what it cannot draw without.**
   `GpuContext::take_painter` drains the worker's channel without blocking and adopts each set
@@ -181,7 +182,8 @@ Failure paths:
   the ended warm-up, and a format it had ordered is not ordered again on that device.
 - *The context retires or the device is rebuilt with the worker mid-list.* `PipelineWarmup`'s
   `Drop` closes the order channel and joins: the worker sees it before its next pipeline, so the
-  wait is one pipeline (one `Scene3dPipelines`, which builds its pipelines together, at most).
+  wait is one list entry: a pipeline, or the twelve `Scene3dPipelines` builds together (127 ms at
+  most on lavapipe).
   The join precedes the request for a new device, as ADR-0305's warm-up did, because the Vulkan
   loader races a pipeline's naming against a device's creation.
 - *The device is lost mid-list.* The worker stops building deferred pipelines (a lost device
@@ -221,8 +223,9 @@ draws one builds it again.
 - Good, because the saved cache covers the whole key space, so a second launch on a driver
   without a disk cache of its own compiles nothing.
 - Good, because the worker needs no shared state: a set is a value that crosses and is merged.
-- Bad, because a window's context holds about TODO-MEASURE-TOTAL pipelines per format where it
-  held TODO-MEASURE-FIRST and what it drew: driver memory for pipelines never drawn.
+- Bad, because a window's context holds 162 pipelines for its format where it
+  held 34 and what it drew: driver memory for pipelines never drawn, not measured on a device
+  (`docs/gaps.md`).
 - Bad, because a frame that draws a deferred pipeline before the worker reaches it still builds
   it. The list's order (clip masks, isolation, `Plus`) puts the likeliest first.
 - Bad, because `pipeline_builds` now reads higher on a frame that builds a clip mask, 3D
@@ -267,8 +270,8 @@ draws one builds it again.
 ### 2. Build the whole key space before the first frame
 
 - Good, because no frame ever builds a pipeline, with no hand-over of partial sets.
-- Bad, because the first frame waits for TODO-MEASURE-TOTAL pipelines where it waits for
-  TODO-MEASURE-FIRST: launch is slower by the whole list on a cold cache. Impeller creates its
+- Bad, because the first frame waits for 162 pipelines where it waits for
+  34: on lavapipe 2.5 s where it waits 0.25 s. Impeller creates its
   default pipelines at start and its source says what that costs: "Futures for the following
   pipelines may block in case the first frame is rendered without the pipelines being ready. Put
   pipelines that are more likely to be used first."
@@ -322,7 +325,12 @@ them at load-time" on background threads
   `func compile(as type: Shader.UsageType) async throws`, which "attempts to asynchronously
   compile a shader function, to minimize the chance of stalling when it is first used for
   rendering" (<https://developer.apple.com/documentation/swiftui/shader/compile(as:)>).
-- Measured on lavapipe (Mesa, 4 cores, debug build of `flui-engine`): TODO-MEASURE-DETAIL.
+- Measured on lavapipe (Mesa's software Vulkan, 4 cores, release build, 2026-12-08), each
+  pipeline created once on a fresh device: a format's first set is 33 pipelines and 0.25 s, with
+  the image cache's downsampler 34; what the set leaves to first use is 128 pipelines in 116 list
+  entries and 2.3 s, of which the thirteen filtered image composites take 1.35 s (about 100 ms
+  each, the longest single entry 127 ms) and the other 115 pipelines 0.95 s. The count and the
+  time of a hardware driver, and its memory for 162 pipelines, are not measured (`docs/gaps.md`).
 - Revisit when the key space stops being closed and small: a blend mode or a shader variant per
   material, or MSAA variants of the shape pipeline, would multiply the list, and option 4 then
   replaces the list's tail.

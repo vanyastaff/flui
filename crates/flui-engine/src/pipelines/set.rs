@@ -1,10 +1,15 @@
 //! Device-scoped pipeline collection for `FramePainter`.
 //!
 //! [`crate::pipelines::set::PipelineSet`] is the single owner of the named
-//! instanced and shadow `wgpu::RenderPipeline`s, plus the two on-demand caches
-//! composed as sub-fields: the shape-pipeline variants
-//! ([`crate::pipelines::variants::PipelineVariants`]) and the gradient cache
-//! ([`crate::pipelines::effects::GradientPipelines`]).
+//! instanced and shadow `wgpu::RenderPipeline`s, which [`PipelineSet::new`]
+//! builds, and of the keyed caches composed as sub-fields: the
+//! shape-pipeline variants ([`crate::pipelines::variants::PipelineVariants`]),
+//! the gradient cache ([`crate::pipelines::effects::GradientPipelines`]), the
+//! composite, isolation, clip mask, image-shader and 3D pipelines. A keyed
+//! pipeline is built by whoever asks for it first: a context's warm-up, which
+//! walks [`PipelineSet::deferred`] ahead of the frames (ADR-0419 §2), or the
+//! frame that draws with it, counted in the set's one cell
+//! ([`PipelineSet::take_pipeline_builds`], ADR-0419 §1).
 //!
 //! | Pipeline                                 | Field                                   |
 //! |------------------------------------------|-----------------------------------------|

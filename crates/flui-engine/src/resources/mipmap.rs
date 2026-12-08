@@ -1,8 +1,9 @@
-//! Precompiled GPU box-filter mipmap pyramid generator.
+//! GPU box-filter mipmap pyramid generator.
 //!
-//! Compiles a single fullscreen blit pipeline at [`TextureCache`](super::texture_cache::TextureCache)
-//! startup (zero runtime shader compilation during frames) and generates mip
-//! levels `1..mip_level_count` on the GPU via hardware bilinear `2x2` box
+//! One fullscreen blit pipeline, built with a context's `PipelineLibrary`
+//! through the driver's pipeline cache (ADR-0419 §1) and cloned into the
+//! painter's [`TextureCache`](super::texture_cache::TextureCache). It generates
+//! mip levels `1..mip_level_count` on the GPU via hardware bilinear `2x2` box
 //! downsampling.
 
 use wgpu::util::DeviceExt;

@@ -467,7 +467,8 @@ pub(crate) fn select_coverage_blend<S>(
     }
 }
 
-/// The shape pipeline's variants, created on first use per [`PipelineKey`].
+/// The shape pipeline's variants, one per [`PipelineKey`], each created by
+/// the warm-up or by the frame that first draws with it.
 ///
 /// A key maps to one pipeline for the life of the device; a key whose blend
 /// mode reads the destination never reaches [`Self::get_or_create`] (the
