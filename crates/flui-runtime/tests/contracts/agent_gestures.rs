@@ -12,6 +12,7 @@ use flui_foundation::geometry::{Axis, EdgeInsets};
 use flui_foundation::sync::CrossThreadMutex;
 use flui_foundation::testing::CountingWaker;
 use flui_interaction::pointer::HitTestBehavior;
+use flui_protocol::session::ClientRole;
 use flui_protocol::input::gestures;
 use flui_protocol::method::{self, Method};
 use flui_protocol::{
@@ -28,7 +29,7 @@ use flui_protocol::{
 use flui_runtime::agent::Limits;
 use flui_testing::host::{HeadlessDevAgent, HeadlessHost, HeadlessWindow};
 use flui_view::Signal;
-use flui_view::dev_agent::{AgentAnswer, AgentWindow, DevAgentHook, InputLease};
+use flui_view::dev_agent::{AgentAnswer, AgentWindow, DevAgentHook, WindowLease};
 use flui_view::prelude::*;
 use flui_widgets::{
     AnimatedPadding, Column, ListView, Listener, Padding, Positioned, RawButton, ScrollView,
@@ -173,7 +174,7 @@ fn shown() -> (
     HeadlessHost,
     HeadlessDevAgent,
     AgentWindow,
-    InputLease,
+    WindowLease,
     Presses,
 ) {
     let windows = Arc::new(CrossThreadMutex::new(Vec::new()));
@@ -190,8 +191,7 @@ fn shown() -> (
         .pop()
         .expect("the host handed the agent its window");
     let _ = host.pump(Duration::from_millis(16));
-    let lease = window
-        .input_lease()
+    let lease = host.lease(&window, ClientRole::Driver)
         .expect("an open window leases its input");
     (host, agent, window, lease, presses)
 }
@@ -274,10 +274,10 @@ fn press(host: &mut HeadlessHost, window: &AgentWindow, name: &str) {
     answered(host, &mut pressed, 2).0.expect("pressed");
 }
 
-type Ask = fn(&InputLease) -> AgentAnswer<ActOutcome>;
+type Ask = fn(&WindowLease) -> AgentAnswer<ActOutcome>;
 
 fn ask<M: Method<Output = ActOutcome> + flui_protocol::method::WindowMethod>(
-    lease: &InputLease,
+    lease: &WindowLease,
     params: M::Params,
 ) -> AgentAnswer<ActOutcome> {
     lease.call::<M>(params).expect("the inbox has room")
@@ -1864,7 +1864,7 @@ fn the_stability_check_remembers_every_element_read_between_two_frames() {
 /// is ready at once and names no element.
 #[test]
 fn a_gesture_answers_why_it_did_not_run() {
-    type Setup = fn(&mut HeadlessHost, &AgentWindow, &InputLease) -> AgentAnswer<ActOutcome>;
+    type Setup = fn(&mut HeadlessHost, &AgentWindow, &WindowLease) -> AgentAnswer<ActOutcome>;
     let rows: [(&str, Setup, Result<(), ErrorCode>); 10] = [
         (
             "a pinch inside the scale slop",
@@ -2185,8 +2185,7 @@ fn scroll_until_refuses_a_read_that_leaves_some_out() {
     ];
     for (case, crowd, sought, code) in rows {
         let (mut host, _agent, window) = serving(&crowd, 400);
-        let lease = window
-            .input_lease()
+        let lease = host.lease(&window, ClientRole::Driver)
             .expect("an open window leases its input");
         let mut asked = ask::<method::ElementScrollUntilVisible>(
             &lease,
@@ -2211,7 +2210,7 @@ fn scroll_until_refuses_a_read_that_leaves_some_out() {
 /// that picks the first of them acts on it.
 #[test]
 fn a_strict_locator_counts_every_match_it_refuses() {
-    type Make = fn(&InputLease) -> AgentAnswer<ActOutcome>;
+    type Make = fn(&WindowLease) -> AgentAnswer<ActOutcome>;
     let rows: [(&str, Make, Option<usize>); 3] = [
         (
             "a tap on 25 twins",
@@ -2246,8 +2245,7 @@ fn a_strict_locator_counts_every_match_it_refuses() {
             },
             2_000,
         );
-        let lease = window
-            .input_lease()
+        let lease = host.lease(&window, ClientRole::Driver)
             .expect("an open window leases its input");
         let mut asked = make(&lease);
         let answer = answered(&mut host, &mut asked, 60).0;
@@ -2409,7 +2407,7 @@ fn point_in(window: &AgentWindow) -> Target {
 /// the semantics action and injects only the text.
 #[test]
 fn a_gesture_answers_by_its_target_and_path_rules() {
-    type Make = fn(&AgentWindow, &InputLease) -> AgentAnswer<ActOutcome>;
+    type Make = fn(&AgentWindow, &WindowLease) -> AgentAnswer<ActOutcome>;
     type Expected = Result<InputPath, (ErrorCode, &'static str)>;
     let rows: [(&str, Make, Expected); 10] = [
         (
@@ -2579,7 +2577,7 @@ fn asks_for_a_frame(host: &mut HeadlessHost) -> bool {
 
 /// A gated tap, held until `timeout_ms` passes, through `lease`; on the semantic path when
 /// `semantic`.
-fn gated(lease: &InputLease, timeout_ms: u64, semantic: bool) -> AgentAnswer<ActOutcome> {
+fn gated(lease: &WindowLease, timeout_ms: u64, semantic: bool) -> AgentAnswer<ActOutcome> {
     let mut tap = TapParams::new(named("Gated"));
     tap.options = timeout(tap.options, timeout_ms);
     if semantic {
@@ -2620,7 +2618,7 @@ fn each_held_act_ends_on_its_own() {
     );
 
     let (mut host, _agent, window, first, _presses) = shown();
-    let second = window.input_lease().expect("leased again");
+    let second = host.lease(&window, ClientRole::Driver).expect("leased again");
     let mut through_first = gated(&first, 60_000, false);
     let mut through_second = gated(&second, 60_000, false);
     let mut semantic = gated(&first, 300, true);
@@ -2698,7 +2696,7 @@ fn a_turn_without_a_frame_answers_the_acts_due_and_keeps_the_rest() {
 }
 
 /// Keys for "a" pressed in `lease`'s window, held to `timeout_ms`.
-fn keys_held_to(lease: &InputLease, timeout_ms: u64) -> AgentAnswer<ActOutcome> {
+fn keys_held_to(lease: &WindowLease, timeout_ms: u64) -> AgentAnswer<ActOutcome> {
     let mut keys: PressKeysParams = serde_json::from_value(json!({
         "window": lease.window(),
         "keys": ["a"],
@@ -2986,8 +2984,7 @@ impl ViewState<Hideable> for HideableState {
 #[test]
 fn scroll_until_goes_on_once_its_scrollable_is_back() {
     let (mut host, _agent, window) = serving(&Hideable, 400);
-    let lease = window
-        .input_lease()
+    let lease = host.lease(&window, ClientRole::Driver)
         .expect("an open window leases its input");
     let mut until = ScrollUntilVisibleParams::new(named("Items"), Locator::named("Item 40"));
     until.options = timeout(until.options, 10_000);
@@ -3134,8 +3131,7 @@ fn scroll_until_reads_exactly_up_to_its_bounds() {
     ];
     for (case, crowd, sought, expected) in rows {
         let (mut host, _agent, window) = serving(&crowd, 400);
-        let lease = window
-            .input_lease()
+        let lease = host.lease(&window, ClientRole::Driver)
             .expect("an open window leases its input");
         let mut asked = ask::<method::ElementScrollUntilVisible>(
             &lease,
@@ -3154,7 +3150,7 @@ fn scroll_until_reads_exactly_up_to_its_bounds() {
 /// rebuild; and "Drop", whose press lets go of the lease it is handed.
 #[derive(Clone, StatefulView)]
 struct Holder {
-    lease: std::rc::Rc<std::cell::RefCell<Option<InputLease>>>,
+    lease: std::rc::Rc<std::cell::RefCell<Option<WindowLease>>>,
 }
 
 struct HolderState {
@@ -3192,7 +3188,7 @@ impl ViewState<Holder> for HolderState {
 /// [`Holder`] shown by a [`crate::agent_rig::Rig`], and the cell its "Drop" empties.
 fn holder() -> (
     crate::agent_rig::Rig,
-    std::rc::Rc<std::cell::RefCell<Option<InputLease>>>,
+    std::rc::Rc<std::cell::RefCell<Option<WindowLease>>>,
 ) {
     let cell = std::rc::Rc::new(std::cell::RefCell::new(None));
     let rig = crate::agent_rig::Rig::showing(&Holder {
@@ -3202,7 +3198,7 @@ fn holder() -> (
 }
 
 /// A gated tap held to `timeout_ms` through `lease`.
-fn gated_through(lease: &InputLease, timeout_ms: u64) -> AgentAnswer<ActOutcome> {
+fn gated_through(lease: &WindowLease, timeout_ms: u64) -> AgentAnswer<ActOutcome> {
     let mut tap = TapParams::new(named("Gated"));
     tap.options = timeout(tap.options, timeout_ms);
     lease
@@ -3215,9 +3211,9 @@ fn gated_through(lease: &InputLease, timeout_ms: u64) -> AgentAnswer<ActOutcome>
 #[test]
 fn a_lease_let_go_during_a_drain_is_released_by_the_next() {
     let (mut rig, cell) = holder();
-    let lease = rig.window.input_lease().expect("leased");
+    let lease = rig.lease(ClientRole::Driver).expect("leased");
     // A lease let go before the drain, which the drain counts, and one let go during it.
-    let counted = rig.window.input_lease().expect("leased");
+    let counted = rig.lease(ClientRole::Driver).expect("leased");
     let mut held = gated_through(&lease, 60_000);
     *cell.borrow_mut() = Some(lease);
     rig.runtime.pump_background();
@@ -3300,7 +3296,7 @@ fn every_windows_acts_are_attempted_and_wake_the_owner() {
         .runtime
         .dev_agent_window(second)
         .expect("the runtime hosts its second presentation");
-    let other_lease = other.input_lease().expect("leased");
+    let other_lease = rig.lease_on(&other, ClientRole::Driver).expect("leased");
     for _ in 0..4 {
         rig.frame();
     }
@@ -3370,8 +3366,7 @@ impl ViewState<Leaving> for LeavingState {
 #[test]
 fn a_window_asks_for_no_frame_once_its_last_act_is_answered() {
     let (mut host, _agent, window) = serving(&Leaving, 400);
-    let lease = window
-        .input_lease()
+    let lease = host.lease(&window, ClientRole::Driver)
         .expect("an open window leases its input");
     let leaving = element(&mut host, &window, "Leaving");
     let mut tap = TapParams::new(Target::Element(leaving));

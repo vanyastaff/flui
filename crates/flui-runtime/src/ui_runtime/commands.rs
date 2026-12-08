@@ -703,16 +703,13 @@ impl UiRuntime {
                     call,
                 } => match self.agent_side.get() {
                     Some(agent) => {
-                        let served = agent.serve_lease_call(
+                        agent.serve_lease_call(
                             self,
                             presentation_id,
                             lease,
                             call,
                             &mut report,
                         );
-                        if let Some(payload) = served.into_caught() {
-                            self.rearm_after_command_panic(payload);
-                        }
                     }
                     None => report.dropped_stale += 1,
                 },

@@ -8,12 +8,13 @@ use super::HeadlessWindow;
 use std::time::Duration;
 
 use flui_foundation::PresentationId;
-use flui_protocol::error::ErrorObject;
+use flui_protocol::error::{ErrorCode, ErrorObject};
+use flui_protocol::session::ClientRole;
 use flui_protocol::tree::WindowId;
 use flui_runtime::pump::FrameOutcome;
 use flui_runtime::settledness::{HostHalf, Unsettled};
 use flui_runtime::ui_runtime::UiRuntime;
-use flui_view::dev_agent::AgentAnswer;
+use flui_view::dev_agent::{AgentAnswer, AgentWindow, WindowLease};
 
 use super::errors::NotSettled;
 use super::text_sizing::{self, ScriptedTextSizing};
@@ -219,6 +220,32 @@ impl HeadlessHost {
             };
             dt = dt.min(limit.saturating_sub(waited));
         }
+    }
+
+    /// A lease on `window` in `role`, admitted and delivered by one owner turn with no frame
+    /// (ADR-0421 §1): every call to the window is asked through one.
+    ///
+    /// # Errors
+    ///
+    /// The window's refusal: `gone` once it has closed, `not_driver` while another driver lease
+    /// is held, `busy` past the observers' leases it admits.
+    ///
+    /// # Panics
+    ///
+    /// As [`owner_turn`](Self::owner_turn) does.
+    pub fn lease(
+        &mut self,
+        window: &AgentWindow,
+        role: ClientRole,
+    ) -> Result<WindowLease, ErrorObject> {
+        let mut asked = window.lease(role)?;
+        self.owner_turn();
+        asked.try_take().unwrap_or_else(|| {
+            Err(ErrorObject::new(
+                ErrorCode::ShuttingDown,
+                "the window's owner did not deliver the lease at its turn",
+            ))
+        })
     }
 
     /// One owner turn with no frame, as a runner's owner delivery runs for a

@@ -49,7 +49,8 @@ pub(crate) trait AgentSide {
         reply: Reply<WindowLease>,
     ) -> FirstPanic;
 
-    /// Run one window method an agent sent through `lease`.
+    /// Run one window method an agent sent through `lease`. A handler's panic is answered and
+    /// continues, after the owner is woken for what is queued behind it.
     fn serve_lease_call(
         &self,
         ui_runtime: &UiRuntime,
@@ -57,7 +58,7 @@ pub(crate) trait AgentSide {
         lease: LeaseId,
         call: WindowCall,
         report: &mut DrainReport,
-    ) -> FirstPanic;
+    );
 
     /// End `lease`: release everything it holds, in this owner turn.
     fn end_lease(
@@ -181,10 +182,8 @@ impl AgentSide for AgentOwnerSide {
         lease: LeaseId,
         call: WindowCall,
         report: &mut DrainReport,
-    ) -> FirstPanic {
-        let mut first = FirstPanic::new();
-        first.contain(|| ui_runtime.serve_lease_call(presentation, lease, call, report));
-        first
+    ) {
+        ui_runtime.serve_lease_call(presentation, lease, call, report);
     }
 
     fn end_lease(

@@ -378,7 +378,7 @@ fn a_reader_that_fell_behind_still_sees_the_window_close() {
         .get(second)
         .expect("the second presentation is open");
     let second_window = WindowId::from_u64(second.as_u64()).expect("a generation");
-    for number in 1..=300 {
+    for number in 1..=LeaseLines::CAPACITY as u64 + 44 {
         state.emit_agent_event(Event::WindowFrame(flui_protocol::events::FrameEvent::new(
             second_window,
             number,

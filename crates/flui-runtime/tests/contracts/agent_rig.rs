@@ -15,7 +15,8 @@ use flui_runtime::presentation::PresentationWindow;
 use flui_runtime::sink::{FrameSink, SubmitVerdict};
 use flui_runtime::ui_runtime::{RuntimeHostServices, UiRuntime};
 use flui_view::View;
-use flui_view::dev_agent::{AgentWindow, InputLease};
+use flui_protocol::session::ClientRole;
+use flui_view::dev_agent::{AgentWindow, WindowLease};
 
 /// Presents every frame on a surface of its size.
 struct Discard {
@@ -36,7 +37,7 @@ impl FrameSink for Discard {
     }
 }
 
-/// A view shown by a runtime of its own, its agent window and a lease on its input. While
+/// A view shown by a runtime of its own, its agent window and its driver lease. While
 /// `failing` is set, its wake panics with `wake <n>`, `n` counting the wakes that panicked.
 pub(crate) struct Rig {
     pub(crate) runtime: UiRuntime,
@@ -45,7 +46,7 @@ pub(crate) struct Rig {
     /// How many times the wake ran, failing or not.
     wakes: Arc<AtomicU32>,
     pub(crate) window: AgentWindow,
-    pub(crate) lease: InputLease,
+    pub(crate) lease: WindowLease,
     sink: Discard,
     /// The platform window, kept alive: the presentation holds it weakly.
     _platform_window: Rc<dyn flui_platform::PlatformWindow>,
@@ -94,9 +95,14 @@ impl Rig {
         let window = runtime
             .dev_agent_window(runtime.presentation_id())
             .expect("the runtime hosts its primary presentation");
-        let lease = window
-            .input_lease()
-            .expect("an open window leases its input");
+        let mut asked = window
+            .lease(ClientRole::Driver)
+            .expect("an open window admits a driver lease");
+        let _report = runtime.drain_commands();
+        let lease = asked
+            .try_take()
+            .expect("the drain delivers the lease")
+            .expect("an open window admits a driver lease");
         let mut rig = Self {
             runtime,
             clock,
@@ -192,5 +198,30 @@ impl Rig {
     /// How many times the runtime's wake has run so far.
     pub(crate) fn wakes(&self) -> u32 {
         self.wakes.load(Ordering::SeqCst)
+    }
+}
+
+impl Rig {
+    /// A lease on the rig's window in `role`, delivered by one drain.
+    ///
+    /// # Panics
+    ///
+    /// When the window refuses it, or the drain does not deliver it.
+    pub(crate) fn lease(&mut self, role: ClientRole) -> Result<WindowLease, flui_protocol::error::ErrorObject> {
+        let window = self.window.clone();
+        self.lease_on(&window, role)
+    }
+
+    /// A lease on `window`, one of the rig's runtime's, in `role`, delivered by one drain.
+    pub(crate) fn lease_on(
+        &mut self,
+        window: &AgentWindow,
+        role: ClientRole,
+    ) -> Result<WindowLease, flui_protocol::error::ErrorObject> {
+        let mut asked = window.lease(role)?;
+        let _report = self.runtime.drain_commands();
+        asked
+            .try_take()
+            .expect("the drain delivers the lease it admits")
     }
 }
