@@ -417,6 +417,7 @@ mod mapping {
     use std::time::Duration;
 
     use flui_foundation::geometry::{Bounds, Point, Size};
+    use flui_foundation::sync::CrossThreadMutex;
     use flui_platform::{DisplayKey, DisplayRegistry, RefreshPeriod};
 
     use super::{MeasuredPeriod, outside_band};
@@ -797,7 +798,7 @@ mod tests {
     #[test]
     fn a_monitor_resolves_only_once_its_snapshot_is_published() {
         let source = DisplaySource::new();
-        let resolvable = flui_foundation::sync::CrossThreadMutex::new(Vec::<u32>::new());
+        let resolvable = CrossThreadMutex::new(Vec::<u32>::new());
         let seen_during_sample = Cell::new(None);
         source
             .snapshot_with_aux(

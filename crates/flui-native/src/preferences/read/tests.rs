@@ -18,6 +18,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use flui_foundation::sync::{CrossThreadMutex, CrossThreadMutexGuard};
 use flui_platform::GesturePreferences;
 
 use super::*;
@@ -44,7 +45,7 @@ enum Answer {
 /// The system behind the source: its values, its clock, whether the
 /// application is active, and the retries armed on its timer.
 struct VirtualSystem {
-    state: flui_foundation::sync::CrossThreadMutex<SystemState>,
+    state: CrossThreadMutex<SystemState>,
 }
 
 struct SystemState {
@@ -141,7 +142,7 @@ impl Rig {
         signal.start().expect("the owner signal starts");
         let source = Arc::new(NoticedPreferences::new(
             VirtualSystem {
-                state: flui_foundation::sync::CrossThreadMutex::new(SystemState {
+                state: CrossThreadMutex::new(SystemState {
                     host,
                     now: web_time::Instant::now(),
                     values: values(500),
@@ -206,7 +207,7 @@ impl Rig {
         rig
     }
 
-    fn system(&self) -> flui_foundation::sync::CrossThreadMutexGuard<'_, SystemState> {
+    fn system(&self) -> CrossThreadMutexGuard<'_, SystemState> {
         self.source.system().state.lock()
     }
 

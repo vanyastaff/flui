@@ -5,6 +5,7 @@ use std::cell::Cell;
 use std::rc::{Rc, Weak};
 
 use cursor_icon::CursorIcon;
+use flui_foundation::sync::CrossThreadMutex;
 use flui_platform::DispatchEventResult;
 use flui_platform::input::capabilities::InputCapabilities;
 use flui_platform::{
@@ -99,7 +100,7 @@ fn a_handler_dropped_with_its_entry_may_set_a_cursor() {
 /// The windows a pointer press reached, as the text input heard them.
 #[derive(Debug, Default)]
 struct PressesHeard {
-    windows: flui_foundation::sync::CrossThreadMutex<Vec<x11rb::protocol::xproto::Window>>,
+    windows: CrossThreadMutex<Vec<x11rb::protocol::xproto::Window>>,
 }
 
 impl crate::owner::linux::x11::LoopText for PressesHeard {
