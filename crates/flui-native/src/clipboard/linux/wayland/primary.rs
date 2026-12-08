@@ -50,7 +50,7 @@ use wayland_protocols::wp::primary_selection::zv1::client::{
 };
 use web_time::Instant;
 
-use super::{MAX_WRITERS, Shared, TRANSFER_TIMEOUT};
+use super::{ClipboardKey, MAX_WRITERS, TRANSFER_TIMEOUT, clipboard_of};
 use crate::clipboard::linux::offered::{SelectionText, answer_with, ask, drop_retired};
 use crate::clipboard::text::TextForm;
 use crate::owner::linux::wayland::WaylandState;
@@ -177,7 +177,7 @@ impl Primary {
     pub(super) fn seats(
         &mut self,
         seats: &[WlSeat],
-        shared: &Weak<Shared>,
+        clipboard: &Weak<ClipboardKey>,
     ) -> Vec<PrimaryDeviceGone> {
         let (kept, gone): (Vec<_>, Vec<_>) = std::mem::take(&mut self.devices)
             .into_iter()
@@ -192,7 +192,7 @@ impl Primary {
                     seat,
                     queue,
                     DeviceData {
-                        shared: Weak::clone(shared),
+                        clipboard: Weak::clone(clipboard),
                     },
                 );
                 self.devices.push(PrimaryDevice {
@@ -268,7 +268,7 @@ impl super::SeatClipboard {
                 let source = manager.create_source(
                     queue,
                     SourceData {
-                        shared: Arc::downgrade(&self.shared),
+                        clipboard: Arc::downgrade(&self.key),
                     },
                 );
                 for form in TextForm::OFFERED {
@@ -411,12 +411,12 @@ impl super::SeatClipboard {
 
 /// A primary selection device's user data.
 pub(crate) struct DeviceData {
-    shared: Weak<Shared>,
+    clipboard: Weak<ClipboardKey>,
 }
 
 /// A primary selection source's user data.
 pub(crate) struct SourceData {
-    shared: Weak<Shared>,
+    clipboard: Weak<ClipboardKey>,
 }
 
 impl Dispatch<ZwpPrimarySelectionDeviceManagerV1, ()> for WaylandState {
@@ -432,16 +432,6 @@ impl Dispatch<ZwpPrimarySelectionDeviceManagerV1, ()> for WaylandState {
     }
 }
 
-fn clipboard_of<'a>(
-    state: &'a WaylandState,
-    shared: &Weak<Shared>,
-) -> Option<&'a super::SeatClipboard> {
-    let shared = shared.upgrade()?;
-    let clipboard =
-        (&*state.clipboard as &dyn std::any::Any).downcast_ref::<super::SeatClipboard>()?;
-    Arc::ptr_eq(&shared, &clipboard.shared).then_some(clipboard)
-}
-
 impl Dispatch<ZwpPrimarySelectionDeviceV1, DeviceData> for WaylandState {
     fn event(
         state: &mut Self,
@@ -451,7 +441,7 @@ impl Dispatch<ZwpPrimarySelectionDeviceV1, DeviceData> for WaylandState {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        let Some(clipboard) = clipboard_of(state, &data.shared) else {
+        let Some(clipboard) = clipboard_of(state, &data.clipboard) else {
             return;
         };
         let unheld = {
@@ -528,7 +518,7 @@ impl Dispatch<ZwpPrimarySelectionSourceV1, SourceData> for WaylandState {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        let Some(clipboard) = clipboard_of(state, &data.shared) else {
+        let Some(clipboard) = clipboard_of(state, &data.clipboard) else {
             if matches!(event, zwp_primary_selection_source_v1::Event::Cancelled) {
                 source.destroy();
             }
