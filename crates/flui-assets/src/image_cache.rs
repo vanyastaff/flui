@@ -51,9 +51,10 @@ impl ImageCacheConfig {
     /// its image is kept.
     ///
     /// The least recently used images go first once the total passes it.
-    /// The kept encoded bytes go before the pixels: an entry whose pixels fit
-    /// but whose bytes do not is kept without them, and memory pressure
-    /// takes them from every entry before it evicts one. An image larger than
+    /// The kept encoded bytes go before the pixels: an image is kept with its
+    /// bytes only when they fit beside every image already kept, otherwise
+    /// without them, so they never evict another image, and memory pressure
+    /// takes them from every image before it evicts one. An image larger than
     /// the budget is handed to its waiters and not kept, and `0` keeps none.
     /// Loads in flight are still shared. The default is 256 MiB,
     /// and 64 MiB on Android, iOS and the web, where the system ends a process

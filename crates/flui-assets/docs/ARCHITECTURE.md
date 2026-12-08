@@ -83,9 +83,10 @@ A load is asked with an `ImageRequest`: the size to keep as a function of the so
 which is known only once the source has decoded (ADR-0422 §3, §4). The cache keeps one entry
 per source, never one per size: the source's largest decode as a `DecodedImage` (the pixels and
 the source's size) and, while that decode is below the source, the encoded bytes it was decoded
-from. Those bytes count against the budget beside the pixels and go first: an entry whose
-pixels fit but whose bytes do not is kept without them, and memory pressure takes them from every
-entry before it evicts one. A load admitted before a reclaim keeps no bytes when it settles, since
+from. Those bytes count against the budget beside the pixels and go first: an entry is kept with
+its bytes only when they fit beside every entry already kept, and otherwise without them, so they
+never evict another entry; entries are evicted, least recently used first, only to make room for
+its pixels. Memory pressure takes the bytes from every entry before it evicts one. A load admitted before a reclaim keeps no bytes when it settles, since
 an upgrade holds a share of the bytes the reclaim took from its entry. A source in memory keeps
 none, since its key holds its bytes already, and the key's bytes are charged once per entry.
 

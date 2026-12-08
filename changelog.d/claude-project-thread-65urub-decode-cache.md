@@ -10,8 +10,9 @@
   `ImageCache::get(source, request)` take an `ImageRequest` and answer a `DecodedImage` (the
   pixels and the source's size) instead of an `Image`. The cache keeps one entry per source: its
   largest decode and, while that decode is below the source, the encoded bytes, which count
-  against the budget and go first: an entry whose pixels fit but whose bytes do not is kept
-  without them, memory pressure takes them from every entry before it evicts one, and a load in
+  against the budget and go first: an entry is kept with them only when they fit beside every
+  entry already kept, so they never evict another entry, memory pressure takes them from every
+  entry before it evicts one, and a load in
   flight during pressure settles without them. Requests joined to one load decode once at the
   per-axis largest size of those still waiting; a request the entry covers answers at once; a
   larger one decodes again from the kept bytes, or reads the source again once they were

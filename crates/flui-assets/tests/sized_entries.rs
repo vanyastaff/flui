@@ -920,6 +920,27 @@ fn the_budget_counts_the_kept_bytes() {
     }
 }
 
+/// An entry's kept bytes go before another entry's pixels: with a budget one
+/// byte short of a full decode beside a reduced one and its bytes, the
+/// reduced one is kept without its bytes and the full one stays.
+///
+/// Red-check: keep the new entry's bytes whenever they fit the budget alone
+/// (the full decode is evicted to make room for them).
+fn kept_bytes_never_evict_another_entry() {
+    let encoded = png(SOURCE.0, SOURCE.1).len();
+    let (full, reduced) = (400 * 300 * 4, 100 * 75 * 4);
+    let fixture =
+        Fixture::budgeted(ImageCacheConfig::default().budget(full + reduced + encoded - 1));
+    let (whole, small) = (fixture.source.clone(), fixture.other("small.png"));
+    fixture.settle_of(&whole, &ImageRequest::full());
+    fixture.settle_of(&small, &sized(100, 75));
+    assert!(fixture.keeps(&whole), "the full decode stays");
+    assert!(fixture.keeps(&small), "the reduced decode is kept");
+    assert_eq!(fixture.reads(), 2);
+    fixture.settle_of(&small, &sized(200, 150));
+    assert_eq!(fixture.reads(), 3, "the reduced entry kept no bytes");
+}
+
 /// `get` and `load` ask the request for its size against the entry
 /// contained: one that panics makes `get` answer `None` without unwinding
 /// into the caller and `load` answer the panic without loading, and the
@@ -1017,6 +1038,10 @@ fn image_requests_share_one_entry_per_source() {
         (
             "the budget counts the kept bytes",
             the_budget_counts_the_kept_bytes,
+        ),
+        (
+            "kept bytes and another entry",
+            kept_bytes_never_evict_another_entry,
         ),
         (
             "a request panicking against the entry",

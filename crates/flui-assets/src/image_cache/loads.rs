@@ -561,9 +561,9 @@ pub(crate) struct DecodedImages {
     state: CrossThreadMutex<State>,
     /// The most bytes `entries` is charged ([`charged`]): pixels, the
     /// encoded bytes an entry keeps, and those a memory source's key keeps
-    /// alive. An entry whose kept bytes do not fit is kept without them; one
-    /// whose pixels and key bytes alone do not fit is handed to its waiters
-    /// and not kept.
+    /// alive. An entry keeps its encoded bytes only while they fit beside
+    /// every other entry, never evicting one; one whose pixels and key bytes
+    /// alone do not fit is handed to its waiters and not kept.
     budget: usize,
     /// One slot per load allowed past admission at once, held from before its
     /// read until its decode returns, so encoded bytes waiting to decode are
@@ -1139,10 +1139,19 @@ impl DecodedImages {
             decoded: image.clone(),
             encoded: (keeps_bytes && below_source && !in_memory).then_some(encoded),
         };
+        // What the other entries hold: the one this decode replaces is not
+        // charged beside it.
+        let others = state.bytes
+            - state
+                .entries
+                .peek(key)
+                .map_or(0, |replaced| charged(key, replaced));
         let mut size = charged(key, &entry);
-        if size > self.budget {
-            // Pixels that fit are kept without their bytes: a larger request
-            // then fetches again, as after memory pressure.
+        if others.saturating_add(size) > self.budget {
+            // The kept bytes go before any pixels: an entry whose bytes would
+            // evict another entry, or pass the budget alone, is kept without
+            // them, and a larger request then fetches again, as after memory
+            // pressure. Entries are evicted only for its pixels.
             entry.encoded = None;
             size = charged(key, &entry);
             if size > self.budget {
