@@ -180,7 +180,7 @@ force-stop the app.
 
 In a browser the project's `fn main` is compiled for `wasm32-unknown-unknown`
 as it is (`run_app` picks the web runner there), `wasm-bindgen --target web`
-produces `pkg/app.js` + `pkg/app_bg.wasm`, the build writes the page that loads them
+produces `app.js` + `app_bg.wasm` under `pkg/<hash>/`, the build writes the page that loads them
 and a dev server on `127.0.0.1` serves that directory. Every rebuild reloads
 the open page; `r` rebuilds by hand, `q` stops the server.
 
@@ -566,8 +566,13 @@ for `windows` (a build number), `macos` and `ios` (a release in quotes) and
 APK, the `Info.plist` and the deployment target rustc links with, and the app
 refuses to start below it. A plain `cargo build` uses FLUI's floor alone.
 
-`flui build web` writes the page (`index.html`), `flui.js` and `flui.css` on
-every build. The page has no inline script or style, so it runs under
+`flui build web` writes the page (`index.html`) on every build, and puts the
+code it loads (`app.js`, `app_bg.wasm`, `flui.js`, `flui.css`) under
+`pkg/<hash>/`, named by the hash of its content, and removes the bundles of
+earlier builds once the new page is written. A server may cache a bundle for
+good (`Cache-Control: public, max-age=31536000, immutable`); the page, the
+manifest, the icons and the assets keep their names and are revalidated. The
+page has no inline script or style, so it runs under
 `script-src 'self'; style-src 'self'`; it names `[web] base_href` as its
 `<base href>` (the site's root when absent: an absolute path of plain
 segments, starting and ending with `/`), asks for `viewport-fit=cover` so the

@@ -1,7 +1,7 @@
 //! Paragraph recording: shaped glyphs → atlas slots → glyph instances.
 //!
 //! A paragraph reaches the batcher already shaped ([`ShapedParagraph`],
-//! ADR-0065, ADR-0092 §4); recording it is handing each run's face to the
+//! ADR-0065, ADR-0416 §4); recording it is handing each run's face to the
 //! atlas's rasterizer, placing each glyph in device pixels, fetching (or
 //! rasterising) its bitmap through the [`TextAtlas`], and pushing one quad
 //! per inked glyph into the segment's glyph batch — with the paint state

@@ -147,7 +147,7 @@ ADR-0304 §5), merged as `Region::insert` merges, and the engine redraws it rect
 presentation that knows when a frame was composited, samples its numbers from the frame clock,
 records the readout through the UI runtime's `TextContext` and publishes it as one chunk under a
 clip at a scene node of its own (`performance_overlay_matrix`), so the engine replays shaped labels
-and shapes nothing (ADR-0092).
+and shapes nothing (ADR-0416 §4).
 
 ### 8. The stamp differ is the damage oracle — [ADR-0304 §4](../../docs/adr/ADR-0304-the-scene-is-retained-and-damage-is-the-footprint-of-its-patch.md)
 

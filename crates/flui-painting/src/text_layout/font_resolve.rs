@@ -200,7 +200,7 @@ fn pick_family(db: &fontdb::Database, want_monospace: bool) -> Option<String> {
 /// generic*, so the collection's binding for it applies.
 ///
 /// The Parley path asks it with the families its collection holds, spelled
-/// exactly (ADR-0092 §7); past that family, Parley walks the collection's
+/// exactly (ADR-0416 §7); past that family, Parley walks the collection's
 /// fallback order (`fallback_chain`).
 ///
 /// The returned `Family` borrows `style`, so resolution allocates nothing.

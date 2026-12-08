@@ -39,7 +39,7 @@ them. Compile-time assertions in `src/lib.rs` cover only those data types.
 | Arena slots | `RefCell<BTreeMap<..>>` in the one `Rc` every arena handle shares, and per-slot `RefCell` | exact owner-local slot transactions; callbacks and user destruction run after releasing borrows |
 | Recognizer state | `Cell` / `RefCell` behind `Rc` identity | synchronous owner-local mutation; callback configuration is immutable |
 | Pointer router / interaction lane | `Rc` + `RefCell` | explicitly owner-local executable callbacks |
-| Pointer resampler | `Arc<parking_lot::Mutex<ResamplerInner>>` and shared output batches | source pressure coalescing and frozen delivery prefixes; no lock crosses a callback |
+| Pointer resampler | `Rc<RefCell<ResamplerInner>>` and shared output batches, owner thread only (ADR-0323 §5) | source pressure coalescing and frozen delivery prefixes; no borrow crosses a callback |
 | Focus manager | `Rc` + `RefCell` / `Cell`, one per presentation; its listener ledgers are the foundation channels (`ChangeNotifier` per node, `Notifier<FocusChange>` for the manager) | owner-local focus tree; membership, snapshot delivery and withdrawal are the channels' |
 
 Negative compiler fixtures reject transfer of executable recognizers, builders
@@ -106,8 +106,8 @@ Local design choices and why. Each entry names the conflict, the choice, and the
   Up/Cancel withdrawal with same-ID recovery during frame/input driving.
   The source pressure threshold does not cap prepared output debt; repeated
   observer failures require subsequent healthy driving or explicit cancellation.
-  Shared queues commit each packet once; concurrent driver callbacks have no
-  completion-order guarantee, so ordered UI delivery remains owner-synchronous.
+  Shared queues commit each packet once, and every driver runs on the owner
+  thread, so UI delivery is ordered (ADR-0323 §5).
   Source admission reserves reusable shared batch storage. A live frozen prefix
   prevents its batch identity from being reused even after cancellation; retiring
   prefixes releases unused pool storage while keeping one idle buffer. The public
@@ -173,7 +173,7 @@ Local design choices and why. Each entry names the conflict, the choice, and the
   pins those authority boundaries and stale capabilities after owner recreation.
 
 - **Diagnostics participate in the subsystem's ownership boundary.** Router
-  mutations and ignored sampling windows release their borrow or mutex before
+  mutations and ignored sampling windows release their borrow before
   tracing invokes user code. Focus commits primary/history and enters its
   notification round before diagnostics, then completes observers and accepted
   FIFO requests before resuming the first failure. The public

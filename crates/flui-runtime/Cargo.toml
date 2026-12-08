@@ -62,7 +62,7 @@ smallvec = { workspace = true }
 # presentation drives; no backend (ADR-0082).
 flui-platform = { workspace = true }
 # Window sizes and geometry; `FontCollection`/`TextContext`, the text service
-# each UI runtime owns over the app's font collection (ADR-0092 §3).
+# each UI runtime owns over the app's font collection (ADR-0416 §3).
 flui-painting = { workspace = true }
 # The image cache the built-ins register (`images`).
 flui-assets = { workspace = true, optional = true }

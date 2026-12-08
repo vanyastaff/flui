@@ -1,4 +1,4 @@
-//! Per-UI runtime text contexts over one shared font collection (ADR-0092 §2–§3).
+//! Per-UI runtime text contexts over one shared font collection (ADR-0416 §2–§3).
 //!
 //! Two contexts built from one [`FontCollection`] shape on separate threads
 //! and see a face registered after they were built.

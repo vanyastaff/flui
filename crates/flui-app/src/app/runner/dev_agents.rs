@@ -3,6 +3,7 @@
 //! See `app::dev_agent` for when each runner calls these.
 
 use flui_foundation::PresentationId;
+use flui_foundation::panic::catch;
 use flui_runtime::dev_agent::DevAgentHost;
 use flui_view::dev_agent::AgentWindow;
 #[cfg(all(not(target_os = "android"), not(target_arch = "wasm32")))]
@@ -86,18 +87,14 @@ pub(super) fn is_serving() -> bool {
 /// panic of `call` resumes, so the next call finds it.
 fn lend<R>(call: impl FnOnce(&mut DevAgentHost) -> R) -> Option<R> {
     let mut host = APP_RUNTIME.with(|slot| slot.borrow_mut().loop_dev_agent.lend())?;
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "ADR-0287: a dev agent call's panic resumes after the host is restored"
-    )]
-    let value = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| call(&mut host)));
+    let value = catch(|| call(&mut host));
     let gone = APP_RUNTIME.with(|slot| slot.borrow_mut().loop_dev_agent.restore(host));
     // The loop ended, or another started, while the host was lent: its hooks
     // detach here, outside the borrow.
     drop(gone);
     match value {
         Ok(value) => Some(value),
-        Err(payload) => std::panic::resume_unwind(payload),
+        Err(payload) => payload.raise(),
     }
 }
 

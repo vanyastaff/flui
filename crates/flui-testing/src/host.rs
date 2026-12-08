@@ -360,7 +360,7 @@ impl HeadlessHost {
         });
         let clock = scripted.clock.driver.clock().clone();
         // A collection of its own: the ui_runtime owns a `TextContext` over it
-        // (ADR-0092 §3), exactly as a hosted ui_runtime does. Deliberately
+        // (ADR-0416 §3), exactly as a hosted ui_runtime does. Deliberately
         // bundled-only, unlike the app's host-fed one
         // (`FontCollection::with_host_fonts`), so text measures the same on
         // every host a test runs on.

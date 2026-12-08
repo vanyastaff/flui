@@ -11,6 +11,7 @@
 //! blocking instead, looking for input every 10 ms while nothing else wakes it, and
 //! writes it a chunk at a time, giving up after [`WRITE_TIMEOUT`] or when the agent stops.
 
+use flui_foundation::panic::catch;
 use std::sync::Arc;
 use std::task::{Wake, Waker};
 use std::thread::Thread;
@@ -50,16 +51,9 @@ pub(super) fn serve(stream: Stream, session: Session, transport: &Arc<Transport>
     // A conversation that panics (a subscriber at one of its traces, an owner's wake) broke the
     // connection as surely as the client closing it: the session is dropped as for a client
     // that left.
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "ADR-0287: a panicking conversation drops its session like a client leaving"
-    )]
-    let served = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    drop(catch(|| {
         platform::serve(stream, session, transport, done, &waker);
     }));
-    if let Err(payload) = served {
-        flui_foundation::panic::discard_payload(payload);
-    }
 }
 
 /// Park until woken, or until `deadline` passes, or at most `bound`.

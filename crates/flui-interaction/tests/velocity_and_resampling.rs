@@ -1416,18 +1416,22 @@ fn binding_keeps_all_measured_packets_and_only_latest_predictions() {
         );
     }
 }
-
-/// The subscriber reads the public handle on a worker with a bounded wait:
-/// a regression fails instead of hanging the test process on its mutex.
+/// The subscriber reads the public handle while the resampler reports: a
+/// borrow still held there panics at the read instead of passing.
 fn queue_diagnostic_permits_inspection() {
+    use std::cell::RefCell;
     use std::sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
-        mpsc,
     };
 
+    thread_local! {
+        // A subscriber is `Send + Sync`; the owner-thread resampler it reads
+        // waits here, on the thread that emits the event.
+        static INSPECTED: RefCell<Option<PointerEventResampler>> = const { RefCell::new(None) };
+    }
+
     struct InspectQueue {
-        resampler: PointerEventResampler,
         observed: Arc<AtomicUsize>,
         fail: bool,
     }
@@ -1445,14 +1449,13 @@ fn queue_diagnostic_permits_inspection() {
         fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
         fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
         fn event(&self, _: &tracing::Event<'_>) {
-            let resampler = self.resampler.clone();
-            let (send, receive) = mpsc::channel();
-            std::thread::spawn(move || {
-                let _ = send.send(resampler.pending_event_count());
+            let count = INSPECTED.with(|inspected| {
+                inspected
+                    .borrow()
+                    .as_ref()
+                    .expect("the test installs the resampler it reads")
+                    .pending_event_count()
             });
-            let count = receive
-                .recv_timeout(Duration::from_secs(5))
-                .expect("queue diagnostic must release the resampler mutex");
             self.observed.store(count, Ordering::Relaxed);
             assert!(!self.fail, "sampling diagnostic failure");
         }
@@ -1485,10 +1488,10 @@ fn queue_diagnostic_permits_inspection() {
                 .expect("valid fixture sample"),
         );
         let observed = Arc::new(AtomicUsize::new(0));
+        INSPECTED.with(|inspected| *inspected.borrow_mut() = Some(resampler.clone()));
         flui_testing::log_capture::disarm_interest_cache();
         tracing::subscriber::with_default(
             InspectQueue {
-                resampler: resampler.clone(),
                 observed: Arc::clone(&observed),
                 fail: false,
             },
@@ -1509,11 +1512,11 @@ fn queue_diagnostic_permits_inspection() {
         resampler.add_event_at(move_to(100.0), t0 + ms(100.0));
         resampler.sample(t0 + ms(50.0), t0 + ms(60.0), |_| {});
         let observed = Arc::new(AtomicUsize::new(0));
+        INSPECTED.with(|inspected| *inspected.borrow_mut() = Some(resampler.clone()));
         flui_testing::log_capture::disarm_interest_cache();
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             tracing::subscriber::with_default(
                 InspectQueue {
-                    resampler: resampler.clone(),
                     observed: observed.clone(),
                     fail,
                 },
@@ -1536,7 +1539,7 @@ fn queue_diagnostic_permits_inspection() {
                 Some(&"sampling diagnostic failure")
             );
         } else {
-            result.expect("regressed sampling inspection does not deadlock");
+            result.expect("regressed sampling inspection finds the resampler free");
         }
         let mut delivered = Vec::new();
         resampler.sample(t0 + ms(150.0), t0 + ms(160.0), |event| {

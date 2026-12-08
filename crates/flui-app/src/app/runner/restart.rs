@@ -9,6 +9,7 @@
 //! the application is its [`ApplicationScope`](crate::app::runtime::ApplicationScope),
 //! dropped and built again.
 
+use flui_foundation::panic::catch;
 use std::rc::Rc;
 
 use flui_foundation::panic::{FirstPanic, payload_text};
@@ -202,18 +203,14 @@ fn restart(reload: &CodeReload) -> Result<Unapplied, Failure> {
         .and_then(|routing| routing.replace_open_files(opening.on_open_files.take()));
     contain(|| drop((displaced, opening)));
     let capabilities = std::mem::take(&mut handed.capabilities);
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "ADR-0287: composing code that panics fails the restart, which retires what it built"
-    )]
-    let composed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let composed = catch(|| {
         // A plugin's `register` is user code: it runs with no borrow held.
         let slots = APP_RUNTIME.with(|slot| slot.borrow().capability_slots());
         let registry = capabilities
             .into_registry(&slots)
             .map_err(LaunchError::CapabilityConflict)?;
         compose(handed, registry)
-    }));
+    });
     let failure = match composed {
         Ok(Ok(())) => {
             // With no window kept (an earlier restart failed installing
@@ -224,10 +221,10 @@ fn restart(reload: &CodeReload) -> Result<Unapplied, Failure> {
         Ok(Err(error)) => Failure::Launch(error),
         Err(payload) => {
             tracing::error!(
-                panic = payload_text(payload.as_ref()).unwrap_or("a panic without a message"),
+                panic = payload.text().unwrap_or("a panic without a message"),
                 "the later application's composition panicked"
             );
-            flui_foundation::panic::discard_payload(payload);
+            drop(payload);
             Failure::ComposePanicked
         }
     };

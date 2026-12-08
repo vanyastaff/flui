@@ -1,5 +1,5 @@
 //! Paragraph shaping on a UI runtime's [`TextContext`](crate::TextContext)
-//! (ADR-0092 §1).
+//! (ADR-0416 §1).
 //!
 //! `TextPainter` measures every paragraph here and paints the same layout:
 //! size, baselines and intrinsics come from [`ParagraphLayout`], and

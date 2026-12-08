@@ -20,6 +20,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::{Arc, Weak};
 
+use flui_foundation::panic::catch;
 use parking_lot::Mutex;
 use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::*;
@@ -710,22 +711,17 @@ impl WebLoop {
                 // the turn sees the display in the window's snapshot.
                 // Contained, as the session-end hook is: a state callback
                 // that panics must not cost the owner its turn.
-                #[expect(
-                    clippy::disallowed_methods,
-                    reason = "ADR-0287: a window state callback's panic must not cost the owner its turn"
-                )]
                 if let Some(window) = window
-                    && let Err(payload) =
-                        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                            window.publish_state();
-                        }))
+                    && let Err(payload) = catch(|| {
+                        window.publish_state();
+                    })
                 {
                     tracing::error!(
-                        panic = ?flui_foundation::panic::payload_text(payload.as_ref()),
+                        panic = ?payload.text(),
                         "the window's state callback panicked on a wake"
                     );
                     // Destroyed under containment (ADR-0281).
-                    flui_foundation::panic::discard_payload(payload);
+                    drop(payload);
                 }
                 if let Some(owner) = owner {
                     // A frame request wakes the owner: the loop runs again.

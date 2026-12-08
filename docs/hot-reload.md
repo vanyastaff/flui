@@ -202,7 +202,7 @@ WASM has no `dlopen`. `flui run --device browser:<browser>` serves the wasm32 bu
 
 `flui run` on the iOS Simulator builds, installs and launches the application once: an edit does not reach it until the Simulator loads images (ADR-0394 §6, a row of [`platform-parity.md`](platform-parity.md)). The iOS runner polls a `DevReloadHook` the application installs as every native runner does (`run_app` → `bootstrap_ios`), so a scene plugin's hook draws there; a production App Store build has no mutable library to load.
 
-One iOS-specific requirement is structural rather than a platform limit. A plugin `cdylib` statically links its own `flui-painting` while never linking `flui-engine`. iOS exposes no system font to a fontdb scan, so a plugin that shaped on host fonts alone would have no face. Every `FontCollection` holds the embedded `Roboto-Regular` with `bundled-fonts`, and the plugin's pipeline shapes on a bundled-only collection (ADR-0092 §10 step 3b), so every image linking the shaper renders text without the engine and without a host scan.
+One iOS-specific requirement is structural rather than a platform limit. A plugin `cdylib` statically links its own `flui-painting` while never linking `flui-engine`. iOS exposes no system font to a fontdb scan, so a plugin that shaped on host fonts alone would have no face. Every `FontCollection` holds the embedded `Roboto-Regular` with `bundled-fonts`, and the plugin's pipeline shapes on a bundled-only collection (ADR-0416 §3), so every image linking the shaper renders text without the engine and without a host scan.
 
 ## Integrating Into a Custom Host
 
