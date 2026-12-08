@@ -1007,12 +1007,12 @@ else of the tree.
   at another offset shows it applied. A walk that fails part-way owes what its
   answers moved the point in the same way, and a layout at an offset that still
   owes a correction walks the band and returns it with whatever moved the point
-  since (an edit, a reveal's tick, an answer). This departs from ADR-0051
-  decision 1, which sums the corrections `splice` returns: a splice's correction
-  is in the index's coordinates and is wrong by what the blocks above hide while
-  a reveal runs, so the object discards it and the walk's own index-space
-  correction alike. Over a whole reveal the two agree
-  ([gaps](../../docs/gaps.md#accepted-adr-sections-not-built-yet)).
+  since (an edit, a reveal's tick, an answer). The rule is
+  [ADR-0417](../../docs/adr/ADR-0417-a-structural-edit-is-corrected-by-the-measured-move-of-the-shown-row.md),
+  which supersedes ADR-0051 decision 1's sum of the corrections `splice`
+  returns: a splice's correction is in the index's coordinates and is wrong by
+  what the blocks above hide while a reveal runs, so the object discards it and
+  the walk's own index-space correction alike. Over a whole reveal the two agree.
 - **Rows are set in by depth.** `TreeIndentation` (`try_new` refuses a width that
   is not finite or is negative; `STANDARD` is 10, `NONE` is 0) gives each row
   `depth * per_level` of the cross axis, never more than the cross extent. When

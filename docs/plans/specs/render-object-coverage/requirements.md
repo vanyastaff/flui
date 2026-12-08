@@ -439,7 +439,8 @@ Flutter's record:
   index: it costs O(log n), the delegate is asked only for the rows it added, and every other
   row keeps its extent and its state. Several toggles in one build apply in the order they
   were made, and the row at the top of the viewport stays where it is when rows are added or
-  removed above it: the edit returns the correction and the sliver reports it.
+  removed above it: the sliver reports how far the edit moved that row on the rows as laid
+  out (ADR-0417).
 - A layout asks one revision of the rows, the one whose edits the offset index has applied.
   An edit made after that revision was handed over is not seen until the next one is. A
   replaced tree, controller or extent rule is a new roster: the index is reset, and the old

@@ -2,6 +2,7 @@
 
 - **Status:** Accepted (2026-09-03)
 - **Date:** 2026-09-03
+- **Superseded-by:** [ADR-0417](ADR-0417-a-structural-edit-is-corrected-by-the-measured-move-of-the-shown-row.md) for decision 1's structural-edit clause only
 - **Amends:** [ADR-0003](ADR-0003-virtualization-core-and-reentrant-build.md) (its consumer note on backward suppression is retired)
 - **Related:** [ADR-0017](ADR-0017-build-during-layout-callback-seam.md) (the in-frame fixpoint that services lazy requests); issue #530
 

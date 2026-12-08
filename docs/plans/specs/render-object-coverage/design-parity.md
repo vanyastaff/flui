@@ -518,10 +518,11 @@ gets wrong.
      `Virtualizer::splice`, in order, so several toggles in one build are several splices.
      The correction the next layout returns, as the scroll offset correction of a pass that
      does nothing else and before its walk queries, is `TreeAnchor`'s: the move of the shown
-     row measured on the rows as laid out since the layout that recorded it, which departs
-     from ADR-0051 decision 1's sum of the splices' corrections, since those are in the
-     index's coordinates and wrong by what the blocks above hide while a reveal runs
-     ([gaps](../../../gaps.md#accepted-adr-sections-not-built-yet)). The viewport lays out
+     row measured on the rows as laid out since the layout that recorded it
+     ([ADR-0417](../../../adr/ADR-0417-a-structural-edit-is-corrected-by-the-measured-move-of-the-shown-row.md),
+     which supersedes ADR-0051 decision 1's sum of the splices' corrections, since those are
+     in the index's coordinates and wrong by what the blocks above hide while a reveal runs).
+     The viewport lays out
      again at the corrected offset, so the row at the top of the window stays where it is.
      `None` is a reset: `set_count(len)` and
      `invalidate_from(0)`. Afterwards the index's length must equal the snapshot's `len()`;

@@ -501,9 +501,11 @@ The cheapest tasks are RC2, RC6, RC7 and RC33, then RC4 and RC34; RC5 and RC37 a
   ([design.md](design.md), "Unverified"). The pending splice correction, returned before the
   walk queries (design-parity.md, W9, writer 1), is the first consumer of `splice`; it returns
   the move of the shown row measured on the rows as laid out, not the sum of the splices'
-  corrections, so it departs from ADR-0051 decision 1 and rewrites the decision's bullet in
-  `docs/gaps.md` to record the departure.
+  corrections, the rule of [ADR-0417](../../../adr/ADR-0417-a-structural-edit-is-corrected-by-the-measured-move-of-the-shown-row.md),
+  which supersedes ADR-0051 decision 1's structural-edit clause; the decision's bullet in
+  `docs/gaps.md` becomes ADR-0417's, the two `flui-rendering` records it leaves stale.
 - **Owns:** `crates/flui-objects/src/sliver/sliver_tree/` (new), that bullet of `docs/gaps.md`,
+  ADR-0417 and the `Superseded-by:` line of ADR-0051,
   `crates/flui-objects/tests/harness/tree_sliver.rs` (new),
   `crates/flui-view/src/element/sliver_tree.rs` (new),
   `crates/flui-widgets/src/scroll/tree_sliver/` (new) and its test module; what the walk needs
@@ -1472,8 +1474,10 @@ row the old offset now shows. So a sliver returns the sum of its splice correcti
 correction of a pass that does nothing else, before its walk queries, and never adds them to the
 accumulator: the splice and `AnchorCorrection` documentation, the module documentation,
 ADR-0051 (decision 1 and its summary), ARCHITECTURE.md, design.md and design-parity.md W9 state
-it. No sliver called `splice` then, so ADR-0051 decision 1 had a bullet in `docs/gaps.md`, which
-RC9 rewrites, since the tree departs from the decision; RC9's entry says so.
+it. No sliver called `splice` then, so ADR-0051 decision 1 had a bullet in `docs/gaps.md`. The
+tree, its first caller, returns the measured move of its shown row instead of the sum, and
+[ADR-0417](../../../adr/ADR-0417-a-structural-edit-is-corrected-by-the-measured-move-of-the-shown-row.md)
+supersedes the sum for a structural edit; RC9's entry says so.
 
 **Seams.** The cut widens to the end of the run after the edit, which is rebuilt with the
 inserted run as one leaf; that leaf holds fewer than `MIN` runs, so the join merges it into the
@@ -3140,10 +3144,11 @@ the shown row in place" and the pinned-children decision names the six slivers;
 `crates/flui-widgets/ARCHITECTURE.md` gains "A tree sliver owns its expansion, its rows and its
 reveals in one model".
 
-No frozen crate changed. Recorded in `docs/gaps.md`: ADR-0051 decision 1's bullet is rewritten,
-not removed, since the tree departs from the decision by returning the correction measured on
-the rows as laid out, and `crates/flui-rendering/ARCHITECTURE.md` and the `Virtualizer::splice`
-doc still teach the decision; the refusal of an authored extent names no index in its error, for
+No frozen crate changed. Recorded in `docs/gaps.md`: ADR-0051 decision 1's bullet becomes
+ADR-0417's, since the tree returns the correction measured on the rows as laid out, the rule
+[ADR-0417](../../../adr/ADR-0417-a-structural-edit-is-corrected-by-the-measured-move-of-the-shown-row.md)
+states in place of the decision's structural-edit clause, and `crates/flui-rendering/ARCHITECTURE.md`
+and the `Virtualizer::splice` doc still teach the superseded clause; the refusal of an authored extent names no index in its error, for
 the tree as for the varied-extent list
 ([gaps](../../../gaps.md#a-lazy-slivers-refusal-of-an-authored-extent-does-not-name-the-index-in-its-error)); a tree sliver
 builds the rows a reveal hides, and a block of more than a thousand rows cuts the band while it
@@ -3161,8 +3166,8 @@ layout at another offset; a correction still owed adds every move made since (an
 the answers of a walk that failed part-way), and a walk that fails records what its answers
 moved before it returns the failure; the splice's own correction and the walk's index-space correction are
 discarded, since both are in the index's coordinates and wrong by what the blocks above hide
-while a reveal runs, a departure from ADR-0051 decision 1 that design-parity.md (W9, writer 1)
-and `docs/gaps.md` record. The first step's question is settled: the lazy element re-slots a keyed row whose
+while a reveal runs: ADR-0417 states the rule and supersedes ADR-0051 decision 1's
+structural-edit clause, and design-parity.md (W9, writer 1) and `docs/gaps.md` link it. The first step's question is settled: the lazy element re-slots a keyed row whose
 index moved, so a row keeps its state when rows are inserted above it
 (`a_row_keeps_its_state_when_rows_are_inserted_above_it`). A reveal's tick marks layout only;
 `set_reveals` marks layout and semantics. Past `MAX_TREE_REVEALS` (32) the render object shows
