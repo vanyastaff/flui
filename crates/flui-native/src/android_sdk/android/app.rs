@@ -13,3 +13,10 @@ bind_java_type! {
         fn get_window() -> crate::android_sdk::android::view::Window,
     },
 }
+
+bind_java_type! {
+    pub UiModeManagerApi34 => "android.app.UiModeManager",
+    methods {
+        fn get_contrast() -> jfloat,
+    },
+}

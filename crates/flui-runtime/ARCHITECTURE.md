@@ -281,10 +281,26 @@ host.
   subsequent successful resize.
 - **Inherited window data is runtime-owned.** Hosts do not obtain the mutable
   `MediaQuerySource`. A scale reaches the runtime only in a window's metrics
-  observation: the resize batch updates render scale through an internal
-  render-only step (`set_pipeline_device_pixel_ratio_for`, which takes a
-  `DevicePixelRatio`) before publishing the complete accepted size/DPI/appearance
-  batch. `resize_and_surface_restore_reach_the_product_frame` reads the new ratio
+  observation. Before it publishes the complete accepted size/DPI/appearance
+  batch, the resize batch writes the presentation's ratio through
+  `UiRuntime::set_presentation_device_pixel_ratio` (internal, taking a
+  `DevicePixelRatio`) after the surface resize, in the same contained step, so
+  a resize that panics leaves the ratio as it was. The ratio has one store, an
+  `Rc<Cell<DevicePixelRatio>>` that the `PipelineOwner`, its pipeline cell and
+  the presentation's `VsyncDriver` share: paint and the scroll physics read it
+  through the cell without borrowing the owner, and a spring on a length rests
+  against it through the registry (ADR-0415 §3). Assembly hands the cell's
+  store to the driver (`VsyncDriver::share_device_pixel_ratio`) once both
+  exist, then writes the window's ratio, or `DevicePixelRatio::ONE` when it
+  reports none, through `PresentationState::set_device_pixel_ratio`, which
+  writes only the owner (`PipelineOwner::set_device_pixel_ratio`, which also
+  republishes semantics); any writer of the owner's ratio reaches the
+  registry. `MediaQueryData::device_pixel_ratio` is the media query's
+  published copy for widgets, started at assembly's ratio and refreshed by the
+  metrics dispatch. `the_pipeline_and_the_vsync_share_the_presentation_ratio`
+  holds the pipeline, the registry and the media query together after
+  assembly, after a metrics change and after a resize that panics, and
+  `resize_and_surface_restore_reach_the_product_frame` reads the new ratio
   from a mounted consumer. The headless host's `set_scale_factor` sends the same
   observation. The pipeline holds its ratio as a `DevicePixelRatio`, so no reader
   checks it again. The source also holds the frame of a keyboard floating over

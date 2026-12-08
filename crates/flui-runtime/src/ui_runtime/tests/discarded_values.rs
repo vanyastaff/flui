@@ -211,7 +211,15 @@ fn deliver_one_failure_to(end: HandlerEnd) -> (usize, usize, bool) {
     let mut backend = ScriptedSink::always_presents();
     let (presented, log) =
         flui_testing::log_capture::capture(|| ui_runtime.render_frame(&mut backend));
-    let logged = log.count_containing("FrameFailureHandler delivery failed");
+    let logged = log
+        .records()
+        .iter()
+        .filter(|record| {
+            record
+                .message
+                .contains("FrameFailureHandler delivery failed")
+        })
+        .count();
     assert!(!presented, "the failed frame is not presented");
     assert!(ui_runtime.wait_out_failure_retry_for_test());
     assert!(

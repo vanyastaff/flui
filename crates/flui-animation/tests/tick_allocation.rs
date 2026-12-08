@@ -2,7 +2,8 @@
 //!
 //! One `Vsync::tick_all` advances a live scalar controller, four-component
 //! insets and a seven-component nested geometry/color value, each with four
-//! value listeners. Observer conversion and scalar keyframe evaluation are
+//! value listeners, and a seven-component spring whose rest a device pixel
+//! ratio change re-plans. Observer conversion and scalar keyframe evaluation are
 //! included in the measured window with the counting `#[global_allocator]`. That
 //! allocator is process-wide, which is why this file is a test target of its
 //! own rather than a module of `tests/main.rs`.
@@ -24,7 +25,7 @@ use flui_animation::{
     Tolerance, Vsync, curves,
 };
 use flui_foundation::Listenable;
-use flui_foundation::geometry::{EdgeInsets, Offset};
+use flui_foundation::geometry::{DevicePixelRatio, EdgeInsets, Offset};
 use flui_foundation::testing::heap::{CountingAllocator, HeapCounts};
 use flui_painting::styling::Color;
 
@@ -35,7 +36,7 @@ struct Appearance {
 }
 
 #[derive(Clone, MotionValue)]
-struct CardMotion(Appearance, f64);
+struct CardMotion(Appearance, #[motion(length)] f64);
 
 #[global_allocator]
 static ALLOCATOR: CountingAllocator = CountingAllocator;
@@ -173,6 +174,33 @@ fn a_steady_state_frame_allocates_nothing() {
             2.0,
         ))
         .expect("finite nested target");
+    // A seven-component spring slow enough to move through the whole window
+    // (`ω = 0.01`), whose rest a device pixel ratio change re-plans on the
+    // frame path.
+    let mut sprung = AnimatedValue::try_new(
+        CardMotion(
+            Appearance {
+                position: Offset::ZERO,
+                color: Color::rgb(255, 0, 0),
+            },
+            0.0,
+        ),
+        MotionSpec::Spring(
+            SpringDescription::with_damping_ratio(1.0, 1e-4, 1.0).expect("slow critical spring"),
+        ),
+        Some(&vsync),
+    )
+    .expect("finite sprung value with a live registry");
+    let _sprung_run = sprung
+        .animate_to(CardMotion(
+            Appearance {
+                position: Offset::new(1e4, 1e4),
+                color: Color::rgba(0, 0, 255, 0),
+            },
+            1e4,
+        ))
+        .expect("finite sprung target");
+    let dense = DevicePixelRatio::try_new(3.0).expect("a ratio within MIN..=MAX");
     let track = Keyframes::builder(0.0, Duration::from_secs(3600))
         .cubic(1.0, Duration::from_mins(30))
         .cubic(0.0, Duration::from_mins(30))
@@ -223,14 +251,24 @@ fn a_steady_state_frame_allocates_nothing() {
     let start_value = controller.value();
     let start_insets = vector.value();
     let start_nested = nested_stream.value();
+    let start_sprung = sprung.value();
     let deliveries_before = nested_deliveries.get();
     let start_track = track.value_at(Duration::from_secs_f64(now));
     let start_eased = eased_tracks
         .each_ref()
         .map(|track| track.value_at(Duration::from_secs_f64(now)));
-    for _ in 0..FRAMES {
+    for frame in 0..FRAMES {
         let before = HeapCounts::now();
 
+        // A window moved between monitors: the spring re-plans its rest at
+        // the next tick, inside the measured frame.
+        if frame % 100 == 50 {
+            vsync_driver.set_device_pixel_ratio(if frame % 200 == 50 {
+                dense
+            } else {
+                DevicePixelRatio::ONE
+            });
+        }
         vsync_driver.tick_all(&clock.frame(Duration::from_secs_f64(now)));
         now += FRAME;
 
@@ -277,6 +315,13 @@ fn a_steady_state_frame_allocates_nothing() {
             && final_nested.0.color.opacity() < start_nested.0.color.opacity()
             && final_nested.1 > start_nested.1,
         "the nested geometry, color and scalar must advance during measurement"
+    );
+    let final_sprung = sprung.value();
+    assert!(
+        !sprung.is_settled()
+            && final_sprung.0.position.dx > start_sprung.0.position.dx
+            && final_sprung.1 > start_sprung.1,
+        "the spring must move through the ratio changes of the window"
     );
     assert_eq!(nested_deliveries.get() - deliveries_before, 4 * FRAMES);
     assert!(track.value_at(Duration::from_secs_f64(now)) > start_track);

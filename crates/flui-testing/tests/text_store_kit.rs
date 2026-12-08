@@ -374,13 +374,11 @@ impl TextStoreFixture for FaultyFixture {
             let inner = &store.inner;
             let whole = Utf16Range::try_new(Utf16Offset::ZERO, utf16::utf16_len(&inner.text()))
                 .expect("zero precedes every document length");
-            if store.fault == Fault::NeverPublishesAppEdits {
-                inner.set_observer(None);
-                inner.app_replace(whole, text);
-                inner.set_observer(store.observer.borrow().clone());
-            } else {
-                inner.app_replace(whole, text);
-            }
+            // No fault here: both callers of the editor edit inside a
+            // publication, and `InMemoryTextStore` reports such an edit by its
+            // diff once the publication ends, so a cleared observer hides
+            // nothing. `NeverPublishesAppEdits` lives in `app_replace_all`.
+            inner.app_replace(whole, text);
         })
     }
     fn store(&mut self) -> Rc<dyn TextStore> {
@@ -570,6 +568,7 @@ fn kit_fails_a_store_that_publishes_no_application_edit() {
         "publication_finishes_accepted_writes_and_keeps_the_first_failure",
         "publication_respects_the_queue_bound_and_a_closed_commit_gate",
         "publication_reports_app_edits_from_failed_queued_work",
+        "publication_keeps_reentrant_application_edits_before_platform_writes",
     ] {
         assert_kit_catches(Fault::NeverPublishesAppEdits, case);
     }

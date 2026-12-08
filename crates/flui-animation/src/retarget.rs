@@ -8,12 +8,15 @@
 //! value and velocity (C⁰ and C¹) however often it is interrupted.
 //!
 //! - A **spring** segment is the damped spring from `(x0, v0)` toward the
-//!   target until its physical rest threshold. A cubic Hermite transition
-//!   then carries that position and velocity to the exact target at rest.
-//!   Its duration is at most one inverse natural frequency, shortened when
-//!   needed to keep the inherited displacement within the position tolerance.
-//!   No sample snaps: both joins are C¹, and the finite completion time is
-//!   independent of the frame that observes it.
+//!   target until its rest start, the first moment after which it stays
+//!   within its rest distance and speed. A cubic Hermite transition carries that
+//!   position and velocity to the exact target at rest. Its duration is at
+//!   most one inverse natural frequency, shortened when needed to keep the
+//!   inherited displacement within the distance. No sample snaps: both joins
+//!   are C¹, and for a constant device pixel ratio the finite completion time
+//!   is independent of the frame that observes it. A ratio change before the
+//!   transition re-plans its start from the tick that reads it
+//!   ([`replan_rest`], ADR-0415 §4).
 //! - A **curve** segment follows `x0 + Δ·c(τ)` over the duration, `τ = t / D`,
 //!   bent by two Hermite terms, `r·D·τ(1 − τ)²` with `r = v0 − Δ·c'(0) / D`
 //!   and `a·τ²(1 − τ)` with `a = Δ·c'(1)`. Both are zero at both ends; the
@@ -28,7 +31,10 @@
 
 use std::time::Duration;
 
+use flui_foundation::geometry::DevicePixelRatio;
+
 use crate::curve::{Curve, SharedCurve};
+use crate::motion_value::RestDistance;
 use crate::simulation::{
     Simulation, SimulationError, SimulationParameter, SpringDescription, SpringSimulation,
     Tolerance,
@@ -560,6 +566,74 @@ impl Segment {
     }
 }
 
+/// The spring simulations and rests a re-plan builds before it writes any:
+/// one entry per spring component, in component order. Its capacity is the
+/// value's component count, reserved at admission, so a re-plan on the frame
+/// path allocates nothing.
+pub(crate) type ReplannedRests = Vec<(SpringSimulation, Option<SpringRest>)>;
+
+/// Re-plans the rest of one value's spring components at `now` seconds after
+/// their seam, each resting within its `distances` entry resolved at `ratio`
+/// (ADR-0415 §4).
+///
+/// The analytic spring each component follows is kept, so every sample before
+/// `now` is unchanged. The rest time is searched once per component, and the
+/// components share the latest new rest start, no earlier than `now`, with
+/// the shortest permitted Hermite duration at it, so both joins stay C¹. A
+/// value at or past its rest start keeps its Hermite segment, and so does a value
+/// without springs. On an error nothing changes: every new rest is built in
+/// `replanned` before the first is written. Calls no user code, and allocates
+/// nothing while `replanned` holds one entry per component.
+pub(crate) fn replan_rest(
+    components: &mut [Segment],
+    distances: &[RestDistance],
+    ratio: DevicePixelRatio,
+    now: f64,
+    replanned: &mut ReplannedRests,
+) -> Result<(), SimulationError> {
+    // Every spring component of one value shares its rest start.
+    match components.iter().find_map(Segment::rest_start) {
+        Some(start) if now < start => {}
+        _ => return Ok(()),
+    }
+    replanned.clear();
+    let mut start = now;
+    for (component, distance) in components.iter().zip(distances) {
+        if let Segment::Spring { simulation, .. } = component {
+            let simulation = simulation.with_tolerance(distance.tolerance(ratio)?)?;
+            start = start.max(simulation.rest_transition().0);
+            replanned.push((simulation, None));
+        }
+    }
+    let duration = replanned
+        .iter()
+        .map(|(simulation, _)| simulation.rest_duration_at(start))
+        .fold(f64::INFINITY, f64::min);
+    for ((simulation, rest), (x0, v0, target)) in
+        replanned
+            .iter_mut()
+            .zip(components.iter().filter_map(|component| match component {
+                Segment::Spring { x0, v0, rest, .. } => Some((*x0, *v0, rest.target)),
+                Segment::Rest(_) | Segment::Curve(_) => None,
+            }))
+    {
+        *rest = Some(SpringRest::at(simulation, x0, v0, target, start, duration)?);
+    }
+    let springs = components
+        .iter_mut()
+        .filter_map(|component| match component {
+            Segment::Spring {
+                simulation, rest, ..
+            } => Some((simulation, rest)),
+            Segment::Rest(_) | Segment::Curve(_) => None,
+        });
+    for ((simulation, rest), (replanned, replanned_rest)) in springs.zip(replanned.drain(..)) {
+        *rest = replanned_rest.expect("BUG: every spring's rest was built before the first write");
+        *simulation = replanned;
+    }
+    Ok(())
+}
+
 /// Negative or NaN time reads as the seam.
 fn seam_time(t: f64) -> f64 {
     if t > 0.0 { t } else { 0.0 }
@@ -646,4 +720,97 @@ pub(crate) fn scaled_rate(a: f64, b: f64, d: f64, scale: f64) -> f64 {
 /// whose exact value is not representable never publishes inf or NaN.
 fn finite_or(value: f64, fallback: f64) -> f64 {
     if value.is_finite() { value } else { fallback }
+}
+
+#[cfg(test)]
+mod tests {
+    use flui_foundation::geometry::DevicePixelRatio;
+
+    use super::{CurveLength, MotionSpec, ReplannedRests, Segment, replan_rest};
+    use crate::motion_value::RestDistance;
+    use crate::simulation::SpringDescription;
+
+    fn ratio(value: f64) -> DevicePixelRatio {
+        DevicePixelRatio::try_new(value).expect("a ratio within MIN..=MAX")
+    }
+
+    /// Two components of one value, each resting within half a device pixel
+    /// at ratio 1 and sharing one rest, as admission plans them.
+    fn admitted(spring: SpringDescription) -> Vec<Segment> {
+        let distance = RestDistance::DevicePixels(0.5);
+        let mut components: Vec<Segment> = [(0.0, 100.0), (40.0, -60.0)]
+            .into_iter()
+            .map(|(x0, target)| {
+                Segment::start(
+                    x0,
+                    0.0,
+                    target,
+                    &MotionSpec::Spring(spring),
+                    CurveLength::Scaled(1.0),
+                    distance.tolerance(ratio(1.0)).expect("a finite tolerance"),
+                )
+                .expect("an admitted spring")
+            })
+            .collect();
+        let start = components
+            .iter()
+            .filter_map(Segment::rest_start)
+            .fold(0.0, f64::max);
+        let duration = components
+            .iter()
+            .filter_map(|component| component.rest_duration_at(start))
+            .fold(f64::INFINITY, f64::min);
+        for component in &mut components {
+            component
+                .synchronize_rest(start, duration)
+                .expect("a finite shared rest");
+        }
+        components
+    }
+
+    fn samples(components: &[Segment]) -> Vec<(f64, f64)> {
+        (0..=40)
+            .flat_map(|frame| {
+                let t = f64::from(frame) * 0.05;
+                components
+                    .iter()
+                    .map(move |component| (component.x(t), component.dx(t)))
+            })
+            .collect()
+    }
+
+    /// A re-plan reads nothing an earlier one left in its scratch: a re-plan
+    /// that failed after it built one component's spring leaves that entry
+    /// behind, and the next re-plan writes the same rests as one from an
+    /// empty scratch.
+    #[test]
+    fn a_replan_ignores_what_an_earlier_one_left_in_its_scratch() {
+        let spring = SpringDescription::with_damping_ratio(1.0, 100.0, 1.0).expect("a spring");
+        let distances = [RestDistance::DevicePixels(0.5); 2];
+        let now = 0.05;
+
+        let mut clean = admitted(spring);
+        let mut scratch = ReplannedRests::with_capacity(2);
+        replan_rest(&mut clean, &distances, ratio(3.0), now, &mut scratch)
+            .expect("a finite re-plan");
+
+        let mut reused = admitted(spring);
+        let Segment::Spring { simulation, .. } = &reused[0] else {
+            panic!("a moving component is a spring");
+        };
+        let left = simulation
+            .with_tolerance(distances[0].tolerance(ratio(2.0)).expect("a tolerance"))
+            .expect("a finite rest time");
+        let mut scratch = ReplannedRests::with_capacity(2);
+        scratch.push((left, None));
+        replan_rest(&mut reused, &distances, ratio(3.0), now, &mut scratch)
+            .expect("a finite re-plan");
+
+        assert_ne!(
+            samples(&clean),
+            samples(&admitted(spring)),
+            "the re-plan at ratio 3 moved the rest"
+        );
+        assert_eq!(samples(&reused), samples(&clean));
+    }
 }

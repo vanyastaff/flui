@@ -170,8 +170,9 @@ impl From<ProjectName> for String {
 /// The name an application is shown by (`flui.toml`'s `[app] display_name`):
 /// the Apple bundles' `CFBundleDisplayName`, the Linux desktop entry's
 /// `Name`, the Android launcher label and the web page's title. Free text of
-/// 1 to [`DisplayName::MAX_CHARS`] characters, none a control character or
-/// one an XML file cannot carry; each writer escapes it for its format.
+/// 1 to [`DisplayName::MAX_CHARS`] characters, not only white space (which
+/// shows as no name), none a control character or one an XML file cannot
+/// carry; each writer escapes it for its format.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub(crate) struct DisplayName(String);
@@ -189,6 +190,7 @@ impl DisplayName {
     pub(crate) fn try_new(name: impl Into<String>) -> CliResult<Self> {
         let name = name.into();
         if (1..=Self::MAX_CHARS).contains(&name.chars().count())
+            && !name.trim().is_empty()
             && crate::build::util::xml::is_xml_name_text(&name)
         {
             Ok(Self(name))
@@ -196,8 +198,8 @@ impl DisplayName {
             Err(CliError::InvalidConfig {
                 file: "flui.toml".to_owned(),
                 reason: format!(
-                    "`[app] display_name = \"{}\"`: a display name is 1 to {} characters, with no \
-                     control character and no U+FFFE or U+FFFF",
+                    "`[app] display_name = \"{}\"`: a display name is 1 to {} characters, not only \
+                     white space, with no control character and no U+FFFE or U+FFFF",
                     name.escape_debug(),
                     Self::MAX_CHARS
                 ),

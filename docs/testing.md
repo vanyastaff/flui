@@ -967,6 +967,14 @@ processor: on a miss `perf-gates` blesses them, prints the diff, and uploads the
 files as its `perf-instructions` artifact. A pull request whose change raises a
 window's cost runs `gh workflow run Perf --ref <branch>` and commits the
 artifact's files, so the next run of `perf-gates` stays green.
+
+One window has no `instructions` line: the dashboard's messages resized at
+3 000 cards (`perf_dashboard_messages_resize_with_3000_messages`), which
+`perf-gates` leaves out by name. Under callgrind it alone held the job's
+step for about eight minutes, and its windows at 300 and 1 000 cards keep
+their lines; its work and heap lines are checked by `perf-counts` like any
+other. A local run under callgrind passes the same `-E` filter as the job.
+
 A `perf_scaling_` scenario runs one change on a small and a large tree and
 holds both with `Baselines::hold_scaling`, which takes each tree's work
 counters with its window's cost, holds them in its file, and asserts equal work
@@ -1676,7 +1684,7 @@ needs. One row per job:
 | `test-features` | the job's `cargo nextest run` lines | — |
 | `doc` | `RUSTDOCFLAGS=-D warnings cargo doc --workspace --no-deps --locked --document-private-items --features <every package's testing feature>` | the job reads the feature list from `cargo metadata`; its step shows how |
 | `perf-counts` | `FLUI_PERF_BASELINE=check CARGO_PROFILE_DEV_OPT_LEVEL=0 cargo nextest run` over the `perf` binaries with the `test` job's features, then a check that every baseline file got a record | `perf.yml`, run on request only (`gh workflow run Perf --ref <branch>`); no pull request or push to `main` runs it |
-| `perf-gates` | the job's `cargo nextest run --release --test perf` under `FLUI_PERF_INSTRUCTIONS=callgrind`, over every `perf` target, which holds the `instructions` lines | `perf.yml`, run on request only; needs valgrind (Linux); the other lines of the files are `perf-counts'` |
+| `perf-gates` | the job's `cargo nextest run --release --test perf` under `FLUI_PERF_INSTRUCTIONS=callgrind`, over every `perf` target but the 3 000-card messages resize, which holds the `instructions` lines | `perf.yml`, run on request only; needs valgrind (Linux); the other lines of the files are `perf-counts'` |
 | `size` | the job's step: `flui create --local` once, two `cargo build --release` runs (Linux and wasm32) with the facade's release ceiling (the build `flui build --release` makes, less its rewrites of the build machine's source paths) and their binaries' bytes, and the counter's element code bytes from `nm` of the same build linked again unstripped, against `perf/size.toml` | main only, CI only: two cold release builds and one more fat-LTO link on Linux x86_64, the baseline's host |
 | `deps` | `cargo deny --workspace --locked check bans licenses sources`, `cargo deny --workspace --locked check advisories`, then for each triple `cargo tree --locked --quiet --edges normal --prefix none --package flui --target <triple> \| awk 'NF >= 2 { print $1, $2 }' \| LC_ALL=C sort -u \| wc -l` against `perf/size.toml` | an unused or misplaced dependency is not this job's: cargo's `unused_dependencies` lint fails every build under `CARGO_BUILD_WARNINGS=deny`; every lane but `docs` runs it; the advisories step blocks on main and only reports on a pull request, because a new RustSec entry can fail a commit that passed the day before; `advisories.yml` runs the same step against main every day |
 | `doc-test` | `cargo test --workspace --locked --doc --features flui/testing,flui/material,flui/cupertino` | — |
