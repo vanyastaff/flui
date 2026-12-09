@@ -504,26 +504,29 @@ checks initial clipping and transitions through the mounted pipeline.
 
 `RenderPhysicalModel` and `RenderPhysicalShape` take a `PaintValue` for the fill, the shadow
 colour and the elevation: ADR-0423 §3, which is Proposed; this object and the M3 buttons that
-write its cells are the ADR's first step. A `Live` value is subscribed with `RenderSubscription`
-(impact `PAINT`) when the object attaches and closed when it detaches or a setter replaces it; a
-setter given the same cell, compared by its `Rc`, or an equal fixed value reports nothing, and a
-fixed value subscribes nothing. A setter called while the object is detached stores its value and
-subscribes nothing until the next attach. The values are stored as plain `PaintValue`s, and the
-object's `PaintSubscriptions` (`paint_value.rs`) holds its self-dirty handle and, from the first live
-value on, one record of a relay and a subscription slot per value: an object whose values are
-fixed asks the heap for nothing, and one with live values for that record and its relay, whatever
-number of them is live, besides each cell's own listener storage. The relay marks the node while
-the record lives and the record is dropped at detach, so an entry a cell could not withdraw stays
-silent once the object is detached. A setter that swaps one value withdraws that value's entry
-and keeps the record for the others, so an entry the old cell could not withdraw repaints the
-attached object until it detaches. The elevation is normalized by
-`RenderPhysicalClip::shadow_elevation` where it is read, so a live cell holding a negative or
-non-finite value paints no shadow whoever wrote it; an owner that writes a live elevation calls
-the same function. The objects are not `Clone`.
+write its source are the ADR's first step. A `Live` value reads one field of its owner's source.
+The object's `PaintSubscriptions` (`paint_value.rs`) holds its self-dirty handle and, inline, one
+subscription per distinct source its live values read, compared by its `Rc` and held in the slot
+of the first value that reads it, so a button's fill and elevation, read from one source, are one
+subscription. Each subscription's relay, which holds a clone of the handle and marks `PAINT`, is
+its one allocation: an object whose values are fixed asks the heap for nothing. The relay has no
+gate of its own: the handle addresses one attachment, and the owner refuses its marks once detach
+withdraws it, so an entry a source could not withdraw marks nothing after the object detaches,
+and the next attach subscribes with relays of the new handle. A setter given the same field of
+the same source, or an equal fixed value, reports nothing; any other value repaints, and the
+subscriptions follow the sources: one no value reads any more is closed, one no slot subscribed is
+subscribed while the object is attached, and the others stay, but for a source whose first reader
+took another source, which is subscribed again in the slot of its next reader. A setter called
+while the object is detached stores its value and subscribes nothing until the next attach. A
+replaced source is dropped under containment, since its owner's captures may run in its
+destructor. The elevation is normalized by `RenderPhysicalClip::shadow_elevation` where it is
+read, so a live source holding a negative or non-finite value paints no shadow whoever wrote it;
+an owner that writes a live elevation calls the same function. The objects are not `Clone`.
 `harness_physical_shape_live_values_repaint_without_layout`,
+`harness_physical_shape_values_of_one_source_subscribe_once`,
 `harness_physical_shape_detached_live_values_mark_nothing` (a relocation's detach and attach, and
-a setter while detached), `harness_physical_shape_swapped_live_value_resubscribes_once` and the live case of
-`harness_physical_model_unusable_elevation_casts_no_shadow` pin it.
+a setter while detached), `harness_physical_shape_swapped_live_value_resubscribes_once` and the
+live case of `harness_physical_model_unusable_elevation_casts_no_shadow` pin it.
 
 ### An overflow clip is one answer, written when layout commits
 

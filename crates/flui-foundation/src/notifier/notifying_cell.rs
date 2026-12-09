@@ -6,16 +6,18 @@ use std::fmt;
 
 use super::{ChangeNotifier, Listenable, ListenerCallback, ListenerObserver, Subscription};
 
-/// A `Copy` value shared as `Rc<NotifyingCell<T>>` between the owner that
-/// writes it and the readers that read it when told it changed.
+/// A `Copy` value one owner writes and its readers read when told it
+/// changed, held inline in the allocation the owner shares with them.
 ///
 /// [`get`](Self::get) reads by value and [`set`](Self::set) takes `&self`, so
 /// a render object can hold the same `Rc` the owner writes through and read
 /// the value at paint. [`ValueNotifier`](super::ValueNotifier) does not serve
 /// there: its `set_value` takes `&mut self` and its `value` lends a reference.
+/// An owner that paints several values keeps them as one record `T`, so one
+/// `set` notifies once and a reader of several fields listens once.
 ///
 /// The cell is not `Clone`: a clone would copy the value and share the
-/// listeners, so two values would answer to one channel. Share the `Rc`.
+/// listeners, so two values would answer to one channel. Share what holds it.
 ///
 /// ```
 /// use std::{cell::Cell, rc::Rc};

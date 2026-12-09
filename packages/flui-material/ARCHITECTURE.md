@@ -478,25 +478,29 @@ which also apply at once.
 body `Text` paints in `MaterialApp`'s red 48 px fallback without the
 publication; a `ListTile` title keeps `body_large`/`on_surface`).
 
-### A button's state colours are written to cells and read at paint
+### A button's state colours are one record its surface reads at paint
 
-`ButtonStyleButtonCore`'s state owns a `ControlColors` (`control_colors.rs`): cells for the
-background and the elevation, which the `Material` surface's `RenderPhysicalShape` reads at
-paint. This is the first step of ADR-0423, which is Proposed: §4 adds the label's foreground cell
-and §5 the one notifier a painter that reads several cells returns, each with its first reader.
+`ButtonStyleButtonCore`'s state and its controller's listener share one `ButtonStyleSource`, the
+one allocation the button makes for its painted state: it holds the style tiers, the build fields
+of the last build and a `NotifyingCell<PaintedFields>`, the background and the elevation as one
+record. The source is the `Listenable` the `Material` surface's `RenderPhysicalShape` subscribes
+to, once for both values, and the `PaintField` types `SurfaceFill` and `SurfaceElevation` read the
+record at paint; a commit that changes either field notifies once. This is the first step of
+ADR-0423, which is Proposed: §4 adds the label's foreground to the record and §5 returns the
+source from a painter's `repaint`, each with its first reader.
 One function resolves every painted and build field of the style against the controller's states
 into locals, and only a whole resolve is committed; it runs in the controller's listener and in
 `build`, which follows every change of the view or of a dependency. Each holds the source's
-`Resolving` mark over the resolve and the commit, so a resolver or a cell reader that writes the
-controller re-enters the listener as `Followed::Busy`, which changes nothing, and the running
-resolve reads the controller again: up to `RESOLVE_ROUNDS` resolves, after which the listener
-commits nothing and schedules a rebuild. A reader that moves the states during the listener's
-commit also schedules one, and `build` composes its last resolution and schedules nothing, since
-a rebuild asked during a build joins the same drain. A hover or a press builds nothing beyond
-`InkWell`'s attach and detach of its painter. The listener schedules a rebuild only when the
-padding, a size, the shape, the text style or `Disabled` resolves otherwise than at the last
-build, when the states moved as above, or when a resolver panics; it schedules before a panicking
-cell reader's panic resumes. A resolver's panic is contained there, commits nothing, and the
+`Resolving` mark over the resolve and the commit, so a resolver or a reader of the record that
+writes the controller re-enters the listener as `Followed::Busy`, which changes nothing, and the
+running resolve reads the controller again: up to `RESOLVE_ROUNDS` resolves, after which the
+listener commits nothing and schedules a rebuild. A reader that moves the states during the
+listener's commit also schedules one, and `build` composes its last resolution and schedules
+nothing, since a rebuild asked during a build joins the same drain. A hover or a press builds
+nothing beyond `InkWell`'s attach and detach of its painter. The listener schedules a rebuild
+only when the padding, a size, the shape, the text style or `Disabled` resolves otherwise than at
+the last build, when the states moved as above, or when a resolver panics; it schedules before a
+panicking reader's panic resumes. A resolver's panic is contained there, commits nothing, and the
 rebuild raises it in `build`, where the build boundary puts the error view in the button's place.
 `build` records the build fields only when its commit held no reader's panic, so the next change
 of the states rebuilds the button out of its error view. The label still takes the foreground at
