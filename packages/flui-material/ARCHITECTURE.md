@@ -492,9 +492,9 @@ controller while it runs makes the resolution run again for the states it wrote,
 committed last. A hover or a press builds nothing beyond `InkWell`'s attach and detach of its
 painter. The listener schedules a rebuild only when the padding, a size, the shape, the text
 style or `Disabled` resolves otherwise than at the last build, or when a resolver panics; it
-decides before it writes the cells and schedules before a panicking cell reader's panic resumes. A resolver's panic is
-contained there, commits nothing, and the rebuild raises it in `build`, where the build boundary
-puts the error view in the button's place. The label still takes the foreground at build, folded
+decides before it writes the cells and schedules before a panicking cell reader's panic resumes.
+A resolver's panic is contained there, commits nothing, and the rebuild raises it in `build`,
+where the build boundary puts the error view in the button's place. The label still takes the foreground at build, folded
 into its text style, so the text style compared for a rebuild carries it.
 `button_states_at_paint` (the hover and press counts, a padding that varies by state, a
 panicking resolver), `a_resolver_that_panics_commits_no_field`,
