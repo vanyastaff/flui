@@ -67,6 +67,16 @@ const DESTINATION: Color = Color::rgba(200, 120, 60, 255);
 /// blender.
 const SOURCE: Color = Color::rgba(0, 220, 40, 128);
 
+/// Takes `canvas` off the device grid: under a shear an edge parallel to the
+/// axes keeps the partial coverage these oracles read (ADR-0425 §3), where on
+/// the grid it fits to a pixel boundary. The shear moves `y` by a ten-thousandth
+/// of `x`, which leaves each vertical edge in place and tilts a horizontal one
+/// by under a hundredth of a pixel across the surface; a smaller one is the
+/// identity to the command dispatcher (`Matrix4::is_identity`).
+fn off_the_grid(canvas: &mut Canvas) {
+    canvas.skew(0.0, 1e-4);
+}
+
 /// Paints `DESTINATION` over the surface, then `SOURCE` with `mode` through an
 /// anti-aliased rounded clip whose left edge falls mid-column.
 fn blend_through_an_anti_aliased_clip(renderer: &HeadlessRenderer, mode: BlendMode) -> EdgeSamples {
@@ -83,6 +93,7 @@ fn try_blend_through_an_anti_aliased_clip(
     let tree = {
         let mut builder = SceneBuilder::new();
         let mut canvas = Canvas::new();
+        off_the_grid(&mut canvas);
         canvas.draw_rect(
             full_surface,
             &Paint::fill(DESTINATION).with_anti_alias(false),
@@ -303,6 +314,7 @@ fn portable_transparent_clear_plus_and_overlap(
         ),
     ] {
         let mut canvas = Canvas::new();
+        off_the_grid(&mut canvas);
         let full = Rect::from_xywh(0.0, 0.0, 8.0, 8.0);
         canvas.draw_rect(full, &Paint::fill(destination).with_anti_alias(false));
         canvas.clip_rect_with(
@@ -335,6 +347,7 @@ fn portable_transparent_clear_plus_and_overlap(
     let full = Rect::from_xywh(0.0, 0.0, 8.0, 8.0);
     let color = Color::rgb(204, 204, 204);
     let mut canvas = Canvas::new();
+    off_the_grid(&mut canvas);
     canvas.draw_rect(full, &Paint::fill(color).with_anti_alias(false));
     canvas.clip_rect_with(
         Rect::from_xywh(2.5, 0.0, 5.5, 8.0),
@@ -372,6 +385,7 @@ fn portable_fractional_src_gradient_preserves_destination(
     renderer: &HeadlessRenderer,
 ) {
     let mut canvas = Canvas::new();
+    off_the_grid(&mut canvas);
     let full = Rect::from_xywh(0.0, 0.0, 8.0, 8.0);
     canvas.draw_rect(full, &Paint::fill(Color::WHITE).with_anti_alias(false));
     canvas.clip_rect_with(
@@ -680,6 +694,7 @@ fn cropped_fragment_clip_origin_matches_attachment(
     ];
     for (family, shader) in shaders.into_iter().enumerate() {
         let mut canvas = Canvas::new();
+        off_the_grid(&mut canvas);
         canvas.draw_rect(
             Rect::from_xywh(0.0, 0.0, 32.0, 32.0),
             &Paint::fill(Color::WHITE).with_anti_alias(false),
@@ -744,6 +759,7 @@ fn portable_porter_duff_translucent_destination(
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let full = Rect::from_xywh(0.0, 0.0, 8.0, 8.0);
             let mut canvas = Canvas::new();
+            off_the_grid(&mut canvas);
             canvas.draw_rect(
                 full,
                 &Paint::fill(Color::rgba(0, 0, 0, 0))

@@ -171,7 +171,7 @@ fn opaque_under_fractional_clip(supplied_colors: bool) {
         let mut recording = Canvas::new();
         recording.save();
         recording.clip_rect_with(
-            flui_foundation::geometry::Rect::from_xywh(10.5, 0.0, 21.5, 32.0),
+            flui_foundation::geometry::Rect::from_xywh(10.0, 0.0, 0.5, 32.0),
             flui_painting::paint::ClipOp::Intersect,
             flui_painting::paint::Clip::AntiAlias,
         );
@@ -187,11 +187,12 @@ fn opaque_under_fractional_clip(supplied_colors: bool) {
         let mut dispatcher = crate::layers::dispatcher::LayerDispatcher::new(painter);
         crate::layers::routing::dispatch_commands(&list, &mut dispatcher);
     });
-    // The fragment center lies exactly on the clip edge: half coverage must
-    // composite red over blue and keep the opaque destination's alpha.
+    // A clip half a pixel wide keeps its coverage (ADR-0425 §4) and its right
+    // edge passes through the fragment center: half coverage must composite
+    // red over blue and keep the opaque destination's alpha.
     expect_pixel(&rgba, 10, 10, [128, 0, 127, 255]);
     expect_pixel(&rgba, 9, 10, [0, 0, 255, 255]);
-    expect_pixel(&rgba, 11, 10, [255, 0, 0, 255]);
+    expect_pixel(&rgba, 11, 10, [0, 0, 255, 255]);
 }
 
 pub(super) fn opaque_vertex_colors_under_fractional_clip() {

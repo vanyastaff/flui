@@ -120,7 +120,7 @@ fn rsuperellipse_sdf_matches_cpu_path_and_handles_anisotropic_normals_and_tiny_r
     }
 
     // 3. Tiny positive corner radius `r = 1e-11` on a fractional straight edge (`x = 50.25`):
-    //    must anti-alias smoothly rather than overflowing `ax^4` to `+inf` (`alpha = 0`).
+    //    must cover rather than overflowing `ax^4` to `+inf` (`alpha = 0`).
     let mut tiny_r_canvas = Canvas::new();
     tiny_r_canvas.draw_rsuperellipse(
         RSuperellipse::from_rect_and_radius(
@@ -134,11 +134,16 @@ fn rsuperellipse_sdf_matches_cpu_path_and_handles_anisotropic_normals_and_tiny_r
     let tiny_r_bytes = renderer
         .render_scene(&tiny_r_builder.build(), (64, 64))
         .expect("render tiny-radius squircle");
-    // Pixel `x = 50` (center `50.5`, `0.25 px` outside `50.25`) must carry ~20-35% AA coverage (`lum < 235`)!
-    let fringe = pixel_at(&tiny_r_bytes, 64, 50, 30)[0];
+    // The edge at `50.25` fits to `50` (ADR-0425 §1): pixel `x = 49` (center `49.5`, half a
+    // pixel inside the fitted edge) is covered and pixel `x = 50` is untouched.
+    let (inside, outside) = (
+        pixel_at(&tiny_r_bytes, 64, 49, 30)[0],
+        pixel_at(&tiny_r_bytes, 64, 50, 30)[0],
+    );
     assert!(
-        (160..=235).contains(&fringe),
-        "tiny-radius straight edge at x=50.5 must anti-alias without ax^4 overflow: lum={fringe}"
+        inside <= 16 && outside == 255,
+        "tiny-radius straight edge must cover up to its fitted edge without ax^4 overflow: \
+         lum {inside} inside, {outside} outside"
     );
 
     // 4. Anisotropic `scale(1.0, 8.0)` independently on `ClipRSuperellipse` (left half) and

@@ -578,10 +578,17 @@ fn a_color_tween_preserves_sub_byte_alpha_until_rasterization() {
                 Rect::from_xywh(0.0, 0.0, size.width, size.height),
                 &Paint::fill(Color::BLACK),
             );
+            // The edge at 1.5 is read for its coverage: a shear of a ten-thousandth
+            // takes the rect off the device grid, where an axis-aligned edge would
+            // fit to a pixel boundary (ADR-0425 §3), and leaves the vertical edge in
+            // place.
+            canvas.save();
+            canvas.skew(0.0, 1e-4);
             canvas.draw_rect(
                 Rect::from_xywh(1.5, 1.0, 13.5, 14.0),
                 &Paint::fill(self.0.value()),
             );
+            canvas.restore();
         }
 
         fn should_repaint(&self, _old: &dyn CustomPainter) -> bool {

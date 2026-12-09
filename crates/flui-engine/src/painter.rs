@@ -1121,11 +1121,10 @@ impl FramePainter {
             return ChunkStart::Record(None);
         }
         self.sync_resource_epoch();
-        let ctm = self.state.current_transform_matrix();
-        let (Some(epoch), Some((raster, origin))) = (
-            self.recording_cache.epoch(),
-            RasterKey::from_transform(&ctm),
-        ) else {
+        let ctm = self.state.ctm();
+        let (Some(epoch), Some((raster, origin))) =
+            (self.recording_cache.epoch(), RasterKey::from_ctm(&ctm))
+        else {
             return ChunkStart::Record(None);
         };
         let key = RecordingKey {

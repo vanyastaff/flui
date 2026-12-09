@@ -55,6 +55,8 @@ pub(crate) use text::{GlyphCull, GlyphInk, outside_scissor};
 mod images;
 pub(crate) use images::ExternalTexturePlacement;
 mod paths;
+#[cfg(test)]
+mod pixel_edges;
 mod shapes;
 mod text;
 

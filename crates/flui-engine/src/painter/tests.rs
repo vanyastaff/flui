@@ -346,6 +346,30 @@ fn rounded_rect_route_quality() {
             * glam::DMat4::from_rotation_z(f64::from(angle))
             * glam::DMat4::from_scale(glam::dvec3(f64::from(sx), f64::from(sy), 1.0)))
         .inverse();
+        // Under a frame parallel to the axes the direct route fits the box's edges to the
+        // device grid (ADR-0425 §4), so its reference is the fitted box in device space;
+        // the route through contours keeps the exact edges.
+        let fit = |x: f64| {
+            let floor = x.floor();
+            if x - floor >= 0.5 - 1.0 / 512.0 {
+                floor + 1.0
+            } else {
+                floor
+            }
+        };
+        let (sx64, sy64) = (f64::from(sx), f64::from(sy));
+        let fitted = (angle == 0.0).then(|| {
+            RRect::from_rect_xy(
+                Rect::from_ltrb(
+                    fit(48.375 + sx64 * rounded.left()),
+                    fit(48.125 + sy64 * rounded.top()),
+                    fit(48.375 + sx64 * rounded.right()),
+                    fit(48.125 + sy64 * rounded.bottom()),
+                ),
+                6.0 * sx64,
+                6.0 * sy64,
+            )
+        });
         let mut direct_error = 0.0;
         let mut previous_error = 0.0;
         let mut max_difference = 0_u8;
@@ -356,14 +380,19 @@ fn rounded_rect_route_quality() {
                 let mut inside = 0_u32;
                 for dy in 0..32 {
                     for dx in 0..32 {
-                        let local = inverse
-                            * glam::dvec4(
-                                f64::from(x) + (f64::from(dx) + 0.5) / 32.0,
-                                f64::from(y) + (f64::from(dy) + 0.5) / 32.0,
-                                0.0,
-                                1.0,
-                            );
-                        inside += u32::from(rounded.contains(Point::new(local.x, local.y)));
+                        let sample = glam::dvec4(
+                            f64::from(x) + (f64::from(dx) + 0.5) / 32.0,
+                            f64::from(y) + (f64::from(dy) + 0.5) / 32.0,
+                            0.0,
+                            1.0,
+                        );
+                        let covered = if let Some(device) = &fitted {
+                            device.contains(Point::new(sample.x, sample.y))
+                        } else {
+                            let local = inverse * sample;
+                            rounded.contains(Point::new(local.x, local.y))
+                        };
+                        inside += u32::from(covered);
                     }
                 }
                 let reference = f64::from(inside) / 1024.0 * f64::from(alpha);
@@ -3326,7 +3355,14 @@ fn limited_fragment_uniforms_clip_refusal_recovers() {
         assert_eq!(pixel_at(&frame, 32, 16, 16), expected);
         if color == Color::RED {
             painter.begin_frame().expect("clipped frame begins");
-            painter.clip_rect(Rect::from_xywh(8.25, 0.0, 16.0, 32.0), Clip::AntiAlias);
+            // A rounded clip's corners keep an analytic mask wherever its edges land (ADR-0425 §4).
+            painter.clip_rrect(
+                flui_foundation::geometry::RRect::from_rect_circular(
+                    Rect::from_xywh(8.25, 0.0, 16.0, 32.0),
+                    4.0,
+                ),
+                Clip::AntiAlias,
+            );
             painter.draw_rect(
                 Rect::from_xywh(0.0, 0.0, 32.0, 32.0),
                 &Paint::fill(Color::BLUE).with_anti_alias(false),
