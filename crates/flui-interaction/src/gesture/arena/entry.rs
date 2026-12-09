@@ -481,6 +481,18 @@ impl ArenaEntryData {
         })
     }
 
+    /// Whether a live member other than `except` holds this contact on Down: the latch
+    /// that makes a held contact no tap, for a detector and for a tap region (ADR-0424 §4).
+    pub(super) fn is_held_on_down_except(&self, except: &Member) -> bool {
+        self.members.iter().any(|member| {
+            !Weak::ptr_eq(member, except)
+                && member.strong_count() != 0
+                && self
+                    .admission(member)
+                    .is_some_and(|admission| admission.role == ContactRole::Hold)
+        })
+    }
+
     /// Remove every member that neither moves nor holds, for a hold that just
     /// joined; their rejections are returned for delivery.
     fn reject_discrete(&mut self) -> PendingNotifications {

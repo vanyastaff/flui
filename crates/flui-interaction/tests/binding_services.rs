@@ -205,13 +205,13 @@ fn a_contact_stays_with_the_surface_that_admitted_it() {
         let _ = binding.dispatch_pointer_on(
             embedded,
             &make_move_event_for_id(id, Offset::new(4.0, 0.0), PointerKind::Touch).expect("move"),
-            |_| panic!("a captured touch contact is not hit-tested"),
+            |_| -> HitTestResult { panic!("a captured touch contact is not hit-tested") },
         );
         assert_eq!(binding.flush_pending_moves(), 1);
         let _ = binding.dispatch_pointer_on(
             embedded,
             &make_up_event_for_id(id, Offset::new(4.0, 0.0), PointerKind::Touch).expect("up"),
-            |_| panic!("a terminal is not hit-tested"),
+            |_| -> HitTestResult { panic!("a terminal is not hit-tested") },
         );
     });
     assert_eq!(*log.borrow(), ["down", "move", "up"]);

@@ -86,7 +86,7 @@ impl PipelineOwner {
         kind: flui_interaction::events::PointerKind,
         result: &mut flui_interaction::pointer::HitTestResult,
     ) -> bool {
-        if !self.is_shown_box(root_id) {
+        if !self.shows(root_id) {
             return false;
         }
         self.hit_test_walk(root_id, position, kind, result)
@@ -97,7 +97,13 @@ impl PipelineOwner {
     /// the child walk applies at each level) and its last paint drew it, and
     /// none of them is a follower the last composite hid. O(depth × the
     /// ancestors' child counts), allocating nothing.
-    fn is_shown_box(&self, id: RenderId) -> bool {
+    ///
+    /// This is the hit test's own gate, read from the records of the last frame: unlike
+    /// [`presented_placement`](Self::presented_placement) it does not read `needs_layout`,
+    /// so a node marked for layout since that frame is still shown. The gesture binding
+    /// reads it for a tap region's liveness at a down (ADR-0424 §3).
+    #[must_use]
+    pub fn shows(&self, id: RenderId) -> bool {
         let Some(node) = self.render_tree.get(id) else {
             return false;
         };
