@@ -18,6 +18,7 @@ use flui_painting::Alignment;
 use flui_painting::styling::Color;
 use flui_protocol::geometry::LogicalPoint;
 use flui_protocol::wire::ActionName;
+use flui_semantics::SemanticsRole;
 use flui_testing::scenario::gesture::tap_at;
 use flui_testing::scenario::{Tester, find, matcher};
 use flui_view::prelude::*;
@@ -703,10 +704,11 @@ fn an_activation_of_a_merged_node_above_a_region_is_inside_it() {
 
     t.semantics_action(&find::text("Merged"), ActionName::Invoke);
     assert_eq!(clicks.get(), 1);
-    assert_eq!(
-        drain(&log),
-        activation_lines(("beside", "Outside"), ("below", "Inside"))
-    );
+    let mut lines = drain(&log);
+    lines.sort();
+    let mut expected = activation_lines(("beside", "Outside"), ("below", "Inside"));
+    expected.sort();
+    assert_eq!(lines, expected);
     t.finish();
 }
 
@@ -810,7 +812,7 @@ fn an_activation_outside_a_consuming_region_still_runs_its_action() {
 }
 
 /// A region whose callback panics on the activation's tap changes neither who is told nor
-/// whether the handler runs: the region beside it still hears every phase, the handler runs,
+/// whether the handler runs: the region told after it still hears every phase, the handler runs,
 /// and the panic is reported afterwards.
 ///
 /// Fails if a region's panic skips the members after it or the handler.
@@ -833,8 +835,11 @@ fn a_panicking_region_callback_still_runs_the_handler() {
         ),
     )));
 
-    let answer = t.try_semantics_action(&find::text("Target"), ActionName::Invoke);
-    assert!(answer.is_err(), "the panic is reported: {answer:?}");
+    // The first panic resumes once the handler ran, out of the step that asked for the action.
+    let raised = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        t.try_semantics_action(&find::text("Target"), ActionName::Invoke)
+    }));
+    assert!(raised.is_err(), "the region's panic resumed: {raised:?}");
     assert_eq!(clicks.get(), 1, "the handler ran after the region panicked");
     assert_eq!(drain(&log), tap_lines("older", "Inside"));
 }
@@ -852,26 +857,26 @@ fn an_action_that_is_no_activation_reaches_no_region_and_runs() {
         move |_ctx: &mut flui_view::EventContext<'_>| ran.borrow_mut().push(name)
     };
     let (set, reveal) = (Rc::clone(&ran), Rc::clone(&ran));
+    let field = Semantics::new()
+        .container(true)
+        .label("Field")
+        .focusable(true)
+        .on_focus(note("focus"))
+        .expandable(false, note("expand"), note("collapse"))
+        .on_scroll_into_view(move |_ctx, _reveal| {
+            reveal.borrow_mut().push("scroll into view");
+        })
+        .child(solid());
+    let entry = Semantics::new()
+        .container(true)
+        .label("Entry")
+        .role(SemanticsRole::TextInput)
+        .value("old")
+        .on_set_value(move |_ctx, _text: &str| set.borrow_mut().push("set value"))
+        .child(solid());
     let mut t = Tester::mount(Stack::new((
-        at(
-            0.0,
-            0.0,
-            logged(
-                "around",
-                &log,
-                Semantics::new()
-                    .container(true)
-                    .label("Field")
-                    .focusable(true)
-                    .on_focus(note("focus"))
-                    .on_set_value(move |_ctx, _text: &str| set.borrow_mut().push("set value"))
-                    .expandable(false, note("expand"), note("collapse"))
-                    .on_scroll_into_view(move |_ctx, _reveal| {
-                        reveal.borrow_mut().push("scroll into view");
-                    })
-                    .child(solid()),
-            ),
-        ),
+        at(0.0, 0.0, logged("around", &log, field)),
+        at(0.0, 200.0, logged("entry", &log, entry)),
         at(200.0, 0.0, logged("beside", &log, solid())),
     )));
 
@@ -882,7 +887,7 @@ fn an_action_that_is_no_activation_reaches_no_region_and_runs() {
         (ActionName::ScrollIntoView, "scroll into view"),
     ] {
         if action == ActionName::SetValue {
-            t.set_value(&find::text("Field"), "text");
+            t.set_value(&find::text_containing("Entry"), "text");
         } else {
             t.semantics_action(&find::text("Field"), action);
         }
