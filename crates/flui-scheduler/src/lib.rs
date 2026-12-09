@@ -116,7 +116,7 @@ pub use frame_clock::{
 };
 pub use frame_histogram::{
     FRAME_RUN_GAP, FramePace, LatencyHistogram, frame_interval_histogram, frame_pace,
-    input_to_present_histogram, input_to_shown_histogram, produce_to_present_histogram,
+    input_to_present_histogram, produce_to_present_histogram,
 };
 pub use frame_telemetry::{
     FRAME_HISTORY_CAPACITY, FramePhaseDurations, FrameSnapshot, FrameTelemetryCut, InputEpoch,
