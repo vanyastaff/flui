@@ -8,9 +8,7 @@ use serde_json::{Map, Value, json};
 
 use super::launch::AttachError;
 use super::socket::Socket;
-use super::{
-    BrowserLink, COMMAND_TIMEOUT, LinkError, LinkEvent, Remote, release_late, thrown_object,
-};
+use super::{BrowserLink, COMMAND_TIMEOUT, LinkError, LinkEvent, Remote, held_in, release_late};
 
 /// The channel every report comes back on.
 const CHANNEL: &str = "flui-agent";
@@ -151,7 +149,7 @@ impl Bidi {
             .and_then(Value::as_str)
             .unwrap_or("an exception")
             .to_owned();
-        if let Some(thrown) = thrown_object(&evaluated, HELD) {
+        for thrown in held_in(&evaluated, HELD) {
             let _ = self.release(thrown, deadline);
         }
         Err(LinkError::Threw(text))

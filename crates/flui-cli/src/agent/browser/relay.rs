@@ -13,7 +13,7 @@
 //! [`Turns::leave`] reads it alone. What letting go owes the page (a close, a release) waits in
 //! a queue that no client waits on ([`Upkeep`]), and what the relay owes the page for connect
 //! calls it did not answer in time is kept apart ([`Abandons`]): both are owed to the page
-//! rather than to a client, and each turn gives them one short wait in all.
+//! rather than to a client, and each turn ends with one short wait for both.
 
 mod abandons;
 mod upkeep;
@@ -377,7 +377,8 @@ impl Turns {
                 if error != LinkError::Timeout {
                     crate::ui::debug(format!("the browser refused the relay's abandons: {error}"));
                 }
-                self.abandons.unanswered(Instant::now());
+                self.abandons
+                    .unanswered(Instant::now(), error == LinkError::Timeout);
             }
             answered => {
                 if let Err(error) = answered {
@@ -425,13 +426,13 @@ impl Turns {
             // Each is closed in the page all the same, and released: one opened while the event
             // was on its way belongs to the next document, and would hold its place in the
             // app's agent. A connection the page ended is left to finish writing its client, and
-            // a client still waiting for the export connects to the next document. The abandons
-            // owed are dropped: each ID was tried in the iteration it was owed in, before this
-            // delivery, so a try naming it is on the link behind its connect call, and the page
-            // runs the two in order, in whichever document the late call lands. What the drop
-            // ends is only the tries after it.
+            // a client still waiting for the export connects to the next document. An abandon
+            // owed is settled when a try naming its ID reached the link: the ID was tried as it
+            // was owed, before this delivery, so that try is on the link behind its connect call,
+            // and the page runs the two in order, in whichever document the late call lands. One
+            // whose every try the browser refused stays owed ([`Abandons::clear_sent`]).
             LinkEvent::Navigated => {
-                self.abandons.clear();
+                self.abandons.clear_sent();
                 let open = self
                     .clients
                     .iter()

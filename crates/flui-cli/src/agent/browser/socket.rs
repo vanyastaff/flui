@@ -133,8 +133,10 @@ impl Socket {
     /// Keeps what `answer` holds in the page, if it holds anything: an answer that holds nothing
     /// (the answer to a release that timed out, among others) never pushes out one that does.
     fn keep_late(&mut self, answer: Value) {
-        if let Some(late) = self.held.and_then(|field| Late::of(&answer, field)) {
-            keep_within_bound(&mut self.late, late);
+        if let Some(field) = self.held {
+            for late in Late::all(&answer, field) {
+                keep_within_bound(&mut self.late, late);
+            }
         }
     }
 

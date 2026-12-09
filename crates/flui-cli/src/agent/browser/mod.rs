@@ -27,10 +27,11 @@ use flui_protocol::launch::{PAGE_EXPORT_VERSION, PAGE_LAUNCH_GLOBAL};
 /// How long the browser has to answer a command a client waits on: a connect call, a line.
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// How long the browser has, in all, to answer the commands one turn of the relay makes for its
-/// own upkeep while no client waits on them: the abandon owed, and the closes and releases of the
-/// page connections the relay let go of. The relay's one thread serves no client while it waits.
-/// What late answers hold is released within the shorter wait for the tab's events
+/// How long the browser has to answer the commands the relay makes for its own upkeep while no
+/// client waits on them: one try of the abandons owed, made as an ID is owed and again at the end
+/// of a turn when one is due, and, sharing the end-of-turn wait, the closes and releases of the
+/// page connections the relay let go of. The relay's one thread serves no client while it
+/// waits. What late answers hold is released within the shorter wait for the tab's events
 /// ([`BrowserLink::next_event`]).
 const HOUSEKEEPING_TIMEOUT: Duration = Duration::from_millis(300);
 
@@ -258,26 +259,30 @@ pub(crate) const ABANDON_FUNCTION: &str = concat!(
      if (threw.length > 0) { throw new Error(`closing ${threw.join(', ')} threw`); } }"
 );
 
-/// The page object a command's answer holds, at `field` of its result's value or of the
-/// exception it threw (`objectId` in the DevTools protocol, `handle` in WebDriver BiDi): what a
-/// link releases of an answer that came after its command timed out, which nothing else holds.
-fn held_by(answer: &serde_json::Value, field: &str) -> Option<Remote> {
-    let result = answer.get("result")?;
-    thrown_object(result, field).or_else(|| {
-        result
-            .pointer(&format!("/result/{field}"))
-            .and_then(serde_json::Value::as_str)
-            .map(|held| Remote(held.to_owned()))
-    })
+/// The page objects a command's answer holds ([`held_in`] of its result): what a link releases
+/// of an answer that came after its command timed out, which nothing else holds.
+fn held_by(answer: &serde_json::Value, field: &str) -> Vec<Remote> {
+    answer
+        .get("result")
+        .map_or_else(Vec::new, |result| held_in(result, field))
 }
 
-/// The page object an evaluation's `result` threw, at `field` of its exception: the page keeps
-/// it as it keeps a value the evaluation returns, until it is released.
-fn thrown_object(result: &serde_json::Value, field: &str) -> Option<Remote> {
-    result
-        .pointer(&format!("/exceptionDetails/exception/{field}"))
-        .and_then(serde_json::Value::as_str)
-        .map(|held| Remote(held.to_owned()))
+/// The page objects an evaluation's `result` holds, at `field` (`objectId` in the DevTools
+/// protocol, `handle` in WebDriver BiDi) of the value it gave and of the exception it threw. The
+/// page keeps each until it is released, and an evaluation that throws in the DevTools protocol
+/// gives the exception twice, as its value and as its exception, each its own object.
+fn held_in(result: &serde_json::Value, field: &str) -> Vec<Remote> {
+    let mut held = Vec::new();
+    for at in ["/result", "/exceptionDetails/exception"] {
+        if let Some(object) = result
+            .pointer(&format!("{at}/{field}"))
+            .and_then(serde_json::Value::as_str)
+            && !held.iter().any(|Remote(kept)| kept == object)
+        {
+            held.push(Remote(object.to_owned()));
+        }
+    }
+    held
 }
 
 /// A page object a late answer holds, with the releases of it that timed out.
@@ -288,12 +293,13 @@ struct Late {
 }
 
 impl Late {
-    /// What `answer` holds at `field`, not tried yet; `None` when it holds nothing.
-    fn of(answer: &serde_json::Value, field: &str) -> Option<Self> {
-        held_by(answer, field).map(|remote| Self { remote, tries: 0 })
+    /// What `answer` holds at `field`, not tried yet.
+    fn all(answer: &serde_json::Value, field: &str) -> impl Iterator<Item = Self> {
+        held_by(answer, field)
+            .into_iter()
+            .map(|remote| Self { remote, tries: 0 })
     }
 }
-
 /// Releases through `release` what `late` answers hold, oldest first, as far as `deadline`
 /// allows. One whose release does not fit before `deadline` stays at the front of `late` for the
 /// next call, as does one whose release times out, until [`LATE_RELEASE_TRIES`] releases of it

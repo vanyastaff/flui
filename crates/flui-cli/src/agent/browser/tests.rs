@@ -58,29 +58,29 @@ fn cdp_answer(object: &str) -> serde_json::Value {
 fn an_answer_names_what_it_holds_in_the_page() {
     assert_eq!(
         held_by(&cdp_answer("7.1.2"), cdp::HELD),
-        Some(Remote("7.1.2".to_owned()))
+        [Remote("7.1.2".to_owned())]
     );
     let bidi = serde_json::json!({
         "id": 9,
         "type": "success",
         "result": { "type": "success", "realm": "r", "result": { "type": "object", "handle": "h-1" } },
     });
-    assert_eq!(held_by(&bidi, bidi::HELD), Some(Remote("h-1".to_owned())));
-    assert_eq!(
-        held_by(&bidi, cdp::HELD),
-        None,
+    assert_eq!(held_by(&bidi, bidi::HELD), [Remote("h-1".to_owned())]);
+    assert!(
+        held_by(&bidi, cdp::HELD).is_empty(),
         "each dialect its own field"
     );
     let cdp_threw = serde_json::json!({
         "id": 9,
         "result": {
             "result": { "type": "object", "subtype": "error", "objectId": "7.1.3" },
-            "exceptionDetails": { "text": "Uncaught", "exception": { "type": "object", "objectId": "7.1.3" } },
+            "exceptionDetails": { "text": "Uncaught", "exception": { "type": "object", "objectId": "7.1.4" } },
         },
     });
     assert_eq!(
         held_by(&cdp_threw, cdp::HELD),
-        Some(Remote("7.1.3".to_owned()))
+        [Remote("7.1.3".to_owned()), Remote("7.1.4".to_owned())],
+        "what a call threw is held twice, as its value and as its exception"
     );
     let bidi_threw = serde_json::json!({
         "id": 9,
@@ -93,15 +93,17 @@ fn an_answer_names_what_it_holds_in_the_page() {
     });
     assert_eq!(
         held_by(&bidi_threw, bidi::HELD),
-        Some(Remote("h-2".to_owned())),
+        [Remote("h-2".to_owned())],
         "what a call threw is held as what it returned"
     );
     let nothing = serde_json::json!({ "id": 9, "result": { "result": { "type": "undefined" } } });
-    assert_eq!(held_by(&nothing, cdp::HELD), None);
+    assert_eq!(held_by(&nothing, cdp::HELD), Vec::<Remote>::new());
 }
 
 fn late(object: &str) -> Late {
-    Late::of(&cdp_answer(object), cdp::HELD).expect("the answer holds an object")
+    Late::all(&cdp_answer(object), cdp::HELD)
+        .next()
+        .expect("the answer holds an object")
 }
 
 /// Late answers are released oldest first, within the deadline: a release that times out, and
@@ -1088,6 +1090,7 @@ fn each_unanswered_connect_is_abandoned_before_the_next_clients_turn() {
         ..Page::default()
     }));
     let (_project, session, _relay) = relayed(Box::new(Tab(Arc::clone(&state))));
+    eventually(&state, |page| page.events_held.is_none());
     // Both clients wait while the relay is held between two turns: the next turn takes both.
     let mut first = Client::connect(&session);
     let mut second = Client::connect(&session);
@@ -1129,6 +1132,29 @@ fn an_abandon_the_browser_refuses_is_tried_again() {
         "given up after its tries"
     );
 }
+
+/// A reload keeps an abandon whose every try the browser refused: no try reached the page, and
+/// the connect call it names may still open a connection in the next document. Fails if the
+/// reload settles every ID owed.
+#[test]
+fn a_reload_keeps_an_abandon_the_browser_refused() {
+    let state = Arc::new(CrossThreadMutex::new(Page {
+        connect_timeouts: 1,
+        abandon_answer: Some(LinkError::Refused(
+            "Runtime.evaluate: no execution context".into(),
+        )),
+        ..Page::default()
+    }));
+    let (_project, session, _relay) =
+        relayed_with_backoff(Box::new(Tab(Arc::clone(&state))), Duration::from_millis(300));
+    let mut client = Client::connect(&session);
+    client.send_unless_closed("hello");
+    assert_eq!(client.next(), None);
+    eventually(&state, |page| page.abandon_tries.len() == 1);
+    page(&state).events.push_back(LinkEvent::Navigated);
+    eventually(&state, |page| page.abandon_tries.len() == 2);
+}
+
 
 /// A line the page does not answer in time closes its connection, which may still be open, and
 /// its client. Fails if an unanswered line is taken for one that went.

@@ -8,9 +8,7 @@ use serde_json::{Map, Value, json};
 
 use super::launch::AttachError;
 use super::socket::Socket;
-use super::{
-    BrowserLink, COMMAND_TIMEOUT, LinkError, LinkEvent, Remote, release_late, thrown_object,
-};
+use super::{BrowserLink, COMMAND_TIMEOUT, LinkError, LinkEvent, Remote, held_in, release_late};
 
 /// The page's function that reports to the link.
 const BINDING: &str = "__flui_agent_report";
@@ -101,8 +99,9 @@ impl Cdp {
         )
     }
 
-    /// What a `Runtime` evaluation gave, or what it threw. What it threw is released in the page,
-    /// waiting no later than `deadline`: nothing else holds it.
+    /// What a `Runtime` evaluation gave, or what it threw. What it threw, which the protocol gives
+    /// as both its value and its exception, is released in the page, waiting no later than
+    /// `deadline`: nothing else holds it.
     fn evaluated(&mut self, mut result: Value, deadline: Instant) -> Result<Value, LinkError> {
         if let Some(details) = result.get("exceptionDetails") {
             let text = details
@@ -111,7 +110,7 @@ impl Cdp {
                 .and_then(Value::as_str)
                 .unwrap_or("an exception")
                 .to_owned();
-            if let Some(thrown) = thrown_object(&result, HELD) {
+            for thrown in held_in(&result, HELD) {
                 let _ = self.release(thrown, deadline);
             }
             return Err(LinkError::Threw(text));
@@ -291,9 +290,10 @@ mod tests {
         .expect("the answer goes");
     }
 
-    /// Over a real link: what a call threw is released at once, within the call's deadline, and
-    /// what an answer that came after its call gave up holds is released on a later wait for the
-    /// tab's events. Fails if either is left held in the page for the life of the document.
+    /// Over a real link: what a call threw, its value and its exception, is released at once,
+    /// within the call's deadline, and what an answer that came after its call gave up holds is
+    /// released on a later wait for the tab's events. Fails if any of them is left held in the
+    /// page for the life of the document.
     #[test]
     fn what_a_call_threw_or_left_late_is_released() {
         let listener = TcpListener::bind("127.0.0.1:0").expect("a loopback listener");
@@ -309,14 +309,14 @@ mod tests {
                 &mut ws,
                 &id,
                 json!({
-                    "result": { "type": "object", "subtype": "error", "objectId": "thrown" },
+                    "result": { "type": "object", "subtype": "error", "objectId": "thrown value" },
                     "exceptionDetails": {
                         "text": "Uncaught",
                         "exception": { "type": "object", "objectId": "thrown", "description": "Error: no" },
                     },
                 }),
             );
-            for _ in 0..2 {
+            for _ in 0..3 {
                 let (id, method, params) = read(&mut ws);
                 if method == "Runtime.releaseObject" {
                     released
@@ -354,10 +354,12 @@ mod tests {
             Instant::now() + WAIT,
         );
         assert_eq!(thrown, Err(LinkError::Threw("Error: no".to_owned())));
+        let released_at_once =
+            [(); 2].map(|()| release_seen.recv_timeout(WAIT).expect("a release"));
         assert_eq!(
-            release_seen.recv_timeout(WAIT).as_deref(),
-            Ok("thrown"),
-            "what the call threw is released"
+            released_at_once,
+            ["thrown value", "thrown"],
+            "what the call threw is released, as its value and as its exception"
         );
         let asked = cdp.call(
             "() => ({})",
