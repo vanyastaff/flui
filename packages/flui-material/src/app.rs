@@ -426,7 +426,7 @@ impl StatelessView for MaterialApp {
                 routes,
             );
             // Every selection below takes Material's drops, in the primary
-            // colour of the theme each handle is built under.
+            // colour of the theme this builder publishes.
             let routes = DefaultSelectionControls::new(routes).handles(MaterialHandles);
             AnimatedTheme::new(resolved, routes).boxed()
         };

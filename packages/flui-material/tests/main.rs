@@ -549,6 +549,10 @@ fn text_input_contracts() {
             selection_handles::a_selection_shows_material_drops_pointing_at_its_ends,
         ),
         (
+            "selection_handles::a drop takes the touch where it is drawn",
+            selection_handles::a_drop_takes_the_touch_where_it_is_drawn,
+        ),
+        (
             "selection_handles::a caret shows a material drop pointing up",
             selection_handles::a_caret_shows_a_material_drop_pointing_up,
         ),

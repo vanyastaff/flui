@@ -53,14 +53,17 @@ fn drops(t: &mut Tester, color: Color) -> Vec<Teardrop> {
     drops
 }
 
-/// A long press on the middle word of `words`, a line read in `direction`, on
-/// Android, under `theme`: the two drops it shows, left first, and the
-/// bounds of the selected word's highlight.
-fn handles_of_a_word(
-    theme: ThemeData,
-    direction: TextDirection,
-    words: &str,
-) -> (Vec<Teardrop>, Rect) {
+/// An app on Android under a theme, after a long press selected the middle
+/// word of its one line.
+struct Selected {
+    t: Tester,
+    primary: Color,
+    highlights: [Color; 2],
+}
+
+/// A long press on the middle word of `words`, a line read in `direction`,
+/// on Android, under `theme`.
+fn select_a_word(theme: ThemeData, direction: TextDirection, words: &str) -> Selected {
     let (primary, selection) = (theme.color_scheme.primary, theme.selection);
     let mut t = Tester::mount_in(
         MaterialApp::new(Directionality::new(
@@ -77,33 +80,48 @@ fn handles_of_a_word(
         .rect()
         .expect("the paragraph is laid out");
     let middle = LogicalPoint::new(paragraph.center().x, paragraph.center().y);
-    t.perform(
-        &Gesture::new()
-            .pointer(
-                Pointer::touch(middle)
-                    .down()
-                    .hold(Duration::from_millis(800))
-                    .up(),
-            )
-            .build(),
+    let mut selected = Selected {
+        t,
+        primary,
+        highlights: [selection.active, selection.inactive],
+    };
+    selected.touch(
+        Pointer::touch(middle)
+            .down()
+            .hold(Duration::from_millis(800))
+            .up(),
     );
-    for _ in 0..4 {
-        t.pump_for(Duration::from_millis(16));
+    selected
+}
+
+impl Selected {
+    /// Performs `touch` and lets the frames it asks for run.
+    fn touch(&mut self, touch: Pointer) {
+        self.t.perform(&Gesture::new().pointer(touch).build());
+        for _ in 0..4 {
+            self.t.pump_for(Duration::from_millis(16));
+        }
     }
-    let found = drops(&mut t, primary);
-    let highlights = [selection.active, selection.inactive];
-    let selected = t
-        .frame()
-        .draw_commands(&find::root())
-        .expect("the app paints")
-        .rects()
-        .into_iter()
-        .filter(|(_, color)| highlights.contains(color))
-        .map(|(rect, _)| rect)
-        .reduce(|a, b| a.union(&b))
-        .expect("the selected word is highlighted");
-    t.finish();
-    (found, selected)
+
+    /// The drops shown, left first.
+    fn drops(&mut self) -> Vec<Teardrop> {
+        drops(&mut self.t, self.primary)
+    }
+
+    /// The bounds of the selection's highlight.
+    fn highlight(&mut self) -> Rect {
+        let highlights = self.highlights;
+        self.t
+            .frame()
+            .draw_commands(&find::root())
+            .expect("the app paints")
+            .rects()
+            .into_iter()
+            .filter(|(_, color)| highlights.contains(color))
+            .map(|(rect, _)| rect)
+            .reduce(|a, b| a.union(&b))
+            .expect("the selection is highlighted")
+    }
 }
 
 pub fn a_selection_shows_material_drops_pointing_at_its_ends() {
@@ -117,7 +135,8 @@ pub fn a_selection_shows_material_drops_pointing_at_its_ends() {
         ),
         (ThemeData::dark, TextDirection::Rtl, "אלפא בטא גמא"),
     ] {
-        let (drops, word) = handles_of_a_word(theme(), direction, words);
+        let mut selected = select_a_word(theme(), direction, words);
+        let (drops, word) = (selected.drops(), selected.highlight());
         let [left, right] = drops.as_slice() else {
             panic!("{direction:?}: a word selected by touch shows two drops, saw {drops:?}");
         };
@@ -150,7 +169,33 @@ pub fn a_selection_shows_material_drops_pointing_at_its_ends() {
                 && (right.rect.left() - word.right()).abs() < 0.5,
             "{direction:?}: the corners sit on the ends of {word:?}: {left:?} {right:?}"
         );
+        selected.t.finish();
     }
+}
+
+pub fn a_drop_takes_the_touch_where_it_is_drawn() {
+    let mut selected = select_a_word(ThemeData::light(), TextDirection::Ltr, "alpha beta gamma");
+    let word = selected.highlight();
+    let drops = selected.drops();
+    let start = drops
+        .first()
+        .expect("a word selected by touch shows its drops");
+    // The far side of the start drop: a box laid out centred under the end,
+    // rather than where the drop is drawn, does not reach it.
+    let grip = LogicalPoint::new(start.rect.left() + 3.0, start.rect.center().y);
+    let past_the_line = LogicalPoint::new(grip.x - 120.0, grip.y);
+    selected.touch(
+        Pointer::touch(grip)
+            .down()
+            .move_to(past_the_line, Duration::from_millis(192))
+            .up(),
+    );
+    let moved = selected.highlight();
+    assert!(
+        moved.left() < word.left() - 20.0 && (moved.right() - word.right()).abs() < 0.5,
+        "a drag from the far side of the start drop moves the start: {word:?} became {moved:?}"
+    );
+    selected.t.finish();
 }
 
 pub fn a_caret_shows_a_material_drop_pointing_up() {
@@ -210,6 +255,21 @@ pub fn a_caret_shows_a_material_drop_pointing_up() {
     assert!(
         (tip_y - bounds.top()).abs() < 0.01 && (tip_x - bounds.center().x).abs() < 0.01,
         "the square corner is the top of the turned drop: ({tip_x}, {tip_y}) in {bounds:?}"
+    );
+    // It points at the caret: its centre is over the offset where the field
+    // draws its caret, in the same colour.
+    // The focused underline is the other rect in that colour, a line wide.
+    let cursors: Vec<Rect> = commands
+        .rects_of(primary)
+        .into_iter()
+        .filter(|rect| rect.width() < 4.0)
+        .collect();
+    let [cursor] = cursors.as_slice() else {
+        panic!("the field draws one caret, saw {cursors:?}");
+    };
+    assert!(
+        (bounds.center().x - cursor.left()).abs() < 0.5,
+        "the caret's drop is centred on the caret's offset, the left of {cursor:?}: {bounds:?}"
     );
     // Its 22 px box hangs from the bottom of the line, raised 4 px into it.
     let line = t

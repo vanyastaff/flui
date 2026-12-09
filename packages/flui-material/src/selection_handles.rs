@@ -13,6 +13,7 @@ use std::f64::consts::FRAC_PI_4;
 
 use flui_sdk::foundation::TextDirection;
 use flui_sdk::geometry::Radius;
+use flui_sdk::painting::Alignment;
 use flui_sdk::painting::styling::{BorderRadius, BorderRadiusExt, BoxDecoration, Color};
 use flui_sdk::view::BoxedView;
 use flui_sdk::view::prelude::*;
@@ -29,8 +30,9 @@ const HANDLE_SIZE: f64 = 22.0;
 const CARET_RISE: f64 = 4.0;
 
 /// The handles [`MaterialApp`](crate::MaterialApp) gives the selection areas
-/// and text fields beneath it: drops in the primary colour of the [`Theme`]
-/// the handle is built under.
+/// and text fields beneath it: drops in the primary colour of the app's
+/// [`Theme`]. Handles are built in the navigator's overlay, above the pages,
+/// so a `Theme` a page wraps its content in does not recolour them.
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct MaterialHandles;
 
@@ -58,39 +60,45 @@ fn teardrop(color: Color, corner: SquareCorner) -> Container {
         )
 }
 
+/// Whether the drop for `info` stands left of its end, pointing up-right:
+/// Flutter's left handle, the start of left-to-right text and the end of
+/// right-to-left text. `None` for a caret.
+fn stands_left(info: &HandleInfo) -> Option<bool> {
+    match (info.side, info.text_direction) {
+        (HandleSide::Collapsed, _) => None,
+        (HandleSide::Start, TextDirection::Ltr) | (HandleSide::End, TextDirection::Rtl) => {
+            Some(true)
+        }
+        _ => Some(false),
+    }
+}
+
 impl SelectionHandles for MaterialHandles {
-    /// The drop's box is laid out with its top centre under the end, and a
-    /// translation moves it, its touches included, to where Flutter anchors
-    /// it: half a drop aside for a start or an end, so its square corner
-    /// sits on the end and the drop lies outside the text it selects, and
-    /// [`CARET_RISE`] up into the line for a caret. Only the drop takes a
-    /// touch, so the handles of a one-letter selection do not cover each
-    /// other.
+    /// A drop in the primary colour of the app's [`Theme`]: the two ends'
+    /// with their square corner in place, the caret's turned to point up.
     fn build(&self, info: &HandleInfo, ctx: &dyn BuildContext) -> BoxedView {
         let color = Theme::maybe_of(ctx).map_or(ColorScheme::light().primary, |theme| {
             theme.color_scheme.primary
         });
-        // Flutter's left handle points up-right and sits left of its end; a
-        // start in right-to-left text is the right one.
-        let leftward = match (info.side, info.text_direction) {
-            (HandleSide::Start, TextDirection::Ltr) | (HandleSide::End, TextDirection::Rtl) => true,
-            (HandleSide::Collapsed, _) => {
-                return Transform::translate(0.0, -CARET_RISE)
-                    .child(
-                        Transform::rotation(FRAC_PI_4)
-                            .child(teardrop(color, SquareCorner::TopLeft)),
-                    )
-                    .boxed();
-            }
-            _ => false,
-        };
-        let (shift, corner) = if leftward {
-            (-HANDLE_SIZE / 2.0, SquareCorner::TopRight)
-        } else {
-            (HANDLE_SIZE / 2.0, SquareCorner::TopLeft)
-        };
-        Transform::translate(shift, 0.0)
-            .child(teardrop(color, corner))
-            .boxed()
+        match stands_left(info) {
+            Some(true) => teardrop(color, SquareCorner::TopRight).boxed(),
+            Some(false) => teardrop(color, SquareCorner::TopLeft).boxed(),
+            None => Transform::rotation(FRAC_PI_4)
+                .child(teardrop(color, SquareCorner::TopLeft))
+                .boxed(),
+        }
+    }
+
+    /// Where Flutter anchors each drop: the square corner on the end, so the
+    /// drop lies outside the text it selects, and a caret's top centre
+    /// [`CARET_RISE`] up into the line. The drop's own box is the one placed,
+    /// so it is what takes a touch.
+    fn anchor(&self, info: &HandleInfo) -> Alignment {
+        match stands_left(info) {
+            Some(true) => Alignment::TOP_RIGHT,
+            Some(false) => Alignment::TOP_LEFT,
+            // The point CARET_RISE below the top centre goes on the end.
+            None => Alignment::new(0.0, 2.0 * CARET_RISE / HANDLE_SIZE - 1.0),
+        }
     }
 }
