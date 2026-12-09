@@ -83,6 +83,16 @@ impl OutcomeWatch {
         }
     }
 
+    /// A watch whose thread ended for `why` before any outcome came, as one whose app exited.
+    #[cfg(test)]
+    pub(crate) fn ended(why: &str) -> Self {
+        let (sender, messages) = mpsc::channel();
+        sender
+            .send(Message::Ended(why.to_owned()))
+            .expect("the watch receives");
+        Self::over(messages, Arc::new(AtomicBool::new(false)))
+    }
+
     /// Whether the subscription stands, waiting until `deadline` for it: `Ok(false)` when the
     /// thread is still connecting then, an error once the watch ended. It answers as the
     /// subscription comes, not at the deadline.
@@ -242,7 +252,7 @@ impl Settled {
                     reason: reason.clone(),
                 })
             }
-            _ => Self::RestartProcess(ProcessFallback::UnknownOutcome),
+            _ => Self::RestartProcess(ProcessFallback::UnrecognizedOutcome),
         }
     }
 }
@@ -265,7 +275,10 @@ pub(crate) fn describe_fallback(fallback: &ProcessFallback) -> String {
         ProcessFallback::AgentGone { message } => {
             format!("its agent's connection ended ({message})")
         }
-        _ => "the app reported an outcome this tool does not know".to_owned(),
+        ProcessFallback::UnrecognizedOutcome => {
+            "the app reported an outcome this tool does not know".to_owned()
+        }
+        _ => "for a cause this tool does not know".to_owned(),
     }
 }
 
@@ -420,7 +433,7 @@ mod tests {
             ),
             (
                 ProcessOutcome::Unknown,
-                ProcessFallback::UnknownOutcome,
+                ProcessFallback::UnrecognizedOutcome,
                 "the app reported an outcome this tool does not know",
             ),
         ] {

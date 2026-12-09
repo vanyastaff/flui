@@ -706,12 +706,16 @@ impl ImageSession {
         };
         let kept = kept_code::reported(&placed.kept, reported_path);
         let version = self.publish(placed, &staged)?;
-        if !watched {
+        let settled = if watched {
+            ui::step("Image rebuilt — waiting for the running application to load it")?;
+            self.outcomes.settle(version)
+        } else {
+            None
+        };
+        let Some(settled) = settled else {
             ui::success("Image rebuilt — the running application is loading it")?;
             return Ok(Reload::placed(Reloaded::applied(tier).kept(kept), reason));
-        }
-        ui::step("Image rebuilt — waiting for the running application to load it")?;
-        let settled = self.outcomes.settle(version);
+        };
         settled_reload(settled, kept, reason, |why| {
             ui::warning(format!(
                 "The application did not load the image: {} — restarting it",

@@ -740,7 +740,7 @@ fn the_cause_of_a_fallback_restart_reaches_the_report() {
         ProcessFallback::AgentGone {
             message: "the app exited".to_owned(),
         },
-        ProcessFallback::UnknownOutcome,
+        ProcessFallback::UnrecognizedOutcome,
     ] {
         let mut restarts = Vec::new();
         let reload = super::settled_reload(

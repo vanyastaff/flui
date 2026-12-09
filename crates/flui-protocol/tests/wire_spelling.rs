@@ -675,8 +675,8 @@ fn a_reload_report_names_why_it_replaced_the_process() {
             json!({ "kind": "restart_failed", "reason": { "kind": "launch", "message": "no window" } }),
         ),
         (
-            ProcessFallback::UnknownOutcome,
-            json!({ "kind": "unknown_outcome" }),
+            ProcessFallback::UnrecognizedOutcome,
+            json!({ "kind": "unrecognized_outcome" }),
         ),
     ] {
         assert_eq!(

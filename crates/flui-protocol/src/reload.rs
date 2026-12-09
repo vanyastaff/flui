@@ -203,7 +203,7 @@ pub enum ProcessFallback {
         message: String,
     },
     /// The application reported an outcome the tool does not know.
-    UnknownOutcome,
+    UnrecognizedOutcome,
     /// A cause a newer schema added.
     #[cfg_attr(feature = "serde", serde(other))]
     Unknown,
