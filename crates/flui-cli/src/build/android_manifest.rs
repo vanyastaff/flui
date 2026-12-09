@@ -512,7 +512,7 @@ mod tests {
                     .filter(|text| text.contains("enableOnBackInvokedCallback"))
             })
             .unwrap_or_else(|| panic!("a comment on the back flag in\n{manifest}"));
-        if !comment.contains("the system takes every back") {
+        if !comment.contains("only while the route tree handles") {
             failures.push(format!("the back flag's comment: {comment}"));
         }
         assert!(failures.is_empty(), "{failures:#?}\n{manifest}");

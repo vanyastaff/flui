@@ -203,6 +203,30 @@ fn is_escape_press(event: &flui_platform::input::keyboard::KeyEvent) -> bool {
         && event.key == Key::Named(NamedKey::Escape)
 }
 
+/// Whether `event` is an unmodified Back key press (`GoBack` or `BrowserBack`),
+/// which falls back to the presentation's active route stacks when keyboard
+/// focus sits above every route scope.
+fn is_unmodified_back_press(event: &flui_platform::input::keyboard::KeyEvent) -> bool {
+    use flui_platform::input::keyboard::{ImeComposition, Key, KeyPress, Modifiers, NamedKey};
+    let modified = [
+        Modifiers::SHIFT,
+        Modifiers::CONTROL,
+        Modifiers::ALT,
+        Modifiers::META,
+    ]
+    .into_iter()
+    .any(|modifier| event.modifiers.contains(modifier));
+    matches!(
+        event.state,
+        KeyState::Down(KeyPress::First | KeyPress::Unpaired)
+    ) && event.composition == ImeComposition::Inactive
+        && !modified
+        && matches!(
+            event.key,
+            Key::Named(NamedKey::GoBack | NamedKey::BrowserBack)
+        )
+}
+
 /// Whether `event` pressed a pointer button: a contact beginning, or another
 /// button going down during one.
 fn pointer_pressed(event: &PointerEvent) -> bool {
@@ -695,6 +719,9 @@ impl UiRuntime {
                             .dispatch_key_event(&keyboard_event)
                             .is_handled();
                     }
+                    if !handled && is_unmodified_back_press(&keyboard_event) {
+                        handled = presentation.url_owner.pop_back();
+                    }
                 });
                 self.finish_addressed_input_dispatch(presentation, dispatch);
                 Applied {
@@ -836,7 +863,7 @@ impl UiRuntime {
 
     /// The already resolved presentation owns both the measured prefix and the
     /// accepted observing input, even if motion changes the active focus owner.
-    fn dispatch_after_pending_motion(
+    pub(super) fn dispatch_after_pending_motion(
         presentation: &PresentationState,
         dispatch: impl FnOnce(),
     ) -> FirstPanic {

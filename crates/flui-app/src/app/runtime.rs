@@ -1147,8 +1147,7 @@ impl AppRuntime {
     /// presentation deadlines and the raster work of each window whose frames
     /// run (`RasterHost::wake_deadline`). Logical runtime checkout must have
     /// returned; desktop pacing metadata remains readable while a native frame
-    /// driver is leased. The wake hook of every native loop asks it.
-    #[cfg(not(target_arch = "wasm32"))]
+    /// driver is leased. The wake hook of every window loop asks it.
     #[must_use]
     pub(super) fn next_wake(&self) -> Option<web_time::Instant> {
         // A floor whose window the raster thread has settled and asked for
@@ -1169,7 +1168,7 @@ impl AppRuntime {
             .installed_host
             .native()
             .frame_deadline(self.installed_host.logical());
-        #[cfg(any(target_os = "android", target_os = "ios"))]
+        #[cfg(any(target_os = "android", target_os = "ios", target_arch = "wasm32"))]
         let frame = None;
         // The raster work a window's own frame serves (its owed surface, the
         // device's next rebuild), for each window whose frames run: a window
@@ -1224,7 +1223,6 @@ impl AppRuntime {
 
     /// Whether `address`'s UI runtime runs frames, which is what serves the
     /// raster work of its window.
-    #[cfg(not(target_arch = "wasm32"))]
     fn frames_run(&self, address: flui_foundation::PresentationAddress) -> bool {
         self.installed_host
             .logical()

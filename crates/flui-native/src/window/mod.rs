@@ -29,6 +29,8 @@ pub(crate) mod activity_insets;
 pub(crate) mod android;
 #[cfg(any(target_os = "macos", target_os = "ios", test))]
 pub(crate) mod apple;
+#[cfg(any(target_os = "android", test))]
+pub(crate) mod back_invoked;
 #[cfg(any(target_os = "android", target_os = "ios", target_os = "macos", test))]
 pub(crate) mod capabilities;
 pub(crate) mod headless;
@@ -54,5 +56,7 @@ pub(crate) mod linux {
 }
 #[cfg(target_arch = "wasm32")]
 pub(crate) mod web;
+#[cfg(any(target_arch = "wasm32", test))]
+pub(crate) mod web_history;
 #[cfg(any(windows, test))]
 pub(crate) mod windows;

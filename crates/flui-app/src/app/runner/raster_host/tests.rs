@@ -3282,3 +3282,95 @@ fn a_threaded_frame_settles_with_the_counters_its_backend_reported() {
         "the settlement carries its backend's counts"
     );
 }
+
+/// Hiding a window while a sibling remains shown preserves the shared GPU
+/// caches; hiding the last seen window sends `Trim(Moderate)` and turns the
+/// inline executor on the spot (and defers rather than drops a transition that
+/// meets the host busy).
+#[test]
+fn hiding_the_last_seen_window_trims_and_turns_the_raster_host_immediately() {
+    use flui_engine::executor::SlotVisibility;
+    use flui_foundation::memory::MemoryPressureLevel;
+
+    let slots = ScriptedSlots::new();
+    let shared = SharedRasterHost::new(
+        RasterFactory::Scripted(slots.clone()),
+        RasterPlacement::Inline,
+    );
+    let first = address();
+    let second = PresentationAddress {
+        ui_runtime_id: UiRuntimeId::new(1),
+        presentation_id: PresentationId::new(2),
+    };
+    shared
+        .try_with(|host| {
+            host.attach_target(
+                Arc::new(FakeWindow::new(1)),
+                None,
+                first,
+                &crate::app::AppConfig::default(),
+                None,
+                None,
+            )
+            .expect("attach first window");
+            host.attach_target(
+                Arc::new(FakeWindow::new(2)),
+                None,
+                second,
+                &crate::app::AppConfig::default(),
+                None,
+                None,
+            )
+            .expect("attach second window");
+        })
+        .expect("host free");
+
+    let reclaims = |slots: &ScriptedSlots| {
+        slots
+            .calls()
+            .into_iter()
+            .filter(|call| matches!(call, SlotCall::Reclaim(MemoryPressureLevel::Moderate)))
+            .count()
+    };
+
+    // Hiding the first window while the second is still seen does not trim the
+    // shared GPU context.
+    shared.set_visibility(first, SlotVisibility::Hidden);
+    assert_eq!(
+        reclaims(&slots),
+        0,
+        "a visible sibling keeps the shared GPU caches warm"
+    );
+
+    // Hiding the last seen window trims at Moderate pressure and turns the
+    // inline executor immediately without waiting for a frame wake.
+    shared.set_visibility(second, SlotVisibility::Hidden);
+    assert_eq!(
+        reclaims(&slots),
+        1,
+        "hiding the last seen window trims and turns the inline executor on the same tick"
+    );
+
+    // Repeating the same hidden visibility is a no-op.
+    shared.set_visibility(second, SlotVisibility::Hidden);
+    assert_eq!(reclaims(&slots), 1, "unchanged visibility does not re-trim");
+
+    // A visibility transition that arrives while the host is busy is deferred
+    // and executed when the outer turn ends, never dropped.
+    shared
+        .try_with(|_host| {
+            shared.set_visibility(second, SlotVisibility::Shown);
+            shared.set_visibility(second, SlotVisibility::Hidden);
+            assert_eq!(
+                reclaims(&slots),
+                1,
+                "deferred while the outer turn holds the host"
+            );
+        })
+        .expect("outer turn");
+    assert_eq!(
+        reclaims(&slots),
+        2,
+        "deferred visibility transitions run and trim when the outer turn finishes"
+    );
+}

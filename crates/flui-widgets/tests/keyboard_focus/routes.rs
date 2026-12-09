@@ -857,3 +857,78 @@ pub(crate) fn back_keys_leave_a_page_with_nothing_focusable() {
         "Escape dismissed the failed popup"
     );
 }
+
+/// `GoBack` pops a second page, invokes a root route's `PopScope(can_pop: false)`
+/// while consuming the key, and leaves the key to the host at an unguarded root.
+pub(crate) fn go_back_pops_and_honours_root_pop_scope() {
+    use flui_foundation::ChangeNotifier;
+    use flui_widgets::PopScope;
+
+    let counts = Rc::new(Cell::new(0));
+    let can_pop = Rc::new(Cell::new(false));
+    let toggle = ChangeNotifier::new();
+    let outcomes: Rc<RefCell<Vec<bool>>> = Rc::new(RefCell::new(Vec::new()));
+
+    let navigator = NavigatorHandle::new(flui_foundation::BuildPhase::default());
+    let home_counts = Rc::clone(&counts);
+    let scope_can_pop = Rc::clone(&can_pop);
+    let scope_outcomes = Rc::clone(&outcomes);
+    let page_toggle = toggle.clone();
+    navigator.seed_initial(PageRoute::<i32>::new(move |_, _, _| {
+        let recorded = Rc::clone(&scope_outcomes);
+        let counts = Rc::clone(&home_counts);
+        let allow_pop = Rc::clone(&scope_can_pop);
+        let listenable: Rc<dyn flui_foundation::Listenable> = Rc::new(page_toggle.clone());
+        AnimatedBuilder::new(listenable, move || {
+            let recorded = Rc::clone(&recorded);
+            PopScope::new(control("home", &counts))
+                .can_pop(allow_pop.get())
+                .on_pop_invoked(move |_ctx, did_pop| {
+                    recorded.borrow_mut().push(did_pop);
+                })
+                .into_view()
+                .boxed()
+        })
+        .into_view()
+        .boxed()
+    }));
+    let mut harness = mount(Navigator::new(navigator.clone()));
+    settle(&mut harness);
+    let manager = harness.focus_manager();
+    assert!(tab(&manager));
+    assert!(
+        navigator.handles_back(),
+        "root PopScope(can_pop: false) claims system Back"
+    );
+
+    drop(navigator.push(page("detail", &counts)));
+    settle(&mut harness);
+    assert_eq!(navigator.route_ids().len(), 2);
+    assert!(
+        press(&manager, &Key::Named(NamedKey::GoBack)),
+        "GoBack pops the second page"
+    );
+    settle(&mut harness);
+    assert_eq!(navigator.route_ids().len(), 1);
+    assert!(outcomes.borrow().is_empty());
+
+    assert!(
+        press(&manager, &Key::Named(NamedKey::GoBack)),
+        "GoBack on a root route with PopScope(can_pop: false) is consumed"
+    );
+    settle(&mut harness);
+    assert_eq!(navigator.route_ids().len(), 1);
+    assert_eq!(*outcomes.borrow(), [false]);
+
+    can_pop.set(true);
+    toggle.notify_listeners();
+    settle(&mut harness);
+    assert!(
+        !navigator.handles_back(),
+        "unguarded root route releases system Back to the host"
+    );
+    assert!(
+        !press(&manager, &Key::Named(NamedKey::GoBack)),
+        "GoBack at an unguarded root route reaches the host"
+    );
+}

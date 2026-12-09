@@ -1,22 +1,24 @@
-//! An AppKit window's timed frame request
-//! (`PlatformWindow::request_frame_at`, ADR-0389): the instant the window was
-//! asked for a frame at, which a tick on the owner queue serves for that window
-//! alone, once. Pure, so every host runs its tests.
+//! A window's timed frame request (`PlatformWindow::request_frame_at`,
+//! ADR-0389): the instant the window was asked for a frame at, which a tick on
+//! the owner queue or window timer serves for that window alone, once. Pure, so
+//! every host runs its tests.
 //!
 //! The frame a covered window owes its surface reaches it this way, not through
 //! the application's wake deadline: the wake pump asks every window for a frame
 //! and arms the same instant again after a frame of any window, so a covered
-//! window AppKit runs no display pass for would have its instant delivered
-//! again at the frame rate of the windows beside it. A served instant is gone,
-//! and only the next request arms another tick.
+//! window that runs no display pass would have its instant delivered again at
+//! the frame rate of the windows beside it. A served instant is gone, and only
+//! the next request arms another tick.
 //!
 //! One tick is live at a time: each tick armed carries the generation it was
 //! armed at ([`ArmedTick`]), and only the one armed last serves. A request for
 //! the instant the live tick serves arms none; any other request arms a tick
 //! of a new generation, so a tick armed earlier does nothing when it runs,
 //! whatever instant it names, as `WaitEndRead` keeps a window's mode-wait read.
-//! The owner queue cannot take a tick back, so a superseded one still runs,
-//! and finds itself stale.
+//! An owner queue that cannot take a tick back lets a superseded one run and
+//! find itself stale.
+
+#![forbid(unsafe_code)]
 
 use std::time::Duration;
 
@@ -93,6 +95,12 @@ impl TimedFrame {
         }
         self.live = None;
         TimedTick::Serve
+    }
+
+    /// The live tick currently armed, if any.
+    #[cfg(any(windows, test))]
+    pub(crate) fn live(&self) -> Option<ArmedTick> {
+        self.live
     }
 }
 

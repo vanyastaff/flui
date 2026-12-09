@@ -34,12 +34,31 @@ const DROPPED_COLD_URL: &str =
 struct SlotInner {
     /// Registrations, oldest first.
     owners: RefCell<Vec<Weak<dyn UrlOwner>>>,
+    /// Mounted route stacks that handle system Back, outer to inner.
+    back_participants: RefCell<Vec<Weak<dyn BackParticipant>>>,
     /// The location a URL opened during the cold start, for the first Router
     /// that registers.
     initial: RefCell<Option<RoutePath>>,
     /// Whether the presentation's first frame with a tree has run, ending the
     /// cold start.
     warm: Cell<bool>,
+}
+
+/// A mounted route stack (such as a `Navigator`) that participates in system
+/// Back readiness and fallback Back dispatch for a presentation.
+pub trait BackParticipant: 'static {
+    /// Whether this stack sits inside an enclosing route of another stack.
+    #[must_use]
+    fn is_nested(&self) -> bool;
+
+    /// Whether this stack lies on the presentation's active route branch and
+    /// would handle a system Back action right now.
+    #[must_use]
+    fn handles_back(&self) -> bool;
+
+    /// Attempt to handle a system Back action on this stack, returning `true`
+    /// when it consumed the Back (either by popping or via a `PopScope` veto).
+    fn pop_back(&self) -> bool;
 }
 
 impl Drop for SlotInner {
@@ -147,6 +166,97 @@ impl UrlOwnerSlot {
         }
     }
 
+    /// Register `participant` among the presentation's mounted Back-handling
+    /// route stacks. Dropping the returned registration removes it.
+    #[must_use = "the participant leaves the slot when the registration drops"]
+    pub fn register_back(&self, participant: &Rc<dyn BackParticipant>) -> BackRegistration {
+        {
+            let mut participants = self.0.back_participants.borrow_mut();
+            participants.retain(|entry| entry.strong_count() > 0);
+            participants.push(Rc::downgrade(participant));
+        }
+        BackRegistration {
+            slot: Rc::downgrade(&self.0),
+            participant: Rc::downgrade(participant),
+        }
+    }
+
+    /// Whether the presentation's active route tree currently handles a system
+    /// Back action rather than leaving it to the platform shell.
+    #[must_use]
+    pub fn handles_back(&self) -> bool {
+        let owner = self.0.owners.borrow().iter().find_map(Weak::upgrade);
+        if let Some(owner) = &owner
+            && owner.handles_back()
+        {
+            return true;
+        }
+        let has_owner = owner.is_some();
+        let mut index = 0;
+        loop {
+            let next = {
+                let participants = self.0.back_participants.borrow();
+                participants.get(index..).and_then(|slice| {
+                    slice.iter().find_map(|entry| {
+                        index += 1;
+                        entry.upgrade()
+                    })
+                })
+            };
+            let Some(participant) = next else {
+                break;
+            };
+            if (!has_owner || participant.is_nested()) && participant.handles_back() {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// The current route path reported by the presentation's URL owner, if
+    /// one is mounted.
+    #[must_use]
+    pub fn location(&self) -> Option<RoutePath> {
+        let owner = self.0.owners.borrow().iter().find_map(Weak::upgrade)?;
+        owner.location()
+    }
+
+    /// Attempt a system Back pop when keyboard focus did not consume the Back
+    /// key: nested active stacks inside the URL owner go first, then the URL
+    /// owner itself, or any active standalone route stack when no URL owner is
+    /// mounted.
+    pub fn pop_back(&self) -> bool {
+        let owner = self.0.owners.borrow().iter().find_map(Weak::upgrade);
+        let has_owner = owner.is_some();
+        let mut cursor = self.0.back_participants.borrow().len();
+        while cursor > 0 {
+            let next = {
+                let participants = self.0.back_participants.borrow();
+                cursor = cursor.min(participants.len());
+                let mut found = None;
+                while cursor > 0 {
+                    cursor -= 1;
+                    if let Some(live) = participants[cursor].upgrade() {
+                        found = Some(live);
+                        break;
+                    }
+                }
+                found
+            };
+            let Some(participant) = next else {
+                break;
+            };
+            if (!has_owner || participant.is_nested()) && participant.pop_back() {
+                return true;
+            }
+        }
+        owner.is_some_and(|owner| {
+            owner
+                .navigate(NavigationIntent::new(NavigationOp::Pop))
+                .is_ok()
+        })
+    }
+
     /// Hand `intent` to the URL owner. Its owner runs with the slot released,
     /// so it may register, leave or navigate again.
     ///
@@ -221,6 +331,45 @@ impl fmt::Debug for UrlOwnerRegistration {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("UrlOwnerRegistration")
             .field("owner_alive", &(self.owner.strong_count() > 0))
+            .finish_non_exhaustive()
+    }
+}
+
+/// A [`BackParticipant`]'s place in a [`UrlOwnerSlot`]; dropping it removes
+/// only that registration.
+pub struct BackRegistration {
+    slot: Weak<SlotInner>,
+    participant: Weak<dyn BackParticipant>,
+}
+
+impl BackRegistration {
+    /// Whether this registration is in `slot`.
+    #[must_use]
+    pub fn is_in(&self, slot: &UrlOwnerSlot) -> bool {
+        std::ptr::eq(self.slot.as_ptr(), Rc::as_ptr(&slot.0))
+    }
+}
+
+impl Drop for BackRegistration {
+    fn drop(&mut self) {
+        let Some(slot) = self.slot.upgrade() else {
+            return;
+        };
+        let removed = {
+            let mut participants = slot.back_participants.borrow_mut();
+            let at = participants
+                .iter()
+                .position(|entry| Weak::ptr_eq(entry, &self.participant));
+            at.map(|at| participants.remove(at))
+        };
+        drop(removed);
+    }
+}
+
+impl fmt::Debug for BackRegistration {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("BackRegistration")
+            .field("participant_alive", &(self.participant.strong_count() > 0))
             .finish_non_exhaustive()
     }
 }

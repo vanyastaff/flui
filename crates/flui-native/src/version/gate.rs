@@ -682,6 +682,16 @@ pub(crate) mod android {
         const SINCE: u64 = 33;
     }
 
+    /// `Activity.getOnBackInvokedDispatcher` and `OnBackInvokedDispatcher` (API 33). Below it the
+    /// system delivers Back as `KEYCODE_BACK`, which reaches the focused route as `NamedKey::GoBack`.
+    #[derive(Debug, Clone, Copy)]
+    pub(crate) struct BackInvoked;
+
+    impl Gate for BackInvoked {
+        type Version = AndroidApi;
+        const SINCE: u64 = 33;
+    }
+
     /// The touchpad gesture axes and classifications of `MotionEvent` (API 34). Without them the
     /// window reports no precise scrolling and no trackpad gestures.
     #[derive(Debug, Clone, Copy)]
@@ -883,6 +893,12 @@ mod tests {
         ));
         failures.extend(row::<StylusHandwriting>(
             "StylusHandwriting",
+            api(32),
+            api(33),
+            unknown,
+        ));
+        failures.extend(row::<super::android::BackInvoked>(
+            "BackInvoked",
             api(32),
             api(33),
             unknown,

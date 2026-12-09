@@ -306,6 +306,13 @@ impl HeadlessHost {
         self.ui_runtime().navigate(window.0, intent)
     }
 
+    /// Deliver a system Back action from the simulated platform shell to
+    /// `window` ([`UiRuntime::handle_system_back`]), returning whether `window`
+    /// consumed it.
+    pub fn simulate_system_back(&self, window: HeadlessWindowId) -> bool {
+        self.ui_runtime().handle_system_back(window.0)
+    }
+
     /// Open `url` in `window`, as a runner opens a URL the platform hands
     /// that window: split, admitted by the declarations
     /// [`set_open_declarations`](Self::set_open_declarations) set, and

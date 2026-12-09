@@ -1043,3 +1043,96 @@ pub(crate) fn a_cold_url_no_router_took_is_dropped_after_the_first_frame() {
     assert!(closed);
     assert_eq!(log.count_containing(DROPPED_WARNING), 1, "{log}");
 }
+
+pub(crate) fn system_back_updates_window_state_and_honours_root_pop_scope() {
+    use flui_platform::SystemNavigationState;
+
+    let mut host = HeadlessHost::new(HeadlessWindow::new(400, 400));
+    let window = host.primary_window();
+    let captured = Captured::<AppRoute>::default();
+    let root_can_pop = Rc::new(Cell::new(true));
+    let toggle = Rc::new(ChangeNotifier::new());
+    let root_invoked = Rc::new(RefCell::new(Vec::new()));
+
+    let app = {
+        let captured = Rc::clone(&captured);
+        let root_can_pop = Rc::clone(&root_can_pop);
+        let toggle = Rc::clone(&toggle);
+        let root_invoked = Rc::clone(&root_invoked);
+        Router::new(
+            AppRoute::Home,
+            move |route: &AppRoute, ctx: &dyn BuildContext| {
+                *captured.borrow_mut() = Router::<AppRoute>::of(ctx).ok();
+                match route {
+                    AppRoute::Home => {
+                        let root_can_pop = Rc::clone(&root_can_pop);
+                        let root_invoked = Rc::clone(&root_invoked);
+                        AnimatedBuilder::new(
+                            Rc::clone(&toggle) as Rc<dyn flui_foundation::Listenable>,
+                            move || {
+                                let root_invoked = Rc::clone(&root_invoked);
+                                PopScope::new(SizedBox::new(10.0, 10.0))
+                                    .can_pop(root_can_pop.get())
+                                    .on_pop_invoked(move |_ctx, did_pop| {
+                                        root_invoked.borrow_mut().push(did_pop);
+                                    })
+                                    .into_view()
+                                    .boxed()
+                            },
+                        )
+                        .into_view()
+                        .boxed()
+                    }
+                    AppRoute::Note { .. } => SizedBox::new(10.0, 10.0).into_view().boxed(),
+                }
+            },
+        )
+    };
+    host.attach(&app).expect("a fresh window");
+    settle(&mut host);
+
+    assert_eq!(
+        host.window().system_navigation_state(),
+        SystemNavigationState::new(false, Some("/".to_owned())),
+        "unguarded root page reports handles_back = false and root location"
+    );
+    assert!(
+        !host.simulate_system_back(window),
+        "unguarded root page declines system Back"
+    );
+
+    assert_eq!(host.navigate(window, push("/note/7")), Ok(()));
+    assert_eq!(
+        host.window().system_navigation_state(),
+        SystemNavigationState::new(true, Some("/note/7".to_owned())),
+        "pushed page updates handles_back and location synchronously"
+    );
+
+    assert!(
+        host.simulate_system_back(window),
+        "system Back pops the second page"
+    );
+    settle(&mut host);
+    assert_eq!(stack(&captured), [AppRoute::Home]);
+    assert_eq!(
+        host.window().system_navigation_state(),
+        SystemNavigationState::new(false, Some("/".to_owned()))
+    );
+
+    // Guard the root page with PopScope(can_pop: false) without ever pressing Tab.
+    root_can_pop.set(false);
+    toggle.notify_listeners();
+    settle(&mut host);
+    assert_eq!(
+        host.window().system_navigation_state(),
+        SystemNavigationState::new(true, Some("/".to_owned())),
+        "root PopScope(can_pop: false) reports handles_back = true"
+    );
+    assert!(
+        host.simulate_system_back(window),
+        "system Back on guarded root page is consumed even when unfocused"
+    );
+    settle(&mut host);
+    assert_eq!(stack(&captured), [AppRoute::Home]);
+    assert_eq!(*root_invoked.borrow(), [false]);
+}

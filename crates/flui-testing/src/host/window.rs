@@ -72,6 +72,7 @@ pub struct HeadlessWindow {
     revision: Cell<flui_platform::WindowRevision>,
     input_regions: RefCell<SentInputRegions>,
     haptics: Rc<flui_platform::testing::FakeHaptics>,
+    system_navigation: Rc<HeadlessSystemNavigation>,
     os_drags: Rc<HeadlessOsDrags>,
     /// Whether the simulated platform reports when frames reached the screen
     /// ([`HeadlessWindow::with_presentation_reports`]).
@@ -103,6 +104,23 @@ impl std::fmt::Debug for HeadlessWindow {
             .field("size", &self.size.get())
             .field("text_input", &self.text_input.is_some())
             .finish_non_exhaustive()
+    }
+}
+
+#[derive(Default)]
+struct HeadlessSystemNavigation {
+    state: RefCell<flui_platform::SystemNavigationState>,
+    back_handler: RefCell<Option<Rc<dyn Fn()>>>,
+}
+
+impl flui_platform::PlatformSystemNavigation for HeadlessSystemNavigation {
+    fn set_state(&self, state: &flui_platform::SystemNavigationState) {
+        *self.state.borrow_mut() = state.clone();
+    }
+
+    fn set_back_handler(&self, handler: Option<Rc<dyn Fn()>>) {
+        let old = std::mem::replace(&mut *self.back_handler.borrow_mut(), handler);
+        drop(old);
     }
 }
 
@@ -272,6 +290,12 @@ impl HeadlessWindow {
     pub(super) fn is_closed(&self) -> bool {
         self.closed.get()
     }
+
+    /// The system-navigation state last delivered to this window.
+    #[must_use]
+    pub fn system_navigation_state(&self) -> flui_platform::SystemNavigationState {
+        self.system_navigation.state.borrow().clone()
+    }
 }
 impl HeadlessWindow {
     /// A window of `width` × `height` logical pixels, at scale factor 1 unless built
@@ -308,6 +332,7 @@ impl HeadlessWindow {
             revision: Cell::new(flui_platform::WindowRevision::ZERO),
             input_regions: RefCell::default(),
             haptics: Rc::new(flui_platform::testing::FakeHaptics::new()),
+            system_navigation: Rc::default(),
             os_drags: Rc::new(HeadlessOsDrags::default()),
             reports_presentation: false,
             capabilities: Self::published_capabilities(),
@@ -671,6 +696,10 @@ impl PlatformWindow for HeadlessWindow {
 
     fn system_chrome(&self) -> Option<Rc<dyn flui_platform::PlatformSystemChrome>> {
         None
+    }
+
+    fn system_navigation(&self) -> Option<Rc<dyn flui_platform::PlatformSystemNavigation>> {
+        Some(Rc::clone(&self.system_navigation) as Rc<dyn flui_platform::PlatformSystemNavigation>)
     }
 
     fn drag_source(&self) -> Option<Rc<dyn PlatformDragSource>> {

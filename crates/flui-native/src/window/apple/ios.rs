@@ -2347,6 +2347,10 @@ impl PlatformWindow for IOSWindow {
         Some(Rc::clone(&self.facets.chrome))
     }
 
+    fn system_navigation(&self) -> Option<Rc<dyn flui_platform::PlatformSystemNavigation>> {
+        None
+    }
+
     /// UIKit starts no OS drag session from this window yet; its input
     /// capabilities say so.
     fn drag_source(&self) -> Option<Rc<dyn flui_platform::transfer::drag::PlatformDragSource>> {

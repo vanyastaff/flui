@@ -136,6 +136,10 @@ impl WindowInputs for NoInputs {
         None
     }
 
+    fn has_open_press(&self, _window: WindowRef) -> Option<bool> {
+        None
+    }
+
     fn pen_in_range(
         &self,
         _window: WindowRef,

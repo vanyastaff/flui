@@ -14,9 +14,10 @@ expression: "render(&FACTS, &framework_declarations(&[\"http\"]))"
          the app links, which the Activity below is one of (ADR-0255).
          `enableOnBackInvokedCallback`: from Android 13, back is predictive
          back and reaches no key handler, as targetSdk 36 makes it anyway. FLUI
-         registers no back callback yet, so the system takes every back: it
-         moves the task to the background with its back-to-home animation
-         (below Android 12 it finishes the Activity). -->
+         registers an `OnBackInvokedCallback` only while the route tree handles
+         Back, so at the root route the system takes Back and moves the task to
+         the background with its back-to-home animation (below Android 12 it
+         finishes the Activity). -->
     <application
         android:label="R&amp;D &lt;Notes&gt;"
         android:hasCode="true"

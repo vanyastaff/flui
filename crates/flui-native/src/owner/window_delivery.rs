@@ -506,14 +506,10 @@ impl WindowDelivery {
     /// run may have served it or left a new one: a frame left due again, a
     /// state change that armed a deadline, input that armed a gesture
     /// deadline with no frame asked. UIKit's loop (a display-link frame, a
-    /// touch batch) and AppKit's wake pump (a display pass, a window
-    /// callback) both do. `hook` runs no user code: it may run while a panic
-    /// unwinds.
-    #[cfg(any(
-        target_os = "ios",
-        target_os = "macos",
-        all(test, not(target_arch = "wasm32"))
-    ))]
+    /// touch batch), AppKit's wake pump (a display pass, a window callback)
+    /// and the web's page loop (an animation frame, a DOM event) do. `hook`
+    /// runs no user code: it may run while a panic unwinds.
+    #[cfg(any(target_os = "ios", target_os = "macos", target_arch = "wasm32", test))]
     #[must_use]
     pub(crate) fn after_each_run(mut self, hook: impl Fn() + 'static) -> Self {
         self.run_hook = Some(Rc::new(hook));

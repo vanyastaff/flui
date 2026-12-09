@@ -618,6 +618,7 @@ impl UiRuntime {
         if !presentation.url_owner.is_warm() && presentation.widgets().root_element().is_some() {
             presentation.url_owner.end_cold_start();
         }
+        presentation.sync_system_navigation();
 
         // Phase 2 & 3: Layout, Compositing, Paint, Semantics, one pass each
         // over the owner in place.

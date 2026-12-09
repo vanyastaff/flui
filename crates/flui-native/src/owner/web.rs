@@ -604,9 +604,29 @@ pub struct WebLoop {
     raf: RefCell<Option<(RafClosureSlot, Rc<Cell<bool>>)>>,
     /// The launch values the page was started with, taken off it as the loop was made.
     launch: crate::owner::page_launch::PageLaunch,
-    /// The application's turn deadline and the generation of the page timer
-    /// scheduled for it ([`Self::arm_turn_deadline`]).
-    turn_deadline: RefCell<(crate::owner::wake_deadline::TurnDeadline, u64)>,
+    /// Counts the frames the page's window produced or failed, so a wake
+    /// deadline repeated without a frame having run does not spin
+    /// ([`WakeDeadline`](crate::owner::wake_deadline::WakeDeadline)).
+    frame_count: crate::owner::wake_deadline::FrameCount,
+    /// Coalesces `WindowDelivery::after_each_run` notices into one microtask
+    /// that re-arms the owner's turn and wake deadlines outside any unwind.
+    rearm_posted: Cell<bool>,
+    /// The application's turn deadline, the generation of the page timer
+    /// scheduled for it, and the pending timeout handle
+    /// ([`Self::arm_turn_deadline`]).
+    turn_deadline: RefCell<(
+        crate::owner::wake_deadline::TurnDeadline,
+        u64,
+        Option<JsValue>,
+    )>,
+    /// The application's wake deadline, the generation of the page timer
+    /// scheduled for it, and the pending timeout handle
+    /// ([`Self::arm_wake_deadline`]).
+    wake_deadline: RefCell<(
+        crate::owner::wake_deadline::WakeDeadline,
+        u64,
+        Option<JsValue>,
+    )>,
 }
 
 pub(crate) struct WebState {
@@ -723,7 +743,7 @@ impl WebLoop {
                     if owner.signal.drive_in(&owner.turn) {
                         owner.quit();
                     } else {
-                        owner.arm_turn_deadline();
+                        owner.arm_deadlines();
                     }
                 }
             });
@@ -746,7 +766,18 @@ impl WebLoop {
             frames: Arc::default(),
             raf: RefCell::new(None),
             launch,
-            turn_deadline: RefCell::new((crate::owner::wake_deadline::TurnDeadline::default(), 0)),
+            frame_count: crate::owner::wake_deadline::FrameCount::default(),
+            rearm_posted: Cell::new(false),
+            turn_deadline: RefCell::new((
+                crate::owner::wake_deadline::TurnDeadline::default(),
+                0,
+                None,
+            )),
+            wake_deadline: RefCell::new((
+                crate::owner::wake_deadline::WakeDeadline::default(),
+                0,
+                None,
+            )),
         })
     }
 
@@ -854,6 +885,57 @@ impl WebLoop {
         }
     }
 
+    /// Build a window's [`WindowDelivery`] wired to this loop's frame counter
+    /// and deadline re-arm hook.
+    pub(crate) fn window_delivery(
+        &self,
+        handler: Rc<dyn flui_platform::WindowHandler>,
+    ) -> WindowDelivery {
+        let state = Arc::downgrade(&self.state);
+        WindowDelivery::counting_frames(
+            handler,
+            self.input.availability(),
+            self.frame_count.counter(),
+        )
+        .after_each_run(move || {
+            if let Some(owner) = PageLoop::of(&state) {
+                owner.rearm_deadlines_soon();
+            }
+        })
+    }
+
+    /// Coalesce a window delivery's end into one microtask that refreshes both
+    /// deadlines: runs no user code, so it is safe while a panic unwinds.
+    fn rearm_deadlines_soon(&self) {
+        if !self.signal.accepting() || self.rearm_posted.replace(true) {
+            return;
+        }
+        let state = Arc::downgrade(&self.state);
+        js_sys::futures::spawn_local(async move {
+            let Some(owner) = PageLoop::of(&state) else {
+                return;
+            };
+            owner.rearm_posted.set(false);
+            if !owner.signal.quitting() {
+                owner.arm_deadlines();
+            }
+        });
+    }
+
+    /// Arm both owner deadlines (`turn_deadline` and `wake_deadline`).
+    fn arm_deadlines(&self) {
+        self.arm_turn_deadline();
+        self.arm_wake_deadline();
+    }
+
+    /// Ask the open window for a frame when a wake deadline comes due.
+    fn request_frame_for_deadline(&self) {
+        if self.signal.accepting() && self.window.borrow().is_some() {
+            let _ = self.frames.request();
+            self.resume_frames();
+        }
+    }
+
     /// Ask the handler for its turn deadline and schedule the owner turn it
     /// asks for with a page timer (`setTimeout`): at that instant the owner
     /// gets a turn whether or not the canvas asks for frames, and no frame is
@@ -883,25 +965,21 @@ impl WebLoop {
     }
 
     /// Schedule the page timer for `armed`, superseding the one scheduled
-    /// before; `None` only supersedes it.
+    /// before; `None` cancels any pending timer.
     fn schedule_turn_timer(&self, armed: Option<web_time::Instant>) {
-        let generation = {
+        let (generation, previous) = {
             let mut slot = self.turn_deadline.borrow_mut();
             slot.1 = slot
                 .1
                 .checked_add(1)
                 .expect("BUG: a turn-deadline generation per owner turn fits in u64");
-            slot.1
+            (slot.1, slot.2.take())
         };
+        clear_page_timeout(previous);
         let Some(at) = armed else {
             return;
         };
-        // Rounded up, so the timer never fires before the instant.
-        let millis = at
-            .saturating_duration_since(web_time::Instant::now())
-            .as_micros()
-            .div_ceil(1000);
-        let delay = i32::try_from(millis).unwrap_or(i32::MAX);
+        let delay = timeout_delay_ms(at);
         let state = Arc::downgrade(&self.state);
         let fire = Closure::once_into_js(move || {
             let Some(owner) = PageLoop::of(&state) else {
@@ -910,6 +988,9 @@ impl WebLoop {
             let (current, due) = {
                 let mut slot = owner.turn_deadline.borrow_mut();
                 let current = slot.1 == generation;
+                if current {
+                    slot.2 = None;
+                }
                 (
                     current,
                     current && slot.0.take_due(web_time::Instant::now()),
@@ -923,13 +1004,138 @@ impl WebLoop {
                 owner.schedule_turn_timer(Some(at));
             }
         });
-        let scheduled = web_sys::window().map(|window| {
-            window
-                .set_timeout_with_callback_and_timeout_and_arguments_0(fire.unchecked_ref(), delay)
-        });
-        if !matches!(scheduled, Some(Ok(_))) {
+        if let Some(handle) = set_page_timeout(&fire, delay) {
+            let mut slot = self.turn_deadline.borrow_mut();
+            if slot.1 == generation {
+                slot.2 = Some(handle);
+            } else {
+                drop(slot);
+                clear_page_timeout(Some(handle));
+            }
+        } else {
             tracing::warn!("the page refused the turn deadline's timer");
         }
+    }
+
+    /// Ask the handler for its wake deadline (`AppHandler::wake_deadline`) and
+    /// arm a page timer (`setTimeout`) while the animation-frame loop may stand
+    /// idle: when due, asks the open window for a frame, guarded against spin
+    /// by [`WakeDeadline`](crate::owner::wake_deadline::WakeDeadline) and the
+    /// count of frames that actually ran.
+    fn arm_wake_deadline(&self) {
+        let answer = if self.signal.accepting() && self.window.borrow().is_some() {
+            self.app.wake_deadline().or_resume(None)
+        } else {
+            None
+        };
+        let now = web_time::Instant::now();
+        let frames = self.frame_count.get();
+        let turn = {
+            let mut slot = self.wake_deadline.borrow_mut();
+            let before = slot.0.armed();
+            match slot.0.turn(answer, now, frames) {
+                crate::owner::wake_deadline::WakeTurn::Wait(at) if Some(at) == before => return,
+                other => other,
+            }
+        };
+        match turn {
+            crate::owner::wake_deadline::WakeTurn::Due(_) => {
+                self.schedule_wake_timer(None);
+                self.request_frame_for_deadline();
+            }
+            crate::owner::wake_deadline::WakeTurn::Wait(at) => {
+                self.schedule_wake_timer(Some(at));
+            }
+            crate::owner::wake_deadline::WakeTurn::Idle => {
+                self.schedule_wake_timer(None);
+            }
+        }
+    }
+
+    /// Schedule the page timer for a wake deadline at `armed`, cancelling any
+    /// timer scheduled before.
+    fn schedule_wake_timer(&self, armed: Option<web_time::Instant>) {
+        let (generation, previous) = {
+            let mut slot = self.wake_deadline.borrow_mut();
+            slot.1 = slot
+                .1
+                .checked_add(1)
+                .expect("BUG: a wake-deadline generation fits in u64");
+            (slot.1, slot.2.take())
+        };
+        clear_page_timeout(previous);
+        let Some(at) = armed else {
+            return;
+        };
+        let delay = timeout_delay_ms(at);
+        let state = Arc::downgrade(&self.state);
+        let fire = Closure::once_into_js(move || {
+            let Some(owner) = PageLoop::of(&state) else {
+                return;
+            };
+            let now = web_time::Instant::now();
+            let frames = owner.frame_count.get();
+            let (current, due) = {
+                let mut slot = owner.wake_deadline.borrow_mut();
+                let current = slot.1 == generation;
+                if current {
+                    slot.2 = None;
+                }
+                (current, current && slot.0.take_due(now, frames))
+            };
+            if due {
+                owner.request_frame_for_deadline();
+            } else if current {
+                owner.schedule_wake_timer(Some(at));
+            }
+        });
+        if let Some(handle) = set_page_timeout(&fire, delay) {
+            let mut slot = self.wake_deadline.borrow_mut();
+            if slot.1 == generation {
+                slot.2 = Some(handle);
+            } else {
+                drop(slot);
+                clear_page_timeout(Some(handle));
+            }
+        } else {
+            tracing::warn!("the page refused the wake deadline's timer");
+        }
+    }
+}
+
+/// Delay in whole milliseconds until `at`, rounded up so a page timer never
+/// fires early, and capped at `i32::MAX`.
+fn timeout_delay_ms(at: web_time::Instant) -> i32 {
+    let millis = at
+        .saturating_duration_since(web_time::Instant::now())
+        .as_micros()
+        .div_ceil(1000);
+    i32::try_from(millis).unwrap_or(i32::MAX)
+}
+
+/// Schedule `callback` on the global `setTimeout` (works in browsers and Node,
+/// returning the raw handle for [`clear_page_timeout`]).
+fn set_page_timeout(callback: &JsValue, delay_ms: i32) -> Option<JsValue> {
+    let global = js_sys::global();
+    let set_timeout = js_sys::Reflect::get(&global, &JsValue::from_str("setTimeout"))
+        .ok()
+        .and_then(|value| value.dyn_into::<js_sys::Function>().ok())?;
+    set_timeout
+        .call2(&JsValue::NULL, callback, &JsValue::from(delay_ms))
+        .ok()
+}
+
+/// Cancel a timeout handle returned by [`set_page_timeout`].
+fn clear_page_timeout(handle: Option<JsValue>) {
+    let Some(handle) = handle else {
+        return;
+    };
+    let global = js_sys::global();
+    if let Some(clear_timeout) = js_sys::Reflect::get(&global, &JsValue::from_str("clearTimeout"))
+        .ok()
+        .and_then(|value| value.dyn_into::<js_sys::Function>().ok())
+    {
+        let _ = clear_timeout.call1(&JsValue::NULL, &handle);
     }
 }
 
@@ -1033,8 +1239,8 @@ impl host::Loop for WebLoop {
 
         // Start the RAF loop
         self.start_raf_loop();
-        // The owner turn the bootstrap may have asked for.
-        self.arm_turn_deadline();
+        // The owner turn or frame wake the bootstrap may have asked for.
+        self.arm_deadlines();
 
         tracing::info!("Web platform ready");
         Ok(())
@@ -1043,6 +1249,8 @@ impl host::Loop for WebLoop {
     fn quit(&self) {
         tracing::info!("Web platform quit requested");
         self.signal.close_in(&self.turn);
+        self.schedule_turn_timer(None);
+        self.schedule_wake_timer(None);
         let preferences = self.preferences.borrow_mut().take();
         drop(preferences);
         let display_observers = self.display_observers.borrow_mut().take();

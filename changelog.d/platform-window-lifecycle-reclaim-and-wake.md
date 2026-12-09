@@ -1,0 +1,9 @@
+### Added
+
+- **`flui-platform`, `flui-runtime`, `flui-widgets`, `flui-native`**: system Back navigation and route-location reporting across Android, Web and keyboard Back (`PlatformSystemNavigation`, `SystemNavigationState`, `UiRuntime::handle_system_back`, `NavigatorHandle::handles_back` and `NamedKey::GoBack` on `DefaultFocusTraversal`). Android API 33 and later register an `OnBackInvokedCallback` only while the active route tree handles Back (including a root `PopScope` with `can_pop: false`), preserving Android's predictive back-to-home animation at the root route ([ADR-0255](/docs/adr/ADR-0255-mobile-and-web-hosts.md)), and `WebWindow` mirrors `Router` paths into `window.history` with a single-entry sentinel on `popstate` ([ADR-0330](/docs/adr/ADR-0330-navigation-is-a-typed-router-reached-from-the-context.md)).
+- **`flui-native`**: off-owner Win32 desktop z-order covering tracker in Per-Monitor V2 physical pixels, promoting Windows `WindowCapabilities::reports_occlusion` to `Native` and `OccludedSurface` to `Kept` with timed owed-frame requests ([ADR-0357](/docs/adr/ADR-0357-a-window-says-whether-it-reports-a-covering-and-a-surface-that-shows-nothing-backs-off-on-one-schedule.md), [ADR-0389](/docs/adr/ADR-0389-the-frame-a-covered-window-owes-its-surface-is-asked-of-that-window.md)).
+
+### Fixed
+
+- **`flui-native`, `flui-app`, `flui-runtime`**: `WebLoop` now arms cancelable page timers for `AppHandler::wake_deadline` while its animation-frame loop stands idle, and `PresentationState::rearm_completion` waits out the dropped-frame backoff instead of spinning on every owner turn ([ADR-0334](/docs/adr/ADR-0334-a-failed-frame-is-painted-again-after-the-dropped-frame-backoff.md)).
+- **`flui-app`**: `SharedRasterHost` trims GPU caches (`MemoryPressureLevel::Moderate`) and turns its inline executor immediately when the last seen window becomes unseen or `AppLifecycleState` enters `Paused`, `Hidden` or `Detached`.

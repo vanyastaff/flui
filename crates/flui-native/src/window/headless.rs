@@ -483,6 +483,8 @@ pub struct HeadlessHostWindow {
     delivery: Rc<WindowDelivery>,
     /// What the window holds of the table's window-level positions.
     facets: WindowFacets,
+    /// Records system-Back readiness, route location and back handler.
+    system_navigation: Rc<HeadlessSystemNavigation>,
     /// Builds this window's text-store host, when the platform was made
     /// pull-model.
     text_store_host: Option<TextStoreHostFactory>,
@@ -562,6 +564,23 @@ impl HeadlessPresents {
 struct OwnerRedraw {
     signal: Weak<crate::owner::signal::OwnerSignal>,
     wake: crate::owner::signal::WindowWake,
+}
+
+#[derive(Default)]
+struct HeadlessSystemNavigation {
+    state: RefCell<flui_platform::SystemNavigationState>,
+    back_handler: RefCell<Option<Rc<dyn Fn()>>>,
+}
+
+impl flui_platform::PlatformSystemNavigation for HeadlessSystemNavigation {
+    fn set_state(&self, state: &flui_platform::SystemNavigationState) {
+        *self.state.borrow_mut() = state.clone();
+    }
+
+    fn set_back_handler(&self, handler: Option<Rc<dyn Fn()>>) {
+        let old = std::mem::replace(&mut *self.back_handler.borrow_mut(), handler);
+        drop(old);
+    }
 }
 
 /// How a [`HeadlessHostWindow`] is asked for a frame, from any thread: on the
@@ -1093,6 +1112,7 @@ impl HeadlessHostWindow {
             limits,
             delivery,
             facets: positions.for_window(&()),
+            system_navigation: Rc::default(),
             text_store_host,
             input_regions: Rc::default(),
             platform_state,
@@ -1190,6 +1210,10 @@ impl HeadlessHostWindow {
         // What the window-level positions put on the window goes with it.
         failure.contain(|| self.facets.text.detach());
         failure.contain(|| self.facets.accessibility.detach());
+        failure.contain(|| {
+            let old = self.system_navigation.back_handler.borrow_mut().take();
+            drop(old);
+        });
         failure.contain(|| self.notify_closed());
         // After the exit-policy consult, never before: a hook that inspects
         // the window it was just told about must not find its handler
@@ -1208,6 +1232,24 @@ impl HeadlessHostWindow {
     #[must_use]
     pub fn kept_past_close(&self) -> bool {
         self.delivery.retirement().is_kept()
+    }
+
+    /// The system-navigation state last delivered to this window.
+    #[must_use]
+    pub fn system_navigation_state(&self) -> flui_platform::SystemNavigationState {
+        self.system_navigation.state.borrow().clone()
+    }
+
+    /// Invoke the window's installed system-Back handler, if any, returning
+    /// whether a handler was installed.
+    pub fn simulate_system_back(&self) -> bool {
+        let handler = self.system_navigation.back_handler.borrow().clone();
+        if let Some(handler) = handler {
+            handler();
+            true
+        } else {
+            false
+        }
     }
 
     /// Removes this window from the platform's own tracking and, only once
@@ -1820,6 +1862,10 @@ impl PlatformWindow for HeadlessHostWindow {
 
     fn system_chrome(&self) -> Option<Rc<dyn flui_platform::PlatformSystemChrome>> {
         Some(Rc::clone(&self.facets.chrome))
+    }
+
+    fn system_navigation(&self) -> Option<Rc<dyn flui_platform::PlatformSystemNavigation>> {
+        Some(Rc::clone(&self.system_navigation) as Rc<dyn flui_platform::PlatformSystemNavigation>)
     }
 
     // ==================== Control Methods ====================

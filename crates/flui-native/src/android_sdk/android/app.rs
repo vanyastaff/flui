@@ -17,6 +17,16 @@ bind_java_type! {
 }
 
 bind_java_type! {
+    pub ActivityApi33 => "android.app.Activity",
+    type_map = {
+        crate::android_sdk::android::window::OnBackInvokedDispatcherApi33 => "android.window.OnBackInvokedDispatcher",
+    },
+    methods {
+        fn get_on_back_invoked_dispatcher() -> crate::android_sdk::android::window::OnBackInvokedDispatcherApi33,
+    },
+}
+
+bind_java_type! {
     pub UiModeManagerApi34 => "android.app.UiModeManager",
     methods {
         fn get_contrast() -> jfloat,

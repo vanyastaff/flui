@@ -125,6 +125,8 @@ pub(crate) mod signal;
 pub(crate) mod single_instance;
 #[cfg(any(windows, test))]
 pub(crate) mod slot;
+#[cfg(any(target_os = "macos", windows, test))]
+pub(crate) mod timed_frame;
 pub(crate) mod wake_deadline;
 #[cfg(any(
     target_os = "macos",

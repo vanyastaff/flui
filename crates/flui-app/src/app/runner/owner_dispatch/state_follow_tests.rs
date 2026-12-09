@@ -26,6 +26,7 @@ fn named(event: &RuntimeEvent) -> String {
         RuntimeEvent::DisplayChanged(_) => "display".to_owned(),
         RuntimeEvent::WindowStateChanged => "state".to_owned(),
         RuntimeEvent::WindowHover(inside) => format!("hover {inside}"),
+        RuntimeEvent::SystemBack => "system back".to_owned(),
         RuntimeEvent::PrimarySurfaceRestored => "surface restored".to_owned(),
     }
 }

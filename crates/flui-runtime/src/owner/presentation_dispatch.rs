@@ -456,6 +456,16 @@ impl PresentationDispatcher {
         core.deliver(RuntimeWork::OpenUrl(self.address, url), effects)
     }
 
+    /// Deliver a system Back action (`UiRuntime::handle_system_back`) to this
+    /// presentation in order with already accepted input and frames.
+    ///
+    /// # Errors
+    /// Refuses an expired or closing target, closed host or active publication.
+    pub fn system_back(&self, effects: &dyn OwnerEffects) -> Result<Delivery, DispatchError> {
+        let core = self.owner.upgrade().ok_or(DispatchError::OwnerGone)?;
+        core.deliver(RuntimeWork::SystemBack(self.address), effects)
+    }
+
     /// Fence new presentation work immediately and close after already accepted work.
     ///
     /// # Errors

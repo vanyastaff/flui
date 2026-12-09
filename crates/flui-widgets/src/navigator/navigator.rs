@@ -180,6 +180,9 @@ struct NavigatorShared {
     /// which owns a handle to this state, so a strong reference would be a
     /// cycle.
     enclosing: RefCell<Option<Weak<NavigatorShared>>>,
+    /// The enclosing modal route this navigator sits inside, if nested;
+    /// re-resolved on every `build` and cleared in `dispose`.
+    enclosing_page: RefCell<Option<super::PageHandle>>,
 
     /// How many overlapping user gestures (e.g. edge swipe-backs) are
     /// currently manipulating this navigator. Only
@@ -909,6 +912,7 @@ impl NavigatorHandle {
             observers_attached: Cell::new(false),
             nested_hero_registration: RefCell::new(None),
             enclosing: RefCell::new(None),
+            enclosing_page: RefCell::new(None),
             user_gestures_in_progress: Rc::new(Cell::new(0)),
             user_gesture_in_progress_notifier: super::lifecycle::Terminal::new(
                 ChangeNotifier::new(),
@@ -1504,9 +1508,30 @@ impl NavigatorHandle {
     }
 
     /// Whether a pop would remove a route (or be handled internally by one).
+    #[cfg(any(test, feature = "testing"))]
     #[must_use]
     pub fn can_pop(&self) -> bool {
         self.shared.history.borrow().can_pop()
+    }
+
+    /// Whether [`maybe_pop`](Self::maybe_pop) would handle a system Back
+    /// request rather than bubbling it to an enclosing navigator or the host
+    /// shell: `true` when the top route can pop without removing a Router's
+    /// last page, or when a [`PopScope`](crate::PopScope) on the top route
+    /// vetoes the pop.
+    #[must_use]
+    pub fn handles_back(&self) -> bool {
+        if !self.is_mounted() {
+            return false;
+        }
+        let Ok(history) = self.shared.history.try_borrow() else {
+            return false;
+        };
+        match history.pop_disposition_of_top() {
+            Some(RoutePopDisposition::DoNotPop) => true,
+            Some(RoutePopDisposition::Pop) => !self.pop_removes_last_page(&history),
+            Some(RoutePopDisposition::Bubble) | None => false,
+        }
     }
 
     /// Consult the top route's pop disposition and act on it. This is a
@@ -1877,9 +1902,18 @@ impl View for Navigator {
 impl StatefulView for Navigator {
     type State = NavigatorState;
 
-    fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
+        let back_participant: Rc<dyn flui_view::__runtime::BackParticipant> =
+            Rc::new(NavigatorBackParticipant {
+                shared: Rc::downgrade(&self.handle.shared),
+            });
+        let back_registration = ctx
+            .url_owner()
+            .map(|slot| slot.register_back(&back_participant));
         NavigatorState {
             shared: Rc::clone(&self.handle.shared),
+            back_participant,
+            back_registration,
         }
     }
 }
@@ -1891,6 +1925,66 @@ impl StatefulView for Navigator {
 /// borrow of this state.
 pub struct NavigatorState {
     shared: Rc<NavigatorShared>,
+    back_participant: Rc<dyn flui_view::__runtime::BackParticipant>,
+    back_registration: Option<flui_view::__runtime::BackRegistration>,
+}
+
+struct NavigatorBackParticipant {
+    shared: Weak<NavigatorShared>,
+}
+
+impl NavigatorShared {
+    /// Whether every enclosing modal route above this navigator is currently
+    /// on top of its own navigator.
+    fn is_on_current_branch(&self) -> bool {
+        let mut cursor = self.enclosing_page.borrow().clone();
+        while let Some(page) = cursor.take() {
+            if !page.is_current() {
+                return false;
+            }
+            let Some(parent) = page.navigator_handle() else {
+                return false;
+            };
+            cursor.clone_from(&parent.shared.enclosing_page.borrow());
+        }
+        true
+    }
+}
+
+impl flui_view::__runtime::BackParticipant for NavigatorBackParticipant {
+    fn is_nested(&self) -> bool {
+        self.shared
+            .upgrade()
+            .is_some_and(|shared| shared.enclosing_page.borrow().is_some())
+    }
+
+    fn handles_back(&self) -> bool {
+        let Some(shared) = self.shared.upgrade() else {
+            return false;
+        };
+        if !shared.is_on_current_branch() {
+            return false;
+        }
+        NavigatorHandle {
+            shared,
+            _owner_affine: PhantomData,
+        }
+        .handles_back()
+    }
+
+    fn pop_back(&self) -> bool {
+        let Some(shared) = self.shared.upgrade() else {
+            return false;
+        };
+        if shared.build_phase.is_building() || !shared.is_on_current_branch() {
+            return false;
+        }
+        NavigatorHandle {
+            shared,
+            _owner_affine: PhantomData,
+        }
+        .maybe_pop()
+    }
 }
 
 impl fmt::Debug for NavigatorState {
@@ -2089,6 +2183,7 @@ impl ViewState<Navigator> for NavigatorState {
         let enclosing =
             ctx.find_state::<NavigatorState, _>(|enclosing| Rc::downgrade(&enclosing.shared));
         *self.shared.enclosing.borrow_mut() = enclosing;
+        *self.shared.enclosing_page.borrow_mut() = super::PageHandle::get_of(ctx);
 
         // `HeroControllerScope::none`: a nested navigator under this one must not pick up this navigator's controller. It resolves the
         // `.none` in its own `init_state` and attaches nothing.
@@ -2096,6 +2191,16 @@ impl ViewState<Navigator> for NavigatorState {
     }
 
     fn did_change_dependencies(&mut self, ctx: &dyn LifecycleContext) {
+        let slot = ctx.url_owner();
+        let unchanged = match (&self.back_registration, &slot) {
+            (Some(registration), Some(slot)) => registration.is_in(slot),
+            (None, None) => true,
+            _ => false,
+        };
+        if !unchanged {
+            drop(self.back_registration.take());
+            self.back_registration = slot.map(|slot| slot.register_back(&self.back_participant));
+        }
         self.shared.rebind_clock(VsyncScope::maybe_of(ctx));
         // Reaches routes installed from now on; a route already installed
         // keeps the transition it adopted (ADR-0221 D2). The outgoing hooks
@@ -2139,6 +2244,8 @@ impl ViewState<Navigator> for NavigatorState {
         let _prev = self.shared.render_tree.borrow_mut().take();
         let _prev = self.shared.settle_wake.borrow_mut().take();
         *self.shared.enclosing.borrow_mut() = None;
+        *self.shared.enclosing_page.borrow_mut() = None;
+        drop(self.back_registration.take());
         // The mirror of `sync_nested_hero_registration`'s publish: a disposed
         // navigator's heroes must never be visited by an outer flight again.
         let nested_hero_registration = self.shared.nested_hero_registration.borrow_mut().take();

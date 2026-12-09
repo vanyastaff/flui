@@ -203,10 +203,9 @@ pub(crate) const fn window_capabilities(
     capabilities.observes_position = Availability::Native;
     capabilities.observes_minimized = Availability::Native;
     capabilities.places_at_open = Availability::Native;
-    // Win32 tells a window nothing when other windows cover it, and the host
-    // tracks no covering (`docs/gaps.md`): a cloak, a lock, a hidden or a
-    // minimized window is what it reports.
-    capabilities.reports_occlusion = Absent(CapabilityAbsence::NOT_YET_ON_THIS_HOST);
+    // Off-owner desktop z-order covering (`OcclusionWatch`, ADR-0357 §2),
+    // alongside DWM cloaks and locked or disconnected sessions.
+    capabilities.reports_occlusion = Native;
     capabilities.material = Native;
     // `ClipCursor` to the client area, or to one pixel of it with the mouse's
     // raw input (`cursor`).
@@ -552,6 +551,12 @@ impl WindowsWindow {
                 super::proc::DELIVER_QUEUED,
                 queue.clone(),
             );
+            let covering_post = super::proc::WindowPost::new(
+                hwnd,
+                identity,
+                super::occlusion::COVERING_CHANGED,
+                queue.clone(),
+            );
             delivery.resume_through(super::proc::deliver_queued_turn(deliveries.clone()));
             // Each fact the window reports, its input's hover included, is
             // published from the owner context of this very window before its
@@ -590,6 +595,9 @@ impl WindowsWindow {
                 exit_policy,
                 queue,
                 deliveries,
+                covering_post,
+                timed_frame: std::cell::RefCell::default(),
+                in_ole_drag: std::cell::Cell::new(false),
                 frame_post: frame_post.clone(),
                 delivery: Rc::clone(&delivery),
                 hooks: Rc::clone(&window_hooks),
@@ -1371,9 +1379,10 @@ impl crate::host_window::CoreHostWindow for WindowsWindow {
 }
 
 impl crate::host_window::HostWindow for WindowsWindow {
-    /// Win32 tells no covering (ADR-0357 §2).
+    /// DWM retains a covered window's flip-model surface and composites it the
+    /// moment the covering window moves away.
     fn occluded_surface(&self) -> flui_platform::OccludedSurface {
-        flui_platform::OccludedSurface::Discarded
+        flui_platform::OccludedSurface::Kept
     }
 
     /// The window's own bridge — the capability the composition root's
@@ -1427,6 +1436,10 @@ impl PlatformWindow for WindowsWindow {
 
     fn system_chrome(&self) -> Option<Rc<dyn flui_platform::PlatformSystemChrome>> {
         Some(Rc::clone(&self.facets.chrome))
+    }
+
+    fn system_navigation(&self) -> Option<Rc<dyn flui_platform::PlatformSystemNavigation>> {
+        None
     }
 
     fn drag_source(&self) -> Option<Rc<dyn flui_platform::transfer::drag::PlatformDragSource>> {
@@ -1518,9 +1531,12 @@ impl PlatformWindow for WindowsWindow {
         flui_platform::RedrawRequester::request_redraw(&self.surface());
     }
 
-    /// Never asked: Win32 tells no covering and keeps no covered window's
-    /// surface (`occluded_surface`), so no frame is owed to one (ADR-0389).
-    fn request_frame_at(&self, _: Option<flui_platform::EventTime>) {}
+    /// Arm or withdraw the window's timed frame request (`TimedFrame`, ADR-0389).
+    fn request_frame_at(&self, at: Option<flui_platform::EventTime>) {
+        let _ = super::proc::with_window_context(self.hwnd, "request_frame_at", |ctx| {
+            ctx.request_frame_at(self.hwnd, at);
+        });
+    }
 
     fn redraw_requester(&self) -> Arc<dyn flui_platform::RedrawRequester> {
         Arc::new(self.surface())

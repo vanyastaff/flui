@@ -142,7 +142,8 @@ impl PreferenceQueryError {
 /// use flui_platform::input::regions::InputRegion;
 /// use flui_platform::{
 ///     AdmissionError, AdmittedCommand, ApplyError, Cursor, CursorError, EventTime, FrameRateHint,
-///     GestureGeometry, haptics::PlatformHaptics, PlatformSystemChrome, PlatformTextInput, PlatformWindow,
+///     GestureGeometry, haptics::PlatformHaptics, PlatformSystemChrome, PlatformSystemNavigation,
+///     PlatformTextInput, PlatformWindow,
 ///     PreferenceQueryError, RedrawRequester, SurfaceTarget, SwapChainStatistics, Unsupported,
 ///     UnsupportedReason, WindowAt, WindowCapabilities, WindowCommand, WindowExtent,
 ///     WindowGeometry, WindowId, WindowIdMint, WindowMaterial, WindowMode, WindowState,
@@ -217,6 +218,9 @@ impl PreferenceQueryError {
 ///         None
 ///     }
 ///     fn system_chrome(&self) -> Option<Rc<dyn PlatformSystemChrome>> {
+///         None
+///     }
+///     fn system_navigation(&self) -> Option<Rc<dyn PlatformSystemNavigation>> {
 ///         None
 ///     }
 ///     fn drag_source(&self) -> Option<Rc<dyn flui_platform::transfer::drag::PlatformDragSource>> {
@@ -297,7 +301,8 @@ impl PreferenceQueryError {
 /// use flui_platform::input::regions::InputRegion;
 /// use flui_platform::{
 ///     AdmittedCommand, ApplyError, Cursor, CursorError, EventTime, FrameRateHint,
-///     GestureGeometry, haptics::PlatformHaptics, PlatformSystemChrome, PlatformTextInput,
+///     GestureGeometry, haptics::PlatformHaptics, PlatformSystemChrome,
+///     PlatformSystemNavigation, PlatformTextInput,
 ///     PlatformWindow, PreferenceQueryError, RedrawRequester, SurfaceTarget, Unsupported,
 ///     UnsupportedReason, WindowAt, WindowExtent, WindowGeometry, WindowId, WindowState,
 /// };
@@ -342,6 +347,9 @@ impl PreferenceQueryError {
 ///         None
 ///     }
 ///     fn system_chrome(&self) -> Option<Rc<dyn PlatformSystemChrome>> {
+///         None
+///     }
+///     fn system_navigation(&self) -> Option<Rc<dyn PlatformSystemNavigation>> {
 ///         None
 ///     }
 ///     fn drag_source(&self) -> Option<Rc<dyn flui_platform::transfer::drag::PlatformDragSource>> {
@@ -517,6 +525,13 @@ pub trait PlatformWindow {
     /// implementation says which; there is no default.
     fn system_chrome(&self) -> Option<Rc<dyn crate::PlatformSystemChrome>>;
 
+    /// Get this window's system-navigation bridge, if the platform shell owns
+    /// a system Back gesture or browser history stack (Android and Web;
+    /// ADR-0255, ADR-0330 §5). `None` on platforms where Back is only an
+    /// ordinary key or mouse button. Every implementation says which; there is
+    /// no default.
+    fn system_navigation(&self) -> Option<Rc<dyn crate::PlatformSystemNavigation>>;
+
     /// Get this window's OS drag source, if the backend can start OS drag
     /// sessions (ADR-0211). `None` for backends without one; their
     /// [`InputCapabilities::outgoing_drag`](crate::input::capabilities::InputCapabilities::outgoing_drag)
@@ -622,6 +637,7 @@ pub trait PlatformWindow {
     ///     fn text_input(&self) -> Option<Rc<dyn PlatformTextInput>> { None }
     ///     fn haptics(&self) -> Option<Rc<dyn PlatformHaptics>> { None }
     ///     fn system_chrome(&self) -> Option<Rc<dyn PlatformSystemChrome>> { None }
+    ///     fn system_navigation(&self) -> Option<Rc<dyn PlatformSystemNavigation>> { None }
     ///     fn drag_source(&self) -> Option<Rc<dyn drag::PlatformDragSource>> { None }
     ///     fn window_at(&self, _: flui_foundation::geometry::Point<f64>) -> WindowAt {
     ///         WindowAt::Unknown

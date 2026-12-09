@@ -2015,6 +2015,10 @@ mod toplevel {
             Some(Rc::clone(&self.facets.chrome))
         }
 
+        fn system_navigation(&self) -> Option<Rc<dyn flui_platform::PlatformSystemNavigation>> {
+            None
+        }
+
         /// Sessions start from the window under the pointer grab it holds
         /// (`wl_data_source`).
         fn drag_source(&self) -> Option<Rc<dyn flui_platform::transfer::drag::PlatformDragSource>> {

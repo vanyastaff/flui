@@ -262,7 +262,6 @@ impl NativeBindings {
         self.0.drivers.borrow_mut().sweep_retired();
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     pub(in crate::app) fn text_sizing_deadline(&self) -> Option<web_time::Instant> {
         self.0
             .text_sizing

@@ -1040,11 +1040,7 @@ pub(crate) fn install_owner_platform(
     // Publish the new incarnation before retiring old callbacks and native
     // resources. No outgoing destructor runs under the composition-root borrow.
     let mut first = flui_foundation::panic::FirstPanic::new();
-    #[cfg(all(
-        not(target_os = "android"),
-        not(target_os = "ios"),
-        not(target_arch = "wasm32")
-    ))]
+    #[cfg(all(not(target_os = "android"), not(target_os = "ios")))]
     first.contain(install_wake_deadline_hook);
     first.contain(install_turn_deadline_route);
     first.contain(|| {
@@ -1183,10 +1179,6 @@ pub(crate) fn route_exit_policy(route: impl Fn() -> bool + 'static) {
 }
 
 /// Answer the platform's wake-deadline question with `route`.
-#[cfg_attr(
-    all(target_arch = "wasm32", not(test)),
-    expect(dead_code, reason = "the web host has no idle wait to bound")
-)]
 pub(super) fn route_wake_deadline(route: impl Fn() -> Option<web_time::Instant> + 'static) {
     set_route(
         |routes| &mut routes.wake_deadline,
@@ -1702,16 +1694,10 @@ pub(super) fn install_platform_quit_hook() {
 /// live runtime and presentation's deadlines. Installed once with the desktop
 /// owner platform; a window install never replaces it, and closing a window
 /// withdraws only its contribution. Android and iOS route their own drivers;
-/// the web has no idle wait.
-///
 /// The route re-enters `APP_RUNTIME` only when the platform asks
-/// (its idle wait) — never synchronously from this function — and only
+/// (its idle wait), never synchronously from this function, and only
 /// reads it (`AppRuntime::next_wake` takes `&self`).
-#[cfg(all(
-    not(target_os = "android"),
-    not(target_os = "ios"),
-    not(target_arch = "wasm32")
-))]
+#[cfg(all(not(target_os = "android"), not(target_os = "ios")))]
 pub(super) fn install_wake_deadline_hook() {
     let identity = APP_RUNTIME.with(|slot| Arc::clone(&slot.borrow().loop_identity));
     route_wake_deadline(move || {
@@ -1797,13 +1783,6 @@ pub(crate) fn loop_turn_deadline() -> Option<web_time::Instant> {
 }
 
 /// The earliest armed source; an absent source contributes no deadline.
-#[cfg_attr(
-    target_arch = "wasm32",
-    expect(
-        dead_code,
-        reason = "the browser's animation frames wake the page; no deadline does"
-    )
-)]
 pub(super) fn merge_wake_deadlines(
     a: Option<web_time::Instant>,
     b: Option<web_time::Instant>,

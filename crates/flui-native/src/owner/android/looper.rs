@@ -229,6 +229,10 @@ pub(crate) trait ActivityWindow: crate::host_window::HostWindow {
 
     /// Takes the frame request when the window may run.
     fn take_deliverable_redraw_request(&self) -> bool;
+
+    /// Delivers any pending `OnBackInvokedCallback` invocations on the owner
+    /// thread.
+    fn deliver_system_back(&self);
 }
 
 /// The Android host's loop, over `android-activity`: the state every
@@ -1191,6 +1195,7 @@ impl host::Loop for AndroidLoop {
             let window = self.window.borrow().clone();
             if let Some(window) = window {
                 self.java_view.set_scale(window.scale());
+                window.deliver_system_back();
             }
             self.deliver_view_events();
             self.deliver_host_entries();

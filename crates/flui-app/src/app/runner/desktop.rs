@@ -617,7 +617,7 @@ impl DesktopFrameDriver {
         // The gate half of the wake runs inside one ui_runtime entry and
         // decides; the pump below enters the ui_runtime itself.
         let raster_deadline = self.raster.frame_deadline();
-        let (action, now, display_color, plugin_frame) = ui_runtime.enter(|ui_runtime| {
+        let (action, now, display_color, plugin_frame, seen) = ui_runtime.enter(|ui_runtime| {
             code_reload_frame.poll_and_apply(ui_runtime);
 
             let scheduler = ui_runtime.scheduler();
@@ -647,7 +647,13 @@ impl DesktopFrameDriver {
             // plugin's present stands the fallback down below, so the gate is
             // left no deferral to consume.
             if let Some(owned) = scene_plugin.own_frame(ui_runtime, raster) {
-                return (WakeAction::Skip, now, None, Some(owned));
+                return (
+                    WakeAction::Skip,
+                    now,
+                    None,
+                    Some(owned),
+                    ui_runtime.presentation_is_seen(presentation),
+                );
             }
 
             // The device's next rebuild is a dirty source as well as a wake
@@ -679,6 +685,7 @@ impl DesktopFrameDriver {
                     .window_display(presentation)
                     .and_then(|display| display.color),
                 None,
+                ui_runtime.presentation_is_seen(presentation),
             )
         });
 
@@ -724,6 +731,9 @@ impl DesktopFrameDriver {
         // profile (HDR switched, a move to another monitor, ADR-0256 §6) and
         // a turn of the executor (`RasterSlot::pump`).
         let presented = self.raster.pump(ui_runtime, now, display_color);
+        if !seen {
+            self.raster.show(false);
+        }
 
         // Frame-pacing fallback (ADR-0353). A frame that reached `present()`
         // needs no bound: the present blocked at vsync or the compositor is

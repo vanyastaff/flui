@@ -274,6 +274,10 @@ pub(crate) trait WindowInputs {
         press: flui_platform::input::pointer::PressId,
     ) -> Option<flui_platform::input::pointer::PointerKind>;
 
+    /// Whether any pointer or mouse press sequence is currently open in the
+    /// window.
+    fn has_open_press(&self, window: WindowRef) -> Option<bool>;
+
     /// The OS's id of a pen contact in range of the window (touching or
     /// hovering): `device`'s, or with `None` the pen read most recently.
     fn pen_in_range(
@@ -655,6 +659,9 @@ pub(crate) enum WindowStep {
     /// input, or let it go: its input reads `WM_INPUT` as the locked
     /// pointer's motion while it holds it, and delivers no mouse moves.
     PointerLocked(bool),
+    /// Its position, size, z-order or visibility changed (`WM_WINDOWPOSCHANGED`
+    /// or `WM_SHOWWINDOW`).
+    PlacementChanged,
     /// It is being destroyed and its close callbacks ran, so the presentation
     /// that showed it is closed; its handle is still valid.
     Closed,

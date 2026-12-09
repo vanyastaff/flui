@@ -197,6 +197,12 @@ impl PresentationState {
             failure.invoke(|| {
                 let _ = window.set_cursor(&Cursor::Icon(CursorIcon::Default));
             });
+            failure.invoke(|| {
+                if let Some(system_nav) = window.system_navigation() {
+                    system_nav.set_back_handler(None);
+                    system_nav.set_state(&flui_platform::SystemNavigationState::default());
+                }
+            });
         }
 
         self.finish_animation(&mut failure);

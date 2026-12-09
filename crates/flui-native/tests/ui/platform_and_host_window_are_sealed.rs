@@ -151,6 +151,10 @@ impl PlatformWindow for OutsideWindow {
         None
     }
 
+    fn system_navigation(&self) -> Option<Rc<dyn flui_platform::PlatformSystemNavigation>> {
+        None
+    }
+
     fn drag_source(&self) -> Option<Rc<dyn flui_platform::transfer::drag::PlatformDragSource>> {
         None
     }

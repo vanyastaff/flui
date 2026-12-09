@@ -29,12 +29,76 @@ impl UiRuntime {
         presentation: PresentationId,
         intent: NavigationIntent,
     ) -> Result<(), NavigationRefused> {
-        let slot = self
+        let state = self
             .presentations
             .get(presentation)
-            .map(|state| state.url_owner.clone())
             .ok_or(NavigationRefused::NoPresentation)?;
-        self.enter(|_| slot.navigate(intent))
+        let slot = state.url_owner.clone();
+        let result = self.enter(|_| slot.navigate(intent));
+        if result.is_ok()
+            && let Some(state) = self.presentations.get(presentation)
+        {
+            state.sync_system_navigation();
+        }
+        result
+    }
+
+    /// Deliver a system Back action from the platform shell (Android's
+    /// `OnBackInvokedCallback` or the browser's `popstate` listener) to
+    /// `presentation` (ADR-0255, ADR-0330 §5).
+    ///
+    /// Dispatches a `NamedKey::GoBack` press and release through the
+    /// presentation's focus tree so focused nested routes, modal dialogs and
+    /// custom `BackIntent` actions run first, falling back to the presentation's
+    /// active route stacks (`NavigationOp::Pop`) when keyboard focus sits above
+    /// every route scope. Re-syncs the window's
+    /// [`PlatformSystemNavigation`](flui_platform::PlatformSystemNavigation)
+    /// state before returning so single-entry browser history or Android's
+    /// callback registration stays accurate in the same turn.
+    pub fn handle_system_back(&self, presentation: PresentationId) -> bool {
+        use flui_platform::EventTime;
+        use flui_platform::input::keyboard::{Code, Key, KeyEvent, KeyPress, KeyState, NamedKey};
+
+        let Some(state) = self.presentations.get(presentation) else {
+            return false;
+        };
+        if state.closing_requested.get()
+            || self.host_lifecycle.get()
+                == super::HostLifecycle::Observed(flui_scheduler::AppLifecycleState::Detached)
+        {
+            return false;
+        }
+        self.enter(|_| {
+            let clock = state.clock();
+            let now = clock.now();
+            clock.stamp_input_epoch(now);
+            let mut handled = false;
+            let dispatch = Self::dispatch_after_pending_motion(state, || {
+                let down = KeyEvent::new(
+                    KeyState::Down(KeyPress::First),
+                    Key::Named(NamedKey::GoBack),
+                    Code::Unidentified,
+                    EventTime::from_nanos(0),
+                );
+                let up = KeyEvent::new(
+                    KeyState::Up,
+                    Key::Named(NamedKey::GoBack),
+                    Code::Unidentified,
+                    EventTime::from_nanos(0),
+                );
+                handled = state.focus_manager().dispatch_key_event(&down).is_handled();
+                let _ = state.focus_manager().dispatch_key_event(&up);
+                if !handled {
+                    handled = state.url_owner.pop_back();
+                }
+            });
+            let mut sync_failure = flui_foundation::panic::FirstPanic::new();
+            sync_failure.contain(|| state.sync_system_navigation());
+            let mut combined = dispatch;
+            combined.absorb(sync_failure);
+            self.finish_addressed_input_dispatch(state, combined);
+            handled
+        })
     }
 
     /// Open `url`, a URL the platform opened for presentation
@@ -66,7 +130,11 @@ impl UiRuntime {
             .map(|state| state.url_owner.clone())
             .ok_or(NavigationRefused::NoPresentation)?;
         let path = url.path().clone();
-        Ok(self.enter(|_| slot.open_at(path))?)
+        self.enter(|_| slot.open_at(path))?;
+        if let Some(state) = self.presentations.get(presentation) {
+            state.sync_system_navigation();
+        }
+        Ok(())
     }
 
     /// Set the URLs the application declares it opens, which
