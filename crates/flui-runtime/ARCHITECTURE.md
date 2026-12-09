@@ -1513,6 +1513,14 @@ the period of its display when taken: past one period it is dropped, and a dropp
 and `refresh_period_ms` is the period every frame was judged against (`None` when it changed). The
 span keeps the times of its last 3600 frames and the 64 slowest at most, so its memory is fixed at
 its start; past the cap the percentiles describe the last frames and the counts the whole span.
+A presented frame's inputs count toward `input_to_present` once the platform reports the frame
+shown (ADR-0347): `note_frame_request` lands the report on the frame clock and hands the shown
+snapshot to `AgentSide::frame_shown` before it drains the inbox, so a `perf.stop` in that drain
+counts it. A frame the span took unshown waits among its last 16 such frames
+(`MAX_AWAITING_SHOWN`), and the span keeps the latencies of its last 1024 inputs
+(`MAX_LATENCIES`). A frame a raster thread presented records its submit when the owner drains
+its settlement, so its showing can come first: the latency runs to the showing and its
+submit-to-showing phase is 0.
 `perf.start` refuses a `jank_multiplier` that is not finite and at least 1, reports at most 64 of
 the `worst` frames asked for, refuses a second start by the same caller `invalid_argument` and a
 ninth span `busy`; `perf.stop` by a caller with no span is `invalid_argument` and touches no other

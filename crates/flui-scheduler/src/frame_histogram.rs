@@ -221,7 +221,9 @@ fn presented(snapshots: &[FrameSnapshot]) -> impl Iterator<Item = &FrameSnapshot
 /// Build a [`LatencyHistogram`] of input-to-present latencies — every
 /// coalesced input epoch's own `(submit_at - arrival)` value (see
 /// [`FrameSnapshot::latencies`]), across every snapshot in `snapshots`,
-/// folded into one histogram rather than kept per-frame.
+/// folded into one histogram rather than kept per-frame. It ends at the
+/// submit, not at the showing the platform reports
+/// ([`FrameSnapshot::shown_latencies`]), which `perf.stop` measures to.
 ///
 /// **This tail is truncated whenever a snapshot's epoch ring overflowed,
 /// and it is truncated at the end that matters.** The ring evicts its
