@@ -1173,13 +1173,14 @@ impl UiRuntime {
     /// mark of it, since it changes where the frame draws and nothing of the
     /// tree's state.
     ///
-    /// The command inbox is drained first. The frame applies what it holds
-    /// (assistive requests among it) before it renders, so their rows precede
-    /// the frame's row and a replay applies them before rendering it too. A
-    /// drain failure is resumed after the frame's row is recorded.
+    /// The showing the report names reaches the frame clock and a running
+    /// performance span first, so a `perf.stop` the inbox holds counts the frame
+    /// shown before it, and a drain that panics cannot drop the showing the clock
+    /// already took. The command inbox is drained next. The frame applies what it
+    /// holds (assistive requests among it) before it renders, so their rows
+    /// precede the frame's row and a replay applies them before rendering it too.
+    /// A drain failure is resumed after the frame's row is recorded.
     pub fn note_frame_request(&self, presentation_id: PresentationId, request: FrameRequest) {
-        let drained = catch(|| self.drain_commands()).err();
-        let recording = self.begin_recorded_input();
         let mut request = request;
         // A report names the frame it describes: one of another presentation (an incarnation
         // this window no longer presents) is no report of this one's frames.
@@ -1193,6 +1194,22 @@ impl UiRuntime {
         if foreign.is_some() {
             request.presented = None;
         }
+        // The report names the frame it describes by its stamp, so the frame's telemetry gets the
+        // time it was shown, on the presentation's clock (ADR-0347): its inputs' latency then
+        // ends where the user saw them, not at the submit.
+        let shown = request.presented.and_then(|presented| {
+            let presentation = self.presentations.get(presentation_id)?;
+            let at =
+                flui_interaction::__runtime::wake_instant(presentation.gestures(), presented.at)?;
+            presentation.clock().record_shown(presented.frame.epoch, at)
+        });
+        if let Some(shown) = &shown
+            && let Some(agent) = self.agent_side.get()
+        {
+            agent.frame_shown(self, presentation_id, shown);
+        }
+        let drained = catch(|| self.drain_commands()).err();
+        let recording = self.begin_recorded_input();
         if let Some(presentation) = self.presentations.get(presentation_id) {
             presentation.frame_request.set(Some(request));
             // A frame of a covered window's own window, its owed instant come, serves the frame
@@ -1215,6 +1232,10 @@ impl UiRuntime {
         }
         if let Some(caught) = drained {
             caught.raise();
+        }
+        if let Some(shown) = shown {
+            // Last, as the debug line below: a subscriber is user code.
+            Self::emit_frame_shown(&shown);
         }
         if let Some(foreign) = foreign {
             // Last, with the presentation let go and the drain's failure resumed: a subscriber

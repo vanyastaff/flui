@@ -154,7 +154,7 @@ impl UiRuntime {
             // process-global, not presentation-local. Unwind safety, which `catch`
             // asserts, follows the same reasoning as every inner boundary in this
             // workspace: the tree types are lock-free interior-mutability
-            // structures whose guards release during unwind (parking_lot
+            // structures whose guards release during unwind (a lock
             // does not poison), and the pipeline retains NEEDS_LAYOUT/dirty
             // marks on failure, so the next pump re-attempts from retained
             // premises rather than trusting partially-updated ones. What is
@@ -1640,6 +1640,33 @@ impl UiRuntime {
             epoch = snapshot.epoch.get(),
             gpu_us = Self::duration_micros_saturated(gpu),
             "frame GPU time"
+        );
+    }
+
+    /// Traces a `frame_shown` event for a frame the platform reported shown after its snapshot
+    /// was recorded, with the largest time from an input it carried to the showing: the
+    /// snapshot's `frame_telemetry` event went out before the report existed.
+    pub(super) fn emit_frame_shown(snapshot: &FrameSnapshot) {
+        let Some(shown) = snapshot.shown_at else {
+            return;
+        };
+        let input_max = snapshot
+            .shown_latencies()
+            .map(|(_, latency)| latency)
+            .max()
+            .unwrap_or_default();
+        tracing::trace!(
+            target: "flui.frame",
+            event = "frame_shown",
+            ui_runtime_id = snapshot.address.ui_runtime_id.as_u64(),
+            presentation = snapshot.address.presentation_id.as_u64(),
+            frame_id = snapshot.frame_id.get(),
+            epoch = snapshot.epoch.get(),
+            submit_to_shown_us =
+                Self::duration_micros_saturated(shown.saturating_duration_since(snapshot.submit_at)),
+            input_count = snapshot.input_epochs.len(),
+            input_to_shown_max_us = Self::duration_micros_saturated(input_max),
+            "frame shown"
         );
     }
 

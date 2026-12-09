@@ -7,7 +7,7 @@ use std::{
     future::Future,
     pin::Pin,
     rc::Rc,
-    sync::mpsc::{Receiver, SyncSender, sync_channel},
+    sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel},
     task::{Context, Poll, Waker},
 };
 
@@ -455,6 +455,63 @@ impl<T: 'static> Resolver<T> {
     pub fn resolve(mut self, value: T) -> Result<(), OwnerRetired> {
         self.deliver(Ok(value))
     }
+
+    /// Sends `value` to the completion while it is still held, and leaves
+    /// settling it to the returned [`Resolved`].
+    ///
+    /// Sending runs no code the provider does not own, so a provider that
+    /// picks the completion under its own lock sends under it too and drops
+    /// the [`Resolved`] after the lock: each value reaches the completion it
+    /// was picked for, in the order the lock gave. Settling, and so the
+    /// completions' callbacks, follows the order the [`Resolved`] values drop.
+    ///
+    /// # Errors
+    ///
+    /// `value`, back, when the completion was dropped: nothing would receive
+    /// it, so a provider that serves several completions in turn hands it to
+    /// the next. A completion whose owner has retired takes the value and
+    /// never settles, as with `resolve`; unlike `resolve`, the provider is
+    /// not told, so `try_resolve` serves a provider whose subscription ends
+    /// on its own, such as one the retired owner's handle unbinds.
+    pub fn try_resolve(mut self, value: T) -> Result<Resolved, T> {
+        self.done = true;
+        match self.answer.try_send(Ok(value)) {
+            Ok(()) => Ok(Resolved {
+                settle: self.id.map(|id| (self.poster.clone(), id)),
+            }),
+            // `done` makes this the one send, so the slot has room: the only
+            // refusal is a dropped completion, which hands the value back.
+            Err(TrySendError::Disconnected(outcome) | TrySendError::Full(outcome)) => match outcome
+            {
+                Ok(value) => Err(value),
+                Err(_) => unreachable!("BUG: try_resolve sent a value, not an abandonment"),
+            },
+        }
+    }
+}
+
+/// A value [`Resolver::try_resolve`] sent: dropping it posts the job that
+/// settles the completion at its owner's next turn.
+#[must_use = "dropping it settles the completion; drop it after the provider's lock"]
+pub struct Resolved {
+    settle: Option<(OwnerPoster, SlotId)>,
+}
+
+impl Drop for Resolved {
+    fn drop(&mut self) {
+        if let Some((poster, id)) = self.settle.take() {
+            // A retired owner leaves nothing to settle.
+            let _ = poster.post_job(settle_job(id));
+        }
+    }
+}
+
+impl fmt::Debug for Resolved {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Resolved")
+            .field("settles", &self.settle.is_some())
+            .finish_non_exhaustive()
+    }
 }
 
 impl<T> Drop for Resolver<T> {
@@ -501,5 +558,32 @@ mod tests {
         assert!(state.slots[1].settle.is_some());
         drop(state);
         drop(next);
+    }
+
+    #[test]
+    fn try_resolve_hands_the_value_back_only_when_the_completion_was_dropped() {
+        let posted = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = std::sync::Arc::clone(&posted);
+        let source = CompletionSource::new(
+            OwnerPoster::new(move |_| {
+                counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                Ok(())
+            }),
+            PendingCompletions::new(),
+        );
+        let jobs = || posted.load(std::sync::atomic::Ordering::Relaxed);
+
+        let (dropped, unheard) = source.pending::<u32>();
+        drop(dropped);
+        assert_eq!(unheard.try_resolve(7).err(), Some(7));
+        assert_eq!(jobs(), 0, "a value handed back settles nothing");
+
+        let (held, heard) = source.pending::<u32>();
+        let resolved = heard.try_resolve(8).expect("the completion is held");
+        assert_eq!(format!("{resolved:?}"), "Resolved { settles: true, .. }");
+        assert_eq!(jobs(), 0, "settling waits for the drop");
+        drop(resolved);
+        assert_eq!(jobs(), 1, "the drop posts one settle job");
+        drop(held);
     }
 }

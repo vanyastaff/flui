@@ -205,6 +205,7 @@ pub struct BoxDecoration<T: CoordinateSpace = f64> {
 impl<T: CoordinateSpace> BoxDecoration<T> {
     /// Creates a new box decoration.
     #[inline]
+    #[must_use]
     pub const fn new() -> Self {
         Self {
             color: None,
@@ -220,6 +221,7 @@ impl<T: CoordinateSpace> BoxDecoration<T> {
 
     /// Creates a box decoration with a color.
     #[inline]
+    #[must_use]
     pub const fn with_color(color: Color) -> Self {
         Self {
             color: Some(color),
@@ -235,6 +237,7 @@ impl<T: CoordinateSpace> BoxDecoration<T> {
 
     /// Creates a box decoration with a gradient.
     #[inline]
+    #[must_use]
     pub fn with_gradient(gradient: Gradient) -> Self {
         Self {
             color: None,
@@ -250,6 +253,7 @@ impl<T: CoordinateSpace> BoxDecoration<T> {
 
     /// Creates a box decoration with an image.
     #[inline]
+    #[must_use]
     pub fn with_image(image: DecorationImage) -> Self {
         Self {
             color: None,
@@ -265,6 +269,7 @@ impl<T: CoordinateSpace> BoxDecoration<T> {
 
     /// Creates a copy of this decoration with the given color.
     #[inline]
+    #[must_use]
     pub const fn set_color(mut self, color: Option<Color>) -> Self {
         self.color = color;
         self
@@ -272,6 +277,7 @@ impl<T: CoordinateSpace> BoxDecoration<T> {
 
     /// Creates a copy of this decoration with the given border.
     #[inline]
+    #[must_use]
     pub const fn set_border(mut self, border: Option<Border<T>>) -> Self {
         self.border = border;
         self
@@ -279,6 +285,7 @@ impl<T: CoordinateSpace> BoxDecoration<T> {
 
     /// Creates a copy of this decoration with the given border radius.
     #[inline]
+    #[must_use]
     pub const fn set_border_radius(mut self, border_radius: Option<BorderRadius>) -> Self {
         self.border_radius = border_radius;
         self
@@ -286,6 +293,7 @@ impl<T: CoordinateSpace> BoxDecoration<T> {
 
     /// Creates a copy of this decoration with the given box shadow.
     #[inline]
+    #[must_use]
     pub fn set_box_shadow(mut self, box_shadow: Option<Vec<BoxShadow<T>>>) -> Self {
         self.box_shadow = box_shadow;
         self
@@ -303,6 +311,7 @@ impl<T: CoordinateSpace> BoxDecoration<T> {
 
     /// Creates a copy of this decoration with the given gradient.
     #[inline]
+    #[must_use]
     pub fn set_gradient(mut self, gradient: Option<Gradient>) -> Self {
         self.gradient = gradient;
         // The gradient fallback goes with the gradient; a stale image blend
@@ -314,6 +323,7 @@ impl<T: CoordinateSpace> BoxDecoration<T> {
 
     /// Creates a copy of this decoration with the given shape.
     #[inline]
+    #[must_use]
     pub const fn set_shape(mut self, shape: BoxShape) -> Self {
         self.shape = shape;
         self

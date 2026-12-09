@@ -1,14 +1,14 @@
 //! OLE drag and drop, as source and as target (ADR-0312, ADR-0211).
 //!
-//! [`OleTransfer`] is the platform's one [`DragTransport`]. Every window
-//! registers a [`WindowDropTarget`] with
+//! `OleTransfer` is the platform's one `DragTransport`. Every window
+//! registers a `WindowDropTarget` with
 //! `RegisterDragDrop`; a drag over it, from this process or another, mints an
 //! offer in the transfer's table, keeps the drag's `IDataObject` for lazy
 //! fetches, and answers the OS's synchronous hover queries from the feedback
 //! the target last cached. The data object is released when the target
 //! concludes the drop or the drag leaves.
 //!
-//! A window's [`Win32DragSource`] starts an OS session from the runtime's
+//! A window's `Win32DragSource` starts an OS session from the runtime's
 //! request. The host calls it at its own outermost quiescent point, which is
 //! still inside the window callback that decided the drag; a modal loop run
 //! there would hold that window's callbacks for its whole length. So the

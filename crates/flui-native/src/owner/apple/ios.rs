@@ -342,6 +342,10 @@ pub(crate) trait SceneWindows {
     /// A new window `id`, which wakes the owner through `signal` over `turn`,
     /// names its screen through `displays`, hands its view's touches to
     /// `touches` and delivers to `handler`.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "each argument is a part the scene window shares with the loop, passed by its one caller"
+    )]
     fn create(
         &self,
         marker: MainThreadMarker,

@@ -2,8 +2,8 @@
 //! brightness and interface-level changes, authored colors, nested media
 //! overrides and the palette's values.
 
-use parking_lot::Mutex;
-use std::sync::Arc;
+use std::cell::RefCell;
+use std::rc::Rc;
 
 use flui_cupertino::{
     CupertinoColor, CupertinoColors, CupertinoDynamicColor, CupertinoTheme, CupertinoThemeData,
@@ -23,13 +23,13 @@ use flui_testing::scenario::{TestWindow, Tester};
 #[derive(Clone, Debug, StatelessView)]
 struct StaticResolveCapture {
     sentinel: Color,
-    captured: Arc<Mutex<Option<Color>>>,
+    captured: Rc<RefCell<Option<Color>>>,
 }
 
 impl StatelessView for StaticResolveCapture {
     fn build(&self, ctx: &dyn BuildContext) -> impl IntoView {
         let resolved = CupertinoColor::Static(self.sentinel).resolve(ctx);
-        *self.captured.lock() = Some(resolved);
+        *self.captured.borrow_mut() = Some(resolved);
         SizedBox::shrink()
     }
 }
@@ -43,7 +43,7 @@ impl StatelessView for StaticResolveCapture {
 /// have perturbed the result if `resolve` consulted it.
 pub fn static_color_resolves_to_itself_through_a_real_context() {
     let sentinel = Color::rgba(11, 22, 33, 200);
-    let captured: Arc<Mutex<Option<Color>>> = Arc::new(Mutex::new(None));
+    let captured: Rc<RefCell<Option<Color>>> = Rc::new(RefCell::new(None));
 
     let mut theme = CupertinoThemeData::default();
     theme.brightness = Some(Brightness::Dark);
@@ -52,14 +52,14 @@ pub fn static_color_resolves_to_itself_through_a_real_context() {
             theme,
             StaticResolveCapture {
                 sentinel,
-                captured: Arc::clone(&captured),
+                captured: Rc::clone(&captured),
             },
         ),
         TestWindow::default(),
     );
 
     let resolved = captured
-        .lock()
+        .borrow()
         .expect("build should have run and captured a resolved color");
     t.finish();
     assert_eq!(resolved, sentinel);

@@ -51,48 +51,56 @@ pub struct TransformLayer {
 impl TransformLayer {
     /// Transforms the subtree by `transform`.
     #[inline]
+    #[must_use]
     pub const fn new(transform: Matrix4) -> Self {
         Self { transform }
     }
 
     /// The identity transform.
     #[inline]
+    #[must_use]
     pub fn identity() -> Self {
         Self::new(Matrix4::identity())
     }
 
     /// A pure translation by `(dx, dy)` device pixels.
     #[inline]
+    #[must_use]
     pub fn translation(dx: f64, dy: f64) -> Self {
         Self::new(Matrix4::translation(dx, dy, 0.0))
     }
 
     /// A rotation about the Z axis by `angle` radians.
     #[inline]
+    #[must_use]
     pub fn rotation(angle: f64) -> Self {
         Self::new(Matrix4::rotation_z(angle))
     }
 
     /// A uniform scale by `s` about the origin.
     #[inline]
+    #[must_use]
     pub fn scale(s: f64) -> Self {
         Self::new(Matrix4::scaling(s, s, 1.0))
     }
 
     /// The matrix applied to the subtree.
     #[inline]
+    #[must_use]
     pub const fn transform(&self) -> &Matrix4 {
         &self.transform
     }
 
     /// Whether the matrix is the identity (the engine pushes no transform for it).
     #[inline]
+    #[must_use]
     pub fn is_identity(&self) -> bool {
         self.transform.is_identity()
     }
 
     /// `point` mapped through the matrix.
     #[inline]
+    #[must_use]
     pub fn transform_point(&self, point: Point<f64>) -> Point<f64> {
         let (x, y) = self.transform.transform_point(point.x, point.y);
         Point::new(x, y)

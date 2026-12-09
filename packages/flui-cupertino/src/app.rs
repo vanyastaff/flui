@@ -14,21 +14,50 @@
 use std::fmt;
 use std::rc::Rc;
 
-use flui_sdk::painting::styling::Color;
+use flui_sdk::animation::{Curve, Interval, curves};
+use flui_sdk::painting::styling::{Color, HslColor};
 use flui_sdk::platform::Locale;
+use flui_sdk::rendering::objects::FocusRingStyle;
 use flui_sdk::view::BoxedView;
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::{
-    AppBuilder, BoxedLocalizationsDelegate, PageTransitions, ParallaxPageTransition, Routable,
-    Router, WidgetsApp,
+    AppBuilder, BoxedLocalizationsDelegate, DefaultFocusRingStyle, DefaultSelectionControls,
+    DefaultSelectionStyle, Opacity, PageTransitions, ParallaxPageTransition, RefreshIndicatorPhase,
+    RefreshIndicatorStyle, Routable, Router, SelectionStyle, WidgetsApp,
 };
 
+use crate::activity_indicator::CupertinoActivityIndicator;
+use crate::selection_handles::CupertinoHandles;
 use crate::theme::{CupertinoTheme, CupertinoThemeData};
 
 /// The dim under a page while the next one slides over it
 /// (`_kCupertinoPageTransitionBarrierColor`,
 /// `flutter/flutter@3.50.1 packages/flutter/lib/src/cupertino/route.dart:48`).
 const PAGE_BARRIER: Color = Color::from_argb(0x1800_0000);
+
+/// The radius of a refresh indicator's activity indicator
+/// (`_kActivityIndicatorRadius`,
+/// `flutter/flutter@3.50.2 packages/flutter/lib/src/cupertino/refresh.dart:21`).
+const REFRESH_INDICATOR_RADIUS: f64 = 14.0;
+
+/// The opacity of the primary colour a selection is highlighted with
+/// (`flutter/flutter@3.50.2 packages/flutter/lib/src/cupertino/app.dart:671`).
+const SELECTION_OPACITY: f64 = 0.2;
+
+/// Flutter's Cupertino focus colour is the control's colour at this opacity,
+/// with its lightness and saturation set to the two values below
+/// (`kCupertinoFocusColorOpacity`, `kCupertinoFocusColorBrightness`,
+/// `kCupertinoFocusColorSaturation`,
+/// `flutter/flutter@3.50.2 packages/flutter/lib/src/cupertino/constants.dart:40-42`).
+const FOCUS_OPACITY: f64 = 0.80;
+/// See [`FOCUS_OPACITY`].
+const FOCUS_LIGHTNESS: f32 = 0.69;
+/// See [`FOCUS_OPACITY`].
+const FOCUS_SATURATION: f32 = 0.835;
+/// The width of a Cupertino focus outline
+/// (`CupertinoButton`'s `BorderSide(width: 3.5, strokeAlign: strokeAlignOutside)`,
+/// `flutter/flutter@3.50.2 packages/flutter/lib/src/cupertino/button.dart`).
+const FOCUS_WIDTH: f64 = 3.5;
 
 /// An iOS-style application shell: `WidgetsApp` under a published
 /// [`CupertinoTheme`].
@@ -51,12 +80,35 @@ const PAGE_BARRIER: Color = Color::from_argb(0x1800_0000);
 /// `previousTitle`, `fullscreenDialog` and `delegatedTransition` have no
 /// counterpart.
 ///
+/// # Selection, refresh and focus
+///
+/// The app highlights every selection below it with the theme's primary
+/// colour at 20 %, focused or not, through `DefaultSelectionStyle`, and a
+/// `RefreshIndicator` below it shows a `CupertinoActivityIndicator` of
+/// radius 14: the ticks the pull has revealed, fading in over its first
+/// 35 %, then spinning while the refresh runs, as Flutter's
+/// `CupertinoSliverRefreshControl` draws it. Flutter's armed and done modes
+/// have no phase here: the indicator spins from the release and goes when
+/// the refresh completes. A focused control below draws one 3.5 px band of
+/// Flutter's Cupertino focus colour, derived from the primary colour as
+/// `CupertinoButton` derives it from its fill (`CupertinoColors.activeBlue`
+/// by default), through `DefaultFocusRingStyle`; the band lies inside the
+/// control's box, where Flutter strokes it outside the control's shape. A
+/// selection below shows Flutter's Cupertino touch handles through
+/// `DefaultSelectionControls`: a stem the height of the line with a knob
+/// above it at the left end and below it at the right, in
+/// `CupertinoColors::SYSTEM_BLUE`, and an invisible box over a caret's line,
+/// reaching 5.25 px above and below it, that a drag of the caret starts on.
+///
 /// # Not implemented
 ///
+/// - `CupertinoThemeData.selectionHandleColor`: the touch handles are always
+///   `CupertinoColors::SYSTEM_BLUE`, Flutter's default for it.
 /// - No [`CupertinoUserInterfaceLevel`](crate::CupertinoUserInterfaceLevel)
 ///   is installed: without one a subtree is at the base level, the level
 ///   Flutter's app installs.
-/// - `DefaultSelectionStyle` is not installed.
+/// - The cursor colour Flutter's `DefaultSelectionStyle` also carries
+///   (the primary colour): FLUI's `SelectionStyle` has no cursor colour.
 /// - `CupertinoScrollBehavior`: the app installs no `ScrollConfiguration`, so
 ///   scroll views follow `DefaultScrollBehavior`.
 /// - `HeroControllerScope` is not needed: the navigator installs a default
@@ -222,7 +274,8 @@ impl StatelessView for CupertinoApp {
         // Resolved in this element's own context for the application-level
         // text style; the dependencies it registers re-run this build when
         // the ambient brightness, contrast or accent changes.
-        let text_style = theme.resolve(ctx).text_theme.text_style;
+        let resolved = theme.resolve(ctx);
+        let text_style = resolved.text_theme.text_style;
 
         let app = match &self.routing {
             Routing::Home(home) => self
@@ -244,12 +297,67 @@ impl StatelessView for CupertinoApp {
             }
         };
 
-        // The published theme and the page transition sit ABOVE the
-        // WidgetsApp, so its navigator and a Router's read them. The theme
-        // is the authored data: each reader resolves it for its own context.
+        // The published theme, the selection and refresh styles and the page
+        // transition sit ABOVE the WidgetsApp, so its navigator and a
+        // Router's read them. The theme is the authored data: each reader
+        // resolves it for its own context. A selection is highlighted with
+        // the primary colour as resolved here, focused or not, as Flutter's
+        // `CupertinoApp` does (it has no dimmed highlight).
         let app = PageTransitions::new(app)
             .page(Rc::new(ParallaxPageTransition::new().barrier(PAGE_BARRIER)));
+        let app = RefreshIndicatorStyle::new(cupertino_refresh_indicator, app);
+        let highlight = resolved.primary_color.with_opacity(SELECTION_OPACITY);
+        let app = DefaultSelectionStyle::new(SelectionStyle::new(highlight, highlight), app);
+        let app = DefaultFocusRingStyle::new(focus_ring(resolved.primary_color), app);
+        // A selection below takes the stem-and-knob handles; WidgetsApp's own
+        // scope beneath sets only the menu, so these reach every page.
+        let app = DefaultSelectionControls::new(app).handles(CupertinoHandles);
         CupertinoTheme::new(theme, app)
+    }
+}
+
+/// The indicator a `RefreshIndicator` shows under a [`CupertinoApp`], as
+/// Flutter's `CupertinoSliverRefreshControl.buildRefreshIndicator` builds it
+/// (`flutter/flutter@3.50.2 packages/flutter/lib/src/cupertino/refresh.dart:378-437`):
+/// while pulling, the ticks the pull has revealed, fading in over the first
+/// 35% of the pull; while refreshing, the spinning indicator.
+fn cupertino_refresh_indicator(phase: RefreshIndicatorPhase) -> Option<BoxedView> {
+    match phase {
+        RefreshIndicatorPhase::Pulling { progress } => {
+            let opacity = Interval::new(0.0, 0.35, curves::EASE_IN_OUT).transform(progress);
+            Some(
+                Opacity::new(opacity)
+                    .child(
+                        CupertinoActivityIndicator::partially_revealed(progress)
+                            .radius(REFRESH_INDICATOR_RADIUS),
+                    )
+                    .boxed(),
+            )
+        }
+        RefreshIndicatorPhase::Refreshing => Some(
+            CupertinoActivityIndicator::new()
+                .radius(REFRESH_INDICATOR_RADIUS)
+                .boxed(),
+        ),
+        _ => None,
+    }
+}
+
+/// The focus ring every control below a [`CupertinoApp`] draws: one band of
+/// Flutter's Cupertino focus colour, derived from `primary` as
+/// `CupertinoButton` derives it from `CupertinoColors.activeBlue`, the
+/// default primary colour. A control draws its ring inside its own box, as
+/// every FLUI ring is drawn, where Flutter strokes the outline outside the
+/// control's rounded shape.
+fn focus_ring(primary: Color) -> FocusRingStyle {
+    let focus = HslColor::from(primary.with_opacity(FOCUS_OPACITY))
+        .with_lightness(FOCUS_LIGHTNESS)
+        .with_saturation(FOCUS_SATURATION);
+    FocusRingStyle {
+        outer: Color::from(focus),
+        inner: Color::TRANSPARENT,
+        outer_width: FOCUS_WIDTH,
+        inner_width: 0.0,
     }
 }
 

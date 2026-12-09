@@ -5,7 +5,7 @@
 //! CI runs the crate's tests under `xvfb-run`, which sets `DISPLAY`; the
 //! tests skip without it.
 
-use parking_lot::Mutex;
+use flui_foundation::sync::{CrossThreadMutex, CrossThreadMutexGuard};
 use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -32,11 +32,11 @@ const STEP: Duration = Duration::from_secs(10);
 /// The selection is the server's, one for every client: the cases take
 /// turns at it. The connection held here keeps the server from resetting
 /// between cases, as Xvfb does once its last client leaves.
-static SERVER: Mutex<Option<RustConnection>> = Mutex::new(None);
+static SERVER: CrossThreadMutex<Option<RustConnection>> = CrossThreadMutex::new(None);
 
 /// The server's selection for this case alone, or `None` with no X server
 /// to run against.
-fn server() -> Option<parking_lot::MutexGuard<'static, Option<RustConnection>>> {
+fn server() -> Option<CrossThreadMutexGuard<'static, Option<RustConnection>>> {
     let present = std::env::var_os("DISPLAY").is_some_and(|display| !display.is_empty());
     if !present {
         eprintln!("skipped: no X server (DISPLAY is not set); CI runs this under xvfb-run");
@@ -71,12 +71,12 @@ fn clipboard_on(display: &str) -> X11Clipboard {
 pub(super) struct PrivateServer {
     server: std::process::Child,
     pub(super) display: String,
-    _one_at_a_time: parking_lot::MutexGuard<'static, ()>,
+    _one_at_a_time: CrossThreadMutexGuard<'static, ()>,
 }
 
 impl PrivateServer {
     pub(super) fn start() -> Option<Self> {
-        static STARTED: Mutex<()> = Mutex::new(());
+        static STARTED: CrossThreadMutex<()> = CrossThreadMutex::new(());
         let one_at_a_time = STARTED.lock();
         let started = crate::testing::xvfb::start(|command| {
             command.args(["-screen", "0", "640x480x24"]);
@@ -106,14 +106,14 @@ impl Drop for PrivateServer {
 /// The completions a read answers through, settled by hand as an
 /// application's runtime settles them.
 struct Answers {
-    queue: Arc<Mutex<Vec<OwnerJob>>>,
+    queue: Arc<CrossThreadMutex<Vec<OwnerJob>>>,
     pending: PendingCompletions,
     source: CompletionSource,
 }
 
 impl Answers {
     fn new() -> Self {
-        let queue = Arc::new(Mutex::new(Vec::new()));
+        let queue = Arc::new(CrossThreadMutex::new(Vec::new()));
         let sink = Arc::clone(&queue);
         let poster = OwnerPoster::new(move |job| {
             sink.lock().push(job);
@@ -1078,7 +1078,7 @@ fn hold_in_a_command(
 
     let (entered, held) = std::sync::mpsc::channel::<()>();
     let (release, released) = std::sync::mpsc::channel::<()>();
-    let released = Mutex::new(released);
+    let released = CrossThreadMutex::new(released);
     let poster = OwnerPoster::new(move |_| {
         let _ = entered.send(());
         // A dropped sender lets go, as a send does.

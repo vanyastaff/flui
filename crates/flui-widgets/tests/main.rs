@@ -42,6 +42,7 @@ mod actions;
 #[path = "activity_indicator.rs"]
 mod activity_indicator;
 mod anchored_drag;
+mod anchored_placement;
 #[expect(
     deprecated,
     reason = "ADR-0400: moves to Tester with its lay_out harness"
@@ -136,6 +137,8 @@ mod geometry_observer;
 mod gesture_detector;
 #[path = "gesture_detector_advanced.rs"]
 mod gesture_detector_advanced;
+#[path = "grid.rs"]
+mod grid;
 mod haptics;
 #[path = "hero.rs"]
 mod hero;
@@ -154,6 +157,8 @@ mod hero_waypoint_tracks;
 mod hit_slop;
 #[path = "hot_reload_state.rs"]
 mod hot_reload_state;
+#[cfg(feature = "images")]
+mod image_display_size;
 #[expect(
     deprecated,
     reason = "ADR-0400: moves to Tester with its lay_out harness"
@@ -320,6 +325,8 @@ mod text_field_widget;
 mod text_store_kit;
 #[path = "toolbar_items.rs"]
 mod toolbar_items;
+#[path = "toolbar_pages.rs"]
+mod toolbar_pages;
 #[path = "transition_route.rs"]
 mod transition_route;
 #[expect(

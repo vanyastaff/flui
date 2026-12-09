@@ -31,7 +31,7 @@ mod native_recording;
 
 #[cfg(target_os = "linux")]
 mod cases {
-    use parking_lot::Mutex;
+    use flui_foundation::sync::CrossThreadMutex;
     use std::cell::{Cell, RefCell};
     use std::process::{Child, Command, Stdio};
     use std::rc::Rc;
@@ -41,6 +41,7 @@ mod cases {
 
     use flui_foundation::geometry::{Size, WindowMetrics};
     use flui_native::testing::app::{AppCall, AppLog, with_log};
+    use flui_native::testing::portal::PortalParentRequest;
     use flui_native::testing::x11::run_for;
     use flui_native::{
         AppHandler, CurrentHost, HostStart, HostWindow, NativeExecutor, Platform as _,
@@ -79,6 +80,10 @@ mod cases {
             a_decorated_window_is_placed_and_measured_by_its_frame,
         ),
         ("the_x11_window_conforms", the_x11_window_conforms),
+        (
+            "a_window_names_itself_to_a_portal_by_its_xid",
+            a_window_names_itself_to_a_portal_by_its_xid,
+        ),
         (
             "a_window_opened_in_a_mode_is_mapped_in_it",
             a_window_opened_in_a_mode_is_mapped_in_it,
@@ -219,7 +224,7 @@ mod cases {
 
     /// The harness's window manager, which a case that kills it starts again
     /// before it ends: the cases after it are managed too.
-    static WINDOW_MANAGER: Mutex<Option<Child>> = Mutex::new(None);
+    static WINDOW_MANAGER: CrossThreadMutex<Option<Child>> = CrossThreadMutex::new(None);
 
     pub(super) fn main() {
         let mut arguments = libtest_mimic::Arguments::from_args();
@@ -959,6 +964,19 @@ mod cases {
         );
     }
 
+    /// A portal names an X11 window `x11:<XID>`, answered at once and holding
+    /// nothing.
+    fn a_window_names_itself_to_a_portal_by_its_xid() {
+        let platform = X11Platform::try_new().expect("the X11 platform");
+        let window = platform
+            .open_window(WindowOptions::default(), RecordingWindowHandler::new())
+            .expect("an X11 window opens");
+        let xid = xid_of(window.as_ref());
+        let mut request = PortalParentRequest::ask(window.as_ref());
+        let parent = request.answer().expect("an X11 window answers at once");
+        assert_eq!(parent.as_str(), format!("x11:{xid:x}"));
+    }
+
     /// A window opened maximized is mapped once `_NET_WM_STATE` holds the
     /// mode, so the window manager maps it maximized and it never shows in
     /// normal mode first.
@@ -1470,7 +1488,7 @@ mod cases {
                 const { RefCell::new(None) };
         }
         let platform = Box::new(X11Platform::try_new().expect("the X11 platform"));
-        let heard = Arc::new(parking_lot::Mutex::new(None));
+        let heard = Arc::new(flui_foundation::sync::CrossThreadMutex::new(None));
         let answer = Arc::clone(&heard);
         let app = with_log(move |log, owner| {
             log.answer_deadline(None);
@@ -1718,15 +1736,13 @@ mod cases {
             // gives the turn fails the assertion below instead of hanging.
             quit_after(owner.proxy(), Duration::from_secs(3));
             let quit = owner.proxy();
-            owner
-                .on_wake(Box::new(move || {
-                    let now = web_time::Instant::now();
-                    seen.borrow_mut().push(now);
-                    if quit_at.get().is_some_and(|due| now >= *due) {
-                        let _ = quit.request_quit();
-                    }
-                }))
-                .expect("the owner takes a wake callback");
+            owner.on_wake(Box::new(move || {
+                let now = web_time::Instant::now();
+                seen.borrow_mut().push(now);
+                if quit_at.get().is_some_and(|due| now >= *due) {
+                    let _ = quit.request_quit();
+                }
+            }));
             Ok(())
         });
         platform

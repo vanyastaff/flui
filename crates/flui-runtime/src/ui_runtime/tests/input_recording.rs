@@ -198,3 +198,113 @@ pub(crate) fn an_assistive_focus_move_is_recorded_for_a_hosted_presentation_only
     );
     assert!(rows.borrow().is_empty(), "and records nothing");
 }
+
+/// How long a test waits for a reader thread before it calls the read hung.
+const READER_BOUND: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// A recording of `id`'s input, started at a drain, with the rows its start queued taken.
+fn started_recording(
+    ui_runtime: &UiRuntime,
+    id: PresentationId,
+) -> flui_view::dev_agent::AgentRecording {
+    let window = ui_runtime
+        .dev_agent_window(id)
+        .expect("the ui_runtime hosts the presentation");
+    let mut reply = window
+        .record(flui_protocol::record::RecordParams::input(None))
+        .expect("the inbox has room");
+    let _report = ui_runtime.drain_commands();
+    let mut recording = reply
+        .try_take()
+        .expect("the owner answered at the drain")
+        .expect("the runtime admits a recording");
+    while recording.try_next().is_some() {}
+    recording
+}
+
+/// A read parked on a recording gets the row the owner records next, promptly: the push wakes
+/// it, for a finite deadline and for one past the clock's range (the untimed wait).
+pub(crate) fn a_parked_recording_read_gets_the_row_the_owner_records_next() {
+    use std::time::Duration;
+    for timeout in [Duration::from_secs(30), Duration::MAX] {
+        let (row, elapsed) =
+            super::agent_events::on_owner_thread(&format!("the read of {timeout:?}"), move || {
+                let (ui_runtime, id) = keyed_runtime();
+                let mut recording = started_recording(&ui_runtime, id);
+                let (sender, answer) = std::sync::mpsc::channel();
+                std::thread::spawn(move || {
+                    let started = std::time::Instant::now();
+                    let row = recording.recv_timeout(timeout);
+                    let _ = sender.send((row, started.elapsed()));
+                });
+                std::thread::sleep(Duration::from_millis(200));
+
+                assert!(press_key(&ui_runtime, id, Code::KeyA));
+
+                answer.recv().expect("the reader answers")
+            });
+        assert!(row.is_some(), "the read of {timeout:?} got no row");
+        assert!(
+            elapsed < Duration::from_secs(10),
+            "the read of {timeout:?} woke only after {elapsed:?}"
+        );
+    }
+}
+
+/// A read parked on a recording sees it end promptly when the runtime goes: the `end` row, then
+/// the end of the stream.
+pub(crate) fn a_parked_recording_read_sees_the_recording_end() {
+    use std::time::Duration;
+    for timeout in [Duration::from_secs(30), Duration::MAX] {
+        let (last, end, elapsed) =
+            super::agent_events::on_owner_thread(&format!("the read of {timeout:?}"), move || {
+                let (ui_runtime, id) = keyed_runtime();
+                let mut recording = started_recording(&ui_runtime, id);
+                let (sender, answer) = std::sync::mpsc::channel();
+                std::thread::spawn(move || {
+                    let started = std::time::Instant::now();
+                    let last = recording.recv_timeout(timeout);
+                    let end = recording.recv_timeout(timeout);
+                    let _ = sender.send((last, end, started.elapsed()));
+                });
+                std::thread::sleep(Duration::from_millis(200));
+
+                drop(ui_runtime);
+
+                answer.recv().expect("the reader answers")
+            });
+        assert!(last.is_some(), "the read of {timeout:?} got no end row");
+        assert!(end.is_none(), "the recording ended: {end:?}");
+        assert!(
+            elapsed < Duration::from_secs(10),
+            "the read of {timeout:?} woke only after {elapsed:?}"
+        );
+    }
+}
+
+/// A read with a finite deadline and no row queued gives up at the deadline, not before and not
+/// never.
+pub(crate) fn a_recording_read_with_no_row_queued_returns_none_at_its_deadline() {
+    use std::time::Duration;
+    let (ui_runtime, id) = keyed_runtime();
+    let mut recording = started_recording(&ui_runtime, id);
+    let (sender, answer) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let started = std::time::Instant::now();
+        let row = recording.recv_timeout(Duration::from_millis(50));
+        let _ = sender.send((row, started.elapsed()));
+    });
+
+    let answered = answer.recv_timeout(READER_BOUND);
+    assert!(answered.is_ok(), "the read never reached its deadline");
+    let (row, elapsed) = answered.expect("the check above answered");
+    assert!(row.is_none(), "nothing was queued: {row:?}");
+    assert!(
+        elapsed >= Duration::from_millis(50),
+        "the read gave up early, after {elapsed:?}"
+    );
+    assert!(
+        elapsed < Duration::from_secs(10),
+        "the read gave up late, after {elapsed:?}"
+    );
+}

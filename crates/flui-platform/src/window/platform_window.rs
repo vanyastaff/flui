@@ -115,11 +115,7 @@ impl PreferenceQueryError {
 ///
 /// A window cannot be sent to another thread:
 ///
-/// ```compile_fail,E0277
-/// fn send(window: std::rc::Rc<dyn flui_platform::PlatformWindow>) {
-///     std::thread::spawn(move || window.request_redraw());
-/// }
-/// ```
+/// `tests/compile_fail/a_shared_window_cannot_cross_a_thread.rs` pins the diagnostic (`tests/compile_fail.rs`).
 ///
 /// # One source of truth
 ///
@@ -276,104 +272,22 @@ impl PreferenceQueryError {
 /// A window takes only what [`WindowCommand::admit`](crate::WindowCommand::admit) built, and nothing but
 /// `admit` builds it:
 ///
-/// ```compile_fail,E0308
-/// fn show(window: &dyn flui_platform::PlatformWindow) {
-///     let _ = window.apply(flui_platform::WindowCommand::Show);
-/// }
-/// ```
+/// `tests/compile_fail/a_window_takes_only_an_admitted_command.rs` pins the diagnostic (`tests/compile_fail.rs`).
 ///
 /// A fact is read from the snapshot, never asked of the window on its own:
 ///
-/// ```compile_fail,E0599
-/// fn focused(window: &dyn flui_platform::PlatformWindow) -> bool {
-///     window.is_focused()
-/// }
-/// ```
+/// `tests/compile_fail/a_window_fact_is_read_from_the_snapshot.rs` pins the diagnostic (`tests/compile_fail.rs`).
 ///
 /// The accessibility bridge is not part of this contract; a window that
 /// tries to supply one here does not compile:
 ///
-/// ```compile_fail,E0407
-/// use std::rc::Rc;
-/// use std::sync::Arc;
-///
-/// use flui_foundation::geometry::Point;
-/// use flui_platform::input::regions::InputRegion;
-/// use flui_platform::{
-///     AdmittedCommand, ApplyError, Cursor, CursorError, EventTime, FrameRateHint,
-///     GestureGeometry, haptics::PlatformHaptics, PlatformSystemChrome,
-///     PlatformSystemNavigation, PlatformTextInput,
-///     PlatformWindow, PreferenceQueryError, RedrawRequester, SurfaceTarget, Unsupported,
-///     UnsupportedReason, WindowAt, WindowExtent, WindowGeometry, WindowId, WindowState,
-/// };
-///
-/// struct Offscreen(WindowId);
-///
-/// impl PlatformWindow for Offscreen {
-///     fn id(&self) -> WindowId {
-///         self.0
-///     }
-///     fn gesture_geometry(&self) -> Result<Option<GestureGeometry>, PreferenceQueryError> {
-///         Ok(None)
-///     }
-///     fn request_redraw(&self) {}
-///     fn request_frame_at(&self, _: Option<EventTime>) {}
-///     fn redraw_requester(&self) -> Arc<dyn RedrawRequester> {
-///         Arc::new(|| {})
-///     }
-///     fn surface_target(&self) -> Arc<dyn SurfaceTarget> {
-///         unimplemented!("the window never presents")
-///     }
-///     fn window_at(&self, _position: Point<f64>) -> WindowAt {
-///         WindowAt::Unknown
-///     }
-///     fn reveal_after_first_frame(&self) {}
-///     fn state(&self) -> WindowState {
-///         WindowState::new(WindowGeometry::EMPTY, WindowExtent::ZERO)
-///     }
-///     fn apply(&self, command: AdmittedCommand) -> Result<(), ApplyError> {
-///         // Under the capabilities of its own snapshot, the one place a
-///         // window reads what it honours.
-///         command.against(&self.state().capabilities)?;
-///         Ok(())
-///     }
-///     fn set_cursor(&self, _cursor: &Cursor) -> Result<(), CursorError> {
-///         Err(Unsupported::new(UnsupportedReason::NotOnThisPlatform).into())
-///     }
-///     fn text_input(&self) -> Option<Rc<dyn PlatformTextInput>> {
-///         None
-///     }
-///     fn haptics(&self) -> Option<Rc<dyn PlatformHaptics>> {
-///         None
-///     }
-///     fn system_chrome(&self) -> Option<Rc<dyn PlatformSystemChrome>> {
-///         None
-///     }
-///     fn system_navigation(&self) -> Option<Rc<dyn PlatformSystemNavigation>> {
-///         None
-///     }
-///     fn drag_source(&self) -> Option<Rc<dyn flui_platform::transfer::drag::PlatformDragSource>> {
-///         None
-///     }
-///     fn set_frame_rate_hint(&self, _hint: FrameRateHint) -> Result<(), Unsupported> {
-///         Err(Unsupported::new(UnsupportedReason::NotOnThisPlatform))
-///     }
-///     fn set_input_regions(&self, _regions: &[InputRegion]) -> Result<(), Unsupported> {
-///         Err(Unsupported::new(UnsupportedReason::NotOnThisPlatform))
-///     }
-///     fn accessibility(&self) -> Option<()> { None }
-/// }
-/// ```
+/// `tests/compile_fail/a_window_supplies_no_accessibility_bridge.rs` pins the diagnostic (`tests/compile_fail.rs`).
 ///
 /// Nor is the downcast to a host's own window: `flui_native::HostWindow`,
 /// which only the core host implements, carries it (ADR-0151 §8), so a window
 /// the framework programs against is never turned into a concrete type:
 ///
-/// ```compile_fail,E0308
-/// fn downcast(window: &dyn flui_platform::PlatformWindow) {
-///     let _: &dyn std::any::Any = window;
-/// }
-/// ```
+/// `tests/compile_fail/a_window_is_not_any.rs` pins the diagnostic (`tests/compile_fail.rs`).
 pub trait PlatformWindow {
     /// This window's platform-internal identity.
     ///
@@ -609,49 +523,7 @@ pub trait PlatformWindow {
     /// backend that defers its reveal cannot forget to perform it and leave
     /// its window unseen:
     ///
-    /// ```compile_fail,E0046
-    /// use std::rc::Rc;
-    /// use std::sync::Arc;
-    ///
-    /// use flui_platform::input::regions::InputRegion;
-    /// use flui_platform::*;
-    ///
-    /// struct Deferred(WindowId);
-    ///
-    /// impl PlatformWindow for Deferred {
-    ///     fn id(&self) -> WindowId { self.0 }
-    ///     fn gesture_geometry(&self) -> Result<Option<GestureGeometry>, PreferenceQueryError> {
-    ///         Ok(None)
-    ///     }
-    ///     fn request_redraw(&self) {}
-    ///     fn request_frame_at(&self, _: Option<EventTime>) {}
-    ///     fn redraw_requester(&self) -> Arc<dyn RedrawRequester> { Arc::new(|| {}) }
-    ///     fn surface_target(&self) -> Arc<dyn SurfaceTarget> { unimplemented!() }
-    ///     fn state(&self) -> WindowState {
-    ///         WindowState::new(WindowGeometry::EMPTY, WindowExtent::ZERO)
-    ///     }
-    ///     fn apply(&self, command: AdmittedCommand) -> Result<(), ApplyError> {
-    ///         command.against(&self.state().capabilities)?;
-    ///         Ok(())
-    ///     }
-    ///     fn text_input(&self) -> Option<Rc<dyn PlatformTextInput>> { None }
-    ///     fn haptics(&self) -> Option<Rc<dyn PlatformHaptics>> { None }
-    ///     fn system_chrome(&self) -> Option<Rc<dyn PlatformSystemChrome>> { None }
-    ///     fn system_navigation(&self) -> Option<Rc<dyn PlatformSystemNavigation>> { None }
-    ///     fn drag_source(&self) -> Option<Rc<dyn drag::PlatformDragSource>> { None }
-    ///     fn window_at(&self, _: flui_foundation::geometry::Point<f64>) -> WindowAt {
-    ///         WindowAt::Unknown
-    ///     }
-    ///     fn set_input_regions(&self, _: &[InputRegion]) -> Result<(), Unsupported> {
-    ///         Err(Unsupported::new(UnsupportedReason::NotOnThisPlatform))
-    ///     }
-    ///     fn set_cursor(&self, _: &Cursor) -> Result<(), CursorError> { Ok(()) }
-    ///     fn set_frame_rate_hint(&self, _: FrameRateHint) -> Result<(), Unsupported> {
-    ///         Err(Unsupported::new(UnsupportedReason::NotOnThisPlatform))
-    ///     }
-    ///     // No `reveal_after_first_frame`.
-    /// }
-    /// ```
+    /// `tests/compile_fail/a_window_says_how_it_reveals.rs` pins the diagnostic (`tests/compile_fail.rs`).
     fn reveal_after_first_frame(&self);
 
     /// Show `cursor` while the pointer is over this window: the cursor its
@@ -697,23 +569,21 @@ pub trait PlatformWindow {
     fn set_frame_rate_hint(&self, hint: crate::FrameRateHint) -> Result<(), Unsupported>;
 
     /// Name this window to a desktop portal for one request: answer `answer`
-    /// with the [`PortalParent`](crate::capability::PortalParent) the request
+    /// with the [`PortalParent`](crate::PortalParent) the request
     /// passes as `parent_window` and holds until it ends (ADR-0365).
     ///
     /// An X11 window answers `x11:<XID>` at once. A Wayland window exports
     /// itself for the request (`xdg-foreign`) and answers `wayland:<handle>`
-    /// once the compositor named the export, which the answer's drop
+    /// once the compositor named the export, which the parent's drop
     /// releases, and the window's close releases with it whoever holds the
-    /// answer; a compositor with no exporter answers no window. Called on
-    /// the owner thread, through
-    /// [`WindowRef::portal_parent`](crate::capability::WindowRef::portal_parent),
-    /// only while the window is open.
+    /// parent; a compositor with no exporter answers no window. Called on
+    /// the owner thread, through the capability seam's
+    /// `WindowRef::portal_parent`, only while the window is open.
     ///
-    /// The default answers [`PortalParent::none`](crate::capability::PortalParent::none):
+    /// The default answers [`PortalParent::none`](crate::PortalParent::none):
     /// only a Linux desktop has portals, so a window of any other system has
     /// no name a portal takes.
-    fn portal_parent(&self, answer: crate::capability::Resolver<crate::capability::PortalParent>) {
-        // The owner retiring first leaves nothing waiting for the answer.
-        let _ = answer.resolve(crate::capability::PortalParent::none());
+    fn portal_parent(&self, answer: crate::PortalParentAnswer) {
+        answer.answer(crate::PortalParent::none());
     }
 }

@@ -63,7 +63,9 @@ have them:
 - `GlobalShortcuts` delivers a stream through `ShortcutFeed`, the one cross-thread queue here: at
   most `ShortcutFeed::MAX_QUEUED` presses and releases (past it the oldest goes, counted by
   `ShortcutBinding::dropped`), one whole binding (a newer `Bound` or `Changed` takes the place of
-  the one queued) and the end, which is answered again after it.
+  the one queued) and the end, which is answered again after it; at most
+  `ShortcutFeed::MAX_WAITING` calls of `ShortcutBinding::next` wait (past it the oldest ends
+  `ProviderDropped`), and an event passes over a waiting call whose completion was dropped.
 - `TaskbarEntry` is the application's: the handles of one UI runtime share one state, a change
   that changes nothing is not sent, and the backend is always handed the whole state.
 - A provider that hands a pick over without a path (the browser, iOS, Android) reads it itself, by the

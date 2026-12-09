@@ -23,7 +23,8 @@ use super::Vardict;
 use std::rc::Rc;
 use std::time::Duration;
 
-use flui_platform::capability::{CompletionSource, PortalParent, ProviderContext, WindowRef};
+use flui_platform::PortalParent;
+use flui_platform::capability::{CompletionSource, ProviderContext, WindowRef};
 use flui_platform::{Backoff, SystemFailure, UnsupportedReason};
 use futures_util::StreamExt;
 use futures_util::future::{Either, select};

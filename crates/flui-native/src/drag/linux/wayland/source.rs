@@ -9,7 +9,7 @@
 //! the seat's device starts the drag; the compositor then moves it, shows no
 //! icon and ends it on Escape.
 //!
-//! The source's events reach [`Sources`] through its dispatch, which records
+//! The source's events reach its `Dispatch<WlDataSource, SourceData>`, which records
 //! them, and [`SeatDrag::deliver`](super::WaylandDrag::deliver) handles them on the loop's turn,
 //! with no cell borrowed:
 //!
@@ -29,9 +29,9 @@
 //! source nothing, while a drag it takes leaves the window before the
 //! release.
 
+use std::any::Any;
 use std::os::fd::OwnedFd;
 use std::rc::Rc;
-use std::sync::Weak;
 
 use flui_platform::transfer::data::{RepresentationIndex, TransferActions};
 use flui_platform::transfer::drag::{
@@ -45,7 +45,7 @@ use wayland_client::protocol::wl_seat::WlSeat;
 use wayland_client::{Connection, Dispatch, Proxy as _, QueueHandle};
 use web_time::Instant;
 
-use super::{ACTIONS_VERSION, SeatDrag, Shared, TRANSFER_TIMEOUT, transfer_actions};
+use super::{ACTIONS_VERSION, SeatDrag, TRANSFER_TIMEOUT, transfer_actions};
 use crate::drag::offers::{bytes_of, names_of};
 use crate::owner::linux::wayland::WaylandState;
 use crate::owner::panic_boundary::contain_owner_callback;
@@ -79,10 +79,9 @@ pub(super) enum SourceWire {
     Cancelled,
 }
 
-/// A source's user data.
-pub(super) struct SourceData {
-    shared: Weak<Shared>,
-}
+/// A session source's user data, which names no state: its dispatch reaches
+/// the drag through the devices the queue's state holds.
+pub(super) struct SourceData;
 
 impl SeatDrag {
     /// Start `request`'s session from `window`, refused when the window is
@@ -93,7 +92,7 @@ impl SeatDrag {
             return Err(refused());
         }
         let surface = {
-            let state = self.shared.state.lock();
+            let state = self.state.borrow();
             state
                 .windows
                 .iter()
@@ -101,19 +100,9 @@ impl SeatDrag {
                 .map(|(_, surface)| surface.clone())
         }
         .ok_or_else(refused)?;
-        let grab = self
-            .shared
-            .last_input
-            .grab_on(&surface)
-            .ok_or_else(refused)?;
-        let data = SourceData {
-            shared: std::sync::Arc::downgrade(&self.shared),
-        };
-        let source = self
-            .shared
-            .devices
-            .create_source(data)
-            .ok_or_else(refused)?;
+        let grab = self.last_input.grab_on(&surface).ok_or_else(refused)?;
+        let data = SourceData;
+        let source = self.devices.create_source(data).ok_or_else(refused)?;
         // A version 1 or 2 source hears no drop or finish, so its session
         // could not end: none starts.
         if source.version() < ACTIONS_VERSION {
@@ -137,7 +126,6 @@ impl SeatDrag {
         }
         source.set_actions(offered(terms.allowed()));
         if !self
-            .shared
             .devices
             .start_drag(&grab.seat, &source, &grab.surface, grab.serial)
         {
@@ -153,7 +141,7 @@ impl SeatDrag {
             action: TransferActions::empty(),
             grab: (grab.seat.clone(), grab.serial),
         };
-        self.shared.last_input.watch(grab.seat.clone(), grab.serial);
+        self.last_input.watch(grab.seat.clone(), grab.serial);
         *self.session.borrow_mut() = Some(session);
         Ok(())
     }
@@ -161,7 +149,7 @@ impl SeatDrag {
     /// Handle what the sources' dispatch recorded.
     pub(super) fn deliver_sources(&self) {
         loop {
-            let next = self.shared.source_wires.lock().pop_front();
+            let next = self.source_wires.borrow_mut().pop_front();
             let Some((source, wire)) = next else {
                 break;
             };
@@ -174,7 +162,7 @@ impl SeatDrag {
             let session = self.session.borrow();
             session.as_ref().is_some_and(|session| {
                 let (seat, serial) = &session.grab;
-                self.shared.last_input.watched_ended(seat, *serial)
+                self.last_input.watched_ended(seat, *serial)
             })
         };
         if ignored {
@@ -224,7 +212,7 @@ impl SeatDrag {
     /// them costs the application nothing: its descriptor closes here, which
     /// ends its reader's read. The provider is asked with no cell borrowed.
     fn serve(&self, mime: &str, fd: OwnedFd) {
-        let Some(permit) = self.shared.writers.permit() else {
+        let Some(permit) = self.writers.permit() else {
             tracing::debug!("a drag's write past {MAX_WRITERS} at once was refused");
             return;
         };
@@ -291,7 +279,7 @@ impl SeatDrag {
     /// The loop ends: a session still running ends cancelled, and what its
     /// source heard goes unread.
     pub(super) fn release_session(&self) {
-        self.shared.source_wires.lock().clear();
+        self.source_wires.borrow_mut().clear();
         self.end_session(OsDragEnd::Cancelled);
     }
 
@@ -304,9 +292,8 @@ impl SeatDrag {
             .filter(|session| session.window == window)
             .map(|session| session.source.clone());
         if let Some(source) = source {
-            self.shared
-                .source_wires
-                .lock()
+            self.source_wires
+                .borrow_mut()
                 .push_back((source, SourceWire::Cancelled));
         }
     }
@@ -346,10 +333,10 @@ impl PlatformDragSource for WindowDragSource {
 
 impl Dispatch<WlDataSource, SourceData> for WaylandState {
     fn event(
-        _: &mut Self,
+        wayland: &mut Self,
         source: &WlDataSource,
         event: wl_data_source::Event,
-        data: &SourceData,
+        _: &SourceData,
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
@@ -366,7 +353,11 @@ impl Dispatch<WlDataSource, SourceData> for WaylandState {
             wl_data_source::Event::Cancelled => SourceWire::Cancelled,
             _ => return,
         };
-        let Some(shared) = data.shared.upgrade() else {
+        let drags = wayland.devices.drags();
+        let Some(drag) = drags
+            .as_deref()
+            .and_then(|drags| (drags as &dyn Any).downcast_ref::<SeatDrag>())
+        else {
             // After the drag's release the source is still the protocol's
             // to destroy.
             if matches!(wire, SourceWire::Cancelled) {
@@ -375,7 +366,7 @@ impl Dispatch<WlDataSource, SourceData> for WaylandState {
             return;
         };
         let overflowed = {
-            let mut wires = shared.source_wires.lock();
+            let mut wires = drag.source_wires.borrow_mut();
             if matches!(wire, SourceWire::Send { .. })
                 && wires
                     .iter()

@@ -1135,7 +1135,7 @@ pub const EXIT_CODE_HUNG: i32 = 124;
 pub(super) struct ExitWatchdog {
     // Dropped with the watchdog: its thread sees the channel close and ends.
     _stop: std::sync::mpsc::Sender<!>,
-    reached: std::sync::Arc<parking_lot::Mutex<Option<TeardownStep>>>,
+    reached: std::sync::Arc<flui_foundation::sync::CrossThreadMutex<Option<TeardownStep>>>,
 }
 
 #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
@@ -1147,7 +1147,7 @@ impl ExitWatchdog {
                 .ok()
                 .and_then(|state| state.application.flush_host.clone())
         });
-        let reached = std::sync::Arc::new(parking_lot::Mutex::new(None));
+        let reached = std::sync::Arc::new(flui_foundation::sync::CrossThreadMutex::new(None));
         let (stop, stopped) = std::sync::mpsc::channel::<!>();
         let watched = std::sync::Arc::clone(&reached);
         let spawned = std::thread::Builder::new()

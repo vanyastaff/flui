@@ -27,7 +27,6 @@ mod activity_result;
 mod completion;
 mod main_thread;
 mod owner;
-mod portal_parent;
 mod registrar;
 mod runtime_local;
 #[cfg(any(test, feature = "scripted"))]
@@ -42,14 +41,13 @@ pub use activity_result::{
     ResultMint, ResultOutcome, ResultRefused, ResultRequest, ResultTicket, ResultTicketHold,
     ResultToken, ResultTokenMint,
 };
-pub use completion::{Abandoned, Completion, CompletionSource, Resolver};
+pub use completion::{Abandoned, Completion, CompletionSource, Resolved, Resolver};
 /// How a handle contains the backend code it calls: a capability crate
 /// depends on this contract alone (ADR-0154 §1), and the code a handle does
 /// not own runs under `flui-foundation`'s containment (ADR-0287).
 pub use flui_foundation::panic::FirstPanic;
 pub use main_thread::{MAX_POSTED_WORK, MainThreadRefused, PostedWork};
 pub use owner::{OwnerJob, OwnerPoster, OwnerRetired, OwnerScope, PendingCompletions};
-pub use portal_parent::PortalParent;
 pub use registrar::{CapabilityRegistrar, Plugin, RegisteredProvider};
 pub use runtime_local::RuntimeLocals;
 pub use window_lifetime::{WindowCloseWatch, WindowCloser, WindowLifetime};

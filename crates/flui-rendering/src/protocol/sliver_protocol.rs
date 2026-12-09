@@ -169,6 +169,7 @@ impl SliverConstraintsCacheKey {
     /// Creates a cache key from constraints.
     ///
     /// Returns `None` if any float value is NaN.
+    #[must_use]
     pub fn from_constraints(c: &SliverConstraints) -> Option<Self> {
         // NaN check helper
         let is_nan = |v: f64| v.is_nan();
@@ -224,6 +225,7 @@ pub struct SliverChildState<P: ParentData + Default> {
 
 impl<P: ParentData + Default> SliverChildState<P> {
     /// Creates a new child state with default values.
+    #[must_use]
     pub fn new(id: RenderId) -> Self {
         Self {
             id,
@@ -257,19 +259,7 @@ pub type SliverChildLayoutCallback<'a> =
 /// `pipeline::owner::subtree_arena` and `storage::node_slab`; these examples exercise the public
 /// callback boundary.
 ///
-/// ```compile_fail
-/// use flui_foundation::RenderId;
-/// use flui_rendering::constraints::BoxConstraints;
-/// use flui_rendering::protocol::BoxChildLayoutCallback;
-/// use flui_foundation::geometry::Size;
-///
-/// fn callback(_id: RenderId, _constraints: BoxConstraints) -> flui_rendering::RenderResult<Size> {
-///     Ok(Size::ZERO)
-/// }
-///
-/// let cb: BoxChildLayoutCallback<'_> = &callback;
-/// std::thread::spawn(move || { let _ = cb(RenderId::new(1), BoxConstraints::tight(Size::ZERO)); });
-/// ```
+/// `tests/compile_fail/box_child_layout_callback_stays_on_its_thread.rs` pins the diagnostic (`tests/compile_fail.rs`).
 ///
 /// Invoking the same closure on the owner thread is allowed:
 ///
@@ -356,6 +346,7 @@ pub enum BoxChildSize {
 
 impl BoxChildSize {
     /// The size to position the child with in this pass, whichever case it is.
+    #[must_use]
     pub fn size(self) -> Size {
         match self {
             Self::Measured(size) | Self::StandIn(size) => size,
@@ -430,6 +421,7 @@ enum SliverLayoutContextStorage<'ctx, P: ParentData + Default> {
 
 impl<'ctx, A: Arity, P: ParentData + Default> RawSliverLayoutContext<'ctx, A, P> {
     /// Creates a new sliver layout context with given constraints. Direct storage.
+    #[must_use]
     pub fn new(constraints: SliverConstraints) -> Self {
         Self {
             storage: SliverLayoutContextStorage::Direct {
@@ -532,6 +524,7 @@ impl<'ctx, A: Arity, P: ParentData + Default> RawSliverLayoutContext<'ctx, A, P>
     // ════════════════════════════════════════════════════════════════════════
 
     /// Gets the scroll offset from constraints.
+    #[must_use]
     pub fn scroll_offset(&self) -> f64 {
         match &self.storage {
             SliverLayoutContextStorage::Direct { constraints, .. }
@@ -540,6 +533,7 @@ impl<'ctx, A: Arity, P: ParentData + Default> RawSliverLayoutContext<'ctx, A, P>
     }
 
     /// Gets the remaining paint extent.
+    #[must_use]
     pub fn remaining_paint_extent(&self) -> f64 {
         match &self.storage {
             SliverLayoutContextStorage::Direct { constraints, .. }
@@ -550,6 +544,7 @@ impl<'ctx, A: Arity, P: ParentData + Default> RawSliverLayoutContext<'ctx, A, P>
     }
 
     /// Gets the viewport main axis extent.
+    #[must_use]
     pub fn viewport_main_axis_extent(&self) -> f64 {
         match &self.storage {
             SliverLayoutContextStorage::Direct { constraints, .. }
@@ -560,6 +555,7 @@ impl<'ctx, A: Arity, P: ParentData + Default> RawSliverLayoutContext<'ctx, A, P>
     }
 
     /// Gets the cross axis extent.
+    #[must_use]
     pub fn cross_axis_extent(&self) -> f64 {
         match &self.storage {
             SliverLayoutContextStorage::Direct { constraints, .. }
@@ -1015,6 +1011,7 @@ pub struct ErasedSliverChildState {
 
 impl ErasedSliverChildState {
     /// Creates an empty child slot.
+    #[must_use]
     pub fn new(id: RenderId) -> Self {
         Self {
             id,
@@ -1239,6 +1236,7 @@ pub struct MainAxisPosition {
 
 impl MainAxisPosition {
     /// Creates a new main axis position.
+    #[must_use]
     pub fn new(main_axis: f64, cross_axis: f64) -> Self {
         Self {
             main_axis,
@@ -1247,11 +1245,13 @@ impl MainAxisPosition {
     }
 
     /// Creates from an offset assuming vertical scrolling.
+    #[must_use]
     pub fn from_vertical_offset(offset: Offset) -> Self {
         Self::new(offset.dy, offset.dx)
     }
 
     /// Creates from an offset assuming horizontal scrolling.
+    #[must_use]
     pub fn from_horizontal_offset(offset: Offset) -> Self {
         Self::new(offset.dx, offset.dy)
     }
@@ -1266,6 +1266,7 @@ pub struct SliverHitTestResult {
 
 impl SliverHitTestResult {
     /// Creates a new empty hit test result.
+    #[must_use]
     pub fn new() -> Self {
         Self { path: Vec::new() }
     }
@@ -1276,11 +1277,13 @@ impl SliverHitTestResult {
     }
 
     /// Returns whether any targets were hit.
+    #[must_use]
     pub fn is_empty(&self) -> bool {
         self.path.is_empty()
     }
 
     /// Returns the number of hit entries.
+    #[must_use]
     pub fn len(&self) -> usize {
         self.path.len()
     }
@@ -1297,6 +1300,7 @@ pub struct SliverHitTestEntry {
 
 impl SliverHitTestEntry {
     /// Creates a new sliver hit test entry.
+    #[must_use]
     pub fn new(target_id: u64, main_axis_position: f64) -> Self {
         Self {
             target_id,
@@ -1337,6 +1341,7 @@ impl<A: Arity, P: ParentData> std::fmt::Debug for RawSliverHitTestContext<'_, A,
 
 impl<'ctx, A: Arity, P: ParentData> RawSliverHitTestContext<'ctx, A, P> {
     /// Creates a new sliver hit test context.
+    #[must_use]
     pub fn new(position: MainAxisPosition) -> Self {
         Self {
             position,

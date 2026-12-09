@@ -575,9 +575,10 @@ impl LaneWorker {
                         .compare_exchange(QUEUED, RUNNING, Ordering::AcqRel, Ordering::Acquire)
                         .is_ok();
                     // A job and what it holds are code the driver does not own: run, or dropped
-                    // when it was cancelled, it is under containment, its answer nobody receives
-                    // included, so a destructor's panic never ends the worker before the release
-                    // at its end. Nobody waits for that panic: it is destroyed here.
+                    // when it was cancelled, it is under containment, so a destructor's panic
+                    // never ends the worker before the release at its end; an answer nobody
+                    // receives destroys itself under containment (`Answer`). Nobody waits for
+                    // that panic: it is destroyed here.
                     let mut served = FirstPanic::new();
                     if runs {
                         served.contain(|| job(&mut lane));
@@ -640,10 +641,10 @@ impl LaneWorker {
                     .into_payload()
                     .expect("BUG: a job that returned no value held its panic")
             });
-            if let Err(mpsc::SendError(Err(payload))) = answer.send(outcome) {
-                // The caller stopped waiting: nobody resumes the job's panic.
-                discard_payload(payload);
-            }
+            // A ticket dropped before or after this send leaves the answer to whoever drops it
+            // last: this send's error, or the ticket's receiver. `Answer` destroys it under
+            // containment on either side.
+            drop(answer.send(Answer(Some(outcome))));
         });
         let sent = self
             .jobs
@@ -705,7 +706,7 @@ impl fmt::Debug for LaneWorker {
 #[must_use = "a ticket is waited for or cancelled"]
 pub struct Ticket<R> {
     state: Arc<AtomicU8>,
-    answered: mpsc::Receiver<std::thread::Result<R>>,
+    answered: mpsc::Receiver<Answer<R>>,
     lane: String,
 }
 
@@ -727,7 +728,7 @@ impl<R> Ticket<R> {
     ///
     /// Resumes the panic the job raised on the lane's thread.
     pub fn wait(self) -> Result<R> {
-        match self.answered.recv() {
+        match self.answered.recv().map(Answer::take) {
             Ok(Ok(answer)) => return Ok(answer),
             Ok(Err(payload)) => std::panic::resume_unwind(payload),
             Err(_) => {}
@@ -741,6 +742,37 @@ impl<R> Ticket<R> {
                 "the lane's thread ended before the job answered".into()
             },
         })
+    }
+}
+
+/// A job's answer on its way to the [`Ticket`]. One nobody receives (the ticket dropped before
+/// the job sent it, or after, with the answer still buffered) is destroyed wherever its last
+/// owner lets it go, the lane's thread or the caller's, under containment: a value whose
+/// destructor panics, or the job's panic payload, never raises from that drop (ADR-0281).
+struct Answer<R>(Option<std::thread::Result<R>>);
+
+impl<R> Answer<R> {
+    /// The answer, taken by the ticket that waits for it.
+    fn take(mut self) -> std::thread::Result<R> {
+        self.0
+            .take()
+            .expect("BUG: an answer is taken once, by the ticket's wait")
+    }
+}
+
+impl<R> Drop for Answer<R> {
+    fn drop(&mut self) {
+        match self.0.take() {
+            Some(Ok(value)) => {
+                let mut dropping = FirstPanic::new();
+                dropping.contain(|| drop(value));
+                if let Some(payload) = dropping.into_payload() {
+                    discard_payload(payload);
+                }
+            }
+            Some(Err(payload)) => discard_payload(payload),
+            None => {}
+        }
     }
 }
 

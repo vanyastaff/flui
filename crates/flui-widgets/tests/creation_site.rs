@@ -19,9 +19,10 @@ use flui_widgets::{
     AnimatedDefaultTextStyle, AnimatedIcon, AnimatedIconData, BackdropFilter, BackdropGroup,
     ClipOval, ClipPath, ClipRRect, ClipRSuperellipse, ClipRect, ColoredBox, Column, CustomPaint,
     DecoratedBox, DefaultSelectionControls, EditableText, ExcludeSemantics, Flex, IconData,
-    IgnorePointer, Image, IndexedSemantics, MemoryImage, MergeSemantics, Opacity, PhysicalModel,
-    PhysicalShape, RawTextField, RepaintBoundary, RichText, Row, SelectionArea, SelectionContainer,
-    Semantics, SliverSemantics, Spacer, Text, TextEditingController, Texture, ToolbarItems, Wrap,
+    IgnorePointer, Image, IndexedSemantics, MergeSemantics, Opacity, PhysicalModel, PhysicalShape,
+    RawTextField, RepaintBoundary, RichText, Row, SelectionArea, SelectionContainer, Semantics,
+    SliverSemantics, Spacer, Text, TextEditingController, Texture, ToolbarItems, ToolbarPages,
+    Wrap,
 };
 
 /// Where the widget says it was made, as `(file, line)`.
@@ -427,10 +428,16 @@ fn every_image_constructor_records_its_caller() {
     if !CreationSite::KEPT {
         return;
     }
-    assert_caller(line!(), &Image::new(MemoryImage::new(vec![0_u8])));
+    #[cfg(feature = "images")]
+    {
+        let memory = flui_widgets::MemoryImage::new(vec![0_u8]);
+        assert_caller(line!(), &Image::new(memory));
+    }
     let pixels = PixelImage::from_rgba8(1, 1, vec![255_u8; 4]);
     assert_caller(line!(), &Image::from_image(pixels));
+    #[cfg(feature = "images")]
     assert_caller(line!(), &Image::memory(vec![0_u8]));
+    #[cfg(feature = "images")]
     assert_caller(line!(), &Image::file("missing.png"));
 }
 
@@ -536,6 +543,14 @@ fn every_toolbar_items_constructor_records_its_caller() {
         return;
     }
     assert_caller(line!(), &ToolbarItems::new(Vec::new()));
+}
+
+#[test]
+fn every_toolbar_pages_constructor_records_its_caller() {
+    if !CreationSite::KEPT {
+        return;
+    }
+    assert_caller(line!(), &ToolbarPages::new(Vec::new()));
 }
 
 #[test]

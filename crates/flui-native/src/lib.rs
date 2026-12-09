@@ -199,8 +199,6 @@
 // first on every target.
 // Every public item is documented; keep it that way.
 #![deny(missing_docs)]
-// Ids the process or the OS mints hash with `rustc_hash`; std tables keyed by application values say so.
-#![warn(clippy::disallowed_types)]
 
 pub(crate) mod accessibility;
 // The typed Android SDK bindings `tools/android-sdk-bindings.sh` generates (ADR-0377 §5).
@@ -346,7 +344,7 @@ pub use process::end_process;
 // handed to `on_ready`, never re-exported with a public minting seam.
 pub use owner::{
     OpenWindowError, OpenedWindow, OwnerPlatform, PendingWindow, PlatformProxy, ProxySendError,
-    WaitError, WakeRegistrationError, WindowHandlerFactory, WindowOpen, WindowRequest,
+    WaitError, WindowHandlerFactory, WindowOpen, WindowRequest,
 };
 
 /// Get the current platform implementation

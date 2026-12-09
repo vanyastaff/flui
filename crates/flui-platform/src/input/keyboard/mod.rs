@@ -63,11 +63,7 @@ impl Key {
 /// The text a [`Key::Character`] produces: never empty, so the variant cannot be built with
 /// an invalid payload. Only [`Key::character`] makes one:
 ///
-/// ```compile_fail
-/// use flui_platform::input::keyboard::Key;
-///
-/// let _ = Key::Character(String::new());
-/// ```
+/// `tests/compile_fail/a_character_key_is_never_empty.rs` pins the diagnostic (`tests/compile_fail.rs`).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct KeyText(String);
 
@@ -96,11 +92,7 @@ impl From<NamedKey> for Key {
 /// Only a key-down repeats or lacks a release, so a release carries neither: an auto-repeated
 /// release cannot be built.
 ///
-/// ```compile_fail
-/// use flui_platform::input::keyboard::{KeyPress, KeyState};
-///
-/// let _ = KeyState::Up(KeyPress::AutoRepeat);
-/// ```
+/// `tests/compile_fail/a_release_does_not_repeat.rs` pins the diagnostic (`tests/compile_fail.rs`).
 ///
 /// A consumer that asks only whether the key is down matches `KeyState::Down(_)`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

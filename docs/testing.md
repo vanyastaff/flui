@@ -489,9 +489,16 @@ the outer one, because under `cargo test` the outer Cargo holds its build lock
 for the whole run. The template and facade-consumer builds use
 `cli-template-check/` and `facade-consumer-check/` under the workspace target
 directory as Cargo resolves it (`cargo metadata`'s `target_directory`), so a
-`CARGO_TARGET_DIR` is honored. Before this, they wrote to `<checkout>/target`
-whatever `CARGO_TARGET_DIR` said. trybuild keeps its own `tests/trybuild/` there, since
-it builds with a different `--cfg` and would thrash a shared cache. Nothing
+`CARGO_TARGET_DIR` is honored. Each of their builds also names `build/` inside its
+cache as Cargo's build directory (`CARGO_BUILD_BUILD_DIR`, pinned by
+`a_nested_build_keeps_its_intermediates_in_the_shared_cache`), so a user-wide
+`build.build-dir` with `{workspace-path-hash}` does not give every temporary project
+cold intermediates of its own. trybuild keeps its own `tests/trybuild/` there, since
+it builds with a different `--cfg` and would thrash a shared cache. It sets no build
+directory, so the `build-dir` setting decides where its intermediates go: with
+`{workspace-path-hash}`, its project at the same `tests/trybuild/<crate>/` on every run hashes
+to one directory per crate that every run reuses; with a literal `CARGO_BUILD_BUILD_DIR`, it
+shares the outer build's directory, where its different `--cfg` brings back that thrash. Nothing
 prunes these three directories: they grow with every FLUI version and feature
 set built through them (1.5-3 GB each is normal). Delete them by hand while no test runs:
 `target/cli-template-check/`, `target/facade-consumer-check/` and `target/tests/trybuild/`;
@@ -732,7 +739,7 @@ every target with that feature, as its property test runs on every host.
 
 | Target | Entry | Property |
 |--------|-------|----------|
-| `image_decode` | `Image::decode` (flui-painting) | an image within `MAX_DECODED_IMAGE_BYTES` or a typed error, and no block the decode asks for larger than that limit |
+| `image_decode` | `Image::decode` and `Image::decode_at` at half the source (flui-painting) | an image within `MAX_DECODED_IMAGE_BYTES` or a typed error, and no block the decode or its reduction asks for larger than that limit |
 | `agent_wire` | a development agent's `Session::receive` (flui-runtime) | whole lines of the protocol; a line that names a request names one sent and not yet answered; never more lines written than received, events aside; nothing to a client whose first line is not a hello with the token |
 | `xim_wire` | the X11 input method client's `Message::decode` and its COMPOUND_TEXT reader (flui-native) | a message or a typed refusal, and text or none, with no panic |
 | `clipboard_text` | the Linux hosts' `TextForm::decode` of a selection's text (flui-native) | in every form, exactly the length `decoded_len` measured before decoding, the figure an oversized text is refused by |
@@ -1029,7 +1036,8 @@ read from a profiled run of the same scenarios. Built with flui-testing's
 stack of every allocation through `flui_testing::heap::sites::SiteProfiler`
 and prints, after the scenario's name, the twenty lines of FLUI code that
 allocated most in it (the first frame below the allocator, the standard
-library and dependencies):
+library and dependencies), then the twenty that still hold most bytes when the
+window ends, which is where a scenario's `live_bytes` stays:
 
 ```bash
 cargo nextest run -p flui --features material,serde,flui-testing/dhat --test perf --no-capture -E 'test(perf_settings_closes_to_home)'
@@ -1147,6 +1155,14 @@ The constitution requires `///` doc comments on every public item and `//!` over
   helper: each row is a named `fn()`, every row runs even after one fails, and the panic
   lists the failing row names. The rows keep their own assertions; the table keeps the
   set small enough that a refactor touches a table, not a hundred tests.
+- **A compile-time guard is a trybuild case.** A code that must not compile (a privacy or
+  sealing guard, a missing auto trait, a borrow the API refuses) is a file under the crate's
+  `tests/ui/` with the exact `.stderr` trybuild compares, run by its `compiler_guards` target in
+  the `trybuild` test group. A `compile_fail` doctest passes on any error, a typo or a moved path
+  included: stable rustdoc does not check the code after `compile_fail,` (issue #1269), so a step
+  of CI's `checks` job refuses one outside `tests/`. Where a trybuild case cannot run (a file
+  Linux does not compile), the doctest stays beside a twin that compiles and differs only in the
+  refused line, and the step names the file.
 - **Property-based tests** use [`proptest`](https://docs.rs/proptest) for layout algorithms and geometric operations.
 - **No mocking frameworks.** Use trait-based test doubles. The headless host is the canonical test surface for platform-dependent code; its type (`HeadlessPlatform`), its window, its doubles (`FakeTextInput`, `FakeAccessibility`) and its `Headless*` controls are named at `flui_native::testing`, which `flui-native`'s `scripted` feature compiles and a crate whose tests drive it turns on in its dev-dependency.
 - **One window double.** A test that needs a window and not a host builds `flui_platform::testing::MockWindow` (the kit does not re-export it): standalone or over a host's window, with builders for what the test sets, recordings for what it reads back, an observer for code it runs at each call, and values it keeps that drop with the window. No test implements `PlatformWindow` itself; a test that needs something the double lacks adds a builder to it.
@@ -1164,7 +1180,7 @@ tests/benches/examples via a self dev-dependency; downstream crates opt in with
 |-------|-----|-------------|
 | `flui-rendering` | [crates/flui-rendering/docs/TESTING.md](../crates/flui-rendering/docs/TESTING.md) | `RenderTester`, `Probe`, `box_node` / `sliver_node`, multi-frame `FrameRun` |
 | `flui-layer` | [crates/flui-layer/README.md](../crates/flui-layer/README.md) | `SceneBuilder`, `inspect::structure` / `clip_rects` / `first_picture_bounds` |
-| `flui-painting` | [crates/flui-painting/src/testing/mod.rs](../crates/flui-painting/src/testing/mod.rs) | `record`, `command_count`, `bounds` |
+| `flui-painting` | [crates/flui-painting/src/testing.rs](../crates/flui-painting/src/testing.rs) | `record`, `command_count`, `bounds` |
 | `flui-foundation` | [crates/flui-foundation/docs/TESTING.md](../crates/flui-foundation/docs/TESTING.md) | `inspect::{Inspect, SnapshotNode}` for structured assertions (no `testing` module) |
 | `flui-testing` | [crates/flui-testing/README.md](../crates/flui-testing/README.md) | `HeadlessHost` (`pump`, `run_script`), `replay::PointerScript`, `a11y::A11yQuery` — a **dev-dependency**, not a `testing` feature |
 | `flui-testing` (widgets) | [crates/flui-testing/ARCHITECTURE.md](../crates/flui-testing/ARCHITECTURE.md) | `scenario::Tester` for a new widget test; `widgets::{lay_out, LaidOut, settle_lazy}` and `widgets::harness::{mount, mount_with_ime}`, shared by `flui-widgets` / `flui-material` / `flui-cupertino`, for the cases the tester cannot reach yet |

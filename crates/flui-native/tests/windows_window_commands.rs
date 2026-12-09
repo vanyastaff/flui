@@ -13,6 +13,7 @@
     reason = "native Win32 calls against the real window system"
 )]
 
+use flui_foundation::sync::CrossThreadMutex;
 use flui_platform::CommandRefusal;
 use flui_platform::WindowFrame;
 use flui_testing::window_commands::AdmitAndApply as _;
@@ -762,7 +763,7 @@ fn a_state_read_inside_a_callback_never_sees_a_half_made_change() {
     let platform = platform();
     let window = open(&platform, options());
     let before = window.state().revision;
-    let seen = Arc::new(parking_lot::Mutex::new(Vec::new()));
+    let seen = Arc::new(CrossThreadMutex::new(Vec::new()));
     let log = Arc::clone(&seen);
     on_changes(&window, move |window, previous, next| {
         if previous.metrics != next.metrics {
@@ -894,7 +895,7 @@ fn a_fullscreen_window_maximized_again_never_reads_normal() {
     let normal = window.state().outer;
     apply(&window, WindowCommand::SetMode(WindowMode::Maximized));
     settle();
-    let seen = Arc::new(parking_lot::Mutex::new(Vec::new()));
+    let seen = Arc::new(CrossThreadMutex::new(Vec::new()));
     let log = Arc::clone(&seen);
     on_changes(&window, move |_, _, next| {
         log.lock().push((next.mode, next.interaction));
@@ -946,7 +947,7 @@ fn a_minimized_fullscreen_window_leaves_in_one_step() {
         apply(&window, WindowCommand::SetMode(WindowMode::Minimized));
         settle();
         assert_eq!(window.state().mode, WindowMode::Minimized);
-        let seen = Arc::new(parking_lot::Mutex::new(Vec::new()));
+        let seen = Arc::new(CrossThreadMutex::new(Vec::new()));
         let log = Arc::clone(&seen);
         on_changes(&window, move |_, _, next| {
             log.lock().push(next.mode);
@@ -1230,8 +1231,8 @@ fn on_changes(
 }
 
 /// Whether `window`'s content can be seen, each time the snapshot changes it.
-fn record_visibility(window: &Opened) -> Arc<parking_lot::Mutex<Vec<bool>>> {
-    let events = Arc::new(parking_lot::Mutex::new(Vec::new()));
+fn record_visibility(window: &Opened) -> Arc<CrossThreadMutex<Vec<bool>>> {
+    let events = Arc::new(CrossThreadMutex::new(Vec::new()));
     let log = Arc::clone(&events);
     on_changes(window, move |_, previous, next| {
         if previous.is_seen() != next.is_seen() {
@@ -1246,7 +1247,7 @@ fn a_show_asked_for_while_a_hidden_window_is_restored_is_kept() {
     let window = open(&platform, options());
     apply(&window, WindowCommand::SetMode(WindowMode::Minimized));
     apply(&window, WindowCommand::Hide);
-    let events = Arc::new(parking_lot::Mutex::new(Vec::new()));
+    let events = Arc::new(CrossThreadMutex::new(Vec::new()));
     let log = Arc::clone(&events);
     // The app answers the restore's resize by showing the window.
     on_changes(&window, move |window, previous, next| {
@@ -1431,7 +1432,7 @@ fn a_dpi_change_that_keeps_the_client_size_still_delivers_the_scale() {
     let platform = platform();
     let window = open(&platform, options());
     settle();
-    let resizes = Arc::new(parking_lot::Mutex::new(Vec::new()));
+    let resizes = Arc::new(CrossThreadMutex::new(Vec::new()));
     let log = Arc::clone(&resizes);
     on_changes(&window, move |_, previous, next| {
         let scale = |state: &WindowState| state.metrics.map(|metrics| metrics.scale().get());
@@ -1974,7 +1975,7 @@ fn hold_an_idle_move_loop(
     idle: Duration,
     midway: impl FnOnce() + Send + 'static,
     quit: flui_native::PlatformProxy,
-    span: Arc<parking_lot::Mutex<Option<IdleSpan>>>,
+    span: Arc<CrossThreadMutex<Option<IdleSpan>>>,
 ) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || {
         let entered = Instant::now();
@@ -2031,7 +2032,7 @@ fn post_move_loop(window: &Rc<dyn HostWindow>) {
 /// handler is asked every 16 ms of the half second.
 fn an_idle_modal_loop_with_no_deadline_asks_nothing() {
     let asks = Rc::new(std::cell::RefCell::new(Vec::new()));
-    let span = Arc::new(parking_lot::Mutex::new(None));
+    let span = Arc::new(CrossThreadMutex::new(None));
     let kept = Rc::new(std::cell::RefCell::new(None));
     let (heard, measured, holder) = (Rc::clone(&asks), Arc::clone(&span), Rc::clone(&kept));
     Box::new(platform())
@@ -2082,7 +2083,7 @@ fn an_idle_modal_loop_with_no_deadline_asks_nothing() {
 /// asks the deadlines again. Red-check: leave the owner window's procedure
 /// without telling the modal loops, and the frame comes only after the loop.
 fn a_deadline_a_turn_sets_during_an_idle_modal_loop_is_delivered_in_it() {
-    let span = Arc::new(parking_lot::Mutex::new(None));
+    let span = Arc::new(CrossThreadMutex::new(None));
     let deadline = Rc::new(Cell::new(None::<Instant>));
     let frames = Rc::new(std::cell::RefCell::new(Vec::new()));
     let kept = Rc::new(std::cell::RefCell::new(None));
@@ -2103,11 +2104,9 @@ fn a_deadline_a_turn_sets_during_an_idle_modal_loop_is_delivered_in_it() {
                     drawn.borrow_mut().push(Instant::now());
                 }
             });
-            owner
-                .on_wake(Box::new(move || {
-                    armed.set(Some(Instant::now() + Duration::from_millis(60)));
-                }))
-                .expect("the owner takes a wake callback");
+            owner.on_wake(Box::new(move || {
+                armed.set(Some(Instant::now() + Duration::from_millis(60)));
+            }));
             let hwnd = hwnd_of(&window);
             // SAFETY: a plain query of the live window.
             let thread = unsafe { GetWindowThreadProcessId(hwnd, None) };
@@ -2144,7 +2143,7 @@ fn a_deadline_a_turn_sets_during_an_idle_modal_loop_is_delivered_in_it() {
 /// with no deadline asked for, is painted inside the loop: the system's loop
 /// dispatches the paint itself, and the paint asks the pacing again.
 fn a_redraw_from_another_thread_is_painted_in_an_idle_modal_loop() {
-    let span = Arc::new(parking_lot::Mutex::new(None));
+    let span = Arc::new(CrossThreadMutex::new(None));
     let frames = Rc::new(std::cell::RefCell::new(Vec::new()));
     let kept = Rc::new(std::cell::RefCell::new(None));
     let (measured, holder, drawn) = (Arc::clone(&span), Rc::clone(&kept), Rc::clone(&frames));
@@ -2335,8 +2334,8 @@ struct Heard {
 }
 
 /// Record what each of `window`'s `state_changed` reads from here on.
-fn listen_for_snapshots(window: &Opened) -> Arc<parking_lot::Mutex<Vec<Heard>>> {
-    let heard = Arc::new(parking_lot::Mutex::new(Vec::new()));
+fn listen_for_snapshots(window: &Opened) -> Arc<CrossThreadMutex<Vec<Heard>>> {
+    let heard = Arc::new(CrossThreadMutex::new(Vec::new()));
     let log = Arc::clone(&heard);
     let weak = Rc::downgrade(window);
     let address = hwnd_of(window).0 as isize;
@@ -3390,8 +3389,8 @@ fn a_live_resize_publishes_inside_its_modal_loop() {
 
 /// Each snapshot `window` publishes from here on: whether it moved or
 /// changed mode from the one before, and the interaction it states.
-fn record_interactions(window: &Opened) -> Arc<parking_lot::Mutex<Vec<(bool, WindowInteraction)>>> {
-    let events = Arc::new(parking_lot::Mutex::new(Vec::new()));
+fn record_interactions(window: &Opened) -> Arc<CrossThreadMutex<Vec<(bool, WindowInteraction)>>> {
+    let events = Arc::new(CrossThreadMutex::new(Vec::new()));
     let log = Arc::clone(&events);
     on_changes(window, move |_, previous, next| {
         let placed = previous.outer != next.outer || previous.mode != next.mode;
@@ -3615,7 +3614,7 @@ fn each_window_hears_its_own_cloak() {
         }
         .expect("the window cloaks");
     };
-    let heard = |events: &Arc<parking_lot::Mutex<Vec<bool>>>, count: usize| {
+    let heard = |events: &Arc<CrossThreadMutex<Vec<bool>>>, count: usize| {
         pump_until(Duration::from_secs(1), || events.lock().len() == count)
     };
     cloak(&second, true);

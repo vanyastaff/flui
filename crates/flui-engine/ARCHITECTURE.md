@@ -17,7 +17,7 @@ order it paints; the reference for everything below the `Scene` is wgpu itself.
 Cross-crate contracts carry an ADR; crate-local shapes are recorded under
 [Mapping decisions](#mapping-decisions).
 
-[`flui_layer::Scene`]: ../flui-layer/src/scene/mod.rs
+[`flui_layer::Scene`]: ../flui-layer/src/scene.rs
 [`RasterBackend`]: src/executor/backend.rs
 
 ---
@@ -70,7 +70,7 @@ and `scene3d/`, each group's root file stating what it holds. The entry points
 | Window ownership | `surface/target.rs`, `surface/lease.rs`, `device/adapter.rs` | The owned `'static` handle source a surface is created over; the lease that pins surface-before-target drop order; adapter/device acquisition policy |
 | Frame walk | `layers/walk.rs`, `layers/render.rs`, `layers/dispatcher.rs`, `layers/offscreen.rs`, `layers/compositor.rs` | Iterative layer traversal; per-variant lowering of `Layer`; `DrawCommand` → painter routing; offscreen layer rendering and compositing; save/restore layer state |
 | Recording | `painter.rs`, `painter/`, `record/batches/`, `record/command_ir.rs`, `record/command_ir/`, `record/state_stack.rs`, `record/cache.rs`, `record/recency.rs` | `FramePainter` (per-frame coordinator), `DrawBatcher` (per-primitive record methods), the Command IR they write, the transform/clip stacks, the recordings of unchanged chunks kept across frames and the recency order they are evicted in |
-| Replay | `replay.rs`, `replay/`, `pipelines.rs`, `pipelines/variants.rs`, `pipelines/set.rs`, `pipelines/warmup.rs`, `pipelines/store.rs`, `record/instancing.rs`, `record/vertex.rs`, `shaders.rs` | Command IR → wgpu encoding; pipeline caching keyed by blend/coverage state; the one seam that creates and counts a pipeline, the worker that builds a format's key space ahead of its frames and the pipeline cache kept between runs (ADR-0420); instance layouts; WGSL |
+| Replay | `replay.rs`, `replay/`, `pixel_space.rs`, `pipelines.rs`, `pipelines/variants.rs`, `pipelines/set.rs`, `pipelines/warmup.rs`, `pipelines/store.rs`, `record/instancing.rs`, `record/vertex.rs`, `shaders.rs` | Command IR → wgpu encoding; the root-pixel and attachment-texel rects a scissor passes through; pipeline caching keyed by blend/coverage state; the one seam that creates and counts a pipeline, the worker that builds a format's key space ahead of its frames and the pipeline cache kept between runs (ADR-0420); instance layouts; WGSL |
 | Offscreen effects | `filters/`, `pipelines/effects.rs`, `pipelines/fragment_program.rs`, `replay/ssaa.rs` | Ordered shader masks, separable Gaussian and Dual Kawase backdrop/image blurs (`filters/blur.rs`), morphological dilate/erode (`filters/morphology.rs`), colour matrices, 1D and 3D hardware-interpolated colour LUTs (`filters/lut.rs`), Naga AST-validated WGSL `FragmentProgram` shaders (`pipelines/fragment_program.rs`), dst-read blends and supersampled path AA over pooled textures |
 | Render graph & 3D | `graph.rs`, `graph/{node,compile,transient}.rs`, `scene3d.rs`, `scene3d/{uniforms,pipelines,resources,pbr,cards,record}.rs` | `RenderGraph` DAG (RAW/WAW/WAR pass sort, dead-pass culling, empty `Clear` pass folding, transient texture aliasing, TBDR `StoreOp::Discard`, ADR-0414); `Scene3d` (`3D-in-2D` MSAA 4x + `Depth32Float` Cook-Torrance GGX PBR + lazy directional PCF shadow map + live 2D `SurfacePicture` textures) and `CardScene3d` (`2D-in-3D` `4x4` `Mat4` projective `Card3d` quads with shared `Depth32Float` Z-testing, McGuire-Bavoil `WBOIT`, and `ClipChain` group compositing) |
 | Presentation blit | `blit.rs`, `blit/` | Cached intermediate-to-surface copy, independent of layer effects |
@@ -936,7 +936,12 @@ Flat and nested input share a signed root-to-attachment mapping. Immutable
 viewport bindings carry the attachment origin; primitive geometry, gradient
 coordinates and analytic clips remain in root space. Scissors clamp only after
 mapping to their actual attachment, and membership masks compose the same origin
-into their attachment-to-root mapping. An integer texel grid keeps the final
+into their attachment-to-root mapping. The two whole-pixel spaces are types
+(`pixel_space.rs`): a recorded scissor is a `RootRect`, an attachment's place in
+root space is an `AttachmentOrigin`, and a pass takes its scissor as a
+`TexelRect` (`CountedPass::set_scissor`), which `RootRect::in_attachment` alone
+derives from a recorded one and which always holds a texel: its fields are
+private to that module. An integer texel grid keeps the final
 composite aligned while cropping it independently of the input working domain.
 Replay restores the previous attachment state on both success and refusal.
 The frame boundary resets it after a contained unwind.

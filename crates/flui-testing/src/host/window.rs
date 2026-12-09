@@ -722,17 +722,13 @@ impl PlatformWindow for HeadlessWindow {
 
     /// A new export for each request when the window plays an exported
     /// Wayland window ([`HeadlessWindow::with_portal_export`]), else no window.
-    fn portal_parent(
-        &self,
-        answer: flui_platform::capability::Resolver<flui_platform::capability::PortalParent>,
-    ) {
+    fn portal_parent(&self, answer: flui_platform::PortalParentAnswer) {
         // A closed window names nothing, as on every host.
         let parent = match &self.portal_exports {
             Some(exports) if !self.closed.get() => exports.export(),
-            _ => flui_platform::capability::PortalParent::none(),
+            _ => flui_platform::PortalParent::none(),
         };
-        // The owner retiring first leaves nothing waiting for the answer.
-        let _ = answer.resolve(parent);
+        answer.answer(parent);
     }
 
     /// Shown and focused, with no position (as on Wayland), its logical size

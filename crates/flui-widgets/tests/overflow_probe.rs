@@ -9,12 +9,13 @@ use std::time::Duration;
 use flui_animation::{Animation, ConstantAnimation, Vsync, curves};
 use flui_foundation::RenderId;
 use flui_foundation::geometry::RelativeRect;
+use flui_objects::TrackSize;
 use flui_painting::BoxFit;
 use flui_painting::paint::Clip;
 use flui_view::ViewExt;
 use flui_view::environment::VsyncScope;
 use flui_widgets::{
-    AnimatedSize, FittedBox, IndexedStack, MotionBuilder, Positioned, PositionedTransition,
+    AnimatedSize, FittedBox, Grid, IndexedStack, MotionBuilder, Positioned, PositionedTransition,
     SizedBox, Stack, UnconstrainedBox, Wrap,
 };
 
@@ -48,6 +49,13 @@ fn indexed_stack(left: f64) -> (LaidOut, RenderId) {
 
 fn wrap(height: f64) -> (LaidOut, RenderId) {
     let view = Wrap::new((SizedBox::new(50.0, height),));
+    mounted(lay_out(view, tight(100.0, 100.0)), false)
+}
+
+/// A grid of one column `width` wide holding a box as wide.
+fn grid(width: f64) -> (LaidOut, RenderId) {
+    let view =
+        Grid::new(vec![SizedBox::new(width, 10.0).boxed()]).columns(vec![TrackSize::Fixed(width)]);
     mounted(lay_out(view, tight(100.0, 100.0)), false)
 }
 
@@ -107,7 +115,7 @@ fn animated_size(mid_resize: bool) -> (LaidOut, RenderId) {
 
 pub(crate) fn the_overflow_probe_reads_every_box_that_clips_at_its_overflow() {
     type Mount = fn() -> (LaidOut, RenderId);
-    let cases: [(&str, Mount, Mount); 7] = [
+    let cases: [(&str, Mount, Mount); 8] = [
         ("Stack", || stack(70.0), || stack(0.0)),
         (
             "IndexedStack",
@@ -115,6 +123,7 @@ pub(crate) fn the_overflow_probe_reads_every_box_that_clips_at_its_overflow() {
             || indexed_stack(0.0),
         ),
         ("Wrap", || wrap(150.0), || wrap(50.0)),
+        ("Grid", || grid(150.0), || grid(50.0)),
         ("FittedBox", || fitted_box(200.0), || fitted_box(50.0)),
         (
             "AnimatedSize",

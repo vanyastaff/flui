@@ -192,12 +192,7 @@ pub trait Marker: 'static + Debug {}
 ///
 /// # Type Safety
 ///
-/// ```compile_fail
-/// use flui_foundation::{ViewId, ElementId};
-///
-/// let view_id = ViewId::new(1);
-/// let id: ElementId = view_id;
-/// ```
+/// `tests/ui/view_id_is_not_an_element_id.rs` pins the diagnostic (`tests/compiler_guards.rs`).
 ///
 /// Keeping the identifier in its own domain compiles:
 ///
@@ -689,11 +684,7 @@ ids! {
 /// every `id.get() - 1` call site ABA-unsafe again. Use [`Self::index`] /
 /// [`Self::generation`] inside the owning tree's accessors only.
 ///
-/// ```compile_fail
-/// use flui_foundation::{Identifier, RenderId};
-/// let id = RenderId::new(1);
-/// let _ = id.get();
-/// ```
+/// `tests/ui/render_id_has_no_bare_index.rs` pins the diagnostic (`tests/compiler_guards.rs`).
 ///
 /// The owner's slot accessor compiles:
 ///
@@ -908,12 +899,7 @@ impl Marker for PresentationMarker {}
 /// `PresentationId` is a nominal newtype, not a type alias or a conversion
 /// layer around [`UiRuntimeId`]:
 ///
-/// ```compile_fail
-/// use flui_foundation::{PresentationId, UiRuntimeId};
-///
-/// let ui_runtime = UiRuntimeId::new(1);
-/// let id: PresentationId = ui_runtime;
-/// ```
+/// `tests/ui/ui_runtime_id_is_not_a_presentation_id.rs` pins the diagnostic (`tests/compiler_guards.rs`).
 ///
 /// Keeping the UI runtime's own type compiles:
 ///
@@ -928,12 +914,7 @@ impl Marker for PresentationMarker {}
 /// implement [`Identifier`]. Owner storage must validate both the slot and
 /// generation instead of indexing through a generation-erasing `get()`.
 ///
-/// ```compile_fail
-/// use flui_foundation::{Identifier, PresentationId};
-///
-/// let presentation = PresentationId::new(1);
-/// let _ = presentation.get();
-/// ```
+/// `tests/ui/presentation_id_has_no_bare_index.rs` pins the diagnostic (`tests/compiler_guards.rs`).
 ///
 /// The owner's slot accessor compiles:
 ///
@@ -1123,11 +1104,7 @@ const _: () = {
 /// The absence of a bare-index accessor is enforced at compile time: the
 /// generational id has no `get()` (nor `Identifier::zip`/`unzip`):
 ///
-/// ```compile_fail
-/// use flui_foundation::{ElementId, Identifier};
-/// let id = ElementId::new(1);
-/// let _ = id.get();
-/// ```
+/// `tests/ui/element_id_has_no_bare_index.rs` pins the diagnostic (`tests/compiler_guards.rs`).
 ///
 /// The owner's slot accessor compiles:
 ///

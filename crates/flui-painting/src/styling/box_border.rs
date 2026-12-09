@@ -95,6 +95,7 @@ impl<T: CoordinateSpace> Border<T> {
 
     /// Creates a border with no sides.
     #[inline]
+    #[must_use]
     pub const fn none() -> Self {
         Self {
             top: None,
@@ -227,6 +228,7 @@ impl<T: CoordinateSpace> BorderDirectional<T> {
 
     /// Creates a border with no sides.
     #[inline]
+    #[must_use]
     pub const fn none() -> Self {
         Self {
             start: None,

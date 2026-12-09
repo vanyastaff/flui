@@ -1,7 +1,9 @@
-//! Encoded image bytes (PNG, JPEG, GIF) decoded into an RGBA8 [`Image`], with
-//! the decoded size bounded before any pixel is decoded.
+//! Encoded image bytes (PNG, JPEG, GIF) decoded into an RGBA8 [`Image`] at
+//! the source's size or reduced to a smaller one, with the decoded size
+//! bounded before any pixel is decoded.
 
 use super::image::Image;
+use super::image_request::DecodedImage;
 
 /// The largest image a decode produces, in RGBA8 bytes: 256 MiB (a 64 MP
 /// image), and 128 MiB (32 MP) on Android, iOS and the web.
@@ -12,7 +14,8 @@ use super::image::Image;
 /// allocation limit, so an image that compresses small but decodes huge is
 /// refused instead of allocating. The limit bounds
 /// each block a decode asks for, not their sum: a decode near the limit holds
-/// several at once (a decoder's working planes, its buffer, the RGBA8 copy).
+/// several at once (a decoder's working planes, its buffer, the RGBA8 copy,
+/// and for a reduced decode its premultiplied copy and one filter pass).
 #[cfg(any(target_os = "android", target_os = "ios", target_arch = "wasm32"))]
 pub const MAX_DECODED_IMAGE_BYTES: u64 = 128 * 1024 * 1024;
 /// The largest image a decode produces, in RGBA8 bytes: 256 MiB (a 64 MP
@@ -24,7 +27,8 @@ pub const MAX_DECODED_IMAGE_BYTES: u64 = 128 * 1024 * 1024;
 /// allocation limit, so an image that compresses small but decodes huge is
 /// refused instead of allocating. The limit bounds
 /// each block a decode asks for, not their sum: a decode near the limit holds
-/// several at once (a decoder's working planes, its buffer, the RGBA8 copy).
+/// several at once (a decoder's working planes, its buffer, the RGBA8 copy,
+/// and for a reduced decode its premultiplied copy and one filter pass).
 #[cfg(not(any(target_os = "android", target_os = "ios", target_arch = "wasm32")))]
 pub const MAX_DECODED_IMAGE_BYTES: u64 = 256 * 1024 * 1024;
 
@@ -65,42 +69,85 @@ impl Image {
     /// before any pixel is decoded;
     /// [`ImageDecodeError::Malformed`] for bytes that are not such an image.
     pub fn decode(bytes: &[u8]) -> Result<Self, ImageDecodeError> {
-        use image::ImageDecoder as _;
-
-        let limit = MAX_DECODED_IMAGE_BYTES;
-        let malformed = |error: image::ImageError| match error {
-            image::ImageError::Limits(_) => ImageDecodeError::TooLarge {
-                requested: u64::MAX,
-                limit,
-            },
-            error => ImageDecodeError::Malformed(error.to_string()),
-        };
-        let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
-            .with_guessed_format()
-            .map_err(|error| ImageDecodeError::Malformed(error.to_string()))?;
-        let mut limits = image::Limits::default();
-        limits.max_alloc = Some(limit);
-        reader.limits(limits);
-        let decoder = reader.into_decoder().map_err(malformed)?;
-        let (width, height) = decoder.dimensions();
-        // `u32::MAX² × 4` does not fit in a u64: it saturates.
-        let rgba8 = u64::from(width)
-            .checked_mul(u64::from(height))
-            .and_then(|pixels| pixels.checked_mul(4))
-            .unwrap_or(u64::MAX);
-        // `from_decoder` first allocates one block of `total_bytes` (saturated
-        // at `u64::MAX` by the decoder) for the pixels at their own depth,
-        // which the decoder's allocation limit does not count: a 16-bit RGBA
-        // PNG takes twice its RGBA8 copy there.
-        let requested = rgba8.max(decoder.total_bytes());
-        if requested > limit {
-            return Err(ImageDecodeError::TooLarge { requested, limit });
-        }
-        let rgba = image::DynamicImage::from_decoder(decoder)
-            .map_err(malformed)?
-            .into_rgba8();
+        let decoded = decode_full(bytes)?;
+        let rgba = decoded.into_rgba8();
         let (width, height) = rgba.dimensions();
         Self::try_from_rgba8(width, height, rgba.into_raw())
             .map_err(|error| ImageDecodeError::Malformed(error.to_string()))
     }
+
+    /// Decode encoded image bytes and keep them at the size `size_for`
+    /// answers for the source's size in pixels, each axis clamped to
+    /// `1..=source`: the source decodes in full under
+    /// [`decode`](Self::decode)'s limits, then reduces in premultiplied
+    /// alpha (ADR-0422 §7).
+    ///
+    /// `size_for` runs once, on this thread, after the source has decoded;
+    /// bytes that do not decode fail before it runs.
+    ///
+    /// # Errors
+    ///
+    /// As [`decode`](Self::decode).
+    pub fn decode_at(
+        bytes: &[u8],
+        size_for: impl FnOnce((u32, u32)) -> (u32, u32),
+    ) -> Result<DecodedImage, ImageDecodeError> {
+        let decoded = decode_full(bytes)?;
+        let source_size = (decoded.width(), decoded.height());
+        let (width, height) = size_for(source_size);
+        let target = (
+            width.clamp(1, source_size.0.max(1)),
+            height.clamp(1, source_size.1.max(1)),
+        );
+        let rgba = if target == source_size {
+            decoded.into_rgba8()
+        } else {
+            let translucent = decoded.color().has_alpha();
+            super::image_downscale::downscale(decoded.into_rgba8(), translucent, target)?
+        };
+        let (width, height) = rgba.dimensions();
+        let pixels = Self::try_from_rgba8(width, height, rgba.into_raw())
+            .map_err(|error| ImageDecodeError::Malformed(error.to_string()))?;
+        Ok(DecodedImage {
+            pixels,
+            source_size,
+        })
+    }
+}
+
+/// The source decoded at its own size and depth, bounded before any pixel is
+/// decoded.
+fn decode_full(bytes: &[u8]) -> Result<image::DynamicImage, ImageDecodeError> {
+    use image::ImageDecoder as _;
+
+    let limit = MAX_DECODED_IMAGE_BYTES;
+    let malformed = |error: image::ImageError| match error {
+        image::ImageError::Limits(_) => ImageDecodeError::TooLarge {
+            requested: u64::MAX,
+            limit,
+        },
+        error => ImageDecodeError::Malformed(error.to_string()),
+    };
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .map_err(|error| ImageDecodeError::Malformed(error.to_string()))?;
+    let mut limits = image::Limits::default();
+    limits.max_alloc = Some(limit);
+    reader.limits(limits);
+    let decoder = reader.into_decoder().map_err(malformed)?;
+    let (width, height) = decoder.dimensions();
+    // `u32::MAX² × 4` does not fit in a u64: it saturates.
+    let rgba8 = u64::from(width)
+        .checked_mul(u64::from(height))
+        .and_then(|pixels| pixels.checked_mul(4))
+        .unwrap_or(u64::MAX);
+    // `from_decoder` first allocates one block of `total_bytes` (saturated
+    // at `u64::MAX` by the decoder) for the pixels at their own depth,
+    // which the decoder's allocation limit does not count: a 16-bit RGBA
+    // PNG takes twice its RGBA8 copy there.
+    let requested = rgba8.max(decoder.total_bytes());
+    if requested > limit {
+        return Err(ImageDecodeError::TooLarge { requested, limit });
+    }
+    image::DynamicImage::from_decoder(decoder).map_err(malformed)
 }

@@ -1,9 +1,30 @@
 //! The decoded images a cache keeps, and the loads that fill them.
 //!
 //! [`ImageCache::load`](super::ImageCache::load), for an asset and a network
-//! source alike, goes through [`DecodedImages`]: a completed image is served
-//! from a byte-budgeted LRU, a request for an image already loading joins
-//! that load, and a cold request starts one on the caller's background lanes.
+//! source alike, goes through [`DecodedImages`]: a source's one [`Entry`] is
+//! served from a byte-budgeted LRU to a request it covers, a request for a
+//! source already loading joins that load, and any other request starts one
+//! on the caller's background lanes: the first load of the source, or an
+//! upgrade of its entry.
+//!
+//! # One entry per source
+//!
+//! An entry holds the source's largest decode and, while that decode is
+//! below the source, the encoded bytes it was decoded from (ADR-0422 §4). A
+//! load decodes at the per-axis largest size its waiters' requests need,
+//! read once the source has decoded ([`DecodedImages::decode_size`]), and an
+//! upgrade at least the entry's size. A waiter that joins after the decode
+//! read the requests is `late`: when the load succeeds, or fails because
+//! every request that sized it panicked, it answers the late waiter with
+//! [`Delivery::Readmit`], and the waiter is admitted again; any other
+//! failure is the source's, and answers it too ([`Sizing`]). A subscriber
+//! that leaves takes its waiter out, so its request no longer sizes the
+//! decode. Every request runs outside the lock and under containment of its
+//! own: at admission on the requesting thread, in the decode on the compute
+//! lane, where one that panics fails its own waiter and is left out of the
+//! size.
+//! A load notes the cache's memory pressure epoch at admission, and one that
+//! settles after a reclaim keeps no encoded bytes.
 //!
 //! # The cache owns a load, a subscriber only waits for it
 //!
@@ -55,18 +76,20 @@
 //! module happens under it: senders are completed, cancel signals are sent,
 //! loads are spawned and evicted pixels are freed after it is released.
 
+use std::any::Any;
 use std::future::Future;
-use std::num::NonZeroUsize;
+use std::num::{NonZeroU64, NonZeroUsize};
 use std::path::Path;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::{Context, Poll};
 
+use flui_foundation::IdMint;
 use flui_foundation::memory::MemoryPressureLevel;
-use flui_foundation::panic::{FirstPanic, drop_contained};
+use flui_foundation::panic::{FirstPanic, drop_contained, payload_text};
 use flui_foundation::sync::CrossThreadMutex;
-use flui_painting::paint::MAX_ENCODED_IMAGE_BYTES;
+use flui_painting::paint::{DecodedImage, Image, ImageRequest, MAX_ENCODED_IMAGE_BYTES};
 use flui_platform::assets::{AssetAuthority, AssetBundle, AssetKey};
 use flui_platform::executor::{Executor, Lane, SpawnError};
 use flui_platform::file::read_bounded;
@@ -76,7 +99,6 @@ use tokio::sync::oneshot;
 use super::encoded::EncodedImage;
 use super::ordered_slots::{AdmissionOrder, OrderedSlots, Reservation, Slot, Start};
 use crate::error::{ImageLoadError, ImageLoadErrorKind};
-use flui_painting::paint::Image;
 
 /// Decoded bytes a cache keeps by default.
 ///
@@ -193,7 +215,7 @@ impl ImageSource {
 
     /// The image file at `path`, read on the IO lane through
     /// [`read_bounded`] within
-    /// [`MAX_ENCODED_IMAGE_BYTES`](flui_painting::paint::MAX_ENCODED_IMAGE_BYTES).
+    /// [`MAX_ENCODED_IMAGE_BYTES`].
     ///
     /// The path is kept as given: a relative one is resolved against the
     /// working directory when the file is read.
@@ -277,12 +299,17 @@ type Lanes = Option<Arc<dyn Executor>>;
 /// ```
 /// use std::sync::Arc;
 /// use flui_assets::{ImageCache, ImageSource, LoadServices};
+/// use flui_painting::paint::ImageRequest;
 /// use flui_platform::assets::{AssetBundle, AssetKey};
 /// use flui_platform::executor::Executor;
 ///
 /// fn show(cache: &ImageCache, bundle: &AssetBundle, lanes: Arc<dyn Executor>) {
 ///     let logo = AssetKey::try_new("assets/logo.png").expect("a key inside the bundle");
-///     let load = cache.load(&ImageSource::asset(logo, bundle), &LoadServices::new().lanes(lanes));
+///     let load = cache.load(
+///         &ImageSource::asset(logo, bundle),
+///         &ImageRequest::full(),
+///         &LoadServices::new().lanes(lanes),
+///     );
 ///     # drop(load);
 /// }
 /// ```
@@ -319,18 +346,63 @@ type Fetch = Pin<Box<dyn Future<Output = Result<Encoded>> + Send>>;
 
 /// The encoded bytes a load decodes: read for it, or shared with the source
 /// that holds them, so bytes in memory are never copied to be decoded.
+/// Cloning shares them, so an entry keeps the bytes its upgrade decodes
+/// without a copy.
+#[derive(Clone)]
 enum Encoded {
-    Read(Vec<u8>),
+    Read(Arc<Vec<u8>>),
     Held(Arc<[u8]>),
 }
 
 impl Encoded {
+    /// Bytes read from a source, their allocation shrunk to their length: the
+    /// budget charges an entry's kept bytes by length, and a source may hand
+    /// over a buffer with spare capacity.
+    fn read(mut bytes: Vec<u8>) -> Self {
+        bytes.shrink_to_fit();
+        Self::Read(Arc::new(bytes))
+    }
+
     fn as_bytes(&self) -> &[u8] {
         match self {
             Self::Read(bytes) => bytes,
             Self::Held(bytes) => bytes,
         }
     }
+}
+
+/// What a cache keeps for one source: its largest decode and, while that
+/// decode is below the source, the encoded bytes a larger request decodes
+/// again without a fetch (ADR-0422 §4).
+struct Entry {
+    decoded: DecodedImage,
+    /// `None` once the decode holds the whole source, after memory pressure
+    /// dropped them, and for a source in memory, whose key holds its bytes.
+    encoded: Option<Encoded>,
+}
+
+/// What a load needs of the entry it upgrades.
+struct Upgrade {
+    /// The source's size and the entry's decoded size: the decode keeps at
+    /// least the latter on each axis while the source answers the former,
+    /// so every request the entry covered stays covered.
+    floor: SizeFloor,
+    /// The entry's encoded bytes, decoded without a fetch; `None` fetches.
+    encoded: Option<Encoded>,
+}
+
+/// A source's size in pixels and the decoded size a load keeps at least.
+type SizeFloor = Option<((u32, u32), (u32, u32))>;
+
+/// A decode and the bytes it was decoded from.
+struct Decoded {
+    image: DecodedImage,
+    encoded: Encoded,
+}
+
+/// The size in pixels of `image`.
+fn pixel_size(image: &DecodedImage) -> (u32, u32) {
+    (image.pixels.width(), image.pixels.height())
 }
 
 /// One load from its read to its settled waiters.
@@ -359,8 +431,13 @@ impl LoadTicket {
 struct Pending {
     ticket: Arc<LoadTicket>,
     subscribers: usize,
-    /// The lead's first, as admitted.
+    /// One per subscriber still waiting, in admission order; a subscriber
+    /// that leaves takes its own out, so its request no longer sizes the
+    /// decode.
     waiters: Vec<Waiter>,
+    /// The waiter of the subscriber whose lanes the load was started on,
+    /// which hears their refusal.
+    lead: WaiterId,
     /// Dropping it cancels a load spawned on the IO lane; `None` while the
     /// load waits for its load slot, runs inside a subscriber's
     /// [`ImageLoad`], or before its spawn returns.
@@ -368,26 +445,75 @@ struct Pending {
     /// The run the lead's lanes had no room for when its load slot came
     /// free, for the first subscriber polled to drive.
     parked: Option<Run>,
+    /// How far the decode has gone in reading the waiters' requests to
+    /// choose its size: a request joined after it is `late`.
+    sizing: Sizing,
+    /// The cache's [`State::pressure_epoch`] when the load was admitted: a
+    /// load that settles after memory pressure keeps no encoded bytes.
+    pressure_epoch: u64,
 }
+
+/// Where a load stands in choosing its decode size from its waiters'
+/// requests, which decides what a waiter that joined after them gets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Sizing {
+    /// Not read yet: a request that joins now sizes the decode.
+    Open,
+    /// Read, and the decode's size chosen: a later request is answered the
+    /// load's outcome when it is a failure of the source, and is admitted
+    /// again after a success, which it may need larger.
+    Chosen,
+    /// Read, and every request panicked, which failed the decode: a later
+    /// request had no part in that, and is admitted again.
+    EveryRequestPanicked,
+}
+
+impl Pending {
+    /// Takes out the waiter `id` names, if it still waits.
+    fn take_waiter(&mut self, id: WaiterId) -> Option<Waiter> {
+        let at = self.waiters.iter().position(|waiter| waiter.id == id)?;
+        Some(self.waiters.remove(at))
+    }
+}
+
+/// Names one subscriber's [`Waiter`] within its cache, so the subscriber
+/// takes out its own waiter when it leaves and a request that panicked fails
+/// its own waiter alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct WaiterId(NonZeroU64);
 
 /// One subscriber's ends of its channels.
 struct Waiter {
+    id: WaiterId,
     /// Settles the subscriber.
     settle: oneshot::Sender<Delivery>,
     /// Tells the subscriber the run is parked for it to claim; taken when
     /// it is told. Apart from `settle`, so the outcome still reaches a
     /// subscriber told after another claimed and finished the run.
     claim: Option<oneshot::Sender<()>>,
+    /// The size the subscriber asked for, which the decode keeps at least
+    /// unless the waiter is `late`.
+    request: ImageRequest,
+    /// Joined after the decode chose its size.
+    late: bool,
+    /// Set when `request` panicked as the decode asked it for its size:
+    /// this waiter answers it whatever the load ends with.
+    failed: Option<ImageLoadErrorKind>,
 }
 
 /// What a subscriber's settle channel delivers. A channel closed with none
 /// means the load closed unsettled, and the subscriber takes it over.
 enum Delivery {
     /// The load's outcome.
-    Settled(Result<Image>),
+    Settled(Result<DecodedImage>),
     /// The lead's lanes are shutting down and took no run (to the lead
     /// only; the other subscribers take the load over).
     Refused(SpawnError),
+    /// The load chose its size before the subscriber joined, and decoded or
+    /// failed on the panics of the requests that sized it: the subscriber is
+    /// admitted again, and is served by the entry if it covers the request,
+    /// or starts the next load.
+    Readmit,
 }
 
 /// Where a run takes its load slot from.
@@ -400,10 +526,12 @@ enum LoadSlot {
 }
 
 struct State {
-    /// Unbounded by count: [`DecodedImages::budget`] bounds it by bytes.
-    entries: lru::LruCache<SourceKey, Image>,
-    /// Sum of what `entries` holds: each image's pixel bytes, and the encoded
-    /// bytes a memory source's key keeps alive ([`charged`]).
+    /// One entry per source, unbounded by count: [`DecodedImages::budget`]
+    /// bounds it by bytes.
+    entries: lru::LruCache<SourceKey, Entry>,
+    /// Sum of what `entries` holds: each decode's pixel bytes, the encoded
+    /// bytes an entry keeps, and those a memory source's key keeps alive
+    /// ([`charged`]).
     bytes: usize,
     #[expect(
         clippy::disallowed_types,
@@ -412,17 +540,44 @@ struct State {
     pending: std::collections::HashMap<SourceKey, Pending>,
     /// The admission order the next started load takes.
     next_order: AdmissionOrder,
+    /// Memory pressure events so far. A load notes it at admission, and one
+    /// that settles after it moved keeps no encoded bytes: an upgrade holds
+    /// a share of the bytes pressure took from its entry, and would put them
+    /// back.
+    pressure_epoch: u64,
+    /// Issues each subscriber's [`WaiterId`].
+    waiter_ids: IdMint<NonZeroU64>,
 }
 
 impl State {
-    /// Evicts least recently used images until at most `limit` bytes remain.
-    fn trim_to(&mut self, limit: usize, retired: &mut Vec<Image>) {
+    /// The identity of the next subscriber admitted.
+    fn next_waiter(&self) -> WaiterId {
+        WaiterId(
+            self.waiter_ids
+                .next()
+                .expect("BUG: a cache admitted 2^64 image requests"),
+        )
+    }
+
+    /// Evicts least recently used entries until at most `limit` bytes remain.
+    fn trim_to(&mut self, limit: usize, retired: &mut Vec<Entry>) {
         while self.bytes > limit {
-            let Some((key, image)) = self.entries.pop_lru() else {
+            let Some((key, entry)) = self.entries.pop_lru() else {
                 break;
             };
-            self.bytes -= charged(&key, &image);
-            retired.push(image);
+            self.bytes -= charged(&key, &entry);
+            retired.push(entry);
+        }
+    }
+
+    /// Takes the encoded bytes every entry keeps: an entry below its source
+    /// then fetches again to grow.
+    fn drop_encoded(&mut self, retired: &mut Vec<Encoded>) {
+        for (_, entry) in &mut self.entries {
+            if let Some(encoded) = entry.encoded.take() {
+                self.bytes -= encoded.as_bytes().len();
+                retired.push(encoded);
+            }
         }
     }
 }
@@ -431,8 +586,11 @@ impl State {
 /// flight.
 pub(crate) struct DecodedImages {
     state: CrossThreadMutex<State>,
-    /// The most pixel bytes `entries` holds; an image larger than this is
-    /// handed to its waiters and not kept.
+    /// The most bytes `entries` is charged ([`charged`]): pixels, the
+    /// encoded bytes an entry keeps, and those a memory source's key keeps
+    /// alive. An entry keeps its encoded bytes only while they fit beside
+    /// every other entry, never evicting one; one whose pixels and key bytes
+    /// alone do not fit is handed to its waiters and not kept.
     budget: usize,
     /// One slot per load allowed past admission at once, held from before its
     /// read until its decode returns, so encoded bytes waiting to decode are
@@ -468,7 +626,9 @@ impl std::fmt::Debug for DecodedImages {
 /// What admitting a request found.
 enum Admission {
     /// The request was served from the cache.
-    Cached(Image),
+    Cached(DecodedImage),
+    /// The request's size panicked when the cache asked it.
+    Failed(ImageLoadErrorKind),
     /// The request joined a load already in flight.
     Joined(Subscription),
     /// The request starts a load with no lanes: run `run` where it is
@@ -497,6 +657,8 @@ impl DecodedImages {
                 bytes: 0,
                 pending: std::collections::HashMap::new(),
                 next_order: 0,
+                pressure_epoch: 0,
+                waiter_ids: IdMint::new(),
             }),
             budget,
             loads: Arc::new(OrderedSlots::new(
@@ -506,18 +668,44 @@ impl DecodedImages {
         }
     }
 
-    /// The completed image for `source`, made most recently used.
-    pub(crate) fn cached(&self, source: &ImageSource) -> Option<Image> {
-        self.state.lock().entries.get(&source.key).cloned()
+    /// The entry for `source`, made most recently used, when it covers
+    /// `request`; an entry that does not keeps its place. The request runs
+    /// on this thread, outside the lock and contained: one that panics
+    /// answers `None`, and its payload is discarded.
+    pub(crate) fn cached(
+        &self,
+        source: &ImageSource,
+        request: &ImageRequest,
+    ) -> Option<DecodedImage> {
+        let kept = self
+            .state
+            .lock()
+            .entries
+            .peek(&source.key)
+            .map(|entry| entry.decoded.clone())?;
+        // Dropping the collector discards a held payload under containment.
+        let size = FirstPanic::new().contain(|| request.decode_size(kept.source_size))?;
+        if !kept.covers(size) {
+            return None;
+        }
+        // Recency only: an entry evicted since the peek is not brought back.
+        self.state.lock().entries.promote(&source.key);
+        Some(kept)
     }
 
     /// Serves `source` from the cache, joins its load in flight, or starts
     /// one on `services`.
-    pub(crate) fn load(self: &Arc<Self>, source: ImageSource, services: LoadServices) -> ImageLoad {
+    pub(crate) fn load(
+        self: &Arc<Self>,
+        source: ImageSource,
+        request: ImageRequest,
+        services: LoadServices,
+    ) -> ImageLoad {
         let mut load = ImageLoad {
             state: LoadState::Unadmitted,
             images: Arc::clone(self),
             source,
+            request,
             services,
             handovers: 0,
         };
@@ -527,15 +715,67 @@ impl DecodedImages {
         load
     }
 
-    /// Serves `source` from the cache, joins its load in flight, or opens a
-    /// new pending entry and builds the run that settles it.
-    fn admit(self: &Arc<Self>, source: &ImageSource, services: &LoadServices) -> Admission {
-        let mut state = self.state.lock();
-        if let Some(image) = state.entries.get(&source.key) {
-            return Admission::Cached(image.clone());
+    /// Serves `source` from its entry when the entry covers `request`, joins
+    /// the source's load in flight, or opens a new pending entry and builds
+    /// the run that settles it: an upgrade of the entry when there is one.
+    fn admit(
+        self: &Arc<Self>,
+        source: &ImageSource,
+        request: &ImageRequest,
+        services: &LoadServices,
+    ) -> Admission {
+        // The source's size the request was asked for, and its answer.
+        let mut needed: Option<((u32, u32), (u32, u32))> = None;
+        loop {
+            let mut state = self.state.lock();
+            // Peeked: only an entry that covers the request is made most
+            // recently used.
+            let upgrade = match state.entries.peek(&source.key) {
+                None => None,
+                Some(entry) => match needed {
+                    Some((source_size, size)) if source_size == entry.decoded.source_size => {
+                        if entry.decoded.covers(size) {
+                            let kept = entry.decoded.clone();
+                            state.entries.promote(&source.key);
+                            return Admission::Cached(kept);
+                        }
+                        Some(Upgrade {
+                            floor: Some((source_size, pixel_size(&entry.decoded))),
+                            encoded: entry.encoded.clone(),
+                        })
+                    }
+                    _ => {
+                        // The request is the caller's code: asked outside
+                        // the lock, then the entry is looked up again.
+                        let source_size = entry.decoded.source_size;
+                        drop(state);
+                        let mut caught = FirstPanic::new();
+                        match caught.contain(|| request.decode_size(source_size)) {
+                            Some(size) => needed = Some((source_size, size)),
+                            None => return Admission::Failed(panicked(caught)),
+                        }
+                        continue;
+                    }
+                },
+            };
+            return self.join_or_open(state, source, request, services, upgrade);
         }
-        let (waiter, channels) = Waiter::new();
+    }
+
+    /// Joins the load in flight for `source`, or opens one: the first load,
+    /// or `upgrade` of its entry.
+    fn join_or_open(
+        self: &Arc<Self>,
+        mut state: flui_foundation::sync::CrossThreadMutexGuard<'_, State>,
+        source: &ImageSource,
+        request: &ImageRequest,
+        services: &LoadServices,
+        upgrade: Option<Upgrade>,
+    ) -> Admission {
+        let id = state.next_waiter();
         if let Some(pending) = state.pending.get_mut(&source.key) {
+            let late = pending.sizing != Sizing::Open;
+            let (waiter, channels) = Waiter::new(id, request.clone(), late);
             pending.subscribers = pending
                 .subscribers
                 .checked_add(1)
@@ -555,8 +795,10 @@ impl DecodedImages {
                 Arc::clone(self),
                 source,
                 ticket,
+                id,
             ));
         }
+        let (waiter, channels) = Waiter::new(id, request.clone(), false);
         let order = state.next_order;
         state.next_order = order
             .checked_add(1)
@@ -565,14 +807,18 @@ impl DecodedImages {
             cancelled: AtomicBool::new(false),
             order,
         });
+        let pressure_epoch = state.pressure_epoch;
         state.pending.insert(
             source.key.clone(),
             Pending {
                 ticket: Arc::clone(&ticket),
                 subscribers: 1,
                 waiters: vec![waiter],
+                lead: id,
                 cancel: None,
                 parked: None,
+                sizing: Sizing::Open,
+                pressure_epoch,
             },
         );
         let completion = Completion {
@@ -581,7 +827,7 @@ impl DecodedImages {
             ticket: Arc::clone(&ticket),
             settled: false,
         };
-        let subscription = Subscription::new(channels, Arc::clone(self), source, ticket);
+        let subscription = Subscription::new(channels, Arc::clone(self), source, ticket, id);
         // Reserved under the lock that assigned `order`, so load slots follow
         // admission order however late each load first runs. A load with no
         // lanes is admitted only once polled, so it reserves no slot while
@@ -590,7 +836,7 @@ impl DecodedImages {
         // admission window. The slot queue's lock never takes this one, so
         // the nesting cannot invert.
         if let Some(lanes) = &services.lanes {
-            let start = Self::start(completion, Arc::clone(lanes), services.clone());
+            let start = Self::start(completion, Arc::clone(lanes), services.clone(), upgrade);
             let start = self.loads.reserve_start(order, start);
             drop(state);
             return Admission::Started {
@@ -602,7 +848,12 @@ impl DecodedImages {
         drop(state);
         Admission::Lead {
             subscription,
-            run: Self::run(completion, LoadSlot::Reserved(load_slot), services.clone()),
+            run: Self::run(
+                completion,
+                LoadSlot::Reserved(load_slot),
+                services.clone(),
+                upgrade,
+            ),
         }
     }
 
@@ -612,7 +863,12 @@ impl DecodedImages {
     /// A load whose subscribers all left while it waited, or that no one is
     /// left to drive, hands the slot back: the queue passes it on in its own
     /// loop, never from inside this start.
-    fn start(completion: Completion, lanes: Arc<dyn Executor>, services: LoadServices) -> Start {
+    fn start(
+        completion: Completion,
+        lanes: Arc<dyn Executor>,
+        services: LoadServices,
+        upgrade: Option<Upgrade>,
+    ) -> Start {
         Box::new(move |slot: Slot| {
             if completion.ticket.is_cancelled() {
                 return Some(slot);
@@ -623,7 +879,12 @@ impl DecodedImages {
             // Taken by the run when it first runs; until then a run dropped
             // unstarted gives the slot back here.
             let held = Arc::new(CrossThreadMutex::new(Some(slot)));
-            let run = Self::run(completion, LoadSlot::Held(Arc::clone(&held)), services);
+            let run = Self::run(
+                completion,
+                LoadSlot::Held(Arc::clone(&held)),
+                services,
+                upgrade,
+            );
             // Shared with the spawned task, so a refused spawn hands the run
             // back instead of dropping it.
             let shared = Arc::new(CrossThreadMutex::new(Some(run)));
@@ -665,9 +926,21 @@ impl DecodedImages {
         })
     }
 
-    /// Reads the source, decodes it and settles every waiter.
-    fn run(completion: Completion, load_slot: LoadSlot, services: LoadServices) -> Run {
-        let fetch = contained(fetch(&completion.source));
+    /// Reads the source, or takes the bytes `upgrade` kept, decodes it and
+    /// settles every waiter.
+    fn run(
+        completion: Completion,
+        load_slot: LoadSlot,
+        services: LoadServices,
+        upgrade: Option<Upgrade>,
+    ) -> Run {
+        let (floor, kept) =
+            upgrade.map_or((None, None), |upgrade| (upgrade.floor, upgrade.encoded));
+        // An upgrade from kept bytes fetches nothing.
+        let fetch = match kept {
+            Some(bytes) => Box::pin(std::future::ready(Ok(bytes))) as Fetch,
+            None => Box::pin(contained(fetch(&completion.source))),
+        };
         let lanes = services.lanes;
         Box::pin(async move {
             // Granted before the read starts and held until the decode
@@ -681,7 +954,7 @@ impl DecodedImages {
                 Ok(bytes) => {
                     completion
                         .images
-                        .decode(&completion.ticket, bytes, &lanes)
+                        .decode(&completion.source, &completion.ticket, bytes, &lanes, floor)
                         .await
                 }
                 Err(error) => Some(Err(error)),
@@ -745,18 +1018,31 @@ impl DecodedImages {
         let lead = {
             let mut state = self.state.lock();
             match state.pending.get_mut(&source.key) {
-                Some(pending)
-                    if Arc::ptr_eq(&pending.ticket, ticket) && !pending.waiters.is_empty() =>
-                {
-                    Some(pending.waiters.remove(0))
+                Some(pending) if Arc::ptr_eq(&pending.ticket, ticket) => {
+                    let lead = pending.lead;
+                    pending.take_waiter(lead)
                 }
                 _ => None,
             }
         };
-        // Sent and dropped outside the lock. A lead that left before hearing
-        // it changes nothing.
-        if let Some(lead) = lead {
-            let _ = lead.settle.send(Delivery::Refused(reason));
+        // Sent and dropped outside the lock, each under containment of its
+        // own, as `complete` answers a waiter; the first panic is raised once
+        // all are done. A lead that left took its waiter with it, and is not
+        // told.
+        if let Some(Waiter {
+            settle,
+            claim,
+            request,
+            ..
+        }) = lead
+        {
+            let mut first = FirstPanic::new();
+            first.contain(move || {
+                let _ = settle.send(Delivery::Refused(reason));
+            });
+            first.retire(claim);
+            first.retire(request);
+            first.resume();
         }
     }
 
@@ -772,19 +1058,22 @@ impl DecodedImages {
         }
     }
 
-    /// Settles the load `ticket` names: removes its entry, keeps a decoded
-    /// image within the budget, and hands `outcome` to every waiter. `None`
-    /// closes the waiters' channels, and they take the load over. A ticket
-    /// that no longer owns the entry (abandoned, or replaced by a newer load)
-    /// changes nothing.
+    /// Settles the load `ticket` names: removes its pending entry, keeps a
+    /// decode within the budget, and hands the answer to every waiter: the
+    /// source's entry once the decode is kept or the entry is kept in its
+    /// place, or the failure. A waiter that joined after the decode chose its
+    /// size is admitted again after a success or the panics of every request
+    /// that sized the decode, and answered any other failure. `None` closes the waiters' channels, and they
+    /// take the load over. A ticket that no longer owns the pending entry
+    /// (abandoned, or replaced by a newer load) changes nothing.
     fn complete(
         &self,
         source: &ImageSource,
         ticket: &Arc<LoadTicket>,
-        outcome: Option<Result<Image>>,
+        outcome: Option<Result<Decoded>>,
     ) {
         let mut retired = Vec::new();
-        let pending = {
+        let (pending, answer) = {
             let mut state = self.state.lock();
             let owns_entry = state
                 .pending
@@ -799,81 +1088,184 @@ impl DecodedImages {
                 .pending
                 .remove(&source.key)
                 .expect("BUG: the pending entry was present under the same lock");
-            if let Some(Ok(image)) = &outcome {
-                self.keep(&mut state, source.key.clone(), image.clone(), &mut retired);
-            }
-            pending
+            let keeps_bytes = pending.pressure_epoch == state.pressure_epoch;
+            let answer = outcome.map(|outcome| {
+                outcome.map(|decoded| {
+                    self.keep(&mut state, &source.key, decoded, keeps_bytes, &mut retired)
+                })
+            });
+            (pending, answer)
         };
         drop(retired);
         let Pending {
-            waiters, cancel, ..
+            waiters,
+            cancel,
+            sizing,
+            ..
         } = pending;
-        drop(cancel);
-        // Each waiter answered, or closed when there is no outcome so it takes
-        // the load over, in turn. Its outcome is sent, and its claim channel
-        // closed, each under containment of its own: a waker that panics
-        // costs no subscriber its outcome, and the first panic is raised
-        // once every one is answered (ADR-0281).
+        // The cancel signal's drop wakes the run's task, and each waiter is
+        // answered, admitted again, or closed when there is no outcome so it
+        // takes the load over, in turn. The signal is dropped, each delivery
+        // sent, and each claim channel and request dropped, under containment
+        // of its own: a waker or a request's `Drop` that panics costs no
+        // subscriber its outcome, and the first panic is raised once every
+        // one is answered (ADR-0281).
         let mut first = FirstPanic::new();
+        first.retire(cancel);
         for waiter in waiters {
-            let Waiter { settle, claim } = waiter;
-            let delivery = outcome.clone().map(Delivery::Settled);
+            let Waiter {
+                id: _,
+                settle,
+                claim,
+                request,
+                late,
+                failed,
+            } = waiter;
+            // A waiter whose request panicked answers that, whatever the
+            // load ended with. A late one never sized the decode: after a
+            // success it is admitted again, since it may need more than the
+            // decode kept, and after the panics of every request that sized
+            // it too, since it had no part in them. Any other failure is the
+            // source's, and answers it as it does every waiter.
+            let readmit = late
+                && match &answer {
+                    Some(Ok(_)) => true,
+                    Some(Err(_)) => sizing == Sizing::EveryRequestPanicked,
+                    None => false,
+                };
+            let delivery = match (failed, &answer) {
+                (Some(kind), _) => Some(Delivery::Settled(Err(kind))),
+                (None, _) if readmit => Some(Delivery::Readmit),
+                (None, answer) => answer.clone().map(Delivery::Settled),
+            };
             first.contain(move || {
-                // A waiter whose subscriber left before completion is closed.
+                // No outcome closes the waiter, and its subscriber takes the
+                // load over.
                 if let Some(delivery) = delivery {
                     let _ = settle.send(delivery);
                 }
             });
             first.contain(move || drop(claim));
+            first.contain(move || drop(request));
         }
         first.resume();
     }
 
-    /// Adds `image` under `key` and evicts down to the budget.
-    fn keep(&self, state: &mut State, key: SourceKey, image: Image, retired: &mut Vec<Image>) {
-        let size = charged(&key, &image);
-        // An equal key holds as many encoded bytes, so a replaced entry was
-        // charged its own pixels and this key's held bytes.
-        let held = size - image.data().len();
-        if size > self.budget {
-            return;
+    /// Keeps `decoded` as the entry under `key` within the budget, and
+    /// returns what answers the load: the entry kept in its place when it
+    /// answers another source size or holds more pixels, else the decode.
+    /// `keeps_bytes` is false for a load admitted before memory pressure,
+    /// whose entry then keeps no encoded bytes.
+    fn keep(
+        &self,
+        state: &mut State,
+        key: &SourceKey,
+        decoded: Decoded,
+        keeps_bytes: bool,
+        retired: &mut Vec<Entry>,
+    ) -> DecodedImage {
+        let Decoded { image, encoded } = decoded;
+        if let Some(entry) = state.entries.get(key)
+            && (entry.decoded.source_size != image.source_size
+                || !image.covers(pixel_size(&entry.decoded)))
+        {
+            // A file rewritten or a URL that answers another image: the
+            // entry shows the image decoded first until it is evicted.
+            return entry.decoded.clone();
         }
-        if let Some(replaced) = state.entries.put(key, image) {
-            state.bytes -= replaced.data().len() + held;
+        let below_source = pixel_size(&image) != image.source_size;
+        let in_memory = matches!(key, SourceKey::Memory(_));
+        let mut entry = Entry {
+            decoded: image.clone(),
+            encoded: (keeps_bytes && below_source && !in_memory).then_some(encoded),
+        };
+        // What the other entries hold: the one this decode replaces is not
+        // charged beside it.
+        let others = state.bytes
+            - state
+                .entries
+                .peek(key)
+                .map_or(0, |replaced| charged(key, replaced));
+        let mut size = charged(key, &entry);
+        if others.saturating_add(size) > self.budget {
+            // The kept bytes go before any pixels: an entry whose bytes would
+            // evict another entry, or pass the budget alone, is kept without
+            // them, and a larger request then fetches again, as after memory
+            // pressure. Entries are evicted only for its pixels.
+            entry.encoded = None;
+            size = charged(key, &entry);
+            if size > self.budget {
+                return image;
+            }
+        }
+        if let Some(replaced) = state.entries.put(key.clone(), entry) {
+            state.bytes -= charged(key, &replaced);
             retired.push(replaced);
         }
         state.bytes += size;
         state.trim_to(self.budget, retired);
+        image
     }
 
     /// One subscriber of the load `ticket` names has left; the last one
     /// cancels it.
-    fn unsubscribe(&self, source: &ImageSource, ticket: &Arc<LoadTicket>) {
-        let abandoned = {
+    fn unsubscribe(&self, source: &ImageSource, ticket: &Arc<LoadTicket>, waiter: WaiterId) {
+        let (left, abandoned) = {
             let mut state = self.state.lock();
             match state.pending.get_mut(&source.key) {
                 Some(pending) if Arc::ptr_eq(&pending.ticket, ticket) => {
+                    // Its request no longer sizes the decode.
+                    let left = pending.take_waiter(waiter);
                     pending.subscribers -= 1;
                     if pending.subscribers == 0 {
                         ticket.cancel();
-                        state.pending.remove(&source.key)
+                        (left, state.pending.remove(&source.key))
                     } else {
-                        None
+                        (left, None)
                     }
                 }
-                _ => None,
+                _ => (None, None),
             }
         };
-        // Sends the cancel signal, outside the lock.
-        drop(abandoned);
+        // Dropped outside the lock, each part under containment of its own:
+        // a channel's drop wakes its receiver's task, the waiter's request is
+        // the caller's code, and the pending entry sends the cancel signal and
+        // drops a parked run. One that panics leaves the rest dropped, and the
+        // first panic is raised once every one is (ADR-0281).
+        let mut first = FirstPanic::new();
+        if let Some(left) = left {
+            left.retire(&mut first);
+        }
+        if let Some(Pending {
+            waiters,
+            cancel,
+            parked,
+            ..
+        }) = abandoned
+        {
+            for waiter in waiters {
+                waiter.retire(&mut first);
+            }
+            first.retire(cancel);
+            first.retire(parked);
+        }
+        first.resume();
     }
 
-    /// Gives back completed images: half the budget under moderate pressure,
-    /// all of them under critical pressure. Loads in flight are left alone.
+    /// Gives back what the entries keep: the encoded bytes of every entry
+    /// first, then entries by recency down to half the budget under moderate
+    /// pressure, and all of them under critical pressure. Loads in flight
+    /// run on, and keep no encoded bytes when they settle.
     pub(crate) fn reclaim(&self, level: MemoryPressureLevel) {
         let mut retired = Vec::new();
+        let mut encoded = Vec::new();
         {
             let mut state = self.state.lock();
+            state.pressure_epoch = state
+                .pressure_epoch
+                .checked_add(1)
+                .expect("BUG: a cache was reclaimed 2^64 times");
+            state.drop_encoded(&mut encoded);
             let limit = match level {
                 MemoryPressureLevel::Moderate => self.budget / 2,
                 _ => 0,
@@ -881,6 +1273,89 @@ impl DecodedImages {
             state.trim_to(limit, &mut retired);
         }
         drop(retired);
+        drop(encoded);
+    }
+
+    /// The size the load `ticket` names keeps of a source of `source_size`
+    /// pixels: per axis, the largest its waiters' requests need, and at
+    /// least `floor`'s decoded size while the source answers `floor`'s source
+    /// size. Marks the load's size [`Sizing::Chosen`], so a request that
+    /// joins later is `late`.
+    ///
+    /// Each request runs outside the lock under containment of its own. One
+    /// that panics is left out of the size, and its waiter alone answers
+    /// [`ImageLoadErrorKind::Panicked`]. When every request panicked, the
+    /// load is marked [`Sizing::EveryRequestPanicked`], the first panic's
+    /// payload is returned for the decode to fail with, and the later ones
+    /// are discarded.
+    fn decode_size(
+        &self,
+        key: &SourceKey,
+        ticket: &Arc<LoadTicket>,
+        source_size: (u32, u32),
+        floor: SizeFloor,
+    ) -> std::result::Result<(u32, u32), Box<dyn Any + Send>> {
+        let requests = {
+            let mut state = self.state.lock();
+            match state.pending.get_mut(key) {
+                Some(pending) if Arc::ptr_eq(&pending.ticket, ticket) => {
+                    pending.sizing = Sizing::Chosen;
+                    pending
+                        .waiters
+                        .iter()
+                        .map(|waiter| (waiter.id, waiter.request.clone()))
+                        .collect::<Vec<(WaiterId, ImageRequest)>>()
+                }
+                // Abandoned: the decode is not kept, whatever its size.
+                _ => Vec::new(),
+            }
+        };
+        let mut size = floor
+            .filter(|&(floor_source, _)| floor_source == source_size)
+            .map_or((1, 1), |(_, decoded)| decoded);
+        let mut first = FirstPanic::new();
+        let mut failed = Vec::new();
+        let mut sized_by_one = requests.is_empty();
+        for (id, request) in &requests {
+            let mut caught = FirstPanic::new();
+            if let Some((width, height)) = caught.contain(|| request.decode_size(source_size)) {
+                size = (size.0.max(width), size.1.max(height));
+                sized_by_one = true;
+            } else {
+                let message = caught.held().and_then(payload_text).map(Arc::<str>::from);
+                failed.push((*id, ImageLoadErrorKind::Panicked { message }));
+                first.absorb(caught);
+            }
+        }
+        // A subscriber that left since the clones were taken leaves its
+        // request's last share here, and its `Drop` is the caller's code. Its
+        // panic is no failure of the decode, which every waiter still
+        // waiting shares, so its payload is discarded.
+        for (_, request) in requests {
+            drop_contained(request);
+        }
+        if !failed.is_empty() {
+            let mut state = self.state.lock();
+            if let Some(pending) = state.pending.get_mut(key)
+                && Arc::ptr_eq(&pending.ticket, ticket)
+            {
+                for (id, kind) in failed {
+                    // A waiter that left meanwhile is answered by no one.
+                    if let Some(waiter) = pending.waiters.iter_mut().find(|waiter| waiter.id == id)
+                    {
+                        waiter.failed = Some(kind);
+                    }
+                }
+                if !sized_by_one {
+                    pending.sizing = Sizing::EveryRequestPanicked;
+                }
+            }
+        }
+        if sized_by_one {
+            // A held payload is discarded under containment as `first` drops.
+            return Ok(size);
+        }
+        first.into_payload().map_or(Ok(size), Err)
     }
 
     /// Decodes `bytes` on the compute lane once a decode slot is free, behind
@@ -888,19 +1363,24 @@ impl DecodedImages {
     /// still fetching are not waited for. A compute lane with no room is
     /// waited for, so the decode never runs on the IO lane that read the
     /// bytes. Without lanes, or when the compute lane's workers could not
-    /// start, it decodes where the run is polled. `None` when every
-    /// subscriber left before the decode started.
+    /// start, it decodes where the run is polled. Once the source has
+    /// decoded, it keeps the size [`decode_size`](Self::decode_size) answers.
+    /// `None` when every subscriber left before the decode started.
     async fn decode(
-        &self,
+        self: &Arc<Self>,
+        source: &ImageSource,
         ticket: &Arc<LoadTicket>,
         bytes: Encoded,
         lanes: &Lanes,
-    ) -> Option<Result<Image>> {
+        floor: SizeFloor,
+    ) -> Option<Result<Decoded>> {
         if ticket.is_cancelled() {
             return None;
         }
         let slot = self.decodes.acquire(ticket.order).await;
         let ticket = Arc::clone(ticket);
+        let images = Arc::clone(self);
+        let key = source.key.clone();
         // Held until the decode returns, even if the run awaiting it is
         // dropped: the slot bounds decodes running, not decodes awaited.
         let decode = move || {
@@ -909,11 +1389,26 @@ impl DecodedImages {
                 return None;
             }
             // A decoder that panics fails this load, not the lane or the
-            // thread that polls it.
+            // thread that polls it. A request that panics fails its own
+            // waiter ([`decode_size`](Self::decode_size)), and the load only
+            // when every request did: the first one's panic is raised again
+            // here, which ends the decode before it reduces the source.
             let mut caught = FirstPanic::new();
-            let decoded = caught
-                .contain(|| Image::decode(bytes.as_bytes()).map_err(ImageLoadErrorKind::Decode));
-            Some(decoded.unwrap_or_else(|| Err(panicked(caught))))
+            let decoded = caught.contain(|| {
+                Image::decode_at(bytes.as_bytes(), |source_size| {
+                    images
+                        .decode_size(&key, &ticket, source_size, floor)
+                        .unwrap_or_else(|payload| std::panic::resume_unwind(payload))
+                })
+                .map_err(ImageLoadErrorKind::Decode)
+            });
+            Some(match decoded {
+                Some(decoded) => decoded.map(|image| Decoded {
+                    image,
+                    encoded: bytes,
+                }),
+                None => Err(panicked(caught)),
+            })
         };
         let Some(lanes) = lanes else {
             return decode();
@@ -971,13 +1466,13 @@ fn fetch(source: &ImageSource) -> Fetch {
                 bundle
                     .load(&key, MAX_ENCODED_IMAGE_BYTES)
                     .await
-                    .map(Encoded::Read)
+                    .map(Encoded::read)
                     .map_err(ImageLoadErrorKind::from_asset)
             })
         }
         (SourceKey::Network { url, .. }, Reader::Http(http)) => {
             let read = fetch_over_http(Arc::clone(url), http.clone());
-            Box::pin(async move { read.await.map(Encoded::Read) })
+            Box::pin(async move { read.await.map(Encoded::read) })
         }
         (SourceKey::Memory(image), Reader::Local) => {
             Box::pin(std::future::ready(Ok(Encoded::Held(image.shared()))))
@@ -986,7 +1481,7 @@ fn fetch(source: &ImageSource) -> Fetch {
             let read = read_bounded(path.to_path_buf(), MAX_ENCODED_IMAGE_BYTES);
             Box::pin(async move {
                 read.await
-                    .map(Encoded::Read)
+                    .map(Encoded::read)
                     .map_err(ImageLoadErrorKind::from_file)
             })
         }
@@ -1073,7 +1568,7 @@ struct Completion {
 
 impl Completion {
     /// Hands `outcome` to the load's waiters; `None` closes them.
-    fn settle(mut self, outcome: Option<Result<Image>>) {
+    fn settle(mut self, outcome: Option<Result<Decoded>>) {
         self.settled = true;
         self.images.complete(&self.source, &self.ticket, outcome);
     }
@@ -1108,6 +1603,9 @@ pub struct ImageLoad {
     state: LoadState,
     images: Arc<DecodedImages>,
     source: ImageSource,
+    /// The size this subscriber asked for, asked again when it is admitted
+    /// again.
+    request: ImageRequest,
     /// What this subscriber runs the load on when it becomes its lead: at
     /// admission, or when it takes over a load closed under it.
     services: LoadServices,
@@ -1121,7 +1619,7 @@ enum LoadState {
     /// caller holds unpolled would hold a load slot, and a request for the
     /// same source would join a run nobody drives.
     Unadmitted,
-    Ready(Option<Result<Image>>),
+    Ready(Option<Result<DecodedImage>>),
     /// Waiting for a load that runs elsewhere: on an IO lane, or in another
     /// subscriber.
     Waiting(Subscription),
@@ -1141,6 +1639,8 @@ struct Subscription {
     images: Arc<DecodedImages>,
     source: ImageSource,
     ticket: Arc<LoadTicket>,
+    /// This subscriber's waiter in the load's pending entry.
+    waiter: WaiterId,
 }
 
 /// A subscriber's ends of the channels its [`Waiter`] sends on.
@@ -1150,19 +1650,40 @@ struct Channels {
 }
 
 impl Waiter {
-    fn new() -> (Self, Channels) {
+    fn new(id: WaiterId, request: ImageRequest, late: bool) -> (Self, Channels) {
         let (settle, settle_rx) = oneshot::channel();
         let (claim, claim_rx) = oneshot::channel();
         (
             Self {
+                id,
                 settle,
                 claim: Some(claim),
+                request,
+                late,
+                failed: None,
             },
             Channels {
                 settle: settle_rx,
                 claim: claim_rx,
             },
         )
+    }
+
+    /// Drops this waiter's channels and request, each under `first`'s
+    /// containment: a channel's drop wakes its subscriber's task, and the
+    /// request's `Drop` is the caller's code.
+    fn retire(self, first: &mut FirstPanic) {
+        let Self {
+            id: _,
+            settle,
+            claim,
+            request,
+            late: _,
+            failed: _,
+        } = self;
+        first.retire(settle);
+        first.retire(claim);
+        first.retire(request);
     }
 
     /// This waiter, already told a run is parked.
@@ -1180,6 +1701,7 @@ impl Subscription {
         images: Arc<DecodedImages>,
         source: &ImageSource,
         ticket: Arc<LoadTicket>,
+        waiter: WaiterId,
     ) -> Self {
         Self {
             rx: channels.settle,
@@ -1187,6 +1709,7 @@ impl Subscription {
             images,
             source: source.clone(),
             ticket,
+            waiter,
         }
     }
 
@@ -1217,15 +1740,33 @@ impl Subscription {
 
 impl Drop for Subscription {
     fn drop(&mut self) {
-        self.images.unsubscribe(&self.source, &self.ticket);
+        self.images
+            .unsubscribe(&self.source, &self.ticket, self.waiter);
+    }
+}
+
+/// The subscription and this subscriber's request are user code to drop: a
+/// waker woken as the waiter leaves, a captured value of the size function.
+/// Each drops contained, so a panic in one leaves the other dropped, and the
+/// first is raised once both are (ADR-0281).
+impl Drop for ImageLoad {
+    fn drop(&mut self) {
+        let mut first = FirstPanic::new();
+        first.retire(std::mem::replace(&mut self.state, LoadState::Unadmitted));
+        first.retire(std::mem::take(&mut self.request));
+        first.resume();
     }
 }
 
 impl ImageLoad {
     /// Joins or starts the load of this subscriber's source.
     fn admit(&mut self) {
-        self.state = match self.images.admit(&self.source, &self.services) {
+        self.state = match self
+            .images
+            .admit(&self.source, &self.request, &self.services)
+        {
             Admission::Cached(image) => LoadState::Ready(Some(Ok(image))),
+            Admission::Failed(kind) => LoadState::Ready(Some(Err(kind))),
             Admission::Joined(subscription) => LoadState::Waiting(subscription),
             Admission::Lead { subscription, run } => LoadState::Leading {
                 run: Some(run),
@@ -1284,18 +1825,22 @@ impl ImageLoad {
 
     /// This subscriber's answer: `outcome` with a failure named by its
     /// source.
-    fn answer(&self, outcome: Result<Image>) -> std::result::Result<Image, ImageLoadError> {
+    fn answer(
+        &self,
+        outcome: Result<DecodedImage>,
+    ) -> std::result::Result<DecodedImage, ImageLoadError> {
         outcome.map_err(|kind| ImageLoadError::new(self.source.clone(), kind))
     }
 }
 
 impl Delivery {
     /// The outcome the delivery answers: the load's, or the refusal of the
-    /// subscriber's lanes.
-    fn into_outcome(self) -> Result<Image> {
+    /// subscriber's lanes; `None` when the subscriber is admitted again.
+    fn into_outcome(self) -> Option<Result<DecodedImage>> {
         match self {
-            Self::Settled(outcome) => outcome,
-            Self::Refused(reason) => Err(ImageLoadErrorKind::LanesRefused(reason)),
+            Self::Settled(outcome) => Some(outcome),
+            Self::Refused(reason) => Some(Err(ImageLoadErrorKind::LanesRefused(reason))),
+            Self::Readmit => None,
         }
     }
 }
@@ -1316,7 +1861,7 @@ impl std::fmt::Debug for ImageLoad {
 }
 
 impl Future for ImageLoad {
-    type Output = std::result::Result<Image, ImageLoadError>;
+    type Output = std::result::Result<DecodedImage, ImageLoadError>;
 
     fn poll(mut self: Pin<&mut Self>, ctx: &mut Context<'_>) -> Poll<Self::Output> {
         loop {
@@ -1346,22 +1891,118 @@ impl Future for ImageLoad {
             };
             match settled {
                 Poll::Pending => return Poll::Pending,
-                Poll::Ready(Some(delivery)) => {
-                    return Poll::Ready(self.answer(delivery.into_outcome()));
-                }
+                Poll::Ready(Some(delivery)) => match delivery.into_outcome() {
+                    Some(outcome) => return Poll::Ready(self.answer(outcome)),
+                    // Joined after the decode chose its size: served by the
+                    // entry now, or by the next upgrade. Not a handover: the
+                    // load it joined settled.
+                    None => self.admit(),
+                },
                 Poll::Ready(None) => self.hand_over(),
             }
         }
     }
 }
 
-/// The bytes a kept entry holds against the budget: the image's pixels, and
-/// for a source in memory the encoded bytes its key keeps alive as long as
-/// the entry is kept.
-fn charged(key: &SourceKey, image: &Image) -> usize {
+/// The bytes a kept entry holds against the budget: its pixels, the encoded
+/// bytes it keeps, and for a source in memory the encoded bytes its key
+/// keeps alive as long as the entry is kept.
+fn charged(key: &SourceKey, entry: &Entry) -> usize {
     let held = match key {
         SourceKey::Memory(encoded) => encoded.bytes().len(),
         SourceKey::Asset { .. } | SourceKey::Network { .. } | SourceKey::File(_) => 0,
     };
-    image.data().len().saturating_add(held)
+    let kept = entry
+        .encoded
+        .as_ref()
+        .map_or(0, |encoded| encoded.as_bytes().len());
+    entry
+        .decoded
+        .pixels
+        .data()
+        .len()
+        .saturating_add(kept)
+        .saturating_add(held)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::num::{NonZeroU64, NonZeroUsize};
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicBool;
+
+    use flui_painting::paint::ImageDecodeError;
+
+    use super::{
+        DecodedImages, Delivery, ImageLoadErrorKind, ImageRequest, ImageSource, LoadTicket,
+        Pending, Sizing, Waiter, WaiterId,
+    };
+    use crate::EncodedImage;
+
+    /// What a waiter that joined after the decode chose its size is
+    /// delivered when the load fails with `failure`, the decode's size
+    /// standing at `sizing`. A failure after the size is chosen that is not
+    /// the requests' own panics (a downscale the decoder refuses, a decoder
+    /// that panics) cannot be made from bytes, so the load is settled here.
+    fn late_waiters_delivery(sizing: Sizing, failure: ImageLoadErrorKind) -> Delivery {
+        let images = DecodedImages::new(1 << 20, NonZeroUsize::MIN);
+        let source = ImageSource::memory(EncodedImage::new(vec![1, 2, 3]));
+        let ticket = Arc::new(LoadTicket {
+            cancelled: AtomicBool::new(false),
+            order: 0,
+        });
+        let id = WaiterId(NonZeroU64::MIN);
+        let (waiter, mut channels) = Waiter::new(id, ImageRequest::full(), true);
+        images.state.lock().pending.insert(
+            source.key.clone(),
+            Pending {
+                ticket: Arc::clone(&ticket),
+                subscribers: 1,
+                waiters: vec![waiter],
+                lead: id,
+                cancel: None,
+                parked: None,
+                sizing,
+                pressure_epoch: 0,
+            },
+        );
+        images.complete(&source, &ticket, Some(Err(failure)));
+        channels
+            .settle
+            .try_recv()
+            .unwrap_or_else(|_closed| panic!("the late waiter was closed unanswered"))
+    }
+
+    /// A late waiter answers a failure of the source, a decode error or the
+    /// decoder's own panic, as every waiter does, and is admitted again only
+    /// after the panics of every request that sized the decode.
+    ///
+    /// Red-check: admit a late waiter again whatever the load failed with
+    /// (the decode error and the decoder's panic are read again per late
+    /// arrival), or answer it the requests' panics (it fails for a panic it
+    /// had no part in).
+    #[test]
+    fn a_late_waiter_answers_the_sources_failure_and_not_the_requests_panics() {
+        let decode =
+            || ImageLoadErrorKind::Decode(ImageDecodeError::Malformed(String::from("corrupt")));
+        let panic = || ImageLoadErrorKind::Panicked { message: None };
+        for (sizing, failure, readmitted) in [
+            (Sizing::Chosen, decode(), false),
+            (Sizing::Chosen, panic(), false),
+            (Sizing::EveryRequestPanicked, panic(), true),
+        ] {
+            let case = format!("{sizing:?}, {failure:?}");
+            let expected = format!("{failure:?}");
+            match late_waiters_delivery(sizing, failure) {
+                Delivery::Readmit => assert!(readmitted, "{case}: admitted again"),
+                Delivery::Settled(Err(answered)) => {
+                    assert!(!readmitted, "{case}: answered {answered:?}");
+                    assert_eq!(format!("{answered:?}"), expected, "{case}");
+                }
+                Delivery::Settled(Ok(_)) | Delivery::Refused(_) => {
+                    panic!("{case}: answered neither the failure nor a readmission")
+                }
+            }
+        }
+    }
 }

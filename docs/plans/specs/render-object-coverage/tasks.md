@@ -87,8 +87,8 @@
 | RC11 | `RenderSliverFloatingHeader`, `SliverFloatingHeader`; the floating state leaves `sliver_persistent_header.rs` | R7 | `flui-objects`, `flui-widgets` | RC10 | | done |
 | RC12 | `RenderSliverLayoutBuilder` and its element, `RenderSliverFractionalPadding`, `PageView::pad_ends` | R8 | `flui-objects`, `flui-view`, `flui-widgets` | RC2 | | done |
 | RC13 | "Mapping decisions" entries for what stays covered by a different design; the nested-scroll behaviours against ADR-0209 | R18 | docs, `flui-widgets` (tests) | none | | done |
-| RC14 | ADR: a tap is classified against the regions on the path of its down, by the binding; it supersedes ADR-0208 §2 rule 4 in part | R12 | `docs/adr`, `docs/gaps.md` | — | | not started |
-| RC15 | Tap regions, the pointer route: event, registry, snapshot, every end of a contact, hold, capability, group liveness, `RenderTapRegion`, `TapRegion`, the popup's group, the field's overlays, the `flui-sdk` re-exports | R12 | `flui-interaction`, `flui-objects`, `flui-view`, `flui-runtime`, `flui-widgets`, `flui-sdk`, `flui-testing` | RC14, RC0 | | not started |
+| RC14 | ADR-0424: a tap is classified against the regions on the path of its down, by the binding; its acceptance supersedes ADR-0208 §2 rule 4 in part | R12 | `docs/adr`, `docs/gaps.md` | none | | proposed, awaiting acceptance |
+| RC15 | Tap regions, the pointer route: event, registry, the record of a contact, every end of a contact, hold, capability, liveness from the frame on screen (two read-only predicates of `flui-rendering`, decision 21), `RenderTapRegion`, `RenderTapRegionScope`, `TapRegion`, the popup route's two forms, the field's overlays, the `flui-sdk` re-exports | R12 | `flui-interaction`, `flui-rendering`, `flui-objects`, `flui-view`, `flui-runtime`, `flui-widgets`, `flui-sdk`, `flui-testing` | RC14, RC0 | yes | not started |
 | RC16 | ADR: a subtree's filter and its group blend are paint effects | R11, R26 | `docs/adr`, `docs/gaps.md` | — | with RC17 | not started |
 | RC17 | The filter effect and the records of the effect order, `RenderColorFiltered`, `RenderImageFiltered` and their widgets | R11 | `flui-rendering`, `flui-engine` (tests), `flui-objects`, `flui-widgets` | RC16, RC0 | yes | not started |
 | RC18 | `RenderImage` inversion and filter quality | R10 | `flui-painting`, `flui-engine`, `flui-objects`, `flui-widgets` | RC7, RC16 | yes | not started |
@@ -105,17 +105,17 @@
 | RC29 | ADR: a native view is a scene node the host places | R17 | `docs/adr`, `docs/gaps.md` | owner decision | with RC30 | not started |
 | RC30 | Native views, broken into tasks when RC29 is accepted | R17 | set by RC29 | RC29 | yes | not started |
 | RC31 | The sliver per-child transform seam: the hook, the hit-test transform, a twice-painted child walked once | R15, R25 | `flui-rendering` | RC26 | yes | not started |
-| RC32 | Tap regions, accessibility activations: one production door, a class for every action, classification by ancestry, the consuming stop and its typed outcome | R12 | `flui-protocol`, `flui-view`, `flui-runtime`, `flui-testing`, `flui-widgets` (tests) | RC15 | | not started |
-| RC33 | `AnchoredPlacement`; the popup menu and the selection toolbar move onto it | R23 | `flui-widgets` | — | | not started |
+| RC32 | Tap regions, accessibility activations: one production door, a class for every action, classification by ancestry, regions told and no action stopped, the hand resolve-and-invoke form removed from the tests | R12 | `flui-protocol`, `flui-semantics`, `flui-interaction`, `flui-runtime`, `flui-testing`, `flui-widgets` (tests) | RC15 | | not started |
+| RC33 | `AnchoredPlacement`; the popup menu and the selection toolbar move onto it | R23 | `flui-widgets` | none | | done |
 | RC34 | `RenderFirstThatFits`, `FirstThatFits` | R24 | `flui-objects`, `flui-widgets` | RC43 | | done |
 | RC35 | The leading-run rule; `RenderWrap` with `max_runs`, an indicator and a keyed reserve; a stateful `Wrap` that relabels it on the split's wake | R22 | `flui-objects`, `flui-widgets` | RC43 | | done |
-| RC36 | The `tracks` module; `TableColumnWidth` becomes `TrackSize` in every crate and package; `RenderTable` moves onto it | R21 | `flui-objects`, `flui-widgets`, `flui-sdk`, `flui-material` | — | | not started |
+| RC36 | The `tracks` module; `TableColumnWidth` becomes `TrackSize` in every crate and package; `RenderTable` moves onto it | R21 | `flui-objects`, `flui-widgets`, `flui-sdk`, `flui-material` | none | | done |
 | RC37 | `GeometryObserver`, a leader watch around its child | R19 | `flui-widgets` | none | | done |
 | RC44 | `LeaderGeometry` reports the leader chain's transform and clip; `VisibilityObserver` with thresholds and a margin | R19 | `flui-rendering`, `flui-layer`, `flui-widgets` | RC37 | yes | not started |
 | RC38 | Sticky rows in `RenderSliverList` and `RenderSliverVariedExtentList`; the lazy element's one set kept outside the band | R20 | `flui-objects`, `flui-view`, `flui-widgets` | RC8, RC43 | | done |
 | RC39 | `ItemEffect` on the four lazy slivers | R25 | `flui-objects`, `flui-view`, `flui-widgets` | RC31, RC38 | | not started |
 | RC40 | The group layer, the blend mode on `PaintOpacity`, `RenderBlendGroup`, `RenderMask`, `BlendGroup`, `Mask` | R26 | `flui-layer`, `flui-engine`, `flui-rendering`, `flui-objects`, `flui-widgets` | RC16, RC17 | yes | not started |
-| RC41 | `RenderGrid`, `GridParentData`, `Grid`, `GridCell` | R21 | `flui-objects`, `flui-widgets` | RC36, RC1, RC0 | | not started |
+| RC41 | `RenderGrid`, `GridParentData`, `Grid`, `GridCell` | R21 | `flui-objects`, `flui-widgets` | RC36, RC1, RC0 | | done |
 | RC42 | `Virtualizer::splice`, which returns the anchor it moved with its correction, and `extent_of`; the module documentation states what the code does | R5, R6 | `flui-rendering` | none | defect fix | done |
 
 "Defect fix" in the Gated column: the task edits a frozen crate and the freeze admits it as a
@@ -131,18 +131,20 @@ ADR for a frozen pipeline, written when that code task may start ("Execution rul
    RC37, RC42, and the one ADR task that is written now, RC14.
 3. **After RC1:** RC43, and RC41 once RC36 has landed. **After RC43:** RC34, and RC10 and
    RC35 in parallel (RC35 owns `wrap.rs` after RC1 leaves it). **After RC43 and RC2:** RC3,
-   then RC4. **After RC2:** RC12. **After RC10:** RC11. **After RC14:** RC15, then RC32.
+   then RC4. **After RC2:** RC12. **After RC10:** RC11.
 4. **After RC42 and RC43:** RC8. **After RC8:** RC9 and RC38 one after the other, in either
    order: both edit `virtualized_band.rs`.
 5. **Gated, once the freeze lifts or an exception is written,** each ADR first and its code
    after it is accepted: RC16, then RC17, then RC18 and RC40; RC19, then RC20, then RC21 and
    RC22; RC23, then RC24, then RC25; RC26 after RC23, then RC31, then RC27 and RC28, and RC39
-   after RC31 and RC38; RC44 after RC37. RC17, RC24, RC31, RC40 and RC44 each edit
+   after RC31 and RC38; RC44 after RC37; RC15 after RC14 and the exception of decision 21,
+   then RC32, which is not gated. RC15, RC17, RC24, RC31, RC40 and RC44 each edit
    `flui-rendering`, and no two of them run at once unless their files in it differ (RC17 and
    RC40 share `traits/paint_effects.rs` and the same paragraphs of its `ARCHITECTURE.md`;
    RC24 is `context/layout.rs`; RC31 is `traits/render_sliver.rs`, the sliver hit-test
    context and two walks; RC44 is `pipeline/owner/leader_watch.rs` and one paragraph of the
-   `ARCHITECTURE.md`). RC42 is `virtualization/` alone and meets none of them. RC20 and RC18
+   `ARCHITECTURE.md`; RC15 is `pipeline/owner/hit_test.rs` and `placement.rs`). RC42 is
+   `virtualization/` alone and meets none of them. RC20 and RC18
    are `flui-painting` with different files; RC40 and RC44 are `flui-layer` with different
    files.
 6. **`sliver_adaptor.rs` has one writer at a time:** RC38, then RC39; RC24 before or after
@@ -224,7 +226,7 @@ The cheapest tasks are RC2, RC6, RC7 and RC33, then RC4 and RC34; RC5 and RC37 a
   `system_gesture_exclusion.rs`, sized so the stack's clip keeps every region; in
   `flui-rendering`, the `docs/TESTING.md` section on reading an overflow answer, the
   overflow-gated clips of `ARCHITECTURE.md` (the paint-scope producers and the deferred
-  producers' row), and two stale comments in `src/testing/harness.rs` and `src/testing/mod.rs`,
+  producers' row), and two stale comments in `src/testing/harness.rs` and `src/testing.rs`,
   which change no code there.
 - **Tests:** R2's rows for the seven overflow objects, as named there, among them
   `harness_overflow_clip_publishes_what_a_clip_rect_publishes`; the shared row and the
@@ -413,12 +415,12 @@ The cheapest tasks are RC2, RC6, RC7 and RC33, then RC4 and RC34; RC5 and RC37 a
   inserted, anchor) -> Result<SplicedAnchor, SpliceOutOfRangeError>` in O(log n) plus the runs
   removed, with the caller's anchor moved with its item and returned with the change of that
   item's offset; `Virtualizer::extent_of(index) -> Option<ItemExtent>`; the module
-  documentation of `virtualization/mod.rs` corrected where it says a mid-list insert or delete
+  documentation of `virtualization.rs` corrected where it says a mid-list insert or delete
   goes through `set_count`. ADR-0003 decided both the edit and the public `ItemExtent`; the
   code and the document disagree with it, which is why the freeze admits the change
   ("Decisions for the owner", 12 and 13). If the owner declines 13, `extent_of` is dropped
   here and RC8 keeps its resident band's answers itself.
-- **Frozen-crate files:** `crates/flui-rendering/src/virtualization/mod.rs`, `sumtree.rs`.
+- **Frozen-crate files:** `crates/flui-rendering/src/virtualization.rs`, `virtualization/sumtree.rs`.
 - **Owns:** those and their tests (`src/virtualization/tests.rs`, and the new
   `tests/virtualizer.rs` with its line in `tests/main.rs`); the other statements of the rule
   the splice changes: `crates/flui-rendering/benches/virtualizer.rs`,
@@ -596,96 +598,186 @@ The cheapest tasks are RC2, RC6, RC7 and RC33, then RC4 and RC34; RC5 and RC37 a
 - **What:** the ADR of W12, in the shape of `docs/adr/README.md`, with the options of
   [design.md](design.md). It records what W12 holds fixed and answers W12's eight scenarios,
   each with the type or the named test that rules the failure out: a class for every action;
-  the typed outcome of a stopped activation and the order under a panic; the doors tests
-  use; liveness per group at the snapshot; the snapshot from the unpruned hit path and the
+  an activation that regions hear and none stops, and the order under a panic; the doors
+  tests use; liveness from the frame on screen; the record from the unpruned hit path and the
   terminal event for every end of a contact; a field's overlays in its group; configuration
-  read at delivery; a down that stops a fling. It carries `Supersedes: ADR-0208 §2 rule 4
-  only (who admits a hold)` and states the ownership row "consuming region, outside contact"
-  itself. ADR-0208 is not edited in this task. Its first step settles the W12 points of
+  read at delivery; a down that stops a fling. It also decides which of a barrier and a region
+  dismisses a popup route. It names ADR-0208 §2 rule 4 (who admits a
+  hold) as the section its acceptance supersedes, and states the ownership row "consuming
+  region, outside contact" itself. ADR-0208 is not edited in this task. Its first step settles the W12 points of
   [design.md](design.md), "Unverified", by reading
   `crates/flui-interaction/src/gesture/arena/` and the binding's teardown paths.
 - **On acceptance** (the owner's change, or this task's last commit once the owner says
-  so): ADR-0208 gets `Superseded-by:` for §2 rule 4 only and keeps its text, and
-  `docs/gaps.md` gets one bullet per unbuilt section of the new ADR, the ownership row among
-  them. RC15 and RC32 remove them.
+  so): the owner answers the six points of the ADR's "Open at acceptance", the first of
+  which is decision 21 of [design.md](design.md). ADR-0208 gets `Superseded-by:` for §2 rule
+  4 only and keeps its text, unless the fifth point is answered with one record for the
+  whole ownership table. ADR-0020 gets `Superseded-by:` for the one sentence of its §6 that
+  gives every `ModalRoute` a barrier, and ADR-0330 §2's "the barrier" is rewritten as the
+  route's pointer dismissal. `docs/gaps.md` gets one bullet per unbuilt section of the new
+  ADR, the ownership row among them. RC15 and RC32 remove them.
 - **Owns:** one new file in `docs/adr/`; the header line of
-  `docs/adr/ADR-0208-gesture-ownership-table-and-composition.md`; its bullets in
-  `docs/gaps.md`.
+  `docs/adr/ADR-0208-gesture-ownership-table-and-composition.md` and of
+  `docs/adr/ADR-0020-transition-modal-route-seam.md`, and that sentence of
+  `docs/adr/ADR-0330-navigation-is-a-typed-router-reached-from-the-context.md`; its bullets
+  in `docs/gaps.md`.
 - **Checks:** the `checks` job's document steps, the ADR-number step; a design read.
 - **Depends:** — **Size:** M
 
-### RC15. Tap regions, the pointer route
+## Tier A, gated or waiting on a gated task
 
-- **What:** W12 as RC14 decides it, without the accessibility route: `TapRegionEvent`,
-  `TapPhase`, `TapOrigin`, `TapRegionRegistry` and its ids, an entry being an identity and a
-  `Weak` to its state's cell; the snapshot taken from the hit-test result of the down and
-  kept on `CachedPointerRoute`, with the slop latch and the group liveness asked then; the
-  terminal event delivered from the one place a cached route is removed; the hold a
-  consuming region admits and its row in the ownership table; the registry on `BuildOwner`
-  and the infallible `tap_regions()` capability; `RenderTapRegion`; `TapRegion` and
-  `TapRegionGroup::maybe_of`; `PopupRoute::tap_region_group`; the field's handles and
-  toolbar joining the field's group; the names re-exported from `flui_sdk::interaction`. The
-  paragraph "A hold is an admission kind" of `crates/flui-interaction/docs/ARCHITECTURE.md`
-  is rewritten for two producers, and the task removes its bullets from `docs/gaps.md`.
-- **Owns:** a new module `crates/flui-interaction/src/pointer/tap_region.rs`, the collection
-  and the route removal in `crates/flui-interaction/src/binding/mod.rs`, that paragraph of
-  `crates/flui-interaction/docs/ARCHITECTURE.md`; the registry's field in
-  `crates/flui-view/src/owner/build_owner.rs`, the capability in
-  `crates/flui-view/src/context/build_context.rs` and its implementations; the wiring in
-  `crates/flui-runtime/src/presentation/assembly.rs`;
+### RC15. Tap regions, the pointer route (gated)
+
+- **What:** W12 as RC14 decides it, without the accessibility route (ADR-0424 §1 to §5).
+  - The event and the registry: `TapRegionEvent` with its `TapContactId` and latched
+    buttons, `TapPhase`, `TapOrigin`, `TapSide`, `TapRegionRegistry`, its ids and
+    `mint_group`, and `TapRegionCell`, the trait a region's cell answers: an entry is an
+    identity and a `Weak` to that cell, and the group, the consume flag and the callbacks are
+    read from the cell. Members are told newest registration first. The `GestureBinding`
+    creates the registry, and the presentation's assembly passes it to the `BuildOwner`
+    through the constructor that takes the focus manager, in both constructors of
+    `PresentationState`; the infallible `tap_regions()` capability.
+  - The answer of a down's hit test: `DownHit`, the return type of the closure of
+    `dispatch_pointer_on`, with `Unanswered`, the mark of a path a hit-test panic cut and,
+    for an embedded surface, the marked render ancestors of its root; every caller of
+    `dispatch_pointer_on` follows.
+  - The record: `TapContact`, built from that answer and shared by `Rc` from
+    `CachedPointerRoute`, listing the live members with their sides, with the slop latch.
+    Liveness asked per member then, through the cell's `is_live`, for the `RenderId` its
+    `RenderTapRegion` published into a `SubtreeAnchor`.
+  - The order of a down's arm (ADR-0424 §3): `admit`, the hold, the route's dispatch, the
+    hold latch, the regions' `Down`, and no close of the arena for a contact that ended in
+    between; a `Cancel` caused by a `Down` callback is told after that callback returns.
+  - The ends: `PointerSequences`'s three removers are `#[must_use]` and answer a `Removed`,
+    reached through `Removed::end`; one row per row of ADR-0424 §3's table, the route
+    replaced at admission and the end during a down's delivery among them. A close tells
+    regions in one step of `retire_closed`, after the arena's drain and in its mode, and a
+    terminal in flight when a close is asked for is told there. The rustdoc of
+    `cancel_all_pointer_sequences`, `cancel_active_pointers` and `handle_lifecycle_pause` is
+    rewritten: the pause path is silent for a route's targets, and arena members and regions
+    hear the cancel.
+  - The hold: the arena's answer, to its own crate, to whether a member other than a given
+    one holds a contact on its down, and the hold latch the binding sets from it before the
+    arena closes; the hold the binding admits for a consuming region and its row in the
+    ownership table. The consume flag is off unless a view sets it. The paragraph "A hold is
+    an admission kind" of `crates/flui-interaction/docs/ARCHITECTURE.md` is rewritten for
+    its three producers (the moving scrollable, the double tap's bounced down, the binding
+    for a consuming region).
+  - The objects and views: `RenderTapRegion`, `RenderTapRegionScope`; `TapRegion`,
+    `TapRegionScope`, `TapRegionGroup::maybe_of`, an inherited value.
+  - The popup route's two forms: one field holds the route's pointer dismissal. A modal
+    route wraps its barrier and page in a `TapRegionScope`;
+    `PopupRoute::dismiss_outside(OutsideDismissal)` gives the route no barrier and a page in
+    a `TapRegion` that calls `maybe_pop` on an outside `Tap`. `PageHandle::push_popup` keeps
+    its signature. Escape pops a route that either form can dismiss (`RouteKeys`), and the
+    outside form publishes its dismiss node from a box under the page that takes no hit.
+  - `ContextMenuArea` (`popup_menu.rs`) moves to the second form with the group its state
+    reads or mints, and its opener is a region of that group. It consumes on every
+    platform, as its barrier did. **An ancestor scroll closes the menu:** the area subscribes
+    to the position of the nearest scrollable above it (`ScrollPositionScope`) and closes its
+    menu when it changes, since the menu's anchor is a rectangle fixed at open
+    (`a_context_menu_closes_when_an_ancestor_scrolls`). Its tests of the barrier move to the
+    region, each change of expectation justified in the pull request.
+  - The field's group, minted by its state, and its handles and toolbar reading it from
+    that state; the names re-exported from `flui_sdk::interaction`.
+  - The task removes its bullets from `docs/gaps.md`, "No tap regions" among them.
+- **Frozen-crate files:** `crates/flui-rendering/src/pipeline/owner/hit_test.rs`
+  (`is_shown_box` becomes the public `PipelineOwner::shows`) and
+  `crates/flui-rendering/src/pipeline/owner/placement.rs` (`PipelineOwner::painted_before`,
+  a new read of `last_child_paint_orders`). Both read the records of the last frame and
+  change no behaviour. The task does not start until the owner grants decision 21 of
+  [design.md](design.md) here, or the freeze lifts.
+- **Owns:** a new module `crates/flui-interaction/src/pointer/tap_region.rs`, the collection,
+  the hold and the removers' callers in `crates/flui-interaction/src/binding/mod.rs`, the
+  removers in `binding/pointer_sequences.rs`, the hold question in
+  `crates/flui-interaction/src/gesture/arena/`, that paragraph of
+  `crates/flui-interaction/docs/ARCHITECTURE.md`; the two frozen-crate files above; the
+  registry's field in `crates/flui-view/src/owner/build_owner.rs` and `binding.rs`, the
+  capability in `crates/flui-view/src/context/build_context.rs` and its implementations; the
+  wiring in `crates/flui-runtime/src/presentation/assembly.rs` and the hit closures of
+  `crates/flui-runtime/src/ui_runtime/input.rs`, `frame.rs` and `agent.rs`;
   `crates/flui-objects/src/interaction/tap_region.rs` (new),
   `crates/flui-objects/tests/harness/tap_region.rs` (new);
-  `crates/flui-widgets/src/interaction/tap_region.rs` (new) and its test module; the builder on
-  `PopupRoute` in `crates/flui-widgets/src/navigator/page_route.rs` and its use in
-  `popup_menu.rs`; the group of the overlay entries in
-  `crates/flui-widgets/src/text/editable_text/handles.rs`,
+  `crates/flui-widgets/src/interaction/tap_region.rs` (new) and its test module; the two
+  forms in `crates/flui-widgets/src/navigator/modal_route.rs`, `page_route.rs` and
+  `route_keys.rs`, and `popup_menu.rs` with `tests/context_menu_area.rs`; the group of the
+  overlay entries in `crates/flui-widgets/src/text/editable_text/handles.rs`,
   `text/selection_area/handles.rs` and `text/selection_menu/toolbar.rs`; the re-export lines
   of `crates/flui-sdk/src/lib.rs` and its surface test; the new row in
-  `crates/flui-testing/src/ownership.rs`.
-- **Tests:** R12's tests, as named there, except those RC32 names; a harness row
-  `harness_tap_region_marks_its_hit_entry_and_joins_the_hits_below`; the ownership table's
-  new row.
-- **Checks:** clippy and nextest for `flui-interaction`, `flui-objects`, `flui-view`,
-  `flui-runtime`, `flui-widgets`, `flui-sdk`, `flui-testing`.
+  `crates/flui-testing/src/ownership.rs`; the perf scenarios in `flui-widgets`. The records
+  the task makes untrue, each rewritten in it: the section "`ContextMenuArea` shows its menu
+  as a popup route" of `crates/flui-widgets/ARCHITECTURE.md` (a barrier-dismissible route, a
+  tap outside that hits the barrier, the dismiss node as the barrier's); the section "Tap
+  regions have no surface object" of `crates/flui-objects/ARCHITECTURE.md` ("FLUI has no tap
+  regions yet", "no test holds this").
+- **Tests:** R12's tests, as named there, except those RC32 names; the harness rows
+  `harness_tap_region_marks_its_hit_entry_and_joins_the_hits_below` and
+  `harness_tap_region_scope_marks_its_hit_entry`; the ownership table's new row;
+  `a_move_allocates_nothing_for_the_regions_of_its_contact`; the perf scenarios of a down
+  and an up with no region, with one and with a thousand, run on the branch with
+  `gh workflow run Perf --ref <branch>`.
+- **Checks:** clippy and nextest for `flui-interaction`, `flui-rendering`, `flui-objects`,
+  `flui-view`, `flui-runtime`, `flui-widgets`, `flui-sdk`, `flui-testing`, and for
+  `flui-material`, whose dialogs are modal routes.
 - **Owed on devices:** an outside tap from touch, mouse and stylus on each host, and a first
   click on an inactive window on macOS, as rows of `platform-parity.toml`.
 - **Depends:** RC14, RC0 **Size:** L
 
 ### RC32. Tap regions, accessibility activations
 
-- **What:** W12's activation route as RC14 decides it. The class of every `SemanticsAction`,
-  held where the ADR puts it (recommended: beside the enum in `flui-protocol`);
-  `deliver_semantics_action`, with the two-way ancestry walk and one `TapRegionEvent` with
-  `TapOrigin::Semantics`; the typed outcome of a stopped activation through
-  `PresentationState::dispatch_semantics_action` and the agent's act outcome, with the act
-  schema's expectation changed and justified in the pull request;
-  `SemanticsActionInvocation::invoke` joins `disallowed-methods` with its one `#[expect]`.
-  `flui_testing::a11y::invoke_semantics_action` calls the door and gains nothing. No test
-  moves onto `Harness`: the widget tests that resolve and invoke by hand are test code,
-  exempt from the lint, and move with ADR-0400's migration. A `Tester` verb for a semantic
-  action is added here only with the agreement of the testing-platform spec's owner.
-- **Owns:** a new module in `crates/flui-view/src/` for the door;
-  `crates/flui-runtime/src/presentation/accessibility.rs` and the semantic arm of
-  `crates/flui-runtime/src/ui_runtime/agent.rs`; the class and the outcome's variant in
-  `crates/flui-protocol/src/` with its schema expectation; the one call in
-  `crates/flui-testing/src/a11y.rs`; the sentence of `crates/flui-widgets/ARCHITECTURE.md`
-  that names `PipelineOwner::resolve_semantics_action` as the route; the entry in
-  `clippy.toml`; new cases in the tap-region test module of `flui-widgets` and in
-  `flui-runtime`'s tests; its bullets in `docs/gaps.md`.
+- **What:** W12's activation route as RC14 decides it (ADR-0424 §6 and §7). Not gated; it
+  waits on RC15.
+  - The class of every `SemanticsAction`, `SemanticsAction::is_activation`, beside the enum
+    in `flui-protocol`: `Click` and `ShowContextMenu`. The protocol gains no other value.
+  - The render object a resolved `SemanticsActionInvocation` carries (the one that formed a
+    boundary node, the host of a region node, none for an unbound node).
+  - The door is `PresentationState::dispatch_semantics_action`: the closing check, the
+    resolve, the regions told (`TapRegionRegistry::tell_activation`, from the two-way
+    ancestry walk with the scopes on it: `Down`, `Up` and `Tap` with `TapOrigin::Semantics`),
+    the closing check again, the handler. No region stops an activation.
+    `SemanticsActionInvocation::invoke` joins `disallowed-methods` with its one `#[expect]`,
+    in that function. The rustdoc of `AgentError::HandlerPanicked` names a region's callback
+    beside the handler.
+  - `flui_testing::a11y::invoke_semantics_action` decodes and calls the presentation's door
+    through `UiRuntime::dispatch_semantics_action_for_test`, behind the `testing` feature;
+    its three callers in `flui-testing` follow. The activation tests run through
+    `Tester::try_semantics_action`, which reaches the dispatch through the window's agent.
+  - The hand form goes: the sites of `crates/flui-widgets/tests/catalog_disclosure.rs`,
+    `catalog_slider.rs`, `scroll.rs` and `semantics.rs` that resolve with
+    `PipelineOwner::resolve_semantics_action` and invoke by hand move to
+    `Tester::semantics_action`. A site that cannot move gets an entry in `docs/gaps.md`,
+    written by this task.
+- **Owns:** `tell_activation` in `crates/flui-interaction/src/pointer/tap_region.rs`; the
+  invocation's render object in `crates/flui-semantics/src/owner.rs`;
+  `crates/flui-runtime/src/presentation/accessibility.rs`, the testing accessor beside
+  `presentation_closing_for_test` in `crates/flui-runtime/src/ui_runtime/presentations.rs`
+  and the rustdoc in `crates/flui-runtime/src/ui_runtime/agent.rs`; the class in
+  `crates/flui-protocol/src/semantics.rs`; `crates/flui-testing/src/a11y.rs` and its callers
+  in `widgets.rs`, `widgets/harness.rs` and `gesture_alternatives.rs`; those four test files
+  of `flui-widgets`; the sentence of `crates/flui-widgets/ARCHITECTURE.md` that names
+  `PipelineOwner::resolve_semantics_action` as the route; the entry in `clippy.toml`; new
+  cases in the tap-region test module of `flui-widgets` and in `flui-runtime`'s tests; its
+  bullets in `docs/gaps.md`.
 - **Tests:** `a_screen_reader_activation_is_classified_by_ancestry`,
   `an_activation_of_a_merged_node_above_a_region_is_inside_it`,
   `a_screen_reader_activation_is_classified_once`,
-  `a_consumed_outside_activation_does_not_run_its_action`,
-  `a_consumed_outside_activation_is_reported_as_consumed`,
-  `a_panicking_region_callback_still_decides_the_activation`,
-  `every_semantics_action_has_a_tap_class` (or the compile-time form),
-  `a_scroll_action_outside_a_consuming_region_still_runs`. `rg '\.invoke\(\)'` over
-  production code finds the door and no other caller of an invocation.
-- **Checks:** clippy and nextest for `flui-protocol`, `flui-view`, `flui-runtime`,
-  `flui-testing`, `flui-widgets`; workspace clippy once, for the new disallowed method.
+  `a_region_that_acts_on_down_closes_on_an_activation`,
+  `an_activation_outside_a_consuming_region_still_runs_its_action`,
+  `a_panicking_region_callback_still_runs_the_handler`,
+  `a_presentation_closed_by_a_region_callback_runs_no_handler`,
+  `the_dismiss_node_of_a_route_dismissed_outside_pops_it_once`,
+  `the_kit_door_tells_regions_as_the_runtime_door_does`,
+  `every_semantics_action_has_a_tap_class` (the two lists over `SemanticsAction::ALL`),
+  `an_action_that_is_no_activation_reaches_no_region_and_runs`, the activation rows of
+  `a_press_on_an_embedded_view_is_inside_the_region_around_it` and
+  `two_contacts_outside_a_region_end_with_their_own_ids`. A search for a resolved
+  invocation invoked by hand finds the door in production code and, in `tests/`
+  directories, only `flui-semantics`.
+- **Checks:** clippy and nextest for `flui-protocol`, `flui-semantics`, `flui-interaction`,
+  `flui-runtime`, `flui-testing`, `flui-widgets`; workspace clippy once, for the new
+  disallowed method.
+- **Owed on devices:** a screen reader's click outside a focused field (VoiceOver, TalkBack,
+  Narrator), as rows of `platform-parity.toml`.
 - **Depends:** RC15 **Size:** M
-
-## Tier A, gated or waiting on a gated task
 
 ### RC16. ADR: filters and group blend as paint effects
 
@@ -944,11 +1036,12 @@ The cheapest tasks are RC2, RC6, RC7 and RC33, then RC4 and RC34; RC5 and RC37 a
 ### RC33. Anchored placement
 
 - **What:** W23. `AnchoredPlacement`, `PlacementSide`, `NoFit`, `Placed`, `PlacementMemory`,
-  `PlacementArea::of`, the one layout delegate over them. `MenuPlacement` and the selection
-  toolbar's `ToolbarLayout` are deleted; the popup menu configures the delegate with
+  `PlacementArea::of`, the one layout delegate over them. The popup menu's and the selection
+  toolbar's own delegates are deleted; the popup menu configures the delegate with
   `NoFit::Overlap` and the selection toolbar with its over-and-under order, each holding a
   `PlacementMemory` in its state.
-- **Owns:** `crates/flui-widgets/src/overlay/placement.rs` (new) and its test module; the
+- **Owns:** `crates/flui-widgets/src/overlay/placement.rs` (new) and
+  `crates/flui-widgets/tests/anchored_placement.rs` (new); the
   placement code of `crates/flui-widgets/src/popup_menu.rs` and
   `crates/flui-widgets/src/text/selection_menu/toolbar.rs`.
 - **Tests:** `a_placement_takes_its_preferred_side_when_it_fits`,
@@ -958,9 +1051,14 @@ The cheapest tasks are RC2, RC6, RC7 and RC33, then RC4 and RC34; RC5 and RC37 a
   `a_placement_of_a_child_larger_than_the_area_is_finite`,
   `a_placement_that_shrinks_fits_on_its_roomiest_side`,
   `a_placement_that_overlaps_reports_that_it_covers_its_anchor`,
-  `a_placement_stays_above_the_keyboard`; the popup menu's and the selection toolbar's
-  placement tests unchanged. `rg 'MenuPlacement'` finds nothing in the repository, and
-  `rg 'ToolbarLayout' crates/` finds nothing; `packages/flui-cupertino/src/
+  `a_placement_stays_above_the_keyboard`; through the widgets,
+  `the_menu_keeps_clear_of_the_safe_area_and_overlaps_on_the_roomier_side`,
+  `the_menu_keeps_its_side_until_its_preferred_side_has_room_to_spare`,
+  `the_menu_keeps_its_side_across_the_rebuilds_a_keyboard_causes`,
+  `the_toolbar_centres_over_the_selection_and_keeps_clear_of_the_safe_area` and
+  `the_toolbar_goes_back_over_the_selection_once_it_has_room_to_spare`; the popup menu's and
+  the selection toolbar's earlier placement tests unchanged. A search for the menu's old delegate finds nothing in the repository,
+  and `rg 'ToolbarLayout' crates/` finds nothing; `packages/flui-cupertino/src/
   navigation_toolbar.rs` keeps its own type of that name, which is another concept.
 - **Checks:** clippy and nextest for `flui-widgets`; clippy and nextest for
   `packages/flui-material` and `packages/flui-cupertino` (users of the menu and the toolbar).
@@ -1025,16 +1123,16 @@ The cheapest tasks are RC2, RC6, RC7 and RC33, then RC4 and RC34; RC5 and RC37 a
   the data table's tests green under the new name; the mutation run over `resolve` is caught
   by them, or the task adds the row that catches it. `rg 'TableColumnWidth'` across `crates/`,
   `packages/`, `docs/`, `changelog.d/` and each `ARCHITECTURE.md` finds it only in this spec,
-  in the task's own fragment and in released entries of `CHANGELOG.md`.
+  in the task's own fragment, in the "formerly" note of `changelog.d/widgets-one-path.md` and
+  in released entries of `CHANGELOG.md`.
 - **Checks:** clippy and nextest for `flui-objects`, `flui-widgets`, `flui-sdk`,
   `packages/flui-material`, and the facade's own tests.
 - **Depends:** — **Size:** M
 
 ### RC41. Grid
 
-- **What:** W21. `RenderGrid`, `GridParentData`, `Grid`, `GridCell`. The first step defines the
-  parent-data type in `flui-objects` and mounts one child ([design.md](design.md),
-  "Unverified"); if that cannot work the task stops and is marked gated here.
+- **What:** W21. `RenderGrid`, `GridParentData`, `Grid`, `GridCell`. `GridParentData` is defined in
+  `flui-objects`, beside the grid.
 - **Owns:** `crates/flui-objects/src/layout/grid.rs` (new),
   `crates/flui-objects/tests/harness/grid.rs` (new),
   `crates/flui-widgets/src/layout/grid.rs` (new) and its test module.
@@ -3725,3 +3823,614 @@ expectation; the mutation run was not made, since cargo-gamma is not installed.
 Files outside the task's list: `crates/flui-widgets/tests/contracts.rs` (the four rows of
 `nested_scroll_channel`) and `crates/flui-widgets/tests/collapsing_header.rs`, where the two
 header rows sit beside the screen they build on.
+
+### RC33
+
+Built: `crates/flui-widgets/src/overlay/placement.rs`, exported from the crate root:
+`PlacementSide`, `PlacementAlignment`, `NoFit`, `Placed` (`offset`, `side`, `covers_anchor`),
+`AnchoredPlacement` (`new`, `fallback`, `alignment`, `gap`, `margin`, `no_fit`; `limit`,
+`place`), `PlacementMemory`, `PlacementArea` (`of`) and the delegate `AnchoredLayout`. `limit`
+is the room of the roomiest listed side under `NoFit::Shrink` and the area less the margin under
+`NoFit::Overlap`; `place` keeps `current` while the child still fits there unless a side listed
+before it holds the child with `FLIP_BACK_SLACK` (16) to spare along its axis, else takes the
+first listed side with room, else the roomiest, then clamps into the area less the margin, a
+child larger than it standing at the area's start (the right in right-to-left text), and
+computes `covers_anchor` from the rectangles. `AnchoredLayout` limits the child to `limit`,
+reads the memory before `place` and writes the side after it, and leaves the memory out of
+`should_relayout`. `PlacementArea::of` depends on `view_padding` and `view_insets` of the
+nearest `MediaQuery` and takes `view_insets + padding()`. The popup menu's own delegate and the
+selection toolbar's `ToolbarLayout` are deleted: `MenuPanel` builds `AnchoredLayout` with below
+then above, a start alignment and `NoFit::Overlap`, its state holding the memory; the toolbar's
+look is built by a stateful `PlacedToolbar` whose state holds the memory, with above then below,
+gap and margin 8 and `NoFit::Overlap`.
+
+Decisions the spec left open, taken here:
+
+- `limit` and `place` take the reading direction, which the proposed signatures left out: the
+  room on `Start` is the left or the right of the anchor. The room of one side stays private, and
+  `Placed` has no `anchor_in_area`: no caller reads either.
+- The alignment along a side is `PlacementAlignment` (`Start`, `Center`, `End`). A start or end
+  alignment hangs from the anchor's other edge where the child would run past the area: that is
+  the menu's horizontal flip at a window edge, which its placement row
+  ("a click by the right edge flips left") pins and which a shift into the area alone would not
+  give.
+- The toolbar placed against two anchor points, the top of the start's line and the bottom of
+  the end's line, with a gap of 8 over and 32 under. Its anchor is now one rectangle between the
+  two points, reaching 24 further down for the handle under the end, with one gap of 8. A
+  toolbar is centred between the x of the selection's two ends rather than over its start, the
+  changelog's "Changed" line.
+- The remembered side is given back: a side listed before the current one takes the child back
+  once it has 16 to spare. The deleted toolbar delegate went back over the selection as soon as
+  it fitted; the menu, whose anchor does not move while it is open, changes only when its window
+  does.
+- A child with room on no side goes on the roomiest listed side, compared by the area of each
+  room, the earlier on a tie. The menu and the toolbar went to their second side before.
+- `covers_anchor` is computed: the child's rectangle overlaps the anchor's interior, a
+  zero-size anchor (the menu's pointer) included. A child with room on no side that ends in the
+  gap covers nothing and says so.
+- A dry baseline query of `RenderCustomSingleChildLayoutBox` calls `position_for_child` too,
+  which writes the memory; the delegate cannot tell it from a layout without a hook in the frozen
+  `flui-rendering`, so it is the `docs/gaps.md` entry "A dry baseline query of an anchored
+  placement writes the side it remembers".
+- `NoFit::Shrink` is the default of `AnchoredPlacement::new`, so a caller asks for a covered
+  anchor by name.
+- The tests are integration tests (`crates/flui-widgets/tests/anchored_placement.rs`), as the
+  Definition of Done asks, in place of a test module beside `placement.rs`.
+- `a_placement_stays_above_the_keyboard` runs on `HeadlessHost`: a scenario `Tester` window has
+  no keyboard inset, which the ADR-0400 entry of `docs/gaps.md` lists.
+- `PlacementArea::of` takes the window's insets off the overlay's edges: an overlay that does not
+  reach a window edge under a `MediaQuery` still carrying its inset loses room, the `docs/gaps.md`
+  entry "An anchored placement takes the window's insets off an overlay that does not reach the
+  window's edges".
+
+Tests (`crates/flui-widgets/tests/anchored_placement.rs`):
+`a_placement_takes_its_preferred_side_when_it_fits` (each of the four sides, with gap 4),
+`a_placement_falls_back_in_order` (below and after without room, over taken; after taken over
+over), `a_placement_shifts_to_stay_inside` (margin 8 at both edges; a negative, NaN or infinite
+gap and margin are none; an area narrower than twice the margin is its middle line),
+`a_placement_does_not_flip_back_and_forth_at_the_threshold` (room 49 and 51 alternated, the side
+kept; 15 to spare kept, 16 taken back; the first listed side kept with 1 to spare; along x,
+after the anchor with 1 to spare not taken back and with 16 taken; afresh, the preferred side;
+an unlisted current side not
+kept; a child taller than the room by 1e-6 fits, by 1e-5 does not),
+`a_placement_keeps_its_side_across_a_rebuild` (`Tester`: an anchor moved by a signal keeps the
+child over it, 16 to spare takes it back under, a new placement lays it out again, a fresh mount
+goes under), `a_placement_mirrors_in_rtl` (both sides and both edge alignments in both
+directions, the flip at the left edge, the limit on `Start` right-to-left, a mounted child
+following a change of direction),
+`a_placement_of_a_child_larger_than_the_area_is_finite` (the area's start in both directions,
+infinite and NaN sizes and anchors, an unbounded area, inside the area for anchors in and out of
+it), `a_placement_that_shrinks_fits_on_its_roomiest_side` (`Shrink` the default, the limit, and a
+mounted child of 1000 held to 384 by 168 at 8, 124),
+`a_placement_that_overlaps_reports_that_it_covers_its_anchor` (the limit with and without a
+margin), `a_placement_stays_above_the_keyboard` (a docked keyboard 100 tall, a bottom safe area
+100 tall, a keyboard 100 tall over a bottom safe area 100 tall, a keyboard and a safe area that
+rise after mount, a keyboard taller than the window, and none).
+Through the widgets: `contracts::context_menu_area` gains
+`the_menu_keeps_clear_of_the_safe_area_and_overlaps_on_the_roomier_side`,
+`the_menu_keeps_its_side_until_its_preferred_side_has_room_to_spare` (the window grown under an
+open menu) and `the_menu_keeps_its_side_across_the_rebuilds_a_keyboard_causes` (`HeadlessHost`:
+a keyboard rising and falling under a menu assistive technology opened, each move rebuilding
+the menu), and `contracts::selection_menu` gains
+`the_toolbar_centres_over_the_selection_and_keeps_clear_of_the_safe_area` (centred between the ends of "beta";
+a top safe area puts it 32 under the line; room on neither side keeps its height at the safe
+area's top) and `the_toolbar_goes_back_over_the_selection_once_it_has_room_to_spare` (a scroll
+under, 4 to spare kept under, 20 to spare back over). The earlier rows of both and of
+`contracts::selection_area_menu` pass unchanged.
+
+Each rule was broken by hand once, the file restored after each run (`cargo test -p
+flui-widgets --test widgets_it` with the module's or the contract's filter), each caught:
+the side given back without the 16 to spare (`a_placement_does_not_flip_back_and_forth_at_the_threshold`,
+`a_placement_keeps_its_side_across_a_rebuild`, `contracts::context_menu_area`,
+`contracts::selection_menu`); never given back (the same four); a slack of 15
+(`a_placement_does_not_flip_back_and_forth_at_the_threshold`); the fit strict, and the fit
+without its tolerance (the same); the two `End` alignments swapped (`a_placement_mirrors_in_rtl`);
+`End` read left to right (`a_placement_mirrors_in_rtl` and two more); the gap and margin taken
+raw, and no middle line for a narrow area (`a_placement_shifts_to_stay_inside`); crossed edges
+kept (`a_placement_stays_above_the_keyboard`, the keyboard taller than the window); `Overlap` the
+default (`a_placement_mirrors_in_rtl`, `a_placement_that_shrinks_fits_on_its_roomiest_side`); the
+delegate's width limit dropped (`a_placement_that_shrinks_fits_on_its_roomiest_side`); the
+padding left out of the area, and the area depending on the padding alone
+(`a_placement_stays_above_the_keyboard`); each term of `should_relayout` dropped: the placement
+(`a_placement_keeps_its_side_across_a_rebuild`), the area (`a_placement_stays_above_the_keyboard`)
+and the direction (`a_placement_mirrors_in_rtl`); the roomiest side taken as the first
+(`a_placement_that_shrinks_fits_on_its_roomiest_side`,
+`a_placement_that_overlaps_reports_that_it_covers_its_anchor`, `contracts::context_menu_area`).
+Through the widgets: the menu's and the toolbar's `PlacementArea::default()` for
+`PlacementArea::of`, a new `PlacementMemory` on each build, and `NoFit::Shrink` for `Overlap`,
+each caught by `contracts::context_menu_area` or `contracts::selection_menu`; the toolbar centred
+on the selection's start, and its anchor without the handle's clearance, each caught by
+`contracts::selection_menu`. The menu's new memory on each build survived the first run (a
+window resize lays the menu out again without building it) and is caught by
+`the_menu_keeps_its_side_across_the_rebuilds_a_keyboard_causes`, added for it. The earlier rules
+of the first round (the current side never kept, no fallback but the roomiest, no shift into the
+area, the start alignment and the fallback above of the menu, the margin, gap and fallback below
+of the toolbar, `covers_anchor` always false, the non-finite guards) were broken by hand at
+`416d8194` and caught. For the second round's rows: the flip-back allowed past the current side,
+caught by `a_placement_does_not_flip_back_and_forth_at_the_threshold`; the area taking
+`view_padding` whole, and depending on the insets alone, each caught by
+`a_placement_stays_above_the_keyboard`; the spare along x read as a height, caught by
+`a_placement_does_not_flip_back_and_forth_at_the_threshold`. cargo-gamma is not installed in this session, so no mutation run was made.
+
+Checks: `cargo fmt --all`; `cargo clippy -p flui-widgets -p flui-material -p flui-cupertino -p
+flui-gallery --all-targets -- -D warnings`: clean. `cargo test --no-fail-fast` of the same four:
+`flui-widgets` 38 unit, 3 `image`, 3 `image_async`, 4 `image_network`, 1 `nested_scroll_ui`, 31
+perf, 1 `routable_ui`, 398 `widgets_it` and 76 doc tests passed; `flui-material` 8 unit, 23
+`material_it`, 12 perf, 47 doc tests; `flui-cupertino` 6 `cupertino_it`, 3 perf, 12 doc tests;
+`flui-gallery` 22 `gallery_it`, among them `every_catalog_export_is_shown_or_classified` with the
+eight names under `support`. `tools/prose-check.sh` against the merge base prints nothing.
+
+Searches: `rg` for the menu's old delegate finds nothing in the repository, and
+`rg 'ToolbarLayout' crates/` finds nothing; `rg 'anchor_in_area'` finds only this record; the
+room of one side is the private `room_inside`.
+
+Files outside the task's list: `crates/flui-widgets/src/overlay/mod.rs` and
+`crates/flui-widgets/src/lib.rs` (the module and the exports), `crates/flui-widgets/tests/main.rs`
+(the module), `crates/flui-widgets/tests/context_menu_area.rs`,
+`crates/flui-widgets/tests/selection_menu.rs` and `crates/flui-widgets/tests/contracts.rs` (the
+widgets' placement rows), the doc of `ContextMenuArea` in `context_menu.rs`, the doc of `toolbar` in `editable_text/handles.rs` and
+`selection_area/menu.rs`, the menu paragraph of `crates/flui-widgets/ARCHITECTURE.md`,
+`examples/gallery/coverage.toml` (the eight names under `support`: none is a view),
+`changelog.d/render-coverage-anchored-placement.md`, `docs/gaps.md` (the floating keyboard
+clause of "No text input on mobile and the Web", and the entries "An anchored placement takes the
+window's insets off an overlay that does not reach the window's edges" and "A dry baseline query of an
+anchored placement writes the side it remembers") and W23 of `design-beyond.md`.
+
+### RC36
+
+Built: `crates/flui-objects/src/layout/tracks.rs` with `TrackSize` (the six variants, the
+`serde` derive and the `max`/`min` builders of the deleted `TableColumnWidth`), `resolve` (the
+three passes `RenderTable` ran itself, the third in two rounds) and `intrinsic_extent` (the sum the table's intrinsic
+widths take). Both answer a content track through one closure, `query(track, kind)`, which
+`RenderTable` answers with the widest cell of the column. `table_column.rs` is deleted, and
+every user moves to the new name: `RenderTable`, `Table`, the re-exports of `flui_objects`,
+`flui_widgets`'s prelude and `flui_sdk::rendering::objects`, `DataColumn::column_width` in
+flui-material, the gallery's table page, and the two unreleased fragments:
+`changelog.d/claude-project-thread-wzs1nq.md` names `TrackSize`, and
+`changelog.d/widgets-one-path.md`, which ships in the same release as the rename, names
+`TrackSize` (formerly `TableColumnWidth`). `rg TableColumnWidth` over `crates/`, `packages/`,
+`docs/`, `changelog.d/`, `src/` and `examples/` finds it only in this spec, in
+`changelog.d/render-coverage-tracks.md` and in that "formerly" note.
+
+One defect fixed beside the move: `RenderTable::compute_dry_layout` answered `Size::ZERO` for any
+row holding a baseline-aligned cell. It now lines the cells' dry baselines up as
+`perform_layout` lines their baselines up, so its answer is the layout's size.
+
+Decisions the spec left open, taken here:
+
+- `resolve` takes the parent's minimum and maximum, not one available extent, since the table
+  grows to its minimum when no column flexes and toward it when the maximum is unbounded.
+- `resolve` takes no gap: the table has none, so a gap would be a parameter no caller sets
+  above zero and no test pins. RC41 adds it with the grid's rows; W21 says so.
+- `resolve` takes the tracks as an iterator of references, so the table no longer clones each
+  column's `TrackSize` (a boxed combinator allocated on every clone) per pass.
+
+`crates/flui-sdk/tests/surface.rs` changes two lines: the `use … as _` that pins the re-export
+and the expected `pub use flui_objects::TableColumnWidth;` line. The old expectation names the
+type this task deletes, so it is the record the rename makes untrue, not a check moved to pass.
+
+Tests: the cases joined to `harness_table_resolves_each_column_width_kind` ("the combinators
+fold their operands' flex", "one operand's flex passes through a combinator", "a flexing column
+wider than its share keeps its width", "an unbounded width") and to
+`harness_table_shrinks_columns_to_their_minimums_and_stacks_rows`, now a table of seven cases
+that each also check the intrinsic widths, the dry layout (equal to the layout's size), the
+minimum intrinsic height at the maximum width and the dry baseline ("flexing columns shrink
+first, in proportion", "the widest cell of a later row", "cells whose height follows their
+width", "baseline cells whose height follows their width", "combinators over a content
+column", "a fraction keeps its share in a shrink"). The two area cases lay out `AreaLeaf`
+cells, which keep their area, so each prediction depends on the column widths, and whose
+intrinsic widths read the height they are asked at. The baseline row of
+`harness_table_lines_baseline_cells_up_and_grows_the_row_below` also checks its dry layout. `fractions_are_clamped_to_zero_and_one` (1.5 and -0.5) replaces the unit test that
+moved with the code into `tracks.rs`.
+
+Mutations, made by hand over `resolve`, `TrackSize::extent`, `combine_flex`,
+`intrinsic_extent` and the table's `widest_cell`, 40 in the first round, each run against `cargo test -p
+flui-objects --lib --test render_object_harness`. Caught before the new cases: a fixed width of
+zero, a flex column without its flex, a fraction without its factor, an intrinsic column without
+its flex or asking only the maximum, `max` and `min` folding the other way, the floor taken
+from the maximum, the unflexed sum counting the flexed columns, no grow pass, a target always the
+minimum, the remaining width not reduced by the unflexed, the flex share ignoring the flex, no
+grow toward the minimum or without the division, no shrink pass, the equal shrink skipped, taking
+the whole deficit, never stopping at a floor or never counting a column out, a sum of cells in
+place of the widest, and the clamp's upper bound (by the unit test). Survived
+and now caught by the new cases: a fraction of an unbounded width taken as infinite, a target
+always the maximum ("an unbounded width"); the flex folds of `max` and `min` reversed or taking
+the first operand, and either operand's lone flex dropped (the two combinator cases); a flexing
+column always set to its share, and the table width not raised by the grow ("a flexing column
+wider than its share keeps its width"); the proportional shrink skipped, taking the whole
+deficit, never stopping a flexing column at its floor, or not carrying the remaining flex ("the
+flexing columns shrink first, in proportion"); the intrinsic width as the widest column and not
+the sum (the intrinsic widths of "shrink past the maximum"); a cell index without its row stride
+("the widest cell of a later row"). Equivalent: the table width not set to the minimum after the
+grow without flex, since it only feeds the shrink's `total > max_extent`, false for both the
+minimum and anything below it; and the flexing column not counted out of the equal shrink when it
+reaches its floor, since that count is only the first round's divisor, each later round recounts
+the columns with room, and an equal shrink clamped at the floors ends at the same widths whatever
+the size of its first step. After the first review, a second round of eight, each caught by the cases of
+`harness_table_shrinks_columns_to_their_minimums_and_stacks_rows`: the `Min` and `Max` arms of
+the cell-width closure swapped in `perform_layout`, `compute_dry_layout` (dry layout 80 by 60
+for 100 by 40), `compute_min_intrinsic_width`, `compute_max_intrinsic_width`,
+`compute_min_intrinsic_height` (45 for 40) and `compute_dry_baseline` (60 for 40); `widest_cell`
+asking at a height of 0 in place of an unbounded one. The clamp's lower bound (`min(1.0)` for
+`clamp(0.0, 1.0)`) is caught by `fractions_are_clamped_to_zero_and_one`.
+After the second review, a third round of eleven, each caught: the content operand of a `max` or
+a `min` asked for the maximum or the minimum in place of the kind asked, four mutations, and a
+fraction's floor taken against the minimum width ("combinators over a content column" and "a
+fraction keeps its share in a shrink"); in `compute_dry_layout`, the fix taken out (the row
+answered 0 by 0 again), the cell's dry baseline not asked, the descent below the baseline
+dropped, the baseline row never marked, the row not grown to the ascent plus the descent (the dry layout of
+`harness_table_lines_baseline_cells_up_and_grows_the_row_below`), and a baseline cell with no
+baseline not counted ("baseline cells whose height follows their width").
+
+Checks: `cargo fmt --all`; `cargo clippy -p flui-objects -p flui-widgets -p flui-sdk -p
+flui-material -p flui -p flui-gallery --all-targets -- -D warnings`: clean. `cargo test
+--no-fail-fast` per package: flui-objects 18 unit, 66 harness (1 ignored), 20 and 2 doc;
+flui-sdk 4 unit, 1 `compiler_guards`, 10 `surface`, 2 doc; flui-material 8 unit, 23 `main`, 12
+perf, 47 doc; flui-widgets 38 unit, 2 `image_target`, 1 `nested_scroll_ui`, 31 perf, 1
+`routable_ui`, 388 `main`, 76 and 3 doc; flui-gallery 22 `main`; flui 2 unit, 13 `main` (4
+ignored, GPU), 1 `wasm_consumer`, 15 and 7 doc passed. flui's `thread_boundary_ui` fails 4 of 34
+trybuild cases (one of flui-animation, three thread-boundary cases) on a `help:` snippet of
+`$RUST/core` that rustc prints only with the `rust-src` component, which this session's
+toolchain lacks; none names a table. `tools/prose-check.sh` against the merge base prints
+nothing. Heli, nextest and cargo-gamma are not installed in this session. After each review
+round, clippy over the crates it touched (flui-objects, and flui-material after the first) is
+clean and their tests pass at the counts above, and flui-gallery's 22 after the dry-layout fix.
+
+Files outside the task's list: `crates/flui-objects/src/layout/mod.rs` and `src/lib.rs` (the
+module and its re-export), `crates/flui-objects/tests/harness/layout_geometry.rs` (three
+table tests and the `AreaLeaf` cell), `crates/flui-widgets/src/lib.rs` (the prelude), the gallery's
+`examples/gallery/src/pages/widgets/layout/table.rs`, and W21 of design-beyond.md and "Track
+sizing" of design.md, which named the deleted file.
+
+### RC41
+
+Built: `crates/flui-objects/src/layout/grid.rs` with `RenderGrid`, `GridParentData` and
+`MAX_GRID_TRACKS`, and `crates/flui-widgets/src/layout/grid.rs` with `Grid` and `GridCell`, both
+exported from `flui-widgets`' root and prelude. The first step held: `GridParentData` is defined
+in `flui-objects`, a `RenderBox` with `type ParentData = GridParentData` mounts and lays a child
+out at the cell it names (`harness_grid_places_a_child_at_the_cell_its_parent_data_names`), and
+`GridCell` writes it through `ParentDataView` (`a_grid_cell_places_its_child_and_moves_it_when_it_changes`).
+The track sizing is `tracks::resolve` and `tracks::intrinsic_extent`, which take the gap between
+tracks as a parameter; `RenderTable` passes 0, and its rows pass unchanged. The gap is pinned by
+`harness_grid_shares_free_space_among_fraction_tracks` (a column gap of 10 and a row gap of 20
+taken from the room the flex tracks share, and a minimum grown into after the gap) and by the
+intrinsic widths of `harness_grid_intrinsics_match_its_layout`. `TrackSize` gains
+`reads_content` and `flexes`, crate-private, which the grid's placement and its unbounded check
+read.
+
+Decisions the spec left open, taken here:
+
+- A spanning child's excess goes to the spanned content tracks: the share is the excess divided
+  by the spanned tracks that can grow (content or flex), and a flex track's share is dropped,
+  since a flex track has no content floor and grows only with the free room. W21's "or among all
+  of them when none can" is not built: a child that spans no content track is not measured and
+  overflows its cell when it is wider, because a fixed or fraction track keeps the size it
+  states. W21 of design-beyond.md now states the rule as built.
+- A cell that names only a column starts in row 0, and one that names only a row starts in
+  column 0; both are placed with the explicit cells, before the unplaced children.
+- A track whose `TrackSize::flexes()` is true (a `Flex`, an `Intrinsic` with a flex, a
+  combinator over either) on an axis whose maximum is unbounded is the layout error
+  `RenderError::unbounded_constraint("RenderGrid")`, implicit tracks included.
+- Two overlapping explicit cells are `RenderError::contract_violation`, whose fields are static,
+  so the indices of the two children are in a `tracing` warning only
+  ([gaps](../../../gaps.md#a-grids-refusal-of-overlapping-cells-does-not-name-the-two-children-in-its-error)).
+- `MAX_GRID_TRACKS` (65 536) bounds the tracks on each axis, declared and implicit: a grid that
+  declares more, or a cell or span reaching past it, is a contract violation, so an index an
+  application computed wrongly does not allocate without bound. An unplaced span is checked
+  before the cursor adds it to a column: a span of `usize::MAX` after another unplaced child
+  overflowed that sum (a debug panic, "attempt to add with overflow"), which the case of
+  `harness_grid_refuses_a_cell_past_its_track_limit` shows when the check is taken out.
+- A child's intrinsic extent that is not finite counts as zero, so one child asking for
+  unbounded room does not stretch its tracks (R21's last pitfall).
+- A `Fraction` is a share of the axis's maximum less its gaps (`tracks::room`), as CSS's `fr`
+  shares what the gaps leave: two halves 10 apart under 100 are 45 each and fill the grid, where
+  a share of the whole maximum overflowed it by the gap. The table passes no gap, so its
+  fractions are unchanged. `TrackSize::Fraction`'s doc, `tracks.rs`, the grid's module doc,
+  `Grid`'s doc and W21 state it.
+- An axis whose tracks and gaps sum to a length that is not finite (a gap of `1e308` between
+  three tracks, two tracks of `f64::MAX`) is `RenderError::contract_violation`, in the layout,
+  the dry layout and the intrinsic sizes; the columns are checked where they are resolved, so
+  the intrinsic height refuses them too. A child's offset is held to the finite range: a child
+  aligned past a cell near the largest finite length sits at `f64::MAX`, and a NaN alignment
+  leaves it at its cell's start. No cell, offset or size the grid publishes is infinite.
+- A negative or NaN `Fixed` length or `Fraction`, and a flex factor that is negative or not
+  finite, is zero in `TrackSize::extent`, the seam the table shares: no track resolves to a
+  negative extent, so no child is offered a maximum below its minimum.
+- `RenderGrid::inspect` writes the counts, the track lists and the implicit track (as `Debug`
+  fields, as `RenderTable` writes its `TrackSize`), the gaps, the alignment (`alignment`, or
+  `alignment_directional` with `x` standing for the start, as `GridParentData` reports its own),
+  the text direction and the clip.
+- The flow pass of the placement reads the named areas and only the flowed areas that reach
+  past the cursor's row, which leave the list when the cursor moves to a later row. A row the
+  cursor scanned from column 0 and found blocked at every column sends it to the lowest end of
+  the areas that blocked it, since every row before that end is blocked alike: 400 columns
+  blocked to the last row cost one jump, not 65 535 rows of probes. The overlap check among
+  named cells stays quadratic in the number of children that name a cell.
+- Under `TextDirection::Rtl` column 0 is the rightmost; a directional alignment resolves against
+  the grid's direction, which `Grid` reads from the ambient `Directionality`.
+- The grid clips through `OverflowClip` when a child lies outside it, so it joins the boxes of
+  `crate::shown` and runs the shared row
+  (`harness_grid_hits_and_publishes_a_child_only_where_it_paints`); `has_visual_overflow` is a
+  layout fact of its configuration row.
+- The harness seeds no parent-data type outside `flui-rendering` (`ParentDataSeed`, frozen): the
+  grid rows mount without layout, write each `GridParentData` through
+  `PipelineOwner::update_parent_data` and then lay out
+  ([gaps](../../../gaps.md#the-render-object-harness-seeds-no-parent-data-type-defined-outside-flui-rendering)).
+- The widget tests use `flui_testing::scenario::Tester`: AGENTS.md lists
+  `flui_testing::tester::Tester` as deprecated.
+
+Tests: R21's nine rows as R21 names them (`harness_grid_shares_free_space_among_fraction_tracks`,
+`harness_grid_sizes_a_content_track_to_its_widest_child`,
+`harness_grid_shares_the_width_of_a_spanning_child_among_its_tracks`,
+`harness_grid_sizes_rows_after_columns`, `harness_grid_places_unplaced_children_in_row_order`,
+`harness_grid_refuses_overlapping_explicit_cells`, `harness_grid_intrinsics_match_its_layout`,
+`harness_grid_mirrors_its_columns_in_rtl`,
+`harness_grid_of_flex_tracks_under_an_unbounded_axis_is_a_layout_error`), in
+`crates/flui-objects/tests/harness/grid.rs` under the `render_object_harness` family `grid`, with
+six more: `harness_grid_places_a_child_at_the_cell_its_parent_data_names` (the first step, a
+span of 0, and a child aligned past its cell hit under the later child),
+`harness_grid_shares_the_height_of_a_spanning_child_among_its_rows` (a named row span over two
+content rows, and one past the declared rows),
+`harness_grid_refuses_a_cell_past_its_track_limit`,
+`harness_grid_refuses_tracks_and_gaps_past_the_largest_finite_length` (a gap of `1e308` and
+tracks of `f64::MAX` on each axis, refused by the layout, the dry layout and every intrinsic
+size, the height included, each on a tree of its own since a failed query marks the node; a
+large finite sum that lays out; and children aligned past a cell of `1e308` or by a NaN
+alignment, whose offsets and baselines stay finite),
+`harness_grid_setters_report_what_they_change` and
+`harness_grid_describes_its_tracks_alignment_and_direction` (every field of `RenderGrid::inspect`
+and the spans and both alignments of `GridParentData`'s). The fraction row also lays out two
+halves on each axis with their gaps, a content track with a flex grown into the free room and a
+`min(40, content)` track, and negative and NaN lengths, a NaN fraction and flex factors that
+are negative or infinite, each zero (`tracks.rs` holds the same for the table's path in
+`invalid_lengths_and_flex_factors_are_zero`). The flex-tracks row also lays a fraction column out
+0 wide under an unbounded width. The unplaced-children row also flows a child that spans two
+rows, jumps a row blocked at every column to the lowest end of its blockers, does not jump a row
+scanned from a later column, and places a child below 400 columns blocked to the last row. The
+content-track row also lays a `RenderTable` out over the same tracks and three full rows of
+cells, one of which shrinks from 90 to 20, and checks each child's offset and the width against
+the grid's at a width where the content column takes its widest and one where it shrinks
+(R21: "with no spans, the column widths are the ones `RenderTable` computes"). The intrinsics row
+checks the dry layout and the dry baseline against the layout under five constraints, the
+intrinsic heights at the laid-out width and at a tight width above the natural one (a box half
+as tall as its column is wide), and at 120 for a flex column holding a wrapping paragraph, the
+intrinsic widths against the layout's width at the widest and narrowest, and the baseline as the
+upper paragraph's own plus its offset.
+`RenderGrid` has its `render_object_harness` coverage row, its `configuration.rs` row and layout
+fact, and its overflow keeper in `harness/shown.rs`. `flui-widgets`' `tests/grid.rs`, a module
+of `tests/main.rs`: `a_grid_cell_places_its_child_and_moves_it_when_it_changes`,
+`a_grid_updates_its_render_object_when_its_configuration_changes`,
+`a_grid_puts_column_zero_at_the_start_edge_of_the_ambient_direction`,
+`a_grid_reads_its_children_in_their_order` (the semantics nodes in child order against the cells'
+order) and `a_grid_cell_spans_rows_and_an_equal_cell_lays_nothing_out` (`GridCell::row_span`,
+and no node laid out after an equal tree replaces the root). `flui-testing`'s
+`has_visual_overflow` reads a grid, and `overflow_probe`'s table holds a grid row. The gallery's `examples/gallery/src/pages/widgets/layout/grid.rs` shows `Grid` and
+`GridCell` in three stories.
+
+Mutations, made by hand one at a time over the new and changed lines (`grid.rs` and `tracks.rs`
+in flui-objects, the `0.0` gaps `table.rs` passes, and `grid.rs` in flui-widgets), 78 in the
+first round, the file restored after each, the flui-objects ones run against `cargo test -p
+flui-objects --lib --test render_object_harness` and the flui-widgets ones against
+`cargo test -p flui-widgets --test widgets_it grid::`. Caught at once: the gap left out of the
+maximum, of the intrinsic sum or counted once per track; `Intrinsic` not reading its content; an
+`Intrinsic` flex or a combinator's flex not flexing; a gap of 5 passed by the table to either
+call; neighbours sharing an edge taken as overlapping; the overlap check skipped; an unnamed
+column taken as 1; an explicit cell not widening the grid; each declared-limit check dropped or
+moved to `>=`; the auto cursor reset to column 0 after a placement; a span that exactly fills
+the row wrapped; either side of `within_limit` moved to `>=`; spanning children counted as
+singles; the span sort skipped; flex tracks not counted as growable; a negative excess shared;
+the unplaced spans not widening the grid; the unbounded check skipped or the rows' half
+dropped; rows measured at an unbounded width, in layout and in the intrinsic height; the
+intrinsic height's columns resolved for any width; the RTL mirror dropped; the directional
+alignment resolved as LTR; the grid's default alignment ignored (by the widget update test);
+children laid out tight in layout or in the dry baseline; the overflow answer dropped; the
+lowest baseline taken; the cell's offset left out of either baseline; the two baselines
+swapped; a gap that is not finite kept; the children hit from the first; `parent.column` not
+described; each setter reporting nothing, the clip reporting paint only; in the widget,
+`gap` setting one axis only, each line of `update_render_object` dropped, the cell's parent data
+not written or reported as `NONE`, and the cell's alignment and column builders ignored.
+Survived and now caught by the added cases: the minimum not reduced by the gaps (the fraction
+row's grow case now has a maximum of 200, since a tight maximum shrank the mutant back); a
+combinator over a content operand not reading its content (`max(10, content)`); an unnamed row
+taken as 1 (a column-only cell above a second declared row, since an empty implicit row 0 has no height); a child's unbounded intrinsic width kept (a column whose other
+child's widest is above its floor, which the shrink pass of an unbounded ideal would reach); the
+content minimum taken as the maximum (no overflow at the narrowest width); the own-size check
+of `hit_test` dropped (a hit past the narrow grid's edge). Removed: the finite guard of
+`highest`, which no harness child can reach and no other box in the crate holds; a child's
+baseline is published as the child reports it. Equivalent: the auto cursor stepping one column
+past a blocking area in place of jumping to its end (it reaches the same first free run, only
+in more steps); a spanning share added to every spanned track in place of the content tracks,
+and spanning children over no content track taken onto the list (a track's content entry is read
+only through `query`, which `TrackSize::extent` calls for an `Intrinsic` operand, so a share
+given to a fixed, fraction or flex track is never read); `valid_gap` keeping a gap of `-0.0`
+(`gap >= 0.0`), which compares equal to `0.0` and sums the same; in the widget, the text
+direction left out of `create_render_object` (the element pushes the configuration through
+`update_render_object` on every build, the first included, `push_config` in
+`crates/flui-view/src/element/behavior.rs`).
+Each survivor was run again after its case was added and is caught (six in a second round, and
+the unnamed row once more after its first case placed the cell in an empty row of no height).
+
+The review's fixes were mutated the same way, 22 mutants over their lines, the flui-objects ones
+against the `grid` family: caught at once the flowed areas dropped from the search or cleared at
+each new row, the rows counted by the smallest end, the finite check always passing or dropped
+from the layout's width, its height, the intrinsic width or the intrinsic height, a fraction read
+against the whole maximum in `tracks::resolve`, the intrinsic height's columns resolved from a
+minimum of 0, each new `inspect` field dropped or renamed (the text direction, the clip, the row
+tracks written as the columns, the implicit track, both alignments, both spans), and, in the
+widget, `apply_parent_data` reporting `LAYOUT` for an unchanged cell (no node laid out after an
+equal tree). Survived and now caught: the room of the rows and of the columns taken as the
+whole maximum when a spanning child reads a fraction track (a span over a fraction track and a
+content track, 10 apart, under 100), and `tracks::room` not clamped at zero (gaps wider than the
+maximum). Equivalent: the flowed areas never pruned (the search reads more areas that cannot
+overlap the cursor's row and finds the same run).
+
+The fixes of the last review were mutated the same way, 14 mutants: caught at once the
+columns' or the rows' finite check dropped, the NaN branch or the clamp of `finite_coordinate`
+dropped, the jump taken from a row scanned from a later column, to the highest end or always,
+and each of the five zeroed track values passed through raw. Survived and now caught: the
+baselines of the layout and of the dry baseline summed raw (a child whose baseline is 1e300
+below its top, in place of a paragraph's, whose small baseline rounds into `f64::MAX`).
+Equivalent in result: the jump replaced by a step of one row, which only costs time; the grid
+family runs in 6 s with it and 0.08 s without, the 400 blocked columns being the difference.
+
+Files outside the task's list: `crates/flui-objects/src/layout/tracks.rs` (the gap,
+`reads_content`, `flexes`) and `table.rs` (the zero gap), `src/layout/mod.rs` and `src/lib.rs` of
+both crates (the modules and re-exports), `src/shown.rs` and `ARCHITECTURE.md` of flui-objects
+(the grid among the keepers of `OverflowClip`, and a mapping decision for its parent data),
+`tests/render_object_harness.rs`, `tests/harness/configuration.rs` and `tests/harness/shown.rs`
+(the coverage row, the family, the configuration row and the overflow keeper),
+`crates/flui-widgets/tests/main.rs`, `tests/overflow_probe.rs` and `ARCHITECTURE.md` of
+flui-widgets (a grid row, and `GridCell` among the parent-data views),
+`crates/flui-testing/src/widgets.rs` (`has_visual_overflow` reads a grid), the gallery page and
+its registration in
+`examples/gallery/src/pages/widgets/layout/mod.rs`, `docs/gaps.md` (two entries),
+`changelog.d/render-coverage-grid.md`, W21 of design-beyond.md (the gap parameter and the rules as
+built) and the "Unverified" bullet of design.md on a parent-data type outside `flui-rendering`,
+now settled.
+
+Checks: `cargo fmt --all`; `cargo clippy -p flui-objects -p flui-widgets -p flui-testing -p flui-gallery
+--all-targets -- -D warnings`: clean. `cargo test --no-fail-fast` per package: flui-objects 19
+unit, 67 harness (1 ignored), 20 and 2 doc; flui-gallery 22 `main`, with
+`every_catalog_export_is_shown_or_classified` and `every_page_opens_at_its_route_and_settles`
+over the new page; flui-widgets 38 unit, 2 `image_target`, 1 `nested_scroll_ui`, 31 perf, 1
+`routable_ui`, 393 `main`, 76 and 3 doc passed; flui-testing 50 unit, 358 and 1 integration, 18
+and 0 doc passed (2 and 1 ignored). The facade, whose `rendering::objects` and widget
+roots take the new names by glob: `cargo clippy -p flui --all-targets -- -D warnings` clean, and
+flui 2 unit, 13 `main` (4 ignored, GPU), 1 `wasm_consumer`, 15 and 7 doc passed; its
+`thread_boundary_ui` fails the 4 trybuild cases RC36 records (one of flui-animation, three
+thread-boundary cases), none of which names a grid. `tools/preflight.sh --no-mutants` finds no
+removed name still named and no edited expectation. `tools/prose-check.sh` against the merge base
+prints nothing. Heli, nextest and cargo-gamma are not installed in this session, so the
+mutations above were made by hand.
+
+### RC14
+
+Built:
+[ADR-0424](../../../adr/ADR-0424-a-tap-is-classified-against-the-regions-on-the-path-of-its-down-by-the-binding.md),
+`Proposed`. Of its thirteen options it takes the first: one registry the gesture binding owns,
+a record of each contact written once from the answer of its down's hit test, a consuming
+region as a hold in the arena, liveness read from the frame on screen, a popup route that is
+either modal behind its barrier or dismissed by a region, and one door for an
+assistive activation. 0422 and 0423 are free on `main` and held by two branches not merged
+yet (`project-thread-65urub-display-size`, `project-thread-65urub-paint-states`), so the
+record is 0424. ADR-0208 and `docs/gaps.md` are untouched; both change at acceptance, and the
+ADR names ADR-0208 §2 rule 4 under `Related:` until then.
+
+Settled from the code at 6a8a479d:
+
+- **A hold and the raw listeners.** A hold cancels no `Listener`. `Resolution` has three
+  values and only `Claimed` reaches `feeder.hand_off()`
+  (`crates/flui-interaction/src/gesture/arena/entry.rs:38`, `:591`). A hold whose discrete
+  rivals lost at admission and that is left alone wins with `Resolution::Default`, when the
+  deferred resolutions drain after the close of the down (`arena/mod.rs:2871`), not at the
+  up. `HoldGestureRecognizer::accept_gesture` is empty (`recognizers/hold.rs:261`), and a
+  member joined through `ArenaMembership::join` has no feeder (`recognizers/contact.rs:86`).
+  The bullet left "Unverified"; `a_consumed_outside_tap_cancels_no_listener` still pins it.
+- **Which member stopped a fling.** The arena's public surface names no role:
+  `is_held_on_down` is private to `entry.rs` (`:477`), `GestureArena::is_held`
+  (`arena/mod.rs:2762`) is the sweep hold of a contest, and `GestureObservation::Joined`
+  (`gesture/observer.rs:280`) carries no role. `main` also has a second producer of a hold
+  that ADR-0208 §2 rule 4 does not name, the double tap's bounced down
+  (`recognizers/double_tap.rs:110`). The ADR decides: the arena answers, to its own crate,
+  whether a member other than a given one holds the contact on its down; the binding asks
+  once, before the close of the down, and latches the answer on the contact's record. The
+  scrollable marking the contact through the registry is the alternative of owner decision
+  8. The bullet left "Unverified".
+- **A semantics node's render object.** A node records the render object that formed it, and
+  configurations merged into it keep no identity
+  (`crates/flui-rendering/src/pipeline/owner/semantics.rs:942`,
+  `SemanticsNode::source_render_id`, `crates/flui-semantics/src/node.rs:209`). A region node
+  records its host, readable only inside `flui-semantics` (`hosted_region`, `:219`), and an
+  unbound node has neither, so the resolved invocation carries an optional render object and
+  `flui-semantics` is one of RC32's crates. The bullet left "Unverified".
+- **A semantic activation through `Tester`.** `Tester::try_semantics_action` exists
+  (`crates/flui-testing/src/scenario/tester.rs:751`), reaches
+  `PresentationState::dispatch_semantics_action` through the window's agent and answers the
+  agent's error as `TestError::Agent`. The bullet left "Unverified".
+- **A branch that is not shown.** `crates/flui-widgets/src/router/` holds no shell route and
+  no branch. The hit test's gate `is_shown_box`
+  (`crates/flui-rendering/src/pipeline/owner/hit_test.rs:100`) answers no for a child its
+  parent's last layout did not place or its last paint left out. The bullet is rewritten and
+  stays, and one is added for the paint order between two branches, which the scope rule
+  reads and which was not traced through every multi-child object.
+- **The binding's teardown.** `PointerSequences` removes a route in three functions: `detach`
+  (`binding/pointer_sequences.rs:431`, one caller), `drain` (`:441`, two callers) and `admit`
+  (`:425`), which drops whatever route its pointer had. A detached route with a contact
+  reaches `finish_terminal_sequence` from the terminal arm, `supersede` and
+  `drain_capture_losses`; `abandon_detached_sequence` runs only where no route was cached.
+  `CachedPointerRoute` derives `Clone` and shares its capture by `Rc`. The two callers of
+  `drain` deliver no event to a route; on a lifecycle pause the arena still tells its
+  members.
+- **The hit test of a down.** Its closure returns a bare `HitTestResult`
+  (`binding/mod.rs:881`), empty when the tree could not answer
+  (`crates/flui-runtime/src/ui_runtime/input.rs:902`), and an embedded surface is walked
+  from its root (`crates/flui-runtime/src/presentation/embedded_surfaces.rs:103`).
+- **The popup route.** Every modal route builds one entry, its barrier and its page
+  (`crates/flui-widgets/src/navigator/modal_route.rs:1007`); the barrier absorbs, and a
+  dismissible one pops on a tap (`:398`). `ContextMenuArea` is such a route
+  (`crates/flui-widgets/src/popup_menu.rs:140`).
+- **The agent protocol.** `EffectKind` is a closed union and `ErrorCode` an open one
+  (`OPEN_UNIONS`, `crates/flui-protocol/tests/wire_schema.rs:295`).
+
+What the ADR decides beyond the eight scenarios, each restated in W12 and R12:
+
+- A popup route has two forms and one pointer dismissal, held in one field: modal behind its
+  barrier, inside a scope, or dismissed by a region with no barrier
+  (`PopupRoute::dismiss_outside(OutsideDismissal)`). `push_popup` keeps its signature, Escape
+  and the dismiss node serve both forms, and ADR-0020 §6, ADR-0079, ADR-0226 and ADR-0330 are
+  each named with what stays. `ContextMenuArea` moves to the second form in RC15, consumes
+  as its barrier did, and closes when an ancestor scrolls. That what is under an open menu
+  still scrolls and hovers is a driver, with Flutter's `RawMenuAnchor` and the HTML
+  Standard's light dismiss as prior art.
+- Liveness asks no navigator. It is the hit test's gate for "shown" and the paint order
+  against the scopes on the path, both records of the last frame. A scope hides what is
+  outside its subtree and painted before it, and never its own ancestors, so a region above
+  the navigator stays live. The option of walking the currency of every enclosing page is
+  weighed and rejected: history is written at a push, a frame before the route is built.
+- The two reads are not public in `flui-rendering`, a frozen crate. The public reads of what
+  the window shows (`presented_placement`, `presented_nodes`) pass `paint_walk_draws`, which
+  answers no for a node awaiting layout, `hit_test_from` reaches the gate only as a probe at
+  a point, and nothing public orders two branches. So RC15 is gated on decision 21 of
+  [design.md](design.md), which asks for the two predicates by name.
+- An activation is `Click` or `ShowContextMenu`. A region hears it as `Down`, `Up` and `Tap`,
+  and no region stops it: nothing the spec builds could, since a route hides what is beneath
+  it from assistive technology and a field does not consume. The door is
+  `PresentationState::dispatch_semantics_action`, with its order written there once, and the
+  testing kit calls it. The protocol gains no value, and decision 7 is rewritten.
+- A region is its registration, and its cell owns its group, flag and callbacks
+  (`TapRegionCell`); a contact's record lists members with the side each had at the down.
+- An event carries the id of its contact and the buttons of its down.
+- A route is taken out of `PointerSequences` only through `Removed::end`. A region's `Down`
+  follows the route's dispatch of the down, an end during its delivery is told after the
+  running callback returns, and the arm closes no arena for a contact that ended.
+- A close tells regions as it tells arena members, in one step of the retirement.
+- A down whose hit test was not answered builds no record, one whose path a hit-test panic
+  cut answers nothing as outside, and a press on an embedded surface is inside the regions
+  around the view that embeds it.
+- Six points are left for acceptance, under "Open at acceptance" in the ADR: the two
+  predicates, a scope beside what it does not cover, groups that nest, consume by button or
+  platform, the ownership table as one record, and two stacked routes dismissed outside.
+
+The trackers, read on 2026-12-08 from the public pages (`gh api` is refused for
+`flutter/flutter` in a cloud session; the source is a clone in `.flutter/` at
+`f452c9e27c91f76dd73ca2dceeee52d647147d54`, `tap_region.dart`, `raw_menu_anchor.dart`,
+`menu_anchor.dart` and `popup_menu.dart`). Two rows of R12 were corrected against their
+threads: #144221 records that the tap handler around the scrollable runs in place of the
+child's, and #139555 is confirmed as the secondary-button report. #177992's thread does not
+name its mechanism; #175606 does (a fake touch at the origin for scroll-to-top), and the ADR
+cites both. Compose's popup source was read at branch `androidx-main` with no commit pin, and
+its report is a forum thread. SwiftUI has no such primitive; its two reports are Apple forum
+threads on `Menu` and `confirmationDialog`. The option beyond the familiar ones is the HTML
+Standard's popover light dismiss (option 4).
+
+Files outside the task's list: design.md (the ADR's link and row, the three producers, owner
+decisions 6, 7, 8, 20 and 21, the frozen-crate cell of W12's row, the mapping row of
+`RenderTapRegionSurface`, the "Unverified" bullets), design-parity.md W12, requirements.md
+(R12, and R12 among the requirements gated in part) and, in this file, the rows of RC14,
+RC15 and RC32, the order of the gated tasks and the blocks of RC15 and RC32.
+
+Checks: `tools/prose-check.sh` against the merge base prints nothing. The ADR-number step of
+`ci.yml` finds no number twice. `typos` 1.50.3 over `docs/adr` is clean; `typos.toml` leaves
+the specs out. Every relative link of the ADR and of the lines added to the spec resolves to
+a file (checked with `test -e`; lychee is not installed in this session). The design read of
+the pull request (`review-before-merge`, `mode: "design"`) is recorded in the pull request.

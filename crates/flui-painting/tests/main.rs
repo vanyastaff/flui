@@ -1053,7 +1053,7 @@ fn text_paint_attributes_contract() {
 }
 
 /// Encoded bytes nobody vouches for decode within the limit or fail typed
-/// (`Image::decode`).
+/// (`Image::decode`, `Image::decode_at`).
 #[test]
 fn image_decode_contract() {
     run_cases(
@@ -1078,6 +1078,46 @@ fn image_decode_contract() {
             (
                 "arbitrary_bytes_decode_or_fail_typed",
                 image_decode::arbitrary_bytes_decode_or_fail_typed,
+            ),
+            (
+                "a_decode_at_a_size_keeps_it_and_reports_its_source",
+                image_decode::a_decode_at_a_size_keeps_it_and_reports_its_source,
+            ),
+            (
+                "a_reduction_weighs_each_colour_by_its_alpha",
+                image_decode::a_reduction_weighs_each_colour_by_its_alpha,
+            ),
+            (
+                "a_slight_reduction_filters_instead_of_picking",
+                image_decode::a_slight_reduction_filters_instead_of_picking,
+            ),
+            (
+                "a_translucent_colour_survives_a_reduction",
+                image_decode::a_translucent_colour_survives_a_reduction,
+            ),
+            (
+                "a_halving_averages_whole_blocks",
+                image_decode::a_halving_averages_whole_blocks,
+            ),
+            (
+                "a_decode_at_of_malformed_bytes_fails_before_asking_a_size",
+                image_decode::a_decode_at_of_malformed_bytes_fails_before_asking_a_size,
+            ),
+            (
+                "an_rgb_header_is_measured_as_its_rgba8_copy",
+                image_decode::an_rgb_header_is_measured_as_its_rgba8_copy,
+            ),
+            (
+                "a_reduction_of_a_large_block_keeps_its_colour",
+                image_decode::a_reduction_of_a_large_block_keeps_its_colour,
+            ),
+            (
+                "a_step_is_the_smallest_power_of_the_fourth_root_of_a_half_that_covers",
+                image_decode::a_step_is_the_smallest_power_of_the_fourth_root_of_a_half_that_covers,
+            ),
+            (
+                "a_request_size_stays_within_the_source",
+                image_decode::a_request_size_stays_within_the_source,
             ),
         ],
     );

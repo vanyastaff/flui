@@ -1,11 +1,11 @@
-//! Async dispatch tests for the `Image` widget's image loads (`asset-images`
+//! Async dispatch tests for the `Image` widget's image loads (`images`
 //! feature): a retired provider's late completion cannot replace the current
 //! image, and unmounting the widget cancels its in-flight load.
 #![allow(
     clippy::disallowed_methods,
     reason = "test code catches a panic to assert on it (ADR-0303 §5)"
 )]
-#![cfg(feature = "asset-images")]
+#![cfg(feature = "images")]
 
 mod common;
 #[path = "common/image_cache.rs"]
@@ -17,7 +17,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use common::{lay_out, loose, size};
-use flui_painting::paint::Image as PixelImage;
+use flui_painting::paint::{DecodedImage, Image as PixelImage};
 use flui_widgets::SizedBox;
 use flui_widgets::{Image, ImageProvider, ImageProviderError};
 
@@ -70,7 +70,7 @@ struct Controlled {
 /// A handle the test uses to settle one controlled load.
 #[derive(Clone, Default)]
 struct Completer {
-    state: Arc<parking_lot::Mutex<Controlled>>,
+    state: Arc<flui_foundation::sync::CrossThreadMutex<Controlled>>,
 }
 
 impl Completer {
@@ -96,7 +96,7 @@ impl Completer {
 }
 
 struct ControlledFuture {
-    state: Arc<parking_lot::Mutex<Controlled>>,
+    state: Arc<flui_foundation::sync::CrossThreadMutex<Controlled>>,
 }
 
 impl Future for ControlledFuture {
@@ -126,7 +126,7 @@ impl Drop for ControlledFuture {
 #[derive(Debug)]
 struct ControlledProvider {
     key: flui_widgets::ImageCacheKey,
-    state: Arc<parking_lot::Mutex<Controlled>>,
+    state: Arc<flui_foundation::sync::CrossThreadMutex<Controlled>>,
 }
 
 impl std::fmt::Debug for Controlled {
@@ -162,11 +162,13 @@ impl ImageProvider for ControlledProvider {
     fn resolve_async(
         &self,
         _services: &flui_widgets::ImageServices,
-    ) -> Pin<Box<dyn Future<Output = Result<PixelImage, ImageProviderError>> + Send + 'static>>
+        _request: &flui_painting::paint::ImageRequest,
+    ) -> Pin<Box<dyn Future<Output = Result<DecodedImage, ImageProviderError>> + Send + 'static>>
     {
-        Box::pin(ControlledFuture {
+        let pending = ControlledFuture {
             state: Arc::clone(&self.state),
-        })
+        };
+        Box::pin(async move { pending.await.map(DecodedImage::full) })
     }
 
     fn cache_key(&self) -> Option<flui_widgets::ImageCacheKey> {
@@ -322,31 +324,54 @@ fn reuse_decoded_source(fail_first: bool) {
                 .with_asset_bundle(bundle)
                 .with_image_cache(Arc::new(flui_assets::ImageCache::default()));
             let provider = flui_widgets::AssetImage::new("image.png");
-            assert!(provider.cached(&services).is_none(), "a new source is cold");
+            assert!(
+                provider
+                    .cached(&services, &flui_painting::paint::ImageRequest::full())
+                    .is_none(),
+                "a new source is cold"
+            );
             if fail_first {
                 assert!(
-                    tokio::time::timeout(DECODE_BUDGET, provider.resolve_async(&services))
-                        .await
-                        .expect("missing source completes")
-                        .is_err(),
+                    tokio::time::timeout(
+                        DECODE_BUDGET,
+                        provider
+                            .resolve_async(&services, &flui_painting::paint::ImageRequest::full())
+                    )
+                    .await
+                    .expect("missing source completes")
+                    .is_err(),
                     "failed loads must not become completed cache entries"
                 );
             }
             std::fs::write(&path, include_bytes!("fixtures/tiny.png"))
                 .expect("source fixture writes");
-            let first = tokio::time::timeout(DECODE_BUDGET, provider.resolve_async(&services))
-                .await
-                .expect("first decode completes")
-                .expect("available source decodes");
-            assert_eq!((first.width(), first.height()), (5, 3));
+            let first = tokio::time::timeout(
+                DECODE_BUDGET,
+                provider.resolve_async(&services, &flui_painting::paint::ImageRequest::full()),
+            )
+            .await
+            .expect("first decode completes")
+            .expect("available source decodes");
+            assert_eq!((first.pixels.width(), first.pixels.height()), (5, 3));
+            assert_eq!(
+                provider
+                    .cached(&services, &flui_painting::paint::ImageRequest::full())
+                    .map(|kept| (kept.pixels.width(), kept.pixels.height())),
+                Some((5, 3)),
+                "a decoded source is kept for the probe"
+            );
             std::fs::remove_file(&path).expect("remove source after successful decode");
-            let repeated =
-                tokio::time::timeout(DECODE_BUDGET, provider.clone().resolve_async(&services))
-                    .await
-                    .expect("cached decode completes")
-                    .expect("completed cache hit must not reload the missing source");
-            assert_eq!((repeated.width(), repeated.height()), (5, 3));
-            assert_eq!(repeated.data(), first.data());
+            let repeated = tokio::time::timeout(
+                DECODE_BUDGET,
+                provider
+                    .clone()
+                    .resolve_async(&services, &flui_painting::paint::ImageRequest::full()),
+            )
+            .await
+            .expect("cached decode completes")
+            .expect("completed cache hit must not reload the missing source");
+            assert_eq!((repeated.pixels.width(), repeated.pixels.height()), (5, 3));
+            assert_eq!(repeated.pixels.data(), first.pixels.data());
         });
 }
 
@@ -384,7 +409,10 @@ fn asset_images_share_their_runtimes_cache_until_memory_pressure() {
         &bundle,
     );
     let deadline = Instant::now() + DECODE_BUDGET;
-    while cache.get(&source).is_none() {
+    while cache
+        .get(&source, &flui_painting::paint::ImageRequest::full())
+        .is_none()
+    {
         assert!(
             Instant::now() < deadline,
             "the asset image did not decode within the {DECODE_BUDGET:?} budget"
@@ -403,7 +431,10 @@ fn asset_images_share_their_runtimes_cache_until_memory_pressure() {
         flui_testing::host::HeadlessHost::new(flui_testing::host::HeadlessWindow::new(100, 100));
     let other_cache = image_cache::runtime_image_cache(&mut other);
     assert!(
-        !Arc::ptr_eq(&cache, &other_cache) && other_cache.get(&source).is_none(),
+        !Arc::ptr_eq(&cache, &other_cache)
+            && other_cache
+                .get(&source, &flui_painting::paint::ImageRequest::full())
+                .is_none(),
         "another UI runtime keeps its own"
     );
 
@@ -411,7 +442,167 @@ fn asset_images_share_their_runtimes_cache_until_memory_pressure() {
         flui_platform::MemoryPressureLevel::Critical,
     ));
     assert!(
-        cache.get(&source).is_none(),
+        cache
+            .get(&source, &flui_painting::paint::ImageRequest::full())
+            .is_none(),
         "critical pressure drops the runtime's decoded images"
     );
+}
+
+/// Polls `host` until `cache` keeps `source`, within the decode budget.
+fn pump_until_kept(
+    host: &mut flui_testing::host::HeadlessHost,
+    cache: &flui_assets::ImageCache,
+    source: &flui_assets::ImageSource,
+) {
+    let deadline = Instant::now() + DECODE_BUDGET;
+    while cache
+        .get(source, &flui_painting::paint::ImageRequest::full())
+        .is_none()
+    {
+        assert!(
+            Instant::now() < deadline,
+            "`{source}` did not decode within the {DECODE_BUDGET:?} budget"
+        );
+        let _ = host.pump(Duration::ZERO);
+        std::thread::sleep(POLL_INTERVAL);
+    }
+}
+
+/// `Image::memory` and `Image::file` load through their UI runtime's image
+/// cache: the image each widget decoded is kept under its bytes or its path,
+/// and a provider of equal bytes in another allocation, or of the same path
+/// after the file is gone, finds it there. Another path is another key.
+///
+/// Red-check: decode `MemoryImage` or `FileImage` per widget (a `DecodeJob`
+/// of their own): nothing is kept and the probe never hits.
+#[test]
+fn memory_and_file_images_share_their_runtimes_cache() {
+    let bytes = include_bytes!("fixtures/tiny.png");
+    let directory = std::env::temp_dir().join(format!(
+        "flui-runtime-local-images-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("test clock is after epoch")
+            .as_nanos()
+    ));
+    std::fs::create_dir(&directory).expect("test directory created");
+    let path = directory.join("image.png");
+    std::fs::write(&path, bytes).expect("source fixture writes");
+
+    let mut host =
+        flui_testing::host::HeadlessHost::new(flui_testing::host::HeadlessWindow::new(100, 100));
+    let cache = image_cache::runtime_image_cache(&mut host);
+    let window = host.open_window(flui_testing::host::HeadlessWindow::new(100, 100));
+    host.attach_to(
+        window,
+        &flui_widgets::Row::new((Image::memory(bytes.to_vec()), Image::file(&path))),
+    )
+    .expect("root attaches");
+
+    let equal_bytes =
+        flui_assets::ImageSource::memory(flui_assets::EncodedImage::new(bytes.to_vec()));
+    pump_until_kept(&mut host, &cache, &equal_bytes);
+    pump_until_kept(&mut host, &cache, &flui_assets::ImageSource::file(&path));
+    std::fs::remove_file(&path).expect("remove source after decode");
+    std::fs::remove_dir(&directory).expect("remove test directory");
+
+    let kept = flui_widgets::MemoryImage::new(bytes.to_vec())
+        .cached(
+            &flui_widgets::ImageServices::new().with_image_cache(Arc::clone(&cache)),
+            &flui_painting::paint::ImageRequest::full(),
+        )
+        .expect("a provider of equal bytes finds the kept image");
+    assert_eq!((kept.pixels.width(), kept.pixels.height()), (5, 3));
+    assert!(
+        flui_widgets::FileImage::new(&path)
+            .cached(
+                &flui_widgets::ImageServices::new().with_image_cache(Arc::clone(&cache)),
+                &flui_painting::paint::ImageRequest::full(),
+            )
+            .is_some(),
+        "a provider of the same path finds the kept image after the file is gone"
+    );
+    assert_ne!(
+        flui_widgets::FileImage::new(&path).cache_key(),
+        flui_widgets::FileImage::new(directory.join("other.png")).cache_key(),
+        "two paths are two keys"
+    );
+    assert!(
+        matches!(
+            flui_widgets::FileImage::new(&path).resolve(),
+            Err(ImageProviderError::RequiresAsyncResolve {
+                provider_name: "FileImage"
+            })
+        ),
+        "a file is never read on the calling thread"
+    );
+}
+
+/// A host that keeps no image cache still shows `Image::memory` and
+/// `Image::file`: each request decodes on its own.
+///
+/// Red-check: answer `ImageCacheUnavailable` without a cache, as an asset or
+/// network image does: both loads fail.
+#[test]
+fn memory_and_file_images_decode_without_a_cache() {
+    let bytes = include_bytes!("fixtures/tiny.png");
+    let directory = std::env::temp_dir().join(format!(
+        "flui-uncached-local-images-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("test clock is after epoch")
+            .as_nanos()
+    ));
+    std::fs::create_dir(&directory).expect("test directory created");
+    let path = directory.join("image.png");
+    std::fs::write(&path, bytes).expect("source fixture writes");
+
+    let services = flui_widgets::ImageServices::new();
+    let memory = flui_widgets::MemoryImage::new(bytes.to_vec());
+    let file = flui_widgets::FileImage::new(&path);
+    let decoded = [
+        poll_to_end(memory.resolve_async(&services, &flui_painting::paint::ImageRequest::full())),
+        poll_to_end(file.resolve_async(&services, &flui_painting::paint::ImageRequest::full())),
+    ];
+    std::fs::remove_dir_all(&directory).expect("remove test directory");
+    for image in decoded {
+        let image = image.expect("an image without a cache still decodes");
+        assert_eq!((image.pixels.width(), image.pixels.height()), (5, 3));
+    }
+    assert!(
+        memory
+            .cached(&services, &flui_painting::paint::ImageRequest::full())
+            .is_none()
+            && file
+                .cached(&services, &flui_painting::paint::ImageRequest::full())
+                .is_none(),
+        "without a cache a probe finds nothing and does not fail"
+    );
+    assert_eq!(
+        memory.bytes(),
+        bytes,
+        "the provider holds the bytes it was given"
+    );
+}
+
+/// Polls `load`, which runs where it is polled, to its answer within the
+/// decode budget.
+fn poll_to_end(
+    mut load: Pin<Box<dyn Future<Output = Result<DecodedImage, ImageProviderError>> + Send>>,
+) -> Result<DecodedImage, ImageProviderError> {
+    let deadline = Instant::now() + DECODE_BUDGET;
+    let mut ctx = std::task::Context::from_waker(std::task::Waker::noop());
+    loop {
+        if let std::task::Poll::Ready(answer) = load.as_mut().poll(&mut ctx) {
+            return answer;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the load did not answer within the {DECODE_BUDGET:?} budget"
+        );
+        std::thread::sleep(POLL_INTERVAL);
+    }
 }

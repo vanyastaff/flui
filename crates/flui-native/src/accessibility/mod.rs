@@ -114,7 +114,7 @@ mod tests {
         use std::sync::Arc;
 
         use accesskit::{ActivationHandler, TreeUpdate};
-        use parking_lot::Mutex;
+        use flui_foundation::sync::CrossThreadMutex;
 
         use super::bridge::{Activation, BridgeShared};
         use crate::testing::parity::{Mark, source_mark};
@@ -177,7 +177,7 @@ mod tests {
                 continue;
             };
             let shared = Arc::new(BridgeShared::new());
-            let heard = Arc::new(Mutex::new(Vec::new()));
+            let heard = Arc::new(CrossThreadMutex::new(Vec::new()));
             let log = Arc::clone(&heard);
             shared.set_activation_listener(Arc::new(move |active| log.lock().push(active)));
             let _ = shared.publish(TreeUpdate {

@@ -190,15 +190,7 @@ impl ReadGraph for EventContext<'_> {
 /// The writer an [`EventContext`] lends cannot outlive the closure that received
 /// it:
 ///
-/// ```compile_fail,E0521
-/// use flui_view::{Writer, WriterSource};
-///
-/// fn keep(source: &WriterSource) -> &'static mut Writer {
-///     let mut out = None;
-///     source.write(|ctx| out = Some(&mut **ctx));
-///     out.expect("written")
-/// }
-/// ```
+/// `tests/ui/writer_escapes_the_dispatch.rs` pins the diagnostic (`tests/trybuild_ui.rs`).
 #[derive(Clone)]
 pub struct WriterSource {
     graph: Reactive,
@@ -252,13 +244,7 @@ impl fmt::Debug for WriterSource {
 /// Sealed: `EventContext` and the `Writer` it lends are the only implementors.
 /// The graph is not one, so naming it is never a way to write.
 ///
-/// ```compile_fail,E0277
-/// use flui_view::{Reactive, SignalWriteExt};
-///
-/// let graph = Reactive::new();
-/// let count = graph.signal(0u32);
-/// let _ = count.set(&graph, 1);
-/// ```
+/// `tests/ui/signal_write_through_the_graph.rs` pins the diagnostic (`tests/trybuild_ui.rs`).
 #[diagnostic::on_unimplemented(
     message = "`{Self}` cannot write a signal",
     label = "not a write context",

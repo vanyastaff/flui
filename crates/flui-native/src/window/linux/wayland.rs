@@ -104,7 +104,7 @@ mod toplevel {
     use std::sync::{Arc, Weak};
 
     use flui_foundation::geometry::{DevicePixelRatio, Size};
-    use flui_platform::capability::{PortalParent, Resolver};
+    use flui_foundation::sync::CrossThreadMutex;
     use flui_platform::input::capabilities::InputCapabilities;
     use flui_platform::{
         AdmittedCommand, ApplyError, CloseDecision, Cursor, CursorError, CursorGrab,
@@ -113,8 +113,8 @@ mod toplevel {
         WindowHandler, WindowId, WindowInteraction, WindowLevel, WindowMode, WindowOptions,
         WindowState,
     };
+    use flui_platform::{PortalParent, PortalParentAnswer};
     use flui_semantics::platform::PlatformAccessibility;
-    use parking_lot::Mutex;
     use raw_window_handle::{
         DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, RawDisplayHandle,
         RawWindowHandle, WaylandDisplayHandle, WaylandWindowHandle, WindowHandle,
@@ -182,29 +182,29 @@ mod toplevel {
     /// and what other threads asked of it. The user data of every object of
     /// the window, so it is `Send + Sync`; nothing here runs a handler.
     pub(crate) struct ToplevelRecord {
-        protocol: Mutex<Told>,
+        protocol: CrossThreadMutex<Told>,
         /// A frame was asked for.
         redraw: AtomicBool,
         /// The frame callback that is out, if any: the compositor has not
         /// shown the last frame yet, and the next waits for it, for its grace
         /// at most, which grows while callbacks go unanswered
         /// (`frame::Callbacks`).
-        callbacks: Mutex<Callbacks>,
+        callbacks: CrossThreadMutex<Callbacks>,
         /// The presentation feedbacks the surface asked for, until the
         /// compositor answers each or the window forgets it.
-        feedbacks: Mutex<presented::CommitFeedbacks>,
+        feedbacks: CrossThreadMutex<presented::CommitFeedbacks>,
         /// The handler granted a close request it was asked after the fact.
         close_granted: AtomicBool,
         /// The activation tokens the compositor and the launcher gave the
         /// window, which it has not handed back yet.
-        tokens: Mutex<Tokens>,
+        tokens: CrossThreadMutex<Tokens>,
         /// The compositor answered a frame callback: it has shown the window
         /// at least once, so the window can be activated.
         frame_shown: AtomicBool,
         /// How many activation tokens came, and how many the window handed
         /// back, for a test (`testing::wayland::compositor_report`).
         #[cfg(any(test, feature = "testing"))]
-        tokens_counted: Mutex<(u32, u32)>,
+        tokens_counted: CrossThreadMutex<(u32, u32)>,
         /// A test has every configure carry `suspended`, as a compositor of
         /// xdg-shell version 6 would (`testing::wayland::suspend`).
         #[cfg(any(test, feature = "testing"))]
@@ -322,15 +322,15 @@ mod toplevel {
     impl ToplevelRecord {
         fn new() -> Self {
             Self {
-                protocol: Mutex::new(Told::default()),
+                protocol: CrossThreadMutex::new(Told::default()),
                 redraw: AtomicBool::new(false),
-                callbacks: Mutex::default(),
-                feedbacks: Mutex::default(),
+                callbacks: CrossThreadMutex::default(),
+                feedbacks: CrossThreadMutex::default(),
                 close_granted: AtomicBool::new(false),
-                tokens: Mutex::new(Tokens::default()),
+                tokens: CrossThreadMutex::new(Tokens::default()),
                 frame_shown: AtomicBool::new(false),
                 #[cfg(any(test, feature = "testing"))]
-                tokens_counted: Mutex::new((0, 0)),
+                tokens_counted: CrossThreadMutex::new((0, 0)),
                 #[cfg(any(test, feature = "testing"))]
                 suspended_by_test: AtomicBool::new(false),
             }
@@ -548,7 +548,7 @@ mod toplevel {
         /// (`xdg-foreign`); `None` where the compositor offers no exporter.
         exporter: Option<ZxdgExporterV2>,
         /// The exports requests still hold, which the window's close releases.
-        exports: Arc<Mutex<Exports>>,
+        exports: Arc<CrossThreadMutex<Exports>>,
         /// The last user input, which an activation token names.
         last_input: LastInput,
         live: LiveOutputs,
@@ -614,7 +614,7 @@ mod toplevel {
             let scale = buffer_scale(
                 self.viewported,
                 ScaleTold {
-                    fractional: applied.told.fractional_scale.ratio(),
+                    fractional: applied.told.fractional_scale.fractional(),
                     preferred: applied.told.preferred_scale.ratio(),
                     outputs,
                 },
@@ -2020,9 +2020,9 @@ mod toplevel {
         }
 
         /// Sessions start from the window under the pointer grab it holds
-        /// (`wl_data_source`).
+        /// (`wl_data_source`), where the seats' data devices start any.
         fn drag_source(&self) -> Option<Rc<dyn flui_platform::transfer::drag::PlatformDragSource>> {
-            Some(Rc::clone(&self.drag).source(self.id))
+            Rc::clone(&self.drag).source(self.id)
         }
 
         /// A new export of the window for this one request (`xdg-foreign`):
@@ -2030,11 +2030,11 @@ mod toplevel {
         /// `wayland:<handle>`, and holds the export, which its drop releases,
         /// so the handle names the window only while the request lasts. A
         /// compositor with no exporter, or a closed window, answers no window.
-        fn portal_parent(&self, answer: Resolver<PortalParent>) {
+        fn portal_parent(&self, answer: PortalParentAnswer) {
             match &self.exporter {
                 Some(exporter) if !self.closed.get() => {
                     let pending = Arc::new(PendingExport {
-                        answer: Mutex::new(Some(answer)),
+                        answer: CrossThreadMutex::new(Some(answer)),
                         connection: self.connection.clone(),
                         exports: Arc::clone(&self.exports),
                     });
@@ -2044,8 +2044,7 @@ mod toplevel {
                     let _ = exporter.export_toplevel(&self.surface.0, &self.queue, pending);
                 }
                 _ => {
-                    // The owner retiring first leaves nothing waiting.
-                    let _ = answer.resolve(PortalParent::none());
+                    answer.answer(PortalParent::none());
                 }
             }
         }
@@ -2054,9 +2053,9 @@ mod toplevel {
     /// One export a portal request waits for: who hears the handle, the
     /// connection its release is sent on, and the window's exports it joins.
     pub(crate) struct PendingExport {
-        answer: Mutex<Option<Resolver<PortalParent>>>,
+        answer: CrossThreadMutex<Option<PortalParentAnswer>>,
         connection: Connection,
-        exports: Arc<Mutex<Exports>>,
+        exports: Arc<CrossThreadMutex<Exports>>,
     }
 
     /// The exports of one window that requests still hold, and whether the
@@ -2070,7 +2069,7 @@ mod toplevel {
 
     impl Exports {
         /// The window closed: release every export still held.
-        fn close(exports: &Mutex<Self>) {
+        fn close(exports: &CrossThreadMutex<Self>) {
             let held = {
                 let mut exports = exports.lock();
                 exports.closed = true;
@@ -2084,7 +2083,7 @@ mod toplevel {
 
     /// One export, released once: by the request's end or the window's.
     struct ExportCell {
-        exported: Mutex<Option<ZxdgExportedV2>>,
+        exported: CrossThreadMutex<Option<ZxdgExportedV2>>,
         connection: Connection,
     }
 
@@ -2612,10 +2611,10 @@ mod toplevel {
                 return;
             };
             let cell = Arc::new(ExportCell {
-                exported: Mutex::new(Some(exported.clone())),
+                exported: CrossThreadMutex::new(Some(exported.clone())),
                 connection: pending.connection.clone(),
             });
-            // Taken out before it is answered: resolving runs no code of the
+            // Taken out before it is answered: answering runs no code of the
             // request's, but the lock is still released first.
             let answer = pending.answer.lock().take();
             let window_open = {
@@ -2629,13 +2628,13 @@ mod toplevel {
             match answer {
                 Some(answer) if window_open => {
                     let held = HeldExport(cell);
-                    let _ = answer.resolve(PortalParent::wayland(&handle, held));
+                    answer.answer(PortalParent::wayland(&handle, held));
                 }
                 // The window closed before the compositor named the export:
                 // it names nothing.
                 Some(answer) => {
                     cell.release();
-                    let _ = answer.resolve(PortalParent::none());
+                    answer.answer(PortalParent::none());
                 }
                 // The protocol sends one handle; a second has no request.
                 None => cell.release(),

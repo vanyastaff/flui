@@ -1,0 +1,7 @@
+error[E0618]: expected function, found `KeyState`
+ --> tests/compile_fail/a_release_does_not_repeat.rs:6:13
+  |
+6 |     let _ = KeyState::Up(KeyPress::AutoRepeat);
+  |             ^^^^^^^^^^^^----------------------
+  |             |
+  |             call expression requires function

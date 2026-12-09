@@ -1023,6 +1023,7 @@ impl FrameClock {
             input_epochs,
             phases: times.phases,
             gpu_time: None,
+            shown_at: None,
             raster,
         };
         self.history.borrow_mut().record(&mut snapshot);
@@ -1069,6 +1070,19 @@ impl FrameClock {
     /// come after its time. No allocation.
     pub fn record_gpu_time(&self, epoch: FrameEpoch, gpu: Duration) -> Option<FrameSnapshot> {
         self.history.borrow_mut().record_gpu_time(epoch, gpu)
+    }
+
+    /// Record that the platform showed the frame stamped `epoch` at `at`, on
+    /// this clock (ADR-0347), on its [`FrameSnapshot`] in the history ring,
+    /// and return the snapshot as it now stands. The report arrives with a
+    /// later frame's request, so a consumer that already pulled the snapshot
+    /// sees the time only through this return or a later pull.
+    ///
+    /// `None` as [`Self::record_gpu_time`] answers it: the frame keeps its
+    /// first time, an unstamped frame takes none, and a time for a frame not
+    /// recorded yet is held for it. No allocation.
+    pub fn record_shown(&self, epoch: FrameEpoch, at: Instant) -> Option<FrameSnapshot> {
+        self.history.borrow_mut().record_shown(epoch, at)
     }
 }
 

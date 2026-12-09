@@ -1778,6 +1778,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "fast_image_resize"
+version = "6.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f056f6b866ac980e0ebf973c6579170fa03285cb79d448435bd4d8fa2a74b511"
+dependencies = [
+ "cfg-if",
+ "document-features",
+ "num-traits",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "fastrand"
 version = "2.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1908,7 +1920,6 @@ dependencies = [
  "flui-view",
  "flui-widgets",
  "interprocess",
- "parking_lot",
  "pollster",
  "raw-window-handle",
  "rustc-hash 2.1.3",
@@ -1958,7 +1969,6 @@ dependencies = [
  "interprocess",
  "notify",
  "object 0.41.0",
- "parking_lot",
  "plist",
  "predicates",
  "proc-macro2",
@@ -1994,7 +2004,6 @@ dependencies = [
  "flui-protocol",
  "flui-sdk",
  "flui-testing",
- "parking_lot",
  "tracing",
 ]
 
@@ -2008,10 +2017,11 @@ dependencies = [
  "core-foundation",
  "core-graphics",
  "enigo",
+ "flui-foundation",
  "flui-protocol",
  "image",
- "parking_lot",
  "rmcp",
+ "rustc-hash 2.1.3",
  "schemars",
  "serde",
  "serde_json",
@@ -2053,7 +2063,6 @@ dependencies = [
  "flui-sdk",
  "flui-testing",
  "flui-view",
- "parking_lot",
  "pollster",
  "rustc-hash 2.1.3",
  "serde",
@@ -2165,6 +2174,7 @@ dependencies = [
  "smallvec",
  "thiserror 2.0.21",
  "tracing",
+ "trybuild",
  "wasm-bindgen-test",
  "web-time",
 ]
@@ -2221,7 +2231,6 @@ dependencies = [
  "flui-painting",
  "flui-platform",
  "flui-testing",
- "parking_lot",
  "proptest",
  "rustc-hash 2.1.3",
  "serde",
@@ -2291,7 +2300,6 @@ dependencies = [
  "flui-testing",
  "flui-view",
  "kurbo",
- "parking_lot",
  "regex",
  "roxmltree 0.21.2",
  "tracing",
@@ -2344,7 +2352,6 @@ dependencies = [
  "objc2-metal 0.3.2",
  "objc2-quartz-core 0.3.2",
  "objc2-ui-kit 0.3.2",
- "parking_lot",
  "proptest",
  "raw-window-handle",
  "roxmltree 0.21.2",
@@ -2414,6 +2421,7 @@ dependencies = [
  "color",
  "criterion",
  "cursor-icon",
+ "fast_image_resize",
  "flui-foundation",
  "flui-painting",
  "fontdb",
@@ -2538,7 +2546,6 @@ dependencies = [
  "flui-view",
  "flui-widgets",
  "libfuzzer-sys",
- "parking_lot",
  "proptest",
  "rustc-hash 2.1.3",
  "serde",
@@ -2673,7 +2680,6 @@ dependencies = [
  "flui-testing",
  "flui-view",
  "flui-widgets",
- "parking_lot",
  "raw-window-handle",
  "rustc-hash 2.1.3",
  "serde",
@@ -2762,7 +2768,7 @@ dependencies = [
  "flui-view",
  "flui-widgets",
  "futures-core",
- "parking_lot",
+ "image",
  "proptest",
  "rustc-hash 2.1.3",
  "smallvec",

@@ -155,6 +155,12 @@ mod tab_bar_view;
 #[path = "tabs.rs"]
 mod tabs;
 
+#[path = "selection_toolbar.rs"]
+mod selection_toolbar;
+
+#[path = "selection_handles.rs"]
+mod selection_handles;
+
 #[path = "text_field.rs"]
 mod text_field;
 
@@ -540,6 +546,26 @@ fn text_input_contracts() {
         (
             "input_decorator::a standalone decorator keeps its label and hint readable",
             input_decorator::a_standalone_decorator_keeps_its_label_and_hint_readable,
+        ),
+        (
+            "selection_handles::a selection shows material drops pointing at its ends",
+            selection_handles::a_selection_shows_material_drops_pointing_at_its_ends,
+        ),
+        (
+            "selection_handles::a drop takes the touch where it is drawn",
+            selection_handles::a_drop_takes_the_touch_where_it_is_drawn,
+        ),
+        (
+            "selection_handles::a caret shows a material drop pointing up",
+            selection_handles::a_caret_shows_a_material_drop_pointing_up,
+        ),
+        (
+            "selection_toolbar::the toolbar is a card in the android menu colours",
+            selection_toolbar::the_toolbar_is_a_card_in_the_android_menu_colours,
+        ),
+        (
+            "selection_toolbar::the toolbar's more button opens a column whose commands run",
+            selection_toolbar::the_toolbar_s_more_button_opens_a_column_whose_commands_run,
         ),
         (
             "text_field::tapping the decorated area focuses the field and reaches the decorator",
@@ -1097,6 +1123,10 @@ fn linear_progress_switches_to_determinate() {
         (
             "progress_indicator::switching to a value stops the bars",
             progress_indicator::switching_to_a_value_stops_the_bars,
+        ),
+        (
+            "progress_indicator::a value turned indeterminate starts the bars",
+            progress_indicator::a_value_turned_indeterminate_starts_the_bars,
         ),
         (
             "progress_indicator::values outside the range are clamped",

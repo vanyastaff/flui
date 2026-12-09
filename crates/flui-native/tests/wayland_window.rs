@@ -16,9 +16,10 @@ use std::time::{Duration, Instant};
 
 use flui_foundation::geometry::{Size, WindowMetrics};
 use flui_native::testing::app::{self, AppCall};
+use flui_native::testing::portal::PortalParentRequest;
 use flui_native::testing::wayland::{
-    ClientFrameReport, MAX_BUFFER_SCALE, PortalParentRequest, bridge_focus, client_frame_report,
-    compositor_report, fullscreen_on, offers_activation, outputs, present, run_for, suspend,
+    ClientFrameReport, MAX_BUFFER_SCALE, bridge_focus, client_frame_report, compositor_report,
+    fullscreen_on, offers_activation, outputs, present, run_for, suspend,
 };
 use flui_native::{ExitAnswer, HostWindow, Platform as _, WaylandPlatform};
 use flui_platform::WindowFrame;
@@ -643,15 +644,13 @@ fn a_turn_deadline_gives_the_owner_a_turn_with_no_window() {
             let _ = stop.request_quit();
         });
         let quit = owner.proxy();
-        owner
-            .on_wake(Box::new(move || {
-                let now = Instant::now();
-                seen.borrow_mut().push(now);
-                if quit_at.get().is_some_and(|due| now >= *due) {
-                    let _ = quit.request_quit();
-                }
-            }))
-            .expect("the owner takes a wake callback");
+        owner.on_wake(Box::new(move || {
+            let now = Instant::now();
+            seen.borrow_mut().push(now);
+            if quit_at.get().is_some_and(|due| now >= *due) {
+                let _ = quit.request_quit();
+            }
+        }));
         Ok(())
     });
     Box::new(platform)
@@ -1616,7 +1615,7 @@ mod optional {
 
     /// The portal parent `fixture`'s window answers one request, once the
     /// compositor named the export.
-    fn portal_parent(fixture: &WaylandFixture) -> flui_platform::capability::PortalParent {
+    fn portal_parent(fixture: &WaylandFixture) -> flui_platform::PortalParent {
         let mut request = PortalParentRequest::ask(fixture.window.as_ref());
         let deadline = Instant::now() + Duration::from_secs(3);
         loop {

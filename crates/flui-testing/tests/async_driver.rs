@@ -9,10 +9,10 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::task::{Poll, Waker};
 use std::time::Duration;
 
+use flui_foundation::sync::CrossThreadMutex;
 use flui_scheduler::{AsyncDriver, TaskToken};
 use flui_testing::widgets::{LaidOut, lay_out, loose};
 use flui_view::prelude::*;
-use parking_lot::Mutex;
 
 /// An owner-thread value whose destructor records the thread it ran on.
 struct Capture {
@@ -31,7 +31,7 @@ impl Drop for Capture {
 #[derive(Clone, Default)]
 struct WorkerGate {
     done: Arc<AtomicBool>,
-    waker: Arc<Mutex<Option<Waker>>>,
+    waker: Arc<CrossThreadMutex<Option<Waker>>>,
     polls: Arc<AtomicUsize>,
 }
 

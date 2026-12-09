@@ -1,9 +1,9 @@
-//! What `Image::decode` owes bytes nobody vouches for. The property test of
-//! `image_decode.rs` draws the bytes at random on every run; the fuzz target
-//! `fuzz/image_decode.rs` lets libFuzzer mutate them toward code no input has
-//! reached yet. Both binaries install the foundation layer's
-//! [`CountingAllocator`], so the property sees the largest block a decode
-//! asked for, which no assertion on the decoded image can.
+//! What `Image::decode` and `Image::decode_at` owe bytes nobody vouches
+//! for. The property test of `image_decode.rs` draws the bytes at random on
+//! every run; the fuzz target `fuzz/image_decode.rs` lets libFuzzer mutate
+//! them toward code no input has reached yet. Both binaries install the
+//! foundation layer's [`CountingAllocator`], so the property sees the largest
+//! block a decode asked for, which no assertion on the decoded image can.
 
 use flui_foundation::testing::heap::{CountingAllocator, HeapCounts, largest_allocation_during};
 use flui_painting::paint::{Image, ImageDecodeError, MAX_DECODED_IMAGE_BYTES};
@@ -56,6 +56,39 @@ pub(crate) fn decodes_within_the_limit_or_fails_typed(bytes: &[u8]) -> u64 {
             );
         }
         Err(_) => {}
+    }
+    largest
+}
+
+/// Decodes `bytes` reduced to half the source on each axis and panics unless
+/// the result is a typed error or an image of that size, and no block the
+/// decode and its reduction asked for was larger than the limit. Returns the
+/// largest block asked for.
+pub(crate) fn reduces_within_the_limit_or_fails_typed(bytes: &[u8]) -> u64 {
+    assert!(
+        CountingAllocator::is_installed(),
+        "the binary does not install `CountingAllocator` as its global allocator"
+    );
+    let mut asked = None;
+    let (largest, reduced) = largest_allocation_during(|| {
+        Image::decode_at(bytes, |(width, height)| {
+            let half = (width / 2, height / 2);
+            asked = Some(half);
+            half
+        })
+    });
+    assert!(
+        largest <= MAX_DECODED_IMAGE_BYTES,
+        "the reduced decode asked for a block of {largest} bytes, past the limit of \
+         {MAX_DECODED_IMAGE_BYTES}"
+    );
+    if let Ok(reduced) = reduced {
+        let (width, height) = asked.expect("BUG: a decode that succeeds asks for its size");
+        assert_eq!(
+            (reduced.pixels.width(), reduced.pixels.height()),
+            (width.max(1), height.max(1)),
+            "the reduced decode keeps the size it was answered"
+        );
     }
     largest
 }

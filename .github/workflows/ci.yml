@@ -342,6 +342,31 @@ jobs:
             exit 1
           fi
 
+      # A compile_fail doctest passes on any compile error, a typo or a moved
+      # path included: stable rustdoc does not check the code after
+      # `compile_fail,` (issue #1269). A guard is a trybuild case with its exact
+      # diagnostic (docs/testing.md, "Test Conventions"). Two files keep a
+      # doctest beside a twin that compiles and differs only in the refused
+      # line: the macOS window extension, which Linux does not compile, and
+      # flui-hot-reload's scene borrows, whose dev-dependencies would make a
+      # trybuild project the heaviest nested build.
+      # A block under `cfg_attr(not(feature = "…"), doc = "```compile_fail…")`
+      # is a feature's twin: the same block compiles with the feature on.
+      - name: No compile_fail doctest outside the twins
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          twins='crates/flui-native/src/window/apple/macos/ext.rs packages/flui-hot-reload/src/host.rs'
+          fence=$(printf '\x60\x60\x60compile_fail')
+          found=$(git grep -n -E "^\s*//[/!]\s*${fence}|doc = \"${fence}" -- '*.rs' ':!**/tests/**' \
+            | grep -v -E "cfg_attr\(not\(feature = \"[^\"]+\"\), doc = \"${fence}" \
+            | grep -v -F -f <(tr ' ' '\n' <<< "$twins" | sed 's/$/:/') || true)
+          if [ -n "$found" ]; then
+            echo "::error::a compile_fail doctest passes on any error; make it a trybuild case (docs/testing.md, Test Conventions)"
+            echo "$found"
+            exit 1
+          fi
+
       # The prose stop-list of AGENTS.md ("Code for the next reader") over the
       # lines a pull request adds to Markdown and to whole-line Rust comments.
       # HEAD is the merge commit GitHub builds, so its first parent is the base
@@ -1017,10 +1042,10 @@ jobs:
         include:
           - shard: facade
             targets: --test thread_boundary_ui --test compiler_guards --test routable_ui --test nested_scroll_ui
-            binaries: binary_id(flui::thread_boundary_ui) | binary_id(flui-sdk::compiler_guards) | binary_id(flui-widgets::routable_ui) | binary_id(flui-widgets::nested_scroll_ui)
+            binaries: binary_id(flui::thread_boundary_ui) | binary_id(flui-sdk::compiler_guards) | binary_id(flui-widgets::routable_ui) | binary_id(flui-widgets::nested_scroll_ui) | binary_id(flui-widgets::compiler_guards)
           - shard: core
             targets: --test compile_fail --test painting_it
-            binaries: binary_id(flui-interaction::compile_fail) | binary_id(flui-platform::compile_fail) | binary_id(flui-engine::compile_fail) | binary_id(flui-painting::painting_it)
+            binaries: binary_id(flui-foundation::compiler_guards) | binary_id(flui-interaction::compile_fail) | binary_id(flui-platform::compile_fail) | binary_id(flui-engine::compile_fail) | binary_id(flui-painting::painting_it)
           - shard: view
             targets: --test compile_fail --test compiler_guards --test view_it --test scenario_ui
             binaries: binary_id(flui-rendering::compile_fail) | binary_id(flui-runtime::compiler_guards) | binary_id(flui-view::view_it) | binary_id(flui-testing::scenario_ui)
@@ -1113,25 +1138,12 @@ jobs:
       # flui-widgets defaults to `default = []`, so the workspace-default run
       # above never compiles the Image widget's decode paths or its own
       # file-decode test, exactly the gap that once let the Image
-      # verification tests go CI-dead. `asset-images` adds the flui-assets
-      # bridge (`AssetImage`/`NetworkImage`, `image::decode_cache`), whose
-      # tests compile only under it. flui-assets has no features of its own:
-      # its suite runs in `test`.
-      #
-      # One run with both features on: they are additive, so each test a
-      # separate run would select still compiles, and one feature resolution
-      # builds the shared crates once.
-      - name: cargo nextest run (flui-widgets images and asset-images)
-        run: >
-          cargo nextest run -p flui-widgets --locked --no-fail-fast
-          --features images,asset-images
-
-      # The one configuration the run above does not cover: `images` without
-      # `asset-images`, which a consumer decoding only `Image::memory` and
-      # `Image::file` builds (no `flui-assets`, no `AssetImage`). Test names
-      # are not the configuration they run under, so this run stays.
-      - name: cargo nextest run (flui-widgets images only, Image tests)
-        run: cargo nextest run -p flui-widgets --locked --no-fail-fast --features images --test image
+      # verification tests go CI-dead. `images` adds the flui-assets bridge
+      # (`MemoryImage`, `FileImage`, `AssetImage`, `NetworkImage`), whose tests
+      # compile only under it. flui-assets has no features of its own: its
+      # suite runs in `test`.
+      - name: cargo nextest run (flui-widgets images)
+        run: cargo nextest run -p flui-widgets --locked --no-fail-fast --features images
 
       # flui-testing's `dhat` feature forwards its counting allocator to DHAT's and resolves a
       # profile's stacks; `heap_sites` is the target that installs both, built only with it.

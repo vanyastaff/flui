@@ -1513,6 +1513,14 @@ the period of its display when taken: past one period it is dropped, and a dropp
 and `refresh_period_ms` is the period every frame was judged against (`None` when it changed). The
 span keeps the times of its last 3600 frames and the 64 slowest at most, so its memory is fixed at
 its start; past the cap the percentiles describe the last frames and the counts the whole span.
+A presented frame's inputs count toward `input_to_present` once the platform reports the frame
+shown (ADR-0347): `note_frame_request` lands the report on the frame clock and hands the shown
+snapshot to `AgentSide::frame_shown` before it drains the inbox, so a `perf.stop` in that drain
+counts it. A frame the span took unshown waits among its last 16 such frames
+(`MAX_AWAITING_SHOWN`), and the span keeps the latencies of its last 1024 inputs
+(`MAX_LATENCIES`). A frame a raster thread presented records its submit when the owner drains
+its settlement, so its showing can come first: the latency runs to the showing and its
+submit-to-showing phase is 0.
 `perf.start` refuses a `jank_multiplier` that is not finite and at least 1, reports at most 64 of
 the `worst` frames asked for, refuses a second start by the same caller `invalid_argument` and a
 ninth span `busy`; `perf.stop` by a caller with no span is `invalid_argument` and touches no other
@@ -1543,9 +1551,9 @@ agent per presentation, keeps it on the `PresentationState`, and hands out
 `flui_view::__runtime::AgentPort`, so the hook never keeps a closed window alive: closing the
 presentation drops the agent and every call on a window answers `gone` (kind `window`), at once
 and before anything is enqueued, even while another thread's call still holds the port: the port
-carries an open flag the presentation clears as it closes, and a call enqueues under the flag's
-read lock while the close takes its write lock, so nothing is admitted for a closed window. The
-wake runs after the read guard retires, including a full-inbox debt retry. A wake
+carries an open flag the presentation clears as it closes, and a call enqueues while it holds the flag's
+lock, which the close takes too, so nothing is admitted for a closed window. The lock spans only a non-blocking enqueue, and the
+wake runs after the guard retires, including a full-inbox debt retry. A wake
 may therefore re-enter close without deadlocking the admission fence; the
 already admitted command keeps its place in the inbox. The bounded child rows
 in `agent_port_admission_matrix` exercise both public reads and actions, then

@@ -30,12 +30,12 @@ use std::sync::{Arc, Weak};
 
 use android_activity::AndroidApp;
 use flui_foundation::geometry::DevicePixelRatio;
+use flui_foundation::sync::CrossThreadMutex;
 use flui_platform::DragDropEvent;
 use jni::objects::{JClass, JObject, JObjectArray, JString};
 use jni::refs::Global;
 use jni::sys::{jboolean, jfloat, jint, jlong};
 use jni::{Env, EnvUnowned, JValue, JavaVM, NativeMethod, jni_sig, jni_str};
-use parking_lot::Mutex;
 
 use crate::android_sdk::android::app::Activity;
 use crate::android_sdk::android::content::Context;
@@ -340,21 +340,21 @@ pub(crate) struct JavaView {
     accessibility: BridgeSlot<dyn ViewAccessibility>,
     installation: ViewInstall<InstalledView, ViewHandle>,
     /// What the view reported, oldest first.
-    events: Mutex<VecDeque<ViewEvent>>,
+    events: CrossThreadMutex<VecDeque<ViewEvent>>,
     /// Whether the input method composes, as the view last reported.
     composing: AtomicBool,
     /// The window's scale factor, as the owner last read it, for the view's
     /// pixel coordinates. A lock held only to copy the value: its type, not a
     /// check at each read, keeps it a ratio.
-    scale: Mutex<DevicePixelRatio>,
+    scale: CrossThreadMutex<DevicePixelRatio>,
     /// The Activity's pointer capture, which every window's commands and
     /// every system answer go through on the Java main thread. A lock, though
     /// that one thread alone touches it: the bridge is an `Arc` the owner
-    /// thread shares, so its fields are `Sync`, and no dependency binds a
-    /// value to the Java main thread without an `unsafe impl Send`/`Sync`
-    /// (the debt `docs/gaps.md` names under ADR-0327 §1). Never contended,
-    /// and no JNI call runs under it.
-    capture: Mutex<CaptureOwner<ActivityWindowId>>,
+    /// thread shares, so its fields are `Sync`; binding a value to the Java
+    /// main thread alone would take a new `unsafe impl Send`/`Sync`, which
+    /// the send-impls gate of ADR-0323 §3 fails. Never contended, and no JNI
+    /// call runs under it.
+    capture: CrossThreadMutex<CaptureOwner<ActivityWindowId>>,
 }
 
 impl std::fmt::Debug for JavaView {
@@ -383,10 +383,10 @@ impl JavaView {
             settings_notice,
             accessibility: BridgeSlot::default(),
             installation: ViewInstall::new(),
-            events: Mutex::new(VecDeque::new()),
+            events: CrossThreadMutex::new(VecDeque::new()),
             composing: AtomicBool::new(false),
-            scale: Mutex::new(DevicePixelRatio::ONE),
-            capture: Mutex::new(CaptureOwner::default()),
+            scale: CrossThreadMutex::new(DevicePixelRatio::ONE),
+            capture: CrossThreadMutex::new(CaptureOwner::default()),
         });
         let (installing, unsettled) = (Arc::clone(&view), Arc::clone(&view));
         main_thread::post(

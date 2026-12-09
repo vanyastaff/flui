@@ -23,12 +23,12 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::Receiver;
 
+use flui_foundation::sync::CrossThreadMutex;
 use flui_native::OwnerPlatform;
 use flui_painting::{FallbackOrder, FontCollection, HostFaceCache, HostFontFeed};
 #[cfg(target_os = "android")]
 use flui_platform::WindowExecutionState;
 use flui_platform::{PlatformWindow, RedrawRequester};
-use parking_lot::Mutex;
 
 #[cfg(not(target_arch = "wasm32"))]
 use super::lifecycle::{
@@ -282,7 +282,7 @@ pub enum WindowPolicy {
 #[derive(Clone)]
 struct FrameWakeHandle {
     needs_redraw: Arc<AtomicBool>,
-    redraw: Arc<Mutex<Option<Arc<dyn RedrawRequester>>>>,
+    redraw: Arc<CrossThreadMutex<Option<Arc<dyn RedrawRequester>>>>,
 }
 
 impl FrameWakeHandle {
@@ -500,7 +500,7 @@ pub(crate) struct AppRuntime {
     redraw_window: Rc<RefCell<Option<Rc<dyn PlatformWindow>>>>,
     /// That window's redraw requester, which [`Self::frame_wake_callback`]
     /// hands to callbacks that fire off the owner thread (ADR-0254 §5).
-    redraw_requester: Arc<Mutex<Option<Arc<dyn RedrawRequester>>>>,
+    redraw_requester: Arc<CrossThreadMutex<Option<Arc<dyn RedrawRequester>>>>,
     /// The platform's clipboard capability, moved here from the retired
     /// `AppBinding` — a process/loop-scoped OS-session capability,
     /// vended to presentations rather than owned by one. `set_platform_clipboard`/
@@ -614,7 +614,7 @@ impl AppRuntime {
             pending_host_executors: None,
             needs_redraw: Arc::new(AtomicBool::new(false)),
             redraw_window: Rc::default(),
-            redraw_requester: Arc::new(Mutex::new(None)),
+            redraw_requester: Arc::new(CrossThreadMutex::new(None)),
             platform_clipboard: Rc::default(),
             platform_primary_selection: Rc::default(),
             host_bridge: flui_platform::capability::HostBridge::new(),
@@ -1877,8 +1877,8 @@ mod font_collection_tests {
     /// it is asked for, panics for `de-DE`, and names the probe face for
     /// emoji under `ja-JP` only, so moving to `ja-JP` and away from it
     /// changes the order.
-    fn host_answering_ja() -> (AskHost, Arc<Mutex<Vec<String>>>) {
-        let asked = Arc::new(Mutex::new(Vec::new()));
+    fn host_answering_ja() -> (AskHost, Arc<CrossThreadMutex<Vec<String>>>) {
+        let asked = Arc::new(CrossThreadMutex::new(Vec::new()));
         let family = host_family_names(&host_fonts_from(&[PROBE_MONO_100]))
             .into_iter()
             .next()
@@ -2362,8 +2362,8 @@ mod service_lifecycle_wiring_tests {
         // the same park/wake discipline the deterministic executor's own
         // tests use.
         let release = Arc::new(AtomicBool::new(false));
-        let waker_slot: Arc<parking_lot::Mutex<Option<std::task::Waker>>> =
-            Arc::new(parking_lot::Mutex::new(None));
+        let waker_slot: Arc<CrossThreadMutex<Option<std::task::Waker>>> =
+            Arc::new(CrossThreadMutex::new(None));
         let release_in_service = Arc::clone(&release);
         let waker_in_service = Arc::clone(&waker_slot);
         runtime

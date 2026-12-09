@@ -184,16 +184,9 @@ pub(crate) trait OpenWindows {
 /// Owner-thread platform capability. See the module docs for the full
 /// contract.
 ///
-/// `trybuild_ui::ui_tests` pins the `Send` refusal diagnostic and compiles
-/// the valid owner-local and thread-safe residual callers.
-///
-/// ```compile_fail,E0277
-/// // Illustration only: the item-position `assert_not_impl_any!` below is
-/// // the compile-time evidence. This doctest runs with the workspace
-/// // doctests (`cargo test --doc`, CI's `doc-test` job).
-/// fn assert_send<T: Send>() {}
-/// assert_send::<flui_native::OwnerPlatform>();
-/// ```
+/// `tests/ui/owner_platform_is_not_send.rs` pins the `Send` refusal diagnostic, and
+/// `tests/ui_pass/` compiles the valid owner-local and thread-safe residual callers
+/// (`tests/compiler_guards.rs`).
 pub struct OwnerPlatform {
     platform: Rc<dyn Platform>,
     hooks: Rc<dyn OwnerHooks>,
@@ -253,13 +246,16 @@ impl OwnerPlatform {
         self.launch.as_ref()?.take()
     }
 
-    /// Install the loop's owner-turn callback. Worker proxies send only wake signals.
+    /// Install the loop's owner-turn callback, which replaces and drops the
+    /// one before it. Worker proxies send only wake signals.
     ///
     /// Delivery is deferred, coalesced and independent of visible windows.
-    /// # Errors
-    /// Returns unsupported on backends without this transport, or owner-gone after quit.
-    pub fn on_wake(&self, callback: Box<dyn FnMut()>) -> Result<(), WakeRegistrationError> {
-        self.hooks.on_wake(callback)
+    /// Every host has owner turns. Once the loop stops accepting owner work
+    /// (after a quit, or once its owner is gone) no turn comes, so the
+    /// callback is dropped here, with its drop contained, and never runs:
+    /// the same answer the loop gives a callback installed before the quit.
+    pub fn on_wake(&self, callback: Box<dyn FnMut()>) {
+        self.hooks.on_wake(callback);
     }
 
     /// The host's plain-text clipboard, owner-local: the application's
@@ -277,10 +273,14 @@ impl OwnerPlatform {
         self.platform.primary_selection()
     }
 
-    /// Tell the platform the application released the session end it asked to
-    /// wait for. See [`Platform::release_session_end`].
+    /// Tell the platform the application is done holding a session end it
+    /// answered [`SessionEndAnswer::Block`](flui_platform::SessionEndAnswer::Block)
+    /// to, so the session may go on: the last
+    /// [`SessionEndBlock`](flui_platform::SessionEndBlock) was released. A
+    /// host that holds the session open (Windows' `ShutdownBlockReason`) lets
+    /// go here; one that answered synchronously has nothing to undo.
     pub fn release_session_end(&self) {
-        self.platform.release_session_end();
+        self.platform.release_session_end(OwnerThreadToken::new());
     }
 
     /// What the platform does for the application when the user's session
@@ -394,20 +394,37 @@ impl OwnerPlatform {
         self.platform.page_origin()
     }
 
-    /// Where the application `app` keeps its data, as
-    /// [`Platform::data_store`] says: `None` only
-    /// on an Android Activity that reports no internal data path; a desktop
-    /// host whose platform names no data folder answers a store that refuses
-    /// each call.
+    /// Where the application `app` keeps its data on this platform.
+    ///
+    /// Every host but Android and headless answers with a store under the
+    /// current user's data directories, its container's for a sandboxed
+    /// process ([`DataStore::of_process`](crate::storage::DataStore::of_process)):
+    /// they are found at the store's first call, on the thread the host runs
+    /// it on, never the owner thread, and a platform that names none refuses
+    /// each call (`StorageError::Inaccessible`), so such a host never answers
+    /// `None`. Android answers with its process's own folders, and `None` only
+    /// when the Activity reports no internal data path; headless keeps the
+    /// values in memory unless a test gives it a root
+    /// (`HeadlessPlatform::with_data_root`, with `scripted`).
     #[must_use]
     pub fn data_store(&self, app: &flui_platform::AppDataDir) -> Option<crate::storage::DataStore> {
-        self.platform.data_store(app)
+        self.platform.data_store(OwnerThreadToken::new(), app)
     }
 
-    /// The drag-and-drop transport (ADR-0312 §4).
+    /// The drag-and-drop transport (ADR-0312 §4): clones of the one
+    /// transport the platform holds, whose offer table every window of the
+    /// platform shares. A host without drag and drop answers
+    /// [`NullDragTransport`](flui_platform::transfer::data::NullDragTransport).
+    ///
+    /// Outside this crate, reached only here (and, for a platform a test
+    /// never runs, through `testing::data_transfer`): the host's own method
+    /// takes a token no other
+    /// crate can build, so a `dyn Platform` does not answer it.
+    ///
+    /// `tests/ui/platform_data_transfer_takes_a_private_token.rs` pins the diagnostic (`tests/compiler_guards.rs`).
     #[must_use]
     pub fn data_transfer(&self) -> Rc<dyn DragTransport> {
-        self.platform.data_transfer()
+        self.platform.data_transfer(OwnerThreadToken::new())
     }
 
     /// The live window a deferred open built ([`PendingWindow`]), resolved on
@@ -723,18 +740,6 @@ impl PlatformProxy {
 
 assert_impl_all!(PlatformProxy: Clone, Send, Sync);
 
-/// Failure to install a loop-owned wake callback.
-#[derive(Debug, thiserror::Error)]
-#[non_exhaustive]
-pub enum WakeRegistrationError {
-    /// This backend does not implement owner turns.
-    #[error("owner wake callbacks are unsupported on this backend")]
-    Unsupported,
-    /// The loop has stopped accepting owner work.
-    #[error("event-loop owner is gone")]
-    OwnerGone,
-}
-
 /// Failure to enqueue a cross-thread request through [`PlatformProxy`].
 ///
 /// Exhaustive: a deliberately closed cross-thread vocabulary (ADR-0027 §4,
@@ -971,10 +976,9 @@ pub enum WaitError {
 /// Backend-specific window-open dispatch behind [`OwnerPlatform`], kept
 /// `pub(crate)` alongside [`OwnerPlatform`]'s own private fields.
 pub(crate) trait OwnerHooks {
-    fn on_wake(&self, callback: Box<dyn FnMut()>) -> Result<(), WakeRegistrationError> {
-        panic_boundary::contain_owner_callback(|| drop(callback));
-        Err(WakeRegistrationError::Unsupported)
-    }
+    /// Installs the loop's owner-turn callback, or drops it, contained, when
+    /// the loop no longer accepts owner work: see [`OwnerPlatform::on_wake`].
+    fn on_wake(&self, callback: Box<dyn FnMut()>);
 
     /// Creates or enqueues a window from the owner thread. Backends with an
     /// owner lane may enqueue when called outside `on_ready`; every
@@ -1029,12 +1033,13 @@ impl DirectOwnerHooks {
 }
 
 impl OwnerHooks for DirectOwnerHooks {
-    fn on_wake(&self, callback: Box<dyn FnMut()>) -> Result<(), WakeRegistrationError> {
+    fn on_wake(&self, callback: Box<dyn FnMut()>) {
+        // The loop dropped its turn slot as it ended: no turn comes.
         let Some(turn) = self.turn.upgrade() else {
             panic_boundary::contain_owner_callback(|| drop(callback));
-            return Err(WakeRegistrationError::OwnerGone);
+            return;
         };
-        self.signal.register_in(&turn, callback)
+        self.signal.register_in(&turn, callback);
     }
 
     fn open_owner_window(

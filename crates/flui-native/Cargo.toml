@@ -66,9 +66,6 @@ flui-protocol = { workspace = true, optional = true, features = ["serde"] }
 serde = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true, features = ["float_roundtrip"] }
 
-# Synchronization
-parking_lot = { workspace = true }
-
 # Window handle abstraction
 raw-window-handle = "0.6"
 

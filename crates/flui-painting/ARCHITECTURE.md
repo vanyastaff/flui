@@ -2,7 +2,7 @@
 
 `flui-painting` is two things under one name: the recorder that turns a
 render object's (or a `CustomPaint` painter's) drawing into a
-[`DisplayList`](src/display_list/mod.rs), and the text stack that shapes an
+[`DisplayList`](src/display_list.rs), and the text stack that shapes an
 inline span on Parley, answers layout queries on the result and hands the
 engine a rasterizer for its glyphs. Nothing is rasterised here — `flui-engine`
 replays the list.
@@ -31,7 +31,7 @@ Design decisions are recorded under [Mapping decisions](#mapping-decisions).
 | Text values | `typography/*.rs` | `TextStyle`, spans, alignment, decoration (`TextDecoration`, `DecorationThickness`), metrics |
 | Layout-facing values | `alignment.rs`, `box_fit.rs`, `typography/text_baseline.rs` | `Alignment` and its directional form, `BoxFit`/`BoxShape`/`FittedSizes` at the root; `TextBaseline` in `typography` |
 | Decorations | `styling/box_decoration_paint.rs`, `styling/table_border_paint.rs` | `BoxDecoration::paint` / `BoxDecoration::hit_test`, `TableBorder::paint`: a decoration value records itself |
-| Test support | `testing/mod.rs` | `record`, the collection and host-scan queries tests read, and `EVERY_BLEND_MODE`, a list a compile-time match keeps complete (`testing` feature) |
+| Test support | `testing.rs` | `record`, the collection and host-scan queries tests read, and `EVERY_BLEND_MODE`, a list a compile-time match keeps complete (`testing` feature) |
 
 ---
 
@@ -81,7 +81,7 @@ The wire carries no serde ([ADR-0066](../../docs/adr/ADR-0066-display-list-comma
 
 `Paint` is interned per canvas: each `draw_*` scans a small pool of `Arc<Paint>`s
 for an equal paint and shares the `Arc` (`Canvas::intern_paint`,
-`src/canvas/mod.rs:101`). `Path` is copy-on-write over `Arc<kurbo::BezPath>`
+`src/canvas.rs`). `Path` is copy-on-write over `Arc<kurbo::BezPath>`
 (`src/paint/path.rs:139`): a path the list keeps for a `DrawOp` (`ClipPath`, `Path`,
 `Shadow`) holds that `Arc` plus an inline shape hint (`Rect`, `Oval`, `RRect`, or
 `RSuperellipse`), a pending
@@ -114,7 +114,7 @@ atlas, and a colour filter) live in the list's payload buffer, which `clear`
 empties and keeps, and the op holds a `PayloadId<T>` that
 `DrawCommand::payload` resolves; a payload equal to the last one stored, known
 without building it, is stored once (ADR-0333). `const` assertions in
-`src/display_list/mod.rs` hold `DrawOp` at most 64 bytes and a stored command
+`src/display_list.rs` hold `DrawOp` at most 64 bytes and a stored command
 at most 72; `display_list_record` (criterion) measures the recording cost.
 
 `Canvas::finish` is infallible: an unbalanced save fires a `debug_assert`
@@ -296,8 +296,7 @@ The public `glyph_images_admit_only_complete_mask_and_color_buffers` row in
 format/length disagreement, empty-axis extremes, overflow and a healthy next
 image. `compile_fail::trybuild_ui` pins E0451 for literal construction, E0616
 for dimension mutation and E0594 for pixel mutation through the getter, with a
-passing constructor-and-getter caller. `GlyphImage`'s compile-fail doctests
-illustrate these restrictions. The bitmap oracle continues to
+passing constructor-and-getter caller. The bitmap oracle continues to
 pin actual producer output.
 
 ---
@@ -657,27 +656,21 @@ Locked by `two_ui_runtimes_shape_in_parallel` and
 (`src/text_layout/context.rs`).
 
 
-### 12. Explicit direction resolves alignment, not the bidi base direction
+### 12. Explicit direction is the bidi base direction and resolves alignment
 
-**Rule:** `ParagraphSpec::text_align` aligns each line in the allocated box
-(ADR-0114). `direction` resolves `Start` and `End` to explicit left/right
-alignment. The bidi base direction is Parley's own, taken from the
-paragraph's first strong character, so Latin-first text under `Rtl` is still
-ordered as an LTR paragraph, and Hebrew-first text under `Ltr` is ordered RTL.
+**Rule:** `ParagraphSpec::direction` is the paragraph's bidi base direction
+(Parley's `RangedBuilder::set_base_direction`), so Latin-first text under
+`Rtl` is ordered as a right-to-left paragraph and Hebrew-first text under
+`Ltr` as a left-to-right one. It also resolves `TextAlign::Start` and `End`
+to explicit left or right alignment of each line in the allocated box
+(ADR-0114).
 
-**Why:** Parley 0.11.1 has no way to set it: its analysis calls the bidi
-resolver with `None` for the base level (`analysis/mod.rs:539-546`), and
-neither the builder nor the layout exposes one. Explicit directional
-alignment can be honoured without changing run order.
-
-**Accepted trade-off:** a right-to-left paragraph whose text starts with Latin
-or neutrals lays out its runs in the wrong order until the base direction can
-be set. Setting it needs a leading directional mark and an offset map through
-spans, the ellipsis cut and every caret query, a step of its own after
-ADR-0092 §10 step 5. Measurement, paint and carets read one layout, so they
-agree on the order they have (decision 15). This is a divergence of the
-default build from Flutter's. Locked by
-`rtl_aligns_lines_right_without_setting_the_base_direction`
+**Why:** SkParagraph takes the paragraph direction from
+`ParagraphStyle::textDirection`, and Flutter always passes the ambient
+`Directionality`; a base direction inferred from the first strong character
+lays out a right-to-left paragraph that starts with Latin or neutrals in the
+wrong run order. The shaping cache keys on the direction, so a flip shapes
+again. Locked by `the_direction_sets_the_base_direction_and_the_line_start`
 (`src/parley_text/shape.rs`).
 
 ### 13. `Color::lerp` interpolates in Oklab, premultiplied
@@ -807,8 +800,6 @@ against a clone):
   has the CR of a CR LF (decision 18), so they are not read. Parley's
   `complex-scripts` feature stays off: without dictionary or LSTM data, CJK
   and Thai word selection is per character, where Flutter uses dictionaries.
-- **The base direction** is still the first strong character's (decision
-  12).
 - **A CR before an LF** is shaped as a space (decision 18), so the rect of
   that one scalar is a space wide; only an exact input-method selection can
   land between CR and LF.
@@ -1355,11 +1346,11 @@ order. `a_last_kept_soft_line_retains_native_justification` pins the policy that
 truncation without ellipsis does not turn a kept soft line into a hard or final
 line of the original paragraph.
 
-The dependency adapter confines Parley 0.11.1's public but doc-hidden line-width
+The dependency adapter confines Parley 0.13's public but doc-hidden line-width
 escape hatch. Upstream describes the separate alignment-width use while warning
 that the escape hatch has not been carefully evaluated; the behavioral controls
 pin the contract on which FLUI relies. This adds a line-break pass and makes no
-performance improvement claim. It does not override inferred bidi base direction.
+performance improvement claim. The base direction is the paragraph's (decision 12).
 
 
 ### Image fitting preserves source texels and repeat placement
@@ -1387,6 +1378,23 @@ repeat retains natural tile size and destination-origin phase. Color filters
 and optional Paint survive dispatch. ADR-0115 specifies the command, instance
 and replay contract; actual producer readbacks join the engine's existing
 `painter_images_and_offscreen_results_read_back_as_specified` family.
+
+### Decoding at a size
+
+`Image::decode` (feature `decode`) decodes PNG, JPEG or GIF bytes into RGBA8 pixels at the
+source's size, refusing a header whose size passes `MAX_DECODED_IMAGE_BYTES` before any pixel
+decodes. `Image::decode_at(bytes, size_for)` decodes in full under the same limits and keeps the
+size `size_for` answers for the source's size, each axis in `1..=source`: it reduces through
+`fast_image_resize`, in premultiplied alpha where the source has an alpha channel, with a box
+filter where both axes keep half or less and a triangle filter where either keeps more, where a
+box drops whole source columns (ADR-0422 §7). It answers a `DecodedImage`: the pixels beside
+the source's size, which layout reads, so a reduced decode lays out as the full one.
+
+`ImageRequest` (`paint/image_request.rs`) is the size a caller asks a decode to keep: `full()`,
+or a `Send + Sync` function of the source's size, whose answer `decode_size` clamps.
+`decode_step` rounds the size a source is drawn at up to the smallest step `source × 2^(-k/4)`
+at least as large. `ImageRequest`, `DecodedImage` and `decode_step` build without the `decode`
+feature, since `flui-widgets`' image providers name them with or without it.
 
 ### Radial decoration carries both defining circles
 
