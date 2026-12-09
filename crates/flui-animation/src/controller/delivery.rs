@@ -73,16 +73,10 @@ impl AnimationController {
                 .push_back(ControllerDelivery::SettleRun(generation));
         }
         // A reader of `is_animating()` hears every change of it through the
-        // value channel, after the round's earlier turns; a disposed
-        // controller ends the answer silently (ADR-0425 §2, ADR-0177).
-        if !inner.disposed
-            && !inner.ownership_queued
-            && inner.run.is_some() != inner.heard_animating
-        {
-            inner.ownership_queued = true;
-            inner
-                .pending_delivery
-                .push_back(ControllerDelivery::RunOwnership);
+        // value channel by the end of the round; a disposed controller ends
+        // the answer silently (ADR-0425 §2, ADR-0177).
+        if !inner.disposed && inner.run.is_some() != inner.heard_animating {
+            inner.ownership_unheard = true;
         }
         let drain = !inner.delivering;
         inner.delivering = true;
@@ -107,12 +101,13 @@ impl AnimationController {
     }
 
     /// One round of the value channel. It records the run ownership it
-    /// carries first, so a queued `RunOwnership` turn after it finds nothing
-    /// unheard (ADR-0425 §2).
+    /// carries first, so the drain owes no ownership notification after it
+    /// unless the answer changes again (ADR-0425 §2).
     fn notify_value_listeners(&self, retirement: &mut RecoveryScope<'_>) {
         {
             let mut inner = self.inner.borrow_mut();
             inner.heard_animating = inner.run.is_some();
+            inner.ownership_unheard = false;
         }
         let mut profile = None;
         self.notifier
@@ -132,21 +127,34 @@ impl AnimationController {
         loop {
             let delivery = {
                 let mut inner = self.inner.borrow_mut();
-                if settled
+                let yields = settled
                     && matches!(
                         inner.pending_delivery.front(),
                         Some(ControllerDelivery::SettleRun(generation))
                             if inner.accepts_settlement(*generation, &super::SettleReason::Clock)
-                    )
-                {
+                    );
+                let next = if yields {
+                    None
+                } else {
+                    inner.pending_delivery.pop_front()
+                };
+                if let Some(delivery) = next {
+                    delivery
+                } else {
+                    // Every exit, the settle yield included, leaves value
+                    // listeners holding the live `is_animating()`: an owed
+                    // notification runs while the latch is still held, so a
+                    // command it starts appends to this drain (ADR-0425 §2).
+                    if inner.ownership_unheard && !inner.disposed {
+                        drop(inner);
+                        retirement.run_classified(FailureClass::Delivery, |retirement| {
+                            self.notify_value_listeners(retirement);
+                        });
+                        continue;
+                    }
                     inner.delivering = false;
                     return;
                 }
-                let Some(delivery) = inner.pending_delivery.pop_front() else {
-                    inner.delivering = false;
-                    return;
-                };
-                delivery
             };
             match delivery {
                 #[cfg(feature = "diagnostics")]
@@ -207,18 +215,6 @@ impl AnimationController {
                 }
                 ControllerDelivery::RetireRegistry(registry) => {
                     retirement.retire_classified(FailureClass::Delivery, registry);
-                }
-                ControllerDelivery::RunOwnership => {
-                    let unheard = {
-                        let mut inner = self.inner.borrow_mut();
-                        inner.ownership_queued = false;
-                        !inner.disposed && inner.run.is_some() != inner.heard_animating
-                    };
-                    if unheard {
-                        retirement.run_classified(FailureClass::Delivery, |retirement| {
-                            self.notify_value_listeners(retirement);
-                        });
-                    }
                 }
                 ControllerDelivery::RetireOwned(action) => {
                     if retirement.has_failure() {

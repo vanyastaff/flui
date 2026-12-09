@@ -303,7 +303,8 @@ impl Dismissible {
         self
     }
 
-    /// Called on every resize-collapse tick before the collapse completes.
+    /// Called for each resize-collapse tick that advances the collapse, before
+    /// it completes; the start of the collapse at progress 0 is not a resize.
     #[must_use]
     pub fn on_resize<R: EventOutcome>(
         mut self,

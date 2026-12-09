@@ -1345,7 +1345,8 @@ pub(crate) fn anchor_keys(axis: Axis, rtl: bool) -> (NamedKey, NamedKey) {
 mod tests {
     use super::*;
 
-    /// The transform's source hears a release that moves no pixel: its
+    /// The transform's source hears a release that moves no pixel, directly
+    /// and through the `ProxyAnimation` the drag's state installs it in: its
     /// `is_animating()` changes on the position's activity channel, which the
     /// source relays to its value listeners (ADR-0425 §2).
     #[test]
@@ -1367,6 +1368,14 @@ mod tests {
                 calls.set(calls.get() + 1);
             }
         }));
+        // Production reaches the offset through `ProxyAnimation::set_parent`,
+        // which subscribes with `listen_with_recovery`.
+        let proxy = ProxyAnimation::new(Rc::clone(&offset) as Rc<dyn Animation<Offset<f64>>>);
+        let relayed = Rc::new(Cell::new(0_u32));
+        let _relayed = proxy.listen(Rc::new({
+            let relayed = Rc::clone(&relayed);
+            move || relayed.set(relayed.get() + 1)
+        }));
         let pixels = scroll.pixels();
 
         scroll.writer().set_is_scrolling(true);
@@ -1374,6 +1383,11 @@ mod tests {
         scroll.writer().set_is_scrolling(false);
         assert!(!heard.get(), "the release was heard as rest");
         assert_eq!(calls.get(), 2);
+        assert_eq!(
+            relayed.get(),
+            2,
+            "the proxy relayed the press and the release"
+        );
         assert_eq!(
             scroll.pixels().to_bits(),
             pixels.to_bits(),

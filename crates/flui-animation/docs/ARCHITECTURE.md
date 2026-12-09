@@ -147,12 +147,14 @@ run continuation or waker, and the `Drop` of anything retired.
   coalesce.
 - **Value listeners hear the value and run ownership** (ADR-0425 §2). A transition notifies
   value listeners when it changes `value` or the answer of `Animation::is_animating`:
-  when the run `enqueue_delivery` commits differs from the answer value listeners last heard,
-  it queues one `RunOwnership` turn behind the round's earlier turns, and that turn notifies
-  only if the answer still differs. A value notification records the answer it carries. So a
-  run's start from rest, `stop`, a settle at the call that displaced a run, completion,
-  `set_value` and `reset` each notify once; a run that displaces a run, and a run that starts
-  and settles inside one delivery round, notify nothing for it. A listener that reacts to every
+  every value notification records the answer it carries (`heard_animating`), and
+  `enqueue_delivery` marks `ownership_unheard` when the run it commits differs from it. Every
+  exit of `drain_delivery`, the yield to a pending settle included, notifies value listeners
+  while the mark is set, with the latch still held, so a round never ends with a listener
+  holding a stale answer. A run's start from rest, `stop`, a settle at the call that displaced
+  a run, completion, `set_value` and `reset` each notify once; a run that displaces a run
+  notifies nothing, and a run that starts and settles inside one round notifies once at most.
+  A listener that reacts to every
   notification compares what it reads with what it last saw. Disposal ends the answer and calls
   no listener (ADR-0177). Wrappers relay their
   parent's notifications unconditionally, so they need no rule of their own; an `Animation`

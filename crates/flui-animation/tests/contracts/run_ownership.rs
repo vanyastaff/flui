@@ -11,7 +11,7 @@ use flui_animation::{
     Animation, AnimationController, AnimationSwitch, DrivenController, RepeatMode, RepeatSpec,
     Simulation, Vsync,
 };
-use flui_foundation::Subscription;
+use flui_foundation::{Listenable, Subscription};
 
 fn controller() -> (DrivenController, AnimationController) {
     let owner =
@@ -48,13 +48,19 @@ impl Heard {
         }
     }
 
-    fn agrees_with(&self, source: &impl Animation<f64>, operation: &str) {
+    fn agrees_with(&self, source: &impl Animation<f64>, operation: &str, calls: usize) {
         assert_eq!(
             self.animating.get(),
             source.is_animating(),
             "after {operation}, a value listener heard is_animating() = {} while it answers {}",
             self.animating.get(),
             source.is_animating(),
+        );
+        assert_eq!(
+            self.calls.get(),
+            calls,
+            "after {operation}, a value listener was notified {} times, not {calls}",
+            self.calls.get()
         );
     }
 }
@@ -88,6 +94,18 @@ fn no_change_of_run_ownership_is_silent() {
         ),
         ("stop ends a run", stop_ends_a_run),
         (
+            "a run that displaces a run is silent",
+            a_run_that_displaces_a_run_is_silent,
+        ),
+        (
+            "a restart from a status listener without a clock is heard",
+            a_restart_from_a_status_listener_without_a_clock_is_heard,
+        ),
+        (
+            "a listener that panics at the start leaves the run",
+            a_listener_that_panics_at_the_start_leaves_the_run,
+        ),
+        (
             "set_value at the current value ends a run",
             set_value_at_the_current_value_ends_a_run,
         ),
@@ -108,7 +126,7 @@ fn forward_starts_a_run() {
     let (_owner, c) = controller();
     let heard = Heard::on(&c);
     c.forward().unwrap();
-    heard.agrees_with(&c, "forward");
+    heard.agrees_with(&c, "forward", 1);
     assert!(c.is_animating());
 }
 
@@ -117,7 +135,7 @@ fn reverse_starts_a_run() {
     c.set_value(1.0).unwrap();
     let heard = Heard::on(&c);
     c.reverse().unwrap();
-    heard.agrees_with(&c, "reverse");
+    heard.agrees_with(&c, "reverse", 1);
     assert!(c.is_animating());
 }
 
@@ -125,7 +143,7 @@ fn animate_to_starts_a_run() {
     let (_owner, c) = controller();
     let heard = Heard::on(&c);
     c.animate_to(0.5, None).unwrap();
-    heard.agrees_with(&c, "animate_to");
+    heard.agrees_with(&c, "animate_to", 1);
     assert!(c.is_animating());
 }
 
@@ -134,7 +152,7 @@ fn animate_back_starts_a_run() {
     c.set_value(1.0).unwrap();
     let heard = Heard::on(&c);
     c.animate_back(0.5, None).unwrap();
-    heard.agrees_with(&c, "animate_back");
+    heard.agrees_with(&c, "animate_back", 1);
     assert!(c.is_animating());
 }
 
@@ -142,7 +160,7 @@ fn repeat_starts_a_run() {
     let (_owner, c) = controller();
     let heard = Heard::on(&c);
     c.repeat(RepeatSpec::new(RepeatMode::Restart)).unwrap();
-    heard.agrees_with(&c, "repeat");
+    heard.agrees_with(&c, "repeat", 1);
     assert!(c.is_animating());
 }
 
@@ -150,7 +168,7 @@ fn fling_starts_a_run() {
     let (_owner, c) = controller();
     let heard = Heard::on(&c);
     c.fling(1.0).unwrap();
-    heard.agrees_with(&c, "fling");
+    heard.agrees_with(&c, "fling", 1);
     assert!(c.is_animating());
 }
 
@@ -158,9 +176,9 @@ fn animate_with_starts_a_run_that_holds_its_value() {
     let (_owner, c) = controller();
     let heard = Heard::on(&c);
     c.animate_with(Settled(0.0)).unwrap();
-    heard.agrees_with(&c, "animate_with");
+    heard.agrees_with(&c, "animate_with", 1);
     c.tick_at(Duration::from_millis(16));
-    heard.agrees_with(&c, "a tick that keeps the value");
+    heard.agrees_with(&c, "a tick that keeps the value", 2);
     assert!(c.is_animating());
 }
 
@@ -170,7 +188,7 @@ fn stop_ends_a_run() {
     c.tick_at(Duration::from_millis(16));
     let heard = Heard::on(&c);
     c.stop().unwrap();
-    heard.agrees_with(&c, "stop");
+    heard.agrees_with(&c, "stop", 1);
     assert!(!c.is_animating());
 }
 
@@ -179,7 +197,7 @@ fn set_value_at_the_current_value_ends_a_run() {
     c.forward().unwrap();
     let heard = Heard::on(&c);
     c.set_value(c.value()).unwrap();
-    heard.agrees_with(&c, "set_value");
+    heard.agrees_with(&c, "set_value", 1);
     assert!(!c.is_animating());
 }
 
@@ -188,7 +206,7 @@ fn reset_ends_a_run() {
     c.forward().unwrap();
     let heard = Heard::on(&c);
     c.reset().unwrap();
-    heard.agrees_with(&c, "reset");
+    heard.agrees_with(&c, "reset", 1);
     assert!(!c.is_animating());
 }
 
@@ -197,9 +215,9 @@ fn the_last_tick_ends_a_run() {
     c.forward().unwrap();
     let heard = Heard::on(&c);
     c.tick_at(Duration::from_millis(16));
-    heard.agrees_with(&c, "a tick inside the run");
+    heard.agrees_with(&c, "a tick inside the run", 1);
     c.tick_at(Duration::from_millis(200));
-    heard.agrees_with(&c, "the last tick");
+    heard.agrees_with(&c, "the last tick", 2);
     assert!(!c.is_animating());
 }
 
@@ -209,7 +227,7 @@ fn a_switch_over_a_stopped_controller_is_heard_at_rest() {
     let switch = AnimationSwitch::new(Rc::new(c.clone()), None);
     let heard = Heard::on(&switch);
     c.stop().unwrap();
-    heard.agrees_with(&switch, "stop of the switch's current controller");
+    heard.agrees_with(&switch, "stop of the switch's current controller", 1);
     assert!(!switch.is_animating());
 }
 
@@ -220,4 +238,61 @@ fn a_disposal_mid_run_calls_no_listener() {
     owner.dispose();
     assert_eq!(heard.calls.get(), 0, "a disposal called a value listener");
     assert!(!c.is_animating());
+}
+
+fn a_run_that_displaces_a_run_is_silent() {
+    let (_owner, c) = controller();
+    c.forward().unwrap();
+    let heard = Heard::on(&c);
+    c.animate_to(0.5, None).unwrap();
+    assert!(c.is_animating());
+    assert_eq!(heard.calls.get(), 0, "a run that displaced a run notified");
+}
+
+/// Without a clock a run settles at its call, inside the drain, and a status
+/// listener that starts the next run leaves it to settle on a later turn: the
+/// drain yields with that run installed, and its listeners hear it first.
+fn a_restart_from_a_status_listener_without_a_clock_is_heard() {
+    let mut owner = AnimationController::builder(Duration::from_millis(100)).build_on(None);
+    let c = owner.controller().clone();
+    let restarted = Rc::new(Cell::new(false));
+    let _status = c.listen_status(Rc::new({
+        let c = c.clone();
+        let restarted = Rc::clone(&restarted);
+        move |status| {
+            if status.is_forward_settled() && !restarted.replace(true) {
+                let _ = c.reverse();
+            }
+        }
+    }));
+    let heard = Heard::on(&c);
+    c.forward().unwrap();
+    assert!(
+        restarted.get(),
+        "the status listener restarted the controller"
+    );
+    assert_eq!(
+        heard.animating.get(),
+        c.is_animating(),
+        "after a restart from a status listener, a value listener heard is_animating() = {}",
+        heard.animating.get()
+    );
+    owner.dispose();
+}
+
+fn a_listener_that_panics_at_the_start_leaves_the_run() {
+    let (_owner, c) = controller();
+    let failing = c.listen(Rc::new(|| std::panic::panic_any("start listener failure")));
+    let heard = Heard::on(&c);
+    let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| c.forward().map(drop)))
+        .expect_err("the listener's failure resumes from the command");
+    assert_eq!(
+        failure.downcast_ref::<&str>().copied(),
+        Some("start listener failure")
+    );
+    assert!(c.is_animating(), "the run outlives its listener's failure");
+    heard.agrees_with(&c, "forward under a failing listener", 1);
+    drop(failing);
+    c.stop().unwrap();
+    heard.agrees_with(&c, "stop after the failure", 2);
 }

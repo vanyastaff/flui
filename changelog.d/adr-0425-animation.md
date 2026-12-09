@@ -1,3 +1,10 @@
+### Added
+
+- **`flui-foundation`**: `Subscription::joined` owns two registrations as one subscription:
+  dropping or detaching it withdraws both, and a failing withdrawal still withdraws the other.
+- **`flui-rendering`**: `ScrollPosition::add_activity_listener_with_recovery`, the recovery form
+  of `add_activity_listener`.
+
 ### Changed
 
 - **`flui-animation`**: a value listener of an `AnimationController` is notified when
