@@ -101,12 +101,65 @@ pub struct TextPainter {
     /// Ellipsis string for overflow.
     pub(super) ellipsis: Option<String>,
 
-    /// Cached layout result.
-    pub(super) layout_cache: Option<TextLayoutCache>,
+    /// Cached layout result, or the buffers of the one an invalidation dropped.
+    pub(super) layout_cache: LayoutSlot,
+}
 
-    /// The buffers of the layout an invalidation dropped, handed to the next
-    /// shaping to build into instead of allocating its own.
-    pub(super) spare_layout: Option<ParagraphLayout>,
+/// A painter's one layout slot: the cached layout, or the buffers of the one
+/// an invalidation dropped.
+///
+/// An invalidation keeps only the dropped layout's buffers, in the same slot:
+/// the next layout hands them to the shaping to build into, so a painter
+/// whose text changes reshapes without reallocating them, and a painter holds
+/// room for one layout, not two.
+#[derive(Debug, Default)]
+pub(super) enum LayoutSlot {
+    /// Never laid out, or the dropped layout's buffers were handed on.
+    #[default]
+    Empty,
+    /// The layout every query reads.
+    Current(TextLayoutCache),
+    /// Invalidated: the dropped layout, kept for its buffers; no query reads it.
+    Stale(ParagraphLayout),
+}
+
+impl LayoutSlot {
+    /// The current layout, if the painter has one.
+    pub(super) fn current(&self) -> Option<&TextLayoutCache> {
+        match self {
+            Self::Current(cache) => Some(cache),
+            Self::Empty | Self::Stale(_) => None,
+        }
+    }
+
+    /// The current layout, mutably.
+    pub(super) fn current_mut(&mut self) -> Option<&mut TextLayoutCache> {
+        match self {
+            Self::Current(cache) => Some(cache),
+            Self::Empty | Self::Stale(_) => None,
+        }
+    }
+
+    /// Drops the current layout and keeps its buffers; the rest of the cache
+    /// (its paragraph, decor and answers) goes now.
+    fn invalidate(&mut self) {
+        if let Self::Current(_) = self
+            && let Self::Current(cache) = std::mem::take(self)
+        {
+            *self = Self::Stale(cache.layout);
+        }
+    }
+
+    /// The buffers an invalidation kept, leaving the slot empty; `None` when
+    /// the slot holds none.
+    pub(super) fn take_stale(&mut self) -> Option<ParagraphLayout> {
+        if let Self::Stale(_) = self
+            && let Self::Stale(layout) = std::mem::take(self)
+        {
+            return Some(layout);
+        }
+        None
+    }
 }
 
 /// Cached layout information.
@@ -179,8 +232,7 @@ impl TextPainter {
             font_weight_adjustment: 0,
             max_lines: None,
             ellipsis: None,
-            layout_cache: None,
-            spare_layout: None,
+            layout_cache: LayoutSlot::Empty,
         }
     }
 
@@ -251,7 +303,7 @@ impl TextPainter {
     #[inline]
     #[must_use]
     pub fn has_layout(&self) -> bool {
-        self.layout_cache.is_some()
+        self.layout_cache.current().is_some()
     }
 
     /// Returns the text alignment.
@@ -338,7 +390,7 @@ impl TextPainter {
         };
         // Computed before anything is committed; `recolor` replaces the
         // layout's run colours only once the paragraph is built.
-        let invalidation = match (recolor, self.layout_cache.as_mut()) {
+        let invalidation = match (recolor, self.layout_cache.current_mut()) {
             (Some((_, colors, true, decor)), Some(cache)) => {
                 if cache.layout.recolor_runs(&colors) {
                     cache.decor = decor;
@@ -448,8 +500,6 @@ impl TextPainter {
     /// into, so a painter whose text changes reshapes without reallocating
     /// them.
     pub fn mark_needs_layout(&mut self) {
-        if let Some(cache) = self.layout_cache.take() {
-            self.spare_layout = Some(cache.layout);
-        }
+        self.layout_cache.invalidate();
     }
 }

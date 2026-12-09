@@ -21,7 +21,7 @@ impl TextPainter {
     /// Panics if [`layout`](super::TextPainter::layout) has not been called.
     #[expect(clippy::panic, reason = "documented precondition: layout() runs first")]
     fn laid_out(&self, query: &str) -> &TextLayoutCache {
-        self.layout_cache.as_ref().unwrap_or_else(|| {
+        self.layout_cache.current().unwrap_or_else(|| {
             panic!(
                 "BUG: TextPainter::layout() must be called before {query}() — it reads the cached \
                  layout that layout() populates"
@@ -167,7 +167,7 @@ impl TextPainter {
 
         let cache = self
             .layout_cache
-            .as_ref()
+            .current()
             .expect("BUG: TextPainter::layout() must be called before paint() — it reads the cached layout that layout() populates");
 
         let color = text
