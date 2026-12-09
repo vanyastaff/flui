@@ -1121,11 +1121,15 @@ a tap or a touch exploration reaches only the item that shows there, though a ne
 reaches over it. An item whose mask is empty (a centred hero layout whose spacing leaves its
 large keyline no room) is laid out and not shown. The masks and parallax progress of the last
 layout go to `CarouselItemFrames`,
-which the widget reads in paint. The scroll extent is the strip's range plus the viewport, and a
+which item content reads in paint or in build; once a layout that changed them is complete, the
+record's `listen` subscribers hear it, so content that read them in build can build again. The
+scroll extent is the strip's range plus the viewport, and a
 controller asking for an item before the first layout opens there through a scroll-offset
 correction. Under an unbounded viewport (a shrink-wrapping one) there is no keyline to measure
 against: the sliver publishes zero geometry and warns once.
-`harness_sliver_carousel_geometry_and_frames`, `harness_a_carousel_paints_its_largest_mask_last`,
+`harness_sliver_carousel_geometry_and_frames`,
+`harness_sliver_carousel_frames_listeners_hear_each_changed_layout`,
+`harness_a_carousel_paints_its_largest_mask_last`,
 `harness_a_carousel_item_with_an_empty_mask_is_not_shown`
 and the widgets row
 `carousel::a_tap_lands_only_where_an_item_shows` pin it.

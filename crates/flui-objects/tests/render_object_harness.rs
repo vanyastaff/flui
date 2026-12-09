@@ -9674,6 +9674,57 @@ fn harness_sliver_carousel_geometry_and_frames() {
     assert_has_committed_geometry(tree.find_by_kind("RenderSliverCarousel").unique().unwrap());
 }
 
+/// The record's listeners hear a layout that changed it, after the record is
+/// written, and not a layout that wrote the same frames again.
+fn harness_sliver_carousel_frames_listeners_hear_each_changed_layout() {
+    let frames = CarouselItemFrames::new();
+    let heard = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let log = std::rc::Rc::clone(&heard);
+    let reader = frames.clone();
+    let _listening = frames.listen(std::rc::Rc::new(move || {
+        log.borrow_mut()
+            .push(reader.mask(0).map(|mask| mask.width()));
+    }));
+    let config =
+        |extent: f64| CarouselConfig::new(CarouselLayout::uncontained(extent).unwrap(), 0.0);
+    let mut sliver =
+        sliver_node(RenderSliverCarousel::new(config(100.0), 3, frames)).label("carousel");
+    for index in 0..3 {
+        sliver = sliver.child(
+            box_node(RenderColoredBox::red(10.0, 10.0))
+                .label(["item0", "item1", "item2"][index])
+                .with_parent_data_seed(ParentDataSeed::SliverMultiBoxAdaptor(
+                    SliverMultiBoxAdaptorParentData::new(index),
+                )),
+        );
+    }
+    let mut run = RenderTester::mount(
+        box_node(RenderViewport::new(AxisDirection::LeftToRight))
+            .label("viewport")
+            .child(sliver),
+    )
+    .with_size(Size::new(300.0, 100.0))
+    .run_layout();
+    assert_eq!(*heard.borrow(), [Some(100.0)], "the first layout");
+
+    let carousel = run.id("carousel");
+    run.update::<RenderSliverCarousel>(carousel, |sliver| {
+        let _ = sliver.set_config(config(100.0));
+    });
+    run.relayout();
+    assert_eq!(*heard.borrow(), [Some(100.0)], "the same frames again");
+
+    run.update::<RenderSliverCarousel>(carousel, |sliver| {
+        let _ = sliver.set_config(config(150.0));
+    });
+    run.relayout();
+    assert_eq!(
+        *heard.borrow(),
+        [Some(100.0), Some(150.0)],
+        "wider items, read once the record is written"
+    );
+}
+
 // ── RenderSliverGrid ─────────────────────────────────────────────────────────
 
 // The two former stale-out-of-band `hit_test`/`paint` pins
@@ -17452,6 +17503,10 @@ fn family_animation() {
 fn family_sliver_lists() {
     run_family("sliver_lists", &[
         ("sliver_carousel_geometry_and_frames", harness_sliver_carousel_geometry_and_frames),
+        (
+            "sliver_carousel_frames_listeners_hear_each_changed_layout",
+            harness_sliver_carousel_frames_listeners_hear_each_changed_layout,
+        ),
         ("sliver_fixed_extent_list_geometry", harness_sliver_fixed_extent_list_geometry),
         ("sliver_list_seeded_residents_laid_out_at_expected_offsets", harness_sliver_list_seeded_residents_laid_out_at_expected_offsets),
         ("lazy_slivers_keep_a_pinned_child_out_of_band", harness_lazy_slivers_keep_a_pinned_child_out_of_band),

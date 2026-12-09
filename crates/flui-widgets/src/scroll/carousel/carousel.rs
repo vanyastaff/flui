@@ -279,11 +279,14 @@ impl Shared {
     fn reframed(self: &Rc<Self>) {
         let post_frame = self.post_frame.borrow().clone();
         let Some(post_frame) = post_frame else {
+            tracing::warn!("a carousel's items were laid out with new frames and no frame to tell");
             return;
         };
         let shared: Weak<Self> = Rc::downgrade(self);
         if let Err(error) = post_frame.schedule(move |_timing| {
-            if let Some(shared) = shared.upgrade() {
+            if let Some(shared) = shared.upgrade()
+                && shared.alive.get()
+            {
                 shared.scrolled.notify_listeners();
             }
         }) {
@@ -405,6 +408,8 @@ pub struct CarouselState {
     shared: Rc<Shared>,
     snap: Option<SharedSnapPolicy>,
     scroll_listener: Option<flui_foundation::Subscription>,
+    /// The items' frames: a layout that changed them is heard after the frame.
+    frames_listener: Option<flui_foundation::Subscription>,
     pause_listener: Option<flui_foundation::Subscription>,
     focus: Rc<FocusNode>,
     focus_manager: Option<(Rc<FocusManager>, flui_foundation::Subscription)>,
@@ -458,6 +463,7 @@ impl StatefulView for Carousel {
                 .snap_policy()
                 .map(|policy| Rc::new(policy) as SharedSnapPolicy),
             scroll_listener: None,
+            frames_listener: None,
             pause_listener: None,
             focus: FocusNode::new(),
             focus_manager: None,
@@ -578,11 +584,11 @@ impl ViewState<Carousel> for CarouselState {
     fn init_state(&mut self, ctx: &dyn LifecycleContext) {
         *self.shared.post_frame.borrow_mut() = ctx.post_frame_handle();
         let shared = Rc::downgrade(&self.shared);
-        self.frames.on_change(Rc::new(move || {
+        self.frames_listener = Some(self.frames.listen(Rc::new(move || {
             if let Some(shared) = shared.upgrade() {
                 shared.reframed();
             }
-        }));
+        })));
         self.reduced_motion = MediaQuery::motion_of(ctx) == Some(MotionPolicy::Reduce);
         let view = self.view.clone();
         self.attach(&view);
@@ -817,6 +823,7 @@ impl ViewState<Carousel> for CarouselState {
     fn dispose(&mut self) {
         self.shared.alive.set(false);
         self.scroll_listener.take();
+        self.frames_listener.take();
         // The subscription's own drop detaches it; the manager itself is not
         // held by this slot.
         if let Some((_manager, _listening)) = self.focus_manager.take() {}

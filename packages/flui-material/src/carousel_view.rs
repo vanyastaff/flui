@@ -303,7 +303,8 @@ impl StatelessView for CarouselView {
     }
 }
 
-/// One item's card, placed on the item's mask whenever the carousel scrolls.
+/// One item's card, placed on the item's mask whenever the carousel scrolls or a layout
+/// moves the mask.
 #[derive(Clone, StatelessView)]
 struct CarouselCard {
     scope: CarouselItemScope,

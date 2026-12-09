@@ -483,7 +483,8 @@ publication; a `ListTile` title keeps `body_large`/`on_surface`).
 `CarouselView` lays `flui_widgets::Carousel` out with no item spacing and puts each item's content
 on an M3 card: a `Material` clipped to its shape and inset by the padding inside the item's
 mask, so the 8 dp gap and the rounded corners sit on the part of the item that shows. The card
-is placed again on every scroll from `CarouselItemScope::mask` through its listenable; the mask
+is placed again from `CarouselItemScope::mask` through its listenable, which notifies on every
+scroll and after each layout that moved a mask; the mask
 is centred on the item, so it also gives the item's extent, and the content stays laid out at
 that extent behind the card, offset by the mask's start, without reflowing. A card is a button
 (an `InkWell` whose node describes a button) only with `on_tap`. The snap is

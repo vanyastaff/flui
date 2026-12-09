@@ -8,9 +8,9 @@ use rustc_hash::FxHashMap;
 use std::fmt;
 use std::rc::Rc;
 
-use flui_foundation::Variable;
 use flui_foundation::geometry::{Axis, Rect, Size};
 use flui_foundation::inspect::{Fields, Inspect, Unit};
+use flui_foundation::{ChangeNotifier, Subscription, Variable};
 use flui_rendering::{
     constraints::{SliverConstraints, SliverGeometry, child_paint_offset},
     context::{PaintContext, SliverHitTestContext, SliverLayoutContext},
@@ -24,24 +24,23 @@ use super::layout::CarouselLayout;
 use crate::shown::{PartsBuilder, SliverParts};
 use crate::sliver::pinned::{PinnedChildren, PinnedPlace};
 
-/// What [`CarouselItemFrames::on_change`] calls after a layout that changed the record.
-type ChangeHook = Rc<dyn Fn()>;
-
 /// Where each laid-out item of a carousel was last masked, for the item's own content to
 /// read: a parallax image shifts by the item's [`progress`](Self::progress), a caption fades
 /// with its [`mask`](Self::mask).
 ///
 /// The sliver writes it in layout and the values are read in paint or after, never written by
 /// anyone else; a clone shares the same record. An item that is not laid out has no entry.
-/// A layout that changes the record calls the hook [`on_change`](Self::on_change) installed,
-/// once the record is written: content that reads the record in its build has to
-/// be told to build again after a layout that moved its mask, or it keeps an earlier one.
+/// The listeners of [`listen`](Self::listen) hear each layout that changed the record, once
+/// the layout is done: content that reads the record in its build has to be told to build
+/// again after a layout that moved its mask, or it keeps an earlier one.
 #[derive(Clone, Default)]
 #[non_exhaustive]
 pub struct CarouselItemFrames {
     frames: Rc<RefCell<FxHashMap<usize, ItemFrame>>>,
     initial: Rc<Cell<Option<usize>>>,
-    changed: Rc<RefCell<Option<ChangeHook>>>,
+    /// Set by a layout that changed the record, taken when its listeners are told.
+    changed: Rc<Cell<bool>>,
+    listeners: ChangeNotifier,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -55,7 +54,8 @@ impl fmt::Debug for CarouselItemFrames {
         f.debug_struct("CarouselItemFrames")
             .field("items", &self.frames.borrow().len())
             .field("initial", &self.initial.get())
-            .field("on_change", &self.changed.borrow().is_some())
+            .field("changed", &self.changed.get())
+            .field("listeners", &self.listeners)
             .finish()
     }
 }
@@ -86,35 +86,32 @@ impl CarouselItemFrames {
         self.initial.set(Some(index));
     }
 
-    /// Calls `hook` after each layout that changes the record, in layout: the hook is to
-    /// schedule the rebuild for after the frame, not to rebuild. It replaces the hook installed
-    /// before.
-    pub fn on_change(&self, hook: Rc<dyn Fn()>) {
-        *self.changed.borrow_mut() = Some(hook);
+    /// Calls `listener` after each layout that changes the record, until the subscription is
+    /// dropped. It runs at the end of the sliver's layout: a listener is to schedule the
+    /// rebuild for after the frame, not to rebuild.
+    pub fn listen(&self, listener: Rc<dyn Fn()>) -> Subscription {
+        self.listeners.listen(listener)
     }
 
-    /// Writes the frames a layout placed, `frames` holding each index once, and calls the
-    /// change hook when they differ from the record.
+    /// Writes the frames a layout placed, `frames` holding each index once, and marks the
+    /// record changed when they differ from it.
     fn replace(&self, frames: &[(usize, ItemFrame)]) {
-        let changed = {
-            let mut record = self.frames.borrow_mut();
-            let changed = record.len() != frames.len()
-                || frames
-                    .iter()
-                    .any(|(index, frame)| record.get(index) != Some(frame));
-            if changed {
-                record.clear();
-                record.extend(frames.iter().copied());
-            }
-            changed
-        };
-        if !changed {
-            return;
+        let mut record = self.frames.borrow_mut();
+        let changed = record.len() != frames.len()
+            || frames
+                .iter()
+                .any(|(index, frame)| record.get(index) != Some(frame));
+        if changed {
+            record.clear();
+            record.extend(frames.iter().copied());
+            self.changed.set(true);
         }
-        // Released before the hook runs: it reads the record.
-        let hook = self.changed.borrow().clone();
-        if let Some(hook) = hook {
-            hook();
+    }
+
+    /// Tells the listeners, once, that a layout changed the record since they were last told.
+    fn announce(&self) {
+        if self.changed.replace(false) {
+            self.listeners.notify_listeners();
         }
     }
 }
@@ -500,7 +497,10 @@ impl RenderSliver for RenderSliverCarousel {
         let constraints = *ctx.constraints();
         let pass = self.shown.begin(&constraints);
         let laid_out = self.lay_out(ctx, pass);
-        self.shown.commit(laid_out)
+        let geometry = self.shown.commit(laid_out);
+        // Last, once the layout is complete: the listeners are not the sliver's code.
+        self.frames.announce();
+        geometry
     }
 
     fn paint(&self, ctx: &mut PaintContext<'_, Variable>) {

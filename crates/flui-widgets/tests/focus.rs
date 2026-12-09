@@ -1504,3 +1504,51 @@ pub(crate) fn a_failing_frame_request_still_delivers_every_focus_edge() {
         "the owed wake was retried once the hook healed"
     );
 }
+
+/// A field in a scope of its own, under a view that is equal on every build of
+/// its parent: a rebuild of the page's scope stops at it, and the inner scope
+/// learns of the page's change only from its own node.
+#[derive(Clone, Debug, PartialEq, StatelessView)]
+struct SettledField;
+
+impl StatelessView for SettledField {
+    fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
+        use flui_widgets::Semantics;
+
+        FocusScope::new(Focus::new(
+            Semantics::new()
+                .label("field under the page")
+                .child(SizedBox::new(10.0, 10.0)),
+        ))
+    }
+}
+
+/// A `Focus` under a scope that stops taking focus withdraws its focus action
+/// from assistive technology, and offers it again once the scope takes focus:
+/// the scope's flag changes what the field can do while the field's own flag
+/// stays set. The inner scope hears the page through its node alone, so the
+/// field is refreshed only when the page's change reaches its descendants.
+///
+/// Red-check: leave the scope's descendants out of the delivery of its
+/// eligibility change; the field keeps offering focus under a barred scope.
+pub(crate) fn a_scope_that_stops_taking_focus_withdraws_the_focus_action_below_it() {
+    use flui_protocol::wire::ActionName;
+    use flui_testing::scenario::{Tester, find};
+
+    let page = FocusScopeNode::new();
+    let mut t = Tester::mount(FocusScope::with_external_node(
+        Rc::clone(&page),
+        SettledField,
+    ));
+    let field = find::text("field under the page");
+    for can in [true, false, true] {
+        page.as_focus_node().set_can_request_focus(can);
+        t.pump();
+        let actions = t.read(&field).actions;
+        assert_eq!(
+            actions.contains(&ActionName::Focus),
+            can,
+            "the field offers focus exactly while its page's scope takes it: {actions:?}"
+        );
+    }
+}

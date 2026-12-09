@@ -259,6 +259,52 @@ enum ManagerBinding {
     Closed(CloseTombstone),
 }
 
+/// What a move of a node below a parent still owes once the tree is
+/// committed and the caller recorded the node's new attachment generation:
+/// the listeners of the nodes whose [`FocusNode::can_request_focus`] the move
+/// flipped, and the first-focus requests the move may fulfil. Both run user
+/// code, so they run last, in one recovery round.
+#[must_use = "a move owes its listeners and its first-focus requests"]
+struct Adopted {
+    node: Rc<FocusNode>,
+    parent: Rc<FocusNode>,
+    /// Whether the old ancestors let descendant focus reach the node; `None`
+    /// when the node stayed under the same parent.
+    reached: Option<bool>,
+}
+
+impl Adopted {
+    fn settle(self) {
+        let Self {
+            node,
+            parent,
+            reached,
+        } = self;
+        let flipped = reached.is_some_and(|reached| {
+            reached
+                != node
+                    .ancestors()
+                    .all(|ancestor| ancestor.allows_descendant_focus())
+        });
+        let mut round = flui_foundation::panic::PanicRecovery::new();
+        if flipped {
+            round.run_with(|recovery| {
+                if node.own_can_request_focus() {
+                    node.notify_listeners_in_round(recovery);
+                }
+                if node.allows_descendant_focus() {
+                    node.notify_eligible_descendants(recovery);
+                }
+            });
+        }
+        round.run(|| {
+            FocusNode::fulfill_pending_first_focus_subtree(&node);
+            parent.fulfill_pending_first_focus_ancestors();
+        });
+        round.finish();
+    }
+}
+
 /// Generation-checked ownership of one focus-tree attachment.
 ///
 /// The handle is intentionally not `Clone`: a widget owns one current
@@ -304,8 +350,11 @@ impl FocusAttachment {
             return Err(FocusTreeError::StaleAttachment { node: self.node_id });
         };
         self.ensure_current(&node)?;
-        parent.adopt_node_internal(&node)?;
+        let adopted = parent.adopt_node_internal(&node)?;
         self.generation.set(node.attachment_generation.get());
+        if let Some(adopted) = adopted {
+            adopted.settle();
+        }
         Ok(())
     }
 
@@ -794,15 +843,16 @@ impl FocusNode {
         {
             manager.unfocus();
         }
-        self.notify_eligibility_change(allowed != self.allows_descendant_focus());
-        if can_request_focus {
-            if self.is_scope() {
-                for child in self.children() {
-                    Self::fulfill_pending_first_focus_subtree(&child);
+        self.notify_eligibility_change(allowed != self.allows_descendant_focus(), || {
+            if can_request_focus {
+                if self.is_scope() {
+                    for child in self.children() {
+                        Self::fulfill_pending_first_focus_subtree(&child);
+                    }
                 }
+                self.fulfill_pending_first_focus_ancestors();
             }
-            self.fulfill_pending_first_focus_ancestors();
-        }
+        });
     }
 
     /// Whether traversal skips this node.
@@ -839,13 +889,14 @@ impl FocusNode {
         {
             manager.unfocus();
         }
-        self.notify_eligibility_change(allowed != self.allows_descendant_focus());
-        if focusable {
-            for child in self.children() {
-                Self::fulfill_pending_first_focus_subtree(&child);
+        self.notify_eligibility_change(allowed != self.allows_descendant_focus(), || {
+            if focusable {
+                for child in self.children() {
+                    Self::fulfill_pending_first_focus_subtree(&child);
+                }
+                self.fulfill_pending_first_focus_ancestors();
             }
-            self.fulfill_pending_first_focus_ancestors();
-        }
+        });
     }
 
     /// Whether the node currently belongs to a live manager tree.
@@ -1074,7 +1125,7 @@ impl FocusNode {
 
     /// Subscribe to focus or focusability changes until the subscription is dropped.
     /// A change of [`can_request_focus`](Self::can_request_focus) that an ancestor's flag
-    /// makes is delivered too.
+    /// or a move under another parent makes is delivered too.
     pub fn subscribe(&self, listener: impl Fn() + 'static) -> flui_foundation::Subscription {
         self.listen(listener)
     }
@@ -1095,43 +1146,60 @@ impl FocusNode {
     }
 
     /// Deliver the listeners of this node after one of its eligibility flags
-    /// changed, and, when `descendants` is set (whether this node lets its
-    /// descendants take focus flipped), the listeners of every descendant
-    /// whose [`can_request_focus`](Self::can_request_focus) flipped with it:
-    /// each one with its own flag set and no ancestor below this node closed
-    /// to descendant focus. A listener (a `Focus` widget's rebuild) reads the
-    /// effective eligibility, which an ancestor's flag changes without the
-    /// descendant's own state changing. One round delivers them all, so a
-    /// listener that panics does not cost the ones after it their call.
-    fn notify_eligibility_change(&self, descendants: bool) {
+    /// changed, then run `after` (the first-focus requests the change may
+    /// fulfil), in one recovery round: a listener that panics costs neither
+    /// the listeners after it nor `after` their call, and the first failure is
+    /// resumed once all have run. When `descendants` is set (whether this node
+    /// lets its descendants take focus flipped) and the ancestors above this
+    /// node let it reach them, the descendants whose
+    /// [`can_request_focus`](Self::can_request_focus) flipped with it hear it
+    /// too (see [`notify_eligible_descendants`](Self::notify_eligible_descendants)).
+    fn notify_eligibility_change(&self, descendants: bool, after: impl FnOnce()) {
         if self.is_closed() {
             self.notify_listeners();
+            after();
             return;
         }
         let mut round = flui_foundation::panic::PanicRecovery::new();
-        {
-            let mut recovery = round.scope();
-            self.notify_listeners_in_round(&mut recovery);
+        round.run_with(|recovery| {
+            self.notify_listeners_in_round(recovery);
             if descendants
                 && self
                     .ancestors()
                     .all(|ancestor| ancestor.allows_descendant_focus())
             {
-                let mut stack = self.children();
-                stack.reverse();
-                while let Some(node) = stack.pop() {
-                    if node.own_can_request_focus() {
-                        node.notify_listeners_in_round(&mut recovery);
-                    }
-                    if node.allows_descendant_focus() {
-                        let mut children = node.children();
-                        children.reverse();
-                        stack.extend(children);
-                    }
-                }
+                self.notify_eligible_descendants(recovery);
+            }
+        });
+        round.run(after);
+        round.finish();
+    }
+
+    /// Deliver, inside `recovery`, the listeners of each descendant whose
+    /// [`can_request_focus`](Self::can_request_focus) follows whether this
+    /// node's descendants can reach focus: each one with its own flag set and
+    /// no node between it and this one closed to descendant focus. A
+    /// listener (a `Focus` widget's rebuild) reads the effective eligibility,
+    /// which an ancestor changes without the descendant's own state changing.
+    /// Each node's children are read when the walk reaches it, so a listener
+    /// that moves or detaches a node is followed: a detached node hears
+    /// nothing.
+    fn notify_eligible_descendants(
+        &self,
+        recovery: &mut flui_foundation::panic::RecoveryScope<'_>,
+    ) {
+        let mut stack = self.children();
+        stack.reverse();
+        while let Some(node) = stack.pop() {
+            if node.own_can_request_focus() {
+                node.notify_listeners_in_round(recovery);
+            }
+            if node.allows_descendant_focus() {
+                let mut children = node.children();
+                children.reverse();
+                stack.extend(children);
             }
         }
-        round.finish();
     }
 
     /// Deliver this node's listeners inside `recovery` — the round the
@@ -1457,8 +1525,12 @@ impl FocusNode {
         self: &Rc<Self>,
         node: &Rc<FocusNode>,
     ) -> Result<FocusAttachment, FocusTreeError> {
-        self.adopt_node_internal(node)?;
-        Ok(FocusAttachment::current(node))
+        let adopted = self.adopt_node_internal(node)?;
+        let attachment = FocusAttachment::current(node);
+        if let Some(adopted) = adopted {
+            adopted.settle();
+        }
+        Ok(attachment)
     }
 
     pub(crate) fn manager(&self) -> Option<Rc<FocusManager>> {
@@ -1617,14 +1689,23 @@ impl FocusNode {
         Ok(replacement_attachment)
     }
 
-    fn adopt_node_internal(self: &Rc<Self>, node: &Rc<FocusNode>) -> Result<(), FocusTreeError> {
+    /// Move `node` below this node, or attach it when it has no parent. A
+    /// move commits the tree and returns what it still owes (see
+    /// [`Adopted`]), which the caller settles once it recorded the node's new
+    /// attachment generation.
+    fn adopt_node_internal(
+        self: &Rc<Self>,
+        node: &Rc<FocusNode>,
+    ) -> Result<Option<Adopted>, FocusTreeError> {
         self.validate_edge(node)?;
         if let Some(parent) = node.parent() {
             if Rc::ptr_eq(&parent, self) {
                 node.bump_attachment_generation();
-                Self::fulfill_pending_first_focus_subtree(node);
-                self.fulfill_pending_first_focus_ancestors();
-                return Ok(());
+                return Ok(Some(Adopted {
+                    node: Rc::clone(node),
+                    parent: Rc::clone(self),
+                    reached: None,
+                }));
             }
 
             let expected_manager = self.expected_manager()?;
@@ -1634,6 +1715,9 @@ impl FocusNode {
                 .as_ref()
                 .and_then(|manager| manager.primary_focus())
                 .filter(|primary| Rc::ptr_eq(primary, node) || node.has_descendant_node(primary));
+            let reached = node
+                .ancestors()
+                .all(|ancestor| ancestor.allows_descendant_focus());
 
             parent
                 .children
@@ -1650,12 +1734,14 @@ impl FocusNode {
             if let Some(primary) = focused {
                 FocusManager::refresh_focus_history(&primary);
             }
-            Self::fulfill_pending_first_focus_subtree(node);
-            self.fulfill_pending_first_focus_ancestors();
-            return Ok(());
+            return Ok(Some(Adopted {
+                node: Rc::clone(node),
+                parent: Rc::clone(self),
+                reached: Some(reached),
+            }));
         }
 
-        self.attach_child(node).map(|_| ())
+        self.attach_child(node).map(|_| None)
     }
 
     fn validate_edge(&self, child: &FocusNode) -> Result<(), FocusTreeError> {

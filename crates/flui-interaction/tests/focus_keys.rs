@@ -136,6 +136,22 @@ fn focus_transition_contracts() {
             "a descendant hears an ancestor bar and reopen its focus",
             descendants_hear_an_ancestor_bar_and_reopen_their_focus,
         ),
+        (
+            "a gate under a barred node changes nothing below it",
+            a_gate_under_a_barred_node_changes_nothing_below_it,
+        ),
+        (
+            "a plain node that stops taking focus leaves its children eligible",
+            a_plain_node_that_stops_taking_focus_leaves_its_children_eligible,
+        ),
+        (
+            "a panicking listener costs neither the others nor a pending first focus",
+            a_panicking_listener_costs_neither_the_others_nor_a_pending_first_focus,
+        ),
+        (
+            "a subtree moved under a barred parent hears it",
+            a_subtree_moved_under_a_barred_parent_hears_it,
+        ),
     ]);
 }
 
@@ -224,24 +240,13 @@ fn descendants_hear_an_ancestor_bar_and_reopen_their_focus() {
     off.set_can_request_focus(false);
     barrier.set_descendants_are_focusable(false);
 
-    let heard: Rc<RefCell<Vec<(&'static str, bool)>>> = Rc::default();
-    let listening: Vec<_> = [
+    let (heard, listening) = hear(&[
         ("scope", scope.as_focus_node()),
         ("field", &field),
         ("off", &off),
         ("barrier", &barrier),
         ("behind", &behind),
-    ]
-    .into_iter()
-    .map(|(name, node)| {
-        let log = Rc::clone(&heard);
-        let reader = Rc::downgrade(node);
-        node.subscribe(move || {
-            let node = reader.upgrade().expect("a node delivering is alive");
-            log.borrow_mut().push((name, node.can_request_focus()));
-        })
-    })
-    .collect();
+    ]);
 
     gate.set_descendants_are_focusable(false);
     assert_eq!(
@@ -263,6 +268,130 @@ fn descendants_hear_an_ancestor_bar_and_reopen_their_focus() {
         [("scope", false), ("field", false)],
         "a scope that cannot take focus bars its descendants"
     );
+    drop(listening);
+}
+
+type Heard = Rc<RefCell<Vec<(&'static str, bool)>>>;
+
+/// Subscribe a recorder to each named node: each delivery logs the node's
+/// name and the [`FocusNode::can_request_focus`] it reads then.
+fn hear(nodes: &[(&'static str, &Rc<FocusNode>)]) -> (Heard, Vec<flui_foundation::Subscription>) {
+    let heard: Heard = Rc::default();
+    let listening = nodes
+        .iter()
+        .map(|&(name, node)| {
+            let log = Rc::clone(&heard);
+            let reader = Rc::downgrade(node);
+            node.subscribe(move || {
+                let node = reader.upgrade().expect("a node delivering is alive");
+                log.borrow_mut().push((name, node.can_request_focus()));
+            })
+        })
+        .collect();
+    (heard, listening)
+}
+
+/// A node barred by an ancestor above it stays barred whatever a node
+/// between them does, so it hears nothing.
+fn a_gate_under_a_barred_node_changes_nothing_below_it() {
+    let manager = FocusManager::new();
+    let shell = FocusNode::with_debug_label("shell");
+    let gate = FocusNode::with_debug_label("gate");
+    let leaf = FocusNode::with_debug_label("leaf");
+    let _attachments = [
+        manager.root_scope().attach_node(&shell).expect("shell"),
+        shell.attach_node(&gate).expect("gate"),
+        gate.attach_node(&leaf).expect("leaf"),
+    ];
+    shell.set_descendants_are_focusable(false);
+    let (heard, listening) = hear(&[("leaf", &leaf)]);
+    gate.set_descendants_are_focusable(false);
+    gate.set_descendants_are_focusable(true);
+    assert!(heard.borrow().is_empty(), "{:?}", heard.borrow());
+    drop(listening);
+}
+
+/// A node that is not a scope lets its descendants take focus whatever its
+/// own flag says: only the node itself hears its flag change.
+fn a_plain_node_that_stops_taking_focus_leaves_its_children_eligible() {
+    let manager = FocusManager::new();
+    let plain = FocusNode::with_debug_label("plain");
+    let kid = FocusNode::with_debug_label("kid");
+    let _attachments = [
+        manager.root_scope().attach_node(&plain).expect("plain"),
+        plain.attach_node(&kid).expect("kid"),
+    ];
+    let (heard, listening) = hear(&[("plain", &plain), ("kid", &kid)]);
+    plain.set_can_request_focus(false);
+    assert_eq!(*heard.borrow(), [("plain", false)]);
+    assert!(kid.can_request_focus());
+    drop(listening);
+}
+
+/// A descendant's listener that panics while an ancestor reopens is
+/// contained: the listeners after it still hear the change, the first focus
+/// a scope inside asked for still lands, and the panic is resumed after.
+fn a_panicking_listener_costs_neither_the_others_nor_a_pending_first_focus() {
+    let manager = FocusManager::new();
+    let gate = FocusNode::with_debug_label("gate");
+    let _gate = manager.root_scope().attach_node(&gate).expect("gate");
+    let pending = pending_inner_first_focus(&gate);
+    let inner = pending
+        .field
+        .parent()
+        .expect("the field sits in the inner scope");
+    let _panics = inner.subscribe(|| panic!("a listener that fails"));
+    let (heard, listening) = hear(&[("field", &pending.field)]);
+    let reopened = catch_unwind(AssertUnwindSafe(|| {
+        gate.set_descendants_are_focusable(true);
+    }));
+    let payload = reopened.expect_err("the listener's panic is resumed");
+    flui_foundation::panic::discard_payload(payload);
+    assert!(
+        heard.borrow().contains(&("field", true)),
+        "the listener after the failing one: {:?}",
+        heard.borrow()
+    );
+    assert!(pending.field.has_primary_focus(), "the first focus landed");
+    drop(listening);
+}
+
+/// Moving a subtree under a parent that bars its descendants changes what
+/// each node in it can do with no flag of theirs changing: each one that
+/// could take focus hears it, then hears the move back. A listener that
+/// panics during the move leaves the moved node's attachment current.
+fn a_subtree_moved_under_a_barred_parent_hears_it() {
+    let manager = FocusManager::new();
+    let open = FocusNode::with_debug_label("open");
+    let barred = FocusNode::with_debug_label("barred");
+    let node = FocusNode::with_debug_label("node");
+    let child = FocusNode::with_debug_label("child");
+    let _parents = [
+        manager.root_scope().attach_node(&open).expect("open"),
+        manager.root_scope().attach_node(&barred).expect("barred"),
+    ];
+    barred.set_descendants_are_focusable(false);
+    let attachment = open.attach_node(&node).expect("node");
+    let _child = node.attach_node(&child).expect("child");
+    let (heard, listening) = hear(&[("node", &node), ("child", &child)]);
+
+    attachment
+        .reparent(&barred)
+        .expect("into the barred parent");
+    assert_eq!(*heard.borrow(), [("node", false), ("child", false)], "in");
+    heard.borrow_mut().clear();
+    attachment.reparent(&open).expect("back out");
+    assert_eq!(*heard.borrow(), [("node", true), ("child", true)], "out");
+
+    let failing = node.subscribe(|| panic!("a listener that fails"));
+    let moved = catch_unwind(AssertUnwindSafe(|| attachment.reparent(&barred)));
+    let payload = moved.expect_err("the listener's panic is resumed");
+    flui_foundation::panic::discard_payload(payload);
+    assert!(
+        attachment.is_attached(),
+        "the attachment follows the move it committed"
+    );
+    drop(failing);
     drop(listening);
 }
 

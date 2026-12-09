@@ -5,10 +5,13 @@
   `flui-material`'s `CarouselView` cards, no longer keeps the mask of the frame before the
   carousel came to rest.
 - **`flui-interaction`**: a focus node's listeners hear a change of its `can_request_focus` that
-  an ancestor's `set_descendants_are_focusable` or a scope's `set_can_request_focus` makes, so a
-  `Focus` widget under a route a popup covers no longer keeps announcing itself as focusable.
+  an ancestor's `set_descendants_are_focusable`, a scope's `set_can_request_focus` or a move under
+  another parent makes, so a `Focus` widget or an `EditableText` under a route a popup covers no
+  longer keeps announcing itself as focusable. A listener that panics during such a change no
+  longer keeps a pending first focus from landing or a reparented attachment from following
+  its node.
 
 ### Added
 
-- **`flui-objects`**: `CarouselItemFrames::on_change` installs a hook the sliver calls after a
-  layout that changed the record.
+- **`flui-objects`**: `CarouselItemFrames::listen` subscribes to the layouts that change the
+  record; its listeners run once the layout is complete.
