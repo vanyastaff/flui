@@ -420,6 +420,12 @@ impl<'tree> SubtreeArena<'tree> {
         self.laid_out_count.replace(0)
     }
 
+    /// Whether any node of this walk acted on geometry the walk did not
+    /// compute (see [`Self::degradation_events`]).
+    pub(super) fn degraded(&self) -> bool {
+        self.degradation_count() > 0
+    }
+
     /// Counts one node past the short-circuit, i.e. actually laid out.
     #[inline]
     fn note_laid_out(&self) {

@@ -666,6 +666,7 @@ impl PipelineOwner {
         let laid_out = arena.take_laid_out();
         let laid_out_count = arena.take_laid_out_count();
         let acquired_count = arena.take_acquired_count();
+        let walk_degraded = arena.degraded();
         drop(arena);
         self.counters.nodes_laid_out += laid_out_count;
         self.counters.nodes_acquired += acquired_count;
@@ -718,6 +719,18 @@ impl PipelineOwner {
             }
         }
 
+        // A walk that read no stand-in and laid out this root healthy may be
+        // the recovery of a failure the root's parent laid out against: that
+        // parent still carries the stand-in's geometry and its flag, and the
+        // relayout boundary at the root kept the root's mark from reaching
+        // it. Its layout is marked here, so its next pass re-decides from the
+        // geometry the root has now; the pass then clears its flag, or marks
+        // the next degraded parent above a boundary the same way. The mark
+        // joins this pass's layout queue and its one wake.
+        if matches!(walked, Ok(Ok(_))) && !walk_degraded {
+            *queued |= self.mark_degraded_parent_for_layout(id);
+        }
+
         // Needs-paint is marked per object that laid out, applied once per
         // walk to exactly the boundaries that reached layout. Anything else is
         // covered by `mark_needs_paint` finding its enclosing boundary.
@@ -764,6 +777,31 @@ impl PipelineOwner {
                 std::panic::resume_unwind(payload)
             }
         }
+    }
+
+    /// Marks the layout of `root`'s parent when the geometry that parent last
+    /// committed came from a degraded pass, and returns whether the mark
+    /// queued a new relayout root.
+    ///
+    /// The mark is the invalidation walk [`Self::mark_needs_layout`] runs,
+    /// without its wake: it clears the layout caches on its path, lifts the
+    /// poison of each node it visits, whose input (a child's geometry)
+    /// changed, and queues the relayout boundary at or above the parent.
+    fn mark_degraded_parent_for_layout(&mut self, root: RenderId) -> bool {
+        let Some(parent) = self.render_tree.parent(root) else {
+            return false;
+        };
+        if !self
+            .render_tree
+            .get(parent)
+            .is_some_and(crate::storage::RenderNode::geometry_degraded)
+        {
+            return false;
+        }
+        self.scheduler
+            .commit_needs_layout(&mut self.render_tree, parent, &mut |visited| {
+                self.layout_poison.unpoison(visited);
+            })
     }
 }
 

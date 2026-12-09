@@ -374,9 +374,9 @@ parent a zero stand-in, which would fit. The context answers only whether some l
 pass was degraded (`descendant_layout_degraded`), so after a probe that degraded it no later
 probe can be told from a stand-in: the layout shows the last alternative, and its dry layout does
 the same at a dry size the walk would refuse (not finite, or outside the probe constraints). A
-probe served from a cache that a degraded pass built counts as degraded too, so an alternative
-that recovers below a relayout boundary is passed over until it is marked itself
-([gaps](../../docs/gaps.md#a-layout-that-recovers-below-a-relayout-boundary-leaves-the-nodes-above-it-degraded)).
+probe served from a cache that a degraded pass built counts as degraded too. An alternative
+that recovers below a relayout boundary is probed again in the frame it recovers in: the pipeline
+lays out every degraded node above a recovered relayout root, the object included.
 A dry layout sees no failure, poison or degraded cache, so the dry choice and the layout's are
 the same only while no alternative the layout lays out is degraded. SwiftUI's `ViewThatFits` compares each alternative's
 ideal size on the constrained axes with the proposed size, and the ideal size of a flexible view
@@ -542,9 +542,9 @@ child waits on the non-positioned children that size the stack, so a stand-in
 among them counts for it. A wrap that stops refuses only a stand-in among the
 children its runs read, laid out first, as
 [A wrap stops after a number of runs](#a-wrap-stops-after-a-number-of-runs)
-says. A descendant that recovers below a relayout boundary does not lay the box out
-again, so the clip can outlast the failure
-([gaps](../../docs/gaps.md#a-layout-that-recovers-below-a-relayout-boundary-leaves-the-nodes-above-it-degraded)).
+says. A descendant that recovers below a relayout boundary lays the box out again
+in the frame it recovers in, since the pipeline lays out every degraded node above
+a recovered relayout root, so the clip ends with the failure.
 A size the walk refuses once `perform_layout` returns fails the pass as well, and
 the box keeps its old geometry: `commit` stores an answer only when
 `Protocol::validate_layout_output` accepts the size. Of that check's two halves
