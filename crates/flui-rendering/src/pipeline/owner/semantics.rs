@@ -299,7 +299,8 @@ impl PipelineOwner {
                     // known table, so both plans leave it known.
                     self.semantics_regions.containment_known = false;
                     #[cfg(any(test, feature = "testing"))]
-                    let assembled = assembly_record::SemanticsAssembly::of(&planned);
+                    let assembled =
+                        assembly_record::SemanticsAssembly::of(&planned, &placed, &marked);
                     match planned {
                         SemanticsPlan::Rebuild(built) => {
                             rebuild_semantics_owner(

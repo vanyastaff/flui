@@ -1120,6 +1120,16 @@ only stages the patch: the caller applies it and reports the applied version wit
 `scene_applied`, and a paint that panics applies no patch and leaves the
 presented version alone.
 
+A pass with no root to walk (the root removed, or `root_id` naming a node no
+longer in the tree) retires the owner's scene: it forgets every record and
+stages a patch that retires each node of the owner's lineage the scene still
+holds, the nodes of records an earlier pass dropped and never replaced (a new
+pixel ratio or an unapplied patch, then a failed paint) included, and the
+caller composes the scene's root around no frame (`retire_scene_without_root`
+in `src/pipeline/owner/paint/records.rs`). Once that patch is reported applied
+the owner holds nothing of the scene, so a later frame with no root stages
+nothing, and the root's return repaints from scratch.
+
 **Why not pointer identity of the pictures:** a boundary re-records its pictures
 whenever it repaints, and it can repaint without its content changing (its record
 was dropped as stale, so the frame descends into it again). Their `Arc`s change
@@ -1138,7 +1148,10 @@ like any other (`a_boundary_holding_a_follower_keeps_its_content`).
 `a_layer_update_republishes`,
 `root_keeps_its_content_when_only_a_nested_boundary_is_dirty`,
 `pipeline_frames_diff_to_the_changed_boundary_rect` and
-`a_paint_panic_applies_no_patch_and_keeps_the_presented_version`.
+`a_paint_panic_applies_no_patch_and_keeps_the_presented_version`;
+`tests/retained_boundary_layers.rs` pins `a_removed_root_takes_its_scene_with_it`,
+`a_removed_root_retires_the_scene_a_failed_pass_left_unrecorded` and
+`a_frame_without_a_root_forgets_the_scene_it_cannot_paint`.
 
 ### Paint reports the offset to the nearest paint anchor
 

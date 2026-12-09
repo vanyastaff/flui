@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use flui_foundation::RenderId;
 use flui_foundation::geometry::Offset;
-use flui_layer::{BoundaryContent, EntryIndex, SceneNodeId, SceneWriter};
+use flui_layer::{BoundaryContent, EntryIndex, SceneNodeId, SceneVersion, SceneWriter};
 use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 
@@ -150,6 +150,10 @@ pub(in crate::pipeline::owner) struct StagedScene {
     /// How many entries of the owner's orphan list the pass read; a
     /// removal after the pass adds its nodes after them.
     pub(super) orphans_read: usize,
+    /// Whether the patch retires every node the owner dropped the records of
+    /// that the version it patches still holds, with no frame to publish: the
+    /// retirement of the scene of a root that left the tree.
+    pub(super) retires_abandoned: bool,
     /// Operations the pass buffered.
     pub(super) ops: u64,
 }
@@ -180,6 +184,7 @@ impl PipelineOwner {
             frame,
             mut orphans,
             orphans_read,
+            retires_abandoned,
             ops: _,
         } = staged;
         // Boundaries removed since the pass read the owner's list left their
@@ -241,11 +246,13 @@ impl PipelineOwner {
         if let Some(scratch) = self.paint_scratch.as_mut() {
             scratch.recycle_staged(records, placed, stale, previous_orphans);
         }
+        // A patch with a frame, or one that retired the scene of a root that
+        // left, retired every abandoned node it could still find.
+        if frame.is_some() || retires_abandoned {
+            self.abandoned_nodes.clear();
+        }
         if let Some(frame) = frame {
             self.scene_frame = Some(frame);
-            // A patch with a frame retired every abandoned node it could
-            // still find.
-            self.abandoned_nodes.clear();
         }
 
         // Follower hit-testing: each follower's composite-resolved transform,
@@ -358,18 +365,34 @@ impl PipelineOwner {
     }
 
     /// Whether the owner holds a scene it would leave published with no root
-    /// to repaint it: a frame or boundary record, an orphan, or a staged patch.
-    pub(super) fn holds_a_scene(&self) -> bool {
+    /// to repaint it: a frame or boundary record, an orphan, a staged patch,
+    /// or a node whose record it dropped that `current` still holds.
+    pub(super) fn holds_a_scene(&self, current: &SceneVersion) -> bool {
         self.scene_frame.is_some()
             || !self.boundary_records.is_empty()
             || !self.orphaned_nodes.is_empty()
             || self.staged_scene.is_some()
+            || self.abandoned_in(current).next().is_some()
+    }
+
+    /// The nodes whose records the owner dropped that `current`, of the
+    /// owner's lineage, still holds: what a later patch has to retire.
+    fn abandoned_in<'a>(
+        &'a self,
+        current: &'a SceneVersion,
+    ) -> impl Iterator<Item = SceneNodeId> + 'a {
+        let lineage = current.id().lineage();
+        self.abandoned_nodes
+            .iter()
+            .copied()
+            .filter(move |&node| node.lineage() == lineage && current.node(node).is_some())
     }
 
     /// Takes down the scene of a root that left the tree: drops every record
     /// and stages a patch that retires every node of the owner's lineage
-    /// still in the scene `writer` patches. The caller has given up a patch
-    /// staged before (`discard_staged`). With the frame record gone,
+    /// still in the scene `writer` patches, the nodes dropped by an earlier
+    /// pass that never staged a patch included. The caller has given up a
+    /// patch staged before (`discard_staged`). With the frame record gone,
     /// [`Self::scene_frame_node`] is `None`, so the caller composes the root
     /// without the frame and the patch passes the scene's slot checks.
     pub(super) fn retire_scene_without_root(&mut self, writer: &mut SceneWriter<'_>) {
@@ -378,17 +401,13 @@ impl PipelineOwner {
             "BUG: a staged patch is discarded before the scene is retired"
         );
         self.forget_scene();
-        let current = writer.current();
-        let lineage = current.id().lineage();
-        let mut retired: Vec<SceneNodeId> = self
-            .abandoned_nodes
-            .iter()
-            .copied()
-            .filter(|&node| node.lineage() == lineage && current.node(node).is_some())
-            .collect();
+        let mut retired: Vec<SceneNodeId> = self.abandoned_in(writer.current()).collect();
         let mut seen = rustc_hash::FxHashSet::default();
         retired.retain(|&node| seen.insert(node));
         if retired.is_empty() {
+            // None of them is in the version this lineage patches: nothing
+            // is left to retire.
+            self.abandoned_nodes.clear();
             return;
         }
         let ops = u64::try_from(retired.len()).unwrap_or(u64::MAX);
@@ -397,6 +416,7 @@ impl PipelineOwner {
         }
         self.staged_scene = Some(StagedScene {
             ops,
+            retires_abandoned: true,
             ..StagedScene::default()
         });
     }

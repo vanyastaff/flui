@@ -98,7 +98,7 @@ impl PipelineOwner {
                     .is_none_or(|frame| frame.node.lineage() != writer.current().id().lineage()));
         // A root that left the tree leaves its frame and boundaries published,
         // and no later paint reaches them: this pass retires them.
-        let scene_without_root = self.is_rootless() && self.holds_a_scene();
+        let scene_without_root = self.is_rootless() && self.holds_a_scene(writer.current());
         // No patch is staged past this return: one staged with a root is
         // `owed`, one staged without is `scene_without_root`.
         if !self.scheduler.has_paint_work() && !owed && !scene_without_root {

@@ -92,6 +92,7 @@ fn semantics_assembly_matrix() {
         ("semantics_assembly::a_failing_semantics_transition_keeps_it", crate::semantics_assembly::a_failing_semantics_transition_keeps_it),
         ("semantics_assembly::a_removed_root_empties_the_semantics_tree", crate::semantics_assembly::a_removed_root_empties_the_semantics_tree),
         ("semantics_assembly::a_vacated_root_assembles_afresh_once_and_the_next_edit_grafts", crate::semantics_assembly::a_vacated_root_assembles_afresh_once_and_the_next_edit_grafts),
+        ("semantics_assembly::a_moved_subtree_is_placed_in_its_slot_without_its_parent", crate::semantics_assembly::a_moved_subtree_is_placed_in_its_slot_without_its_parent),
         ("semantics_assembly::excludes_semantics_subtree_drops_descendant_content", crate::semantics_assembly::excludes_semantics_subtree_drops_descendant_content),
         ("semantics_assembly::explicit_child_nodes_forms_direct_contributors", crate::semantics_assembly::explicit_child_nodes_forms_direct_contributors),
         ("semantics_assembly::merge_semantics_boundary_collapses_plain_children_into_one_node", crate::semantics_assembly::merge_semantics_boundary_collapses_plain_children_into_one_node),
@@ -154,6 +155,7 @@ fn paint_matrix() {
         ("paint_reach::a_clip_that_is_an_effect_leaves_no_child_out", crate::paint_reach::a_clip_that_is_an_effect_leaves_no_child_out),
         ("paint_reach::a_clip_under_a_transform_hides_by_the_device_pixel_there", crate::paint_reach::a_clip_under_a_transform_hides_by_the_device_pixel_there),
         ("retained_boundary_layers::a_removed_root_takes_its_scene_with_it", crate::retained_boundary_layers::a_removed_root_takes_its_scene_with_it),
+        ("retained_boundary_layers::a_removed_root_retires_the_scene_a_failed_pass_left_unrecorded", crate::retained_boundary_layers::a_removed_root_retires_the_scene_a_failed_pass_left_unrecorded),
     ];
     for &(name, case) in cases {
         if let Err(payload) = std::panic::catch_unwind(case) {

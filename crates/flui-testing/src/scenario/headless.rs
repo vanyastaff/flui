@@ -774,7 +774,8 @@ mod tests {
         );
     }
 
-    /// The counts read each of the window's three trees: a mounted window holds nodes in all.
+    /// The counts read each of the window's three trees and its retained scene: a mounted window
+    /// holds nodes in all four.
     #[test]
     fn a_mounted_window_counts_nodes_in_each_tree() {
         let connection = Headless::mount(Text::new("Shown"), &TestWindow::default());

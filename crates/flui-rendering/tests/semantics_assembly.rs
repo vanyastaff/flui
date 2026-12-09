@@ -16,6 +16,7 @@ use std::sync::Arc;
 use flui_foundation::RenderId;
 use flui_foundation::geometry::{Offset, Point, Rect, Size};
 use flui_foundation::{Leaf, Variable};
+use flui_objects::{RenderFractionalTranslation, TranslationFraction};
 use flui_rendering::{
     constraints::BoxConstraints,
     context::BoxLayoutContext,
@@ -439,10 +440,108 @@ pub(crate) fn a_vacated_root_assembles_afresh_once_and_the_next_edit_grafts() {
     run.pump();
     assert_eq!(
         assembled(&run),
-        Some((SemanticsAssemblyKind::Grafts { anchors: 1 }, 2)),
+        Some((
+            SemanticsAssemblyKind::Grafts {
+                anchors: 1,
+                placed: 0
+            },
+            2
+        )),
         "the next edit re-assembles the leaf's group alone, grafted in its slot"
     );
     assert_eq!(tree_len(&run), whole, "the graft keeps every other node");
+}
+
+/// A subtree that moves while nothing it describes changes is placed: the pass re-assembles the
+/// semantics node inside it in its own slot, not the node above the move.
+///
+/// Fails if a move falls back to an ordinary mark, which re-assembles the root's whole tree
+/// through the anchor above the moved node, or if the placement is not committed.
+pub(crate) fn a_moved_subtree_is_placed_in_its_slot_without_its_parent() {
+    use flui_rendering::pipeline::SemanticsAssemblyKind;
+    const GROUPS: usize = 3;
+    let group = || {
+        box_node(
+            SemanticsContainer::default()
+                .with_boundary()
+                .with_side(50.0),
+        )
+        .child(box_node(SemanticsLeaf {
+            side: 4.0,
+            boundary: true,
+            label: Some("leaf"),
+            ..Default::default()
+        }))
+    };
+    let mut tree = box_node(SemanticsContainer::default().with_boundary())
+        .label("root")
+        // Forms no semantics node: it only translates the group under it at paint time.
+        .child(
+            box_node(RenderFractionalTranslation::translated(TranslationFraction::new(
+                0.0, 0.0,
+            )))
+                .label("shift")
+                .child(group().label("moved")),
+        );
+    for _ in 1..GROUPS {
+        tree = tree.child(group());
+    }
+    let mut run = RenderTester::mount(tree)
+        .with_constraints(constraints())
+        .with_semantics_enabled()
+        .run_frame();
+    let whole = run
+        .owner()
+        .semantics_owner()
+        .expect("semantics is enabled")
+        .tree()
+        .len();
+    assert_eq!(whole, 1 + 2 * GROUPS, "the root, each group and each leaf");
+    let moved = run.id("moved");
+    let placement = |run: &FrameRun| {
+        let tree = run
+            .owner()
+            .semantics_owner()
+            .expect("semantics is enabled")
+            .tree();
+        let node = tree
+            .find_by_accessibility_id(accessibility_id(moved))
+            .and_then(|sid| tree.get(sid))
+            .expect("the moved group forms a semantics node");
+        (node.rect(), node.transform().copied())
+    };
+    let before = placement(&run);
+
+    let shift = run.id("shift");
+    flui_rendering::testing::update_render_object::<RenderFractionalTranslation>(
+        run.owner_mut(),
+        shift,
+        |translation| translation.set_translation(TranslationFraction::new(0.1, 0.1)),
+    );
+    run.pump();
+    assert_eq!(
+        run.owner()
+            .last_semantics_assembly()
+            .map(|assembly| (assembly.kind, assembly.nodes)),
+        Some((
+            SemanticsAssemblyKind::Grafts {
+                anchors: 1,
+                placed: 1
+            },
+            2
+        )),
+        "the pass re-assembles the moved group and its leaf in the group's slot"
+    );
+    assert_ne!(placement(&run), before, "the group moved");
+    assert_eq!(
+        run.owner()
+            .semantics_owner()
+            .expect("semantics is enabled")
+            .tree()
+            .len(),
+        whole,
+        "the placement keeps every other node"
+    );
 }
 
 /// A fixed-size leaf that reports a configurable `SemanticsConfiguration`.

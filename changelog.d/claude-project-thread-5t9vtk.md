@@ -19,13 +19,15 @@
   written what the page sent before its connection broke.
 - **`flui-rendering`**: a root render object that leaves the tree takes its frame node and every
   repaint boundary under it out of the retained scene at the next frame, so a window whose root
-  was removed no longer keeps showing it and its scene no longer keeps those nodes.
+  was removed no longer keeps showing it and its scene no longer keeps those nodes, also after a
+  failed paint that followed a pixel-ratio change.
 
 ### Added
 
 - **`flui-rendering`**: under the `testing` feature, `PipelineOwner::last_semantics_assembly`
   reports what the last semantics pass committed (`SemanticsAssembly`): the whole tree or its
-  grafts (`SemanticsAssemblyKind`), and how many semantics nodes it built.
+  grafts (`SemanticsAssemblyKind`), how many of those grafts placed a moved subtree in its own
+  slot, and how many semantics nodes it built.
 - **`flui-objects`**: `CarouselItemFrames::listen` subscribes to the layouts that change the
   record; its listeners run once the layout is complete.
 - **`flui-protocol`** 0.42: `ReloadReport::fallback` names why `flui run` replaced the

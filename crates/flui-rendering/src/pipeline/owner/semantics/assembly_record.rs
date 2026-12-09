@@ -1,7 +1,9 @@
 //! What the last semantics pass assembled, read by tests that hold a pass's cost: the plan it
 //! committed and how many semantics nodes that plan built.
 
-use super::{BuiltSemanticsNode, PipelineOwner, SemanticsPlan};
+use flui_foundation::RenderId;
+
+use super::{BuiltSemanticsNode, PipelineOwner, SemanticsPlan, SemanticsSource};
 
 /// How a semantics pass built the nodes it committed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -15,6 +17,10 @@ pub enum SemanticsAssemblyKind {
     Grafts {
         /// The top-most anchors the pass re-assembled.
         anchors: usize,
+        /// Of `anchors`, those the pass placed: a node that formed a semantics node last pass
+        /// inside a subtree that moved with no configuration changed, re-assembled in its own
+        /// slot rather than through the node above it, and not marked itself.
+        placed: usize,
     },
 }
 
@@ -31,8 +37,9 @@ pub struct SemanticsAssembly {
 }
 
 impl SemanticsAssembly {
-    /// The plan's kind and the nodes it holds.
-    pub(super) fn of(plan: &SemanticsPlan<'_>) -> Self {
+    /// The plan's kind and the nodes it holds; `placed` and `marked` are the placement anchors
+    /// and the marks the plan was made from.
+    pub(super) fn of(plan: &SemanticsPlan<'_>, placed: &[RenderId], marked: &[RenderId]) -> Self {
         match plan {
             SemanticsPlan::Rebuild(root) => Self {
                 kind: SemanticsAssemblyKind::WholeTree,
@@ -41,6 +48,15 @@ impl SemanticsAssembly {
             SemanticsPlan::Graft(grafts) => Self {
                 kind: SemanticsAssemblyKind::Grafts {
                     anchors: grafts.len(),
+                    placed: grafts
+                        .iter()
+                        .filter(|(_, built)| match &built.source {
+                            SemanticsSource::Render(anchor) => {
+                                placed.contains(anchor) && !marked.contains(anchor)
+                            }
+                            SemanticsSource::Region(_) => false,
+                        })
+                        .count(),
                 },
                 nodes: grafts.iter().map(|(_, built)| built_nodes(built)).sum(),
             },

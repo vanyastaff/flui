@@ -321,8 +321,9 @@ pub struct PipelineOwner {
 
     /// Nodes of a scene the owner dropped its records of while keeping the
     /// lineage (a new pixel ratio, a staged patch never applied, a pass with
-    /// no root to walk): the next
-    /// patch retires each one still in the version it patches.
+    /// no root to walk): the next patch that publishes a frame, or the pass
+    /// with no root that retires the scene, retires each one still in the
+    /// version it patches, and its report clears the list.
     abandoned_nodes: Vec<flui_layer::SceneNodeId>,
     /// Nodes of removed boundaries, retired by the paint that republishes
     /// the parent that named them; a removal after a paint pass, and the
