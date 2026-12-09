@@ -3,9 +3,9 @@
 # counts, not timings.
 
 [app_settings_close]
-allocated_bytes = 324576
-allocations = 873
-elements = 518
+allocated_bytes = 240056
+allocations = 888
+elements = 519
 instructions = 7359381
-reallocations = 79
-render_objects = 243
+reallocations = 73
+render_objects = 244

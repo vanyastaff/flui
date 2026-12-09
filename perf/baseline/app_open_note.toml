@@ -3,9 +3,9 @@
 # counts, not timings.
 
 [app_open_note]
-allocated_bytes = 731294
-allocations = 2535
-elements = 637
+allocated_bytes = 653151
+allocations = 2572
+elements = 639
 instructions = 6734612
-reallocations = 136
-render_objects = 300
+reallocations = 138
+render_objects = 302

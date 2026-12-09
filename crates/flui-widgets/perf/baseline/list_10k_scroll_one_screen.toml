@@ -3,8 +3,8 @@
 # counts, not timings.
 
 [list_10k_scroll_one_screen]
-allocated_bytes = 557680
-allocations = 1239
+allocated_bytes = 514928
+allocations = 1241
 builds_run = 126
 damage_full = 0
 damage_rects = 1
@@ -21,7 +21,7 @@ layout_roots = 128
 nodes_laid_out = 132
 nodes_painted = 134
 paragraphs_shaped = 0
-reallocations = 152
+reallocations = 153
 render_objects_created = 126
 scene_depth_updates = 42
 scene_nodes_visited = 12

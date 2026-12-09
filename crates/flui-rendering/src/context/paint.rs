@@ -46,6 +46,7 @@
 
 use std::cell::Cell;
 use std::marker::PhantomData;
+use std::ops::Range;
 
 use flui_foundation::geometry::{DevicePixelRatio, Offset, Point, Rect, Size};
 use flui_foundation::{Arity, Optional, Single, Variable};
@@ -86,16 +87,22 @@ pub enum FragmentOp {
     /// so no reach is kept for it (ADR-0411 §1).
     Unplaced,
 
-    /// Splice point for child `index`'s subtree.
+    /// Splice points for the children in the range, each painted after the one
+    /// before it at its laid-out offset (`RenderState.offset`).
     ///
-    /// `offset_override` replaces the child's `RenderState.offset`
-    /// when the parent paints the child somewhere other than its
+    /// A parent that splices its children first to last records one op, not
+    /// one per child, so the pass's buffer holds one operation for a column
+    /// of 3 000 rows, not 3 000, and a frame that repaints the column grows
+    /// no room for them.
+    Children(Range<usize>),
+
+    /// Splice point for child `index`'s subtree at `offset` instead of its
     /// laid-out position (`paint_child_at`).
-    Child {
+    ChildAt {
         /// Zero-based child index within this node's arity.
         index: usize,
-        /// If `Some`, overrides the child's laid-out offset for this paint pass.
-        offset_override: Option<Offset>,
+        /// Where the child is painted in this paint pass.
+        offset: Offset,
     },
 
     /// Opens an effect-layer scope (clip, shader mask, backdrop filter);
@@ -448,10 +455,20 @@ impl FragmentRecorder {
 
     fn child(&mut self, index: usize, offset_override: Option<Offset>) {
         self.seal();
-        self.ops.push(FragmentOp::Child {
-            index,
-            offset_override,
-        });
+        if let Some(offset) = offset_override {
+            self.ops.push(FragmentOp::ChildAt { index, offset });
+            return;
+        }
+        // Only this node's own last op extends: the ops before `start` are
+        // its ancestors', still being replayed.
+        if self.ops.len() > self.start
+            && let Some(FragmentOp::Children(slots)) = self.ops.last_mut()
+            && slots.end == index
+        {
+            slots.end += 1;
+        } else {
+            self.ops.push(FragmentOp::Children(index..index + 1));
+        }
     }
 
     /// Finishes recording, sealing any open run.
@@ -875,6 +892,10 @@ mod tests {
                 "origin_is_baked_into_run_transforms",
                 origin_is_baked_into_run_transforms,
             ),
+            (
+                "a_nodes_first_marker_starts_an_op_of_its_own",
+                a_nodes_first_marker_starts_an_op_of_its_own,
+            ),
         ];
         for &(name, case) in cases {
             if let Err(payload) = std::panic::catch_unwind(case) {
@@ -902,7 +923,7 @@ mod tests {
             .map(|op| match op {
                 FragmentOp::Run(_) => "run",
                 FragmentOp::Unplaced => "unplaced",
-                FragmentOp::Child { .. } => "child",
+                FragmentOp::Children(_) | FragmentOp::ChildAt { .. } => "child",
                 FragmentOp::Push(_) => "push",
                 FragmentOp::PushTransform(_) => "push_transform",
                 FragmentOp::Pop => "pop",
@@ -913,15 +934,40 @@ mod tests {
             vec!["run", "child", "run", "child", "run"],
             "draw / child interleave must preserve z-order as run-child-run-child-run",
         );
-        let indices: Vec<usize> = frag
+        let indices: Vec<Range<usize>> = frag
             .ops
             .iter()
             .filter_map(|op| match op {
-                FragmentOp::Child { index, .. } => Some(*index),
+                FragmentOp::Children(slots) => Some(slots.clone()),
                 _ => None,
             })
             .collect();
-        assert_eq!(indices, vec![0, 1]);
+        assert_eq!(indices, vec![0..1, 1..2]);
+    }
+
+    /// A node's marker never extends the one its parent left in the pass's
+    /// buffer: the parent's ops before `start` are still being replayed, and
+    /// a child whose first marker joined them would paint its own child under
+    /// the parent's index.
+    fn a_nodes_first_marker_starts_an_op_of_its_own() {
+        let mut rec = FragmentRecorder::new(Offset::ZERO, DevicePixelRatio::ONE);
+        let text = crate::pipeline::TextContextHandle::standalone();
+        PaintContext::<Variable>::new(&mut rec, text.source(), 2, Size::ZERO).paint_children();
+        rec.begin(Offset::ZERO, DevicePixelRatio::ONE, None);
+        let mut child = PaintContext::<Variable>::new(&mut rec, text.source(), 4, Size::ZERO);
+        child.paint_child(2);
+        child.paint_child(3);
+        let start = rec.end();
+        let ops: Vec<Range<usize>> = rec
+            .ops_mut()
+            .iter()
+            .filter_map(|op| match op {
+                FragmentOp::Children(slots) => Some(slots.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(start, 1, "the child's ops follow its parent's one");
+        assert_eq!(ops, vec![0..2, 2..4]);
     }
 
     fn origin_is_baked_into_run_transforms() {

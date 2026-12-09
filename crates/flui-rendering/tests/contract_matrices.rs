@@ -120,6 +120,7 @@ fn paint_matrix() {
         ("paint_fragment_snapshot::clip_rect_object_brackets_child_in_clip_layer", crate::paint_fragment_snapshot::clip_rect_object_brackets_child_in_clip_layer),
         ("paint_fragment_snapshot::a_picture_run_holds_one_render_objects_output", crate::paint_fragment_snapshot::a_picture_run_holds_one_render_objects_output),
         ("paint_fragment_snapshot::repaint_boundary_child_splits_into_rebased_offset_layer", crate::paint_fragment_snapshot::repaint_boundary_child_splits_into_rebased_offset_layer),
+        ("paint_fragment_snapshot::children_painted_in_order_record_one_marker", crate::paint_fragment_snapshot::children_painted_in_order_record_one_marker),
         ("dpr_pipeline::paint_root_carries_the_dpr_scale_and_ops_stay_logical", crate::dpr_pipeline::paint_root_carries_the_dpr_scale_and_ops_stay_logical),
         ("dpr_pipeline::a_replaced_owner_keeps_the_cells_ratio", crate::dpr_pipeline::a_replaced_owner_keeps_the_cells_ratio),
         ("dpr_pipeline::an_installed_semantics_owner_takes_the_pipelines_ratio", crate::dpr_pipeline::an_installed_semantics_owner_takes_the_pipelines_ratio),
