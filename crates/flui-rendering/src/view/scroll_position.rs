@@ -848,24 +848,13 @@ pub enum OffsetWriteCause {
 /// among its own handles, and a write that re-enters from a listener must
 /// find no borrow of the writer held.
 ///
-/// ```compile_fail
-/// fn clone_it(writer: flui_rendering::view::ScrollOffsetWriter) {
-///     let _second: flui_rendering::view::ScrollOffsetWriter = Clone::clone(&writer);
-/// }
-/// ```
+/// `tests/compile_fail/scroll_offset_writer_cannot_be_cloned.rs` pins the diagnostic (`tests/compile_fail.rs`).
 ///
-/// ```compile_fail
-/// fn send<T: Send>(_: T) {}
-/// let (_position, writer) = flui_rendering::view::ScrollPosition::with_writer(0.0);
-/// send(writer);
-/// ```
+/// `tests/compile_fail/scroll_offset_writer_stays_on_its_thread.rs` pins the diagnostic (`tests/compile_fail.rs`).
 ///
 /// A clone of the position cannot scroll:
 ///
-/// ```compile_fail
-/// let position = flui_rendering::view::ScrollPosition::fixed(0.0);
-/// position.set_pixels(10.0);
-/// ```
+/// `tests/compile_fail/a_position_clone_cannot_scroll.rs` pins the diagnostic (`tests/compile_fail.rs`).
 pub struct ScrollOffsetWriter {
     inner: Rc<Inner>,
 }
