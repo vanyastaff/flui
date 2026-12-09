@@ -3,8 +3,8 @@
 # counts, not timings.
 
 [dashboard_page_messages_1000]
-allocated_bytes = 37702600
-allocations = 110800
+allocated_bytes = 36751318
+allocations = 104530
 builds_run = 12225
 damage_full = 0
 damage_rects = 1
@@ -20,8 +20,8 @@ layout_passes = 2
 layout_roots = 6021
 nodes_laid_out = 6053
 nodes_painted = 8944
-paragraphs_shaped = 1539
-reallocations = 677
+paragraphs_shaped = 1192
+reallocations = 377
 render_objects_created = 6017
 scene_depth_updates = 0
 scene_nodes_visited = 17
