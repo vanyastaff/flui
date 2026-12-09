@@ -196,7 +196,8 @@ pub use flui_interaction::focus::{
 pub use flui_interaction::ids::FocusNodeId;
 pub use flui_interaction::pointer::{
     EventPropagation, HitTestEntry, HitTestHandle, HitTestSnapshot, InteractionDispatchError,
-    PointerCapture, PointerCaptureError, PointerDispatch,
+    PointerCapture, PointerCaptureError, PointerDispatch, TapContactId, TapOrigin, TapPhase,
+    TapRegionEvent, TapRegionGroup, TapSide,
 };
 pub use flui_interaction::text_input::{
     ClientToken, ClipboardBackend, ClipboardCapability, ClipboardHandle, DetachOutcome,

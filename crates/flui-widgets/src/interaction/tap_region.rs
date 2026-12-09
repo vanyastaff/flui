@@ -23,12 +23,26 @@ use flui_rendering::pipeline::PipelineCell;
 use flui_rendering::protocol::BoxProtocol;
 use flui_view::element::ElementKind;
 use flui_view::prelude::*;
-use flui_view::{BoxedView, Child, Provided, ProvidedValue, RenderView, ViewExt, impl_render_view};
+use flui_view::{
+    BoxedView, Child, EventContext, EventOutcome, Provided, ProvidedValue, RenderView, ViewExt,
+    WriterSource, impl_render_view,
+};
 
 /// A callback a region runs for one event of a contact.
-type TapCallback = Rc<dyn Fn(&TapRegionEvent)>;
+type TapCallback = Rc<dyn Fn(&mut EventContext<'_>, &TapRegionEvent)>;
 /// A callback a region runs for every event, with its side.
-type EventCallback = Rc<dyn Fn(&TapRegionEvent, TapSide)>;
+type EventCallback = Rc<dyn Fn(&mut EventContext<'_>, &TapRegionEvent, TapSide)>;
+
+/// Store a tap callback, adapted to report its outcome.
+fn tap_callback<F, R>(callback: F) -> TapCallback
+where
+    F: Fn(&mut EventContext<'_>, &TapRegionEvent) -> R + 'static,
+    R: EventOutcome,
+{
+    Rc::new(move |ctx: &mut EventContext<'_>, event: &TapRegionEvent| {
+        callback(ctx, event).report();
+    })
+}
 
 /// A subtree that hears, for every pointer contact of its window, whether the contact's down
 /// was inside or outside it.
@@ -104,22 +118,38 @@ impl TapRegion {
 
     /// Runs `callback` on the `Tap` of a contact whose down was outside the region.
     #[must_use]
-    pub fn on_tap_outside(mut self, callback: impl Fn(&TapRegionEvent) + 'static) -> Self {
-        self.on_tap_outside = Some(Rc::new(callback));
+    pub fn on_tap_outside<F, R>(mut self, callback: F) -> Self
+    where
+        F: Fn(&mut EventContext<'_>, &TapRegionEvent) -> R + 'static,
+        R: EventOutcome,
+    {
+        self.on_tap_outside = Some(tap_callback(callback));
         self
     }
 
     /// Runs `callback` on the `Tap` of a contact whose down was inside the region.
     #[must_use]
-    pub fn on_tap_inside(mut self, callback: impl Fn(&TapRegionEvent) + 'static) -> Self {
-        self.on_tap_inside = Some(Rc::new(callback));
+    pub fn on_tap_inside<F, R>(mut self, callback: F) -> Self
+    where
+        F: Fn(&mut EventContext<'_>, &TapRegionEvent) -> R + 'static,
+        R: EventOutcome,
+    {
+        self.on_tap_inside = Some(tap_callback(callback));
         self
     }
 
     /// Runs `callback` on every event the region hears, with the side of the contact.
     #[must_use]
-    pub fn on_event(mut self, callback: impl Fn(&TapRegionEvent, TapSide) + 'static) -> Self {
-        self.on_event = Some(Rc::new(callback));
+    pub fn on_event<F, R>(mut self, callback: F) -> Self
+    where
+        F: Fn(&mut EventContext<'_>, &TapRegionEvent, TapSide) -> R + 'static,
+        R: EventOutcome,
+    {
+        self.on_event = Some(Rc::new(
+            move |ctx: &mut EventContext<'_>, event: &TapRegionEvent, side: TapSide| {
+                callback(ctx, event, side).report();
+            },
+        ));
         self
     }
 
@@ -150,6 +180,7 @@ impl StatefulView for TapRegion {
             callbacks: RefCell::new(Callbacks::of(self)),
             anchor: SubtreeAnchor::new(),
             pipeline: RefCell::new(ctx.pipeline_owner()),
+            writer: ctx.writer_source(),
         });
         let weak: std::rc::Weak<dyn TapRegionCell> = Rc::<RegionCell>::downgrade(&cell);
         let registration = registry.register(weak).ok();
@@ -262,6 +293,8 @@ struct RegionCell {
     callbacks: RefCell<Callbacks>,
     anchor: SubtreeAnchor,
     pipeline: RefCell<Option<PipelineCell>>,
+    /// Opens the `EventContext` each callback receives.
+    writer: WriterSource,
 }
 
 impl TapRegionCell for RegionCell {
@@ -300,18 +333,22 @@ impl TapRegionCell for RegionCell {
     fn deliver(&self, event: &TapRegionEvent, side: TapSide) {
         // Copied out, so a callback that rebuilds the region finds the cell free.
         let callbacks = self.callbacks.borrow().clone();
-        if let Some(on_event) = callbacks.event {
-            on_event(event, side);
+        let on_tap = match (event.phase, side) {
+            (TapPhase::Tap, TapSide::Inside) => callbacks.tap_inside,
+            (TapPhase::Tap, _) => callbacks.tap_outside,
+            _ => None,
+        };
+        if callbacks.event.is_none() && on_tap.is_none() {
+            return;
         }
-        if event.phase == TapPhase::Tap {
-            let on_tap = match side {
-                TapSide::Inside => callbacks.tap_inside,
-                _ => callbacks.tap_outside,
-            };
-            if let Some(on_tap) = on_tap {
-                on_tap(event);
+        self.writer.write(|ctx| {
+            if let Some(on_event) = &callbacks.event {
+                on_event(ctx, event, side);
             }
-        }
+            if let Some(on_tap) = &on_tap {
+                on_tap(ctx, event);
+            }
+        });
     }
 }
 

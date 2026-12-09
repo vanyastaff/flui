@@ -1015,7 +1015,7 @@ fn consuming_region_outside_widget(device: PointerKind) {
             let outside_taps = Rc::clone(&outside_taps);
             TapRegion::new(SizedBox::new(10.0, 10.0))
                 .consume_outside(true)
-                .on_tap_outside(move |_| outside_taps.set(outside_taps.get() + 1))
+                .on_tap_outside(move |_ctx, _event| outside_taps.set(outside_taps.get() + 1))
         };
         let mut laid = lay_out(
             Stack::new((

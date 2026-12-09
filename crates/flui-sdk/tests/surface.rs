@@ -340,6 +340,8 @@ fn the_re_exports_are_the_facades_types() {
         flui::foundation::memory::MemoryPressureLevel,
     ) -> flui_sdk::foundation::memory::MemoryPressureLevel = |x| x;
     let _: fn(flui::interaction::ContactEnd) -> flui_sdk::interaction::ContactEnd = |x| x;
+    let _: fn(flui::interaction::TapRegionEvent) -> flui_sdk::interaction::TapRegionEvent = |x| x;
+    let _: fn(flui::interaction::TapRegionGroup) -> flui_sdk::interaction::TapRegionGroup = |x| x;
     let _: fn(flui::view::RebuildHandle) -> flui_sdk::view::RebuildHandle = |x| x;
     let _: fn(flui::scheduler::PostFrameHandle) -> flui_sdk::scheduler::PostFrameHandle = |x| x;
     let _: fn(flui::view::dev_reload::ReloadWake) -> flui_sdk::view::dev_reload::ReloadWake = |x| x;
@@ -619,6 +621,12 @@ fn the_public_surface_is_the_measured_list() {
         "pub use flui_interaction::ids::PointerId;",
         "pub use flui_interaction::pointer::HitTestBehavior;",
         "pub use flui_interaction::pointer::PointerDispatch;",
+        "pub use flui_interaction::pointer::TapContactId;",
+        "pub use flui_interaction::pointer::TapOrigin;",
+        "pub use flui_interaction::pointer::TapPhase;",
+        "pub use flui_interaction::pointer::TapRegionEvent;",
+        "pub use flui_interaction::pointer::TapRegionGroup;",
+        "pub use flui_interaction::pointer::TapSide;",
         "pub use flui_interaction::text_input::ClipboardBackend;",
         "pub use flui_interaction::text_input::ClipboardCapability;",
         "pub use flui_interaction::text_input::ClipboardHandle;",

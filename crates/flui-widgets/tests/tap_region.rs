@@ -28,7 +28,7 @@ type Log = Rc<RefCell<Vec<String>>>;
 /// `child` in a region named `name` that writes every event it hears to `log`.
 fn logged(name: &'static str, log: &Log, child: impl IntoView) -> TapRegion {
     let log = Rc::clone(log);
-    TapRegion::new(child).on_event(move |event: &TapRegionEvent, side: TapSide| {
+    TapRegion::new(child).on_event(move |_ctx, event: &TapRegionEvent, side: TapSide| {
         log.borrow_mut()
             .push(format!("{name} {:?} {side:?}", event.phase));
     })
@@ -540,5 +540,48 @@ fn a_region_on_a_covered_page_hears_no_outside_tap() {
     t.expect(&find::text("Next page"), matcher::exists());
     tap(&mut t, 400.0, 300.0);
     assert_eq!(drain(&log), Vec::<String>::new(), "covered");
+    t.finish();
+}
+
+/// A region around a square that counts its outside taps in a signal of its state, and shows
+/// the count.
+#[derive(Clone, StatefulView)]
+struct CountedOutside;
+
+struct OutsideCount(Signal<u32>);
+
+impl StatefulView for CountedOutside {
+    type State = OutsideCount;
+
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
+        OutsideCount(ctx.signal(0))
+    }
+}
+
+impl ViewState<CountedOutside> for OutsideCount {
+    fn build(&self, _view: &CountedOutside, ctx: &dyn BuildContext) -> impl IntoView {
+        let count = self.0;
+        Stack::new((
+            at(
+                0.0,
+                0.0,
+                TapRegion::new(solid())
+                    .on_tap_outside(move |ctx, _event| count.update(ctx, |n| *n += 1)),
+            ),
+            at(0.0, 200.0, Text::new(format!("Outside {}", count.get(ctx)))),
+        ))
+    }
+}
+
+/// A region's callback receives an `EventContext`, so it writes its state's signal, and the
+/// view rebuilds from it.
+///
+/// Fails if a callback runs outside a write, which refuses the signal's update.
+#[test]
+fn a_region_callback_writes_a_signal_through_its_context() {
+    let mut t = Tester::mount(CountedOutside);
+    t.expect(&find::text("Outside 0"), matcher::exists());
+    tap(&mut t, 400.0, 50.0);
+    t.expect(&find::text("Outside 1"), matcher::exists());
     t.finish();
 }
