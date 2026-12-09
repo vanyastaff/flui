@@ -126,6 +126,10 @@ enum ControllerDelivery {
     Retire(RetiredSources),
     RetireRegistry(Terminal<crate::Vsync>),
     RetireOwned(Terminal<RetirementAction>),
+    /// A change of `is_animating()` value listeners have not heard yet;
+    /// its turn compares the live answer again, so a run that starts and
+    /// settles inside one delivery round is not announced (ADR-0425 §2).
+    RunOwnership,
 }
 
 type RetirementAction = Box<dyn FnOnce(&mut RecoveryScope<'_>)>;
@@ -284,6 +288,13 @@ struct AnimationControllerInner {
 
     pending_delivery: VecDeque<ControllerDelivery>,
     delivering: bool,
+    /// Run ownership as value listeners last heard it: a value notification
+    /// records the answer it carries, and `enqueue_delivery` queues a
+    /// `RunOwnership` turn when the live answer differs (ADR-0425 §2).
+    heard_animating: bool,
+    /// A `RunOwnership` turn is in `pending_delivery`, so a second change
+    /// before its turn queues no second one.
+    ownership_queued: bool,
     #[cfg(feature = "diagnostics")]
     diagnostics: diagnostics::ControllerDiagnostics,
     frame_routes: Vec<crate::VsyncRegistration>,
@@ -503,6 +514,8 @@ impl AnimationController {
             pending_delivery: VecDeque::new(),
             frame_routes: Vec::new(),
             delivering: false,
+            heard_animating: false,
+            ownership_queued: false,
             #[cfg(feature = "diagnostics")]
             diagnostics: diagnostics::ControllerDiagnostics::new(&origin),
             direction: AnimationDirection::Forward,

@@ -931,12 +931,25 @@ impl fmt::Debug for DragOffset {
     }
 }
 
+/// A listener hears the pixels and the position's activity: `is_animating()`
+/// is the position's `is_scrolling()`, which changes on the activity channel,
+/// so a release that moves no pixel still reaches it (ADR-0425 §2).
 impl Listenable for DragOffset {
     fn listen(&self, listener: flui_foundation::ListenerCallback) -> flui_foundation::Subscription {
-        self.scroll.listenable().listen(listener)
+        let position = self.scroll.position();
+        Subscription::joined(
+            self.scroll.listenable().listen(Rc::clone(&listener)),
+            position.add_activity_listener(listener),
+        )
     }
     fn listen_with_recovery(&self, relay: ListenerObserver) -> flui_foundation::Subscription {
-        self.scroll.listenable().listen_with_recovery(relay)
+        let position = self.scroll.position();
+        Subscription::joined(
+            self.scroll
+                .listenable()
+                .listen_with_recovery(Rc::clone(&relay)),
+            position.add_activity_listener_with_recovery(relay),
+        )
     }
 }
 
@@ -1325,5 +1338,46 @@ pub(crate) fn anchor_keys(axis: Axis, rtl: bool) -> (NamedKey, NamedKey) {
         (Axis::Vertical, _) => (NamedKey::ArrowDown, NamedKey::ArrowUp),
         (Axis::Horizontal, false) => (NamedKey::ArrowRight, NamedKey::ArrowLeft),
         (Axis::Horizontal, true) => (NamedKey::ArrowLeft, NamedKey::ArrowRight),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The transform's source hears a release that moves no pixel: its
+    /// `is_animating()` changes on the position's activity channel, which the
+    /// source relays to its value listeners (ADR-0425 §2).
+    #[test]
+    fn a_released_drag_tells_its_listeners_it_rests() {
+        let scroll = ScrollController::new();
+        let offset = Rc::new(DragOffset {
+            scroll: scroll.clone(),
+            axis: Axis::Horizontal,
+            rtl: false,
+        });
+        let heard = Rc::new(Cell::new(offset.is_animating()));
+        let calls = Rc::new(Cell::new(0_u32));
+        let _subscription = offset.listen(Rc::new({
+            let offset = Rc::clone(&offset);
+            let heard = Rc::clone(&heard);
+            let calls = Rc::clone(&calls);
+            move || {
+                heard.set(offset.is_animating());
+                calls.set(calls.get() + 1);
+            }
+        }));
+        let pixels = scroll.pixels();
+
+        scroll.writer().set_is_scrolling(true);
+        assert!(heard.get(), "the press was heard as a run");
+        scroll.writer().set_is_scrolling(false);
+        assert!(!heard.get(), "the release was heard as rest");
+        assert_eq!(calls.get(), 2);
+        assert_eq!(
+            scroll.pixels().to_bits(),
+            pixels.to_bits(),
+            "no pixel moved"
+        );
     }
 }

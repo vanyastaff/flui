@@ -49,6 +49,9 @@ mod frame_path;
 #[path = "contracts/ownership.rs"]
 mod ownership;
 
+#[path = "contracts/run_ownership.rs"]
+mod run_ownership;
+
 #[path = "contracts/status_delivery.rs"]
 mod status_delivery;
 

@@ -72,6 +72,18 @@ impl AnimationController {
                 .pending_delivery
                 .push_back(ControllerDelivery::SettleRun(generation));
         }
+        // A reader of `is_animating()` hears every change of it through the
+        // value channel, after the round's earlier turns; a disposed
+        // controller ends the answer silently (ADR-0425 §2, ADR-0177).
+        if !inner.disposed
+            && !inner.ownership_queued
+            && inner.run.is_some() != inner.heard_animating
+        {
+            inner.ownership_queued = true;
+            inner
+                .pending_delivery
+                .push_back(ControllerDelivery::RunOwnership);
+        }
         let drain = !inner.delivering;
         inner.delivering = true;
         drop(inner);
@@ -86,21 +98,32 @@ impl AnimationController {
     ) {
         retirement.run_classified(FailureClass::Delivery, |retirement| {
             if value_change == ValueChange::Notify {
-                let mut profile = None;
-                self.notifier
-                    .notify_listeners_with_recovery_before(retirement, || {
-                        // The round already owns its membership and capture custody.
-                        // Span creation/entry may add, remove or dispose listeners.
-                        profile = Some(crate::observability::ProfileSpan::listeners());
-                    });
-                if let Some(profile) = profile {
-                    profile.close();
-                }
+                self.notify_value_listeners(retirement);
             }
             if drain {
                 self.drain_delivery(retirement);
             }
         });
+    }
+
+    /// One round of the value channel. It records the run ownership it
+    /// carries first, so a queued `RunOwnership` turn after it finds nothing
+    /// unheard (ADR-0425 §2).
+    fn notify_value_listeners(&self, retirement: &mut RecoveryScope<'_>) {
+        {
+            let mut inner = self.inner.borrow_mut();
+            inner.heard_animating = inner.run.is_some();
+        }
+        let mut profile = None;
+        self.notifier
+            .notify_listeners_with_recovery_before(retirement, || {
+                // The round already owns its membership and capture custody.
+                // Span creation/entry may add, remove or dispose listeners.
+                profile = Some(crate::observability::ProfileSpan::listeners());
+            });
+        if let Some(profile) = profile {
+            profile.close();
+        }
     }
 
     /// The outermost caller drains accepted work; reentry only appends to it.
@@ -184,6 +207,18 @@ impl AnimationController {
                 }
                 ControllerDelivery::RetireRegistry(registry) => {
                     retirement.retire_classified(FailureClass::Delivery, registry);
+                }
+                ControllerDelivery::RunOwnership => {
+                    let unheard = {
+                        let mut inner = self.inner.borrow_mut();
+                        inner.ownership_queued = false;
+                        !inner.disposed && inner.run.is_some() != inner.heard_animating
+                    };
+                    if unheard {
+                        retirement.run_classified(FailureClass::Delivery, |retirement| {
+                            self.notify_value_listeners(retirement);
+                        });
+                    }
                 }
                 ControllerDelivery::RetireOwned(action) => {
                     if retirement.has_failure() {
