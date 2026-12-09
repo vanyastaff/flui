@@ -219,7 +219,7 @@ what it left (`Adoptions`: the view types still behind, and the first refused).
   when the parent hands it one of the current image.
 - After the pass the same two ways apply to any element found behind when it is updated or
   rebuilt: one a retained closure of an earlier image built, a kept-alive or lazily built child,
-  a presentation that builds later.
+  a presentation that builds later, whose root a mount adopts too.
 - The adopt of a render view's element also adopts its render object: the box is taken out of
   its node of the render tree, coerced in the adopting image and put back, and so is a parent
   data box of an application's type.
@@ -383,7 +383,7 @@ retake, or an image `Kept` or `Without`: those are held within one image, by the
 | §2 every way to implement `View` writes its adopt | `flui-view` table test `each_way_to_implement_view_adopts_its_own_element`, a row per derive and per `impl_*_view!` macro; the default is a row that expects `NotThis` |
 | §2 the adopter table, within one image | `flui-view`: `the_images_adopter_table_names_each_concrete_view_type` (every derive and `impl_*_view!` macro writes its entry, a generic type writes none), `a_name_two_adopter_entries_state_refuses_its_elements` |
 | §2 a render object and the parent data a view wrote, within one image | `flui-view`: `an_adopted_render_views_element_moves_its_render_object`, `an_adopted_parent_data_views_element_moves_the_parent_data_it_wrote` |
-| §2 `behind` and the owed raise, within one image | `flui-app`: `a_refused_adopt_raises_the_reassemble_to_a_restart`, `a_reassemble_names_what_is_behind_when_its_frame_ends`, `a_desktop_window_draws_its_scene_plugins_frame_in_place_of_the_widget_frame` (a turn that draws a frame reports it); `flui-view`: `what_is_behind_is_read_from_the_tree_as_it_stands` |
+| §2 `behind` and the owed raise, within one image | `flui-app`: `a_refused_adopt_raises_the_reassemble_to_a_restart`, `a_reassemble_names_what_is_behind_when_its_frame_ends`, `a_raise_whose_turn_panics_keeps_the_restart_it_raised`, `an_outcome_whose_walk_panics_is_not_owed_again`, `a_desktop_window_draws_its_scene_plugins_frame_in_place_of_the_widget_frame` (a turn that draws a frame reports it); `flui-view`: `what_is_behind_is_read_from_the_tree_as_it_stands` |
 | §2 a loaded build with a new layout adopts nothing before its restart | `flui-app`: `a_changed_layout_is_a_due_restart_and_nothing_reassembles` |
 | §3 guards 1 and 2 | `flui-app`: `a_changed_layout_is_a_due_restart_and_nothing_reassembles`; `flui-view`: `an_element_of_another_type_is_handed_back` |
 | §3 guard 3 | `flui-cli`: `an_edited_counter_keeps_its_count_across_two_images` (a view `padded!` declares in a body gets a state twice as large: the edit is reported as one of bodies and a reassemble that names that view behind, and the application restarts with the count at 0); its refusal raises as any other (`a_refused_adopt_raises_the_reassemble_to_a_restart`) |

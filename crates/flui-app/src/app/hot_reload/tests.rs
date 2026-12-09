@@ -506,6 +506,96 @@ fn a_reassemble_names_what_is_behind_when_its_frame_ends() {
     assert_eq!(hook.applied(), []);
 }
 
+/// A raise whose turn wake panics has raised all the same (ADR-0394 §2, ADR-0281): the restart
+/// is due before the wake runs, the wake's panic reaches the loop's caller, and the reassemble's
+/// outcome is still owed and reported once.
+#[cfg(not(target_os = "ios"))]
+fn a_raise_whose_turn_panics_keeps_the_restart_it_raised() {
+    let hook = Scripted::default();
+    let looped = LoopReload::attach(
+        &AppConfig::new().dev_reload(hook.clone()),
+        no_wake(),
+        Arc::new(|| panic!("the turn wake panicked")),
+    );
+    let reload = looped.reload();
+    let (ui_runtime, handle) = registered(&reload);
+    hook.0.lock().refuse.store(true, Ordering::Relaxed);
+    hook.then(ReloadEvent::Loaded(version(1, 1)));
+
+    let mut first = flui_foundation::panic::FirstPanic::new();
+    first.contain(|| ui_runtime.enter(|ui_runtime| handle.poll_and_apply(ui_runtime)));
+
+    assert_eq!(
+        first
+            .held()
+            .and_then(|payload| payload.downcast_ref::<&str>())
+            .copied(),
+        Some("the turn wake panicked"),
+        "the wake's panic reaches the loop's caller"
+    );
+    let due = reload
+        .take_restart_due()
+        .expect("the raise was due before its wake ran");
+    assert_eq!(due.version, version(1, 1));
+    assert!(matches!(
+        due.raised,
+        Some(flui_view::dev_reload::RaiseReason::ElementRefused { .. })
+    ));
+    drain(&ui_runtime);
+    ui_runtime.enter(|ui_runtime| handle.report_owed(ui_runtime));
+    assert_eq!(
+        hook.applied(),
+        [Applied::Reassembled(version(1, 1), ui_runtime.id())],
+        "the reassemble was owed before its raise woke the turn"
+    );
+    let behind = std::mem::take(&mut hook.0.lock().behind);
+    assert!(
+        !behind[0].is_empty(),
+        "the refused elements are behind: {behind:?}"
+    );
+    ui_runtime.enter(|ui_runtime| handle.report_owed(ui_runtime));
+    assert_eq!(hook.applied(), [], "and reported once");
+}
+
+/// An outcome whose walk panics is not owed again (ADR-0394 §2, ADR-0281): `report_owed` takes
+/// it before it asks the loader's image, so the image's panic reaches the caller once, the next
+/// turn reports nothing, and a later version reassembles and reports as before.
+#[cfg(not(target_os = "ios"))]
+fn an_outcome_whose_walk_panics_is_not_owed_again() {
+    let hook = Scripted::default();
+    let reload = installed(&hook);
+    let (ui_runtime, handle) = registered(&reload);
+    hook.then(ReloadEvent::Loaded(version(1, 1)));
+    ui_runtime.enter(|ui_runtime| handle.poll_and_apply(ui_runtime));
+    drain(&ui_runtime);
+    hook.0.lock().panics.store(true, Ordering::Relaxed);
+
+    let mut first = flui_foundation::panic::FirstPanic::new();
+    first.contain(|| ui_runtime.enter(|ui_runtime| handle.report_owed(ui_runtime)));
+
+    assert_eq!(
+        first
+            .held()
+            .and_then(|payload| payload.downcast_ref::<&str>())
+            .copied(),
+        Some("the lent image panicked"),
+        "the image's panic reaches the caller"
+    );
+    assert_eq!(hook.applied(), [], "the walk panicked before the report");
+    ui_runtime.enter(|ui_runtime| handle.report_owed(ui_runtime));
+    assert_eq!(hook.applied(), [], "the outcome is not owed again");
+
+    hook.then(ReloadEvent::Loaded(version(1, 2)));
+    frame_boundary(&handle, &ui_runtime);
+    drain(&ui_runtime);
+    ui_runtime.enter(|ui_runtime| handle.report_owed(ui_runtime));
+    assert_eq!(
+        hook.applied(),
+        [Applied::Reassembled(version(1, 2), ui_runtime.id())],
+        "a later version reassembles and reports"
+    );
+}
+
 fn without_a_hook_the_frame_is_unchanged() {
     let reload = CodeReload::from_config(&AppConfig::new());
     let (ui_runtime, handle) = registered(&reload);
@@ -1145,6 +1235,14 @@ fn dev_reload_restart_matrix() {
             (
                 "a_panicking_reassemble_is_recorded_before_it_is_raised",
                 a_panicking_reassemble_is_recorded_before_it_is_raised as fn(),
+            ),
+            (
+                "a_raise_whose_turn_panics_keeps_the_restart_it_raised",
+                a_raise_whose_turn_panics_keeps_the_restart_it_raised as fn(),
+            ),
+            (
+                "an_outcome_whose_walk_panics_is_not_owed_again",
+                an_outcome_whose_walk_panics_is_not_owed_again as fn(),
             ),
             (
                 "a_changed_layout_is_a_due_restart_and_nothing_reassembles",

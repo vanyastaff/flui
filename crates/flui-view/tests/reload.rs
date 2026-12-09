@@ -503,8 +503,8 @@ impl ImageCode for NoAdopters {
 
 /// After the reassemble the owner keeps the image: an element an update finds behind is adopted
 /// by the parent's view when that view is the current image's, and stays behind when the view
-/// is an earlier image's too; an element a mount finds behind is adopted by its type, here by
-/// no adopter, so it stays behind.
+/// is an earlier image's too; an element a mount finds behind, a root's included, is adopted by
+/// its type, here by no adopter, so it stays behind.
 #[test]
 fn an_element_found_behind_after_the_pass_is_adopted_by_its_parents_view() {
     let names = [
@@ -583,6 +583,15 @@ fn an_element_found_behind_after_the_pass_is_adopted_by_its_parents_view() {
         owner.take_adoptions().behind(),
         [names[3]],
         "a mounted element behind is offered to its type's adopter"
+    );
+
+    // A presentation installed after the reassemble mounts its root under the same image.
+    let mut installed = ElementTree::new();
+    let _root = installed.mount_root(&Leaf.boxed(), &mut owner.element_owner_mut());
+    assert_eq!(
+        owner.take_adoptions().behind(),
+        [names[3]],
+        "a root mounted behind is offered to its type's adopter"
     );
 }
 

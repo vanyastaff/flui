@@ -131,6 +131,19 @@ impl ElementTree {
         // when emitting ReconcileEvent's `parent` field.
         self.nodes[slab_index].element_mut().set_self_id(id);
 
+        // A root an earlier image's view created, as a presentation installed after a reassemble
+        // mounts one, is adopted by its type before it mounts, as an inserted child is.
+        #[cfg(any(flui_dev_reload, feature = "testing"))]
+        if let Some(image) = &owner.kept_image.image {
+            // A refused one mounts with the code that matches its memory.
+            let _adopted = super::adoption::adopt_node(
+                &mut self.nodes[slab_index],
+                &**image,
+                None,
+                &mut owner.kept_image.adoptions,
+            );
+        }
+
         // Root inherited scope: empty parent map, plus self if the root is
         // itself a provider. Set before `mount` (see `insert`).
         self.nodes[slab_index].inherited = {
