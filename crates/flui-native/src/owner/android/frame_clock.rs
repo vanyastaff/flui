@@ -7,7 +7,10 @@
 //! wakes the looper; the turn whose poll ran the callback delivers the frame,
 //! stamped with them ([`VsyncTick::timing`]). A tick no turn delivers (the
 //! Activity paused during the poll, the request gone) is dropped and the next
-//! frame posts again, so a frame never runs on a stale vsync.
+//! frame posts again, so a frame never runs on a stale vsync. A delivered frame
+//! posts one more callback, so a choreographer with none posted passed a whole
+//! frame with nothing asked for: there the frame a turn's input asks for runs
+//! in that turn, stamped with the reading (ADR-0426).
 //!
 //! The callback runs on the loop's thread, inside `poll_events`:
 //! `ALooper_pollOnce` runs the choreographer's file-descriptor callback and
@@ -64,7 +67,8 @@ impl VsyncTick {
 pub(crate) enum FrameStamp {
     /// With the choreographer's tick, where it paces the frames.
     Vsync(VsyncTick),
-    /// With this reading of the event clock, where nothing does.
+    /// With this reading of the event clock, where nothing paces the frames or
+    /// for a turn's input while no callback is posted (ADR-0426).
     Now,
 }
 
@@ -162,6 +166,12 @@ mod clock {
         /// serves the turn whose poll ran it, or none.
         pub(crate) fn take(&self) -> Option<FrameStamp> {
             self.slot.tick.take().map(FrameStamp::Vsync)
+        }
+
+        /// Whether a callback is posted and has not run: the choreographer is
+        /// not idle, and a frame asked for now waits for it.
+        pub(crate) fn is_posted(&self) -> bool {
+            self.slot.posted.get()
         }
     }
 

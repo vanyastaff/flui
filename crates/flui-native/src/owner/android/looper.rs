@@ -21,7 +21,8 @@
 //!     -> FluiHost's queue (onTrimMemory) -> memory pressure from the level
 //!     -> MainEvent::Stop/SaveState   -> session end notice (once per start-to-stop cycle)
 //!     -> MainEvent::Destroy          -> break loop
-//!     -> the choreographer's frame  -> dispatch_frame() (ADR-0269)
+//!     -> the choreographer's frame  -> dispatch_frame() (ADR-0269), or the turn's input
+//!        while none is posted   -> dispatch_frame() now (ADR-0426)
 //!   -> loop exit                     -> window released, callbacks cleared, quit hook
 //! ```
 //!
@@ -656,18 +657,20 @@ impl AndroidLoop {
     /// dispatches what it means through the window's callbacks. Every event
     /// is answered: with no window, or as `delivery` says while the Activity
     /// is off screen ([`InputDelivery::AnswerUnhandled`]), each is drained as
-    /// unhandled; the contacts were ended at `Pause` and `Stop`.
-    fn process_input_events(&self, delivery: InputDelivery) {
+    /// unhandled; the contacts were ended at `Pause` and `Stop`. True when it handed the window
+    /// any input, whose frame may then run in this turn (ADR-0426).
+    fn process_input_events(&self, delivery: InputDelivery) -> bool {
         let window = self.window.borrow().clone();
         let Some(window) = window.filter(|_| delivery == InputDelivery::Dispatch) else {
             if let Ok(mut iter) = self.app.input_events_iter() {
                 while iter.next(|_event| InputStatus::Unhandled) {}
             }
-            return;
+            return false;
         };
 
         let scale_factor = window.scale();
         let delivery = window.delivery();
+        let dispatched = std::cell::Cell::new(false);
 
         match self.app.input_events_iter() {
             Ok(mut iter) => loop {
@@ -688,6 +691,7 @@ impl AndroidLoop {
                             let mut any_handled = false;
                             self.offer_handwriting(window.as_ref(), &events);
                             for platform_input in events {
+                                dispatched.set(true);
                                 let result = delivery.dispatch_input(platform_input);
                                 if result.default_prevented {
                                     any_handled = true;
@@ -703,6 +707,7 @@ impl AndroidLoop {
                             if let Some(platform_input) =
                                 self.input.key(&self.app, key, self.java_view.composing())
                             {
+                                dispatched.set(true);
                                 let result = delivery.dispatch_input(platform_input);
                                 result.default_prevented
                             } else {
@@ -730,8 +735,10 @@ impl AndroidLoop {
         // A hover exit no press continued in this drain was a leave.
         let held = self.input.finish_drain();
         for event in held {
+            dispatched.set(true);
             delivery.dispatch_input(event);
         }
+        dispatched.get()
     }
 }
 
@@ -1195,7 +1202,7 @@ impl host::Loop for AndroidLoop {
             self.deliver_view_events();
             self.deliver_host_entries();
             let gate = self.activity.standing().gate();
-            self.process_input_events(gate.input);
+            let input_dispatched = self.process_input_events(gate.input);
             let running = gate.frames;
 
             // Consume the redraw only after polling confirms this turn can
@@ -1204,11 +1211,19 @@ impl host::Loop for AndroidLoop {
             // window is cloned out of its cell: the frame runs embedder code
             // that may call back into the platform.
             // Where the choreographer paces the frames, only the turn whose
-            // poll ran its callback delivers one, stamped with its vsync; a
+            // poll ran its callback delivers one, stamped with its vsync, or,
+            // while none is posted, the turn whose input asked for one; a
             // tick this turn cannot deliver is dropped (ADR-0269).
             let window = self.window.borrow().clone();
+            // Each frame is followed by one more callback, so a choreographer
+            // with none posted passed a whole frame with nothing asked for: a
+            // frame this turn's input asked for then runs now, stamped with
+            // the reading, and aims at a refresh no other frame holds
+            // (ADR-0426).
             let stamp = match frame_clock.as_ref() {
-                Some(clock) => clock.take(),
+                Some(clock) => clock.take().or_else(|| {
+                    (input_dispatched && !clock.is_posted()).then_some(FrameStamp::Now)
+                }),
                 None => Some(FrameStamp::Now),
             };
             if let Some(ref w) = window
@@ -1217,6 +1232,9 @@ impl host::Loop for AndroidLoop {
                     .take_if_deliverable(running, || w.take_deliverable_redraw_request())
             {
                 w.delivery().dispatch_frame(stamp.request());
+                if let Some(clock) = frame_clock.as_ref() {
+                    clock.arm();
+                }
             }
         }
 
