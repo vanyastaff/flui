@@ -1147,13 +1147,6 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 - A public enum is `#[non_exhaustive]` unless its closure is stated ([ADR-0329](adr/ADR-0329-a-public-enum-is-open-unless-its-closure-is-a-decision.md)). No rule says the same of a public struct whose fields are all public, which an application can build by a literal and match field by field. In `flui-painting`, `flui-layer`, `flui-rendering` and `flui-engine` some such structs are `#[non_exhaustive]` (`TextDecoration`, `Card3d`, `SceneSnapshot`, `PaintEffects`, `flui_rendering::testing::FrameReport`, `SlotConfig`, `ExternalTextureDescriptor`) and others are not and state no reason (`TextStyle`, `TextSpan`, `BoxConstraints`, `SliverConstraints`, `BoxParentData`, `BoxHitTestEntry`, `ScenePublication`), so once 0.2.0 is published a field added to one of the second kind is a breaking change.
 - The entry closes when an ADR states the rule for structs and each such struct of the four crates is `#[non_exhaustive]` or states why it is closed: a value an application writes field by field (a style, a set of constraints) may keep its literal, and a report or a descriptor that can gain a field is `#[non_exhaustive]` with a constructor.
 
-### Compile-time guards that any compile error passes
-
-> **Environments:** all · **Who it hurts:** A reader trusting a type's guard (privacy, sealing, an auto trait, a refused borrow) as the compiler rung of ADR-0303 · **Parity:** none (test infrastructure)
-
-- A `compile_fail` doctest passes on any error, a typo or a moved path included, and stable rustdoc does not check the code after `compile_fail,` (issue #1269). A crate's guards move to trybuild cases with exact diagnostics (`docs/testing.md` "Test Conventions"); moving them has found cases that never reached their guard (`FrameCallbackId::zip(1)` failed because `zip` is `Iterator`'s; a window that omits `reveal_after_first_frame` named two paths wrong). `rg -n 'compile_fail' crates packages src --type rust -g '!**/tests/**'` lists the doctests left.
-- The entry closes when that search finds none, and a step of CI's `checks` job refuses a new one.
-
 ### Only Win32 says when the user places a window, and not for every placement
 
 > **Environments:** desktop, mobile, web · **Who it hurts:** Users whose window could not read its remembered placement at launch and who then move it · **Parity:** [Windows](platform-parity.md#windows)
