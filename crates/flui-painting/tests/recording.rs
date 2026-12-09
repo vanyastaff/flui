@@ -1355,6 +1355,282 @@ pub(crate) fn a_fingerprint_reads_what_the_commands_draw() {
     }
 }
 
+/// A list draws as another when each command holds the same values: wherever
+/// either keeps its payloads, an image by the allocation that holds its
+/// pixels, a paragraph by what was shaped. A change of any value, one command
+/// more or fewer, or the same commands in another order reads apart.
+pub(crate) fn a_list_draws_as_another_that_holds_the_same_values() {
+    use flui_painting::paint::Image;
+    use flui_painting::{CommandValues, DisplayList};
+
+    let mut values = CommandValues::default();
+    let mut same = |list: &DisplayList, other: &DisplayList| list.draws_as(other, &mut values);
+
+    let (card, curve) = sample_paths();
+    let pixel = Image::from_rgba8(1, 1, vec![10, 0, 0, 255]);
+    let drawing = |path: &Path, color: Color, dx: f64, image: &Image| {
+        flui_painting::testing::record(|canvas| {
+            canvas.draw_shadow(path, Color::BLACK, 4.0);
+            canvas.draw_path(path, &Paint::fill(color));
+            canvas.translate(dx, 0.0);
+            canvas.draw_image(image.clone(), Rect::from_ltrb(0.0, 0.0, 1.0, 1.0), None);
+        })
+    };
+    let base = drawing(&card, Color::BLUE, 5.0, &pixel);
+    assert!(same(&base, &base));
+    assert!(
+        same(&base, &drawing(&card, Color::BLUE, 5.0, &pixel)),
+        "the same drawing recorded again"
+    );
+
+    let mut split = flui_painting::testing::record(|canvas| {
+        canvas.draw_shadow(&card, Color::BLACK, 4.0);
+    });
+    split.append(flui_painting::testing::record(|canvas| {
+        canvas.draw_path(&card, &Paint::fill(Color::BLUE));
+        canvas.translate(5.0, 0.0);
+        canvas.draw_image(pixel.clone(), Rect::from_ltrb(0.0, 0.0, 1.0, 1.0), None);
+    }));
+    assert!(
+        same(&base, &split) && same(&split, &base),
+        "a payload is read by content, not by position"
+    );
+
+    let rounder = Path::from_rrect(RRect::from_rect_circular(
+        Rect::from_ltrb(0.0, 0.0, 30.0, 20.0),
+        7.0,
+    ));
+    assert!(
+        same(&base, &drawing(&sample_paths().0, Color::BLUE, 5.0, &pixel)),
+        "a shape constructed again from the same values"
+    );
+    let decoded_again = Image::from_rgba8(1, 1, vec![10, 0, 0, 255]);
+    let mut even_odd = sample_paths().0;
+    even_odd.set_fill_type(flui_painting::paint::PathFillType::EvenOdd);
+    let changed = [
+        (
+            "the path's curves",
+            drawing(&curve, Color::BLUE, 5.0, &pixel),
+        ),
+        (
+            "the shape a path was constructed as",
+            drawing(&rounder, Color::BLUE, 5.0, &pixel),
+        ),
+        (
+            "the offset a constructed shape was moved by",
+            drawing(
+                &card.translate(Offset::new(1.0, 0.0)),
+                Color::BLUE,
+                5.0,
+                &pixel,
+            ),
+        ),
+        (
+            "the fill type",
+            drawing(&even_odd, Color::BLUE, 5.0, &pixel),
+        ),
+        ("the paint", drawing(&card, Color::RED, 5.0, &pixel)),
+        ("the transform", drawing(&card, Color::BLUE, 6.0, &pixel)),
+        (
+            "the image's allocation",
+            drawing(&card, Color::BLUE, 5.0, &decoded_again),
+        ),
+    ];
+    for (what, list) in changed {
+        assert_eq!(list.len(), base.len());
+        assert!(!same(&base, &list), "a change of {what} reads apart");
+        assert!(!same(&list, &base), "a change of {what} reads apart");
+    }
+
+    // A 2D surface a 3D card samples is read value by value, as the outer
+    // list is: the image it draws by its allocation, not by a hash of its
+    // pixels.
+    let carded = |image: &Image| {
+        use flui_painting::scene3d::{Card3d, CardScene3d};
+        let surface = Arc::new(drawing(&card, Color::BLUE, 5.0, image));
+        let card = Card3d::try_from_picture(surface, 80.0, 60.0, Matrix4::IDENTITY)
+            .expect("a surface one level deep is admitted");
+        flui_painting::testing::record(|canvas| {
+            canvas.draw_card_scene3d(
+                Rect::from_xywh(0.0, 0.0, 200.0, 200.0),
+                CardScene3d::new().with_card(card),
+            );
+        })
+    };
+    assert!(same(&carded(&pixel), &carded(&pixel)), "the same card");
+    assert!(
+        !same(&carded(&pixel), &carded(&decoded_again)),
+        "a card whose surface draws another allocation reads apart"
+    );
+    use flui_painting::scene3d::{Camera3d, Mesh3d, MeshInstance3d, PbrMaterial, Scene3d};
+    let quad = Mesh3d::quad(1.0, 1.0);
+    let meshed = |mesh: &Mesh3d, image: &Image| {
+        let surface = Arc::new(drawing(&card, Color::BLUE, 5.0, image));
+        let material = PbrMaterial::default()
+            .try_live_2d_surface(surface, 64, 64, Color::WHITE)
+            .expect("a surface one level deep is admitted");
+        let scene = Scene3d::new(Camera3d::default()).with_instance(MeshInstance3d::new(
+            mesh.clone(),
+            material,
+            Matrix4::IDENTITY,
+        ));
+        flui_painting::testing::record(|canvas| {
+            canvas.draw_scene3d(Rect::from_xywh(0.0, 0.0, 200.0, 200.0), scene);
+        })
+    };
+    assert!(
+        same(&meshed(&quad, &pixel), &meshed(&quad, &pixel)),
+        "the same textured mesh"
+    );
+    assert!(
+        !same(&meshed(&quad, &pixel), &meshed(&quad, &decoded_again)),
+        "a mesh whose picture texture draws another allocation reads apart"
+    );
+    assert!(
+        !same(
+            &meshed(&quad, &pixel),
+            &meshed(&Mesh3d::quad(1.0, 1.0), &pixel)
+        ),
+        "a mesh built again from the same vertices reads apart"
+    );
+
+    // A list that only begins as the other does, and the same two commands
+    // in the other order.
+    let fill = |color| {
+        flui_painting::testing::record(|canvas| {
+            canvas.draw_rect(Rect::from_ltrb(0.0, 0.0, 4.0, 4.0), &Paint::fill(color));
+        })
+    };
+    let pair = |first, second| {
+        let mut list = fill(first);
+        list.append(fill(second));
+        list
+    };
+    let red_blue = pair(Color::RED, Color::BLUE);
+    assert!(!same(&fill(Color::RED), &red_blue));
+    assert!(!same(&red_blue, &fill(Color::RED)));
+    assert!(!same(&red_blue, &pair(Color::BLUE, Color::RED)));
+    assert!(same(&red_blue, &pair(Color::RED, Color::BLUE)));
+    // A rectangle and an oval over one rectangle are two constructed shapes.
+    let shape = |path: Path| {
+        flui_painting::testing::record(|canvas| {
+            canvas.draw_path(&path, &Paint::fill(Color::BLUE));
+        })
+    };
+    let square = Rect::from_ltrb(0.0, 0.0, 8.0, 8.0);
+    assert!(same(
+        &shape(Path::rectangle(square)),
+        &shape(Path::rectangle(square))
+    ));
+    assert!(!same(
+        &shape(Path::rectangle(square)),
+        &shape(Path::oval(square))
+    ));
+    let superellipse = |radius: f64| {
+        shape(Path::from_rsuperellipse(
+            flui_foundation::geometry::RSuperellipse::from_rect_circular(square, radius),
+        ))
+    };
+    assert!(same(&superellipse(2.0), &superellipse(2.0)));
+    assert!(
+        !same(&superellipse(2.0), &superellipse(3.0)),
+        "a superellipse constructed with another radius reads apart"
+    );
+    // Paths drawn element by element are read by their curves.
+    let drawn = |control: f64| {
+        let mut path = Path::new();
+        path.move_to(Point::new(0.0, 0.0));
+        path.quadratic_bezier_to(Point::new(4.0, control), Point::new(8.0, 0.0));
+        path.close();
+        shape(path)
+    };
+    assert!(same(&drawn(8.0), &drawn(8.0)));
+    assert!(
+        !same(&drawn(8.0), &drawn(9.0)),
+        "paths drawn element by element with other curves read apart"
+    );
+    let empty = flui_painting::testing::record(|_| {});
+    assert!(same(&empty, &flui_painting::testing::record(|_| {})));
+    assert!(!same(&empty, &fill(Color::RED)));
+
+    // Two shapings of one text draw alike; another synthesis does not.
+    let shaped = flui_painting::ShapedParagraph::clone(&shaped_paragraph());
+    let text = |paragraph: flui_painting::ShapedParagraph| {
+        let paragraph = Arc::new(paragraph);
+        flui_painting::testing::record(|canvas| {
+            canvas.draw_paragraph(&paragraph, Offset::ZERO, Color::BLACK);
+        })
+    };
+    let styled = |synthesis| {
+        flui_painting::testing::paragraph_with_run_styles(&shaped, synthesis, &[])
+            .expect("the fixture coordinates fit u32")
+    };
+    let plain = text(styled(Synthesis::default()));
+    assert!(same(&plain, &text(shaped.clone())));
+    let emboldened = Synthesis {
+        embolden: true,
+        ..Synthesis::default()
+    };
+    assert!(!same(&plain, &text(styled(emboldened))));
+}
+
+/// A comparison asks the heap for one block, the room its values start
+/// with, and none once that room is warm, constructed shapes included, whose
+/// curves it does not build; room shrunk to nothing is asked for again.
+pub(crate) fn a_comparison_allocates_only_for_the_room_its_values_take() {
+    use flui_painting::{CommandValues, DisplayList};
+
+    // Paths constructed for each list, so no comparison finds curves built.
+    let drawing = || {
+        let card = Path::from_rrect(RRect::from_rect_circular(
+            Rect::from_ltrb(0.0, 0.0, 30.0, 20.0),
+            6.0,
+        ));
+        flui_painting::testing::record(|canvas| {
+            canvas.draw_shadow(&card, Color::BLACK, 4.0);
+            canvas.draw_path(&card, &Paint::fill(Color::BLUE));
+            canvas.draw_path(
+                &Path::oval(Rect::from_ltrb(0.0, 0.0, 8.0, 8.0)),
+                &Paint::fill(Color::RED),
+            );
+        })
+    };
+    let compare = |values: &mut CommandValues, list: &DisplayList, other: &DisplayList| {
+        crate::foreign_image::allocations_during(|| list.draws_as(other, values))
+    };
+    let mut values = CommandValues::default();
+    let (first, second) = (drawing(), drawing());
+    assert_eq!(
+        compare(&mut values, &first, &second),
+        (1, true),
+        "the first comparison asks for its room once"
+    );
+    let (third, fourth) = (drawing(), drawing());
+    assert_eq!(
+        compare(&mut values, &third, &fourth),
+        (0, true),
+        "a warm comparison, of shapes whose curves are not built, asks for nothing"
+    );
+    // One command, so the values the last comparison left are all this one
+    // needs: only room given back is asked for again.
+    let dot = || {
+        flui_painting::testing::record(|canvas| {
+            canvas.draw_rect(
+                Rect::from_ltrb(0.0, 0.0, 2.0, 2.0),
+                &Paint::fill(Color::RED),
+            );
+        })
+    };
+    let (dot, same_dot) = (dot(), dot());
+    assert_eq!(compare(&mut values, &dot, &same_dot), (0, true));
+    values.shrink_to(0);
+    assert_eq!(
+        compare(&mut values, &dot, &same_dot),
+        (1, true),
+        "room shrunk to nothing is asked for again"
+    );
+}
+
 /// Counts the spans and events a subscriber at the default `info` filter
 /// would hear.
 struct InfoCounter {

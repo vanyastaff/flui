@@ -963,8 +963,8 @@ fn layout_subtree_borrowed_impl(
             };
         let geometry_degraded = entry.state().geometry_degraded();
         // The short-circuit below serves exactly a cached geometry; a node
-        // without one lays out, which the paint that follows reads to record
-        // its chunks again (ADR-0304 §2).
+        // without one lays out, which the paint that follows reads: its paint
+        // is not clean (ADR-0304 §2).
         if cached_geometry.is_none() {
             entry.state().flags().mark_laid_out_since_paint();
         }
@@ -1418,7 +1418,7 @@ fn layout_sliver_subtree_borrowed_impl(
         child_ids.extend_from_slice(children);
         let is_repaint_boundary = entry.state().is_repaint_boundary();
         // A sliver reached here lays out (see below), which the paint that
-        // follows reads to record its chunks again (ADR-0304 §2).
+        // follows reads: its paint is not clean (ADR-0304 §2).
         entry.state().flags().mark_laid_out_since_paint();
         (child_ids, node_protocol, is_repaint_boundary)
     };

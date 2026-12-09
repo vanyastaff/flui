@@ -112,10 +112,10 @@ pub use alignment::{Alignment, AlignmentDirectional, AlignmentGeometry};
 pub use box_fit::{BoxFit, BoxShape, FittedSizes};
 pub use canvas::Canvas;
 pub use display_list::{
-    BlurSigma, DamageExtent, DisplayList, DrawCommand, DrawCommandBuf, DrawCommands, DrawOp,
-    FontBlob, FontFace, ImageNineSlicePlacement, ImageRegionPlacement, NestedRRects, NonFiniteOps,
-    Payload, PayloadId, ShapedGlyph, ShapedParagraph, ShapedRun, SpatialPlacement, SpriteAtlas,
-    TexturePlacement, VertexMesh,
+    BlurSigma, CommandValues, DamageExtent, DisplayList, DrawCommand, DrawCommandBuf, DrawCommands,
+    DrawOp, FontBlob, FontFace, ImageNineSlicePlacement, ImageRegionPlacement, NestedRRects,
+    NonFiniteOps, Payload, PayloadId, ShapedGlyph, ShapedParagraph, ShapedRun, SpatialPlacement,
+    SpriteAtlas, TexturePlacement, VertexMesh,
 };
 pub use error::RegisterFontError;
 pub use image_placement::ImagePlacement;

@@ -652,6 +652,14 @@ fn recording_contract() {
                 recording::a_canvas_reports_that_its_placement_was_used_until_its_recording_ends,
             ),
             (
+                "a_list_draws_as_another_that_holds_the_same_values",
+                recording::a_list_draws_as_another_that_holds_the_same_values,
+            ),
+            (
+                "a_comparison_allocates_only_for_the_room_its_values_take",
+                recording::a_comparison_allocates_only_for_the_room_its_values_take,
+            ),
+            (
                 "a_finished_display_list_is_sendable_to_another_thread",
                 recording::a_finished_display_list_is_sendable_to_another_thread,
             ),

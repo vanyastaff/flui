@@ -3,8 +3,8 @@
 # counts, not timings.
 
 [caret_blink_in_10k_list]
-allocated_bytes = 3140
-allocations = 24
+allocated_bytes = 3268
+allocations = 25
 builds_run = 12
 damage_full = 0
 damage_rects = 4
