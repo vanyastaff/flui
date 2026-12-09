@@ -923,7 +923,7 @@ configuration.
 `SemanticsActionHandler` is the owner-local `Rc<dyn Fn(ActionCall)>`
 (`crates/flui-semantics/src/action.rs`), stored in a `SemanticsConfiguration`
 that rides in the annotation render object. The handler is never invoked
-across a thread — a request is resolved and invoked owner-local, through the
+across a thread. A request is resolved and invoked owner-local, through the
 presentation's one door (`PresentationState::dispatch_semantics_action`, which
 tells the tap regions of an activation first, ADR-0424 §6), and the UI runtime
 drains it at a frame boundary, inside its entry; an accessibility adapter sends a
