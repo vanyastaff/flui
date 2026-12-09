@@ -786,11 +786,11 @@ returns a `HitMetadata`, and the gesture binding already reads one kind of it on
 
 The mechanism is the tap ADR's to decide ([design.md](design.md), "ADRs this spec needs"):
 [ADR-0424](../../../adr/ADR-0424-a-tap-is-classified-against-the-regions-on-the-path-of-its-down-by-the-binding.md),
-`Proposed`. This section is its brief: the shape this spec holds fixed, and the scenarios the
-ADR answers with a type or a named test before it is accepted. Where the ADR chose among the
-forms a point left open, the point says which. The ADR lists what it leaves to its acceptance
-under "Open at acceptance"; the last list of this section names those points. The tasks build
-what the ADR accepts.
+`Accepted (2026-12-09)`. This section is its brief: the shape this spec holds fixed, and the
+scenarios the ADR answers with a type or a named test. Where the ADR chose among the forms a
+point left open, the point says which. The ADR lists what it leaves open under "Open
+questions"; the last list of this section names those points. The tasks build what the ADR
+accepts.
 
 ### What the spec holds fixed
 
@@ -868,8 +868,8 @@ Each point names the section of the ADR that decides it.
   gate, made public)*) and no scope on the down's path hides it
   (`PipelineOwner::painted_before` *(proposed)*). No navigator, no `needs_layout`, no stored
   flag and no per-frame read. The two predicates are public API of a frozen crate, which no
-  existing read replaces: RC15 is gated on them ([design.md](design.md), "Decisions for the
-  owner", 21).
+  existing read replaces: the owner granted them to RC15 as an exception
+  ([design.md](design.md), "Decisions for the owner", 21).
 - **Groups and the two forms of a popup route** (ADR §5). A down inside any member of a group
   is inside every member. A popup route holds its pointer dismissal in one private field: it
   is modal (its barrier and page inside a `TapRegionScope`, as a dialog stays) or dismissed
@@ -996,7 +996,7 @@ test that rules it out; R12 lists the tests.
   `flui_sdk::interaction`, so a package can name the event and the group), `flui-testing`,
   `flui-widgets` (`TapRegion`, `TapRegionScope`, the cell, the popup route's two forms,
   `ContextMenuArea`, the field's overlays). `flui-rendering`, frozen, gains the two public
-  predicates once decision 21 grants them.
+  predicates, which decision 21 granted.
 - **Alternative: a surface render object that caches hit results,** as Flutter has. It needs
   the path inside a pointer handler, which the protocol does not carry
   (`crates/flui-rendering/ARCHITECTURE.md`, "The hit-test path is driver-owned"), so it means a
@@ -1022,9 +1022,9 @@ test that rules it out; R12 lists the tests.
 
 ### What the ADR leaves to its acceptance
 
-The ADR's "Open at acceptance" list, which the owner answers when accepting it:
+The ADR's "Open questions" list; the first was granted at acceptance and the rest stay open:
 
-1. the two public predicates in `flui-rendering` (decision 21);
+1. the two public predicates in `flui-rendering` (decision 21, granted);
 2. a scope beside what it does not cover: a dialog of a nested navigator hides a region in a
    sibling pane drawn before that navigator's pane, and none in a pane drawn after it;
 3. groups that nest, for a field inside a popover that is dismissed outside;

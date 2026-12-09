@@ -726,8 +726,8 @@ must weigh; the first is this spec's recommendation, argued in the work item.
 
 - **When one is written.** The tap ADR decides behaviour of ungated crates and is written
   now. Its liveness reads two predicates of `flui-rendering` that are not public, a gated
-  addition: RC15 waits for the exception of decision 21, and the ADR lists it under "Open at
-  acceptance".
+  addition: the owner granted RC15 an exception on 2026-12-09 (decision 21), and the ADR lists
+  it under "Open questions" as granted.
   The other five are new ADRs for the frozen pipeline, which "Working here" admits only when
   the step that needs one cannot be built without it: each is written when its first code
   task may start (the freeze has lifted, or the owner's exception of decision 1 names it),
@@ -749,19 +749,18 @@ must weigh; the first is this spec's recommendation, argued in the work item.
 
 The tap ADR is
 [ADR-0424](../../../adr/ADR-0424-a-tap-is-classified-against-the-regions-on-the-path-of-its-down-by-the-binding.md),
-`Proposed`. It changes two accepted decisions. The first: ADR-0208 §2 rule 4 names the moving scrollable
-as the only producer of a hold. The code already has a second, the double tap's hold on a
-bounced down (`crates/flui-interaction/src/gesture/recognizers/double_tap.rs`), and a
-consuming tap region becomes a third. The tap ADR names ADR-0208 §2 rule 4 (who admits a
-hold) as the section its acceptance supersedes, names all three and states the new ownership
-row itself. The change that accepts it writes `Supersedes:` on it and `Superseded-by:` on
-ADR-0208, which keeps its text, unless the owner answers the ADR's fifth open point with one
-record for the whole ownership table. The task that builds the hold adds the row to
+`Accepted (2026-12-09)`. It changes two accepted decisions. The first: ADR-0208 §2 rule 4 names
+the moving scrollable as the only producer of a hold. The code already has a second, the
+double tap's hold on a bounced down
+(`crates/flui-interaction/src/gesture/recognizers/double_tap.rs`), and a consuming tap region
+becomes a third. The tap ADR supersedes ADR-0208 §2 rule 4 (who admits a hold), names all
+three and states the new ownership row itself. It carries `Supersedes:` and ADR-0208
+`Superseded-by:`, and ADR-0208 keeps its text. The task that builds the hold adds the row to
 `assert_ownership_table` and rewrites "A hold is an admission kind" of
 `crates/flui-interaction/docs/ARCHITECTURE.md`. The second: ADR-0020 §6 gives every
 `ModalRoute` a barrier under its page, and a route dismissed outside has none; ADR-0079,
-ADR-0226 and ADR-0330 stand, each named in the ADR with what stays. Six points wait for the
-owner under the ADR's "Open at acceptance", decision 21 among them.
+ADR-0226 and ADR-0330 stand, each named in the ADR with what stays. Five points stay open
+under the ADR's "Open questions"; the sixth, decision 21, is granted.
 
 Decisions of one crate go to "Mapping decisions" of `crates/flui-objects/ARCHITECTURE.md`, not
 to an ADR: the shown answer and its contract with the three states of a child (the record
@@ -914,6 +913,8 @@ so a different answer can be given per item.
     as a probe at a point, and nothing public orders two branches. Alternative: RC15 and RC32
     wait for the freeze to lift. Alternative: liveness from the navigator, which the ADR
     rejects as option 6.
+    **Answered 2026-12-09: granted.** The exception is written beside RC15 in `tasks.md`; it
+    covers the two predicates and no other edit of a frozen crate.
 
 ## Unverified
 
@@ -946,7 +947,7 @@ What is still unknown, and what would settle each. Nothing below is built on unr
   `a_tap_in_a_dialog_reaches_no_region_beneath_it` settle it for the navigator's overlay.
   Not decided: a parent that does not overlap its children, a row of two panes, where a
   region in the pane drawn first is hidden by a dialog of a navigator in the second and not
-  the other way round (the ADR's "Open at acceptance").
+  the other way round (the ADR's "Open questions").
 - **Two stacked menus (W12).** Members are told newest registration first, and
   `PageHandle::maybe_pop` refuses a route that is not on top. That the lower menu is on top
   when it is told, because the upper one's pop left the history at once, was not traced;

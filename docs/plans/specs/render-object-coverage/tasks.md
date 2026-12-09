@@ -87,8 +87,8 @@
 | RC11 | `RenderSliverFloatingHeader`, `SliverFloatingHeader`; the floating state leaves `sliver_persistent_header.rs` | R7 | `flui-objects`, `flui-widgets` | RC10 | | done |
 | RC12 | `RenderSliverLayoutBuilder` and its element, `RenderSliverFractionalPadding`, `PageView::pad_ends` | R8 | `flui-objects`, `flui-view`, `flui-widgets` | RC2 | | done |
 | RC13 | "Mapping decisions" entries for what stays covered by a different design; the nested-scroll behaviours against ADR-0209 | R18 | docs, `flui-widgets` (tests) | none | | done |
-| RC14 | ADR-0424: a tap is classified against the regions on the path of its down, by the binding; its acceptance supersedes ADR-0208 §2 rule 4 in part | R12 | `docs/adr`, `docs/gaps.md` | none | | proposed, awaiting acceptance |
-| RC15 | Tap regions, the pointer route: event, registry, the record of a contact, every end of a contact, hold, capability, liveness from the frame on screen (two read-only predicates of `flui-rendering`, decision 21), `RenderTapRegion`, `RenderTapRegionScope`, `TapRegion`, the popup route's two forms, the field's overlays, the `flui-sdk` re-exports | R12 | `flui-interaction`, `flui-rendering`, `flui-objects`, `flui-view`, `flui-runtime`, `flui-widgets`, `flui-sdk`, `flui-testing` | RC14, RC0 | yes | not started |
+| RC14 | ADR-0424: a tap is classified against the regions on the path of its down, by the binding; its acceptance supersedes ADR-0208 §2 rule 4 in part | R12 | `docs/adr`, `docs/gaps.md` | none | | done |
+| RC15 | Tap regions, the pointer route: event, registry, the record of a contact, every end of a contact, hold, capability, liveness from the frame on screen (two read-only predicates of `flui-rendering`, decision 21), `RenderTapRegion`, `RenderTapRegionScope`, `TapRegion`, the popup route's two forms, the field's overlays, the `flui-sdk` re-exports | R12 | `flui-interaction`, `flui-rendering`, `flui-objects`, `flui-view`, `flui-runtime`, `flui-widgets`, `flui-sdk`, `flui-testing` | RC14, RC0 | exception, decision 21 (`pipeline/owner/hit_test.rs`, `pipeline/owner/placement.rs`) | not started |
 | RC16 | ADR: a subtree's filter and its group blend are paint effects | R11, R26 | `docs/adr`, `docs/gaps.md` | — | with RC17 | not started |
 | RC17 | The filter effect and the records of the effect order, `RenderColorFiltered`, `RenderImageFiltered` and their widgets | R11 | `flui-rendering`, `flui-engine` (tests), `flui-objects`, `flui-widgets` | RC16, RC0 | yes | not started |
 | RC18 | `RenderImage` inversion and filter quality | R10 | `flui-painting`, `flui-engine`, `flui-objects`, `flui-widgets` | RC7, RC16 | yes | not started |
@@ -137,7 +137,7 @@ ADR for a frozen pipeline, written when that code task may start ("Execution rul
 5. **Gated, once the freeze lifts or an exception is written,** each ADR first and its code
    after it is accepted: RC16, then RC17, then RC18 and RC40; RC19, then RC20, then RC21 and
    RC22; RC23, then RC24, then RC25; RC26 after RC23, then RC31, then RC27 and RC28, and RC39
-   after RC31 and RC38; RC44 after RC37; RC15 after RC14 and the exception of decision 21,
+   after RC31 and RC38; RC44 after RC37; RC15 after RC14 (its exception, decision 21, is written),
    then RC32, which is not gated. RC15, RC17, RC24, RC31, RC40 and RC44 each edit
    `flui-rendering`, and no two of them run at once unless their files in it differ (RC17 and
    RC40 share `traits/paint_effects.rs` and the same paragraphs of its `ARCHITECTURE.md`;
@@ -604,28 +604,25 @@ The cheapest tasks are RC2, RC6, RC7 and RC33, then RC4 and RC34; RC5 and RC37 a
   read at delivery; a down that stops a fling. It also decides which of a barrier and a region
   dismisses a popup route. It names ADR-0208 §2 rule 4 (who admits a
   hold) as the section its acceptance supersedes, and states the ownership row "consuming
-  region, outside contact" itself. ADR-0208 is not edited in this task. Its first step settles the W12 points of
+  region, outside contact" itself. ADR-0208 is edited only at acceptance. Its first step settles the W12 points of
   [design.md](design.md), "Unverified", by reading
   `crates/flui-interaction/src/gesture/arena/` and the binding's teardown paths.
-- **On acceptance** (the owner's change, or this task's last commit once the owner says
-  so): the owner answers the six points of the ADR's "Open at acceptance", the first of
-  which is decision 21 of [design.md](design.md). ADR-0208 gets `Superseded-by:` for §2 rule
-  4 only and keeps its text, unless the fifth point is answered with one record for the
-  whole ownership table. ADR-0020 gets `Superseded-by:` for the one sentence of its §6 that
-  gives every `ModalRoute` a barrier, and ADR-0330 §2's "the barrier" is rewritten as the
-  route's pointer dismissal. `docs/gaps.md` gets one bullet per unbuilt section of the new
-  ADR, the ownership row among them. RC15 and RC32 remove them.
+- **On acceptance** (2026-12-09): the owner accepted the record and granted decision 21 of
+  [design.md](design.md); the other five points of its "Open questions" stay open. ADR-0424
+  carries `Supersedes:` and ADR-0208 `Superseded-by:` for §2 rule 4 only, and keeps its text.
+  `docs/gaps.md` has one bullet per unbuilt section of the ADR, the ownership row among them;
+  RC15 and RC32 remove them. ADR-0020 gets `Superseded-by:` for the one sentence of its §6
+  that gives every `ModalRoute` a barrier, and ADR-0330 §2's "the barrier" is rewritten as the
+  route's pointer dismissal, in the change that builds the route's second form (RC15).
 - **Owns:** one new file in `docs/adr/`; the header line of
-  `docs/adr/ADR-0208-gesture-ownership-table-and-composition.md` and of
-  `docs/adr/ADR-0020-transition-modal-route-seam.md`, and that sentence of
-  `docs/adr/ADR-0330-navigation-is-a-typed-router-reached-from-the-context.md`; its bullets
-  in `docs/gaps.md`.
+  `docs/adr/ADR-0208-gesture-ownership-table-and-composition.md`; its bullets in
+  `docs/gaps.md`.
 - **Checks:** the `checks` job's document steps, the ADR-number step; a design read.
 - **Depends:** — **Size:** M
 
 ## Tier A, gated or waiting on a gated task
 
-### RC15. Tap regions, the pointer route (gated)
+### RC15. Tap regions, the pointer route (gated, with the owner's exception)
 
 - **What:** W12 as RC14 decides it, without the accessibility route (ADR-0424 §1 to §5).
   - The event and the registry: `TapRegionEvent` with its `TapContactId` and latched
@@ -684,8 +681,9 @@ The cheapest tasks are RC2, RC6, RC7 and RC33, then RC4 and RC34; RC5 and RC37 a
   (`is_shown_box` becomes the public `PipelineOwner::shows`) and
   `crates/flui-rendering/src/pipeline/owner/placement.rs` (`PipelineOwner::painted_before`,
   a new read of `last_child_paint_orders`). Both read the records of the last frame and
-  change no behaviour. The task does not start until the owner grants decision 21 of
-  [design.md](design.md) here, or the freeze lifts.
+  change no behaviour. The owner granted these two files an exception on 2026-12-09 (decision
+  21 of [design.md](design.md)): the task may start while ADR-0304 or ADR-0305 has a bullet.
+  The exception covers the two predicates and no other edit of a frozen crate.
 - **Owns:** a new module `crates/flui-interaction/src/pointer/tap_region.rs`, the collection,
   the hold and the removers' callers in `crates/flui-interaction/src/binding/mod.rs`, the
   removers in `binding/pointer_sequences.rs`, the hold question in
@@ -703,7 +701,7 @@ The cheapest tasks are RC2, RC6, RC7 and RC33, then RC4 and RC34; RC5 and RC37 a
   overlay entries in `crates/flui-widgets/src/text/editable_text/handles.rs`,
   `text/selection_area/handles.rs` and `text/selection_menu/toolbar.rs`; the re-export lines
   of `crates/flui-sdk/src/lib.rs` and its surface test; the new row in
-  `crates/flui-testing/src/ownership.rs`; the perf scenarios in `flui-widgets`. The records
+  `crates/flui-testing/src/ownership.rs`; the perf scenarios in `flui-widgets`; the header line of `docs/adr/ADR-0020-transition-modal-route-seam.md` and the sentence of ADR-0330 §2 named under RC14. The records
   the task makes untrue, each rewritten in it: the section "`ContextMenuArea` shows its menu
   as a popup route" of `crates/flui-widgets/ARCHITECTURE.md` (a barrier-dismissible route, a
   tap outside that hits the barrier, the dismiss node as the barrier's); the section "Tap
