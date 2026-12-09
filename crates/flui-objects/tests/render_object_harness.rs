@@ -81,6 +81,8 @@
 //! | `RenderIgnorePointer` | `harness_ignore_pointer_*` | yes | yes | — | yes | — |
 //! | `RenderInputRegion` | `harness_input_regions*` | yes | yes | — | yes | input regions |
 //! | `RenderPressPassThrough` | `harness_press_pass_through_*`, `harness_input_regions_cut_*` | yes | yes | — | yes | input regions |
+//! | `RenderTapRegion` | `harness_tap_region_*` | — | yes | — | — | attach/detach identity |
+//! | `RenderTapRegionScope` | `harness_tap_region_scope_*` | — | yes | — | — | — |
 //! | `RenderIgnoreBaseline` | `harness_ignore_baseline_*` | yes | yes | — | yes | baseline hidden |
 //! | `RenderListener` | `harness_listener_*` | yes | yes | — | yes | — |
 //! | `RenderMouseRegion` | `harness_mouse_region_*` | yes | yes | — | yes | cursor/annotation |
@@ -195,6 +197,8 @@ mod sliver_pass_through;
 mod sliver_testing;
 #[path = "harness/sticky_rows.rs"]
 mod sticky_rows;
+#[path = "harness/tap_region.rs"]
+mod tap_region;
 #[path = "harness/toolbar_pages.rs"]
 mod toolbar_pages;
 #[path = "harness/tree_sliver.rs"]
@@ -342,6 +346,8 @@ const RENDER_OBJECT_TYPES: &[&str] = &[
     "RenderHitSlop",
     "RenderInputRegion",
     "RenderPressPassThrough",
+    "RenderTapRegion",
+    "RenderTapRegionScope",
     "RenderIgnorePointer",
     "RenderIgnoreBaseline",
     "RenderListener",
@@ -13813,6 +13819,7 @@ const FAMILY_FILES: &[(&str, &str)] = family_files![
     sliver_pass_through,
     sliver_testing,
     sticky_rows,
+    tap_region,
     toolbar_pages,
     tree_sliver,
     varied_extent,
@@ -17763,6 +17770,23 @@ fn harness_editable_direction_relays_out_and_describes_again() {
     assert_eq!(
         editable.set_text_direction(TextDirection::Rtl),
         flui_rendering::RenderUpdateImpact::NONE,
+    );
+}
+
+#[test]
+fn family_tap_region() {
+    run_family(
+        "tap_region",
+        &[
+            (
+                "tap_region_marks_its_hit_entry_and_joins_the_hits_below",
+                tap_region::harness_tap_region_marks_its_hit_entry_and_joins_the_hits_below,
+            ),
+            (
+                "tap_region_scope_marks_its_hit_entry",
+                tap_region::harness_tap_region_scope_marks_its_hit_entry,
+            ),
+        ],
     );
 }
 

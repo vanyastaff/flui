@@ -1235,6 +1235,10 @@ impl GestureBinding {
     }
 
     /// Cancel every binding-owned state slot for all active pointers.
+    ///
+    /// The route's targets hear nothing: no `Cancel` is dispatched to them. The arena
+    /// abandons each contact and tells its members so, and then the tap regions a contact
+    /// lists hear its `Cancel` (ADR-0424 §3).
     pub fn cancel_all_pointer_sequences(&self) {
         self.dispatch(|| {
             let Some(guard) = self.contacts.try_retire_all() else {
@@ -1374,12 +1378,10 @@ impl GestureBinding {
     /// contacts when the view deactivates; FLUI's backends send no such
     /// event, so the app runner synthesizes it here.
     ///
-    /// Unlike [`Self::cancel_all_pointer_sequences`] — the silent teardown
-    /// for pause/detach, where user code should no longer run — this
-    /// delivers the Cancel to handlers, so a widget mid-drag can undo the
-    /// gesture's visible effect. Hover state (pending hover moves, mouse
-    /// tracker) is untouched: a pointer can keep hovering an unfocused
-    /// window.
+    /// Unlike [`Self::cancel_all_pointer_sequences`], the teardown for pause and detach,
+    /// whose route targets hear nothing, this delivers the Cancel to handlers, so a widget
+    /// mid-drag can undo the gesture's visible effect. Hover state (pending hover moves,
+    /// mouse tracker) is untouched: a pointer can keep hovering an unfocused window.
     pub fn cancel_active_pointers(&self) {
         self.dispatch(|| {
             self.scrolls.drain();
@@ -1447,7 +1449,8 @@ impl GestureBinding {
     /// before the user lifts the finger). The Up/Cancel branch in
     /// [`Self::handle_pointer_event`] already drains entries on normal
     /// completion; this method covers abnormal interruption while a pointer is
-    /// still down.
+    /// still down. It runs [`Self::cancel_all_pointer_sequences`]: silent for the route's
+    /// targets, heard by the arena's members and the tap regions.
     pub fn handle_lifecycle_pause(&self) {
         self.dispatch(|| {
             let hit_tests = self.contacts.len();

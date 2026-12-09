@@ -104,6 +104,7 @@ pub use interaction::{
     FocusRingStyle, HitShape, MinTarget, MouseRegionCallback, RenderAbsorbPointer,
     RenderContentShape, RenderHitSlop, RenderIgnorePointer, RenderInputRegion, RenderInteractive,
     RenderListener, RenderMetadata, RenderMouseRegion, RenderOffstage, RenderPressPassThrough,
+    RenderTapRegion, RenderTapRegionScope,
 };
 
 // --- flat re-exports (text) ---
