@@ -704,7 +704,7 @@ impl GestureBinding {
     /// Enable per-pointer event resampling on [`Self::flush_pending_moves`].
     ///
     /// Off by default. When on, every pointer that emits a `Move` event
-    /// gets its own [`PointerEventResampler`] (one per `PointerId`),
+    /// gets its own [`PointerEventResampler`](crate::pointer::PointerEventResampler) (one per `PointerId`),
     /// paced by the configured [`SamplingClock`]. On
     /// [`Self::flush_pending_moves`], each resampler is sampled once
     /// per frame and the resampled events are dispatched through the
