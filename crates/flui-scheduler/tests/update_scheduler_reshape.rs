@@ -409,7 +409,7 @@ fn an_answer_lands_on_the_snapshot_of_the_frame_its_stamp_names<
         record_answer(&clock, FrameEpoch::from_raw(1), second_answer).is_none(),
         "a frame keeps its first answer"
     );
-    let unstamped = record(0);
+    let _first_unstamped = record(0);
     assert!(
         record_answer(&clock, FrameEpoch::ZERO, answer).is_none(),
         "an unstamped frame takes no answer"
