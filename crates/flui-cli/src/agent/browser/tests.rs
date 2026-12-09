@@ -735,11 +735,11 @@ fn a_second_abandon_owed_mid_tries_keeps_its_own_count() {
     let (_project, session, _relay) =
         relayed_with_backoff(Box::new(Tab(Arc::clone(&state))), Duration::from_millis(50));
     let mut first = Client::connect(&session);
-    first.send("hello");
+    first.send_unless_closed("hello");
     assert_eq!(first.next(), None);
     eventually(&state, |page| tries_of(page, "0") >= 2);
     let mut second = Client::connect(&session);
-    second.send("hello");
+    second.send_unless_closed("hello");
     assert_eq!(second.next(), None);
     eventually(&state, |page| tries_of(page, "1") == abandon_tries());
     std::thread::sleep(Duration::from_millis(50) * 2_u32.pow(super::relay::ABANDON_TRIES));
