@@ -635,9 +635,9 @@ fn report_shown(ui_runtime: &UiRuntime, epoch: FrameEpoch, at: flui_scheduler::I
     }
 }
 
-/// One input routed 30 ms before now, and the frame `sink` takes that carries it.
+/// One input routed now, and the frame `sink` takes that carries it.
 fn frame_with_input(ui_runtime: &UiRuntime, sink: &mut ScriptedSink) -> flui_scheduler::Instant {
-    let arrival = flui_scheduler::Instant::now() - Duration::from_millis(30);
+    let arrival = flui_scheduler::Instant::now();
     let _input = with_clock(ui_runtime, |clock| clock.stamp_input_epoch(arrival));
     presented_frame(ui_runtime, sink);
     arrival
