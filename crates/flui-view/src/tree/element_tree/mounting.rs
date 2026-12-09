@@ -118,21 +118,25 @@ impl ElementTree {
             );
         }
 
-        let mut node = ElementNode::new(element, None, 0);
+        let node = ElementNode::new(element, None, 0);
 
         // A root an earlier image's view created is adopted by its type before it mounts, as an
         // inserted child is. It is adopted before its node enters the slab, so a panic of the
         // loader's `ImageCode` leaves no node behind.
         #[cfg(any(flui_dev_reload, feature = "testing"))]
-        if let Some(image) = &owner.kept_image.image {
-            // A refused one mounts with the code that matches its memory.
-            let _adopted = super::adoption::adopt_node(
-                &mut node,
-                &**image,
-                None,
-                &mut owner.kept_image.adoptions,
-            );
-        }
+        let node = {
+            let mut node = node;
+            if let Some(image) = &owner.kept_image.image {
+                // A refused one mounts with the code that matches its memory.
+                let _adopted = super::adoption::adopt_node(
+                    &mut node,
+                    &**image,
+                    None,
+                    &mut owner.kept_image.adoptions,
+                );
+            }
+            node
+        };
 
         let slab_index = self.nodes.insert(node);
         owner.element_counts.mounted_one();
