@@ -623,7 +623,7 @@ This preflight is not rollback of effects a user callback has already performed.
 Pinned by the `reactive/writer.rs` unit tests and `static_assertions`,
 `tests/writer_source.rs` (the production context's source rebuilds the reader), the `reactive`
 unit test `writes_and_creations_during_build_are_refused` (a write opened in `build` is
-refused), the `compile_fail` doctests on `WriterSource` and `LifecycleContext::writer_source`, and the
+refused), `tests/ui/writer_source_minting_is_private.rs` and `build_context_has_no_writer_source.rs`, and the
 `tests/ui/signal_write_*`, `unit_closure_*`, `let_bound_*` and `writer_escapes_*` snapshots.
 
 ### Signal mutation is commit-on-unwind, not transactional
@@ -957,8 +957,9 @@ module is always compiled, so no build configuration changes what `WidgetsBindin
 has no semver promise. The methods it adds to `WidgetsBinding` are on the sealed
 `BindingRuntime` trait rather than inherent, so they resolve only where the trait is imported.
 `flui::view` and `flui_sdk::view` re-export this crate as a glob module with a private
-`mod __runtime {}` that shadows the glob's, so the seam is not reachable through them; a
-`compile_fail,E0603` doctest on each pins it. Pinned from outside the crate by
+`mod __runtime {}` that shadows the glob's, so the seam is not reachable through them; a trybuild case
+of each pins its E0603 (`flui-sdk`'s `sdk_runtime_is_private`, the facade's
+`facade_runtime_seam_is_private`). Pinned from outside the crate by
 `tests/runtime_seam.rs`.
 
 ### A presentation's URL owner is a slot below the catalog

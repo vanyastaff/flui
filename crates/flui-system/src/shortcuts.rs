@@ -14,7 +14,7 @@ use std::sync::Arc;
 use std::{any::Any, fmt, rc::Rc};
 
 use flui_platform::capability::{
-    Capability, Completion, CompletionSource, ProviderContext, Resolver,
+    Capability, Completion, CompletionSource, ProviderContext, Resolved, Resolver,
 };
 use flui_platform::input::keyboard::{Key, Modifiers, NamedKey};
 use flui_platform::{SystemFailure, Unsupported};
@@ -354,6 +354,21 @@ struct FeedState {
 }
 
 impl FeedState {
+    /// Hands `event` to the oldest caller still waiting, past those whose
+    /// completion was dropped, and queues it when none is. Sent under the
+    /// lock, so callers are picked in the order events were sent; the
+    /// returned [`Resolved`] settles once dropped after the lock.
+    fn hand_on(&mut self, mut event: ShortcutEvent) -> Option<Resolved> {
+        while let Some(waiting) = self.waiting.pop_front() {
+            match waiting.try_resolve(event) {
+                Ok(resolved) => return Some(resolved),
+                Err(unheard) => event = unheard,
+            }
+        }
+        self.queue(event);
+        None
+    }
+
     /// Queue `event` within the bound: a `Bound` or `Changed` carries the
     /// whole binding, so it takes the place of one already queued (a
     /// `Changed` keeping a queued `Bound` a `Bound`, with the new list); a
@@ -415,6 +430,10 @@ impl ShortcutFeed {
     /// The most presses and releases a binding holds that nobody took.
     pub const MAX_QUEUED: usize = 256;
 
+    /// The most calls of [`ShortcutBinding::next`] that wait at once; past it
+    /// the oldest ends [`ProviderDropped`](flui_platform::capability::Abandoned::ProviderDropped).
+    pub const MAX_WAITING: usize = 64;
+
     pub(crate) fn new() -> Self {
         Self(Arc::new(CrossThreadMutex::new(FeedState {
             queued: VecDeque::new(),
@@ -432,7 +451,10 @@ impl ShortcutFeed {
     /// Send `event`; one sent after the end is dropped. An
     /// [`Ended`](ShortcutEvent::Ended) ends the feed.
     pub fn send(&self, event: ShortcutEvent) {
-        let (next, ended) = {
+        // Declared before the guard so that it drops after it, on an unwind
+        // too: settling posts to the owner.
+        let resolved;
+        let ended = {
             let mut state = self.lock();
             if state.ended.is_some() {
                 return;
@@ -445,22 +467,16 @@ impl ShortcutFeed {
                     if state.waiting.is_empty() {
                         state.queue(ShortcutEvent::Ended(error));
                     }
-                    (None, Some((std::mem::take(&mut state.waiting), error)))
+                    resolved = None;
+                    Some((std::mem::take(&mut state.waiting), error))
                 }
                 event => {
-                    if let Some(waiting) = state.waiting.pop_front() {
-                        (Some((waiting, event)), None)
-                    } else {
-                        state.queue(event);
-                        (None, None)
-                    }
+                    resolved = state.hand_on(event);
+                    None
                 }
             }
         };
-        // Resolved outside the lock: settling posts to the owner.
-        if let Some((waiting, event)) = next {
-            let _ = waiting.resolve(event);
-        }
+        drop(resolved);
         if let Some((waiting, error)) = ended {
             for waiting in waiting {
                 let _ = waiting.resolve(ShortcutEvent::Ended(error));
@@ -471,19 +487,26 @@ impl ShortcutFeed {
     /// The next event, for `completions`' owner.
     fn next(&self, completions: &CompletionSource) -> Completion<ShortcutEvent> {
         let (completion, answer) = completions.pending::<ShortcutEvent>();
-        let ready = {
+        let (ready, refused) = {
             let mut state = self.lock();
             let event = state
                 .queued
                 .pop_front()
                 .or_else(|| state.ended.map(ShortcutEvent::Ended));
             if let Some(event) = event {
-                Some((answer, event))
+                (Some((answer, event)), None)
             } else {
+                // Past the bound the oldest caller is let go: its completion,
+                // dropped or not, ends `ProviderDropped`.
+                let refused = (state.waiting.len() >= Self::MAX_WAITING)
+                    .then(|| state.waiting.pop_front())
+                    .flatten();
                 state.waiting.push_back(answer);
-                None
+                (None, refused)
             }
         };
+        // Dropped outside the lock: ending it posts to the owner.
+        drop(refused);
         if let Some((answer, event)) = ready {
             // The owner retiring first leaves nothing waiting.
             let _ = answer.resolve(event);
@@ -615,7 +638,8 @@ impl fmt::Debug for GlobalShortcuts {
 ///
 /// Owner-thread (`!Send`). The shortcuts stay bound while it is held;
 /// dropping it unbinds them, and a completion still waiting from
-/// [`next`](Self::next) ends `ProviderDropped`.
+/// [`next`](Self::next) ends `ProviderDropped`, as the oldest does when
+/// more than [`ShortcutFeed::MAX_WAITING`] wait.
 #[must_use = "dropping a binding unbinds its shortcuts"]
 pub struct ShortcutBinding {
     feed: ShortcutFeed,
@@ -627,6 +651,11 @@ pub struct ShortcutBinding {
 impl ShortcutBinding {
     /// The next event the binding hears, in order; it settles at an owner
     /// turn. After [`ShortcutEvent::Ended`], every call answers it again.
+    ///
+    /// At most [`ShortcutFeed::MAX_WAITING`] calls wait at once: past it the
+    /// oldest ends `ProviderDropped`. An event passes over a call whose
+    /// completion was dropped before the event arrived; one dropped after
+    /// takes the event with it.
     pub fn next(&self) -> Completion<ShortcutEvent> {
         self.feed.next(&self.completions)
     }

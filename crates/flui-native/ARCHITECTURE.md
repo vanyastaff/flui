@@ -1402,8 +1402,8 @@ trait depends on `flui-platform` instead.
   no notion apart from focus (AppKit's key window, the
   canvas focus, the scene and the Activity), so their activation is their
   focus. `window_facts_arrive_only_in_the_snapshot` pins one revision and
-  one notification per fact; a `compile_fail` doctest on `PlatformWindow`
-  pins that the getters are gone.
+  one notification per fact; `flui-platform`'s
+  `tests/compile_fail/a_window_fact_is_read_from_the_snapshot.rs` pins that the getters are gone.
   Every backend keeps its last snapshot in a `window::state::WindowStateCell`
   (built like `DisplaySource`): an OS event marks the cell stale, the next read
   samples the OS with no lock held, and a sample equal to the published one
@@ -1618,7 +1618,7 @@ trait depends on `flui-platform` instead.
   whichever is true to it — never held without end. The caps: open touches per
   device (`MAX_TOUCHES`, in the shared registry, so X11 and every backend too),
   a Wayland touch frame's steps and a tablet frame's button changes (delivered
-  in parts), tablet tools per seat, seats, outputs, the keys a keyboard holds
+  in parts), tablets and tablet tools per seat, seats, outputs, the keys a keyboard holds
   (in the shared `xkb::Keyboard`, which also refuses a key code outside its
   keymap), one queued keymap per seat, the X11 devices and valuators a
   query lists, and the X11 monitors the display source reads and the outputs
@@ -1670,7 +1670,7 @@ trait depends on `flui-platform` instead.
   file unread, so delivery reads one keymap of up to 8 MiB per seat. Each cap
   in the pure translation has a test that feeds 10 000 distinct events without
   the one that clears them and fails with the cap removed; the seat, output
-  and tablet-tool caps sit where a global or a tool is bound, which only a
+  and tablet caps sit where a global, a tablet or a tool is bound, which only a
   compositor reaches.
 
   What the application asks of a peer is bounded the same way where the peer
@@ -1686,11 +1686,13 @@ trait depends on `flui-platform` instead.
   (`a_send_past_the_writers_asks_the_provider_nothing`).
 
   Every object a Wayland compositor can make the client hold is one of four
-  kinds. **Destroyed on arrival:** a `zwp_tablet_v2` and a `zwp_tablet_pad_v2`
-  (FLUI reads neither), and a pad's group, ring or strip the moment an event
+  kinds. **Destroyed on arrival:** a `zwp_tablet_pad_v2`
+  (FLUI does not read it), and a pad's group, ring or strip the moment an event
   of its own or its parent's reaches it; a data offer or a primary selection
   offer an event brings to a device already let go of. **Capped:** outputs
-  (64), seats (16), tablet tools per seat (16), and one of each manager a
+  (64), seats (16), tablet tools per seat (16), tablets per seat (4; held,
+  though FLUI reads none, since wlroots sends a tool's `proximity_in` only to a
+  client holding the tablet it is on), and one of each manager a
   feature binds (the tablet, gestures and cursor-shape managers, the data
   device and primary selection managers, the text input manager; a second
   announcement is not bound); the loop's own globals are the first of each
@@ -4641,9 +4643,11 @@ backend with the kiosk shell, and XTest input, so the window hears what
 Weston's `wl_pointer` and `wl_keyboard` send
 (`a_compositor_seat_reaches_the_window`). With `native-capture` its journal
 replays to exactly what the window heard and is checked in as
-`wayland_weston_mouse_wheel.jsonl`. Touch, tablet tools and pinches have no
-source in a headless compositor: their translation is held by the wire
-tests alone. A compositor without `cursor-shape` (Weston 13) gets the
+`wayland_weston_mouse_wheel.jsonl`. Touch, tablet tools and gestures have no
+device in a headless Weston: they reach the host over the wire from the
+compositor `wayland_scripted` scripts, and its recordings
+(`wayland_scripted_touch_and_pinch.jsonl`, `wayland_scripted_pen.jsonl`) are
+checked in beside it. A compositor without `cursor-shape` (Weston 13) gets the
 cursor theme's image (`wayland-cursor`, `XCURSOR_THEME` and `XCURSOR_SIZE`)
 on a surface of the pointer's own, drawn for the window's scale rounded up;
 `wayland_input` sees Weston 13 show the theme's pointer. A theme ships a few

@@ -47,7 +47,7 @@ No widget can reach haptics today.
    ```
 
    `Intensity` and `Sharpness` are newtypes over a finite `f32` in `0.0..=1.0`
-   (`const fn new -> Option<Self>`, `TryFrom<f32, Error = UnitRangeError>`). A curve's control points are ordered with
+   (`const fn try_new -> Option<Self>`, `TryFrom<f32, Error = UnitRangeError>`). A curve's control points are ordered with
    positive offsets and end at zero intensity; the pattern's length is capped. A bad pattern is
    an `Err` at construction, never at play time. `HapticCapabilities` describes one actuator
    and is read when the device set changes, never per call.

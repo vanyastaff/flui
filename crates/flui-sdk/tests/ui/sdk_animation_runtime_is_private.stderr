@@ -1,0 +1,19 @@
+error[E0432]: unresolved import `flui_sdk::animation::__runtime::VsyncDriver`
+ --> tests/ui/sdk_animation_runtime_is_private.rs:4:9
+  |
+4 |     use flui_sdk::animation::__runtime::VsyncDriver;
+  |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^-----------
+  |                                         |
+  |                                         no `VsyncDriver` in `animation::__runtime`
+
+error[E0603]: module `__runtime` is private
+ --> tests/ui/sdk_animation_runtime_is_private.rs:4:30
+  |
+4 |     use flui_sdk::animation::__runtime::VsyncDriver;
+  |                              ^^^^^^^^^ private module
+  |
+note: the module `__runtime` is defined here
+ --> src/lib.rs
+  |
+  |     mod __runtime {}
+  |     ^^^^^^^^^^^^^

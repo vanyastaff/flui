@@ -19,21 +19,9 @@ use flui_rendering::parent_data::SliverSlot;
 /// `trybuild_ui::ui_tests` pins private minting and raw-integer stamping
 /// diagnostics alongside a caller that forwards an existing opaque depth.
 ///
-/// ```compile_fail
-/// use flui_view::{ElementBase, ElementDepth};
+/// `tests/ui/element_depth_minting_is_private.rs` pins the diagnostic (`tests/trybuild_ui.rs`).
 ///
-/// fn restamp(element: &mut dyn ElementBase) {
-///     element.set_depth(ElementDepth::new(9));
-/// }
-/// ```
-///
-/// ```compile_fail
-/// use flui_view::ElementBase;
-///
-/// fn restamp(element: &mut dyn ElementBase) {
-///     element.set_depth(9);
-/// }
-/// ```
+/// `tests/ui/element_depth_rejects_raw_stamping.rs` pins the diagnostic (`tests/trybuild_ui.rs`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ElementDepth(usize);
 

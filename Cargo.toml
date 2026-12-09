@@ -437,6 +437,9 @@ lru = "0.19.0"
 # IMAGE PROCESSING - Used by flui-assets and flui-engine
 # TODO: Re-enable "webp" feature when image-rs/image-webp#102 is fixed upstream
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif"] }
+# A decode reduced to the size its layout draws (`flui_painting::Image::decode_at`,
+# ADR-0422 §7): fixed-point SIMD convolution over u8 with premultiplied alpha.
+fast_image_resize = "6.2"
 
 # === Engine/geometry shared math dependencies ===
 # glam: SIMD GPU math used by flui-engine (serde+bytemuck features) and

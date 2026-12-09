@@ -36,6 +36,11 @@ mod page_control;
 #[path = "page_scaffold.rs"]
 mod page_scaffold;
 
+#[path = "refresh_indicator.rs"]
+mod refresh_indicator;
+#[path = "selection_handles.rs"]
+mod selection_handles;
+
 #[path = "route.rs"]
 mod route;
 
@@ -45,8 +50,9 @@ mod tab_scaffold;
 #[path = "theme.rs"]
 mod theme;
 
-/// `CupertinoActivityIndicator`: tick alphas on virtual time, semantics and
-/// the controller's release.
+/// `CupertinoActivityIndicator`: tick alphas on virtual time, semantics, the
+/// refresh indicator `CupertinoApp` builds from it
+/// and the controller's release.
 #[test]
 fn cupertino_activity_indicator_ticks_step() {
     common::run_cases(&[
@@ -71,6 +77,10 @@ fn cupertino_activity_indicator_ticks_step() {
             activity_indicator::inactive_loading_stays_visible_and_resumes,
         ),
         (
+            "refresh_indicator::a cupertino app refresh shows the activity indicator",
+            refresh_indicator::a_cupertino_app_refresh_shows_the_activity_indicator,
+        ),
+        (
             "activity_indicator::radius and color size and tint the ticks",
             activity_indicator::radius_and_color_size_and_tint_the_ticks,
         ),
@@ -89,6 +99,18 @@ fn cupertino_activity_indicator_ticks_step() {
 #[test]
 fn component_contracts() {
     common::run_cases(&[
+        (
+            "selection_handles::a selection shows stems with knobs outside the line",
+            selection_handles::a_selection_shows_stems_with_knobs_outside_the_line,
+        ),
+        (
+            "selection_handles::a knob takes the touch where it is drawn",
+            selection_handles::a_knob_takes_the_touch_where_it_is_drawn,
+        ),
+        (
+            "selection_handles::a caret box takes the touch over the line",
+            selection_handles::a_caret_box_takes_the_touch_over_the_line,
+        ),
         (
             "bottom_tab_bar::every item mounts its icon and label",
             bottom_tab_bar::every_item_mounts_its_icon_and_label,

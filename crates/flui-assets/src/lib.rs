@@ -1,7 +1,8 @@
 //! The decoded images a FLUI application shows, and the loads that fill them.
 //!
-//! An [`ImageCache`] keeps completed images within a byte budget, shares one
-//! load among every request for the same [`ImageSource`], reads an
+//! An [`ImageCache`] keeps one decoded entry per [`ImageSource`] within a byte
+//! budget, at the largest size an [`ImageRequest`](flui_painting::paint::ImageRequest) for it asked for, shares one
+//! load among every request for the same source, reads an
 //! application's asset through the host's asset bundle (ADR-0384) on
 //! the IO lane of the caller's lanes and decodes it on their compute lane
 //! (ADR-0279), and fetches network images with the host's HTTP client
@@ -18,6 +19,7 @@
 //! use std::sync::Arc;
 //!
 //! use flui_assets::{ImageCache, ImageCacheConfig, ImageSource, LoadServices};
+//! use flui_painting::paint::ImageRequest;
 //! use flui_platform::assets::{AssetBundle, AssetKey, DirectoryAssets};
 //!
 //! let cache = ImageCache::new(ImageCacheConfig::default().budget(64 * 1024 * 1024));
@@ -25,9 +27,9 @@
 //! let key = AssetKey::try_new("assets/logo.png").expect("a key inside the bundle");
 //! // Nothing is kept before a load completes.
 //! let logo = ImageSource::asset(key, &bundle);
-//! assert!(cache.get(&logo).is_none());
+//! assert!(cache.get(&logo, &ImageRequest::full()).is_none());
 //! // With no lanes, the load runs where the returned future is polled.
-//! let load = cache.load(&logo, &LoadServices::new());
+//! let load = cache.load(&logo, &ImageRequest::full(), &LoadServices::new());
 //! drop(load); // the last waiter left: the load is cancelled
 //! ```
 

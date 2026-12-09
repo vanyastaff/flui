@@ -553,6 +553,26 @@ impl AnchoredLayout {
         }
     }
 
+    /// The rectangle the child is placed against, in the delegate's own
+    /// coordinates.
+    pub(crate) fn anchor(&self) -> Rect {
+        self.anchor
+    }
+
+    /// Places a child of `child_size` in a delegate of `size`, from the side
+    /// its memory holds, and remembers the side it went on.
+    pub(crate) fn place_child(&self, size: Size, child_size: Size) -> Placed {
+        let placed = self.placement.place(
+            self.anchor,
+            child_size,
+            self.area_of(size),
+            self.direction,
+            self.memory.0.get(),
+        );
+        self.memory.0.set(Some(placed.side));
+        placed
+    }
+
     fn area_of(&self, size: Size) -> Rect {
         self.area
             .within(Rect::from_ltwh(0.0, 0.0, size.width, size.height))
@@ -576,15 +596,7 @@ impl SingleChildLayoutDelegate for AnchoredLayout {
     }
 
     fn position_for_child(&self, size: Size, child_size: Size) -> Offset<f64> {
-        let placed = self.placement.place(
-            self.anchor,
-            child_size,
-            self.area_of(size),
-            self.direction,
-            self.memory.0.get(),
-        );
-        self.memory.0.set(Some(placed.side));
-        placed.offset
+        self.place_child(size, child_size).offset
     }
 
     fn should_relayout(&self, old_delegate: &dyn SingleChildLayoutDelegate) -> bool {

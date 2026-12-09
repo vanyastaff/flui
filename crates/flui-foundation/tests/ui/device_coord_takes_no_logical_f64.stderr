@@ -1,0 +1,17 @@
+error[E0277]: cannot add `DeviceCoord` to `f64`
+ --> tests/ui/device_coord_takes_no_logical_f64.rs:6:22
+  |
+6 |     let _ = 10.0_f64 + DeviceCoord::from_raw(5.0);
+  |                      ^ no implementation for `f64 + DeviceCoord`
+  |
+  = help: the trait `Add<DeviceCoord>` is not implemented for `f64`
+  = help: the following other types implement trait `Add<Rhs>`:
+            `&f64` implements `Add<&glam::f64::dvec2::DVec2>`
+            `&f64` implements `Add<&glam::f64::dvec3::DVec3>`
+            `&f64` implements `Add<&glam::f64::dvec4::DVec4>`
+            `&f64` implements `Add<f64>`
+            `&f64` implements `Add<glam::f64::dvec2::DVec2>`
+            `&f64` implements `Add<glam::f64::dvec3::DVec3>`
+            `&f64` implements `Add<glam::f64::dvec4::DVec4>`
+            `&f64` implements `Add`
+          and $N others

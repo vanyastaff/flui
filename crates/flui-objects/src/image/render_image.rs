@@ -1,9 +1,15 @@
 //! RenderImage — paints a bitmap image placed by an [`ImagePlacement`].
 //!
-//! The box size preserves the image's logical aspect ratio; the placement
-//! (fit, alignment and repetition, or a stretchable centre slice) decides
-//! only where the image is painted inside that box. A colour, its blend mode
-//! and an opacity change only how each drawn pixel is coloured.
+//! The box size preserves the logical aspect ratio of the image's source;
+//! the placement (fit, alignment and repetition, or a stretchable centre
+//! slice) decides only where the image is painted inside that box. A colour,
+//! its blend mode and an opacity change only how each drawn pixel is
+//! coloured.
+//!
+//! The source's size is held apart from the pixels drawn (ADR-0422 §6): a
+//! decode reduced to the size its layout shows lays out, and answers
+//! intrinsics, as the full decode does, and its pixels are drawn over the
+//! rectangle the full source would fill.
 
 use flui_foundation::Leaf;
 use flui_foundation::geometry::{Rect, Size};
@@ -19,37 +25,44 @@ use flui_rendering::{
     traits::{PaintOpacity, RenderBox},
 };
 
+use super::DisplayDemand;
+
 /// Render object for displaying images.
 ///
 /// RenderImage displays a bitmap image within a rectangular area with support for:
-/// - Aspect-ratio preserving layout from the image's logical size
+/// - Aspect-ratio preserving layout from the logical size of the image's source
 /// - Placement inside the box: any [`BoxFit`](flui_painting::BoxFit) at a
 ///   fractional alignment, optional repetition, or a nine-slice centre
-/// - Intrinsic size queries based on image dimensions
+/// - Intrinsic size queries based on the source's dimensions
 /// - A colour blended into each pixel, then an opacity, both paint-only
+/// - A [`DisplayDemand`] its layout writes, for the widget that chooses the
+///   size the image decodes at
 #[derive(Debug, Clone)]
 pub struct RenderImage {
-    /// The image to display. `None` until a source is provided (e.g. async
-    /// load). When `None`, the object still lays out via `intrinsic_size`
-    /// but paints nothing.
+    /// The pixels to display: the source, or a decode of it reduced on
+    /// either axis. `None` until a source is provided (e.g. async load).
+    /// When `None`, the object still lays out via `source_size` but paints
+    /// nothing.
     image: Option<Image>,
-    /// Natural (intrinsic) size of the image, in image pixels. Divided by
-    /// [`scale`](Self::scale) to obtain the logical aspect source. It is kept
-    /// stored rather than derived live from the image, so a not-yet-loaded
-    /// image can still reserve layout space instead of collapsing to
-    /// `constraints.smallest`.
-    intrinsic_size: Size,
+    /// The size of the image's source, in image pixels. Divided by
+    /// [`scale`](Self::scale) to obtain the logical aspect source. Held apart
+    /// from the pixels, so a reduced decode lays out as the full one and a
+    /// not-yet-loaded image can still reserve layout space instead of
+    /// collapsing to `constraints.smallest`.
+    source_size: Size,
     /// Optional forced logical width. Folded into the constraints during
     /// sizing; `None` means derive from the image aspect.
     width: Option<f64>,
     /// Optional forced logical height.
     height: Option<f64>,
-    /// Number of image pixels per logical pixel.
-    /// The intrinsic size is divided by this to get the logical aspect source,
+    /// Number of source pixels per logical pixel.
+    /// The source size is divided by this to get the logical aspect source,
     /// so a 2x asset renders at half its pixel dimensions.
     scale: f64,
     /// Where the image is painted inside the laid-out box. Paint-only:
-    /// sizing never reads it.
+    /// sizing never reads it. A nine-slice's `center` is in the source's
+    /// pixels; [`placement_over`](Self::placement_over) scales it to the
+    /// pixels drawn.
     placement: ImagePlacement,
     /// Blended into each image pixel with `color_blend_mode`, before the
     /// opacity applies. `None` paints the image's own colours.
@@ -61,15 +74,17 @@ pub struct RenderImage {
     /// Multiplies each pixel's alpha after the colour is blended, in
     /// `0.0..=1.0`.
     opacity: f64,
+    /// Where each layout writes the constraints it sized the box under.
+    display_demand: Option<DisplayDemand>,
 }
 
 impl RenderImage {
-    /// Creates a new RenderImage with the given intrinsic size and no image
-    /// source yet (placeholder layout).
-    pub fn new(intrinsic_size: Size, placement: ImagePlacement) -> Self {
+    /// Creates a new RenderImage whose source is `source_size` image pixels,
+    /// with no pixels to draw yet (placeholder layout).
+    pub fn new(source_size: Size, placement: ImagePlacement) -> Self {
         Self {
             image: None,
-            intrinsic_size,
+            source_size,
             width: None,
             height: None,
             scale: 1.0,
@@ -77,23 +92,28 @@ impl RenderImage {
             color: None,
             color_blend_mode: BlendMode::SrcIn,
             opacity: 1.0,
+            display_demand: None,
         }
     }
 
-    /// Creates a RenderImage backed by an actual [`Image`].
-    ///
-    /// The intrinsic size is derived from the image's pixel dimensions.
+    /// Creates a RenderImage backed by an actual [`Image`] decoded at its
+    /// source's size: the source size is the image's pixel dimensions.
     pub fn from_image(image: Image, placement: ImagePlacement) -> Self {
         Self {
-            intrinsic_size: image.size(),
+            source_size: image.size(),
             image: Some(image),
             ..Self::new(Size::ZERO, placement)
         }
     }
 
-    /// Returns the current image source, if any.
+    /// Returns the pixels drawn, if any.
     pub fn image(&self) -> Option<&Image> {
         self.image.as_ref()
+    }
+
+    /// Returns the size of the image's source, in image pixels.
+    pub fn source_size(&self) -> Size {
+        self.source_size
     }
 
     /// Returns the forced logical width, if set.
@@ -111,31 +131,42 @@ impl RenderImage {
         self.scale
     }
 
-    /// Sets the image source and updates the intrinsic size from its
-    /// dimensions.
-    ///
+    /// Sets the pixels drawn over the rectangle the source fills. Paint-only:
+    /// the box reads [`source_size`](Self::source_size), which
+    /// [`set_source_size`](Self::set_source_size) sets.
     pub fn set_image(&mut self, image: Option<Image>) -> flui_rendering::RenderUpdateImpact {
         if self.image == image {
             return flui_rendering::RenderUpdateImpact::NONE;
         }
-        let old_intrinsic_size = self.intrinsic_size;
-        if let Some(ref img) = image {
-            self.intrinsic_size = img.size();
-        }
         self.image = image;
-        if self.intrinsic_size == old_intrinsic_size {
-            flui_rendering::RenderUpdateImpact::PAINT
-        } else {
-            flui_rendering::RenderUpdateImpact::LAYOUT
-        }
+        flui_rendering::RenderUpdateImpact::PAINT
     }
 
-    /// Sets the intrinsic (natural) size of the image.
-    pub fn set_intrinsic_size(&mut self, size: Size) -> flui_rendering::RenderUpdateImpact {
-        if self.intrinsic_size == size {
+    /// Sets the size of the image's source, in image pixels.
+    pub fn set_source_size(&mut self, size: Size) -> flui_rendering::RenderUpdateImpact {
+        if self.source_size == size {
             return flui_rendering::RenderUpdateImpact::NONE;
         }
-        self.intrinsic_size = size;
+        self.source_size = size;
+        flui_rendering::RenderUpdateImpact::LAYOUT
+    }
+
+    /// Installs the record each layout writes its folded constraints to, or
+    /// removes it with `None`. Another record marks layout, so the next
+    /// layout writes it.
+    pub fn set_display_demand(
+        &mut self,
+        demand: Option<DisplayDemand>,
+    ) -> flui_rendering::RenderUpdateImpact {
+        let same = match (&self.display_demand, &demand) {
+            (Some(held), Some(given)) => held.shares(given),
+            (None, None) => true,
+            _ => false,
+        };
+        if same {
+            return flui_rendering::RenderUpdateImpact::NONE;
+        }
+        self.display_demand = demand;
         flui_rendering::RenderUpdateImpact::LAYOUT
     }
 
@@ -225,67 +256,105 @@ impl RenderImage {
     ///
     /// The public, pipeline-independent form of the placement used by paint,
     /// so callers can reproduce where the content lands without a paint pass.
-    /// `None` when the intrinsic size or the box is degenerate, or a centre
+    /// `None` when the source size or the box is degenerate, or a centre
     /// slice lies outside the image: nothing would be painted.
     pub fn paint_rect_in(&self, box_size: Size) -> Option<Rect> {
-        let pixels = self.image.as_ref().map_or(self.intrinsic_size, Image::size);
-        self.placement.destination(
+        let pixels = self.image.as_ref().map_or(self.source_size, Image::size);
+        self.placement_over(pixels).destination(
             Rect::from_xywh(0.0, 0.0, box_size.width, box_size.height),
             pixels,
             self.natural_size(),
         )
     }
 
-    /// The image's logical size: intrinsic pixels divided by the scale. May
-    /// overflow to infinity for a tiny scale; the placement bounds it.
-    fn natural_size(&self) -> Size {
-        Size::new(
-            self.intrinsic_size.width / self.scale,
-            self.intrinsic_size.height / self.scale,
-        )
+    /// The placement in the coordinates of `pixels`, a decode of the
+    /// source: a nine-slice's `center`, given in source pixels, scaled on
+    /// each axis by the pixels' share of the source (ADR-0422 §6). A fitted
+    /// placement, and a source with an empty or non-finite axis, are kept
+    /// as they are.
+    fn placement_over(&self, pixels: Size) -> ImagePlacement {
+        let ImagePlacement::Sliced { center } = self.placement else {
+            return self.placement;
+        };
+        let source = self.source_size();
+        let usable = |extent: f64| extent.is_finite() && extent > 0.0;
+        if !usable(source.width) || !usable(source.height) || pixels == source {
+            return self.placement;
+        }
+        // Divided before multiplied, so an edge at the source's extent lands
+        // exactly on the pixels' extent and the slices stay inside them.
+        let x = |edge: f64| edge / source.width * pixels.width;
+        let y = |edge: f64| edge / source.height * pixels.height;
+        ImagePlacement::sliced(Rect::from_ltrb(
+            x(center.left()),
+            y(center.top()),
+            x(center.right()),
+            y(center.bottom()),
+        ))
     }
 
-    /// Computes the box size for the given constraints.
-    ///
-    /// The box size is **independent of the [`ImagePlacement`]**: the
-    /// explicit `width`/`height` are folded into the constraints, then the box
-    /// takes the largest size that fits while preserving the image's aspect
-    /// ratio (intrinsic size divided by `scale`). The placement only governs
-    /// where the image is drawn inside this box, in [`Self::paint_rect_in`].
-    ///
-    /// The logical aspect source is `intrinsic_size / scale`; when it is
-    /// degenerate (zero in either dimension) the box falls back to the
-    /// constraints' smallest size.
-    /// Natural extents larger than `f64::MAX` are bounded together, preserving
-    /// the source ratio before applying constraints.
-    ///
-    /// Public so that callers can reproduce layout sizing without driving a
-    /// full layout pass (tests, demos).
-    pub fn compute_size(&self, constraints: &BoxConstraints) -> Size {
-        // Fold the explicit width/height into the constraints so all three are
-        // treated uniformly.
-        // `tighten` clamps each forced dimension INTO the parent's range, so a
-        // forced size outside the parent's min/max can never commit a size that
-        // violates the incoming constraints.
-        let folded = constraints.tighten(self.width, self.height);
+    /// The image's logical size: source pixels divided by the scale. May
+    /// overflow to infinity for a tiny scale; the placement bounds it.
+    fn natural_size(&self) -> Size {
+        let source = self.source_size();
+        Size::new(source.width / self.scale, source.height / self.scale)
+    }
 
-        let mut aspect = Size::new(
-            self.intrinsic_size.width / self.scale,
-            self.intrinsic_size.height / self.scale,
-        );
+    /// The box a `RenderImage` whose source is `source_size` image pixels at
+    /// `scale` pixels per logical pixel takes under `folded`, the parent's
+    /// constraints with its forced `width` and `height` already folded in
+    /// (`BoxConstraints::tighten`): the largest size that fits while
+    /// preserving the source's logical aspect ratio.
+    ///
+    /// [`compute_size`](Self::compute_size) sizes every layout, dry layout
+    /// and intrinsic through it, and a decode that chooses its size from the
+    /// constraints a layout wrote to its [`DisplayDemand`] calls it to find
+    /// the box that layout took (ADR-0422 §3).
+    ///
+    /// A degenerate logical source (zero in either dimension) falls back to
+    /// the constraints' smallest size. Natural extents larger than `f64::MAX`
+    /// are bounded together, preserving the source ratio before applying
+    /// constraints.
+    #[must_use]
+    pub fn box_size(folded: &BoxConstraints, source_size: Size, scale: f64) -> Size {
+        let mut aspect = Size::new(source_size.width / scale, source_size.height / scale);
         if aspect.width.is_infinite() || aspect.height.is_infinite() {
             // Cap the magnitude, not each axis independently: the source
             // ratio remains meaningful when its natural extent exceeds f64.
-            let longest = self.intrinsic_size.width.max(self.intrinsic_size.height);
+            let longest = source_size.width.max(source_size.height);
             aspect = Size::new(
-                (self.intrinsic_size.width / longest) * f64::MAX,
-                (self.intrinsic_size.height / longest) * f64::MAX,
+                (source_size.width / longest) * f64::MAX,
+                (source_size.height / longest) * f64::MAX,
             );
         }
         if aspect.width <= 0.0 || aspect.height <= 0.0 {
             return folded.smallest();
         }
         folded.constrain_size_and_attempt_to_preserve_aspect_ratio(aspect)
+    }
+
+    /// The constraints the box is sized under: `constraints` with the forced
+    /// `width` and `height` folded in. `tighten` clamps each forced dimension
+    /// into the parent's range, so a forced size outside the parent's
+    /// min/max can never commit a size that violates the incoming
+    /// constraints.
+    fn folded(&self, constraints: &BoxConstraints) -> BoxConstraints {
+        constraints.tighten(self.width, self.height)
+    }
+
+    /// Computes the box size for the given constraints.
+    ///
+    /// The box size is **independent of the [`ImagePlacement`]** and of the
+    /// pixels drawn: the explicit `width`/`height` are folded into the
+    /// constraints, then [`box_size`](Self::box_size) takes the largest size
+    /// that fits while preserving the source's aspect ratio (source size
+    /// divided by `scale`). The placement only governs where the image is
+    /// drawn inside this box, in [`Self::paint_rect_in`].
+    ///
+    /// Public so that callers can reproduce layout sizing without driving a
+    /// full layout pass (tests, demos).
+    pub fn compute_size(&self, constraints: &BoxConstraints) -> Size {
+        Self::box_size(&self.folded(constraints), self.source_size, self.scale)
     }
 }
 
@@ -296,8 +365,7 @@ impl Inspect for RenderImage {
 
     fn inspect(&self, out: &mut Fields<'_>) {
         out.field("has_image", &self.image.is_some());
-        out.field("intrinsic_size", &self.intrinsic_size)
-            .unit(Unit::LogicalPx);
+        out.field("source_size", &self.source_size());
         out.field("width", &self.width).unit(Unit::LogicalPx);
         out.field("height", &self.height).unit(Unit::LogicalPx);
         out.field("scale", &self.scale).default(&1.0_f64);
@@ -319,9 +387,19 @@ impl RenderBox for RenderImage {
         &mut self,
         ctx: &mut BoxLayoutContext<'_, Leaf, BoxParentData>,
     ) -> flui_rendering::RenderResult<Size> {
-        Ok(self.compute_size(ctx.constraints()))
+        let folded = self.folded(ctx.constraints());
+        let size = Self::box_size(&folded, self.source_size, self.scale);
+        // Only a layout writes the demand: a dry layout or an intrinsic query
+        // sizes a box nobody shows.
+        if let Some(demand) = &self.display_demand {
+            demand.commit(folded);
+        }
+        Ok(size)
     }
 
+    /// Draws the whole of the pixels held over the rectangle the full
+    /// source fills: the placement maps the natural size onto the pixels
+    /// axis by axis, so a reduced decode covers what the source would.
     fn paint(&self, ctx: &mut PaintContext<'_, Leaf>) {
         // Nothing to draw without a source image.
         let Some(image) = self.image.as_ref() else {
@@ -340,7 +418,7 @@ impl RenderBox for RenderImage {
         });
         let paint =
             (self.opacity < 1.0).then(|| Paint::fill(Color::WHITE.with_opacity(self.opacity)));
-        self.placement.paint(
+        self.placement_over(image.size()).paint(
             ctx.canvas(),
             Rect::from_xywh(0.0, 0.0, size.width, size.height),
             image,

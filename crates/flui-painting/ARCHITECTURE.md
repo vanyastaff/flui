@@ -296,8 +296,7 @@ The public `glyph_images_admit_only_complete_mask_and_color_buffers` row in
 format/length disagreement, empty-axis extremes, overflow and a healthy next
 image. `compile_fail::trybuild_ui` pins E0451 for literal construction, E0616
 for dimension mutation and E0594 for pixel mutation through the getter, with a
-passing constructor-and-getter caller. `GlyphImage`'s compile-fail doctests
-illustrate these restrictions. The bitmap oracle continues to
+passing constructor-and-getter caller. The bitmap oracle continues to
 pin actual producer output.
 
 ---
@@ -1379,6 +1378,23 @@ repeat retains natural tile size and destination-origin phase. Color filters
 and optional Paint survive dispatch. ADR-0115 specifies the command, instance
 and replay contract; actual producer readbacks join the engine's existing
 `painter_images_and_offscreen_results_read_back_as_specified` family.
+
+### Decoding at a size
+
+`Image::decode` (feature `decode`) decodes PNG, JPEG or GIF bytes into RGBA8 pixels at the
+source's size, refusing a header whose size passes `MAX_DECODED_IMAGE_BYTES` before any pixel
+decodes. `Image::decode_at(bytes, size_for)` decodes in full under the same limits and keeps the
+size `size_for` answers for the source's size, each axis in `1..=source`: it reduces through
+`fast_image_resize`, in premultiplied alpha where the source has an alpha channel, with a box
+filter where both axes keep half or less and a triangle filter where either keeps more, where a
+box drops whole source columns (ADR-0422 §7). It answers a `DecodedImage`: the pixels beside
+the source's size, which layout reads, so a reduced decode lays out as the full one.
+
+`ImageRequest` (`paint/image_request.rs`) is the size a caller asks a decode to keep: `full()`,
+or a `Send + Sync` function of the source's size, whose answer `decode_size` clamps.
+`decode_step` rounds the size a source is drawn at up to the smallest step `source × 2^(-k/4)`
+at least as large. `ImageRequest`, `DecodedImage` and `decode_step` build without the `decode`
+feature, since `flui-widgets`' image providers name them with or without it.
 
 ### Radial decoration carries both defining circles
 

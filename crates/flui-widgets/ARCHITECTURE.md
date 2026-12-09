@@ -532,12 +532,15 @@ cases also exercise nested isolation across pause, relocation and resumption.
 ### Every keyed image loads through its UI runtime's cache
 
 Each UI runtime keeps one `flui_assets::ImageCache`, which `Image` acquires in
-`init_state` as `ImageCacheCapability` beside its lanes and HTTP client and
+`create_state` as `ImageCacheCapability` beside its lanes and HTTP client and
 hands its provider in `ImageServices` (ADR-0387). The cache keeps the decoded
 images within a byte budget and the loads in flight (ADR-0250; `flui-assets`'
 `ARCHITECTURE.md`): it coalesces loads and cancels one when its last waiter is
 dropped, so every `AssetImage`, `NetworkImage`, `MemoryImage` and `FileImage` of
-one source in one runtime shares a decode, another runtime keeps its own, and the
+one source in one runtime shares the one decode the cache keeps for every request
+it covers. A request it does not cover (a larger box, or `full_resolution()`)
+starts an upgrade, a decode at the larger size that replaces the entry, and
+requests made meanwhile join it. Another runtime keeps its own, and the
 runtime trims its cache under memory pressure. Eviction cannot invalidate a pixel
 handle held by an already displayed image. `Image` probes `ImageProvider::cached`
 before it starts a load, so an image the provider already holds renders in the
@@ -566,6 +569,74 @@ built-in key or to a value of another type.
 `asset_image_async_reuses_completed_decodes_after_cold_failure_recovery`, which
 removes the actual source after decoding and repeats async resolution, including
 cold failure followed by recovery.
+
+### An image decodes at the size its layout can show
+
+`Image` hands its `RenderImage` a `DisplayDemand` its state owns (ADR-0422 §1). Layout writes the
+folded constraints there, and their change registers the state's check with `PostFrameHandle`,
+which asks for no frame. The check runs after the frame, and builds the `ImageRequest` from those
+constraints, the device pixel ratio `MediaQuery::device_pixel_ratio_of` gave the last build (the
+pipeline's without a `MediaQuery`, one for a ratio that is not finite and positive), and the
+placement: the box `RenderImage::box_size` takes for the source, the rectangle the fit draws in
+it, then `decode_step` per axis (§2, §3). `BoxFit::None`, a nine-slice and
+`Image::full_resolution` ask for the whole source. So a keyed image starts its first load one
+frame after its first layout, except that a source the cache already holds at any size shows at
+once, and a resize that stays within a step starts no load. A first load stays in flight whatever
+the layout asks meanwhile, within its step or past it, since its step is known only once its
+answer gives the source's size, and that answer checks again: a box animated during the first
+load starts one load, and one more after the answer if it grew past the step. An upgrade asks for
+the per-axis maximum of the pixels shown and the step the layout needs, so an answer that keeps
+what it asked for covers the pixels shown and shows; a `Fill` box that grows wider and shorter
+asks for the width it needs and the height it holds. In a context with no post-frame queue no
+check can run, and the whole source loads as the image mounts; where the queue refuses a check
+(its UI runtime retired), the next build loads the whole source, since the refusal comes from a
+layout's wake or a load's own task, where no provider code may run.
+
+Each source change opens a generation (§5). An answer of an older one is dropped; an answer is
+shown when nothing of its generation is shown yet, or when it covers what is shown on both axes
+and exceeds it on one, so a late smaller answer never replaces a larger one, and a
+`gapless_playback` source change keeps the old pixels until the new source's first answer. A
+failed first load, or one whose provider panics, stops the generation's loads. A failed or
+panicking upgrade, one answered short of its size, or one answered and not shown, keeps the
+pixels and refuses the size it asked for, and no size a refused one covers is asked again until
+the source changes or the widget mounts again. A generation keeps `REFUSED_KEPT` refused sizes
+apart (`image::resolve`), none covering another, and past that folds them into their per-axis
+maximum, so failures at sizes that do not cover each other are not asked again in turn. A panic
+in `cached`, `decode_job`, `resolve_async` or its future is caught with
+`flui_foundation::panic::catch`, recorded, and raised again. The future that ends is destroyed
+under the same `FirstPanic` as its last poll: a destructor that panics after an answer fails the
+load in its place, and one that panics after a panicking poll leaves the poll's panic the one
+raised. A future that panics as a source change cancels it has its panic raised once the new
+source has started. A panic in `cache_key` is not
+contained and unwinds through `init_state` or `did_update_view`, where an update keeps the old
+provider. A provider answers the request it is given: `resolve_async`, `cached` and `decode_job`
+take the `ImageRequest` and answer a `DecodedImage`, whose `source_size` is what the render
+object lays out by and a nine-slice's centre is measured in (§6, §8).
+
+**Tests:** `a_large_memory_image_in_a_small_box_keeps_the_step_and_lays_out_as_its_source`,
+`each_placement_asks_for_the_pixels_it_draws`, `each_layout_asks_for_the_pixels_it_draws`,
+`growing_past_a_step_loads_once_and_keeps_the_old_pixels_until_the_answer`,
+`a_fill_box_grown_wider_and_shorter_loads_once_and_shows_both_axes`,
+`shrinking_loads_nothing`, `a_failed_upgrade_keeps_the_pixels_and_is_not_asked_again`,
+`failures_at_sizes_that_do_not_cover_each_other_are_each_asked_once`,
+`a_provider_that_panics_is_not_asked_again`,
+`a_provider_whose_cached_panics_loads_nothing_of_that_source`,
+`a_cancelled_load_that_panics_as_it_drops_still_starts_the_new_source`,
+`a_first_load_in_flight_is_kept_while_its_box_changes`,
+`an_answer_smaller_than_the_pixels_shown_does_not_replace_them`,
+`a_gapless_source_change_shows_the_new_sources_first_answer`,
+`a_device_pixel_ratio_change_asks_again`,
+`a_device_pixel_ratio_that_is_not_finite_and_positive_reads_as_one`,
+`an_image_under_intrinsic_height_loads_once_more_when_its_source_size_lands`,
+`a_nine_slice_of_a_source_cached_reduced_draws_at_its_scaled_centre`,
+`without_a_post_frame_queue_an_image_loads_its_whole_source_as_it_mounts` and
+`a_refused_check_loads_the_whole_source_at_the_next_build_not_in_layout`; the rule of which
+answer shows is held by
+`an_answer_shows_only_when_it_covers_and_exceeds_what_its_generation_shows`,
+`an_upgrade_answered_and_not_shown_refuses_its_size`,
+`refused_sizes_keep_apart_until_the_bound_and_then_fold` and an answer of an
+older generation by `a_late_answer_of_an_older_generation_is_dropped`, all in `image::resolve`,
+and by `a_retired_providers_late_completion_cannot_replace_the_current_image`.
 
 ## Icons
 
@@ -809,7 +880,7 @@ names:
 |---|---|---|
 | `AnimatedIcon` | the frame at the target progress, no morph | `animated_icon::reduced_motion_shows_the_target_frame` |
 | `SymbolEffect` | discrete and repeating effects keep the icon still; `replace`, `appear`, `disappear`, `draw_on` and `draw_off` show their end on the next frame | `symbol_effect::reduced_motion_keeps_the_icon_still_or_at_its_end` |
-| `ReorderableList`, `ReorderableGrid` | no lift scale; the shift, the landing and the return happen at once; the session's autoscroll still runs | `reorderable::reduced_motion_moves_the_rows_at_once` |
+| `ReorderableList`, `ReorderableGrid` | `reorderable::reduced_motion_moves_the_rows_at_once` |
 | `Carousel` | autoplay off; `animate_to_item` jumps; the snap after a user's fling is physical scrolling and unchanged | `carousel::reduced_motion_stops_autoplay_and_moves_at_once` |
 | `PageIndicator` | the dots follow the page without a transition | `page_indicator::reduced_motion_turns_the_page_at_once` |
 | `ParticleEmitter` | emits nothing; live particles are gone on the next frame | `particles::reduced_motion_emits_nothing` |
@@ -1115,6 +1186,34 @@ written (`the_alternatives_perform_the_transfer_the_drag_would`). `Dismissible`
 and `SwipeActions` keep taking commands: the caller chooses the intent their
 gesture performs, and the gesture performs the first command of the same
 alternatives.
+
+The input-path matrix (ADR-0216) is one row per behavioural widget: a test
+that reaches the widget's intent by its gesture and by every alternative path
+(the semantics custom action, the keys, the visible control or the menu
+pressed with a mouse, a finger and a virtual pointer, and under reduced
+motion), through `assert_gesture_alternatives` or, for a pair of widgets, the
+same paths driven by hand:
+
+| Widget | Rows (`flui-widgets` tests unless named) |
+|--------|------|
+| `Dismissible` | `dismissible_with_a_visible_control`, `dismissible_with_a_context_menu` |
+| `SwipeActions` | `swipe_actions_with_visible_controls`, `swipe_actions_with_the_plain_context_menu`, `swipe_actions_with_a_presented_menu` |
+| `ContextMenuArea` | `context_menu_area`, `context_menu_area_right_to_left` |
+| `ReorderableList`, `ReorderableGrid` | `reorderable_list`, `reorderable_grid` |
+| `Draggable` with `DropTarget` | `draggable_and_drop_target_by_every_path` |
+| `RefreshIndicator` | `refresh_indicator_with_a_visible_control` |
+| `PageView` | `page_view_with_page_controls`, `page_view_with_buttons_beside_it` |
+| `InteractiveViewer` | `interactive_viewer_with_pan_controls`, `interactive_viewer_with_zoom_controls` |
+| `AnchoredDrag` | `anchored_drag_with_anchor_controls` |
+| flui-material's `TabBarView` | `tab_bar_view_with_its_tab_bar`, `tab_bar_view_without_a_tab_bar` (flui-material) |
+| a package's own behavioural widget | `a_package_gesture_widget_reaches_its_intent_on_every_path` (flui-sdk) |
+
+`GestureDetector` takes no alternatives: it is the raw recognizer layer a
+behavioural widget builds on, and its `on_long_press` reaches assistive
+technology only as `ShowContextMenu`. What the matrix cannot show is delivery through
+a platform adapter: no AccessKit adapter routes custom actions or
+`ShowContextMenu` yet ([gaps](../../docs/gaps.md#no-accessibility-on-mobile-and-the-web)), so the focus-revealed
+control stays on every menu.
 
 ### Mounted gesture policy ownership
 
@@ -3549,7 +3648,7 @@ undelivered.
 `an_unmounted_router_resolves_its_pending_results_to_none` and the
 `terminal-result-waker` row of `router_observer_failure_and_terminal_retirement`
 (`crates/flui-widgets/tests/router.rs`), `an_unmounted_navigators_owed_removal_is_severed`
-(`crates/flui-widgets/tests/navigator.rs`), and the `compile_fail` doctest on
+(`crates/flui-widgets/tests/navigator.rs`), and `tests/ui/route_result_is_not_send.rs` on
 `RouteResult`.
 
 ### Navigation commits precede observer effects
