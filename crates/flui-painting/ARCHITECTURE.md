@@ -296,8 +296,7 @@ The public `glyph_images_admit_only_complete_mask_and_color_buffers` row in
 format/length disagreement, empty-axis extremes, overflow and a healthy next
 image. `compile_fail::trybuild_ui` pins E0451 for literal construction, E0616
 for dimension mutation and E0594 for pixel mutation through the getter, with a
-passing constructor-and-getter caller. `GlyphImage`'s compile-fail doctests
-illustrate these restrictions. The bitmap oracle continues to
+passing constructor-and-getter caller. The bitmap oracle continues to
 pin actual producer output.
 
 ---
