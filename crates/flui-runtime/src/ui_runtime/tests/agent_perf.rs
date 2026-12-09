@@ -711,7 +711,7 @@ fn only_the_spans_presented_frames_count_their_inputs() {
     let _routed = frame_with_input(&ui_runtime, &mut sink);
     let before = last_frame(&ui_runtime);
     start(&ui_runtime, &lease).expect("the span starts");
-    let at = flui_scheduler::Instant::now();
+    let at = flui_scheduler::Instant::now() + Duration::from_secs(1);
     report_shown(&ui_runtime, before.epoch, at);
     let _input = with_clock(&ui_runtime, |clock| clock.stamp_input_epoch(at));
     let mut failing = ScriptedSink::new(|_, _| crate::sink::SubmitVerdict::Retry);
@@ -739,7 +739,7 @@ fn a_span_waits_on_the_showing_of_its_newest_frames_only() {
         let _routed = frame_with_input(&ui_runtime, &mut sink);
         carriers.push(last_frame(&ui_runtime));
     }
-    let at = flui_scheduler::Instant::now();
+    let at = flui_scheduler::Instant::now() + Duration::from_secs(1);
     let oldest = carriers[0];
     report_shown(&ui_runtime, oldest.epoch, at);
     let report = stop(&ui_runtime, &lease).expect("the span reports");
@@ -773,7 +773,7 @@ fn a_span_waits_only_on_frames_with_input_not_yet_shown() {
     for _ in 0..MAX_AWAITING_SHOWN {
         presented_frame(&ui_runtime, &mut sink);
     }
-    let at = flui_scheduler::Instant::now();
+    let at = flui_scheduler::Instant::now() + Duration::from_secs(1);
     for _ in 1..MAX_AWAITING_SHOWN {
         let _routed = frame_with_input(&ui_runtime, &mut sink);
     }
