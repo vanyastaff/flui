@@ -546,7 +546,7 @@ fn a_raise_whose_turn_panics_keeps_the_restart_it_raised() {
     assert_eq!(
         hook.applied(),
         [Applied::Reassembled(version(1, 1), ui_runtime.id())],
-        "the reassemble was owed before its raise woke the turn"
+        "the reassemble's outcome is still reported"
     );
     let behind = std::mem::take(&mut hook.0.lock().behind);
     assert!(

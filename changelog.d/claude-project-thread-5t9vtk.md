@@ -10,9 +10,6 @@
   longer keeps announcing itself as focusable. A listener that panics during such a change no
   longer keeps a pending first focus from landing or a reparented attachment from following
   its node.
-- **`flui-view`**: in a development reload, a root mounted after a reassemble, as a window
-  opened then mounts one, is adopted into the image now loaded as any other mounted element is,
-  so it runs the new code and is no longer left behind.
 - **`flui-cli`**: `flui run --agent` in a browser no longer holds its relay for a full command
   wait per connection it closes: the closes and releases of the page connections it lets go of
   share one short wait each turn with the abandons it owes. A release of a late answer's page

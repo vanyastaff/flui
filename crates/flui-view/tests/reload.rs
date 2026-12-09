@@ -503,8 +503,8 @@ impl ImageCode for NoAdopters {
 
 /// After the reassemble the owner keeps the image: an element an update finds behind is adopted
 /// by the parent's view when that view is the current image's, and stays behind when the view
-/// is an earlier image's too; an element a mount finds behind, a root's included, is adopted by
-/// its type, here by no adopter, so it stays behind.
+/// is an earlier image's too; an element a mount finds behind is adopted by its type, here by
+/// no adopter, so it stays behind.
 #[test]
 fn an_element_found_behind_after_the_pass_is_adopted_by_its_parents_view() {
     let names = [
@@ -584,15 +584,6 @@ fn an_element_found_behind_after_the_pass_is_adopted_by_its_parents_view() {
         [names[3]],
         "a mounted element behind is offered to its type's adopter"
     );
-
-    // A presentation installed after the reassemble mounts its root under the same image.
-    let mut installed = ElementTree::new();
-    let _root = installed.mount_root(&Leaf.boxed(), &mut owner.element_owner_mut());
-    assert_eq!(
-        owner.take_adoptions().behind(),
-        [names[3]],
-        "a root mounted behind is offered to its type's adopter"
-    );
 }
 
 /// An element an update finds behind whose view is an earlier image's and whose adopter refuses
@@ -660,6 +651,93 @@ impl ImageCode for OneAdopter {
     fn adopter(&self, view: &'static str) -> Option<Adopter> {
         (view == self.view).then_some(self.adopter)
     }
+}
+
+/// A loader's answer that panics when it is asked about any element.
+struct PanickingImage;
+
+impl ImageCode for PanickingImage {
+    fn is_current(&self, _code: CodeAddress) -> bool {
+        panic!("the loader's image panicked")
+    }
+
+    fn adopter(&self, _view: &'static str) -> Option<Adopter> {
+        None
+    }
+}
+
+/// A root mounted after a reassemble, as the root of a presentation installed then is, is adopted
+/// into the image the owner keeps by its type before it mounts, as an inserted child is: one no
+/// adopter names stays behind, one whose adopter refuses it is named refused, and a loader's image
+/// that panics leaves no node in the tree.
+#[test]
+fn a_root_mounted_after_a_reassemble_is_adopted_by_its_type() {
+    let leaf = std::any::type_name::<Leaf>();
+    let behind_of = |tree: &ElementTree| {
+        let root = tree.root().expect("the root is mounted");
+        tree.get(root)
+            .expect("the root's node")
+            .element()
+            .code_address()
+    };
+    let mut first = ElementTree::new();
+    let mut owner = BuildOwner::new();
+    let _root = first.mount_root(&Leaf.boxed(), &mut owner.element_owner_mut());
+    let behind = behind_of(&first);
+
+    let _ = owner.reassemble(
+        &mut ElementTree::new(),
+        ReassembleImage::Lent(Rc::new(NoAdopters {
+            behind: vec![behind],
+        })),
+    );
+    let _ = owner.take_adoptions();
+    let mut installed = ElementTree::new();
+    let _root = installed.mount_root(&Leaf.boxed(), &mut owner.element_owner_mut());
+    assert_eq!(
+        owner.take_adoptions().behind(),
+        [leaf],
+        "a root no adopter names stays behind"
+    );
+
+    let _ = owner.reassemble(
+        &mut ElementTree::new(),
+        ReassembleImage::Lent(Rc::new(OneAdopter {
+            behind,
+            view: leaf,
+            adopter: Adopter::new(Adoption::Refused),
+        })),
+    );
+    let _ = owner.take_adoptions();
+    let mut refused = ElementTree::new();
+    let _root = refused.mount_root(&Leaf.boxed(), &mut owner.element_owner_mut());
+    assert_eq!(
+        owner.take_adoptions().refused(),
+        Some(leaf),
+        "a root its adopter refuses is named refused, which raises to a restart"
+    );
+
+    let _ = owner.reassemble(
+        &mut ElementTree::new(),
+        ReassembleImage::Lent(Rc::new(PanickingImage)),
+    );
+    let mut stranded = ElementTree::new();
+    let mut panic = flui_foundation::panic::FirstPanic::new();
+    panic.contain(|| stranded.mount_root(&Leaf.boxed(), &mut owner.element_owner_mut()));
+    assert_eq!(
+        panic
+            .held()
+            .and_then(|payload| payload.downcast_ref::<&str>())
+            .copied(),
+        Some("the loader's image panicked"),
+    );
+    if let Some(payload) = panic.into_payload() {
+        flui_foundation::panic::discard_payload(payload);
+    }
+    assert!(
+        stranded.is_empty() && stranded.root().is_none(),
+        "the panic leaves no node in the tree"
+    );
 }
 
 /// The adopt of a render view's element moves its render object too: the same allocation, put
