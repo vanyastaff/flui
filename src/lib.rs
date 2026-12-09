@@ -264,12 +264,12 @@ pub mod foundation {
         DragSessionId, ElementId, FrameCallbackId, FrameEpoch, FrameStamp, GenId, Id, IdExhausted,
         Identifier, InputSequenceId, LayerId, Listenable, ListenerCallback, ListenerId,
         ListenerObserver, ManualClock, Marker, MintedId, MonotonicClock, MutatedDuringBuild,
-        NotificationCallback, Notifier, NotifierCallback, PathEntry, PresentationAddress,
-        PresentationId, PressId, RawId, RebuildReason, RebuildReasons, RecoveryCallback, RenderId,
-        SemanticsId, Subscription, SurfaceGeneration, TextDirection, TextScaleProfile, TextSize,
-        TextSizeError, TextSizeRequest, TextSizingIntent, TreeContext, TreeError, TreeId,
-        UiRuntimeId, UniqueKey, ValueKey, ValueListenable, ValueNotifier, ViewId, ViewKey, inspect,
-        markers, observe,
+        NotificationCallback, Notifier, NotifierCallback, NotifyingCell, PathEntry,
+        PresentationAddress, PresentationId, PressId, RawId, RebuildReason, RebuildReasons,
+        RecoveryCallback, RenderId, SemanticsId, Subscription, SurfaceGeneration, TextDirection,
+        TextScaleProfile, TextSize, TextSizeError, TextSizeRequest, TextSizingIntent, TreeContext,
+        TreeError, TreeId, UiRuntimeId, UniqueKey, ValueKey, ValueListenable, ValueNotifier,
+        ViewId, ViewKey, inspect, markers, observe,
     };
 
     /// A slot's typed generation, as the ids above carry it.

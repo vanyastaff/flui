@@ -415,6 +415,8 @@ fn the_re_exports_are_the_facades_types() {
     let _: fn(flui::painting::SemanticsRegionKey) -> flui_sdk::painting::SemanticsRegionKey = |x| x;
     let _: fn(flui::painting::DrawOp) -> flui_sdk::painting::DrawOp = |x| x;
     let _: fn(flui::painting::PaintValue<f64>) -> flui_sdk::painting::PaintValue<f64> = |x| x;
+    let _: fn(flui::foundation::NotifyingCell<f64>) -> flui_sdk::foundation::NotifyingCell<f64> =
+        |x| x;
     let _: fn(flui::painting::BlurSigma) -> flui_sdk::painting::BlurSigma = |x| x;
     let _: fn(flui::painting::styling::Shadow) -> flui_sdk::painting::styling::Shadow = |x| x;
     let _: fn(

@@ -131,8 +131,8 @@ fn well_painter_builds() -> (usize, usize) {
 
 /// Hovering a button attaches the well's painter and builds nothing else;
 /// pressing, releasing and leaving it repaint the surface with the state's
-/// painter, building what a bare well's detach builds.
-/// painter in one build.
+/// colours and build nothing; coming to rest builds what a bare well's
+/// detach builds.
 ///
 /// Red-check: rebuild the button from its controller's listener on every
 /// state change, and the press, the release and the leave each build.
@@ -243,7 +243,7 @@ pub fn a_state_that_changes_the_padding_rebuilds_the_button() {
 /// A resolver that refuses `Hovered` every time flips the button between its
 /// error view and itself each frame while the pointer rests on it: the error
 /// view drops the well that holds `Hovered`, and the rebuilt well is hovered
-/// again. The rebuild on every state change before cells did the same.
+/// again, as it would for a button that rebuilt on every state change.
 ///
 /// Red-check: let the listener resolve uncontained, and the hover step
 /// raises the resolver's panic; let it skip the rebuild on a panic, and no

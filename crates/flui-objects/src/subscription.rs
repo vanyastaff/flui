@@ -22,6 +22,11 @@ impl fmt::Debug for RenderSubscription {
 }
 
 impl RenderSubscription {
+    /// Subscribes `impact` on `handle`'s node to the listenable `resolve`
+    /// returns. Nothing is resolved without a handle.
+    ///
+    /// The relay marks the node itself, so a subscription asks the heap for
+    /// its relay and its admission gate and nothing else.
     pub(crate) fn subscribe(
         resolve: impl FnOnce() -> Option<Rc<dyn Listenable>>,
         handle: Option<&LocalRenderInvalidationHandle>,
@@ -29,36 +34,43 @@ impl RenderSubscription {
         failure: &mut FirstPanic,
     ) -> Option<Self> {
         let mark = handle?.clone();
-        Self::subscribe_callback(
-            resolve,
+        Self::subscribe_gated(resolve, failure, move |admitted| {
             Rc::new(move || {
-                let _ = mark.request_update(impact);
-            }),
-            failure,
-        )
+                if admitted.get() {
+                    let _ = mark.request_update(impact);
+                }
+            })
+        })
     }
 
+    /// Subscribes `callback` to the listenable `resolve` returns.
     pub(crate) fn subscribe_callback(
         resolve: impl FnOnce() -> Option<Rc<dyn Listenable>>,
         callback: ListenerCallback,
         failure: &mut FirstPanic,
     ) -> Option<Self> {
-        let source = failure.contain(resolve).flatten()?;
-        // The admission gate: once the enclosing owner revokes this
-        // subscription, the relay stays silent even if the source's own
-        // removal panicked before it could take the entry.
-        let active = Rc::new(Cell::new(true));
-        let admitted = Rc::clone(&active);
-        let listened = failure.contain(|| {
-            source.listen({
-                let callback = Rc::clone(&callback);
-                Rc::new(move || {
-                    if admitted.get() {
-                        callback();
-                    }
-                })
+        Self::subscribe_gated(resolve, failure, move |admitted| {
+            Rc::new(move || {
+                if admitted.get() {
+                    callback();
+                }
             })
-        });
+        })
+    }
+
+    /// Registers the relay `gated` builds around the admission gate it is
+    /// given: once the enclosing owner revokes this subscription, the relay
+    /// stays silent even if the source's own removal panicked before it
+    /// could take the entry.
+    fn subscribe_gated(
+        resolve: impl FnOnce() -> Option<Rc<dyn Listenable>>,
+        failure: &mut FirstPanic,
+        gated: impl FnOnce(Rc<Cell<bool>>) -> ListenerCallback,
+    ) -> Option<Self> {
+        let source = failure.contain(resolve).flatten()?;
+        let active = Rc::new(Cell::new(true));
+        let relay = gated(Rc::clone(&active));
+        let listened = failure.contain(|| source.listen(relay));
         let Some(subscription) = listened else {
             // A source that panics before handing out a subscription has not
             // provided a cancellation capability. Retain its opaque ownership

@@ -305,7 +305,7 @@ impl PhysicalClipSource for PathClip {
 pub struct RenderPhysicalClip<C: PhysicalClipSource> {
     /// The per-variant clip-shape source.
     clip_source: C,
-    /// Shadow elevation; read through `shadow_elevation`, so a live value
+    /// Shadow elevation; read through `Self::shadow_elevation`, so a live value
     /// that is negative or not finite paints as `0.0`, no shadow.
     elevation: SubscribedPaintValue<f64>,
     /// The fill color painted behind (or, under `AntiAliasWithSaveLayer`,
@@ -331,29 +331,34 @@ pub type RenderPhysicalModel = RenderPhysicalClip<RectangleClip>;
 /// Arbitrary-path-target variant.
 pub type RenderPhysicalShape = RenderPhysicalClip<PathClip>;
 
-/// The elevation a physical model paints for a requested `elevation`: the
-/// value itself when it is finite and positive, else `0.0` (no shadow).
-/// `+∞` maps to `0.0` too: no finite blur stands for it, and a shadow that
-/// covers the whole canvas is never what a caller meant.
-fn shadow_elevation(elevation: f64) -> f64 {
-    if elevation.is_finite() && elevation > 0.0 {
-        elevation
-    } else {
-        0.0
-    }
-}
-
-/// A fixed elevation stored as [`shadow_elevation`] paints it, so two
-/// requests that paint alike compare equal; a live one is left to be
-/// normalized where it is read.
-fn fixed_elevation_normalized(elevation: PaintValue<f64>) -> PaintValue<f64> {
-    match elevation {
-        PaintValue::Fixed(value) => PaintValue::Fixed(shadow_elevation(value)),
-        live @ PaintValue::Live(_) => live,
-    }
-}
-
 impl<C: PhysicalClipSource> RenderPhysicalClip<C> {
+    /// The elevation a physical model paints for a requested `elevation`:
+    /// the value itself when it is finite and positive, else `0.0` (no
+    /// shadow). `+∞` maps to `0.0` too: no finite blur stands for it, and a
+    /// shadow that covers the whole canvas is never what a caller meant.
+    ///
+    /// The model applies it to every elevation it reads; an owner that
+    /// writes a live elevation applies it too, so its cell notifies only for
+    /// a change the model paints.
+    #[must_use]
+    pub fn shadow_elevation(elevation: f64) -> f64 {
+        if elevation.is_finite() && elevation > 0.0 {
+            elevation
+        } else {
+            0.0
+        }
+    }
+
+    /// A fixed elevation stored as [`shadow_elevation`](Self::shadow_elevation)
+    /// paints it, so two requests that paint alike compare equal; a live one
+    /// is left to be normalized where it is read.
+    fn fixed_elevation_normalized(elevation: PaintValue<f64>) -> PaintValue<f64> {
+        match elevation {
+            PaintValue::Fixed(value) => PaintValue::Fixed(Self::shadow_elevation(value)),
+            live @ PaintValue::Live(_) => live,
+        }
+    }
+
     /// Shared field baseline: `elevation = 0.0`, `shadow_color` = opaque
     /// black, `clip_behavior = Clip::None`.
     fn with_clip_source(clip_source: C, color: PaintValue<Color>) -> Self {
@@ -372,7 +377,7 @@ impl<C: PhysicalClipSource> RenderPhysicalClip<C> {
     /// shadow is cast.
     #[inline]
     pub fn elevation(&self) -> f64 {
-        shadow_elevation(self.elevation.get())
+        Self::shadow_elevation(self.elevation.get())
     }
 
     /// Builder: sets the elevation, normalized as
@@ -380,7 +385,7 @@ impl<C: PhysicalClipSource> RenderPhysicalClip<C> {
     #[must_use]
     pub fn with_elevation(mut self, elevation: impl Into<PaintValue<f64>>) -> Self {
         self.elevation
-            .set_detached(fixed_elevation_normalized(elevation.into()));
+            .set_detached(Self::fixed_elevation_normalized(elevation.into()));
         self
     }
 
@@ -393,7 +398,7 @@ impl<C: PhysicalClipSource> RenderPhysicalClip<C> {
     /// it is read, whoever wrote its cell.
     pub fn set_elevation(&mut self, elevation: impl Into<PaintValue<f64>>) -> RenderUpdateImpact {
         self.elevation.replace(
-            fixed_elevation_normalized(elevation.into()),
+            Self::fixed_elevation_normalized(elevation.into()),
             self.render_invalidation_handle.as_ref(),
         )
     }

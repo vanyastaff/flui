@@ -8256,35 +8256,73 @@ fn harness_physical_shape_live_values_repaint_without_layout() {
     assert_eq!(run.owner_mut().drain_pending_dirty(), 0);
 }
 
-/// A detached shape's cells mark nothing: removing the node withdraws every
-/// live value's subscription.
+/// What holds a cell besides the test: the value a shape stores, and each
+/// subscription that shape keeps to it.
+fn holders<T>(cell: &Rc<NotifyingCell<T>>) -> usize {
+    Rc::strong_count(cell) - 1
+}
+
+/// A shape detached while it stays alive, as a relocation under a
+/// `GlobalKey` detaches it, withdraws every live value's subscription, and
+/// subscribes each once again when it is attached back.
+///
+/// Red-check: drop the `close` calls from `RenderPhysicalClip::detach`, and
+/// every cell keeps its subscription while the shape is detached.
 fn harness_physical_shape_detached_live_values_mark_nothing() {
     let color = Rc::new(NotifyingCell::new(Color::WHITE));
     let shadow = Rc::new(NotifyingCell::new(Color::BLACK));
     let elevation = Rc::new(NotifyingCell::new(2.0));
     let mut run = live_shape(&color, &shadow, &elevation);
+    let counts = || [holders(&color), holders(&shadow), holders(&elevation)];
+    assert_eq!(
+        counts(),
+        [2, 2, 2],
+        "an attached shape subscribes each cell"
+    );
     color.set(Color::rgb(1, 2, 3));
     assert_eq!(
         run.owner_mut().drain_pending_dirty(),
         1,
         "an attached shape is marked once per change"
     );
+
     let root = run.root();
-    assert_eq!(run.owner_mut().remove_render_object(root), 2);
-    run.pump();
+    let detached = run
+        .owner_mut()
+        .detach_render_subtrees(&[root])
+        .expect("the attached shape detaches");
+    assert_eq!(
+        counts(),
+        [1, 1, 1],
+        "detach withdraws the subscription of every live value and keeps the values"
+    );
     color.set(Color::rgb(4, 5, 6));
     shadow.set(Color::rgb(7, 8, 9));
     elevation.set(9.0);
     assert_eq!(
         run.owner_mut().drain_pending_dirty(),
         0,
-        "detach withdraws the subscriptions of every live value"
+        "a detached shape's cells mark nothing"
+    );
+
+    run.owner_mut()
+        .attach_render_subtrees(detached)
+        .expect("the detached shape attaches again");
+    assert_eq!(counts(), [2, 2, 2], "attach subscribes each cell once");
+    shadow.set(Color::rgb(10, 11, 12));
+    assert_eq!(
+        run.owner_mut().drain_pending_dirty(),
+        1,
+        "the attached shape is marked again"
     );
 }
 
 /// A setter given the cell the shape already reads changes nothing; one
 /// given another cell closes the old subscription and subscribes the new one
 /// once.
+///
+/// Red-check: subscribe the new cell without closing the old one, or twice,
+/// and the cells' holders show it.
 fn harness_physical_shape_swapped_live_value_resubscribes_once() {
     let first = Rc::new(NotifyingCell::new(Color::WHITE));
     let second = Rc::new(NotifyingCell::new(Color::BLACK));
@@ -8309,13 +8347,20 @@ fn harness_physical_shape_swapped_live_value_resubscribes_once() {
         );
         impact
     };
+    assert_eq!(holders(&first), 2, "the shape's value and its subscription");
     assert!(
         set(&mut run, &first).is_none(),
         "the same cell, compared by its Rc, changes nothing"
     );
+    assert_eq!(holders(&first), 2, "the same cell is not subscribed again");
     assert_eq!(
         set(&mut run, &second),
         flui_rendering::RenderUpdateImpact::PAINT
+    );
+    assert_eq!(
+        [holders(&first), holders(&second)],
+        [0, 2],
+        "the replaced cell is let go and the new one subscribed once"
     );
     run.pump();
     assert_eq!(shape_fill(&run), Some(Color::BLACK));
@@ -8330,7 +8375,7 @@ fn harness_physical_shape_swapped_live_value_resubscribes_once() {
     assert_eq!(
         run.owner_mut().drain_pending_dirty(),
         1,
-        "the new cell is subscribed once"
+        "the new cell marks the shape"
     );
     run.pump();
     assert_eq!(shape_fill(&run), Some(Color::rgb(2, 2, 2)));
