@@ -54,7 +54,7 @@ use flui_rendering::{
 };
 
 use super::clip::ClipSourceToken;
-use crate::paint_value::SubscribedPaintValue;
+use crate::paint_value::{PaintMarks, SubscribedPaintValue};
 
 // =============================================================================
 // PhysicalClipShape — shape-level operations (RRect, Path)
@@ -314,9 +314,9 @@ pub struct RenderPhysicalClip<C: PhysicalClipSource> {
     /// The drop-shadow color, used only when the elevation is not zero.
     shadow_color: SubscribedPaintValue<Color>,
     /// Self-dirty handle, held between [`RenderBox::attach`] and
-    /// [`RenderBox::detach`] so a live value's cell can mark this node
-    /// needing paint (ADR-0013). `None` while detached.
-    render_invalidation_handle: Option<LocalRenderInvalidationHandle>,
+    /// [`RenderBox::detach`], and the one relay through which every live
+    /// value's cell marks this node needing paint (ADR-0013).
+    paint_marks: PaintMarks,
     /// The clip behavior. Defaults to `Clip::None` — see module doc.
     clip_behavior: Clip,
     /// Whether a child is attached (tracked for hit testing, mirroring
@@ -367,7 +367,7 @@ impl<C: PhysicalClipSource> RenderPhysicalClip<C> {
             elevation: SubscribedPaintValue::new(PaintValue::Fixed(0.0)),
             color: SubscribedPaintValue::new(color),
             shadow_color: SubscribedPaintValue::new(PaintValue::Fixed(Color::BLACK)),
-            render_invalidation_handle: None,
+            paint_marks: PaintMarks::default(),
             clip_behavior: Clip::None,
             has_child: false,
         }
@@ -399,7 +399,7 @@ impl<C: PhysicalClipSource> RenderPhysicalClip<C> {
     pub fn set_elevation(&mut self, elevation: impl Into<PaintValue<f64>>) -> RenderUpdateImpact {
         self.elevation.replace(
             Self::fixed_elevation_normalized(elevation.into()),
-            self.render_invalidation_handle.as_ref(),
+            &mut self.paint_marks,
         )
     }
 
@@ -420,8 +420,7 @@ impl<C: PhysicalClipSource> RenderPhysicalClip<C> {
     /// source: another fixed color or another cell. The same cell, compared
     /// by its `Rc`, changes nothing.
     pub fn set_color(&mut self, color: impl Into<PaintValue<Color>>) -> RenderUpdateImpact {
-        self.color
-            .replace(color.into(), self.render_invalidation_handle.as_ref())
+        self.color.replace(color.into(), &mut self.paint_marks)
     }
 
     /// The shadow color to paint now.
@@ -443,10 +442,8 @@ impl<C: PhysicalClipSource> RenderPhysicalClip<C> {
         &mut self,
         shadow_color: impl Into<PaintValue<Color>>,
     ) -> RenderUpdateImpact {
-        self.shadow_color.replace(
-            shadow_color.into(),
-            self.render_invalidation_handle.as_ref(),
-        )
+        self.shadow_color
+            .replace(shadow_color.into(), &mut self.paint_marks)
     }
 
     /// The current clip behavior.
@@ -653,22 +650,23 @@ impl<C: PhysicalClipSource> RenderBox for RenderPhysicalClip<C> {
 
     /// Subscribes each live value to this node's self-dirty handle.
     fn attach(&mut self, handle: LocalRenderInvalidationHandle) {
-        self.render_invalidation_handle = Some(handle);
-        let handle = self.render_invalidation_handle.as_ref();
+        self.paint_marks.attach(handle);
         let mut failure = FirstPanic::new();
-        self.color.attach(handle, &mut failure);
-        self.shadow_color.attach(handle, &mut failure);
-        self.elevation.attach(handle, &mut failure);
+        self.color.attach(&mut self.paint_marks, &mut failure);
+        self.shadow_color
+            .attach(&mut self.paint_marks, &mut failure);
+        self.elevation.attach(&mut self.paint_marks, &mut failure);
         failure.resume();
     }
 
-    /// Withdraws every live value's subscription and drops the handle.
+    /// Withdraws every live value's subscription, closes the relay they
+    /// share and drops the handle.
     fn detach(&mut self) {
-        self.render_invalidation_handle = None;
         let mut failure = FirstPanic::new();
         self.color.close(&mut failure);
         self.shadow_color.close(&mut failure);
         self.elevation.close(&mut failure);
+        self.paint_marks.detach();
         failure.resume();
     }
 
