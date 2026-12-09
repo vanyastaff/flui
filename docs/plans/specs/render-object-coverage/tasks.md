@@ -4432,3 +4432,172 @@ Checks: `tools/prose-check.sh` against the merge base prints nothing. The ADR-nu
 the specs out. Every relative link of the ADR and of the lines added to the spec resolves to
 a file (checked with `test -e`; lychee is not installed in this session). The design read of
 the pull request (`review-before-merge`, `mode: "design"`) is recorded in the pull request.
+
+### RC15
+
+Built, by ADR-0424 section:
+
+- §1 and §2: `TapRegionEvent`, `TapContactId`, `TapPhase`, `TapOrigin`, `TapSide`,
+  `TapRegionGroup`, `TapRegionId`, `TapRegionRegistry` with `mint_group`, `TapRegionCell` and
+  `TapRegionRegistration` in `crates/flui-interaction/src/pointer/tap_region.rs`. The
+  `GestureBinding` creates the registry; both constructors of `PresentationState`
+  (`crates/flui-runtime/src/presentation/assembly.rs`) hand it to the `BuildOwner` through
+  `WidgetsBinding::with_focus_manager`, and `LifecycleContext::tap_regions` reaches it.
+- §3: `DownHit` is the answer of the hit closure of `dispatch_pointer_on` (`Unanswered`, a
+  path cut by a hit-test panic, and an embedded surface's marked render ancestors, read by
+  `enclosing_marks` in `renderer_binding.rs` and `embedded_surfaces.rs`); `TapContact`
+  (`binding/tap_contact.rs`) is built from it and shared from `CachedPointerRoute`; the arm of a
+  down (`binding/down_arm.rs`) runs admit, the hold, the route's dispatch, the hold latch and the
+  regions' `Down`; `PointerSequences`'s removers answer a `#[must_use]` `Removed` reached through
+  `Removed::end`, and a close tells regions in one step of `retire_closed`, after the arena's
+  drain and in its mode. Liveness asks each member's `is_live`, which reads
+  `PipelineOwner::shows` and `PipelineOwner::painted_before`, the two predicates decision 21
+  grants; nothing else in `flui-rendering` changed. The rustdoc of
+  `cancel_all_pointer_sequences`, `cancel_active_pointers` and `handle_lifecycle_pause` is
+  rewritten.
+- §4: the arena answers, to its crate, whether another member holds a contact on its down; the
+  binding latches it before the arena closes and admits its own hold for a live consuming
+  region. "A hold is an admission kind" of `crates/flui-interaction/docs/ARCHITECTURE.md` names
+  the three producers, and a new section "Tap regions" there states the mechanism. The
+  ownership table has the row "widget: consuming region / outside contact"
+  (`crates/flui-testing/src/ownership.rs`).
+- §5, in part: `RenderTapRegion` and `RenderTapRegionScope`
+  (`crates/flui-objects/src/interaction/tap_region.rs`) with their harness rows; `TapRegion`,
+  `TapRegionScope` and `TapRegionState` (`crates/flui-widgets/src/interaction/tap_region.rs`);
+  a modal popup route wraps its barrier and page in a `TapRegionScope`
+  (`navigator/modal_route.rs`). The names of the event are re-exported from
+  `flui::interaction` and `flui_sdk::interaction`; the gallery has a `TapRegion` page and
+  `TapRegionState` is under `support` in `examples/gallery/coverage.toml`.
+- The section "Tap regions have no surface object" of `crates/flui-objects/ARCHITECTURE.md` is
+  rewritten. The `docs/gaps.md` bullets of §1 to §4 and the ownership row are removed, and the
+  entry "No tap regions" with them; the §5 bullet now names what is left, and the §6 and §7
+  bullets stay for RC32.
+
+Deviations:
+
+- **The route dismissed outside is not built** (`PopupRoute::dismiss_outside`,
+  `OutsideDismissal`, Escape for that form in `route_keys.rs`, its dismiss node), and with it
+  `ContextMenuArea`'s move, its close on an ancestor scroll and ADR-0330 §2's sentence, which
+  the block rewrites in the change that builds the second form. The ADR holds no design for
+  the region's box: §2 puts a region on the path wherever a press lands in its box, and a
+  route's page fills its overlay (`ContextMenuArea`'s page is a `CustomSingleChildLayout` the
+  size of the overlay), so a region around the page would hear every press inside and no outside
+  tap would close the menu. Recorded in the §5 bullet of `docs/gaps.md`. The section
+  "`ContextMenuArea` shows its menu as a popup route" of `crates/flui-widgets/ARCHITECTURE.md`
+  stays true and is unchanged.
+- **The field's group is not built**: the field mints no group, drops no focus on an outside
+  tap, and its handles and toolbar (`editable_text/handles.rs`, `selection_area/handles.rs`,
+  `selection_menu/toolbar.rs`) join no group. The ADR holds its design; it was left to keep the
+  change bounded, since the focus drop moves every editable-text scenario. Recorded in the same
+  bullet.
+- `TapRegion::maybe_group_of(ctx)` stands in for the block's `TapRegionGroup::maybe_of`: the
+  group is a `flui-interaction` id, and the inherited value it reads is a `flui-widgets` type,
+  so the reader sits on the widget.
+- A region's callbacks take `&mut EventContext<'_>` as every other widget callback does, so a
+  callback writes its state's signals; the cell opens one write per delivery from the
+  `WriterSource` its state took in `create_state`.
+- `crates/flui-runtime/src/ui_runtime/frame.rs` and `agent.rs` are unchanged: neither calls
+  `dispatch_pointer_on`.
+- The perf scenarios of a down and an up with no region, one and a thousand are not written,
+  and `gh workflow run Perf` was not run: blessing their files needs the workspace features of
+  `flui_testing::perf::BLESS_COMMAND`. `a_move_allocates_nothing_for_the_regions_of_its_contact`
+  holds the move.
+- A finding of `a_close_tells_regions_as_it_tells_arena_members`: for a close asked from inside
+  a dispatch (the rows asked during a terminal and turned preserving), the up's sweep accepts a
+  member before the close retires the contact ("member accepted"). The behaviour is the arena's
+  and predates this change; the rows pin it as observed.
+
+Tests not written, owed to the deviations: `an_open_menu_absorbs_no_pointer_beneath_it`,
+`a_press_outside_a_menu_closes_it_at_release_whatever_its_length`,
+`a_popup_route_keeps_the_dismissal_set_last`, `escape_closes_a_route_dismissed_outside`,
+`the_dismiss_node_of_a_route_dismissed_outside_pops_it_once`,
+`a_tap_outside_two_stacked_menus_closes_both`, `a_context_menu_swallows_the_press_that_closes_it`,
+`a_context_menu_closes_when_an_ancestor_scrolls`, `a_menu_over_a_dialog_closes_on_a_tap_in_the_dialog`,
+`a_tap_on_a_second_field_is_outside_the_first`,
+`pressing_a_selection_handle_is_inside_the_fields_region`,
+`tapping_the_selection_toolbar_is_inside_the_fields_region`,
+`a_field_under_its_own_popup_still_hears_a_tap_outside_both`,
+`a_covered_field_hears_nothing_through_its_overlays`. Two more need a down delivered before the
+frame that a tree change asks for, which the scenario tester does not offer:
+`a_region_marked_for_layout_at_the_down_still_hears` and
+`a_down_before_a_pushed_route_is_built_is_classified_by_the_frame_on_screen`. The activation
+tests are RC32's.
+
+Tests written:
+
+- `crates/flui-interaction/tests/tap_regions.rs`: `a_drag_that_starts_outside_reports_down_and_up_but_no_tap`,
+  `a_contact_that_leaves_its_slop_and_returns_is_no_tap`,
+  `a_secondary_button_outside_is_reported_with_its_button`,
+  `two_contacts_outside_a_region_end_with_their_own_ids`,
+  `a_wheel_a_pan_zoom_and_a_swipe_reach_no_region`,
+  `a_region_hears_its_events_in_order_with_the_route`,
+  `a_tap_inside_a_group_member_is_inside_every_member`,
+  `an_up_is_classified_against_the_path_of_its_down`,
+  `a_consumed_outside_tap_reaches_no_detector`,
+  `a_drag_that_starts_outside_a_consuming_region_still_scrolls`,
+  `a_consumed_outside_tap_cancels_no_listener`,
+  `a_contact_held_on_its_down_reports_down_and_up_but_no_tap`,
+  `a_first_click_inside_a_region_is_inside_it`,
+  `a_click_that_only_activates_its_window_reaches_no_region`,
+  `a_down_refused_for_identities_or_the_cap_reaches_no_region`,
+  `a_down_the_tree_could_not_answer_reaches_no_region`,
+  `a_down_whose_hit_test_panicked_is_outside_no_region`,
+  `a_press_on_an_embedded_view_is_inside_the_region_around_it` (the pointer row),
+  `a_scope_on_the_path_hides_the_regions_drawn_under_it`,
+  `a_contact_that_ends_without_an_up_reports_cancel_once` (eleven rows),
+  `a_close_tells_regions_as_it_tells_arena_members`, `a_claimed_hand_off_tells_no_region`,
+  `a_contact_ended_from_a_down_callback_reports_its_terminal_once`,
+  `a_second_down_from_a_region_callback_leaves_the_new_contact_whole`,
+  `a_cancel_caused_by_a_down_callback_arrives_after_that_callback`,
+  `a_region_mounted_during_a_contact_hears_nothing_of_it`,
+  `a_region_whose_group_changes_during_a_contact_keeps_its_answer`,
+  `a_panicking_outside_callback_leaves_the_registry_usable`; and
+  `a_move_allocates_nothing_for_the_regions_of_its_contact` in `tests/pointer_route_hot_path.rs`.
+- `crates/flui-objects/tests/harness/tap_region.rs`:
+  `harness_tap_region_marks_its_hit_entry_and_joins_the_hits_below`,
+  `harness_tap_region_scope_marks_its_hit_entry`.
+- `crates/flui-widgets/tests/tap_region.rs`: `a_tap_on_an_empty_part_of_a_region_is_inside_it`,
+  `a_tap_on_an_overlay_above_a_region_is_outside_it`, `a_tap_inside_a_popup_is_inside_its_opener`,
+  `a_press_on_the_opener_of_an_open_menu_is_inside_the_menu` (a popup that is a positioned
+  region of the opener's group, since no route dismissed outside exists),
+  `a_region_under_an_offstage_parent_hears_no_outside_tap`,
+  `a_region_on_a_branch_that_is_not_shown_hears_no_outside_tap`,
+  `a_region_attached_again_is_live_again` (moved by a `GlobalKey`; a `TapRegion` always builds
+  the same render view, so its render object is never replaced while its state lives),
+  `a_rebuilt_region_uses_its_new_callback_and_consume_flag`,
+  `a_tap_in_a_dialog_reaches_no_region_beneath_it` (the same navigator, with and without a
+  consuming region beneath; not a dialog of an enclosing navigator),
+  `a_region_above_the_navigator_hears_a_tap_on_every_route` (a page and a dialog),
+  `a_region_on_a_covered_page_hears_no_outside_tap`,
+  `a_region_callback_writes_a_signal_through_its_context`.
+- The ownership row "widget: consuming region / outside contact", run by
+  `ownership_table_holds_for_touch_and_mouse`.
+
+Lines broken by hand, each then restored: the modal route's content without its
+`TapRegionScope` fails `a_tap_in_a_dialog_reaches_no_region_beneath_it` and
+`a_region_above_the_navigator_hears_a_tap_on_every_route`; `owner.shows(id)` dropped from
+`RegionCell::is_live` fails the offstage, branch and covered-page tests; the consume flag left
+out of `apply_view` fails `a_rebuilt_region_uses_its_new_callback_and_consume_flag`;
+`RenderTapRegion::hit_test` registering no entry of its own fails
+`a_tap_on_an_empty_part_of_a_region_is_inside_it`; the ownership row's region built with
+`consume_outside(false)` fails the row for both devices ("motion None").
+
+Checks, with `CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0`, one crate
+at a time: `cargo fmt --all --check` clean; `cargo clippy -p <crate> --all-targets -- -D
+warnings` clean for `flui-interaction`, `flui-rendering`, `flui-objects`, `flui-view`,
+`flui-runtime`, `flui-widgets`, `flui-sdk`, `flui-testing`, `flui-material`, `flui-gallery` and
+`flui`. `cargo test --no-fail-fast` passes for `flui-objects`, `flui-view`, `flui-runtime`,
+`flui-widgets`, `flui-sdk`, `flui-testing`, `flui-material` and `flui-gallery`; for
+`flui-interaction`, `flui-rendering` and `flui` every target passes but the trybuild suites,
+whose mismatches are the diagnostics of `std` this session cannot print without `rust-src`:
+`recognizer_stays_on_its_thread`, `builder_stays_on_its_thread`,
+`recognizer_set_stays_on_its_thread` and `focus_identity_cannot_be_minted` (flui-interaction),
+`box_child_layout_callback_stays_on_its_thread` (flui-rendering), and in `flui`'s
+`thread_boundary_ui` `registering_a_bare_controller_does_not_compile`,
+`owner_state_stays_on_its_thread`, `signal_stays_on_its_thread` and
+`text_editing_controller_stays_on_its_thread`. `flui`'s `facade_consumer` rows failed once on a
+full disk and pass on a rerun (11 passed). `tools/prose-check.sh` against the merge base prints
+nothing. `tools/preflight.sh --no-mutants` (cargo-gamma is not installed): no edited
+expectation; the one removed name still named is `is_shown_box`, in ADR-0424's context table and
+"Decision" wording, design.md and this file, each of which records the private gate as it stood
+when the exception was granted. Typos, taplo and lychee are not installed in this session.
