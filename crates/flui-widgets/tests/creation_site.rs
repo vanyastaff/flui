@@ -21,7 +21,8 @@ use flui_widgets::{
     DecoratedBox, DefaultSelectionControls, EditableText, ExcludeSemantics, Flex, IconData,
     IgnorePointer, Image, IndexedSemantics, MergeSemantics, Opacity, PhysicalModel, PhysicalShape,
     RawTextField, RepaintBoundary, RichText, Row, SelectionArea, SelectionContainer, Semantics,
-    SliverSemantics, Spacer, Text, TextEditingController, Texture, ToolbarItems, Wrap,
+    SliverSemantics, Spacer, Text, TextEditingController, Texture, ToolbarItems, ToolbarPages,
+    Wrap,
 };
 
 /// Where the widget says it was made, as `(file, line)`.
@@ -542,6 +543,14 @@ fn every_toolbar_items_constructor_records_its_caller() {
         return;
     }
     assert_caller(line!(), &ToolbarItems::new(Vec::new()));
+}
+
+#[test]
+fn every_toolbar_pages_constructor_records_its_caller() {
+    if !CreationSite::KEPT {
+        return;
+    }
+    assert_caller(line!(), &ToolbarPages::new(Vec::new()));
 }
 
 #[test]

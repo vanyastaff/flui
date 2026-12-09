@@ -35,7 +35,7 @@ fn child(label: &'static str, width: f64, height: f64) -> TreeNode {
         .child(box_node(RenderColoredBox::red(width, height)).label(inner))
 }
 
-/// A toolbar of `items` (label, width), 20 high, then a 10-wide back and a 12-wide next button,
+/// A toolbar of a 10-wide back button, `items` (label, width) 20 high and a 12-wide next button,
 /// the next button 30 high, with a 1-wide divider.
 fn toolbar(report: &ToolbarPagesReport, page: usize, items: &[(&'static str, f64)]) -> TreeNode {
     let mut node = box_node(
@@ -45,12 +45,12 @@ fn toolbar(report: &ToolbarPagesReport, page: usize, items: &[(&'static str, f64
                 color: LINE,
                 width: 1.0,
             }),
-    );
+    )
+    .child(child("back", 10.0, 20.0));
     for &(label, width) in items {
         node = node.child(child(label, width, 20.0));
     }
-    node.child(child("back", 10.0, 20.0))
-        .child(child("next", 12.0, 30.0))
+    node.child(child("next", 12.0, 30.0))
 }
 
 fn tester(report: &ToolbarPagesReport, page: usize, items: &[(&'static str, f64)]) -> RenderTester {

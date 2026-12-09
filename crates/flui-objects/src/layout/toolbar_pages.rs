@@ -4,7 +4,8 @@
 //!
 //! # Layout
 //!
-//! The children are the items, then the back button, then the next button.
+//! The children are the back button, then the items, then the next button,
+//! so assistive technology meets them in the order they stand.
 //! Every child is first laid out loosely at the incoming maximum width, and
 //! the tallest of them, capped by the maximum height, is the row's height on every page,
 //! the buttons a page hides included, so paging never changes the height:
@@ -272,7 +273,7 @@ impl RenderToolbarPages {
                 clipped: false,
             });
         }
-        let (back, next) = (items, items + 1);
+        let (back, next) = (0, items + 1);
         let max_width = constraints.max_width;
         let divider = self.divider.width.max(0.0);
         let loose = BoxConstraints::new(0.0, max_width, 0.0, constraints.max_height);
@@ -296,12 +297,12 @@ impl RenderToolbarPages {
                 next_size.width + divider
             };
             let start = if page == 0 { 0.0 } else { page_start };
-            let mut size = layout(item, row(max_width - start - end_room))?;
+            let mut size = layout(item + 1, row(max_width - start - end_room))?;
             let first_on_page = laid.last().is_none_or(|&(last, _, _)| last != page);
             if !first_on_page && x + size.width + end_room > max_width {
                 page += 1;
                 x = page_start;
-                size = layout(item, row(max_width - page_start - end_room))?;
+                size = layout(item + 1, row(max_width - page_start - end_room))?;
             }
             laid.push((page, x, size));
             x += size.width + divider;
@@ -320,11 +321,11 @@ impl RenderToolbarPages {
             .iter()
             .enumerate()
             .filter(|(_, (page, _, _))| *page == shown_page)
-            .map(|(item, &(_, x, size))| (item, x, size))
+            .map(|(item, &(_, x, size))| (item + 1, x, size))
             .collect::<Vec<(usize, f64, Size)>>();
         let mut end = 0.0_f64;
-        for (position, &(item, x, size)) in on_page.iter().enumerate() {
-            placed.push((item, Rect::from_ltwh(x, 0.0, size.width, height)));
+        for (position, &(slot, x, size)) in on_page.iter().enumerate() {
+            placed.push((slot, Rect::from_ltwh(x, 0.0, size.width, height)));
             end = x + size.width;
             let more = position + 1 < on_page.len() || shown_page < page;
             if more {
@@ -428,8 +429,8 @@ impl RenderBox for RenderToolbarPages {
         let items = Self::item_count(ctx.child_count());
         match items {
             0 => Ok(0.0),
-            1 => ctx.child_min_intrinsic_width(0, height),
-            _ => Ok(ctx.child_min_intrinsic_width(0, height)?
+            1 => ctx.child_min_intrinsic_width(1, height),
+            _ => Ok(ctx.child_min_intrinsic_width(1, height)?
                 + self.divider.width.max(0.0)
                 + ctx.child_min_intrinsic_width(items + 1, height)?),
         }
@@ -443,7 +444,7 @@ impl RenderBox for RenderToolbarPages {
     ) -> flui_rendering::RenderResult<f64> {
         let items = Self::item_count(ctx.child_count());
         let mut width = 0.0;
-        for i in 0..items {
+        for i in 1..=items {
             width += ctx.child_max_intrinsic_width(i, height)?;
         }
         Ok(width + self.divider.width.max(0.0) * items.saturating_sub(1) as f64)

@@ -31,7 +31,7 @@ pub use selection_area::{
 pub use selection_menu::{
     DefaultSelectionControls, MagnifierInfo, PlainMagnifier, PopupOrigin, SelectionMagnifier,
     SelectionMenu, SelectionMenuPolicy, SelectionPopup, ToolbarItems, ToolbarItemsController,
-    ToolbarItemsState,
+    ToolbarItemsState, ToolbarPageStep, ToolbarPages, ToolbarPagesState,
 };
 pub(crate) use selection_menu::{
     MagnifierChoice, MenuHost, MenuSettings, ShowSelectionMenu, ToolbarAnchors, editing_commands,
