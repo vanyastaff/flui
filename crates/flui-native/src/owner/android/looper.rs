@@ -21,7 +21,8 @@
 //!     -> FluiHost's queue (onTrimMemory) -> memory pressure from the level
 //!     -> MainEvent::Stop/SaveState   -> session end notice (once per start-to-stop cycle)
 //!     -> MainEvent::Destroy          -> break loop
-//!     -> the choreographer's frame  -> dispatch_frame() (ADR-0269)
+//!     -> the choreographer's frame  -> dispatch_frame() (ADR-0269), or the turn's input
+//!        while none is posted   -> dispatch_frame() now (ADR-0426)
 //!   -> loop exit                     -> window released, callbacks cleared, quit hook
 //! ```
 //!
@@ -56,7 +57,6 @@ use std::{
         Arc,
         atomic::{AtomicU8, Ordering},
     },
-    time::Duration,
 };
 
 use android_activity::{AndroidApp, InputStatus, MainEvent, PollEvent};
@@ -82,14 +82,13 @@ use crate::{
     owner::android::activity_callbacks::ActivityTarget,
     owner::android::activity_callbacks::InputDelivery,
     owner::android::activity_callbacks::Reaction,
-    owner::android::frame_clock::{FrameClock, FrameStamp, monotonic_nanos},
+    owner::android::frame_clock::{FrameClock, FrameStamp},
     owner::android::ndk::{FrameCallbacks, SymbolSource},
     owner::android::poll::LoopReads,
     owner::android::poll::LoopTurn,
     owner::android::poll::PreferenceNotice,
     owner::android::poll::poll_timeout,
     owner::app_delivery::AppDelivery,
-    owner::input_frame::InputFrame,
     owner::notices::{LifecycleHooks, NoticeChannel},
     owner::redraw_poll::RedrawPoll,
     owner::signal::OwnerSignal,
@@ -651,25 +650,6 @@ impl AndroidLoop {
         }
     }
 
-    /// Where the frame this turn's input asked for runs, after the last frame the loop delivered
-    /// started at `last_frame` (ADR-0426): the period is the Activity's display's, unknown until
-    /// the displays were sampled.
-    fn input_frame(&self, last_frame: Option<Duration>) -> InputFrame {
-        let display = self.displays.activity_display();
-        let period = self.displays.snapshot(&self.app).ok().and_then(|snapshot| {
-            snapshot
-                .displays()
-                .iter()
-                .find(|description| Some(description.id) == display)
-                .and_then(|description| description.refresh_period)
-        });
-        InputFrame::decide(
-            last_frame,
-            period.map(flui_platform::RefreshPeriod::get),
-            nanos_since_boot(monotonic_nanos()),
-        )
-    }
-
     /// Process pending input events from the Android event queue.
     ///
     /// Drains all buffered input events via `input_events_iter()`, has the
@@ -824,9 +804,6 @@ impl host::Loop for AndroidLoop {
         // The choreographer is the loop thread's own: register here, take down
         // at the loop's exit.
         let refresh_rate = self.displays.observe();
-        // When the last frame the loop delivered started, on `CLOCK_MONOTONIC`:
-        // what decides whether a frame input asks for runs in its turn.
-        let mut last_frame: Option<Duration> = None;
         // The choreographer paces the frames where the system can post a
         // callback for its next one; elsewhere a frame runs on the turn that
         // has one (ADR-0269).
@@ -1237,14 +1214,14 @@ impl host::Loop for AndroidLoop {
             // poll ran its callback delivers one, stamped with its vsync; a
             // tick this turn cannot deliver is dropped (ADR-0269).
             let window = self.window.borrow().clone();
-            // A frame the turn's input asked for while no callback is posted
-            // runs in this turn, unless a frame started within the display's
-            // period (ADR-0426); it is stamped with the reading.
+            // Each frame is followed by one more callback, so a choreographer
+            // with none posted passed a whole frame with nothing asked for: a
+            // frame this turn's input asked for then runs now, stamped with
+            // the reading, and aims at a refresh no other frame holds
+            // (ADR-0426).
             let stamp = match frame_clock.as_ref() {
                 Some(clock) => clock.take().or_else(|| {
-                    let idle = input_dispatched && !clock.is_posted();
-                    (idle && self.input_frame(last_frame) == InputFrame::Now)
-                        .then_some(FrameStamp::Now)
+                    (input_dispatched && !clock.is_posted()).then_some(FrameStamp::Now)
                 }),
                 None => Some(FrameStamp::Now),
             };
@@ -1253,8 +1230,10 @@ impl host::Loop for AndroidLoop {
                 && redraw_after_poll
                     .take_if_deliverable(running, || w.take_deliverable_redraw_request())
             {
-                last_frame = Some(nanos_since_boot(monotonic_nanos()));
                 w.delivery().dispatch_frame(stamp.request());
+                if let Some(clock) = frame_clock.as_ref() {
+                    clock.arm();
+                }
             }
         }
 
@@ -1464,10 +1443,4 @@ impl host::Storage<AndroidLoop> for AndroidLoop {
             },
         ))
     }
-}
-
-/// A `CLOCK_MONOTONIC` reading in nanoseconds as a `Duration` from the clock's origin; a negative
-/// reading, which the clock never gives, is its origin.
-fn nanos_since_boot(nanos: i64) -> Duration {
-    Duration::from_nanos(u64::try_from(nanos).unwrap_or_default())
 }

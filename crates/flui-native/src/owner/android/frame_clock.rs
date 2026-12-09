@@ -7,7 +7,10 @@
 //! wakes the looper; the turn whose poll ran the callback delivers the frame,
 //! stamped with them ([`VsyncTick::timing`]). A tick no turn delivers (the
 //! Activity paused during the poll, the request gone) is dropped and the next
-//! frame posts again, so a frame never runs on a stale vsync.
+//! frame posts again, so a frame never runs on a stale vsync. A delivered frame
+//! posts one more callback, so a choreographer with none posted passed a whole
+//! frame with nothing asked for: there the frame a turn's input asks for runs
+//! in that turn, stamped with the reading (ADR-0426).
 //!
 //! The callback runs on the loop's thread, inside `poll_events`:
 //! `ALooper_pollOnce` runs the choreographer's file-descriptor callback and

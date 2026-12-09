@@ -145,11 +145,6 @@ pub struct FluiViewIvars {
     /// Whether the app's lifecycle holds the link paused (background, or no
     /// published attachment): a request then waits for the resume.
     tick_held: std::cell::Cell<bool>,
-    /// When the last frame the view delivered started, on `CACurrentMediaTime`'s clock in
-    /// seconds, and the link's period at its last tick: what decides whether the frame an input
-    /// asks for while the link is idle runs at once (ADR-0426).
-    last_frame_media: std::cell::Cell<Option<f64>>,
-    link_period: std::cell::Cell<Option<f64>>,
     /// The rate the window last asked for; the link asks for it whenever it
     /// starts, changes screens or the hint changes.
     frame_rate_hint: std::cell::Cell<flui_platform::FrameRateHint>,
@@ -469,8 +464,10 @@ define_class!(
         }
 
         /// The `CADisplayLink` target: a tick delivers the frame the window
-        /// was asked for, and a tick after which none is asked for pauses the
-        /// link until the next request resumes it.
+        /// was asked for, and a tick that finds none asked for pauses the link
+        /// until the next request resumes it. A paused link therefore means a
+        /// whole refresh passed with no frame, which is when the frame an input
+        /// asks for runs at once (ADR-0426, [`Self::with_input_frame`]).
         #[unsafe(method(onDisplayLink:))]
         fn on_display_link(&self, link: &CADisplayLink) {
             os_entry("onDisplayLink:", (), AfterPanic::Answer(|()| ()), || {
@@ -479,21 +476,15 @@ define_class!(
                     .is_some_and(|active| std::ptr::eq::<CADisplayLink>(&raw const **active, link));
                 if current && !link.isPaused() {
                     self.observe_link_cadence(link);
-                    let period = link.targetTimestamp() - link.timestamp();
-                    self.ivars().link_period.set((period.is_finite() && period > 0.0).then_some(period));
-                    let demand = &self.ivars().frame_demand;
-                    if demand.take() {
-                        let now = objc2_quartz_core::CACurrentMediaTime();
-                        self.ivars().last_frame_media.set(Some(now));
+                    if self.ivars().frame_demand.take() {
                         let (age, until_present) = super::link_timing::tick(
-                            now,
+                            objc2_quartz_core::CACurrentMediaTime(),
                             link.timestamp(),
                             link.targetTimestamp(),
                         );
                         self.delivery()
                             .dispatch_frame(crate::frame_request_timed(age, until_present));
-                    }
-                    if !demand.pending() {
+                    } else {
                         link.setPaused(true);
                     }
                 }
@@ -576,8 +567,6 @@ impl FluiView {
             display_link: RefCell::new(None),
             frame_demand: Arc::default(),
             tick_held: std::cell::Cell::new(true),
-            last_frame_media: std::cell::Cell::new(None),
-            link_period: std::cell::Cell::new(None),
             frame_rate_hint: std::cell::Cell::new(flui_platform::FrameRateHint::Default),
             displays: display.displays,
             screen: display.screen,
@@ -945,10 +934,12 @@ impl FluiView {
         }
     }
 
-    /// Runs `dispatch`, which hands input to the window, then the frame that input asked for, at
-    /// once, when the link was idle before it and no frame started within the link's last period
-    /// (ADR-0426); otherwise the frame waits for the link's next tick, which the request resumed.
-    /// The frame is requested with the reading: the link reported no vsync for it.
+    /// Runs `dispatch`, which hands input to the window, then the frame that input asked for at
+    /// once when the link was paused before it: a tick found no frame asked for, so a whole
+    /// refresh passed with none and this frame aims at a refresh no other frame holds (ADR-0426).
+    /// Otherwise the frame waits for the link's next tick. The frame is requested with the
+    /// reading, since the link reported no vsync for it, and the link runs on, so its next tick
+    /// serves a frame this one asked for or pauses it again.
     fn with_input_frame<R>(&self, dispatch: impl FnOnce() -> R) -> R {
         let idle = !self.ivars().tick_held.get()
             && !self.ivars().frame_demand.pending()
@@ -959,24 +950,26 @@ impl FluiView {
                 .as_ref()
                 .is_some_and(|link| link.isPaused());
         let dispatched = dispatch();
-        if idle && self.window().is_some() && self.ivars().frame_demand.pending() {
-            let now = objc2_quartz_core::CACurrentMediaTime();
-            let secs = |secs: f64| std::time::Duration::try_from_secs_f64(secs).ok();
-            let frame = crate::owner::input_frame::InputFrame::decide(
-                self.ivars().last_frame_media.get().and_then(secs),
-                self.ivars().link_period.get().and_then(secs),
-                secs(now).unwrap_or_default(),
-            );
-            if frame == crate::owner::input_frame::InputFrame::Now
-                && self.ivars().frame_demand.take()
-            {
-                self.ivars().last_frame_media.set(Some(now));
-                self.delivery().dispatch_frame(crate::frame_request_now());
-                // The request resumed the link; it runs on only if the frame asked for another.
-                self.run_link_if_wanted();
+        if idle
+            && !self.ivars().tick_held.get()
+            && self.window().is_some()
+            && self.ivars().frame_demand.take()
+        {
+            let link = self.ivars().display_link.borrow().clone();
+            if let Some(link) = link {
+                link.setPaused(false);
             }
+            self.delivery().dispatch_frame(crate::frame_request_now());
         }
         dispatched
+    }
+
+    /// The window's input asks for a frame (a handler took the input): the same demand a redraw
+    /// request marks, served by [`Self::with_input_frame`] or the link's next tick.
+    fn request_input_frame(&self) {
+        if self.ivars().frame_demand.request() {
+            self.run_link_if_wanted();
+        }
     }
 
     /// Hold or release the tick — driven by the app's background/foreground
@@ -990,13 +983,18 @@ impl FluiView {
         self.run_link_if_wanted();
     }
 
-    /// Run the link while a frame is asked for and the lifecycle does not hold
-    /// it; pause it otherwise.
+    /// Pause the link while the lifecycle holds it, and run it while a frame is asked for.
+    /// Otherwise it stays as it is: only a tick that finds no frame asked for pauses it, so a
+    /// paused link means a whole refresh passed with no frame (ADR-0426), and a resume that
+    /// arrives after the frame it asked for already ran leaves the running link alone.
     fn run_link_if_wanted(&self) {
         let link = self.ivars().display_link.borrow().clone();
         if let Some(link) = link {
-            let held = self.ivars().tick_held.get();
-            link.setPaused(held || !self.ivars().frame_demand.pending());
+            if self.ivars().tick_held.get() {
+                link.setPaused(true);
+            } else if self.ivars().frame_demand.pending() {
+                link.setPaused(false);
+            }
         }
     }
 
@@ -1036,9 +1034,9 @@ impl FluiView {
         }
     }
 
-    /// Convert a UIKit touch batch and dispatch each event, then request a
-    /// frame — the same "input dirties the presentation" step Android's
-    /// motion-event path takes.
+    /// Convert a UIKit touch batch and dispatch each event, then ask for a
+    /// frame where a handler took the input, as Android's motion path does;
+    /// the caller runs it through [`Self::with_input_frame`].
     fn dispatch_touches(
         &self,
         touches: &NSSet<UITouch>,
@@ -1069,7 +1067,7 @@ impl FluiView {
             }
         }
         if any {
-            self.delivery().dispatch_request_frame();
+            self.request_input_frame();
         }
     }
 
@@ -1091,7 +1089,7 @@ impl FluiView {
             (location.x, location.y),
             stamp,
         );
-        let any = self.with_input_frame(|| {
+        self.with_input_frame(|| {
             let mut any = false;
             for event in events {
                 if self.window().is_none() {
@@ -1099,11 +1097,10 @@ impl FluiView {
                 }
                 any |= self.delivery().dispatch_input(event).default_prevented;
             }
-            any
+            if any {
+                self.request_input_frame();
+            }
         });
-        if any {
-            self.delivery().dispatch_request_frame();
-        }
     }
 
     /// Commit one coherent native snapshot, then emit changed fields without
@@ -2278,7 +2275,8 @@ impl PlatformWindow for IOSWindow {
     ///
     /// The request marks the window's frame demand and resumes the link if it
     /// paused on a still screen; the frame comes on the link's next tick, at
-    /// the display's cadence. The window's `IOSRedraw` is the same request
+    /// the display's cadence, or at once when input asked for it on an idle link
+    /// (ADR-0426). The window's `IOSRedraw` is the same request
     /// from any thread.
     fn request_redraw(&self) {
         self.redraw.request_redraw();
@@ -2484,7 +2482,8 @@ impl Drop for IOSWindow {
 /// A demand signal, like `IOSWindow`'s `request_redraw`: it marks the window's
 /// frame demand, and the first request since the link paused resumes the link
 /// on the main thread, inline there or through the main queue from any other.
-/// The frame itself comes on the link's next tick. It holds the view weakly,
+/// The frame itself comes on the link's next tick, or at once after the input
+/// that asked for it on an idle link (ADR-0426). It holds the view weakly,
 /// so a request after the window is gone reaches nothing.
 struct IOSRedraw {
     demand: Arc<crate::owner::frame_demand::FrameDemand>,
