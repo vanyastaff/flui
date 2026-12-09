@@ -923,9 +923,10 @@ configuration.
 `SemanticsActionHandler` is the owner-local `Rc<dyn Fn(ActionCall)>`
 (`crates/flui-semantics/src/action.rs`), stored in a `SemanticsConfiguration`
 that rides in the annotation render object. The handler is never invoked
-across a thread — resolution is owner-local
-(`PipelineOwner::resolve_semantics_action`) and the UI runtime drains it at a
-frame boundary, inside its entry; an accessibility adapter sends a
+across a thread. A request is resolved and invoked owner-local, through the
+presentation's one door (`PresentationState::dispatch_semantics_action`, which
+tells the tap regions of an activation first, ADR-0424 §6), and the UI runtime
+drains it at a frame boundary, inside its entry; an accessibility adapter sends a
 `SemanticsActionRequest`, not the handler. The widget keeps its closures and its
 `WriterSource` in the interaction lane as one table per node, stores only the
 lane's ticket on the render object (`SemanticsActionRoute`), and advertises

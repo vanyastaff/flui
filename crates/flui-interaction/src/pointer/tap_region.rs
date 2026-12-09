@@ -10,6 +10,8 @@
 //! down each was on. Every later event of the contact goes to those members with those
 //! sides: a [`TapRegionEvent`] whose phase is `Down`, then one `Up` or one `Cancel`, and a
 //! `Tap` after an `Up` that stayed inside its hit slop and that no other arena member held.
+//! An accessibility activation reaches the same members through
+//! [`TapRegionRegistry::tell_activation`], from the presentation's door (ADR-0424 §6).
 //!
 //! The registry stores an identity and a `Weak` to the cell per region, and nothing else:
 //! the group, the consume flag and the callbacks are read from the cell when a record is
@@ -21,6 +23,7 @@ use std::{
     rc::{Rc, Weak},
 };
 
+use flui_foundation::panic::FirstPanic;
 use flui_foundation::{IdExhausted, IdMint};
 use smallvec::SmallVec;
 
@@ -274,6 +277,88 @@ impl TapRegionRegistry {
     /// A fresh contact identity.
     pub(crate) fn mint_contact(&self) -> Result<TapContactId, IdExhausted> {
         self.contacts.next().map(TapContactId)
+    }
+
+    /// Tells the live regions the three phases of an accessibility activation, `Down`, `Up`
+    /// and `Tap` with [`TapOrigin::Semantics`] and one [`TapContactId`], each phase to every
+    /// member before the next, and answers the first panic of their callbacks (ADR-0424 §6).
+    ///
+    /// `scopes` are the tap region scopes on the render ancestry of the activated render
+    /// object, which hide the regions the last paint drew under them. `is_inside` answers
+    /// whether a region's render object is that object, above it, or below it. A region is
+    /// inside when it or a member of its group is inside. No region stops the activation:
+    /// a consume flag is a hold in a pointer's arena, and an activation has none.
+    ///
+    /// Every cell is called with the registry free; a callback that panics is held, and the
+    /// members after it are still told.
+    #[must_use = "the first panic of the regions' callbacks resumes once the action ran"]
+    pub fn tell_activation(
+        &self,
+        buttons: PointerButtons,
+        scopes: &[RenderId],
+        is_inside: &dyn Fn(RenderId) -> bool,
+    ) -> FirstPanic {
+        let mut first = FirstPanic::new();
+        if self.is_empty() {
+            return first;
+        }
+        let members = first
+            .contain(|| self.classify_activation(scopes, is_inside))
+            .unwrap_or_default();
+        if members.is_empty() {
+            return first;
+        }
+        let Ok(contact) = self.mint_contact() else {
+            tracing::warn!("tap region contact identities are exhausted; no region hears it");
+            return first;
+        };
+        for phase in [TapPhase::Down, TapPhase::Up, TapPhase::Tap] {
+            let event = TapRegionEvent::new(phase, contact, buttons, TapOrigin::Semantics);
+            for (cell, side) in &members {
+                // A member whose state is gone, unmounted by an earlier callback, is skipped.
+                if let Some(cell) = cell.upgrade() {
+                    let _: Option<()> = first.contain(|| cell.deliver(&event, *side));
+                }
+            }
+        }
+        first
+    }
+
+    /// The live regions of an activation, newest registration first, each with its side.
+    fn classify_activation(
+        &self,
+        scopes: &[RenderId],
+        is_inside: &dyn Fn(RenderId) -> bool,
+    ) -> SmallVec<[(Weak<dyn TapRegionCell>, TapSide); 4]> {
+        // A cell, its group, and whether its render object is the target, above it or below it.
+        type Candidate = (Rc<dyn TapRegionCell>, TapRegionGroup, bool);
+        let regions: SmallVec<[Candidate; 4]> = self
+            .snapshot()
+            .into_iter()
+            .filter_map(|(_, cell)| {
+                let cell = cell.upgrade()?;
+                let group = cell.group();
+                let inside = cell.render_id().is_some_and(is_inside);
+                Some((cell, group, inside))
+            })
+            .collect();
+        let inside_groups: SmallVec<[TapRegionGroup; 4]> = regions
+            .iter()
+            .filter(|(_, _, inside)| *inside)
+            .map(|(_, group, _)| *group)
+            .collect();
+        regions
+            .into_iter()
+            .filter(|(cell, _, _)| cell.is_live(scopes))
+            .map(|(cell, group, inside)| {
+                let side = if inside || inside_groups.contains(&group) {
+                    TapSide::Inside
+                } else {
+                    TapSide::Outside
+                };
+                (Rc::downgrade(&cell), side)
+            })
+            .collect()
     }
 
     fn remove(&self, id: TapRegionId) {
