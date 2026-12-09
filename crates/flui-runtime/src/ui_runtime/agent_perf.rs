@@ -43,7 +43,7 @@
 //! ([`PerfSampling::shown`]), and one already shown when taken counts then, so each counts once.
 //! A frame shown after `perf.stop` is not counted, nor one no host reports, so a host whose
 //! windows report no presentation reports `input_to_present` as `None`. The last
-//! [`MAX_INPUTS`] inputs are kept, and a span waits on the showing of its last
+//! [`MAX_LATENCIES`] inputs are kept, and a span waits on the showing of its last
 //! [`MAX_AWAITING_SHOWN`] frames with input.
 //!
 //! # Whose a span is
@@ -93,8 +93,8 @@ pub(super) const MAX_SAMPLES: usize = 3600;
 pub(super) const MAX_WORST: usize = 64;
 
 /// How many inputs' latencies a span keeps for its percentiles, each four times of eight bytes:
-/// 32 KiB, as many as a span's frame times hold.
-pub(super) const MAX_INPUTS: usize = 1024;
+/// 32 KiB.
+pub(super) const MAX_LATENCIES: usize = 1024;
 
 /// How many taken frames with input a span waits on for their showing: a report rides a later
 /// frame's request, a frame or three behind (ADR-0347), and the oldest gives way to a frame no
@@ -179,7 +179,7 @@ pub(super) struct PerfSpan {
     /// The presented frames this span took that carried input, not yet reported shown, oldest
     /// first, at most [`MAX_AWAITING_SHOWN`]: a report names its frame by its epoch.
     awaiting_shown: VecDeque<FrameEpoch>,
-    /// The latencies of the last [`MAX_INPUTS`] inputs counted, oldest first.
+    /// The latencies of the last [`MAX_LATENCIES`] inputs counted, oldest first.
     inputs: VecDeque<InputLatency>,
 }
 
@@ -192,9 +192,14 @@ struct InputLatency {
     presentation_delay: f64,
 }
 
-/// The latency of each input `snapshot` carried, once the platform reported it shown.
+/// The latency of each input `snapshot` carried, once the platform reported it shown. A showing
+/// stamped before the frame's submit is no showing of it (a stamp rebased early): its inputs are
+/// not counted rather than published as a zero wait.
 fn input_latencies(snapshot: &FrameSnapshot) -> impl Iterator<Item = InputLatency> + '_ {
-    snapshot.shown_at.into_iter().flat_map(move |shown| {
+    let shown = snapshot
+        .shown_at
+        .filter(|shown| *shown >= snapshot.submit_at);
+    shown.into_iter().flat_map(move |shown| {
         snapshot.input_epochs.iter().map(move |epoch| InputLatency {
             total: ms(shown.saturating_duration_since(epoch.arrival)),
             input_delay: ms(snapshot
@@ -242,7 +247,7 @@ impl PerfSpan {
             janky: 0,
             periods: PeriodsSeen::NoFrame,
             awaiting_shown: VecDeque::new(),
-            inputs: VecDeque::with_capacity(MAX_INPUTS),
+            inputs: VecDeque::with_capacity(MAX_LATENCIES),
         }
     }
 
@@ -286,7 +291,7 @@ impl PerfSpan {
     /// Keeps the latency of each input `snapshot` carried, once it is shown.
     fn count_inputs(&mut self, snapshot: &FrameSnapshot) {
         for latency in input_latencies(snapshot) {
-            if self.inputs.len() == MAX_INPUTS {
+            if self.inputs.len() == MAX_LATENCIES {
                 self.inputs.pop_front();
             }
             self.inputs.push_back(latency);

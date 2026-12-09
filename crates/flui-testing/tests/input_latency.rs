@@ -176,3 +176,30 @@ fn a_window_that_reports_no_presentation_reports_no_input_latency() {
     let latency = touches_shown_after(HeadlessWindow::new(200, 200), Duration::from_millis(24));
     assert_eq!(latency, None);
 }
+
+/// A `perf.stop` the window's inbox holds when the request carrying a showing arrives counts that
+/// showing: the frame was shown before the stop was served.
+#[test]
+fn a_showing_that_comes_with_perf_stop_counts() {
+    let (mut host, _agent, lease) =
+        served(HeadlessWindow::new(200, 200).with_presentation_reports());
+    start(&mut host, &lease);
+    let touched = now(&host);
+    touch(&host, true);
+    let _ = host.pump(REFRESH);
+    let drew = host.sink().last_presented().expect("the touch's frame");
+    let refresh = RefreshPeriod::try_from(REFRESH).expect("a refresh period");
+    assert!(host.report_presented(drew, touched + Duration::from_millis(24), Some(refresh)));
+    let mut answer = lease
+        .call::<PerfStop>(WindowParams::new(lease.window()))
+        .expect("the inbox has room");
+    let _ = host.pump(REFRESH);
+    let report = answer
+        .try_take()
+        .expect("answered at the pump")
+        .expect("the span reports");
+    let latency = report
+        .input_to_present
+        .expect("the touch's frame was shown");
+    assert_eq!(latency.total, all_at(24.0), "{latency:#?}");
+}

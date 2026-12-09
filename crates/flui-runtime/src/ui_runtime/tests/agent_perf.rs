@@ -18,7 +18,8 @@ use flui_view::dev_agent::{AgentWindow, InputLease};
 use super::agent_semantics::{answer, counter, frame};
 use super::*;
 use crate::ui_runtime::agent_perf::{
-    MAX_AWAITING_SHOWN, MAX_SAMPLES, MAX_SPANS, MAX_WORST, PerfSpan, SlowFrame, percentile,
+    MAX_AWAITING_SHOWN, MAX_LATENCIES, MAX_SAMPLES, MAX_SPANS, MAX_WORST, PerfSpan, SlowFrame,
+    percentile,
 };
 
 /// A runtime showing a counter, one frame in, and its window.
@@ -783,4 +784,78 @@ fn a_span_waits_only_on_frames_with_input_not_yet_shown() {
     let report = stop(&ui_runtime, &lease).expect("the span reports");
     let latency = report.input_to_present.expect("both shown frames count");
     assert_eq!(latency.total.max, ms(at - routed), "{latency:#?}");
+}
+
+/// A showing stamped before its frame's submit is no showing of that frame and counts no input;
+/// one stamped at the submit counts, with no wait from the submit to the showing.
+#[test]
+fn a_showing_stamped_before_its_frames_submit_counts_no_input() {
+    let (ui_runtime, window, mut sink) = shown();
+    let lease = window.input_lease().expect("a lease");
+    start(&ui_runtime, &lease).expect("the span starts");
+    let routed = frame_with_input(&ui_runtime, &mut sink);
+    let early = last_frame(&ui_runtime);
+    report_shown(&ui_runtime, early.epoch, routed);
+    let report = stop(&ui_runtime, &lease).expect("the span reports");
+    assert!(report.input_to_present.is_none(), "{report:#?}");
+
+    start(&ui_runtime, &lease).expect("a new span starts");
+    let routed = frame_with_input(&ui_runtime, &mut sink);
+    let carrier = last_frame(&ui_runtime);
+    report_shown(&ui_runtime, carrier.epoch, carrier.submit_at);
+    let report = stop(&ui_runtime, &lease).expect("the span reports");
+    let latency = report.input_to_present.expect("shown at its submit");
+    assert_eq!(latency.presentation_delay.max, 0.0, "{latency:#?}");
+    assert_eq!(
+        latency.total.max,
+        ms(carrier.submit_at - routed),
+        "{latency:#?}"
+    );
+}
+
+/// Past [`MAX_LATENCIES`] inputs the oldest give way: a slow first input leaves the percentiles
+/// once that many inputs followed it.
+#[test]
+fn a_span_keeps_the_latencies_of_its_last_inputs() {
+    let (ui_runtime, window, mut sink) = shown();
+    let lease = window.input_lease().expect("a lease");
+    start(&ui_runtime, &lease).expect("the span starts");
+    let _routed = frame_with_input(&ui_runtime, &mut sink);
+    let slow = last_frame(&ui_runtime);
+    report_shown(
+        &ui_runtime,
+        slow.epoch,
+        slow.submit_at + Duration::from_secs(1),
+    );
+    for _ in 0..MAX_LATENCIES - 1 {
+        let _routed = frame_with_input(&ui_runtime, &mut sink);
+        let carrier = last_frame(&ui_runtime);
+        report_shown(&ui_runtime, carrier.epoch, carrier.submit_at);
+    }
+    let kept = stop(&ui_runtime, &lease).expect("the span reports");
+    let kept = kept.input_to_present.expect("inputs were shown").total.max;
+    assert!(
+        kept >= 1000.0,
+        "the slow input is among the last {MAX_LATENCIES}: {kept}"
+    );
+
+    start(&ui_runtime, &lease).expect("a new span starts");
+    let _routed = frame_with_input(&ui_runtime, &mut sink);
+    let slow = last_frame(&ui_runtime);
+    report_shown(
+        &ui_runtime,
+        slow.epoch,
+        slow.submit_at + Duration::from_secs(1),
+    );
+    for _ in 0..MAX_LATENCIES {
+        let _routed = frame_with_input(&ui_runtime, &mut sink);
+        let carrier = last_frame(&ui_runtime);
+        report_shown(&ui_runtime, carrier.epoch, carrier.submit_at);
+    }
+    let report = stop(&ui_runtime, &lease).expect("the span reports");
+    let latency = report.input_to_present.expect("inputs were shown");
+    assert!(
+        latency.total.max < 1000.0,
+        "the slow input gave way: {latency:#?}"
+    );
 }
