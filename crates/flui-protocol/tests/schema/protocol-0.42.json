@@ -3069,6 +3069,9 @@
         },
         "phase": {
           "$ref": "#/$defs/GesturePhase"
+        },
+        "with_next": {
+          "type": "boolean"
         }
       },
       "required": [
