@@ -14,7 +14,9 @@ use flui_foundation::PresentationId;
 use flui_protocol::clock::{ClockParams, ClockRequest};
 use flui_protocol::error::{ErrorCode, ErrorObject};
 use flui_protocol::events::{EventFilter, EventName, SubscribeParams, Subscription};
-use flui_protocol::input::JournalParams;
+use flui_protocol::input::{
+    ActionSequence, InputParams, InputSource, JournalParams, KeyAction,
+};
 use flui_protocol::method;
 use flui_protocol::overlay::{BuildState, BuildStatusParams};
 use flui_protocol::perf::PerfStartParams;
@@ -23,6 +25,7 @@ use flui_protocol::session::ClientRole;
 use flui_protocol::tree::WindowId;
 use flui_scheduler::{DemandKind, DemandMask};
 use flui_view::dev_agent::{AgentAnswer, AgentWindow, WindowLease};
+use web_time::Instant;
 
 use super::*;
 use crate::ui_runtime::agent_lease::Leases;
@@ -219,9 +222,9 @@ fn a_new_driver_finds_nothing_the_last_one_held() {
     );
 }
 
-/// One end lets go of every kind a lease holds in one owner turn (the clock's rate, the build
-/// status it drew, its perf span, its recording and its subscription),
-/// while the status another window's lease drew stays.
+/// One end lets go of every kind a lease holds in one owner turn (a key held down, the clock's
+/// rate, the build status it drew, its perf span, its recording and its subscription), while the
+/// status another window's lease drew stays.
 ///
 /// Fails if a kind is left in the table or the runtime after the turn that served the end.
 #[test]
@@ -282,6 +285,24 @@ fn a_lease_end_releases_every_hold_in_one_owner_turn() {
             .expect("room"),
     )
     .expect("the subscription is made");
+    let pressed = lease
+        .call::<method::InputInject>(InputParams::new(
+            at,
+            ActionSequence::new(vec![InputSource::Keys {
+                id: "keyboard".to_owned(),
+                actions: vec![KeyAction::Down {
+                    key: "Shift".to_owned(),
+                }],
+            }]),
+        ))
+        .expect("room");
+    let _report = ui_runtime.drain_commands();
+    ui_runtime.advance_agent_input(Instant::now());
+    drop(pressed);
+    {
+        let state = ui_runtime.presentations.get(id).expect("open");
+        assert!(state.agent_input.borrow().holds_any(), "the key is held");
+    }
     assert!(ui_runtime.input_taps().is_recording());
 
     lease.end();
@@ -304,6 +325,10 @@ fn a_lease_end_releases_every_hold_in_one_owner_turn() {
     assert!(
         !ui_runtime.input_taps().is_recording(),
         "its recording's tap is removed"
+    );
+    assert!(
+        !state.agent_input.borrow().holds_any(),
+        "the key it held is let go"
     );
     let other_state = ui_runtime.presentations.get(other_id).expect("open");
     assert!(

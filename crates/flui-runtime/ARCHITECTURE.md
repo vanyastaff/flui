@@ -1079,7 +1079,7 @@ Runtime and scheduling topology, including background execution
 window method of the protocol's one method table (`flui_protocol::method::WindowMethod`, the rows
 marked `Agent(window)`), enqueues it as one `UiCommand::Agent` on the UI runtime's bounded inbox
 and returns an `AgentAnswer` the owner fills at its next drain, a frame boundary. The owner opens
-the call by its method's type (`serve_window_call`, generated from the same table) and serves it
+the call by its method's type (`serve_lease_call`, generated from the same table) and serves it
 through that method's `Serve` impl, in `agent_serve.rs` or a module beside it (`agent_audit.rs`,
 `agent_perf.rs`), which answers now or parks the reply and answers later.
 `run_window_method` does what every method shares: the presentation lookup, panic containment,

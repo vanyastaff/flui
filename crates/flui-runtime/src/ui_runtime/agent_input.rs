@@ -543,6 +543,13 @@ impl AgentInput {
         Ok(())
     }
 
+    /// Whether any lease holds input here (an entry is kept from its first press until its end)
+    /// or has work queued.
+    #[cfg(test)]
+    pub(super) fn holds_any(&self) -> bool {
+        !self.jobs.is_empty() || !self.leases.is_empty()
+    }
+
     /// The window closed: every queued job, to be answered that it is gone.
     pub(crate) fn abandon(&mut self) -> Vec<Abandoned> {
         self.leases.clear();
