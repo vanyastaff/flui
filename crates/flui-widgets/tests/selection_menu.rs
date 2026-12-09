@@ -53,6 +53,7 @@ use flui_testing::scenario::tree::nodes_below_window;
 use flui_testing::scenario::{Find, TestWindow, Tester, WindowSpec, find};
 use flui_view::prelude::{Signal, SignalWriteExt};
 use flui_view::{BoxedView, BuildContext, ViewExt};
+use flui_widgets::RepaintBoundary;
 use flui_widgets::{
     Actions, CallbackAction, CaretHandle, Column, ContextMenuArea, CustomPaint,
     DefaultSelectionControls, Directionality, EditableText, Focus, GestureCommand, HandleInfo,
@@ -777,8 +778,8 @@ const MARK_UNDER: Color = Color::rgb(0, 0, 250);
 /// A look that draws the plain toolbar and a 4 px mark centred where FLUI
 /// says the selection is, in [`MARK_OVER`] from a toolbar over it and
 /// [`MARK_UNDER`] from one under it. Its painter never asks to repaint on a
-/// rebuild, so a mark that follows a move is one the placement's notice
-/// repainted.
+/// rebuild and stands behind a repaint boundary, so a mark that follows a
+/// move is one the placement's notice repainted.
 #[derive(Debug, Clone, Copy)]
 struct PointingMenu;
 
@@ -789,9 +790,12 @@ impl SelectionMenu for PointingMenu {
         placement: &ToolbarPlacementWatch,
         ctx: &dyn BuildContext,
     ) -> BoxedView {
-        CustomPaint::new()
-            .foreground_painter(PointAt(placement.clone()))
-            .child(PlainSelectionMenu.toolbar(items, placement, ctx))
+        RepaintBoundary::new()
+            .child(
+                CustomPaint::new()
+                    .foreground_painter(PointAt(placement.clone()))
+                    .child(PlainSelectionMenu.toolbar(items, placement, ctx)),
+            )
             .boxed()
     }
 
