@@ -192,14 +192,12 @@ struct InputLatency {
     presentation_delay: f64,
 }
 
-/// The latency of each input `snapshot` carried, once the platform reported it shown. A showing
-/// stamped before the frame's submit is no showing of it (a stamp rebased early): its inputs are
-/// not counted rather than published as a zero wait.
+/// The latency of each input `snapshot` carried, once the platform reported it shown. A frame a
+/// raster thread presented has its submit stamped when the owner drains its settlement, which can
+/// follow the showing: the latency still runs to the showing, and the wait from the submit to it
+/// is then 0.
 fn input_latencies(snapshot: &FrameSnapshot) -> impl Iterator<Item = InputLatency> + '_ {
-    let shown = snapshot
-        .shown_at
-        .filter(|shown| *shown >= snapshot.submit_at);
-    shown.into_iter().flat_map(move |shown| {
+    snapshot.shown_at.into_iter().flat_map(move |shown| {
         snapshot.input_epochs.iter().map(move |epoch| InputLatency {
             total: ms(shown.saturating_duration_since(epoch.arrival)),
             input_delay: ms(snapshot

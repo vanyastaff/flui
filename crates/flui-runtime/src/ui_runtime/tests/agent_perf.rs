@@ -786,31 +786,26 @@ fn a_span_waits_only_on_frames_with_input_not_yet_shown() {
     assert_eq!(latency.total.max, ms(at - routed), "{latency:#?}");
 }
 
-/// A showing stamped before its frame's submit is no showing of that frame and counts no input;
-/// one stamped at the submit counts, with no wait from the submit to the showing.
+/// A showing before the submit the frame recorded (a raster thread's frame, whose submit is
+/// stamped when the owner drains its settlement) counts its input to the showing, with no wait
+/// from the submit to it.
 #[test]
-fn a_showing_stamped_before_its_frames_submit_counts_no_input() {
+fn a_showing_before_the_recorded_submit_counts_to_the_showing() {
     let (ui_runtime, window, mut sink) = shown();
     let lease = window.input_lease().expect("a lease");
     start(&ui_runtime, &lease).expect("the span starts");
     let routed = frame_with_input(&ui_runtime, &mut sink);
-    let early = last_frame(&ui_runtime);
-    report_shown(&ui_runtime, early.epoch, routed);
-    let report = stop(&ui_runtime, &lease).expect("the span reports");
-    assert!(report.input_to_present.is_none(), "{report:#?}");
-
-    start(&ui_runtime, &lease).expect("a new span starts");
-    let routed = frame_with_input(&ui_runtime, &mut sink);
     let carrier = last_frame(&ui_runtime);
-    report_shown(&ui_runtime, carrier.epoch, carrier.submit_at);
-    let report = stop(&ui_runtime, &lease).expect("the span reports");
-    let latency = report.input_to_present.expect("shown at its submit");
-    assert_eq!(latency.presentation_delay.max, 0.0, "{latency:#?}");
-    assert_eq!(
-        latency.total.max,
-        ms(carrier.submit_at - routed),
-        "{latency:#?}"
+    let at = carrier.segment_start;
+    assert!(
+        at < carrier.submit_at,
+        "the showing precedes the recorded submit"
     );
+    report_shown(&ui_runtime, carrier.epoch, at);
+    let report = stop(&ui_runtime, &lease).expect("the span reports");
+    let latency = report.input_to_present.expect("the frame was shown");
+    assert_eq!(latency.total.max, ms(at - routed), "{latency:#?}");
+    assert_eq!(latency.presentation_delay.max, 0.0, "{latency:#?}");
 }
 
 /// Past [`MAX_LATENCIES`] inputs the oldest give way: a slow first input leaves the percentiles

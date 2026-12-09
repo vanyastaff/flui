@@ -1518,7 +1518,9 @@ shown (ADR-0347): `note_frame_request` lands the report on the frame clock and h
 snapshot to `AgentSide::frame_shown` before it drains the inbox, so a `perf.stop` in that drain
 counts it. A frame the span took unshown waits among its last 16 such frames
 (`MAX_AWAITING_SHOWN`), and the span keeps the latencies of its last 1024 inputs
-(`MAX_LATENCIES`); a showing stamped before the frame's submit counts no input.
+(`MAX_LATENCIES`). A frame a raster thread presented records its submit when the owner drains
+its settlement, so its showing can come first: the latency runs to the showing and its
+submit-to-showing phase is 0.
 `perf.start` refuses a `jank_multiplier` that is not finite and at least 1, reports at most 64 of
 the `worst` frames asked for, refuses a second start by the same caller `invalid_argument` and a
 ninth span `busy`; `perf.stop` by a caller with no span is `invalid_argument` and touches no other
