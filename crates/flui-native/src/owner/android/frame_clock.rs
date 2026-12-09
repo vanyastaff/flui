@@ -163,6 +163,12 @@ mod clock {
         pub(crate) fn take(&self) -> Option<FrameStamp> {
             self.slot.tick.take().map(FrameStamp::Vsync)
         }
+
+        /// Whether a callback is posted and has not run: the choreographer is
+        /// not idle, and a frame asked for now waits for it.
+        pub(crate) fn is_posted(&self) -> bool {
+            self.slot.posted.get()
+        }
     }
 
     impl FrameStamp {

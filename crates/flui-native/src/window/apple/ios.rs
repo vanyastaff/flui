@@ -145,6 +145,11 @@ pub struct FluiViewIvars {
     /// Whether the app's lifecycle holds the link paused (background, or no
     /// published attachment): a request then waits for the resume.
     tick_held: std::cell::Cell<bool>,
+    /// When the last frame the view delivered started, on `CACurrentMediaTime`'s clock in
+    /// seconds, and the link's period at its last tick: what decides whether the frame an input
+    /// asks for while the link is idle runs at once (ADR-0426).
+    last_frame_media: std::cell::Cell<Option<f64>>,
+    link_period: std::cell::Cell<Option<f64>>,
     /// The rate the window last asked for; the link asks for it whenever it
     /// starts, changes screens or the hint changes.
     frame_rate_hint: std::cell::Cell<flui_platform::FrameRateHint>,
@@ -275,10 +280,12 @@ define_class!(
                 if self.window().is_none() { return; }
                 let stamp = self.ivars().gesture_stamp.get();
                 let events = self.ivars().input.borrow_mut().hover(recognizer, self, stamp);
-                for event in events {
-                    if self.window().is_none() { break; }
-                    self.delivery().dispatch_input(event);
-                }
+                self.with_input_frame(|| {
+                    for event in events {
+                        if self.window().is_none() { break; }
+                        self.delivery().dispatch_input(event);
+                    }
+                });
             });
         }
 
@@ -342,7 +349,7 @@ define_class!(
         fn touches_began(&self, touches: &NSSet<UITouch>, event: Option<&UIEvent>) {
             os_entry("touchesBegan:withEvent:", (), AfterPanic::Answer(|()| ()), || {
                 self.pin_for_native_callback();
-                self.dispatch_touches(touches, TouchPhase::Down, event);
+                self.with_input_frame(|| self.dispatch_touches(touches, TouchPhase::Down, event));
             });
         }
 
@@ -350,7 +357,7 @@ define_class!(
         fn touches_moved(&self, touches: &NSSet<UITouch>, event: Option<&UIEvent>) {
             os_entry("touchesMoved:withEvent:", (), AfterPanic::Answer(|()| ()), || {
                 self.pin_for_native_callback();
-                self.dispatch_touches(touches, TouchPhase::Move, event);
+                self.with_input_frame(|| self.dispatch_touches(touches, TouchPhase::Move, event));
             });
         }
 
@@ -358,7 +365,7 @@ define_class!(
         fn touches_ended(&self, touches: &NSSet<UITouch>, event: Option<&UIEvent>) {
             os_entry("touchesEnded:withEvent:", (), AfterPanic::Answer(|()| ()), || {
                 self.pin_for_native_callback();
-                self.dispatch_touches(touches, TouchPhase::Up, event);
+                self.with_input_frame(|| self.dispatch_touches(touches, TouchPhase::Up, event));
             });
         }
 
@@ -366,7 +373,7 @@ define_class!(
         fn touches_cancelled(&self, touches: &NSSet<UITouch>, event: Option<&UIEvent>) {
             os_entry("touchesCancelled:withEvent:", (), AfterPanic::Answer(|()| ()), || {
                 self.pin_for_native_callback();
-                self.dispatch_touches(touches, TouchPhase::Cancel, event);
+                self.with_input_frame(|| self.dispatch_touches(touches, TouchPhase::Cancel, event));
             });
         }
 
@@ -472,10 +479,14 @@ define_class!(
                     .is_some_and(|active| std::ptr::eq::<CADisplayLink>(&raw const **active, link));
                 if current && !link.isPaused() {
                     self.observe_link_cadence(link);
+                    let period = link.targetTimestamp() - link.timestamp();
+                    self.ivars().link_period.set((period.is_finite() && period > 0.0).then_some(period));
                     let demand = &self.ivars().frame_demand;
                     if demand.take() {
+                        let now = objc2_quartz_core::CACurrentMediaTime();
+                        self.ivars().last_frame_media.set(Some(now));
                         let (age, until_present) = super::link_timing::tick(
-                            objc2_quartz_core::CACurrentMediaTime(),
+                            now,
                             link.timestamp(),
                             link.targetTimestamp(),
                         );
@@ -565,6 +576,8 @@ impl FluiView {
             display_link: RefCell::new(None),
             frame_demand: Arc::default(),
             tick_held: std::cell::Cell::new(true),
+            last_frame_media: std::cell::Cell::new(None),
+            link_period: std::cell::Cell::new(None),
             frame_rate_hint: std::cell::Cell::new(flui_platform::FrameRateHint::Default),
             displays: display.displays,
             screen: display.screen,
@@ -764,9 +777,11 @@ impl FluiView {
             return;
         }
         let events = self.ivars().input.borrow_mut().locked_motion(delta);
-        for event in events {
-            self.delivery().dispatch_input(event);
-        }
+        self.with_input_frame(|| {
+            for event in events {
+                self.delivery().dispatch_input(event);
+            }
+        });
     }
 
     /// The view's traits changed, or it moved to another window: what the
@@ -930,6 +945,40 @@ impl FluiView {
         }
     }
 
+    /// Runs `dispatch`, which hands input to the window, then the frame that input asked for, at
+    /// once, when the link was idle before it and no frame started within the link's last period
+    /// (ADR-0426); otherwise the frame waits for the link's next tick, which the request resumed.
+    /// The frame is requested with the reading: the link reported no vsync for it.
+    fn with_input_frame<R>(&self, dispatch: impl FnOnce() -> R) -> R {
+        let idle = !self.ivars().tick_held.get()
+            && !self.ivars().frame_demand.pending()
+            && self
+                .ivars()
+                .display_link
+                .borrow()
+                .as_ref()
+                .is_some_and(|link| link.isPaused());
+        let dispatched = dispatch();
+        if idle && self.window().is_some() && self.ivars().frame_demand.pending() {
+            let now = objc2_quartz_core::CACurrentMediaTime();
+            let secs = |secs: f64| std::time::Duration::try_from_secs_f64(secs).ok();
+            let frame = crate::owner::input_frame::InputFrame::decide(
+                self.ivars().last_frame_media.get().and_then(secs),
+                self.ivars().link_period.get().and_then(secs),
+                secs(now).unwrap_or_default(),
+            );
+            if frame == crate::owner::input_frame::InputFrame::Now
+                && self.ivars().frame_demand.take()
+            {
+                self.ivars().last_frame_media.set(Some(now));
+                self.delivery().dispatch_frame(crate::frame_request_now());
+                // The request resumed the link; it runs on only if the frame asked for another.
+                self.run_link_if_wanted();
+            }
+        }
+        dispatched
+    }
+
     /// Hold or release the tick — driven by the app's background/foreground
     /// transitions so a suspended app does no work. A release owes a frame
     /// (the surface may be new), so the link runs until it is drawn.
@@ -1042,13 +1091,16 @@ impl FluiView {
             (location.x, location.y),
             stamp,
         );
-        let mut any = false;
-        for event in events {
-            if self.window().is_none() {
-                break;
+        let any = self.with_input_frame(|| {
+            let mut any = false;
+            for event in events {
+                if self.window().is_none() {
+                    break;
+                }
+                any |= self.delivery().dispatch_input(event).default_prevented;
             }
-            any |= self.delivery().dispatch_input(event).default_prevented;
-        }
+            any
+        });
         if any {
             self.delivery().dispatch_request_frame();
         }
