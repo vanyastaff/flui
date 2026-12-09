@@ -24,3 +24,15 @@
   at one texel per device pixel is sampled at texel centres. A ring's inner edge is the edge of a
   box inset by its width, and a ring side with a width covers at least one device pixel. A
   hairline is the one device row or column that holds its centre line.
+- **`flui-painting`, `flui-rendering`, `flui-objects`, `flui-material`**: a border, a divider and
+  a table's interior lines of one logical pixel are one device pixel wide at ratios 1.25, 1.5
+  and 1.75, and every side of a border is the same device width
+  ([ADR-0425](/docs/adr/ADR-0425-content-snaps-to-the-device-grid-in-its-rest-frame-and-a-transform-states-whether-it-is-moving.md)
+  §5). `Border::resolve` gives a `ResolvedBorder` whose widths `resolve_stroke_width` made whole
+  device pixels (it returns a `StrokeWidth`), and `BoxDecoration::paint` and `TableBorder::paint`
+  take the `DevicePixelRatio` they resolve at. A box layout, dry layout, dry baseline or
+  intrinsics context answers `device_pixel_ratio()`, and a node that reads it is laid out again
+  when the ratio changes. `Container` folds its decoration's border into its padding, as
+  Flutter's does, so its child sits inside the band. A table's interior lines are lines parallel
+  to an axis rather than a stroked path; `Divider` and `VerticalDivider` draw a bottom or left
+  border side, and a border whose sides share one colour is one ring under its radius.

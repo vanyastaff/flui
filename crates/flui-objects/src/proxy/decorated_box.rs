@@ -158,9 +158,11 @@ impl RenderBox for RenderDecoratedBox {
     fn paint(&self, ctx: &mut PaintContext<'_, Single>) {
         let rect = Self::paint_rect(ctx.size());
         if self.position == DecorationPosition::Background {
+            let ratio = ctx.device_pixel_ratio();
             self.decoration.paint(
                 ctx.canvas(),
                 rect,
+                ratio,
                 DecorationPaintOptions::with_anti_alias(self.anti_alias),
             );
         }
@@ -168,9 +170,11 @@ impl RenderBox for RenderDecoratedBox {
             ctx.paint_child();
         }
         if self.position == DecorationPosition::Foreground {
+            let ratio = ctx.device_pixel_ratio();
             self.decoration.paint(
                 ctx.canvas(),
                 rect,
+                ratio,
                 DecorationPaintOptions::with_anti_alias(self.anti_alias),
             );
         }

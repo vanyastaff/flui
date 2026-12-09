@@ -15,6 +15,7 @@ mod layer_blend;
 mod layer_effect;
 mod painter_reports;
 mod paragraph_readback;
+mod stroke_width_readback;
 mod version_readback;
 
 #[cfg(feature = "testing")]

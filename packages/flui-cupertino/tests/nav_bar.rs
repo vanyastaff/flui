@@ -12,6 +12,7 @@ use crate::page_scaffold::sized;
 use flui_cupertino::CupertinoNavigationBar;
 use flui_objects::{RenderBackdropFilter, RenderClipRect, RenderConstrainedBox, RenderParagraph};
 use flui_protocol::wire::Role;
+use flui_sdk::geometry::DevicePixelRatio;
 use flui_sdk::view::environment::{MediaQuery, MediaQueryData};
 use flui_sdk::widgets::{SizedBox, Text};
 use flui_testing::scenario::{TestWindow, Tester, WindowSpec, find};
@@ -77,8 +78,12 @@ pub fn the_default_border_is_one_device_pixel() {
         };
         let mut t = Tester::mount_unobserved(
             MediaQuery::new(media, CupertinoNavigationBar::new()),
-            bar_window(44),
+            TestWindow::new(
+                WindowSpec::new(400, 44)
+                    .scale(DevicePixelRatio::try_new(ratio).expect("a screen ratio")),
+            ),
         );
+        // The window opens at `ratio`, so a command's transform maps to device pixels.
         let borders: Vec<_> = t
             .frame()
             .draw_list()
@@ -94,11 +99,12 @@ pub fn the_default_border_is_one_device_pixel() {
             panic!("at ratio {ratio} the bar paints one border side: {borders:?}");
         };
         assert!(
-            (border.height() - 1.0 / ratio).abs() < 1e-9,
+            (border.height() - 1.0).abs() < 1e-9,
             "at ratio {ratio} the border is one device pixel tall: {border:?}"
         );
         assert!(
-            (border.max.y - 44.0).abs() < 1e-9 && (border.width() - 400.0).abs() < 1e-9,
+            (border.max.y - 44.0 * ratio).abs() < 1e-9
+                && (border.width() - 400.0 * ratio).abs() < 1e-9,
             "at ratio {ratio} the border runs along the bar's bottom edge: {border:?}"
         );
         t.finish();

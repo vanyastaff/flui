@@ -43,11 +43,21 @@ pub(crate) enum NotSnapped {
     Shape,
 }
 
+/// How far short of one device pixel an axis can be and still fit as one (ADR-0425 §5).
+///
+/// A width made whole by `resolve_stroke_width` and drawn as the difference of two edges
+/// (`bottom - (bottom - width)`, a line's `centre ± width / 2`) can land a last bit below its
+/// pixels. Far below the tie's reach: such an axis fits to no pixel only when its near edge
+/// lies within this slack of the reach's turning point, which [`GpuStateStack::fit_edges`]
+/// refuses as thin.
+const THIN_SLACK: f64 = 1.0 / 1_048_576.0;
+
 impl GpuStateStack {
     /// `rect` with each edge on its device boundary (ADR-0425 §1): the nearest boundary, ties
     /// within `TIE_REACH` below a half upward, edges and not sizes, so rectangles that abut
     /// before fitting still abut after it. `Err(Grid)` off a `Direct` grid or for a rectangle
-    /// that is not finite, `Err(Thin)` when an axis covers less than one device pixel.
+    /// that is not finite, `Err(Thin)` when an axis covers less than one device pixel, by more
+    /// than [`THIN_SLACK`].
     pub(crate) fn fit_edges(&self, rect: Rect<f64>) -> Result<Fitted, NotSnapped> {
         let Some(frame) = self.ctm.pixel_frame() else {
             return Err(NotSnapped::Grid);
@@ -56,7 +66,7 @@ impl GpuStateStack {
             return Err(NotSnapped::Grid);
         }
         let [sx, sy] = frame.scale();
-        if sx * rect.width() < 1.0 || sy * rect.height() < 1.0 {
+        if sx * rect.width() < 1.0 - THIN_SLACK || sy * rect.height() < 1.0 - THIN_SLACK {
             return Err(NotSnapped::Thin);
         }
         let device = Rect::from_ltrb(
@@ -65,6 +75,9 @@ impl GpuStateStack {
             frame.fit(0, rect.right()),
             frame.fit(1, rect.bottom()),
         );
+        if device.width() < 1.0 || device.height() < 1.0 {
+            return Err(NotSnapped::Thin);
+        }
         Ok(self.fitted(frame.scale(), device))
     }
 

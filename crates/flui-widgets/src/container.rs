@@ -57,14 +57,13 @@ use flui_view::{Child, IntoView, RenderView, impl_render_view};
 /// the stack it replaces by
 /// `harness_container_matches_the_widget_stack_it_collapses`.
 ///
-/// # Decoration limits
+/// # A border insets the child
 ///
-/// Decoration *painting* (color, gradient, border, radius, shadow) is
-/// complete, but a [`BoxDecoration`]
-/// border's thickness is not folded into the effective layout padding,
-/// because `flui-painting`'s `BoxDecoration` does
-/// not expose border insets. Set `padding` explicitly if a bordered container
-/// must reserve the border's thickness.
+/// A [`BoxDecoration`] border's widths are folded into the padding, as Flutter's
+/// `Container` does: the child sits inside the band the border paints. Layout resolves
+/// each width to whole device pixels at the presentation's ratio (ADR-0425 §5), so a
+/// border of one logical pixel is one device pixel wide at 1.25, 1.5 and 1.75, and the
+/// child meets its inner edge.
 ///
 /// # Examples
 ///

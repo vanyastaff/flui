@@ -141,6 +141,14 @@ impl<'a> BoxDryBaselineContext<'a> {
         }
     }
 
+    /// The presentation's device pixel ratio, for a width or an inset this
+    /// computation resolves as layout does (ADR-0425 §5). Reading it records
+    /// the node, so a change of ratio drops the result cached from the read.
+    #[must_use]
+    pub fn device_pixel_ratio(&self) -> flui_foundation::geometry::DevicePixelRatio {
+        crate::pipeline::read_ratio(self.text)
+    }
+
     /// The text context to measure with: the UI runtime's, lent through the
     /// pipeline, for as long as the returned [`TextContextMut`] lives.
     ///
@@ -319,6 +327,14 @@ impl<'a> BoxIntrinsicsContext<'a> {
         }
     }
 
+    /// The presentation's device pixel ratio, for a width or an inset this
+    /// computation resolves as layout does (ADR-0425 §5). Reading it records
+    /// the node, so a change of ratio drops the result cached from the read.
+    #[must_use]
+    pub fn device_pixel_ratio(&self) -> flui_foundation::geometry::DevicePixelRatio {
+        crate::pipeline::read_ratio(self.text)
+    }
+
     /// The text context to measure with: the UI runtime's, lent through the
     /// pipeline, for as long as the returned [`TextContextMut`] lives.
     ///
@@ -474,6 +490,14 @@ impl<'a> BoxDryLayoutContext<'a> {
             query,
             text,
         }
+    }
+
+    /// The presentation's device pixel ratio, for a width or an inset this
+    /// computation resolves as layout does (ADR-0425 §5). Reading it records
+    /// the node, so a change of ratio drops the result cached from the read.
+    #[must_use]
+    pub fn device_pixel_ratio(&self) -> flui_foundation::geometry::DevicePixelRatio {
+        crate::pipeline::read_ratio(self.text)
     }
 
     /// The text context to measure with: the UI runtime's, lent through the

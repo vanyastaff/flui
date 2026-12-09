@@ -20,7 +20,7 @@
 //! for or automatically retries the competing loan.
 //!
 //! Every loan a pipeline's walk makes records the node it was made for
-//! ([`TextMeasurers`]): those are the nodes whose layout or paint depends on the
+//! (a [`NodeRecord`]): those are the nodes whose layout or paint depends on the
 //! font collection, and the ones the pipeline lays out and paints again when a
 //! face is registered on it (`PipelineOwner::apply_font_change`). A render object
 //! needs no code for this; measuring through the context is the opt-in.
@@ -31,8 +31,10 @@ use std::ops::Deref;
 use std::rc::Rc;
 
 use flui_foundation::RenderId;
+use flui_foundation::geometry::DevicePixelRatio;
 use flui_painting::{FontCollection, TextContext, TextMeasurement, TextSizing};
-use rustc_hash::FxHashSet;
+
+use super::node_record::NodeRecord;
 
 /// A UI runtime's text context, shared with each presentation's pipeline.
 ///
@@ -127,93 +129,60 @@ impl fmt::Debug for TextContextHandle {
     }
 }
 
-/// The nodes of one pipeline that measured through its text context since
-/// the collection last changed.
-///
-/// Owned by the pipeline, since render ids are per pipeline; one `insert` per
-/// loan. A node stays recorded until the next change takes the set, so a
-/// node that stopped measuring text is laid out once more than it needs at
-/// worst. A removed node's id is never reused (ids are generational), so
-/// [`Self::prune`] drops the dead ones once they outnumber the live tree:
-/// without it an app that never registers a font would keep the id of every
-/// text node it ever built.
-#[derive(Default)]
-pub(crate) struct TextMeasurers(RefCell<FxHashSet<RenderId>>);
+/// A pipeline's device pixel ratio and the record its reads go into (ADR-0425 §5).
+#[derive(Clone, Copy)]
+pub(crate) struct RatioLender<'a> {
+    ratio: DevicePixelRatio,
+    readers: &'a NodeRecord,
+}
 
-/// The record size below which [`TextMeasurers::prune`] never walks it.
-const PRUNE_FLOOR: usize = 64;
-
-impl TextMeasurers {
-    fn note(&self, node: RenderId) {
-        self.0.borrow_mut().insert(node);
-    }
-
-    /// Every recorded node, leaving the record empty.
-    pub(crate) fn take(&self) -> FxHashSet<RenderId> {
-        std::mem::take(&mut *self.0.borrow_mut())
-    }
-
-    /// Drops every recorded node `is_live` rejects, once the record holds
-    /// more than twice `live_nodes` (and more than a small floor).
-    ///
-    /// Amortized: a walk halves the record at least, so the next one waits
-    /// until as many ids were added again. The record stays within twice the
-    /// live tree plus what one frame measures.
-    pub(crate) fn prune(&self, live_nodes: usize, is_live: impl Fn(RenderId) -> bool) {
-        let mut set = self.0.borrow_mut();
-        if set.len() > PRUNE_FLOOR.max(live_nodes.saturating_mul(2)) {
-            set.retain(|id| is_live(*id));
-        }
-    }
-
-    /// How many nodes are recorded.
-    #[cfg(any(test, feature = "testing"))]
-    pub(crate) fn len(&self) -> usize {
-        self.0.borrow().len()
+impl<'a> RatioLender<'a> {
+    pub(crate) fn new(ratio: DevicePixelRatio, readers: &'a NodeRecord) -> Self {
+        Self { ratio, readers }
     }
 }
 
-impl fmt::Debug for TextMeasurers {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_tuple("TextMeasurers")
-            .field(&self.0.try_borrow().map(|set| set.len()).ok())
-            .finish()
-    }
-}
-
-/// A pipeline's text context and the record its loans go into, as a layout,
-/// paint or query walk carries them: it mints a [`TextSource`] per node.
+/// A pipeline's text context and device pixel ratio, with the records their reads
+/// go into, as a layout, paint or query walk carries them: it mints a
+/// [`TextSource`] per node.
 #[derive(Clone, Copy)]
 pub(crate) struct TextLender<'a> {
     cell: &'a RefCell<TextContext>,
-    measurers: &'a TextMeasurers,
+    measurers: &'a NodeRecord,
     sizing: &'a TextSizing,
+    ratio: RatioLender<'a>,
 }
 
 impl<'a> TextLender<'a> {
     pub(crate) fn new(
         cell: &'a RefCell<TextContext>,
-        measurers: &'a TextMeasurers,
+        measurers: &'a NodeRecord,
         sizing: &'a TextSizing,
+        ratio: RatioLender<'a>,
     ) -> Self {
         Self {
             cell,
             measurers,
             sizing,
+            ratio,
         }
     }
 
-    /// The source `node`'s contexts lend through; a loan records `node`.
+    /// The source `node`'s contexts lend through; a loan and a read of the ratio
+    /// record `node`.
     pub(crate) fn source(self, node: RenderId) -> TextSource<'a> {
         TextSource {
             cell: self.cell,
             measured: Some((self.measurers, node)),
             sizing: Some(self.sizing),
+            ratio: self.ratio.ratio,
+            ratio_readers: Some(self.ratio.readers),
         }
     }
 }
 
-/// The UI runtime's text context as a layout or query walk carries it to a node.
+/// The UI runtime's text context and the presentation's device pixel ratio, as a
+/// layout or query walk carries them to a node.
 ///
 /// Driver construction data, opaque outside this crate. Raw query and erased
 /// layout hooks receive complete mutable contexts, without source extraction.
@@ -234,18 +203,25 @@ pub struct TextSource<'a> {
     cell: &'a RefCell<TextContext>,
     /// The record a loan goes into and the node it is made for; `None` for a
     /// test's source, which belongs to no walk.
-    measured: Option<(&'a TextMeasurers, RenderId)>,
+    measured: Option<(&'a NodeRecord, RenderId)>,
     sizing: Option<&'a TextSizing>,
+    /// The ratio a layout context answers; [`DevicePixelRatio::ONE`] for a
+    /// test's source.
+    ratio: DevicePixelRatio,
+    /// The record a read of `ratio` goes into, for the node `measured` names.
+    ratio_readers: Option<&'a NodeRecord>,
 }
 
 impl<'a> TextSource<'a> {
-    /// A source whose loans record nothing.
+    /// A source whose loans record nothing, at a ratio of one.
     #[cfg(any(test, feature = "testing"))]
     fn unrecorded(cell: &'a RefCell<TextContext>) -> Self {
         Self {
             cell,
             measured: None,
             sizing: None,
+            ratio: DevicePixelRatio::ONE,
+            ratio_readers: None,
         }
     }
 
@@ -260,8 +236,19 @@ impl fmt::Debug for TextSource<'_> {
         f.debug_struct("TextSource")
             .field("context", &std::ptr::from_ref(self.cell))
             .field("node", &self.measured.map(|(_, node)| node))
+            .field("ratio", &self.ratio)
             .finish()
     }
+}
+
+/// The presentation's device pixel ratio, read by a layout context for its node:
+/// the read records the node, so a change of ratio lays it out again
+/// (`PipelineOwner::set_device_pixel_ratio`, ADR-0425 §5).
+pub(crate) fn read_ratio(source: TextSource<'_>) -> DevicePixelRatio {
+    if let (Some(readers), Some((_, node))) = (source.ratio_readers, source.measured) {
+        readers.note(node);
+    }
+    source.ratio
 }
 
 /// The UI runtime's text context lent to one measurement.

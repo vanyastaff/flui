@@ -1,0 +1,115 @@
+//! A border whose side widths are whole device pixels at one ratio (ADR-0425 §5).
+//!
+//! An authored [`Border`] has no paint and no insets: a painter or a layout resolves it at the
+//! presentation's ratio first, so the band it paints and the inset a child is placed at are
+//! one number, and the engine fits both edges of each band `width × ratio` pixels apart.
+
+use flui_foundation::geometry::{DevicePixelRatio, EdgeInsets, StrokeWidth, resolve_stroke_width};
+
+use crate::styling::{Border, BorderSide, Color};
+
+/// One side of a [`ResolvedBorder`]: the colour it paints and its width.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct ResolvedSide {
+    pub(crate) color: Color,
+    /// [`StrokeWidth::ZERO`] for a side that paints nothing.
+    pub(crate) width: StrokeWidth,
+}
+
+impl ResolvedSide {
+    const NONE: Self = Self {
+        color: Color::TRANSPARENT,
+        width: StrokeWidth::ZERO,
+    };
+
+    /// A side paints when it is solid and has a positive finite width; such a side takes at least one
+    /// device pixel. A missing side, a side whose style is none and a side whose width is not
+    /// positive paint nothing and inset nothing, as they did before widths were resolved.
+    fn resolve(side: Option<BorderSide>, ratio: DevicePixelRatio) -> Self {
+        match side {
+            Some(side) if side.style.is_solid() && side.width > 0.0 && side.width.is_finite() => {
+                Self {
+                    color: side.color,
+                    width: resolve_stroke_width(side.width, ratio),
+                }
+            }
+            _ => Self::NONE,
+        }
+    }
+
+    /// The width in logical pixels.
+    pub(crate) fn logical(self) -> f64 {
+        self.width.get()
+    }
+
+    /// Whether the side paints a band.
+    pub(crate) fn paints(self) -> bool {
+        self.width.get() > 0.0
+    }
+}
+
+/// A [`Border`] resolved at one device pixel ratio: each side that paints is a whole number of
+/// device pixels wide (ADR-0425 §5).
+///
+/// Made by [`Border::resolve`]. [`Self::insets`] is the inset a child of the bordered box is
+/// placed at, and the decoration painters paint the same widths.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ResolvedBorder {
+    pub(crate) top: ResolvedSide,
+    pub(crate) right: ResolvedSide,
+    pub(crate) bottom: ResolvedSide,
+    pub(crate) left: ResolvedSide,
+    /// A solid side's authored width was not finite: the painters refuse the border, as the
+    /// canvas refuses any draw whose geometry is not finite.
+    pub(crate) non_finite: bool,
+}
+
+impl Border {
+    /// This border at `ratio`: each side that paints takes [`resolve_stroke_width`] of its width,
+    /// so a side of one logical pixel is one device pixel at 1.25, 1.5 and 1.75 and two at 2.
+    #[must_use]
+    pub fn resolve(&self, ratio: DevicePixelRatio) -> ResolvedBorder {
+        ResolvedBorder {
+            top: ResolvedSide::resolve(self.top, ratio),
+            right: ResolvedSide::resolve(self.right, ratio),
+            bottom: ResolvedSide::resolve(self.bottom, ratio),
+            left: ResolvedSide::resolve(self.left, ratio),
+            non_finite: [self.top, self.right, self.bottom, self.left]
+                .into_iter()
+                .flatten()
+                .any(|side| side.style.is_solid() && !side.width.is_finite()),
+        }
+    }
+}
+
+impl ResolvedBorder {
+    /// The width of each side in logical pixels: where the band each side paints ends inside
+    /// the box, and so where a child inset by the border starts.
+    #[must_use]
+    pub fn insets(&self) -> EdgeInsets {
+        EdgeInsets::new(
+            self.top.logical(),
+            self.right.logical(),
+            self.bottom.logical(),
+            self.left.logical(),
+        )
+    }
+
+    /// The four sides, left, top, right, bottom.
+    pub(crate) fn sides(&self) -> [ResolvedSide; 4] {
+        [self.left, self.top, self.right, self.bottom]
+    }
+
+    /// The one side every side equals, when all four are alike and paint.
+    pub(crate) fn uniform_side(&self) -> Option<ResolvedSide> {
+        let [left, top, right, bottom] = self.sides();
+        (left == top && top == right && right == bottom && top.paints()).then_some(top)
+    }
+
+    /// The one colour every side that paints shares, when at least one side paints.
+    pub(crate) fn shared_color(&self) -> Option<Color> {
+        let mut painting = self.sides().into_iter().filter(|side| side.paints());
+        let first = painting.next()?.color;
+        painting.all(|side| side.color == first).then_some(first)
+    }
+}

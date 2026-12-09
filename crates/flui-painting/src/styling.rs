@@ -19,6 +19,7 @@ mod gradient;
 mod hsl_hsv;
 mod lerp_retained;
 mod physical_model;
+mod resolved_border;
 mod shadow;
 mod table_border;
 mod table_border_paint;
@@ -37,5 +38,6 @@ pub use gradient::{
 };
 pub use hsl_hsv::{HslColor, HsvColor};
 pub use physical_model::{Elevation, MaterialType, PhysicalShape};
+pub use resolved_border::ResolvedBorder;
 pub use shadow::{BoxShadow, Shadow, ShadowQuality};
 pub use table_border::TableBorder;
