@@ -43,7 +43,7 @@ pub(crate) trait WaylandHost: 'static {
     /// Drag and drop over and from the windows, made on the owner thread,
     /// hearing the drags through `devices`, starting sessions under the
     /// pointer grabs `last_input` holds, and calling `wake` to have the
-    /// loop send what another thread asked of a drag.
+    /// loop turn when a fetch ends or a step sent a request.
     fn drag(
         devices: DataDevices,
         last_input: LastInput,

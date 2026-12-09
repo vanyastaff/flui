@@ -8,6 +8,7 @@ use super::{SliverConstraints, SliverGeometry, right_way_up};
 /// Computes the paint offset for a box child laid out at `layout_offset` along
 /// the sliver main axis with `child_main_extent`.
 #[inline]
+#[must_use]
 pub fn child_paint_offset(
     constraints: &SliverConstraints,
     geometry: &SliverGeometry,
@@ -36,6 +37,7 @@ pub fn child_paint_offset(
 /// direction (forward or mirrored) because `SliverGridLayout::cross_axis_offset_of_child`
 /// applies the `reverse_cross_axis` flip before this function is called.
 #[inline]
+#[must_use]
 pub fn grid_child_paint_offset(
     constraints: &SliverConstraints,
     geometry: &SliverGeometry,

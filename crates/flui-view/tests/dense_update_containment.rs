@@ -3,7 +3,9 @@
 //! invariant; it never routes the panic or expands the containment window.
 
 use flui_view::LifecycleContext;
-use std::{any::TypeId, cell::Cell, collections::HashSet, rc::Rc};
+use std::{any::TypeId, cell::Cell, rc::Rc};
+
+use rustc_hash::FxHashSet;
 
 use flui_foundation::geometry::Size;
 use flui_foundation::{ElementId, RebuildReason, RebuildReasons, ValueKey, ViewKey};
@@ -453,7 +455,7 @@ pub(crate) fn phase_five_a_shifted_suffix_update_panic_uses_final_slot() {
         },
     );
 
-    let live_ids: HashSet<_> = tree.iter_nodes().map(|(id, _)| id).collect();
+    let live_ids: FxHashSet<_> = tree.iter_nodes().map(|(id, _)| id).collect();
     assert_eq!(
         after.live_ids, live_ids,
         "no update ghost may escape the slab"

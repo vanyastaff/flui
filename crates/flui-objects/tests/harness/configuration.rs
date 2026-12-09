@@ -428,6 +428,17 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
             .child(leaf())
             .child(leaf())
     }),
+    ("RenderGrid", || {
+        // Two content columns of 50: the grid fits the larger window and overflows the smaller.
+        box_node(
+            RenderGrid::new()
+                .with_columns(vec![TrackSize::Intrinsic { flex: None }; 2])
+                .with_column_gap(4.0),
+        )
+        .child(leaf())
+        .child(leaf())
+        .child(leaf())
+    }),
     ("RenderTheater", || {
         box_node(RenderTheater::new().with_skip_count(1))
             .child(leaf())
@@ -746,6 +757,7 @@ const LAYOUT_FACTS: &[(&str, &str, &str)] = &[
     ),
     ("RenderToolbarItems", "row_len", "2"),
     ("RenderFirstThatFits", "shown", "1"),
+    ("RenderGrid", "has_visual_overflow", "false"),
     ("RenderListener", "has_child", "true"),
     ("RenderSliverClipRect", "clip", "0,0 400x40"),
     ("RenderSliverClipRRect", "clip", "0,0 400x40"),

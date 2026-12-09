@@ -118,7 +118,7 @@ pub trait SessionEndHost {
     ) -> NoticeDelivery;
 
     /// What tells the platform the application is done with the session end
-    /// it asked to wait for (`Platform::release_session_end`): run once, when
+    /// it asked to wait for (`OwnerPlatform::release_session_end`): run once, when
     /// the last block of a query's request is released.
     fn release_hook(&self) -> Box<dyn FnOnce()>;
 

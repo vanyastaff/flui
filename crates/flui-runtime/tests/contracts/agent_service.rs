@@ -491,12 +491,12 @@ fn input_a_connection_holds_is_let_go_when_it_goes() {
     let service = service(Limits::default(), None);
     let mut agent = HeadlessDevAgent::attach(Served(service.clone()));
     let mut host = HeadlessHost::new(HeadlessWindow::new(200, 200)).with_dev_agent(&mut agent);
-    let seen = Arc::new(parking_lot::Mutex::new(Vec::new()));
+    let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
     let log = |name: &'static str| {
-        let seen = Arc::clone(&seen);
+        let seen = std::rc::Rc::clone(&seen);
         move |_: &mut flui_view::EventContext<'_>,
               _: flui_interaction::pointer::PointerDispatch<'_>| {
-            seen.lock().push(name);
+            seen.borrow_mut().push(name);
         }
     };
     host.attach(
@@ -566,7 +566,7 @@ fn input_a_connection_holds_is_let_go_when_it_goes() {
         let _ = host.pump(Duration::from_millis(16));
     }
     assert_eq!(
-        *seen.lock(),
+        *seen.borrow(),
         ["down"],
         "the contact stays down between calls"
     );
@@ -574,7 +574,7 @@ fn input_a_connection_holds_is_let_go_when_it_goes() {
     drop(session);
     let _ = host.pump(Duration::from_millis(16));
     assert_eq!(
-        *seen.lock(),
+        *seen.borrow(),
         ["down", "cancel"],
         "the connection's going let its contact go"
     );

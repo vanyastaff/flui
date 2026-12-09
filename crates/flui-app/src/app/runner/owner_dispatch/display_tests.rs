@@ -54,7 +54,7 @@ fn boot() -> Rig {
         .collect();
     Box::new(platform)
         .run_raising(crate::app::runner::app_handler(|owner| {
-            install_owner_platform(owner)?;
+            install_owner_platform(owner);
             Ok(())
         }))
         .expect("headless run");
@@ -271,13 +271,13 @@ fn a_change_racing_the_sample_still_reaches_the_window() {
 fn snapshot_is_committed_before_observers_run() {
     let rig = boot();
     let win = open_window(&rig, None);
-    let seen = Arc::new(parking_lot::Mutex::new(Vec::new()));
-    let log = Arc::clone(&seen);
+    let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let log = std::rc::Rc::clone(&seen);
     crate::app::runner::window_routes::WindowRoutes::of(&win.native).route_frame_requested(
         move |_| {
             let accepted =
                 APP_RUNTIME.with(|slot| slot.borrow().installed_host.displays().snapshot());
-            log.lock()
+            log.borrow_mut()
                 .push(accepted.map(|snapshot| snapshot.revision().get()));
             flui_platform::FrameOutcome::Produced
         },
@@ -290,7 +290,7 @@ fn snapshot_is_committed_before_observers_run() {
     refresh_displays_with(flui_native::OwnerPlatform::display_snapshot).expect("sample");
 
     assert_eq!(
-        *seen.lock(),
+        *seen.borrow(),
         [Some(before + 1)],
         "the window observer ran before the host committed the snapshot"
     );
@@ -347,11 +347,11 @@ fn foreign_thread_invalidation_wakes_the_owner() {
     let rig = boot();
     let win = open_window(&rig, None);
     let owner_thread = std::thread::current().id();
-    let ran_on = Arc::new(parking_lot::Mutex::new(Vec::new()));
-    let log = Arc::clone(&ran_on);
+    let ran_on = Rc::new(RefCell::new(Vec::new()));
+    let log = Rc::clone(&ran_on);
     crate::app::runner::window_routes::WindowRoutes::of(&win.native).route_frame_requested(
         move |_| {
-            log.lock().push(std::thread::current().id());
+            log.borrow_mut().push(std::thread::current().id());
             flui_platform::FrameOutcome::Produced
         },
     );
@@ -369,7 +369,7 @@ fn foreign_thread_invalidation_wakes_the_owner() {
     .join()
     .expect("foreign thread");
     assert!(
-        ran_on.lock().is_empty() && win.period_ms() == Some(16),
+        ran_on.borrow().is_empty() && win.period_ms() == Some(16),
         "application code ran on the foreign thread"
     );
 
@@ -379,7 +379,7 @@ fn foreign_thread_invalidation_wakes_the_owner() {
         Some(8),
         "the invalidation never woke the owner"
     );
-    assert_eq!(*ran_on.lock(), [owner_thread]);
+    assert_eq!(*ran_on.borrow(), [owner_thread]);
 }
 
 fn moving_to_another_display_notifies_once() {

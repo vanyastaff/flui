@@ -22,9 +22,9 @@
 //!
 //! The window's text-store host (ADR-0135) is owner-thread state, so it is
 //! not read here directly: [`HostWindow::text_store_host`] takes an
-//! `OwnerThreadToken` that only
-//! [`OwnerPlatform::text_store_host`](crate::OwnerPlatform::text_store_host)
-//! mints, on the thread that owns the window.
+//! `OwnerThreadToken` that only this crate mints, on the thread that owns
+//! the window (through [`OwnerPlatform`](crate::OwnerPlatform) and the
+//! text sizing capture).
 
 use std::any::Any;
 use std::rc::Rc;
@@ -36,12 +36,14 @@ use flui_semantics::platform::PlatformAccessibility;
 mod sealed {
     use std::marker::PhantomData;
 
-    /// Proof that a call runs on the platform's owner thread: minted only by
-    /// [`OwnerPlatform::text_store_host`](crate::OwnerPlatform::text_store_host),
-    /// which only that thread can hold, and itself neither `Send` nor
-    /// `Sync`. Public in a private module, so no other crate can name or
-    /// build one, and the method that takes it cannot be called outside
-    /// this crate.
+    /// Proof that a call runs on the platform's owner thread: minted inside
+    /// this crate where that thread is proven, by
+    /// [`OwnerPlatform`](crate::OwnerPlatform) (which only that thread can
+    /// hold) for a window's text-store host and for the host's drag
+    /// transport, data store and session-end release, and itself neither
+    /// `Send` nor `Sync`. Public in a private module, so no other crate can
+    /// name or build one, and a method that takes it cannot be called
+    /// outside this crate.
     ///
     /// It proves the owner thread, not the window's thread: a backend
     /// whose windows belong to the thread that created them (Win32) checks
@@ -152,23 +154,12 @@ pub trait HostWindow: Any + sealed::Sealed + PlatformWindow {
     /// windows are bound to their creating thread checks that the caller is
     /// on it, and answers `None` otherwise.
     ///
-    /// Callable only inside this crate, because only
-    /// [`OwnerPlatform::text_store_host`](crate::OwnerPlatform::text_store_host)
+    /// Callable only inside this crate, because only this crate, on the
+    /// owner thread (through [`OwnerPlatform`](crate::OwnerPlatform)),
     /// can build the token. Outside it, the token's type is not exported
-    /// beside this trait. `trybuild_ui::ui_tests` pins both the private-import
-    /// and missing-`Default` diagnostics and a valid owner-capability caller:
-    ///
-    /// ```compile_fail,E0432
-    /// use flui_native::OwnerThreadToken;
-    /// ```
-    ///
-    /// nor conjured:
-    ///
-    /// ```compile_fail,E0277
-    /// fn read(window: &dyn flui_native::HostWindow) {
-    ///     let _ = window.text_store_host(Default::default());
-    /// }
-    /// ```
+    /// beside this trait (`tests/ui/owner_thread_token_is_private.rs`), nor conjured by
+    /// `Default` (`tests/ui/owner_thread_token_has_no_default.rs`); `tests/compiler_guards.rs`
+    /// pins both diagnostics beside a valid owner-capability caller.
     fn text_store_host(&self, owner: OwnerThreadToken) -> Option<Rc<dyn TextStoreHost>>;
 
     /// What the window system does with this window's last frame while it

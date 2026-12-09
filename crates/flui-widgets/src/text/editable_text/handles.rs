@@ -1396,9 +1396,10 @@ fn drag_magnifier(handles: &Rc<FieldHandles>, ctx: &dyn BuildContext) -> Option<
     ))
 }
 
-/// The menu's toolbar over the selection's start (the caret while the
-/// caret's handle shows), or under its end where there is no room above:
-/// see [`crate::text::toolbar`]. Choosing an item takes it away.
+/// The menu's toolbar centred between the selection's two ends over it (the
+/// caret while the caret's handle shows), or under it, clear of the end's
+/// handle, while there is no room above: see [`crate::text::toolbar`].
+/// Choosing an item takes it away.
 fn toolbar(handles: &Rc<FieldHandles>) -> Option<BoxedView> {
     let (first, last) = match handles.shown.get()? {
         Shown::Caret | Shown::CaretToolbar => (HandleSide::Collapsed, HandleSide::Collapsed),

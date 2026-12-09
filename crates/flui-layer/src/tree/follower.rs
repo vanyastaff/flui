@@ -78,6 +78,7 @@ pub fn resolve_follower_transform(tree: &LayerTree, follower_layer_id: LayerId) 
 /// Returns `None` when no leader publishes under `link`, or when a transform
 /// on its chain is singular or not finite, or a follower on it resolves to
 /// nothing.
+#[must_use]
 pub fn leader_origin(tree: &LayerTree, link: LayerLink) -> Option<Point<f64>> {
     let leader_id = tree.leader(link)?;
     let mut chain = Matrix4::IDENTITY;

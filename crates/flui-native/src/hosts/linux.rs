@@ -252,8 +252,8 @@ mod x11 {
     use crate::drag::linux::x11::X11Drag;
     use crate::input::linux::x11::X11Input;
     use crate::owner::linux::x11::{
-        Doorbell, HostDisplays, LoopClipboard, LoopDrag, LoopInput, LoopText, X11Connection,
-        X11Host, X11Loop,
+        Doorbell, HostDisplays, LoopClipboard, LoopDrag, LoopInput, LoopText, PeerWindows,
+        X11Connection, X11Host, X11Loop,
     };
     use crate::text::linux::x11::{X11Ime, X11Text};
     use crate::window::linux::x11::{WindowAtoms, X11Window, X11Windows};
@@ -340,9 +340,10 @@ mod x11 {
             Ok(Rc::new(X11Clipboard::start(Box::new(wake))?))
         }
 
-        /// XDND drops on the windows, on the platform's connection.
+        /// XDND drops on the windows, on the platform's connection, hearing
+        /// peers' windows through the table the windows and the loop share.
         fn drag(
-            connection: &Arc<X11Connection>,
+            peers: &Rc<PeerWindows>,
             doorbell: &Doorbell,
         ) -> Result<Rc<dyn LoopDrag>, PlatformError> {
             let doorbell = doorbell.clone();
@@ -351,7 +352,7 @@ mod x11 {
                     tracing::debug!(%error, "cannot wake the X11 loop for a drop's transfer");
                 }
             });
-            Ok(X11Drag::try_new(connection, wake)?)
+            Ok(X11Drag::try_new(peers, wake)?)
         }
     }
 
@@ -399,13 +400,14 @@ mod x11 {
         ) -> Result<Self, PlatformError> {
             let connection = X11Connection::connect()?;
             let atoms = WindowAtoms::intern(&connection)?;
-            let windows = Arc::clone(&connection);
+            // One table of peers' windows for the windows, the drag and the
+            // loop, so the events selected on a peer's window are what every
+            // feature asked of it.
+            let peers = PeerWindows::new(connection);
             let class = AppClass::current(app_id);
             Self::try_from_parts(
-                |positions| X11Windows::new(positions, windows, atoms, class),
-                |windows| {
-                    X11Loop::try_new::<X11>(connection, Rc::clone(windows) as _, executor, instance)
-                },
+                |positions| X11Windows::new(positions, peers, atoms, class),
+                |windows| X11Loop::try_new::<X11>(Rc::clone(windows) as _, executor, instance),
             )
         }
     }

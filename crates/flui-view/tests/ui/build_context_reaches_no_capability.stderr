@@ -1,0 +1,16 @@
+error[E0599]: the method `capability` exists for reference `&dyn BuildContext`, but its trait bounds were not satisfied
+  --> tests/ui/build_context_reaches_no_capability.rs:13:21
+   |
+13 |         let _ = ctx.capability::<Probe>();
+   |                     ^^^^^^^^^^ method cannot be called on `&dyn BuildContext` due to unsatisfied trait bounds
+   |
+  ::: src/context/build_context.rs
+   |
+   | pub trait BuildContext: sealed::Sealed + flui_foundation::read_scope::ReadScope {
+   | ------------------------------------------------------------------------------- doesn't satisfy `dyn BuildContext: LifecycleContextExt` or `dyn BuildContext: LifecycleContext`
+   |
+   = note: the following trait bounds were not satisfied:
+           `dyn BuildContext: LifecycleContext`
+           which is required by `dyn BuildContext: LifecycleContextExt`
+           `&dyn BuildContext: LifecycleContext`
+           which is required by `&dyn BuildContext: LifecycleContextExt`

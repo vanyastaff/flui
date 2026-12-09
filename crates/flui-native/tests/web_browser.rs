@@ -598,7 +598,7 @@ impl CanvasWindow {
             Rc::clone(&accept),
             Rc::clone(&on_press),
         );
-        let transfer = platform.data_transfer();
+        let transfer = flui_native::testing::data_transfer(&platform);
         handler.react_to_input(move |input| {
             let hovered = match &input {
                 PlatformInput::DragDrop(DragDropEvent::Entered { offer, .. }) => Some(offer.id()),
@@ -1165,7 +1165,7 @@ async fn an_html_drag_over_the_canvas_is_offered_and_dropped() {
     assert_eq!(*allowed, TransferActions::COPY | TransferActions::MOVE);
     assert_eq!(*action, TransferActions::COPY);
     assert_eq!(offer.id(), *id);
-    let transfer = window.platform.data_transfer();
+    let transfer = flui_native::testing::data_transfer(&window.platform);
     let TransferPayload::Text(text) = transfer
         .request(*id, text_index(offer), TransferLimits::default())
         .await
@@ -1241,11 +1241,11 @@ async fn a_declined_drag_is_refused_and_its_leave_retires_the_offer() {
         panic!("enter, move, exit: {events:?}");
     };
     assert_eq!(offer.id(), *id);
-    let request =
-        window
-            .platform
-            .data_transfer()
-            .request(*id, text_index(offer), TransferLimits::default());
+    let request = flui_native::testing::data_transfer(&window.platform).request(
+        *id,
+        text_index(offer),
+        TransferLimits::default(),
+    );
     assert!(matches!(request.await, Err(TransferError::StaleOffer(_))));
 }
 
@@ -1385,7 +1385,7 @@ struct HostedCanvas {
     handler: Rc<RecordingWindowHandler>,
     host: Rc<dyn TextStoreHost>,
     keys: Rc<RefCell<Vec<KeyEvent>>>,
-    active: Arc<parking_lot::Mutex<Vec<bool>>>,
+    active: Rc<RefCell<Vec<bool>>>,
 }
 
 impl HostedCanvas {
@@ -1419,8 +1419,8 @@ impl HostedCanvas {
                 let host = owner
                     .text_store_host(&window)
                     .ok_or("the web window serves text stores")?;
-                let active = Arc::new(parking_lot::Mutex::new(Vec::new()));
-                let seen = Arc::clone(&active);
+                let active = Rc::new(RefCell::new(Vec::new()));
+                let seen = Rc::clone(&active);
                 let observed = std::rc::Rc::downgrade(&window);
                 let last = Cell::new(window.state().focus.is_focused());
                 handler.react_to_state_change(move || {
@@ -1429,7 +1429,7 @@ impl HostedCanvas {
                     };
                     let focused = window.state().focus.is_focused();
                     if focused != last.replace(focused) {
-                        seen.lock().push(focused);
+                        seen.borrow_mut().push(focused);
                     }
                 });
                 *out.borrow_mut() = Some(Self {
@@ -1591,7 +1591,7 @@ fn a_textarea_serves_the_field_without_edit_context() {
         let canvas = HostedCanvas::open();
         assert!(focus_canvas());
         let store = InMemoryTextStore::new("ab");
-        let reported = canvas.active.lock().len();
+        let reported = canvas.active.borrow_mut().len();
         canvas.host.focus_store(Some(as_store(&store)));
         let state = editor().expect("a textarea in the text-input host after the canvas");
         assert_eq!((state.value.as_str(), state.focused), ("ab", true));
@@ -1601,7 +1601,7 @@ fn a_textarea_serves_the_field_without_edit_context() {
             state.font_size
         );
         assert!(
-            canvas.active.lock()[reported..].is_empty(),
+            canvas.active.borrow_mut()[reported..].is_empty(),
             "focus moved within the canvas's area: no window focus change"
         );
         assert!(canvas.window.state().focus.is_focused());
@@ -2188,11 +2188,11 @@ async fn an_animation_frame_request_is_stamped_with_the_browsers_frame_time() {
     const HELD_MS: f64 = 25.0;
     let canvas = HostedCanvas::open();
     // `(requests seen, how long before the callback ran the second one's vsync was)`.
-    let seen = Arc::new(parking_lot::Mutex::new((0_usize, Duration::ZERO)));
-    let (record, window) = (Arc::clone(&seen), Rc::clone(&canvas.window));
+    let seen = Rc::new(RefCell::new((0_usize, Duration::ZERO)));
+    let (record, window) = (Rc::clone(&seen), Rc::clone(&canvas.window));
     canvas.handler.react_to_frame(move |request| {
         let now = flui_platform::EventTime::from_nanos(flui_native::event_timestamp_ns());
-        let mut seen = record.lock();
+        let mut seen = record.borrow_mut();
         seen.0 += 1;
         if seen.0 == 2 {
             seen.1 = now.saturating_duration_since(request.vsync);
@@ -2211,7 +2211,7 @@ async fn an_animation_frame_request_is_stamped_with_the_browsers_frame_time() {
     });
     canvas.window.request_redraw();
     wait(300).await;
-    let (requests, age) = *seen.lock();
+    let (requests, age) = *seen.borrow_mut();
     assert!(requests >= 2, "{requests} frame requests in 300 ms");
     assert!(
         age >= Duration::from_millis(20),

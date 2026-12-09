@@ -154,7 +154,7 @@ impl UiRuntime {
             // process-global, not presentation-local. Unwind safety, which `catch`
             // asserts, follows the same reasoning as every inner boundary in this
             // workspace: the tree types are lock-free interior-mutability
-            // structures whose guards release during unwind (parking_lot
+            // structures whose guards release during unwind (a lock
             // does not poison), and the pipeline retains NEEDS_LAYOUT/dirty
             // marks on failure, so the next pump re-attempts from retained
             // premises rather than trusting partially-updated ones. What is

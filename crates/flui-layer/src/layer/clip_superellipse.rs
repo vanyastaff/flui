@@ -47,6 +47,7 @@ pub struct ClipSuperellipseLayer {
 impl ClipSuperellipseLayer {
     /// Clips the subtree to a superellipse; `Clip::None` is accepted and lowered as no clip.
     #[inline]
+    #[must_use]
     pub fn new(clip_superellipse: RSuperellipse, clip_behavior: Clip) -> Self {
         Self {
             clip_superellipse,
@@ -56,36 +57,42 @@ impl ClipSuperellipseLayer {
 
     /// Anti-aliased clip edge.
     #[inline]
+    #[must_use]
     pub fn anti_alias(clip_superellipse: RSuperellipse) -> Self {
         Self::new(clip_superellipse, Clip::AntiAlias)
     }
 
     /// Aliased clip: cheapest, jagged on curves and diagonals.
     #[inline]
+    #[must_use]
     pub fn hard_edge(clip_superellipse: RSuperellipse) -> Self {
         Self::new(clip_superellipse, Clip::HardEdge)
     }
 
     /// The clip shape.
     #[inline]
+    #[must_use]
     pub fn clip_superellipse(&self) -> &RSuperellipse {
         &self.clip_superellipse
     }
 
     /// How the edge is rasterised; `Clip::None` means no clip.
     #[inline]
+    #[must_use]
     pub fn clip_behavior(&self) -> Clip {
         self.clip_behavior
     }
 
     /// The clip shape's bounding box.
     #[inline]
+    #[must_use]
     pub fn bounds(&self) -> Rect<f64> {
         self.clip_superellipse.outer_rect()
     }
 
     /// Whether the layer clips at all (`clip_behavior != Clip::None`).
     #[inline]
+    #[must_use]
     pub fn is_clipping(&self) -> bool {
         self.clip_behavior.is_clipping()
     }

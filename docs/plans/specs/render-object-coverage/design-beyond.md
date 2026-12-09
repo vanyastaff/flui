@@ -222,43 +222,53 @@ single commit of a lazy sliver's shown answer, which W20 and W25 both join
 
 ## W21. Tracks and a grid
 
-- **What exists.** `RenderTable` (`layout/table.rs`) sizes columns with `compute_column_widths`
-  and `grow_and_shrink_column_widths` from `TableColumnWidth`: fixed, flex, intrinsic with an
-  optional flex, fraction of the available width, and the maximum and minimum of two. It has no
-  spans and no placement.
-- **The track module** *(proposed, `layout/tracks.rs`)*:
-  - `TrackSize` is `TableColumnWidth` under the name its field uses, with the same six
-    variants and the same `serde` derive. `TableColumnWidth` is deleted; the migration is the
-    rename, and every user moves in the same change: `RenderTable`, `Table` and their tests;
-    the re-exports in `crates/flui-objects/src/lib.rs`, `crates/flui-widgets/src/lib.rs` and
-    `crates/flui-sdk/src/lib.rs` (`flui_sdk::rendering::objects`), with the two lines of
-    `crates/flui-sdk/tests/surface.rs` that pin the old name; and
-    `packages/flui-material/src/data_table.rs` with its tests, whose public
-    `column_width(TableColumnWidth)` becomes `column_width(TrackSize)`. The facade's surface
-    changes by one name, which the changelog fragment states with its replacement.
-  - `resolve(tracks, available, gap, query) -> RenderResult<Vec<f64>>` is the table's width
-    algorithm moved (`extent_for_spec`, `compute_column_widths`,
-    `grow_and_shrink_column_widths`): it is already generic over one closure that answers a
-    child's intrinsic size. `RenderTable`'s rows are the proof that nothing changed.
+- **What exists.** `RenderTable` (`layout/table.rs`) sizes columns with `tracks::resolve` from
+  `TrackSize`: fixed, flex, intrinsic with an optional flex, fraction of the available width,
+  and the maximum and minimum of two. It has no spans and no placement.
+- **The track module** (`layout/tracks.rs`, built):
+  - `TrackSize` has the six variants and the `serde` derive, under the name CSS Grid gives a
+    track's size. It is the one track type: `RenderTable`, `Table` and flui-material's
+    `DataColumn::column_width` take it.
+  - `resolve(tracks, gap, min_extent, max_extent, query) -> RenderResult<Vec<f64>>` is the
+    table's width algorithm moved, and `intrinsic_extent(tracks, gap, kind, query)` the sum its
+    intrinsic widths take. `query(track, kind)` answers the largest intrinsic extent of a
+    track's content, which the table computes over the column's cells. The gaps between tracks
+    come out of the room before the tracks share it; the table passes 0, and the grid's rows
+    pin it. `RenderTable`'s rows are the proof that nothing changed.
+  - A `Fraction` is a share of the maximum less the gaps, as CSS's `fr` shares what the gaps
+    leave: `[Fraction(0.5); 2]` 10 apart under 100 are 45 each and fill the grid. A share of
+    the whole maximum would overflow by the gaps whenever the fractions sum to one, which is
+    what a caller who writes halves means. The table passes no gap, so its fractions are
+    unchanged.
   - `minmax(min, 1fr)` of CSS is `TrackSize::max(min, TrackSize::Flex(1.0))` as the table
     already evaluates the combinator: the width is the larger of the two and the flex is
     carried over.
-- **`RenderGrid`** *(proposed, `layout/grid.rs`)*, `Arity = Variable`:
+- **`RenderGrid`** *(`layout/grid.rs`)*, `Arity = Variable`:
   - *Configuration.* Column tracks, row tracks, the size of tracks added implicitly (content
     by default), a gap per axis, the default alignment in a cell, the text direction.
-  - *Per child.* `GridParentData` *(proposed)*: an optional start column and row, a span on
+  - *Per child.* `GridParentData`: an optional start column and row, a span on
     each axis (at least one), an optional alignment. `GridCell` is the `ParentDataView` that
     writes it.
   - *Placement.* Children that name a cell are placed first; two that overlap are a layout
-    error that names both (layering is `Stack`'s job, inside a cell). The rest take the next
-    free cell in row order, a spanning one the next free run. No dense packing: the visual
-    order never departs from the child order, which is the reading and focus order.
+    error, which names its two children in a `tracing` warning (layering is `Stack`'s job,
+    inside a cell). The rest take the next free cell in row order, a spanning one the next free
+    run. No dense packing: the visual order never departs from the child order, which is the
+    reading and focus order.
   - *Sizing.* Columns first: a content track takes the widest single-span child's intrinsic
-    width; a spanning child's excess over its tracks and gaps is shared equally among the
-    tracks it spans that can grow (content or flex), or among all of them when none can; then
+    width; a spanning child that crosses a content track, the narrowest spans first, divides its
+    excess over its tracks and gaps equally among the tracks it spans that can grow (content or
+    flex), and each content track keeps its share (a flex track grows only with the free room;
+    a fixed or fraction track keeps its size, so a child spanning only those overflows); then
     `resolve` distributes the free width. Rows second, with column widths known: a content row
     takes the tallest child at its resolved width. Flex tracks on an unbounded axis are a
-    layout error.
+    layout error, and so are an axis's tracks and gaps that sum past the largest finite length
+    (a gap of `1e308` between three tracks), in the layout, the dry layout and the intrinsic
+    sizes. A child's offset is held to the finite range, so no cell, offset or size the grid
+    publishes is infinite. A negative or NaN length or fraction, and a flex factor that is
+    negative or not finite, is zero in `TrackSize::extent`, for the table too.
+  - *A blocked row is jumped.* A row the placement cursor scanned from column 0 and found
+    blocked at every column sends it to the lowest end of what blocked it, so a deep span over
+    every column costs one step, not a probe per row.
   - *A flex track has no content floor.* `TrackSize::Flex` is the table's: a child wider than
     its share overflows its cell and the grid clips it through its `OverflowClip`. The floor is
     asked for explicitly, `Intrinsic { flex: Some(1.0) }`. CSS's implicit `min-width: auto` is
@@ -272,9 +282,9 @@ single commit of a lazy sliver's shown answer, which W20 and W25 both join
   .column(..).row(..).column_span(..).row_span(..)`.
 - **Crates.** `flui-objects`, `flui-widgets`. `GridParentData` is defined in `flui-objects`:
   `ParentData` is a public trait and a child's offset is stored through `position_child`, not in
-  the parent data. Every parent-data type on `main` lives in `flui-rendering`, so this is the
-  first one outside it ([design.md](design.md), "Unverified"); if it cannot be, the type is one
-  new file in `flui-rendering/src/parent_data/` and the grid's task becomes gated.
+  the parent data. It is the first parent-data type outside `flui-rendering`; the harness seeds
+  only that crate's types at mount, so the grid's rows write it after mount
+  ([gaps](../../../gaps.md#the-render-object-harness-seeds-no-parent-data-type-defined-outside-flui-rendering)).
 - **Later users.** A lazy table on W16's viewport resolves its column widths with `resolve`.
 - **Pitfalls elsewhere (recollection).** CSS: a share with a content minimum that overflows; a
   row height that depends on a width resolved in the wrong pass; dense placement and reading
@@ -373,14 +383,12 @@ single commit of a lazy sliver's shown answer, which W20 and W25 both join
 
 ## W23. One placement policy for a floating child
 
-- **What exists.** Two private single-child layout delegates: `MenuPlacement`
-  (`crates/flui-widgets/src/popup_menu.rs`), which loosens the constraints, flips across the
-  anchor and then clamps, so a menu that fits on neither side covers its anchor; and
-  `ToolbarLayout` (`crates/flui-widgets/src/text/selection_menu/toolbar.rs`), which goes over
-  or under its anchors with a gap. A layout delegate's methods take `&self`, and a delegate
-  is made anew on each build. No tooltip, dropdown or autocomplete exists yet; each would be
-  a third.
-- **Shape** *(proposed, `crates/flui-widgets/src/overlay/placement.rs`)*:
+- **What exists.** The popup menu (`crates/flui-widgets/src/popup_menu.rs`) and the selection
+  toolbar (`crates/flui-widgets/src/text/selection_menu/toolbar.rs`) both place through
+  `AnchoredLayout`; neither keeps a delegate of its own. A layout delegate's methods take
+  `&self`, and a delegate is made anew on each build. No tooltip, dropdown or autocomplete
+  exists yet; each is a further caller of the same delegate.
+- **Shape** (`crates/flui-widgets/src/overlay/placement.rs`):
 
   ```rust
   #[non_exhaustive]
@@ -395,21 +403,25 @@ single commit of a lazy sliver's shown answer, which W20 and W25 both join
       Shrink,
   }
 
+  /// Where the child stands along its side; a start or end alignment hangs from the
+  /// anchor's other edge where the child would run past the area.
+  #[non_exhaustive]
+  pub enum PlacementAlignment { Start, Center, End }
+
+  /// Built by `new(preferred)` and `fallback`, `alignment`, `gap`, `margin`, `no_fit`.
   pub struct AnchoredPlacement { /* sides in order, alignment, gap, margin, no_fit */ }
 
   #[non_exhaustive]
   pub struct Placed {
       pub offset: Offset,
       pub side: PlacementSide,
+      /// Whether the child's rectangle overlaps the anchor's, computed from the two.
       pub covers_anchor: bool,
-      pub anchor_in_area: bool,
   }
 
   impl AnchoredPlacement {
-      /// The room beside the anchor on one side.
-      pub fn room(&self, anchor: Rect, area: Rect, side: PlacementSide) -> Size;
       /// The largest size the child may take, before a side is known.
-      pub fn limit(&self, anchor: Rect, area: Rect) -> Size;
+      pub fn limit(&self, anchor: Rect, area: Rect, direction: TextDirection) -> Size;
       pub fn place(
           &self,
           anchor: Rect,
@@ -421,39 +433,53 @@ single commit of a lazy sliver's shown answer, which W20 and W25 both join
   }
   ```
 
-  Pure functions, and one `SingleChildLayoutDelegate` over them.
+  Pure functions, and one `SingleChildLayoutDelegate` over them, `AnchoredLayout::new(placement,
+  anchor, area, direction, memory)`. `limit` and `place` take the reading direction, since the
+  room on `Start` is the left or the right of the anchor. The room of one side stays private:
+  no caller reads it.
 - **The order of the rules, fixed.** A delegate must constrain its child before it knows the
   child's size, and the side depends on that size, so the limit cannot depend on the side
   chosen. `limit` is therefore one of two side-independent sizes: under `NoFit::Shrink`, the
   room of the roomiest listed side, so whatever the child's size it fits there; under
-  `NoFit::Overlap`, the area less its margin. Then `place` takes the first listed side whose
-  room holds the child, keeping `current` while the child still fits on it. Then the result
-  is shifted along the side to stay inside the area less its margin.
+  `NoFit::Overlap`, the area less its margin. Then `place` takes the side: `current` while the
+  child still fits on it, unless a side listed before it holds the child with 16 logical
+  pixels to spare along its axis; else the first listed side whose room holds the child. Then
+  the result is shifted along the side to stay inside the area less its margin.
 - **When no side fits.** Only under `Overlap`. `place` takes the listed side with the most
-  room, clamps the child into the area and returns `covers_anchor: true`; the result is
-  finite and inside the area whenever the child is no larger than it. That is what the popup
-  menu does today, now stated and reported. A caller that must never cover its anchor (a
-  tooltip, an autocomplete under a field) asks for `Shrink` and gives its child a scrolling
-  body.
+  room and clamps the child into the area; the result is finite and inside the area whenever
+  the child is no larger than it. `covers_anchor` is computed from the child's and the
+  anchor's rectangles, so a child clamped into a gap beside its anchor covers nothing and
+  says so. That is what the popup menu does today, now stated. A caller that must never cover
+  its anchor (a tooltip, an autocomplete under a field) asks for `Shrink` and gives its child
+  a scrolling body.
 - **Stability, and where the side is remembered.** `current` is kept while the child still
-  fits on it, so an anchor at the threshold does not flip on every frame. The delegate cannot
-  hold it: it is rebuilt each build. The popup's state owns a `PlacementMemory` *(proposed,
-  an `Rc<Cell<Option<PlacementSide>>>`)* created in `create_state` and hands it to each
-  build's delegate, which reads it before and writes it after `place`. It is state only the
-  owner thread touches, written in layout with no user code run, and it takes no part in the
-  delegate's `should_relayout`. It lives as long as the popup, so a new popup starts with no
-  side.
-- **The area.** Every caller gets it from one function, `PlacementArea::of(ctx)` *(proposed)*:
+  fits on it, so an anchor at the threshold does not flip on every frame, and an earlier side
+  takes the child back once it has room to spare, so a toolbar a scroll pushed under the
+  selection goes back over it. The delegate cannot hold the side: it is rebuilt each build.
+  The popup's state owns a `PlacementMemory` (an `Rc<Cell<Option<PlacementSide>>>`) created
+  in `create_state` and hands it to each build's delegate, which reads it before and writes it
+  after `place`. It is state only the owner thread touches, written in layout with no user
+  code run, and it takes no part in the delegate's `should_relayout`. It lives as long as the
+  popup, so a new popup starts with no side. A dry baseline query calls the same delegate
+  method as a layout and writes the side too; telling the two apart needs a hook in
+  `flui-rendering` (`docs/gaps.md`).
+- **The area.** Every caller gets it from one function, `PlacementArea::of(ctx)`:
   the overlay's rectangle less the `MediaQuery` view insets and padding (the keyboard, a
   cutout), which makes the popup rebuild when the keyboard moves. The caller's margin is
-  applied on top. No popup subtracts an inset by hand.
+  applied on top. No popup subtracts an inset by hand. The insets are measured from the
+  window's edges and taken off the overlay's, so an overlay that does not reach a window edge
+  loses room it need not (`docs/gaps.md`).
 - **Edge cases.** A child larger than the area is placed at the area's start and the result is
-  finite. An anchor outside the area gives `anchor_in_area: false`, and the caller hides or
-  keeps the child.
-- **Replaced forms.** `MenuPlacement` and `ToolbarLayout` are deleted in the same change; the
-  popup menu configures the delegate with `NoFit::Overlap` and its present sides, the
-  selection toolbar with its over-and-under order and gap, and their placement tests stay as
-  they are. `packages/flui-cupertino/src/navigation_toolbar.rs` has a type of its own named
+  finite. A child whose anchor is outside the area is still placed inside it; no caller hides
+  it.
+- **Replaced forms.** The menu's and the toolbar's own delegates are gone; the popup menu
+  configures the delegate with `NoFit::Overlap`, below then above and a start alignment, the
+  selection toolbar with its over-and-under order, gap and margin, and their placement tests
+  stay as they were. The toolbar's anchor is the rectangle from the top of the selection's
+  start line to the bottom of its end line, reaching down by the clearance of the handle
+  under the end, so a toolbar is centred between the x of the selection's two ends rather
+  than on its start.
+  `packages/flui-cupertino/src/navigation_toolbar.rs` has a type of its own named
   `ToolbarLayout`, a multi-child delegate for a navigation bar; it is another concept and
   stays.
 - **Crates.** `flui-widgets` only. No render object.

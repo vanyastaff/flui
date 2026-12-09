@@ -24,7 +24,11 @@
   [ADR-0410](ADR-0410-the-agents-device-owns-the-scroll-or-trackpad-gesture-under-way.md) for
   three clauses of §9 only: its refusal of a trackpad gesture as `not_supported`, its list of
   what a sequence leaves held and a release lets go, and its list of what is refused whole
-  before anything plays.
+  before anything plays; and
+  [ADR-0421](ADR-0421-a-windows-runtime-owns-every-hold-a-development-client-leaves.md)
+  for §4, §8 and the clauses of §9 and §11 on input leases
+  and recordings only: what a client leaves is a hold of its lease in the window's runtime
+  (ADR-0421 §12).
 - **Related:** [ADR-0238](ADR-0238-flui-driver-protocol.md) (the protocol);
   [ADR-0287](ADR-0287-owner-state-is-committed-before-user-code-runs.md) (user code runs after
   the state is committed); [ADR-0083](ADR-0083-one-frame-transaction-in-flui-runtime.md) (what

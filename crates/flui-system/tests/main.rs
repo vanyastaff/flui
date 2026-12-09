@@ -10,8 +10,16 @@ mod dialogs;
 mod grants;
 mod launcher;
 #[cfg(target_os = "linux")]
+#[expect(
+    clippy::disallowed_types,
+    reason = "the stand-in portal's `a{sv}` dictionaries are keyed by names the D-Bus peer sends, and zbus's `interface` expansion names std `HashMap`"
+)]
 mod portal;
 #[cfg(target_os = "linux")]
+#[expect(
+    clippy::disallowed_types,
+    reason = "the stand-in portal's `a{sv}` dictionaries are keyed by names the D-Bus peer sends, and zbus's `interface` expansion names std `HashMap`"
+)]
 mod portal_services;
 mod services;
 mod shell_services;

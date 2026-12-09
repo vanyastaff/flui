@@ -61,6 +61,7 @@ impl PictureLayer {
     /// let layer = PictureLayer::new(Canvas::new().finish());
     /// assert!(layer.is_empty());
     /// ```
+    #[must_use]
     pub fn new(picture: DisplayList) -> Self {
         Self {
             picture: Arc::new(picture),
@@ -68,17 +69,20 @@ impl PictureLayer {
     }
 
     /// The recorded commands the backend replays.
+    #[must_use]
     pub fn picture(&self) -> &DisplayList {
         &self.picture
     }
 
     /// The union of the commands that contribute bounds, or `None` when
     /// none does (a list of only clips or `DrawPaint`s has no extent).
+    #[must_use]
     pub fn bounds(&self) -> Option<Rect<f64>> {
         self.picture.bounds()
     }
 
     /// Whether there are no commands to replay.
+    #[must_use]
     pub fn is_empty(&self) -> bool {
         self.picture.is_empty()
     }

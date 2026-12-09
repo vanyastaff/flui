@@ -110,6 +110,7 @@
 //! | `RenderWrap` | `harness_render_wrap_*`, `harness_wrap_*` | yes | yes | yes | yes | shown clip |
 //! | `RenderOverflowBar` | `harness_overflow_bar_*` | yes | yes | — | yes | dry layout, intrinsics, baseline, rtl, updates |
 //! | `RenderFirstThatFits` | `harness_first_that_fits_*` | yes | yes | yes | yes | dry layout, baseline, shown record |
+//! | `RenderGrid` | `harness_grid_*` | yes | yes | no | yes | intrinsics, dry layout, dry baseline, rtl, errors |
 //! | `RenderIntrinsicWidth` | `harness_intrinsic_width_*` | yes | — | — | yes | queries |
 //! | `RenderIntrinsicHeight` | `harness_intrinsic_height_*` | yes | — | — | yes | queries |
 //! | `RenderConstrainedOverflowBox` | `harness_constrained_overflow_box_*` | yes | — | — | yes | — |
@@ -167,6 +168,8 @@ mod first_that_fits;
 mod flutter_corpus;
 #[path = "harness/frame_contracts.rs"]
 mod frame_contracts;
+#[path = "harness/grid.rs"]
+mod grid;
 #[path = "harness/image_paint.rs"]
 mod image_paint;
 #[path = "harness/layout_geometry.rs"]
@@ -213,7 +216,7 @@ use flui_interaction::pointer::InteractionLane;
 use flui_interaction::pointer::{HitTestBehavior, HitTestResult, MouseRegionCallbacks};
 use flui_interaction::pointer::{MouseTracker, PointerMotionKind};
 use flui_layer::{LayerLink, LeaderClip};
-use flui_objects::TableColumnWidth;
+use flui_objects::TrackSize;
 use flui_objects::*;
 use flui_painting::{Alignment, BoxFit, BoxShape, ImagePlacement};
 use flui_painting::{Canvas, DrawOp, paint::Paint};
@@ -327,6 +330,7 @@ const RENDER_OBJECT_TYPES: &[&str] = &[
     "RenderListBody",
     "RenderFlow",
     "RenderTable",
+    "RenderGrid",
     "RenderTheater",
     "RenderToolbarItems",
     "RenderAbsorbPointer",
@@ -3894,6 +3898,59 @@ fn harness_container_childless_fills_bounded_and_collapses_unbounded() {
         .with_constraints(BoxConstraints::new(0.0, 300.0, 0.0, f64::INFINITY))
         .run_layout();
     assert_eq!(half.box_geometry(half.root()), Size::new(300.0, 0.0),);
+}
+
+/// A matrix change that keeps the container's `TransformLayer` patches it;
+/// one that makes or removes the layer (none, a translation painted as an
+/// offset, a matrix that collapses or is not finite) repaints. A childless
+/// container owns the layer too, since it paints its chrome through it; a
+/// childless `RenderTransform` paints nothing and owns none.
+fn harness_container_transform_change_patches_only_a_kept_layer() {
+    use flui_rendering::RenderUpdateImpact;
+    let turn = Matrix4::rotation_z(0.1);
+    let flat = Matrix4::scaling(0.0, 1.0, 1.0);
+    let endless = Matrix4::translation(f64::INFINITY, 0.0, 0.0);
+    let moved = Matrix4::translation(10.0, 0.0, 0.0);
+    for (case, from, to, patched) in [
+        (
+            "a turn to another turn",
+            Some(turn),
+            Some(Matrix4::rotation_z(0.2)),
+            true,
+        ),
+        ("a translation to a turn", Some(moved), Some(turn), false),
+        ("a turn to a translation", Some(turn), Some(moved), false),
+        (
+            "a turn to a flattened matrix",
+            Some(turn),
+            Some(flat),
+            false,
+        ),
+        (
+            "a turn to a non-finite translation",
+            Some(turn),
+            Some(endless),
+            false,
+        ),
+        ("none to a turn", None, Some(turn), false),
+    ] {
+        let mut container = RenderContainer::new();
+        let _ = container.set_transform(from);
+        let impact = container.set_transform(to);
+        let expected = if patched {
+            RenderUpdateImpact::COMPOSITED_LAYER_UPDATE
+        } else {
+            RenderUpdateImpact::PAINT
+        } | RenderUpdateImpact::SEMANTICS_GEOMETRY;
+        assert_eq!(impact, expected, "{case}");
+    }
+    // A transform with no child paints nothing, so it owns no layer to patch.
+    let mut childless = RenderTransform::new(turn);
+    assert_eq!(
+        childless.set_transform(Matrix4::rotation_z(0.2)),
+        RenderUpdateImpact::PAINT | RenderUpdateImpact::SEMANTICS_GEOMETRY,
+        "a childless transform repaints"
+    );
 }
 
 /// A singular matrix compresses the subtree below a pixel, so nothing is
@@ -10437,7 +10494,7 @@ fn harness_sliver_opacity_alpha_zero_emits_no_opacity_layer() {
 // the `RenderBox` blanket impl already does (render_box.rs:630).
 //
 // The pipeline compositing-bits walk (`PipelineOwner::update_subtree_compositing_bits`,
-// owner/mod.rs:2355) calls `node.always_needs_compositing()`, which dispatches
+// `pipeline/owner/compositing.rs`) calls `node.always_needs_compositing()`, which dispatches
 // through `RenderNode` → `dyn RenderObject<SliverProtocol>::always_needs_compositing()`.
 // Without the forward the vtable returns the default `false`, so a
 // `RenderSliverOpacity` with partial alpha never gets its own compositing layer
@@ -12380,6 +12437,10 @@ fn table_tight_width_loose_height(width: f64, max_height: f64) -> BoxConstraints
     BoxConstraints::new(width, width, 0.0, max_height)
 }
 
+#[expect(
+    clippy::disallowed_types,
+    reason = "`RenderTable::with_column_widths` takes the std map its column indices are authored in"
+)]
 fn harness_table_grid_lays_out_each_cell_at_its_exact_offset_and_size() {
     // 2 columns: Fixed(50) + Flex(1.0, the default) under a tight 200px
     // width -> column widths resolve to [50, 150] (pass 2 grows the flex
@@ -12387,8 +12448,7 @@ fn harness_table_grid_lays_out_each_cell_at_its_exact_offset_and_size() {
     // tallest cell: row 0 = max(20, 30) = 30; row 1 = max(15, 10) = 15.
     let run = RenderTester::mount(
         box_node(
-            RenderTable::new(2)
-                .with_column_widths(HashMap::from([(0, TableColumnWidth::Fixed(50.0))])),
+            RenderTable::new(2).with_column_widths(HashMap::from([(0, TrackSize::Fixed(50.0))])),
         )
         .child(box_node(RenderColoredBox::red(50.0, 20.0)).label("a"))
         .child(box_node(RenderColoredBox::green(150.0, 30.0)).label("b"))
@@ -13736,6 +13796,7 @@ const FAMILY_FILES: &[(&str, &str)] = family_files![
     first_that_fits,
     flutter_corpus,
     frame_contracts,
+    grid,
     image_paint,
     layout_geometry,
     overflow_bar,
@@ -15628,6 +15689,10 @@ fn family_content_paint() {
                 "container_singular_transform_paints_and_hits_nothing",
                 harness_container_singular_transform_paints_and_hits_nothing,
             ),
+            (
+                "container_transform_change_patches_only_a_kept_layer",
+                harness_container_transform_change_patches_only_a_kept_layer,
+            ),
         ],
     );
 }
@@ -16422,6 +16487,10 @@ fn family_shown() {
                 shown::harness_wrap_hits_and_publishes_a_child_only_where_it_paints,
             ),
             (
+                "grid_hits_and_publishes_a_child_only_where_it_paints",
+                shown::harness_grid_hits_and_publishes_a_child_only_where_it_paints,
+            ),
+            (
                 "wrap_that_stops_hits_and_publishes_a_child_only_where_it_paints",
                 shown::harness_wrap_that_stops_hits_and_publishes_a_child_only_where_it_paints,
             ),
@@ -16867,6 +16936,75 @@ fn family_first_that_fits() {
             (
                 "first_that_fits_dry_layout_makes_the_same_choice",
                 first_that_fits::harness_first_that_fits_dry_layout_makes_the_same_choice,
+            ),
+        ],
+    );
+}
+
+#[test]
+fn family_grid() {
+    run_family(
+        "grid",
+        &[
+            (
+                "grid_places_a_child_at_the_cell_its_parent_data_names",
+                grid::harness_grid_places_a_child_at_the_cell_its_parent_data_names,
+            ),
+            (
+                "grid_shares_free_space_among_fraction_tracks",
+                grid::harness_grid_shares_free_space_among_fraction_tracks,
+            ),
+            (
+                "grid_sizes_a_content_track_to_its_widest_child",
+                grid::harness_grid_sizes_a_content_track_to_its_widest_child,
+            ),
+            (
+                "grid_shares_the_width_of_a_spanning_child_among_its_tracks",
+                grid::harness_grid_shares_the_width_of_a_spanning_child_among_its_tracks,
+            ),
+            (
+                "grid_shares_the_height_of_a_spanning_child_among_its_rows",
+                grid::harness_grid_shares_the_height_of_a_spanning_child_among_its_rows,
+            ),
+            (
+                "grid_sizes_rows_after_columns",
+                grid::harness_grid_sizes_rows_after_columns,
+            ),
+            (
+                "grid_places_unplaced_children_in_row_order",
+                grid::harness_grid_places_unplaced_children_in_row_order,
+            ),
+            (
+                "grid_refuses_overlapping_explicit_cells",
+                grid::harness_grid_refuses_overlapping_explicit_cells,
+            ),
+            (
+                "grid_refuses_a_cell_past_its_track_limit",
+                grid::harness_grid_refuses_a_cell_past_its_track_limit,
+            ),
+            (
+                "grid_refuses_tracks_and_gaps_past_the_largest_finite_length",
+                grid::harness_grid_refuses_tracks_and_gaps_past_the_largest_finite_length,
+            ),
+            (
+                "grid_intrinsics_match_its_layout",
+                grid::harness_grid_intrinsics_match_its_layout,
+            ),
+            (
+                "grid_mirrors_its_columns_in_rtl",
+                grid::harness_grid_mirrors_its_columns_in_rtl,
+            ),
+            (
+                "grid_of_flex_tracks_under_an_unbounded_axis_is_a_layout_error",
+                grid::harness_grid_of_flex_tracks_under_an_unbounded_axis_is_a_layout_error,
+            ),
+            (
+                "grid_setters_report_what_they_change",
+                grid::harness_grid_setters_report_what_they_change,
+            ),
+            (
+                "grid_describes_its_tracks_alignment_and_direction",
+                grid::harness_grid_describes_its_tracks_alignment_and_direction,
             ),
         ],
     );

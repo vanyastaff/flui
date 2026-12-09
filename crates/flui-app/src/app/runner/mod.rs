@@ -829,7 +829,7 @@ mod tests {
             let _clear_guard = OwnerHostClearGuard::arm();
             let platform = headless_platform();
             let _ = platform.run(crate::app::runner::app_handler(|owner| {
-                install_owner_platform(owner).expect("install owner wake transport");
+                install_owner_platform(owner);
                 panic!("exercise on_ready panic cleanup");
             }));
         }));
@@ -854,7 +854,7 @@ mod tests {
 
     /// A host that records what it was told to focus, from wherever the
     /// headless platform's factory built it.
-    struct FocusLog(std::sync::Arc<parking_lot::Mutex<Vec<bool>>>);
+    struct FocusLog(std::sync::Arc<flui_foundation::sync::CrossThreadMutex<Vec<bool>>>);
 
     impl flui_platform::text::store::TextStoreHost for FocusLog {
         fn focus_store(
@@ -887,14 +887,14 @@ mod tests {
     fn presentation_window_hands_a_pull_window_s_host_to_its_presentation() {
         use std::sync::Arc;
 
-        let heard = Arc::new(parking_lot::Mutex::new(Vec::new()));
+        let heard = Arc::new(flui_foundation::sync::CrossThreadMutex::new(Vec::new()));
         let log = Arc::clone(&heard);
         let platform = flui_native::testing::HeadlessPlatform::new()
             .with_text_store_host(move || std::rc::Rc::new(FocusLog(Arc::clone(&log))));
         let _clear_guard = OwnerHostClearGuard::arm();
         Box::new(platform)
             .run_raising(crate::app::runner::app_handler(|owner| {
-                install_owner_platform(owner).expect("install owner wake transport");
+                install_owner_platform(owner);
                 let window = with_owner_platform(|owner| {
                     owner.open_routed(flui_platform::WindowOptions::default())
                 })

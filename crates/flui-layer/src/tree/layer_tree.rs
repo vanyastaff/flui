@@ -3,7 +3,7 @@
 //! A `LayerTree` is built pre-order for hand-authored scenes (`SceneBuilder`,
 //! `HeadlessRenderer`, hot-reload scene plugins, and `testing` oracles;
 //! production frames write patches into [`SceneOwner`](crate::SceneOwner)
-//! directly) and converted into a [`Scene`] via [`Scene::new`]. It is born
+//! directly) and converted into a [`Scene`] via [`Scene::new`](crate::Scene::new). It is born
 //! with its root and nothing is ever removed or
 //! re-parented: the only way to add a node is [`LayerTree::push_child`], which
 //! mints the child's id in the same call that links it. A fresh id has no descendants, so a cycle or a
@@ -171,6 +171,7 @@ impl LayerTree {
 
     /// The root's id.
     #[inline]
+    #[must_use]
     pub fn root(&self) -> LayerId {
         ROOT
     }
@@ -217,6 +218,7 @@ impl LayerTree {
 
     /// The node behind `id`.
     #[inline]
+    #[must_use]
     pub fn get(&self, id: LayerId) -> Option<&LayerNode> {
         self.nodes.get(slot(id))
     }
@@ -241,6 +243,7 @@ impl LayerTree {
 
     /// The `LeaderLayer` registered for `link` in this frame, if any.
     #[inline]
+    #[must_use]
     pub fn leader(&self, link: LayerLink) -> Option<LayerId> {
         self.leaders.get(&link).copied()
     }
@@ -253,6 +256,7 @@ impl LayerTree {
 
     /// Whether `id` names a node of this tree.
     #[inline]
+    #[must_use]
     pub fn contains(&self, id: LayerId) -> bool {
         slot(id) < self.nodes.len()
     }
@@ -263,6 +267,7 @@ impl LayerTree {
         clippy::len_without_is_empty,
         reason = "a tree is born with its root and only grows; an `is_empty` would be `false` by construction"
     )]
+    #[must_use]
     pub fn len(&self) -> usize {
         self.nodes.len()
     }

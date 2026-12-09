@@ -1,0 +1,11 @@
+error[E0599]: no method named `set_pixels` found for struct `ScrollPosition` in the current scope
+ --> tests/compile_fail/a_position_clone_cannot_scroll.rs:5:14
+  |
+5 |     position.set_pixels(10.0);
+  |              ^^^^^^^^^^
+  |
+help: there is a method `pixels` with a similar name, but with different arguments
+ --> src/view/viewport_offset.rs
+  |
+  |     fn pixels(&self) -> f64;
+  |     ^^^^^^^^^^^^^^^^^^^^^^^^

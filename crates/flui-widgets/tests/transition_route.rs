@@ -23,7 +23,6 @@ use std::time::Duration;
 
 use flui_animation::{Animation, AnimationStatus, Vsync};
 use flui_view::prelude::*;
-use parking_lot::Mutex;
 
 use flui_view::environment::VsyncScope;
 use flui_widgets::__test_access::{Navigator, NavigatorHandle, SimpleRoute};
@@ -256,7 +255,6 @@ pub(crate) fn status_listener_does_not_hold_a_lock_across_the_binding_call() {
     dismiss(&animation);
     harness.tick();
     assert_eq!(navigator_handle.route_ids().len(), 1);
-    let _ = Arc::new(Mutex::new(()));
 }
 
 // ============================================================================

@@ -194,6 +194,7 @@ impl<P: Protocol> RenderEntry<P> {
     /// - No parent (root node)
     /// - No children
     /// - Depth 0
+    #[must_use]
     pub fn new(render_object: Box<dyn RenderObject<P>>) -> Self {
         Self {
             render_object: Some(render_object),
@@ -205,6 +206,7 @@ impl<P: Protocol> RenderEntry<P> {
     }
 
     /// Creates a new render entry at `depth` in the tree.
+    #[must_use]
     pub fn with_depth(render_object: Box<dyn RenderObject<P>>, depth: u16) -> Self {
         Self {
             render_object: Some(render_object),

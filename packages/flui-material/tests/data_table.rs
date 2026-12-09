@@ -20,7 +20,7 @@ use flui_material::{
 use flui_objects::{RenderCenter, RenderPadding, RenderParagraph};
 use flui_protocol::wire::Role;
 use flui_sdk::geometry::{Rect, Size};
-use flui_sdk::rendering::objects::TableColumnWidth;
+use flui_sdk::rendering::objects::TrackSize;
 use flui_sdk::widgets::Text;
 use flui_testing::fixture::Constrain;
 use flui_testing::scenario::{TestWindow, Tester, WindowSpec, find};
@@ -123,7 +123,7 @@ fn table_cell_insets(theme_margin: Option<f64>, widget_margin: Option<f64>) -> [
         ..Default::default()
     });
     let mut table = DataTable::new(
-        vec![text_column("Heading").column_width(TableColumnWidth::Fixed(140.0))],
+        vec![text_column("Heading").column_width(TrackSize::Fixed(140.0))],
         vec![DataRow::new(vec![text_cell("Entry")]).on_select_changed(|_, _| {})],
     );
     if let Some(margin) = widget_margin {
@@ -169,10 +169,10 @@ pub fn a_data_table_lays_out_from_the_reading_start_edge() {
     let measure = |direction: TextDirection| {
         let table = DataTable::new(
             vec![
-                text_column("Name").column_width(TableColumnWidth::Fixed(140.0)),
+                text_column("Name").column_width(TrackSize::Fixed(140.0)),
                 text_column("Age")
                     .numeric(true)
-                    .column_width(TableColumnWidth::Fixed(120.0)),
+                    .column_width(TrackSize::Fixed(120.0)),
             ],
             vec![
                 DataRow::new(vec![text_cell("Ada"), text_cell("36")]).on_select_changed(|_, _| {}),

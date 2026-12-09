@@ -69,7 +69,7 @@ trait depends on `flui-platform` instead.
   the `WindowId` of every window it opens from a `flui_platform::WindowIdMint`
   in its own state (the Win32 `WindowSet`, the AppKit `MacOSWindows`, the X11
   `X11Windows`, the Wayland loop's table, the UIKit scene state,
-  the Android loop's `ActivityWindowIds`, the Web loop's state), never from an
+  the Android loop's `ActivityWindowIds`, `WebLoop::window_ids`), never from an
   HWND, an `NSWindow` address or an X id, which the OS reuses. The headless
   host's mint is one for the process (`HEADLESS_WINDOW_IDS`), since a test
   builds several headless platforms whose windows meet in one application
@@ -127,8 +127,7 @@ trait depends on `flui-platform` instead.
   the system hands only to `android_main`, through `android_platform(app)`.
 - **No public path names an OS type (ADR-0151 §8).** The crate's public API,
   hidden items included, names from outside the workspace only `cursor_icon`
-  (the contract's cursor), `parking_lot` (the lock the window's callback
-  setters hand out), `raw_window_handle`, `smallvec` (the pointer assembly's
+  (the contract's cursor), `raw_window_handle`, `smallvec` (the pointer assembly's
   inline buffers, hidden, for `tests/`) and `web_time` (the web's `Instant`),
   on every target it builds a host for: Linux, Windows and macOS with every
   feature, iOS, Android and wasm32 with their defaults. Beyond those crates:
@@ -1403,8 +1402,8 @@ trait depends on `flui-platform` instead.
   no notion apart from focus (AppKit's key window, the
   canvas focus, the scene and the Activity), so their activation is their
   focus. `window_facts_arrive_only_in_the_snapshot` pins one revision and
-  one notification per fact; a `compile_fail` doctest on `PlatformWindow`
-  pins that the getters are gone.
+  one notification per fact; `flui-platform`'s
+  `tests/compile_fail/a_window_fact_is_read_from_the_snapshot.rs` pins that the getters are gone.
   Every backend keeps its last snapshot in a `window::state::WindowStateCell`
   (built like `DisplaySource`): an OS event marks the cell stale, the next read
   samples the OS with no lock held, and a sample equal to the published one
@@ -1619,7 +1618,7 @@ trait depends on `flui-platform` instead.
   whichever is true to it — never held without end. The caps: open touches per
   device (`MAX_TOUCHES`, in the shared registry, so X11 and every backend too),
   a Wayland touch frame's steps and a tablet frame's button changes (delivered
-  in parts), tablet tools per seat, seats, outputs, the keys a keyboard holds
+  in parts), tablets and tablet tools per seat, seats, outputs, the keys a keyboard holds
   (in the shared `xkb::Keyboard`, which also refuses a key code outside its
   keymap), one queued keymap per seat, the X11 devices and valuators a
   query lists, and the X11 monitors the display source reads and the outputs
@@ -1671,7 +1670,7 @@ trait depends on `flui-platform` instead.
   file unread, so delivery reads one keymap of up to 8 MiB per seat. Each cap
   in the pure translation has a test that feeds 10 000 distinct events without
   the one that clears them and fails with the cap removed; the seat, output
-  and tablet-tool caps sit where a global or a tool is bound, which only a
+  and tablet caps sit where a global, a tablet or a tool is bound, which only a
   compositor reaches.
 
   What the application asks of a peer is bounded the same way where the peer
@@ -1687,11 +1686,13 @@ trait depends on `flui-platform` instead.
   (`a_send_past_the_writers_asks_the_provider_nothing`).
 
   Every object a Wayland compositor can make the client hold is one of four
-  kinds. **Destroyed on arrival:** a `zwp_tablet_v2` and a `zwp_tablet_pad_v2`
-  (FLUI reads neither), and a pad's group, ring or strip the moment an event
+  kinds. **Destroyed on arrival:** a `zwp_tablet_pad_v2`
+  (FLUI does not read it), and a pad's group, ring or strip the moment an event
   of its own or its parent's reaches it; a data offer or a primary selection
   offer an event brings to a device already let go of. **Capped:** outputs
-  (64), seats (16), tablet tools per seat (16), and one of each manager a
+  (64), seats (16), tablet tools per seat (16), tablets per seat (4; held,
+  though FLUI reads none, since wlroots sends a tool's `proximity_in` only to a
+  client holding the tablet it is on), and one of each manager a
   feature binds (the tablet, gestures and cursor-shape managers, the data
   device and primary selection managers, the text input manager; a second
   announcement is not bound); the loop's own globals are the first of each
@@ -4126,8 +4127,12 @@ thread never drops it there. Each host clears the slot on the owner as it
 quits. Win32 keeps it in its owner control context, which `WM_NCDESTROY`
 frees on the thread the loop never leaves; AppKit
 keeps it main-thread-bound in its loop control, made on main the first time
-the owner needs it. Test, headless only:
-`an_owner_turn_callback_keeps_owner_local_state_until_the_quit`.
+the owner needs it. `on_wake` returns nothing: every host has owner turns,
+and a callback offered once the signal has fenced admission (a quit) or the
+loop has dropped its slot is dropped on the owner, contained, and never runs,
+since no turn would come. Tests, headless only:
+`an_owner_turn_callback_keeps_owner_local_state_until_the_quit` and
+`an_owner_turn_callback_offered_after_the_quit_is_dropped_unrun`.
 **Unasserted:** no test pins the Win32 and AppKit paths.
 
 A posted turn is acknowledged when it begins (`OwnerSignal::begin_turn`), not
@@ -4638,9 +4643,11 @@ backend with the kiosk shell, and XTest input, so the window hears what
 Weston's `wl_pointer` and `wl_keyboard` send
 (`a_compositor_seat_reaches_the_window`). With `native-capture` its journal
 replays to exactly what the window heard and is checked in as
-`wayland_weston_mouse_wheel.jsonl`. Touch, tablet tools and pinches have no
-source in a headless compositor: their translation is held by the wire
-tests alone. A compositor without `cursor-shape` (Weston 13) gets the
+`wayland_weston_mouse_wheel.jsonl`. Touch, tablet tools and gestures have no
+device in a headless Weston: they reach the host over the wire from the
+compositor `wayland_scripted` scripts, and its recordings
+(`wayland_scripted_touch_and_pinch.jsonl`, `wayland_scripted_pen.jsonl`) are
+checked in beside it. A compositor without `cursor-shape` (Weston 13) gets the
 cursor theme's image (`wayland-cursor`, `XCURSOR_THEME` and `XCURSOR_SIZE`)
 on a surface of the pointer's own, drawn for the window's scale rounded up;
 `wayland_input` sees Weston 13 show the theme's pointer. A theme ships a few
@@ -4737,8 +4744,9 @@ client wrote, so one that is the root or the connection's own names no window
 manager (`X11Connection::is_peers`, the rule an `INCR` requestor follows too;
 `a_check_window_that_is_no_window_managers_is_refused`). The events a client
 selects on a window are one mask, which each selection replaces: on a peer's
-window the connection selects the union of what each feature asked
-(`X11Connection::hear_peer`, `forget_peer`), so the window manager's watch and
+window the platform selects the union of what each feature asked, kept in one
+owner-local table the windows, the drag and the loop share
+(`PeerWindows::hear_peer`, `forget_peer`), so the window manager's watch and
 a transfer whose requestor is the same window keep each other's events
 (`features_that_hear_one_peer_window_keep_each_others_events`). A command is
 checked against what the window honours now, read first if the window is
@@ -6207,7 +6215,7 @@ keyboard composed, committed, passed Escape on while composing and sent its acti
 
 ### The platform names the data roots; the Web keeps values in IndexedDB
 
-`Platform::data_store` answers where an application keeps its data, so the host
+`OwnerPlatform::data_store` answers where an application keeps its data, so the host
 asks the running backend instead of guessing from the target. The default is
 `storage::data_dirs` (the `dirs` crate), in the process's container when it
 runs in one (`storage::container`, over `flui_platform::sandbox`'s detection
@@ -6615,7 +6623,7 @@ message-only window could not be: `WM_QUERYENDSESSION` and `WM_ENDSESSION`, `WM_
 (`lifecycle::windows::host_events`; rules in `lifecycle::windows::messages` and
 `lifecycle::windows::memory_watch`). A session-end query the host answers with a block is refused and
 registered as a shutdown reason on the first visible window of the thread (the receiver otherwise);
-`Platform::release_session_end` withdraws it. The host's answer carries no reason text, so the system is given
+`OwnerPlatform::release_session_end` withdraws it. The host's answer carries no reason text, so the system is given
 a fixed neutral one. A critical session end is never blocked, and a panicking hook answers
 `Proceed`. The low-memory event is a level, not an edge: the watch reports once, stays deaf for
 `HOLD_INTERVAL`, and only then waits again. `WTSRegisterSessionNotification` asks for this session only.

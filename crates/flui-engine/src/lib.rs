@@ -35,6 +35,7 @@
     clippy::needless_pass_by_ref_mut,
     clippy::needless_pass_by_value,
     clippy::or_fun_call,
+    clippy::return_self_not_must_use,
     clippy::significant_drop_tightening,
     clippy::tuple_array_conversions,
     clippy::unused_peekable,
@@ -134,8 +135,6 @@
 
 // Every public item is documented; keep it that way.
 #![deny(missing_docs)]
-// Hash tables on the frame path are FxHash (clippy.toml `disallowed-types`).
-#![warn(clippy::disallowed_types)]
 
 // Compile-time guard: the `fragile-send-sync-non-atomic-wasm` wgpu feature
 // marks !Send types as Send+Sync, which is only sound when the wasm target has
@@ -161,6 +160,7 @@ mod graph;
 mod layers;
 mod painter;
 mod pipelines;
+mod pixel_space;
 mod record;
 mod replay;
 mod resources;

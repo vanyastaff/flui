@@ -21,19 +21,11 @@ impl PipelineOwner {
     /// UI runtime passes the context it built over the app's font collection; a
     /// pipeline with no UI runtime behind it passes
     /// [`TextContextHandle::standalone`]. There is no constructor without a
-    /// context, so no pipeline measures on one it made up for itself:
-    /// `tests/compile_fail.rs` pins the missing-context and missing-`Default`
-    /// diagnostics alongside a passing context-backed pipeline caller.
-    ///
-    /// ```compile_fail
-    /// let owner = flui_rendering::PipelineOwner::new();
-    /// ```
-    ///
-    /// and no `Default` to pick one:
-    ///
-    /// ```compile_fail
-    /// let owner: flui_rendering::PipelineOwner = Default::default();
-    /// ```
+    /// context, so no pipeline measures on one it made up for itself
+    /// (`tests/compile_fail/context_free_pipeline.rs`), and no `Default` picks one
+    /// (`default_pipeline.rs`): `tests/compile_fail.rs` pins both diagnostics beside a
+    /// passing context-backed pipeline caller.
+    #[must_use]
     pub fn new(text: TextContextHandle) -> Self {
         Self::new_with_capacity(DEFAULT_DIRTY_CHANNEL_CAPACITY, text)
     }
@@ -42,6 +34,7 @@ impl PipelineOwner {
     /// dirty-channel capacity, measuring text through `text` (see
     /// [`Self::new`]). Use this when the default 256 doesn't match the
     /// producer profile.
+    #[must_use]
     pub fn new_with_capacity(dirty_channel_capacity: usize, text: TextContextHandle) -> Self {
         let notifier = SharedNotifier::default();
         let (dirty_sender, dirty_rx) =

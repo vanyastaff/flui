@@ -18,6 +18,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use flui_foundation::sync::{CrossThreadMutex, CrossThreadMutexGuard};
 use flui_platform::GesturePreferences;
 
 use super::*;
@@ -44,7 +45,7 @@ enum Answer {
 /// The system behind the source: its values, its clock, whether the
 /// application is active, and the retries armed on its timer.
 struct VirtualSystem {
-    state: Mutex<SystemState>,
+    state: CrossThreadMutex<SystemState>,
 }
 
 struct SystemState {
@@ -141,7 +142,7 @@ impl Rig {
         signal.start().expect("the owner signal starts");
         let source = Arc::new(NoticedPreferences::new(
             VirtualSystem {
-                state: Mutex::new(SystemState {
+                state: CrossThreadMutex::new(SystemState {
                     host,
                     now: web_time::Instant::now(),
                     values: values(500),
@@ -157,32 +158,30 @@ impl Rig {
         let delivered = Rc::new(RefCell::new(Vec::new()));
         let drops = Rc::new(Cell::new(0));
         let slot = OwnerTurnSlot::default();
-        signal
-            .register_in(&slot, {
-                let (source, delivered, drops) = (
-                    Arc::clone(&source),
-                    Rc::clone(&delivered),
-                    Rc::clone(&drops),
-                );
-                Box::new(move || {
-                    // The application's turn: read, deliver what differs from
-                    // what it holds, and confirm the delivery; or drop it.
-                    if let Ok(current) = source.sample() {
-                        if drops.get() > 0 {
-                            drops.set(drops.get() - 1);
-                            return;
-                        }
-                        {
-                            let mut delivered = delivered.borrow_mut();
-                            if delivered.last() != Some(&current) {
-                                delivered.push(current.clone());
-                            }
-                        }
-                        source.delivered(&current);
+        signal.register_in(&slot, {
+            let (source, delivered, drops) = (
+                Arc::clone(&source),
+                Rc::clone(&delivered),
+                Rc::clone(&drops),
+            );
+            Box::new(move || {
+                // The application's turn: read, deliver what differs from
+                // what it holds, and confirm the delivery; or drop it.
+                if let Ok(current) = source.sample() {
+                    if drops.get() > 0 {
+                        drops.set(drops.get() - 1);
+                        return;
                     }
-                })
+                    {
+                        let mut delivered = delivered.borrow_mut();
+                        if delivered.last() != Some(&current) {
+                            delivered.push(current.clone());
+                        }
+                    }
+                    source.delivered(&current);
+                }
             })
-            .expect("the owner takes its turn callback");
+        });
         let rig = Self {
             source,
             signal,
@@ -206,7 +205,7 @@ impl Rig {
         rig
     }
 
-    fn system(&self) -> parking_lot::MutexGuard<'_, SystemState> {
+    fn system(&self) -> CrossThreadMutexGuard<'_, SystemState> {
         self.source.system().state.lock()
     }
 

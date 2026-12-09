@@ -116,25 +116,7 @@ impl<'a> Kept<'a> {
 /// address, so two objects of one record must be alive at once for their numbers to tell them
 /// apart. An object that does not outlive the record is refused:
 ///
-/// ```compile_fail,E0597
-/// use flui_foundation::inspect::{Fields, Inspect};
-/// use flui_foundation::testing::seam::{Kept, Record};
-///
-/// struct Gap;
-/// impl Inspect for Gap {
-///     fn kind(&self) -> &'static str {
-///         "Gap"
-///     }
-///     fn inspect(&self, _: &mut Fields<'_>) {}
-/// }
-///
-/// let mut record = Record::new();
-/// {
-///     let gap = Gap;
-///     record.node(0, &gap, Kept::kind());
-/// }
-/// record.finish();
-/// ```
+/// `tests/ui/seam_record_refuses_a_shorter_lived_object.rs` pins the diagnostic (`tests/compiler_guards.rs`).
 pub struct Record<'a> {
     text: String,
     /// The shared objects met so far, numbered per type as a snapshot numbers them.

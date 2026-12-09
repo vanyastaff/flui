@@ -39,6 +39,7 @@ mod provider;
 
 #[cfg(any(wayland_host, x11_host, windows, test))]
 pub(crate) use clipboard::MAX_TEXT;
+pub(crate) use clipboard::SyncClipboard;
 #[cfg(any(target_arch = "wasm32", wayland_host, x11_host, test))]
 pub(crate) use clipboard::owned_text;
 #[cfg(windows)]
@@ -48,7 +49,6 @@ pub(crate) use clipboard::{ClearDecision, ExpiringRecord};
 pub use clipboard::{
     ExpiredClear, ExpiredEntry, MemoryClipboard, NativeClipboard, NativePrimarySelection,
 };
-pub(crate) use clipboard::{SharedClipboard, SyncClipboard};
 #[cfg(any(
     windows,
     target_os = "android",
@@ -483,7 +483,7 @@ pub trait PrimarySelection<O> {
 
 /// The drag-and-drop position.
 pub trait Drag<O> {
-    /// [`Platform::data_transfer`].
+    /// [`OwnerPlatform::data_transfer`](crate::OwnerPlatform::data_transfer).
     fn data_transfer(owner: &O) -> Rc<dyn DragTransport>;
 }
 
@@ -502,7 +502,7 @@ pub trait Preferences<O> {
 
 /// The lifecycle position: session end, host notices, reopen and activation.
 pub trait Lifecycle<O> {
-    /// [`Platform::release_session_end`].
+    /// [`OwnerPlatform::release_session_end`](crate::OwnerPlatform::release_session_end).
     fn release_session_end(owner: &O);
 
     /// [`Platform::session_end_support`].
@@ -514,7 +514,7 @@ pub trait Lifecycle<O> {
 
 /// The storage position.
 pub trait Storage<O> {
-    /// [`Platform::data_store`].
+    /// [`OwnerPlatform::data_store`](crate::OwnerPlatform::data_store).
     fn data_store(owner: &O, app: &AppDataDir) -> Option<DataStore>;
 }
 

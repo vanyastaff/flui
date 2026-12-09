@@ -80,7 +80,7 @@ a second narrowing point against ADR-0098 §2 (Pros and cons, option 4).
 §1. **A command is a list-private transform id and an op.**
 
 ```rust
-// crates/flui-painting/src/display_list/mod.rs: only `DisplayList` leaves the module
+// crates/flui-painting/src/display_list.rs: only `DisplayList` leaves the module
 #[derive(Clone, Copy)]
 struct TransformId(Option<NonZeroUsize>);   // None: the identity, which takes no entry;
                                             // Some(n): transforms[n - 1]

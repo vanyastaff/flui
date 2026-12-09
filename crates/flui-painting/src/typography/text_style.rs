@@ -162,12 +162,14 @@ pub struct StrutStyle {
 impl StrutStyle {
     /// Creates a new strut style.
     #[inline]
+    #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
     /// Sets the font family.
     #[inline]
+    #[must_use]
     pub fn with_font_family(mut self, font_family: impl Into<FontFamilyName>) -> Self {
         self.font_family = Some(font_family.into());
         self
@@ -175,6 +177,7 @@ impl StrutStyle {
 
     /// Sets the font size.
     #[inline]
+    #[must_use]
     pub fn with_font_size(mut self, font_size: f64) -> Self {
         self.font_size = Some(font_size);
         self
@@ -182,6 +185,7 @@ impl StrutStyle {
 
     /// Sets the line height.
     #[inline]
+    #[must_use]
     pub fn with_height(mut self, height: f64) -> Self {
         self.height = Some(height);
         self
@@ -189,6 +193,7 @@ impl StrutStyle {
 
     /// Sets whether to force strut height.
     #[inline]
+    #[must_use]
     pub fn with_force_strut_height(mut self, force: bool) -> Self {
         self.force_strut_height = force;
         self
@@ -246,6 +251,7 @@ pub struct TextStyle {
 impl TextStyle {
     /// Creates a new text style.
     #[inline]
+    #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
@@ -297,6 +303,7 @@ impl TextStyle {
 
     /// Sets the text color.
     #[inline]
+    #[must_use]
     pub fn with_color(mut self, color: Color) -> Self {
         self.color = Some(color);
         self
@@ -304,6 +311,7 @@ impl TextStyle {
 
     /// Sets the font size.
     #[inline]
+    #[must_use]
     pub fn with_font_size(mut self, font_size: f64) -> Self {
         self.font_size = Some(font_size);
         self
@@ -318,6 +326,7 @@ impl TextStyle {
 
     /// Sets the font weight.
     #[inline]
+    #[must_use]
     pub fn with_font_weight(mut self, font_weight: FontWeight) -> Self {
         self.font_weight = Some(font_weight);
         self
@@ -325,6 +334,7 @@ impl TextStyle {
 
     /// Sets the font style.
     #[inline]
+    #[must_use]
     pub fn with_font_style(mut self, font_style: FontStyle) -> Self {
         self.font_style = Some(font_style);
         self
@@ -332,6 +342,7 @@ impl TextStyle {
 
     /// Sets the font family.
     #[inline]
+    #[must_use]
     pub fn with_font_family(mut self, font_family: impl Into<FontFamilyName>) -> Self {
         self.font_family = Some(font_family.into());
         self
@@ -339,6 +350,7 @@ impl TextStyle {
 
     /// Sets the letter spacing.
     #[inline]
+    #[must_use]
     pub fn with_letter_spacing(mut self, letter_spacing: f64) -> Self {
         self.letter_spacing = Some(letter_spacing);
         self
@@ -346,6 +358,7 @@ impl TextStyle {
 
     /// Sets the word spacing.
     #[inline]
+    #[must_use]
     pub fn with_word_spacing(mut self, word_spacing: f64) -> Self {
         self.word_spacing = Some(word_spacing);
         self
@@ -353,6 +366,7 @@ impl TextStyle {
 
     /// Sets the line height.
     #[inline]
+    #[must_use]
     pub fn with_height(mut self, height: f64) -> Self {
         self.height = Some(height);
         self
@@ -360,6 +374,7 @@ impl TextStyle {
 
     /// Adds a font feature.
     #[inline]
+    #[must_use]
     pub fn with_font_feature(mut self, feature: FontFeature) -> Self {
         self.font_features = self.font_features.with(feature);
         self
@@ -367,6 +382,7 @@ impl TextStyle {
 
     /// Adds a font variation.
     #[inline]
+    #[must_use]
     pub fn with_font_variation(mut self, variation: FontVariation) -> Self {
         self.font_variations = self.font_variations.with(variation);
         self
@@ -374,6 +390,7 @@ impl TextStyle {
 
     /// Adds a shadow after the ones the style already casts.
     #[inline]
+    #[must_use]
     pub fn with_shadow(mut self, shadow: Shadow) -> Self {
         self.shadows = Some(self.shadows.take().unwrap_or_default().with(shadow));
         self
@@ -382,6 +399,7 @@ impl TextStyle {
     /// Sets the lines drawn along the text; [`TextDecoration::NONE`] clears
     /// an inherited decoration.
     #[inline]
+    #[must_use]
     pub fn with_decoration(mut self, decoration: TextDecoration) -> Self {
         self.decoration = Some(decoration);
         self
@@ -389,6 +407,7 @@ impl TextStyle {
 
     /// Merges this style with another, with the other taking precedence.
     #[inline]
+    #[must_use]
     pub fn merge(&self, other: &TextStyle) -> Self {
         Self {
             color: other.color.or(self.color),

@@ -11,6 +11,9 @@
 - **Superseded in part by:** [ADR-0288](ADR-0288-the-development-agent-is-one-sans-io-service.md):
   the conversation (§1) is `flui-runtime`'s sans-IO service, which `flui-app`'s transports drive,
   and no endpoint thread waits for an answer (§6): a session is woken when one arrives.
+- **Superseded-by:** [ADR-0421](ADR-0421-a-windows-runtime-owns-every-hold-a-development-client-leaves.md)
+  for §5's first sentence only: the window's runtime, not the connection, owns what a client
+  pressed, under the client's lease.
 - **Related:** [ADR-0238](ADR-0238-flui-driver-protocol.md),
   [ADR-0083](ADR-0083-one-frame-transaction-in-flui-runtime.md),
   [ADR-0088](ADR-0088-official-packages-sdk-and-facade.md),

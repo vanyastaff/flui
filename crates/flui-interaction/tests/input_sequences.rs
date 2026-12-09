@@ -2,8 +2,8 @@
 //! binding mints one id per contact, latch and contactless source, and never
 //! reissues one.
 
+use rustc_hash::FxHashSet;
 use std::cell::Cell;
-use std::collections::HashSet;
 use std::rc::Rc;
 
 use flui_foundation::geometry::Offset;
@@ -105,7 +105,7 @@ fn a_wheel_latch_carries_one_sequence_until_it_ends() {
 fn contactless_sequences_get_binding_minted_devices() {
     let binding = GestureBinding::new();
     let contact = send(&binding, &down(1)).expect("contact");
-    let mut seen = HashSet::from([contact]);
+    let mut seen = FxHashSet::from_iter([contact]);
     for (source, device) in [
         (ContactlessSource::Assistive, DeviceId::ASSISTIVE),
         (ContactlessSource::Programmatic, DeviceId::PROGRAMMATIC),

@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use flui_foundation::panic::payload_text;
+use flui_foundation::sync::CrossThreadMutex;
 use flui_foundation::testing::{CountingWaker, panicking_waker};
 use flui_foundation::{ManualClock, MonotonicClock};
 use flui_platform::PlatformWindow;
@@ -28,7 +29,6 @@ use flui_runtime::sink::{FrameSettlement, FrameSink, Settled, SubmitVerdict};
 use flui_runtime::ui_runtime::{RuntimeHostServices, UiRuntime};
 use flui_testing::host::{HeadlessDevAgent, HeadlessHost, HeadlessWindow};
 use flui_view::dev_agent::{AgentAnswer, AgentWindow, DevAgentHook};
-use parking_lot::Mutex;
 
 /// A sink that shows every frame.
 struct Shown;
@@ -59,7 +59,7 @@ impl DevAgentHook for Serving {
 }
 
 /// Keeps every window the host hands it.
-struct Windows(Arc<Mutex<Vec<AgentWindow>>>);
+struct Windows(Arc<CrossThreadMutex<Vec<AgentWindow>>>);
 
 impl DevAgentHook for Windows {
     fn attach(&mut self) -> bool {
@@ -425,7 +425,7 @@ fn a_timer_that_re_arms_at_the_same_instant_ends_the_wait_after_the_turn_bound()
 /// runtime's half alone.
 #[test]
 fn the_headless_host_answers_wait_settled_and_wait_frames_with_both_halves() {
-    let windows = Arc::new(Mutex::new(Vec::new()));
+    let windows = Arc::new(CrossThreadMutex::new(Vec::new()));
     let mut agent = HeadlessDevAgent::attach(Windows(Arc::clone(&windows)));
     let mut host = HeadlessHost::new(HeadlessWindow::new(40, 40)).with_dev_agent(&mut agent);
     host.attach(&flui_widgets::SizedBox::square(10.0))

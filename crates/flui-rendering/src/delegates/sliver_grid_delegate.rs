@@ -36,6 +36,7 @@ pub struct SliverGridLayout {
 
 impl SliverGridLayout {
     /// Returns the scroll offset of the child at the given index.
+    #[must_use]
     pub fn scroll_offset_of_child(&self, index: usize) -> f64 {
         let row = index / self.cross_axis_count;
         row as f64 * self.main_axis_stride
@@ -48,6 +49,7 @@ impl SliverGridLayout {
     /// external `cross_axis_extent` argument would drop the
     /// `(stride − child_extent)` spacing term, leaving reversed grids off by the
     /// cross-axis spacing.
+    #[must_use]
     pub fn cross_axis_offset_of_child(&self, index: usize) -> f64 {
         let column = index % self.cross_axis_count;
         let cross_axis_start = column as f64 * self.cross_axis_stride;
@@ -67,6 +69,7 @@ impl SliverGridLayout {
 
     /// Returns the minimum index of children visible at the given scroll
     /// offset.
+    #[must_use]
     pub fn min_child_index_for_scroll_offset(&self, scroll_offset: f64) -> usize {
         if self.main_axis_stride <= 0.0 {
             return 0;
@@ -83,6 +86,7 @@ impl SliverGridLayout {
     ///
     /// The index is `max(0, crossAxisCount * ceil(scrollOffset / mainAxisStride) - 1)`;
     /// a `(row + 1) * crossAxisCount - 1` form would over-count by one full row.
+    #[must_use]
     pub fn max_child_index_for_scroll_offset(&self, scroll_offset: f64) -> usize {
         if self.main_axis_stride <= 0.0 {
             return 0;
@@ -100,6 +104,7 @@ impl SliverGridLayout {
     /// The result is the scroll offset of the trailing edge of the last row:
     /// `main_axis_stride * row_count - main_axis_spacing`, where
     /// `main_axis_spacing = main_axis_stride - child_main_axis_extent`.
+    #[must_use]
     pub fn compute_max_scroll_offset(&self, child_count: usize) -> f64 {
         if child_count == 0 {
             return 0.0;
@@ -205,6 +210,7 @@ pub struct SliverGridDelegateWithFixedCrossAxisCount {
 
 impl SliverGridDelegateWithFixedCrossAxisCount {
     /// Creates a new delegate with the given cross axis count.
+    #[must_use]
     pub fn new(cross_axis_count: usize) -> Self {
         Self {
             cross_axis_count,
@@ -216,24 +222,28 @@ impl SliverGridDelegateWithFixedCrossAxisCount {
     }
 
     /// Sets the main axis spacing.
+    #[must_use]
     pub fn with_main_axis_spacing(mut self, spacing: f64) -> Self {
         self.main_axis_spacing = spacing;
         self
     }
 
     /// Sets the cross axis spacing.
+    #[must_use]
     pub fn with_cross_axis_spacing(mut self, spacing: f64) -> Self {
         self.cross_axis_spacing = spacing;
         self
     }
 
     /// Sets the child aspect ratio.
+    #[must_use]
     pub fn with_child_aspect_ratio(mut self, ratio: f64) -> Self {
         self.child_aspect_ratio = ratio;
         self
     }
 
     /// Sets an explicit main-axis extent per child, overriding the aspect ratio.
+    #[must_use]
     pub fn with_main_axis_extent(mut self, extent: f64) -> Self {
         self.main_axis_extent = Some(extent);
         self
@@ -302,6 +312,7 @@ pub struct SliverGridDelegateWithMaxCrossAxisExtent {
 
 impl SliverGridDelegateWithMaxCrossAxisExtent {
     /// Creates a new delegate with the given maximum cross axis extent.
+    #[must_use]
     pub fn new(max_cross_axis_extent: f64) -> Self {
         Self {
             max_cross_axis_extent,
@@ -313,24 +324,28 @@ impl SliverGridDelegateWithMaxCrossAxisExtent {
     }
 
     /// Sets the main axis spacing.
+    #[must_use]
     pub fn with_main_axis_spacing(mut self, spacing: f64) -> Self {
         self.main_axis_spacing = spacing;
         self
     }
 
     /// Sets the cross axis spacing.
+    #[must_use]
     pub fn with_cross_axis_spacing(mut self, spacing: f64) -> Self {
         self.cross_axis_spacing = spacing;
         self
     }
 
     /// Sets the child aspect ratio.
+    #[must_use]
     pub fn with_child_aspect_ratio(mut self, ratio: f64) -> Self {
         self.child_aspect_ratio = ratio;
         self
     }
 
     /// Sets an explicit main-axis extent per child, overriding the aspect ratio.
+    #[must_use]
     pub fn with_main_axis_extent(mut self, extent: f64) -> Self {
         self.main_axis_extent = Some(extent);
         self

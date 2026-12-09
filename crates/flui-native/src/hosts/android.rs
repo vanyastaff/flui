@@ -12,8 +12,7 @@ use crate::display::android::AndroidDisplays;
 use crate::drag::android::AndroidTransfer;
 use crate::error::PlatformError;
 use crate::haptics::android::AndroidHaptics;
-use crate::host::Host;
-use crate::host::SharedClipboard;
+use crate::host::{Host, NativeClipboard};
 use crate::input::android::AndroidInput;
 use crate::lifecycle::android::ActivityRule;
 use crate::lifecycle::notice::SystemNotices;
@@ -63,8 +62,8 @@ impl AndroidHost for Android {
     }
 
     /// The system `ClipboardManager`, through JNI.
-    fn clipboard(app: &AndroidApp, api: AndroidApi) -> Arc<dyn SharedClipboard> {
-        Arc::new(AndroidClipboard::new(app.clone(), api))
+    fn clipboard(app: &AndroidApp, api: AndroidApi) -> Rc<dyn NativeClipboard> {
+        Rc::new(AndroidClipboard::new(app.clone(), api))
     }
 
     /// `FluiView`'s drag and drop.

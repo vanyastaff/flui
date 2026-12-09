@@ -162,6 +162,7 @@ impl<'a> BoxDryBaselineContext<'a> {
     /// if no parent data has been set for that child.
     ///
     /// Use [`Self::child_parent_data_as`] to downcast to the concrete type.
+    #[must_use]
     pub fn child_parent_data(&self, index: usize) -> Option<&'a dyn ParentData> {
         self.child_parent_data.get(index).copied().flatten()
     }
@@ -171,6 +172,7 @@ impl<'a> BoxDryBaselineContext<'a> {
     /// Returns `None` if the child has no parent data or if it is not of type `T`.
     /// Container objects call this with their own `Self::ParentData` associated type,
     /// which is the type they installed — mismatches surface as `None` rather than UB.
+    #[must_use]
     pub fn child_parent_data_as<T: ParentData>(&self, index: usize) -> Option<&'a T> {
         self.child_parent_data(index)?.downcast_ref::<T>()
     }
@@ -337,11 +339,13 @@ impl<'a> BoxIntrinsicsContext<'a> {
     /// Type-erased parent data the parent stored on child `index`, or `None`.
     ///
     /// Use [`Self::child_parent_data_as`] for a typed downcast.
+    #[must_use]
     pub fn child_parent_data(&self, index: usize) -> Option<&'a dyn ParentData> {
         self.child_parent_data.get(index).copied().flatten()
     }
 
     /// Parent data for child `index`, downcast to the concrete type `T`.
+    #[must_use]
     pub fn child_parent_data_as<T: ParentData>(&self, index: usize) -> Option<&'a T> {
         self.child_parent_data(index)?.downcast_ref::<T>()
     }
@@ -397,6 +401,7 @@ impl<'a> BoxIntrinsicsContext<'a> {
     /// Convenience downcast to [`FlexParentData`]; replaces the former bespoke
     /// `flex` closure. Multi-axis intrinsic implementations call this instead of
     /// going through [`Self::child_parent_data_as`] directly.
+    #[must_use]
     pub fn child_flex(&self, index: usize) -> i32 {
         self.child_parent_data_as::<FlexParentData>(index)
             .and_then(|pd| pd.flex)
@@ -491,6 +496,7 @@ impl<'a> BoxDryLayoutContext<'a> {
     /// Type-erased parent data the parent stored on child `index`, or `None`.
     ///
     /// Use [`Self::child_parent_data_as`] for a typed downcast.
+    #[must_use]
     pub fn child_parent_data(&self, index: usize) -> Option<&'a dyn ParentData> {
         self.child_parent_data.get(index).copied().flatten()
     }
@@ -498,6 +504,7 @@ impl<'a> BoxDryLayoutContext<'a> {
     /// Parent data for child `index`, downcast to the concrete type `T`.
     ///
     /// Returns `None` if the child has no parent data or if it is not of type `T`.
+    #[must_use]
     pub fn child_parent_data_as<T: ParentData>(&self, index: usize) -> Option<&'a T> {
         self.child_parent_data(index)?.downcast_ref::<T>()
     }

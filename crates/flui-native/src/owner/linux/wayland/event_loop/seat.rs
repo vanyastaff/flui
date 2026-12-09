@@ -1,8 +1,8 @@
 //! What the loop and its windows ask of the seats' input, the clipboard and drag and drop, which the table registers.
 
 use std::any::Any;
-use std::rc::Rc;
-use std::sync::{Arc, Weak};
+use std::rc::{Rc, Weak};
+use std::sync::Arc;
 
 use cursor_icon::CursorIcon;
 use flui_platform::transfer::data::DragTransport;
@@ -118,9 +118,11 @@ pub(crate) enum TextEvent {
     Retired,
 }
 
-/// Where a text input's dispatch records its events: the seats' queue,
-/// the input feature's.
-pub(crate) trait TextRecorder: Send + Sync {
+/// Where a text input's events are recorded: the seats' queue, the input
+/// feature's. The text inputs' dispatch reaches it as the input the
+/// queue's state holds ([`WaylandInput`]); a text input retired on the
+/// owner's turn, through the weak handle [`SeatText`] is given.
+pub(crate) trait TextRecorder {
     /// Queue `wire` behind what the seats recorded before it.
     fn record_text(&self, wire: TextWire);
 }
@@ -216,10 +218,11 @@ pub(crate) struct CursorGlobals {
 /// What the loop and its windows ask of the seats' input: the input
 /// feature's (`input::linux::wayland`), which the table registers.
 ///
-/// Reached on the owner thread. The dispatch of the input's objects
-/// records what they report and runs no handler; [`Self::deliver`] runs
-/// the handlers, with no lock of the loop held.
-pub(crate) trait WaylandInput: Any {
+/// Owner-local. The dispatch of the input's objects, and of the seats'
+/// text inputs ([`TextRecorder`]), records what they report and runs no
+/// handler; [`Self::deliver`] runs the handlers, with no cell of the input
+/// borrowed.
+pub(crate) trait WaylandInput: Any + TextRecorder {
     /// The compositor announced global `name`: bind it if the input
     /// speaks its interface.
     fn global(
@@ -237,6 +240,11 @@ pub(crate) trait WaylandInput: Any {
     /// The loop's globals a theme cursor is drawn with, handed over once
     /// as the loop starts, where the compositor has shared memory.
     fn cursor_globals(&self, globals: CursorGlobals);
+
+    /// Whether the seats' data devices start drag sessions, handed over
+    /// once as the loop starts, when every global is bound: the windows claim
+    /// outgoing drags only then.
+    fn drag_sessions(&self, started: bool);
 
     /// Deliver to the windows what the seats reported since the last
     /// turn, and a held key's repeat that came due.
@@ -376,12 +384,13 @@ pub(crate) trait WaylandDrag: DragTransport {
     /// a session it started ends cancelled.
     fn detach(&self, id: WindowId);
 
-    /// Tell the windows what the drags over them did since the last
-    /// turn, and answer each drag's source.
+    /// Answer the fetches that ended, tell the windows what the drags over
+    /// them did since the last turn, and answer each drag's source.
     fn deliver(&self);
 
-    /// The window `window`'s way to start a drag session.
-    fn source(self: Rc<Self>, window: WindowId) -> Rc<dyn PlatformDragSource>;
+    /// The window `window`'s way to start a drag session; `None` when the
+    /// seats' data devices start none (no manager at version 3).
+    fn source(self: Rc<Self>, window: WindowId) -> Option<Rc<dyn PlatformDragSource>>;
 
     /// The loop ends: the drags' offers, a running session and the
     /// windows go.

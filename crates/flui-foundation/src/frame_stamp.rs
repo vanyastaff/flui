@@ -83,20 +83,7 @@ impl FrameStamp {
     /// underlying representation looks alike (both wrap a `u64` counter) —
     /// does not compile:
     ///
-    /// ```compile_fail
-    /// use flui_foundation::{
-    ///     FrameEpoch, FrameStamp, PresentationAddress, PresentationId, UiRuntimeId,
-    ///     SurfaceGeneration,
-    /// };
-    ///
-    /// let address = PresentationAddress {
-    ///     ui_runtime_id: UiRuntimeId::new(1),
-    ///     presentation_id: PresentationId::new(1),
-    /// };
-    /// let stamp = FrameStamp::new(address, SurfaceGeneration::ZERO, FrameEpoch::ZERO);
-    ///
-    /// assert_eq!(stamp.epoch, FrameEpoch::ZERO);
-    /// ```
+    /// `tests/ui/frame_stamp_epoch_and_surface_generation_do_not_swap.rs` pins the diagnostic (`tests/compiler_guards.rs`).
     #[must_use]
     pub fn new(
         address: PresentationAddress,
