@@ -8263,19 +8263,16 @@ fn holders<T>(cell: &Rc<NotifyingCell<T>>) -> usize {
 }
 
 /// A shape detached while it stays alive, as a relocation under a
-/// `GlobalKey` detaches it, withdraws every live value's subscription, and
-/// subscribes each once again when it is attached back.
-///
-/// Red-check: drop the `close` calls from `RenderPhysicalClip::detach`, and
-/// every cell keeps its subscription while the shape is detached.
+/// `GlobalKey` detaches it, withdraws every live value's subscription; a
+/// setter given another cell while it is detached subscribes nothing, and
+/// attaching it back subscribes each cell it holds once.
 fn harness_physical_shape_detached_live_values_mark_nothing() {
     let color = Rc::new(NotifyingCell::new(Color::WHITE));
     let shadow = Rc::new(NotifyingCell::new(Color::BLACK));
     let elevation = Rc::new(NotifyingCell::new(2.0));
     let mut run = live_shape(&color, &shadow, &elevation);
-    let counts = || [holders(&color), holders(&shadow), holders(&elevation)];
     assert_eq!(
-        counts(),
+        [holders(&color), holders(&shadow), holders(&elevation)],
         [2, 2, 2],
         "an attached shape subscribes each cell"
     );
@@ -8286,34 +8283,62 @@ fn harness_physical_shape_detached_live_values_mark_nothing() {
         "an attached shape is marked once per change"
     );
 
+    // Red-check: leave the subscriptions in place in
+    // `RenderPhysicalClip::detach`, and each cell keeps its second holder.
     let root = run.root();
     let detached = run
         .owner_mut()
         .detach_render_subtrees(&[root])
         .expect("the attached shape detaches");
     assert_eq!(
-        counts(),
+        [holders(&color), holders(&shadow), holders(&elevation)],
         [1, 1, 1],
         "detach withdraws the subscription of every live value and keeps the values"
     );
+    // The owner withdrew the shape's attachment at detach and admits no
+    // mark for it, so this holds with the subscriptions left in place too:
+    // the holder counts above pin their withdrawal.
     color.set(Color::rgb(4, 5, 6));
     shadow.set(Color::rgb(7, 8, 9));
     elevation.set(9.0);
     assert_eq!(
         run.owner_mut().drain_pending_dirty(),
         0,
-        "a detached shape's cells mark nothing"
+        "the owner admits no mark for a detached shape"
     );
 
+    // Red-check: keep the handle in `PaintSubscriptions::detach`, and the
+    // setter subscribes the new cell while the shape is detached.
+    let fresh = Rc::new(NotifyingCell::new(Color::rgb(20, 20, 20)));
+    flui_rendering::testing::update_render_object::<RenderPhysicalShape>(
+        run.owner_mut(),
+        root,
+        |node| node.set_color(PaintValue::Live(Rc::clone(&fresh))),
+    );
+    assert_eq!(
+        [holders(&color), holders(&fresh)],
+        [0, 1],
+        "a detached shape stores the new cell, lets the old one go and subscribes nothing"
+    );
+
+    // The cell the setter stored while the shape was detached is the one
+    // attach subscribes; the first attach above pins that it subscribes.
     run.owner_mut()
         .attach_render_subtrees(detached)
         .expect("the detached shape attaches again");
-    assert_eq!(counts(), [2, 2, 2], "attach subscribes each cell once");
-    shadow.set(Color::rgb(10, 11, 12));
+    assert_eq!(
+        [holders(&fresh), holders(&shadow), holders(&elevation)],
+        [2, 2, 2],
+        "attach subscribes each cell the shape holds once, the one set while detached included"
+    );
+    // Red-check: keep the record in `PaintSubscriptions::detach` (clone it
+    // rather than take it), and attach subscribes through the relay of the
+    // withdrawn attachment, whose marks the owner drops.
+    fresh.set(Color::rgb(10, 11, 12));
     assert_eq!(
         run.owner_mut().drain_pending_dirty(),
         1,
-        "the attached shape is marked again"
+        "the attached shape is marked through the cell it was given while detached"
     );
 }
 

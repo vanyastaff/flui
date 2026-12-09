@@ -507,8 +507,9 @@ colour and the elevation: ADR-0423 §3, which is Proposed; this object and the M
 write its cells are the ADR's first step. A `Live` value is subscribed with `RenderSubscription`
 (impact `PAINT`) when the object attaches and closed when it detaches or a setter replaces it; a
 setter given the same cell, compared by its `Rc`, or an equal fixed value reports nothing, and a
-fixed value subscribes nothing. The values are stored as plain `PaintValue`s, and the object's
-`PaintSubscriptions` (`paint_value.rs`) holds its self-dirty handle and, from the first live
+fixed value subscribes nothing. A setter called while the object is detached stores its value and
+subscribes nothing until the next attach. The values are stored as plain `PaintValue`s, and the
+object's `PaintSubscriptions` (`paint_value.rs`) holds its self-dirty handle and, from the first live
 value on, one record of a relay and a subscription slot per value: an object whose values are
 fixed asks the heap for nothing, and one with live values for that record and its relay, whatever
 number of them is live, besides each cell's own listener storage. The relay marks the node while
@@ -520,8 +521,8 @@ attached object until it detaches. The elevation is normalized by
 non-finite value paints no shadow whoever wrote it; an owner that writes a live elevation calls
 the same function. The objects are not `Clone`.
 `harness_physical_shape_live_values_repaint_without_layout`,
-`harness_physical_shape_detached_live_values_mark_nothing` (a relocation's detach and attach),
-`harness_physical_shape_swapped_live_value_resubscribes_once` and the live case of
+`harness_physical_shape_detached_live_values_mark_nothing` (a relocation's detach and attach, and
+a setter while detached), `harness_physical_shape_swapped_live_value_resubscribes_once` and the live case of
 `harness_physical_model_unusable_elevation_casts_no_shadow` pin it.
 
 ### An overflow clip is one answer, written when layout commits
