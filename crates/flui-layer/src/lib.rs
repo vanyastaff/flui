@@ -90,8 +90,8 @@ pub use flui_foundation::LayerId;
 pub use layer::{
     AnnotatedRegionLayer, AnnotationValue, BackdropFilterLayer, BackdropGroupKey, ClipPathLayer,
     ClipRRectLayer, ClipRectLayer, ClipSuperellipseLayer, ColorFilterLayer, Effect, FollowerLayer,
-    ImageFilterLayer, Layer, LeaderClip, LeaderLayer, OffsetLayer, OpacityLayer, PictureLayer,
-    SemanticLabel, ShaderMaskLayer, TransformLayer,
+    ImageFilterLayer, Layer, LeaderClip, LeaderLayer, Motion, OffsetLayer, OpacityLayer,
+    PictureLayer, SemanticLabel, ShaderMaskLayer, TransformLayer,
 };
 pub use link::LayerLink;
 pub use scene::{

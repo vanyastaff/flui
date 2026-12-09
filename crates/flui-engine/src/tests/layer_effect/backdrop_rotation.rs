@@ -2,7 +2,7 @@
 use super::*;
 
 fn scene(matrix: Matrix4, source: Rect<f64>, sigma: (f64, f64)) -> LayerTree {
-    let mut tree = LayerTree::new(Layer::from(TransformLayer::new(matrix)));
+    let mut tree = LayerTree::new(Layer::from(TransformLayer::at_rest(matrix)));
     tree.push_child(
         tree.root(),
         picture(Rect::from_xywh(0.0, 0.0, 64.0, 64.0), Color::BLACK),

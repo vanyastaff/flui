@@ -43,7 +43,7 @@ fn chunk(owner: usize, version: ContentVersion) -> Arc<Chunk> {
 }
 
 fn translate(dx: f64) -> Effect {
-    Effect::from(TransformLayer::new(Matrix4::translation(dx, 0.0, 0.0)))
+    Effect::from(TransformLayer::at_rest(Matrix4::translation(dx, 0.0, 0.0)))
 }
 
 /// A scene of `NODES` boundaries, each one transform over one chunk, slotted

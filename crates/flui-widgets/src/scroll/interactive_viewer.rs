@@ -110,6 +110,7 @@ mod leaf;
 mod semantics_node;
 mod state;
 mod stretch;
+mod transform_changes;
 mod types;
 mod viewer_core;
 mod zoom_gestures;
@@ -125,6 +126,7 @@ pub use types::{
 use fling::FocalFling;
 use leaf::{GestureTracking, ViewerCallbacks, ViewerLeaf};
 use stretch::{Overlay, Travel};
+use transform_changes::TransformChanges;
 use types::{EndCallback, StartCallback, UpdateCallback};
 use viewer_core::ViewerCore;
 
@@ -442,6 +444,7 @@ impl StatefulView for InteractiveViewer {
             travel: Cell::new(Travel::default()),
             overlay: Cell::new(Overlay::default()),
             stretched: Cell::new(None),
+            changes: TransformChanges::new(&self.controller),
         });
         let keys = FocusNode::with_debug_label("InteractiveViewer");
         let cancelled = Rc::downgrade(&core);

@@ -6,6 +6,7 @@ use flui_foundation::geometry::Offset;
 use flui_objects::RenderTransform;
 use flui_painting::{Alignment, AlignmentGeometry};
 use flui_rendering::protocol::BoxProtocol;
+use flui_rendering::traits::Motion;
 use flui_view::{Child, IntoView, RenderView, impl_render_view};
 
 use crate::Directionality;
@@ -29,6 +30,7 @@ pub struct Transform {
     alignment: Option<AlignmentGeometry>,
     origin: Option<Offset>,
     transform_hit_tests: bool,
+    motion: Motion,
     child: Child,
     site: CreationSite,
 }
@@ -42,6 +44,7 @@ impl Transform {
             alignment: None,
             origin: None,
             transform_hit_tests: true,
+            motion: Motion::AtRest,
             child: Child::empty(),
             site: CreationSite::here(),
         }
@@ -88,6 +91,19 @@ impl Transform {
         self
     }
 
+    /// States whether a run or a gesture is changing the matrix; [`Motion::AtRest`] by default
+    /// (ADR-0425 §2).
+    ///
+    /// A widget rebuilt per tick of an animation states
+    /// `Motion::when(animation.is_animating())` from the animation its builder listens to, so the
+    /// frame after the run ends reads at rest. A moving translation is carried as a layer, which
+    /// each later frame patches instead of repainting the subtree.
+    #[must_use]
+    pub const fn motion(mut self, motion: Motion) -> Self {
+        self.motion = motion;
+        self
+    }
+
     /// Sets an explicit pivot offset, on top of [`alignment`](Self::alignment)'s
     /// contribution.
     #[must_use]
@@ -115,11 +131,12 @@ impl Transform {
         // call, not a field-merge), so it must run BEFORE `with_origin`.
         // Reversing this — `.with_origin(..)` then `.with_alignment(..)` —
         // would silently drop any explicit `origin` this widget was given.
-        let render_object = match self.resolved_alignment(ctx) {
+        let mut render_object = match self.resolved_alignment(ctx) {
             Some(alignment) => RenderTransform::new(self.transform).with_alignment(alignment),
             None => RenderTransform::new(self.transform),
         }
         .with_transform_hit_tests(self.transform_hit_tests);
+        let _ = render_object.set_motion(self.motion);
         match self.origin {
             Some(origin) => render_object.with_origin(origin),
             None => render_object,
@@ -144,6 +161,7 @@ impl RenderView for Transform {
             | render_object.set_alignment(self.resolved_alignment(ctx))
             | render_object.set_origin(self.origin)
             | render_object.set_transform_hit_tests(self.transform_hit_tests)
+            | render_object.set_motion(self.motion)
     }
 
     flui_view::single_child_view_children!();

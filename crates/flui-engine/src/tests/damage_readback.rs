@@ -114,7 +114,7 @@ fn scene(
     backdrop: Option<Rect<f64>>,
 ) -> Authored {
     let mut tree = StampedTree::new(
-        LayerNode::new(Layer::from(TransformLayer::new(Matrix4::IDENTITY)))
+        LayerNode::new(Layer::from(TransformLayer::at_rest(Matrix4::IDENTITY)))
             .with_boundary(id(1), root.clone()),
     );
     let root_id = tree.root();
@@ -526,7 +526,7 @@ fn missing_partial_source_preserves_both_targets(
 fn many_backdrops_and_mask_render_with_default_profile(renderer: &crate::HeadlessRenderer) {
     use flui_layer::ShaderMaskLayer;
     use flui_painting::paint::Shader;
-    let mut tree = LayerTree::new(Layer::from(TransformLayer::new(Matrix4::IDENTITY)));
+    let mut tree = LayerTree::new(Layer::from(TransformLayer::at_rest(Matrix4::IDENTITY)));
     let root = tree.root();
     let mut background = Canvas::new();
     background.draw_rect(
@@ -1769,9 +1769,9 @@ fn save_layer_output_preserves_damage_and_recovers_after_invalid_clip() {
     ] {
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let build = |invalid: bool| {
-                let mut tree = LayerTree::new(LayerNode::new(Layer::from(TransformLayer::new(
-                    Matrix4::IDENTITY,
-                ))));
+                let mut tree = LayerTree::new(LayerNode::new(Layer::from(
+                    TransformLayer::at_rest(Matrix4::IDENTITY),
+                )));
                 let root = tree.root();
                 if blur_prefix {
                     let filter =
@@ -2031,7 +2031,7 @@ fn a_removed_shader_mask_leaves_nothing_behind() {
     );
     let build = |masked: bool| {
         let mut tree = StampedTree::new(
-            LayerNode::new(Layer::from(TransformLayer::new(Matrix4::IDENTITY)))
+            LayerNode::new(Layer::from(TransformLayer::at_rest(Matrix4::IDENTITY)))
                 .with_boundary(id(1), root.clone()),
         );
         let root_id = tree.root();
@@ -2090,7 +2090,7 @@ fn backdrop_scene(
     extra: &dyn Fn(&mut StampedTree, flui_layer::LayerId),
 ) -> Authored {
     let mut tree = StampedTree::new(
-        LayerNode::new(Layer::from(TransformLayer::new(Matrix4::IDENTITY)))
+        LayerNode::new(Layer::from(TransformLayer::at_rest(Matrix4::IDENTITY)))
             .with_boundary(id(1), root.clone()),
     );
     let root_id = tree.root();
@@ -2486,7 +2486,7 @@ fn a_change_in_a_shrunk_blurs_halo_matches_a_full_frame() {
         backdrop_scene(&root, &background, &green_background, &|tree, root_id| {
             let boundary = tree.push_child(
                 root_id,
-                LayerNode::new(Layer::from(TransformLayer::new(Matrix4::scaling(
+                LayerNode::new(Layer::from(TransformLayer::at_rest(Matrix4::scaling(
                     0.25, 0.25, 1.0,
                 ))))
                 .with_boundary(id(4), blurred.clone()),
@@ -2691,7 +2691,7 @@ fn a_change_beside_a_viewport_compositing_layer_matches_a_full_frame() {
             Layer::from(ImageFilterLayer::new(ImageFilter::blur(1.0))),
         ),
     ] {
-        let mut tree = LayerTree::new(Layer::from(TransformLayer::new(Matrix4::IDENTITY)));
+        let mut tree = LayerTree::new(Layer::from(TransformLayer::at_rest(Matrix4::IDENTITY)));
         let root_id = tree.root();
         let filtered = tree.push_child(root_id, effect);
         tree.push_child(

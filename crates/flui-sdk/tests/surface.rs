@@ -19,6 +19,8 @@
 //! `painting`), as the facade places them.
 //! The typed inspection model the flui-driver spec places in the SDK (ADR-0242 §4) follows:
 //! the trait with its derive, the snapshot a package's tests read, the diff and the renderer.
+//! `rendering::Motion` and `rendering::PaintTransform` let a package state a transform's
+//! motion (ADR-0425 §2).
 //! `custom_recognizer` proves the extension surface with a recognizer written
 //! against the SDK alone, and `behavioural_widget` a gesture widget whose
 //! gesture and alternatives perform one intent, checked by
@@ -771,6 +773,7 @@ fn the_public_surface_is_the_measured_list() {
         "pub use flui_rendering::parent_data::TableCellVerticalAlignment;",
         "pub use flui_rendering::pipeline::TextContextHandle;",
         "pub use flui_rendering::protocol::BoxProtocol;",
+        "pub use flui_rendering::traits::{Motion, PaintTransform};",
         "pub use flui_rendering::view::ScrollDirection;",
         "pub use flui_rendering::{RenderError, RenderResult, RenderUpdateImpact};",
         "pub use flui_scheduler::AsyncDriver;",

@@ -219,7 +219,7 @@ impl<R: CommandRenderer + LayerStateStack + ?Sized> LayerRender<R> for Transform
         if self.is_identity() {
             return;
         }
-        renderer.push_transform(self.transform());
+        renderer.push_transform(self);
     }
 
     fn cleanup(&self, renderer: &mut R) {

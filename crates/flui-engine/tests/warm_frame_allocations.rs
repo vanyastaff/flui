@@ -318,7 +318,7 @@ fn warm_retained_boundary_repaint_and_scene3d_record_allocate_nothing() {
             );
             builder.push_effect(Effect::from(OpacityLayer::new(0.95)), RenderId::new(11), 0);
             builder.push_effect(
-                Effect::from(TransformLayer::new(Matrix4::translation(4.0, 4.0, 0.0))),
+                Effect::from(TransformLayer::at_rest(Matrix4::translation(4.0, 4.0, 0.0))),
                 RenderId::new(12),
                 0,
             );

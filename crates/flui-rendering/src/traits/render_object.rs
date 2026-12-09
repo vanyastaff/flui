@@ -547,7 +547,9 @@ pub trait RenderObject<P: Protocol>: Inspect + Any {
         &self,
         size: flui_foundation::geometry::Size,
     ) -> Option<flui_foundation::geometry::Matrix4> {
-        self.paint_effects(size).transform
+        self.paint_effects(size)
+            .transform
+            .map(|transform| *transform.matrix())
     }
 
     /// Composes onto `transform` the mapping from child `child`'s local
@@ -598,8 +600,8 @@ pub trait RenderObject<P: Protocol>: Inspect + Any {
         transform: &mut flui_foundation::geometry::Matrix4,
     ) {
         let _ = child;
-        if let Some(matrix) = self.paint_effects(size).transform {
-            *transform *= matrix;
+        if let Some(effect) = self.paint_effects(size).transform {
+            *transform *= *effect.matrix();
         }
         *transform *=
             flui_foundation::geometry::Matrix4::translation(child_offset.dx, child_offset.dy, 0.0);
