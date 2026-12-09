@@ -14,8 +14,14 @@
 //!
 //! A paragraph is kept only the second time it is laid out. Text seen once (a
 //! counter, a clock, a field being typed into, the rows of a long list
-//! scrolled past) costs its hash and a look through the remembered hashes,
-//! allocates nothing, and does not push out the paragraphs that come back.
+//! scrolled past) costs its hash and one entry in the table of remembered
+//! hashes, and does not push out the paragraphs that come back.
+//!
+//! The bounds hold the labels of a page of a few thousand rows, where Skia's
+//! 128 entries hold a screen: a page shown again (a page switch, a filter
+//! cleared) shares every shaping instead of shaping its labels once more. A
+//! kept paragraph whose page is mounted is the same `Arc` its painter holds,
+//! so the bytes are counted against the bound but held only once.
 //!
 //! The entries are bounded by count and by an estimate of the bytes their
 //! layouts, paintings and keys hold ([`held_bytes`]); a font registered on the
@@ -27,6 +33,7 @@ use std::ops::Deref;
 use std::sync::{Arc, OnceLock};
 
 use flui_foundation::TextDirection;
+use lru::LruCache;
 use parley::Layout;
 
 use super::shape::{ParagraphLayout, ParagraphSpec, ShapedSpan, SpanBrush};
@@ -35,13 +42,15 @@ use crate::styling::Color;
 use crate::text_layout::TextLayoutResult;
 use crate::typography::{TextAlign, TextStyle};
 
-/// How many laid-out paragraphs a context keeps, as Skia's `ParagraphCache`.
-const MAX_ENTRIES: usize = 128;
+/// How many laid-out paragraphs a context keeps. A table of 3000 orders of
+/// a dozen labels each keeps about 7000 distinct ones (the gui-bench
+/// dashboard), so two such pages fit.
+const MAX_ENTRIES: usize = 16 * 1024;
 
 /// How many bytes the kept paragraphs hold at most, by [`held_bytes`]. A
 /// short label holds about 3 KiB, so the count bounds a cache of labels
 /// first and this bounds one of paragraphs.
-const MAX_BYTES: usize = 512 * 1024;
+const MAX_BYTES: usize = 32 * 1024 * 1024;
 
 /// The largest paragraph kept, by [`held_bytes`]: about 400 characters of
 /// text on a few lines, with the painting it keeps. A longer one is rarely
@@ -51,7 +60,7 @@ const MAX_ENTRY_BYTES: usize = 32 * 1024;
 /// How many paragraphs laid out once are remembered by hash, waiting for the
 /// second layout that admits them. A paragraph that comes back after more
 /// than this many others is shaped each time and never kept.
-const SEEN: usize = 64;
+const SEEN: usize = 16 * 1024;
 
 /// What Parley 0.13 keeps per character of a layout's text: a `Character`
 /// (12 bytes), a `ShapedCluster` (24) and a `Glyph` (16), each reserved per
@@ -357,40 +366,60 @@ fn painted_bytes(paragraph: &ParagraphLayout, glyphs: usize, line_runs: usize) -
 }
 
 struct Entry {
-    hash: u64,
     key: ShapeKey,
     /// Laid out and validated; its layout is shared.
     paragraph: ParagraphLayout,
     metrics: TextLayoutResult,
     /// [`held_bytes`] of the paragraph and the key's bytes.
     bytes: usize,
-    /// The cache's clock when this entry was last found or kept.
-    used: u64,
 }
 
 /// The laid-out paragraphs of one [`TextContext`](crate::TextContext), valid
 /// for one generation of its font collection.
+///
+/// Both tables are keyed by [`spec_hash`] under the `lru` crate's randomly
+/// seeded hasher, so text an application shows cannot choose colliding
+/// buckets. Two specs of one hash share a slot: the later one replaces the
+/// earlier, which costs a shaping and nothing else.
 pub(crate) struct ShapeCache {
     /// The collection generation the entries were shaped at.
     generation: u64,
-    entries: Vec<Entry>,
+    entries: LruCache<u64, Entry>,
     bytes: usize,
-    clock: u64,
-    /// Hashes of paragraphs laid out once and not kept, oldest overwritten
-    /// first; zero is an empty slot. Inline, so remembering allocates nothing.
-    seen: [u64; SEEN],
-    next_seen: usize,
+    /// Hashes of paragraphs laid out once and not kept, the least recently
+    /// seen forgotten first. Grown as hashes come, so a context that lays out
+    /// a few paragraphs holds room for a few.
+    seen: LruCache<u64, ()>,
+    bounds: ShapeCacheBounds,
+}
+
+/// How much a [`ShapeCache`] keeps: [`MAX_ENTRIES`], [`MAX_BYTES`] and
+/// [`SEEN`] unless a test sets smaller ones.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ShapeCacheBounds {
+    pub(crate) entries: usize,
+    pub(crate) bytes: usize,
+    pub(crate) seen: usize,
+}
+
+impl Default for ShapeCacheBounds {
+    fn default() -> Self {
+        Self {
+            entries: MAX_ENTRIES,
+            bytes: MAX_BYTES,
+            seen: SEEN,
+        }
+    }
 }
 
 impl Default for ShapeCache {
     fn default() -> Self {
         Self {
             generation: 0,
-            entries: Vec::new(),
+            entries: LruCache::unbounded(),
             bytes: 0,
-            clock: 0,
-            seen: [0; SEEN],
-            next_seen: 0,
+            seen: LruCache::unbounded(),
+            bounds: ShapeCacheBounds::default(),
         }
     }
 }
@@ -408,19 +437,12 @@ impl ShapeCache {
         self.retire_older_than(generation);
         let hash = spec_hash(spec);
         let miss = Miss { hash };
-        if self.entries.is_empty() {
-            return Err(miss);
+        match self.entries.get_mut(&hash) {
+            Some(entry) if entry.key.matches(spec) => {
+                Ok((entry.paragraph.share(), entry.metrics.clone()))
+            }
+            _ => Err(miss),
         }
-        let Some(entry) = self
-            .entries
-            .iter_mut()
-            .find(|entry| entry.hash == hash && entry.key.matches(spec))
-        else {
-            return Err(miss);
-        };
-        self.clock += 1;
-        entry.used = self.clock;
-        Ok((entry.paragraph.share(), entry.metrics.clone()))
     }
 
     /// Offers `paragraph`, just laid out from `spec` and validated, after
@@ -435,41 +457,53 @@ impl ShapeCache {
         metrics: &TextLayoutResult,
         spare: &mut Option<Layout<SpanBrush>>,
     ) {
-        let Some(slot) = self.seen.iter().position(|&seen| seen == miss.hash) else {
-            self.seen[self.next_seen] = miss.hash;
-            self.next_seen = (self.next_seen + 1) % SEEN;
+        if self.seen.pop(&miss.hash).is_none() {
+            if self.seen.len() >= self.bounds.seen {
+                self.seen.pop_lru();
+            }
+            self.seen.put(miss.hash, ());
             return;
-        };
-        self.seen[slot] = 0;
+        }
         let paragraph_bytes = held_bytes(paragraph);
         if paragraph_bytes > MAX_ENTRY_BYTES {
             return;
         }
         let key = ShapeKey::of(spec);
         let bytes = paragraph_bytes + key.bytes();
-        while !self.entries.is_empty()
-            && (self.entries.len() >= MAX_ENTRIES || self.bytes + bytes > MAX_BYTES)
-        {
-            self.evict_least_recent(spare);
+        if let Some(replaced) = self.entries.pop(&miss.hash) {
+            self.release(replaced, spare);
         }
-        self.clock += 1;
+        while self.entries.len() >= self.bounds.entries || self.bytes + bytes > self.bounds.bytes {
+            let Some((_, oldest)) = self.entries.pop_lru() else {
+                break;
+            };
+            self.release(oldest, spare);
+        }
         self.bytes += bytes;
-        self.entries.push(Entry {
-            hash: miss.hash,
-            key,
-            paragraph: paragraph.share(),
-            metrics: metrics.clone(),
-            bytes,
-            used: self.clock,
-        });
+        self.entries.put(
+            miss.hash,
+            Entry {
+                key,
+                paragraph: paragraph.share(),
+                metrics: metrics.clone(),
+                bytes,
+            },
+        );
+    }
+
+    /// Keeps at most what `bounds` allows from now on, dropping every kept
+    /// paragraph and remembered hash.
+    #[cfg(any(test, feature = "testing"))]
+    pub(crate) fn bound(&mut self, bounds: ShapeCacheBounds) {
+        self.clear();
+        self.bounds = bounds;
     }
 
     /// Drops every kept paragraph and remembered hash.
     pub(crate) fn clear(&mut self) {
-        *self = Self {
-            generation: self.generation,
-            ..Self::default()
-        };
+        self.entries.clear();
+        self.seen.clear();
+        self.bytes = 0;
     }
 
     fn retire_older_than(&mut self, generation: u64) {
@@ -479,17 +513,9 @@ impl ShapeCache {
         }
     }
 
-    fn evict_least_recent(&mut self, spare: &mut Option<Layout<SpanBrush>>) {
-        let Some(oldest) = self
-            .entries
-            .iter()
-            .enumerate()
-            .min_by_key(|(_, entry)| entry.used)
-            .map(|(index, _)| index)
-        else {
-            return;
-        };
-        let entry = self.entries.swap_remove(oldest);
+    /// Takes `entry`'s bytes off the count; its layout becomes `spare` when
+    /// there is none and nothing else holds it.
+    fn release(&mut self, entry: Entry, spare: &mut Option<Layout<SpanBrush>>) {
         self.bytes -= entry.bytes;
         if spare.is_none() {
             *spare = entry.paragraph.shaping.into_unshared();

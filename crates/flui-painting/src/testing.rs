@@ -215,3 +215,15 @@ pub fn paragraph_with_font_ids(
     }
     Ok(paragraph)
 }
+
+/// Bounds the paragraphs `text` keeps to `entries` and `bytes`, and the
+/// hashes it remembers to `seen`, dropping what it holds: a test of the
+/// eviction rules fills small bounds instead of the production ones.
+pub fn bound_shape_cache(text: &mut TextContext, entries: usize, bytes: usize, seen: usize) {
+    text.shape_cache
+        .bound(crate::parley_text::ShapeCacheBounds {
+            entries,
+            bytes,
+            seen,
+        });
+}

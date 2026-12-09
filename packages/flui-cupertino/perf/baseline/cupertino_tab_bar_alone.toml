@@ -3,7 +3,7 @@
 
 [cupertino_tab_bar_alone]
 allocations = 187
-bytes = 47258
+bytes = 47259
 elements = 33
 reallocations = 3
 render_nodes = 19
