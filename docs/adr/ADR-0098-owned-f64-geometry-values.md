@@ -16,6 +16,9 @@
   [ADR-0375](ADR-0375-before-the-first-release-a-pull-request-runs-a-fixed-gate-and-no-api-contract-gate.md)
   for the `xtask api-closure` gate only (the Closure list): the rule stands and its reader confirms
   it.
+- **Superseded-by:** [ADR-0425](ADR-0425-content-snaps-to-the-device-grid-in-its-rest-frame-and-a-transform-states-whether-it-is-moving.md) for §6's tie of a content edge, where
+  to snap, the animated layer, text, what layout snaps and the inner edge of a border, and §5's
+  `snap_device_edges` only; the clauses are quoted in its "What changes in accepted records".
 - **Related:** [ADR-0089](ADR-0089-upstream-types-in-stable-signatures.md) (kept as is: this
   record needs no exception to it), [ADR-0416](ADR-0416-text-shapes-per-ui-runtime-over-parley-and-crosses-the-display-list-as-neutral-runs.md),
   [ADR-0081](ADR-0081-workspace-tiers-and-reach-facts.md),
