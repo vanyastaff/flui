@@ -43,7 +43,7 @@
 //!
 //! ```text
 //! ConstrainedBox(min/fixed/max size)
-//!   Material(color and elevation read from cells at paint, shape)
+//!   Material(color and elevation read from the state's source at paint, shape)
 //!     InkWell(overlay_color, shared states controller, enabled = on_pressed.is_some(),
 //!             description: button, identifier, toggled: selected when a toggle)
 //!       Padding(padding)
@@ -80,16 +80,18 @@
 //! The state resolves the whole style against the controller's states in one
 //! function, into locals, in the controller's listener and in `build`, which
 //! follows every change of the view or of a dependency. The painted fields
-//! (background and elevation) go into the cells of a `ControlColors` the
-//! state owns; the `Material` surface reads them at paint, so a hover or a
-//! press that moves only those repaints the surface and builds nothing. The
-//! listener schedules a rebuild only when a field the build reads (padding,
-//! the three sizes, shape, the text style with the foreground folded in) or
-//! `Disabled` resolves otherwise than at the last build, or when the states
-//! move under it as below, and schedules it before a panic of a cell's
-//! reader resumes. A resolver that panics in the listener changes no
-//! cell and schedules a rebuild, whose `build` resolves again and raises the
-//! panic at the button. A resolver or a cell reader that writes the
+//! (background and elevation) are one `PaintedFields` record in a
+//! `NotifyingCell` inside the `ButtonStyleSource` the state shares with its
+//! listener; the `Material` surface reads both fields from that source at
+//! paint, through one subscription, so a hover or a press that moves only
+//! those repaints the surface and builds nothing. The listener schedules a
+//! rebuild only when a field the build reads (padding, the three sizes,
+//! shape, the text style with the foreground folded in) or `Disabled`
+//! resolves otherwise than at the last build, or when the states move under
+//! it as below, and schedules it before a panic of the record's reader
+//! resumes. A resolver that panics in the listener changes no field and
+//! schedules a rebuild, whose `build` resolves again and raises the panic at
+//! the button. A resolver or a reader of the record that writes the
 //! controller re-enters the listener, which finds the resolve running and
 //! returns; the running resolve reads the states again, a bounded number of
 //! times, so a resolution for states the controller no longer holds commits
@@ -110,11 +112,15 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use flui_sdk::foundation::panic::{FirstPanic, discard_payload};
-use flui_sdk::foundation::{Listenable, Subscription};
+use flui_sdk::foundation::{
+    Listenable, ListenerCallback, ListenerObserver, NotifyingCell, Subscription,
+};
 use flui_sdk::geometry::EdgeInsets;
 use flui_sdk::painting::styling::Color;
 use flui_sdk::painting::typography::TextStyle;
+use flui_sdk::painting::{PaintField, PaintValue};
 use flui_sdk::rendering::BoxConstraints;
+use flui_sdk::rendering::objects::RenderPhysicalShape;
 use flui_sdk::semantics::{SemanticsRole, Toggled};
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::{
@@ -123,7 +129,6 @@ use flui_sdk::widgets::{
 };
 
 use crate::button_style::ButtonStyle;
-use crate::control_colors::{ControlColors, PaintedFields};
 use crate::ink_well::InkWell;
 use crate::material::Material;
 use crate::shape::MaterialShape;
@@ -315,8 +320,59 @@ struct BuildFields {
     disabled: bool,
 }
 
-/// A style resolved against one set of states: what is painted from the
-/// control's cells, and what the build reads.
+/// The fields of a resolved style the surface reads at paint: a state
+/// change that moves only these repaints it without a build (ADR-0423 §2).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct PaintedFields {
+    /// The surface's fill.
+    background: Color,
+    /// The surface's elevation, as
+    /// [`RenderPhysicalShape::shadow_elevation`] paints it, so the record
+    /// notifies only for a change the surface paints.
+    elevation: f64,
+}
+
+impl PaintedFields {
+    /// What a button paints before its style first resolves: no fill and
+    /// no shadow.
+    const UNRESOLVED: Self = Self {
+        background: Color::TRANSPARENT,
+        elevation: 0.0,
+    };
+
+    /// `background` and the elevation the surface paints for `elevation`.
+    fn new(background: Color, elevation: f64) -> Self {
+        Self {
+            background,
+            elevation: RenderPhysicalShape::shadow_elevation(elevation),
+        }
+    }
+}
+
+/// The surface's fill, read from the button's source at paint.
+struct SurfaceFill;
+
+impl PaintField<Color> for SurfaceFill {
+    type Source = ButtonStyleSource;
+
+    fn read(source: &ButtonStyleSource) -> Color {
+        source.painted.get().background
+    }
+}
+
+/// The surface's elevation, read from the button's source at paint.
+struct SurfaceElevation;
+
+impl PaintField<f64> for SurfaceElevation {
+    type Source = ButtonStyleSource;
+
+    fn read(source: &ButtonStyleSource) -> f64 {
+        source.painted.get().elevation
+    }
+}
+
+/// A style resolved against one set of states: what the surface paints from
+/// the control's source, and what the build reads.
 struct ResolvedStyle {
     /// The states it was resolved for.
     states: WidgetStates,
@@ -331,25 +387,43 @@ enum Followed {
     /// asked for a rebuild.
     Resolved,
     /// A resolve of the same source was running further up the stack: a
-    /// resolver or a cell reader wrote the controller. This call changed
-    /// nothing; the running resolve reads the controller again before it
-    /// commits.
+    /// resolver or a reader of the painted record wrote the controller. This
+    /// call changed nothing; the running resolve reads the controller again
+    /// before it commits.
     Busy,
 }
 
-/// What the button's state and its controller's listener share: the tiers
-/// resolving reads, the cells it writes and the build fields of the last
-/// build.
+/// What the button's state, its controller's listener and its surface
+/// share, in the one allocation the button makes for its painted state: the
+/// tiers resolving reads, the painted fields it commits and the build fields
+/// of the last build.
+///
+/// It is the surface's paint source: its [`Listenable`] is the painted
+/// record's notifier, which tells the surface once per commit that changed
+/// a field, and [`SurfaceFill`] and [`SurfaceElevation`] read the record.
 struct ButtonStyleSource {
     tiers: RefCell<StyleTiers>,
-    colors: ControlColors,
+    /// The painted fields of the last committed resolution, which the
+    /// surface reads at paint. The state is their only writer.
+    painted: NotifyingCell<PaintedFields>,
     /// The build fields the last build composed with; `None` before the
     /// first build and after a build that failed to commit its resolution.
     built: RefCell<Option<BuildFields>>,
     /// Whether a resolve and its commit are running, held by a
-    /// [`Resolving`]: the listener a resolver or a cell reader runs by
-    /// writing the controller finds it set and returns [`Followed::Busy`].
+    /// [`Resolving`]: the listener a resolver or a reader of the painted
+    /// record runs by writing the controller finds it set and returns
+    /// [`Followed::Busy`].
     resolving: Cell<bool>,
+}
+
+impl Listenable for ButtonStyleSource {
+    fn listen_with_recovery(&self, relay: ListenerObserver) -> Subscription {
+        self.painted.listen_with_recovery(relay)
+    }
+
+    fn listen(&self, listener: ListenerCallback) -> Subscription {
+        self.painted.listen(listener)
+    }
 }
 
 /// The one resolve of a [`ButtonStyleSource`] that is running; clears the
@@ -367,6 +441,15 @@ impl ButtonStyleSource {
     fn begin(&self) -> Option<Resolving<'_>> {
         (!self.resolving.replace(true)).then(|| Resolving(&self.resolving))
     }
+
+    /// Stores `painted` as one record, which notifies the surface once when
+    /// a field changed. A reader's first panic is kept in `failure` for the
+    /// caller to resume once its own work is done; the record is stored
+    /// whatever its readers do.
+    fn commit(&self, painted: PaintedFields, failure: &mut FirstPanic) {
+        failure.contain(|| self.painted.set(painted));
+    }
+
     /// Resolves every painted and build field of the style against
     /// `states` into locals. Runs the style's resolvers, which are
     /// application code; no borrow of this source is held while they run.
@@ -464,22 +547,22 @@ impl ButtonStyleSource {
     }
 
     /// The controller's listener: resolves the style for its states,
-    /// commits the painted fields to the cells and calls `rebuild` when a
-    /// build field differs from the last build's (ADR-0423 §2, §6).
+    /// commits the painted fields and calls `rebuild` when a build field
+    /// differs from the last build's (ADR-0423 §2, §6).
     ///
     /// It holds the source's [`Resolving`] over the resolve and the commit,
-    /// so a resolver or a cell reader that writes the controller re-enters it
-    /// as [`Followed::Busy`]: nothing nests deeper than that one call, and
-    /// the only cell readers that run are this call's own, outside the
-    /// containment of the resolvers. Resolvers that keep moving the states
-    /// past [`RESOLVE_ROUNDS`] commit nothing and ask for a rebuild, whose
-    /// build commits its own last resolution; a cell reader that moves them
-    /// during the commit asks for a rebuild too.
+    /// so a resolver or a reader of the painted record that writes the
+    /// controller re-enters it as [`Followed::Busy`]: nothing nests deeper
+    /// than that one call, and the only readers that run are this call's
+    /// own, outside the containment of the resolvers. Resolvers that keep
+    /// moving the states past [`RESOLVE_ROUNDS`] commit nothing and ask for a
+    /// rebuild, whose build commits its own last resolution; a reader that
+    /// moves them during the commit asks for a rebuild too.
     ///
-    /// `rebuild` runs before a cell reader's panic resumes, so a panicking
-    /// reader cannot drop the rebuild. A resolver that panics changes no
-    /// cell and asks for a rebuild, whose build resolves again and raises
-    /// the panic at the control.
+    /// `rebuild` runs before a reader's panic resumes, so a panicking reader
+    /// cannot drop the rebuild. A resolver that panics changes no field and
+    /// asks for a rebuild, whose build resolves again and raises the panic at
+    /// the control.
     fn follow_states(
         &self,
         controller: &WidgetStatesController,
@@ -501,7 +584,7 @@ impl ButtonStyleSource {
             return Followed::Resolved;
         }
         let differs = self.built.borrow().as_ref() != Some(&resolved.build);
-        self.colors.commit(resolved.painted, &mut failure);
+        self.commit(resolved.painted, &mut failure);
         if differs || controller.value() != resolved.states {
             rebuild();
         }
@@ -515,7 +598,7 @@ impl ButtonStyleSource {
     /// error view.
     ///
     /// The build fields are recorded only when the resolution is committed
-    /// whole: after a resolver's or a cell reader's panic the record stays
+    /// whole: after a resolver's or a reader's panic the record stays
     /// empty, so the listener's next change rebuilds whatever it resolves and
     /// the error view goes. A build whose resolvers or readers keep moving
     /// the states composes its last resolution and asks for nothing: a
@@ -529,7 +612,7 @@ impl ButtonStyleSource {
         *self.built.borrow_mut() = None;
         let (resolved, _settled) = self.resolve_current(controller);
         let mut failure = FirstPanic::new();
-        self.colors.commit(resolved.painted, &mut failure);
+        self.commit(resolved.painted, &mut failure);
         if !failure.is_held() {
             *self.built.borrow_mut() = Some(resolved.build.clone());
         }
@@ -574,11 +657,11 @@ impl StatefulView for ButtonStyleButtonCore {
                 theme: self.theme_style.clone(),
                 default: self.default_style.compute(),
             }),
-            colors: ControlColors::new(PaintedFields::UNRESOLVED),
+            painted: NotifyingCell::new(PaintedFields::UNRESOLVED),
             built: RefCell::new(None),
             resolving: Cell::new(false),
         });
-        // The cells hold `UNRESOLVED` until the first build commits its
+        // The record holds `UNRESOLVED` until the first build commits its
         // resolution, before the surface that reads them is created.
         let rebuild = ctx.rebuild_handle();
         // The listener holds the controller and the source; dropping the
@@ -630,13 +713,13 @@ impl ViewState<ButtonStyleButtonCore> for ButtonStyleButtonCoreState {
             self.states
                 .update(WidgetState::Selected, new_view.is_selected());
         }
-        // A style changed with no state change reaches the cells in the
-        // build that follows.
+        // A style changed with no state change reaches the painted record in
+        // the build that follows.
     }
 
     fn build(&self, view: &ButtonStyleButtonCore, _ctx: &dyn BuildContext) -> impl IntoView {
         // Every change of the view or of a dependency builds, so the build
-        // is where the cells take a new style's colours.
+        // is where the painted record takes a new style's colours.
         let BuildFields {
             padding,
             constraints,
@@ -679,12 +762,15 @@ impl ViewState<ButtonStyleButtonCore> for ButtonStyleButtonCoreState {
             ink_well = ink_well.on_tap(move |ctx| on_pressed(ctx));
         }
 
-        // The surface reads its fill and elevation from the cells at paint,
-        // so a state change that moves only them repaints it without a build.
+        // The surface reads its fill and elevation from the source at paint,
+        // through one subscription, so a state change that moves only them
+        // repaints it without a build.
         ConstrainedBox::new(constraints).child(
             Material::new()
-                .color(self.source.colors.background())
-                .elevation(self.source.colors.elevation())
+                .color(PaintValue::live::<SurfaceFill>(Rc::clone(&self.source)))
+                .elevation(PaintValue::live::<SurfaceElevation>(Rc::clone(
+                    &self.source,
+                )))
                 .shape(shape)
                 .child(ink_well),
         )
@@ -771,7 +857,6 @@ fn overlay_color_property(
 mod tests {
     use std::cell::Cell;
 
-    use flui_sdk::painting::PaintValue;
     use flui_sdk::widgets::WidgetStates;
 
     use super::*;
@@ -828,7 +913,7 @@ mod tests {
                 theme: None,
                 default: Rc::new(ButtonStyle::default()),
             }),
-            colors: ControlColors::new(PaintedFields::UNRESOLVED),
+            painted: NotifyingCell::new(PaintedFields::UNRESOLVED),
             built: RefCell::new(None),
             resolving: Cell::new(false),
         }
@@ -888,7 +973,7 @@ mod tests {
             (false, false),
             "the same states move no build field"
         );
-        assert_eq!(source.colors.background().get(), idle);
+        assert_eq!(source.painted.get().background, idle);
 
         controller.update(WidgetState::Hovered, true);
         assert_eq!(
@@ -897,7 +982,7 @@ mod tests {
             "a resolver's panic asks for a rebuild and stays in the listener"
         );
         assert_eq!(
-            source.colors.background().get(),
+            source.painted.get().background,
             idle,
             "the background resolved before the panic is not committed"
         );
@@ -946,10 +1031,7 @@ mod tests {
         let source = source_for(style);
         let controller = WidgetStatesController::new(WidgetStates::NONE);
         build_now(&source, &controller);
-        let PaintValue::Live(background) = source.colors.background() else {
-            panic!("the background is a cell");
-        };
-        let _refusing = background.listen(Rc::new(|| panic!("the reader refuses")));
+        let _refusing = source.listen(Rc::new(|| panic!("the reader refuses")));
 
         controller.update(WidgetState::Pressed, true);
         assert_eq!(
@@ -958,9 +1040,9 @@ mod tests {
             "the padding asks for a rebuild, and the reader's panic resumes after it"
         );
         assert_eq!(
-            source.colors.background().get(),
+            source.painted.get().background,
             pressed,
-            "the cell took its value before its reader ran"
+            "the record took its value before its reader ran"
         );
     }
 
@@ -1017,7 +1099,7 @@ mod tests {
                 .with_state(WidgetState::Pressed)
         );
         assert_eq!(
-            source.colors.background().get(),
+            source.painted.get().background,
             pressed,
             "the colours of the states the controller holds are the last committed"
         );
@@ -1111,11 +1193,7 @@ mod tests {
             1,
             "the unsettled resolve asks for a rebuild"
         );
-        assert_eq!(
-            source.colors.background().get(),
-            IDLE,
-            "and commits nothing"
-        );
+        assert_eq!(source.painted.get().background, IDLE, "and commits nothing");
     }
 
     /// The listener's resolve that does not settle within `RESOLVE_ROUNDS`
@@ -1141,7 +1219,7 @@ mod tests {
             "an unsettled resolve asks for a rebuild"
         );
         assert_eq!(
-            source.colors.background().get(),
+            source.painted.get().background,
             IDLE,
             "an unsettled resolve commits nothing"
         );
@@ -1165,10 +1243,7 @@ mod tests {
             ..ButtonStyle::default()
         }));
         build_now(&source, &controller);
-        let PaintValue::Live(background) = source.colors.background() else {
-            panic!("the background is a cell");
-        };
-        let _flipping = background.listen(Rc::new({
+        let _flipping = source.listen(Rc::new({
             let controller = controller.clone();
             move || {
                 let pressed = controller.value().contains_state(WidgetState::Pressed);
@@ -1193,7 +1268,7 @@ mod tests {
                 .with_state(WidgetState::Pressed),
             "the reader ran once"
         );
-        assert_eq!(source.colors.background().get(), HOVERED);
+        assert_eq!(source.painted.get().background, HOVERED);
         assert_eq!(
             rebuilds.get(),
             1,
@@ -1217,10 +1292,7 @@ mod tests {
             ..ButtonStyle::default()
         });
         build_now(&source, &controller);
-        let PaintValue::Live(background) = source.colors.background() else {
-            panic!("the background is a cell");
-        };
-        let refusing = background.listen(Rc::new(|| panic!("the reader refuses")));
+        let refusing = source.listen(Rc::new(|| panic!("the reader refuses")));
 
         controller.update(WidgetState::Pressed, true);
         let mut failure = FirstPanic::new();
@@ -1241,7 +1313,7 @@ mod tests {
             (true, false),
             "a colour-only change after the failed build rebuilds"
         );
-        assert_eq!(source.colors.background().get(), PRESSED);
+        assert_eq!(source.painted.get().background, PRESSED);
     }
 
     // ------------------------------------------------------------------

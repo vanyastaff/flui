@@ -117,8 +117,7 @@ mod measured {
     // A text style's decoration (ADR-0310).
     use flui_sdk::foundation::TextDirection as _;
     use flui_sdk::painting::TextSizing as _;
-    // A value a render object paints, fixed or read from a cell (ADR-0423 §3).
-    use flui_sdk::painting::PaintValue as _;
+    // A value a render object paints, fixed or read from its owner's source (ADR-0423 §3).
     use flui_sdk::painting::paint::{
         Clip as _, ClipOp as _, Paint as _, Path as _, StrokeCap as _,
     };
@@ -128,6 +127,7 @@ mod measured {
     };
     use flui_sdk::painting::typography::{FontWeight as _, TextStyle as _};
     use flui_sdk::painting::{Canvas as _, DrawOp as _};
+    use flui_sdk::painting::{LiveValue as _, PaintField as _, PaintValue as _};
     // The shapes the Material 3 Expressive loading indicators morph between.
     use flui_sdk::painting::paint::{
         Morph as _, PathCommand as _, RoundedPolygon as _, material_shapes as _,
@@ -415,6 +415,7 @@ fn the_re_exports_are_the_facades_types() {
     let _: fn(flui::painting::SemanticsRegionKey) -> flui_sdk::painting::SemanticsRegionKey = |x| x;
     let _: fn(flui::painting::DrawOp) -> flui_sdk::painting::DrawOp = |x| x;
     let _: fn(flui::painting::PaintValue<f64>) -> flui_sdk::painting::PaintValue<f64> = |x| x;
+    let _: fn(flui::painting::LiveValue<f64>) -> flui_sdk::painting::LiveValue<f64> = |x| x;
     let _: fn(flui::foundation::NotifyingCell<f64>) -> flui_sdk::foundation::NotifyingCell<f64> =
         |x| x;
     let _: fn(flui::painting::BlurSigma) -> flui_sdk::painting::BlurSigma = |x| x;
@@ -656,7 +657,7 @@ fn the_public_surface_is_the_measured_list() {
         "pub use flui_painting::BlurSigma;",
         "pub use flui_painting::Canvas;",
         "pub use flui_painting::DrawOp;",
-        "pub use flui_painting::PaintValue;",
+        "pub use flui_painting::{LiveValue, PaintField, PaintValue};",
         "pub use flui_painting::TextSizing;",
         "pub use flui_painting::{paint, styling, typography};",
         "pub use flui_platform::AdmissionError;",

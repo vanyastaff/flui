@@ -1,86 +1,201 @@
 //! [`PaintValue`]: a value a render object paints, fixed by its view or read
-//! from a cell its owner writes (ADR-0423 §3).
+//! at paint from a source its owner writes (ADR-0423 §1, §3).
 
+use std::any::Any;
+use std::fmt;
 use std::rc::Rc;
 
-use flui_foundation::{Listenable, NotifyingCell};
+use flui_foundation::Listenable;
 
-/// A value a render object reads when it paints: fixed when its view is
-/// built, or read from a [`NotifyingCell`] whose owner writes it between
-/// builds.
+/// One value a render object can read at paint from its owner's source: the
+/// source's type, and how the value is read from it.
 ///
-/// A render object that takes one subscribes a [`Live`](Self::Live) cell
-/// while it is attached and repaints when the cell notifies, so the owner
-/// changes what is painted without a build. No code of the owner runs at
-/// paint: the render object reads the stored value.
+/// A source holds every value one owner paints behind one notifier, so a
+/// render object that reads several of them subscribes once, and a source
+/// may paint any number of values of one type. The field is a type rather
+/// than a closure, so a [`PaintValue`] that reads it is two pointers and asks
+/// the heap for nothing.
 ///
 /// ```
 /// use std::rc::Rc;
 ///
-/// use flui_foundation::NotifyingCell;
+/// use flui_foundation::{Listenable, ListenerCallback, ListenerObserver, NotifyingCell, Subscription};
+/// use flui_painting::{PaintField, PaintValue};
+///
+/// /// The fill and the shadow a control paints, written as one record.
+/// #[derive(Clone, Copy, PartialEq)]
+/// struct Painted {
+///     fill: f64,
+///     shadow: f64,
+/// }
+///
+/// struct Control {
+///     painted: NotifyingCell<Painted>,
+/// }
+///
+/// impl Listenable for Control {
+///     fn listen_with_recovery(&self, relay: ListenerObserver) -> Subscription {
+///         self.painted.listen_with_recovery(relay)
+///     }
+///     fn listen(&self, listener: ListenerCallback) -> Subscription {
+///         self.painted.listen(listener)
+///     }
+/// }
+///
+/// struct Fill;
+/// impl PaintField<f64> for Fill {
+///     type Source = Control;
+///     fn read(source: &Control) -> f64 {
+///         source.painted.get().fill
+///     }
+/// }
+///
+/// let control = Rc::new(Control {
+///     painted: NotifyingCell::new(Painted { fill: 1.0, shadow: 0.0 }),
+/// });
+/// let fill = PaintValue::live::<Fill>(Rc::clone(&control));
+/// control.painted.set(Painted { fill: 3.0, shadow: 0.0 });
+/// assert_eq!(fill.get(), 3.0);
+/// ```
+pub trait PaintField<T>: 'static {
+    /// What the value is read from: it notifies its listeners when the value
+    /// may have changed.
+    type Source: Listenable + 'static;
+
+    /// The value to paint now. It runs at paint, so it reads what the owner
+    /// stored and runs no application code.
+    fn read(source: &Self::Source) -> T;
+}
+
+/// A value a render object reads when it paints: fixed when its view is
+/// built, or read from its owner's source, which the owner writes between
+/// builds.
+///
+/// A render object that takes one subscribes the source of a
+/// [`Live`](Self::Live) value while it is attached and repaints when the
+/// source notifies, so the owner changes what is painted without a build.
+/// Values that read one source share its subscription. No code of the owner
+/// runs at paint but the field's [`read`](PaintField::read).
+///
+/// ```
 /// use flui_painting::PaintValue;
 ///
 /// let fixed = PaintValue::from(2.0_f64);
 /// assert_eq!(fixed.get(), 2.0);
-///
-/// let cell = Rc::new(NotifyingCell::new(1.0_f64));
-/// let live = PaintValue::Live(Rc::clone(&cell));
-/// cell.set(3.0);
-/// assert_eq!(live.get(), 3.0);
 /// ```
 #[derive(Clone)]
 #[expect(
     clippy::exhaustive_enums,
-    reason = "a painted value is fixed or read from a cell; a render object matches both (ADR-0423 §3)"
+    reason = "a painted value is fixed or read from a source; a render object matches both (ADR-0423 §3)"
 )]
 pub enum PaintValue<T> {
     /// A value set by the view, replaced only by another build.
     Fixed(T),
-    /// A value read from the cell at each paint.
-    Live(Rc<NotifyingCell<T>>),
+    /// A value read from a source at each paint.
+    Live(LiveValue<T>),
+}
+
+/// A [`PaintValue::Live`] value: a source and the field read from it, made
+/// by [`PaintValue::live`].
+pub struct LiveValue<T> {
+    source: Rc<dyn LiveSource>,
+    read: fn(&dyn LiveSource) -> T,
+}
+
+/// A source as a live value holds it: listened to while the value is
+/// painted, and read through its field's type.
+trait LiveSource: Listenable + Any {}
+
+impl<S: Listenable + Any> LiveSource for S {}
+
+/// Reads `F` from `source`, which [`PaintValue::live`] made from an
+/// `Rc<F::Source>`.
+#[expect(
+    clippy::expect_used,
+    reason = "`PaintValue::live` pairs this function with an `Rc<F::Source>` and nothing else builds a `LiveValue`, so the downcast always finds its type"
+)]
+fn read_field<T, F: PaintField<T>>(source: &dyn LiveSource) -> T {
+    let source: &dyn Any = source;
+    F::read(
+        source
+            .downcast_ref::<F::Source>()
+            .expect("BUG: a live value reads the source it was made with"),
+    )
+}
+
+impl<T> Clone for LiveValue<T> {
+    fn clone(&self) -> Self {
+        Self {
+            source: Rc::clone(&self.source),
+            read: self.read,
+        }
+    }
+}
+
+impl<T> PaintValue<T> {
+    /// The field `F` read from `source` at each paint.
+    #[must_use]
+    pub fn live<F: PaintField<T>>(source: Rc<F::Source>) -> Self {
+        Self::Live(LiveValue {
+            source,
+            read: read_field::<T, F>,
+        })
+    }
+
+    /// The source to subscribe to while attached, for a [`Live`](Self::Live)
+    /// value. Values whose sources are the same `Rc`
+    /// ([`Rc::ptr_eq`]) read one source.
+    #[must_use]
+    pub fn listenable(&self) -> Option<Rc<dyn Listenable>> {
+        match self {
+            Self::Fixed(_) => None,
+            Self::Live(live) => Some(Rc::clone(&live.source) as Rc<dyn Listenable>),
+        }
+    }
 }
 
 impl<T: Copy + PartialEq> PaintValue<T> {
-    /// The value to paint now: the fixed value, or the cell's.
+    /// The value to paint now: the fixed value, or the one read from the
+    /// source.
     #[must_use]
     #[inline]
     pub fn get(&self) -> T {
         match self {
             Self::Fixed(value) => *value,
-            Self::Live(cell) => cell.get(),
+            Self::Live(live) => (live.read)(&*live.source),
         }
     }
 
-    /// Whether `other` paints from the same source: an equal fixed value, or
-    /// the same cell, compared by its `Rc`.
+    /// Whether `other` paints the same: an equal fixed value, or the same
+    /// field of the same source, compared by its `Rc`.
+    ///
+    /// A field compared by its reading function may compare unequal to
+    /// itself when the compiler made two copies of the function; that costs
+    /// a repaint and no subscription, since the source is the same.
     #[must_use]
-    pub fn same_source(&self, other: &Self) -> bool {
+    pub fn paints_alike(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Fixed(a), Self::Fixed(b)) => a == b,
-            (Self::Live(a), Self::Live(b)) => Rc::ptr_eq(a, b),
+            (Self::Live(a), Self::Live(b)) => {
+                Rc::ptr_eq(&a.source, &b.source) && std::ptr::fn_addr_eq(a.read, b.read)
+            }
             _ => false,
         }
     }
 }
 
-impl<T: 'static> PaintValue<T> {
-    /// The cell to subscribe to while attached, for a [`Live`](Self::Live)
-    /// value.
-    #[must_use]
-    pub fn listenable(&self) -> Option<Rc<dyn Listenable>> {
+impl<T: Copy + PartialEq + fmt::Debug> fmt::Debug for PaintValue<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Fixed(_) => None,
-            Self::Live(cell) => Some(Rc::clone(cell) as Rc<dyn Listenable>),
+            Self::Fixed(value) => f.debug_tuple("Fixed").field(value).finish(),
+            Self::Live(_) => f.debug_tuple("Live").field(&self.get()).finish(),
         }
     }
 }
 
-impl<T: Copy + std::fmt::Debug> std::fmt::Debug for PaintValue<T> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Fixed(value) => f.debug_tuple("Fixed").field(value).finish(),
-            Self::Live(cell) => f.debug_tuple("Live").field(cell).finish(),
-        }
+impl<T> fmt::Debug for LiveValue<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("LiveValue").finish_non_exhaustive()
     }
 }
 

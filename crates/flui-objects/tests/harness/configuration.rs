@@ -16,8 +16,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use flui_animation::{MotionSpec, ProxyAnimation, SharedCurve, curves};
+use flui_foundation::TextDirection;
 use flui_foundation::geometry::{EdgeInsets, Matrix4, Offset, RelativeRect, Size};
-use flui_foundation::{NotifyingCell, TextDirection};
 use flui_interaction::pointer::HitTestBehavior;
 use flui_layer::LayerLink;
 use flui_objects::*;
@@ -36,6 +36,7 @@ use flui_rendering::view::{OffsetWriteCause, ScrollPosition};
 use flui_semantics::SemanticsConfiguration;
 
 use super::RENDER_OBJECT_TYPES;
+use crate::live_paint::{Elevation, Fill, LiveCell, Shadow, SurfacePaint};
 
 /// The two constraints a row's tree is laid out under: a loose window and a small tight one,
 /// so a size, a count of children shown and an overflow can each come out otherwise.
@@ -332,12 +333,18 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
     ("RenderPhysicalModel", || {
         box_node(RenderPhysicalModel::new(Color::WHITE).with_elevation(4.0)).child(leaf())
     }),
-    // Live values: the configuration reads each cell's value, and attaching
-    // subscribes it (ADR-0423 §3).
+    // Live values of one source: the configuration reads each value from it,
+    // and attaching subscribes it once (ADR-0423 §3).
     ("RenderPhysicalShape", || {
+        let surface = LiveCell::new(SurfacePaint {
+            fill: Color::WHITE,
+            shadow: Color::BLACK,
+            elevation: 2.0,
+        });
         box_node(
-            RenderPhysicalShape::new(PaintValue::Live(Rc::new(NotifyingCell::new(Color::WHITE))))
-                .with_elevation(PaintValue::Live(Rc::new(NotifyingCell::new(2.0)))),
+            RenderPhysicalShape::new(PaintValue::live::<Fill>(Rc::clone(&surface)))
+                .with_shadow_color(PaintValue::live::<Shadow>(Rc::clone(&surface)))
+                .with_elevation(PaintValue::live::<Elevation>(surface)),
         )
         .child(leaf())
     }),

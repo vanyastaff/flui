@@ -54,7 +54,7 @@ use flui_rendering::{
 };
 
 use super::clip::ClipSourceToken;
-use crate::paint_value::PaintSubscriptions;
+use crate::paint_value::{LiveSources, PaintSubscriptions};
 
 // =============================================================================
 // PhysicalClipShape — shape-level operations (RRect, Path)
@@ -296,9 +296,10 @@ impl PhysicalClipSource for PathClip {
 /// * [`RenderPhysicalShape`] — owner-lane [`PathClipTarget`] clip source.
 ///
 /// The elevation, the fill color and the shadow color are each a
-/// [`PaintValue`]: fixed, or read at paint from a cell its owner writes. A
-/// live value is subscribed while the object is attached and marks it for
-/// paint, not layout, when its cell notifies (ADR-0423 §3).
+/// [`PaintValue`]: fixed, or read at paint from a source its owner writes.
+/// A live value's source is subscribed while the object is attached, once
+/// for the values that read it, and marks the object for paint, not layout,
+/// when it notifies (ADR-0423 §3).
 // Not `Clone`: it holds the subscriptions of its live values and the
 // self-dirty handle of its node, which a clone would not own.
 #[derive(Debug)]
@@ -314,8 +315,9 @@ pub struct RenderPhysicalClip<C: PhysicalClipSource> {
     /// The drop-shadow color, used only when the elevation is not zero.
     shadow_color: PaintValue<Color>,
     /// Self-dirty handle, held between [`RenderBox::attach`] and
-    /// [`RenderBox::detach`], and the one relay through which every live
-    /// value's cell marks this node needing paint (ADR-0013).
+    /// [`RenderBox::detach`], and one subscription per source the live
+    /// values read, through which it marks this node needing paint
+    /// (ADR-0013).
     subscriptions: PaintSubscriptions<{ LiveSlot::COUNT }>,
     /// The clip behavior. Defaults to `Clip::None` — see module doc.
     clip_behavior: Clip,
@@ -399,18 +401,50 @@ impl<C: PhysicalClipSource> RenderPhysicalClip<C> {
     }
 
     /// Replaces the elevation and reports paint when it paints from another
-    /// source: another fixed value or another cell.
+    /// source: another fixed value, or another field or source.
     ///
     /// A negative, NaN or infinite elevation paints as `0.0`, so the model
     /// casts no shadow rather than handing the canvas a blur it cannot draw.
     /// A fixed value is stored normalized; a live one is normalized each time
-    /// it is read, whoever wrote its cell.
+    /// it is read, whoever wrote its source.
     pub fn set_elevation(&mut self, elevation: impl Into<PaintValue<f64>>) -> RenderUpdateImpact {
-        self.subscriptions.replace(
-            LiveSlot::ELEVATION,
-            &mut self.elevation,
+        self.replace_value(
+            |this| &mut this.elevation,
             Self::fixed_elevation_normalized(elevation.into()),
         )
+    }
+
+    /// The live source of each painted value, by its slot.
+    fn live_sources(&self) -> LiveSources<{ LiveSlot::COUNT }> {
+        let mut sources = [None, None, None];
+        sources[LiveSlot::COLOR] = self.color.listenable();
+        sources[LiveSlot::SHADOW_COLOR] = self.shadow_color.listenable();
+        sources[LiveSlot::ELEVATION] = self.elevation.listenable();
+        sources
+    }
+
+    /// Stores `value` in the field `field` names: nothing when it paints as
+    /// the stored value does (an equal fixed value or the same field of the
+    /// same source), otherwise the subscriptions follow the sources and the
+    /// object repaints.
+    fn replace_value<T: Copy + PartialEq + 'static>(
+        &mut self,
+        field: fn(&mut Self) -> &mut PaintValue<T>,
+        value: PaintValue<T>,
+    ) -> RenderUpdateImpact {
+        if field(self).paints_alike(&value) {
+            return RenderUpdateImpact::NONE;
+        }
+        let before = self.live_sources();
+        let replaced = std::mem::replace(field(self), value);
+        let mut failure = FirstPanic::new();
+        self.subscriptions
+            .follow(&before, &self.live_sources(), &mut failure);
+        // The replaced source may be the owner's last: its destructor runs
+        // its captures under containment.
+        failure.retire((before, replaced));
+        failure.resume();
+        RenderUpdateImpact::PAINT
     }
 
     /// The fill color to paint now.
@@ -426,12 +460,11 @@ impl<C: PhysicalClipSource> RenderPhysicalClip<C> {
         self
     }
 
-    /// Replaces the fill color and reports paint when it paints from another
-    /// source: another fixed color or another cell. The same cell, compared
-    /// by its `Rc`, changes nothing.
+    /// Replaces the fill color and reports paint unless it paints as the
+    /// stored one: an equal fixed color, or the same field of the same
+    /// source, compared by its `Rc`, changes nothing.
     pub fn set_color(&mut self, color: impl Into<PaintValue<Color>>) -> RenderUpdateImpact {
-        self.subscriptions
-            .replace(LiveSlot::COLOR, &mut self.color, color.into())
+        self.replace_value(|this| &mut this.color, color.into())
     }
 
     /// The shadow color to paint now.
@@ -453,11 +486,7 @@ impl<C: PhysicalClipSource> RenderPhysicalClip<C> {
         &mut self,
         shadow_color: impl Into<PaintValue<Color>>,
     ) -> RenderUpdateImpact {
-        self.subscriptions.replace(
-            LiveSlot::SHADOW_COLOR,
-            &mut self.shadow_color,
-            shadow_color.into(),
-        )
+        self.replace_value(|this| &mut this.shadow_color, shadow_color.into())
     }
 
     /// The current clip behavior.
@@ -662,19 +691,17 @@ impl<C: PhysicalClipSource> RenderBox for RenderPhysicalClip<C> {
 
     flui_rendering::forward_single_child_box_queries!();
 
-    /// Subscribes each live value to this node's self-dirty handle.
+    /// Subscribes each source the live values read, once, to this node's
+    /// self-dirty handle.
     fn attach(&mut self, handle: LocalRenderInvalidationHandle) {
         let mut failure = FirstPanic::new();
-        let mut sources = [None, None, None];
-        sources[LiveSlot::COLOR] = self.color.listenable();
-        sources[LiveSlot::SHADOW_COLOR] = self.shadow_color.listenable();
-        sources[LiveSlot::ELEVATION] = self.elevation.listenable();
-        self.subscriptions.attach(handle, sources, &mut failure);
+        let sources = self.live_sources();
+        self.subscriptions.attach(handle, &sources, &mut failure);
         failure.resume();
     }
 
-    /// Withdraws every live value's subscription, silences the relay they
-    /// share and drops the handle.
+    /// Withdraws every live source's subscription and drops the handle,
+    /// whose marks the owner refuses from now on.
     fn detach(&mut self) {
         let mut failure = FirstPanic::new();
         self.subscriptions.detach(&mut failure);

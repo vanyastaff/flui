@@ -174,6 +174,8 @@ mod grid;
 mod image_paint;
 #[path = "harness/layout_geometry.rs"]
 mod layout_geometry;
+#[path = "harness/live_paint.rs"]
+mod live_paint;
 #[path = "harness/overflow_bar.rs"]
 mod overflow_bar;
 #[path = "harness/predictions.rs"]
@@ -208,10 +210,10 @@ use flui_animation::SharedCurve;
 use flui_animation::{
     Animation, AnimationController, MotionClock, MotionSpec, ProxyAnimation, curves,
 };
+use flui_foundation::TextDirection;
 use flui_foundation::geometry::Axis;
 use flui_foundation::geometry::{EdgeInsets, Matrix4, Offset, Point, Rect, RelativeRect, Size};
 use flui_foundation::inspect::{Fields, Inspect, OwnedValue, Rgba, Variant};
-use flui_foundation::{NotifyingCell, TextDirection};
 use flui_interaction::pointer::InteractionLane;
 use flui_interaction::pointer::{HitTestBehavior, HitTestResult, MouseRegionCallbacks};
 use flui_interaction::pointer::{MouseTracker, PointerMotionKind};
@@ -248,6 +250,7 @@ use flui_rendering::{
     view::{ScrollDirection, ScrollPosition},
 };
 use flui_semantics::{SemanticsConfiguration, SemanticsRole, Toggled};
+use live_paint::{Elevation, Fill, LiveCell, Shadow, SurfacePaint, live};
 
 /// Describes a test double that has no fields of its own to report.
 macro_rules! inspect_nothing {
@@ -8136,15 +8139,12 @@ fn harness_physical_model_unusable_elevation_casts_no_shadow() {
             "elevation {requested} still paints the fill and the child; commands:\n{commands:#?}",
         );
 
-        // A live elevation is normalized where it is read: its cell keeps
+        // A live elevation is normalized where it is read: its source keeps
         // what its owner wrote, and the model paints no shadow for it.
-        let cell = Rc::new(NotifyingCell::new(4.0));
+        let cell = LiveCell::new(4.0);
         let mut run = RenderTester::mount(
-            box_node(
-                RenderPhysicalShape::new(Color::WHITE)
-                    .with_elevation(PaintValue::Live(Rc::clone(&cell))),
-            )
-            .child(box_node(RenderColoredBox::red(40.0, 40.0))),
+            box_node(RenderPhysicalShape::new(Color::WHITE).with_elevation(live(&cell)))
+                .child(box_node(RenderColoredBox::red(40.0, 40.0))),
         )
         .with_constraints(loose(200.0))
         .run_frame();
@@ -8189,18 +8189,18 @@ fn shape_fill(run: &FrameRun) -> Option<Color> {
         })
 }
 
-/// A shape whose fill and shadow colors and elevation are read from the
-/// cells, over a red child.
+/// A shape whose fill and shadow colors and elevation are read from three
+/// sources, over a red child.
 fn live_shape(
-    color: &Rc<NotifyingCell<Color>>,
-    shadow: &Rc<NotifyingCell<Color>>,
-    elevation: &Rc<NotifyingCell<f64>>,
+    color: &Rc<LiveCell<Color>>,
+    shadow: &Rc<LiveCell<Color>>,
+    elevation: &Rc<LiveCell<f64>>,
 ) -> FrameRun {
     RenderTester::mount(
         box_node(
-            RenderPhysicalShape::new(PaintValue::Live(Rc::clone(color)))
-                .with_shadow_color(PaintValue::Live(Rc::clone(shadow)))
-                .with_elevation(PaintValue::Live(Rc::clone(elevation))),
+            RenderPhysicalShape::new(live(color))
+                .with_shadow_color(live(shadow))
+                .with_elevation(live(elevation)),
         )
         .child(box_node(RenderColoredBox::red(40.0, 40.0))),
     )
@@ -8211,9 +8211,9 @@ fn live_shape(
 /// A live fill color, shadow color or elevation that changes repaints the
 /// shape with the new value and lays nothing out (ADR-0423 §3).
 fn harness_physical_shape_live_values_repaint_without_layout() {
-    let color = Rc::new(NotifyingCell::new(Color::WHITE));
-    let shadow = Rc::new(NotifyingCell::new(Color::BLACK));
-    let elevation = Rc::new(NotifyingCell::new(2.0));
+    let color = LiveCell::new(Color::WHITE);
+    let shadow = LiveCell::new(Color::BLACK);
+    let elevation = LiveCell::new(2.0);
     let mut run = live_shape(&color, &shadow, &elevation);
     assert_eq!(shape_fill(&run), Some(Color::WHITE));
 
@@ -8226,7 +8226,7 @@ fn harness_physical_shape_live_values_repaint_without_layout() {
             "shadow" => shadow.set(green),
             _ => elevation.set(6.0),
         };
-        assert!(changed, "the {name} cell changed");
+        assert!(changed, "the {name} source changed");
         run.pump();
         let after = run.owner().counters();
         assert_eq!(
@@ -8256,25 +8256,94 @@ fn harness_physical_shape_live_values_repaint_without_layout() {
     assert_eq!(run.owner_mut().drain_pending_dirty(), 0);
 }
 
-/// What holds a cell besides the test: the value a shape stores, and each
-/// subscription that shape keeps to it.
-fn holders<T>(cell: &Rc<NotifyingCell<T>>) -> usize {
-    Rc::strong_count(cell) - 1
+/// Values that read one source subscribe it once: a surface whose fill,
+/// shadow color and elevation one record holds is one listener of it, and
+/// a change of the record repaints all three with one mark.
+///
+/// Red-check: subscribe each live value's source in its own slot, and the
+/// record holds three listeners.
+fn harness_physical_shape_values_of_one_source_subscribe_once() {
+    let blue = Color::rgb(0, 0, 255);
+    let green = Color::rgb(0, 255, 0);
+    let surface = LiveCell::new(SurfacePaint {
+        fill: Color::WHITE,
+        shadow: Color::BLACK,
+        elevation: 2.0,
+    });
+    let mut run = RenderTester::mount(
+        box_node(
+            RenderPhysicalShape::new(PaintValue::live::<Fill>(Rc::clone(&surface)))
+                .with_shadow_color(PaintValue::live::<Shadow>(Rc::clone(&surface)))
+                .with_elevation(PaintValue::live::<Elevation>(Rc::clone(&surface))),
+        )
+        .child(box_node(RenderColoredBox::red(40.0, 40.0))),
+    )
+    .with_constraints(loose(200.0))
+    .run_frame();
+    assert_eq!(surface.listeners(), 1, "one subscription for three values");
+
+    surface.set(SurfacePaint {
+        fill: blue,
+        shadow: green,
+        elevation: 5.0,
+    });
+    assert_eq!(
+        run.owner_mut().drain_pending_dirty(),
+        1,
+        "one change of the record marks the shape once"
+    );
+    run.pump();
+    assert_eq!(shape_fill(&run), Some(blue));
+    assert_eq!(
+        run.draw_list()
+            .iter()
+            .filter_map(|command| match &command.op {
+                DrawOp::Shadow {
+                    color, elevation, ..
+                } => Some((*color, *elevation)),
+                _ => None,
+            })
+            .collect::<Vec<(Color, f64)>>(),
+        [(green, 5.0)]
+    );
+
+    // The fill takes a fixed color: the record still feeds the other two,
+    // so its subscription stays.
+    let root = run.root();
+    flui_rendering::testing::update_render_object::<RenderPhysicalShape>(
+        run.owner_mut(),
+        root,
+        |node| node.set_color(Color::WHITE),
+    );
+    assert_eq!(
+        surface.listeners(),
+        1,
+        "the values left on the source keep its subscription"
+    );
+    // The shadow color and the elevation take fixed values too: nothing
+    // reads the record, so its subscription goes.
+    flui_rendering::testing::update_render_object::<RenderPhysicalShape>(
+        run.owner_mut(),
+        root,
+        |node| node.set_shadow_color(Color::BLACK) | node.set_elevation(1.0),
+    );
+    assert_eq!(surface.listeners(), 0, "a source nothing reads is let go");
 }
 
 /// A shape detached while it stays alive, as a relocation under a
 /// `GlobalKey` detaches it, withdraws every live value's subscription; a
-/// setter given another cell while it is detached subscribes nothing, and
-/// attaching it back subscribes each cell it holds once.
+/// setter given another source while it is detached subscribes nothing,
+/// and attaching it back subscribes each source it holds once.
 fn harness_physical_shape_detached_live_values_mark_nothing() {
-    let color = Rc::new(NotifyingCell::new(Color::WHITE));
-    let shadow = Rc::new(NotifyingCell::new(Color::BLACK));
-    let elevation = Rc::new(NotifyingCell::new(2.0));
+    let color = LiveCell::new(Color::WHITE);
+    let shadow = LiveCell::new(Color::BLACK);
+    let elevation = LiveCell::new(2.0);
+    let counts = || [color.listeners(), shadow.listeners(), elevation.listeners()];
     let mut run = live_shape(&color, &shadow, &elevation);
     assert_eq!(
-        [holders(&color), holders(&shadow), holders(&elevation)],
-        [2, 2, 2],
-        "an attached shape subscribes each cell"
+        counts(),
+        [1, 1, 1],
+        "an attached shape subscribes each source"
     );
     color.set(Color::rgb(1, 2, 3));
     assert_eq!(
@@ -8284,20 +8353,20 @@ fn harness_physical_shape_detached_live_values_mark_nothing() {
     );
 
     // Red-check: leave the subscriptions in place in
-    // `RenderPhysicalClip::detach`, and each cell keeps its second holder.
+    // `RenderPhysicalClip::detach`, and each source keeps its listener.
     let root = run.root();
     let detached = run
         .owner_mut()
         .detach_render_subtrees(&[root])
         .expect("the attached shape detaches");
     assert_eq!(
-        [holders(&color), holders(&shadow), holders(&elevation)],
-        [1, 1, 1],
+        counts(),
+        [0, 0, 0],
         "detach withdraws the subscription of every live value and keeps the values"
     );
     // The owner withdrew the shape's attachment at detach and admits no
     // mark for it, so this holds with the subscriptions left in place too:
-    // the holder counts above pin their withdrawal.
+    // the listener counts above pin their withdrawal.
     color.set(Color::rgb(4, 5, 6));
     shadow.set(Color::rgb(7, 8, 9));
     elevation.set(9.0);
@@ -8308,84 +8377,90 @@ fn harness_physical_shape_detached_live_values_mark_nothing() {
     );
 
     // Red-check: keep the handle in `PaintSubscriptions::detach`, and the
-    // setter subscribes the new cell while the shape is detached.
-    let fresh = Rc::new(NotifyingCell::new(Color::rgb(20, 20, 20)));
+    // setter subscribes the new source while the shape is detached.
+    let fresh = LiveCell::new(Color::rgb(20, 20, 20));
     flui_rendering::testing::update_render_object::<RenderPhysicalShape>(
         run.owner_mut(),
         root,
-        |node| node.set_color(PaintValue::Live(Rc::clone(&fresh))),
+        |node| node.set_color(live(&fresh)),
     );
     assert_eq!(
-        [holders(&color), holders(&fresh)],
-        [0, 1],
-        "a detached shape stores the new cell, lets the old one go and subscribes nothing"
+        [Rc::strong_count(&color), fresh.listeners()],
+        [1, 0],
+        "a detached shape stores the new source, lets the old one go and subscribes nothing"
     );
 
-    // The cell the setter stored while the shape was detached is the one
+    // The source the setter stored while the shape was detached is the one
     // attach subscribes; the first attach above pins that it subscribes.
     run.owner_mut()
         .attach_render_subtrees(detached)
         .expect("the detached shape attaches again");
     assert_eq!(
-        [holders(&fresh), holders(&shadow), holders(&elevation)],
-        [2, 2, 2],
-        "attach subscribes each cell the shape holds once, the one set while detached included"
+        [fresh.listeners(), shadow.listeners(), elevation.listeners()],
+        [1, 1, 1],
+        "attach subscribes each source the shape holds once, the one set while detached included"
     );
-    // Red-check: keep the record in `PaintSubscriptions::detach` (clone it
-    // rather than take it), and attach subscribes through the relay of the
-    // withdrawn attachment, whose marks the owner drops.
+    // Red-check: subscribe with relays of the handle the detach withdrew,
+    // and the owner drops their marks.
     fresh.set(Color::rgb(10, 11, 12));
     assert_eq!(
         run.owner_mut().drain_pending_dirty(),
         1,
-        "the attached shape is marked through the cell it was given while detached"
+        "the attached shape is marked through the source it was given while detached"
     );
 }
 
-/// A setter given the cell the shape already reads changes nothing; one
-/// given another cell closes the old subscription and subscribes the new one
-/// once.
+/// A setter given the source field the shape already reads changes
+/// nothing; one given another source closes the old subscription and
+/// subscribes the new one once.
 ///
-/// Red-check: subscribe the new cell without closing the old one, or twice,
-/// and the cells' holders show it.
+/// Red-check: subscribe the new source without closing the old one, or
+/// twice, and the sources' listeners show it.
 fn harness_physical_shape_swapped_live_value_resubscribes_once() {
-    let first = Rc::new(NotifyingCell::new(Color::WHITE));
-    let second = Rc::new(NotifyingCell::new(Color::BLACK));
+    let first = LiveCell::new(Color::WHITE);
+    let second = LiveCell::new(Color::BLACK);
     let mut run = RenderTester::mount(
-        box_node(RenderPhysicalShape::new(PaintValue::Live(Rc::clone(
-            &first,
-        ))))
-        .child(box_node(RenderColoredBox::red(40.0, 40.0))),
+        box_node(RenderPhysicalShape::new(live(&first)))
+            .child(box_node(RenderColoredBox::red(40.0, 40.0))),
     )
     .with_constraints(loose(200.0))
     .run_frame();
     let root = run.root();
-    let set = |run: &mut FrameRun, cell: &Rc<NotifyingCell<Color>>| {
+    let set = |run: &mut FrameRun, cell: &Rc<LiveCell<Color>>| {
         let mut impact = flui_rendering::RenderUpdateImpact::NONE;
         flui_rendering::testing::update_render_object::<RenderPhysicalShape>(
             run.owner_mut(),
             root,
             |node| {
-                impact = node.set_color(PaintValue::Live(Rc::clone(cell)));
+                impact = node.set_color(live(cell));
                 impact
             },
         );
         impact
     };
-    assert_eq!(holders(&first), 2, "the shape's value and its subscription");
+    assert_eq!(first.listeners(), 1, "the shape subscribes its source");
     assert!(
         set(&mut run, &first).is_none(),
-        "the same cell, compared by its Rc, changes nothing"
+        "the same field of the same source, compared by its Rc, changes nothing"
     );
-    assert_eq!(holders(&first), 2, "the same cell is not subscribed again");
+    assert_eq!(
+        first.listeners(),
+        1,
+        "the same source is not subscribed again"
+    );
     assert_eq!(
         set(&mut run, &second),
         flui_rendering::RenderUpdateImpact::PAINT
     );
     assert_eq!(
-        [holders(&first), holders(&second)],
-        [0, 2],
-        "the replaced cell is let go and the new one subscribed once"
+        [first.listeners(), second.listeners()],
+        [0, 1],
+        "the replaced source is let go and the new one subscribed once"
+    );
+    assert_eq!(
+        Rc::strong_count(&first),
+        1,
+        "the shape holds the replaced source no more"
     );
     run.pump();
     assert_eq!(shape_fill(&run), Some(Color::BLACK));
@@ -8394,13 +8469,13 @@ fn harness_physical_shape_swapped_live_value_resubscribes_once() {
     assert_eq!(
         run.owner_mut().drain_pending_dirty(),
         0,
-        "the replaced cell is no longer subscribed"
+        "the replaced source is no longer subscribed"
     );
     second.set(Color::rgb(2, 2, 2));
     assert_eq!(
         run.owner_mut().drain_pending_dirty(),
         1,
-        "the new cell marks the shape"
+        "the new source marks the shape"
     );
     run.pump();
     assert_eq!(shape_fill(&run), Some(Color::rgb(2, 2, 2)));
@@ -14067,6 +14142,7 @@ const FAMILY_FILES: &[(&str, &str)] = family_files![
     grid,
     image_paint,
     layout_geometry,
+    live_paint,
     overflow_bar,
     predictions,
     shown,
@@ -16262,6 +16338,10 @@ fn family_clips_and_effects() {
             (
                 "physical_shape_swapped_live_value_resubscribes_once",
                 harness_physical_shape_swapped_live_value_resubscribes_once,
+            ),
+            (
+                "physical_shape_values_of_one_source_subscribe_once",
+                harness_physical_shape_values_of_one_source_subscribe_once,
             ),
             (
                 "physical_shape_hit_test_triangular_clipper",
