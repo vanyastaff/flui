@@ -374,6 +374,77 @@ pub(crate) fn a_removed_root_empties_the_semantics_tree() {
     assert!(!owner.has_stale_semantics(), "an empty tree is not stale");
 }
 
+/// The pass after a root left the slot assembles the whole tree afresh, once: the next pass,
+/// after one leaf's label changed, re-assembles only that leaf's group and grafts it in its slot.
+///
+/// Fails if the pass after the root left plans grafts over the nodes the old root built or
+/// assembles nothing, if the vacated root outlives the pass that served it so the next pass
+/// rebuilds the tree, or if a small edit falls back to the whole-tree rebuild.
+pub(crate) fn a_vacated_root_assembles_afresh_once_and_the_next_edit_grafts() {
+    use flui_rendering::pipeline::SemanticsAssemblyKind;
+    const GROUPS: usize = 4;
+    let mut tree = box_node(SemanticsContainer::default().with_boundary()).label("root");
+    for _ in 0..GROUPS {
+        tree = tree.child(
+            box_node(SemanticsContainer::default().with_boundary()).child(box_node(
+                SemanticsLeaf {
+                    side: 4.0,
+                    boundary: true,
+                    label: Some("leaf"),
+                    ..Default::default()
+                },
+            )),
+        );
+    }
+    let mut run = RenderTester::mount(tree)
+        .with_constraints(constraints())
+        .with_semantics_enabled()
+        .run_frame();
+    let assembled = |run: &FrameRun| {
+        run.owner()
+            .last_semantics_assembly()
+            .map(|assembly| (assembly.kind, assembly.nodes))
+    };
+    let tree_len = |run: &FrameRun| {
+        run.owner()
+            .semantics_owner()
+            .expect("semantics is enabled")
+            .tree()
+            .len()
+    };
+    let whole = tree_len(&run);
+    assert_eq!(whole, 1 + 2 * GROUPS, "the root, each group and each leaf");
+
+    let root = run.id("root");
+    run.owner_mut().set_root_id(None);
+    run.owner_mut().set_root_id(Some(root));
+    assert!(
+        run.owner().has_stale_semantics(),
+        "the nodes are the vacated root's"
+    );
+    run.pump();
+    assert_eq!(
+        assembled(&run),
+        Some((SemanticsAssemblyKind::WholeTree, whole)),
+        "the pass after the root left assembles the whole tree afresh"
+    );
+    assert!(!run.owner().has_stale_semantics());
+
+    let group = run.owner().render_tree().children(root)[0];
+    let leaf = run.owner().render_tree().children(group)[0];
+    edit_render_object::<SemanticsLeaf, _>(run.owner_mut(), leaf, |leaf| {
+        leaf.label = Some("edited");
+    });
+    run.owner_mut().mark_needs_semantics(leaf);
+    run.pump();
+    assert_eq!(
+        assembled(&run),
+        Some((SemanticsAssemblyKind::Grafts { anchors: 1 }, 2)),
+        "the next edit re-assembles the leaf's group alone, grafted in its slot"
+    );
+    assert_eq!(tree_len(&run), whole, "the graft keeps every other node");
+}
+
 /// A fixed-size leaf that reports a configurable `SemanticsConfiguration`.
 ///
 /// Stands in for a `Semantics`/button-like leaf widget — the real

@@ -91,6 +91,7 @@ fn semantics_assembly_matrix() {
         ("semantics_assembly::a_panicking_semantics_callback_leaves_the_phase", crate::semantics_assembly::a_panicking_semantics_callback_leaves_the_phase),
         ("semantics_assembly::a_failing_semantics_transition_keeps_it", crate::semantics_assembly::a_failing_semantics_transition_keeps_it),
         ("semantics_assembly::a_removed_root_empties_the_semantics_tree", crate::semantics_assembly::a_removed_root_empties_the_semantics_tree),
+        ("semantics_assembly::a_vacated_root_assembles_afresh_once_and_the_next_edit_grafts", crate::semantics_assembly::a_vacated_root_assembles_afresh_once_and_the_next_edit_grafts),
         ("semantics_assembly::excludes_semantics_subtree_drops_descendant_content", crate::semantics_assembly::excludes_semantics_subtree_drops_descendant_content),
         ("semantics_assembly::explicit_child_nodes_forms_direct_contributors", crate::semantics_assembly::explicit_child_nodes_forms_direct_contributors),
         ("semantics_assembly::merge_semantics_boundary_collapses_plain_children_into_one_node", crate::semantics_assembly::merge_semantics_boundary_collapses_plain_children_into_one_node),

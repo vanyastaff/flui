@@ -49,11 +49,15 @@ use crate::{
 
 use super::{PipelineOwner, subtree_arena::ensure_stack};
 
+#[cfg(any(test, feature = "testing"))]
+mod assembly_record;
 mod clips;
 mod collections;
 mod graft;
 mod regions;
 
+#[cfg(any(test, feature = "testing"))]
+pub use assembly_record::{SemanticsAssembly, SemanticsAssemblyKind};
 use clips::{ClippedRect, SemanticsClips, child_clips_of, visits_child_for_semantics};
 use collections::reconcile_collections;
 #[cfg(any(test, feature = "testing"))]
@@ -137,6 +141,10 @@ impl PipelineOwner {
         // starts empty.
         self.frame_arena.reset();
         self.built_arena.reset();
+        #[cfg(any(test, feature = "testing"))]
+        {
+            self.last_semantics_assembly = None;
+        }
         let mut callbacks = AssemblyCallbacks::default();
         // The rebuild check's own retained handlers, retired with the pass's.
         #[cfg_attr(
@@ -290,6 +298,8 @@ impl PipelineOwner {
                     // next pass assembles afresh. A graft is planned only over a
                     // known table, so both plans leave it known.
                     self.semantics_regions.containment_known = false;
+                    #[cfg(any(test, feature = "testing"))]
+                    let assembled = assembly_record::SemanticsAssembly::of(&planned);
                     match planned {
                         SemanticsPlan::Rebuild(built) => {
                             rebuild_semantics_owner(
@@ -316,6 +326,10 @@ impl PipelineOwner {
                     }
                     self.semantics_regions.uncontained = uncontained;
                     self.semantics_regions.containment_known = true;
+                    #[cfg(any(test, feature = "testing"))]
+                    {
+                        self.last_semantics_assembly = Some(assembled);
+                    }
                     let published = owner.flush();
                     let diagnostics = owner.take_diagnostics();
                     #[cfg(any(test, feature = "testing"))]

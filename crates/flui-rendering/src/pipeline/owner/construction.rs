@@ -59,6 +59,8 @@ impl PipelineOwner {
             layout_buffers: super::subtree_arena::LayoutBuffers::default(),
             root_constraints: None,
             semantics_root_vacated: false,
+            #[cfg(any(test, feature = "testing"))]
+            last_semantics_assembly: None,
             semantics_enabled: false,
             semantics_owner: None,
             semantics_regions: super::semantics::RegionIdentities::default(),

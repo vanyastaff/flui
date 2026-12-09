@@ -51,6 +51,8 @@ pub use relocation::{
     DetachedRenderSubtrees, ReleaseDetachedRenderSubtreesError,
     ReleaseDetachedRenderSubtreesFailure,
 };
+#[cfg(any(test, feature = "testing"))]
+pub use semantics::{SemanticsAssembly, SemanticsAssemblyKind};
 pub use tree_edit::{ParentDataSlot, RenderChildrenEdit};
 
 use std::cell::Cell;
@@ -208,6 +210,10 @@ pub struct PipelineOwner {
     /// assembles the tree afresh and empties it: the removed subtree leaves no mark behind.
     /// The pass clears it.
     semantics_root_vacated: bool,
+
+    /// What the last semantics pass assembled and committed, for a test that holds its cost.
+    #[cfg(any(test, feature = "testing"))]
+    last_semantics_assembly: Option<semantics::SemanticsAssembly>,
 
     /// Whether semantics are enabled.
     semantics_enabled: bool,
