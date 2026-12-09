@@ -21,12 +21,13 @@ use flui_sdk::rendering::objects::FocusRingStyle;
 use flui_sdk::view::BoxedView;
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::{
-    AppBuilder, BoxedLocalizationsDelegate, DefaultFocusRingStyle, DefaultSelectionStyle, Opacity,
-    PageTransitions, ParallaxPageTransition, RefreshIndicatorPhase, RefreshIndicatorStyle,
-    Routable, Router, SelectionStyle, WidgetsApp,
+    AppBuilder, BoxedLocalizationsDelegate, DefaultFocusRingStyle, DefaultSelectionControls,
+    DefaultSelectionStyle, Opacity, PageTransitions, ParallaxPageTransition, RefreshIndicatorPhase,
+    RefreshIndicatorStyle, Routable, Router, SelectionStyle, WidgetsApp,
 };
 
 use crate::activity_indicator::CupertinoActivityIndicator;
+use crate::selection_handles::CupertinoHandles;
 use crate::theme::{CupertinoTheme, CupertinoThemeData};
 
 /// The dim under a page while the next one slides over it
@@ -92,7 +93,11 @@ const FOCUS_WIDTH: f64 = 3.5;
 /// Flutter's Cupertino focus colour, derived from the primary colour as
 /// `CupertinoButton` derives it from its fill (`CupertinoColors.activeBlue`
 /// by default), through `DefaultFocusRingStyle`; the band lies inside the
-/// control's box, where Flutter strokes it outside the control's shape.
+/// control's box, where Flutter strokes it outside the control's shape. A
+/// selection below shows Flutter's Cupertino touch handles through
+/// `DefaultSelectionControls`: a stem the height of the line with a knob
+/// above it at the left end and below it at the right, in
+/// `CupertinoColors::SYSTEM_BLUE`, and an invisible box under a caret.
 ///
 /// # Not implemented
 ///
@@ -301,6 +306,9 @@ impl StatelessView for CupertinoApp {
         let highlight = resolved.primary_color.with_opacity(SELECTION_OPACITY);
         let app = DefaultSelectionStyle::new(SelectionStyle::new(highlight, highlight), app);
         let app = DefaultFocusRingStyle::new(focus_ring(resolved.primary_color), app);
+        // A selection below takes the stem-and-knob handles; WidgetsApp's own
+        // scope beneath sets only the menu, so these reach every page.
+        let app = DefaultSelectionControls::new(app).handles(CupertinoHandles);
         CupertinoTheme::new(theme, app)
     }
 }

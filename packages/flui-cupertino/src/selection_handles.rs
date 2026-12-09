@@ -12,8 +12,7 @@
 
 use flui_sdk::foundation::TextDirection;
 use flui_sdk::painting::Alignment;
-use flui_sdk::painting::BoxShape;
-use flui_sdk::painting::styling::{BoxDecoration, Color};
+use flui_sdk::painting::styling::{BorderRadius, BorderRadiusExt, BoxDecoration, Color};
 use flui_sdk::view::BoxedView;
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::{
@@ -78,10 +77,10 @@ impl SelectionHandles for CupertinoHandles {
             return SizedBox::new(width, height).boxed();
         }
         let color: Color = CupertinoColors::SYSTEM_BLUE.resolve_from(ctx);
-        let circle = Container::new()
-            .width(width)
-            .height(width)
-            .decoration(BoxDecoration::with_color(color).set_shape(BoxShape::Circle));
+        let circle = Container::new().width(width).height(width).decoration(
+            BoxDecoration::with_color(color)
+                .set_border_radius(Some(BorderRadius::circular(KNOB_RADIUS))),
+        );
         let stem = Container::new()
             .width(STEM_WIDTH)
             .height(info.line_height)
