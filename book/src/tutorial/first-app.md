@@ -95,13 +95,16 @@ runs with the new code. An edit that changes a layout, such as a field of a `Sta
 application in its window: the application drops every `State` and the `#[flui::main]` function
 runs again. Two kinds of code meet that restart.
 
-An entry that sets process-global state sets it again. Every dependency lives in a development
-library that stays loaded for the whole run, so a global the first run set in a dependency is still
-set: a second `tracing_subscriber::fmt().init()` panics, the restart fails, and `flui run` starts
-a new process for that edit and for each later one that restarts. FLUI installs a log subscriber
-itself, filtered by `RUST_LOG`, when the process has none. A resource the application needs once,
-such as a bound port, belongs to a `State`, which the retired application drops before the entry
-runs again:
+An entry that sets process-global state sets it again. Every crate the application depends on,
+except the workspace members it depends on by path, lives in a development library that stays
+loaded for the whole run, so a global the first run set in one of them is still set. An entry
+that binds a port with `TcpListener::bind(…).expect(…)` and keeps the listener past the
+application panics on the second run: the restart fails, and `flui run` starts a new process for
+that edit and for each later one that restarts. Logging takes such a slot too: `flui run`
+installs FLUI's log subscriber, filtered by `RUST_LOG`, before the entry first runs, so
+`tracing_subscriber::fmt().init()` in the entry panics on the first run, and `try_init`, its
+error ignored, keeps FLUI's subscriber. A resource the application needs once, such as a bound
+port, belongs to a `State`, which the retired application drops before the entry runs again:
 
 ```rust,no_run
 use std::net::TcpListener;
@@ -134,6 +137,10 @@ impl ViewState<NotesApp> for NotesState {
 pub fn run() -> Result<(), LaunchError> {
     run_app(NotesApp)
 }
+
+fn main() -> Result<(), LaunchError> {
+    run()
+}
 ```
 
 The body of an `async fn`, an `async` block or an `async` closure is part of a layout, since its
@@ -151,11 +158,18 @@ async fn load(source: impl Future<Output = Vec<String>>) -> String {
     let notes = source.await;
     summary(&notes)
 }
+
+fn main() {
+    use std::task::{Context, Poll, Waker};
+    let loaded = std::pin::pin!(load(std::future::ready(vec!["Groceries".to_owned()])));
+    let polled = loaded.poll(&mut Context::from_waker(Waker::noop()));
+    assert_eq!(polled, Poll::Ready("1 notes".to_owned()));
+}
 ```
 
-A future that is already running keeps the code it started with until a restart. For one started
-in `create_state`, `init_state` or the entry, `flui run` names the changed bodies it calls and
-offers the restart. What else a reload cannot carry is in
+A future that is already running keeps the code it started with until a restart. For one written
+in `create_state`, `init_state` or the entry, or handed by a method to a field of `self`, `flui run`
+names the changed bodies it calls and offers the restart. What else a reload cannot carry is in
 [hot reload](https://github.com/vanyastaff/flui/blob/main/docs/hot-reload.md#what-a-reload-cannot-keep).
 
 Next, [Laying out a screen](layout.md) gives the window something to arrange.
