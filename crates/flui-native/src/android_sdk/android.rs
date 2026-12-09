@@ -12,6 +12,7 @@ pub mod provider;
 pub mod text;
 pub mod util;
 pub mod view;
+pub mod window;
 
 use jni::bind_java_type;
 

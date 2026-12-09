@@ -579,6 +579,13 @@ impl ContactRegistry {
             .map(|open| &open.origin)
     }
 
+    /// Whether any contact currently holds an active press sequence (`Down`
+    /// without a matching `Up` or cancellation).
+    #[must_use]
+    pub fn has_open_press(&self) -> bool {
+        self.contacts.iter().any(|contact| contact.press.is_some())
+    }
+
     /// The native contact of a pen in range (touching or hovering): the one
     /// `device` reported, or for `None` the pen read most recently. A pen
     /// whose platform leave arrived is out of range and has none. What a pen

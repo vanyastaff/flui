@@ -204,6 +204,7 @@ enum Delivery {
     /// answers `Close` when asked.
     CloseRequest(Option<DeferredClose>),
     Surface(SurfaceChange),
+    BackRequested,
     /// A deferred [`WindowDelivery::clear`]: queued instead of run inline
     /// when the window's FIFO is already draining (a close issued from inside
     /// one of its handler's methods), so every delivery queued ahead of it,
@@ -506,14 +507,10 @@ impl WindowDelivery {
     /// run may have served it or left a new one: a frame left due again, a
     /// state change that armed a deadline, input that armed a gesture
     /// deadline with no frame asked. UIKit's loop (a display-link frame, a
-    /// touch batch) and AppKit's wake pump (a display pass, a window
-    /// callback) both do. `hook` runs no user code: it may run while a panic
-    /// unwinds.
-    #[cfg(any(
-        target_os = "ios",
-        target_os = "macos",
-        all(test, not(target_arch = "wasm32"))
-    ))]
+    /// touch batch), AppKit's wake pump (a display pass, a window callback)
+    /// and the web's page loop (an animation frame, a DOM event) do. `hook`
+    /// runs no user code: it may run while a panic unwinds.
+    #[cfg(any(target_os = "ios", target_os = "macos", target_arch = "wasm32", test))]
     #[must_use]
     pub(crate) fn after_each_run(mut self, hook: impl Fn() + 'static) -> Self {
         self.run_hook = Some(Rc::new(hook));
@@ -884,6 +881,10 @@ impl WindowDelivery {
                 handler.surface_changed(change);
             })
             .or_resume(()),
+            Delivery::BackRequested => call(&self.handler(), |handler| {
+                handler.back_requested();
+            })
+            .or_resume(()),
             Delivery::Clear(_) | Delivery::Diagnostic(_) => {
                 unreachable!("BUG: a clear or a diagnostic was delivered above")
             }
@@ -1072,6 +1073,12 @@ impl WindowDelivery {
     /// drop its surface before returning, not schedule the drop.
     pub(crate) fn dispatch_surface_change(&self, change: SurfaceChange) {
         self.drain(Delivery::Surface(change));
+    }
+
+    /// Deliver a system Back request from the platform shell in the window's
+    /// causal FIFO (ADR-0254 §4).
+    pub(crate) fn dispatch_back_requested(&self) {
+        self.drain(Delivery::BackRequested);
     }
 }
 

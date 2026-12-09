@@ -444,6 +444,7 @@ fn a_failed_frame_counts_and_does_not_unwind() {
         }
         fn closed(&self) {}
         fn surface_changed(&self, _: SurfaceChange) {}
+        fn back_requested(&self) {}
     }
     let frames = Arc::new(std::sync::atomic::AtomicU64::new(0));
     let delivery = WindowDelivery::counting_frames(
@@ -600,6 +601,7 @@ fn the_run_hook_follows_each_run_whatever_it_delivered() {
         }
         fn closed(&self) {}
         fn surface_changed(&self, _: SurfaceChange) {}
+        fn back_requested(&self) {}
     }
     let runs = Rc::new(Cell::new(0_u32));
     let counting = |runs: &Rc<Cell<u32>>| {
@@ -704,9 +706,45 @@ fn a_clear_settles_the_native_window_after_the_release() {
 
 /// One row per obligation of a window's handler, as its window delivers
 /// them.
+/// A system Back the shell raises while a method of the handler runs is
+/// queued behind it, in order, never run inside it; after `closed` it reaches
+/// nothing.
+fn a_back_request_rides_the_windows_fifo() {
+    let (delivery, handler) = window();
+    delivery.deliver_capability_snapshot();
+    let nested = Rc::downgrade(&delivery);
+    handler.react_to_input(move |_| {
+        if let Some(delivery) = nested.upgrade() {
+            delivery.dispatch_back_requested();
+        }
+        DispatchEventResult::default()
+    });
+    let _ = delivery.dispatch_input(ime());
+    assert_eq!(
+        handler.take_calls(),
+        [
+            snapshot(),
+            HandlerCall::Input(ime()),
+            HandlerCall::BackRequested
+        ],
+        "the Back raised inside the input followed it"
+    );
+    delivery.dispatch_close();
+    delivery.dispatch_back_requested();
+    assert_eq!(
+        handler.take_calls(),
+        [HandlerCall::Closed],
+        "nothing after closed"
+    );
+}
+
 #[test]
 fn window_handler_obligation_table() {
     let rows: &[(&str, fn())] = &[
+        (
+            "a back request rides the window's FIFO",
+            a_back_request_rides_the_windows_fifo,
+        ),
         (
             "the run hook follows every run, an unwinding one too",
             the_run_hook_follows_every_run_an_unwinding_one_too,

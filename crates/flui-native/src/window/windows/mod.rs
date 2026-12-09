@@ -66,6 +66,8 @@ mod geometry;
 #[cfg(windows)]
 mod holds;
 pub(crate) mod limits;
+#[cfg(any(windows, test))]
+pub(crate) mod occlusion;
 #[cfg(windows)]
 pub(crate) mod proc;
 #[cfg(any(windows, test))]
@@ -91,6 +93,8 @@ mod geometry_tests;
 
 #[cfg(windows)]
 pub(crate) use cloak::CloakWatch;
+#[cfg(windows)]
+pub(crate) use occlusion::OcclusionWatch;
 #[cfg(windows)]
 pub(crate) use set::WindowSet;
 #[cfg(windows)]

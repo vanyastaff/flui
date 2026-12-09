@@ -49,6 +49,7 @@ use crate::owner::web::{
     HostSlots, PointerCustody,
 };
 
+mod history;
 mod root;
 
 use crate::window::keyboard::page::{
@@ -84,6 +85,8 @@ pub struct WebWindow {
     /// The last image cursor made into a CSS `cursor` value, with that
     /// value: an image the presentation sends again is not encoded again.
     cursor_image: RefCell<Option<(CursorImage, String)>>,
+    /// Single-entry browser history and `popstate` bridge for system Back.
+    system_navigation: Rc<history::WebSystemNavigation>,
 }
 
 /// What the layout, focus and visibility observers need to republish the
@@ -567,6 +570,8 @@ impl WebWindow {
 
         let state = Rc::new(RefCell::new(state));
         let initial = sample_state(&canvas, &slots, &state, displays.current_display(), false);
+        let delivery = Rc::new(delivery);
+        let system_navigation = history::WebSystemNavigation::new(&delivery);
         Ok(Self {
             id,
             registration: RefCell::new(Some(Registration::new(&canvas, claim))),
@@ -577,11 +582,12 @@ impl WebWindow {
             root: RefCell::new(Some(root)),
             slots,
             state,
-            delivery: Rc::new(delivery),
+            delivery,
             displays,
             redraw: std::cell::OnceCell::new(),
             snapshot: Arc::new(WindowStateCell::open(initial)),
             cursor_image: RefCell::new(None),
+            system_navigation,
         })
     }
 
@@ -671,6 +677,7 @@ impl WebWindow {
         self.register_pointer_lock_events(&mut registration)?;
         self.register_keyboard_events(&mut registration)?;
         self.register_context_loss_events(&mut registration)?;
+        self.register_history_events(&mut registration)?;
         // Host registration calls can change native state before its listeners
         // exist. Reconcile after successful installation, before Created.
         focus.sync();
@@ -754,6 +761,24 @@ impl WebWindow {
             }),
         )?;
         self.register_orientation_events(registration)
+    }
+
+    /// `popstate` on `window`: intercepts browser Back while the presentation's
+    /// route tree holds a single-entry sentinel in `window.history`.
+    fn register_history_events(
+        &self,
+        registration: &mut Registration,
+    ) -> Result<(), OpenWindowError> {
+        let browser =
+            web_sys::window().expect("BUG: window construction verified browser environment");
+        let system_navigation = Rc::clone(&self.system_navigation);
+        registration.listen(
+            browser.as_ref(),
+            "popstate",
+            Rc::new(move |event: web_sys::Event| {
+                system_navigation.handle_popstate(&event);
+            }),
+        )
     }
 
     /// A turn of the screen half a circle (landscape left to landscape
@@ -1029,6 +1054,7 @@ impl WebWindow {
         if let Some(retire) = retire_frame_slot {
             failure.contain(retire);
         }
+        failure.contain(|| self.system_navigation.retire());
         failure.contain(|| drop(registration));
         // Every listener is gone and the text input and accessibility took
         // their elements out: the root goes, or the page canvas's hosts.
@@ -1397,7 +1423,7 @@ impl host::Window<WebLoop> for WebWindow {
             content.width(),
             content.height(),
             Rc::clone(&owner.displays),
-            WindowDelivery::new(handler, owner.input.availability()),
+            owner.window_delivery(handler),
         )?;
         let _ = window.redraw.set(Arc::new(owner.frame_requests()));
         // What waits in the window's FIFO (a revision a read published, the
@@ -1624,6 +1650,13 @@ impl PlatformWindow for WebWindow {
             .borrow()
             .as_ref()
             .map(|facets| Rc::clone(&facets.chrome))
+    }
+
+    fn system_navigation(&self) -> Option<Rc<dyn flui_platform::PlatformSystemNavigation>> {
+        if self.root.borrow().is_none() {
+            return None;
+        }
+        Some(Rc::clone(&self.system_navigation) as Rc<dyn flui_platform::PlatformSystemNavigation>)
     }
 
     fn text_input(&self) -> Option<Rc<dyn flui_platform::PlatformTextInput>> {

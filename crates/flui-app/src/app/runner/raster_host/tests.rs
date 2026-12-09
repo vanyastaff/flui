@@ -3282,3 +3282,75 @@ fn a_threaded_frame_settles_with_the_counters_its_backend_reported() {
         "the settlement carries its backend's counts"
     );
 }
+
+/// Hiding windows keeps the shared GPU caches warm for the uncover: no trim is
+/// sent, whether a sibling stays shown or the last window hides, and a
+/// transition that meets the host busy is deferred, not dropped.
+#[test]
+fn hiding_windows_keeps_the_shared_gpu_caches_warm() {
+    use flui_engine::executor::SlotVisibility;
+    use flui_foundation::memory::MemoryPressureLevel;
+
+    let slots = ScriptedSlots::new();
+    let shared = SharedRasterHost::new(
+        RasterFactory::Scripted(slots.clone()),
+        RasterPlacement::Inline,
+    );
+    let first = address();
+    let second = PresentationAddress {
+        ui_runtime_id: UiRuntimeId::new(1),
+        presentation_id: PresentationId::new(2),
+    };
+    shared
+        .try_with(|host| {
+            host.attach_target(
+                Arc::new(FakeWindow::new(1)),
+                None,
+                first,
+                &crate::app::AppConfig::default(),
+                None,
+                None,
+            )
+            .expect("attach first window");
+            host.attach_target(
+                Arc::new(FakeWindow::new(2)),
+                None,
+                second,
+                &crate::app::AppConfig::default(),
+                None,
+                None,
+            )
+            .expect("attach second window");
+        })
+        .expect("host free");
+
+    let reclaims = |slots: &ScriptedSlots| {
+        slots
+            .calls()
+            .into_iter()
+            .filter(|call| matches!(call, SlotCall::Reclaim(MemoryPressureLevel::Moderate)))
+            .count()
+    };
+
+    shared.set_visibility(first, SlotVisibility::Hidden);
+    shared.set_visibility(second, SlotVisibility::Hidden);
+    assert_eq!(
+        reclaims(&slots),
+        0,
+        "a hide keeps the recordings and caches an uncover redraws from"
+    );
+
+    // A visibility transition that arrives while the host is busy is deferred
+    // and executed when the outer turn ends, never dropped.
+    shared
+        .try_with(|_host| {
+            shared.set_visibility(second, SlotVisibility::Shown);
+            shared.set_visibility(second, SlotVisibility::Hidden);
+        })
+        .expect("outer turn");
+    assert_eq!(
+        reclaims(&slots),
+        0,
+        "deferred transitions trim nothing either"
+    );
+}

@@ -127,7 +127,7 @@ impl WindowPost {
 
     /// The window took the message: an ask from here on posts again. Called
     /// before the work runs, so an ask the work makes is not folded into it.
-    fn taken(&self) {
+    pub(super) fn taken(&self) {
         self.posted.store(false, Ordering::Release);
     }
 }
@@ -285,6 +285,13 @@ pub(crate) struct WindowContext {
     /// The window's requests to deliver what other threads raised for it,
     /// shared with its delivery.
     pub(crate) deliveries: WindowPost,
+    /// Posted by the off-owner occlusion worker when the window's desktop
+    /// covering boolean changes.
+    pub(crate) covering_post: WindowPost,
+    /// Per-window timed frame state (`PlatformWindow::request_frame_at`).
+    pub(crate) timed_frame: std::cell::RefCell<crate::owner::timed_frame::TimedFrame>,
+    /// Set while an OLE drag started from this window is pending or running.
+    pub(crate) in_ole_drag: std::cell::Cell<bool>,
     /// The platform's monitors: a DPI change invalidates their snapshot.
     pub displays: Arc<dyn HostDisplays>,
     /// Per-window callbacks for event delivery, shared with the features the
@@ -548,7 +555,7 @@ impl WindowContext {
             constraints: self.constraints.get(),
             display,
             desktop,
-            occluded: self.visibility.occluded(),
+            occluded: self.effective_occluded(hwnd),
             appearance: self.appearance.get(),
             active: self.active.get(),
             hovered: self.delivery.hovered(),
@@ -849,7 +856,8 @@ impl WindowMessages for WindowProc {
             | WindowStep::ScaleApplied
             | WindowStep::SettingChanged
             | WindowStep::Closed
-            | WindowStep::PointerLocked(_) => {}
+            | WindowStep::PointerLocked(_)
+            | WindowStep::PlacementChanged => {}
         }
     }
 
@@ -1277,7 +1285,13 @@ impl WindowProc {
                     // processing this message announces. (Already inside
                     // this function's one big SAFETY block, like the other
                     // pass-through arms.)
-                    DefWindowProcW(hwnd, msg, wparam, lparam)
+                    let result = DefWindowProcW(hwnd, msg, wparam, lparam);
+                    if lparam.0 == 0
+                        && let Some(ctx) = ctx
+                    {
+                        ctx.step(hwnd, WindowStep::PlacementChanged);
+                    }
+                    result
                 }
 
                 WM_MOVE => {
@@ -1360,6 +1374,7 @@ impl WindowProc {
                         // A window shown on another virtual desktop is shown
                         // cloaked; later changes come through `CloakWatch`.
                         ctx.refresh_cloaked(hwnd);
+                        ctx.step(hwnd, WindowStep::PlacementChanged);
                     }
                     result
                 }
@@ -2528,11 +2543,14 @@ pub(crate) struct Occlusion {
     pub(crate) cloaked: bool,
     /// Whether the user's session is locked or has no display.
     pub(crate) session: SessionSight,
+    /// Whether opaque desktop windows above this window cover all of its pixels.
+    pub(crate) covered: bool,
 }
 
 /// What occludes a shown window in its snapshot.
 pub(crate) struct Visibility {
-    occlusion: Cell<Occlusion>,
+    pub(super) occlusion: Cell<Occlusion>,
+    pub(crate) covered_flag: Arc<AtomicBool>,
 }
 
 impl Visibility {
@@ -2543,14 +2561,10 @@ impl Visibility {
             occlusion: Cell::new(Occlusion {
                 cloaked: false,
                 session: session_now(),
+                covered: false,
             }),
+            covered_flag: Arc::new(AtomicBool::new(false)),
         }
-    }
-
-    /// Whether something hides the window whatever its surface.
-    pub(crate) fn occluded(&self) -> bool {
-        let occlusion = self.occlusion.get();
-        occlusion.cloaked || occlusion.session.hides_windows()
     }
 }
 
@@ -2590,7 +2604,7 @@ impl WindowContext {
         self.settle_visibility();
     }
 
-    fn settle_visibility(&self) {
+    pub(super) fn settle_visibility(&self) {
         // A cloak, a lock or a session without a display occludes a shown
         // window in its snapshot: read it again and publish it, which says
         // nothing when nothing changed.

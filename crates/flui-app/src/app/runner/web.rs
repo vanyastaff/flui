@@ -300,7 +300,10 @@ impl WebFrameDriver {
             let inbox_redraw = ui_runtime.drain_owner_inbox();
 
             let has_pending = ui_runtime.has_pending_work();
-            let dirty = inbox_redraw || ui_runtime.needs_redraw() || has_pending;
+            let dirty = inbox_redraw
+                || ui_runtime.needs_redraw()
+                || has_pending
+                || self.raster.frame_deadline().is_some();
             let scheduler = ui_runtime.scheduler();
             wake_action(
                 ui_runtime.runs_frames(),
@@ -308,8 +311,7 @@ impl WebFrameDriver {
                 scheduler.is_frame_scheduled(),
                 // No deferral on web: this callback is driven by the
                 // browser's own `requestAnimationFrame` loop, which
-                // already paces at the display's rate — the exact job
-                // ADR-0353's deadline does for the native backends.
+                // already paces at the display's rate.
                 FallbackGate::default(),
             )
         });
@@ -321,18 +323,18 @@ impl WebFrameDriver {
             other @ (WakeAction::Render | WakeAction::PumpBackground | WakeAction::Skip) => other,
         };
         match action {
-            WakeAction::Skip => return,
-            WakeAction::PumpBackground => {
+            // A turn with no frame to run still serves the owner's due
+            // deadlines (timers, input and drag deadlines), so a wake deadline
+            // the page timer asked a frame for is not asked for again unserved.
+            WakeAction::Skip | WakeAction::PumpBackground => {
                 // Frames disabled: service owner commands, async tasks, and
                 // input deadlines without a visual frame. See
                 // `UiRuntime::pump_background` for the latch-first order.
                 //
-                // No `BackgroundPace` deferral here, unlike Android: this callback
-                // is driven by the browser's `requestAnimationFrame` loop
-                // (`start_raf_loop`, `flui-native`'s web backend),
-                // which fires unconditionally once per animation
-                // frame regardless of whether a redraw was
-                // requested — the browser's own vsync-paced RAF
+                // No `BackgroundPace` deferral here, unlike Android: this
+                // callback runs on a requested browser `requestAnimationFrame`
+                // turn (`start_raf_loop`, `flui-native`'s web backend), paced
+                // by the browser's vsync.
                 // cadence already bounds this arm's re-wake rate, so
                 // an additional deferral would be redundant. A sleep would
                 // be unsound here: `wasm32-unknown-unknown` has
@@ -357,6 +359,9 @@ impl WebFrameDriver {
         let newly_attached = attached && !self.attached;
         self.attached = attached;
         if !attached {
+            // No canvas slot yet: the frame waits for the context, and the
+            // owner's due work runs without it.
+            ui_runtime.pump_background();
             return;
         }
         if newly_attached {
@@ -373,7 +378,13 @@ impl WebFrameDriver {
             .window_display(ui_runtime.presentation_id())
             .and_then(|display| display.color);
         let now = web_time::Instant::now();
-        let _presented = self.raster.pump(ui_runtime, now, display);
+        self.raster.show(true);
+        let mut caught = flui_foundation::panic::FirstPanic::new();
+        let _presented = caught.contain(|| self.raster.pump(ui_runtime, now, display));
+        if !self.window.state().is_seen() {
+            self.raster.show(false);
+        }
+        caught.resume();
         // A device lost during the frame is bootstrapped again now rather
         // than at the next wake: the web's executor cannot rebuild it in
         // place (ADR-0305 §8).

@@ -349,6 +349,7 @@ tokio = { workspace = true, features = ["sync"] }
 web-sys = { version = "0.3", features = [
     # Core DOM
     "Window",
+    "History",
     "Document",
     "Element",
     "HtmlCanvasElement",
@@ -361,6 +362,7 @@ web-sys = { version = "0.3", features = [
     "Event",
     "EventTarget",
     "AddEventListenerOptions",
+    "PopStateEvent",
     "PointerEvent",
     "KeyboardEvent",
     "WheelEvent",

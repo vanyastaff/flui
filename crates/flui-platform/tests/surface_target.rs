@@ -16,8 +16,9 @@ use flui_platform::transfer::data::{
 };
 use flui_platform::transfer::drag::{DragError, OsDragRequest, OsDragStart, PlatformDragSource};
 use flui_platform::{
-    HapticFeedback, PlatformSystemChrome, PlatformTextInput, PlatformWindow, SurfaceTarget,
-    SystemUiOverlayStyle, Unsupported, UnsupportedReason,
+    HapticFeedback, PlatformSystemChrome, PlatformSystemNavigation, PlatformTextInput,
+    PlatformWindow, SurfaceTarget, SystemNavigationState, SystemUiOverlayStyle, Unsupported,
+    UnsupportedReason,
 };
 use raw_window_handle::{HandleError, HasDisplayHandle, HasWindowHandle};
 use static_assertions::{assert_impl_all, assert_not_impl_any};
@@ -34,6 +35,7 @@ assert_not_impl_any!(&'static dyn PlatformWindow: Send, Sync);
 assert_not_impl_any!(dyn PlatformTextInput: Send, Sync);
 assert_not_impl_any!(dyn PlatformHaptics: Send, Sync);
 assert_not_impl_any!(dyn PlatformSystemChrome: Send, Sync);
+assert_not_impl_any!(dyn PlatformSystemNavigation: Send, Sync);
 assert_not_impl_any!(dyn PlatformDragSource: Send, Sync);
 assert_not_impl_any!(dyn DragTransport: Send, Sync);
 
@@ -73,6 +75,12 @@ impl PlatformHaptics for OwnerLocalCapability {
 
 impl PlatformSystemChrome for OwnerLocalCapability {
     fn set_overlay_style(&self, _: SystemUiOverlayStyle) {
+        self.calls.set(self.calls.get() + 1);
+    }
+}
+
+impl PlatformSystemNavigation for OwnerLocalCapability {
+    fn set_state(&self, _: &SystemNavigationState) {
         self.calls.set(self.calls.get() + 1);
     }
 }
@@ -120,15 +128,17 @@ fn owner_local_window_capabilities_need_no_thread_bounds() {
     let text: Rc<dyn PlatformTextInput> = capability.clone();
     let haptics: Rc<dyn PlatformHaptics> = capability.clone();
     let chrome: Rc<dyn PlatformSystemChrome> = capability.clone();
+    let nav: Rc<dyn PlatformSystemNavigation> = capability.clone();
     let drag: Rc<dyn PlatformDragSource> = capability.clone();
     let transport: Rc<dyn DragTransport> = capability;
 
     text.set_ime_allowed(true);
     haptics.perform(HapticFeedback::SelectionClick);
     chrome.set_overlay_style(SystemUiOverlayStyle::Dark);
+    nav.set_state(&SystemNavigationState::new(true, Some("/".to_owned())));
     assert_eq!(drag.start_timing(), OsDragStart::OnLeavingWindow);
     transport.conclude_drop(DataTransferId::new(1));
-    assert_eq!(calls.get(), 5);
+    assert_eq!(calls.get(), 6);
 }
 
 #[test]

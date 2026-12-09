@@ -685,8 +685,8 @@ impl Intent for ActivationPressIntent {}
 pub struct ActivateLinkIntent;
 impl Intent for ActivateLinkIntent {}
 
-/// "Go back one page" — Alt+Left and `BrowserBack` (Cmd+[ and `BrowserBack`
-/// on Apple platforms), and the mouse's back button.
+/// "Go back one page": Alt+Left, `BrowserBack` and `GoBack` (Cmd+[,
+/// `BrowserBack` and `GoBack` on Apple platforms), and the mouse's back button.
 ///
 /// A navigator answers it by popping its current page; with nothing to pop it
 /// declines, and the key reaches the host.

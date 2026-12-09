@@ -650,6 +650,7 @@ impl RouteHistory {
 
     /// Walks the present routes **bottom-up**: no routes → `false`; the *first* one
     /// handles pops internally → `true`; only one → `false`; otherwise `true`.
+    #[cfg(any(test, feature = "testing"))]
     pub(crate) fn can_pop(&self) -> bool {
         let mut present = self.entries.iter().filter(|entry| entry.state.is_present());
         let Some(first) = present.next() else {

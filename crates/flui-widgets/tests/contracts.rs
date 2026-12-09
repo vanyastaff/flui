@@ -746,6 +746,10 @@ fn keyboard_focus_contracts() {
                 crate::keyboard_focus::routes::back_keys_leave_a_page_with_nothing_focusable,
             ),
             (
+                "keyboard_focus::routes::go_back_pops_and_honours_root_pop_scope",
+                crate::keyboard_focus::routes::go_back_pops_and_honours_root_pop_scope,
+            ),
+            (
                 "raw_button::raw_button_activates_from_the_keyboard",
                 crate::raw_button::raw_button_activates_from_the_keyboard,
             ),
@@ -1416,6 +1420,7 @@ fn router_and_widgets_app() {
             ("url_owner::a_url_opened_before_the_first_frame_opens_the_router_on_it", crate::url_owner::a_url_opened_before_the_first_frame_opens_the_router_on_it),
             ("url_owner::a_cold_url_no_route_matches_reaches_on_unknown_after_the_frame", crate::url_owner::a_cold_url_no_route_matches_reaches_on_unknown_after_the_frame),
             ("url_owner::a_cold_url_no_router_took_is_dropped_after_the_first_frame", crate::url_owner::a_cold_url_no_router_took_is_dropped_after_the_first_frame),
+            ("url_owner::system_back_updates_window_state_and_honours_root_pop_scope", crate::url_owner::system_back_updates_window_state_and_honours_root_pop_scope),
         ],
     );
 }

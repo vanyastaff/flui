@@ -592,7 +592,7 @@ impl ViewState<Shortcuts> for ShortcutsState {
 /// | Enter, Select (key-down) | [`ActivateIntent`] | no |
 /// | Space key-down / Space release | [`ActivationPressIntent`] / [`ActivateIntent`] | no |
 /// | Escape | [`DismissIntent`] | no |
-/// | Alt+Left, `BrowserBack` (Cmd+[, `BrowserBack` on macOS and iOS) | [`BackIntent`] | no |
+/// | Alt+Left, `BrowserBack`, `GoBack` (Cmd+[, `BrowserBack`, `GoBack` on macOS and iOS) | [`BackIntent`] | no |
 /// | unmodified arrows | [`DirectionalFocusIntent`] | yes |
 /// | Menu, Shift+F10 (neither on macOS and iOS; Menu alone on Android) | [`ShowContextMenuIntent`] | no |
 ///
@@ -677,13 +677,18 @@ fn clipboard_activators(platform: TargetPlatform) -> [(SingleActivator, Clipboar
 
 /// The chords that go back one page on `platform`: Cmd+[ on macOS and iOS,
 /// where Option+Left moves by word, Alt+Left elsewhere; `BrowserBack`
-/// everywhere (the mouse's back button arrives as one).
-fn back_activators(platform: TargetPlatform) -> [SingleActivator; 2] {
+/// (the mouse's back button arrives as one) and `GoBack` (Android's hardware
+/// and system Back key) everywhere.
+fn back_activators(platform: TargetPlatform) -> [SingleActivator; 3] {
     let chord = match platform {
         TargetPlatform::MacOS | TargetPlatform::iOS => SingleActivator::character("[").meta(),
         _ => SingleActivator::named(NamedKey::ArrowLeft).alt(),
     };
-    [chord, SingleActivator::named(NamedKey::BrowserBack)]
+    [
+        chord,
+        SingleActivator::named(NamedKey::BrowserBack),
+        SingleActivator::named(NamedKey::GoBack),
+    ]
 }
 
 impl ShowContextMenuIntent {
@@ -1067,7 +1072,7 @@ mod collision_tests {
 
         let command = |key: &str| SingleActivator::character(key).control();
         let apple_command = |key: &str| SingleActivator::character(key).meta();
-        let rows: [(TargetPlatform, SingleActivator, Option<ReservedKey>); 21] = [
+        let rows: [(TargetPlatform, SingleActivator, Option<ReservedKey>); 22] = [
             (
                 TargetPlatform::Windows,
                 SingleActivator::named(NamedKey::Escape),
@@ -1106,6 +1111,11 @@ mod collision_tests {
             (
                 TargetPlatform::iOS,
                 SingleActivator::named(NamedKey::BrowserBack),
+                Some(ReservedKey::Back),
+            ),
+            (
+                TargetPlatform::Android,
+                SingleActivator::named(NamedKey::GoBack),
                 Some(ReservedKey::Back),
             ),
             (

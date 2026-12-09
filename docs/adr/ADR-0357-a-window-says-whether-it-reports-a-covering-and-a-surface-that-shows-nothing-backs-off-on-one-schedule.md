@@ -51,20 +51,30 @@ in every snapshot, and option 3 is the tracker read above.
 
 1. **`WindowCapabilities::reports_occlusion`** (a `WindowCapability` with its absence reason) says
    whether a covering by other windows reaches `occluded`. AppKit reports it (`occlusionState`).
-   X11 reports it while no compositing manager owns `_NET_WM_CM_S<n>`, read with the window
-   manager's support and again whenever the selection's owner changes (a manager announcing it, and
-   XFixes selection events for a manager that takes it, gives it up or goes with its window or
-   client, which announce nothing); under one, the server reads
-   every redirected window unobscured, and it is absent (`NOT_ON_THIS_DEVICE`). Wayland reports it
-   where the window's `xdg_toplevel` is version 6 or newer, whose `suspended` state covers a
-   toplevel the compositor does not show; before it, absent. iOS, Android and the Web never tell a
-   covering (`NOT_ON_THIS_PLATFORM`). Headless reports what the test sets.
-2. **Win32 tracks no covering.** It states "not seen" from what it knows for certain: hidden,
-   minimized, cloaked by DWM, the session locked or without a display (its remote client
-   disconnected, the console taken by another session); a covering is `NOT_YET_ON_THIS_HOST`. A tracker
-   that would be correct runs off the owner thread and excludes what covers nothing (tool windows,
-   per-pixel transparent windows, a capture in progress), in one pixel space, and follows its own
-   windows' moves; `docs/gaps.md` holds that entry.
+   Win32 builds it from the desktop z-order off the owner thread (`Emulated`, see 2 below). X11 reports it while no
+   compositing manager owns `_NET_WM_CM_S<n>`, read with the window manager's support and again
+   whenever the selection's owner changes (a manager announcing it, and XFixes selection events for
+   a manager that takes it, gives it up or goes with its window or client, which announce nothing);
+   under one, the server reads every redirected window unobscured, and it is absent
+   (`NOT_ON_THIS_DEVICE`). Wayland reports it where the window's `xdg_toplevel` is version 6 or
+   newer, whose `suspended` state covers a toplevel the compositor does not show; before it, absent.
+   iOS, Android and the Web never tell a covering (`NOT_ON_THIS_PLATFORM`). Headless reports what
+   the test sets.
+2. **Win32 tracks covering off the owner thread.** Beyond hidden, minimized, cloaked by DWM, and a
+   locked or displayless session (a disconnected remote client, the console taken by another
+   session), a dedicated worker thread (`crates/flui-native/src/window/windows/occlusion.rs`) runs
+   in Per-Monitor V2 DPI awareness with out-of-context WinEvent hooks, 16 ms coalescing and a 250 ms
+   covered-only fallback timer so an uncovering made with `SetWindowPos(..., SWP_NOACTIVATE)` is
+   still observed. It subtracts opaque `DWMWA_EXTENDED_FRAME_BOUNDS` rectangles above each tracked
+   window's frame bounds, excludes tool windows, layered/non-opaque windows, per-pixel DirectComposition
+   (`WS_EX_NOREDIRECTIONBITMAP`) windows, cloaked, minimized and moving windows and windows with a
+   window region (whose box is in their own DPI's coordinates), keeps any window with an active
+   press, pointer capture, cursor grab, modal size-move loop or outgoing OLE drag seen until that
+   interaction ends (a 100 ms timer settles it however the interaction ends), and posts changes to
+   the owner thread. The result is an approximation (a pass stops splitting past 128 uncovered
+   rectangles, which leaves the window seen), so the capability is `Emulated`. DWM
+   retains the window's swapchain content (`OccludedSurface::Kept`), and `WindowsWindow` serves
+   `request_frame_at` through a dedicated `OCCLUDED_FRAME_TIMER`.
 3. **`flui_platform::Backoff`** is the one schedule a surface that shows nothing backs off on: a
    wait from a first value, doubled per attempt in a row that came to nothing, at most a ceiling.
    The UI runtime's retry of a dropped or withheld frame uses it from one display period to
@@ -87,8 +97,9 @@ in every snapshot, and option 3 is the tracker read above.
   seen, and no host publishes a guess.
 - Good, because an unanswered Wayland window costs a frame per eight seconds, not per second, and
   the backoff has one implementation with its ceiling.
-- Bad, because a covered Win32 window keeps drawing frames nobody sees until a correct tracker is
-  built; its surface's refusals, where the swapchain reports them, already back off.
+- Bad, because the Win32 covering worker keeps a 250 ms timer running while at least one tracked
+  window is covered, so an uncovering that raises no WinEvent (`SWP_NOACTIVATE`) settles within a
+  quarter second; when no tracked window is covered the fallback timer is disarmed.
 
 ## Confirmation
 
@@ -102,7 +113,9 @@ in every snapshot, and option 3 is the tracker read above.
   `the_record_backs_off_unanswered_callbacks_and_matches_answers_by_ticket` (its seam in the host).
 - `a_withholding_surface_backs_off_to_the_ceiling_and_starts_over_once_it_shows` and
   `a_surface_that_keeps_withholding_frames_is_reported_once` (`flui-runtime`).
-- `an_unseen_window_with_nothing_asked_runs_no_frame` and
-  `a_disconnected_session_occludes_a_shown_window_until_it_connects` (Win32),
+- `an_unseen_window_with_nothing_asked_runs_no_frame`,
+  `a_disconnected_session_occludes_a_shown_window_until_it_connects`,
+  `win32_covering_tracks_opaque_windows_and_uncovers_on_topmost_raise` and
+  `win32_non_covering_styles_and_active_capture_keep_window_seen` (Win32),
   `a_disconnected_session_hides_its_windows_until_it_connects` (the session model), and
   `an_unseen_window_asks_for_no_wake_until_it_is_seen` (headless).

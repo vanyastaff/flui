@@ -369,7 +369,8 @@ impl WindowMessages for Tsf {
             | WindowStep::SizeMoveEnded
             | WindowStep::SettingChanged
             | WindowStep::Session(_)
-            | WindowStep::PointerLocked(_) => {}
+            | WindowStep::PointerLocked(_)
+            | WindowStep::PlacementChanged => {}
         }
     }
 

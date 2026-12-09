@@ -468,6 +468,9 @@ pub struct PresentationState {
     pub(super) keyboard: Cell<flui_platform::SoftKeyboard>,
     /// The system-bar overlay style its frames ask for, delivered on change.
     pub(crate) overlay_style: crate::overlay_style::OverlayStyleCoalescer,
+    /// The system-Back readiness and route location its route tree reports,
+    /// delivered on change.
+    pub(crate) system_navigation: crate::system_navigation::SystemNavigationCoalescer,
     /// The retained scene its frames patch and its sink draws (ADR-0304 §8).
     pub(crate) scene: crate::presentation_scene::SceneSlot,
     /// External textures its widgets register; the host drains it before each frame renders.
@@ -893,6 +896,14 @@ impl PresentationState {
     /// one from construction.
     pub(crate) fn with_window<R>(&self, f: impl FnOnce(&dyn PlatformWindow) -> R) -> Option<R> {
         self.window.upgrade().map(|window| f(window.as_ref()))
+    }
+
+    /// Report the presentation's current system-Back readiness and route
+    /// location to its window, deduplicated across frames and edits.
+    pub(crate) fn sync_system_navigation(&self) {
+        self.with_window(|window| {
+            self.system_navigation.sync(window, &self.url_owner);
+        });
     }
 
     /// Total frames rendered successfully.

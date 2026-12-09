@@ -8,7 +8,8 @@ fn main() {
     use flui_platform::input::regions::InputRegion;
     use flui_platform::{
         AdmittedCommand, ApplyError, Cursor, CursorError, EventTime, FrameRateHint,
-        GestureGeometry, haptics::PlatformHaptics, PlatformSystemChrome, PlatformTextInput,
+        GestureGeometry, haptics::PlatformHaptics, PlatformSystemChrome, PlatformSystemNavigation,
+        PlatformTextInput,
         PlatformWindow, PreferenceQueryError, RedrawRequester, SurfaceTarget, Unsupported,
         UnsupportedReason, WindowAt, WindowExtent, WindowGeometry, WindowId, WindowState,
     };
@@ -53,6 +54,9 @@ fn main() {
             None
         }
         fn system_chrome(&self) -> Option<Rc<dyn PlatformSystemChrome>> {
+            None
+        }
+        fn system_navigation(&self) -> Option<Rc<dyn PlatformSystemNavigation>> {
             None
         }
         fn drag_source(&self) -> Option<Rc<dyn flui_platform::transfer::drag::PlatformDragSource>> {

@@ -466,7 +466,7 @@ impl RasterHost {
         target_arch = "wasm32",
         expect(
             dead_code,
-            reason = "the browser's animation frames wake the page; no deadline does"
+            reason = "the web runs its raster inline, where no threaded floor is owed"
         )
     )]
     pub(crate) fn floor_owed(&self, address: PresentationAddress) -> bool {

@@ -173,6 +173,9 @@ pub(in crate::app) enum RuntimeEvent {
     /// a no-op today: the next `CursorMoved` re-primes hover from a fresh hit
     /// test on its own.
     WindowHover(bool),
+    /// The platform shell invoked system Back (Android's
+    /// `OnBackInvokedCallback` or the browser's `popstate` listener).
+    SystemBack,
     /// A recreated native surface has no previous scene to display. Surface
     /// recovery still belongs to the primary presentation, not every sibling.
     #[cfg(any(test, target_os = "android", target_os = "ios"))]
@@ -297,17 +300,15 @@ impl RuntimeEvent {
     fn deliver(
         self,
         host: &super::InstalledHost,
-        #[cfg_attr(
-            not(any(test, target_os = "android", target_os = "ios")),
-            expect(
-                unused_variables,
-                reason = "only a restored primary surface, on a mobile host, needs its address"
-            )
-        )]
         address: flui_foundation::PresentationAddress,
         target: &flui_runtime::owner::PresentationDispatcher,
     ) -> Result<flui_runtime::owner::Delivery, flui_runtime::owner::DispatchError> {
         use flui_runtime::owner::{Delivery, InputOutcome, WindowObservation};
+        let visibility_change = if let Self::WindowVisibility(visible) = &self {
+            Some(*visible)
+        } else {
+            None
+        };
         let observation = match self {
             #[cfg(any(test, target_os = "android", target_os = "ios"))]
             Self::PrimarySurfaceRestored => {
@@ -316,6 +317,9 @@ impl RuntimeEvent {
                     .logical()
                     .frame_dispatcher(address)?
                     .surface_restored(host.effects());
+            }
+            Self::SystemBack => {
+                return target.system_back(host.effects());
             }
             Self::Resized(metrics) => WindowObservation::Metrics(metrics),
             Self::InsetsChanged(insets) => WindowObservation::Insets(insets),
@@ -327,12 +331,23 @@ impl RuntimeEvent {
             Self::DisplayChanged(update) => WindowObservation::Display(update),
             Self::WindowStateChanged => WindowObservation::State,
         };
-        target
-            .dispatch(HostInput::Window(observation), host.effects())
-            .map(|outcome| match outcome {
-                InputOutcome::Queued => Delivery::Queued,
-                InputOutcome::Handled | InputOutcome::Unhandled => Delivery::Driven,
-            })
+        let mut first = FirstPanic::new();
+        let mut dispatched = None;
+        first.contain(|| {
+            dispatched = Some(
+                target
+                    .dispatch(HostInput::Window(observation), host.effects())
+                    .map(|outcome| match outcome {
+                        InputOutcome::Queued => Delivery::Queued,
+                        InputOutcome::Handled | InputOutcome::Unhandled => Delivery::Driven,
+                    }),
+            );
+        });
+        if let Some(visible) = visibility_change {
+            first.contain(|| sync_window_slot_visibility(address, visible));
+        }
+        first.resume();
+        dispatched.expect("BUG: target dispatch ran when no panic resumed")
     }
 }
 
@@ -826,16 +841,34 @@ fn reclaim_host_memory(level: flui_foundation::memory::MemoryPressureLevel) {
     }
     // The GPU memory behind every window's slot. A host already turning (a
     // notice delivered from inside the GPU work) is trimmed when that turn ends.
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        let host = APP_RUNTIME.with(|slot| {
-            slot.try_borrow()
-                .ok()
-                .map(|state| state.raster_host.clone())
-        });
-        if let Some(host) = host {
-            host.reclaim(level);
-        }
+    let host = APP_RUNTIME.with(|slot| {
+        slot.try_borrow()
+            .ok()
+            .map(|state| state.raster_host.clone())
+    });
+    if let Some(host) = host {
+        host.reclaim(level);
+    }
+}
+
+/// Sync `address`'s GPU slot visibility on the shared raster host, reclaiming
+/// spare targets and transient pools when no window remains seen.
+pub(super) fn sync_window_slot_visibility(
+    address: flui_foundation::PresentationAddress,
+    visible: bool,
+) {
+    let host = APP_RUNTIME.with(|slot| {
+        slot.try_borrow()
+            .ok()
+            .map(|state| state.raster_host.clone())
+    });
+    if let Some(host) = host {
+        let visibility = if visible {
+            flui_engine::executor::SlotVisibility::Shown
+        } else {
+            flui_engine::executor::SlotVisibility::Hidden
+        };
+        host.set_visibility(address, visibility);
     }
 }
 

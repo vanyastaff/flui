@@ -243,13 +243,6 @@ impl RasterSlot {
     /// The deadline this window's own frame serves, for its wake's dirty
     /// gate: [`RasterHost::window_deadline`](super::RasterHost::window_deadline), which the loop also wakes for
     /// while the window's frames run.
-    #[cfg_attr(
-        target_arch = "wasm32",
-        expect(
-            dead_code,
-            reason = "the browser's animation frames wake the page; no deadline does"
-        )
-    )]
     pub(crate) fn frame_deadline(&self) -> Option<Instant> {
         let address = self.address;
         self.host
@@ -259,24 +252,14 @@ impl RasterSlot {
 
     /// Tell the executor whether the window can be seen (`shown`): a slot
     /// that cannot is not drawn, and draws in full when it shows again. A host
-    /// already turning is told on the next wake.
-    #[cfg_attr(
-        target_arch = "wasm32",
-        expect(
-            dead_code,
-            reason = "a hidden tab runs no frames, so the page's slot stays shown"
-        )
-    )]
+    /// already turning defers the change until that turn ends.
     pub(crate) fn show(&self, shown: bool) {
         let visibility = if shown {
             SlotVisibility::Shown
         } else {
             SlotVisibility::Hidden
         };
-        let address = self.address;
-        let _told = self
-            .host
-            .try_with(|host| host.set_visibility(address, visibility));
+        self.host.set_visibility(self.address, visibility);
     }
 
     /// Whether the window's executor can draw a lent scene: one that turns

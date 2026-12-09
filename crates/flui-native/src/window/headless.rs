@@ -484,6 +484,8 @@ pub struct HeadlessHostWindow {
     delivery: Rc<WindowDelivery>,
     /// What the window holds of the table's window-level positions.
     facets: WindowFacets,
+    /// Records system-Back readiness, route location and back handler.
+    system_navigation: Rc<HeadlessSystemNavigation>,
     /// Builds this window's text-store host, when the platform was made
     /// pull-model.
     text_store_host: Option<TextStoreHostFactory>,
@@ -563,6 +565,17 @@ impl HeadlessPresents {
 struct OwnerRedraw {
     signal: Weak<crate::owner::signal::OwnerSignal>,
     wake: crate::owner::signal::WindowWake,
+}
+
+#[derive(Default)]
+struct HeadlessSystemNavigation {
+    state: RefCell<flui_platform::SystemNavigationState>,
+}
+
+impl flui_platform::PlatformSystemNavigation for HeadlessSystemNavigation {
+    fn set_state(&self, state: &flui_platform::SystemNavigationState) {
+        *self.state.borrow_mut() = state.clone();
+    }
 }
 
 /// How a [`HeadlessHostWindow`] is asked for a frame, from any thread: on the
@@ -1094,6 +1107,7 @@ impl HeadlessHostWindow {
             limits,
             delivery,
             facets: positions.for_window(&()),
+            system_navigation: Rc::default(),
             text_store_host,
             input_regions: Rc::default(),
             platform_state,
@@ -1209,6 +1223,23 @@ impl HeadlessHostWindow {
     #[must_use]
     pub fn kept_past_close(&self) -> bool {
         self.delivery.retirement().is_kept()
+    }
+
+    /// The system-navigation state last delivered to this window.
+    #[must_use]
+    pub fn system_navigation_state(&self) -> flui_platform::SystemNavigationState {
+        self.system_navigation.state.borrow().clone()
+    }
+
+    /// Deliver a system Back request to this window's handler when the window
+    /// currently reports `handles_back == true`, returning whether it was
+    /// delivered.
+    pub fn simulate_system_back(&self) -> bool {
+        if !self.system_navigation.state.borrow().handles_back {
+            return false;
+        }
+        self.delivery.dispatch_back_requested();
+        true
     }
 
     /// Removes this window from the platform's own tracking and, only once
@@ -1821,6 +1852,10 @@ impl PlatformWindow for HeadlessHostWindow {
 
     fn system_chrome(&self) -> Option<Rc<dyn flui_platform::PlatformSystemChrome>> {
         Some(Rc::clone(&self.facets.chrome))
+    }
+
+    fn system_navigation(&self) -> Option<Rc<dyn flui_platform::PlatformSystemNavigation>> {
+        Some(Rc::clone(&self.system_navigation) as Rc<dyn flui_platform::PlatformSystemNavigation>)
     }
 
     // ==================== Control Methods ====================

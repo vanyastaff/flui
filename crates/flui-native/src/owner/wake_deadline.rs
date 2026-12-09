@@ -10,10 +10,10 @@
 //!   deadline, and the application does it in the turn it is in or asks for
 //!   an owner turn through the signal.
 //! - The wake deadline (`AppHandler::wake_deadline`) is delivered as frame
-//!   requests, through [`WakeDeadline`], on every native host: the Win32,
-//!   X11, Wayland and Android loops wait with a timeout of their own, UIKit
-//!   with a main-queue timer and AppKit with its wake pump, and each asks its
-//!   windows for frames at it.
+//!   requests, through [`WakeDeadline`], on every host with a window loop: the
+//!   Win32, X11, Wayland and Android loops wait with a timeout of their own,
+//!   UIKit with a main-queue timer, AppKit with its wake pump and the web with
+//!   a page timer, and each asks its windows for frames at it.
 
 /// The turn deadline of one loop: the instant armed, and the time of the
 /// last turn delivered for it.
@@ -82,6 +82,7 @@ impl TurnDeadline {
     target_os = "macos",
     target_os = "ios",
     target_os = "android",
+    target_arch = "wasm32",
     test
 ))]
 struct DeadlineDelivery {
@@ -97,6 +98,7 @@ struct DeadlineDelivery {
     target_os = "macos",
     target_os = "ios",
     target_os = "android",
+    target_arch = "wasm32",
     test
 ))]
 impl DeadlineDelivery {
@@ -122,7 +124,8 @@ impl DeadlineDelivery {
     wayland_host,
     target_os = "macos",
     target_os = "ios",
-    target_os = "android"
+    target_os = "android",
+    target_arch = "wasm32"
 ))]
 #[derive(Default)]
 pub(crate) struct FrameCount(std::sync::Arc<std::sync::atomic::AtomicU64>);
@@ -133,7 +136,8 @@ pub(crate) struct FrameCount(std::sync::Arc<std::sync::atomic::AtomicU64>);
     wayland_host,
     target_os = "macos",
     target_os = "ios",
-    target_os = "android"
+    target_os = "android",
+    target_arch = "wasm32"
 ))]
 impl FrameCount {
     pub(crate) fn get(&self) -> u64 {
@@ -147,7 +151,13 @@ impl FrameCount {
 }
 
 /// What a look at the wake deadline found ([`WakeDeadline::turn`]).
-#[cfg(any(windows, target_os = "macos", target_os = "android", test))]
+#[cfg(any(
+    windows,
+    target_os = "macos",
+    target_os = "android",
+    target_arch = "wasm32",
+    test
+))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum WakeTurn {
     /// The armed deadline, at the instant it carries, is due and is
@@ -160,7 +170,13 @@ pub(crate) enum WakeTurn {
     Idle,
 }
 
-#[cfg(any(windows, target_os = "macos", target_os = "android", test))]
+#[cfg(any(
+    windows,
+    target_os = "macos",
+    target_os = "android",
+    target_arch = "wasm32",
+    test
+))]
 impl WakeTurn {
     /// Whether the look delivered the deadline. The AppKit pump matches the
     /// variants instead.
@@ -202,6 +218,7 @@ impl WakeTurn {
     target_os = "macos",
     target_os = "ios",
     target_os = "android",
+    target_arch = "wasm32",
     test
 ))]
 struct DeadlineArm {
@@ -218,6 +235,7 @@ struct DeadlineArm {
     target_os = "macos",
     target_os = "ios",
     target_os = "android",
+    target_arch = "wasm32",
     test
 ))]
 #[derive(Default)]
@@ -233,6 +251,7 @@ pub(crate) struct WakeDeadline {
     target_os = "macos",
     target_os = "ios",
     target_os = "android",
+    target_arch = "wasm32",
     test
 ))]
 impl WakeDeadline {
@@ -273,12 +292,25 @@ impl WakeDeadline {
         self.armed.as_ref().map(|arm| arm.deadline)
     }
 
+    /// The instant currently armed, if any, so a timer-driven loop (`wasm32`)
+    /// keeps a standing timer when the instant did not change.
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn armed(&self) -> Option<web_time::Instant> {
+        self.armed.as_ref().map(|arm| arm.deadline)
+    }
+
     /// A look at `now`: [`arm`](Self::arm) the handler's `answer` at the
     /// frame count `frames`, then [`take_due`](Self::take_due) it. A loop
     /// that asks for the answer and takes a due deadline in one instant looks
     /// with this; a loop that arms right before it waits calls the two apart,
     /// taking at the start of its next turn what it armed before the wait.
-    #[cfg(any(windows, target_os = "macos", target_os = "android", test))]
+    #[cfg(any(
+        windows,
+        target_os = "macos",
+        target_os = "android",
+        target_arch = "wasm32",
+        test
+    ))]
     pub(crate) fn turn(
         &mut self,
         answer: Option<web_time::Instant>,

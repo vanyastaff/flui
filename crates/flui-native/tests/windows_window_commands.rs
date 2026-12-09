@@ -2291,7 +2291,11 @@ fn win32_readback(hwnd: HWND) -> Readback {
         focused: focus == hwnd,
         active: active == hwnd,
         visible: shown,
-        occluded: cloak_read.then_some(cloaked != 0),
+        occluded: if cloak_read && cloaked != 0 {
+            Some(true)
+        } else {
+            None
+        },
         material: system_backdrop(hwnd),
     }
 }
@@ -3585,7 +3589,16 @@ fn a_disconnected_session_occludes_a_shown_window_until_it_connects() {
 /// window opened first still hears one after the other closed.
 fn each_window_hears_its_own_cloak() {
     let platform = platform();
-    let (first, second) = (open(&platform, options()), open(&platform, options()));
+    let display = primary(&platform);
+    let (first, second) = (
+        open(&platform, options()),
+        open(
+            &platform,
+            options().position(Some(
+                WindowPosition::try_new(display, Point::new(260.0, 200.0)).expect("position"),
+            )),
+        ),
+    );
     settle();
     let (first_events, second_events) = (record_visibility(&first), record_visibility(&second));
     let cloak = |window: &Opened, on: bool| {
@@ -4053,4 +4066,247 @@ fn geometry(
     size: flui_foundation::geometry::Size<f64>,
 ) -> flui_platform::WindowGeometry {
     flui_platform::WindowGeometry::try_new(position, size).expect("a finite rectangle")
+}
+
+#[test]
+fn win32_covering_tracks_opaque_windows_and_uncovers_on_topmost_raise() {
+    use flui_platform::WindowCapability;
+    use windows::Win32::UI::WindowsAndMessaging::HWND_NOTOPMOST;
+
+    let platform = platform();
+    let display = primary(&platform);
+    let target = open(
+        &platform,
+        options()
+            .position(Some(
+                WindowPosition::try_new(display, Point::new(120.0, 120.0)).expect("position"),
+            ))
+            .size(extent(320.0, 240.0)),
+    );
+    settle();
+    assert_eq!(
+        target.state().capabilities.reports_occlusion(),
+        WindowCapability::Emulated,
+        "Win32 builds desktop covering from the z-order"
+    );
+    assert!(
+        target.state().is_seen() && !target.state().occluded,
+        "an uncovered shown window starts seen: {:?}",
+        target.state()
+    );
+
+    // Open a larger opaque window directly over `target`.
+    let cover = open(
+        &platform,
+        options()
+            .title("opaque cover")
+            .position(Some(
+                WindowPosition::try_new(display, Point::new(80.0, 80.0)).expect("position"),
+            ))
+            .size(extent(520.0, 420.0)),
+    );
+    settle();
+    assert!(
+        pump_until(Duration::from_secs(2), || {
+            target.state().occluded && !target.state().is_seen()
+        }),
+        "covering `target` with a larger opaque window marks it occluded: {:?}",
+        target.state()
+    );
+    assert!(
+        cover.state().is_seen() && !cover.state().occluded,
+        "the covering window on top stays seen"
+    );
+
+    // Uncover `target` via a pure z-order raise (`SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE`).
+    // SAFETY: `hwnd_of(&target)` is a live top-level window owned by this thread.
+    unsafe {
+        SetWindowPos(
+            hwnd_of(&target),
+            Some(HWND_TOPMOST),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE,
+        )
+        .expect("raise target topmost without activation");
+    }
+    assert!(
+        pump_until(Duration::from_secs(2), || {
+            !target.state().occluded && target.state().is_seen()
+        }),
+        "raising `target` with SWP_NOACTIVATE uncovers it: {:?}",
+        target.state()
+    );
+
+    // SAFETY: clears topmost flag on `target` before closing both test windows.
+    unsafe {
+        let _ = SetWindowPos(
+            hwnd_of(&target),
+            Some(HWND_NOTOPMOST),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE,
+        );
+    }
+    cover.close_for_cleanup();
+    target.close_for_cleanup();
+}
+
+#[test]
+fn win32_non_covering_styles_and_active_capture_keep_window_seen() {
+    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DestroyWindow, LWA_ALPHA, SW_SHOWNOACTIVATE, SetLayeredWindowAttributes,
+        WM_LBUTTONDOWN, WM_LBUTTONUP, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_POPUP,
+    };
+
+    let platform = platform();
+    let display = primary(&platform);
+    let target = open(
+        &platform,
+        options()
+            .position(Some(
+                WindowPosition::try_new(display, Point::new(140.0, 140.0)).expect("position"),
+            ))
+            .size(extent(300.0, 220.0)),
+    );
+    settle();
+    let target_hwnd = hwnd_of(&target);
+    let mut target_rect = RECT::default();
+    // SAFETY: reads screen rectangle of live `target_hwnd` into `target_rect`.
+    unsafe {
+        GetWindowRect(target_hwnd, &raw mut target_rect).expect("target rect");
+    }
+    let x = target_rect.left - 40;
+    let y = target_rect.top - 40;
+    let w = (target_rect.right - target_rect.left) + 80;
+    let h = (target_rect.bottom - target_rect.top) + 80;
+
+    // 1. A `WS_EX_TOOLWINDOW` popup covering `target` must not occlude it.
+    // SAFETY: queries the current executable module handle.
+    let hinstance = unsafe { GetModuleHandleW(None).expect("module handle") };
+    // SAFETY: creates and positions an auxiliary `STATIC` tool window on this desktop.
+    let tool_overlay = unsafe {
+        let hwnd = CreateWindowExW(
+            WS_EX_TOOLWINDOW,
+            w!("STATIC"),
+            w!("tool overlay"),
+            WS_POPUP,
+            x,
+            y,
+            w,
+            h,
+            None,
+            None,
+            Some(hinstance.into()),
+            None,
+        )
+        .expect("create tool overlay");
+        let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), x, y, w, h, SWP_NOACTIVATE);
+        hwnd
+    };
+    let _ = pump_until(Duration::from_millis(120), || target.state().occluded);
+    assert!(
+        target.state().is_seen() && !target.state().occluded,
+        "a WS_EX_TOOLWINDOW overlay must not mark `target` occluded: {:?}",
+        target.state()
+    );
+    // SAFETY: destroys the auxiliary `tool_overlay` window created above.
+    unsafe {
+        let _ = DestroyWindow(tool_overlay);
+    }
+
+    // 2. A translucent `WS_EX_LAYERED` window (alpha < 255) must not occlude `target`.
+    // SAFETY: creates, sets alpha on, and shows a layered `STATIC` popup window.
+    let translucent_overlay = unsafe {
+        let hwnd = CreateWindowExW(
+            WS_EX_LAYERED,
+            w!("STATIC"),
+            w!("translucent overlay"),
+            WS_POPUP,
+            x,
+            y,
+            w,
+            h,
+            None,
+            None,
+            Some(hinstance.into()),
+            None,
+        )
+        .expect("create translucent overlay");
+        SetLayeredWindowAttributes(
+            hwnd,
+            windows::Win32::Foundation::COLORREF(0),
+            140,
+            LWA_ALPHA,
+        )
+        .expect("set translucent alpha");
+        let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), x, y, w, h, SWP_NOACTIVATE);
+        hwnd
+    };
+    let _ = pump_until(Duration::from_millis(120), || target.state().occluded);
+    assert!(
+        target.state().is_seen() && !target.state().occluded,
+        "a translucent WS_EX_LAYERED overlay must not mark `target` occluded: {:?}",
+        target.state()
+    );
+    // SAFETY: destroys the auxiliary `translucent_overlay` window created above.
+    unsafe {
+        let _ = DestroyWindow(translucent_overlay);
+    }
+
+    // 3. While a pointer/mouse press is active on `target`, an opaque covering
+    //    window placed above it without stealing capture keeps `target` seen
+    //    until the press releases.
+    send(&target, WM_LBUTTONDOWN, 1, (0x0014 << 16) | 0x0014);
+    // SAFETY: creates and places an opaque topmost `STATIC` popup window over `target`.
+    let opaque_overlay = unsafe {
+        let hwnd = CreateWindowExW(
+            windows::Win32::UI::WindowsAndMessaging::WINDOW_EX_STYLE(0),
+            w!("STATIC"),
+            w!("opaque overlay"),
+            WS_POPUP,
+            x,
+            y,
+            w,
+            h,
+            None,
+            None,
+            Some(hinstance.into()),
+            None,
+        )
+        .expect("create opaque overlay");
+        let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), x, y, w, h, SWP_NOACTIVATE);
+        hwnd
+    };
+    // Give the background worker time to sample and deliver `COVERING_CHANGED`.
+    let _ = pump_until(Duration::from_millis(160), || target.state().occluded);
+    assert!(
+        target.state().is_seen() && !target.state().occluded,
+        "active pointer press/capture holds `target` seen while covered: {:?}",
+        target.state()
+    );
+
+    // Release the press: deferred covering settles immediately.
+    send(&target, WM_LBUTTONUP, 0, (0x0014 << 16) | 0x0014);
+    assert!(
+        pump_until(Duration::from_secs(2), || {
+            target.state().occluded && !target.state().is_seen()
+        }),
+        "releasing the press settles the deferred covering immediately: {:?}",
+        target.state()
+    );
+
+    // SAFETY: destroys the auxiliary `opaque_overlay` window created above.
+    unsafe {
+        let _ = DestroyWindow(opaque_overlay);
+    }
+    target.close_for_cleanup();
 }

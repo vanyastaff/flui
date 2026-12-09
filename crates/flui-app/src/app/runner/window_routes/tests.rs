@@ -215,9 +215,28 @@ fn a_failed_frame_is_answered_and_not_terminal() {
     );
 }
 
+/// Each system Back that arrives before its route is kept, every one of them,
+/// and handed over in order when the route is set; one after the route is
+/// heard at once.
+fn every_back_request_reaches_its_route() {
+    let routes = WindowRoutes::new();
+    routes.back_requested();
+    routes.back_requested();
+    let backs = Rc::new(Cell::new(0));
+    let count = Rc::clone(&backs);
+    routes.route_back_requested(move || count.set(count.get() + 1));
+    assert_eq!(backs.get(), 2, "both early requests were delivered");
+    routes.back_requested();
+    assert_eq!(backs.get(), 3, "a routed request is heard at once");
+}
+
 #[test]
 fn window_routes_contract() {
     let rows: &[(&str, fn())] = &[
+        (
+            "every back request reaches its route",
+            every_back_request_reaches_its_route,
+        ),
         (
             "the input route hears everything before it in order",
             the_input_route_hears_everything_before_it_in_order,

@@ -104,6 +104,9 @@ pub struct AndroidWindow {
     /// Whether the system last said the window has the mouse
     /// (`onPointerCaptureChange`), which the snapshot publishes as the lock.
     pointer_capture: Rc<CaptureMirror>,
+    /// Registers an API 33+ `OnBackInvokedCallback` only while `handles_back`
+    /// holds, and routes invoked Back events to the owner thread.
+    system_navigation: Rc<back_invoked::AndroidSystemNavigation>,
 }
 
 impl std::fmt::Debug for AndroidWindow {
@@ -156,6 +159,8 @@ impl AndroidWindow {
                 pointer_grab: flui_platform::CursorGrab::None,
             },
         )));
+        let system_navigation =
+            back_invoked::AndroidSystemNavigation::new(app.clone(), api, owner_signal.clone());
         Self {
             id,
             facets: positions.for_window(window),
@@ -178,6 +183,7 @@ impl AndroidWindow {
             snapshot,
             api,
             pointer_capture: Rc::default(),
+            system_navigation,
         }
     }
 
@@ -460,6 +466,7 @@ impl ActivityWindow for AndroidWindow {
     fn retire_java_view(&self) {
         self.facets.text.detach();
         self.facets.accessibility.detach();
+        self.system_navigation.retire();
         self.drag_source.retire();
         if self.api.since::<PointerCapture>().is_some() {
             self.java_view
@@ -493,6 +500,14 @@ impl ActivityWindow for AndroidWindow {
             &self.redraw_requested,
             self.activity.standing().gate().frames,
         )
+    }
+
+    fn set_activity_attached(&self, attached: bool) {
+        self.system_navigation.set_activity_attached(attached);
+    }
+
+    fn deliver_system_back(&self) {
+        self.system_navigation.deliver_pending(&self.delivery);
     }
 }
 
@@ -894,6 +909,10 @@ impl PlatformWindow for AndroidWindow {
         Some(Rc::clone(&self.facets.chrome))
     }
 
+    fn system_navigation(&self) -> Option<Rc<dyn flui_platform::PlatformSystemNavigation>> {
+        Some(Rc::clone(&self.system_navigation) as Rc<dyn flui_platform::PlatformSystemNavigation>)
+    }
+
     fn text_input(&self) -> Option<Rc<dyn flui_platform::PlatformTextInput>> {
         self.facets
             .text
@@ -1195,6 +1214,9 @@ impl flui_platform::SurfaceTarget for AndroidSurface {
         let _first = self.retirement.keep_past_close();
     }
 }
+
+#[path = "android/back_invoked.rs"]
+mod back_invoked;
 
 mod insets {
     //! Capture the system bars, cutout, keyboard and system gesture regions on

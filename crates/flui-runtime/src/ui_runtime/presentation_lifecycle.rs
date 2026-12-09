@@ -170,6 +170,7 @@ impl UiRuntime {
         presentation.window_execution.set(execution);
         if execution == flui_platform::WindowExecutionState::Detached {
             presentation.overlay_style.forget_delivery();
+            presentation.system_navigation.forget_delivery();
         }
         presentation.window_visible.set(visible);
         presentation.window_focused.set(focused);
@@ -276,6 +277,19 @@ impl UiRuntime {
             },
             SiblingFailures::start(&self.lifecycle_passes, Some(id)),
         );
+    }
+
+    /// Whether presentation `id` can be seen right now (`Resumed` or
+    /// `Inactive`), accounting for both its window state and the host's
+    /// application lifecycle.
+    #[must_use]
+    pub fn presentation_is_seen(&self, id: PresentationId) -> bool {
+        self.presentations.get(id).is_some_and(|presentation| {
+            matches!(
+                self.execution_lifecycle(presentation),
+                AppLifecycleState::Resumed | AppLifecycleState::Inactive
+            )
+        })
     }
 
     /// Commit the composition of presentation `id`'s focused field, keeping

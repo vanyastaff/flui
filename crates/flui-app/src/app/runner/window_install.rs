@@ -315,6 +315,12 @@ impl WindowInstall {
 
         let window = Rc::clone(self.window.native());
         let dispatcher = self.dispatcher();
+        WindowRoutes::of(&*window).route_back_requested(move || {
+            let _ = dispatch_platform_ui_runtime(
+                dispatcher,
+                RuntimeTask::Event(RuntimeEvent::SystemBack),
+            );
+        });
         // Bound to this host's owner now, so a late change after a replacement
         // wakes the retired owner only (a cheap defence; nothing pins it).
         let proxy = super::host::with_owner_platform(flui_native::OwnerPlatform::proxy);
@@ -346,6 +352,9 @@ impl WindowInstall {
         });
         let seed = window.state();
         *seen.borrow_mut() = Some(seed.clone());
+        if !seed.is_seen() {
+            super::owner_dispatch::sync_window_slot_visibility(self.prepared.address(), false);
+        }
         self.observe(WindowObservation::Snapshot {
             execution: seed.execution,
             focused: seed.focus.is_focused(),

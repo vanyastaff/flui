@@ -3,5 +3,6 @@
 // Do not edit: change members.txt beside it and run the script again.
 
 pub mod io;
+pub mod lang;
 pub mod net;
 pub mod util;

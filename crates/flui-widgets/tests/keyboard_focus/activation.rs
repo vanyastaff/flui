@@ -196,15 +196,16 @@ pub(crate) fn navigation_keys_reach_back_and_dismiss_once() {
         "the platform's back chord is consumed"
     );
     assert!(press(&manager, &Key::Named(NamedKey::BrowserBack)));
+    assert!(press(&manager, &Key::Named(NamedKey::GoBack)));
     assert_eq!(
         backs.get(),
-        2,
-        "the back chord and BrowserBack each go back once"
+        3,
+        "the back chord, BrowserBack and GoBack each go back once"
     );
     let _ = chord(&manager, &foreign, foreign_modifiers);
     assert_eq!(
         backs.get(),
-        2,
+        3,
         "the other platform's back chord does not go back"
     );
     assert_eq!(dismissals.get(), 2, "and nothing else dismissed");

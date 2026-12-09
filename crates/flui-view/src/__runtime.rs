@@ -56,7 +56,9 @@ pub use crate::flush_registry::{
     FlushWriter, SESSION_END_BUDGET, UnstoredWrites,
 };
 pub use crate::lifecycle::{CloseDelivery, LifecycleCloseWindow, LifecycleSource};
-pub use crate::navigation::url_owner::{UrlOwnerRegistration, UrlOwnerSlot};
+pub use crate::navigation::url_owner::{
+    BackParticipant, BackRegistration, UrlOwnerRegistration, UrlOwnerSlot,
+};
 pub use crate::owner::{
     BuildOwner, BuildPremise, BuildTotals, CapabilitySource, DuplicateGlobalKey, FrameBuildReport,
     GlobalKeyScope, LifecycleHook, PresentationCapabilities, RecoveredAt, RecoveredPanic,

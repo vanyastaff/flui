@@ -3,7 +3,7 @@
 //! A window the window system keeps off the screen draws no frame: its
 //! presentation's clock is hidden, and what changes in its tree waits. Where
 //! the window system keeps a covered window's last frame and shows it again the
-//! moment the window is uncovered ([`OccludedSurface::Kept`], AppKit), a window
+//! moment the window is uncovered ([`OccludedSurface::Kept`], AppKit and Win32), a window
 //! that drew nothing while covered shows the content of before the covering
 //! for that moment. Such a window owes its surface a frame: once it has drawn
 //! nothing for [`OCCLUDED_FRAME_QUIET`] with work waiting, it draws one, so the
