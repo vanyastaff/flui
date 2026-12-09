@@ -37,3 +37,7 @@
 - **`flui-view`**: `AgentWindow::call`, `AgentWindow::subscribe`, `AgentWindow::record`, `AgentEvents`
   and `AgentRecording`; a call goes through a `WindowLease` and its events and rows are read from
   `WindowLease::stream`.
+- **`flui-runtime`**: `agent::Limits::recordings`. A lease holds at most 4 recordings and a runtime
+  8, counted from the windows' lease tables
+  ([ADR-0421](/docs/adr/ADR-0421-a-windows-runtime-owns-every-hold-a-development-client-leaves.md)
+  §1).

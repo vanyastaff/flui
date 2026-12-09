@@ -14,9 +14,7 @@ use flui_foundation::PresentationId;
 use flui_protocol::clock::{ClockParams, ClockRequest};
 use flui_protocol::error::{ErrorCode, ErrorObject};
 use flui_protocol::events::{EventFilter, EventName, SubscribeParams, Subscription};
-use flui_protocol::input::{
-    ActionSequence, InputParams, InputSource, JournalParams, KeyAction,
-};
+use flui_protocol::input::{ActionSequence, InputParams, InputSource, JournalParams, KeyAction};
 use flui_protocol::method;
 use flui_protocol::overlay::{BuildState, BuildStatusParams};
 use flui_protocol::perf::PerfStartParams;
