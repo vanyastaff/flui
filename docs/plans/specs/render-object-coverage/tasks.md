@@ -4693,3 +4693,17 @@ every action fails `every_semantics_action_has_a_tap_class` and
 invoking by hand fails `the_kit_door_tells_regions_as_the_runtime_door_does`; the host of a region
 node left out of `render_object` fails
 `an_activation_of_a_link_in_a_paragraph_is_inside_the_region_around_it`.
+
+Checks, with `CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0`, one crate
+at a time: `cargo fmt --all` leaves no change; `cargo clippy -p <crate> --all-targets -- -D
+warnings` clean for `flui-protocol`, `flui-semantics`, `flui-interaction`, `flui-runtime`,
+`flui-testing` and `flui-widgets`. `cargo test` passes for `flui-protocol`, `flui-semantics`,
+`flui-runtime`, `flui-testing` and `flui-widgets` (`widgets_it` 426 passed); for
+`flui-interaction` every target passes but `compile_fail`, whose mismatches
+(`recognizer_stays_on_its_thread`, `builder_stays_on_its_thread`,
+`recognizer_set_stays_on_its_thread`, `focus_identity_cannot_be_minted`) are the diagnostics of
+`std` this session cannot print without `rust-src`, as in RC15's evidence; for `flui` the lib and
+`facade_it` pass with `facade_consumer` skipped, whose separate workspace build filled the disk,
+and `thread_boundary_ui`, `wasm_consumer` and `perf` were not run. `tools/prose-check.sh` against
+the merge base prints nothing. `tools/preflight.sh --no-mutants` at `109476ea`: no removed name
+still named, no edited expectation. Typos, taplo and lychee are not installed in this session.
