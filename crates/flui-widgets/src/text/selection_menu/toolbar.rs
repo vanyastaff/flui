@@ -9,6 +9,8 @@ use std::rc::Rc;
 use flui_foundation::TextDirection;
 use flui_foundation::geometry::{Offset, Point, Rect, Size};
 use flui_layer::LayerLink;
+use flui_rendering::constraints::BoxConstraints;
+use flui_rendering::delegates::SingleChildLayoutDelegate;
 use flui_rendering::pipeline::PipelineCell;
 use flui_scheduler::{FrameTiming, PostFrameHandle};
 use flui_view::BoxedView;
@@ -16,6 +18,7 @@ use flui_view::prelude::*;
 
 use super::SelectionMenu;
 use super::host::MenuHost;
+use super::placement::{ToolbarPlacementWatch, ToolbarSide};
 use crate::interaction::MenuItem;
 use crate::localization::Directionality;
 use crate::overlay::OverlayHandle;
@@ -159,9 +162,11 @@ struct PlacedToolbar {
     direction: TextDirection,
 }
 
-/// The side the toolbar is on, for as long as it shows.
+/// The side the toolbar is on and where it stands against the selection,
+/// for as long as it shows.
 struct PlacedToolbarState {
     placement: PlacementMemory,
+    watch: ToolbarPlacementWatch,
 }
 
 impl std::fmt::Debug for PlacedToolbar {
@@ -177,6 +182,7 @@ impl std::fmt::Debug for PlacedToolbarState {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("PlacedToolbarState")
             .field("placement", &self.placement)
+            .field("watch", &self.watch)
             .finish()
     }
 }
@@ -187,19 +193,66 @@ impl StatefulView for PlacedToolbar {
     fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
         PlacedToolbarState {
             placement: PlacementMemory::new(),
+            watch: ToolbarPlacementWatch::new(),
         }
     }
 }
 
 impl ViewState<PlacedToolbar> for PlacedToolbarState {
     fn build(&self, view: &PlacedToolbar, ctx: &dyn BuildContext) -> impl IntoView {
-        let layout = AnchoredLayout::new(
-            toolbar_placement(),
-            view.anchor,
-            PlacementArea::of(ctx),
-            view.direction,
-            self.placement.clone(),
+        let layout = WatchedLayout {
+            placed: AnchoredLayout::new(
+                toolbar_placement(),
+                view.anchor,
+                PlacementArea::of(ctx),
+                view.direction,
+                self.placement.clone(),
+            ),
+            anchor: view.anchor,
+            memory: self.placement.clone(),
+            watch: self.watch.clone(),
+        };
+        CustomSingleChildLayout::new(layout).child(view.look.toolbar(&view.items, &self.watch, ctx))
+    }
+}
+
+/// The toolbar's [`AnchoredLayout`], which also tells the look where it
+/// placed the toolbar: the side `memory` holds once the toolbar is placed,
+/// and `anchor`'s point on that side in the toolbar's own coordinates.
+#[derive(Debug, Clone)]
+struct WatchedLayout {
+    placed: AnchoredLayout,
+    anchor: Rect,
+    memory: PlacementMemory,
+    watch: ToolbarPlacementWatch,
+}
+
+impl SingleChildLayoutDelegate for WatchedLayout {
+    fn size(&self, constraints: BoxConstraints) -> Size {
+        self.placed.size(constraints)
+    }
+
+    fn constraints_for_child(&self, constraints: BoxConstraints) -> BoxConstraints {
+        self.placed.constraints_for_child(constraints)
+    }
+
+    fn position_for_child(&self, size: Size, child_size: Size) -> Offset<f64> {
+        let offset = self.placed.position_for_child(size, child_size);
+        // The toolbar's placement lists only these two sides.
+        let (side, y) = match self.memory.side() {
+            Some(PlacementSide::Below) => (ToolbarSide::Below, self.anchor.bottom()),
+            _ => (ToolbarSide::Above, self.anchor.top()),
+        };
+        self.watch.set(
+            side,
+            Offset::new(self.anchor.center().x - offset.dx, y - offset.dy),
         );
-        CustomSingleChildLayout::new(layout).child(view.look.toolbar(&view.items, ctx))
+        offset
+    }
+
+    fn should_relayout(&self, old_delegate: &dyn SingleChildLayoutDelegate) -> bool {
+        (old_delegate as &dyn std::any::Any)
+            .downcast_ref::<Self>()
+            .is_none_or(|old| self.placed.should_relayout(&old.placed))
     }
 }

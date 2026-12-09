@@ -457,6 +457,12 @@ impl PlacementMemory {
     pub fn new() -> Self {
         Self::default()
     }
+
+    /// The side the child was last placed on, `None` before its first
+    /// placement.
+    pub(crate) fn side(&self) -> Option<PlacementSide> {
+        self.0.get()
+    }
 }
 
 impl fmt::Debug for PlacementMemory {

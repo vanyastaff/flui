@@ -12,6 +12,7 @@
 
 mod host;
 mod magnifier;
+mod placement;
 mod toolbar;
 mod toolbar_items;
 
@@ -19,6 +20,7 @@ pub(crate) use self::host::{MenuHost, MenuSettings, ShowSelectionMenu, show_menu
 pub(crate) use self::magnifier::MagnifierChoice;
 pub(crate) use self::magnifier::magnifier;
 pub use self::magnifier::{MagnifierInfo, PlainMagnifier, SelectionMagnifier};
+pub use self::placement::{ToolbarPlacement, ToolbarPlacementWatch, ToolbarSide};
 pub(crate) use self::toolbar::{ToolbarAnchors, toolbar};
 pub use self::toolbar_items::{ToolbarItems, ToolbarItemsController, ToolbarItemsState};
 
@@ -52,8 +54,17 @@ pub trait SelectionMenu: 'static {
     /// FLUI places it above the selection, or below it where there is no
     /// room, never gives it the focus, and hides it with the selection's
     /// handles. Choosing an item is [`MenuItem::perform`]; FLUI hides the
-    /// toolbar after the frame, however the item was chosen.
-    fn toolbar(&self, items: &[MenuItem], ctx: &dyn BuildContext) -> BoxedView;
+    /// toolbar after the frame, however the item was chosen. `placement`
+    /// says, from the toolbar's first layout on, which side it stands on and
+    /// where the selection is from it, for a look that points at the
+    /// selection; it is read at paint, since a placement can change without
+    /// a build.
+    fn toolbar(
+        &self,
+        items: &[MenuItem],
+        placement: &ToolbarPlacementWatch,
+        ctx: &dyn BuildContext,
+    ) -> BoxedView;
 
     /// A popup for one mounted field or area, which keeps it while this look
     /// is in use there.
