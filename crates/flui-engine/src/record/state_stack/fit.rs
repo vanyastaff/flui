@@ -119,15 +119,25 @@ impl GpuStateStack {
                 fitted_inner[side] += inward;
             }
         }
-        let [ol, ot, or, ob] = fitted_outer;
-        let [il, it, ir, ib] = fitted_inner;
-        if or - ol < 1.0 || ob - ot < 1.0 || ir < il || ib < it {
+        let [outer_left, outer_top, outer_right, outer_bottom] = fitted_outer;
+        let [inner_left, inner_top, inner_right, inner_bottom] = fitted_inner;
+        if outer_right - outer_left < 1.0
+            || outer_bottom - outer_top < 1.0
+            || inner_right < inner_left
+            || inner_bottom < inner_top
+        {
             return Err(NotSnapped::Thin);
         }
         let scale = frame.scale();
         Ok((
-            self.fitted(scale, Rect::from_ltrb(ol, ot, or, ob)),
-            self.fitted(scale, Rect::from_ltrb(il, it, ir, ib)),
+            self.fitted(
+                scale,
+                Rect::from_ltrb(outer_left, outer_top, outer_right, outer_bottom),
+            ),
+            self.fitted(
+                scale,
+                Rect::from_ltrb(inner_left, inner_top, inner_right, inner_bottom),
+            ),
         ))
     }
 
