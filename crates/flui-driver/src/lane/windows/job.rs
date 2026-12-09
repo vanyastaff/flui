@@ -85,6 +85,29 @@ impl KillOnCloseJob {
         Ok(suspended)
     }
 
+    /// Let the processes outlive the job: clear `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, then close
+    /// the handle. A tool that finished its work keeps what it left running for the next call (a
+    /// Gradle daemon), which a cancelled one does not.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Io`] when Windows refuses the change; the handle is closed all the same, which
+    /// ends the processes.
+    pub fn release(self) -> Result<()> {
+        let info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        // SAFETY: the information class's struct, with its exact size, on a live job.
+        unsafe {
+            SetInformationJobObject(
+                HANDLE(self.job.as_raw_handle()),
+                JobObjectExtendedLimitInformation,
+                (&raw const info).cast(),
+                u32::try_from(size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>())
+                    .expect("BUG: the limit information is a few hundred bytes"),
+            )
+        }
+        .map_err(io)
+    }
+
     /// Put `child` in the job; a child already in it (started by a process in the job) counts.
     fn assign(&self, child: &Child) -> Result<()> {
         let job = HANDLE(self.job.as_raw_handle());
