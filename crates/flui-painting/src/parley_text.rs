@@ -25,4 +25,6 @@ mod shape_cache;
 pub(crate) use shape::holds_exactly;
 pub(crate) use shape::{DecoratedStretch, LinePlacement, SpanBrush, span_paint_color};
 pub use shape::{ParagraphLayout, ParagraphSpec};
-pub(crate) use shape_cache::{ShapeCache, ShapeCacheBounds};
+pub(crate) use shape_cache::ShapeCache;
+#[cfg(any(test, feature = "testing"))]
+pub(crate) use shape_cache::ShapeCacheBounds;
