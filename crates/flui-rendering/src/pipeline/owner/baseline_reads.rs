@@ -11,10 +11,13 @@
 //! the box's parent. A read whose chain holds no boundary records nothing,
 //! since any mark on that chain already walks up to the reader.
 //!
-//! The record is what the reader saw, not a copy of the box's state: it is
-//! written by each read and taken when it marks the reader, whose next read
-//! writes it again. One a reader no longer reads costs at most one layout of
-//! that reader, when its line moves.
+//! The record is what the reader saw, not a copy of the box's state: each
+//! read across a boundary writes it, and it is taken when it marks the
+//! reader, whose layout reads again. A record can outlive what its reader
+//! last saw: a reader that stopped reading, or whose read no longer crosses
+//! a boundary. Either costs at most one layout of that reader, since a box
+//! on the chain can be a relayout root again only once its chain crosses a
+//! boundary, which takes a layout of the reader that reads again.
 
 use flui_foundation::RenderId;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -30,8 +33,8 @@ pub(super) enum ReadLine {
     /// The box has no line of this kind.
     Absent,
     /// The read failed or panicked. It equals no line, so a box that stops
-    /// answering marks its reader, whose own read meets the failure and
-    /// records it.
+    /// answering marks its reader, whose layout then meets the failure
+    /// itself.
     Refused,
 }
 
@@ -78,8 +81,8 @@ pub(super) struct BaselineReads {
 }
 
 impl BaselineReads {
-    /// Records the reads a walk collected; a later read of the same box and
-    /// kind replaces an earlier one.
+    /// Records the reads a walk collected across a boundary; a later such
+    /// read of the same box and kind replaces an earlier one.
     pub(super) fn record(&mut self, reads: impl IntoIterator<Item = BaselineRead>) {
         for read in reads {
             self.seen.entry(read.asked).or_default()[slot(read.baseline)] = Some(read.line);

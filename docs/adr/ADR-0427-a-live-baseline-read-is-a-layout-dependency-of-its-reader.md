@@ -37,8 +37,9 @@ that read it, and what is the rest of the baseline contract it sits in?
   under a reader whose line held. Stack, Wrap, Theater, Container and the shifted boxes read every
   child's baseline in each of their layouts to record their own line, so a rule that lays the
   reader out whenever a read child is marked spends their children's boundaries.
-- `RenderState` is at its per-node size budget (`render_node_slot_stays_within_its_budget`, 216
-  bytes with the creation site), so a per-node field raises an expectation every control pays.
+- A render node is at its slot budget (`render_node_slot_stays_within_its_budget` bounds
+  `RenderNode` at 208 bytes, 216 with the creation site), so a per-node field raises an
+  expectation every control pays.
 - The answer is the same for every reader of the read: a direct child, a chain of forwarding
   boxes, and the multi-child objects that select a line in their layout.
 - `compute_distance_to_actual_baseline` reads the render object as it is now: a property that
@@ -121,15 +122,21 @@ answers a `ChainLine`: the line and whether a box it entered is a relayout bound
 callback records a read that crossed one as a `BaselineRead` (the box asked, the kind, the
 `ReadLine` it answered: the line's bits, no line, or a refusal), and the owner keeps them in
 `BaselineReads` (`crates/flui-rendering/src/pipeline/owner/baseline_reads.rs`), one entry per box
-asked, keyed by `RenderId`, replaced by the next read of the same box and kind.
+asked, keyed by `RenderId`, replaced by the next read of the same box and kind across a boundary.
+A record can outlive what its reader last saw (a reader that stopped reading, or whose read no
+longer crosses a boundary); a box on its chain is a relayout root again only after a layout of
+the reader that reads across a boundary and writes it, so such a record costs at most one
+layout of the reader.
 
 After each relayout root's walk that did not unwind, `PipelineOwner::mark_readers_of_moved_lines`
 climbs from the root through the boxes that forward their only child's baseline. For each one
 with a record it reads the line again as the reader would, and when any kind the reader saw
 answers otherwise it takes the record and marks the box's parent, through the invalidation walk a
 degraded parent's mark uses. The mark is served by the same flush, whose next batch lays the
-reader out; the reader's read records again. A read that panics is a refusal, which no line
-equals, and its panic is discarded: the reader's own read meets the same failure and records it.
+reader out, and its read records again. The comparison runs after the walk's work is committed
+(ADR-0287), since it calls user code. A read that panics is a refusal, which no line equals, and
+its panic is discarded: the reader's layout asks again, and a panic there is the reader's own
+contained layout failure.
 Removing or detaching a subtree evicts its records with its poison records.
 
 ### §3 Multi-child objects select the line their layout exposes

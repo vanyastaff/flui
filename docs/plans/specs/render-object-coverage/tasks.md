@@ -1508,7 +1508,6 @@ a clamp of the free width at zero changed no row past the tolerance. A baseline-
 above a bar that is a relayout boundary lays out again when the bar's baseline moves at an
 unchanged size, since the parent's read is a layout dependency (ADR-0427,
 `baseline_reads::a_baseline_moved_below_a_relayout_boundary_moves_its_reader`).
-relayout boundary leaves its reader where it was").
 
 cargo-gamma was not available, so mutations were applied by hand, one at a time, and the rows
 run. The first round applied 28 to the render object and 9 to the widget and its update path,

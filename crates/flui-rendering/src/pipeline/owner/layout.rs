@@ -685,8 +685,8 @@ impl PipelineOwner {
 
         // Everything the walk produced is committed before the first callout
         // (ADR-0287): the child requests and retain bands, the poison records,
-        // then the paint and semantics queue entries. The poison reports run
-        // last.
+        // then the paint and semantics queue entries. The baseline comparison
+        // and the poison reports run after them.
 
         // Move child-build requests into the owner's observable buffer so the
         // binding layer can consume them after the frame. No tree mutation
@@ -755,15 +755,6 @@ impl PipelineOwner {
             *queued |= self.mark_degraded_parent_for_layout(id);
         }
 
-        // A parent that read a line of this root, or of a forwarding box above
-        // it, is cut off from the root's relayout by the boundary at the root.
-        // A line that moved marks that parent, like a degraded parent above.
-        // A walk that unwound left the root's own frame unfinished, and the
-        // root still needs layout: the walk that lays it out compares again.
-        if walked.is_ok() {
-            *queued |= self.mark_readers_of_moved_lines(id);
-        }
-
         // Needs-paint is marked per object that laid out, applied once per
         // walk to exactly the boundaries that reached layout. Anything else is
         // covered by `mark_needs_paint` finding its enclosing boundary.
@@ -791,6 +782,17 @@ impl PipelineOwner {
             *queued |= self
                 .scheduler
                 .commit_node_needing_semantics(id, usize::from(node.depth()));
+        }
+
+        // A parent that read a line of this root, or of a forwarding box above
+        // it, is cut off from the root's relayout by the boundary at the root.
+        // A line that moved marks that parent, like a degraded parent above.
+        // The comparison asks the boxes for their lines, which is user code,
+        // so it runs after the walk's work is committed. A walk that unwound
+        // left the root's own frame unfinished, and the root still needs
+        // layout: the walk that lays it out compares again.
+        if walked.is_ok() {
+            *queued |= self.mark_readers_of_moved_lines(id);
         }
 
         // A poison report reaches a `tracing` subscriber, which is user code.
@@ -852,8 +854,8 @@ impl PipelineOwner {
     /// child's baseline: a parent that asked one of them read through to
     /// `root`. A box with no recorded read costs one lookup. The current line
     /// is read as the parent reads it; a read that panics is a refusal, and
-    /// its panic is discarded here, since the reader's own read meets it and
-    /// records it (ADR-0281 §2).
+    /// its panic is discarded here: the reader's layout asks again, and a
+    /// panic there is the reader's own contained layout failure (ADR-0281 §2).
     fn mark_readers_of_moved_lines(&mut self, root: RenderId) -> bool {
         use super::baseline_reads::ReadLine;
         use super::subtree_arena::distance_to_actual_baseline;
@@ -876,7 +878,7 @@ impl PipelineOwner {
             }
             asked = self.render_tree.parent(id).filter(|&parent| {
                 self.render_tree.get(parent).is_some_and(|node| {
-                    node.children() == [id]
+                    node.children().first() == Some(&id)
                         && node.as_box().is_some_and(|entry| {
                             entry.render_object().forwards_baseline_to_only_child()
                         })
