@@ -593,8 +593,20 @@ impl DrawBatcher {
             return true;
         }
 
-        let route = match Self::axis_parallel_ink(p1, p2, paint) {
-            Some(ink) => match state.fit_edges(ink) {
+        // A hairline parallel to an axis with butt or square caps is the one device row or
+        // column that holds its centre line (ADR-0425 §4); a square cap reaches half a device
+        // pixel past each end, as the quad below draws it.
+        let hairline = paint.stroke_width <= 0.0;
+        let placed = match (hairline, paint.stroke_cap) {
+            (true, flui_painting::paint::StrokeCap::Round) => Some(Err(NotSnapped::Shape)),
+            (true, flui_painting::paint::StrokeCap::Butt) => Some(state.fit_hairline(p1, p2, 0.0)),
+            (true, flui_painting::paint::StrokeCap::Square) => {
+                Some(state.fit_hairline(p1, p2, 0.5))
+            }
+            (false, _) => Self::axis_parallel_ink(p1, p2, paint).map(|ink| state.fit_edges(ink)),
+        };
+        let route = match placed {
+            Some(placed) => match placed {
                 Ok(fitted) => {
                     let mut instance =
                         crate::record::instancing::RectInstance::rect(&fitted, paint.color);

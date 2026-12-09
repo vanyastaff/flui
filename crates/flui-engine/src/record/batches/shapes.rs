@@ -9,7 +9,7 @@ use super::{
         command_ir::DrawItem,
         command_ir::DrawRun,
         command_ir::DrawSegment,
-        state_stack::{GpuStateStack, NotSnapped},
+        state_stack::{Fitted, GpuStateStack, NotSnapped},
         vertex::Vertex,
     },
     DrawBatcher, ShaderGeometry,
@@ -107,6 +107,45 @@ fn affine_corners(state: &GpuStateStack, rect: Rect<f64>, route: NotSnapped) -> 
         state.apply_transform(Point::new(rect.right(), rect.bottom())),
         state.apply_transform(Point::new(rect.left(), rect.bottom())),
     ]
+}
+
+/// The ink of a stroke of `rect` as two shapes, the ring a fill of their
+/// difference covers: the rectangle moved out and in by half the width, the
+/// outer corners rounded by half the width under a round join (ADR-0425 §4).
+/// `Err(Shape)` for a dash or a bevel, whose ink is no ring of two such
+/// shapes, and for a stroke at least as wide as the rectangle on an axis, which
+/// leaves no inner shape; `Err(Thin)` for a hairline or a width that is not a
+/// positive number.
+fn rect_stroke_ink(rect: Rect<f64>, paint: &Paint) -> Result<(RRect, RRect), NotSnapped> {
+    let width = paint.stroke_width;
+    if width.is_nan() || width <= 0.0 {
+        return Err(NotSnapped::Thin);
+    }
+    if paint.dash_pattern.is_some()
+        || paint.stroke_join == flui_painting::paint::StrokeJoin::Bevel
+        || !(rect.width() > width && rect.height() > width)
+    {
+        return Err(NotSnapped::Shape);
+    }
+    let half = width * 0.5;
+    let outer_rect = Rect::from_ltrb(
+        rect.left() - half,
+        rect.top() - half,
+        rect.right() + half,
+        rect.bottom() + half,
+    );
+    let inner_rect = Rect::from_ltrb(
+        rect.left() + half,
+        rect.top() + half,
+        rect.right() - half,
+        rect.bottom() - half,
+    );
+    let outer = if paint.stroke_join == flui_painting::paint::StrokeJoin::Round {
+        RRect::from_rect_circular(outer_rect, half)
+    } else {
+        RRect::from_rect(outer_rect)
+    };
+    Ok((outer, RRect::from_rect(inner_rect)))
 }
 
 // GPU rendering routinely converts between f32/u8/u32 for pixel coordinates,
@@ -267,10 +306,30 @@ impl DrawBatcher {
                 }
             }
         } else {
-            // Stroked rect — tessellate (less common, fallback path).
+            // A stroke's ink goes through the grid as a ring (ADR-0425 §4); the
+            // ring is tessellated as a fill whatever the paint's style. A dash, a
+            // bevel or a stroke wider than its rectangle is tessellated as a stroke
+            // between pixels.
+            let route = match rect_stroke_ink(rect, paint) {
+                Ok((outer, inner)) => match state.fit_ring(outer.rect, inner.rect) {
+                    Ok(fitted) => {
+                        self.draw_placed_ring(
+                            segment,
+                            draw_order,
+                            state,
+                            (outer, inner),
+                            Ok(fitted),
+                            paint,
+                        );
+                        return;
+                    }
+                    Err(route) => route,
+                },
+                Err(route) => route,
+            };
             self.prime_tessellator_scale(state);
             if Self::shades_with_gradient_pipeline(paint) {
-                let tessellated = self.tessellator.tessellate_rect_stroke(rect, paint);
+                let tessellated = self.tessellator.tessellate_rect_stroke(rect, paint, route);
                 Self::draw_shaded_tessellation(
                     &mut self.scratch_positions,
                     segment,
@@ -282,7 +341,9 @@ impl DrawBatcher {
                 );
                 return;
             }
-            if let Ok((vertices, indices)) = self.tessellator.tessellate_rect_stroke(rect, paint) {
+            if let Ok((vertices, indices)) =
+                self.tessellator.tessellate_rect_stroke(rect, paint, route)
+            {
                 Self::submit_transformed_geometry(
                     segment,
                     draw_order,
@@ -936,7 +997,8 @@ impl DrawBatcher {
     }
 
     /// Record a double rounded rectangle (ring with inner cutout). A gradient
-    /// paints the tessellated ring.
+    /// paints the tessellated ring. The two shapes' bounds go through the grid
+    /// as a ring (ADR-0425 §4); the corner curves stay as recorded.
     pub(crate) fn draw_drrect(
         &mut self,
         segment: &mut DrawSegment,
@@ -946,13 +1008,30 @@ impl DrawBatcher {
         inner: RRect,
         paint: &Paint,
     ) {
+        let placed = state.fit_ring(outer.rect, inner.rect);
+        self.draw_placed_ring(segment, draw_order, state, (outer, inner), placed, paint);
+    }
+
+    /// Record the ring between `shapes.0` and `shapes.1`, whose bounds went
+    /// through the grid as `placed`.
+    fn draw_placed_ring(
+        &mut self,
+        segment: &mut DrawSegment,
+        draw_order: &mut Vec<DrawItem>,
+        state: &GpuStateStack,
+        (outer, inner): (RRect, RRect),
+        placed: Result<(Fitted, Fitted), NotSnapped>,
+        paint: &Paint,
+    ) {
         if segment.recording_result().is_err() {
             return;
         }
 
         self.prime_tessellator_scale(state);
         if Self::shades_with_gradient_pipeline(paint) {
-            let tessellated = self.tessellator.tessellate_drrect(&outer, &inner, paint);
+            let tessellated = self
+                .tessellator
+                .tessellate_drrect(&outer, &inner, placed, paint);
             Self::draw_shaded_tessellation(
                 &mut self.scratch_positions,
                 segment,
@@ -964,7 +1043,10 @@ impl DrawBatcher {
             );
             return;
         }
-        match self.tessellator.tessellate_drrect(&outer, &inner, paint) {
+        match self
+            .tessellator
+            .tessellate_drrect(&outer, &inner, placed, paint)
+        {
             Ok((vertices, indices)) => {
                 let mode = paint.blend_mode;
                 let device_area = outer.width() * outer.height() * f64::from(state.area_scale());

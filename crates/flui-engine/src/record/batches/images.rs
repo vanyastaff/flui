@@ -3,7 +3,7 @@
 use super::{
     super::{
         command_ir::{AdvancedShapeOp, CachedImageDraw, DrawItem, DrawRun, DrawSegment},
-        state_stack::GpuStateStack,
+        state_stack::{Fitted, GpuStateStack, NotSnapped},
     },
     DrawBatcher,
 };
@@ -15,6 +15,10 @@ use flui_painting::{
     paint::{ColorFilter, Image, ImageRepeat},
     styling::Color,
 };
+
+/// A sprite's quad: each sprite carries a transform of its own beside the stack's, which the
+/// grid does not hold, so an atlas draws between pixels (ADR-0425 §4).
+const SPRITE: Result<Fitted, NotSnapped> = Err(NotSnapped::Grid);
 
 #[derive(Clone, Copy)]
 pub(crate) struct ExternalTexturePlacement {
@@ -80,17 +84,38 @@ struct ImageQuad {
     bounds: Rect<f64>,
 }
 impl ImageQuad {
-    fn try_new(matrix: Matrix4, dst: Rect<f64>) -> Option<Self> {
+    /// The quad of `dst` under `matrix`. `placed` is `dst` through the grid: a fitted
+    /// destination is drawn at its device rectangle, so the source maps onto whole pixels and
+    /// an image at one texel per pixel is sampled at texel centres; a destination that is not
+    /// snapped keeps its true corners (ADR-0425 §4).
+    fn try_new(
+        matrix: Matrix4,
+        dst: Rect<f64>,
+        placed: Result<Fitted, NotSnapped>,
+    ) -> Option<Self> {
         if !valid_affine(matrix) || !valid_rect(dst) {
             return None;
         }
-        let map = |x, y| <[f64; 2]>::from(matrix.transform_point(x, y));
-        let corners = [
-            map(dst.left(), dst.top()),
-            map(dst.right(), dst.top()),
-            map(dst.right(), dst.bottom()),
-            map(dst.left(), dst.bottom()),
-        ];
+        let corners = match placed {
+            Ok(fitted) => {
+                let device = fitted.device();
+                [
+                    [device.left(), device.top()],
+                    [device.right(), device.top()],
+                    [device.right(), device.bottom()],
+                    [device.left(), device.bottom()],
+                ]
+            }
+            Err(_between_pixels) => {
+                let map = |x, y| <[f64; 2]>::from(matrix.transform_point(x, y));
+                [
+                    map(dst.left(), dst.top()),
+                    map(dst.right(), dst.top()),
+                    map(dst.right(), dst.bottom()),
+                    map(dst.left(), dst.bottom()),
+                ]
+            }
+        };
         let origin = corners[0];
         let x = [corners[1][0] - origin[0], corners[1][1] - origin[1]];
         let y = [corners[3][0] - origin[0], corners[3][1] - origin[1]];
@@ -322,7 +347,7 @@ impl DrawBatcher {
         };
         if !mode.is_advanced() {
             if repeat == ImageRepeat::NoRepeat {
-                let Some(quad) = ImageQuad::try_new(matrix, dst) else {
+                let Some(quad) = ImageQuad::try_new(matrix, dst, state.fit_edges(dst)) else {
                     return;
                 };
                 let Some(uv) = source_uv(src, image, atlas) else {
@@ -398,8 +423,12 @@ impl DrawBatcher {
                         || clipped.top() > top
                         || clipped.right() < right
                         || clipped.bottom() < bottom;
-                    let Some(quad) = ImageQuad::try_new(matrix, clipped) else {
-                        if is_boundary_sliver && ImageQuad::try_new(matrix, unclipped).is_some() {
+                    let Some(quad) = ImageQuad::try_new(matrix, clipped, state.fit_edges(clipped))
+                    else {
+                        if is_boundary_sliver
+                            && ImageQuad::try_new(matrix, unclipped, state.fit_edges(unclipped))
+                                .is_some()
+                        {
                             continue;
                         }
                         if let Some(cp) = checkpoint {
@@ -467,7 +496,7 @@ impl DrawBatcher {
             let content_clip_id = content.clip_table.intern(state.active_clip()).unwrap_or(0);
             let mut bounds = None;
             if repeat == ImageRepeat::NoRepeat {
-                let quad = ImageQuad::try_new(matrix, dst)?;
+                let quad = ImageQuad::try_new(matrix, dst, state.fit_edges(dst))?;
                 let uv = source_uv(src, image, atlas)?;
                 if !append_image(
                     content,
@@ -523,8 +552,12 @@ impl DrawBatcher {
                             || clipped.top() > top
                             || clipped.right() < right
                             || clipped.bottom() < bottom;
-                        let Some(quad) = ImageQuad::try_new(matrix, clipped) else {
-                            if is_boundary_sliver && ImageQuad::try_new(matrix, unclipped).is_some()
+                        let Some(quad) =
+                            ImageQuad::try_new(matrix, clipped, state.fit_edges(clipped))
+                        else {
+                            if is_boundary_sliver
+                                && ImageQuad::try_new(matrix, unclipped, state.fit_edges(unclipped))
+                                    .is_some()
                             {
                                 continue;
                             }
@@ -724,7 +757,11 @@ impl DrawBatcher {
                 if !valid_rect(tile) || !valid_rect(src) {
                     continue;
                 }
-                let Some(quad) = ImageQuad::try_new(state.current_transform_matrix(), tile) else {
+                let Some(quad) = ImageQuad::try_new(
+                    state.current_transform_matrix(),
+                    tile,
+                    state.fit_edges(tile),
+                ) else {
                     return;
                 };
                 let Some(uv) = source_uv(src, image, atlas) else {
@@ -815,8 +852,12 @@ impl DrawBatcher {
             let mut valid_all = true;
             for (src, transform) in sprites.iter().zip(transforms) {
                 let matrix = state.current_transform_matrix() * *transform;
-                if ImageQuad::try_new(matrix, Rect::from_xywh(0.0, 0.0, src.width(), src.height()))
-                    .is_none()
+                if ImageQuad::try_new(
+                    matrix,
+                    Rect::from_xywh(0.0, 0.0, src.width(), src.height()),
+                    SPRITE,
+                )
+                .is_none()
                     || source_uv(*src, image, atlas).is_none()
                 {
                     valid_all = false;
@@ -832,6 +873,7 @@ impl DrawBatcher {
                 let Some(quad) = ImageQuad::try_new(
                     matrix,
                     Rect::from_xywh(0.0, 0.0, src.width(), src.height()),
+                    SPRITE,
                 ) else {
                     return;
                 };
@@ -864,6 +906,7 @@ impl DrawBatcher {
                 let quad = ImageQuad::try_new(
                     matrix,
                     Rect::from_xywh(0.0, 0.0, src.width(), src.height()),
+                    SPRITE,
                 )?;
                 let uv = source_uv(*src, image, atlas)?;
                 let tint = colors
@@ -915,7 +958,9 @@ impl DrawBatcher {
             crate::resources::external_textures::ExternalAlpha::Premultiplied => [opacity; 4],
             _ => [1.0, 1.0, 1.0, opacity],
         };
-        let Some(quad) = ImageQuad::try_new(state.current_transform_matrix(), dst) else {
+        let Some(quad) =
+            ImageQuad::try_new(state.current_transform_matrix(), dst, state.fit_edges(dst))
+        else {
             segment.record_external_error(crate::error::ExternalTextureError::InvalidDestination);
             return;
         };

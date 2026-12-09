@@ -19,19 +19,18 @@ fn gpu_mipmap_pyramid_filters_minified_checkerboard_unlike_mip_zero() {
         return;
     };
 
-    // 64x64 image of 4x4 black/white checker blocks (`((x / 4) + (y / 4)) % 2 == 0`):
-    // - On mip 0 (64x64), source coordinate `(10.0, 10.0)` sits at the exact centre of
-    //   the `[8..12) x [8..12)` 4x4 white block, so bilinear filtering on mip 0 samples
-    //   4 white texels and yields pure `[255, 255, 255, 255]`.
-    // - At 8x minification (`64x64 -> 8x8`, mip level 3), each `8x8` source footprint
-    //   averages two 4x4 white blocks and two 4x4 black blocks to `[128, 128, 128, 255]`.
-    // Shifting the 8x8 destination rect by `+0.25` px places interior pixel `(5, 5)`'s
-    // fragment centre `(5.5, 5.5)` (1.25 px inside the rect, avoiding 0.5 px edge AA)
-    // at `u = (5.5 - 4.25) / 8.0 = 10.0 / 64.0`.
+    // 64x64 image of 4x4 black/white checker blocks shifted by 2 texels
+    // (`(((x + 2) / 4) + ((y + 2) / 4)) % 2 == 0`):
+    // - The 8x8 destination at `(4, 4)` lies on the device grid (ADR-0425 §4), so interior
+    //   pixel `(5, 5)`'s fragment centre `(5.5, 5.5)` samples source coordinate
+    //   `(5.5 - 4.0) × 8 = 12.0`, the centre of the `[10..14) x [10..14)` white block. Bilinear
+    //   filtering on mip 0 samples 4 white texels and yields pure `[255, 255, 255, 255]`.
+    // - At 8x minification (`64x64 -> 8x8`, mip level 3), each `8x8` source footprint holds
+    //   4 texels of each parity along each axis and averages to `[128, 128, 128, 255]`.
     let mut checker_4x4 = Vec::with_capacity(64 * 64 * 4);
     for y in 0..64u32 {
         for x in 0..64u32 {
-            let v = if ((x / 4) + (y / 4)).is_multiple_of(2) {
+            let v = if (((x + 2) / 4) + ((y + 2) / 4)).is_multiple_of(2) {
                 255u8
             } else {
                 0u8
@@ -50,18 +49,18 @@ fn gpu_mipmap_pyramid_filters_minified_checkerboard_unlike_mip_zero() {
         Rect::from_xywh(0.0, 0.0, 48.0, 16.0),
         &Paint::fill(Color::BLACK),
     );
-    // 1. Control without mipmaps: mip 0 bilinear at `src = (2.0, 2.0)` reads pure white.
+    // 1. Control without mipmaps: mip 0 bilinear at the white block's centre reads pure white.
     canvas.draw_image_region(
         unmipmapped,
         Rect::from_xywh(0.0, 0.0, 64.0, 64.0),
-        Rect::from_xywh(4.25, 4.25, 8.0, 8.0),
+        Rect::from_xywh(4.0, 4.0, 8.0, 8.0),
         None,
     );
-    // 2. Mipmapped `draw_image_region` at the identical subpixel alignment reads ~128 grey.
+    // 2. Mipmapped `draw_image_region` at the identical alignment reads ~128 grey.
     canvas.draw_image_region(
         mipmapped.clone(),
         Rect::from_xywh(0.0, 0.0, 64.0, 64.0),
-        Rect::from_xywh(20.25, 4.25, 8.0, 8.0),
+        Rect::from_xywh(20.0, 4.0, 8.0, 8.0),
         None,
     );
     // 3. Mipmapped `Shader::Image` with `FilterQuality::High` at the identical alignment.

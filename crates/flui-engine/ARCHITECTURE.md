@@ -1188,13 +1188,21 @@ rectangle is for:
   a local `x` lands on `whole + fit(scale × x + fraction)`, nearest boundary
   with ties toward +∞ and a coordinate within `TIE_REACH` (1/512) below a half
   counted as the half, so two expressions of one edge land on one boundary. It
-  yields a `Fitted`, which only it constructs and which the carriers that bake
-  a rectangle parallel to the axes take (`RectInstance::rect`,
-  `RectInstance::rounded_rect_corners`, the four-vertex route of a blended
-  rectangle). A carrier that draws between pixels takes the `NotSnapped` that
-  sent the draw there: off the grid, an axis thinner than a device pixel, or a
-  shape with no edge parallel to an axis. `Paint::anti_alias` selects the
-  aliased flag only; a fitted edge has coverage 0 or 1 either way.
+  yields a `Fitted`, which only it, `fit_ring` and `fit_hairline` construct
+  and which the carriers that bake a rectangle parallel to the axes take
+  (`RectInstance::rect`, `RectInstance::rounded_rect_corners`, the four-vertex
+  route of a blended rectangle). A carrier that draws between pixels takes the
+  `NotSnapped` that sent the draw there: off the grid, an axis thinner than a
+  device pixel, or a shape with no edge parallel to an axis. One that serves
+  both takes the `Result` (`ImageQuad::try_new`, `Tessellator::tessellate_drrect`).
+  `Paint::anti_alias` selects the aliased flag only; a fitted edge has coverage
+  0 or 1 either way.
+- **A ring fits both edges** through `GpuStateStack::fit_ring`: the outer and
+  inner rectangles' edges each fit as content, so a ring's inner edge is the
+  edge of a box inset by its width; a side with a width whose two edges land
+  on one boundary takes one device pixel inward. `fit_hairline` gives a
+  hairline parallel to an axis the one device row or column that holds its
+  centre line.
 - **A clip is one rectangle.** A rectangle clip's scissor is its fitted device
   rectangle and its clip link holds `Fitted::local`, so the mask and the
   scissor cut at one edge; an anti-aliased rectangle clip on the grid is a
@@ -1214,23 +1222,31 @@ rectangle is for:
 |---|---|---|
 | Rectangle fill, its blended four-vertex route | `fit_edges` | off `Direct`, thinner than a pixel |
 | Rounded rectangle and superellipse fill | `fit_edges` on the bounds; radii as recorded, clamped to the fitted size | the corner curves |
-| Line parallel to an axis with a width and butt or square caps | its ink through `fit_edges`, a rectangle instance | an oblique line, round caps, a hairline |
+| Gradient and image-shader fill of a rectangle or rounded rectangle | `fit_edges` on the box; the shader's points stay where they were recorded | a mesh, a fragment program's box |
+| Image, image region, texture | `fit_edges` on the destination; the source maps onto the fitted quad | an atlas sprite |
+| Repeated image, nine-slice | `fit_edges` on each tile or slice, so two share the edge between them | a tile or slice thinner than a pixel |
+| Ring (`DrawOp::DRRect`) and stroke of a rectangle | `fit_ring` on the bounds of the two shapes, a stroke's ink drawn as a ring | the corner curves; a dash, a bevel, a stroke at least as wide as its rectangle |
+| Line parallel to an axis with a width and butt or square caps | its ink through `fit_edges`, a rectangle instance | an oblique line, round caps |
+| Hairline parallel to an axis with butt or square caps | `fit_hairline`, a rectangle instance | an oblique line, round caps |
 | Hard and anti-aliased rectangle clip | `fit_edges` for the scissor and the link | off `Direct`: the bounding box is covered, the link as recorded |
 | Rounded and superellipse clip | `fit_edges` on the bounds, `fit_cover` for the scissor | the corner curves |
 | Path clip bounds | `fit_cover` | the path |
 
-The other pipelines of ADR-0425 §4 (gradient fills, images, repeated images,
-nine-slices, rings and strokes, hairlines, inset shadows and a paragraph's
-top) still draw at their fractional device positions: see Open items. A
+The other pipelines of ADR-0425 §4 (inset shadows, a shadow's bounds, a
+layer's and a backdrop's bounds clip, a fragment program's fill and a
+paragraph's top) still draw at their fractional device positions: see Open
+items. A
 recording keys a chunk by the grid's variant and, under `Direct`, by the rest
 frame's scale and fraction (`RasterKey::from_ctm`), so a carried translation
 changes no bit of the key and replays through the whole-pixel splice.
 Locked by `a_grid_follows_the_rest_frame`, `two_expressions_of_one_edge_fit_alike`
-(`src/record/ctm.rs`), `every_axis_aligned_pipeline_lands_on_pixel_edges`
-and `a_moving_translation_keeps_every_device_size`
-(`src/record/batches/pixel_edges.rs`) and
+(`src/record/ctm.rs`), `every_axis_aligned_pipeline_lands_on_pixel_edges`,
+`a_moving_translation_keeps_every_device_size` and
+`a_ring_and_an_inset_box_share_their_edge` (`src/record/batches/pixel_edges.rs`),
 `a_hard_rect_clip_keeps_the_pixels_whose_centres_are_inside`
-(`src/record/state_stack.rs`).
+(`src/record/state_stack.rs`), and the readbacks of
+`src/tests/grid_seam_readback.rs`, which draw each fitted pipeline beside a
+fitted fill at a fractional offset.
 
 ### 18. Partial frames render into a retained target and blit — [ADR-0087 §4](../../docs/adr/ADR-0087-raster-contract-and-cpu-backend.md)
 
@@ -1429,14 +1445,14 @@ opaque layer among them, its full frame against its partial one),
 - **`catch_unwind` around `render_scene`.** A panic inside a layer's paint
   poisons the frame rather than isolating the layer; changing that is a
   contract change that needs its own ADR.
-- **The remaining pipelines of ADR-0425 §4.** Gradient and shader fills,
-  images, image regions and textures, repeated images, nine-slices, rings
-  (`DrawOp::DRRect`) and strokes of a rectangle (`fit_ring`), hairlines,
-  inset shadows and a paragraph's top still draw at their fractional device
-  positions; each takes its rectangle through `fit_edges` or `fit_ring` and
-  its carrier takes the `Fitted` or the `NotSnapped`, as decision 17's rows
-  do. The tessellator's entries do not take a `NotSnapped` yet.
-  [docs/gaps.md](../../docs/gaps.md#accepted-adr-sections-not-built-yet)
+- **The remaining pipelines of ADR-0425 §4.** Inset shadows, a shadow's
+  bounds, a layer's and a backdrop's bounds clip, a fragment program's fill
+  (whose `uv` spans its box) and a paragraph's top still draw at their
+  fractional device positions; each takes its rectangle through `fit_edges`
+  or `fit_cover` and its carrier takes the `Fitted` or the `NotSnapped`, as
+  decision 17's rows do. Of the tessellator's entries only
+  `tessellate_drrect` and `tessellate_rect_stroke` take a placement or a
+  `NotSnapped`. [docs/gaps.md](../../docs/gaps.md#accepted-adr-sections-not-built-yet)
   holds the bullet.
 
 ### 20. Immutable clip expressions resolve Boolean membership before coverage

@@ -65,6 +65,129 @@ impl GpuStateStack {
             frame.fit(0, rect.right()),
             frame.fit(1, rect.bottom()),
         );
+        Ok(self.fitted(frame.scale(), device))
+    }
+
+    /// A ring or a stroke's ink: every edge of both rectangles as content (ADR-0425 §4), so
+    /// the inner edge lands where a fill at that coordinate lands. A side that has a width and
+    /// whose two edges land on one boundary takes one device pixel inward, so a ring with a
+    /// width covers at least one device pixel on every such side. `Err(Grid)` off a `Direct`
+    /// grid or for a rectangle that is not finite; `Err(Shape)` when `inner` is not inside
+    /// `outer` on every side; `Err(Thin)` when the outer rectangle, or the inner one after a
+    /// side took its pixel, has less than one device pixel on an axis.
+    pub(crate) fn fit_ring(
+        &self,
+        outer: Rect<f64>,
+        inner: Rect<f64>,
+    ) -> Result<(Fitted, Fitted), NotSnapped> {
+        let Some(frame) = self.ctm.pixel_frame() else {
+            return Err(NotSnapped::Grid);
+        };
+        if !(outer.is_finite() && inner.is_finite()) {
+            return Err(NotSnapped::Grid);
+        }
+        if !(inner.left() >= outer.left()
+            && inner.top() >= outer.top()
+            && inner.right() <= outer.right()
+            && inner.bottom() <= outer.bottom()
+            && inner.left() <= inner.right()
+            && inner.top() <= inner.bottom())
+        {
+            return Err(NotSnapped::Shape);
+        }
+        let fitted_outer = [
+            frame.fit(0, outer.left()),
+            frame.fit(1, outer.top()),
+            frame.fit(0, outer.right()),
+            frame.fit(1, outer.bottom()),
+        ];
+        let mut fitted_inner = [
+            frame.fit(0, inner.left()),
+            frame.fit(1, inner.top()),
+            frame.fit(0, inner.right()),
+            frame.fit(1, inner.bottom()),
+        ];
+        // Left and top move inward by +1, right and bottom by -1.
+        let widths = [
+            inner.left() - outer.left(),
+            inner.top() - outer.top(),
+            outer.right() - inner.right(),
+            outer.bottom() - inner.bottom(),
+        ];
+        for (side, inward) in [1.0, 1.0, -1.0, -1.0].into_iter().enumerate() {
+            if widths[side] > 0.0 && fitted_inner[side] == fitted_outer[side] {
+                fitted_inner[side] += inward;
+            }
+        }
+        let [ol, ot, or, ob] = fitted_outer;
+        let [il, it, ir, ib] = fitted_inner;
+        if or - ol < 1.0 || ob - ot < 1.0 || ir < il || ib < it {
+            return Err(NotSnapped::Thin);
+        }
+        let scale = frame.scale();
+        Ok((
+            self.fitted(scale, Rect::from_ltrb(ol, ot, or, ob)),
+            self.fitted(scale, Rect::from_ltrb(il, it, ir, ib)),
+        ))
+    }
+
+    /// A hairline from `from` to `to`, parallel to an axis: the one device row or column that
+    /// holds its centre line (ADR-0425 §4), whose two edges fit from half a device pixel on
+    /// each side of the centre, and along the line its ends fitted as edges, each moved out by
+    /// `cap` device pixels first. `Err(Shape)` for an oblique line, `Err(Grid)` off a `Direct`
+    /// grid or for a coordinate that is not finite, `Err(Thin)` when the line covers less than
+    /// one device pixel along its axis.
+    pub(crate) fn fit_hairline(
+        &self,
+        from: Point<f64>,
+        to: Point<f64>,
+        cap: f64,
+    ) -> Result<Fitted, NotSnapped> {
+        let along = if from.y == to.y {
+            0
+        } else if from.x == to.x {
+            1
+        } else {
+            return Err(NotSnapped::Shape);
+        };
+        let Some(frame) = self.ctm.pixel_frame() else {
+            return Err(NotSnapped::Grid);
+        };
+        if ![from.x, from.y, to.x, to.y, cap]
+            .into_iter()
+            .all(f64::is_finite)
+        {
+            return Err(NotSnapped::Grid);
+        }
+        let across = 1 - along;
+        let scale = frame.scale();
+        let ([start, end], centre) = if along == 0 {
+            ([from.x.min(to.x), from.x.max(to.x)], from.y)
+        } else {
+            ([from.y.min(to.y), from.y.max(to.y)], from.x)
+        };
+        // A device distance `d` on an axis is `d / scale` in the local units `fit` reads.
+        let ends = [
+            frame.fit(along, start - cap / scale[along]),
+            frame.fit(along, end + cap / scale[along]),
+        ];
+        if ends[1] - ends[0] < 1.0 {
+            return Err(NotSnapped::Thin);
+        }
+        let near = frame.fit(across, centre - 0.5 / scale[across]);
+        let band = [near, near + 1.0];
+        let device = if along == 0 {
+            Rect::from_ltrb(ends[0], band[0], ends[1], band[1])
+        } else {
+            Rect::from_ltrb(band[0], ends[0], band[1], ends[1])
+        };
+        Ok(self.fitted(scale, device))
+    }
+
+    /// The fitted rectangle whose device image is `device`, every edge a whole pixel, under
+    /// the drawing transform of the frame whose device scale is `scale`.
+    fn fitted(&self, scale: [f64; 2], device: Rect<f64>) -> Fitted {
+        let [sx, sy] = scale;
         let draw = self.ctm.draw();
         let (tx, ty) = (draw.w_axis.x, draw.w_axis.y);
         let local = Rect::from_ltrb(
@@ -73,7 +196,7 @@ impl GpuStateStack {
             (device.right() - tx) / sx,
             (device.bottom() - ty) / sy,
         );
-        Ok(Fitted { local, device })
+        Fitted { local, device }
     }
 
     /// A bound, under every grid: the `f64` bounding box of `rect`'s corners under the drawing
