@@ -84,7 +84,7 @@ the registry stood in `crates/flui-view/src/capability/` in place of `flui-platf
     `cargo check --workspace --all-targets --all-features` is green, and the 136 sites are
     untouched (a grep counts 138; the extra 2 are doc lines).
   - Only `ElementBuildContext` and `LiveBuildContext` implement the method.
-  - A `compile_fail,E0599` doctest covers `ctx.capability::<Clipboard>()` on
+  - `flui-view`'s `tests/ui/build_context_reaches_no_capability.rs` (E0599) covers `ctx.capability::<C>()` on
     `&dyn BuildContext`.
   - A crate outside the workspace registered a capability and received it in `init_state`;
     without its plugin it got `NotRegistered`.

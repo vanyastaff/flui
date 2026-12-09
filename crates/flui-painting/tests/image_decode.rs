@@ -1,11 +1,15 @@
-//! `Image::decode` on bytes nobody vouches for: a header that asks for more
-//! pixels than the limit is refused before a pixel buffer exists, and any
-//! other bytes decode or come back as a typed error, never a panic.
+//! `Image::decode` and `Image::decode_at` on bytes nobody vouches for: a
+//! header that asks for more pixels than the limit is refused before a pixel
+//! buffer exists, and any other bytes decode or come back as a typed error,
+//! never a panic.
 
-use flui_painting::paint::{Image, ImageDecodeError, MAX_DECODED_IMAGE_BYTES};
+use flui_foundation::testing::heap::largest_allocation_during;
+use flui_painting::paint::{Image, ImageDecodeError, MAX_DECODED_IMAGE_BYTES, decode_step};
 use proptest::prelude::*;
 
-use crate::foreign_image::decodes_within_the_limit_or_fails_typed;
+use crate::foreign_image::{
+    decodes_within_the_limit_or_fails_typed, reduces_within_the_limit_or_fails_typed,
+};
 
 /// A 4x2 PNG.
 const TINY_PNG: &[u8] = include_bytes!("fixtures/tiny.png");
@@ -14,6 +18,12 @@ const TINY_PNG: &[u8] = include_bytes!("fixtures/tiny.png");
 /// `bit_depth` bits a channel, the header's checksum restated so the decoder
 /// reads past it.
 fn png_declaring(width: u32, height: u32, bit_depth: u8) -> Vec<u8> {
+    png_declaring_colour(width, height, bit_depth, 6)
+}
+
+/// [`png_declaring`] with the header's colour type set to `colour_type`
+/// (2 is RGB, 6 is RGBA).
+fn png_declaring_colour(width: u32, height: u32, bit_depth: u8, colour_type: u8) -> Vec<u8> {
     fn crc32(bytes: &[u8]) -> u32 {
         let mut crc = !0_u32;
         for &byte in bytes {
@@ -35,6 +45,7 @@ fn png_declaring(width: u32, height: u32, bit_depth: u8) -> Vec<u8> {
     png[16..20].copy_from_slice(&width.to_be_bytes());
     png[20..24].copy_from_slice(&height.to_be_bytes());
     png[24] = bit_depth;
+    png[25] = colour_type;
     let crc = crc32(&png[12..29]);
     png[29..33].copy_from_slice(&crc.to_be_bytes());
     png
@@ -136,6 +147,7 @@ pub(crate) fn a_sixteen_bit_header_is_measured_at_its_own_depth() {
 pub(crate) fn arbitrary_bytes_decode_or_fail_typed() {
     proptest!(|(bytes in proptest::collection::vec(any::<u8>(), 0..512))| {
         decodes_within_the_limit_or_fails_typed(&bytes);
+        reduces_within_the_limit_or_fails_typed(&bytes);
     });
     proptest!(|(
         edits in proptest::collection::vec((0..TINY_PNG.len(), any::<u8>()), 1..8),
@@ -147,5 +159,271 @@ pub(crate) fn arbitrary_bytes_decode_or_fail_typed() {
         }
         png.truncate(cut);
         decodes_within_the_limit_or_fails_typed(&png);
+        reduces_within_the_limit_or_fails_typed(&png);
     });
+}
+
+/// `pixels` encoded as a PNG.
+fn png_of(pixels: &image::RgbaImage) -> Vec<u8> {
+    let mut png = Vec::new();
+    pixels
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .expect("an RGBA image encodes as PNG");
+    png
+}
+
+/// `Image::decode_at` asks for its size once, with the source's, keeps what
+/// it is answered within `1..=source` on each axis, and reports the source's
+/// size beside the kept pixels.
+pub(crate) fn a_decode_at_a_size_keeps_it_and_reports_its_source() {
+    let source = image::RgbaImage::from_fn(40, 30, |x, y| {
+        image::Rgba([
+            u8::try_from(x * 6).unwrap_or(255),
+            u8::try_from(y * 8).unwrap_or(255),
+            0,
+            255,
+        ])
+    });
+    let png = png_of(&source);
+
+    let mut asked = Vec::new();
+    let kept = Image::decode_at(&png, |size| {
+        asked.push(size);
+        (10, 8)
+    })
+    .expect("the source decodes");
+    assert_eq!(
+        asked,
+        [(40, 30)],
+        "the size is asked for once, with the source's"
+    );
+    assert_eq!((kept.pixels.width(), kept.pixels.height()), (10, 8));
+    assert_eq!(kept.source_size, (40, 30));
+    assert!(kept.covers((10, 8)) && !kept.covers((11, 8)) && !kept.covers((10, 9)));
+
+    let clamped = Image::decode_at(&png, |_| (0, 1000)).expect("the source decodes");
+    assert_eq!((clamped.pixels.width(), clamped.pixels.height()), (1, 30));
+
+    let full = Image::decode_at(&png, |size| size).expect("the source decodes");
+    assert_eq!(
+        full.pixels.data(),
+        Image::decode(&png).expect("decodes").data()
+    );
+
+    let dot = png_of(&image::RgbaImage::from_pixel(
+        1,
+        1,
+        image::Rgba([9, 9, 9, 255]),
+    ));
+    let kept = Image::decode_at(&dot, |_| (5, 0)).expect("the dot decodes");
+    assert_eq!(
+        (kept.pixels.width(), kept.pixels.height()),
+        (1, 1),
+        "a one-pixel source keeps one pixel, asked for more or for none"
+    );
+    let kept = Image::decode_at(&dot, |_| (0, 5)).expect("the dot decodes");
+    assert_eq!((kept.pixels.width(), kept.pixels.height()), (1, 1));
+}
+
+/// Opaque red beside transparent green reduces to red at partial alpha, not
+/// to a darker or greener red: the reduction averages in premultiplied alpha,
+/// where a transparent pixel's colour weighs nothing, by blocks where both
+/// axes halve and by a triangle filter where one keeps more than half.
+pub(crate) fn a_reduction_weighs_each_colour_by_its_alpha() {
+    let checker = image::RgbaImage::from_fn(12, 12, |x, y| {
+        if (x + y).is_multiple_of(2) {
+            image::Rgba([255, 0, 0, 255])
+        } else {
+            image::Rgba([0, 255, 0, 0])
+        }
+    });
+    let png = png_of(&checker);
+    for target in [(3, 3), (9, 9)] {
+        let kept = Image::decode_at(&png, |_| target).expect("the checker decodes");
+        for pixel in kept.pixels.data().as_chunks::<4>().0 {
+            assert!(pixel[3] > 0, "{target:?}: every kept pixel covers some red");
+            assert!(
+                pixel[0] >= 250 && pixel[1] <= 2 && pixel[2] == 0,
+                "{target:?}: {pixel:?} took colour from its transparent neighbours"
+            );
+        }
+    }
+}
+
+/// A slight reduction of one-pixel stripes filters them instead of picking
+/// whole source pixels: block averaging at 0.84 keeps most pixels pure black
+/// or white, the triangle filter blends them. One axis keeping more than
+/// half is enough, whichever axis it is and though the other halves.
+pub(crate) fn a_slight_reduction_filters_instead_of_picking() {
+    let across = |x: u32| {
+        let level = if x.is_multiple_of(2) { 0 } else { 255 };
+        image::Rgba([level, level, level, 255])
+    };
+    let columns = image::RgbaImage::from_fn(100, 8, |x, _| across(x));
+    let rows = image::RgbaImage::from_fn(8, 100, |_, y| across(y));
+    for (stripes, target) in [(&columns, (84, 8)), (&columns, (84, 4)), (&rows, (4, 84))] {
+        let kept = Image::decode_at(&png_of(stripes), |_| target).expect("the stripes decode");
+        let reds: Vec<u8> = kept
+            .pixels
+            .data()
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|pixel| pixel[0])
+            .collect();
+        let mean = reds.iter().map(|&red| f64::from(red)).sum::<f64>() / reds.len() as f64;
+        assert!(
+            (mean - 127.5).abs() < 8.0,
+            "{target:?}: the stripes' mean is kept, got {mean}"
+        );
+        let picked = reds.iter().filter(|&&red| red == 0 || red == 255).count();
+        assert!(
+            picked * 4 < reds.len(),
+            "{target:?}: {picked} of {} kept pixels are a whole source pixel",
+            reds.len()
+        );
+    }
+}
+
+/// An RGB header is measured as the RGBA8 copy it becomes, four bytes a
+/// pixel, not as its own three: one row past the RGBA8 limit is refused
+/// though its RGB buffer fits.
+pub(crate) fn an_rgb_header_is_measured_as_its_rgba8_copy() {
+    const WIDTH: u32 = 8192;
+    let rows = u32::try_from(MAX_DECODED_IMAGE_BYTES / (4 * u64::from(WIDTH)))
+        .expect("BUG: the limit's rows fit u32")
+        + 1;
+    assert!(u64::from(WIDTH) * u64::from(rows) * 3 <= MAX_DECODED_IMAGE_BYTES);
+    assert_eq!(
+        Image::decode(&png_declaring_colour(WIDTH, rows, 8, 2)),
+        Err(ImageDecodeError::TooLarge {
+            requested: u64::from(WIDTH) * u64::from(rows) * 4,
+            limit: MAX_DECODED_IMAGE_BYTES,
+        })
+    );
+}
+
+/// Bytes that are not an image fail `decode_at` as they fail `decode`,
+/// before the size is asked for.
+pub(crate) fn a_decode_at_of_malformed_bytes_fails_before_asking_a_size() {
+    let mut asked = false;
+    let failed = Image::decode_at(b"not an image", |size| {
+        asked = true;
+        size
+    });
+    assert!(
+        matches!(failed, Err(ImageDecodeError::Malformed(_))),
+        "{failed:?}"
+    );
+    assert!(!asked, "the size is not asked for bytes with no header");
+}
+
+/// Each translucent colour comes back from a reduction within one step of
+/// itself, its alpha kept: the premultiplied round trip rounds to nearest
+/// both ways. A transparent pixel in a block with translucent ones leaves
+/// their colour straight.
+pub(crate) fn a_translucent_colour_survives_a_reduction() {
+    for level in 0..=255_u8 {
+        let colour = image::Rgba([level, 255 - level, level / 2, 128]);
+        let png = png_of(&image::RgbaImage::from_pixel(4, 4, colour));
+        for target in [(2, 2), (3, 3)] {
+            let kept = Image::decode_at(&png, |_| target).expect("the image decodes");
+            assert_eq!((kept.pixels.width(), kept.pixels.height()), target);
+            for pixel in kept.pixels.data().as_chunks::<4>().0 {
+                assert_eq!(pixel[3], 128, "{colour:?} at {target:?}: alpha kept");
+                for (channel, (&got, &wanted)) in pixel[..3].iter().zip(&colour.0[..3]).enumerate()
+                {
+                    assert!(
+                        got.abs_diff(wanted) <= 1,
+                        "{colour:?} at {target:?}: channel {channel} came back as {got}"
+                    );
+                }
+            }
+        }
+    }
+
+    // The first block mixes a transparent column with a translucent one.
+    let half = image::RgbaImage::from_fn(4, 2, |x, _| {
+        if x == 0 {
+            image::Rgba([0, 0, 0, 0])
+        } else {
+            image::Rgba([200, 100, 50, 128])
+        }
+    });
+    let kept = Image::decode_at(&png_of(&half), |_| (2, 1)).expect("the image decodes");
+    let pixels = kept.pixels.data().as_chunks::<4>().0;
+    assert_eq!(pixels[0][3], 64, "the mixed block covers half as much");
+    for pixel in pixels {
+        assert!(
+            pixel[..3]
+                .iter()
+                .zip([200_u8, 100, 50])
+                .all(|(&got, wanted)| got.abs_diff(wanted) <= 3),
+            "a block keeps its translucent pixels' straight colour, got {pixel:?}"
+        );
+    }
+    assert_eq!(pixels[1][3], 128);
+}
+
+/// A reduction by two or more on both axes averages whole blocks: an edge on
+/// a block boundary stays sharp, where a filter wider than a block would
+/// blend across it.
+pub(crate) fn a_halving_averages_whole_blocks() {
+    let edge = image::RgbaImage::from_fn(8, 8, |x, _| {
+        let level = if x < 4 { 0 } else { 255 };
+        image::Rgba([level, level, level, 255])
+    });
+    let kept = Image::decode_at(&png_of(&edge), |_| (4, 4)).expect("the edge decodes");
+    for row in kept.pixels.data().as_chunks::<4>().0.chunks(4) {
+        let reds: Vec<u8> = row.iter().map(|pixel| pixel[0]).collect();
+        assert_eq!(
+            reds,
+            [0, 0, 255, 255],
+            "the edge stays on its block boundary"
+        );
+    }
+}
+
+/// A reduction whose blocks span more source pixels than a `u32` sum of
+/// `u8` channels holds (`255 × 16 843 010` overflows it) keeps the colour:
+/// 4200 × 4200 white, 17.6 million pixels, reduced to one. A slight
+/// reduction of the same source asks for no block of twice the source's
+/// RGBA8 pixels, where a filter through `f32` would take four times them.
+pub(crate) fn a_reduction_of_a_large_block_keeps_its_colour() {
+    let white = image::RgbaImage::from_pixel(4200, 4200, image::Rgba([255, 255, 255, 255]));
+    let png = png_of(&white);
+    let kept = Image::decode_at(&png, |_| (1, 1)).expect("the image decodes");
+    assert_eq!(kept.pixels.data(), [255, 255, 255, 255]);
+
+    let (largest, kept) = largest_allocation_during(|| Image::decode_at(&png, |_| (4000, 4000)));
+    let kept = kept.expect("the image decodes");
+    assert_eq!((kept.pixels.width(), kept.pixels.height()), (4000, 4000));
+    assert!(
+        largest < 2 * 4200 * 4200 * 4,
+        "the reduction asked for a block of {largest} bytes"
+    );
+}
+
+/// `decode_step` keeps the smallest step of `2^(-1/4)` of the source that
+/// covers the drawn size, and the source or one pixel at the edges.
+pub(crate) fn a_step_is_the_smallest_power_of_the_fourth_root_of_a_half_that_covers() {
+    // 400 × 2^(-8/4) = 100 exactly; 400 × 2^(-6/4) = 141.4 covers 133.3
+    // where 400 × 2^(-7/4) = 118.9 does not.
+    assert_eq!(decode_step(400, 100.0), 100);
+    assert_eq!(decode_step(400, 133.3), 142);
+    // The first step down: 400 × 2^(-1/4) = 336.4.
+    assert_eq!(decode_step(400, 300.0), 337);
+    assert_eq!(decode_step(400, 399.0), 400);
+    assert_eq!(decode_step(2, 1.0), 1);
+    assert_eq!(decode_step(1, 0.5), 1);
+    assert_eq!(decode_step(400, -5.0), 1);
+    assert_eq!(decode_step(400, f64::NEG_INFINITY), 1);
+    assert_eq!(decode_step(300, 100.0), 107);
+    assert_eq!(decode_step(400, 400.0), 400);
+    assert_eq!(decode_step(400, 1e9), 400);
+    assert_eq!(decode_step(400, f64::INFINITY), 400);
+    assert_eq!(decode_step(400, f64::NAN), 400);
+    assert_eq!(decode_step(400, 0.0), 1);
+    assert_eq!(decode_step(0, 10.0), 0);
+    assert_eq!(decode_step(u32::MAX, 1.0), 1);
 }

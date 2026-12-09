@@ -35,6 +35,8 @@ thiserror = { workspace = true }
 serde = { workspace = true, optional = true, features = ["rc"] }
 # Encoded image bytes decoded into an `Image` (`Image::decode`, feature `decode`).
 image = { workspace = true, optional = true }
+# A decode reduced to a smaller size (`Image::decode_at`, feature `decode`).
+fast_image_resize = { workspace = true, optional = true }
 tracing = { workspace = true }
 
 # Host font discovery (`HostFonts::scan`) and the host locale that picks the
@@ -114,10 +116,11 @@ bundled-fonts = []
 material-icons = []
 cupertino-icons = []
 
-# decode: `Image::decode`, encoded PNG, JPEG and GIF bytes as RGBA8 pixels, with
+# decode: `Image::decode` and `Image::decode_at`, encoded PNG, JPEG and GIF bytes
+# as RGBA8 pixels, at the source's size or reduced to a smaller one, with
 # the decoded size bounded by `MAX_DECODED_IMAGE_BYTES` before any pixel is
 # decoded. The one image decoder: flui-assets and flui-widgets decode through it.
-decode = ["dep:image"]
+decode = ["dep:image", "dep:fast_image_resize"]
 
 # testing: opt-in painting test harness (`crate::testing`) — a `record`
 # builder for `DisplayList`s plus diagnostics helpers. Off by default;

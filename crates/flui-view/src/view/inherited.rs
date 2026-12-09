@@ -86,15 +86,7 @@ impl std::ops::BitOrAssign for FieldSet {
 /// A mask of another data type is a compile error (`wants_size(FieldMask::<Size>::bit(0))`
 /// compiles; the `Theme` mask below does not):
 ///
-/// ```compile_fail,E0308
-/// use flui_view::FieldMask;
-///
-/// struct Size;
-/// struct Theme;
-///
-/// fn wants_size(_mask: FieldMask<Size>) {}
-/// wants_size(FieldMask::<Theme>::bit(0));
-/// ```
+/// `tests/ui/field_mask_of_another_type_is_refused.rs` pins the diagnostic (`tests/trybuild_ui.rs`).
 ///
 /// ```
 /// use flui_view::FieldMask;
@@ -109,13 +101,7 @@ impl std::ops::BitOrAssign for FieldSet {
 /// Nor can a mask be lowered to the untyped [`FieldSet`] outside this crate
 /// and passed to another provider through the object-safe context method:
 ///
-/// ```compile_fail,E0624
-/// use flui_view::FieldMask;
-///
-/// struct Theme;
-///
-/// let _untyped = FieldMask::<Theme>::bit(0).erase();
-/// ```
+/// `tests/ui/field_mask_erase_is_private.rs` pins the diagnostic (`tests/trybuild_ui.rs`).
 ///
 /// [`BuildContextExt::depend_on_field`]: crate::BuildContextExt::depend_on_field
 pub struct FieldMask<D> {

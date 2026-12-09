@@ -480,14 +480,7 @@ impl FragmentRecorder {
 /// text context through [`Self::text`], as layout does; the loan records the
 /// node, so registering a font paints it again.
 ///
-/// ```compile_fail
-/// use flui_rendering::context::PaintContext;
-/// use flui_foundation::{Leaf, Single};
-///
-/// fn paint(ctx: &mut PaintContext<'_, Leaf>) {
-///     ctx.paint_child();
-/// }
-/// ```
+/// `tests/compile_fail/a_leaf_paints_no_child.rs` pins the diagnostic (`tests/compile_fail.rs`).
 ///
 /// The same call is available to a single-child render object's paint method:
 ///

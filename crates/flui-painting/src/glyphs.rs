@@ -90,33 +90,11 @@ impl GlyphContent {
 /// draws nothing and carries no data. [`try_new`](Self::try_new) validates the
 /// complete row-major buffer before admitting an image; immutable accessors
 /// preserve that byte-layout invariant for every rasterizer and atlas consumer.
-/// The `compile_fail::trybuild_ui` integration test pins the diagnostics for
-/// literal construction, dimension mutation and mutation through [`Self::data`],
-/// alongside a passing constructor-and-getter caller.
-///
-/// A consumer cannot bypass buffer admission with a struct literal:
-///
-/// ```compile_fail
-/// use flui_painting::{glyphs::GlyphContent, glyphs::GlyphImage};
-/// let image = GlyphImage {
-///     left: 0, top: 0, width: 2, height: 2,
-///     content: GlyphContent::Mask, data: vec![255],
-/// };
-/// ```
-///
-/// Admitted dimensions and the borrowed pixel buffer cannot be mutated:
-///
-/// ```compile_fail
-/// use flui_painting::{glyphs::GlyphContent, glyphs::GlyphImage};
-/// let mut image = GlyphImage::try_new(0, 0, 1, 1, GlyphContent::Mask, vec![255]).unwrap();
-/// image.width = 2;
-/// ```
-///
-/// ```compile_fail
-/// use flui_painting::{glyphs::GlyphContent, glyphs::GlyphImage};
-/// let mut image = GlyphImage::try_new(0, 0, 1, 1, GlyphContent::Mask, vec![255]).unwrap();
-/// image.data()[0] = 0;
-/// ```
+/// A consumer cannot bypass buffer admission with a struct literal
+/// (`tests/compile_fail/glyph_image_struct_literal.rs`), nor mutate the admitted
+/// dimensions (`glyph_image_dimensions_are_private.rs`) or the borrowed pixel buffer
+/// (`glyph_image_data_is_read_only.rs`): `tests/compile_fail.rs` pins each diagnostic,
+/// beside a passing constructor-and-getter caller.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GlyphImage {
     /// Horizontal bearing: the bitmap's left edge relative to the origin's
