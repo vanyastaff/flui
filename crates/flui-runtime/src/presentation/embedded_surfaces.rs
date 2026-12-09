@@ -15,7 +15,7 @@ use flui_interaction::ids::{EmbeddedSurfaceId, InputSurface};
 use flui_interaction::pointer::HitTestResult;
 
 use super::PresentationState;
-use crate::renderer_binding::ViewHitTest;
+use crate::renderer_binding::{EnclosingMarks, ViewHitTest};
 use crate::ui_runtime::EmbedSurfaceError;
 
 impl PresentationState {
@@ -118,6 +118,23 @@ impl PresentationState {
                     None => ViewHitTest::Answered { panic: None },
                 }
             }
+        }
+    }
+
+    /// The marked render ancestors of `surface`'s root, nearest first (ADR-0424 §3): none for
+    /// the window, whose hit path holds every mark, nor for a surface with no root.
+    pub(crate) fn enclosing_marks(
+        &self,
+        surface: InputSurface,
+        marks: &mut EnclosingMarks,
+    ) -> ViewHitTest {
+        let InputSurface::Embedded(id) = surface else {
+            return ViewHitTest::Answered { panic: None };
+        };
+        let root = self.embedded_roots.borrow().get(&id).copied();
+        match root {
+            Some(root) => self.renderer().enclosing_marks(root, marks),
+            None => ViewHitTest::Answered { panic: None },
         }
     }
 }

@@ -290,6 +290,12 @@ pub mod interaction {
     pub use flui_interaction::haptics::HapticsHandle;
     pub use flui_interaction::ids::PointerId;
     pub use flui_interaction::pointer::PointerDispatch;
+    pub use flui_interaction::pointer::TapContactId;
+    pub use flui_interaction::pointer::TapOrigin;
+    pub use flui_interaction::pointer::TapPhase;
+    pub use flui_interaction::pointer::TapRegionEvent;
+    pub use flui_interaction::pointer::TapRegionGroup;
+    pub use flui_interaction::pointer::TapSide;
     pub use flui_interaction::text_input::ClipboardBackend;
     pub use flui_interaction::text_input::ClipboardCapability;
     pub use flui_interaction::text_input::ClipboardHandle;

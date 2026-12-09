@@ -4,10 +4,10 @@ use super::UiRuntime;
 use super::presentation_lifecycle::HostLifecycle;
 use crate::epoch::FrameCommitState;
 use crate::presentation::PresentationState;
-use crate::renderer_binding::ViewHitTest;
+use crate::renderer_binding::{EnclosingMarks, ViewHitTest};
 use flui_foundation::panic::{FirstPanic, catch};
 use flui_foundation::{InputSequenceId, PresentationId};
-use flui_interaction::{events::PointerEvent, ids::InputSurface};
+use flui_interaction::{events::PointerEvent, ids::InputSurface, pointer::DownHit};
 use flui_platform::input::keyboard::KeyState;
 use flui_platform::input::pointer::{ButtonChange, PointerButton};
 use flui_platform::{DragDropEvent, EventTime, FrameRequest, PlatformInput};
@@ -905,16 +905,45 @@ impl UiRuntime {
                             flui_foundation::geometry::Offset::new(position.dx, position.dy);
                         // An embedded surface's positions are local to the subtree it
                         // shows, so the surface names the tree walked.
-                        match presentation.hit_test_surface(surface, &mut result, offset, kind) {
-                            ViewHitTest::Answered { panic } => hit_panic = panic,
-                            ViewHitTest::TreeBusy => {
-                                tracing::debug!("pointer hit test found the render tree busy");
-                            }
-                        }
+                        let mut cut =
+                            match presentation.hit_test_surface(surface, &mut result, offset, kind)
+                            {
+                                ViewHitTest::Answered { panic } => {
+                                    let cut = panic.is_some();
+                                    hit_panic = panic;
+                                    cut
+                                }
+                                ViewHitTest::TreeBusy => {
+                                    tracing::debug!("pointer hit test found the render tree busy");
+                                    return DownHit::Unanswered;
+                                }
+                            };
                         if !result.is_empty() {
                             tracing::debug!(hits = result.len(), "Hit test found targets");
                         }
-                        result
+                        // The tap regions around an embedded surface's subtree are not on its
+                        // path; a down reads their marks (ADR-0424 §3).
+                        let mut enclosing = EnclosingMarks::new();
+                        if matches!(pointer_event, PointerEvent::Down(_)) {
+                            match presentation.enclosing_marks(surface, &mut enclosing) {
+                                ViewHitTest::Answered {
+                                    panic: Some(payload),
+                                } => {
+                                    cut = true;
+                                    match hit_panic {
+                                        None => hit_panic = Some(payload),
+                                        Some(_) => flui_foundation::panic::discard_payload(payload),
+                                    }
+                                }
+                                ViewHitTest::Answered { panic: None } => {}
+                                ViewHitTest::TreeBusy => return DownHit::Unanswered,
+                            }
+                        }
+                        DownHit::Answered {
+                            path: result,
+                            enclosing,
+                            cut,
+                        }
                     });
             sequence = outcome.sequence();
             if let Some(sequence) = sequence {

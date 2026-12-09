@@ -311,6 +311,8 @@ mod symbol_effect;
 mod system_gesture_exclusion;
 #[path = "table.rs"]
 mod table;
+#[path = "tap_region.rs"]
+mod tap_region;
 #[expect(
     deprecated,
     reason = "ADR-0400: moves to Tester with its lay_out harness"

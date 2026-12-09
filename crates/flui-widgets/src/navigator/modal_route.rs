@@ -129,7 +129,7 @@ use crate::localization::{
 };
 use crate::{
     AbsorbPointer, AnimatedBuilder, ColoredBox, FocusScope, GestureDetector, Offstage, Semantics,
-    SizedBox, Stack,
+    SizedBox, Stack, TapRegionScope,
 };
 
 /// Wraps or replaces a route's barrier: given the route's primary animation
@@ -1008,7 +1008,9 @@ impl<T: 'static> ModalRoute<T> {
                     inner.build_barrier(ctx, page.clone()),
                     inner.ordered_scope(),
                 ];
-                let modal = Stack::new(children).fit(StackFit::Expand).boxed();
+                // The barrier and the page inside one scope: a down anywhere on the entry
+                // reaches no tap region the last frame painted beneath the route (ADR-0424 §5).
+                let modal = TapRegionScope::new(Stack::new(children).fit(StackFit::Expand)).boxed();
                 match page {
                     Some(page) => PageScope::new(page, modal).boxed(),
                     None => modal,

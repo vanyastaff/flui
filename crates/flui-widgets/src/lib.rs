@@ -212,9 +212,9 @@ pub use interaction::{
     PanClaimRegion, PasteTextIntent, PreviousFocusAction, PreviousFocusIntent, RawButton,
     RawGestureDetector, RawGestureDetectorState, RecognizerContext, SelectAllTextIntent,
     ShortcutCallback, Shortcuts, ShortcutsState, ShowContextMenuIntent, SingleActivator,
-    SystemGestureExclusion, TransformationController, Visibility, VisibilityGate,
-    WindowCaptionButton, WindowChromeState, WindowMovePassThrough, WindowResizeArea,
-    WindowTitleBar,
+    SystemGestureExclusion, TapRegion, TapRegionScope, TapRegionState, TransformationController,
+    Visibility, VisibilityGate, WindowCaptionButton, WindowChromeState, WindowMovePassThrough,
+    WindowResizeArea, WindowTitleBar,
 };
 pub use interaction::{DragSlot, ForcePressSlot, TransformSlot};
 pub use layout::{

@@ -264,6 +264,8 @@ pub struct ElementOwner<'a> {
     /// Cloned into each live `LiveBuildContext`; it is never looked up through
     /// process-global or thread-local state.
     pub(crate) focus_manager: &'a Rc<FocusManager>,
+    /// The tap regions of the presentation's gesture binding.
+    pub(crate) tap_regions: &'a Rc<flui_interaction::pointer::TapRegionRegistry>,
     pub(crate) lifecycle_handle: &'a Option<crate::LifecycleHandle>,
     pub(crate) window_handle: &'a Option<crate::WindowHandle>,
 

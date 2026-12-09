@@ -7,6 +7,7 @@
 //! - [`PointerCapture`] - Exclusive delivery of a contact to one target
 //! - [`MouseTracker`] - Mouse enter/exit/hover tracking
 //! - [`PointerEventResampler`] - Resampling raw input at frame time
+//! - [`TapRegionRegistry`] - The regions a contact is classified against at its down
 //!
 //! [`crate::binding::GestureBinding`] retains pointer hit routes resolved by
 //! [`InteractionLane`].
@@ -18,6 +19,7 @@ pub(crate) mod pointer_capture;
 mod pointer_router;
 mod resampler;
 mod sampling_clock;
+mod tap_region;
 mod wheel_preferences;
 
 pub use hit_test::{
@@ -43,4 +45,9 @@ pub use pointer_capture::{PointerCapture, PointerCaptureError};
 pub use pointer_router::{GlobalPointerHandler, PointerRouteHandler, PointerRouter};
 pub use resampler::{DEFAULT_RESAMPLE_LOOKBACK, PointerEventResampler};
 pub use sampling_clock::{DEFAULT_SAMPLE_PERIOD, SamplingClock};
+pub use tap_region::{
+    DownHit, TapContactId, TapOrigin, TapPhase, TapRegionCell, TapRegionEvent, TapRegionGroup,
+    TapRegionId, TapRegionMember, TapRegionRegistration, TapRegionRegistry, TapRegionScopeMark,
+    TapSide,
+};
 pub use wheel_preferences::{WheelPreferencesProvider, WheelPreferencesSource};

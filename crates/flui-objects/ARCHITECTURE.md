@@ -1483,12 +1483,15 @@ pins the barrier and the refused click on covered content, and
 ### Tap regions have no surface object
 
 Flutter's `RenderTapRegionSurface` wraps the application and collects the `TapRegion`s below
-it, so that a tap can be classified as inside or outside each. FLUI has no tap regions yet
-([gaps](../../docs/gaps.md#no-tap-regions)), and no surface object will wrap the application for
-them: every contact's down is hit-tested and routed by the presentation's gesture binding,
-which is where the regions on its path are known. What that leaves out is a second, nested
-surface with its own set of regions, for which no use was found. No test holds this until tap
-regions are built.
+it, so that a tap can be classified as inside or outside each. FLUI has no surface object: the
+presentation's gesture binding hit-tests and routes every contact's down, so it classifies the
+contact against the regions on that path (ADR-0424). A `RenderTapRegion` only marks its own hit
+entry with its `TapRegionMember` and publishes its `RenderId` into a `SubtreeAnchor` while
+mounted; a `RenderTapRegionScope` marks its entry with a `TapRegionScopeMark`. A region is on
+the path of every point inside its box and blocks nothing painted below it. What that leaves
+out is a second, nested surface with its own set of regions, for which no use was found.
+`harness_tap_region_marks_its_hit_entry_and_joins_the_hits_below` and
+`harness_tap_region_scope_marks_its_hit_entry` hold the marks.
 
 ### A proxy box is a one-child `RenderBox`, not a base object
 

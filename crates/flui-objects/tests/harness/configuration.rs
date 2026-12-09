@@ -486,6 +486,14 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
     ("RenderPressPassThrough", || {
         box_node(RenderPressPassThrough::new()).child(leaf())
     }),
+    ("RenderTapRegion", || {
+        let registry = flui_interaction::pointer::TapRegionRegistry::new();
+        let region = flui_interaction::testing::ScriptedTapRegion::register(&registry);
+        box_node(RenderTapRegion::new(region.id(), SubtreeAnchor::new())).child(leaf())
+    }),
+    ("RenderTapRegionScope", || {
+        box_node(RenderTapRegionScope::new()).child(leaf())
+    }),
     ("RenderIgnorePointer", || {
         box_node(RenderIgnorePointer::new(true)).child(leaf())
     }),

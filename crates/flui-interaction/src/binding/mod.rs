@@ -118,6 +118,7 @@
 
 mod arena_driver;
 mod close_coordinator;
+mod down_arm;
 mod move_coalescer;
 mod pan_zoom_sequences;
 mod pointer_frame;
@@ -125,6 +126,7 @@ mod pointer_sequences;
 mod scroll_contact;
 mod scroll_sequences;
 mod surface_withdrawal;
+mod tap_contact;
 mod touchpad_swipes;
 
 use crate::containment::keep_first;
@@ -145,10 +147,10 @@ use self::{
     move_coalescer::{FrozenMove, MoveCoalescer, MoveKey, PendingMove, PendingMoveState},
     pan_zoom_sequences::{PanZoomAdmission, PanZoomSequences},
     pointer_sequences::{
-        CachedPointerRoute, MAX_SIMULTANEOUS_POINTERS, PointerSequence, PointerSequences,
-        ResamplerSnapshot,
+        CachedPointerRoute, MAX_SIMULTANEOUS_POINTERS, PointerSequences, ResamplerSnapshot,
     },
     scroll_sequences::{ScrollAdmission, ScrollSequences},
+    tap_contact::{OwedTap, TapEnd},
 };
 use crate::events::{
     CancelReason, DeviceId, PointerCancel, PointerEvent, PointerEventExt, PointerKind,
@@ -166,8 +168,8 @@ use crate::{
     },
     ids::{EmbeddedSurfaceId, InputSurface, PointerId, SurfaceIdsExhausted},
     pointer::{
-        HitTestResult, MouseTracker, PanZoomAdmissionAuthority, PointerEventResampler,
-        PointerMotionKind, PointerRouter, ResolvedRouteToken, SamplingClock,
+        DownHit, HitTestResult, MouseTracker, PanZoomAdmissionAuthority, PointerMotionKind,
+        PointerRouter, ResolvedRouteToken, SamplingClock, TapRegionRegistry,
         pointer_capture::ContactCapture,
     },
 };
@@ -205,7 +207,7 @@ fn keep_only(
     left_out.retire_metadata(first_panic);
 }
 
-fn terminal_hit_test(_: Offset<f64>) -> HitTestResult {
+fn terminal_hit_test(_: Offset<f64>) -> DownHit {
     unreachable!("BUG: terminal Cancel never hit-tests")
 }
 
@@ -237,6 +239,8 @@ impl Drop for InFlight<'_> {
 
 struct DetachedPointerSequence {
     cached: Option<CachedPointerRoute>,
+    /// The terminal the regions that heard the contact's down are owed.
+    tap: Option<OwedTap>,
     pending_moves: SmallVec<[PendingMoveState; 1]>,
     arena: DetachedArenaBatch,
 }
@@ -404,6 +408,12 @@ pub struct GestureBinding {
     /// Contacts whose packet a dispatch on the stack is delivering, innermost
     /// last.
     in_flight: RefCell<SmallVec<[PointerId; 2]>>,
+    /// The presentation's tap regions (ADR-0424 §2). The build owner of the presentation
+    /// holds the same `Rc`.
+    tap_regions: Rc<TapRegionRegistry>,
+    /// Tap terminals a close asked for from inside a dispatch took over: their end is
+    /// committed, and the close's retirement tells them `Cancel` or nothing by its mode.
+    owed_taps: RefCell<SmallVec<[OwedTap; 1]>>,
 }
 
 impl Default for GestureBinding {
@@ -468,6 +478,8 @@ impl GestureBinding {
             surfaces: IdMint::new(),
             sequences,
             in_flight: RefCell::default(),
+            tap_regions: TapRegionRegistry::new(),
+            owed_taps: RefCell::default(),
         }
     }
 
@@ -825,6 +837,14 @@ impl GestureBinding {
         self.arena.arena()
     }
 
+    /// The presentation's tap regions (ADR-0424 §2): the registry every contact's down is
+    /// classified against. The presentation's build owner holds the same `Rc`, through which
+    /// a region's state registers.
+    #[inline]
+    pub fn tap_regions(&self) -> &Rc<TapRegionRegistry> {
+        &self.tap_regions
+    }
+
     /// The per-kind gesture presets host observations resolve over: the ones
     /// this binding was created with, or their latest replacement.
     #[must_use]
@@ -878,14 +898,20 @@ impl GestureBinding {
     /// and Cancel carry the same one. A wheel or trackpad packet carries its
     /// latch's. Hover and device lifecycle belong to no sequence. A binding
     /// whose identities are exhausted refuses new contacts and latches.
-    pub fn dispatch_pointer_on<F>(
+    ///
+    /// `hit_test_fn` answers a [`DownHit`], or a bare [`HitTestResult`] for a walk of the
+    /// whole window that nothing cut. A Down's answer decides which tap regions hear the
+    /// contact and on which side (ADR-0424 §3): an unanswered Down reaches no region, and a
+    /// cut one is outside none.
+    pub fn dispatch_pointer_on<F, H>(
         &self,
         surface: InputSurface,
         event: &PointerEvent,
         hit_test_fn: F,
     ) -> DispatchOutcome
     where
-        F: FnOnce(Offset<f64>) -> HitTestResult,
+        F: FnOnce(Offset<f64>) -> H,
+        H: Into<DownHit>,
     {
         // A nested dispatch from a callback reports its own sequence, then
         // hands this one back, also when it unwinds.
@@ -903,7 +929,7 @@ impl GestureBinding {
             outer: arena.set_dispatched(None),
             arena,
         };
-        self.dispatch_pointer_kernel(surface, event, hit_test_fn);
+        self.dispatch_pointer_kernel(surface, event, |at| Into::<DownHit>::into(hit_test_fn(at)));
         let outcome = DispatchOutcome {
             sequence: crate::events::PointerEventExt::pointer_id(event)
                 .and(arena.dispatched_sequence()),
@@ -918,7 +944,7 @@ impl GestureBinding {
         event: &PointerEvent,
         hit_test_fn: F,
     ) where
-        F: FnOnce(Offset<f64>) -> HitTestResult,
+        F: FnOnce(Offset<f64>) -> DownHit,
     {
         if self.close.is_closed() {
             let mut failure = ClosePanic::for_rejection(self.close.tombstone().mode());
@@ -1209,6 +1235,10 @@ impl GestureBinding {
     }
 
     /// Cancel every binding-owned state slot for all active pointers.
+    ///
+    /// The route's targets hear nothing: no `Cancel` is dispatched to them. The arena
+    /// abandons each contact and tells its members so, and then the tap regions a contact
+    /// lists hear its `Cancel` (ADR-0424 §3).
     pub fn cancel_all_pointer_sequences(&self) {
         self.dispatch(|| {
             let Some(guard) = self.contacts.try_retire_all() else {
@@ -1259,7 +1289,17 @@ impl GestureBinding {
                 self.drain_capture_losses(None).resume();
             });
         }
-        let routes = self.contacts.drain();
+        let mut owed_taps: SmallVec<[OwedTap; 2]> = self.owed_taps.take().into_iter().collect();
+        let routes: Vec<_> = self
+            .contacts
+            .drain()
+            .into_iter()
+            .map(|(pointer, removed)| {
+                let (route, owed) = removed.end(TapEnd::Cancel);
+                owed_taps.extend(owed);
+                (pointer, route)
+            })
+            .collect();
         for (_, route) in &routes {
             route.capture.close();
         }
@@ -1279,6 +1319,19 @@ impl GestureBinding {
             CloseMode::Ordinary
         };
         failure.invoke(|| self.arena.drain(arena_mode));
+        // The regions are told where the arena's members are, in the mode its drain ran in:
+        // an ordinary close tells `Cancel`, and one that preserves a failure tells nobody.
+        if arena_mode == CloseMode::Ordinary {
+            failure.invoke(|| {
+                let mut first = FirstPanic::new();
+                for owed in owed_taps {
+                    owed.tell_cancel(&mut first);
+                }
+                first.resume();
+            });
+        } else {
+            drop(owed_taps);
+        }
         let router_mode = if failure.preserving() {
             CloseMode::PreservingFailure
         } else {
@@ -1325,12 +1378,10 @@ impl GestureBinding {
     /// contacts when the view deactivates; FLUI's backends send no such
     /// event, so the app runner synthesizes it here.
     ///
-    /// Unlike [`Self::cancel_all_pointer_sequences`] — the silent teardown
-    /// for pause/detach, where user code should no longer run — this
-    /// delivers the Cancel to handlers, so a widget mid-drag can undo the
-    /// gesture's visible effect. Hover state (pending hover moves, mouse
-    /// tracker) is untouched: a pointer can keep hovering an unfocused
-    /// window.
+    /// Unlike [`Self::cancel_all_pointer_sequences`], the teardown for pause and detach,
+    /// whose route targets hear nothing, this delivers the Cancel to handlers, so a widget
+    /// mid-drag can undo the gesture's visible effect. Hover state (pending hover moves,
+    /// mouse tracker) is untouched: a pointer can keep hovering an unfocused window.
     pub fn cancel_active_pointers(&self) {
         self.dispatch(|| {
             self.scrolls.drain();
@@ -1398,7 +1449,8 @@ impl GestureBinding {
     /// before the user lifts the finger). The Up/Cancel branch in
     /// [`Self::handle_pointer_event`] already drains entries on normal
     /// completion; this method covers abnormal interruption while a pointer is
-    /// still down.
+    /// still down. It runs [`Self::cancel_all_pointer_sequences`]: silent for the route's
+    /// targets, heard by the arena's members and the tap regions.
     pub fn handle_lifecycle_pause(&self) {
         self.dispatch(|| {
             let hit_tests = self.contacts.len();
@@ -1506,7 +1558,7 @@ impl GestureBinding {
         hit_test_fn: F,
         first: &mut FirstPanic,
     ) where
-        F: FnOnce(Offset<f64>) -> HitTestResult,
+        F: FnOnce(Offset<f64>) -> DownHit,
     {
         if self.contacts.is_retiring_all() {
             return;
@@ -1531,7 +1583,7 @@ impl GestureBinding {
         hit_test_fn: F,
         incoming: &mut FirstPanic,
     ) where
-        F: FnOnce(Offset<f64>) -> HitTestResult,
+        F: FnOnce(Offset<f64>) -> DownHit,
     {
         if self.contacts.is_retiring_all() {
             return;
@@ -1655,145 +1707,7 @@ impl GestureBinding {
 
         match event {
             PointerEvent::Down(down) => {
-                let mut first_panic = FirstPanic::new();
-                let has_superseded_sequence = self.contacts.contains(pointer_id)
-                    || self.moves.contains_pointer(pointer_id)
-                    || self.arena.arena().has_active(pointer_id);
-                if has_superseded_sequence {
-                    let cleanup = self.supersede(pointer_id);
-                    keep_first(&mut first_panic, cleanup, "superseded pointer teardown");
-                }
-                let position = event
-                    .position()
-                    .expect("BUG: Down carries a checked position");
-                let mut hit_test_fn = Some(hit_test_fn);
-                let mut hit_test = |first_panic: &mut FirstPanic| -> HitTestResult {
-                    let hit_test_fn = hit_test_fn
-                        .take()
-                        .expect("BUG: a Down hit-tests its position once");
-                    match catch(|| hit_test_fn(position)) {
-                        Ok(result) => result,
-                        Err(panic) => {
-                            keep_first(first_panic, panic, "pointer Down hit test");
-                            let lifecycle = caught(|| self.arena.arena().close(pointer_id));
-                            keep_first(
-                                first_panic,
-                                lifecycle,
-                                "pointer Down arena close after failed hit test",
-                            );
-                            std::mem::take(first_panic)
-                                .into_caught()
-                                .expect("BUG: the hit test's panic is held")
-                                .raise();
-                        }
-                    }
-                };
-                // A first click is decided by its hit path before it takes
-                // anything: a click no first-click box holds only brought the
-                // window forward, so it evicts no contact at the cap, spends no
-                // sequence identity, reaches no target and has its tail
-                // refused. One a box holds reaches only the box's subtree.
-                let first_click_path = if down.is_first_click() {
-                    let mut result = hit_test(&mut first_panic);
-                    let Some(route) = first_click_route(&result) else {
-                        self.contacts.refuse(pointer_id);
-                        drop(result);
-                        tracing::debug!(
-                            ?pointer_id,
-                            "a first click whose hit path holds no first-click box only activated its window"
-                        );
-                        first_panic.resume();
-                        return;
-                    };
-                    keep_only(&mut result, route, &mut first_panic);
-                    Some(result)
-                } else {
-                    None
-                };
-                // Minted before hit testing: an exhausted binding refuses the
-                // contact before any target sees it, and never reissues an id.
-                let Ok(sequence) = self.sequences.next().map(PointerSequence) else {
-                    self.contacts.refuse(pointer_id);
-                    tracing::warn!(
-                        ?pointer_id,
-                        "dropping Down: input sequence identities are exhausted"
-                    );
-                    first_panic.resume();
-                    return;
-                };
-                // A backend that never reuses pointer ids leaves a contact
-                // behind for every Up it lost: at the cap, the oldest is one
-                // of those, and gives way to the contact pressed now.
-                if self.contacts.len() >= MAX_SIMULTANEOUS_POINTERS
-                    && let Some(oldest) = self.contacts.oldest()
-                {
-                    tracing::warn!(
-                        pointer_id = ?oldest.pointer.id,
-                        "simultaneous-pointer cap reached: cancelling the oldest contact"
-                    );
-                    // The cancellation's callbacks cannot admit a contact for
-                    // the pointer this Down is admitting: it would be replaced
-                    // below without its terminal.
-                    let _incoming = self.contacts.try_retire(pointer_id);
-                    let cleanup = self.supersede(oldest.pointer.id);
-                    keep_first(
-                        &mut first_panic,
-                        cleanup,
-                        "oldest contact at the pointer cap",
-                    );
-                }
-
-                // The cancellation's callbacks may have admitted contacts of
-                // their own; then this Down finds no room.
-                let active = self.contacts.len();
-                if active >= MAX_SIMULTANEOUS_POINTERS {
-                    self.contacts.refuse(pointer_id);
-                    tracing::warn!(
-                        ?pointer_id,
-                        active,
-                        "dropping Down: simultaneous-pointer cap reached"
-                    );
-                    first_panic.resume();
-                    return;
-                }
-                self.publish_contact_sequence(pointer_id, sequence.0, surface);
-
-                let result = match first_click_path {
-                    Some(result) => result,
-                    None => hit_test(&mut first_panic),
-                };
-
-                let token = Self::resolve_route(&result);
-                // Hit entries contain inert target identities and transforms;
-                // the resolved token owns the actual admitted handler route.
-                drop(result);
-                let capture = ContactCapture::new(
-                    down.pointer,
-                    sequence.0.get(),
-                    self.capture_wake.borrow().clone(),
-                );
-                let resampler = PointerEventResampler::new(pointer_id);
-                if self.is_resampling_enabled() {
-                    resampler.start_tracking();
-                }
-                self.contacts.admit(
-                    pointer_id,
-                    CachedPointerRoute {
-                        token: token.clone(),
-                        sequence,
-                        surface,
-                        capture,
-                        resampler,
-                        pointer: down.pointer,
-                        time: down.sample.time,
-                    },
-                );
-
-                let delivered = self.dispatch_event(event, token.as_ref());
-                keep_first(&mut first_panic, delivered, "pointer Down dispatch");
-                let lifecycle = caught(|| self.arena.arena().close(pointer_id));
-                keep_first(&mut first_panic, lifecycle, "pointer Down arena close");
-                first_panic.resume();
+                self.arm_down(surface, event, down, pointer_id, hit_test_fn);
             }
             PointerEvent::Move(pointer_move) => {
                 let position = event
@@ -1803,6 +1717,19 @@ impl GestureBinding {
                     .contacts
                     .advance(pointer_id, pointer_move.current().time)
                 {
+                    // The tap slop reads every admitted sample, before the move is
+                    // coalesced or resampled: a contact that leaves and returns within
+                    // one batch is no tap (ADR-0424 §1).
+                    if let Some(tap) = self.contacts.tap_of(pointer_id) {
+                        for sample in pointer_move
+                            .coalesced()
+                            .iter()
+                            .chain(std::iter::once(pointer_move.current()))
+                        {
+                            let at = sample.position.get();
+                            tap.latch_motion(Offset::new(at.x, at.y));
+                        }
+                    }
                     if self.is_resampling_enabled() {
                         resampler.add_event_with_arrival(event.clone(), self.clock.now());
                     } else {
@@ -1826,7 +1753,7 @@ impl GestureBinding {
                         self.mouse_tracker.follow_frozen_on(surface, event);
                     } else if MouseTracker::tracks(event) {
                         // Hover follows the surface under the pointer.
-                        let fresh_hit_test = hit_test_fn(position);
+                        let fresh_hit_test = hit_test_fn(position).into_path();
                         self.mouse_tracker.update_with_motion_on(
                             surface,
                             event,
@@ -1846,7 +1773,7 @@ impl GestureBinding {
                     let fresh_hit_test = if pressed && !tracked {
                         HitTestResult::default()
                     } else {
-                        hit_test_fn(position)
+                        hit_test_fn(position).into_path()
                     };
                     // Resolve what the path means to hover while it is
                     // borrowed, then queue the path itself: the tracker's
@@ -1885,7 +1812,13 @@ impl GestureBinding {
                     .contacts
                     .try_retire(pointer_id)
                     .expect("BUG: pointer teardown was checked before terminal event");
-                let detached = self.detach_pointer_sequence(pointer_id);
+                let end = match event {
+                    PointerEvent::Up(_) => TapEnd::Up {
+                        at: event.position(),
+                    },
+                    _ => TapEnd::Cancel,
+                };
+                let detached = self.detach_pointer_sequence(pointer_id, end);
                 let panic = self.finish_terminal_sequence(event, detached);
                 self.arena.arena().release_motion_latch(pointer_id);
                 drop(guard);
@@ -1921,7 +1854,7 @@ impl GestureBinding {
                         crate::events::pointer_source(event)
                             .and_then(|info| self.mouse_tracker.source_position_on(surface, info))
                     }) {
-                        Some(position) => hit_test_fn(position),
+                        Some(position) => hit_test_fn(position).into_path(),
                         None => HitTestResult::new(),
                     };
                     self.dispatch_ephemeral(event, &result)
@@ -1942,10 +1875,16 @@ impl GestureBinding {
                 first_panic.resume();
             }
             PointerEvent::PanZoom(gesture) => {
-                self.handle_pan_zoom(surface, event, gesture, hit_test_fn, incoming);
+                self.handle_pan_zoom(
+                    surface,
+                    event,
+                    gesture,
+                    |at| hit_test_fn(at).into_path(),
+                    incoming,
+                );
             }
             PointerEvent::Scroll(scroll) => {
-                self.handle_scroll(surface, event, scroll, hit_test_fn);
+                self.handle_scroll(surface, event, scroll, |at| hit_test_fn(at).into_path());
             }
             PointerEvent::ButtonChange(_) => {
                 let mut first_panic = FirstPanic::new();
@@ -1989,7 +1928,7 @@ impl GestureBinding {
                 } else {
                     let result = event
                         .position()
-                        .map_or_else(HitTestResult::new, hit_test_fn);
+                        .map_or_else(HitTestResult::new, |at| hit_test_fn(at).into_path());
                     first_panic = self.dispatch_ephemeral(event, &result);
                 }
                 first_panic.resume();
@@ -2001,7 +1940,7 @@ impl GestureBinding {
                 // smart zoom.
                 let result = event
                     .position()
-                    .map_or_else(HitTestResult::new, hit_test_fn);
+                    .map_or_else(HitTestResult::new, |at| hit_test_fn(at).into_path());
                 let mut first_panic = self.dispatch_ephemeral(event, &result);
                 if let PointerEvent::SmartZoom(zoom) = event {
                     let claim = caught(|| {
@@ -2012,7 +1951,7 @@ impl GestureBinding {
                 first_panic.resume();
             }
             PointerEvent::TouchpadSwipe(swipe) => {
-                self.handle_touchpad_swipe(surface, event, swipe, hit_test_fn);
+                self.handle_touchpad_swipe(surface, event, swipe, |at| hit_test_fn(at).into_path());
             }
             // A touchpad hold, like a locked pointer's motion, goes where its
             // contact went, the target its press found, or where the pointer
@@ -2023,7 +1962,7 @@ impl GestureBinding {
                 } else {
                     let result = event
                         .position()
-                        .map_or_else(HitTestResult::new, hit_test_fn);
+                        .map_or_else(HitTestResult::new, |at| hit_test_fn(at).into_path());
                     self.dispatch_ephemeral(event, &result)
                 };
                 panic.resume();
@@ -2329,11 +2268,24 @@ impl GestureBinding {
         first_panic.resume();
     }
 
-    fn detach_pointer_sequence(&self, pointer_id: PointerId) -> DetachedPointerSequence {
-        let cached = self.contacts.detach(pointer_id);
+    /// Detach `pointer_id`'s contact, committing `end` on its tap record before any callback
+    /// runs.
+    fn detach_pointer_sequence(
+        &self,
+        pointer_id: PointerId,
+        end: TapEnd,
+    ) -> DetachedPointerSequence {
+        let (cached, tap) = match self.contacts.detach(pointer_id) {
+            Some(removed) => {
+                let (route, owed) = removed.end(end);
+                (Some(route), owed)
+            }
+            None => (None, None),
+        };
         let pending_moves = self.moves.remove_pointer(pointer_id);
         DetachedPointerSequence {
             cached,
+            tap,
             pending_moves,
             arena: self.arena.detach(pointer_id),
         }
@@ -2372,7 +2324,7 @@ impl GestureBinding {
                 continue;
             };
             self.contacts.refuse_released(pointer);
-            let detached = self.detach_pointer_sequence(pointer.id);
+            let detached = self.detach_pointer_sequence(pointer.id, TapEnd::Cancel);
             let cancel = PointerEvent::Cancel(PointerCancel::new(
                 pointer,
                 contact.time,
@@ -2570,7 +2522,7 @@ impl GestureBinding {
         let Some(guard) = self.contacts.try_retire(pointer_id) else {
             return FirstPanic::new();
         };
-        let detached = self.detach_pointer_sequence(pointer_id);
+        let detached = self.detach_pointer_sequence(pointer_id, TapEnd::Cancel);
         let cleanup = match detached.cached.as_ref() {
             Some(cached) => {
                 let cancel = PointerEvent::Cancel(PointerCancel::new(
@@ -2593,11 +2545,15 @@ impl GestureBinding {
     fn abandon_detached_sequence(detached: DetachedPointerSequence) -> FirstPanic {
         let DetachedPointerSequence {
             cached,
+            tap,
             pending_moves,
             arena,
         } = detached;
         let mut first_panic =
             caught(|| GestureArena::abandon_detached(arena, ContestCancel::Abandoned));
+        if let Some(tap) = tap {
+            tap.tell(&mut first_panic);
+        }
         if let Some(cached) = cached {
             cached.resampler.clear();
             let release = Self::release_route_capturing_panic(cached.token.clone());
@@ -2621,6 +2577,7 @@ impl GestureBinding {
     ) -> FirstPanic {
         let DetachedPointerSequence {
             cached,
+            tap,
             pending_moves,
             arena,
         } = detached;
@@ -2666,6 +2623,17 @@ impl GestureBinding {
                     "terminal resampled Move dispatch",
                 );
             });
+        }
+
+        // The regions hear the terminal after the motion the route was owed and before the
+        // route's dispatch of it and the arena's sweep (ADR-0424 §1). A close asked for from
+        // inside a dispatch takes the terminal over: its retirement tells `Cancel` or nothing.
+        if let Some(tap) = tap {
+            if self.close.withholds_delivery() {
+                self.owed_taps.borrow_mut().push(tap);
+            } else {
+                tap.tell(&mut first_panic);
+            }
         }
 
         let delivered = self.dispatch_event_with_capture(
@@ -2754,7 +2722,17 @@ impl GestureBinding {
         self.scrolls.drain();
         let native_sequences = self.pan_zooms.drain();
         let mut first_panic = self.drain_capture_losses(None);
-        let cached_routes = self.contacts.drain();
+        let mut owed_taps: SmallVec<[OwedTap; 2]> = SmallVec::new();
+        let cached_routes: Vec<_> = self
+            .contacts
+            .drain()
+            .into_iter()
+            .map(|(pointer, removed)| {
+                let (route, owed) = removed.end(TapEnd::Cancel);
+                owed_taps.extend(owed);
+                (pointer, route)
+            })
+            .collect();
         for (_, cached) in &cached_routes {
             cached.capture.end();
         }
@@ -2771,6 +2749,11 @@ impl GestureBinding {
             abandoned,
             "interrupted pointer arena cleanup",
         );
+        // The route's targets hear nothing of a pause; the arena's members heard their
+        // abandonment above, and the regions that heard a down hear its cancel.
+        for owed in owed_taps {
+            owed.tell(&mut first_panic);
+        }
 
         for (_, cached) in cached_routes {
             cached.resampler.clear();

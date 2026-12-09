@@ -343,6 +343,7 @@ support = [
     "SwipeEdge",
     "SymbolEffect",
     "TableRow",
+    "TapRegionState",
     "TextEditingController",
     "TickerModeState",
     "ToolbarItemsController",
