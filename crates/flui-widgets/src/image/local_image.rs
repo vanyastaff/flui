@@ -4,7 +4,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use flui_assets::{EncodedImage, ImageSource};
+use flui_assets::{EncodedImage, ImageRequest, ImageSource};
 use flui_painting::paint::Image as PixelImage;
 
 use super::cache_key::ImageCacheKey;
@@ -64,7 +64,10 @@ impl ImageProvider for MemoryImage {
     }
 
     fn cached(&self, services: &ImageServices) -> Option<PixelImage> {
-        services.image_cache()?.get(&self.source())
+        services
+            .image_cache()?
+            .get(&self.source(), &ImageRequest::full())
+            .map(|decoded| decoded.pixels)
     }
 
     fn cache_key(&self) -> Option<ImageCacheKey> {
@@ -121,7 +124,10 @@ impl ImageProvider for FileImage {
     }
 
     fn cached(&self, services: &ImageServices) -> Option<PixelImage> {
-        services.image_cache()?.get(&ImageSource::file(&self.path))
+        services
+            .image_cache()?
+            .get(&ImageSource::file(&self.path), &ImageRequest::full())
+            .map(|decoded| decoded.pixels)
     }
 
     fn cache_key(&self) -> Option<ImageCacheKey> {

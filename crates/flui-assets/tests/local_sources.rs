@@ -4,8 +4,10 @@
 
 use std::sync::Arc;
 
-use flui_assets::{EncodedImage, ImageCache, ImageLoadErrorKind, ImageSource, LoadServices};
-use flui_painting::paint::Image;
+use flui_assets::{
+    EncodedImage, ImageCache, ImageLoadErrorKind, ImageRequest, ImageSource, LoadServices,
+};
+use flui_painting::paint::DecodedImage;
 
 use crate::lanes::{ThreadLanes, block_on};
 
@@ -17,8 +19,16 @@ fn fixture_bytes() -> Vec<u8> {
     std::fs::read(fixture_path()).expect("the fixture is read")
 }
 
-fn assert_fixture(image: &Image) {
-    assert_eq!((image.width(), image.height()), (4, 2), "the fixture's 4x2");
+fn assert_fixture(image: &DecodedImage) {
+    assert_eq!(
+        (
+            image.pixels.width(),
+            image.pixels.height(),
+            image.source_size
+        ),
+        (4, 2, (4, 2)),
+        "the fixture's 4x2"
+    );
 }
 
 /// Equal bytes in two allocations are one image: the second source finds
@@ -29,18 +39,32 @@ fn equal_bytes_in_two_allocations_share_one_decode() {
     let cache = ImageCache::default();
     let first = ImageSource::memory(EncodedImage::new(fixture_bytes()));
     let copy = ImageSource::memory(EncodedImage::new(fixture_bytes()));
-    assert!(cache.get(&copy).is_none(), "nothing is kept before a load");
+    assert!(
+        cache.get(&copy, &ImageRequest::full()).is_none(),
+        "nothing is kept before a load"
+    );
 
-    let loaded = block_on(cache.load(&first, &ThreadLanes::new().services()));
+    let loaded = block_on(cache.load(
+        &first,
+        &ImageRequest::full(),
+        &ThreadLanes::new().services(),
+    ));
     assert_fixture(&loaded.expect("the bytes decode"));
-    assert_fixture(&cache.get(&copy).expect("the copy finds the kept image"));
+    assert_fixture(
+        &cache
+            .get(&copy, &ImageRequest::full())
+            .expect("the copy finds the kept image"),
+    );
 
     let mut other = fixture_bytes();
     let last = other.len() - 1;
     other[last] ^= 0xff;
     assert!(
         cache
-            .get(&ImageSource::memory(EncodedImage::new(other)))
+            .get(
+                &ImageSource::memory(EncodedImage::new(other)),
+                &ImageRequest::full()
+            )
             .is_none(),
         "other bytes are another image"
     );
@@ -50,12 +74,15 @@ fn equal_bytes_in_two_allocations_share_one_decode() {
 fn bytes_that_do_not_decode_fail_with_decode() {
     let cache = ImageCache::default();
     let source = ImageSource::memory(EncodedImage::new(&b"not an image"[..]));
-    let failed = block_on(cache.load(&source, &LoadServices::new()));
+    let failed = block_on(cache.load(&source, &ImageRequest::full(), &LoadServices::new()));
     assert!(
         matches!(&failed, Err(error) if matches!(error.kind(), ImageLoadErrorKind::Decode(_))),
         "got {failed:?}"
     );
-    assert!(cache.get(&source).is_none(), "a failure is never kept");
+    assert!(
+        cache.get(&source, &ImageRequest::full()).is_none(),
+        "a failure is never kept"
+    );
 }
 
 /// A file is read and decoded, and kept under its path.
@@ -63,12 +90,20 @@ fn a_file_loads_and_is_kept_under_its_path() {
     let cache = ImageCache::default();
     let source = ImageSource::file(std::path::Path::new(fixture_path()));
     assert_eq!(source.path(), Some(std::path::Path::new(fixture_path())));
-    let loaded = block_on(cache.load(&source, &ThreadLanes::new().services()));
+    let loaded = block_on(cache.load(
+        &source,
+        &ImageRequest::full(),
+        &ThreadLanes::new().services(),
+    ));
     assert_fixture(&loaded.expect("the file decodes"));
     let again = ImageSource::file(Arc::<std::path::Path>::from(std::path::Path::new(
         fixture_path(),
     )));
-    assert_fixture(&cache.get(&again).expect("an equal path finds the image"));
+    assert_fixture(
+        &cache
+            .get(&again, &ImageRequest::full())
+            .expect("an equal path finds the image"),
+    );
 }
 
 /// Each refusal of the file reader keeps its kind: a missing file, a path
@@ -90,10 +125,14 @@ fn a_file_the_reader_refuses_keeps_its_kind() {
 
     let cache = ImageCache::default();
     let kind = |path: &std::path::Path| {
-        block_on(cache.load(&ImageSource::file(path), &LoadServices::new()))
-            .expect_err("the reader refuses")
-            .kind()
-            .clone()
+        block_on(cache.load(
+            &ImageSource::file(path),
+            &ImageRequest::full(),
+            &LoadServices::new(),
+        ))
+        .expect_err("the reader refuses")
+        .kind()
+        .clone()
     };
     let missing = kind(&directory.join("missing.png"));
     let not_a_file = kind(&directory);
@@ -142,9 +181,12 @@ fn an_image_in_memory_is_charged_its_encoded_bytes() {
     for (budget, kept) in [(charge, true), (charge - 1, false)] {
         let cache = ImageCache::new(flui_assets::ImageCacheConfig::default().budget(budget));
         let source = ImageSource::memory(EncodedImage::new(bytes.clone()));
-        assert_fixture(&block_on(cache.load(&source, &LoadServices::new())).expect("decodes"));
+        assert_fixture(
+            &block_on(cache.load(&source, &ImageRequest::full(), &LoadServices::new()))
+                .expect("decodes"),
+        );
         assert_eq!(
-            cache.get(&source).is_some(),
+            cache.get(&source, &ImageRequest::full()).is_some(),
             kept,
             "budget {budget} of {charge}"
         );

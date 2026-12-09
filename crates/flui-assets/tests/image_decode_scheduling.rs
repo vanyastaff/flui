@@ -21,7 +21,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use flui_assets::{ImageCache, ImageCacheConfig, ImageSource};
+use flui_assets::{ImageCache, ImageCacheConfig, ImageRequest, ImageSource};
 use flui_foundation::sync::{CrossThreadCondvar, CrossThreadMutex, WaitEnd};
 use flui_platform::assets::{AssetBundle, AssetKey, DirectoryAssets};
 use flui_platform::testing::{ScriptedHttp, ScriptedResponse};
@@ -117,9 +117,9 @@ fn decodes_leave_the_io_lane_free() {
     let source = files.write(SIGNATURE, "probe.img");
     let registry = ImageCache::default();
 
-    let image = block_on(registry.load(&source, &lanes.services()))
+    let image = block_on(registry.load(&source, &ImageRequest::full(), &lanes.services()))
         .expect("the decode reaches a free IO worker");
-    assert_eq!((image.width(), image.height()), (4, 2));
+    assert_eq!((image.pixels.width(), image.pixels.height()), (4, 2));
 }
 
 /// Decodes the gated format has run, and the gate they wait behind.
@@ -170,12 +170,17 @@ fn abandoned_loads_never_decode_and_do_not_delay_a_live_one() {
     let lanes = ThreadLanes::new();
     let registry = ImageCache::new(ImageCacheConfig::default().decode_threads(NonZeroUsize::MIN));
 
-    let blocker = registry.load(&files.write(SIGNATURE, "blocker.img"), &lanes.services());
+    let blocker = registry.load(
+        &files.write(SIGNATURE, "blocker.img"),
+        &ImageRequest::full(),
+        &lanes.services(),
+    );
     gate.wait_for_decodes(1);
     let stale: Vec<_> = (0..5)
         .map(|index| {
             registry.load(
                 &files.write(SIGNATURE, &format!("stale-{index}.img")),
+                &ImageRequest::full(),
                 &lanes.services(),
             )
         })
@@ -184,7 +189,7 @@ fn abandoned_loads_never_decode_and_do_not_delay_a_live_one() {
     std::thread::sleep(Duration::from_millis(100));
     drop(stale);
     let live_source = files.write(SIGNATURE, "live.img");
-    let live = registry.load(&live_source, &lanes.services());
+    let live = registry.load(&live_source, &ImageRequest::full(), &lanes.services());
     gate.open();
 
     let runtime = current_thread();
@@ -193,7 +198,7 @@ fn abandoned_loads_never_decode_and_do_not_delay_a_live_one() {
             .block_on(async { tokio::time::timeout(BUDGET, load).await })
             .expect("the load completes")
             .expect("the image decodes");
-        assert_eq!((image.width(), image.height()), (4, 2));
+        assert_eq!((image.pixels.width(), image.pixels.height()), (4, 2));
     }
     assert_eq!(
         gate.decodes.load(Ordering::SeqCst),
@@ -201,7 +206,7 @@ fn abandoned_loads_never_decode_and_do_not_delay_a_live_one() {
         "only the blocker and the live load decode; the abandoned ones never do"
     );
     assert!(
-        registry.get(&live_source).is_some(),
+        registry.get(&live_source, &ImageRequest::full()).is_some(),
         "the live image is kept"
     );
 }
@@ -228,13 +233,18 @@ fn loads_past_admission_are_bounded_by_count() {
     let lanes = ThreadLanes::new();
     let registry = ImageCache::new(ImageCacheConfig::default().decode_threads(NonZeroUsize::MIN));
 
-    let blocker = registry.load(&files.write(BLOCKER, "blocker.img"), &lanes.services());
+    let blocker = registry.load(
+        &files.write(BLOCKER, "blocker.img"),
+        &ImageRequest::full(),
+        &lanes.services(),
+    );
     gate.wait_for_decodes(1);
     let held: Vec<_> = urls
         .iter()
         .map(|url| {
             registry.load(
                 &ImageSource::network(url.as_str(), &http.handle()),
+                &ImageRequest::full(),
                 &lanes.services(),
             )
         })
@@ -302,7 +312,7 @@ fn decode_slots_go_to_the_earliest_admitted_ready_load() {
             .block_on(async { tokio::time::timeout(BUDGET, load).await })
             .expect("the load completes")
             .expect("the image decodes");
-        assert_eq!((image.width(), image.height()), (4, 2));
+        assert_eq!((image.pixels.width(), image.pixels.height()), (4, 2));
     };
 
     // A ready load does not wait for an earlier one still fetching.
@@ -311,10 +321,15 @@ fn decode_slots_go_to_the_earliest_admitted_ready_load() {
     http.respond(slow, ScriptedResponse::ok(response.clone()));
     let fetching = registry.load(
         &ImageSource::network(slow, &http.handle()),
+        &ImageRequest::full(),
         &lanes.services(),
     );
     arrive(&http, slow);
-    finish(registry.load(&files.write(FILE, "ready.img"), &lanes.services()));
+    finish(registry.load(
+        &files.write(FILE, "ready.img"),
+        &ImageRequest::full(),
+        &lanes.services(),
+    ));
     assert_eq!(
         *order.lock(),
         ["file"],
@@ -329,14 +344,23 @@ fn decode_slots_go_to_the_earliest_admitted_ready_load() {
     http.hold(held);
     http.respond(held, ScriptedResponse::ok(response));
 
-    let blocker = registry.load(&files.write(BLOCKER, "blocker.img"), &lanes.services());
+    let blocker = registry.load(
+        &files.write(BLOCKER, "blocker.img"),
+        &ImageRequest::full(),
+        &lanes.services(),
+    );
     gate.wait_for_decodes(1);
     let network = registry.load(
         &ImageSource::network(held, &http.handle()),
+        &ImageRequest::full(),
         &lanes.services(),
     );
     arrive(&http, held);
-    let file = registry.load(&files.write(FILE, "file.img"), &lanes.services());
+    let file = registry.load(
+        &files.write(FILE, "file.img"),
+        &ImageRequest::full(),
+        &lanes.services(),
+    );
     // The file's read finishes and it waits for the slot before the response
     // is even sent; then the network load's bytes arrive and it waits too.
     std::thread::sleep(Duration::from_millis(100));
