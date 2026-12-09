@@ -494,8 +494,11 @@ cache as Cargo's build directory (`CARGO_BUILD_BUILD_DIR`, pinned by
 `a_nested_build_keeps_its_intermediates_in_the_shared_cache`), so a user-wide
 `build.build-dir` with `{workspace-path-hash}` does not give every temporary project
 cold intermediates of its own. trybuild keeps its own `tests/trybuild/` there, since
-it builds with a different `--cfg` and would thrash a shared cache; it runs Cargo with
-the test's environment and does not set the build directory yet. Nothing
+it builds with a different `--cfg` and would thrash a shared cache. It sets no build
+directory, so the `build-dir` setting decides where its intermediates go: with
+`{workspace-path-hash}`, its project at the same `tests/trybuild/<crate>/` on every run hashes
+to one directory per crate that every run reuses; with a literal `CARGO_BUILD_BUILD_DIR`, it
+shares the outer build's directory, where its different `--cfg` brings back that thrash. Nothing
 prunes these three directories: they grow with every FLUI version and feature
 set built through them (1.5-3 GB each is normal). Delete them by hand while no test runs:
 `target/cli-template-check/`, `target/facade-consumer-check/` and `target/tests/trybuild/`;

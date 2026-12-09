@@ -230,8 +230,23 @@ impl View for Kept {
 /// What one reader observed.
 #[derive(Clone, Default)]
 struct Seen {
-    seen: Rc<Cell<Option<u32>>>,
+    /// The tone the reader read in its last build, if it found a provider.
+    tone: Rc<Cell<Option<u32>>>,
     changes: Rc<Cell<usize>>,
+    /// Where `did_change_dependencies` writes `name`, in the order the readers run it.
+    woke: Rc<RefCell<Vec<&'static str>>>,
+    name: &'static str,
+}
+
+impl Seen {
+    /// A probe named `name` that writes its wakes to `woke`, beside other readers.
+    fn logged(name: &'static str, woke: &Rc<RefCell<Vec<&'static str>>>) -> Self {
+        Self {
+            woke: Rc::clone(woke),
+            name,
+            ..Self::default()
+        }
+    }
 }
 
 /// Reads the nearest `K` in every build and counts its dependency changes.
@@ -262,10 +277,11 @@ impl<K: Tone> StatefulView for Reader<K> {
 impl<K: Tone> ViewState<Reader<K>> for ReaderState {
     fn did_change_dependencies(&mut self, _ctx: &dyn LifecycleContext) {
         self.0.changes.set(self.0.changes.get() + 1);
+        self.0.woke.borrow_mut().push(self.0.name);
     }
 
     fn build(&self, _view: &Reader<K>, ctx: &dyn BuildContext) -> impl IntoView {
-        self.0.seen.set(ctx.depend_on::<K, _>(Tone::tone));
+        self.0.tone.set(ctx.depend_on::<K, _>(Tone::tone));
         Leaf
     }
 }
@@ -509,7 +525,7 @@ pub(crate) fn provided_value_change_notifies_like_inherited_element() {
         let probe = Seen::default();
         let view = |tone| (kind.provider)(tone, (kind.reader)(&probe));
         let frames = Frames::mount(&view(1));
-        assert_eq!(probe.seen.get(), Some(1), "{}: first read", kind.name);
+        assert_eq!(probe.tone.get(), Some(1), "{}: first read", kind.name);
         assert_eq!(probe.changes.get(), 0, "{}: nothing changed yet", kind.name);
 
         frames.update(&view(1));
@@ -521,7 +537,7 @@ pub(crate) fn provided_value_change_notifies_like_inherited_element() {
         );
 
         frames.update(&view(2));
-        assert_eq!(probe.seen.get(), Some(2), "{}: the new value", kind.name);
+        assert_eq!(probe.tone.get(), Some(2), "{}: the new value", kind.name);
         assert_eq!(
             probe.changes.get(),
             1,
@@ -551,11 +567,11 @@ pub(crate) fn provided_value_follows_a_moved_subtree() {
             Group(vec![(kind.provider)(1, first), (kind.provider)(2, second)])
         };
         let frames = Frames::mount(&view(true).boxed());
-        assert_eq!(probe.seen.get(), Some(1), "{}: under the first", kind.name);
+        assert_eq!(probe.tone.get(), Some(1), "{}: under the first", kind.name);
 
         frames.update(&view(false));
         assert_eq!(
-            probe.seen.get(),
+            probe.tone.get(),
             Some(2),
             "{}: the moved reader resolves its new provider",
             kind.name
@@ -602,7 +618,7 @@ pub(crate) fn provided_value_unmount_releases_dependents() {
         frames.update(&Group(vec![Leaf.boxed()]));
         let late = Seen::default();
         frames.update(&Group(vec![(kind.provider)(3, (kind.reader)(&late))]));
-        assert_eq!(late.seen.get(), Some(3), "{}: a fresh provider", kind.name);
+        assert_eq!(late.tone.get(), Some(3), "{}: a fresh provider", kind.name);
         assert_eq!(
             probe.changes.get(),
             0,
@@ -649,8 +665,8 @@ pub(crate) fn provided_set_change_rescopes_the_subtree() {
         };
 
         let frames = Frames::mount(&view(Published::palette(5)));
-        assert_eq!(palette.seen.get(), Some(5), "{name}: the inner palette");
-        assert_eq!(density.seen.get(), Some(7), "{name}: the outer density");
+        assert_eq!(palette.tone.get(), Some(5), "{name}: the inner palette");
+        assert_eq!(density.tone.get(), Some(7), "{name}: the outer density");
 
         // The inner provider drops one type and adds the other while both
         // readers are mounted.
@@ -659,8 +675,8 @@ pub(crate) fn provided_set_change_rescopes_the_subtree() {
             density: Some(9),
             ..Published::default()
         }));
-        assert_eq!(palette.seen.get(), Some(1), "{name}: falls to the outer");
-        assert_eq!(density.seen.get(), Some(9), "{name}: finds the inner");
+        assert_eq!(palette.tone.get(), Some(1), "{name}: falls to the outer");
+        assert_eq!(density.tone.get(), Some(9), "{name}: finds the inner");
         assert_eq!(palette.changes.get(), 1, "{name}: the palette reader woke");
         assert_eq!(density.changes.get(), 1, "{name}: the density reader woke");
 
@@ -669,12 +685,42 @@ pub(crate) fn provided_set_change_rescopes_the_subtree() {
             density: Some(10),
             ..Published::default()
         }));
-        assert_eq!(density.seen.get(), Some(10), "{name}: the new density");
+        assert_eq!(density.tone.get(), Some(10), "{name}: the new density");
         assert_eq!(density.changes.get(), 2, "{name}: its reader woke");
         assert_eq!(
             palette.changes.get(),
             1,
             "{name}: the palette reader did not"
+        );
+    }
+}
+
+pub(crate) fn readers_of_a_gone_type_wake_in_child_order() {
+    for (name, publisher) in PUBLISHERS {
+        let woke = Rc::new(RefCell::new(Vec::new()));
+        let first = Seen::logged("first", &woke);
+        let second = Seen::logged("second", &woke);
+        let view = |inner: Published| {
+            let readers = Group(vec![reader::<Palette>(&first), reader::<Palette>(&second)]);
+            publisher(Published::palette(1), publisher(inner, readers.boxed()))
+        };
+
+        let frames = Frames::mount(&view(Published::palette(5)));
+        woke.borrow_mut().clear();
+
+        // The inner provider stops publishing the palette, so the type leaves
+        // its set and both readers fall to the outer one.
+        frames.update(&view(Published::default()));
+        assert_eq!(first.tone.get(), Some(1), "{name}: the first falls through");
+        assert_eq!(
+            second.tone.get(),
+            Some(1),
+            "{name}: the second falls through"
+        );
+        assert_eq!(
+            *woke.borrow(),
+            ["first", "second"],
+            "{name}: the readers wake in child order"
         );
     }
 }
@@ -763,12 +809,12 @@ fn expect_chain(above: &[Step], steps: &[Step], probes: &[(Seen, Seen)], phase: 
         }
         let depth = position + 1;
         assert_eq!(
-            palette.seen.get(),
+            palette.tone.get(),
             palette_wanted,
             "{phase}: the palette at chain position {depth}"
         );
         assert_eq!(
-            density.seen.get(),
+            density.tone.get(),
             density_wanted,
             "{phase}: the density at chain position {depth}"
         );
@@ -963,7 +1009,7 @@ pub(crate) fn a_provide_panic_is_recorded_and_keeps_the_frame() {
             )])
         };
         let frames = Frames::mount(&view(1).boxed());
-        assert_eq!(probe.seen.get(), Some(1), "{name}: published");
+        assert_eq!(probe.tone.get(), Some(1), "{name}: published");
 
         fail.set(true);
         frames.update(&view(2));
@@ -978,7 +1024,7 @@ pub(crate) fn a_provide_panic_is_recorded_and_keeps_the_frame() {
             Published::palette(4),
             reader::<Palette>(&late),
         )]));
-        assert_eq!(late.seen.get(), Some(4), "{name}: the frame after");
+        assert_eq!(late.tone.get(), Some(4), "{name}: the frame after");
     }
 }
 
@@ -998,7 +1044,7 @@ pub(crate) fn a_replaced_value_that_panics_in_drop_keeps_its_notification() {
             )
         };
         let frames = Frames::mount(&view(1));
-        assert_eq!(probe.seen.get(), Some(1), "{name}: published");
+        assert_eq!(probe.tone.get(), Some(1), "{name}: published");
 
         armed.set(true);
         let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -1007,7 +1053,7 @@ pub(crate) fn a_replaced_value_that_panics_in_drop_keeps_its_notification() {
         assert!(unwound.is_err(), "{name}: the root's failure unwinds");
         let _ = frames.owner.borrow_mut().take_recovered_panics();
         frames.update(&view(2));
-        assert_eq!(probe.seen.get(), Some(2), "{name}: the replacement is read");
+        assert_eq!(probe.tone.get(), Some(2), "{name}: the replacement is read");
         assert_eq!(probe.changes.get(), 1, "{name}: its reader was notified");
     }
 }
@@ -1027,12 +1073,12 @@ pub(crate) fn a_signal_read_in_provide_republishes_on_write() {
             },
             reader::<Palette>(&probe),
         ));
-        assert_eq!(probe.seen.get(), Some(1), "{name}: published");
+        assert_eq!(probe.tone.get(), Some(1), "{name}: published");
 
         for next in [2, 3] {
             writer.write(|ctx| tone.set(ctx, next)).expect("live");
             frames.drain();
-            assert_eq!(probe.seen.get(), Some(next), "{name}: after the write");
+            assert_eq!(probe.tone.get(), Some(next), "{name}: after the write");
         }
     }
 }
@@ -1054,11 +1100,11 @@ pub(crate) fn a_type_published_twice_keeps_the_last() {
             },
             reader::<Palette>(&probe),
         ));
-        assert_eq!(probe.seen.get(), Some(1), "{name}: the later value");
+        assert_eq!(probe.tone.get(), Some(1), "{name}: the later value");
 
         writer.write(|ctx| tone.set(ctx, 2)).expect("live");
         frames.drain();
-        assert_eq!(probe.seen.get(), Some(2), "{name}: the later value again");
+        assert_eq!(probe.tone.get(), Some(2), "{name}: the later value again");
     }
 }
 
