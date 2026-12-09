@@ -3,6 +3,7 @@
 //! bounded before any pixel is decoded.
 
 use super::image::Image;
+use super::image_request::DecodedImage;
 
 /// The largest image a decode produces, in RGBA8 bytes: 256 MiB (a 64 MP
 /// image), and 128 MiB (32 MP) on Android, iOS and the web.
@@ -53,28 +54,6 @@ pub enum ImageDecodeError {
     /// broken.
     #[error("the image does not decode: {0}")]
     Malformed(String),
-}
-
-/// A decode kept at a size of its own: the pixels, and the size in pixels of
-/// the source they were reduced from.
-///
-/// A reader lays the image out by `source_size`, so a reduced decode takes
-/// the box the full one would (ADR-0422 §6), and draws `pixels` over the
-/// rectangle the full source would fill.
-#[derive(Clone, Debug)]
-pub struct DecodedImage {
-    /// The decoded pixels, at most `source_size` on each axis.
-    pub pixels: Image,
-    /// The source's size in pixels, as its header states it.
-    pub source_size: (u32, u32),
-}
-
-impl DecodedImage {
-    /// Whether these pixels hold at least `size` on each axis.
-    #[must_use]
-    pub fn covers(&self, size: (u32, u32)) -> bool {
-        self.pixels.width() >= size.0 && self.pixels.height() >= size.1
-    }
 }
 
 impl Image {

@@ -1,15 +1,14 @@
 //! [`AssetImage`] — an [`ImageProvider`] for one of the application's assets.
 
-use std::future::Future;
-use std::pin::Pin;
 use std::sync::Arc;
 
-use flui_assets::{ImageRequest, ImageSource};
+use flui_assets::ImageSource;
 use flui_painting::paint::Image as PixelImage;
+use flui_painting::paint::{DecodedImage, ImageRequest};
 use flui_platform::assets::{AssetKey, AssetKeyError};
 
 use super::cache_key::ImageCacheKey;
-use super::provider::{ImageProvider, ImageProviderError, ImageServices};
+use super::provider::{ImageProvider, ImageProviderError, ImageServices, Resolving};
 
 /// An [`ImageProvider`] that reads one of the application's assets by its
 /// key through the host's asset bundle (`flui_platform::assets::AssetBundleCapability`,
@@ -92,12 +91,10 @@ impl ImageProvider for AssetImage {
     /// [`ImageProviderError::ImageCacheUnavailable`], without a bundle with
     /// [`ImageProviderError::AssetBundleUnavailable`], and reads nothing.
     /// Failed loads are not cached and a later request can retry. Dropping
-    /// the future cancels the load once no other request waits for it.
-    fn resolve_async(
-        &self,
-        services: &ImageServices,
-    ) -> Pin<Box<dyn Future<Output = Result<PixelImage, ImageProviderError>> + Send + 'static>>
-    {
+    /// the future cancels the load once no other request waits for it. The
+    /// decode keeps at least the size `request` asks for, and the cache one
+    /// entry per source at the largest size asked.
+    fn resolve_async(&self, services: &ImageServices, request: &ImageRequest) -> Resolving {
         // The cache is asked for before the bundle, so a host missing both
         // answers that it keeps no cache.
         if services.image_cache().is_none() {
@@ -110,16 +107,15 @@ impl ImageProvider for AssetImage {
             Ok(source) => source,
             Err(error) => return Box::pin(async move { Err(error) }),
         };
-        services.load(&source)
+        services.load(&source, request)
     }
 
     /// The cache's decoded image for this key; `None` without a cache, a
     /// bundle or a valid key.
-    fn cached(&self, services: &ImageServices) -> Option<PixelImage> {
+    fn cached(&self, services: &ImageServices, request: &ImageRequest) -> Option<DecodedImage> {
         services
             .image_cache()?
-            .get(&self.source(services).ok()?, &ImageRequest::full())
-            .map(|decoded| decoded.pixels)
+            .get(&self.source(services).ok()?, request)
     }
 
     fn cache_key(&self) -> Option<ImageCacheKey> {

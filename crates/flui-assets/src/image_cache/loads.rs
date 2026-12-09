@@ -89,7 +89,7 @@ use flui_foundation::IdMint;
 use flui_foundation::memory::MemoryPressureLevel;
 use flui_foundation::panic::{FirstPanic, drop_contained, payload_text};
 use flui_foundation::sync::CrossThreadMutex;
-use flui_painting::paint::{DecodedImage, Image, MAX_ENCODED_IMAGE_BYTES};
+use flui_painting::paint::{DecodedImage, Image, ImageRequest, MAX_ENCODED_IMAGE_BYTES};
 use flui_platform::assets::{AssetAuthority, AssetBundle, AssetKey};
 use flui_platform::executor::{Executor, Lane, SpawnError};
 use flui_platform::file::read_bounded;
@@ -98,7 +98,6 @@ use tokio::sync::oneshot;
 
 use super::encoded::EncodedImage;
 use super::ordered_slots::{AdmissionOrder, OrderedSlots, Reservation, Slot, Start};
-use super::request::ImageRequest;
 use crate::error::{ImageLoadError, ImageLoadErrorKind};
 
 /// Decoded bytes a cache keeps by default.
@@ -299,7 +298,8 @@ type Lanes = Option<Arc<dyn Executor>>;
 ///
 /// ```
 /// use std::sync::Arc;
-/// use flui_assets::{ImageCache, ImageRequest, ImageSource, LoadServices};
+/// use flui_assets::{ImageCache, ImageSource, LoadServices};
+/// use flui_painting::paint::ImageRequest;
 /// use flui_platform::assets::{AssetBundle, AssetKey};
 /// use flui_platform::executor::Executor;
 ///

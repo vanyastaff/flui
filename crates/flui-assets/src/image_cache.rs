@@ -5,16 +5,14 @@ use std::num::NonZeroUsize;
 use std::sync::Arc;
 
 use flui_foundation::memory::{MemoryPressureLevel, ReclaimMemory};
-use flui_painting::paint::DecodedImage;
+use flui_painting::paint::{DecodedImage, ImageRequest};
 
 mod encoded;
 mod loads;
 mod ordered_slots;
-mod request;
 
 pub use encoded::EncodedImage;
 pub use loads::{ImageLoad, ImageSource, LoadServices};
-pub use request::ImageRequest;
 
 /// How an [`ImageCache`] keeps and decodes images.
 ///

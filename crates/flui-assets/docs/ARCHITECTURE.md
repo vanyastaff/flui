@@ -10,8 +10,7 @@ is the crate root:
 
 | Item | What it is |
 |------|------------|
-| `ImageCache` | The decoded images one owner keeps, one entry per source, and the loads that fill them: `load` and the synchronous probe `get`, each for an `ImageRequest`; `ReclaimMemory` gives them back under pressure. |
-| `ImageRequest` | What size of a source a load keeps: `full()`, or a `Send + Sync` function of the source's size; `decode_size` clamps its answer to `1..=source`. |
+| `ImageCache` | The decoded images one owner keeps, one entry per source, and the loads that fill them: `load` and the synchronous probe `get`, each for a `flui_painting::paint::ImageRequest` (what size of a source a load keeps: `full()`, or a `Send + Sync` function of the source's size, its answer clamped to `1..=source`); `ReclaimMemory` gives them back under pressure. |
 | `ImageCacheConfig` | The byte budget and the number of decodes at once. |
 | `ImageCacheCapability` | The cache of the acquiring widget's UI runtime; `per_runtime` is the provider every host registers. |
 | `ImageSource` | What a load reads: an asset key with the bundle that reads it (ADR-0384 §6), a URL with the HTTP client that fetches it (ADR-0386), encoded bytes the application holds, or a local file by its path. |
@@ -20,9 +19,8 @@ is the crate root:
 | `ImageLoad` | The future one request awaits, answering a `DecodedImage` (the pixels and the source's size); dropping the last one cancels the load. |
 | `ImageLoadError`, `ImageLoadErrorKind` | The source a load failed for, and why. |
 
-The crate has six private modules: `capability`, `error`, `image_cache` (the public types),
-`image_cache::encoded` (where `EncodedImage` is defined), `image_cache::request` (where
-`ImageRequest` is defined) and `image_cache::loads` (the LRU, the
+The crate has five private modules: `capability`, `error`, `image_cache` (the public types),
+`image_cache::encoded` (where `EncodedImage` is defined) and `image_cache::loads` (the LRU, the
 pending map, the load and decode slots and the load's run), with `image_cache::ordered_slots`
 beneath it.
 
