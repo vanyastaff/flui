@@ -23,7 +23,7 @@ struct InstanceInput {
     @location(6) outer_radii_y: vec4<f32>,         // Local Y corner radii [tl, tr, br, bl]
     @location(7) inner_and_offset: vec4<f32>,      // [inner_local_w, inner_local_h, dev_offset_x, dev_offset_y]
     @location(8) blur_and_spread: vec2<f32>,       // [device_blur_sigma, local_spread]
-    @location(9) flags_and_pad: vec2<u32>,         // [SHADOW_FLAG_*, _pad]
+    @location(9) flags_and_depth: vec2<u32>,       // [SHADOW_FLAG_*, early-Z depth bits]
     @location(10) shadow_color: vec4<f32>,         // Linear RGBA
 }
 
@@ -193,7 +193,8 @@ fn vs_main(
     let clip_x = ((world_pos.x - viewport.root_origin.x) / viewport.size.x) * 2.0 - 1.0;
     let clip_y = 1.0 - ((world_pos.y - viewport.root_origin.y) / viewport.size.y) * 2.0;
 
-    out.clip_position = vec4<f32>(clip_x, clip_y, 0.0, 1.0);
+    // Zero bits are depth 0.0; only an early-Z pass sets them (ADR-0427 §3).
+    out.clip_position = vec4<f32>(clip_x, clip_y, bitcast<f32>(instance.flags_and_depth.y), 1.0);
     out.d_dev = world_pos - instance.outer_center_and_size.xy;
     out.local_size = instance.outer_center_and_size.zw;
     out.inv_linear = instance.inv_linear;
@@ -201,7 +202,7 @@ fn vs_main(
     out.outer_radii_y = instance.outer_radii_y;
     out.inner_and_offset = instance.inner_and_offset;
     out.blur_and_spread = instance.blur_and_spread;
-    out.flags = instance.flags_and_pad.x;
+    out.flags = instance.flags_and_depth.x;
     out.shadow_color = instance.shadow_color;
 
     return out;

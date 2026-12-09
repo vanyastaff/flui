@@ -35,7 +35,7 @@ struct VertexInput {
     @location(0) position: vec2<f32>,  // Quad corner [0-1, 0-1]
 }
 
-// Instance input (per-rectangle data, 80 bytes)
+// Instance input (per-rectangle data, 84 bytes)
 struct InstanceInput {
     @location(2) bounds: vec4<f32>,              // [x_local, y_local, width_local, height_local]
     @location(3) color: vec4<f32>,               // [r, g, b, a] in 0-1 range
@@ -44,6 +44,7 @@ struct InstanceInput {
     @location(6) transform_translate: vec2<f32>, // [tx, ty] translation part of affine
     @location(7) clip_id: u32,                   // index into @group(2) clip_table (0 = unclipped)
     @location(8) shape_flags: u32,               // RECT_FLAG_ALIASED | RECT_FLAG_SUPERELLIPSE
+    @location(9) stroke_width: f32,              // concentric band width in local units (0 = fill)
 }
 
 // Vertex output / Fragment input
@@ -56,6 +57,7 @@ struct VertexOutput {
     @location(4) world_pos: vec2<f32>,
     @location(5) @interpolate(flat) clip_id: u32,
     @location(6) @interpolate(flat) shape_flags: u32,
+    @location(7) @interpolate(flat) stroke_width: f32,
 }
 
 // Viewport uniform (for screen-space to clip-space conversion)
@@ -144,6 +146,7 @@ fn vs_main(
     out.world_pos = device_pos;
     out.clip_id = instance.clip_id;
     out.shape_flags = instance.shape_flags;
+    out.stroke_width = instance.stroke_width;
 
     return out;
 }
@@ -161,11 +164,14 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
 
     // Evaluate both distance fields unconditionally so screen-space derivatives
     // inside `sdfToAlpha` stay in uniform control flow for WebGPU/Tint.
-    let dist = select(
+    let shape_dist = select(
         sdRoundedBox(p, half, in.corner_radii),
         sdRoundedSuperellipse(p, half, in.corner_radii),
         is_superellipse,
     );
+    // A positive width draws the band `-w <= d <= 0` (ADR-0427 §1). Its
+    // normal is the shape's up to sign, which `sdfToAlpha` does not read.
+    let dist = concentricBand(shape_dist, in.stroke_width);
     let normal = select(
         sdRoundedBoxNormal(p, half, in.corner_radii),
         sdRoundedSuperellipseNormal(p, half, in.corner_radii),

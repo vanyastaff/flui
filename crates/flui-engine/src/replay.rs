@@ -127,6 +127,10 @@ pub(super) struct GpuReplay {
     pub(super) z_circles: Vec<crate::record::instancing::CompactCircleInstance>,
     pub(super) z_glyphs: Vec<crate::record::instancing::CompactGlyphInstance>,
     pub(super) z_linear_gradients: Vec<crate::record::effects::LinearGradientInstance>,
+    pub(super) z_shadows: Vec<crate::record::instancing::ShadowInstance>,
+    /// The family and device bounds of each translucent run an early-Z pass
+    /// admitted, which each later run of another family is tested against.
+    pub(super) z_run_bounds: Vec<(u8, [f32; 4])>,
     // Every cached mask is produced earlier in the same submit encoder. One
     // clip can hold masks over different crops; a request reuses any whose
     // crop contains its own.
@@ -338,6 +342,8 @@ impl GpuReplay {
             z_circles: Vec::new(),
             z_glyphs: Vec::new(),
             z_linear_gradients: Vec::new(),
+            z_shadows: Vec::new(),
+            z_run_bounds: Vec::new(),
             clip_bindings: rustc_hash::FxHashMap::default(),
             clip_tape: crate::record::clip_chain::ClipTape::default(),
             segment_clip_bindings: Vec::new(),

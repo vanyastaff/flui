@@ -799,7 +799,7 @@ impl super::GpuReplay {
             state.gradient_pipeline = None;
         }
         let target_family = match (run, unclipped) {
-            (DrawRun::Rect(_) | DrawRun::Circle(_), false) => Some(1),
+            (DrawRun::Rect(_) | DrawRun::Circle(_), false) | (DrawRun::Arc(_), _) => Some(1),
             (DrawRun::Glyph(_), false) => Some(2),
             _ => None,
         };

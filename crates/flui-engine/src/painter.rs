@@ -1335,6 +1335,17 @@ impl FramePainter {
         )
     }
 
+    /// The clip slot each arc recorded so far in the open segment names.
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) fn current_arc_clip_ids(&self) -> Vec<u32> {
+        self.current_segment
+            .arc_batch
+            .instances
+            .iter()
+            .map(|instance| instance.clip_id)
+            .collect::<Vec<u32>>()
+    }
+
     #[cfg(all(test, feature = "testing"))]
     pub(crate) fn texture_cache_mut(
         &mut self,

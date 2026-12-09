@@ -385,4 +385,201 @@ mod gpu_tests {
             "pixels with partial or missing coverage: {wrong:?}"
         );
     }
+
+    // ── Concentric bands (ADR-0427 §1) ────────────────────────────────────────
+
+    /// Whether the local point `(x, y)` is inside the rounded box centred at
+    /// the origin with half extents `half` and one circular radius `radius`.
+    fn inside_rounded_box(x: f32, y: f32, half: (f32, f32), radius: f32) -> bool {
+        let (qx, qy) = (x.abs() - half.0 + radius, y.abs() - half.1 + radius);
+        if qx > 0.0 && qy > 0.0 {
+            qx * qx + qy * qy <= radius * radius
+        } else {
+            x.abs() <= half.0 && y.abs() <= half.1
+        }
+    }
+
+    /// One band: the ring between the rounded box `half`, `radius` and the
+    /// same box deflated by `width`, as a local inside-test.
+    fn inside_band(x: f32, y: f32, half: (f32, f32), radius: f32, width: f32) -> bool {
+        inside_rounded_box(x, y, half, radius)
+            && !inside_rounded_box(
+                x,
+                y,
+                (half.0 - width, half.1 - width),
+                (radius - width).max(0.0),
+            )
+    }
+
+    /// A band drawn and read back, against the area oracle.
+    struct BandReadback {
+        /// The oracle's boundary pixels that differ from the readback by more
+        /// than the calibration tolerance.
+        failed: usize,
+        /// The oracle's boundary pixels.
+        total: usize,
+        pixels: Vec<[u8; 4]>,
+    }
+
+    /// Renders what `draw` records and reads it back against the oracle.
+    fn band_against_oracle(
+        label: &str,
+        draw: impl FnOnce(&mut FramePainter),
+        device_to_local: impl Fn(f32, f32) -> (f32, f32),
+        inside_local: impl Fn(f32, f32) -> bool,
+    ) -> BandReadback {
+        let (device, queue) = acquire_test_device_and_queue();
+        let (surface_texture, surface_view) = create_render_surface(&device);
+        clear_surface(&device, &queue, &surface_view);
+        let mut painter = build_painter(Arc::clone(&device), Arc::clone(&queue));
+        draw(&mut painter);
+        let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, Some(label));
+        painter
+            .render(
+                RenderTarget::sampleable(&surface_view, &surface_texture),
+                &mut encoder,
+            )
+            .expect("painter.render must succeed");
+        queue.submit(std::iter::once(encoder.finish()));
+        let pixels = readback_pixels(&device, &queue, &surface_texture);
+        let boundary = boundary_pixel_indices(|px, py| {
+            let (x, y) = device_to_local(px, py);
+            inside_local(x, y)
+        });
+        let failed = boundary
+            .iter()
+            .filter(|(index, coverage)| {
+                let oracle = (coverage * 255.0).round() as u8;
+                pixels[*index][3].abs_diff(oracle) > CALIBRATION_TOLERANCE_U8
+            })
+            .count();
+        BandReadback {
+            failed,
+            total: boundary.len(),
+            pixels,
+        }
+    }
+
+    /// A concentric border, as `BoxDecoration` paints it (a `DRRect` whose
+    /// inner shape is the outer one deflated by the width) and as a stroked
+    /// rounded rectangle, draws the ring the 8×8 area oracle covers: under a
+    /// rotation with a non-uniform scale (the affine route), under a
+    /// non-uniform scale on the device grid (the fitted route) and at rest.
+    /// The ring's hole stays empty and the middle of the band is opaque, so a
+    /// band drawn as a fill or a ring that lost its inner edge fails.
+    #[test]
+    fn concentric_borders_match_the_area_oracle() {
+        use flui_foundation::geometry::{Offset, RRect};
+
+        let half = (32.0_f32, 26.0_f32);
+        let (radius, width) = (12.0_f32, 5.0_f32);
+        let outer = RRect::from_rect_circular(
+            Rect::from_ltrb(
+                f64::from(-half.0),
+                f64::from(-half.1),
+                f64::from(half.0),
+                f64::from(half.1),
+            ),
+            f64::from(radius),
+        );
+        let inner = outer.inflate(-f64::from(width));
+        let paint = Paint::fill(Color::WHITE);
+
+        // The affine route: a rotation and a non-uniform scale.
+        let (angle, sx, sy) = (25.0_f32.to_radians(), 1.3_f32, 0.8_f32);
+        let (sin, cos) = angle.sin_cos();
+        let rotated = |px: f32, py: f32| {
+            let (dx, dy) = (px - 64.0, py - 64.0);
+            ((cos * dx + sin * dy) / sx, (-sin * dx + cos * dy) / sy)
+        };
+        // The fitted route: one scale on each axis, every edge on a pixel.
+        let (gx, gy) = (1.5_f32, 0.75_f32);
+        let grid_half = (32.0_f32, 40.0_f32);
+        let grid_width = 4.0_f32;
+        let grid_outer =
+            RRect::from_rect_circular(Rect::from_ltrb(-32.0, -40.0, 32.0, 40.0), f64::from(radius));
+        let scaled = |px: f32, py: f32| ((px - 64.0) / gx, (py - 64.0) / gy);
+        // A stroke of 6 centred on the box, so its band is the box inflated
+        // by 3 with radii 15, at rest.
+        let stroked =
+            RRect::from_rect_circular(Rect::from_ltrb(-29.0, -23.0, 29.0, 23.0), f64::from(radius));
+        let at_rest = |px: f32, py: f32| (px - 64.0, py - 64.0);
+
+        let cases = [
+            (
+                "rotated and non-uniformly scaled DRRect",
+                band_against_oracle(
+                    "rotated band",
+                    |painter| {
+                        painter.translate(Offset::new(64.0, 64.0));
+                        painter.rotate(angle);
+                        painter.scale(sx, sy);
+                        painter.draw_drrect(outer, inner, &paint);
+                    },
+                    rotated,
+                    |x, y| inside_band(x, y, half, radius, width),
+                ),
+                (64.0, 64.0),
+                (
+                    64.0 + cos * (half.0 - width * 0.5) * sx,
+                    64.0 + sin * (half.0 - width * 0.5) * sx,
+                ),
+            ),
+            (
+                "DRRect under a non-uniform grid scale",
+                band_against_oracle(
+                    "grid band",
+                    |painter| {
+                        painter.translate(Offset::new(64.0, 64.0));
+                        painter.scale(gx, gy);
+                        painter.draw_drrect(
+                            grid_outer,
+                            grid_outer.inflate(-f64::from(grid_width)),
+                            &paint,
+                        );
+                    },
+                    scaled,
+                    |x, y| inside_band(x, y, grid_half, radius, grid_width),
+                ),
+                (64.0, 64.0),
+                (64.0 + (grid_half.0 - grid_width * 0.5) * gx, 64.0),
+            ),
+            (
+                "stroked rounded rectangle",
+                band_against_oracle(
+                    "stroke band",
+                    |painter| {
+                        painter.translate(Offset::new(64.0, 64.0));
+                        painter.draw_rrect(stroked, &Paint::stroke(Color::WHITE, 6.0));
+                    },
+                    at_rest,
+                    |x, y| inside_band(x, y, (32.0, 26.0), radius + 3.0, 6.0),
+                ),
+                (64.0, 64.0),
+                (64.0 + 29.0, 64.0),
+            ),
+        ];
+        for (
+            label,
+            BandReadback {
+                failed,
+                total,
+                pixels,
+            },
+            hole,
+            band,
+        ) in cases
+        {
+            assert!(total >= 64, "{label}: only {total} boundary pixels");
+            let at =
+                |(x, y): (f32, f32)| pixels[y as usize * SURFACE_WIDTH as usize + x as usize][3];
+            assert_eq!(at(hole), 0, "{label}: the ring's hole is drawn");
+            assert!(at(band) > 240, "{label}: the band's middle is {}", at(band));
+            assert!(
+                failed * 20 <= total,
+                "{label}: {failed}/{total} boundary pixels differ from the area oracle by more \
+                 than {CALIBRATION_TOLERANCE_U8}"
+            );
+        }
+    }
 }
