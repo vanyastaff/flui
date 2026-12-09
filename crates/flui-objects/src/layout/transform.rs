@@ -505,7 +505,7 @@ impl RenderBox for RenderTransform {
     ///
     /// Still overridden, and the reason changed with `paint_effects`: the
     /// default derives the mapping FROM `paint_effects`'s `transform` field,
-    /// which is `None` for a pure translation — `paint` applies that one as a
+    /// which is `None` for a translation at rest: `paint` applies that one as a
     /// plain child offset instead of a layer. Coordinate mapping needs the
     /// matrix in **both** branches, so deriving it from the value would
     /// silently drop the translation from `transform_to` / local-to-global

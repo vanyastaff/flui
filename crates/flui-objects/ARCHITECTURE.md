@@ -595,26 +595,41 @@ panic in the box's layout, and a child's panic that leaves a stand-in),
 and `every_keeper_of_a_shown_record_runs_the_shared_row`, which fails the
 crate's tests for a type that keeps a record without running the shared row.
 
-### An animated translation keeps its transform layer
+### A transform states whether it is moving
 
-**Rule:** `RenderTransform` paints a pure translation as a plain child offset,
-with no layer, so a static `Transform.translate` costs nothing. A translation
-that changes every frame inverts the trade: without a layer each tick repaints
-the moved subtree.
+**Rule:** a transform states its motion with its matrix (ADR-0425 §2): `Moving`
+while a run or a gesture holds it, `AtRest` otherwise. `transform_owns_layer`
+(`layout/transform.rs`) is the one owner of the fork between a layer and a
+plain child offset, and `RenderTransform`, `RenderContainer` and
+`RenderFittedBox` answer through it. A translation at rest is a child offset,
+with no layer, so a static `Transform.translate` costs nothing. A moving
+translation keeps a layer, because without one each frame repaints the moved
+subtree. Neither a collapsed matrix nor the identity is ever a layer.
+`RenderFittedBox` states `AtRest` always. A setter
+of the matrix or of the motion compares the answer before and after: a layer on
+both sides is a composited-layer update, a crossing marks paint, and no layer on
+either side marks nothing. The engine reads the matrix alone until the grid
+change; the motion moves no pixel yet.
 
-**Choice:** `RenderAnimatedTransform` reports every finite, invertible,
-non-identity matrix — pure translations included — through
-`paint_effects().transform`, so a tick that stays in that class is a
-composited-layer update. At rest on the identity there is no layer; crossing
-identity ↔ layered ↔ degenerate (a scale of 0, or a matrix that overflows)
-marks paint. Paint, hit-testing and coordinate mapping read one cached sample,
-never the animation. Measured with the `slide_transition_tick` perf scenario
-(`crates/flui-widgets/tests/perf.rs`, a slide over a 30-row panel under a
-repaint boundary): one tick rebuilt 64 elements and painted 66 nodes through
-the previous rebuild-per-tick `SlideTransition`, and rebuilds 0 and paints 3
-here.
+**Choice:** `RenderAnimatedTransform` reads its source's value and
+`is_animating()` as one sample under one generation ticket, and reports every
+finite, invertible, non-identity matrix, pure translations included, through
+`paint_effects().transform` with that motion. A tick that stays in that class
+is a composited-layer update, and so is a change of the motion alone. At rest on
+the identity there is no layer; crossing identity, layered and degenerate (a
+scale of 0, or a matrix that overflows) marks paint. A reading that is not
+finite keeps the published matrix and takes the new motion. A disposed source
+calls no listener (ADR-0177), so the node keeps its last sample until `attach`
+reads the pair again. Paint, hit-testing and coordinate mapping read one cached
+sample, never the animation. Measured with the `slide_transition_tick` perf
+scenario (`crates/flui-widgets/tests/perf.rs`, a slide over a 30-row panel
+under a repaint boundary): one tick rebuilt 64 elements and painted 66 nodes
+through the previous rebuild-per-tick `SlideTransition`, and rebuilds 0 and
+paints 3 here.
 
-**Test:** `harness_animated_transform_tick_dirty_marking`.
+**Test:** `harness_animated_transform_tick_dirty_marking`,
+`harness_animated_transform_states_its_motion` and
+`harness_a_moving_translation_owns_a_layer`.
 
 The sample cache stays on the UI owner (ADR-0175): `Rc` shares whole-value
 `Cell` records, without atomic buffers or reader/writer spin loops. A ticket

@@ -692,7 +692,7 @@ or a failing wake, when no later animation sample can retry.
 **`RenderTransform`.** A transform change is also served as a layer update.
 The transitions (`SlideTransition`, `ScaleTransition`, `RotationTransition`)
 build `RenderAnimatedTransform`, not a `RenderTransform`: it takes the same layer-update path from its tick
-listener and, unlike `RenderTransform`, gives a moving pure translation a layer too
+listener, gives a pure translation a layer too, and states its source's motion with each sample
 (`flui-objects`; see that crate's `## Mapping decisions`).
 
 FLUI reports `COMPOSITED_LAYER_UPDATE` for a matrix change that stays within the
@@ -710,14 +710,15 @@ Two things this costs, both deliberate:
    no such ordering constraint, and only the `paint_effects` route is patchable. The
    asymmetry between the two is intentional; a future reader comparing them
    should not "fix" either toward the other.
-2. **A pure translation keeps the no-layer fast path** (`paint_effects`
-   reports no transform, `paint` applies a plain child offset), so translation ↔
-   non-translation is a layer-count change and the setters report `PAINT`
-   across it, as they do across singular ↔ non-singular. This is what keeps
-   a static `Transform.translate` from paying for a compositing layer. An
-   animated translation is the opposite case and lives in a different object:
-   `RenderAnimatedTransform` keeps the layer, because patching it on every
-   frame is cheaper than repainting the moved subtree.
+2. **A translation at rest keeps the no-layer fast path** (`paint_effects`
+   reports no transform, `paint` applies a plain child offset), so the fork
+   between a layer and an offset is a layer-count change and the setters report
+   `PAINT` across it, as they do across singular and non-singular. A transform
+   states its motion with its matrix (`PaintTransform`, `Motion`, ADR-0425 §2),
+   and a moving translation keeps its layer, because patching it on every frame
+   is cheaper than repainting the moved subtree; `flui-objects`'
+   `transform_owns_layer` owns the fork. This is what keeps a static
+   `Transform.translate` from paying for a compositing layer.
 
 **Tests:** pixel equivalence against a forced repaint,
 `the_transform_update_path_and_a_repaint_produce_the_same_pixels`
