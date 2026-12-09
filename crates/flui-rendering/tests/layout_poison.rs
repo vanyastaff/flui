@@ -25,7 +25,7 @@ use std::sync::{
 
 use flui_foundation::RenderId;
 use flui_foundation::geometry::{Matrix4, Offset, Size};
-use flui_objects::{RenderConstrainedBox, RenderFlex, RenderPadding};
+use flui_objects::{RenderConstrainedBox, RenderFlex, RenderPadding, RenderStack, StackFit};
 use flui_rendering::{
     constraints::BoxConstraints,
     error::RenderError,
@@ -798,6 +798,103 @@ pub(crate) fn a_recovery_beside_a_child_that_still_fails_settles() {
         broken.calls.load(Ordering::Relaxed),
         broken_calls,
         "the poisoned sibling is not retried"
+    );
+    run.pump_idle_frames(2);
+}
+
+/// A relayout root under a parent that another child keeps degraded marks that parent only when
+/// its walk recovers a failure: a walk with nothing to recover, a walk that still reads a
+/// stand-in and a walk whose root fails each lay out their root alone, and a failure runs once.
+///
+/// Tree: `RenderStack(StackFit::Expand)` → a [`RetainingLeaf`] that fails throughout, a second
+/// [`RetainingLeaf`], and `RenderPadding(5)` → a third [`RetainingLeaf`]. The stack hands its
+/// children tight constraints, so each is a relayout boundary.
+///
+/// Fails if a walk that recovers nothing, a degraded walk or a failed walk below a degraded
+/// parent marks that parent.
+pub(crate) fn a_walk_that_recovers_nothing_marks_nothing_above_its_root() {
+    let (broken_object, broken) = retaining_leaf();
+    let (sibling_object, sibling) = retaining_leaf();
+    let (inner_object, inner) = retaining_leaf();
+    let mut run = RenderTester::mount(
+        box_node(RenderStack::new().with_fit(StackFit::Expand))
+            .label("stack")
+            .child(box_node(broken_object).label("broken"))
+            .child(box_node(sibling_object).label("sibling"))
+            .child(
+                box_node(RenderPadding::all(5.0))
+                    .label("padding")
+                    .child(box_node(inner_object).label("inner")),
+            ),
+    )
+    .with_constraints(BoxConstraints::tight(Size::new(100.0, 100.0)))
+    .run_frame();
+    let (stack, broken_id, sibling_id, padding, inner_id) = (
+        run.id("stack"),
+        run.id("broken"),
+        run.id("sibling"),
+        run.id("padding"),
+        run.id("inner"),
+    );
+    for id in [broken_id, sibling_id, padding, inner_id] {
+        assert!(
+            node(&run, id).is_relayout_boundary(),
+            "{id:?} is a boundary"
+        );
+    }
+
+    // The broken leaf and the inner leaf fail inside the passes of the stack and the padding.
+    broken.panic.store(true, Ordering::Relaxed);
+    inner.panic.store(true, Ordering::Relaxed);
+    for id in [broken_id, inner_id, padding, stack] {
+        run.owner_mut().mark_needs_layout(id);
+    }
+    // What the frame answers for the failures is not what this test holds.
+    drop(run.try_pump());
+    assert!(node(&run, stack).geometry_degraded());
+    assert!(node(&run, padding).geometry_degraded());
+    let broken_calls = broken.calls.load(Ordering::Relaxed);
+    let laid_out_alone = |run: &mut FrameRun, root: RenderId| {
+        let before = run.owner().counters();
+        run.owner_mut().mark_needs_layout(root);
+        drop(run.try_pump());
+        run.owner().counters().since(before).nodes_laid_out
+    };
+
+    // A healthy sibling with nothing to recover relays out alone, frame after frame.
+    for _ in 0..3 {
+        assert_eq!(
+            laid_out_alone(&mut run, sibling_id),
+            1,
+            "a walk that recovers nothing lays out its root alone"
+        );
+    }
+
+    // The padding relays out while its leaf still fails: its walk reads the leaf's stand-in.
+    assert_eq!(
+        laid_out_alone(&mut run, padding),
+        1,
+        "a walk that still reads a stand-in lays out its root alone"
+    );
+    assert!(node(&run, padding).geometry_degraded());
+
+    // The sibling fails as a dirty root of its own, twice: the second time it has a failure on
+    // record, and neither failure lays the stack out or runs the leaf twice.
+    sibling.panic.store(true, Ordering::Relaxed);
+    for _ in 0..2 {
+        let calls = sibling.calls.load(Ordering::Relaxed);
+        let laid_out = laid_out_alone(&mut run, sibling_id);
+        assert_eq!(laid_out, 1, "a failed walk lays out its root alone");
+        assert_eq!(
+            sibling.calls.load(Ordering::Relaxed),
+            calls + 1,
+            "a failed walk marks nothing above its root, so the failure runs once"
+        );
+    }
+    assert_eq!(
+        broken.calls.load(Ordering::Relaxed),
+        broken_calls,
+        "the stack's poisoned child is not retried"
     );
     run.pump_idle_frames(2);
 }

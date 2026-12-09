@@ -141,7 +141,9 @@ impl PipelineOwner {
     ///
     /// `next` stays at the first entry not yet finished, so a pass that stops
     /// early leaves the rest of the batch for [`Self::run_layout_batches`] to
-    /// retain. Every new paint queue entry sets `paint_queued`.
+    /// retain. Every new paint queue entry sets `paint_queued`, and so does a
+    /// layout mark a recovery leaves above its root, which a later batch of
+    /// the same flush serves.
     fn layout_batch(
         &mut self,
         dirty_nodes: &[DirtyNode],
@@ -619,6 +621,15 @@ impl PipelineOwner {
     ) {
         // Layout clears flags and fills caches under any stamped walk path.
         self.scheduler.forget_layout_walks();
+        // Whether this walk can be a recovery: the root failed before, or
+        // laid out against a stand-in before. Read before the walk rewrites
+        // both. A walk below a parent that stays degraded for another
+        // child's sake is no recovery, and marks nothing above its root.
+        let was_failing = self.layout_poison.failed_attempt(id).is_some()
+            || self
+                .render_tree
+                .get(id)
+                .is_some_and(crate::storage::RenderNode::geometry_degraded);
         // Steps 1–2: lease the tree and wrap the lease in a SubtreeArena, which
         // acquires nodes by id as the recursive walk reaches them.  The unsafe aliasing machinery lives entirely inside
         // `subtree_arena::SubtreeArena`; this call site is safe.  The arena
@@ -689,6 +700,9 @@ impl PipelineOwner {
         // itself, which is what avoids an ABA double-remove.
         self.pending_retain_bands.extend(pending_retain_bands);
 
+        // A node with a failure record that laid out in this walk recovered.
+        let recovered = was_failing || !layout_successes.is_empty();
+
         // Poison bookkeeping for the walk's descendant failures/successes.
         // A success clears the node's failure record; failures are deduped
         // to one count per node per walk (a node failing both layout and
@@ -719,15 +733,20 @@ impl PipelineOwner {
             }
         }
 
-        // A walk that read no stand-in and laid out this root healthy may be
-        // the recovery of a failure the root's parent laid out against: that
-        // parent still carries the stand-in's geometry and its flag, and the
-        // relayout boundary at the root kept the root's mark from reaching
-        // it. Its layout is marked here, so its next pass re-decides from the
-        // geometry the root has now; the pass then clears its flag, or marks
-        // the next degraded parent above a boundary the same way. The mark
-        // joins this pass's layout queue and its one wake.
-        if matches!(walked, Ok(Ok(_))) && !walk_degraded {
+        // A walk that recovered a failure (its root failed or was degraded
+        // before, or a node with a failure record laid out in it), read no
+        // stand-in and laid out this root healthy may end what the root's
+        // parent laid out against: that parent still carries the stand-in's
+        // geometry and its flag, and the relayout boundary at the root kept
+        // the root's mark from reaching it. Its layout is marked here, so its
+        // next pass re-decides from the geometry the root has now. The walk of
+        // that pass starts at a degraded root, so it marks the next degraded
+        // parent above a boundary the same way. A walk that recovered nothing
+        // marks nothing, so a boundary that relays out each frame below a
+        // parent another child keeps degraded costs that parent nothing. The
+        // mark is served by this flush's next batch; `queued` carries its
+        // wake for a caller outside a flush.
+        if recovered && !walk_degraded && matches!(walked, Ok(Ok(_))) {
             *queued |= self.mark_degraded_parent_for_layout(id);
         }
 
