@@ -31,7 +31,7 @@ use flui_rendering::{
     testing::{
         RenderLabelRegistry, SceneHost, TreeNode, box_node, inspect, tree, update_render_object,
     },
-    traits::{PaintEffects, RenderBox},
+    traits::{PaintEffects, PaintTransform, RenderBox},
 };
 
 const STRIPS: usize = 5;
@@ -136,14 +136,14 @@ impl RenderBox for Window {
         };
         let children = move |ctx: &mut PaintContext<'_, Variable>| match shape {
             Shape::Turned => {
-                ctx.with_transform(Matrix4::translation(0.0, 0.0, 0.0), |ctx| {
+                ctx.with_transform(PaintTransform::at_rest(Matrix4::translation(0.0, 0.0, 0.0)), |ctx| {
                     for i in 0..inside {
                         ctx.paint_child_at(i, Offset::new(0.0, top(i)));
                     }
                 });
             }
             Shape::TurnedFirst => {
-                ctx.with_transform(Matrix4::translation(0.0, 0.0, 0.0), |ctx| {
+                ctx.with_transform(PaintTransform::at_rest(Matrix4::translation(0.0, 0.0, 0.0)), |ctx| {
                     ctx.paint_child_at(0, Offset::new(0.0, top(0)));
                 });
                 for i in 1..inside {
@@ -1223,9 +1223,9 @@ impl RenderBox for Tight {
             }
         };
         match self.lift {
-            Some(lift) => ctx.with_transform(Matrix4::translation(0.0, -lift, 0.0), children),
+            Some(lift) => ctx.with_transform(PaintTransform::at_rest(Matrix4::translation(0.0, -lift, 0.0)), children),
             None => match self.shrink {
-                Some(by) => ctx.with_transform(Matrix4::scaling(by, by, 1.0), children),
+                Some(by) => ctx.with_transform(PaintTransform::at_rest(Matrix4::scaling(by, by, 1.0)), children),
                 None => children(ctx),
             },
         }
@@ -1234,7 +1234,7 @@ impl RenderBox for Tight {
 
     fn paint_effects(&self, _size: Size) -> PaintEffects {
         match self.moved {
-            Some(by) => PaintEffects::NONE.with_transform(Matrix4::translation(by, 0.0, 0.0)),
+            Some(by) => PaintEffects::NONE.with_transform(PaintTransform::at_rest(Matrix4::translation(by, 0.0, 0.0))),
             None => PaintEffects::NONE,
         }
     }

@@ -3269,7 +3269,7 @@ fn a_chunk_moved_by_whole_pixels_hits_the_recording_cache() {
         let scaled = ratio != 1.0;
         if scaled {
             top.push_effect(
-                Effect::from(TransformLayer::new(Matrix4::scaling(ratio, ratio, 1.0))),
+                Effect::from(TransformLayer::at_rest(Matrix4::scaling(ratio, ratio, 1.0))),
                 RenderId::new(3),
                 0,
             );

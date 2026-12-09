@@ -35,7 +35,7 @@ use flui_rendering::{
         BoxLayoutContext,
     },
     parent_data::BoxParentData,
-    traits::{PaintEffects, RenderBox},
+    traits::{PaintEffects, PaintTransform, RenderBox},
 };
 
 // ============================================================================
@@ -228,11 +228,11 @@ impl RenderBox for RenderRotatedBox {
         if !self.has_child {
             return PaintEffects::NONE;
         }
-        PaintEffects::NONE.with_transform(Self::build_paint_matrix(
+        PaintEffects::NONE.with_transform(PaintTransform::at_rest(Self::build_paint_matrix(
             size,
             self.child_size,
             self.quarter_turns,
-        ))
+        )))
     }
 
     fn hit_test_transform(&self, size: Size) -> Option<Matrix4> {

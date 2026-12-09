@@ -49,7 +49,7 @@ pub(crate) fn offsets_and_transforms_map_the_point() {
     tree.push_child(root, region(Rect::from_xywh(0.0, 0.0, 5.0, 5.0), "offset"));
     let scaled = tree.push_child(
         root,
-        Layer::from(TransformLayer::new(Matrix4::scaling(2.0, 2.0, 1.0))),
+        Layer::from(TransformLayer::at_rest(Matrix4::scaling(2.0, 2.0, 1.0))),
     );
     tree.push_child(
         scaled,
@@ -86,7 +86,7 @@ pub(crate) fn singular_transforms_hide_their_subtree() {
     let mut tree = tree();
     let flat = tree.push_child(
         tree.root(),
-        Layer::from(TransformLayer::new(Matrix4::scaling(0.0, 1.0, 1.0))),
+        Layer::from(TransformLayer::at_rest(Matrix4::scaling(0.0, 1.0, 1.0))),
     );
     tree.push_child(
         flat,
@@ -103,7 +103,10 @@ pub(crate) fn perspective_hides_what_lies_behind_the_camera() {
     let mut perspective = Matrix4::identity();
     perspective.m[3] = -0.01;
     let mut tree = tree();
-    let projected = tree.push_child(tree.root(), Layer::from(TransformLayer::new(perspective)));
+    let projected = tree.push_child(
+        tree.root(),
+        Layer::from(TransformLayer::at_rest(perspective)),
+    );
     tree.push_child(
         projected,
         region(Rect::from_xywh(40.0, -10.0, 20.0, 20.0), "visible"),

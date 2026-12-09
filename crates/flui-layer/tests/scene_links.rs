@@ -63,7 +63,7 @@ fn effect(rng: &mut Rng, links: &[LayerLink], led: &mut [bool], followed: &mut [
         ))),
         1 => {
             let scale = 0.5 + rng.unit() * 1.5;
-            Effect::from(TransformLayer::new(
+            Effect::from(TransformLayer::at_rest(
                 Matrix4::translation(rng.signed(40.0), rng.signed(40.0), 0.0)
                     * Matrix4::rotation_z(rng.signed(1.0))
                     * Matrix4::scaling(scale, scale, 1.0),

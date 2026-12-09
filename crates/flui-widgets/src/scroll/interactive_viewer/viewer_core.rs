@@ -13,11 +13,13 @@ use flui_objects::SubtreeAnchor;
 use flui_platform::input::keyboard::{ImeComposition, Key, KeyPress, KeyState, NamedKey};
 use flui_platform::input::pointer::{ScrollEvent, ScrollPhase};
 use flui_rendering::pipeline::PipelineCell;
+use flui_rendering::traits::Motion;
 use flui_semantics::ScrollUnit as SemanticsScrollUnit;
 
 use super::boundary::{align_to_axis, contain_transform, gesture_transform, uniform_scale};
 use super::fling::FocalFling;
 use super::leaf::{ContactlessInput, GestureTracking, ViewerCallbacks, ViewerLeaf};
+use super::transform_changes::TransformChanges;
 use super::types::{PanAxis, PanIntent, ZoomIntent};
 use super::zoom_gestures::toward;
 use super::{KEY_STEP, Overlay, PAGE_FRACTION, Travel, ViewerConfig, ZOOM_STEP};
@@ -58,6 +60,9 @@ pub(super) struct ViewerCore {
     /// While an overlay shows: the in-bounds transform under it, and the
     /// value published with the overlay.
     pub(super) stretched: Cell<Option<(Matrix4, Matrix4)>>,
+    /// What the content rebuilds on: the controller relayed, and the starts
+    /// and ends of a held gesture and of a fling.
+    pub(super) changes: TransformChanges,
 }
 
 impl ViewerCore {
@@ -67,6 +72,12 @@ impl ViewerCore {
 
     pub(super) fn callbacks(&self) -> ViewerCallbacks {
         self.callbacks.borrow().clone()
+    }
+
+    /// The motion the transform states (ADR-0425 §2): `Moving` while a
+    /// gesture holds it or a fling runs, `AtRest` otherwise.
+    pub(super) fn transform_motion(&self) -> Motion {
+        Motion::when(self.changes.held() || self.fling.is_running())
     }
 
     /// The viewport rect and the boundary rect, in scene coordinates, or

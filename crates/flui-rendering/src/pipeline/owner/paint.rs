@@ -27,7 +27,7 @@ mod scratch;
 pub(super) use child_order::ChildPaintOrder;
 use child_order::{PaintedChild, PaintedChildren};
 use composer::{FragmentComposer, PaintOutcome};
-use effect_layers::{conjugate, own_effect_layers, scope_layer};
+use effect_layers::{own_effect_layers, scope_layer};
 use kept_chunks::PaintedSlots;
 use reach::{Cull, Edge, Reach, ScopeReach};
 pub(super) use records::{BoundaryRecord, FrameRecord, StagedScene};
@@ -402,7 +402,7 @@ impl PipelineOwner {
             if self.device_pixel_ratio() == flui_foundation::geometry::DevicePixelRatio::ONE {
                 Effect::from(OffsetLayer::zero())
             } else {
-                Effect::from(TransformLayer::new(
+                Effect::from(TransformLayer::at_rest(
                     flui_foundation::geometry::Matrix4::scaling(
                         self.device_pixel_ratio().get(),
                         self.device_pixel_ratio().get(),
@@ -1017,7 +1017,7 @@ impl PipelineOwner {
                         composer.record_follower_correlation(node_id, layer_id, origin);
                     }
                 }
-                FragmentOp::PushTransform(matrix) => {
+                FragmentOp::PushTransform(transform) => {
                     scopes.push((
                         std::mem::replace(&mut reach, Reach::Nothing),
                         cull,
@@ -1025,11 +1025,11 @@ impl PipelineOwner {
                         ScopeReach::Transformed,
                     ));
                     cull = Cull::Open;
-                    edge = edge.under(&matrix);
+                    edge = edge.under(transform.matrix());
                     scope_opacity.push(1.0);
                     composer.push_layer(
                         node_id,
-                        Effect::from(TransformLayer::new(conjugate(matrix, origin))),
+                        Effect::from(effect_layers::transform_layer(transform, origin)),
                     );
                 }
                 FragmentOp::Pop => {

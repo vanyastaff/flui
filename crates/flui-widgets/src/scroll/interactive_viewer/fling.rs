@@ -58,6 +58,11 @@ impl FocalFling {
         let _ = self.controller.stop();
     }
 
+    /// Whether a run (inertia or a snap-back) is live.
+    pub(super) fn is_running(&self) -> bool {
+        self.run.borrow().as_ref().is_some_and(|run| run.live.get())
+    }
+
     /// Stop inertia, not a snap-back: a press that turns out a tap leaves
     /// the scene coming back inside its bounds.
     pub(super) fn stop_friction(&self) {
@@ -196,6 +201,8 @@ impl FocalFling {
         *self.run.borrow_mut() = Some(Rc::clone(&run));
         let _ = self.controller.animate_with(simulation);
         run.schedule();
+        // The run is stored and scheduled: the content reads it as moving.
+        core.changes.fling_changed();
     }
 
     /// Bring the scene back inside its bounds: the overlay a release left,
@@ -280,6 +287,8 @@ impl FocalFling {
         *self.run.borrow_mut() = Some(Rc::clone(&run));
         let _ = self.controller.animate_with(simulation);
         run.schedule();
+        // The run is stored and scheduled: the content reads it as moving.
+        core.changes.fling_changed();
     }
 
     pub(super) fn close(&self) {
@@ -334,13 +343,16 @@ impl FocalRun {
         if !self.detach() {
             return;
         }
-        if self.motion != Motion::Friction
-            && reason != ScrollEndReason::Preempted
-            && let Some(core) = self.core.upgrade()
-        {
-            core.overlay.set(Overlay::default());
-            core.travel.set(Travel::default());
-            core.publish(core.base());
+        if let Some(core) = self.core.upgrade() {
+            if self.motion != Motion::Friction && reason != ScrollEndReason::Preempted {
+                core.overlay.set(Overlay::default());
+                core.travel.set(Travel::default());
+                core.publish(core.base());
+            }
+            // The run is detached: the content reads the transform at rest
+            // unless a gesture holds it. The end of a fling writes no matrix,
+            // so the controller's relay alone would not tell it.
+            core.changes.fling_changed();
         }
         if let Some(sequence) = &self.sequence {
             let mut failure = FirstPanic::new();
